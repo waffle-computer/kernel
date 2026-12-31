@@ -20,8 +20,7 @@ import {
 } from "../../../kernel/tables/store.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
-import type { Kernel } from "../core.ts"
-import { comparisonKernel, completed } from "../host-reply.ts"
+import { completed, selectedCore } from "../host-reply.ts"
 import { Job, Kept, NONE, P, PROC_BASE, ProcState } from "../../../kernel/tables/layout.ts"
 import { LIBC_CANCEL } from "../../../kernel/abi/process.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
@@ -41,7 +40,7 @@ export const CANCEL = LIBC_CANCEL
 export interface Case {
   /** What was there before the call. */
   readonly prepare?: (p: Program) => unknown
-  /** What it answers is compared too, also when that takes a while. */
+  /** What it answers is written down too, also when that takes a while. */
   readonly call: (p: Program) => unknown
   /**
    * The Worker of the caller ends for good, with all its programs, and another one clears up. For the end of a process, which
@@ -51,21 +50,11 @@ export interface Case {
   /** After a stop, whoever clears up buries this Worker too. For what the page does with a Worker, which it does again then. */
   readonly buries?: number
   /**
-   * Rust leaves this call to TypeScript, so the case only shows that nothing is left behind by that. Whoever ports the call
-   * takes this away. The comparison fails when it is missing, and when it is no longer true.
-   */
-  readonly notInRust?: true
-  /**
-   * Rust makes several changes where TypeScript makes one, so a stop between them leaves what TypeScript never does. Then only
+   * The call makes several changes, so a stop between them leaves neither what was there before nor what is there afterwards. Then only
    * the rules of the tables hold after a stop. Say why nobody minds. Of a descriptor that closes, the row of the process says
    * what is still to be done, and `ends` in `core/stopped.ts` shows that somebody does it.
    */
   readonly isInPieces?: true
-  /**
-   * The status with which the program ends in this call, for a case that is several changes. When its Worker is lost between them,
-   * everybody hears this in Rust, and in TypeScript that it was killed.
-   */
-  readonly ends?: number
   /** Why real Linux answers something else, see `suites/on-linux.ts`. It has to be true, and to be needed. The written answer says it too. */
   readonly unlikeLinux?: string
   /**
@@ -74,21 +63,6 @@ export interface Case {
    * of these entries it has is up to the file system.
    */
   readonly linuxVaries?: { readonly takesOf: number } | { readonly entries: readonly Listed[] }
-  /**
-   * Why the TypeScript core does something else, which keeps its faults until it goes. The comparison then wants a difference, and
-   * the written answer has what Rust does. For several calls in a row see `core/repaired.ts`.
-   */
-  readonly unlikeTypeScript?: string
-  /**
-   * What has changed may have made room, so the call waits. Rust asks the disk Worker for a save. TypeScript asks it for room, which on
-   * a page without storage never ends the save that is under way, so the call asks until it gives up. Only the questions differ.
-   */
-  readonly waitsForSave?: true
-  /**
-   * The disk Worker sleeps. Whoever takes the lock over in Rust wakes it, and in TypeScript only when something is saved at all. One
-   * wake too many harms nobody, so after a stop the comparison leaves out whether it sleeps. The written answer has what Rust does.
-   */
-  readonly isDiskWokenByRust?: true
   /** Only a program whose threads share its memory makes this call. */
   readonly needsThreads?: true
 }
@@ -198,17 +172,14 @@ export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () =>
   p.as(task)
 }
 /** The core that makes the changes of this Worker. */
-export const coreOf = (kernel: Scheduler): HostCalls | Kernel =>
-  kernel.core ?? comparisonKernel(kernel)
-/** Makes a change that answers nothing. Rust says when it is done, and TypeScript doesn't. */
+export const coreOf = (kernel: Scheduler): HostCalls => selectedCore(kernel)
+/** Makes a change that answers nothing. The core says when it is done. */
 export function change(
   kernel: Scheduler,
   what: string,
-  act: (core: HostCalls | Kernel) => true | void,
+  act: (core: HostCalls) => true | void,
 ): void {
-  const { core } = kernel
-  if (core) completed(act(core), what)
-  else act(comparisonKernel(kernel))
+  completed(act(coreOf(kernel)), what)
 }
 /** Where the words of the row of a file begin in the store. */
 export const fileRow = ({ world }: Program, path: string): number =>

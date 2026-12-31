@@ -1,6 +1,6 @@
 import type { Layout } from "./store.ts"
 
-/** What names are mixed with. `makeLookup` does the same while it reads a path. An enum, because Bun puts its numbers into the code. */
+/** What names are mixed with. `path.rs` does the same while it reads a path. An enum, because Bun puts its numbers into the code. */
 export enum Mix {
   WORD = 0x9e3779b1,
   BUCKET = 0x85ebca77,

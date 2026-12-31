@@ -4,7 +4,7 @@ import { P, ProcState, Signal } from "../../../../kernel/tables/layout.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import { SceneInRust } from "../../rust/scene.ts"
 import { Seen } from "../../lock/watch.ts"
-import type { Context, Subject } from "../../threads.ts"
+import { type Context, needed, type Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { maskOf, type SignalCalls, signalCallsFor } from "../mask/calls.ts"
 import { nameOf } from "../names.ts"
@@ -12,11 +12,11 @@ import { setWorkerOf } from "../scene.ts"
 import {
   AT,
   formatTables,
+  kernelFor,
   PAGES_WORKER,
   processWord,
   rowOf,
   TABLES_BYTES,
-  tablesFor,
 } from "../tables.ts"
 import { type ForkPlan, N, Role, Saw, Treats } from "./plan.ts"
 import { check, isContinued, signalOf } from "./rules.ts"
@@ -26,13 +26,6 @@ const [PARENT, OTHER] = [1, 2] as const
 const [BEGINS, ENDS] = [true, false] as const
 /** A child that leads a group. */
 const APART = { beginsSession: false, group: 0, mask: undefined, defaults: 0 } as const
-
-const ONLY_RUST = "only the core in Rust gives these signals to a child"
-function kernelOf(context: Context<ForkPlan>): WorkerInRust {
-  const { kernel, files } = tablesFor(context)
-  if (files) throw new Error(ONLY_RUST)
-  return kernel
-}
 
 class Household extends SceneInRust {
   leadsGroup(slot: number): void {
@@ -44,8 +37,8 @@ class Forker {
   private readonly kernel: WorkerInRust
   private readonly calls: SignalCalls
   constructor(private readonly context: Context<ForkPlan>) {
-    this.kernel = kernelOf(context)
-    this.calls = signalCallsFor({ kernel: this.kernel }, PARENT, PARENT)
+    this.kernel = kernelFor(context)
+    this.calls = signalCallsFor(this.kernel, PARENT)
   }
   run(): void {
     const { calls, context, kernel } = this
@@ -60,7 +53,7 @@ class Forker {
       if (!isHandled) calls.sleep()
     }
     // One change sends it to both, so by now the child has it too.
-    const inChild = signalCallsFor({ kernel }, child, child)
+    const inChild = signalCallsFor(kernel, child)
     while (this.handles(child, inChild)) continue
     this.handles(PARENT, calls)
   }
@@ -86,7 +79,7 @@ class Forker {
 }
 function send(context: Context<ForkPlan>): void {
   const { plan, note, pause } = context
-  const kernel = kernelOf(context)
+  const kernel = kernelFor(context)
   const sender = new ProgramInRust(kernel, OTHER)
   for (let step = 0; step < plan.after; step++) pause()
   const pid = processWord(kernel, PARENT, P.Pid)
@@ -110,9 +103,8 @@ class ForkWatch extends CallWatch {
 export const subject: Subject<ForkPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], plan, alone) {
-    if (!alone) throw new Error(ONLY_RUST)
     formatTables(memory!)
-    const scene = new Household(PAGES_WORKER, alone)
+    const scene = new Household(PAGES_WORKER, needed(alone))
     const host = scene.host()
     for (const [slot, role] of [
       [PARENT, Role.FORKER],

@@ -34,8 +34,6 @@ const [TTY, USER] = [5, 1000] as const
 const [FOR_ALL, ITS_OWN, READABLE] = [0o666, 0o620, 0o644] as const
 /** The type of a file and the bit for its group, as C has them above the permissions. */
 const [OF_A_FILE, SET_GROUP] = [0o100000, 0o2000] as const
-/** More than any terminal holds of what was printed. */
-const OUT_RING = 32_768
 const [READ_WRITE, ANY] = [May.READ | May.WRITE, 0] as const
 const CALLS = ["path_filestat_ext", "fd_filestat_ext", "path_access", "path_readlink"] as const
 const CHANGES = ["path_filestat_set_mode", "fd_filestat_set_mode"] as const
@@ -347,7 +345,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("change it back", program.fchmod(console, ITS_OWN), 0)
     has(f, program, CONSOLE_NAME, { mode: ITS_OWN, owner: `0:${TTY}`, device: CONSOLE })
     f.equal("print there", program.writeText(console, "hello"), 0)
-    takeRest(kernel, slot, 0, OUT_RING)
+    takeRest(kernel, slot, 0)
     has(f, program, CONSOLE_NAME, usual)
     f.equal("open it after it was closed", program.open(CONSOLE_NAME, Rights.BOTH), ENXIO)
     f.equal("the link", program.readlink(`/proc/self/fd/${console}`), CONSOLE_NAME)

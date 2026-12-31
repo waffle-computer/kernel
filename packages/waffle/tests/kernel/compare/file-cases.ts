@@ -14,7 +14,6 @@ import {
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
-import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {
   childOf,
@@ -221,11 +220,11 @@ export const FILE_CASES: Cases = {
   },
   "open a file that somebody watches": {
     prepare: (p) => observe(p, "/open"),
-    call: (p) => open(telling(p), "/open/a"),
+    call: (p) => open(p, "/open/a"),
   },
   "make a file where somebody watches": {
     prepare: (p) => observe(p, "/open"),
-    call: (p) => open(telling(p), "/open/more", CREATE),
+    call: (p) => open(p, "/open/more", CREATE),
   },
   "close the last of a file that somebody watches": {
     isInPieces: true,
@@ -233,7 +232,7 @@ export const FILE_CASES: Cases = {
       open(p, "/open/a")
       observe(p, "/open")
     },
-    call: (p) => close(telling(p), 0),
+    call: (p) => close(p, 0),
   },
   "copy a file onto the last of another that somebody watches": {
     isInPieces: true,
@@ -242,7 +241,7 @@ export const FILE_CASES: Cases = {
       open(p, "/etc")
       observe(p, "/open")
     },
-    call: (p) => dup2(telling(p), 1, 0),
+    call: (p) => dup2(p, 1, 0),
   },
   "close the end of a pipe": {
     isInPieces: true,
@@ -274,7 +273,6 @@ export const FILE_CASES: Cases = {
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => p.call("fd_read", 0, { at: 0, length: 0 }, { at: FAR }),
   },
-  // In one piece: TypeScript makes a change of each, and Rust one of all.
   "write a file": {
     prepare: (p) => open(p, "/open/a", { rights: READ_WRITE }),
     call: (p) => p.write(0, 5000),
@@ -292,7 +290,6 @@ export const FILE_CASES: Cases = {
       w[Head.DISK_IDLE] = DiskState.IDLE
     },
     call: (p) => p.write(0, 100),
-    isDiskWokenByRust: true,
   },
   // The disk Worker can keep pages of such files, but not their maps.
   "write a file in memory when the maps of such files take half of the cache": {
@@ -367,7 +364,6 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => p.write(0, 100),
   },
-  // It makes room for that, so TypeScript asks it.
   "write a file when the disk is full": {
     prepare: (p) => {
       open(p, "/open/a", { rights: READ_WRITE })
@@ -395,7 +391,6 @@ export const FILE_CASES: Cases = {
   },
   // What has changed since may have made room, so it waits until that is saved.
   "write a new file when all files have their pages and not all is saved": {
-    waitsForSave: true,
     prepare: (p) => {
       open(p, "/open/file", CREATE)
       keepInMemory(p.world, 0)
@@ -403,7 +398,6 @@ export const FILE_CASES: Cases = {
     call: (p) => p.write(0, 100),
   },
   "write a new file when all files have their pages and something is being saved": {
-    waitsForSave: true,
     prepare: (p) => {
       spent(p, "/open/file")
       p.world.store[Head.COMMITTING] = 1
@@ -432,7 +426,7 @@ export const FILE_CASES: Cases = {
       open(p, "/open/a", { rights: READ_WRITE })
       observe(p, "/open/a")
     },
-    call: (p) => telling(p).write(0, 5000),
+    call: (p) => p.write(0, 5000),
   },
   "write a file that is only read": {
     prepare: (p) => open(p, "/open/a"),

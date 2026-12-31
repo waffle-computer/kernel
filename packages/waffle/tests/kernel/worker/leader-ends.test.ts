@@ -195,17 +195,6 @@ for (const [what, leaveAlone] of Object.entries(LEFT_ALONE))
     await recover(all, WORKERS.first)
     expect(endOf(all)).toBe(HUP)
   })
-
-/** Without an answer the core in TypeScript would look for the thread for ever. Answers how often it has looked. */
-function boundLooks({ kernel }: Thread): () => number {
-  const { nextThread } = kernel
-  let looks = 0
-  kernel.nextThread = (slot) => {
-    if (++looks > kernel.at.processes) throw new Error("it looks for ever")
-    return nextThread.call(kernel, slot)
-  }
-  return () => looks
-}
 /** What JavaScriptCore says when a module stops itself, and where `ask` in `host-calls.ts` has called it. */
 const TRAP = "Unreachable code should not be executed (evaluating 'call(...given)')"
 /** What `work` throws. */
@@ -222,18 +211,13 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
   const { page, first, second } = all
   const again = (): void => endProcess(second.kernel, second.slot, THREAD_OVER)
   again()
-  // It reads the list in Rust, which has no hook and no text of its own.
-  const looks = second.kernel.core ? undefined : boundLooks(second)
-  if (!looks) expect(page.proc(second.slot, P.State)).toBe(ProcState.Free)
+  expect(page.proc(second.slot, P.State)).toBe(ProcState.Free)
   // Only once: another try would give back a lock that this one has kept.
   const error = thrownBy(again)
   expect(page.mutex.holder).toBe(0)
-  expect(error).toBeInstanceOf(looks ? Error : WebAssembly.RuntimeError)
-  expect((error as Error).message).toBe(
-    looks ? `thread ${second.slot} is not in the list of process ${first.slot}` : TRAP,
-  )
-  if (looks) expect(looks()).toBeGreaterThan(0)
-  else expect(page.words[G.Broken]).toBe(BrokenWord.NONE)
+  expect(error).toBeInstanceOf(WebAssembly.RuntimeError)
+  expect((error as Error).message).toBe(TRAP)
+  expect(page.words[G.Broken]).toBe(BrokenWord.NONE)
   expect(auditKernel(page)).toEqual([])
   sendFromPage(all, KILL)
   for (const thread of [first, all.third]) leave(thread)

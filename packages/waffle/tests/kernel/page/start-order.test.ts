@@ -11,9 +11,10 @@ import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { Durable, Head } from "../../../kernel/tables/store.ts"
-import { formatFiles, type Kernel } from "../core.ts"
+import { formatFiles } from "../core.ts"
+import type { PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { buildOf, Core } from "../core/builds.ts"
-import { coreFile, isInRust } from "../core/files.ts"
+import { coreFile } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 import { chosenCore } from "./systems.ts"
@@ -115,7 +116,7 @@ class NotedCore extends RustCore {
 const noInstance = new Error("no instance today")
 const notedPage = (isBroken: boolean): typeof PageInRust =>
   class extends PageInRust {
-    constructor(kernel: Kernel, modules: CoreModules, onError: (error: unknown) => void) {
+    constructor(kernel: PageOwner, modules: CoreModules, onError: (error: unknown) => void) {
       super(kernel, modules, onError, () => {
         const core = new NotedCore(modules, kernel)
         steps.push(Step.CORE)
@@ -133,7 +134,7 @@ interface Played extends Pick<SystemOptions, "counted" | "signal"> {
 }
 /** One start. Its module and its lock come when the test says so. */
 function begin({ isBroken = false, memoryOnly, opening, ...options }: Played = {}) {
-  const core = chosenCore.core!
+  const { core } = chosenCore
   const module = Promise.withResolvers<WebAssembly.Module>()
   const lock = Promise.withResolvers<void>()
   /** The disk Worker lives until this is resolved. */
@@ -202,9 +203,7 @@ function begin({ isBroken = false, memoryOnly, opening, ...options }: Played = {
     },
   }
 }
-const kernelModule = isInRust()
-  ? await WebAssembly.compile(await buildOf(Core.RUST, coreFile)("kernel.wasm"))
-  : await WebAssembly.compile(EMPTY)
+const kernelModule = await WebAssembly.compile(await buildOf(Core.RUST, coreFile)("kernel.wasm"))
 /** The page has asked for its programs, and none has come. */
 async function askedForPrograms(): Promise<void> {
   await until(() => steps.includes(Step.MANIFEST))
@@ -215,7 +214,7 @@ const givePrograms = (): void => {
   for (const file of FILES) answer(file, new Response(EMPTY))
 }
 
-describe.if(isInRust())("with the core in Rust", () => {
+describe("the kernel in a start", () => {
   test("the page builds its instance while the disk opens", async () => {
     const opening = Promise.withResolvers<void>()
     const { start, giveModule, giveLock, endDisk, words, whenLoaded } = begin({

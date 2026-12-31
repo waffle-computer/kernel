@@ -23,7 +23,7 @@ export const Site = {
   Faults: "faults",
   /** Several of these share a workspace. */
   Tabs: "tabs",
-  /** The kernel's core in both versions, without a system. */
+  /** The kernel's core without a system. */
   Core: "core",
   /** What an app gets: `createRuntime()`, and the Workers that the package ships instead of those for tests. */
   Package: "package",
@@ -49,7 +49,7 @@ const ADAPTER_FILES: Entries = Object.fromEntries(
 const newEntries = (more: Entries): Entries => ({
   "page.js": join(HOSTS, "new-page.ts"),
   "worker.js": join(TERMINALS, "worker.ts"),
-  "disk-worker.js": join(TERMINALS, "disk-worker.ts"),
+  "disk-worker.js": join(LAB, "combined/disk-worker.ts"),
   "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
   "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
   "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),

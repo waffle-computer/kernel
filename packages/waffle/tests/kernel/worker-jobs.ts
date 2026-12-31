@@ -14,7 +14,7 @@ import {
 } from "../../kernel/tables/layout.ts"
 import type { JobRequest } from "../../kernel/tables/process.ts"
 import type { Scheduler } from "../../kernel/core/host/scheduler.ts"
-import { comparisonKernel, completed } from "./host-reply.ts"
+import { completed, selectedCore } from "./host-reply.ts"
 
 function workerWord(kernel: Scheduler, word: W, worker = kernel.worker): number {
   return Atomics.load(kernel.words, WORKER_BASE + worker * W.WORDS + word)
@@ -27,7 +27,7 @@ export class WorkerJobs {
   /** A full table is an answer. A returned range must already belong to this thread. */
   tryReserve(slot: number, bytes: number): number {
     const { kernel } = this
-    const first = (kernel.core ?? comparisonKernel(kernel)).reserve(slot, bytes)
+    const first = selectedCore(kernel).reserve(slot, bytes)
     if (first === NONE) return first
     const end = first + Math.ceil(bytes / BLOCK_BYTES)
     if (!Number.isInteger(first) || first < 0 || end > kernel.at.blocks)
@@ -47,8 +47,7 @@ export class WorkerJobs {
 
   releaseBlocks(first: number, bytes: number): void {
     const { kernel } = this
-    if (!kernel.core) return comparisonKernel(kernel).releaseBlocks(first, bytes)
-    completed(kernel.core.releaseBlocks(first, bytes), "release the job blocks")
+    completed(selectedCore(kernel).releaseBlocks(first, bytes), "release the job blocks")
     const end = first + Math.ceil(bytes / BLOCK_BYTES)
     for (let i = first; i < end; i++) {
       if (kernel.words[BLOCK_BASE + i] !== 0) throw new Error(`block ${i} was not released`)
@@ -57,8 +56,7 @@ export class WorkerJobs {
 
   retire(worker: number, stamp: number): boolean {
     const { kernel } = this
-    if (!kernel.core) return comparisonKernel(kernel).retire(worker, stamp)
-    const retired = kernel.core.endResting(worker, stamp)
+    const retired = selectedCore(kernel).endResting(worker, stamp)
     if (typeof retired !== "boolean") throw new Error("missing retirement reply")
     if (retired && workerWord(kernel, W.State, worker) !== WorkerState.Dead)
       throw new Error(`Worker ${worker} is still available`)
@@ -67,50 +65,43 @@ export class WorkerJobs {
 
   dismissAll(): void {
     const { kernel } = this
-    if (!kernel.core) return comparisonKernel(kernel).dismissAll()
-    completed(kernel.core.dismissAll(), "dismiss the Workers")
+    completed(selectedCore(kernel).dismissAll(), "dismiss the Workers")
   }
 
   begin(): void {
     const { kernel } = this
-    const { core } = kernel
-    if (!core) return comparisonKernel(kernel).begin()
+    const core = selectedCore(kernel)
     completed(core.beReady(), "start the Worker")
     if (workerWord(kernel, W.State) === WorkerState.Off) throw new Error("the Worker is still off")
   }
   addModule(module: number, kind: Job): void {
     const { kernel } = this
-    const { core } = kernel
-    if (!core) return comparisonKernel(kernel).addModule(module, kind)
+    const core = selectedCore(kernel)
     completed(core.addProgram(module, kind), "register the program")
   }
   setIdle(idle: boolean): void {
     const { kernel } = this
-    const { core } = kernel
-    if (!core) return comparisonKernel(kernel).setIdle(idle)
+    const core = selectedCore(kernel)
     completed(core.setIdle(idle), "set the idle state")
   }
 
   setLoad(count: number): void {
     const { kernel } = this
-    const { core } = kernel
-    if (!core) return comparisonKernel(kernel).setLoad(count)
+    const core = selectedCore(kernel)
     completed(core.setLoad(count), "set the Worker load")
     if (workerWord(kernel, W.Load) !== count) throw new Error("wrong Worker load")
   }
 
   setActive(count: number): void {
     const { kernel } = this
-    const { core } = kernel
-    if (!core) return comparisonKernel(kernel).setActive(count)
+    const core = selectedCore(kernel)
     completed(core.setActive(count), "set the active count")
     if (workerWord(kernel, W.Active) !== count) throw new Error("wrong active count")
   }
 
   allow(worker: number, birth: number): void {
     const { kernel } = this
-    const { core } = kernel
-    if (!core) return comparisonKernel(kernel).allow(worker, birth)
+    const core = selectedCore(kernel)
     completed(core.allow(worker, birth), "allow the Worker")
     if (workerWord(kernel, W.Birth, worker) !== birth) throw new Error("wrong Worker generation")
   }
@@ -118,7 +109,7 @@ export class WorkerJobs {
   /** A Worker can look for work without finding any. A fixture that finishes a job must have one. */
   nextJob(mayQueue = true): number {
     const { kernel } = this
-    const slot = (kernel.core ?? comparisonKernel(kernel)).nextJob(mayQueue)
+    const slot = selectedCore(kernel).nextJob(mayQueue)
     if (!Number.isInteger(slot) || slot < NONE || slot >= kernel.at.processes)
       throw new Error(`invalid job slot: ${slot}`)
     if (slot === NONE) return slot
@@ -141,33 +132,30 @@ export class WorkerJobs {
       kernel.proc(slot, P.Job) === Job.None
     )
       throw new Error(`no job in slot ${slot}`)
-    const { core } = kernel
-    if (core) completed(core.finishJob(slot), "finish the job")
-    else comparisonKernel(kernel).finishJob(slot)
+    const core = selectedCore(kernel)
+    completed(core.finishJob(slot), "finish the job")
     if (kernel.proc(slot, P.Job) !== Job.None) throw new Error(`job still in slot ${slot}`)
   }
 
   setSpare(needed: boolean): void {
     const { kernel } = this
-    const { core } = kernel
-    if (core) completed(core.setSpare(needed), "request a spare Worker")
-    else comparisonKernel(kernel).needsSpare = needed
+    const core = selectedCore(kernel)
+    completed(core.setSpare(needed), "request a spare Worker")
     if (workerWord(kernel, W.Spare) !== Number(needed)) throw new Error("wrong spare request")
   }
 
   demandWorker(): void {
     const { kernel } = this
-    const { core, words } = kernel
-    if (!core) return comparisonKernel(kernel).demandWorker()
+    const core = selectedCore(kernel)
+    const { words } = kernel
     const before = Atomics.load(words, G.Demand)
     completed(core.demandWorker(), "request a Worker")
     if (Atomics.load(words, G.Demand) === before) throw new Error("no new Worker request")
   }
   setRoom(room: number): void {
     const { kernel } = this
-    const { core } = kernel
-    if (core) completed(core.setRoom(room), "set the room for Workers")
-    else comparisonKernel(kernel).room = room
+    const core = selectedCore(kernel)
+    completed(core.setRoom(room), "set the room for Workers")
     if (this.room !== room) throw new Error("wrong room for Workers")
   }
   get room(): number {
@@ -180,17 +168,15 @@ export class WorkerJobs {
   /** A job for this Worker in particular cannot wait in the general queue. */
   giveJob(slot: number, worker: number, job: JobRequest): void {
     const { kernel } = this
-    const { core } = kernel
-    if (core) completed(core.sendJob(slot, worker, job), "send the job")
-    else comparisonKernel(kernel).giveJob(slot, worker, job)
+    const core = selectedCore(kernel)
+    completed(core.sendJob(slot, worker, job), "send the job")
     if (kernel.proc(slot, P.Worker) !== worker || kernel.proc(slot, P.Job) !== job.kind)
       throw new Error(`no job for Worker ${worker}`)
   }
 
   dispatchJob(slot: number, job: JobRequest, queue: boolean): boolean {
     const { kernel } = this
-    const { core } = kernel
-    if (!core) return comparisonKernel(kernel).dispatchJob(slot, job, queue)
+    const core = selectedCore(kernel)
     const sent = core.sendJob(slot, queue ? JobFor.ANYBODY : JobFor.IDLE, job)
     if (typeof sent !== "boolean") throw new Error("the host did not answer the job request")
     if (sent && kernel.proc(slot, P.Job) !== job.kind)

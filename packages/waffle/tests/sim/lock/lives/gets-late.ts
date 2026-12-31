@@ -47,7 +47,7 @@ export class GetsLate extends LockOrders<LivesPlan> {
     const { step } = this.noted(PAGE, Seen.LOCK, this.noted(PAGE, N.GIVES_UP)!.step)!
     return this.accessesOf(PAGE, step - 1)[0]!
   }
-  /** The core in Rust also has the lock before, for a change that is refused. */
+  /** The core also has the lock before, for a change that is refused. */
   private lastTake(): Access {
     const enters = this.notes.findLast(
       ({ actor, kind }) => actor === HOLDER && kind === (N.ENTER as number),

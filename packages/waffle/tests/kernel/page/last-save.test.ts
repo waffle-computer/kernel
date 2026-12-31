@@ -7,7 +7,6 @@ import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { DISK_OWNER, G, HOME } from "../../../kernel/tables/layout.ts"
 import { isLetGo } from "../../../store/disk/disk-hold.ts"
 import { hasUnsaved } from "../../../store/disk/unsaved.ts"
-import { isInRust } from "../core/files.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile } from "../scene.ts"
 import { BROKEN, noteBroken, uncaughtIn } from "./broken-note.ts"
@@ -79,7 +78,7 @@ function disk(): Worker {
   return worker as unknown as Worker
 }
 /** A system with a changed file. From now on the time stands still. */
-async function boot(options: SystemOptions = {}): Promise<void> {
+async function boot(options: Partial<SystemOptions> = {}): Promise<void> {
   system = await System.boot({
     ...chosenCore,
     name: NAME,
@@ -290,19 +289,15 @@ test("a Worker that ends gives the lock to another one that ends: nothing is sav
   expect(blocks()).toBe(before)
 })
 
-// In TypeScript no table is found broken.
-test.skipIf(!isInRust())(
-  "a broken table that is found while the page waits for a stuck Worker ends the wait, and nothing is saved",
-  async () => {
-    await boot()
-    getsStuck(SECOND)
-    const [stopping] = await stopUntilEnded(false)
-    const said = stopping!.catch(String)
-    noteBroken(system.kernel)
-    expect(await Promise.race([said, Bun.sleep(HANG_MS)])).toContain(BROKEN)
-    expectUntouched()
-  },
-)
+test("a broken table that is found while the page waits for a stuck Worker ends the wait, and nothing is saved", async () => {
+  await boot()
+  getsStuck(SECOND)
+  const [stopping] = await stopUntilEnded(false)
+  const said = stopping!.catch(String)
+  noteBroken(system.kernel)
+  expect(await Promise.race([said, Bun.sleep(HANG_MS)])).toContain(BROKEN)
+  expectUntouched()
+})
 
 test("a Worker that has not begun yet when the page ends it beside a stuck one may not begin any more", async () => {
   await boot({ warm: 1 })

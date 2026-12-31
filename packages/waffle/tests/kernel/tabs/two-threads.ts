@@ -20,12 +20,15 @@ export function newVolume(): Tables {
   const at = kernelLayout(SIZES)
   return { ...newTables(at, AREAS), at }
 }
+/** The words of the tables, which the core of this thread uses from now on. */
+export function memoryOf(volume: Tables): SharedArrayBuffer {
+  const memory = volume.tables.buffer as unknown as SharedArrayBuffer
+  memories.set(memory, volume)
+  return memory
+}
 /** The programs of a Worker in the thread that asks. It has chosen its core. `step` runs around every change that they make. */
 export function programsOf(volume: Tables, worker: number, step?: () => void): Programs {
-  const { tables, at } = volume
-  const memory = tables.buffer as unknown as SharedArrayBuffer
-  memories.set(memory, volume)
-  return new Programs(newWorker(memory, at, worker, [], step), undefined, worker)
+  return new Programs(newWorker(memoryOf(volume), volume.at, worker, [], step))
 }
 
 export function openNew(store: Programs, path: string): number {

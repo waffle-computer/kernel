@@ -113,12 +113,7 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
         Behind::Epoll => epoll::close(me, row.epoll().get()),
         Behind::Watching => notices::close(me, row.inotify().get()),
         Behind::Process => process_files::close(me, row.process().get()),
-        Behind::Pipe(_)
-        | Behind::Terminal
-        | Behind::Tty
-        | Behind::Master
-        | Behind::Socket
-        | Behind::Fifo => {}
+        Behind::Pipe(_) | Behind::Tty | Behind::Master | Behind::Socket | Behind::Fifo => {}
         // What stands for the folder in the tables goes. The host has the file itself, and its row is not free before it has heard.
         Behind::Folder => {
             release_handle(me, row.open_handle(me.quiet()));

@@ -10,9 +10,18 @@ import {
 } from "../../kernel/tables/store.ts"
 import { Flag } from "./head-values.ts"
 import { isDirty } from "../../kernel/tables/disk.ts"
-import type { PageLoader } from "../../kernel/core.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import type { Helpers } from "./helpers.ts"
+
+/** What a cold page needs: someone who can read the disk. */
+export interface PageLoader {
+  /** Bring pages of an inode into memory. 0, or -errno. */
+  load(ino: number, firstPage: number, count: number): number
+  /** Bring the names of a directory into memory, with the inodes they lead to. 0, or -errno. */
+  names(directory: number): number
+  /** Let so many pages be free, for a file of a volume in memory. 0, or -errno. Without it, only a commit makes room. */
+  room?(pages: number): number
+}
 
 /** What bringing something into memory needs of the disk. */
 export interface LoadSource {

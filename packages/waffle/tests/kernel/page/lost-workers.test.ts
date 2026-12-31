@@ -13,7 +13,6 @@ import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
-import { isInRust } from "../core/files.ts"
 import { HOME, LANES, P, ProcState } from "../../../kernel/tables/layout.ts"
 import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
@@ -53,7 +52,7 @@ async function ready(count: number): Promise<void> {
   await until(() => workers.length >= count)
   workers[count - 1]!.onmessage!(READY)
 }
-interface Start extends SystemOptions {
+interface Start extends Partial<SystemOptions> {
   /** The last Worker is the one that answers lanes. */
   readonly withLanes?: boolean
 }
@@ -115,7 +114,7 @@ test("a Worker that ends with the kernel's lock in its hand gives it back, and i
   await boot()
   const inside = workerOf(system, SECOND)
   new WorkerJobs(inside).begin()
-  const slot = createHost(inside, SECOND)
+  const slot = createHost(inside)
   new LockKeeper(system, SECOND).take()
   workers[SECOND]!.vanish()
   await until(() => !system.remotes.has(SECOND) && holderOf(system) === 0)
@@ -131,27 +130,22 @@ function findBroken(): void {
   inside.broken.found()
 }
 const ended = (): boolean[] => workers.map(({ isEnded }) => isEnded)
-// Only the core in Rust looks for that.
-const testInRust = test.skipIf(!isInRust())
-testInRust(
-  "a Worker is gone with the lock after it has found a broken table, and the page ends the system without the lock",
-  async () => {
-    const broken: string[] = []
-    await boot({ onBroken: ({ message }) => broken.push(message) })
-    findBroken()
-    await until(() => failures.length > 0)
-    expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
-    // It says that something may be unsaved.
-    expect(await system.stop()).toBe(false)
-    expect(await answered()).toBe(BROKEN)
-    expect({ broken, failures, holder: holderOf(system) }).toEqual({
-      broken: [BROKEN],
-      failures: [`Error: ${BROKEN}`],
-      holder: SECOND + 1,
-    })
-  },
-)
-testInRust("a page that can start no Worker any more hears of a broken table too", async () => {
+test("a Worker is gone with the lock after it has found a broken table, and the page ends the system without the lock", async () => {
+  const broken: string[] = []
+  await boot({ onBroken: ({ message }) => broken.push(message) })
+  findBroken()
+  await until(() => failures.length > 0)
+  expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
+  // It says that something may be unsaved.
+  expect(await system.stop()).toBe(false)
+  expect(await answered()).toBe(BROKEN)
+  expect({ broken, failures, holder: holderOf(system) }).toEqual({
+    broken: [BROKEN],
+    failures: [`Error: ${BROKEN}`],
+    holder: SECOND + 1,
+  })
+})
+test("a page that can start no Worker any more hears of a broken table too", async () => {
   const reloads: string[] = []
   await boot({ onNeedsReload: ({ message }) => reloads.push(message) })
   workers[HOME]!.vanish()
@@ -162,54 +156,45 @@ testInRust("a page that can start no Worker any more hears of a broken table too
   await until(() => failures.includes(`Error: ${BROKEN}`))
   expect(await system.stop()).toBe(false)
 })
-testInRust(
-  "a Worker that waits to be ended ends too when whoever has the lock has found a broken table",
-  async () => {
-    await boot()
-    new LockKeeper(system, SECOND).take()
-    const killing = system.kill(HOME).catch(String)
-    await Bun.sleep(QUIET_MS)
-    expect(ended()).toEqual([false, false])
+test("a Worker that waits to be ended ends too when whoever has the lock has found a broken table", async () => {
+  await boot()
+  new LockKeeper(system, SECOND).take()
+  const killing = system.kill(HOME).catch(String)
+  await Bun.sleep(QUIET_MS)
+  expect(ended()).toEqual([false, false])
+  noteBroken(system.kernel)
+  expect(await killing).toBe(`Error: ${BROKEN}`)
+  expect({ ended: ended(), failures }).toEqual({
+    ended: [true, true],
+    failures: [`Error: ${BROKEN}`],
+  })
+})
+test("it ends also when the page finds that only as it begins to end it, and whoever waits for its answer hears of the end", async () => {
+  await boot()
+  const call = answered()
+  noteBroken(system.kernel)
+  expect(await system.kill(HOME).catch(String)).toBe(`Error: ${BROKEN}`)
+  expect(await call).toBe("Worker 0 was ended")
+  expect({ ended: ended(), failures }).toEqual({
+    ended: [true, true],
+    failures: [`Error: ${BROKEN}`],
+  })
+})
+test("the page kills a program behind a lane, and only the app hears that a table is broken", async () => {
+  await boot()
+  const inside = workerOf(system, SECOND)
+  new WorkerJobs(inside).begin()
+  const pid = system.kernel.proc(createHost(inside), P.Pid)
+  const processes = new Processes(system.kernel, new AbortController().signal)
+  new LockKeeper(system, SECOND).take()
+  const uncaught = await uncaughtIn(async () => {
+    processes.kill(processes.of(pid))
     noteBroken(system.kernel)
-    expect(await killing).toBe(`Error: ${BROKEN}`)
-    expect({ ended: ended(), failures }).toEqual({
-      ended: [true, true],
-      failures: [`Error: ${BROKEN}`],
-    })
-  },
-)
-testInRust(
-  "it ends also when the page finds that only as it begins to end it, and whoever waits for its answer hears of the end",
-  async () => {
-    await boot()
-    const call = answered()
-    noteBroken(system.kernel)
-    expect(await system.kill(HOME).catch(String)).toBe(`Error: ${BROKEN}`)
-    expect(await call).toBe("Worker 0 was ended")
-    expect({ ended: ended(), failures }).toEqual({
-      ended: [true, true],
-      failures: [`Error: ${BROKEN}`],
-    })
-  },
-)
-testInRust(
-  "the page kills a program behind a lane, and only the app hears that a table is broken",
-  async () => {
-    await boot()
-    const inside = workerOf(system, SECOND)
-    new WorkerJobs(inside).begin()
-    const pid = system.kernel.proc(createHost(inside, SECOND), P.Pid)
-    const processes = new Processes(system.kernel, new AbortController().signal)
-    new LockKeeper(system, SECOND).take()
-    const uncaught = await uncaughtIn(async () => {
-      processes.kill(processes.of(pid))
-      noteBroken(system.kernel)
-      await until(() => failures.length > 0)
-    })
-    expect({ uncaught, failures }).toEqual({ uncaught: [], failures: [`Error: ${BROKEN}`] })
-  },
-)
-testInRust.each([
+    await until(() => failures.length > 0)
+  })
+  expect({ uncaught, failures }).toEqual({ uncaught: [], failures: [`Error: ${BROKEN}`] })
+})
+test.each([
   ["the first Worker", HOME, 0],
   ["the Worker that answers lanes", LANES, 2],
 ])(
@@ -244,9 +229,9 @@ test("what was kept for forks in it is free again", async () => {
   ] as const) {
     const inside = workerOf(system, number)
     new WorkerJobs(inside).begin()
-    expect(
-      memoryCalls(inside).keepMemory(createHost(inside, number), needs({ pages }), ALL_ROOM),
-    ).toBe(true)
+    expect(memoryCalls(inside).keepMemory(createHost(inside), needs({ pages }), ALL_ROOM)).toBe(
+      true,
+    )
   }
   expect(kernel.sharedHeld()).toBe(17)
   workers[SECOND]!.vanish()
@@ -379,7 +364,7 @@ test("an error in a Worker that goes on is reported", async () => {
 })
 
 /** Only the first Worker for programs, and beside it perhaps the one that answers lanes. */
-const FEWEST: SystemOptions = { warm: 1, workers: 1 }
+const FEWEST: Partial<SystemOptions> = { warm: 1, workers: 1 }
 const KINDS: readonly [string, number, Start][] = [
   ["only Worker for programs", HOME, FEWEST],
   ["Worker that answers lanes", LANES, { ...FEWEST, withLanes: true }],
@@ -512,7 +497,7 @@ test.each([
   }
 })
 const LATE = { bytes: new Uint8Array([1]), source: new Int32Array(8).fill(1) }
-const WITH_LATE: SystemOptions = { supplier: { contents: async () => LATE.bytes } }
+const WITH_LATE: Partial<SystemOptions> = { supplier: { contents: async () => LATE.bytes } }
 /** Somebody wants a file whose contents have just come. */
 async function bringLate(
   signal = new AbortController().signal,
@@ -597,7 +582,7 @@ test("a file for a replacement Worker waits for welcome and reaches it once", as
     const { source, bytes } = LATE
     expect(op).toBe("fillPending")
     expect(sent.mock.calls).toEqual([[{ id, op, args: [row, source, bytes] }]])
-    const value = await fillWaiting(world.kernel, world.files, row, source, bytes)
+    const value = await fillWaiting(world.kernel.core!, world.files, row, source, bytes)
     next.onmessage!({ data: { id, value } })
     expect(await brought).toBe(0)
     expect(beside.root.read("/late")).toEqual(bytes)
@@ -668,7 +653,7 @@ test("a shutdown ends a call still waiting for welcome without sending it", asyn
   }
 })
 
-testInRust("a call waiting for welcome hears why a broken table ended the system", async () => {
+test("a call waiting for welcome hears why a broken table ended the system", async () => {
   await boot(FEWEST)
   const losses = new Losses(HOME)
   try {

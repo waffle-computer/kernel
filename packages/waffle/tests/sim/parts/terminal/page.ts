@@ -4,15 +4,15 @@ import { type Mortal, Undertaker } from "../../../../kernel/page/burial.ts"
 import { type Screen, Screens } from "../../../../kernel/terminals/screen.ts"
 import { Typed as Keys } from "../../../../kernel/terminals/typed.ts"
 import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
-import { Kernel, KernelRows } from "../../../kernel/core.ts"
+import { KernelRows } from "../../../kernel/core.ts"
 import { P, ProcState } from "../../../../kernel/tables/layout.ts"
 import { type Look, lookInRust } from "../../rust/core.ts"
-import type { Context } from "../../threads.ts"
-import { type HasWords, PAGES_WORKER, processWord } from "../tables.ts"
+import { type Context, needed } from "../../threads.ts"
+import { type HasWords, PAGES_WORKER, processWord, pageFor } from "../tables.ts"
 import { keysOf } from "./letters.ts"
 import { actorFor, type Ended, N, numberOf, sizeOf, type TerminalPlan, workersOf } from "./plan.ts"
 import { tell } from "./programs.ts"
-import { KEYS_AT_ONCE, LEADER, modeOf, ROW, slotOf, tablesOfPage, TERMINAL } from "./tables.ts"
+import { KEYS_AT_ONCE, LEADER, modeOf, ROW, slotOf, TERMINAL } from "./tables.ts"
 
 const { G, T } = KernelRows
 /** Nobody has to see to anything for the page. */
@@ -41,8 +41,7 @@ class TellingScreens extends Screens {
 
 export class Page {
   private readonly kernel: PageOwner
-  /** With the core in Rust. */
-  private readonly look: Look | undefined
+  private readonly look: Look
   private readonly undertaker: Undertaker
   private readonly notices: Notices
   private readonly screens: Screens
@@ -58,14 +57,16 @@ export class Page {
 
   constructor(private readonly context: Context<TerminalPlan>) {
     context.beMainThread()
-    const { kernel, terminals } = tablesOfPage(context)
-    const { wasm } = context
-    if (wasm) context.note(N.IN_RUST)
+    const kernel = pageFor(context)
     this.kernel = kernel
-    this.look = wasm && lookInRust(kernel, wasm)
+    this.look = lookInRust(kernel, needed(context.wasm))
     this.undertaker = new Undertaker(kernel)
     this.notices = new Notices(kernel.words)
-    this.screens = new TellingScreens(() => context.note(N.LOOKS), terminals, this.notices)
+    this.screens = new TellingScreens(
+      () => context.note(N.LOOKS),
+      kernel.page.terminals,
+      this.notices,
+    )
     this.screen = this.screens.attach(TERMINAL, this.keys, true)
     this.shown = this.later(this.show())
     for (let number = 0; number < workersOf(context.plan); number++) this.settle(number)
@@ -188,15 +189,13 @@ export class Page {
   }
   private async notesWithLock(): Promise<number> {
     const { kernel, look } = this
-    if (kernel instanceof Kernel) return kernel.whenTaken(() => Atomics.load(kernel.words, G.Notes))
-    const [notes] = await kernel.whenFree(() => look!(G.Notes, 1))
+    const [notes] = await kernel.whenFree(() => look(G.Notes, 1))
     return notes!
   }
   /** Reads the terminal's row, which begins at `row` in these words, when nobody is in the middle of a change. */
   private async withRow(read: (tables: HasWords, row: number) => void): Promise<void> {
     const { kernel, look } = this
-    if (kernel instanceof Kernel) return void (await kernel.whenTaken(() => read(kernel, ROW)))
-    const words = await kernel.whenFree(() => look!(ROW, T.Rules))
+    const words = await kernel.whenFree(() => look(ROW, T.Rules))
     read({ words }, 0)
   }
   /** What the terminal says in the end. With the lock, or somebody may be about to change it. */

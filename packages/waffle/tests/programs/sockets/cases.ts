@@ -226,7 +226,6 @@ const cuts: readonly Case[] = [
       },
       "signals 0",
     ),
-    fails: { typescript: "a write brings a signal beside its part, and a reset is not told" },
   },
   {
     ...cut(
@@ -241,13 +240,11 @@ const cuts: readonly Case[] = [
       },
       "signals 0",
     ),
-    fails: { typescript: "a write brings a signal beside its part" },
   },
   // Only here a signal comes beside the part.
   cut("pipe", { close: BROKEN, "read, close": BROKEN }, "signals 1"),
 ]
 
-const NOT_READ = "SO_LINGER can be set, and not read"
 const alone: readonly Case[] = [
   // Nobody is there any more, and TCP has heard of a reset before that.
   {
@@ -259,7 +256,6 @@ const alone: readonly Case[] = [
     name: "tcp: a send that waits gives what went when the other end goes, and the next one the reset",
     script: "reset midway tcp",
     out: lines("tcp: a part went: 1, then ECONNRESET, EPIPE, exited with 0"),
-    fails: { typescript: "the next one gives EPIPE at once" },
   },
   {
     name: "a bound name is a socket with the mode of the umask",
@@ -281,7 +277,6 @@ const alone: readonly Case[] = [
     name: "the file of a socket can't be opened",
     script: "node not-opened",
     out: lines("to read: ENXIO, to write: ENXIO, to create or write: ENXIO"),
-    fails: { typescript: "it opens like an empty file" },
   },
   {
     name: "a folder of 300 files lists its one socket as a socket",
@@ -327,7 +322,6 @@ const alone: readonly Case[] = [
       "bind below a file: ENOTDIR, in no folder: ENOENT, in a closed one: EACCES",
       "bind twice: EINVAL",
     ),
-    fails: { typescript: "a program may connect to a socket that it may not write to" },
   },
   {
     name: "a listener goes with its name, and the old name is free",
@@ -359,13 +353,11 @@ const alone: readonly Case[] = [
       "one that is taken: EADDRINUSE",
       "and when its socket is closed: 0",
     ),
-    fails: { typescript: "getpeername gives no name for the other end of a unix socket" },
   },
   {
     name: "a path may have any bytes",
     script: "names path-bytes",
     out: lines("a path with a byte that is no text: 1, and another: 2"),
-    fails: { typescript: "bytes that are no UTF-8 all become the same one, so two names are one" },
   },
   {
     name: "a name that fills its place needs no zero at the end",
@@ -392,7 +384,6 @@ const alone: readonly Case[] = [
       "after a bind it stays so: EINVAL, an IPv4 socket has none of it: ENOPROTOOPT",
       "IPv6 reaches it: 1, IPv4 doesn't: ECONNREFUSED",
     ),
-    fails: { typescript: "IPV6_V6ONLY has no effect" },
   },
   {
     name: "a client that chose its port keeps it, also after a refusal",
@@ -402,7 +393,6 @@ const alone: readonly Case[] = [
       "connect: 0, the same port: 1, and the listener sees it: 1, taken: EADDRINUSE",
       "it hears: x, the end: 1, then the port is free: 0",
     ),
-    fails: { typescript: "another socket can take the port of a client that is connected" },
   },
   {
     name: "no program gets the port of the name server",
@@ -425,19 +415,16 @@ const alone: readonly Case[] = [
     name: "socket state after a TCP connect reaches its send deadline",
     script: "backlog pending-tcp",
     out: lines("connect: EINPROGRESS, pending: nothing, again: EALREADY", "after accept: x"),
-    fails: { typescript: "a full TCP queue leaves no pending connection" },
   },
   {
     name: "socket state after changing a duplicate and unlinking its path",
     script: "names attributes",
     out: lines("path 640, descriptor 610, times 1"),
-    fails: { typescript: "socket descriptors have no mode or times of their own" },
   },
   {
     name: "a queue for N connections takes one more",
     script: "backlog size",
     out: lines("0: 1 wait", "1: 2 wait", "2: 3 wait", "3: 4 wait"),
-    fails: { typescript: "it takes N, except for 0" },
   },
   {
     name: "a connect waits for room in a full queue",
@@ -451,7 +438,6 @@ const alone: readonly Case[] = [
     name: "a second listen with more room lets one in that waits",
     script: "backlog longer",
     out: "it waits: 1, until the queue is longer: c, exited with 0\n".repeat(3),
-    fails: { typescript: "nobody wakes those that wait" },
   },
   {
     name: "a second listen with less room lets nobody in until there is some",
@@ -579,7 +565,6 @@ const alone: readonly Case[] = [
       "the listener itself: receive ENOTCONN, send EPIPE, connect EISCONN",
       "a local one: receive EINVAL, send ENOTCONN, listen without a name: EINVAL, shutdown: 0, a wrong way: EINVAL",
     ),
-    fails: { typescript: "four of the reasons are others" },
   },
   {
     name: "a copied listener goes on until the last copy closes",
@@ -629,7 +614,6 @@ const alone: readonly Case[] = [
       "its time is over although there is none any more: 1, 1 byte",
       "one without a time goes on: 1, 2 bytes",
     ),
-    fails: { typescript: "a new SO_RCVTIMEO changes a wait that has begun" },
   },
   {
     name: "a datagram socket has no listener's calls and no peer",
@@ -658,7 +642,6 @@ const alone: readonly Case[] = [
     name: "a connect to AF_UNSPEC lets a datagram socket hear everybody again",
     script: "udp disconnected",
     out: lines("no peer any more: 0, ENOTCONN, send: EDESTADDRREQ, the same port: 1, from another"),
-    fails: { typescript: "connect doesn't know AF_UNSPEC" },
   },
   {
     name: "a refused datagram is an error of the next call, for the peer alone",
@@ -678,7 +661,6 @@ const alone: readonly Case[] = [
     name: "a datagram of IPv6 may be 20 bytes longer",
     script: "udp sizes-six",
     out: lines("IPv6: 65527 arrives, 65528 too long"),
-    fails: { typescript: "it has the limit of IPv4" },
   },
   {
     name: "a datagram without room is dropped whole",
@@ -692,7 +674,6 @@ const alone: readonly Case[] = [
       "its port is taken: EADDRINUSE, EADDRINUSE, for TCP it is free: 0",
       "from IPv4, sent by ::ffff:127.0.0.1, an answer: 7 to IPv4, from IPv6, sent by ::1",
     ),
-    fails: { typescript: "a sender with IPv4 is told as ::1" },
   },
   {
     name: "a datagram socket for IPv6 alone doesn't hear IPv4",
@@ -716,13 +697,11 @@ const alone: readonly Case[] = [
     name: "a socket refuses the address and the option of another family",
     script: "options other-family",
     out: lines("an IPv4 socket refuses an IPv6 address: 1, and a unix socket TCP_NODELAY: 1"),
-    fails: { typescript: "it takes both" },
   },
   {
     name: "an option is cut when there is little room",
     script: "options cut",
     out: lines("SO_TYPE: 1 byte, right 1, SO_DOMAIN: 1 byte, right 1"),
-    fails: { typescript: "SO_DOMAIN gives nothing then" },
   },
   {
     name: "SO_LINGER without time doesn't reset a unix socket",
@@ -732,7 +711,6 @@ const alone: readonly Case[] = [
       "closed: IN OUT HUP, read 3 abc",
       "then: IN OUT HUP, read 0, 0",
     ),
-    fails: { typescript: `${NOT_READ}, and it still resets a unix socket` },
   },
   {
     name: "a unix socket with SO_LINGER is still reset for what nobody read",
@@ -742,7 +720,6 @@ const alone: readonly Case[] = [
       "closed: IN OUT ERR HUP, read 3 abc",
       "then: IN OUT ERR HUP, read ECONNRESET, 0",
     ),
-    fails: { typescript: NOT_READ },
   },
   {
     name: "SO_LINGER without time resets a TCP connection",
@@ -752,13 +729,11 @@ const alone: readonly Case[] = [
       "closed: IN OUT ERR HUP, read 3 abc",
       "then: IN OUT ERR HUP, read ECONNRESET, 0",
     ),
-    fails: { typescript: NOT_READ },
   },
   {
     name: "SO_LINGER reads back",
     script: "options linger",
     out: lines("SO_LINGER: 1 7"),
-    fails: { typescript: NOT_READ },
   },
   {
     name: "a socket's options read back",

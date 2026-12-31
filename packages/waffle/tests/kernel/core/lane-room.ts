@@ -147,6 +147,9 @@ const WAYS: readonly Way[] = [SHORT_WAY, EMPTY_FIRST, IN_HALVES].concat(
 /** As in `crates/kernel/abi/src/lib.rs`. */
 const TO_SAVE = 1 << 31
 const NOT_HERE = BigInt(Answer.NOT_HERE) << 32n
+/** A call that may be about a folder of the computer goes back to the import before it. Any other ends with an error, of either sign. */
+const isNotMade = (answer = 0): boolean =>
+  answer === Answer.NOT_HERE || Math.abs(answer) === Errno.IO
 /** Where a list begins that has some names, and whose next step needs more than the disk can bring. */
 const [SOME_NAMES, NO_MORE] = [1001n, 1002n]
 
@@ -487,12 +490,9 @@ class Room {
           "called",
           "over",
           "broken_pipe",
-          "progress",
-          "let_go",
           "handles",
           "hands_on",
           "before_mask",
-          "go_on_from",
           "alarm_is_set",
         ].map((name) => [name, () => 0]),
       ),
@@ -868,7 +868,7 @@ class Room {
     if (right.other) this.make(call, right, right.other)
     const answer = this.make(call, right)
     this.copied = []
-    if (answer === Answer.NOT_HERE) this.errors.push(`${call} is not made in Rust`)
+    if (isNotMade(answer)) this.errors.push(`${call} is not made`)
     for (const part of SHAPES.get(call)!.parts.flatMap(withLength)) {
       if (part.kind === Kind.I32 || part.kind === Kind.I64) continue
       this.now = `${call}: argument ${part.at}`

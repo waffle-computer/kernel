@@ -1,7 +1,7 @@
 /** Requests from the page to servers in here, over ordinary connections. */
 import { HttpMethod } from "../../packages/waffle/browser/net/net-constants.ts"
 import { type PreviewRequest, type ResponseHead, ResponseParser, type ResponseSink, serializeRequest } from "../../packages/waffle/browser/net/http1.ts"
-import type { Kernel } from "../../packages/waffle/kernel/core.ts"
+import type { TableOwner } from "../../packages/waffle/kernel/core/host/table-owner.ts"
 import { NetErrno } from "../../packages/waffle/kernel/tables/sockets.ts"
 import { Network, NETWORK_BASE } from "../../packages/waffle/kernel/tables/rows.ts"
 import { listenersOf } from "../../packages/waffle/tests/kernel/audit/sockets.ts"
@@ -73,7 +73,7 @@ export async function answerOf(
 
 /** Calls `onChange` with the servers that there are, now and whenever one comes or goes. Answers how to end that. */
 export function watchServers(
-  kernel: Pick<Kernel, "words">,
+  kernel: Pick<TableOwner, "words">,
   onChange: (servers: readonly { port: number; number: number }[]) => void,
 ): () => void {
   let last = ""

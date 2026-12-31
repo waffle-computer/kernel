@@ -9,11 +9,10 @@ import { Links } from "../../../../../kernel/page/own/rooted/walk.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { LockKind, LockMode } from "../../../../../kernel/tables/file-locks.ts"
 import { OpenFlag } from "../../../../../kernel/tables/files.ts"
-import { Core } from "../../../core/builds.ts"
 import { abortable, endAll, processes, start } from "./product.ts"
 import { chooseForFile } from "../../../scene.ts"
 
-const selected = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -45,7 +44,7 @@ function lockError(work: Promise<void>) {
 test("whoever waits for a lock hears at once that nobody wants it, and the locks' process ends", async () => {
   const all = await start()
   const { filesystem, files, kernel } = all
-  expect(all.core !== undefined).toBe(selected !== Core.TYPESCRIPT)
+  expect(all.core !== undefined).toBe(true)
   await filesystem.writeFile("/data", "0123456789")
   const before = processes(all)
   const session = new Session(files)

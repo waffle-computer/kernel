@@ -2,14 +2,13 @@
 //! stage and the program. A long call has several steps. How far it has come is on the program's own stack, which the engine
 //! puts aside with everything else while the program waits.
 //!
-//! What a call has moved stays so. So when a step fails, a call that has moved something ends with that. When a step is not for
-//! this module, the import that was there before goes on behind what is moved already.
+//! What a call has moved stays so. So when a step fails, a call that has moved something ends with that.
 use crate::messages;
 use crate::program::{Lent, Pieces, Shown, Span};
 use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, begins_anew, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries, let_go_of_files};
-use crate::{Here, again, errno_of, host, once_free, once_free_long};
+use crate::{Here, again, errno_of, host, once_free, once_free_long, or_no_answer};
 use abi::layout::{Errno, answer, area, kernel as limits, moved, step, wire};
 use abi::{Answer, IS_FILE, Reply, TO_SAVE};
 
@@ -48,7 +47,7 @@ mod kernel {
         pub safe fn write_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
+/// For files in a folder of the computer.
 mod slow {
     // SAFETY: the program was made for these types. The host looks at every address.
     #[link(wasm_import_module = "slow")]
@@ -92,7 +91,8 @@ pub fn tries_to_read(pieces: &Pieces, total: u32) -> Tries {
         tries
     }
 }
-/// How a call ended, and how many bytes it has moved by then. Without an end the import that was there before goes on with it.
+/// How a call ended, and how many bytes it has moved by then. Without an end this way can't make it: the file is in a folder of the
+/// computer, or a long write is to something that is no file.
 pub struct Moved {
     pub bytes: u32,
     pub end: Here<()>,
@@ -115,38 +115,21 @@ impl Moved {
     pub fn is_broken(&self) -> bool {
         matches!(self.end, Some(Err(failure)) if failure.is(Errno::EPIPE))
     }
-    /// What a call has moved is its answer, also when the rest is not for here. Whoever has taken a place in a file has moved
-    /// something. Should there be nothing after all, the program must not take that for the end of the file.
-    #[inline(always)]
-    fn over_with_a_part(self) -> Moved {
-        let otherwise = if self.bytes > 0 {
-            Ok(())
-        } else {
-            Err(Errno::EIO.into())
-        };
-        Moved {
-            end: Some(self.end.unwrap_or(otherwise)),
-            ..self
-        }
-    }
 }
-/// Tells the program what came of its call. When that isn't over, the import that was there before goes on behind what is moved
-/// already.
+/// Tells the program what came of its call. A call on a file in a folder of the computer has not begun here, and the host makes it.
 #[inline(always)]
-fn settle(
-    call: Call,
-    fd: i32,
-    out: Span,
-    mut tries: Tries,
-    moved: Moved,
-    make: impl FnOnce() -> i32,
-) -> Done {
+fn settle(call: Call, out: Span, tries: Tries, moved: Moved, make: impl FnOnce() -> i32) -> Done {
+    if !moved.has_begun() {
+        drop(tries);
+        return elsewhere(call, 0, 0, make);
+    }
+    over(call, out, tries, moved)
+}
+/// The same for a call that has begun. What it has moved is its answer.
+#[inline(always)]
+fn over(call: Call, out: Span, mut tries: Tries, moved: Moved) -> Done {
     let bytes = moved.bytes;
     tries.spend(bytes);
-    let Some(end) = moved.end else {
-        tries.hand_over(bytes, fd);
-        return elsewhere(call, 0, 0, make);
-    };
     // The handlers that `finish` runs make calls of their own.
     drop(tries);
     let errno = if moved.has_to_save {
@@ -157,14 +140,15 @@ fn settle(
     } else if bytes > 0 {
         wire::SUCCESS
     } else {
-        errno_of(end)
+        // Nothing came of it, and the program must not take that for the end of the file.
+        errno_of(or_no_answer(moved.end))
     };
     if errno == wire::SUCCESS {
         out.put_word::<0>(bytes);
     }
     finish(call, 0, errno)
 }
-/// What is left of a write when the try before this one has written everything, as [`settle`] has handed it on.
+/// What is left of a write when the try before this one has written everything, as [`over`] has handed it on.
 #[inline(never)]
 fn save_only(call: Call, out: u32, done: u32) -> Done {
     let Some(out) = Span::of(out, size_of::<u32>() as u32) else {
@@ -250,11 +234,10 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         return read_datagram(fd, pieces, count, out);
     }
     let Some(taken) = taken else {
-        return settle(Call::Read, fd, out_there, tries, moved, make);
+        return settle(Call::Read, out_there, tries, moved, make);
     };
-    settle_taken(Call::Read, fd, out_there, tries, moved, taken, |at| {
-        slow::fd_pread(fd, pieces, count, at, out)
-    })
+    taken.end(fd, moved.bytes, tries.how());
+    over(Call::Read, out_there, tries, moved)
 }
 /// A socket for datagrams says at the first try that it is one. All of this is apart, because every other read would pay for it.
 /// Each time a handler replaces the socket during the wait, [`fd_read`] runs once more inside this, on the program's own stack.
@@ -269,36 +252,12 @@ fn read_datagram(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         // A handler put something else in the place of the socket before a datagram came.
         return fd_read(fd, pieces, count, out);
     };
-    let tries = tries_for(total > READ_AT_ONCE);
-    settle(Call::Read, fd, out_there, tries, moved, || {
-        slow::fd_read(fd, pieces, count, out)
-    })
-}
-/// As [`settle`]. The import that goes on is told where.
-#[inline(always)]
-fn settle_taken(
-    call: Call,
-    fd: i32,
-    out: Span,
-    tries: Tries,
-    moved: Moved,
-    taken: Taken,
-    make: impl FnOnce(i64) -> i32,
-) -> Done {
-    // JavaScript makes a call of a lane only when this module is through with it, and then nobody would put the position right.
-    let moved = if cfg!(feature = "lane") {
-        moved.over_with_a_part()
-    } else {
-        moved
-    };
-    if moved.end.is_some() {
-        taken.end(fd, moved.bytes, tries.how());
-    }
-    settle(call, fd, out, tries, moved, || {
-        let errno = make(taken.at as i64);
-        taken.end(fd, out.word::<0>(), 0);
-        errno
-    })
+    over(
+        Call::Read,
+        out_there,
+        tries_for(total > READ_AT_ONCE),
+        moved,
+    )
 }
 /// A read that has nothing to move. It gets the numbers of the program, because a closure would lie on a stack in memory here.
 #[inline(never)]
@@ -310,7 +269,7 @@ fn read_nothing(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let moved = move_nothing(&mut tries, |how| {
         crate::onward::on_file(fd, kernel::read_nothing(caller(), fd, count != 1, how))
     });
-    settle(Call::Read, fd, out_there, tries, moved, || {
+    settle(Call::Read, out_there, tries, moved, || {
         slow::fd_read(fd, pieces, count, out)
     })
 }
@@ -373,7 +332,7 @@ pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out:
             )
         },
     );
-    settle(Call::ReadAt, fd, out_there, tries, moved, make)
+    settle(Call::ReadAt, out_there, tries, moved, make)
 }
 /// A file never lets anybody wait for long, so no handler cuts these short.
 #[inline(always)]
@@ -519,7 +478,7 @@ fn take_shown(fd: i32, pieces: &mut Pieces, brought: Span, came: u32, how: u32) 
     let shown = Shown::last();
     let placed = pieces.lift(shown, came);
     let finish = || kernel::finish_read(caller(), fd, shown.tail, placed, how);
-    if matches!(once_free(finish), Some(Ok(1))) {
+    if matches!(once_free(finish), Ok(1)) {
         return Some(placed);
     }
     to.clear(placed);
@@ -529,7 +488,7 @@ fn take_shown(fd: i32, pieces: &mut Pieces, brought: Span, came: u32, how: u32) 
 /// What a first step has taken that has moved `moved` bytes. Nothing when the others have no places in a file.
 #[inline(always)]
 fn taken_with(moved: u32) -> Option<Taken> {
-    let rest = once_free_long(|| kernel::rest(caller()))?.ok()?;
+    let rest = once_free_long(|| kernel::rest(caller())).ok()?;
     Some(Taken {
         at: kernel::rest_at(caller()) - moved as f64,
         bytes: moved + rest as u32,
@@ -548,26 +507,47 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         Err(errno) => return finish(Call::Write, 0, errno as i32),
     };
     let mut tries = tries_for(total > WRITE_AT_ONCE).behind(done_before);
-    let (mut moved, taken) = if total > 0 {
+    let (moved, taken) = if total > 0 {
         write_at_position(&mut tries, fd, list, total)
     } else {
         (write_nothing(&mut tries, fd, AT_POSITION, count), None)
     };
     if let Some(taken) = taken {
-        return settle_taken(Call::Write, fd, out_there, tries, moved, taken, |at| {
-            slow::fd_pwrite(fd, pieces, count, at, out)
-        });
+        taken.end(fd, moved.bytes, tries.how());
+        return over(Call::Write, out_there, tries, moved);
     }
-    // A socket for datagrams says at the first try that it is one.
     if moved.needs_datagram() {
-        moved = messages::write_one(fd, list, total);
+        drop(tries);
+        return write_datagram(fd, pieces, count, out);
     }
+    let moved = with_signal(&mut tries, moved);
+    settle(Call::Write, out_there, tries, moved, make)
+}
+/// As [`read_datagram`].
+#[cold]
+#[inline(never)]
+fn write_datagram(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
+    let (out_there, list, total) = match begin(pieces, count, out) {
+        Ok(begun) => begun,
+        Err(errno) => return finish(Call::Write, 0, errno as i32),
+    };
+    let Some(sent) = messages::write_one(fd, list, total) else {
+        // A handler put something else in the place of the socket before the datagram went.
+        return fd_write(fd, pieces, count, out);
+    };
+    let mut tries = tries_for(total > WRITE_AT_ONCE);
+    let sent = with_signal(&mut tries, sent);
+    over(Call::Write, out_there, tries, sent)
+}
+/// When nobody can read what the call writes, the program gets a signal for that first.
+#[inline(always)]
+fn with_signal(tries: &mut Tries, mut moved: Moved) -> Moved {
     if moved.is_broken() {
         // The handler makes calls of its own, and it may jump away.
         tries.let_go();
         moved.end = Some(host::broken_pipe());
     }
-    settle(Call::Write, fd, out_there, tries, moved, make)
+    moved
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_pwrite")]
 pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> Done {
@@ -587,7 +567,7 @@ pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out
     } else {
         write_nothing(&mut tries, fd, from, count)
     };
-    settle(Call::WriteAt, fd, out_there, tries, moved, make)
+    settle(Call::WriteAt, out_there, tries, moved, make)
 }
 /// All steps of a write that does not go by the position of the open file.
 #[inline(always)]
@@ -729,6 +709,8 @@ fn write_long(
         }
         tries.goes_on(done);
     };
+    // It is the same file for all steps: the first one keeps it when there are other threads, and handlers run when the call is over.
+    // So without an end nothing is written, because there was no file.
     let moved = Moved {
         bytes: done,
         end,
@@ -877,7 +859,7 @@ fn publish(fd: i32, pieces: &mut Pieces, room: u32) -> Option<u32> {
     let filled = ahead.lower(block, room);
     // The first half has kept the open file.
     let finish = || kernel::finish_write(caller(), fd, block.block, filled, step::AGAIN);
-    if matches!(once_free(finish), Some(Ok(1))) {
+    if matches!(once_free(finish), Ok(1)) {
         *pieces = ahead;
         return Some(filled);
     }

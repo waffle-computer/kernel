@@ -28,6 +28,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   revive: ["give the number of a Worker to a new one, and be lost"],
   end_disk_waits: ["say that the disk Worker is gone, and be lost"],
   disk_answered: ["the disk has answered"],
+  listen_for_change: ["the disk Worker rests while another tab has the file"],
   take_changed: ["take what has changed"],
   settle_pages: ["pages are where the disk has put them", "pages could not be written"],
   let_pages_go: [
@@ -546,7 +547,6 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   set_room: "one word of the page's own",
   allow: "one word of the page's own",
   outside_who: "words of the Worker's own",
-  outside_over: "words of the Worker's own",
   outside_open: "it only looks, and notes that in words of the Worker's own",
   outside_row: "it only looks, as `outside_open`",
   outside_cwd: "it only looks, as `outside_open`",
@@ -555,10 +555,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
-const NOT_REACHED: Readonly<Record<string, string>> = {
-  "attributes::tell_by_row":
-    "a terminal that no program can open in Rust. Only the core in TypeScript makes such a file, and the kind goes with it",
-}
+const NOT_REACHED: Readonly<Record<string, string>> = {}
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()

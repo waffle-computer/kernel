@@ -21,7 +21,7 @@ import {
   Time,
   type Stat as StoreStat,
 } from "../../../kernel/tables/files.ts"
-import type { PageLoader } from "../core.ts"
+import type { PageLoader } from "../../../store/disk/disk-loads.ts"
 import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import { WORD_BYTES } from "../../../kernel/tables/layout.ts"
 import { FileRows } from "./file-rows.ts"

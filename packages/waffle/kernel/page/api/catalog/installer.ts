@@ -66,7 +66,7 @@ export class Installer {
     this.parts = page.started.then((started) => {
       const { files, image, bring, placeCopies, packedProblem, compileAhead, openLanes } = started
       const users = new Users(started)
-      const places = new Places(files.inRust ? files.inRust.placesOf(files) : files, image)
+      const places = new Places(files.inRust.placesOf(files), image)
       const forKernel = { image, bring, placeCopies, packedProblem, compileAhead, openLanes }
       return { ...forKernel, remember: started.remember, later: page.later, places, users }
     })

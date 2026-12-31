@@ -3,13 +3,15 @@
  * stop. That one may win the lock once more after it was marked. Then whoever waits can take the lock over at any time, and the
  * one that stops has to leave it alone.
  */
-import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
+import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { Condemned } from "../../../../kernel/tables/process.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
 import { KernelRows } from "../../../kernel/core.ts"
 import { P, ProcState } from "../../../../kernel/tables/layout.ts"
 import { freeDeleted } from "../../rust/core.ts"
+import { ProgramInRust } from "../../rust/program.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { tidy } from "../../lock/tidy.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -21,16 +23,14 @@ import {
   AT,
   fileOf,
   formatTables,
+  kernelFor,
   PAGES_WORKER,
   processWord,
   rowOf,
   TABLES_BYTES,
-  tablesFor,
-  tablesForPage,
-  type PageTables,
+  pageFor,
   wordsOf,
 } from "../tables.ts"
-import { fastCallsFor } from "./calls.ts"
 import {
   COPY,
   type FastPlan,
@@ -47,7 +47,7 @@ import { check, type Process } from "./rules.ts"
 /** As in `System`. */
 const LAST_LOCK_MS = 1_000
 
-function tidied(kernel: WorkerKernel, context: Context<FastPlan>): boolean {
+function tidied(kernel: WorkerInRust, context: Context<FastPlan>): boolean {
   const { plan, note } = context
   if (plan.asks) note(N.ASKS)
   const isTidy = tidy(kernel, context)
@@ -56,7 +56,7 @@ function tidied(kernel: WorkerKernel, context: Context<FastPlan>): boolean {
 }
 /** The calls of one round, which break down somewhere. Then the program closes the copy, if there is one, and makes them again. */
 function cutRound(
-  kernel: WorkerKernel,
+  kernel: WorkerInRust,
   round: () => void,
   close: () => void,
   context: Context<FastPlan>,
@@ -82,11 +82,9 @@ function cutRound(
 }
 function work(context: Context<FastPlan>): void {
   const { me, plan, note, atRisk, wasEnded } = context
-  const tables = tablesFor(context)
-  const { kernel, files } = tables
+  const kernel = kernelFor(context)
   kernel.mutex.chaos = atRisk
-  if (files) files.lock.chaos = atRisk
-  const calls = fastCallsFor(tables, rowOfWorker(me))
+  const calls = new ProgramInRust(kernel, rowOfWorker(me))
   const closeCopy = (): number => calls.close(COPY)
   const round = (): void => {
     note(N.COPIED, calls.dup(PIPE, COPY))
@@ -108,8 +106,8 @@ function work(context: Context<FastPlan>): void {
   }
 }
 /** As `System.stop` does it. The change takes the lock by itself. The Workers may still be there when the page takes it once more. */
-async function giveUp({ kernel, files }: PageTables, context: Context<FastPlan>): Promise<void> {
-  const { plan, note, terminate, wasm } = context
+async function giveUp(kernel: PageOwner, context: Context<FastPlan>): Promise<void> {
+  const { plan, note, terminate } = context
   const host = hostOf(kernel)
   const dismiss = (): true => {
     host.dismissAll()
@@ -118,16 +116,15 @@ async function giveUp({ kernel, files }: PageTables, context: Context<FastPlan>)
   }
   const isWhole = await kernel.whenFree(dismiss, LAST_LOCK_MS)
   for (let worker = 0; worker < plan.workers; worker++) terminate(worker, plan.goesOn)
-  if (isWhole) await (wasm ? freeDeleted(kernel, LAST_LOCK_MS) : files.reapLater())
+  if (isWhole) await freeDeleted(kernel, LAST_LOCK_MS)
 }
 async function endThem(context: Context<FastPlan>): Promise<void> {
   const { plan, note, terminate, gone, beMainThread, pause, atRisk } = context
   beMainThread()
-  const tables = tablesForPage(context)
-  const { kernel, files } = tables
-  kernel.mutex.chaos = files.lock.chaos = atRisk
+  const kernel = pageFor(context)
+  kernel.mutex.chaos = atRisk
   for (let step = 0; step < plan.after; step++) pause()
-  if (plan.givesUp) return giveUp(tables, context)
+  if (plan.givesUp) return giveUp(kernel, context)
   const worker = { terminate: () => terminate(VICTIM, plan.goesOn) } as unknown as Worker
   const target = { worker, number: VICTIM, gone: gone(VICTIM) }
   const { undone } = await new Undertaker(kernel).condemn(target)
@@ -149,11 +146,11 @@ export const subject: Subject<FastPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], { workers }, alone) {
     formatTables(memory!)
-    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const scene = sceneOf(PAGES_WORKER, alone)
     const host = scene.host()
     scene.pipe(host)
     for (let worker = 0; worker < workers; worker++) {
-      sceneOf(memory!, worker, alone).begin()
+      sceneOf(worker, alone).begin()
       setWorkerOf(memory!, scene.fork(host), worker)
     }
   },

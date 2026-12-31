@@ -32,7 +32,7 @@ import {
   PageState,
   PERMISSIONS,
 } from "../../../kernel/tables/store.ts"
-import { DISK_OWNER, G, NONE } from "../../../kernel/tables/layout.ts"
+import { G, NONE } from "../../../kernel/tables/layout.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { AS_ITSELF, PAGE_ITSELF } from "../../../kernel/core/page.ts"
@@ -53,14 +53,7 @@ export const MEMORY_PAGES = 64
 /** What differs is told, but not all of it. */
 const MOST_TOLD = 3
 /** How long the disk took. */
-const TIMES = [
-  Head.LOCK_US,
-  Head.WRITE_US,
-  Head.FLUSH_US,
-  Head.LOCK_MAX_US,
-  Head.FLUSH_MAX_US,
-  Head.CHECKPOINT_US,
-] as const
+const TIMES = [Head.WRITE_US, Head.FLUSH_US, Head.FLUSH_MAX_US, Head.CHECKPOINT_US] as const
 
 /** The tables of whichever Worker looks at the live volume. */
 type LiveTables = ConstructorParameters<typeof FileRows>[0]
@@ -297,9 +290,7 @@ export function foundIn(file: MemoryFile, live: World): string[] {
   const at = kernelLayout(ANEW)
   const memory = tablesFor(at, live.kernel.memory)
   const side = diskSide(memory, at)
-  const disk = side.wakes(
-    openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, side.make),
-  )
+  const disk = side.wakes(openVolume(memory, at, file, undefined, undefined, side.make))
   const saved = new SavedFiles(new OwnPage(newWorker(memory, at, WORKER, [])), disk, live)
   saved.look("/")
   return saved.lines
@@ -417,10 +408,9 @@ class Disk implements Neighbour {
     } = diskWorker(memory, at)
     this.letPageGo = letGo
     this.namesGo = namesGo
-    this.disk = openVolume(memory, at, DISK_OWNER + 1, file, MEMORY_PAGES, undefined, make)
+    this.disk = openVolume(memory, at, file, MEMORY_PAGES, undefined, make)
     kernel.onWake = (slot) => void side.woken.add(slot)
     this.disk.onAnswered = answered
-    this.disk.lock.onDropped = kernel.mutex.onDropped
   }
   readonly serve = (): void => {
     this.bringing(() => this.disk.serveLoads())

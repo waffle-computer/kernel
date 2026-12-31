@@ -1,9 +1,7 @@
-/** What the programs at a pipe ask the kernel for, whichever core it has. */
-import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
-import { Kernel } from "../../../kernel/core.ts"
+/** What the programs at a pipe ask the kernel for. */
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
-import { untilAnswered } from "../tables.ts"
 
 export const [READ_FD, WRITE_FD] = [0, 1] as const
 /** The only one. */
@@ -21,33 +19,14 @@ export interface PipeCalls {
 /** What came, or a number: 0 at the end, `WOULD_BLOCK`, or an errno below 0. */
 type PageRead = (most: number) => Uint8Array | number
 export function pageReadFor(kernel: PageOwner, slot: number): PageRead {
-  if (!(kernel instanceof Kernel)) {
-    const pipes = kernel.page.pipesOf(slot)
-    return (most) => pipes.read(READ_FD, most)!
-  }
-  return (most) =>
-    kernel.update(() => {
-      const bytes = new Uint8Array(Math.min(most, kernel.held(PIPE)))
-      const count = kernel.fromPipe(slot, PIPE, false, bytes)
-      return count > 0 ? bytes : count
-    })
+  const pipes = kernel.page.pipesOf(slot)
+  return (most) => pipes.read(READ_FD, most)!
 }
-/** `isTrying` when the end of the pipe is one that nobody waits for. The core in Rust finds that out by itself. */
-export function pipeCallsFor(kernel: WorkerKernel, slot: number, isTrying: boolean): PipeCalls {
-  if (!(kernel instanceof Kernel)) {
-    const program = new ProgramInRust(kernel, slot)
-    return {
-      read: (into) => program.read(READ_FD, into),
-      write: (bytes, sent) => program.write(WRITE_FD, bytes, sent),
-      endWrite: () => program.endWrite(),
-    }
-  }
+export function pipeCallsFor(kernel: WorkerInRust, slot: number): PipeCalls {
+  const program = new ProgramInRust(kernel, slot)
   return {
-    read: (into) => untilAnswered(kernel, slot, () => kernel.readPipe(slot, PIPE, isTrying, into)),
-    write: (bytes, sent) =>
-      untilAnswered(kernel, slot, () =>
-        kernel.writePipe(slot, PIPE, isTrying, bytes.subarray(sent)),
-      ),
-    endWrite() {},
+    read: (into) => program.read(READ_FD, into),
+    write: (bytes, sent) => program.write(WRITE_FD, bytes, sent),
+    endWrite: () => program.endWrite(),
   }
 }

@@ -10,8 +10,7 @@ import { tellClock } from "../../../kernel/worker/page-clock.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootImage, pageFor } from "../check.ts"
-import type { Files } from "../core.ts"
-import { buildOf, Core, coreNamed } from "../core/builds.ts"
+import { buildOf, coreNamed } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import type { FromLane, ToLane } from "./lane-worker.ts"
 import type { OwnCore } from "./own-core.ts"
@@ -48,7 +47,7 @@ export const ADAPTER: NumberedAdapter = {
   url: "/adapter.js",
   connects: false,
 }
-export interface LanesOptions extends OwnCore {
+export interface LanesOptions extends Partial<OwnCore> {
   /** A program that this Worker is given before it exists. */
   readonly early?: string
   /** What is done meanwhile. */
@@ -59,8 +58,6 @@ export interface LanesOptions extends OwnCore {
   readonly spins?: number | undefined
   /** This Worker never gets a byte of a program's file. */
   readonly isStuck?: boolean
-  /** Those of the page. */
-  readonly Files?: typeof Files
   /** Lets the test hold a turn of this Worker, see `Hold`. */
   readonly hold?: Int32Array
 }
@@ -77,12 +74,9 @@ export const givesWorkers = (workers: Worker[]): Plan => ({
   },
 })
 
-/** Undefined for TypeScript, which needs nothing. */
-async function moduleForLanes(): Promise<WebAssembly.Module | undefined> {
+async function moduleForLanes(): Promise<WebAssembly.Module> {
   const core = coreNamed(process.env.LAB_CORE)
-  return core === Core.TYPESCRIPT
-    ? undefined
-    : compileForLanes(modulesFrom(buildOf(core, coreFile)))
+  return compileForLanes(modulesFrom(buildOf(core, coreFile)))
 }
 /** The page has a message for the Worker that answers, which reads it once its wake word has moved and its bell has rung. */
 function wakeLanes({ page }: ReturnType<typeof pageFor>, bell: Int32Array): void {
@@ -141,7 +135,7 @@ export async function openLanes(
   // Worker 0 gives it away, and that rings.
   while (early !== undefined && Atomics.load(bell.words, Bell.Rings) === 0) await Bun.sleep(1)
   await between?.(host)
-  const inRust = { core: host.core?.modules, module: await moduleForLanes() }
+  const inRust = { core: host.core.modules, module: await moduleForLanes() }
   worker.postMessage({
     ...inRust,
     memory,

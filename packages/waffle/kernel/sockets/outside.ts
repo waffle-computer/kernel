@@ -8,7 +8,7 @@ import {
   type NetOutboundStream,
   type NetworkEgress,
 } from "../../browser/net/outbound.ts"
-import { Kernel, unlessTold } from "../core.ts"
+import { unlessTold } from "../core.ts"
 import { Ready } from "../tables/process.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE, WOULD_BLOCK } from "../tables/layout.ts"
 import type { Settled, UnderLock } from "../tables/lock.ts"
@@ -23,13 +23,7 @@ import type { SocketLook } from "../core/host-calls.ts"
 import { type SocketRows, socketRows } from "./listening.ts"
 import { Lookout } from "../events/lookout.ts"
 import { letGo, MOST_STALL_MS, opened, relay } from "./far-side.ts"
-import { SocketsInTypeScript } from "./in-typescript.ts"
 import { type Arrived, type Here, MOST_NEWS, type PageSockets, type Server } from "./tables.ts"
-
-function comparison(kernel: PageOwner): Kernel {
-  if (kernel instanceof Kernel) return kernel
-  throw new Error("no TypeScript socket tables")
-}
 
 const CHUNK = 65536
 /** So long a listener waits after a table was full, and each time twice as long. */
@@ -169,8 +163,7 @@ export interface OutsideOptions {
   readonly patience?: Patience
   /** See `MOST_STALL_MS`. */
   readonly mostStall?: number
-  /** For a page whose system has its core in Rust. Then nothing here is made in TypeScript. */
-  readonly core?: PageInRust | undefined
+  readonly core: PageInRust
 }
 
 export class Outside {
@@ -212,15 +205,12 @@ export class Outside {
   }
   static async start(
     kernel: PageOwner,
-    { load = loadNames, patience = endless, mostStall = MOST_STALL_MS, core }: OutsideOptions = {},
+    { load = loadNames, patience = endless, mostStall = MOST_STALL_MS, core }: OutsideOptions,
   ): Promise<Outside> {
     const sockets = socketRows(kernel.words)
-    const make = core ? () => core.newProcess() : () => comparison(kernel).createHost(kernel.worker)
-    const slot = await answered(whenFree(kernel, patience, make))
+    const slot = await answered(whenFree(kernel, patience, () => core.newProcess()))
     if (slot < 0) throw new SocketError(-slot)
-    const calls = core
-      ? core.socketsOf(slot, sockets)
-      : new SocketsInTypeScript(comparison(kernel), slot, new Uint8Array(CHUNK))
+    const calls = core.socketsOf(slot, sockets)
     try {
       const news = await answered(whenFree(kernel, patience, () => calls.openNews()))
       if (news < 0) throw new SocketError(-news)
@@ -251,16 +241,12 @@ export class Outside {
 
   /** Makes a call as soon as nobody else has the lock. */
   private async call<T>(work: UnderLock<T>): Promise<T> {
-    const { calls, kernel, patience } = this
+    const { kernel, patience } = this
     const whole = (): { readonly answer: Settled<T> } => {
       if (this.isStopped) throw new SocketError(Errno.BADF)
       return { answer: work() }
     }
-    const isPointless = patience()
-    const change = calls.takesLock
-      ? kernel.whenFree(whole, undefined, isPointless)
-      : comparison(kernel).whenTaken(whole, undefined, isPointless)
-    return (await answered(change)) as T
+    return (await answered(kernel.whenFree(whole, undefined, patience()))) as T
   }
   /** The same for a connection, as long as it is open. */
   private on<T>(connection: Connection, work: Call<T>): Promise<T> {

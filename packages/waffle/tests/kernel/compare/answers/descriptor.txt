@@ -141,7 +141,7 @@ let go of the two files of a call
   wakes child 1 and Worker 2
   root: uses pipe 0 for writing → none, uses too /etc → none
   pipe 0: writers 1 → 0, waits to read child 1 → none
-  no Linux has checked this: `world.kernel.useFile`
+  no Linux has checked this: `world.words`
 
 close the end of a pipe that somebody waits for
   fd_close → 0

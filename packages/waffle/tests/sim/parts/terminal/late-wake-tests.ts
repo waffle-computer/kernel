@@ -11,7 +11,6 @@ import { NOT_TOLD, violationOf } from "./dropped-line-tests.ts"
 import { SOON } from "./idle.ts"
 import { actorFor, Asks, Mode, N, PAGE, Saw, type TerminalPlan } from "./plan.ts"
 import { TerminalProperty } from "./properties.ts"
-import { LEAST_KEYS } from "./tables.ts"
 
 const [LETTERS, FIRST_LINE_MS, NEXT_LINE_MS, SHUTS_MS] = [3, 20, 100, 300] as const
 /** Longer than a late wake may take. */
@@ -225,14 +224,9 @@ export function testLateWakes(suite: ThreadSuite<TerminalPlan>): void {
     HANG_MS,
   )
 }
-/** A read in this mode waits for so many keys, or until no other has come for a tenth of a second. */
-const TIMED: TerminalPlan = {
+const FEWER_THAN_IT_NEEDS: TerminalPlan = {
   ...PLAN,
   mode: Mode.TIMED,
-  types: [{ afterMs: FIRST_LINE_MS, letters: LEAST_KEYS, isOpen: true }],
-}
-const FEWER_THAN_IT_NEEDS: TerminalPlan = {
-  ...TIMED,
   types: [{ afterMs: FIRST_LINE_MS, letters: LETTERS, isOpen: true }],
   asks: [{ afterMs: 50, what: Asks.MODE, value: Mode.KEYS }],
 }
@@ -255,16 +249,4 @@ async function violationWith(
 ) {
   const make = (runner: ThreadRunner<TerminalPlan>) => new Undisturbed(runner, suite, plan).order()
   return (await violationOf(suite, mutant, make)).violation
-}
-/** Only for a core that leaves keys in the terminal until there are enough. The other one hands each to its call at once. */
-export function testEnoughKeys(suite: ThreadSuite<TerminalPlan>): void {
-  test(
-    `${suite.name}: a read that waits for five keys does not wait on when they are there`,
-    async () => {
-      expect(await violationWith(suite, undefined, TIMED)).toBeUndefined()
-      const wrong = await violationWith(suite, "read-waits-although-there-are-enough-keys", TIMED)
-      expect(wrong).toMatchObject(TOO_LATE)
-    },
-    HANG_MS,
-  )
 }

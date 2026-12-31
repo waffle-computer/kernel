@@ -24,14 +24,11 @@ const cases: readonly Case[] = [
     name: "the close-on-exec flag of a number that always has a file is there for every call",
     script: "swaps close-on-exec",
     out: lines("F_SETFD: wrong 0", "F_GETFD: wrong 0"),
-    onlyInRust:
-      "in TypeScript `F_SETFD` and `F_GETFD` look without the lock, and in some runs they find the number empty while `dup2` changes it",
   },
   {
     name: "the name in `/dev/fd` of a number that always has a file always leads to one",
     script: "swaps names",
     out: lines("open: wrong 0", "stat: wrong 0", "readlink: wrong 0"),
-    fails: { typescript: "the name is gone for a moment while `dup2` changes the number" },
   },
   {
     name: "what is made in a folder that changes is made once",
@@ -128,7 +125,6 @@ const cases: readonly Case[] = [
       "the link: ok",
       "it leads to target",
     ),
-    fails: { typescript: "a link that was opened path-only can not be read" },
   },
   {
     name: "a handler closes and copies descriptors while its thread does the same",

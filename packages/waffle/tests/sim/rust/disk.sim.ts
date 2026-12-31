@@ -6,7 +6,7 @@ import { runDefect, runInput, turnsOf } from "../disk/trace.ts"
 import { prepareSubject, Verdict } from "../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
 import { diskFaults, diskFaultsInCalls, LOCKED_STAT, pageFaults } from "./disk-faults.ts"
-import { defectsInRust, diskInRust, isForRust } from "./disk-suites.ts"
+import { defectsInRust, diskInRust } from "./disk-suites.ts"
 
 const SEEDS = 100
 
@@ -20,7 +20,7 @@ test.each(caseNames)(
     expect(report.verdict).toBe(Verdict.PASSED)
     // A stop or a fault that no longer comes would leave a case that tries nothing.
     expect(turnsOf(report).filter(({ missed }) => missed > 0)).toEqual([])
-    expectInterruption(name, report, true)
+    expectInterruption(name, report)
     const known = heard[name]
     if (known) expect(heardIn(report)).toEqual(known)
   },
@@ -31,17 +31,10 @@ test(
   "a program that waits for room hears that the disk is full",
   async () => {
     const report = await runInput(code, cases["contents-wait-for-room-on-a-full-disk"])
-    expect(answersIn(report)).toEqual(answersOnFullDisk.RUST)
+    expect(answersIn(report)).toEqual(answersOnFullDisk)
   },
   HANG_MS,
 )
-
-test("every fault in the core in TypeScript has one of its name with the core in Rust", () => {
-  const inTypescript = mutants.filter((fault) => !isForRust(fault)).map(({ name }) => name)
-  const inRust = new Set(diskFaults.concat(pageFaults).map(({ name }) => name))
-  expect(inTypescript.length).toBeGreaterThan(0)
-  expect(inTypescript.filter((name) => !inRust.has(name))).toEqual([])
-})
 
 testSeeds(diskInRust, SEEDS)
 /** The first seeds show these. */

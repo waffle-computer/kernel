@@ -11,7 +11,7 @@ import { DIRECT_PAGES, Head, LoadField } from "../../../kernel/tables/store.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { stopClock } from "../world.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { coreNamed } from "./builds.ts"
 import {
   type Crowded,
   crowded,
@@ -357,8 +357,6 @@ const cases: Cases = {
   },
 }
 
-const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
-await chooseCore(chosen, coreFile)
-// The core in TypeScript keeps no page for a reader, and runs its handlers during such a wait.
-await runCases(cases, () => chosen === Core.TYPESCRIPT)
+await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
+await runCases(cases, () => false)

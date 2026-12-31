@@ -5,7 +5,7 @@ import { expect } from "bun:test"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Ended, Program } from "../../kernel/compare/program.ts"
 import { programTask } from "../../kernel/processes.ts"
-import { Access, DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { Access } from "../../../kernel/tables/layout.ts"
 import { begin, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { diskSide } from "../../kernel/disk-side.ts"
@@ -48,7 +48,7 @@ export function reopens({ pages, inodes }: Sizes): (volume: Volume) => Mounted {
     begin(memory)
     new Uint8Array(guest.buffer).fill(0)
     const { make } = diskSide(memory, at)
-    const disk = showVolume(memory, at, DISK_OWNER + 1, volume, undefined, make)
+    const disk = showVolume(memory, at, volume, undefined, make)
     const world = newWorkerWith(guest, memory, at, WORKER, [])
     return { store: new Programs(world, disk), disk }
   }

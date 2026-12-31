@@ -348,6 +348,4 @@ const cases: Cases = {
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-// The core in TypeScript keeps no page for a reader.
-const hasNoSteps = (name: string): boolean => chosen === Core.RUST && name === LOST
-await runCases(cases, (name) => chosen === Core.TYPESCRIPT || hasNoSteps(name))
+await runCases(cases, (name) => chosen === Core.RUST && name === LOST)

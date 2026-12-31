@@ -2,8 +2,7 @@
  * The end of a process takes several changes, and whoever makes them can be cut off between two, as by a full stack. When its first
  * thread has left and nobody has begun the other one, that is whoever sends the signal, or the page that buries a Worker. No thread is
  * left to go on with the end then. Here such calls are cut off at every step. In a process of its own:
- * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/half-ended.ts [CASE...]`. The core in TypeScript keeps the fault, see
- * `HALF_IN_TYPESCRIPT`.
+ * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/half-ended.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall, repair } from "../../../../../lab/combined/core/stops.ts"
@@ -21,9 +20,9 @@ import { copyInto, copyOf, restore, type Tables, tablesOf } from "../compared-ta
 import { endProcess, setProcessWord } from "../processes.ts"
 import { processRow } from "../audit/processes.ts"
 import { broken, GONE, newWorker, OTHER, stopClock, WORKER, type World } from "../world.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Findings, hasToFail, runCases } from "./findings.ts"
+import { type Case, type Findings, runCases } from "./findings.ts"
 import {
   close,
   closeAtExec,
@@ -419,21 +418,6 @@ for (const [name, prepare] of Object.entries(BURIED))
     (f, when, scene) => isGone(f, when, scene, Signal.KILL),
   )
 
-/** What stays half ended with the core in TypeScript, so these cases have to fail there. */
-const HALF_IN_TYPESCRIPT: readonly string[] = [
-  "SIGKILL is cut off at any step, and a second SIGKILL and waitid end the process",
-  "SIGKILL is cut off at any step, and the parent that waits hears of the end",
-  "the last thread that leaves for the next program is cut off at any step, and that program is there",
-  "the page is cut off at any step of a burial, and the next one finds a program that goes on with another",
-  "the page is cut off at any step of a burial, and the next one ends a program",
-  "the page is cut off at any step of a burial, and the next one ends a program with a thread that has not begun",
-  "the page is cut off at any step of a burial, and the next one ends a program whose first thread has left",
-]
 stopClock()
-const chosen = coreNamed(process.env.LAB_CORE)
-await chooseCore(chosen, coreFile)
-const inTypescript = chosen === Core.TYPESCRIPT
-if (inTypescript) for (const name of HALF_IN_TYPESCRIPT) cases[name] = hasToFail(cases[name]!)
-// A script has no terminals in TypeScript, and what that does after a call that was cut off has no steps.
-const isOnlyInRust = (name: string): boolean => /terminal|repair/.test(name)
-await runCases(cases, (name) => inTypescript && isOnlyInRust(name))
+await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
+await runCases(cases, () => false)

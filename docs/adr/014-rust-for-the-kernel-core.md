@@ -5,9 +5,8 @@
 Accepted on 2026-12-23. The runtime loads one core, written in Rust and
 compiled to WebAssembly. Applications do not select an implementation.
 
-The source still has the earlier core in TypeScript, which works on the same tables
-under the same lock. No page, Worker or Node entry starts with it. The suite `compare`
-makes each call on both and checks the resulting tables.
+It took the place of an earlier core in TypeScript. Both worked on the same tables while calls
+moved over, and tests made each call on both.
 
 ## Context
 
@@ -53,8 +52,8 @@ Workers, making instances and memories, suspending a program, timers, the disk a
 - **One list of numbers.** Offsets, states and error numbers come from TypeScript.
   `packages/waffle/tooling/kernel-tables.ts` writes them down for Rust, and `bun run check:kernel-tables` fails when the two
   differ. Both sides also carry a checksum of the list, so a module for other tables does not start.
-- **One core for applications.** `createRuntime()` always starts the Rust core. The TypeScript core is only the other side
-  of the comparison in tests, until written answers take its place.
+- **One core.** The suite `written` checks calls against recorded answers and table digests, and interrupts Workers at
+  each step to exercise recovery. The suite `on-linux` makes the calls that Linux knows on Linux and compares the answers.
 
 ### How it is built and loaded
 
@@ -73,7 +72,7 @@ The page compiles both and sends the modules to its Workers.
 Programs with a JavaScript adapter need a second file, `kernel-lanes.wasm`. A page loads it with the first such program. It is a
 separate build of `bridge`. One Worker answers the calls of all these programs, and it can't use their shared buffers as a
 WebAssembly memory. So this build works in 128 KiB behind the tables, where JavaScript copies what a call names. Every page
-with the Rust core has these 128 KiB from its start, because its Workers already have the memory when such a program comes.
+has these 128 KiB from its start, because its Workers already have the memory when such a program comes.
 
 ### What a consumer's install never has
 

@@ -25,7 +25,6 @@ import {
 } from "../world.ts"
 
 const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 const checked = chosen === Core.CHECKED || chosen === Core.LOADS
 
 function stat(world: World, path: string): number {
@@ -53,7 +52,7 @@ test("a second seat keeps its own guest and jobs on the same tables", () => {
   expect(other.seat).not.toBe(world.seat)
   expect(other.kernel.memory).toBe(kernel.memory)
   expect(other.tasks).toBe(tasks)
-  expect(other.kernel instanceof WorkerInRust).toBe(chosen !== Core.TYPESCRIPT)
+  expect(other.kernel instanceof WorkerInRust).toBe(true)
   other.jobs.setLoad(3)
   expect(world.words[WORKER_BASE + OTHER * W.WORDS + W.Load]).toBe(3)
   expect(world.words[WORKER_BASE + kernel.worker * W.WORDS + W.Load]).toBe(0)
@@ -123,35 +122,29 @@ function checkBuild(world: World, isChecked: boolean): void {
   }
 }
 
-inRust(
-  "later Workers and the disk use their own world's build after another selection",
-  async () => {
-    const world = makeWorld()
-    const other = checked || !CORE_MODULES ? Core.RUST : Core.CHECKED
-    const select = await prepareCore(other, coreFile)
-    try {
-      select()
-      const second = makeWorld()
-      checkBuild(world, checked)
-      forgetCore()
-      checkBuild(second, other === Core.CHECKED)
-      expect(() => makeWorld()).toThrow(/chooseForFile/)
-      expect(() =>
-        newWorkerWith(newProgramMemory(), new SharedArrayBuffer(0), world.at, OTHER, []),
-      ).toThrow(/chooseForFile/)
-    } finally {
-      await chooseCore(chosen, coreFile)
-    }
-  },
-)
+test("later Workers and the disk use their own world's build after another selection", async () => {
+  const world = makeWorld()
+  const other = checked || !CORE_MODULES ? Core.RUST : Core.CHECKED
+  const select = await prepareCore(other, coreFile)
+  try {
+    select()
+    const second = makeWorld()
+    checkBuild(world, checked)
+    forgetCore()
+    checkBuild(second, other === Core.CHECKED)
+    expect(() => makeWorld()).toThrow(/chooseForFile/)
+    expect(() =>
+      newWorkerWith(newProgramMemory(), new SharedArrayBuffer(0), world.at, OTHER, []),
+    ).toThrow(/chooseForFile/)
+  } finally {
+    await chooseCore(chosen, coreFile)
+  }
+})
 
-inRust("a scene rejects a missing or foreign host before opening the seat", async () => {
+test("a scene rejects a foreign host before opening the seat", async () => {
   const { binding } = makeWorld()
   const { kernel } = binding
   const foreign = makeWorld().binding
-  await expect(besideHost({ kernel, core: undefined })).rejects.toThrow(
-    "another build owns these tables",
-  )
   await expect(besideHost({ kernel, core: foreign.core })).rejects.toThrow(
     "wrong tables for the host core",
   )
@@ -161,14 +154,14 @@ inRust("a scene rejects a missing or foreign host before opening the seat", asyn
   expect(other.kernel.core instanceof CheckedCore).toBe(checked)
 })
 
-inRust("a missing host cannot replace the modules registered before the first seat", async () => {
+test("a foreign host cannot replace the modules registered before the first seat", async () => {
   const { at, kernel: owner } = makeWorld()
   const modules = await modulesFor(chosen, coreFile, at)
-  if (!modules) throw new Error("expected Rust modules")
   const memory = wordsOf(modules)
   const kernel = new WorkerInRust(memory, at, owner.worker)
-  await expect(besideHost({ kernel, core: undefined })).rejects.toThrow(
-    "another build owns these tables",
+  const foreign = makeWorld().binding
+  await expect(besideHost({ kernel, core: foreign.core })).rejects.toThrow(
+    "wrong tables for the host core",
   )
   const next = newWorkerWith(newProgramMemory(), memory, at, OTHER, [])
   expect(next.binding.core?.modules.kernel).toBe(modules.kernel)
@@ -185,20 +178,18 @@ function refusedCount({ kernel }: World): string {
   throw new Error("the missing effect was accepted")
 }
 
-inRust("a missing counter reply, an errno and success without a change all fail", () => {
+test("an errno, no change and success without a change all fail", () => {
   const world = makeWorld()
   const { kernel } = world
   const count = spyOn(kernel.core!, "countMemory")
   try {
-    count.mockReturnValueOnce(undefined)
-    expect(refusedCount(world)).toBe("the host did not count the pages")
     for (const answer of [-Errno.IO, 0, 1]) {
       count.mockReturnValueOnce(answer)
       expect(refusedCount(world)).toBe(
         `Worker ${kernel.worker} expected 1, received ${answer}, holds 0`,
       )
     }
-    expect(count).toHaveBeenCalledTimes(4)
+    expect(count).toHaveBeenCalledTimes(3)
     expect(kernel.memoryHeld()).toBe(0)
   } finally {
     count.mockRestore()
@@ -209,7 +200,7 @@ inRust("a missing counter reply, an errno and success without a change all fail"
   expect(kernel.memoryHeld()).toBe(0)
 })
 
-inRust("the selected host decides whether an idle Worker can retire", () => {
+test("the selected host decides whether an idle Worker can retire", () => {
   const { kernel, at, jobs, tasks } = makeWorld()
   const other = newWorkerWith(newProgramMemory(), kernel.memory, at, OTHER, tasks)
   other.jobs.begin()

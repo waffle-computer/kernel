@@ -1,7 +1,6 @@
 /** The page has every kind of open file that a Worker can have: it closes them for one that ends, and tells programs of changes. */
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
-import "../../../kernel/core-install.ts"
 import { PageStore } from "../../../kernel/page/own/store.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"

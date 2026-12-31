@@ -269,7 +269,7 @@ const OPENING: Cases = {
       openMaster(p)
       ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
     },
-    // Without `NOCTTY` TypeScript would make it the terminal of the session, see `core/repaired.ts`.
+    // Who gets a terminal for the session without `NOCTTY` is in `core/repaired.ts`.
     call: (p) => openPeer(p, MASTER, PtyFlag.WRONLY | PtyFlag.NOCTTY),
   },
   "open the other side in a way that there is not": {
@@ -295,7 +295,6 @@ const OPENING: Cases = {
     call: (p) => openPeer(p, 0),
   },
   "open the other side of what is no master": {
-    unlikeTypeScript: "it answers ENOTTY, as for a descriptor that is no terminal",
     prepare: terminal,
     call: (p) => openPeer(p, SLAVE),
   },
@@ -1607,13 +1606,11 @@ const ENDS: Cases = {
     isLost: true,
     prepare: (p) => ledByChild(p, leavesOne),
     call: end,
-    ends: STATUS,
   },
   "end of the last master, which ends a leader that waits for its next program": {
     isLost: true,
     prepare: (p) => ledByChild(p, waitsForNext),
     call: end,
-    ends: STATUS,
   },
   "type what ends the only one who has the other side": {
     isInPieces: true,

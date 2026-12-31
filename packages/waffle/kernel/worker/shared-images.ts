@@ -199,7 +199,7 @@ export class SharedImages {
     return suits(row, program) && row.most >= Math.max(pages, isLarge(program) ? 0 : most)
   }
   /**
-   * The memory of the process of `slot`, which is kept for it until `Kernel.useMemory`. `program` begins with `pages` there. When the
+   * The memory of the process of `slot`, which is kept for it until a program begins there. `program` begins with `pages` there. When the
    * browser or the page doesn't have the most that a large program may have, that one gets what it begins with, and can't grow.
    */
   memoryFor(program: Program, slot: number, pages: number): Given {

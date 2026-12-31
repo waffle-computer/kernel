@@ -13,26 +13,17 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
   return Object.entries(env).map(([name, value]) => `${name}=${value}`)
 }
 
-/** Behind three numbers. A limit has 64 bits, more than fit into a number. */
-const LIMITS_AT = 3 * Float64Array.BYTES_PER_ELEMENT
-/** What a process has in its Worker beside its memory: how its thread began, its limits, and before them how many bytes that is. */
-export function packState({ entry, limits }: Task): Uint8Array {
-  const rows = Array.from(limits, ([which, [soft, hard]]) => [BigInt(which), soft, hard]).flat()
-  const bytes = new Uint8Array(LIMITS_AT + rows.length * BigUint64Array.BYTES_PER_ELEMENT)
-  new Float64Array(bytes.buffer).set([bytes.length, entry?.number ?? 0, entry?.argument ?? 0])
-  new BigUint64Array(bytes.buffer, LIMITS_AT).set(rows)
-  return bytes
+const STATE_BYTES = 2 * Float64Array.BYTES_PER_ELEMENT
+/** What a process has in its Worker beside its memory: how its thread began. The number is 0 for its first thread. */
+export function packState({ entry }: Task): Uint8Array {
+  return new Uint8Array(new Float64Array([entry?.number ?? 0, entry?.argument ?? 0]).buffer)
 }
 /** Gives it to the process here, and answers the bytes after it. */
 export function unpackState(data: Uint8Array, p: Task): Uint8Array {
-  const length = new Float64Array(data.slice(0, Float64Array.BYTES_PER_ELEMENT).buffer)[0]!
-  const { buffer } = data.slice(0, length)
-  const [, number, argument] = new Float64Array(buffer) as unknown as [number, number, number]
+  const { buffer } = data.slice(0, STATE_BYTES)
+  const [number, argument] = new Float64Array(buffer) as unknown as [number, number]
   if (number > 0) p.entry = { number, argument }
-  const rows = new BigUint64Array(buffer, LIMITS_AT)
-  for (let at = 0; at < rows.length; at += 3)
-    p.limits.set(Number(rows[at]!), [rows[at + 1]!, rows[at + 2]!])
-  return data.subarray(length)
+  return data.subarray(STATE_BYTES)
 }
 /**
  * Argument and environment strings for another Worker: two counts, two lengths, then the bytes. Behind them is the path that the

@@ -38,7 +38,7 @@ export function hasUnsaved(store: StoreWords): boolean {
     // Another one in front can be the directory of a file that has just lost its name.
     const isSameList = Atomics.load(w, Head.DIRTY_INODES) === first
     // A save that was refused still says that it goes on when the mount is over.
-    if (isOnItsWay(w) || isCommitInDoubt(w)) return true
+    if (isSaveOpen(w)) return true
     if (isSameList && Atomics.load(w, Head.COMMITS) === saves) return false
   }
 }
@@ -58,6 +58,8 @@ const isOnItsWay = (w: Int32Array): boolean => Atomics.load(w, Head.COMMITTING) 
 /** Asked after `isOnItsWay`: a save whose flush fails says this before it says that it is over. */
 const isCommitInDoubt = (w: Int32Array): boolean =>
   Atomics.load(w, Head.FAILED) === (Failed.IN_DOUBT as number)
+/** The disk may not have what a save has taken out of the list. Only the disk Worker changes the answer. */
+export const isSaveOpen = (w: Int32Array): boolean => isOnItsWay(w) || isCommitInDoubt(w)
 
 /** Nothing is unsaved, and the disk has refused nothing. A name that the last save could not write is in no list any more. */
 export const isAllKept = (store: StoreWords): boolean =>

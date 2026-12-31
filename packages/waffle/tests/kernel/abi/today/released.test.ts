@@ -1,5 +1,4 @@
 /** The jobs of released commands, through the host bindings used before a lane installs its bridge. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { parkPlacement } from "../../../../kernel/abi/placement.ts"
 import {
@@ -13,12 +12,11 @@ import {
 } from "../../../../kernel/abi/wire.ts"
 import { makeGuestImports } from "../../../../kernel/calls/imports.ts"
 import { exited, FD_CLOEXEC, P } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { endProcess, forkProcess } from "../../processes.ts"
 import { chooseForFile } from "../../scene.ts"
 import { makeWorld } from "../../world.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 const PROC = "runtime_proc"
 const OUT = 128
 const PATH = 256
@@ -129,6 +127,6 @@ test("the executable lookup uses the supplied directory and the caller's rights 
   root.put("/open/private", new Uint8Array(0), 0o700)
   expect(access()).toBe(0)
   seat.proc = tasks[1]!
-  expect(access()).toBe(core === Core.TYPESCRIPT ? 0 : -EACCES)
+  expect(access()).toBe(-EACCES)
   expect(call("exec_access", -1, name.length, DIR, 5)).toBe(-EFAULT)
 })

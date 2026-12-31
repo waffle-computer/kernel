@@ -20,7 +20,7 @@ import { Socket } from "../../../kernel/tables/rows.ts"
 import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Errno, F, P, Signal } from "../../../kernel/tables/layout.ts"
 import { answering, AT_CWD, newWorker, OTHER, USERS } from "../world.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, isInRust as isFileCallInRust, runCases } from "./findings.ts"
@@ -213,9 +213,7 @@ const cases: Readonly<Record<string, Case>> = {
     const link = "/open/alias"
     talker.listener(unix(socket))
     symlink(h, socket, link)
-    // TypeScript opens the socket as a regular file. Linux refuses it.
-    f.equal("ordinary open", program.open(socket), isInTypeScript ? 0 : ENXIO)
-    if (isInTypeScript) program.close(program.opened!)
+    f.equal("ordinary open", program.open(socket), ENXIO)
     for (const [path, type] of [
       [socket, FT_SOCKET],
       [link, FT_SYMLINK],
@@ -378,7 +376,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("connect", client.connect(client.socket(), inet(PORT)), NetErrno.CONNREFUSED)
     f.isWhole(h)
   },
-  // Its path leads into /proc by then, and such a connect is for TypeScript.
+  // Its path leads into /proc by then.
   "a connect that goes on in TypeScript has the socket that it began with"(f) {
     const [h, client, server] = two(f)
     h.addProc()
@@ -727,8 +725,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("connect", talker.connect(fd, inet6(PORT)), 0)
     for (const bytes of [LITTLE, 3 * STAGE_BYTES]) {
       program.bytes.fill(ONE, BUFFER, BUFFER + bytes)
-      // In TypeScript each piece of a long write becomes a datagram.
-      const first = h.world.kernel.core === undefined ? bytes : bytes >> 1
+      const first = bytes >> 1
       program.list([BUFFER, first], [BUFFER, bytes - first])
       f.equal(`write of ${bytes}`, program.write(fd), 0)
       f.equal(`write of ${bytes}, how many`, program.moved, bytes)
@@ -1002,15 +999,6 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "another process reads between two steps of a look",
   "another process takes a datagram between two steps",
 ])
-/** In TypeScript the page has a method of its own for this, and in Rust it makes the call of a program. */
-const ONLY_IN_RUST: ReadonlySet<string> = new Set([
-  "the page has a socket at the port of the name server",
-])
 
 await chooseCore(chosen, coreFile)
-const hasSteps = chosen !== Core.TYPESCRIPT && answering.isStepped
-const isInTypeScript = chosen === Core.TYPESCRIPT
-await runCases(
-  cases,
-  (name) => (NEEDS_STEPS.has(name) && !hasSteps) || (ONLY_IN_RUST.has(name) && isInTypeScript),
-)
+await runCases(cases, (name) => NEEDS_STEPS.has(name) && !answering.isStepped)

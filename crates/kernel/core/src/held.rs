@@ -1,6 +1,6 @@
 //! The open file of a call that needs several steps. Another thread of the process may close the descriptor between two of them,
-//! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
-//! the same two words for it, and the end of a thread lets go of both.
+//! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. It has two words for
+//! that, and its end lets go of both.
 use crate::calls::{AT_CWD, Caller, begin};
 use crate::ends::drop_use;
 use crate::locks;

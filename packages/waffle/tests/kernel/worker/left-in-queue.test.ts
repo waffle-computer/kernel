@@ -4,7 +4,6 @@
  */
 // Without it the calls for named pipes would not be there, unless another test had loaded it.
 import { WorkerJobs } from "../worker-jobs.ts"
-import "../../../kernel/core-install.ts"
 import { expect } from "bun:test"
 import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
@@ -17,7 +16,6 @@ import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { BIRTH, fixtureBinding } from "../apps/own-core.ts"
 import { bootReleased, pageFor, usualCore } from "../check.ts"
-import { Files } from "../core.ts"
 import { Job, P, USER } from "../../../kernel/tables/layout.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { testReleased } from "../program-tests.ts"
@@ -83,9 +81,8 @@ class Staying extends SuspendHost {
     pageFor(this.files).page.allow(worker, BIRTH)
     const binding = fixtureBinding(
       { memory, at, number: worker, bell: undefined, birth: BIRTH },
-      this.core?.modules,
+      this.core.modules,
       usualCore,
-      () => new Files(memory, at, worker + 1),
     )
     const host = new Host(binding, this.image, { ...this.options, share: () => {}, ...more })
     host.open()

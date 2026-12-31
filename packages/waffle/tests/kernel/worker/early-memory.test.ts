@@ -9,20 +9,18 @@ import { formatFiles } from "../core.ts"
 import type { WorkerKernel as Kernel } from "../../../kernel/worker/task/binding.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { LANES } from "../../../kernel/tables/layout.ts"
-import { Core } from "../core/builds.ts"
 import { memories } from "../core/version.ts"
 import { chooseForFile } from "../scene.ts"
-import { newWorker, tablesFor } from "../world.ts"
+import { newWorker } from "../world.ts"
 import { learnMemory } from "./fork-scene.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 
 const SOME_PAGES = 10
 const MAKER = 2
 
 /** The usual tables of a test have no place for Workers with such high numbers. */
 function tablesForAll(at: KernelLayout): SharedArrayBuffer {
-  if (core === Core.TYPESCRIPT) return tablesFor(at)
   const all = newTables(at, { workers: LANES })
   const memory = all.tables.buffer as unknown as SharedArrayBuffer
   memories.set(memory, all)
@@ -35,12 +33,12 @@ test.each([0, 1, 31, 32, 63])("Worker %i takes a memory that another one has mad
   formatFiles(memory, at, Durable.NO)
   const kernelOf = (number: number): Kernel => newWorker(memory, at, number, []).kernel
   const maker = kernelOf(MAKER)
-  const home = createHost(maker, MAKER)
+  const home = createHost(maker)
   const number = giveMemory(maker, home, SOME_PAGES)
   const kernel = kernelOf(worker)
   new WorkerJobs(kernel).begin()
   learnMemory(kernel, number)
-  const slot = createHost(kernel, worker)
+  const slot = createHost(kernel)
   const kept = (): number => {
     memoryCalls(kernel).giveUpMemory(slot)
     expect(memoryCalls(kernel).keepMemory(slot, needs({ useful: 1 << number }), ALL_ROOM)).toBe(

@@ -74,7 +74,7 @@ function printedForPage(h: Hand, text: string): void {
 }
 /** Takes one piece of what was printed. The last one comes with the end of the terminal. */
 const takesRest = ({ task, world: { kernel } }: Hand): void =>
-  void takeRest(kernel, task.slot, FIRST, OUT_RING)
+  void takeRest(kernel, task.slot, FIRST)
 /** The page takes all that it can see, and then `writer` fills the whole ring. It has no reason to wait. */
 function hasAllRoom(h: Hand, writer: Task): readonly string[] {
   const { kernel, seat } = h.world

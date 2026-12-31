@@ -28,7 +28,8 @@ function forking(): Scene & { readonly begin: () => unknown; readonly depths: re
   const placement = parkPlacement(calls, () => {
     throw new Error("nothing here waits")
   })
-  const core = kernel.core instanceof RustCore ? kernel.core : undefined
+  const { core } = kernel
+  if (!(core instanceof RustCore)) throw new Error("this Worker has no core")
   const memory = new WebAssembly.Memory({ initial: 1 })
   const { guest, imports, seat } = makePlace({ wanted: [SIGNAL] }, calls, placement, core, memory)
   guest.bind(memory)

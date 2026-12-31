@@ -14,6 +14,7 @@ import { AskedLocks, LingeringWorker, OnSetup, SavingDisk, until } from "../page
 import { PlayedClock, playNoPrograms } from "../page/played.ts"
 import { besideOf, chosenCore } from "../page/systems.ts"
 import { chooseForFile } from "../scene.ts"
+import { memories } from "../core/version.ts"
 import { type HeldVolume, letOn, newSigns, Sign } from "./held-disk.ts"
 
 await chooseForFile(afterAll)
@@ -38,10 +39,11 @@ class HeldDisk extends SavingDisk {
   }
   protected override mount(): void {
     const { memory, at } = this.setup!
+    const volume = { ...memories.get(memory)!, at }
     const { signs, isTaken } = this
     this.thread = new Worker(new URL("held-disk.ts", import.meta.url))
     this.thread.onmessage = () => this.onmessage!({ data: { ready: 1, lostSince: undefined } })
-    this.thread.postMessage({ memory, at, signs, seeks: LATE, isTaken } satisfies HeldVolume)
+    this.thread.postMessage({ volume, signs, seeks: LATE, isTaken } satisfies HeldVolume)
   }
   override terminate(): void {
     this.thread?.terminate()

@@ -1,6 +1,5 @@
 /**
- * What sockets do as on Linux, where the core in TypeScript has a fault that nobody repairs any more. So on that core as many checks
- * of each case have to fail as `FAULTS` says, which shows that they can see the fault.
+ * What sockets do as on Linux.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/like-linux.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -18,10 +17,9 @@ import { ENOPROTOOPT, ENXIO, Open } from "../../../kernel/abi/wire.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Errno, Signal } from "../../../kernel/tables/layout.ts"
-import { comparisonKernel } from "../processes.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Cases, Findings, runCases } from "./findings.ts"
+import { type Cases, runCases } from "./findings.ts"
 import { Asleep, BUFFER } from "./program.ts"
 import {
   inet,
@@ -33,7 +31,6 @@ import {
   unix,
   VALUE,
 } from "./socket-steps.ts"
-import { socketsOf } from "./sockets.ts"
 import { handles, isInRust, onWaits, onWakes, Talker, two } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
@@ -485,27 +482,14 @@ const cases = {
   "a connected datagram finds the socket for its kind of address"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
-    const { kernel } = h.world
     aloneAt(talker, SocketType.DGRAM)
     const there = talker.socket(Domain.INET4, SocketType.DGRAM)
     talker.bind(there, HERE)
     const sender = talker.socket(Domain.INET4, SocketType.DGRAM)
     f.equal("connect", talker.connect(sender, HERE), 0)
-    if (kernel.core) {
-      f.equal("send", talker.send(sender, ONE, 1), 0)
-      f.equal("bytes sent", talker.told, 1)
-      isInRust(f, h, "send")
-    } else {
-      // The old direct send. Nobody could take the port for IPv4, so it says that the byte is sent, and nobody gets it.
-      const { slot } = h.task
-      const sent = socketsOf(comparisonKernel(kernel)).send(
-        slot,
-        kernel.file(slot, sender),
-        Uint8Array.of(ONE),
-        undefined,
-      )
-      f.equal("send", sent, 1)
-    }
+    f.equal("send", talker.send(sender, ONE, 1), 0)
+    f.equal("bytes sent", talker.told, 1)
+    isInRust(f, h, "send")
     talker.receives(there, ONE, 1)
     f.isWhole(h)
   },
@@ -600,47 +584,6 @@ const cases = {
   },
 } satisfies Cases
 
-/** How many checks of each case fail on the core in TypeScript. If there are fewer, some of them no longer see their fault. */
-const FAULTS: Readonly<Record<string, number>> = {
-  "a path keeps bytes that are no text": 8,
-  "a connect needs the right to write to the file of the socket": 2,
-  "a path is the wrong kind of address for a socket of the internet, whatever is there": 4,
-  "a connection keeps the port that its side has": 5,
-  "a server begins anew beside its old connections when it says so": 2,
-  "a connection keeps the name that its side has, and one that was taken has none of its own": 1,
-  "a queue takes one connection more than its listener asks for": 2,
-  "a longer queue lets one in that waits": 1,
-  "a call waits as long as its socket said when the wait began": 4,
-  "a call after a part of a send hears of the reset, and the next one of the broken connection": 1,
-  "a call for another kind of socket says why it can't be": 4,
-  "nobody opens the file of a socket": 4,
-  "each side of a local connection knows the name of the other": 3,
-  "SO_LINGER is told as it was set": 4,
-  "an option is cut to the room that there is": 6,
-  "a socket has neither the addresses nor the options of another family": 10,
-  "a listener for IPv6 alone leaves IPv4 and its port to others": 6,
-  "a client that an epoll watches finds the listener for its kind of address too": 3,
-  "a connected datagram finds the socket for its kind of address": 4,
-  "whoever talks by IPv4 has such an address for a socket of IPv6": 5,
-  "a datagram socket lets go of its peer when it connects to nobody": 6,
-  "a datagram by IPv6 may be 20 bytes longer": 4,
-  "a long write that ends with its part brings no signal, but the next one does": 12,
-} satisfies Readonly<Record<keyof typeof cases, number>>
-const findsFaults =
-  (name: string, run: Case): Case =>
-  async (f) => {
-    const findings = new Findings()
-    await run(findings)
-    const { wrong } = findings
-    f.equal(`how many checks fail, ${wrong.join("; ")}`, wrong.length, FAULTS[name])
-  }
-
 const chosen = coreNamed(process.env.LAB_CORE)
 await chooseCore(chosen, coreFile)
-const hasFaults = chosen === Core.TYPESCRIPT
-await runCases(
-  hasFaults
-    ? Object.fromEntries(Object.entries(cases).map(([name, run]) => [name, findsFaults(name, run)]))
-    : cases,
-  () => false,
-)
+await runCases(cases, () => false)

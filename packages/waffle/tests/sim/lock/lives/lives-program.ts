@@ -3,15 +3,12 @@
  * ends or breaks down at any step, and the disk Worker wants the lock too. There are no programs: Workers only change two words together.
  */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
 import { dismissAll, dismissLate, LAST_LOCK_MS } from "../../../../kernel/page/own/last-lock.ts"
-import { pageFiles, type PageFiles } from "../../../../kernel/page/page-files.ts"
 import { check as checkFiles } from "../../../kernel/audit/store.ts"
 import { Condemned } from "../../../../kernel/tables/process.ts"
 import {
   DISK_OWNER,
   MAX_WORKERS,
-  PAGE_OWNER,
   W,
   WORD_BYTES,
   WORKER_BASE,
@@ -19,19 +16,18 @@ import {
 import { TableOwner } from "../../../../kernel/core/host/table-owner.ts"
 import { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
-import { Files, Kernel } from "../../../kernel/core.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
 import { nextTurn } from "../../../../kernel/tables/sleep.ts"
 import { hostOf } from "../../parts/host.ts"
 import { freeDeleted, onlyWaits, PairInRust, useRust, pageInRust } from "../../rust/core.ts"
 import { FilesInRust } from "../../rust/worker-files.ts"
-import type { Context, Subject, WasmContext } from "../../threads.ts"
+import { type Context, needed, type Subject, type WasmContext } from "../../threads.ts"
 import { FIRST, foundAt, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
 import { rest } from "../rest.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { tidy } from "../tidy.ts"
 import { LOCK, Seen } from "../watch.ts"
-import { bringPrograms, FilesInTypeScript, installProgram, keptIn, openIn } from "./files.ts"
+import { bringPrograms, installProgram, openIn } from "./files.ts"
 import {
   actorOf,
   type Cut,
@@ -82,75 +78,30 @@ const SAVE_LIMIT_MS = 10_000
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 
-/** Installed only by the TypeScript entry point, before the first Kernel is made. */
-let addFeatures: () => void
-let watchesFor: (kernel: Kernel, files: Files) => void
-export function useFeatures(add: typeof addFeatures, watch: typeof watchesFor): void {
-  addFeatures = add
-  watchesFor = watch
-}
-
 /** What a Worker works with. */
-type Tables =
-  | { readonly kernel: Kernel; readonly files: FilesInTypeScript; readonly rust?: undefined }
-  | { readonly kernel: WorkerInRust; readonly files?: undefined; readonly rust: InRust }
-/** With the core in Rust. */
-interface InRust {
+interface Tables {
+  readonly kernel: WorkerInRust
   readonly pair: PairInRust
   readonly files: FilesInRust
 }
 const nothing = (): void => {}
-/** `inside` runs in the middle of the change, and `done` when it is whole. */
-function change(
-  kernel: Kernel,
-  { note, atRisk }: Context<LivesPlan>,
-  inside: () => void = nothing,
-  done: () => void = nothing,
-): void {
-  kernel.lock()
-  const { words } = kernel
-  const [first, second] = [words[FIRST]!, words[SECOND]!]
-  note(N.ENTER, first, second)
-  atRisk()
-  kernel.set(FIRST, first + 1)
-  kernel.set(SECOND, second + 1)
-  inside()
-  // The kernel calls this as soon as the change is whole, before it gives the lock back.
-  kernel.chaos = () => {
-    kernel.chaos = undefined
-    note(N.DONE)
-    done()
-  }
-  kernel.commit()
-}
-/** One in which nothing else happens. With the core in Rust a Worker makes it there. */
-function changeAlone({ kernel, rust }: Tables, context: Context<LivesPlan>): void {
-  if (rust) return rust.pair.change()
-  change(kernel, context)
-}
-class Halfway extends Error {}
-/** Each of its changes, which may close files that nobody names. In Rust one that is refused comes before each of the others. */
+/** Each of its changes, which may close files that nobody names. One that is refused comes before each of the others. */
 function nextChange(
   tables: Tables,
   context: Context<LivesPlan>,
   frees = false,
   done?: () => void,
 ): void {
-  const { kernel, files, rust } = tables
-  if (!frees) {
-    rust?.pair.refuse()
-    return changeAlone(tables, context)
-  }
-  if (rust) return changeAndFree(rust, context, done)
-  const handles = files.openNameless(context.me)
-  const close = (): void => {
-    for (const handle of handles) files.files.release(handle)
-    context.note(N.FREES)
-  }
-  change(kernel, context, close, done)
+  if (frees) return changeAndFree(tables, context, done)
+  tables.pair.refuse()
+  tables.pair.change()
 }
-/** The core in Rust says that the change is whole when the call is over. */
-function changeAndFree({ pair, files }: InRust, context: Context<LivesPlan>, done = nothing): void {
+/** The core says that the change is whole when the call is over. */
+function changeAndFree(
+  { pair, files }: Tables,
+  context: Context<LivesPlan>,
+  done: () => void = nothing,
+): void {
   const handles = files.openNameless(context.me)
   const [one = 0, other = 0] = handles
   files.closeIn(() => {
@@ -160,8 +111,8 @@ function changeAndFree({ pair, files }: InRust, context: Context<LivesPlan>, don
   })
 }
 /**
- * The one that breaks down. One that closes files may do so while it still opens them. In Rust every other one of the rest is one
- * that is refused.
+ * The one that breaks down. One that closes files may do so while it still opens them. Every other one of the rest is one that
+ * is refused.
  */
 function changeUntilCut(
   tables: Tables,
@@ -173,15 +124,14 @@ function changeUntilCut(
     return nextChange(tables, context, frees, () => {
       if (cut.whenDone) context.cutOff(cut.steps)
     })
-  if (tables.rust && cut.change % 2 === 1) return tables.rust.pair.refuse()
-  changeAlone(tables, context)
+  if (cut.change % 2 === 1) return tables.pair.refuse()
+  tables.pair.change()
 }
 /** Tidies up after a call that broke down. False when that has broken down too. */
-function tidied({ kernel, files, rust }: Tables, context: Context<LivesPlan>): boolean {
+function tidied({ kernel, files }: Tables, context: Context<LivesPlan>): boolean {
   const say = (): void => context.note(N.TIDIED)
   if (context.plan.asks) context.note(N.ASKS, kernel.worker + 1)
-  files?.endWait()
-  if (!tidy(kernel, context, rust?.files ?? files, say)) return false
+  if (!tidy(kernel, context, files, say)) return false
   say()
   return true
 }
@@ -199,7 +149,6 @@ function cutChange(
     changeUntilCut(tables, cut, context, frees)
   } catch (error) {
     if (!wasCutOff(error) || wasEnded(error)) throw error
-    if (kernel instanceof Kernel) kernel.chaos = undefined
     if (cut.again !== undefined) cutOff(cut.again)
     if (tidied(tables, context)) return
     // It may have heard there that it has to stop, before it was cut off again. That would hit the change instead.
@@ -207,30 +156,19 @@ function cutChange(
     if (plan.asks) kernel.heed()
     // This change finds the lock still taken by this very Worker, and repairs what it has left. One that is refused would do that
     // by itself, with whatever the core does here.
-    changeAlone(tables, context)
+    tables.pair.change()
   } finally {
     cutOff(Infinity)
   }
 }
 const pairIn = (kernel: TableOwner, wasm: WasmContext): PairInRust =>
   new PairInRust(kernel, wasm, FIRST * WORD_BYTES, seenBy(kernel.worker) * WORD_BYTES)
-function inRust(kernel: WorkerInRust, wasm: WasmContext): InRust {
+function tablesOf(kernel: WorkerInRust, wasm: WasmContext): Tables {
   useRust(kernel, wasm)
-  return { pair: pairIn(kernel, wasm), files: new FilesInRust(kernel, wasm) }
-}
-function inTypeScript(kernel: Kernel, { memories, atRisk }: Context<LivesPlan>): FilesInTypeScript {
-  addFeatures()
-  const files = new Files(memories[0]!, AT, kernel.worker + 1)
-  kernel.handles = files
-  files.lock.chaos = atRisk
-  return new FilesInTypeScript(files)
+  return { kernel, pair: pairIn(kernel, wasm), files: new FilesInRust(kernel, wasm) }
 }
 /** Says when a call hears that this Worker has to stop. `heed` only asks that, and what tidies up after a call may still have the lock. */
-function listen(
-  kernel: TableOwner,
-  files: Files | undefined,
-  note: Context<LivesPlan>["note"],
-): void {
+function listen(kernel: WorkerInRust, note: Context<LivesPlan>["note"]): void {
   let isAsking = false
   const heed = kernel.heed.bind(kernel)
   kernel.heed = () => {
@@ -241,13 +179,11 @@ function listen(
       isAsking = false
     }
   }
-  for (const lock of [kernel.mutex, files?.lock]) {
-    if (!lock) continue
-    const asBefore = lock.onRetired
-    lock.onRetired = () => {
-      if (!isAsking) note(N.HEARS)
-      return asBefore()
-    }
+  const lock = kernel.mutex
+  const asBefore = lock.onRetired
+  lock.onRetired = () => {
+    if (!isAsking) note(N.HEARS)
+    return asBefore()
   }
 }
 async function work(context: Context<LivesPlan>): Promise<void> {
@@ -256,20 +192,15 @@ async function work(context: Context<LivesPlan>): Promise<void> {
     receive((_, data) => resolve(data as Letter)),
   )
   const life = plan.lives[number - 1]![me - actorOf(plan, number, 0)]!
-  const kernel = wasm
-    ? new WorkerInRust(memories[0]!, AT, number)
-    : new Kernel(memories[0]!, AT, number)
+  const kernel = new WorkerInRust(memories[0]!, AT, number)
   kernel.mutex.chaos = atRisk
   if (!kernel.isAllowed(birth)) return note(N.REFUSED)
-  const tables: Tables =
-    kernel instanceof Kernel
-      ? { kernel, files: inTypeScript(kernel, context) }
-      : { kernel, rust: inRust(kernel, wasm!) }
-  listen(kernel, tables.files?.files, note)
+  const tables = tablesOf(kernel, needed(wasm))
+  listen(kernel, note)
   hostOf(kernel).begin()
   // Both at once, so that somebody waits for either when it fails. Bun's test runner ends a thread for an error that nobody hears.
   await Promise.all([
-    life.loads && bringPrograms(tables.rust?.files ?? tables.files!, life, context),
+    life.loads && bringPrograms(tables.files, life, context),
     changeAll(tables, life, context),
   ])
 }
@@ -292,42 +223,25 @@ async function changeAll(
     if (!isTold && !wasEnded(error)) throw error
     if (isTold) note(N.STOPPED)
     // This comes after every error, also after the one that tells this Worker to stop.
-    if (tables.kernel instanceof Kernel) tables.kernel.chaos = undefined
     tidied(tables, context)
   }
 }
 
 /** The disk Worker changes names that readers without the lock look at. The word is odd meanwhile. */
 function save(context: Context<LivesPlan>): void {
-  const { plan, wasm } = context
-  const changeOnce = wasm ? diskInRust(context, wasm) : diskInTypeScript(context)
-  const { times, restMs } = plan.disk!
+  const changeOnce = diskOf(context)
+  const { times, restMs } = context.plan.disk!
   for (let i = 0; i < times; i++) {
     changeOnce()
     rest(restMs)
   }
 }
 
-function diskInTypeScript(context: Context<LivesPlan>): () => void {
-  const files = new Files(context.memories[0]!, AT, DISK_OWNER + 1)
-  files.lock.chaos = context.atRisk
-  return () => changeNames(files, context)
-}
-/** In TypeScript it has no undo log for that. */
-function changeNames({ lock, w }: Files, { memories, note }: Context<LivesPlan>): void {
-  const all = new Int32Array(memories[0]!)
-  lock.take()
-  note(N.ENTER, all[FIRST], all[SECOND])
-  Atomics.store(w, Head.NAMES, w[Head.NAMES]! + 1)
-  Atomics.store(w, Head.NAMES, w[Head.NAMES]! + 1)
-  note(N.DONE)
-  lock.drop()
-}
-function diskInRust({ memories, atRisk }: Context<LivesPlan>, wasm: WasmContext): () => void {
+function diskOf({ memories, atRisk, wasm }: Context<LivesPlan>): () => void {
   const kernel = new TableOwner(memories[0]!, AT, DISK_OWNER)
   onlyWaits(kernel)
   kernel.mutex.chaos = atRisk
-  const pair = pairIn(kernel, wasm)
+  const pair = pairIn(kernel, needed(wasm))
   return () => pair.changeNames()
 }
 
@@ -343,32 +257,16 @@ function noteDismissal(kernel: PageOwner, note: Context<LivesPlan>["note"]): voi
 class Page {
   private readonly kernel: PageOwner
   private readonly undertaker: Undertaker
-  private readonly files: PageFiles
-  /** With the core in Rust. */
-  private readonly pair: PairInRust | undefined
+  private readonly pair: PairInRust
   private births = NO_BIRTH
   /** By its number the actor of each Worker that nobody has begun to end. */
   private readonly remotes = new Map<number, number>()
   constructor(private readonly context: Context<LivesPlan>) {
-    const { memories, wasm, atRisk, note } = context
-    const memory = memories[0]!
-    const lastCalls = new LastCalls(SAVE_LIMIT_MS)
-    if (wasm) {
-      const kernel = pageInRust(memory, AT, wasm)
-      this.kernel = kernel
-      this.files = pageFiles(memory, AT, lastCalls, kernel.page.files)
-      this.pair = pairIn(kernel, wasm)
-    } else {
-      const kernel = new Kernel(memory, AT, PAGE_OWNER)
-      const files = pageFiles(memory, AT, lastCalls)
-      kernel.mutex.mayPark = false
-      addFeatures()
-      watchesFor(kernel, files)
-      kernel.handles = files
-      this.kernel = kernel
-      this.files = files
-    }
-    this.kernel.mutex.chaos = this.files.lock.chaos = atRisk
+    const { memories, atRisk, note } = context
+    const wasm = needed(context.wasm)
+    this.kernel = pageInRust(memories[0]!, AT, wasm)
+    this.pair = pairIn(this.kernel, wasm)
+    this.kernel.mutex.chaos = atRisk
     noteDismissal(this.kernel, note)
     this.undertaker = new Undertaker(this.kernel)
   }
@@ -435,22 +333,13 @@ class Page {
   private async throwHalfway(afterMs: number): Promise<void> {
     const { note } = this.context
     const { kernel, undertaker, pair } = this
-    const { words } = kernel
     await delay(afterMs)
     if (undertaker.isOver) return
     const isPointless = (): boolean => undertaker.isOver
-    const half = (kernel: Kernel): never => {
-      note(N.ENTER, words[FIRST], words[SECOND])
-      kernel.set(FIRST, words[FIRST]! + 1)
-      note(N.THROWS)
-      throw new Halfway()
-    }
     try {
-      if (kernel instanceof Kernel)
-        await kernel.whenTaken(() => half(kernel), Infinity, isPointless)
-      else await kernel.whenFree(() => pair!.breakOff(() => note(N.THROWS)), Infinity, isPointless)
+      await kernel.whenFree(() => pair.breakOff(() => note(N.THROWS)), Infinity, isPointless)
     } catch (error) {
-      if (!(error instanceof Halfway || error instanceof WebAssembly.RuntimeError)) throw error
+      if (!(error instanceof WebAssembly.RuntimeError)) throw error
       note(N.TIDIED)
     }
   }
@@ -488,14 +377,7 @@ class Page {
   }
   /** Deleted files are freed one after the other, each in a change. The Workers may still be there. */
   private async closeVolume(): Promise<void> {
-    const { kernel, files, context, pair } = this
-    if (!(kernel instanceof Kernel)) return this.closeInRust(pair!)
-    await files.reapLater()
-    for (let i = 0; i < DELETED; i++)
-      await kernel.whenTaken(() => change(kernel, context), LAST_LOCK_MS)
-  }
-  private async closeInRust(pair: PairInRust): Promise<void> {
-    const { kernel } = this
+    const { kernel, pair } = this
     await freeDeleted(kernel, LAST_LOCK_MS)
     for (let i = 0; i < DELETED; i++) await kernel.whenFree(() => pair.change(), LAST_LOCK_MS)
   }
@@ -505,7 +387,7 @@ export const subject: Subject<LivesPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], _plan, alone) {
     formatTables(memory!)
-    installProgram(memory!, alone)
+    installProgram(alone)
   },
   act(context) {
     const { me, plan, beMainThread } = context
@@ -522,7 +404,7 @@ export const subject: Subject<LivesPlan> = {
     address !== SECOND &&
     !isState(address) &&
     foundAt(address) === undefined,
-  check(rules, { plan, memories: [memory], notes }, alone) {
+  check(rules, { plan, memories: [memory], notes }) {
     const kernel = { words: new Int32Array(memory!), at: AT }
     const w = storeWords(memory!)
     check(rules, notes, {
@@ -530,8 +412,7 @@ export const subject: Subject<LivesPlan> = {
       pair: [kernel.words[FIRST]!, kernel.words[SECOND]!],
       noted: w[Head.UNDO]!,
       names: w[Head.NAMES]!,
-      losesHandles: alone !== undefined,
-      kept: () => (alone ? openIn : keptIn)(memory!),
+      kept: () => openIn(memory!),
       audit: () =>
         auditKernel(kernel).concat(
           w[Head.LOCK] === 0 ? checkFiles({ memory: memory!, at: AT, w }) : [],

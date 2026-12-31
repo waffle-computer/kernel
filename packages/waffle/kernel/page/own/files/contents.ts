@@ -1,5 +1,4 @@
 /** Whole files: reading and writing them, and changes that ask for the contents first. */
-import { inTypeScript as comparison } from "../files-in-typescript.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../types/files.ts"
 import {
@@ -8,10 +7,8 @@ import {
   Errno as StoreErrno,
   type Stat as StoreStat,
 } from "../../../tables/files.ts"
-import { Proc } from "../../../core.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { above, bare, fromStore, toStore } from "./paths.ts"
-import { ROOT } from "./rights.ts"
 import type { Saving } from "./saving.ts"
 import { failure, type InRust, isErrno, isSame, must, orMissing, type Steps } from "./steps.ts"
 import type { Ways } from "./ways.ts"
@@ -41,15 +38,6 @@ const IS_OTHER: ReadonlySet<number> = new Set([
 ])
 const areEqual = (one: Uint8Array, other: Uint8Array): boolean =>
   one.length === other.length && one.every((byte, at) => byte === other[at])
-const joined = (parts: readonly Uint8Array[], length: number): Uint8Array<ArrayBuffer> => {
-  const all = new Uint8Array(length)
-  let at = 0
-  for (const part of parts) {
-    all.set(part, at)
-    at += part.length
-  }
-  return all
-}
 
 export class Contents {
   private lastWhole: Promise<unknown> = Promise.resolve()
@@ -79,7 +67,7 @@ export class Contents {
     const name = toStore(path)
     const { steps } = this
     try {
-      const handle = await orMissing(steps.asOwner(name, ...steps.opens(name, OpenFlag.READ)))
+      const handle = await orMissing(steps.asOwner(name, steps.opens(name, OpenFlag.READ)))
       if (handle === undefined) return undefined
       return await steps.using(handle, name, () => this.readOpen(handle, name, most))
     } catch (error) {
@@ -129,27 +117,15 @@ export class Contents {
   }
   /** A file of `/proc` is made when somebody reads it, and says before that its size is 0. */
   private async readComputed(handle: number, name: string): Promise<Uint8Array<ArrayBuffer>> {
-    let parts: Uint8Array[] = []
-    const inTypeScript = (): number => {
-      const { computed } = comparison(this.files)
-      if (!(computed instanceof Proc)) return -StoreErrno.NOSYS
-      parts = []
-      for (let all = 0; ;) {
-        const part = new Uint8Array(STEP)
-        const count = computed.readAt(handle, part, all)
-        if (count <= 0) return count < 0 ? count : all
-        parts.push(part.subarray(0, count))
-        all += count
-      }
-    }
-    const inRust: InRust = (rust) => {
+    let bytes = new Uint8Array(0)
+    const length = await this.steps.call((rust) => {
       const text = rust.textOf(handle)
       if (text === undefined || typeof text === "number") return text
-      parts = [text]
+      bytes = new Uint8Array(text)
       return text.length
-    }
-    const length = await this.steps.step(name, inTypeScript, ROOT, inRust)
-    return joined(parts, length)
+    })
+    must(length, name)
+    return bytes
   }
 
   /**
@@ -178,7 +154,7 @@ export class Contents {
       if (toDisk) await this.mustKeep(name)
       const flags = OpenFlag.READ | OpenFlag.WRITE | OpenFlag.NOFOLLOW
       const { steps } = this
-      const opening = steps.asOwner(name, ...steps.opens(name, flags))
+      const opening = steps.asOwner(name, steps.opens(name, flags))
       const handle = await opening.catch((error: unknown) => {
         const isOther = isErrno(error, Errno.EISDIR, Errno.ELOOP, Errno.ENOENT, Errno.ENXIO)
         throw isOther ? failure(StoreErrno.AGAIN, name) : error
@@ -222,10 +198,10 @@ export class Contents {
     let isNew = false
     const open = steps.opens(name, flags, mode, (made) => void (isNew = made))
     try {
-      const there = await orMissing(steps.asOwner(name, ...open))
+      const there = await orMissing(steps.asOwner(name, open))
       if (there !== undefined) return { handle: there, isNew }
       await this.ways.makeWay(name)
-      const handle = await steps.asOwner(name, ...open)
+      const handle = await steps.asOwner(name, open)
       return { handle, isNew }
     } catch (error) {
       if (isErrno(error, Errno.ENXIO)) throw failure(StoreErrno.NOTSUP, name)
@@ -237,8 +213,6 @@ export class Contents {
   private async fill(handle: number, name: string, bytes: Uint8Array): Promise<void> {
     const made = await this.steps.statOpen(handle, name)
     try {
-      // Made in a directory of the system. A name that leads there leads on to the new file.
-      if (made.uid === ROOT) await this.steps.giveAway(name, made)
       await this.writeRange(handle, name, bytes, 0, bytes.length)
     } catch (error) {
       await this.steps.takeAway(name, made)
@@ -279,32 +253,22 @@ export class Contents {
     to: number,
     seen?: StoreStat,
   ): Promise<void> {
-    const { files } = this
     let condition = seen
     for (let at = from; at < to; condition = undefined) {
       const part = bytes.subarray(at, Math.min(to, at + STEP))
-      const write = (): number => comparison(files).write(handle, part, at)
-      const inRust: InRust = (rust) => rust.write(handle, part, at, condition)
-      const count = await this.change(handle, name, write, inRust, condition)
+      const write: InRust = (rust) => rust.write(handle, part, at, condition)
+      const count = must(await this.steps.call(write), name)
       if (count === 0) throw failure(StoreErrno.IO, name)
       at += count
     }
   }
-  private cut(handle: number, name: string, length: number, seen?: StoreStat): Promise<number> {
-    const cut = (): number => this.files.truncate(handle, length)
-    return this.change(handle, name, cut, (rust) => rust.truncate(handle, length, seen), seen)
-  }
-  /** A change of an open file. With `seen` only when it is still as it was then. */
-  private async change(
+  private async cut(
     handle: number,
     name: string,
-    work: () => number,
-    inRust: InRust,
+    length: number,
     seen?: StoreStat,
   ): Promise<number> {
-    const { steps } = this
-    if (!seen) return steps.step(name, work, ROOT, inRust)
-    return must(await steps.changeOpen({ handle, seen }, work, inRust), name)
+    return must(await this.steps.call((rust) => rust.truncate(handle, length, seen)), name)
   }
   /** Takes the name of a file away when it has these contents. */
   removeIf(path: string, expected: Uint8Array): Promise<boolean> {
@@ -315,13 +279,13 @@ export class Contents {
       const there = await steps.look(name, false)
       if (there?.type !== FileType.FILE) return false
       const flags = OpenFlag.READ | OpenFlag.NOFOLLOW
-      const handle = await steps.changeFile(name, ...steps.opens(name, flags))
+      const handle = await steps.changeFile(steps.opens(name, flags))
       if (IS_OTHER.has(-handle)) return false
       if (handle < 0) throw failure(-handle, name)
       return steps.using(handle, name, async () => {
         const seen = await this.seenWith(handle, name, expected)
         if (!seen) return false
-        const errno = await steps.takeAway(name, seen, { handle, seen })
+        const errno = await steps.takeAway(name, seen, seen)
         if (IS_OTHER.has(-errno)) return false
         if (errno < 0) throw failure(-errno, name)
         return true

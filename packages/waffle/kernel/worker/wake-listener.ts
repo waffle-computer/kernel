@@ -3,7 +3,7 @@
  * WebKit loses some `Atomics.waitAsync` wake-ups, so it also looks by itself: soon after something happened,
  * and then less and less often.
  */
-import type { Kernel } from "../core.ts"
+import type { WorkerKernel } from "./task/binding.ts"
 
 const FIRST_LOOK_MS = 4
 const LAST_LOOK_MS = 250
@@ -16,7 +16,7 @@ export class WakeListener {
   private stopped = false
   /** `onWake` runs at the start of a turn and calls `changed` itself. When it throws, this goes on all the same. */
   constructor(
-    private readonly kernel: Pick<Kernel, "words" | "workerWake" | "workerWakeAt">,
+    private readonly kernel: Pick<WorkerKernel, "words" | "workerWake" | "workerWakeAt">,
     private readonly onWake: () => void,
   ) {
     this.seen = kernel.workerWake

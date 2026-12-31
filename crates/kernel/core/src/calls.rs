@@ -220,8 +220,6 @@ pub enum Behind {
     Pipe(End),
     /// A name in the store, and a pipe.
     Fifo,
-    /// A terminal, which stays when nobody has it open.
-    Terminal,
     /// The side of a terminal for the programs that run in it, and the one that types and looks.
     Tty,
     Master,
@@ -257,7 +255,6 @@ impl Behind {
             Behind::Store => Ok(()),
             Behind::Pipe(_)
             | Behind::Fifo
-            | Behind::Terminal
             | Behind::Tty
             | Behind::Master
             | Behind::Event
@@ -287,7 +284,6 @@ impl Behind {
             | FileKind::Computed => Behind::Store,
             FileKind::PipeRead => Behind::Pipe(End::Read),
             FileKind::PipeWrite => Behind::Pipe(End::Write),
-            FileKind::Terminal => Behind::Terminal,
             FileKind::Tty => Behind::Tty,
             FileKind::Master => Behind::Master,
             FileKind::Event => Behind::Event,

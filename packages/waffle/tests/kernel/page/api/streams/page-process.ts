@@ -9,18 +9,17 @@ import { machineOf } from "../life/machine.ts"
 export interface OwnPage {
   readonly process: PageProcess
   readonly kernel: PageOwner
-  /** Nothing when all of it is in TypeScript. */
-  readonly core: PageInRust | undefined
+  readonly core: PageInRust
   /** Processes, open files, pipes and blocks in use. */
   counts(): ReturnType<typeof countsOf>
   stop(): Promise<void>
 }
 export async function openPage(): Promise<OwnPage> {
-  const { core, kernel, files, image } = machineOf()
+  const { core, kernel } = machineOf()
   const notices = new Notices(kernel.words)
   const { signal } = new AbortController()
   const life = { signal, ending: signal }
-  const process = await PageProcess.open(kernel, files, image, notices, life, core)
+  const process = await PageProcess.open(core, notices, life)
   return {
     process,
     kernel,

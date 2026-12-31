@@ -175,8 +175,7 @@ async function leaveRefusedRecord(all: FileRuntime, root: RootedFilesystem): Pro
   const { files } = all
   let blocked = false
   const restoreMove = around(files, "rename", () => -StoreErrno.ACCES)
-  const restoreRemoval = around(files, "unlink", (call, { given, isInRust }) => {
-    const name = given[isInRust ? 0 : 1]
+  const restoreRemoval = around(files, "unlink", (call, [name]) => {
     if (typeof name !== "string" || !name.startsWith("r")) return call()
     blocked = true
     return -StoreErrno.IO
@@ -331,8 +330,7 @@ test("a failed eviction preserves the published answer and blocks further growth
   const file = new MemoryFile()
   const { all, root } = await full(file)
   let attempts = 0
-  const restore = around(all.files, "unlink", (call, { given, isInRust }) => {
-    const name = given[isInRust ? 0 : 1]
+  const restore = around(all.files, "unlink", (call, [name]) => {
     if (typeof name !== "string" || !name.startsWith("r")) return call()
     attempts++
     return -StoreErrno.IO
@@ -378,7 +376,7 @@ test("a full disk after the 257th move still answers for the last 256 operations
   const { all, root } = await full(file)
   let refused = 0
   const refuseMarker = (runtime: FileRuntime, errno: number) =>
-    around(runtime.files, "symlink", (call, { given }) => {
+    around(runtime.files, "symlink", (call, given) => {
       if (given[0] !== "forgotten") return call()
       refused++
       return -errno

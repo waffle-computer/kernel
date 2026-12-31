@@ -14,7 +14,7 @@ import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import manifest from "../package.json" with { type: "json" }
 import { KERNEL, prepareKernel, WAFFLIFY } from "../tooling/program-tools-package.ts"
-import { assertWasmAssets } from "../tooling/tarball-smoke.ts"
+import { assertWasmAssets, unwantedEntries } from "../tooling/tarball-smoke.ts"
 import { READS_TYPE_ERROR } from "./kernel/runner/worker-entries.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -50,19 +50,15 @@ test("sideEffects lists existing source and dist targets", () => {
     expect(Array.from(matches), entry).not.toBeEmpty()
   }
 })
-test("a bundler keeps the Workers of the kernel, and what they load for its effect", async () => {
-  const added = "kernel/core-ts/terminals/install.ts"
+test("a bundler keeps the Workers of the kernel", async () => {
   for (const worker of [
     "kernel/worker/worker.ts",
     "kernel/lane/worker.ts",
     "kernel/page/disk-worker.ts",
     "kernel/tabs/disk-worker.ts",
   ]) {
-    const kept = await keptOf(worker)
-    expect(kept, worker).toContain(worker)
-    expect(kept, worker).toContain(added)
+    expect(await keptOf(worker), worker).toContain(worker)
   }
-  expect(await keptOf("kernel/core-install.ts")).toContain(added)
 })
 test("a bundler keeps the line that protects a page in WebKit", async () => {
   const entrypoints = [
@@ -145,3 +141,17 @@ test("an archive needs both modules and their checksums, for bundlers and for No
     }
     await assertWasmAssets(packed)
   }))
+
+test("an archive with the retired core is refused, for bundlers and for Node", () => {
+  const clean = [
+    "package/kernel/core/kernel.wasm",
+    "package/dist/kernel/core/core.js",
+    "package/kernel/core.ts",
+  ]
+  expect(unwantedEntries(clean)).toEqual([])
+  for (const entry of [
+    "package/kernel/core-ts/combined/calls.ts",
+    "package/dist/kernel/core-ts/combined/calls.js",
+  ])
+    expect(unwantedEntries(clean.concat(entry))).toEqual([entry])
+})

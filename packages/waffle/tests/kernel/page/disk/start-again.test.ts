@@ -1,7 +1,6 @@
 /** A start looks again when the device doesn't give something, and goes on without it when that never comes. */
 import { afterAll, expect, test } from "bun:test"
 import { EMPTIED } from "../../../../kernel/page/disk-mount.ts"
-import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { findName } from "../../../../store/disk/emptied.ts"
 import { openVolume, readWithRetries } from "../../../../store/disk/volume.ts"
@@ -60,7 +59,7 @@ const crowd = (programs: Programs, folder: string): void => {
 function open(file: MemoryFile): SharedDisk {
   const { memory } = memoryFor(AT)
   const { make } = diskSide(memory, AT)
-  return openVolume(memory, AT, STORE_OWNER, file, undefined, undefined, make)
+  return openVolume(memory, AT, file, undefined, undefined, make)
 }
 /** The number of `/tmp`, and the block that has its inode. */
 function oldFolder(file: MemoryFile): { readonly old: number; readonly block: number } {

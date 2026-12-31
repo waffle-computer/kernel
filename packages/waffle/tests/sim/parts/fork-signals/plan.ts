@@ -1,4 +1,4 @@
-/** A process that makes a child, and somebody who sends it or its whole group a signal once meanwhile. Only for the core in Rust. */
+/** A process that makes a child, and somebody who sends it or its whole group a signal once meanwhile. */
 import type { Checked } from "../../lock/changes.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 

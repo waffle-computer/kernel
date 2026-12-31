@@ -1,5 +1,5 @@
 /** The new kernel's shared memory in the page's ledger. */
-import { comparisonKernel } from "../processes.ts"
+import { selectedCore } from "../host-reply.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { PageAllowance } from "../../../kernel/page/memory/page-allowance.ts"
@@ -11,7 +11,7 @@ import {
   type SharedMemoryPlatform,
 } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { G, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
@@ -27,13 +27,15 @@ function countedOn(platform: SharedMemoryPlatform = defaultSharedMemoryPlatform)
   const ledger = new SharedMemoryLedger(platform)
   return { ledger, counted: new CountedMemory(ledger.openRuntime(platform)) }
 }
+/** Of all tables together. */
+const bytesOf = ({ base, bytes }: KernelLayout): number =>
+  base * Int32Array.BYTES_PER_ELEMENT + bytes
 const reserved = (ledger: SharedMemoryLedger): number => ledger.snapshot().reservedBytes
 
 test("tables and what Workers have made count until all of them are gone", () => {
   const { ledger, counted } = countedOn()
   const at = kernelLayout()
-  const tables = counted.makeTables(at)
-  expect(tables.byteLength).toBe(at.base * Int32Array.BYTES_PER_ELEMENT + at.bytes)
+  const tables = counted.make(bytesOf(at))
   counted.addWasm((256 * MIB) / PAGE)
   expect(reserved(ledger)).toBe(tables.byteLength + 256 * MIB)
   // The runtime is over, but its Workers may still be there.
@@ -51,7 +53,7 @@ const atMost = (budget: number): SharedMemoryPlatform =>
 test("a page that may not have so much says so before anything is made", () => {
   const at = kernelLayout()
   const { ledger, counted } = countedOn(atMost(MIB))
-  expect(() => counted.makeTables(at)).toThrow(SharedMemoryAdmissionError)
+  expect(() => counted.make(bytesOf(at))).toThrow(SharedMemoryAdmissionError)
   expect(reserved(ledger)).toBe(0)
 })
 test("an unobservable disk still counts after disposal", () => {
@@ -144,7 +146,7 @@ test("a runtime that never began leaves nothing, and a second end changes nothin
   counted.endUnused()
   counted.end()
   expect(ledger.snapshot().holders).toEqual([])
-  expect(() => counted.makeTables(kernelLayout())).toThrow("given back")
+  expect(() => counted.make(bytesOf(kernelLayout()))).toThrow("given back")
   expect(() => counted.add(MIB)).toThrow("given back")
   expect(reserved(ledger)).toBe(0)
 })
@@ -154,7 +156,7 @@ function workers() {
   const { kernel, tasks } = makeWorld()
   const slots = tasks.map(({ slot }) => slot).values()
   return {
-    owner: kernel.core ?? comparisonKernel(kernel),
+    owner: selectedCore(kernel),
     left: (): number => kernel.memoryLeft(0),
     /** A Worker makes a memory that may become so large. Whether it may, and how to give that up again. */
     makes(most: number): (() => void) | undefined {
@@ -174,8 +176,8 @@ function workers() {
 test("the page publishes the memory limit immediately, even while it holds the lock", () => {
   const { page, core } = pageStore()
   const { counted } = countedOn(atMost(100 * PAGE))
-  const owner = core ?? comparisonKernel(page)
-  const publish = core && spyOn(core.needed, "limitMemories")
+  const owner = core!
+  const publish = spyOn(owner.needed, "limitMemories")
   const word = () => Atomics.load(page.words, G.MemoryLimit)
   const limit = (pages: number, expected: number) => {
     owner.limitMemories(pages)
@@ -196,10 +198,10 @@ test("the page publishes the memory limit immediately, even while it holds the l
     limit(Infinity, 0x7fff_fffe)
     limit(32, 32)
     expect(holderOf(page)).toBe(PAGE_OWNER + 1)
-    if (publish) expect(publish.mock.calls).toEqual([[100], [98], [100], [-1], [Infinity], [32]])
+    expect(publish.mock.calls).toEqual([[100], [98], [100], [-1], [Infinity], [32]])
   } finally {
     lock.drop()
-    publish?.mockRestore()
+    publish.mockRestore()
     counted.end()
   }
 })

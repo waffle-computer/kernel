@@ -1,6 +1,6 @@
 import { G, PAGE_OWNER, WORD_BYTES } from "../../../../kernel/tables/layout.ts"
 import { unlessTaken } from "../../../../kernel/tables/lock.ts"
-import type { RustPageOwner } from "../../../../kernel/core/page-in-rust.ts"
+import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
 import { leave, pageInRust, PairInRust } from "../../rust/core.ts"
 import type { Context, WasmContext } from "../../threads.ts"
 import { FIRST, seenBy } from "../pair.ts"
@@ -11,7 +11,7 @@ import { Call, type PageCall, type TurnsPlan } from "./plan.ts"
 class Refused extends Error {}
 
 export class PageInRust {
-  readonly kernel: RustPageOwner
+  readonly kernel: PageOwner
   private readonly pair: PairInRust
   constructor({ memories }: Context<TurnsPlan>, wasm: WasmContext) {
     this.kernel = pageInRust(memories[0]!, AT, wasm)

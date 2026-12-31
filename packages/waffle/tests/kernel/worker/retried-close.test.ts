@@ -3,11 +3,9 @@ import { Errno } from "../../../kernel/tables/layout.ts"
 import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { pageOn } from "../apps/page.ts"
 import { bootWith } from "../check.ts"
-import { Core, coreNamed } from "../core/builds.ts"
 import { openFiles, sceneOf } from "../scene.ts"
 import { build } from "./module.ts"
 
-const inRust = test.skipIf(coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT)
 const BAD = "/bad"
 const GOOD = "/good"
 
@@ -71,12 +69,12 @@ async function overlap(afterRelease: boolean): Promise<readonly number[]> {
   return opened
 }
 
-inRust("a failed start cannot close the file a hint has opened since", async () => {
+test("a failed start cannot close the file a hint has opened since", async () => {
   const [start, hint] = await overlap(true)
   expect(start).toBe(hint)
 })
 
-inRust("a start interrupted before the close still releases its own file", async () => {
+test("a start interrupted before the close still releases its own file", async () => {
   const [start, hint] = await overlap(false)
   expect(start).not.toBe(hint)
 })

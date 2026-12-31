@@ -29,6 +29,21 @@ function record(value: unknown): Record<string, unknown> {
   return value
 }
 
+/** The kernel in TypeScript, which Rust has replaced. A path is one of the package or of its archive. */
+export const RETIRED_CORE = /^(?:package\/)?(?:dist\/)?kernel\/core-ts\//
+
+/** Test files, the tests/ directory and generator-only GPU inputs are never loaded by a consumer. */
+export function unwantedEntries(listing: readonly string[]): string[] {
+  return listing.filter(
+    (entry) =>
+      entry.endsWith(".test.ts") ||
+      entry.startsWith("package/tests/") ||
+      RETIRED_CORE.test(entry) ||
+      entry === "package/browser/gpu/upstream/webgpu.yml" ||
+      entry === "package/browser/gpu/method-coverage.json",
+  )
+}
+
 /** Source and Node consumers get identical modules and checksums. */
 export async function assertWasmAssets(packedRoot: string): Promise<void> {
   for (const built of [WAFFLIFY, KERNEL]) {
@@ -190,15 +205,8 @@ async function prepareArchive(
   const archive = retained ? resolve(retained) : await runtimeArchive(archiveDirectory, { signal })
   await runCommand("tar", ["-xzf", archive, "-C", extractDirectory], { signal })
   const packedRoot = join(extractDirectory, "package")
-  // Test files, the tests/ directory and generator-only GPU inputs are never loaded by a consumer.
   const listing = (await runCommand("tar", ["-tzf", archive], { signal })).split("\n")
-  const unwanted = listing.filter(
-    (entry) =>
-      entry.endsWith(".test.ts") ||
-      entry.startsWith("package/tests/") ||
-      entry === "package/browser/gpu/upstream/webgpu.yml" ||
-      entry === "package/browser/gpu/method-coverage.json",
-  )
+  const unwanted = unwantedEntries(listing)
   if (unwanted.length > 0) throw new Error(`package includes ${unwanted.slice(0, 5).join(", ")}`)
   const required = [
     "package.json",

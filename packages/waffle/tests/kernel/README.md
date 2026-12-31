@@ -82,12 +82,12 @@ export default cases
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
 2. Run it in `bun`, and at the end in `browsers`, with `--times 3`.
-3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary. With `typescript` in place of `new` it fails only with the core in TypeScript, because Rust does it. If the core in TypeScript fails it only in some runs, no reason fits: write `onlyInRust: "…"` instead, and the case runs only with the core in Rust.
+3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
-## A call in both versions of the core
+## Check a kernel call
 
-While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in one of the files `compare/*-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
+`contract` runs the kernel with ordinary modules and with instrumented builds that can interrupt a Worker. The `written` suite checks each case in `compare/*-cases.ts` against its recorded answers. Register new case files in `compare/cases.ts`.
 
 ```ts
 "rename a file onto another": {
@@ -98,29 +98,23 @@ While the kernel's core exists in TypeScript and in Rust, two suites try both. `
 
 `p.call` takes the name of any import in `kernel/lane/shapes.ts` and its arguments. Texts and results get their place in the program's memory by themselves. What only the host asks for is on `p.kernel`.
 
-Each case runs as it is, with a shared memory and with a disk. Both answers must be the same, and so must the program's memory, all tables, what is in the pipes and who was woken. Then the Worker ends at each step of the call, in both versions, and another Worker clears up. Rust may leave only tables that TypeScript can leave too. `isLost` is for the end of a process: there the other Worker ends all programs of the lost one.
+A case can run with private memory, shared memory or a disk. The tests stop the Worker at each step and check the tables after another Worker cleans up. Use `isLost` when the other Worker also ends the lost Worker's programs.
 
 ```sh
 bun scripts/build-kernel.ts /tmp/core                                           # the Rust modules, as they are and for tests
-LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts compare bun "onto another"   # some cases, in seconds
-LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts contract,compare bun,browsers   # everything
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts written bun "onto another"   # some cases, in seconds
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts contract,written bun,browsers   # everything
 LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts core-scripts bun                # the scripts in `core/`, for Rust alone
 bun tests/kernel/run.ts scripts webkit                                            # uses the packaged core
 bun tests/kernel/run.ts host-calls bun                                            # source Bun and generated Node entry points
 ```
 
 - Use lengths and numbers that are not round. A mistake with the last byte of an odd length stays hidden behind even ones.
-- `the preparations differ already` means that a call in `prepare` is wrong, and not the one that is tried.
 - A case sees no other Worker that changes something during the call.
-- `unlikeTypeScript` says why the TypeScript core does something else in a case, because it keeps its faults until it goes. The suite fails when both do the same. The written answer has what Rust does.
-- `notInRust` marks a case that Rust leaves to TypeScript. Such a case only shows that nothing is left behind by that. Take the mark away when you port the call. The suite fails when a mark is missing, and when one is no longer true.
-- A call that has to wait can't tell who answered it. Look at the module yourself there.
-
-When the TypeScript core goes, `compare/compare.ts`, `hosts/compare.ts`, `suites/compare.ts` and `unlikeTypeScript` go with it. The cases stay, with their written answers.
 
 ## What a call answers, in words
 
-Each case of `compare/` also has a written answer in `compare/answers/`, and the suite `written` runs it on the core in Rust alone. An answer says what somebody could tell who sees the whole system:
+Each case of `compare/` also has a written answer in `compare/answers/`, and the suite `written` runs it. An answer says what somebody could tell who sees the whole system:
 
 ```
 rename a file onto another
@@ -138,7 +132,7 @@ rename a file onto another
 - The Worker also ends at each step of the call. Everything is then as before the call or as after it. A line `may stop with` tells what else can be left, and `or also` what comes to that at a later step.
 - Before the call, after it and after each stop the rules of the tables hold.
 
-**An answer has a second half, which leaves nothing out.** The lines are a choice, and a wrong byte can stand where no line looks. So `compare/answers/digests.txt` has every word by which `compare` compares two systems, taken from the same functions, `Side.seen` and `Side.left`. A digest stands for one part of the system in which a moment isn't like the one before:
+**An answer has a second half, which leaves nothing out.** The lines are a choice, and a wrong byte can stand where no line looks. So `compare/answers/digests.txt` has every other word that a call can change, taken from `Side.seen` and `Side.left`. A digest stands for one part of the system in which a moment isn't like the one before:
 
 ```
 rename a file onto another
@@ -152,7 +146,7 @@ rename a file onto another
 - Another way has a line only where it isn't like the first.
 - `runs only: with threads` names the ways in which the case runs, when that isn't all of them. `stopped between: not compared` is there for a case with `isInPieces`. So a case that suddenly does less has another answer.
 
-A failure names the way, the moment and the part, and says some of the words that this part has now, such as `process 5 SavedMask 0: 0 → 63`. What neither suite compares has its reason in `comparable` of `compare/side.ts` and in `compared-tables.ts`. `written.test.ts` changes a word of every kind of row in turn, and fails unless the digest is another one just when `compare` finds that word.
+A failure names the way, the moment and the part, and says some of the words that this part has now, such as `process 5 SavedMask 0: 0 → 63`. What the suite leaves out has its reason in `comparable` of `compare/side.ts` and in `compared-tables.ts`. `written.test.ts` changes a word of every kind of row in turn, and fails unless the digest is another one just when `differences` finds that word.
 
 **No test writes an answer.** For a new case, or when a call does something else on purpose:
 
@@ -162,17 +156,18 @@ LAB_CORE_MODULES=/tmp/core bun tests/kernel/compare/write-answers.ts --side-by-s
 bun tests/kernel/run.ts on-linux linux                                                # what Linux says to them
 ```
 
-The command says for each case what it has changed. Read that, or the diff: is each line what the case should show? It also names the cases that show the same lines and have other digests, and says which words those are. All cases begin with the same world. When that is another one, the command says so, and only a run without words writes it, because the digests of every case are against it. It also asks Linux, so it needs what `on-linux` needs. It doesn't write a case for which the two cores differ, or for which Linux does something else and the case doesn't say why, and names those at the end.
+The command says for each case what it has changed. Read that, or the diff: is each line what the case should show? It also names the cases that show the same lines and have other digests, and says which words those are. All cases begin with the same world. When that is another one, the command says so, and only a run without words writes it, because the digests of every case are against it. It also asks Linux, so it needs what `on-linux` needs. It doesn't write a case for which Linux does something else and the case doesn't say why, and names those at the end.
 
 **Linux is the measure.** The suite `on-linux` makes the same calls on the Linux of your computer, as programs in a place where they have only the files of the test, and compares every answer, file, process and descriptor that both can tell. It needs a C compiler, `setpriv`, `unshare` and `newuidmap`, which some systems have in a package called `uidmap`. It needs no core. More than half of the cases run there. The others need what Linux doesn't have or the sandbox can't do, such as a lost Worker, a thread or `fd_statfs`. A case for which Linux does something else says why, with `unlikeLinux: "…"`, and its answer says it too. The suite fails when that reason is missing, and when it is no longer needed. Where Linux doesn't do the same each time, `linuxVaries` names what may differ: how many bytes a terminal takes at most, or which entries of a directory a list may have that goes on from a place or has no room for all. Those have to be there whole, each once and with its own type and length. Linux has to make the same calls wherever a case has a reason, and nothing else may differ. What only one of the two can tell is in `compare/linux/in-common.ts`, each with its reason, and a part of an answer that is not listed there counts as a difference.
 
 ## File orders and mounts
 
-Run these commands from `packages/waffle`. Choose an empty directory for the built modules.
+Run these commands from `packages/waffle`. Choose an empty directory for the built modules. The plain build (`rust`) comes from the package's own folder and not from there. `run.ts` and the commands that write answers bring it up to date, but a script that you start yourself takes what is there. So build that first too.
 
 ```sh
 export LAB_CORE_MODULES="$PWD/.build/order-core"
 bun scripts/build-kernel.ts "$LAB_CORE_MODULES"
+bun scripts/build-kernel-files.ts
 LAB_CORE=rust bun tests/kernel/core/making.ts
 LAB_CORE=rust bun tests/kernel/core/volumes.ts
 ```
@@ -188,7 +183,7 @@ bun tests/kernel/core/write-order-answers.ts
 git diff -- tests/kernel/core/answers/{making,volumes}.txt
 ```
 
-The writer runs each operation on the same starting tables in TypeScript and Rust. It compares the results, tree lines and applicable word changes before writing either file. Any disagreement stops the command. The tests themselves only read the answers.
+The writer runs both full histories before replacing either answer file. Review the changes to the results, tree digests and table digests together. Ordinary tests only read the answers.
 
 ### Recorded paths under `/proc`
 
@@ -268,8 +263,8 @@ bun tests/kernel/core/hard-tests.ts histories --write
 ## In CI
 
 - **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is about half an hour of work. Chromium and Firefox have a job each, where three parts run at a time. WebKit and Bun together take twice as long, so they have two jobs with a half each, `--share 1/2` and `--share 2/2`. There two parts already keep all processors busy. A suite is in one half as a whole. `runner/suite-seconds.ts` says how long each takes, so that both halves end at about the same time, and a new suite needs no line there.
-- **Not in CI yet:** `night` with the core in TypeScript, which is `takeover`, `contract`, `core-scripts`, `compare`, `forks` and `foreign-long`, and `change` with `--times 3`.
-- **When something of the core changes:** `contract`, `core-scripts`, `compare` and `written` in Bun and `on-linux`, as many parts at a time as there are processors. Beside them the simulator runs with the core in Rust. The tests of Workers and apps run on the checked build, and so do the other files that need its steps. The package tests and the browser jobs use the packaged build.
+- **Not in CI yet:** `takeover`, `forks` and `foreign-long`, and `change` with `--times 3`.
+- **When something of the core changes:** `contract`, `core-scripts` and `written` in Bun and `on-linux`, as many parts at a time as there are processors. Beside them the simulator runs with the core. The tests of Workers and apps run on the checked build, and so do the other files that need its steps. The package tests and the browser jobs use the packaged build.
 - **What no test comes to:** in Bun, `core-scripts` and the parts of `contract` that stop or count look at each store of the Rust core. With `LAB_REACHED` they write down which lines they came to, and `core/listed.ts` then names the lines that change the tables and that nobody came to.
 - **Never on `today`.** Linux says what is right.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
@@ -287,10 +282,10 @@ A suite is a file in `suites/` and a line in `runner/suites.ts`. `suites/threads
 
 ## What one call costs
 
-The suite `costs` times the calls that programs make most, in both versions of the core, and prints nanoseconds. `core/two-builds.ts` does the same in Bun for two builds of the core in Rust. A new call is a line in `core/costs.ts`.
+The suite `costs` times the calls that programs make most and prints nanoseconds. `core/two-builds.ts` does the same in Bun for two builds of the core in Rust. A new call is a line in `core/costs.ts`.
 
 ```sh
-LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts costs chromium           # TypeScript beside Rust
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts costs chromium           # packaged build
 bun tests/kernel/core/two-builds.ts /tmp/before /tmp/after                  # two folders of `build-kernel.ts`
 ```
 

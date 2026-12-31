@@ -1,9 +1,8 @@
 /** Two threads of a process at one descriptor, with short calls and with those that wait for the other side several times. */
 import { join } from "node:path"
-import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Dice, type Recipe, ThreadProperty } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
-import { faults } from "./faults.ts"
 import { ACTORS, type KeptPlan, MOST_MOVES, type Move, Place } from "./plan.ts"
 import { KeptMoment, KeptProperty } from "./rules.ts"
 
@@ -42,7 +41,7 @@ const planOf = (dice: Dice): KeptPlan => ({
   farAfterMs: dice.pick(RESTS_MS),
 })
 
-export const keptFiles: ThreadSuite<KeptPlan> = {
+export const keptFiles: Recipe<KeptPlan> = {
   name: "kept-files",
   program: join(import.meta.dir, "kept-files-program.ts"),
   always: Object.values<string>(KeptProperty).concat(
@@ -50,7 +49,6 @@ export const keptFiles: ThreadSuite<KeptPlan> = {
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(KeptMoment),
-  mutants: faults,
   changes: CHANGES,
   globals: checks,
   actors: ACTORS,

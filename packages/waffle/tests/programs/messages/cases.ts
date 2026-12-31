@@ -3,9 +3,6 @@ import { lines, type ScriptCase } from "../case.ts"
 
 const NO_FILES = { new: "files in messages aren't there yet" }
 const NO_DATAGRAMS = { new: "Unix datagrams aren't there yet" }
-const ONE_FAMILY = {
-  typescript: "both families share their ports, and nobody knows which one a caller used",
-}
 
 const cases: readonly ScriptCase[] = [
   // Files in messages. unix(7) says where a read ends and what happens to files without room.
@@ -385,7 +382,6 @@ const cases: readonly ScriptCase[] = [
       "a name that came later: later",
       "a pair: no name, no name",
     ),
-    fails: { typescript: "the name of a client isn't kept yet" },
   },
   {
     name: "whose connection it is",
@@ -405,7 +401,6 @@ const cases: readonly ScriptCase[] = [
       "TCP client: nobody, user -1, group -1",
       "TCP server: nobody, user -1, group -1",
     ),
-    fails: { typescript: "user and group are 0, and a client is told process 0" },
   },
   // Other computers, and both families on this one.
   {
@@ -430,7 +425,6 @@ const cases: readonly ScriptCase[] = [
       "IPv4 as IPv6, from ::ffff:127.0.0.1: accept 127.0.0.1, its own 127.0.0.1, the same port: 1",
       "IPv4 where only ::1 listens: ECONNREFUSED",
     ),
-    fails: ONE_FAMILY,
   },
   {
     name: "one port for each family",
@@ -439,7 +433,6 @@ const cases: readonly ScriptCase[] = [
       "TCP: beside 127.0.0.1, ::1: 0, all: EADDRINUSE",
       "UDP: beside 127.0.0.1, ::1: 0, all: EADDRINUSE",
     ),
-    fails: ONE_FAMILY,
   },
   {
     name: "datagrams in both families",
@@ -449,7 +442,6 @@ const cases: readonly ScriptCase[] = [
       "its answer by IPv4: x from 127.0.0.1",
       "a socket for ::1 gets 6 from ::1",
     ),
-    fails: ONE_FAMILY,
   },
   {
     name: "a client that never called bind gets its answer",
@@ -459,7 +451,6 @@ const cases: readonly ScriptCase[] = [
       "a client of ::1, the answer: woken, a from ::1",
       "a client of ::ffff:127.0.0.1, the answer: woken, a from ::ffff:127.0.0.1",
     ),
-    fails: ONE_FAMILY,
   },
   {
     name: "a socket with a peer hears only that one, not its port in the other family",
@@ -467,7 +458,6 @@ const cases: readonly ScriptCase[] = [
     out: lines(
       "its peer has the same port in the other family: 4 from ::ffff:127.0.0.1, then EAGAIN",
     ),
-    fails: ONE_FAMILY,
   },
 ]
 export default cases

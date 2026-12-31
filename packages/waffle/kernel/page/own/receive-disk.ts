@@ -3,7 +3,6 @@
  * The one Worker that touches OPFS. It mounts the volume, then saves changes and brings pages in for everybody. Without a
  * volume it does the same with a file in its own memory, and nothing is saved.
  */
-import "../../core-install.ts"
 import type { FirstLook } from "../../../store/disk/disk-file.ts"
 import { isStopped, lostSince } from "../../../store/disk/disk-hold.ts"
 import { runDisk } from "../../../store/disk/disk-loop.ts"
@@ -127,7 +126,6 @@ async function serveVolume(
   const disk = await mountVolume(memory, at, file, programs, memoryPages, make)
   if (checkpointAt) disk.checkpointAt = checkpointAt
   disk.onAnswered = answered
-  disk.lock.onDropped = kernel.mutex.onDropped
   disk.onDoubt = () => post({ inDoubtSince: lostSince(w)! })
   const isInDoubt = disk.loss === undefined
   const [ready, found] = [performance.now() - started, foundIn(disk)]
@@ -143,9 +141,8 @@ async function serveMemory(
 ): Promise<void> {
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const file = new FileInMemory()
-  const disk = openInMemory(memory, at, STORE_OWNER, file, memoryPages, make)
+  const disk = openInMemory(memory, at, file, memoryPages, make)
   disk.onAnswered = answered
-  disk.lock.onDropped = kernel.mutex.onDropped
   post({ ready: 0, lostSince: undefined })
   // The page gives everything up, and nobody takes the file back. It ends this Worker, which must not sleep then: Chromium
   // would need two seconds for that.

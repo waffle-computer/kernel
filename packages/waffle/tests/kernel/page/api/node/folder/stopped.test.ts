@@ -1,7 +1,6 @@
 /** A thread that is stopped by force in the middle of what a program does with a folder: the others get what it had. */
 // Locks are part of the whole kernel only.
 import { endProcess, setProcessWord } from "../../../../processes.ts"
-import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Open } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"

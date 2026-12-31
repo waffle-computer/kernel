@@ -89,7 +89,7 @@ export function eventCosts(program: Program, woken: Woken): Readonly<Record<stri
   const [timer, gone] = [made("timerfd_create", Clock.MONOTONIC, 0), program.room(TIME_WORDS * 8)]
   for (let word = 0; word < TIME_WORDS; word++) view.setBigInt64(gone + word * 8, 0n, true)
   view.setBigInt64(gone + 3 * 8, 1n, true)
-  /** To a time that has gone. It comes once, because the core in TypeScript can't count all the times since then. */
+  /** To a time that has gone. It comes once, so nobody has to count the times since then. */
   const setTimer = program.call("timerfd_settime", timer, TimerFlag.ABSTIME, gone, 0)
   program.once(setTimer)
   return {

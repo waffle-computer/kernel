@@ -114,7 +114,7 @@ class Waiting {
   /** A Worker fills it. */
   filled(bytes = this.bytes, number = FIRST): Promise<number> {
     const { kernel, files } = this.world
-    return fillWaiting(kernel, files, this.row, standsFor(number), bytes)
+    return fillWaiting(kernel.core!, files, this.row, standsFor(number), bytes)
   }
   /** The same, but `act` comes in between as soon as the Worker waits for the disk. */
   async filledAround(f: Findings, act: () => Promise<void>): Promise<number> {

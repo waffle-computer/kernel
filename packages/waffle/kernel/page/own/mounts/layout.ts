@@ -56,10 +56,7 @@ async function layOutUsual(all: Place, onError: (error: unknown) => void): Promi
 }
 /** Programs may write in it, so its directory is theirs. */
 async function mountGiven({ steps, mounts }: Place, place: string, mode: number): Promise<void> {
-  const { files } = steps
-  const { inRust } = files
-  if (inRust) await steps.made(inRust.system.openDirectory(steps, place))
-  else await steps.step(place, () => files.withoutRoom(() => files.giveDir(place)))
+  await steps.made(steps.files.inRust.system.openDirectory(steps, place))
   const type = MountKind.Memory
   await mounts.mount({ type, place, isMade: false, mode, maxBytes: undefined })
 }

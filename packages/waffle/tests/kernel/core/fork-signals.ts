@@ -10,9 +10,8 @@ import { Errno, P, Signal } from "../../../kernel/tables/layout.ts"
 import { type ChildStart, MaskChange } from "../../../kernel/tables/process.ts"
 import { endProcess, setProcessWord } from "../processes.ts"
 import { OTHER, stopClock } from "../world.ts"
-import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, runCases, turned } from "./findings.ts"
+import { type Cases, type Findings, runCases } from "./findings.ts"
 import { kill, killGroup, setpgid } from "./programs.ts"
 import { childOf, NEXT, secondThread, START } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
@@ -99,7 +98,6 @@ class Forking {
     const word = (field: P): number => h.world.kernel.proc(slot, field)
     f.equal(`what ends the ${who}`, word(P.Kill), endsBy ?? 0)
     f.equal(`what has stopped the ${who}`, word(P.Stopped), stoppedBy ?? 0)
-    // The core in TypeScript keeps it for the only thread.
     f.equal(`what waits for the ${who}`, word(P.Shared) | word(P.Pending), maskOf(...waiting))
   }
   /** Which handlers run in it, one after the other. */
@@ -129,8 +127,7 @@ class Forking {
   }
 }
 
-/** The core in TypeScript is wrong here, and nobody repairs it any more. */
-const missed: Cases = {
+const cases: Cases = {
   "a signal that ends the group leaves no child"(f) {
     const p = new Forking(f)
     p.begins()
@@ -292,10 +289,6 @@ const missed: Cases = {
     p.has("child that holds it back", holds, { waiting: [Other.TERM] })
     p.isWhole()
   },
-}
-
-/** What was right before, and has to stay so. */
-const same: Cases = {
   "SIGKILL leaves no child"(f) {
     const p = new Forking(f)
     p.begins()
@@ -450,8 +443,6 @@ function followsIn(p: Forking): void {
   p.isWhole()
 }
 
-const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
-await chooseCore(chosen, coreFile)
-const isOld = chosen === Core.TYPESCRIPT
-await runCases({ ...(isOld ? turned(missed) : missed), ...same }, () => false)
+await chooseCore(process.env.LAB_CORE, coreFile)
+await runCases(cases, () => false)

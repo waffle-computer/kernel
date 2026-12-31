@@ -16,8 +16,9 @@ import { type DiskFile, HandleLost, SiteCleared } from "../../../store/disk/disk
 import { type DiskSleep, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { NO_ERROR } from "../../../store/disk/head-values.ts"
 import { holdLife } from "../../../store/disk/disk-watch.ts"
+import { hasUnsaved } from "../../../store/disk/unsaved.ts"
 import { isTaken } from "../../../store/disk/web-locks.ts"
-import { END, Head } from "../../../kernel/tables/store.ts"
+import { DiskState, END, Head } from "../../../kernel/tables/store.ts"
 import { beginSave, endSave } from "./light-tables.ts"
 import { AT, type DiskSetup } from "./protocol.ts"
 
@@ -89,8 +90,12 @@ class OneRecord {
   readonly refusal = NO_ERROR
   readonly isShortOfFree = false
   readonly canSaveNow = true
-  /** A change is one step here, so nobody is ever in the middle of one. */
-  locked = <T>(work: () => T): T => work()
+  /** A change is one step here, so nobody is ever in the middle of one. No file loses its name. */
+  listen(isSaving: boolean): boolean {
+    const isLate = isSaving || hasUnsaved({ w: this.w, at: AT })
+    Atomics.store(this.w, Head.DISK_IDLE, isLate ? DiskState.AWAKE : DiskState.IDLE)
+    return isLate
+  }
   step = (): boolean => false
   serveLoads = (): boolean => false
   learnRoom(): void {}

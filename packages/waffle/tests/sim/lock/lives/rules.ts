@@ -73,8 +73,6 @@ export interface Left {
   readonly names: number
   /** Those that are still open. */
   kept(): readonly Kept[]
-  /** A call that breaks down after its change doesn't say which handle it has opened, and only the end of its Worker closes that one. */
-  readonly losesHandles: boolean
   audit(): readonly string[]
 }
 
@@ -276,7 +274,7 @@ class Story {
   private whatMended(actor: number): string {
     if (actor === PAGE) return LivesMoment.THREW_INSIDE
     if (this.tidying.has(actor)) return ENDED_INSIDE
-    // Before its next change the core in Rust gives this lock back, and takes it anew. The one in TypeScript keeps it.
+    // Before its next change the core gives this lock back, and takes it anew.
     return this.brokenAgain.has(actor) ? LivesMoment.BROKEN_TWICE : LivesMoment.BROKEN_INSIDE
   }
   private enter({ actor, a: first, b: second, step }: Note): void {
@@ -377,7 +375,7 @@ class Story {
 }
 
 export function check(rules: Rules, notes: readonly Note[], left: Left): void {
-  const { plan, pair, noted, names, kept, losesHandles, audit } = left
+  const { plan, pair, noted, names, kept, audit } = left
   const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY)
   for (const note of notes) story.add(note)
   const { changes, givesUp, isGivenUp, told, untidy, lost, openers, lock } = story
@@ -409,9 +407,10 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
     marks,
   )
   // The next broken call of the same Worker would close it, or the page once the Worker is gone. That excuses nobody who had its
-  // number before.
+  // number before. A call that breaks down after its change doesn't say which handle it has opened, and only the end of its Worker
+  // closes that one.
   const isExcused = (handle: number): boolean =>
-    untidy.has(openers.get(handle)!) || (losesHandles && lost.has(handle))
+    untidy.has(openers.get(handle)!) || lost.has(handle)
   const open = kept().filter(({ handle }) => !isExcused(handle))
   rules.always(
     LivesProperty.CLEARED,

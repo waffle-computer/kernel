@@ -1,5 +1,5 @@
 /** A Worker whose page brings files late. */
-import { comparisonFiles } from "../../packages/waffle/tests/kernel/in-typescript.ts"
+import { selectedCore } from "../../packages/waffle/tests/kernel/host-reply.ts"
 import { volumesFor } from "../../packages/waffle/tests/kernel/core/volume-calls.ts"
 import { USER } from "../../packages/waffle/kernel/tables/layout.ts"
 import type { MountOptions } from "../../packages/waffle/kernel/tables/mounts.ts"
@@ -22,14 +22,12 @@ function refuseOnce(errno: number): () => void {
 
 Object.assign(ops, {
   pend(path: string, source: Int32Array, size: number, mode = 0o644) {
-    const { files, host: { core } } = running()
-    if (core) return make(core, { kind: Making.LATER, path, source, size, mode })
-    return files.patient(() => comparisonFiles(files).pend(path, source, size, mode))
+    const core = selectedCore(running().host)
+    return make(core, { kind: Making.LATER, path, source, size, mode })
   },
   awaitNames(path: string) {
-    const { files, host: { core } } = running()
-    if (core) return make(core, { kind: Making.ATTRIBUTES, path, namesCome: true })
-    return files.patient(() => comparisonFiles(files).awaitNames(path))
+    const core = selectedCore(running().host)
+    return make(core, { kind: Making.ATTRIBUTES, path, namesCome: true })
   },
   mount(path: string, options?: MountOptions) {
     const { files, host } = running()
@@ -40,14 +38,12 @@ Object.assign(ops, {
     return files.patient(() => volumesFor(host).unmount(path))
   },
   giveDir(path: string): Promise<number> {
-    const { files, host: { core } } = running()
-    if (core) return make(core, isDirectory(path))
-    return files.patient(() => comparisonFiles(files).giveDir(path))
+    const core = selectedCore(running().host)
+    return make(core, isDirectory(path))
   },
   /** The same, and the disk refuses the first thing that this needs. */
   giveDirRefused(path: string, errno: number): Promise<number> {
-    const { host: { core } } = running()
-    if (!core) throw new Error("this Worker orders nothing without the core in Rust")
+    const core = selectedCore(running().host)
     return make(core, isDirectory(path), refuseOnce(errno))
   },
 })

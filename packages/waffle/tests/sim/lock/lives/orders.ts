@@ -22,7 +22,6 @@ import {
   LEFT_TO_PAGE,
   LivesMoment,
 } from "./rules.ts"
-import { lockLives } from "./suite.ts"
 
 type Runner = ThreadRunner<LivesPlan>
 /** With the kernel's own checks and without them. */
@@ -31,7 +30,6 @@ const plans: readonly LivesPlan[] = [bothPlan, stopPlan].flatMap((whole) =>
 )
 /** Also with a Worker that asks whether it was told to stop before it tidies up. */
 const tidyPlans = plans.concat(plans.map((whole) => ({ ...whole, asks: true })))
-/** Whichever core the suite has. */
 export const livesSearchesOf = (suite: ThreadSuite<LivesPlan>) => ({
   "last-win": searchOf(suite, [FROM_STOPPED, LivesMoment.HEARD, LEFT_FOR_GOOD], function* (runner) {
     yield* new LeavesForGood(runner, suite, plan, PAGE).all()
@@ -63,12 +61,8 @@ export const livesSearchesOf = (suite: ThreadSuite<LivesPlan>) => ({
     [LivesMoment.HEARD],
     ...plans.map((whole) => (runner: Runner) => seeksAfterStop(runner, suite, whole)),
   ),
-})
-/** With the core in TypeScript, what brings a program takes the lock only after the change does, so nothing hears it before that one. */
-export const livesSearchesOfRust = (suite: ThreadSuite<LivesPlan>) => ({
   "ends-after-stop": searchOf(suite, [LEFT_TO_PAGE, FROM_STOPPED], function* (runner) {
     for (const asks of [false, true])
       yield* new EndsAfterStop(runner, suite, { ...plan, asks }).all()
   }),
 })
-export const livesSearches = livesSearchesOf(lockLives)

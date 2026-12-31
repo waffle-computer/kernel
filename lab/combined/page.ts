@@ -15,7 +15,7 @@ import { auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 export * from "../../packages/waffle/kernel/page/system.ts"
 
-type BootOptions = Omit<SystemOptions, "host"> & { readonly host?: SystemOptions["host"] & BehindLanes }
+type BootOptions = Partial<Omit<SystemOptions, "host">> & { readonly host?: SystemOptions["host"] & BehindLanes }
 let system: System | undefined
 let locks: SuspendableLocks | undefined
 let printed = ""

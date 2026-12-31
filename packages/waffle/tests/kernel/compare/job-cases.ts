@@ -440,7 +440,7 @@ const EXEC: Cases = {
     },
     call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
-  // Readers take no lock for this. TypeScript writes it down between two of its steps, and Rust can be stopped within it.
+  // Readers take no lock for this, and a stop can come within it.
   "say what runs": { isInPieces: true, call: (p) => p.world.programs.runs(p.task.slot, NEXT) },
   "say what runs with a long name and many arguments": {
     isInPieces: true,
@@ -662,7 +662,7 @@ const PAGES: Cases = {
     call: ({ kernel, task }) => {
       const times = [250, 251, 7 * HOUR, 40 * HOUR, 41 * HOUR].map((units, index) => {
         kernel.ran(task.slot, units, 0.4, index === 1 ? undefined : index + 1)
-        return `${kernel.timeOf(task.slot, false)} ${kernel.ranIn(kernel.worker)}`
+        return `${kernel.timeOf(task.slot)} ${kernel.ranIn(kernel.worker)}`
       })
       return times.join()
     },

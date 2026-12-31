@@ -3,6 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { HostSignals } from "../host-signals.ts"
+import { selectedCore } from "../host-reply.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -103,42 +104,6 @@ function watched(): { readonly h: Hand; readonly steps: { before: () => void } }
   watch.stores = stores
   return { h, steps }
 }
-/**
- * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
- * ends a call that waits for the disk. It takes any time for a sleep, and saves a file for `O_SYNC` that is only in memory. That
- * core is a copy that goes when the last call is in Rust, so it stays as it is.
- */
-const ONLY_IN_RUST: ReadonlySet<string> = new Set([
-  "programs that read one pipe are woken in turns, so that each gets something",
-  "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
-  "a handler is due, and runs before a call comes back",
-  "every call that Rust has asks for handlers when it is over",
-  "a call that waits for a lock puts that aside for a handler",
-  // What Linux does, and the TypeScript core never did.
-  "a read that is stopped while it waits ends for a handler, and leaves what came meanwhile",
-  "a write with O_SYNC to a file in memory does not wait",
-  "a FIFO that a handler finds isn't open",
-  // TypeScript takes the marks of all of them away before it wakes the first.
-  "a full stack that cuts short what one woken program does leaves the others",
-  "other threads don't see a FIFO that is being opened",
-  "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits",
-  "another thread takes the last descriptor while an open of a FIFO waits",
-  "another thread starts a program while an open of a FIFO waits",
-  "a range counted from the position or the end stays while its lock waits",
-  "pipes, FIFOs and whatever else is open can be locked",
-  "a descriptor that is only a name can't be locked",
-  "another thread closes the descriptor while a lock on bytes waits",
-  "a circle of processes in which a second thread waits",
-  "a circle with the lock of an open file in it",
-  "flock looks at the operation before the descriptor",
-  "every call looks at the clock when its turn is over, and goes on",
-  "a program that calls for more than one turn stays in Rust",
-  "a program that was told to end doesn't hear that it can't start a thread",
-  "a stop that comes between two calls holds before the next one comes back",
-  "a write with O_SYNC of nothing, or to a file in memory, does not wait",
-  // As `docs/host-abi.md` says. The TypeScript core takes 8 bytes for the mask whatever the length is, unless that is 0.
-  "a wait whose mask has another length is refused",
-])
 /** With calls left before the next look at the clock, and with none. */
 const BUDGETS = [1000, 0] as const
 
@@ -254,15 +219,15 @@ function reads(f: Findings, program: Program, fd: number, byte: number, most = P
   f.equal(`read of ${fd}, its count`, program.moved, LITTLE)
   f.equal(`read of ${fd}, the pipe`, program.bytes[BUFFER], byte)
 }
-/** In TypeScript the number is in the program's memory from the beginning, and only the result comes later. */
+/** The number is in the program's memory only when the call is over. */
 function isUntold(f: Findings, what: string, program: Program): void {
-  if (chosen !== Core.TYPESCRIPT) f.equal(what, program.opened, undefined)
+  f.equal(what, program.opened, undefined)
 }
-/** That the program's last call needed nothing of the TypeScript core. */
+/** That Rust made the program's last call and left none of it. */
 function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void {
   if (!(kernel.core instanceof CheckedCore)) return
   const { taken, missed } = kernel.core.tally.calls[name]!
-  f.equal(`${name}, calls in TypeScript`, missed, 0)
+  f.equal(`${name}, calls that Rust left`, missed, 0)
   f.isTrue(`${name} was never made`, taken > 0)
 }
 const SAVED = "/open/saved"
@@ -370,7 +335,7 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
     if (from === "host") waits[name] = says(name === "called" ? HANDLERS : name)
   for (const whole of names) {
     const [from, name] = whole.split(".") as [string, string]
-    imports[from] = { ...imports[from], [name]: says("TypeScript") }
+    imports[from] = { ...imports[from], [name]: says("outside") }
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
   const memory = threadsMemory()
@@ -455,7 +420,7 @@ function outlivesTheLost(f: Findings, leaves: (world: World, lost: Task) => void
   isInRust(f, h, "fd_flock")
   isInRust(f, h, "fd_close")
 }
-/** Somebody may watch files, as an editor does. Then an end is made in TypeScript, and later calls are in Rust again. */
+/** Somebody may watch files, as an editor does. */
 function endsWatched({ at, words }: World, isWatched: boolean, end: () => void): void {
   const watched = at.base + Head.WATCHED
   words[watched] = Number(isWatched)
@@ -658,7 +623,7 @@ const cases: Readonly<Record<string, Case>> = {
       const child = (writer.by = childOf(h, h.task, WORKER))
       const { kernel } = h.world
       const { slot } = h.task
-      // A stop for the whole group is Rust's, which counts them. One for a process alone would be TypeScript's. The writer goes on.
+      // A stop for the whole group counts them. The writer goes on.
       setpgid(h, child.pid, child.pid)
       const group = kernel.proc(slot, P.Group)
       const handled = handles(h, reader, answer)
@@ -779,7 +744,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { slot } = h.task
     const looks: boolean[] = []
     const look = (): void => {
-      const ranMs = kernel.timeOf(slot, true) / TIME_UNITS
+      const ranMs = kernel.timeOf(slot) / TIME_UNITS
       looks.push(ranMs <= kernel.ranIn(kernel.worker))
     }
     steps.before = look
@@ -803,7 +768,7 @@ const cases: Readonly<Record<string, Case>> = {
       kernel.ran(slot, LONG_RUN)
       steps.before = () => {}
       const others = kernel.words[row + P.LongTimes]! & OTHER_TIMES
-      f.equal(`the time, step ${at}`, kernel.timeOf(slot, false), LONG_RUN)
+      f.equal(`the time, step ${at}`, kernel.timeOf(slot), LONG_RUN)
       f.equal(`beside it, step ${at}`, others, at < count ? OTHER_TIMES : 0)
       return count
     }
@@ -920,7 +885,7 @@ const cases: Readonly<Record<string, Case>> = {
       program.fill(OLD)
       program.list([BUFFER, PAGES * PAGE])
       f.equal("the file", program.write(fd), 0)
-      // TypeScript has made that long write.
+      // Only the calls after that long write count.
       if (h.world.kernel.core instanceof CheckedCore) h.world.kernel.core.tally.clear()
       const file = new ColdFile(h, "/open/cold", cold)
       const handled = handles(h, program, RAN)
@@ -1027,7 +992,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a write to a file with O_SYNC waits once for the disk, however long it is"(f) {
     const [PIECES_OF_THE_STAGE, STEPS] = [20_000, 150_000]
     // Only Rust offers `fd_pwrite` to a program that didn't ask for it.
-    const places = chosen === Core.TYPESCRIPT ? [undefined] : [undefined, 0]
+    const places = [undefined, 0]
     for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC])
       for (const bytes of [LITTLE, PIECES_OF_THE_STAGE, STEPS])
         for (const place of places) {
@@ -1140,7 +1105,7 @@ const cases: Readonly<Record<string, Case>> = {
     has("close of nothing", Errno.BADF, () => program.close(1))
     has("stat of nothing", Errno.NOENT, () => program.stat("/none"))
     const epoll = new Watching(h).create()
-    has("a close that TypeScript makes", 0, () => program.close(epoll))
+    has("a close of an epoll", 0, () => program.close(epoll))
     has("signal_mask", 0, () => program.mask(MaskChange.Block, 0n))
     f.isWhole(h)
   },
@@ -1231,8 +1196,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the program that begins", kernel.proc(task.slot, P.Job), Job.Exec)
     const [own, shared] = [kernel.proc(task.slot, P.Pending), kernel.proc(task.slot, P.Shared)]
     f.equal("what waits for the program", own | shared, 1 << Signal.INT)
-    // TypeScript notes it for the only thread, which says the same to a program.
-    if (chosen !== Core.TYPESCRIPT) f.equal("what waits for the thread alone", own, 0)
+    f.equal("what waits for the thread alone", own, 0)
     f.isWhole(h)
   },
   "cancellation before a masked wait ends it but a mask change still runs"(f) {
@@ -1744,13 +1708,13 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { first, second } = twoThreads(h)
     const { kernel } = h.world
-    const host = kernel.core ?? kernel
+    const host = selectedCore(kernel)
     const leave = host.endWaitAt
     const looks = losesSignal(f, h, first)
     let transfer = 0
     const sleeps = onFirstWait(first, () => {
       send(h)
-      host.endWaitAt = (slot) => {
+      host.endWaitAt = (slot: number) => {
         host.endWaitAt = leave
         f.equal("thread leaving its wait", slot, h.task.slot)
         transfer = second.wakeAt(OUTER, ALL) ?? 0
@@ -2542,7 +2506,7 @@ const cases: Readonly<Record<string, Case>> = {
     let last: number | undefined = 0
     // What is done before a handler runs whose signal comes after the call has looked, and before it sleeps.
     onFirstWait(one, () => {
-      // TypeScript's own note of a lock does the same. Only the last one is asked, which is for the calls in Rust.
+      // Only the last note of a lock is asked.
       const restore = one.place.seat.notes.at(-1)!.putAside()
       last = two.lock(0, Command.SET_WAIT, WRITE, 0, 1)
       restore()
@@ -2793,7 +2757,7 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "fd_flock")
     isInRust(f, h, "fd_lock")
 
-    // TypeScript closes this one, and gives up the lock.
+    // Its end gives up the lock.
     const epoll = new Watching(h).create()
     f.equal("lock an epoll", program.flock(epoll, alone), 0)
     f.equal("close it", program.close(epoll), 0)
@@ -3000,4 +2964,4 @@ const cases: Readonly<Record<string, Case>> = {
 
 stopClock()
 await chooseCore(chosen, coreFile)
-await runCases(cases, (name) => chosen === Core.TYPESCRIPT && ONLY_IN_RUST.has(name))
+await runCases(cases, () => false)

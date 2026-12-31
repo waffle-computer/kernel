@@ -2,7 +2,7 @@
  * A thread holds a signal back for a while, again and again, with the fast call for that, and another Worker sends its process
  * that signal once. In the end the thread lets it in and goes to sleep, if the signal has a handler.
  */
-import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { MaskChange } from "../../../../kernel/tables/process.ts"
 import { MAX_WORKERS, P, Signal } from "../../../../kernel/tables/layout.ts"
 import type { Context, Subject } from "../../threads.ts"
@@ -13,11 +13,11 @@ import {
   AT,
   formatTables,
   type HasWords,
+  kernelFor,
   PAGES_WORKER,
   processWord,
   rowOf,
   TABLES_BYTES,
-  tablesFor,
   wordsOf,
 } from "../tables.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -44,15 +44,12 @@ function holderOf(kernel: HasWords): number {
 }
 
 interface Program {
-  readonly kernel: WorkerKernel
+  readonly kernel: WorkerInRust
   readonly calls: SignalCalls
 }
 function programOf(context: Context<MaskPlan>, slotIn: (kernel: HasWords) => number): Program {
-  const tables = tablesFor(context)
-  const { kernel } = tables
-  const slot = slotIn(kernel)
-  const calls = signalCallsFor(tables, slot, processWord(kernel, slot, P.Home))
-  return { kernel, calls }
+  const kernel = kernelFor(context)
+  return { kernel, calls: signalCallsFor(kernel, slotIn(kernel)) }
 }
 function hold(context: Context<MaskPlan>): void {
   const { plan, note, pause } = context
@@ -104,14 +101,14 @@ export const subject: Subject<MaskPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], { isSecond, isCaught }, alone) {
     formatTables(memory!)
-    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const scene = sceneOf(PAGES_WORKER, alone)
     const host = scene.host()
     const slot = scene.fork(host)
     setWorkerOf(memory!, slot, isSecond ? FIRST_THREADS_WORKER : Role.HOLDER)
     setWorkerOf(memory!, scene.fork(host), Role.SENDER)
     if (isCaught) scene.handles(slot, SIGNAL)
     if (!isSecond) return
-    const second = sceneOf(memory!, Role.HOLDER, alone)
+    const second = sceneOf(Role.HOLDER, alone)
     second.begin()
     second.beginThread(slot, MODULE)
     scene.holdsBack(slot, maskOf(SIGNAL))

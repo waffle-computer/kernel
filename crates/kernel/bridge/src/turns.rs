@@ -184,7 +184,8 @@ pub fn finish(call: Call, path_bytes: u32, result: i32) -> Done {
     taken(call);
     returns(result)
 }
-/// The import that was there before makes this call. For one with a path, that and its length.
+/// The host makes this call, because it is about a folder of the computer or only the host can make it. For one with a path, that and
+/// its length.
 #[inline(always)]
 pub fn elsewhere(call: Call, path: u32, bytes: u32, make: impl FnOnce() -> i32) -> Done {
     missed(call, path, bytes);

@@ -1,4 +1,4 @@
-/** The page's calls to watch files in Rust. All watches of a page have one descriptor, in the process of the page. */
+/** The page's calls to watch files. All watches of a page have one descriptor, in the process of the page. */
 import { Errno as Vfs, VfsErrnoError } from "../../vfs/errno.ts"
 import { Errno } from "../tables/layout.ts"
 import { Flag } from "../tables/events.ts"
@@ -24,14 +24,14 @@ export class WatchesInRust {
     if (result !== undefined) return result
     if (slot === PAGE_ITSELF && !core.hasProcess)
       throw new VfsErrnoError(Vfs.EAGAIN, `no process to ${what}`)
-    throw new VfsErrnoError(Vfs.EIO, `Rust could not ${what}`)
+    throw new VfsErrnoError(Vfs.EIO, `could not ${what}`)
   }
   private descriptor(): number {
     if (this.fd === undefined) throw new VfsErrnoError(Vfs.EIO, "missing watch descriptor")
     return this.fd
   }
 
-  /** As `FileWatches.open` for the page. Answers the number of its watcher, or a negative errno. */
+  /** Begins to watch for the page. Answers the number of its watcher, or a negative errno. */
   open(): number {
     return this.call("open a watch", ({ runtime_fs }, core, slot) => {
       // Somebody may have taken the lock between the two calls, and then this is made again.

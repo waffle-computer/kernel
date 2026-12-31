@@ -1,13 +1,7 @@
 /** The files of installed programs. Each has only a source until the program is first wanted, and only a file that nobody has changed since counts as ours. */
 import { ProgramConflictError } from "../../types/programs.ts"
-import type { Files } from "../../../core.ts"
-import {
-  FileType,
-  newStat,
-  ROOT_INO,
-  Errno,
-  type Stat as StoreStat,
-} from "../../../tables/files.ts"
+import type { PlacesInRust } from "../../../core/install/places-in-rust.ts"
+import { FileType, newStat, Errno, type Stat as StoreStat } from "../../../tables/files.ts"
 import { isSameSource } from "../../../late/source.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
 import { KernelError } from "../../../tables/kernel-error.ts"
@@ -32,8 +26,8 @@ interface Found {
 type Change = (found: Found) => number
 /** What this needs of the store. */
 export type PlaceFiles = Pick<
-  Files,
-  "actFor" | "imageFile" | "isImageFile" | "makeDirs" | "patient" | "stat" | "unlink"
+  PlacesInRust,
+  "imageFile" | "isImageFile" | "makeDirs" | "patient" | "stat" | "unlink"
 >
 const NOTHING = 0
 
@@ -79,7 +73,7 @@ export class Places {
   async isThere(path: string): Promise<boolean> {
     let errno = 0
     await this.act(path, () => {
-      errno = this.files.stat(ROOT_INO, path, true, newStat())
+      errno = this.files.stat(path, true, newStat())
       return errno === -Errno.NOENT ? NOTHING : errno
     })
     return errno === 0
@@ -95,7 +89,7 @@ export class Places {
   }
   /** Takes the file away. One that somebody has changed or replaced stays. */
   async leave(path: string): Promise<void> {
-    await this.at(path, ({ isOurs }) => (isOurs ? this.files.unlink(ROOT_INO, path) : NOTHING))
+    await this.at(path, ({ isOurs }) => (isOurs ? this.files.unlink(path) : NOTHING))
   }
   /** Takes the contents away. The file stays, but nothing can run it. */
   async empty(path: string, contents: Contents): Promise<void> {
@@ -111,14 +105,14 @@ export class Places {
     const stat = newStat()
     let found: Found = { errno: 0, stat, isOurs: false, source: undefined }
     await this.act(path, () => {
-      const errno = files.stat(ROOT_INO, path, false, stat)
+      const errno = files.stat(path, false, stat)
       if (errno < 0 && errno !== -Errno.NOENT) return errno
       const { type, aux } = stat
       const isPending = errno === 0 && type === FileType.FILE && aux !== 0
       found = {
         errno,
         stat,
-        isOurs: errno === 0 && files.isImageFile(path),
+        isOurs: errno === 0 && files.isImageFile(),
         source: isPending ? stat.source.slice() : undefined,
       }
       return change(found)
@@ -126,10 +120,7 @@ export class Places {
     return found
   }
   private async act(path: string, work: () => number): Promise<void> {
-    const errno = await this.files.patient(() => {
-      this.files.actFor(0, 0)
-      return work()
-    })
+    const errno = await this.files.patient(work)
     if (errno < 0) throw new KernelError(-errno, path)
   }
 }

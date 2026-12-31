@@ -23,14 +23,12 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import { type JobRequest, MaskChange } from "../../../kernel/tables/process.ts"
 import { formatFiles } from "../core.ts"
-import { comparisonKernel, completed } from "../host-reply.ts"
+import { completed, selectedCore } from "../host-reply.ts"
 import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { begin as beginSystem, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { valueOf } from "../../../kernel/abi/child-status.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { newWorker, tablesFor, type World } from "../world.ts"
-import "../../../kernel/core-install.ts"
-import { SLOW } from "../../../kernel/abi/gate.ts"
 import type { SignalMode } from "../../../kernel/abi/wire.ts"
 import { type Answer, type Given, Program } from "../compare/program.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -79,9 +77,8 @@ const forWorker = (worker: number): World =>
 const WORD_BITS = 32
 /** A Worker hears of a shared memory from the one that made it. Until then it gets no thread that runs in it. */
 function learnMemory(kernel: WorkerKernel, memory: number): void {
-  const { core, worker, words } = kernel
-  if (core) completed(core.learnMemory(memory), "learn of the memory")
-  else comparisonKernel(kernel).learnMemory(memory)
+  const { worker, words } = kernel
+  completed(selectedCore(kernel).learnMemory(memory), "learn of the memory")
   const known = MEMORY_BASE + memory * M.WORDS + M.Known + Math.floor(worker / WORD_BITS)
   if ((Atomics.load(words, known) & (1 << (worker % WORD_BITS))) === 0)
     throw new Error(`Worker ${worker} does not know memory ${memory}`)
@@ -103,7 +100,7 @@ export function scene() {
   }
   const { kernel: starter, jobs: starterJobs } = begin(STARTER, Job.Exec)
   starterJobs.setIdle(false)
-  const parent = createHost(starter, STARTER)
+  const parent = createHost(starter)
   const slot = forkProcess(starter, parent)
   expect(slot).toBeGreaterThanOrEqual(0)
   const { kernel: home, jobs: homeJobs, programs } = begin(FIRST, Job.Exec)
@@ -129,7 +126,7 @@ export function scene() {
   const second = addThread(SECOND)
   const third = addThread(THIRD)
   const { kernel: next, jobs: nextJobs } = begin(NEXT, Job.Exec)
-  const self = createHost(page, PAGE_OWNER)
+  const self = createHost(page)
   const pid = page.proc(slot, P.Pid)
   expect(pid).toBeGreaterThan(0)
   return { page, self, starter, parent, next, nextJobs, slot, pid, first, second, third }
@@ -188,21 +185,19 @@ export function leave({ slot, kernel }: Thread): void {
 /** Where the program has a mask. */
 const SET_AT = 8
 export interface Changed {
-  /** `SLOW` when it needs the lock for it. */
   readonly result: number
   /** False when the change has fewer steps. */
   readonly isInside: boolean
 }
 /**
- * A thread changes its mask as programs do: without the lock where that goes, and else `withLock`. `happens` comes at the given
- * step of that at which nobody has the lock.
+ * A thread changes its mask as programs do. `happens` comes at the given step of that at which nobody has the lock.
  */
 export function changeMask(
   { page: { memory, at, mutex }, slot: home, pid }: Scene,
   { slot, kernel: { worker } }: Thread,
   how: MaskChange,
   signals: number,
-  { step, happens, withLock = false, waits }: Interruption,
+  { step, happens, waits }: Interruption,
 ): Changed {
   let left = step
   const interrupt = (): void => {
@@ -217,15 +212,13 @@ export function changeMask(
   }
   // A program's masks begin with signal 1.
   guest.view.setBigUint64(SET_AT, BigInt(signals >>> 1), true)
-  const result = five.quickMask(how, SET_AT, 0)
-  if (result === SLOW && withLock) five.mask(how, SET_AT, 0)
+  const result = five.mask(how, SET_AT, 0)
   return { result, isInside: left <= 0 }
 }
 interface Interruption {
   readonly step: number
   readonly happens: () => void
-  readonly withLock?: boolean
-  /** Comes before the change waits for somebody who has the lock. Only Rust does that in the quick way. */
+  /** Comes before the change waits for somebody who has the lock. */
   readonly waits?: () => void
 }
 
@@ -265,8 +258,7 @@ export function pending(kernel: WorkerKernel, slot: number): number {
 
 /** A stopped process never runs a handler. A mask blocking everything would defer every due handler. */
 export function deliverable({ kernel, slot }: Thread): boolean {
-  if (!kernel.core) return comparisonKernel(kernel).deliverable(slot)
-  return !kernel.isStopped(slot) && kernel.core.holdsBack(slot, -1)
+  return !kernel.isStopped(slot) && selectedCore(kernel).holdsBack(slot, -1)
 }
 
 export const Who = { First: "first", Second: "second", Third: "third" } as const

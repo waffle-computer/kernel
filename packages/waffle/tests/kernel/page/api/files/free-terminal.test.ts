@@ -3,7 +3,6 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { Open } from "../../../../../kernel/abi/wire.ts"
 import { Access, F } from "../../../../../kernel/tables/layout.ts"
 import { Ioctl, PtyFlag } from "../../../../../kernel/tables/termios.ts"
-import { PTY_MAJOR } from "../../../../../kernel/tables/terminal.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { ProgramCalls } from "../../program-calls.ts"
 import { PageStore } from "../../../../../kernel/page/own/store.ts"
@@ -28,20 +27,14 @@ afterEach(async () => {
 
 /** A program has made a terminal, which is nobody's yet. Answers its name. */
 function freeTerminal({ beside }: FileRuntime): string {
-  const { world, root } = beside
+  const { world } = beside
   const maker = new ProgramCalls(world, beside.newProcess())
   expect(maker.call("tty_openpt", PtyFlag.NOCTTY)).toBe(0)
   const master = maker.word()
   expect(maker.call("tty_ioctl", master, Ioctl.TIOCSPTLCK, UNLOCKED)).toBe(0)
   const { kernel } = world
   const number = kernel.fileWord(kernel.file(maker.task.slot, master), F.Target)
-  const path = `/dev/pts/${number}`
-  // With the core in Rust the name is there as soon as the master is.
-  if (typeof root.stat(path) === "number") {
-    root.mkdir("/dev/pts")
-    root.device(path, PTY_MAJOR + number)
-  }
-  return path
+  return `/dev/pts/${number}`
 }
 
 type Call = (scene: FileRuntime, path: string) => Promise<unknown>

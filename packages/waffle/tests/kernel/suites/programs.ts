@@ -1,6 +1,5 @@
 /** Runs the cases of `tests/programs` on Linux or on one of the kernels. */
 import { type Case, DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
-import { isInRust } from "../core/files.ts"
 import { ENV, HUNG, type Machine, programsOf, type Ran } from "../hosts/machine.ts"
 import type { CaseTime } from "../runner/case-time.ts"
 import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
@@ -27,7 +26,7 @@ const UNTESTED = "not tested: "
 
 async function programs(run: TestRun): Promise<void> {
   const mine = partOf(run, await findCases(run.plan.wanted), ({ each }) => each.isLarge)
-  const chosen = run.choose(withoutChance(run, withThreads(run, mine)))
+  const chosen = run.choose(withThreads(run, mine))
   if (chosen.length === 0) return
   const machine = await machineFor(run)
   // What threads have shared stays used as long as their system lives, and a large case may need nearly all that there is.
@@ -54,22 +53,11 @@ async function inNewSystem(
     await run.test("the kernel's tables afterwards", async () => wrong.join("\n"))
 }
 
-/** Whether this is the new kernel with its core in TypeScript. */
-const isInTypeScript = ({ plan: { engine, kernel } }: TestRun): boolean =>
-  engine === Engine.Bun && kernel === Kernel.New && !isInRust()
-/** Leaves out what the core in TypeScript does right only by chance, and says so. */
-function withoutChance(run: TestRun, all: readonly FoundCase[]): readonly FoundCase[] {
-  if (!isInTypeScript(run)) return all
-  const sure = all.filter(({ each }) => each.onlyInRust === undefined)
-  const left = all.length - sure.length
-  if (left > 0) run.note(`${left} not run: the core in TypeScript is right there only by chance`)
-  return sure
-}
 /** Why the kernel of this run is known to fail a case. */
 function noteOf(run: TestRun, { fails }: Case): string | undefined {
   const { engine, kernel } = run.plan
   if (engine === Engine.Linux) return fails?.linux
-  return isInTypeScript(run) ? (fails?.typescript ?? fails?.new) : fails?.[kernel]
+  return fails?.[kernel]
 }
 interface Trial {
   readonly known?: string | undefined

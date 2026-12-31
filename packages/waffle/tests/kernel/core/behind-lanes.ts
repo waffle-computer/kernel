@@ -21,7 +21,6 @@ import { AT_CWD, OTHER, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { childOf } from "./relatives.ts"
-import "./sockets.ts"
 
 /** What an import returns when its answer comes later. */
 const NOTED = -0x7777

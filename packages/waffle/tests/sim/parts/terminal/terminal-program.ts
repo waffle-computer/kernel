@@ -6,16 +6,16 @@ import { L, Y as TerminalRow } from "../../../../kernel/tables/terminal.ts"
 import { P } from "../../../../kernel/tables/layout.ts"
 import { TermiosWord } from "../../../../kernel/tables/termios.ts"
 import { Seen, wordOf } from "../../lock/watch.ts"
-import type { Subject, WasmAlone } from "../../threads.ts"
+import { needed, type Subject, type WasmAlone } from "../../threads.ts"
 import { Called, CallWatch, isCall } from "../calls.ts"
 import { nameOf } from "../names.ts"
-import { AT, rowOf, TABLES_BYTES, usedRows } from "../tables.ts"
+import { AT, kernelFor, rowOf, TABLES_BYTES, usedRows } from "../tables.ts"
 import { Page } from "./page.ts"
 import { FIRST_PROGRAM, N, PAGE, Saw, senderOf, shellOf, type TerminalPlan } from "./plan.ts"
 import { runProgram, runSender, runShell } from "./programs.ts"
 import { check } from "./rules.ts"
 import { furnish } from "./scene.ts"
-import { ROW, tablesOf } from "./tables.ts"
+import { ROW } from "./tables.ts"
 import { auditTerminals } from "../../../kernel/audit/terminals.ts"
 
 const { G, T } = K
@@ -81,16 +81,16 @@ export const subject: Subject<TerminalPlan> = {
     const { me, plan, atRisk } = context
     if (me === PAGE) return new Page(context).run()
     const number = me - FIRST_PROGRAM
-    const tables = tablesOf(context, number)
-    tables.kernel.mutex.chaos = atRisk
-    if (number === senderOf(plan)) return runSender(context, tables)
-    return number === shellOf(plan) ? runShell(context, tables) : runProgram(context, tables)
+    const kernel = kernelFor(context, number)
+    kernel.mutex.chaos = atRisk
+    if (number === senderOf(plan)) return runSender(context, kernel)
+    return number === shellOf(plan) ? runShell(context, kernel) : runProgram(context, kernel)
   },
   watch: (watching) => new TerminalWatch(watching),
   check(rules, { plan, memories: [memory], notes }, alone) {
     const words = new Int32Array(memory!)
     check(rules, notes, plan, memory!, {
-      front: firstFront(plan, alone),
+      front: firstFront(plan, needed(alone)),
       left: {
         processes: usedRows(words, K.PROC_BASE, AT.processes, P.WORDS, P.State),
         files: usedRows(words, K.FILE_BASE, K.MAX_FILES, K.F.WORDS, K.F.Kind),
@@ -106,11 +106,10 @@ export const subject: Subject<TerminalPlan> = {
   noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,
 }
 /** The group that is in front at first, in a memory like the one that the run began with. */
-function firstFront(plan: TerminalPlan, alone: WasmAlone | undefined): number {
-  const other = alone && { ...alone, memory: likeThatOf(alone) }
-  const memory = other?.memory.buffer ?? new SharedArrayBuffer(TABLES_BYTES)
-  furnish(memory as SharedArrayBuffer, plan, other)
-  return new Int32Array(memory)[ROW + T.Foreground]!
+function firstFront(plan: TerminalPlan, alone: WasmAlone): number {
+  const memory = likeThatOf(alone)
+  furnish(memory.buffer as ArrayBufferLike as SharedArrayBuffer, plan, { ...alone, memory })
+  return new Int32Array(memory.buffer)[ROW + T.Foreground]!
 }
 function likeThatOf({ memory: { buffer } }: WasmAlone): WebAssembly.Memory {
   const pages = buffer.byteLength / PAGE_BYTES
