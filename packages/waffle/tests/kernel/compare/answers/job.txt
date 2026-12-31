@@ -276,7 +276,7 @@ say what runs with a path that is too long
 
 begin a program as one of several threads
   wakes root and root's thread
-  root: state runs → has to leave, threads 2 → 1, its threads 3 and 2 → 2, shared none → INT, exit none → status 0, after none → exec, after in none → 2, after mask none → INT, runs none → ["next","/bin/next","next\u0000now\u0000"]
+  root: state runs → has to leave, threads 2 → 1, its threads 3 and 2 → 2, pending none → INT, exit none → status 0, after none → exec, after in none → 2, after mask none → INT, runs none → ["next","/bin/next","next\u0000now\u0000"]
   thread 2 of root: state runs → has to leave
   thread 3 of root is gone
   the system: queued 1 → none

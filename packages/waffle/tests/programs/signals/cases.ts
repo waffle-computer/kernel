@@ -363,6 +363,11 @@ const cases: readonly Case[] = fatal.concat(everySignal, childFlags, groupForks,
     ),
   },
   {
+    name: "a signal that waits for the process and for the thread that starts a program comes twice to the new one",
+    script: "exec-by-thread twice; exec-by-thread twice-by-first",
+    out: lines(...Array<string>(2).fill("the new program takes SIGTERM 2 times")),
+  },
+  {
     name: "a signal for the first thread alone stays there while it blocks it",
     script: "routing to-main 10",
     out: lines(

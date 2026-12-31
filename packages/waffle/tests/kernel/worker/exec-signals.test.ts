@@ -15,6 +15,7 @@ import { chooseForFile } from "../scene.ts"
 import { newWorker } from "../world.ts"
 import {
   FIRST,
+  ORDERS,
   TERM,
   TIMES,
   USR1,
@@ -154,6 +155,26 @@ test("a signal for one thread: what waits for the caller goes on with it, what w
   expect(play(always(runs(bits(USR1), bits(USR1))), tell(Who.Second), all, before)).toEqual([])
   expect(play(always(runs(0, bits(USR1))), tell(Who.First), all, before)).toEqual([])
   expect(play(always(runs(0, bits(USR1))), tell(Who.Third), all, before)).toEqual([])
+})
+
+test("a signal waits for the process and once more for the thread that calls exec: the next program gets both", () => {
+  /** How often a program that asks for it would get it. */
+  const waiting = ({ page, slot: home }: Scene, slot: number): number =>
+    [page.proc(slot, P.Pending), page.proc(home, P.Shared)].filter((set) => set & bits(USR1)).length
+  for (const who of [Who.First, Who.Second])
+    for (const order of ORDERS) {
+      const all = scene()
+      const caller = all[who]
+      const { slot, kernel } = caller
+      maskAll([all.first, all.second, all.third], USR1)
+      expect(new HostSignals(kernel).tell(slot, kernel.proc(slot, P.Thread), USR1)).toBe(0)
+      send(all, USR1)
+      expect(waiting(all, slot)).toBe(2)
+      exec(caller)
+      for (const thread of order) leave(all[thread])
+      expect(outcome(all)).toBe(runs(bits(USR1), bits(USR1)))
+      expect(waiting(all, all.slot)).toBe(2)
+    }
 })
 
 test("a signal that waited for a handler of the caller ends the next program", () => {
