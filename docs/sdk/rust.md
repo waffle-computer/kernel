@@ -211,7 +211,43 @@ executable output.
 - Remove guest linker, CC, CXX, AR, RANLIB, CFLAGS, CXXFLAGS, CXXSTDLIB and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
-With CMake 3.31 or later, run `bun run test:rust-sdk` from the checkout to check both targets and build the
-[external projects](../../tools/rust-sdk/external.test.ts). For threaded programs and a C interface test that
-needs `posix_fallocate`, the SDK checks imports only. The kernel has
+## Check the installation
+
+Install CMake 3.31 or later. From the kernel checkout, [prepare the runtime](../development.md) and
+its Wafflify modules, then run the SDK suite.
+
+```sh
+rustup target add wasm32-unknown-unknown
+bun run prepare:package
+bun run test:rust-sdk
+```
+
+The suite builds
+[external projects](../../tools/rust-sdk/external.test.ts) and runs Unix,
+process and pthread commands in Waffle. The runner prepares threaded commands
+before starting them. The raw threaded command declares a 32 MiB maximum.
+During preparation, Waffle selects a [shared memory pool](../shared-memory.md#size-for-safari)
+that allows a small command to grow to 256 MiB. The thread recovery test
+requests a stack as large as the pool and then checks that a smaller thread
+can still start and join.
+The kernel has
 [separate tests for unprepared threads](../../packages/waffle/tests/kernel/worker/threads.test.ts).
+
+The [ABI test](../../tools/rust-sdk/abi.test.ts) compiles C prototypes against
+each target's headers. It then runs debug and release commands that compare
+constants, function addresses and record layouts. Each command must print
+`waffle-libc-abi ok`. Two deliberately broken builds check the diagnostics
+for a wrong signal mask size and a missing socket implementation.
+
+The suite reports pending operations separately. The kernel returns
+`ENOSYS` for `posix_fallocate`, `memfd_create` and writable shared file
+mappings. Sending a file descriptor over a Unix socket with `SCM_RIGHTS`
+returns `ENOTSUP`. The test checks that the socket received no data and
+continues with the remaining ABI checks.
+
+On Linux, the [parity test](../../tools/rust-sdk/linux-parity.test.ts)
+runs the same eight cases natively and in Waffle. It prints known differences
+for the filesystem type of `/dev/pts`, queued signals, the origin of the
+uptime clock and descriptor limits. It checks the exact output and exit
+status in each case. If a difference disappears, the test fails so the
+expectation can be removed.
