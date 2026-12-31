@@ -33,6 +33,28 @@ const STORE_PAGE = 4096
 const PAGES_PER_PIECE = 4
 export const SIZE = PAGE + 4 * BigUint64Array.BYTES_PER_ELEMENT
 
+interface Begun {
+  readonly part: number
+  readonly first: number
+}
+/** A process with a memory asks for one page of an open file. Its part has no buffer yet. */
+export function beginPart(core: RustCore, slot: number, fd: number, offset = 0): Begun {
+  const { kernel } = core
+  if (!hasAdmission(kernel)) throw new Error("missing admission")
+  const caller = core.caller(slot)
+  const copy = PAGE + offset
+  const place = [PAGE, READ, 0, 0, copy, 0, PAGE]
+  const first = kernel.mapping_begin(caller, Operation.Map, fd, BigInt(offset), ...place)
+  expect(first).toBeGreaterThan(0)
+  const calls = new MappingCalls(core)
+  let id = 0
+  do {
+    id = calls.call("mapping_copy", caller, id)
+    expect(id).toBeGreaterThan(0)
+  } while (id !== first)
+  return { part: calls.map().part, first }
+}
+
 export class Scene {
   readonly world: World
   readonly errors: unknown[] = []
@@ -114,34 +136,10 @@ export class Scene {
     return { local, target, messages }
   }
 
-  begin(offset = 0): { part: number; first: number } {
-    const { kernel } = this.core
-    if (!hasAdmission(kernel)) throw new Error("missing admission")
-    const caller = this.core.caller(this.world.seat.proc.slot)
-    const copy = PAGE + offset
-    const first = kernel.mapping_begin(
-      caller,
-      Operation.Map,
-      this.fd,
-      BigInt(offset),
-      PAGE,
-      READ,
-      0,
-      0,
-      copy,
-      0,
-      PAGE,
-    )
-    expect(first).toBeGreaterThan(0)
-    const calls = new MappingCalls(this.core)
-    let id = 0
-    do {
-      id = calls.call("mapping_copy", caller, id)
-      expect(id).toBeGreaterThan(0)
-    } while (id !== first)
-    const { part } = calls.map()
-    expect(this.state(part)).toBe(PartState.Asked)
-    return { part, first }
+  begin(offset = 0): Begun {
+    const begun = beginPart(this.core, this.world.seat.proc.slot, this.fd, offset)
+    expect(this.state(begun.part)).toBe(PartState.Asked)
+    return begun
   }
 
   /** The first Worker gets the buffer and reads the file into it. */

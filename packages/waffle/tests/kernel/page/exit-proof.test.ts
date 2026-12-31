@@ -21,12 +21,16 @@ import { isLetGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import { hasUnsaved } from "../../../store/disk/unsaved.ts"
 import { answered } from "../../../store/disk/web-locks.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { G, HOME, LANES } from "../../../kernel/tables/layout.ts"
+import { Access, G, HOME, LANES } from "../../../kernel/tables/layout.ts"
 import { Durable, END, FileState, Head } from "../../../kernel/tables/store.ts"
-import { formatFiles } from "../core.ts"
+import { Open } from "../../../kernel/abi/wire.ts"
+import { formatFiles, RustCore } from "../core.ts"
+import { PAGES } from "../core/mapping-fixture.ts"
 import { isInRust } from "../core/files.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
+import { giveMemory } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
+import { beginPart, SIZE } from "../shared-memory/delivery/fixture.ts"
 import { uncaughtIn } from "./broken-note.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
@@ -90,8 +94,8 @@ class SavingDisk extends PlayedWorker {
   override postMessage(message?: unknown): void {
     if (hasKey(message, "goAhead"))
       return this.onSetup === OnSetup.Mounting ? undefined : this.mount()
-    // It may answer when it has let go.
-    if (hasKey(message, "drop") && this.setup) return
+    // It may answer when it has let go, and only hears of the buffers of mapped files.
+    if (this.setup) return
     if (this.onSetup === OnSetup.Throw) throw new RangeError(NO_MEMORY)
     this.setup = message as DiskSetup | MemorySetup
     this.systemName = this.setup.life
@@ -174,6 +178,8 @@ class AskedLocks extends PlayedLocks {
   }
 }
 
+const inRust = test.skipIf(!isInRust())
+
 let locks: AskedLocks
 let workers: LingeringWorker[]
 let disks: SavingDisk[]
@@ -183,6 +189,8 @@ let onDiskSetup: OnSetup
 let counted: CountedMemory
 /** How many bytes count for the system now. */
 let reserved: () => number
+/** The same of the buffers of mapped files alone, one number for each. */
+let mapped: () => number[]
 let system: System
 let end = async (): Promise<void> => {}
 let restore = (): void => {}
@@ -193,7 +201,7 @@ beforeEach(() => {
   disks = []
   onSetup = onDiskSetup = OnSetup.Ready
   end = async () => {}
-  ;({ counted, reserved } = countedOn())
+  ;({ counted, reserved, mapped } = countedOn())
   restore = playNoPrograms()
   // There is no database here that would tell when the site is cleared.
   errors = spyOn(console, "error").mockImplementation(() => {})
@@ -242,6 +250,10 @@ function countedOn() {
   return {
     counted: new CountedMemory(ledger.openRuntime(defaultSharedMemoryPlatform)),
     reserved: (): number => ledger.snapshot().reservedBytes,
+    mapped: (): number[] => {
+      const sizes = ledger.snapshot().holders.map(({ declaredBytes }) => declaredBytes)
+      return sizes.filter((size) => size === SIZE)
+    },
   }
 }
 function disk(): Worker {
@@ -368,6 +380,42 @@ test("a browser that no longer says whether the Worker is gone has proven nothin
   expect(uncaught).toEqual([])
   expect(reserved()).toBe(before)
 })
+
+/** A program maps a page of a file, and each Worker of the system has the buffer for it. */
+async function mapFile(): Promise<void> {
+  const { world, system: program } = besideOf(system.kernel)
+  const { core } = world.kernel
+  if (!(core instanceof RustCore)) throw new Error("only the core in Rust maps files")
+  const { slot } = program.task
+  core.setMemoryPages(giveMemory(world.kernel, slot, PAGES, PAGES), PAGES)
+  const access = Access.Read | Access.Write
+  const fd = program.open("/mapped", { how: Open.CREAT, access })
+  const { part } = beginPart(core, slot, fd)
+  expect(await system.buffers!.request(part)).toBe(0)
+}
+
+inRust.each([{ how: "comes late" }, { how: "is refused", isRefused: true }])(
+  "the buffer of a mapped file counts as long as the tables where the proof that a Worker has gone $how",
+  async ({ isRefused = false }) => {
+    await boot()
+    const tables = reserved()
+    expect(mapped()).toEqual([])
+    await mapFile()
+    expect(mapped()).toEqual([SIZE])
+    expect(reserved()).toBe(tables + SIZE)
+    const name = lockOf(SECOND)
+    const save = await stopWhileKilling(workers[SECOND]!)
+    if (isRefused) locks.refuse(name)
+    await save()
+    await othersGone()
+    expect(mapped()).toEqual([SIZE])
+    expect(reserved()).toBe(tables + SIZE)
+    workers[SECOND]!.vanish()
+    await heard()
+    expect(mapped()).toEqual(isRefused ? [SIZE] : [])
+    expect(reserved()).toBe(isRefused ? tables + SIZE : 0)
+  },
+)
 
 test.each([
   { when: "is still under way at the end" },
@@ -900,7 +948,7 @@ test("a start that can't send the tables to its first Worker gives them back, al
 })
 
 // In TypeScript nothing counts for a disk Worker before its system is there.
-test.skipIf(!isInRust())(
+inRust(
   "a start that is given up while its volume's disk Worker is silent keeps the memory counted until that one has let go",
   async () => {
     onDiskSetup = OnSetup.Silent
