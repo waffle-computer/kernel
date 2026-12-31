@@ -8,4 +8,4 @@ Both calls answer `true` only when they have removed the directory themselves. W
 
 `filesystem.remove()` stays with the directory that it has found first. When another one got its name meanwhile, as with `mv out out.old; mv out.new out`, one call emptied both. Now it fails with `ESTALE`, or with `EXDEV` when the other one is on another volume, and the other one stays.
 
-A recursive `unlink` of a folder ends with `ENOTEMPTY` when a program keeps adding names, where it went on for as long as they came. With the core in Rust, a folder that somebody has removed answers `EINVAL` when it is to remove itself.
+A recursive `unlink` of a folder ends with `ENOTEMPTY` when a program keeps adding names, where it went on for as long as they came. A folder that somebody has removed answers `EINVAL` when it is to remove itself.
