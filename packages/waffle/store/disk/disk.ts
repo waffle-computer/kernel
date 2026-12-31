@@ -425,7 +425,11 @@ export class SharedDisk {
   private makeReady(needsRoom: boolean, isCommit: boolean): boolean {
     if (needsRoom && this.lacksSegments) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return false
-    return !isCommit || this.flushUntil(() => this.log.isReady(this.flushes))
+    return !isCommit || this.makeLogReady()
+  }
+  /** It flushes until that is so. False when the disk has failed. */
+  private makeLogReady(): boolean {
+    return this.flushUntil(() => this.log.isReady(this.flushes))
   }
 
   private get held(): Held {
@@ -584,6 +588,7 @@ export class SharedDisk {
       this.guarded(() => this.commitSealed(sealed))
   }
   private commitSealed({ count, latest }: Sealed): void {
+    if (!this.makeLogReady()) return
     const { unlogged, applied } = this
     this.unlogged = unlogged.slice(0, count)
     try {
@@ -967,6 +972,8 @@ export class SharedDisk {
   isStillMine(): boolean {
     this.isProven = false
     this.isOurs = false
+    // Its contents went through the old handle too. The records still wait, and the next commit has them.
+    this.sealed = undefined
     this.space.forgetRefusal()
     this.trees.drop()
     return this.root.isStill()

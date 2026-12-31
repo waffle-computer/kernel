@@ -4,6 +4,7 @@ import { ENOSPC } from "../../../../core/control/errno.ts"
 import { Busy, MappingCalls } from "../../../../kernel/shared-memory/calls.ts"
 import type { Homes } from "../../../../kernel/shared-memory/sweep/keeper.ts"
 import { pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
+import { HandleLost } from "../../../../store/disk/disk-file.ts"
 import { doubtFile } from "../../../../store/disk/disk-hold.ts"
 import {
   type DiskJob,
@@ -70,6 +71,9 @@ export class Loop {
   isFull = false
   /** Before the disk Worker makes room, while nobody has the buffer. */
   onRoom = (): void => {}
+  /** Before the disk brings a page for a mapped file. */
+  onLoad = (): void => {}
+  private open: { isLost: boolean } | undefined
   /** For each sync that was answered, what the disk had then. */
   private readonly answered: { want: number; file: MemoryFile }[] = []
   private isThere = true
@@ -90,7 +94,10 @@ export class Loop {
           ...own,
           room: room(own.room),
           savedRoom: room(own.savedRoom),
-          load: (...page) => (this.isFull ? -ENOSPC : own.load(...page)),
+          load: (...page) => {
+            this.onLoad()
+            return this.isFull ? -ENOSPC : own.load(...page)
+          },
         }
       },
     })
@@ -133,14 +140,30 @@ export class Loop {
     const { at } = this.scene.world
     const nothing = async (): Promise<void> => {}
     const isThere = async (): Promise<boolean> => this.isThere
-    const opened = { isLost: false, isSiteKept: isThere, isCurrent: isThere, reopen: isThere }
-    const file = Object.assign(volume.file, { ...opened, close() {} }) as unknown as OpenFile
+    const reopen = async (): Promise<boolean> => {
+      opened.isLost = false
+      return this.isThere
+    }
+    const opened = Object.assign(volume.file, {
+      isLost: false,
+      isSiteKept: isThere,
+      isCurrent: isThere,
+      reopen,
+      close() {},
+    })
+    this.open = opened
+    const file = opened as unknown as OpenFile
     const job = { w, at, owner: DISK_OWNER + 1, disk, file, mapped, mail: ALWAYS_DUE, ...own }
     this.ended = runDisk({ ...job, takeLock: nothing, giveLockBack: nothing }).catch(
       (error: unknown) => {
         if (this.isThere) this.scene.errors.push(error)
       },
     )
+  }
+  /** The browser has ended the open file. The loop opens it again. */
+  loseFile(): never {
+    this.open!.isLost = true
+    throw new HandleLost("the browser has ended it")
   }
   /** The site's data is cleared, which ends every mount. */
   async end(): Promise<void> {

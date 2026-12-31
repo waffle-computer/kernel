@@ -5,7 +5,8 @@ import { isAllSaved } from "../../../../kernel/page/own-disk.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { FileState, Head } from "../../../../kernel/tables/store.ts"
 import { fileState, letGo, letGoOnceSaved, takeBack } from "../../../../store/disk/disk-hold.ts"
-import { SEGMENT_BLOCKS } from "../../../../store/disk/space.ts"
+import type { SharedDisk } from "../../../../store/disk/disk.ts"
+import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "../../../../store/disk/space.ts"
 import { lastChange } from "../../../../store/disk/unsaved.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { Core } from "../../core/builds.ts"
@@ -247,11 +248,7 @@ inRust(
 )
 
 inRust("changes from after those that are saved alone are saved once there is room", async () => {
-  await onFullDevice({ count: 1, size: PAGE }, false)
-  const { disk } = loop.stored
-  expect(disk.loader.placesForMapped()).toBeGreaterThan(0)
-  expect(unlink(loop.stored.volume.h, KEEP)).toBe(0)
-  loop.writePages(LATER, AFTER, 4 * PLAIN)
+  const disk = await sealedOnFullDevice()
   expect(disk.commit()).toBe(-ENOSPC)
   expect(plainFiles(reopenedNow(loop))).toEqual(ALL_PLAIN)
   loop.makeRoom()
@@ -261,6 +258,125 @@ inRust("changes from after those that are saved alone are saved once there is ro
   expect(found.plain(LATER, 4 * PLAIN)).toBe(AFTER)
   expect(found.blocks).toBe(blocksOf(disk))
   expect(found.problems()).toEqual([])
+})
+
+/** A device that refuses the mapped bytes has written the ordinary changes, and this comes after them. */
+async function sealedOnFullDevice(): Promise<SharedDisk> {
+  await onFullDevice({ count: 1, size: PAGE }, false)
+  const { disk } = loop.stored
+  expect(disk.loader.placesForMapped()).toBeGreaterThan(0)
+  expect(unlink(loop.stored.volume.h, KEEP)).toBe(0)
+  loop.writePages(LATER, AFTER, 4 * PLAIN)
+  return disk
+}
+/** From now on some writes are refused, for as long as `isRefusing` says so. */
+function refuse(isRefusing: (from: Uint8Array, at: number) => boolean): void {
+  const { file } = loop.stored.volume
+  const write = file.write.bind(file)
+  file.write = (from, options) => {
+    if (isRefusing(from, options.at))
+      throw new DOMException("no space left on device", "QuotaExceededError")
+    return write(from, options)
+  }
+}
+/** What the disk has said is saved. */
+const told = ({ log }: SharedDisk): unknown => ({
+  commits: loop.w[Head.COMMITS],
+  latest: lastChange({ w: loop.w, at: loop.scene.world.at }, "").saved,
+  group: log.group,
+})
+
+inRust(
+  "a file that ends between the two parts of such a save has nothing told as saved",
+  async () => {
+    const all = await beside({ count: 1, size: PAGE })
+    changePlainFiles(loop)
+    const { disk } = loop.stored
+    const before = told(disk)
+    let isRefusing = false
+    refuse(([first]) => isRefusing && first === AFTER)
+    loop.onLoad = () => {
+      loop.onLoad = () => {}
+      isRefusing = true
+      loop.loseFile()
+    }
+    letGo(loop.w)
+    loop.start()
+    await isClosed()
+    expect(isRefusing && disk.isRefused).toBe(true)
+    expect(told(disk)).toEqual(before)
+    isRefusing = false
+    takeBack(loop.w)
+    await loop.until("the file is back", () => fileState(loop.w) === FileState.OPEN)
+    letGo(loop.w)
+    await isClosed()
+    hasBoth(reopenedNow(loop), all)
+  },
+)
+
+inRust("when the log refuses the ordinary changes too, all of them still wait", async () => {
+  const disk = await sealedOnFullDevice()
+  const before = told(disk)
+  const { ahead } = disk.log
+  let isRefusing = true
+  refuse((_, at) => isRefusing && ahead.includes(Math.floor(at / STORE_PAGE / SEGMENT_BLOCKS)))
+  expect(disk.commit()).toBe(-ENOSPC)
+  expect(told(disk)).toEqual(before)
+  isRefusing = false
+  loop.makeRoom()
+  expect(disk.commit()).toBe(0)
+  const found = reopenedNow(loop)
+  expect(plainFiles(found)).toEqual({ ...ALL_PLAIN, keep: undefined })
+  expect(found.plain(LATER, 4 * PLAIN)).toBe(AFTER)
+  expect(found.blocks).toBe(blocksOf(disk))
+  expect(found.problems()).toEqual([])
+})
+
+inRust(
+  "when the flush of the ordinary changes alone fails, they aren't told as saved",
+  async () => {
+    spyOn(console, "error").mockImplementation(() => {})
+    const disk = await sealedOnFullDevice()
+    const { commits, latest, group } = told(disk) as {
+      commits: number
+      latest: bigint
+      group: number
+    }
+    const { file } = loop.stored.volume
+    let groupThen = 0
+    file.flush = () => {
+      groupThen ||= disk.log.group
+      throw new DOMException("the disk has gone", "InvalidStateError")
+    }
+    expect(disk.commit()).toBeLessThan(0)
+    expect(loop.w[Head.FAILED]).not.toBe(0)
+    // It was in the log already, and nothing came after it.
+    expect(groupThen).toBe(group + 1)
+    expect(told(disk)).toEqual({ commits, latest, group: group + 1 })
+    expect(saysAllSaved()).toBe(false)
+  },
+)
+
+inRust("the ordinary changes alone wait for the log as every other commit", async () => {
+  const disk = await sealedOnFullDevice()
+  const { log } = disk
+  const ready = disk.flushes + 2
+  // As after a group so large that the next one may not come yet.
+  log.isReady = (flushes) => flushes >= ready
+  let refusals = 1
+  refuse((_, at) => at < ROOT_BLOCKS * STORE_PAGE && refusals-- > 0)
+  const append = log.append.bind(log)
+  const flushes: number[] = []
+  log.append = (...group) => {
+    flushes.push(disk.flushes)
+    append(...group)
+  }
+  // What the first of these commits has given up is room for the second one.
+  expect(disk.commit()).toBe(0)
+  expect(refusals).toBeLessThan(1)
+  expect(flushes.length).toBe(2)
+  expect(flushes[0]).toBeGreaterThanOrEqual(ready)
+  expect(plainFiles(reopenedNow(loop))).toEqual({ ...ALL_PLAIN, keep: undefined })
 })
 
 inRust("once the flush of such a save has failed, nothing more is written", async () => {
@@ -330,7 +446,11 @@ for (const isAsideThere of [true, false])
         const found = reopened(moment)
         for (const one of all) isThere(found, one)
         expect(found.plain(KEEP)).toBe(BEFORE)
-        expect([BEFORE, AFTER]).toContain(found.plain(CHANGE)!)
+        // One commit has both.
+        expect([
+          [BEFORE, BEFORE],
+          [AFTER, undefined],
+        ]).toContainEqual([found.plain(CHANGE), found.plain(REMOVE)])
         expect(found.problems()).toEqual([])
       }
     },
