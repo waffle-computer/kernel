@@ -71,6 +71,15 @@ export enum MemoryPart {
   Saved = 14,
   WORDS = MEMORY_OBJECT_WORDS,
 }
+/** `MemoryPart.State` */
+export enum PartState {
+  None,
+  Asked,
+  Ready,
+  Full,
+  Leaving,
+  Refused,
+}
 export enum MemoryMap {
   Part = 0,
   Memory = 1,

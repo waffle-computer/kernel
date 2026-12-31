@@ -11,7 +11,6 @@ import {
 } from "../../store/disk/disk-hold.ts"
 import { Failed, NO_ERROR } from "../../store/disk/head-values.ts"
 import type { Sign } from "../../store/disk/site-sign.ts"
-import { hasUnsavedParts } from "../shared-memory/sweep/rows.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { Errno, VfsErrnoError } from "../../vfs/errno.ts"
 import { Doing, G } from "../tables/layout.ts"
@@ -229,7 +228,7 @@ export class OwnDisk {
     const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
     const returning = (state: FileState): boolean => isComingBack(w, state)
     const state = await this.whileIn(w, returning, this.untilQuiet(limitMs))
-    if (wasClosed && !isOpen(state)) return wasSaved && !hasMore(store)
+    if (wasClosed && !isOpen(state)) return wasSaved && !hasUnsaved(store)
     // A close that was already under way can use up the whole wait for the file to come back.
     if (!returning(state)) await this.saveAndClose(w, limitMs)
     const isSavedNow = isAllSaved(store)
@@ -303,11 +302,9 @@ export class OwnDisk {
  */
 export function isAllSaved(store: StoreWords): boolean {
   const state = fileState(store.w)
-  if (state === FileState.CHANGED) return !hasMore(store)
-  return hadLastSave(state) && isAllKept(store) && !hasUnsavedParts(store)
+  if (state === FileState.CHANGED) return !hasUnsaved(store)
+  return hadLastSave(state) && isAllKept(store)
 }
-/** In its files, or only in the buffers of mapped ones. */
-const hasMore = (store: StoreWords): boolean => hasUnsaved(store) || hasUnsavedParts(store)
 const isOpen = (state: FileState): boolean =>
   state === FileState.OPEN || state === FileState.CLOSING
 

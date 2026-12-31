@@ -21,6 +21,11 @@ import { type GiveBack, holdLock, isTaken } from "../../../../../store/disk/web-
 import { flushedReader } from "../../../../store/disk/reopens.ts"
 import { valueOf } from "../../../../store/one-value.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
+import {
+  MAX_MEMORY_OBJECTS,
+  MEMORY_OBJECT_BASE,
+  MEMORY_OBJECT_WORDS,
+} from "../../../../../kernel/tables/regions.ts"
 import { DISK_OWNER } from "../../../../../kernel/tables/layout.ts"
 import { FileState, Head, PAGE } from "../../../../../kernel/tables/store.ts"
 import { kernelLayout } from "../../../../../kernel/tables/memory.ts"
@@ -231,13 +236,23 @@ test.each<{ moment: string; plan: (tab: Tab, show: () => void) => void }>([
 })
 
 const SHARED = ["load", "store", "add", "exchange", "compareExchange"] as const
-/** Calls `then` once, just before the disk Worker looks at a shared word, or changes one, for the `step`-th time from now. */
+const BUFFERS_END = MEMORY_OBJECT_BASE + MAX_MEMORY_OBJECTS * MEMORY_OBJECT_WORDS
+/** In a row for the buffer of a mapped file. */
+function isOfBuffer({ byteOffset, BYTES_PER_ELEMENT }: Int32Array, index: number): boolean {
+  const word = (byteOffset + index * BYTES_PER_ELEMENT) / Int32Array.BYTES_PER_ELEMENT
+  return word >= MEMORY_OBJECT_BASE && word < BUFFERS_END
+}
+/**
+ * Calls `then` once, just before the disk Worker looks at a shared word, or changes one, for the `step`-th time from now. Nobody has mapped
+ * a file here. So its looks at those thousand empty rows are no steps: it is the same moment before each of them.
+ */
 function beforeStep(step: number, then: () => void): void {
   let steps = 0
   const spies = SHARED.map((name) => {
     const real = Atomics[name].bind(Atomics) as (...given: unknown[]) => never
     return spyOn(Atomics, name).mockImplementation((...given: unknown[]) => {
-      if (++steps === step) then()
+      const [words, index] = given as [Int32Array, number]
+      if (!isOfBuffer(words, index) && ++steps === step) then()
       return real(...given)
     })
   })

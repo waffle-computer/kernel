@@ -30,7 +30,7 @@ import {
   setFileState,
 } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
-import { hasUnsaved, isAllKept } from "./unsaved.ts"
+import { hasUnsaved, hasUnsavedInFiles, isAllKept } from "./unsaved.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -163,7 +163,7 @@ export async function runDisk(job: DiskJob): Promise<never> {
     }
   } catch (error) {
     // `loseDisk` puts an error of the kernel's own over that of the last save. So the mark for a save that goes on stays up instead.
-    if (!isAllKept(job) || job.mapped?.isDirty) Atomics.store(w, Head.COMMITTING, Flag.UP)
+    if (!isAllKept(job)) Atomics.store(w, Head.COMMITTING, Flag.UP)
     if (error instanceof MountOver) setFileState(w, error.state)
     loseDisk(w, at, owner)
     throw error
@@ -198,7 +198,7 @@ class DiskLoop {
   }
   private tellUnsaved(): void {
     const { w, disk, onUnsaved } = this.job
-    const isLate = isClosed(w) && isDirty(w)
+    const isLate = isClosed(w) && hasUnsaved(this.job)
     const refusal = disk.isRefused || isLate ? disk.refusal : undefined
     const hasFailed = Atomics.load(w, Head.FAILED) !== Flag.DOWN
     if (refusal === this.refusal && hasFailed === this.hadFailed) return
@@ -519,12 +519,12 @@ class DiskLoop {
   }
   /** Not all that programs have changed is on the disk. */
   private get hasMore(): boolean {
-    return hasUnsaved(this.job) || this.job.mapped?.isDirty === true
+    return hasUnsaved(this.job) || this.job.mapped?.isSaving === true
   }
   /** And it makes sense to try that at once. */
   private get canSaveMore(): boolean {
     if (this.job.disk.isRefused) return false
-    return hasUnsaved(this.job) || this.job.mapped?.isDue === true
+    return hasUnsavedInFiles(this.job) || this.job.mapped?.isDue === true
   }
   /** Something was changed during the last save, and the disk took that one quickly. */
   private isWorthAnother(began: number): boolean {
@@ -610,8 +610,14 @@ class DiskLoop {
       this.listenForChange()
       // Firefox finishes a clear only when each Worker that has used the site's folder has answered it, with or without an open file.
       if (isInDoubt(w)) await this.askSign()
-      else await this.restInReach(wake, Infinity)
+      else await this.restInReach(wake, this.untilToldMs)
     }
+  }
+  /** Nobody wakes this Worker for bytes that only go into a buffer, and somebody has to hear of the first ones. */
+  private get untilToldMs(): number {
+    const { mapped, onUnsaved } = this.job
+    const isToTell = onUnsaved !== undefined && this.refusal === undefined
+    return isToTell && mapped?.hasAny ? LATEST_MS : Infinity
   }
   /** A store that has failed saves nothing any more. Who asks hears that now, and not only when somebody looks at the page again. */
   private answerForGood(): void {

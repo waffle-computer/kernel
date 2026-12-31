@@ -3,7 +3,7 @@ import { workerBuffers } from "../delivery/worker.ts"
 import { Allowance } from "./allowance.ts"
 import { type Homes, PartKeeper } from "./keeper.ts"
 import { bringFromDisk, type DiskLoader } from "./needs.ts"
-import { PartRows } from "./rows.ts"
+import { PartRows } from "../../tables/part-rows.ts"
 import { PartRuns, type PartWait, pause, Run, type Steps } from "./steps.ts"
 
 /** A part that could not be saved is tried again after this long, unless a program asks for a save before. */

@@ -6,7 +6,7 @@ import { workerBuffers } from "../delivery/worker.ts"
 import { tryStack } from "../stack.ts"
 import { type Homes, lockWait, PartKeeper } from "./keeper.ts"
 import { askDisk } from "./needs.ts"
-import { PartRows } from "./rows.ts"
+import { PartRows } from "../../tables/part-rows.ts"
 import { drive, type PartWait, type Steps } from "./steps.ts"
 
 /** What a Worker with programs does with the bytes of mapped files, for `msync` and after a mapping has gone. */

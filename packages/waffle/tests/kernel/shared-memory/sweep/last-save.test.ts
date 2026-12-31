@@ -3,7 +3,7 @@ import { afterAll, afterEach, expect, mock, test } from "bun:test"
 import { isAllSaved } from "../../../../kernel/page/own-disk.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { fileState, letGo, letGoOnceSaved, takeBack } from "../../../../store/disk/disk-hold.ts"
-import { hasUnsaved } from "../../../../store/disk/unsaved.ts"
+import { hasUnsaved, hasUnsavedInFiles } from "../../../../store/disk/unsaved.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
 import { checkDisk } from "../../audit/disk.ts"
 import { check } from "../../audit/store.ts"
@@ -268,7 +268,7 @@ inRust(
     }
     const isTried = (): boolean => loop.stored.failures.length === all.filter(isDirty).length
     const store = { w: loop.w, at: loop.scene.world.at }
-    await lastSave(() => isTried() && late.length === 0 && !hasUnsaved(store))
+    await lastSave(() => isTried() && late.length === 0 && !hasUnsavedInFiles(store))
     const left = all.filter(isDirty)
     expect(left.length).toBeGreaterThan(0)
     expect(left.length).toBeLessThan(all.length)

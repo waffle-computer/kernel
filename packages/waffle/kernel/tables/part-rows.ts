@@ -4,14 +4,18 @@ import {
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
-} from "../../tables/regions.ts"
-import { G } from "../../tables/layout.ts"
-import { type KernelLayout } from "../../tables/memory.ts"
-import { FIRST_VOLUME, Head, InodeField } from "../../tables/store.ts"
-import { PartState } from "../calls.ts"
+  PartState,
+} from "./regions.ts"
+import { G } from "./layout.ts"
+import { type KernelLayout } from "./memory.ts"
+import { FIRST_VOLUME, Head, InodeField } from "./store.ts"
 
 const NO_MAPS = 0
 const NO_WAITERS = 0
+const NO_NAMES = 0
+const NO_INODE = 0
+/** The base of a store that has its memory for itself. */
+const NO_KERNEL = 0
 const IS_THERE = 0
 const INT64_WORDS = BigInt64Array.BYTES_PER_ELEMENT / Int32Array.BYTES_PER_ELEMENT
 
@@ -83,10 +87,14 @@ export class PartRows {
   /** Only a file there can have a disk. */
   isInFirstVolume(part: number): boolean {
     const { words, at } = this
-    const file = Atomics.load(words, rowOf(part) + MemoryPart.OfFile)
-    if (file === 0) return false
-    const inode = words[rowOf(file) + MemoryObject.File]!
+    const inode = this.inodeOf(part)
+    if (inode === NO_INODE) return false
     return words[at.base + at.inode + inode * InodeField.WORDS + InodeField.VOLUME] === FIRST_VOLUME
+  }
+  /** Of the file that it is a part of. `NO_INODE` when the row has just been given back. */
+  inodeOf(part: number): number {
+    const file = Atomics.load(this.words, rowOf(part) + MemoryPart.OfFile)
+    return file === 0 ? NO_INODE : this.words[rowOf(file) + MemoryObject.File]!
   }
 
   private long(row: number, field: MemoryPart): bigint {
@@ -120,13 +128,19 @@ export class PartRows {
   }
 }
 
-/** The same for whoever only has the store's words: the page, before it says that all is saved. */
-export function hasUnsavedParts({ w, at }: StoreWords): boolean {
-  const base = w.byteOffset / w.BYTES_PER_ELEMENT
-  return new PartRows(w.buffer, { base, inode: at.inode }).unsaved().length > 0
+/**
+ * The files with a name whose mapped bytes aren't all in their pages, for whoever only has the store's words. A file can be there more
+ * than once, for each of its parts.
+ */
+export function filesWithUnsavedParts({ w, at }: StoreWords): number[] {
+  // Without a kernel in front of it there are no buffers, and these words are the store's own.
+  if (at.base === NO_KERNEL) return []
+  const rows = new PartRows(w.buffer, at)
+  const files = rows.unsaved().map((part) => rows.inodeOf(part))
+  return files.filter((ino) => w[at.inode + ino * InodeField.WORDS + InodeField.NLINK] !== NO_NAMES)
 }
 
 interface StoreWords {
   readonly w: Int32Array
-  readonly at: Pick<KernelLayout, "inode">
+  readonly at: Pick<KernelLayout, "base" | "inode">
 }

@@ -1,5 +1,6 @@
 /** Whether anything would be lost if a store's memory went now. */
 import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/tables/store.ts"
+import { filesWithUnsavedParts } from "../../kernel/tables/part-rows.ts"
 import { settledNsAt } from "../time.ts"
 import { Failed, Flag, NO_ERROR } from "./head-values.ts"
 import { onlyBelow } from "./only-below.ts"
@@ -14,14 +15,32 @@ export interface StoreWords {
 }
 
 /**
- * Programs have changed something that the disk doesn't have. Every write changes its file, and every change of a name its
+ * Programs have changed something that the disk doesn't have. It is in the files, or in a mapped file only in the buffer that its programs
+ * share.
+ *
+ * The buffers come first. Whoever copies one puts the bytes into the file, and says only then that the buffer has nothing more. So in the
+ * other order both could look saved.
+ */
+export const hasUnsaved = (store: StoreWords): boolean =>
+  filesWithUnsavedParts(store).length > 0 || hasUnsavedInFiles(store)
+
+/** A mapped file has bytes that none of its pages has. `emptied` doesn't count, as in `lastChange`. No time of the file says this. */
+export function hasUnsavedInBuffers(store: StoreWords, emptied: string): boolean {
+  const files = filesWithUnsavedParts(store)
+  if (files.length === 0) return false
+  const isThrownAway = onlyBelow(store, emptied)
+  return files.some((ino) => !isThrownAway(ino))
+}
+
+/**
+ * The same without the buffers. Every write changes its file, and every change of a name its
  * directory, so the list of inodes shows all of it. But a list that isn't empty doesn't say yet that something is lost: deleted
  * files are freed in steps after the save that has the deletion, and each step is a change too. So a file without a name doesn't
  * count, because it is gone with its programs.
  *
  * It takes no lock. While programs or a save go on, the answer is that of one moment or of the next.
  */
-export function hasUnsaved({ w, at }: StoreWords): boolean {
+export function hasUnsavedInFiles({ w, at }: StoreWords): boolean {
   let ino = Atomics.load(w, Head.DIRTY_INODES)
   for (let left = at.inodes; ino !== END; left--) {
     const inode = at.inode + ino * InodeField.WORDS

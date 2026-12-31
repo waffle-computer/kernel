@@ -5,7 +5,12 @@ import { Busy, MappingCalls } from "../../../../kernel/shared-memory/calls.ts"
 import type { Homes } from "../../../../kernel/shared-memory/sweep/keeper.ts"
 import { pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
 import { doubtFile } from "../../../../store/disk/disk-hold.ts"
-import { type DiskMail, type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
+import {
+  type DiskJob,
+  type DiskMail,
+  type OpenFile,
+  runDisk,
+} from "../../../../store/disk/disk-loop.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS, SegmentUse } from "../../../../store/disk/space.ts"
 import { DISK_OWNER, LANES } from "../../../../kernel/tables/layout.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
@@ -119,14 +124,15 @@ export class Loop {
     this.lateUntil = performance.now() + LATE_MS
   }
 
-  start(): void {
+  /** `own` is what a test does in another way. */
+  start(own: Partial<Pick<DiskJob, "mail" | "sleep" | "onUnsaved">> = {}): void {
     const { disk, volume, sweep: mapped, words: w } = this.stored
     const { at } = this.scene.world
     const nothing = async (): Promise<void> => {}
     const isThere = async (): Promise<boolean> => this.isThere
     const opened = { isLost: false, isSiteKept: isThere, isCurrent: isThere, reopen: isThere }
     const file = Object.assign(volume.file, { ...opened, close() {} }) as unknown as OpenFile
-    const job = { w, at, owner: DISK_OWNER + 1, disk, file, mapped, mail: ALWAYS_DUE }
+    const job = { w, at, owner: DISK_OWNER + 1, disk, file, mapped, mail: ALWAYS_DUE, ...own }
     this.ended = runDisk({ ...job, takeLock: nothing, giveLockBack: nothing }).catch(
       (error: unknown) => {
         if (this.isThere) this.scene.errors.push(error)

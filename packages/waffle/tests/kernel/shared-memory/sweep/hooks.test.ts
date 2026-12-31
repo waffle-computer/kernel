@@ -3,7 +3,6 @@ import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { ENOSPC } from "../../../../core/control/errno.ts"
 import { isAllSaved } from "../../../../kernel/page/own-disk.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
-import { hasUnsavedParts } from "../../../../kernel/shared-memory/sweep/rows.ts"
 import { pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
 import { mappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
 import {
@@ -13,7 +12,7 @@ import {
   letGoOnceSaved,
   takeBack,
 } from "../../../../store/disk/disk-hold.ts"
-import { hasUnsaved } from "../../../../store/disk/unsaved.ts"
+import { hasUnsavedInFiles } from "../../../../store/disk/unsaved.ts"
 import { Answer } from "../../core.ts"
 import { FileState, Head } from "../../../../kernel/tables/store.ts"
 import { Core } from "../../core/builds.ts"
@@ -47,7 +46,7 @@ inRust(
     loop.start()
     expect(await loop.hears(ticket)).toBe(0)
     expect(loop.savedFor(ticket)(8)).toBe(201)
-    expect(hasUnsavedParts({ w: loop.w, at: loop.scene.world.at })).toBe(false)
+    expect(loop.scene.isDirty(mapping.part)).toBe(false)
   },
 )
 
@@ -82,7 +81,7 @@ inRust("what has failed isn't tried before its time when another file is saved",
   await failedOnce()
   const { looks, scene, w } = loop
   scene.open(OTHER)
-  await loop.until("it is saved", () => !hasUnsaved({ w, at: scene.world.at }))
+  await loop.until("it is saved", () => !hasUnsavedInFiles({ w, at: scene.world.at }))
   expect(loop.looks).toBe(looks)
 })
 
@@ -179,7 +178,7 @@ inRust("a page that is left loses nothing of a large mapping once it comes back"
   const store = { w, at: scene.world.at }
   // It has little time, so it may not have all. Then it says so.
   if (isAllSaved(store)) isWhole(stored.saved, 92)
-  else expect(hasUnsavedParts(store)).toBe(true)
+  else expect(scene.isDirty(mapping.part)).toBe(true)
   takeBack(w)
   await loop.until("the file is back", () => !isClosed(w))
   scene.write(mapping.part, 5, 93)

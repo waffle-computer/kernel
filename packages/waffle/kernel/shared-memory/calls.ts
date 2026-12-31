@@ -1,6 +1,9 @@
 /** Trusted imports of the Rust mapping API. Row numbers are one-based, owners are zero-based.
  * A call makes one attempt. A caller that holds Busy must release it before sleeping. */
 import type { RustCore } from "../core/core.ts"
+import { PartState } from "../tables/regions.ts"
+
+export { PartState }
 
 export enum Work {
   Prepare = 1,
@@ -21,14 +24,6 @@ export enum Busy {
   Take = 1,
   Release,
   Check,
-}
-export enum PartState {
-  None,
-  Asked,
-  Ready,
-  Full,
-  Leaving,
-  Refused,
 }
 export enum BufferAction {
   Share = 1,

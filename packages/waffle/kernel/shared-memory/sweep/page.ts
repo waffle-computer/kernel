@@ -4,7 +4,7 @@ import { G } from "../../tables/layout.ts"
 import { changeOrLook } from "../../events/page-waits.ts"
 import { type Homes, PartKeeper } from "./keeper.ts"
 import { askDisk } from "./needs.ts"
-import { PartRows } from "./rows.ts"
+import { PartRows } from "../../tables/part-rows.ts"
 import { drive } from "./steps.ts"
 
 /** WebKit loses some wake-ups, and a Worker may end between two steps of its own sweep. So the page also looks by itself. */

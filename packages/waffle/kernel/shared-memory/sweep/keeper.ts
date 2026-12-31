@@ -5,7 +5,7 @@ import { Busy, MappingCalls, Pages, PartState } from "../calls.ts"
 import { PageProgress, type PageResult, PageTransfer } from "../pages/transfer.ts"
 import type { Needs } from "./needs.ts"
 import { Rescue } from "./rescue.ts"
-import type { PartRows } from "./rows.ts"
+import type { PartRows } from "../../tables/part-rows.ts"
 import { type PartWait, pause, type Steps } from "./steps.ts"
 
 const RETIRED = 1
