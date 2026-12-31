@@ -601,8 +601,9 @@ export function rulesFor(
       from: MEMORY_BASE,
       rows: MAX_MEMORIES,
       words: M.WORDS,
-      // A new row begins with it. The rest of a free row stays as it was.
-      idle: [M.Turn],
+      // A new row begins with a turn. A memory that was only kept can be free before its lost Worker is forgotten, and whoever gets the
+      // row clears that. The rest of a free row stays as it was.
+      idle: [M.Turn, M.Lost, M.Lost + 1],
       isFree: (table, row) => table[row + M.State] === MemoryState.None,
     },
     {
