@@ -11,6 +11,7 @@ import { NOT_TOLD, violationOf } from "./dropped-line-tests.ts"
 import { SOON } from "./idle.ts"
 import { actorFor, Asks, Mode, N, PAGE, Saw, type TerminalPlan } from "./plan.ts"
 import { TerminalProperty } from "./properties.ts"
+import { LEAST_KEYS } from "./tables.ts"
 
 const [LETTERS, FIRST_LINE_MS, NEXT_LINE_MS, SHUTS_MS] = [3, 20, 100, 300] as const
 /** Longer than a late wake may take. */
@@ -70,6 +71,7 @@ const [ONLY_SECOND, NEXT_CHANGE] = [
   "reader-told-only-of-the-second-line",
   "reader-told-with-the-next-change",
 ] as const
+const WAITS_ON = "read-waits-although-there-are-enough-keys"
 /** The last one finds nobody on the list with the second line. */
 const CASES = [
   [undefined, Held.NOWHERE, undefined],
@@ -223,6 +225,22 @@ export function testLateWakes(suite: ThreadSuite<TerminalPlan>): void {
     },
     HANG_MS,
   )
+  test(
+    `${suite.name}: a read that has got all five keys that it asks for is over`,
+    async () => {
+      expect(await violationWith(suite, undefined, ALL_THAT_IT_NEEDS)).toBeUndefined()
+      expect(await violationWith(suite, WAITS_ON, ALL_THAT_IT_NEEDS)).toMatchObject({
+        property: TerminalProperty.GOES_ON,
+        cause: "a read has got as many keys as it asks for, and waits for more",
+      })
+    },
+    HANG_MS,
+  )
+}
+const ALL_THAT_IT_NEEDS: TerminalPlan = {
+  ...PLAN,
+  mode: Mode.TIMED,
+  types: [{ afterMs: FIRST_LINE_MS, letters: LEAST_KEYS, isOpen: true }],
 }
 const FEWER_THAN_IT_NEEDS: TerminalPlan = {
   ...PLAN,
