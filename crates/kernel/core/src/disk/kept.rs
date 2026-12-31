@@ -21,28 +21,41 @@ use ground::tables::processes::Lives;
 use ground::tables::store::{Load, Place, head};
 
 /// What the disk brings for this call stays from now on. `site` says whether that is one page or all of them. The page doesn't need
-/// this, and couldn't wait for the lock to take it back.
+/// this, and couldn't wait for the lock to take it back. A program that has been stopped just before may stay so for hours, and nobody
+/// can wait for its turn. When it goes on, it asks once more if the page has left.
 #[inline(always)]
 pub fn keep_pages(locked: Locked, me: Caller, site: WaitSite) {
-    if me.worker != Owner::PAGE {
+    if me.worker != Owner::PAGE && me.process.stopped().is(None) {
         locked.set(me.thread.wait_list(), site);
     }
 }
 /// The thread has had its turn, or gets none any more. What the disk has answered was for its last call alone.
 #[inline(always)]
 pub fn answer_over(slot: Slot) {
-    let state = slot.load().state().without_lock();
-    let had_answer = state.replace(LoadState::Done, LoadState::None);
     // In this order. The disk Worker says that it waits, and then looks once more for what stays.
-    if had_answer && head().is_room_awaited().load() {
-        wake_disk();
+    if give_up_answer(slot) {
+        wake_for_room();
     }
 }
-/// The same for a thread whose wait ends, if it was for the disk.
+/// The same for a thread whose wait ends, if it was for the disk. Its Worker may have been lost after it gave up its answer or asked for
+/// something else, and before it woke the disk Worker. So this does it whatever the thread has now.
 #[inline(always)]
 pub fn pages_over(slot: Slot, site: WaitSite) {
     if site == WaitSite::of(global::disk_wait()) || site == WaitSite::PAGES_TOGETHER {
-        answer_over(slot);
+        give_up_answer(slot);
+        wake_for_room();
+    }
+}
+/// Whether there was one.
+#[inline(always)]
+fn give_up_answer(slot: Slot) -> bool {
+    let state = slot.load().state().without_lock();
+    state.replace(LoadState::Done, LoadState::None)
+}
+#[inline(always)]
+fn wake_for_room() {
+    if head().is_room_awaited().load() {
+        wake_disk();
     }
 }
 
