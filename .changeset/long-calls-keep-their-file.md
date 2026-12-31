@@ -2,4 +2,6 @@
 "@waffle-os/runtime": patch
 ---
 
-In the Rust core, a long `read` or `write` stays in the file that it began with. A signal handler that ran while the call waited for the disk could put another file at its descriptor, for example with `dup2`. The rest of a `write` then went into that file, and the call still answered that everything was written. The handler now runs when the call is over, as on Linux. When memory is short, a page that the disk brings now stays until the call that waits for it has seen it. It could be gone again each time, and the call then waited for ever.
+A long `read` or `write` stays in the file that it began with, also when another thread puts another file at its descriptor meanwhile, for example with `dup2`. A signal handler runs when such a call is over, as on Linux. If the list of buffers of a `write` becomes empty before the first copy, the call fails with `EFAULT`. If it has copied something by then, it returns the number of bytes.
+
+When memory is short, a page that the disk brings stays until the call that waits for it has seen it.
