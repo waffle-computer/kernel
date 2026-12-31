@@ -49,6 +49,12 @@ export function createHost(...given: Parameters<typeof tryCreateHost>): number {
   return slot
 }
 
+/** The rows of all threads that run or wait. */
+export const liveIn = (kernel: Scheduler): number[] =>
+  Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) =>
+    [ProcState.Running, ProcState.Ready].includes(kernel.proc(slot, P.State)),
+  )
+
 /** Only for staging a row while its process is idle. A live change must go through the core. */
 export function setProcessWord(
   kernel: Pick<Scheduler, "words" | "at">,

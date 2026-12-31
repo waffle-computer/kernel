@@ -8,4 +8,4 @@ In rare cases two new files could share their contents: what a program wrote to 
 - In Node, a mounted folder of the computer was unmounted while a program opened a file in it. Now the program hears that the folder is gone (`ENOENT`).
 - The names of a directory came from the disk and were given back at once, for example because the tables were full, while the page took hold of a file there that was still loading. Now the page waits until the names are there.
 
-The kernel also checks this itself now. If two files are ever about to get the same place in its tables, it stops with a message before either has it. And when it can't read a file, the message says why: "free inode" or "unfinished inode".
+The kernel also looks out for this itself now. If a new file, or one that is being opened, is about to get a place in its tables that is still in use, it stops with a message instead. Places for names and for the pages of contents have no such check. And when it can't read a file, the message says why: "free inode" or "unfinished inode".
