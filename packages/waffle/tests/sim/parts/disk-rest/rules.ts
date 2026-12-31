@@ -66,8 +66,9 @@ class RestRules {
   private readonly part: PartRules
   private readonly deeds = new Deeds()
   private readonly disk: number
-  /** In whose change the disk Worker looks. */
+  /** In whose change the disk Worker looks, and whether that program has ended with the lock. */
   private middle: number | undefined
+  private hasLostMiddle = false
   private isInLine = false
   /** How often programs have woken the disk Worker in line, and at all. */
   private readonly wakes = { inLine: 0, all: 0 }
@@ -89,9 +90,10 @@ class RestRules {
     if (kind === N.BURIED) this.part.buried(a)
     if (kind === Saw.FILE) this.isInLine = a === FileState.RETURNING
     if (kind === Saw.WAKES) this.wakesDisk(actor)
-    if (kind === Happened.DIED && actor === this.middle) this.rules.sometimes(Moment.TAKEN_BACK)
+    if (kind === Happened.DIED) this.died(actor)
+    if (kind === Saw.UNDONE && this.hasLostMiddle) this.rules.sometimes(Moment.TAKEN_BACK)
     if (kind === N.ASKS) this.asks()
-    if (kind === N.ANSWERED) this.middle = undefined
+    if (kind === N.ANSWERED) this.answered()
     if (kind === N.LEAVES) this.leftFrom = note.step
     if (kind === N.LEFT) this.left(note)
     if (kind === N.OVER) this.hasNote = a !== 0
@@ -100,6 +102,14 @@ class RestRules {
     const { holder } = this.part.lock.owners
     if (holder !== PAGE && holder !== this.disk && this.deeds.isOpen(holder)) this.middle = holder
     if (this.middle !== undefined) this.rules.sometimes(Moment.MIDDLE)
+  }
+  /** Whoever has given the lock back before that leaves nothing half done. */
+  private died(actor: number): void {
+    if (actor === this.middle && actor === this.part.lock.owners.holder) this.hasLostMiddle = true
+  }
+  private answered(): void {
+    this.middle = undefined
+    this.hasLostMiddle = false
   }
   private wakesDisk(actor: number): void {
     if (actor === PAGE || actor === this.disk) return

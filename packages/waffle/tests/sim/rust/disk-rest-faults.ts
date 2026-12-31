@@ -13,6 +13,14 @@ export const diskRestFaults = [
     "    head().disk_state().store(DiskState::Awake);\n    head().disk_wake().wake();\n",
     "",
   ),
+  // It sleeps, and the program ends when its change is whole and before it wakes it. The next change of another one would.
+  fault(
+    "sleeping-disk-not-woken-after-a-lost-program",
+    RestProperty.HEARD,
+    Crate.LOCK,
+    "    head().disk_state().store(DiskState::Awake);\n    head().disk_wake().wake();\n",
+    "    if !matches!(head().disk_state().load(), Some(DiskState::Idle)) {\n        head().disk_state().store(DiskState::Awake);\n        head().disk_wake().wake();\n    }\n",
+  ),
   // Then the first change that lasts wakes nobody, because the disk Worker believes that it has heard of one.
   fault(
     "file-without-a-name-counts",

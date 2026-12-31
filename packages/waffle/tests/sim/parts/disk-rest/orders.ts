@@ -26,6 +26,8 @@ const planOf = (more: Partial<RestPlan>, ...writers: Writer[]): RestPlan => ({
 })
 const lasting = [Act.WRITE, Act.CHMOD, Act.REMOVE] as const
 const IN_LINE = { wantsAfterMs: 0 } as const
+/** Nobody changes anything after the first program is gone, so nobody else wakes the disk Worker for what that one has changed. */
+const lostAlone = (act: Act): RestPlan => planOf({ ends: [0] }, at(FIRST_MS, act))
 /** The second program writes when the first one is gone. */
 const lost = (act: Act, more: Partial<RestPlan> = {}): RestPlan =>
   planOf({ ends: [0], ...more }, at(FIRST_MS, act), at(LATER_MS, Act.WRITE))
@@ -83,6 +85,20 @@ class RestOrders extends LockOrders<RestPlan> {
     const script: Switch[] = [[FIRST, accesses[0]!.own, diskOf(this.plan)]]
     for (const { own } of accesses) yield this.caseWith(script, { deaths: [[FIRST, own]] })
   }
+  /**
+   * The disk Worker looks in the middle of a change of the first program, which goes on and ends when the change is whole: before it gives
+   * the lock back, and then right after that.
+   */
+  *endsWhole(): Generator<Case<RestPlan>> {
+    this.look([])
+    const pauses = [this.heldUp]
+    const middle = this.takes(FIRST, this.noted(FIRST, N.CHANGES)!.step)!.own + 1
+    const switches: Switch[] = [[FIRST, middle, diskOf(this.plan)]]
+    this.look(switches, { pauses })
+    const { own } = this.givesBack(FIRST, this.noted(FIRST, N.CHANGES)!.step)!
+    for (const last of [own, own + 1])
+      yield this.caseWith(switches, { pauses, deaths: [[FIRST, last]] })
+  }
   /** The page that is left stands still before this access. That is long enough for all that the second program does. */
   private stands({ own }: Access): Partial<Case<RestPlan>> {
     return { pauses: [[PAGE, own, STANDS_MS]] }
@@ -103,6 +119,11 @@ class RestOrders extends LockOrders<RestPlan> {
   }
 }
 type Make = (orders: RestOrders) => Iterable<Case<RestPlan>>
+/** No order of these takes a change back. */
+export const wholeChanges = (
+  runner: ThreadRunner<RestPlan>,
+  suite: ThreadSuite<RestPlan>,
+): Iterable<Case<RestPlan>> => new RestOrders(runner, suite, lost(Act.WRITE), FIRST).endsWhole()
 
 export function restSearchesOf(suite: ThreadSuite<RestPlan>) {
   const parts = (plans: readonly RestPlan[], make: Make) =>
@@ -130,9 +151,8 @@ export function restSearchesOf(suite: ThreadSuite<RestPlan>) {
     "every-end-of-a-change-as-the-disk-rests": searchOf(
       suite,
       [Moment.NOTED],
-      ...parts(
-        lasting.map((act) => lost(act)),
-        (orders) => orders.endsAtRest(),
+      ...parts(lasting.map((act) => lost(act)).concat(lasting.map(lostAlone)), (orders) =>
+        orders.endsAtRest(),
       ),
     ),
     "every-step-of-a-change-as-the-disk-looks": searchOf(

@@ -1,4 +1,8 @@
 /** Who hears of a change while another tab has the volume. */
+import { expect, test } from "bun:test"
+import { ThreadRunner } from "../engine.ts"
+import { wholeChanges } from "../parts/disk-rest/orders.ts"
+import { RestMoment } from "../parts/disk-rest/properties.ts"
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
 import {
@@ -21,6 +25,7 @@ const IN_ORDERS = {
   "file-without-a-name-counts": "files-without-a-name-as-the-disk-looks-in-rust",
   "looks-again-left-out": "files-without-a-name-as-the-disk-looks-in-rust",
   "disk-not-woken-after-a-lost-program": "every-end-of-a-change-as-the-disk-rests-in-rust",
+  "sleeping-disk-not-woken-after-a-lost-program": "every-end-of-a-change-as-the-disk-rests-in-rust",
   "directory-overlooked-by-a-page-that-is-left": "every-step-of-a-page-that-is-left-in-rust",
   "page-that-is-left-wants-two-equal-looks": "every-step-of-a-page-that-is-left-in-rust",
   "page-that-is-left-waits-for-no-change": "every-end-of-a-program-as-a-page-is-left-in-rust",
@@ -28,6 +33,22 @@ const IN_ORDERS = {
 } as const
 
 testSeeds(diskRestInRust, SEEDS)
+test("a program that ends when its change is whole takes nothing back", async () => {
+  const runner = await ThreadRunner.open(diskRestInRust)
+  try {
+    const reports = Array.from(wholeChanges(runner, diskRestInRust), (one, i) =>
+      runner.runCase(BigInt(i), one),
+    )
+    expect(reports).toHaveLength(2)
+    for (const { violation, coverage } of reports) {
+      expect(violation).toBeUndefined()
+      expect(coverage.sometimes).toHaveProperty([RestMoment.MIDDLE])
+      expect(coverage.sometimes).not.toHaveProperty([RestMoment.TAKEN_BACK])
+    }
+  } finally {
+    runner.close()
+  }
+})
 testFaults(diskRestInRust, faultsForSeeds(diskRestInRust, HARDLY_BY_SEEDS))
 testFaultsInOrders(IN_ORDERS, diskRestSearchesInRust, [diskRestInRust])
 testFaultsInOrders({ "woken-only-before-the-change": EVERY_STEP }, wokenEarlySearchesInRust, [

@@ -1,3 +1,4 @@
+import { G } from "../../../../kernel/tables/layout.ts"
 import { Head, InodeField } from "../../../../kernel/tables/store.ts"
 import { AT } from "../../lock/tables.ts"
 import { CallWatch, Called, DISK_WAKE } from "../calls.ts"
@@ -24,6 +25,7 @@ export class RestWatch extends CallWatch {
   }
   override stored(address: number, old: number, now: number): void {
     super.stored(address, old, now)
+    if (address === G.UpdatesUndone) this.watching.note(Saw.UNDONE)
     const { ino, field } = placeOf(address)
     if (field === InodeField.CTIME) this.watching.note(Saw.TIME_CHANGED, ino)
     if (field === InodeField.NLINK && now === 0) this.watching.note(Saw.NAME_LOST, ino)

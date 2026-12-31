@@ -18,7 +18,7 @@ export const RestExtra = {
 export const RestMoment = {
   /** The disk Worker looked while a program was in the middle of a change. */
   MIDDLE: "disk-rest.looks-in-the-middle-of-a-change",
-  /** That program ended with the lock before the disk Worker had its answer. */
+  /** That program ended with the lock, and the page took back what it had half done, before the disk Worker had its answer. */
   TAKEN_BACK: "disk-rest.its-change-is-taken-back",
   /** Nothing lasting was changed, and the disk Worker was woken all the same. */
   NAMELESS: "disk-rest.woken-for-a-file-without-a-name",

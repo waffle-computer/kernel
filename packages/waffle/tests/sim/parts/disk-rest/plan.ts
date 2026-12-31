@@ -72,4 +72,6 @@ export enum Saw {
   LINKS_READ = FIRST_OF_PART + 4,
   /** The file in the row `a` has lost its last name. */
   NAME_LOST = FIRST_OF_PART + 5,
+  /** The page has taken back what a lost program had half done. */
+  UNDONE = FIRST_OF_PART + 6,
 }
