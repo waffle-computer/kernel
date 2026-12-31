@@ -136,10 +136,10 @@ test("finds who decided something, and leaves owners of files and other paths al
   expect(
     check({
       "README.md": "[docs](docs/README.md)",
-      "docs/README.md": "The owner of `/work/reports.csv` may write it. (The owner, a Worker, ends.)",
+      "docs/README.md": "The owner of `/work/reports.csv` may write it. It has (owner, group, mode).",
       "plans/a.md": "Approved (owner, 2026-11-02).\n\nThe headline is the owner's choice.",
     }),
-  ).toEqual(['plans/a.md:1: internal text "(owner,"', 'plans/a.md:3: internal text "owner\'s choice"'])
+  ).toEqual(['plans/a.md:1: internal text "(owner, 2026-"', 'plans/a.md:3: internal text "owner\'s choice"'])
 })
 
 test("checks the contributor pages, and plans only for text about our machines", () => {
