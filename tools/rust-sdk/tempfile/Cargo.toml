@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "temporary-files"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+errno02 = { package = "errno", version = "=0.2.8" }
+errno03 = { package = "errno", version = "=0.3.14" }
+libc = "=0.2.191"
+rustix = { version = "=1.1.4", features = ["fs", "pipe", "pty", "stdio", "termios"] }
+tempfile = "=3.27.0"

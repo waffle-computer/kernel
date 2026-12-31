@@ -3,11 +3,11 @@ import { TEST_CAP_MS } from "./caps.ts"
 import { checkPorts } from "./port-project.ts"
 
 test(
-  "private Unix command preserves link times, maps a short file, decompresses and rolls back SQLite",
+  "private Unix command preserves link times, maps a short file, decompresses, takes a backtrace and rolls back SQLite",
   () =>
     checkPorts({
       directory: "dependencies",
-      ports: ["filetime@0.2.29", "getrandom@0.4.3"],
+      ports: ["backtrace@0.3.76", "filetime@0.2.29", "getrandom@0.4.3"],
       host: "unix dependencies ok\n",
       guest: "mappings ok\nunix dependencies ok\n",
       env: {
