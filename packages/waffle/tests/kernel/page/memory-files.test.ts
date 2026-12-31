@@ -368,17 +368,19 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
   keeper().commit()
   const { pages } = fill("/a", SMALL_LIMIT - 10)
   const other = store.open("/b", MAKE, 0o644)
-  const waits = new Error("it waits for the Worker")
+  const waits = new Error("it waits for a save")
   const { onLoad, onSync } = store
   const seen: unknown[] = []
   meanwhile = () => {
     const { free, available } = room("/")
     seen.push(free <= SMALL_LIMIT - pages, available <= SMALL_LIMIT - pages)
-    const wait = (): never => {
+    // It waits for a save, and asks the Worker for no room, names or pages.
+    store.onSync = () => {
       throw waits
     }
-    // The core in Rust waits for a save here, and the one in TypeScript for room.
-    store.onLoad = store.onSync = wait
+    store.onLoad = () => {
+      throw new Error("it asks the Worker for something")
+    }
     expect(() => {
       for (let at = 0; at < SMALL_LIMIT; at++) store.write(other, new Uint8Array(PAGE), at * PAGE)
     }).toThrow(waits)
