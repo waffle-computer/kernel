@@ -340,7 +340,7 @@ class Page {
   /** With the core in Rust. */
   private readonly pair: PairInRust | undefined
   private births = NO_BIRTH
-  /** The system has stopped, and nobody waits for a burial any more. */
+  /** The system stops, and a Worker that is buried from here on isn't used again. */
   private isGivenUp = false
   constructor(private readonly context: Context<LivesPlan>) {
     const { memories, wasm, atRisk } = context
@@ -443,12 +443,20 @@ class Page {
   }
   /** As `System.stop` does it. The change takes the lock by itself. */
   private async giveUp(afterMs: number): Promise<void> {
-    const { plan, note, isGone } = this.context
-    const { kernel, undertaker } = this
+    const { note } = this.context
+    const { undertaker } = this
     await delay(afterMs)
     note(N.GIVES_UP)
-    undertaker.stopWaiting()
-    this.isGivenUp = true
+    undertaker.isEnding = this.isGivenUp = true
+    try {
+      await this.saveLast()
+    } finally {
+      undertaker.stopWaiting()
+    }
+  }
+  private async saveLast(): Promise<void> {
+    const { plan, note, isGone } = this.context
+    const { kernel } = this
     const dismiss = (): true => {
       hostOf(kernel).dismissAll()
       note(N.GIVEN_UP)
