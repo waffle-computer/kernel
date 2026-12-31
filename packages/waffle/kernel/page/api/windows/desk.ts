@@ -52,6 +52,7 @@ interface Held {
 }
 interface Row extends Image {
   readonly slot: number
+  readonly began: number
 }
 /** A process that has opened a connection, until it ends or goes on with another program. */
 interface User extends Row {
@@ -94,7 +95,7 @@ export class GraphicsDesk implements Desk {
     const session = this.sessionIn(slot)
     if (!session || isRevoked(session)) return false
     // Behind all that was read of the row, because it may be another process's by now.
-    return this.runs({ ...peer, slot })
+    return this.runsProgram({ ...peer, slot })
   }
   /** The session of the app that a process belongs to. It never moves to another app. No read here may come after a later one. */
   private sessionIn(slot: number): GraphicsSession | undefined {
@@ -148,21 +149,24 @@ export class GraphicsDesk implements Desk {
    * The page has no lock here, so the number of the process comes last. Nobody else gets it meanwhile. When it is still there, all
    * that was read before is of this process too, and not of the next one in the row.
    */
-  private runs({ slot, pid, image }: Row): boolean {
+  private runsProgram({ slot, pid, image }: Omit<Row, "began">): boolean {
     const { words } = this.machine.kernel
     const read = (field: P): number => Atomics.load(words, PROC_BASE + slot * P.WORDS + field)
     if (read(P.Executed) !== image) return false
     const state = read(P.State)
     return state !== ProcState.Free && state !== ProcState.Zombie && read(P.Pid) === pid
   }
-  /** Without what the last program of the same process had. */
-  private userOf({ pid, image, slot }: Row): User {
-    const known = this.images.get(pid)
-    if (known?.image === image) return known
-    this.forget(pid)
-    return this.meet(pid, image, slot)
+  /** The same for a message, which can come so late that an ended process's number and row belong to another one. */
+  private runs(row: Row): boolean {
+    return this.machine.kernel.commands.beganAt(row.slot) === row.began && this.runsProgram(row)
+  }
+  /** Without what the last program of the same process had, or an ended process with this number. */
+  private userOf(row: Row): User {
+    this.look(row.pid)
+    return this.images.get(row.pid) ?? this.meet(row)
   }
   private find({ pid, image: program, id, worker }: FindQuestion): Answer {
+    this.look(pid)
     const image = this.images.get(pid)
     if (image?.image !== program || id === NO_CONNECTION || id > image.lastId) return -EBADF
     const held = image.links.get(id)
@@ -171,9 +175,9 @@ export class GraphicsDesk implements Desk {
     return held.link
   }
   /** `worker` has dropped it already. */
-  private close({ pid, image: program, id, worker }: CloseNews): void {
+  private close({ pid, image: program, began, id, worker }: CloseNews): void {
     const image = this.images.get(pid)
-    if (image?.image !== program || image.current !== id) return
+    if (image?.image !== program || image.began !== began || image.current !== id) return
     image.links.get(id)?.workers.delete(worker)
     image.grant?.close(id)
     this.leave(image)
@@ -203,11 +207,12 @@ export class GraphicsDesk implements Desk {
   }
 
   /** The tables are watched too: nobody tells of a program that has made room for another one, and no Worker that has crashed does. */
-  private meet(pid: number, program: number, slot: number): User {
+  private meet({ pid, image: program, slot, began }: Row): User {
     const image: User = {
       pid,
       image: program,
       slot,
+      began,
       links: new Map(),
       current: NO_CONNECTION,
       lastId: NO_CONNECTION,

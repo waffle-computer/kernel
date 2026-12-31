@@ -8,7 +8,7 @@
 //!
 //! Where the bytes begin on their first page is a guess until then. When it was wrong, they are moved along, many of them without
 //! the lock.
-use crate::calls::{Caller, begin, handle_of, inode_at};
+use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_file};
 use crate::lent::give_block_back;
@@ -26,15 +26,15 @@ use crate::writes::{
     wait_to_write,
 };
 use abi::layout::{Errno, FileKind, page_state, store, told};
-use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
+use abi::{Answer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
 use ground::held_pages::{
     HeldPage, Unused, Wanted, first_held, has_held, hold, hold_none, my_first,
 };
 use ground::host;
-use ground::ids::{HandleId, InodeId, Node, Owner, PageId};
-use ground::lock::{self, Locked, Outside};
+use ground::ids::{HandleId, InodeId, Owner, PageId};
+use ground::lock::{Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::Area;
 use ground::tables::store::{PAGE_BYTES, Place, head, page_count};
@@ -407,43 +407,6 @@ impl Write {
         area.rest().put(left);
         left
     }
-}
-
-/// The open file that `fd` stands for, for [`leave_written`]: the numbers of its row and of its file. A write of several steps asks for
-/// it after the first one. A handler may put something else at the descriptor later, and another descriptor or process may have the
-/// same open file.
-#[unsafe(no_mangle)]
-pub extern "C" fn written(caller: u32, fd: i32, how: u32) -> LongAnswer {
-    let me = Caller::of(caller);
-    opened(me, fd, Step(how))
-        .and_then(|file| {
-            let handle = handle_of(None, file.row())?;
-            let inode = inode_at(None, handle)?;
-            Ok((inode.number() as u64) << u32::BITS | handle.number() as u64)
-        })
-        .into()
-}
-/// As [`leave_position`](crate::reads::leave_position) for the open file that [`written`] has named, whatever is at the descriptor by
-/// now. When it has been closed there is no position to give back.
-#[unsafe(no_mangle)]
-pub extern "C" fn leave_written(caller: u32, opened: u64, whole: f64, end: f64) -> Answer {
-    let (me, mut outside) = begin(caller);
-    let inode = InodeId::from_word((opened >> u32::BITS) as i32);
-    let handle = HandleId::from_word(opened as i32);
-    lock::with(&mut outside, me.worker, |locked| {
-        // A row that nobody uses has no file, so a missing number must not count as the same.
-        let node = inode.map(Node::Stored);
-        let is_open = |handle: &HandleId| node.is_some() && handle.row().node().is(node);
-        let Some(handle) = handle.filter(is_open) else {
-            return Ok(());
-        };
-        let position = handle.row().position();
-        if position.get() == whole {
-            locked.set(position, end);
-        }
-        Ok(())
-    })
-    .into()
 }
 
 /// The pages still belong to the caller, even after the destination changed

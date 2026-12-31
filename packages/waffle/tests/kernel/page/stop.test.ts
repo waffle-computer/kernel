@@ -332,6 +332,8 @@ async function stopStuck(
     beside.root.put("/last", ONE)
     const { page, files } = pageOn(tables, at)
     const system = await systemWith(page, files)
+    // Not before. The disk Worker takes the lock, and what this thread writes can't wait for it.
+    disk.postMessage("begin")
     const answer = system.stop()
     while (fileState(files.w) !== FileState.CLOSING) await Bun.sleep(1)
     whileClosing(files)

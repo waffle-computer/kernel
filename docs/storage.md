@@ -700,6 +700,11 @@ Worker can see different Web Locks after a clear. Creating another runtime
 in the old page may fail. Never clear site data automatically on a retry.
 Another tab may already have saved new files.
 
+Chromium 161 also has a fault when the site is cleared while a file is open. The call that closes the file may never
+return, and its Worker can keep its Web Locks even after its page was closed or reloaded. The next page takes the
+workspace's lock from it after about two seconds, once the site has no file of that workspace, the old page is gone and
+the Worker's own file is gone too.
+
 ### Several files with one name
 
 In Chromium 161 a page that started before a clear can still make a file beside the

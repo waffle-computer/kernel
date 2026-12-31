@@ -33,8 +33,8 @@ export const takesTheLockAtItsEnd = fault(
   "told-to-stop-and-takes-the-lock-at-its-end",
   FREE,
   LIVES,
-  "    tables.kernel.chaos = undefined\n    tidied(tables, context)\n",
-  `    tables.kernel.chaos = undefined
+  "    if (tables.kernel instanceof Kernel) tables.kernel.chaos = undefined\n    tidied(tables, context)\n",
+  `    if (tables.kernel instanceof Kernel) tables.kernel.chaos = undefined
     tidied(tables, context)
     const { mutex } = tables.kernel
     if (isTold) Atomics.compareExchange(mutex.words, Head.LOCK, 0, mutex.mine)

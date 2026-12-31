@@ -10,6 +10,7 @@ import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, type Run, textOf } from "../runs.ts"
+import { wakeWordOf } from "../tables.ts"
 import { Changed, type Move } from "./changed.ts"
 import { CALLS, Ends } from "./ends.ts"
 import { Input } from "./input.ts"
@@ -150,9 +151,12 @@ class Story {
     this.printer = NOBODY
   }
   private changesHands(before: number): void {
+    this.news.unlocks(before)
     if (this.calls.get(before)?.note.kind === N.READS) {
-      this.reader.looked(this.input.isReady)
-      if (!this.ends.isStopped(before - FIRST_PROGRAM)) this.news.waits()
+      const { isReady } = this.input
+      this.reader.looked(isReady)
+      const isDue = isReady && !this.input.isShortOf(this.reader.needs)
+      if (!this.ends.isStopped(before - FIRST_PROGRAM)) this.news.waits(isDue)
     }
     this.calls.delete(before)
     this.output.begins()
@@ -198,6 +202,7 @@ class Story {
       case N.GIVES_UP:
         return this.givesUp()
       case Called.SLEEPS:
+        this.sleepsFor(note)
         return this.sleeps(actor - FIRST_PROGRAM)
       case Saw.STOPPED:
         return void this.stops.push(note)
@@ -210,6 +215,15 @@ class Story {
       case Saw.WHOLE:
         return this.whole(note)
     }
+  }
+  private sleepsFor({ actor, a: word, step }: Note): void {
+    if (actor === PAGE) return
+    this.rules.always(
+      TerminalProperty.OWN_WORD,
+      word === wakeWordOf({ worker: actor - FIRST_PROGRAM }),
+      "a program sleeps for a word with which nobody calls it",
+      `${actor} for ${word} at step ${step}`,
+    )
   }
   private sets({ kind, a: mode, b: what }: Note): void {
     if (kind === N.HAS && dropsInput(what, mode) && this.reader.wantsMore)
@@ -255,11 +269,21 @@ class Story {
     const change = new Changed(actor, step, at, moves)
     this.moves = new Map()
     this.stops = []
+    const wasReady = this.input.isReady
     if (moves.size > 0) this.changes(change)
+    this.hears(change, wasReady)
     // Whoever undoes half a change may stop a program again that this one had let go on. Then nothing has happened.
     const last = new Map(stops.map(({ a: slot, b: signal }) => [slot, signal]))
     for (const [slot, signal] of last)
       if (signal !== this.ends.stoppedWith(slot)) this.stop(slot, signal, step)
+  }
+  /** Whatever has changed: there is something for the reader now, or there was and it is gone. */
+  private hears(change: Changed, wasReady: boolean): void {
+    const isGone = change.now(Saw.READ) !== undefined
+    if (isGone) this.news.forgets(change)
+    const isOver = change.now(Saw.MASTER) === Number(Master.NOBODY)
+    const isNew = !wasReady || isGone || change.by(Saw.EDIT) > 0
+    if (isOver || (this.input.isReady && isNew)) this.news.comes(change.actor)
   }
   private stop(slot: number, signal: number, step: number): void {
     const program = this.ends.stop(slot, signal, step)
@@ -267,7 +291,7 @@ class Story {
     this.passesOn(program)
     if (!this.isReader(program)) return
     this.reader.stops()
-    this.news.endsWait()
+    this.news.endsWait({ step })
   }
   private changes(change: Changed): void {
     const call = this.calls.get(change.actor)
@@ -345,8 +369,8 @@ class Story {
       isAsked,
       hasRoomFor: (some) => output.hasRoomFor(some, isShown),
     })
-    if (change.by(Saw.EDIT) > 0) this.comes(change)
-    if (change.now(Saw.READ) !== undefined) this.dropped()
+    if (change.by(Saw.EDIT) > 0) this.reader.comes()
+    if (change.now(Saw.READ) !== undefined) this.reader.drops()
     // What a key that interrupts throws away is not yet what the shell has asked for.
     if (isAsked && change.now(Saw.READ) !== undefined && !input.isInterruptNext)
       call.hasDropped = true
@@ -358,14 +382,6 @@ class Story {
     if (isAsked) rules.sometimes(SEEN_FIRST)
     ends.interrupt(since, change.step)
     input.interrupted(change)
-  }
-  private comes(change: Changed): void {
-    this.reader.comes()
-    if (this.input.isReady) this.news.comes(change)
-  }
-  private dropped(): void {
-    this.reader.drops()
-    this.news.forgets()
   }
   private mayDrop({ note: { kind, a, b }, hasDropped }: Call): boolean {
     return kind === N.ASKS && dropsInput(b, a) && !hasDropped

@@ -1,8 +1,8 @@
 /** What the page still hears of a program whose number another one has got. A test plays the programs. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
-import { G, NONE, P, ProcState } from "../../../kernel/tables/layout.ts"
 import type { Program, StartPlan } from "../../../kernel/page/own/process.ts"
 import { Signal } from "../../../proc/types.ts"
+import { G, NONE, P, ProcState } from "../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { comparisonKernel, endProcess, forkProcess, setProcessWord } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"

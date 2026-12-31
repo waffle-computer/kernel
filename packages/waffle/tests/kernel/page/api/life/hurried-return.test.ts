@@ -161,6 +161,8 @@ class Tab {
       }
     },
     isTaken: () => isTaken(this.locks.manager(MINE), LOCK),
+    isLeft: () => Promise.resolve(false),
+    tellFile: () => Promise.resolve(),
     answered: () => isTaken(this.locks.manager(MINE), "asked"),
   }
   /** The disk Worker's life. Whenever it sleeps, the next step of `course` is taken. It ends with the last one. */

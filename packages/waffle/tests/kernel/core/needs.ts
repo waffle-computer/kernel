@@ -18,7 +18,6 @@ import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file
 import { ending } from "../apps/one-file/programs.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { ActsAs, Answer } from "../../../kernel/core/shared-numbers.ts"
-import { FIRST_PROCESS_LOAD, type Sizes } from "../../../kernel/tables/memory.ts"
 import {
   DiskState,
   LOAD_ROOM,
@@ -37,28 +36,21 @@ import {
 import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { MemoryFile } from "../../store/memory-file.ts"
 import { Flag } from "../../../kernel/tables/events.ts"
 import { WatchProgram } from "./watching-program.ts"
 import { Bit, Change } from "../../../kernel/tables/watches.ts"
-import {
-  DISK_OWNER,
-  Errno,
-  P,
-  PROC_BASE,
-  Signal,
-  THREAD_OVER,
-} from "../../../kernel/tables/layout.ts"
-import { failForGood, loseDisk } from "../core.ts"
+import { Errno, P, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { failForGood } from "../core.ts"
 import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { queueClose } from "./queued-close.ts"
 import { OwnPage } from "./own-page.ts"
-import { NearDisk } from "../late/near-disk.ts"
-import { AT_CWD, newWorker, stopClock, WORKER, worldOn } from "../world.ts"
+import { AT_CWD, newWorker, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
-import { CheckedCore, TimedCore } from "./checked.ts"
+import { TimedCore } from "./checked.ts"
+import { Cold, MOST_PARKS } from "./cold.ts"
+import { crowded, FEW_LEFT, markOf, SMALL } from "./crowded.ts"
 import { positionAt } from "./file-lookups.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, fileRow, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
@@ -115,8 +107,6 @@ const WASM_PAGE = 65_536
 const FEW_BYTES = 100
 /** More than one step of a call waits for room. */
 const MANY_WAITS = 65
-/** A call never asks so often. */
-const MOST_PARKS = 5000
 /** For all files of a system that saves nothing. */
 const FEW_PAGES = 100
 /**
@@ -140,132 +130,6 @@ const LONGEST_NAME = 64
 const ALL_CHANGES = 0xfff
 /** For a call that would sleep and never come back. */
 const NO_ANSWER = -1
-
-/** A file that the browser can no longer read. */
-class BadFile extends MemoryFile {
-  isBad = false
-  override read(into: Uint8Array, place: { at: number }): number {
-    if (this.isBad) throw new Error("this place cannot be read")
-    return super.read(into, place)
-  }
-}
-/** A small system whose files are on a disk. It forgets everything that it can before each call that is tried. */
-class Cold {
-  readonly file = new BadFile()
-  readonly h: Hand
-  readonly near: NearDisk
-  /** How often the last call slept. */
-  parks = 0
-  private isLost = false
-  constructor(
-    private readonly f: Findings,
-    sizes?: Sizes,
-    most?: number,
-  ) {
-    const disks: NearDisk[] = []
-    const world = worldOn((memory, at) => {
-      disks.push(new NearDisk(memory, at, false, this.file, most, most !== undefined))
-    }, sizes)
-    this.near = disks[0]!
-    this.h = new Hand(false).with(world)
-  }
-  get question(): number {
-    return Head.LOADS + (FIRST_PROCESS_LOAD + this.h.task.slot) * LoadField.WORDS
-  }
-  get words(): Int32Array {
-    return this.h.world.store
-  }
-  /** What the disk does when it is woken. */
-  serve(): void {
-    const { disk } = this.near
-    disk.serveLoads()
-    if (this.isToSave) disk.commit()
-  }
-  get isAsked(): boolean {
-    return this.words[this.question + LoadField.STATE] === LoadState.ASKED
-  }
-  /** Something waits for the disk Worker to save everything. */
-  get isToSave(): boolean {
-    return this.words[Head.SYNC_WANT] !== this.words[Head.SYNC_DONE]
-  }
-  /** The disk Worker is gone, as the page finds out. */
-  lose(): void {
-    const { at, wakes } = this.h.world
-    this.isLost = true
-    loseDisk(this.words, at, DISK_OWNER + 1)
-    wakes.diskAnswered()
-  }
-  /** From now on the disk has no room for more. `isNews`: something has changed since it found that out. */
-  fillUp(isNews: boolean): void {
-    const { words } = this
-    this.near.disk.commit()
-    words[Head.FULL] = Errno.NOSPC
-    words[Head.FULL_AT] = words[Head.CHANGES]! - Number(isNews)
-  }
-  /** The previous Worker stopped after publishing the request but before waking the disk. */
-  leaveAsked(inode: number): void {
-    const { words, question } = this
-    words[question + LoadField.INODE] = inode
-    words[question + LoadField.FIRST] = 0
-    words[question + LoadField.COUNT] = 1
-    words[question + LoadField.STATE] = LoadState.ASKED
-  }
-  /** An answer to the question of the program, without anything behind it. */
-  answer(errno = 0): void {
-    const { words, question } = this
-    this.f.isTrue("the program has a question", this.isAsked)
-    words[question + LoadField.ERRNO] = errno
-    words[question + LoadField.STATE] = LoadState.DONE
-    this.h.world.wakes.diskAnswered()
-  }
-  look(path: string): ReturnType<Hand["look"]> {
-    this.f.equal(
-      `stat ${path}`,
-      this.try((h) => stat(h, path)),
-      0,
-    )
-    return this.h.look(path)
-  }
-  /** What a call answers, when `park` runs wherever it would sleep. */
-  try(call: (h: Hand) => number, park = (): void => this.serve()): number {
-    this.parks = 0
-    const { words } = this
-    const woken = words[Head.DISK_WAKE]
-    parking.park = () => {
-      if (++this.parks > MOST_PARKS) throw new Error("it asks for ever")
-      this.f.isTrue("it waits for nothing", this.isAsked || this.isToSave)
-      this.f.isTrue("nobody will answer it", !this.isLost)
-      this.f.isTrue("nobody has woken the disk Worker", words[Head.DISK_WAKE] !== woken)
-      park()
-    }
-    try {
-      return call(this.h)
-    } finally {
-      parking.park = undefined
-    }
-  }
-  gives(what: string, call: (h: Hand) => number, want: number, park?: () => void): void {
-    const { f, h } = this
-    f.equal(what, this.try(call, park), want)
-    const kept = h.world.kernel.words[PROC_BASE + h.task.slot * P.WORDS + P.Uses]
-    f.equal(`${what}: the open file that it still keeps`, kept, 0)
-  }
-  /** The same with nothing in memory that can leave it. The call has to wait for that, and has to be made in Rust all the same. */
-  cold(what: string, call: (h: Hand) => number, want: number, park?: () => void): void {
-    const { f, h } = this
-    const { core } = h.world.kernel
-    this.near.forget()
-    if (core instanceof CheckedCore) core.tally.clear()
-    this.gives(what, call, want, park)
-    f.isTrue(`${what}: it waited for nothing`, this.parks > 0)
-    // TypeScript takes that away when the program makes its next call.
-    if (chosen !== Core.TYPESCRIPT)
-      f.equal(`${what}: the question that is left`, this.words[this.question + LoadField.STATE], 0)
-    if (!(core instanceof CheckedCore)) return
-    const missed = Object.entries(core.tally.calls).filter(([, { missed }]) => missed > 0)
-    f.equal(`${what}: went on in TypeScript`, missed.map(([name]) => name).join(), "")
-  }
-}
 
 /** To read, write and run a file, for `access`. */
 const ALL_THREE = 7
@@ -375,6 +239,9 @@ function callWith(
 class Needy extends HostCalls {
   lookAfter(): never {
     throw new Error("unexpected terminal work in a disk request")
+  }
+  fileOver(): never {
+    throw new Error("a call that has not asked can't be over")
   }
   readonly kernel = {
     create_host: () => Answer.NEEDS,
@@ -530,62 +397,12 @@ function peerOf(h: Hand, fd: number): string {
     : `errno ${errno}`
 }
 
-/** In a small memory where this is not a quarter, the disk Worker lets everything go that can leave whenever it brings something. */
-const [SMALL, FEW_LEFT] = [128, 20]
 /** What the disk Worker brings for one question at most. */
 const PAGES_AT_ONCE = 64
-/** No case here waits as often. */
-const TOO_OFTEN = 400
 function positionOf({ task, world }: Hand, fd: number): number {
   const { kernel } = world
   return positionAt(world, handleOfRow(kernel.words, kernel.file(task.slot, fd)))
 }
-/** Each page of a file has bytes of its own. */
-const markOf = (page: number): number => 1 + (page % 250)
-/**
- * A program with a file of which only the disk has the pages, each in a place of its own. The rest of memory is full of what a full
- * disk doesn't take, but for `left` pages. In memory the file is in a volume that is never saved.
- */
-function crowded(
-  f: Findings,
-  count: number,
-  left: number,
-  isInMemory = false,
-  source?: Uint8Array,
-) {
-  const cold = new Cold(f, { pages: SMALL })
-  const { h, near, words } = cold
-  if (isInMemory) h.world.root.mount("/open/d", SMALL)
-  const path = "/open/d/pieces"
-  const fd = cold.try(() => make(h, path))
-  if (source) cold.gives("allow execution", () => chmod(h, path, 0o755), 0)
-  const other = cold.try(() => make(h, "/open/other"))
-  const program = new Program(h, Math.ceil((BUFFER + (count + 1) * PAGE_BYTES) / WASM_PAGE))
-  const waits = { count: 0 }
-  program.onPark = () => {
-    if (++waits.count > TOO_OFTEN) throw new Error("it asks for ever")
-    cold.serve()
-  }
-  const writes = (to: number, page: number): number | undefined => {
-    const at = page * PAGE_BYTES
-    const part = to === fd ? source?.subarray(at, at + PAGE_BYTES) : undefined
-    if (part) program.bytes.set(part, BUFFER)
-    else program.bytes.fill(markOf(page), BUFFER, BUFFER + PAGE_BYTES)
-    program.list([BUFFER, part?.length ?? PAGE_BYTES])
-    return program.writeAt(to, page * PAGE_BYTES)
-  }
-  // From the end to the start, so that no page lies behind the one before it.
-  for (let page = count - 1; page >= 0; page--) {
-    f.equal(`page ${page}`, writes(fd, page), 0)
-    near.disk.commit()
-  }
-  near.forget()
-  cold.file.isDiskFull = true
-  for (let page = 0; words[Head.PAGES_LEFT]! > left && writes(other, page) === 0; page++);
-  waits.count = 0
-  return { cold, program, fd, waits, path }
-}
-
 /** What a read finds of a file with a few pages. */
 interface Damaged {
   /** So many pages are in memory, and the disk cannot bring the next one. */

@@ -74,8 +74,10 @@ mod state {
     pub const HAS_WAITED: u32 = 1 << 14;
     /// No handler ends it, unless it says [`ENDS`] later.
     pub const GOES_ON: u32 = 1 << 15;
-    /// From here on is how often it has needed names or room from the disk since it has moved something.
-    pub const ONE_NEED: u32 = 1 << 16;
+    /// From here on is how often it has asked the disk for pages since it has moved something. To need names or room, or both ends of
+    /// a write at once, counts for eight of them, as [`ONE_NEED`]. No call may do that more than 4096 times, so there is room for it.
+    pub const ONE_LOAD: u32 = 1 << 16;
+    pub const ONE_NEED: u32 = ONE_LOAD << 3;
 }
 // The highest bit of `layout::step`.
 const _: () = assert!(step::DISK <= state::HOW);
@@ -184,7 +186,7 @@ impl Tries {
     /// again and again fails.
     #[inline(always)]
     pub fn goes_on(&mut self, bytes: u32) {
-        self.state = (self.state % state::ONE_NEED) | step::LATER;
+        self.state = (self.state % state::ONE_LOAD) | step::LATER;
         if turns::is_used_up_by(bytes - self.paid) {
             self.paid = bytes;
             give_way();
@@ -362,6 +364,10 @@ impl Next {
     }
 }
 const AGAIN: i32 = 0;
+/// So often the disk can bring pages for a call without getting it on. A page that has come stays until the call had its turn, and one
+/// step needs few, so an ordinary call never comes near this, however slow the disk is. It is for a call whose pages others take away
+/// again and again: that ends with what it has moved, or as on Linux without memory for a page of the file.
+const MOST_LOADS: u32 = 1024;
 /// What a handler does to a call in this `state`.
 #[inline(always)]
 fn handled(state: u32) -> Handled {
@@ -396,8 +402,13 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
             seen,
             handled(state),
         ),
-        // As often as it takes. Pages can push each other out of memory, but not for ever.
-        Err(StopOf::FromDisk(seen)) => {
+        Err(StopOf::FromDisk(seen)) if state / state::ONE_LOAD < MOST_LOADS => {
+            let state = (state | step::DISK) + state::ONE_LOAD;
+            wait(state, until, until, seen, Handled::GoesOn)
+        }
+        Err(StopOf::FromDisk(_)) => Next::new(state, Failure::from(Errno::ENOMEM).number()),
+        // Others have got their answers, and that is no try.
+        Err(StopOf::StillAsked(seen)) => {
             wait(state | step::DISK, until, until, seen, Handled::GoesOn)
         }
         Err(StopOf::Refused(RefusalOf::Busy)) => {

@@ -369,7 +369,7 @@ export class LaneCore {
     return {
       wait: wait(Restart.SYS),
       wait_once: wait(Restart.NOHAND),
-      wait_on: wait(Restart.NOINTR),
+      wait_on: wait(Restart.DISK),
       file_need: as(files.need),
       file_take: as(files.take),
       file_finish: as(files.finish),

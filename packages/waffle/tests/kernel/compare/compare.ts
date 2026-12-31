@@ -74,6 +74,7 @@ function asInTypeScript({ kernel, at }: Tables): void {
 function leftBy(side: Side, { waitsForSave, isDiskWokenByRust }: Case, room?: Tables): Left {
   const left = side.left(room)
   if (waitsForSave) clearQuestions(left.tables)
+  asInTypeScript(left.tables)
   if (isDiskWokenByRust) left.tables.store[Head.DISK_IDLE] = 0
   asInTypeScript(left.tables)
   return left

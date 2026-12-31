@@ -15,8 +15,6 @@ import {
   Signal,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { LockTaken } from "../../../kernel/tables/lock.ts"
-import { type PageCore, retryIfHeld } from "../../../kernel/core/page.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { copyInto, copyOf, restore, type Tables, tablesOf } from "../compared-tables.ts"
@@ -43,6 +41,12 @@ import {
 import { coreOf } from "./page-world.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { as } from "./stopped-sockets.ts"
+import type { PageCore } from "../../../kernel/core/page.ts"
+import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
+import type { PageOwner } from "../../../kernel/core/page-in-rust.ts"
+import { Processes } from "../../../kernel/lane/processes.ts"
+import { nextTurn } from "../../../kernel/tables/sleep.ts"
+import { required } from "../../../kernel/core/starting-in-rust.ts"
 import { chooseCore } from "./version.ts"
 
 class CutOff extends Error {}
@@ -292,39 +296,52 @@ const isLost = atEachStep(async (f, scene, tries, signal, when) => {
 })
 /** What the Worker does about it is cut off at any step too, as when the stack is still full. */
 const cutAgain =
-  (then: (h: Hand, tries: Tries, cut: Cut) => unknown): Tried =>
+  (then: (h: Hand, tries: Tries, cut: Cut, child: Task) => unknown): Tried =>
   async (f, scene, tries, signal) => {
     const [first] = await tries.halfway(scene.child)
     let again = 0
     for (; f.wrong.length === 0; again++) {
       const cut = await tries.cut(first!, again)
       if (!cut?.isTwice) break
-      await then(scene.h, tries, cut)
+      await then(scene.h, tries, cut, scene.child)
       endsNow(f, `cut off at step ${first}, and ${again} steps later`, scene, tries, signal)
     }
     if (f.wrong.length === 0) f.isTrue(`only ${again} steps more`, again > FEW_STEPS)
   }
 const nextCallRepairs = cutAgain((h, _, { world }) => kill(h.with(world).as(0), h.task.pid, 0))
-/** What the page does next. It has its core only from call to call, and none while it has the lock. */
-const NEXT_OF_PAGE: Readonly<Record<string, (core: PageCore) => unknown>> = {
-  "it waits for the lock": ({ kernel }) => kernel.awaitLock(),
-  async "it comes to its next change"(core) {
-    try {
-      retryIfHeld(core, "make the next change")
-    } catch (error) {
-      if (!(error instanceof LockTaken)) throw error
-    }
-    // The page repairs it before anything else gets a turn.
-    await Promise.resolve()
+/** No descriptor of these programs. */
+const NOT_OPEN = 9
+/** What the page calls next. It has its core only from call to call, and none while it has the lock. */
+type NextOfPage = (kernel: World["kernel"], child: Task) => unknown
+const NEXT_OF_PAGE: Readonly<Record<string, NextOfPage>> = {
+  "it waits for the lock": (kernel) => kernel.awaitLock(),
+  // The first try finds the lock taken by the page itself, and makes up for what was cut off before the next one.
+  "it makes a call": (kernel) =>
+    kernel.whenFree(() =>
+      required(kernel.pageCore as PageCore, "close", (rust) => rust.close(PARENT, NOT_OPEN)),
+    ),
+  "it buries a Worker": (kernel) => kernel.recover(GONE),
+  "it frees deleted files": (kernel) => {
+    const files = new PageFilesInRust(kernel.pageCore as PageCore)
+    return kernel.whenFree(() => files.reapStep())
+  },
+  async "it looks at a file"(kernel) {
+    const files = new PageFilesInRust(kernel.pageCore as PageCore)
+    return kernel.whenFree(() => files.sure(files.isThere("/")))
+  },
+  async "it ends the program of a lane"(kernel, { pid }) {
+    const { signal } = new AbortController()
+    const processes = new Processes(kernel as unknown as PageOwner, signal)
+    processes.kill(processes.of(pid))
+    while (kernel.mutex.held()) await nextTurn()
   },
 }
-const pageRepairs = (next: (core: PageCore) => unknown): Tried =>
-  cutAgain((_, __, { world }) => {
+const pageRepairs = (next: NextOfPage): Tried =>
+  cutAgain(async (_, __, { world }, child) => {
     const { kernel } = world
-    const core = coreOf(world)
-    kernel.pageCore = core
+    kernel.pageCore = coreOf(world)
     kernel.core = undefined
-    return next(core)
+    await next(kernel, child)
   })
 const burialRepairs = cutAgain(async (_, tries) => {
   const page = tries.other(PAGE_OWNER)

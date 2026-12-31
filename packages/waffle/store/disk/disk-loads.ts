@@ -8,6 +8,7 @@ import {
   LoadState,
   ROOM_TRIES,
 } from "../../kernel/tables/store.ts"
+import { Flag } from "./head-values.ts"
 import { isDirty } from "../../kernel/tables/disk.ts"
 import type { PageLoader } from "../../kernel/core.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
@@ -65,19 +66,44 @@ export class DiskLoads {
     placesForMapped: () => this.source.placesForMapped(),
   }
 
-  /** Answer everybody who waits. In the middle of a commit, those for whom there is no room have to wait. */
+  /**
+   * Answer everybody who waits. In the middle of a commit, those for whom there is no room have to wait. When there would be some but for
+   * pages that stay for others, the first one that finds none waits until these had their turn, and all others wait for that one. So
+   * no new pages stay meanwhile, and whoever needs much room at once gets its answer too.
+   */
   serve(mayCommit = true): boolean {
-    const { answered } = this
+    const { answered, w } = this
+    const from = this.firstLeft ?? Head.LOADS
+    this.firstLeft = undefined
     try {
-      for (let at = Head.LOADS; at < this.at.undo; at += LoadField.WORDS) {
-        if (Atomics.load(this.w, at + LoadField.STATE) !== LoadState.ASKED) continue
-        const errno = this.loadFor(at, mayCommit)
-        if (errno !== -Errno.NOSPC || mayCommit) this.answer(at, errno)
-      }
+      this.serveRows(from, this.at.undo, mayCommit)
+      this.serveRows(Head.LOADS, from, mayCommit)
     } finally {
       if (this.answered > answered) this.onAnswered()
     }
+    if (this.firstLeft === undefined) Atomics.store(w, Head.ROOM_AWAITED, Flag.DOWN)
     return this.answered > answered
+  }
+  /** The question for which all others wait. */
+  private firstLeft: number | undefined
+  private serveRows(from: number, end: number, mayCommit: boolean): void {
+    for (let at = from; at < end && this.firstLeft === undefined; at += LoadField.WORDS) {
+      if (Atomics.load(this.w, at + LoadField.STATE) !== LoadState.ASKED) continue
+      const errno = this.loadOrWait(at, mayCommit)
+      if (errno !== -Errno.NOSPC) this.answer(at, errno)
+      else if (this.source.cache.keepsSome) this.firstLeft = at
+      else if (mayCommit) this.answer(at, errno)
+    }
+  }
+  /** As `loadFor`. When pages stay for others and there is no room, whoever has had its turn wakes this Worker from now on. */
+  private loadOrWait(at: number, mayCommit: boolean): number {
+    const { w, source } = this
+    const errno = this.loadFor(at, mayCommit)
+    if (errno !== -Errno.NOSPC || !source.cache.keepsSome) return errno
+    if (w[Head.ROOM_AWAITED] !== Flag.DOWN) return errno
+    Atomics.store(w, Head.ROOM_AWAITED, Flag.UP)
+    // Somebody may have had its turn just before that.
+    return this.loadFor(at, mayCommit)
   }
   private answer(at: number, errno: number): void {
     const w = this.w

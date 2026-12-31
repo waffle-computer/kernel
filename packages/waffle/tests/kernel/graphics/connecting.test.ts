@@ -115,12 +115,15 @@ async function world() {
     desk.answer({
       kind: Ask.Open,
       ...imageOf(task),
+      began: beganOf(task),
       slot: task.slot,
       app: appOf(kernel, task.slot),
       worker: WORKER,
     })
   const imageOf = ({ slot, pid }: Task): Image => ({ pid, image: kernel.proc(slot, P.Executed) })
+  const beganOf = ({ slot }: Task): number => kernel.commands.beganAt(slot)
   return {
+    beganOf,
     beside,
     boot,
     connect,
@@ -155,14 +158,15 @@ test("a program with a session is eligible before it opens the card, and the que
 })
 
 test("a program stays eligible while it has a connection to the card, and when it has closed that", async () => {
-  const { connect, desk, imageOf, newSession, open, peer, start } = await world()
+  const { beganOf, connect, desk, imageOf, newSession, open, peer, start } = await world()
   const { task } = await start(newSession())
   const link = open(task)
   if (typeof link === "number") throw new Error(`no connection to the card: ${link}`)
   connect(task)
   const who = await peer()
   expect(desk.isEligible(who)).toBe(true)
-  desk.hear({ kind: Tell.Close, ...imageOf(task), id: link.id, worker: WORKER })
+  const news = { ...imageOf(task), began: beganOf(task), id: link.id, worker: WORKER }
+  desk.hear({ kind: Tell.Close, ...news })
   expect(desk.isEligible(who)).toBe(true)
 })
 

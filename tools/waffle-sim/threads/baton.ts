@@ -203,6 +203,7 @@ export class Baton {
     t[T.DEADLINE + me] = this.clock + ms
     this.giveTo(this.successor(step), step)
     t[T.DEADLINE + me] = Infinity
+    this.note(me, Happened.RESUMED)
   }
   /** Whether this actor ends at its next access. */
   get isLast(): boolean {

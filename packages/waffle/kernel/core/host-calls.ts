@@ -10,7 +10,16 @@ import {
   PipeEnds,
 } from "../tables/process.ts"
 import type { SharedLock } from "../tables/shared-lock.ts"
-import { Errno, FIRST_UMASK, HOME, type Job, NONE, P, PROC_BASE } from "../tables/layout.ts"
+import {
+  Errno,
+  FIRST_UMASK,
+  HOME,
+  type Job,
+  NONE,
+  P,
+  PAGE_OWNER,
+  PROC_BASE,
+} from "../tables/layout.ts"
 import type { BrokenTables } from "./broken-tables.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
@@ -397,6 +406,9 @@ export abstract class HostCalls {
   /** Makes the calls that can find bytes in a file that programs have mapped, once this Worker has the buffers of these. */
   mapped: Pick<FileParts, "through" | "drop" | "resizeOf"> | undefined
 
+  /** A call of this process that has waited for the disk is over, so what the disk has answered is of no use any more. */
+  abstract fileOver(slot: number): void
+
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
   }
@@ -472,11 +484,15 @@ export abstract class HostCalls {
   private settled(by: Unfinished, answer: number): number | undefined {
     if (by.hasAskedPage) this.withoutLock("asked_over", this.caller(by.waiter))
     by.hasAskedPage = false
+    if (by.hasAskedDisk) this.fileOver(by.waiter)
+    by.hasAskedDisk = false
     return isForTypescript(answer) ? undefined : answer
   }
   /** Directly after a call that has answered `NEEDS`. `brought` tells how that went. */
   askDisk(by: Unfinished): void {
     const ask = by.waiter === NO_THREAD ? "ask_disk_alone" : "ask_disk"
+    // One step of the page makes several calls, and tells itself when it is over.
+    by.hasAskedDisk = by.waiter !== NO_THREAD && this.worker !== PAGE_OWNER
     by.what = this.steps[ask](this.callerOf(by), by.asked++)
   }
   /** For what is done for no process, it makes no difference which one that says. */

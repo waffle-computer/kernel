@@ -65,6 +65,7 @@ impl Ending for Stop {
             Stop::Refused(_) => true,
             Stop::NotYet(_)
             | Stop::FromDisk(_)
+            | Stop::StillAsked(_)
             | Stop::LookAt(_)
             | Stop::Limited(_)
             | Stop::LimitedOnce(_) => false,

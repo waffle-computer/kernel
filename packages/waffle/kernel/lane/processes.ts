@@ -1,6 +1,5 @@
 /** The processes whose programs have a port to the page. The page holds on to the process itself and not to its number, as a pidfd does on Linux. */
 import { G, NONE, P, ProcState, Signal } from "../tables/layout.ts"
-import { LockTaken } from "../tables/lock.ts"
 import type { PageOwner } from "../core/page-in-rust.ts"
 import { Kernel, unlessTold } from "../core.ts"
 
@@ -59,9 +58,9 @@ export class Processes {
     if (kernel.pageCore || kernel.core) {
       const stop = (): void => {
         if (isPointless()) return
-        const rust = kernel.core
         // The page hides its instance until the current change has finished.
-        if (!rust && kernel.mutex.held()) throw new LockTaken("a page update is in progress")
+        if (!kernel.core) kernel.mustNotHold("end a lane process")
+        const rust = kernel.core
         if (!rust) throw new Error("no instance to end a lane process")
         rust.signalProcess(process.pid, Signal.KILL, process.slot, true)
       }

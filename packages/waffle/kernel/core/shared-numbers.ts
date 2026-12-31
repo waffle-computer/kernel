@@ -29,6 +29,8 @@ export const Answer = {
    * it goes on. The call has changed nothing.
    */
   OUTSIDE: -0x1_0006,
+  /** The same as `FROM_DISK`, but the call has asked for that before, and the disk Worker has not answered yet. */
+  STILL_ASKED: -0x1_0007,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
   /** The disk Worker has to bring something first. `ask_disk` says for what to wait then. */

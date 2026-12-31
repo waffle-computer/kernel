@@ -5,15 +5,17 @@
 //! The note is in the Worker's area, so it is only good until another program of this Worker runs. By then the question is in the
 //! row that the thread has for it, or the disk Worker has been told to save everything.
 use crate::calls::{Caller, begin};
+use crate::disk::keep_pages;
 use crate::loads::{is_disk_gone, put_question, refused};
 use crate::mappings::access::RESIZE;
 use crate::saves::{ask_for_save, is_done, outcome};
-use crate::waits::wait_on;
+use crate::waits::{wait_alone, wait_on};
 use abi::layout::{Errno, LoadState, store};
 use abi::{Answer, LongAnswer, Numbered, Refusal, Reply, Stop};
 use ground::ids::{InodeId, MemoryObjectId, Owner};
 use ground::lock::{self, Outside};
 use ground::tables::area::Area;
+use ground::tables::files::WaitSite;
 use ground::tables::global;
 use ground::tables::store::{Load, head};
 use ground::word::Named;
@@ -27,6 +29,8 @@ pub enum Need {
     Page(InodeId, u32),
     /// So many pages from this one on.
     Pages(InodeId, u32, u32),
+    /// The same, and it can't do with fewer. All of them stay until the call had its turn.
+    Together(InodeId, u32, u32),
     /// So many free pages, or with 0 whatever rows it can get.
     Room(u32),
     /// Wait for the previous user of the load row to get its answer.
@@ -42,6 +46,8 @@ const SAVE: i32 = i32::MIN;
 const PREVIOUS: i32 = SAVE + 1;
 pub const MAPPING: i32 = PREVIOUS + 1;
 pub const TRANSFER: i32 = MAPPING + 1;
+/// Beside the count of pages that are needed together. Nobody asks for so many.
+const TOGETHER_BIT: u32 = 1 << 31;
 impl Need {
     /// Only a request for space or a save can be satisfied by freeing a closed file.
     #[inline(always)]
@@ -56,6 +62,9 @@ impl Need {
             Need::Names(directory) => (Some(directory), store::LOAD_NAMES, 0),
             Need::Page(inode, page) => (Some(inode), page as i32, 1),
             Need::Pages(inode, first, count) => (Some(inode), first as i32, count),
+            Need::Together(inode, first, count) => {
+                (Some(inode), first as i32, count | TOGETHER_BIT)
+            }
             Need::Room(pages) => (None, store::LOAD_ROOM, pages),
             Need::Previous => (None, PREVIOUS, 0),
             Need::Save(pages) => (None, SAVE, pages),
@@ -73,6 +82,8 @@ const OWN: u64 = 0;
 /// The question in this row has no answer yet. It is one of an earlier call that has ended, or the page looks once more. What the answer
 /// says is not for whoever waits with this.
 const LEFT_OVER: u64 = 1;
+/// As [`OWN`], for pages that the call needs together.
+const TOGETHER: u64 = 2;
 const SAVED: u64 = 1 << u32::BITS;
 
 enum Requester {
@@ -140,13 +151,17 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
     if matches!(requester, Requester::Thread) && me.worker == Owner::PAGE {
         refused(row, of, first)?;
     }
-    put_question(row, of, first, count);
+    put_question(row, of, first, count & !TOGETHER_BIT);
     // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
     wake_disk();
-    Ok(OWN)
+    Ok(if count & TOGETHER_BIT != 0 {
+        TOGETHER
+    } else {
+        OWN
+    })
 }
 /// The Worker that published a question can stop before waking the disk. Whoever waits for that row must wake it too.
 #[inline(always)]
@@ -212,17 +227,43 @@ pub extern "C" fn is_brought_alone(caller: u32, what: u64) -> Answer {
 #[inline(always)]
 fn wait_for(outside: &mut Outside, me: Caller, what: u64) -> Result<u32, Stop> {
     let row = me.slot.load();
-    if !is_answered(row, what) {
+    let site = site_for(me, row, what);
+    // An answer that is here already keeps no page yet.
+    if !is_answered(row, what) || site.is_some_and(|site| !me.thread.wait_list().is(site)) {
         let seen = lock::with(outside, me.worker, |locked| {
-            Ok::<_, Refusal>(wait_on(locked, me.slot, global::disk_wait()))
+            if let Some(site) = site {
+                keep_pages(locked, me, site);
+            }
+            Ok::<_, Refusal>(if is_answered(row, what) {
+                wait_alone(me.slot)
+            } else {
+                wait_on(locked, me.slot, global::disk_wait())
+            })
         })?;
         // It may have been before anybody could see who waits, and then nobody is woken.
         if !is_answered(row, what) {
             return Err(Stop::NotYet(seen));
         }
     }
+    // The pages have to stay until the call has the lock, so the answer does too. Whoever needs pages lets go of its file when its call
+    // is over, and of this with it.
+    if site.is_some() && row.errno().is(0) {
+        return Ok(0);
+    }
     outcome_of(row, what)?;
     Ok(0)
+}
+/// Which pages stay for a thread that has asked for some of a file.
+#[inline(always)]
+fn site_for(me: Caller, row: &Load, what: u64) -> Option<WaitSite> {
+    if me.worker == Owner::PAGE || (row.first().get() as i32) < 0 {
+        return None;
+    }
+    match what {
+        OWN => Some(WaitSite::of(global::disk_wait())),
+        TOGETHER => Some(WaitSite::PAGES_TOGETHER),
+        _ => None,
+    }
 }
 /// What the answer says to who has asked. It is for nobody else.
 #[inline(always)]
@@ -230,7 +271,7 @@ fn outcome_of(row: &Load, what: u64) -> Result<(), Refusal> {
     if what & SAVED != 0 {
         return outcome();
     }
-    let is_mine = what == OWN && row.state().load() == Some(LoadState::Done);
+    let is_mine = what != LEFT_OVER && row.state().load() == Some(LoadState::Done);
     row.state()
         .without_lock()
         .replace(LoadState::Done, LoadState::None);

@@ -4,9 +4,10 @@ import { BrokenTables } from "../broken-tables.ts"
 import type { HostCalls } from "../host-calls.ts"
 import { BrokenWord } from "../shared-numbers.ts"
 import { type Doing, Errno, G, MAX_WORKERS, W, WORKER_BASE } from "../../tables/layout.ts"
-import { LockTaken, type UnderLock } from "../../tables/lock.ts"
+import type { UnderLock } from "../../tables/lock.ts"
 import type { KernelLayout } from "../../tables/memory.ts"
 import { type BellOf, Condemned } from "../../tables/process.ts"
+import { retryIfHeld } from "./held.ts"
 import { Tables } from "../../tables/readers.ts"
 import { SharedLock } from "../../tables/shared-lock.ts"
 import { settle } from "../../tables/undo.ts"
@@ -111,6 +112,7 @@ export class TableOwner extends Tables {
   private get rust(): Pick<HostCalls, "abandon"> | undefined {
     return this.ownCore ?? this.pageCore?.forNotes
   }
+
   /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. Rust makes it, if it can. */
   whenFree<T>(change: UnderLock<T>): Promise<T>
   whenFree<T>(
@@ -133,11 +135,17 @@ export class TableOwner extends Tables {
     Atomics.notify(this.words, G.Demand)
   }
 
-  /** A call through the page must not take back the lock from an update still in progress. */
+  /**
+   * Throws `LockTaken` when the page has the lock itself, see `retryIfHeld`: a call through the page must not take it back from an update
+   * still in progress.
+   */
+  mustNotHold(what: string): void {
+    retryIfHeld({ kernel: this, forNotes: this.rust }, what)
+  }
   private recoveryCore(): HostCalls {
     const core = this.core
     if (core) return core
-    if (this.mutex.held()) throw new LockTaken("a page update is in progress")
+    this.mustNotHold("recover a Worker")
     throw new KernelError(Errno.NOMEM, "no core to recover a Worker")
   }
 
@@ -175,6 +183,18 @@ export class TableOwner extends Tables {
       () => {
         if (!this.recoveryCore().revive(worker))
           throw new KernelError(Errno.IO, "cannot reuse a Worker number")
+      },
+      Infinity,
+      isPointless,
+    )
+  }
+
+  /** The disk Worker has provably stopped. What it was bringing or taking away is nobody's, or is all there. */
+  async loseDisk(isPointless?: () => boolean): Promise<void> {
+    await this.whenFree(
+      () => {
+        if (!this.recoveryCore().loseDisk())
+          throw new KernelError(Errno.IO, "cannot give up the disk Worker's work")
       },
       Infinity,
       isPointless,

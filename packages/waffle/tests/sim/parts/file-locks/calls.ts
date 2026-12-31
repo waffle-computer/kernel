@@ -1,4 +1,5 @@
 /** How the programs ask for locks, whichever core the kernel has. */
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { F } from "../../../../kernel/tables/layout.ts"
 import { HandleField, type Kernel, Locks } from "../../../kernel/core.ts"
 import { LockKind, type LockRequest, NO_END } from "../../../../kernel/tables/file-locks.ts"
@@ -41,7 +42,7 @@ class InTypeScript implements LockCalls {
 class InRust implements LockCalls {
   private readonly program: ProgramInRust
   constructor(
-    kernel: Kernel,
+    kernel: WorkerInRust,
     slot: number,
     private readonly kind: LockKind,
   ) {
@@ -55,4 +56,4 @@ class InRust implements LockCalls {
   }
 }
 export const lockCallsFor = ({ kernel, files }: Tables, slot: number, kind: LockKind): LockCalls =>
-  new (files ? InTypeScript : InRust)(kernel, slot, kind)
+  files ? new InTypeScript(kernel, slot, kind) : new InRust(kernel, slot, kind)

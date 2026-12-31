@@ -23,7 +23,7 @@ import { AT_CWD, broken, newWorker, OTHER, stopClock, WORKER, type World } from 
 import { coreFile } from "./files.ts"
 import { transparent } from "./sim.ts"
 import { checkStores, forgetsReaders, readSites, saveReached, strayStores } from "./store-check.ts"
-import { chooseCore, COUNTS, memories, stateOf } from "./version.ts"
+import { chooseCore, COUNTS, memories, settledWord, stateOf } from "./version.ts"
 
 interface Checks {
   /** Repairs what the Worker `gone` left, and gives its lock back. How many words it put back, minus the number of a finished change, or `NOT_THEIRS`. */
@@ -173,7 +173,7 @@ repair.with = (judge, gone) => {
   const { words } = judge
   const before = COUNTS.map((count) => words[count]!)
   const states = stateOf(gone)
-  const lived = states.map((state) => words[state]!)
+  const lived = states.map((state) => settledWord(judge, state))
   const count = checksOf(judge, OTHER).take_over(OTHER, gone)
   const settled = Math.max(0, count)
   const counted = COUNTS.map((each, i) => words[each]! - before[i]!)
@@ -211,7 +211,10 @@ for (const [build, code] of Object.entries({ plain: module, paused })) {
   equal(`${what}: once more`, coreOf(world).takeOver(OTHER), undefined)
   goesOn(what, h)
 }
-/** The host of a Worker whose own call was cut off has the kernel's module repair it when it waits for the lock. */
+/**
+ * Not between two modules: TypeScript reads the list that the module has written. A host does so when it waits for the lock that it
+ * has still itself, and has no instance of the kernel's module.
+ */
 {
   const h = new Hand(false)
   const { kernel } = h.world
@@ -219,6 +222,7 @@ for (const [build, code] of Object.entries({ plain: module, paused })) {
   const what = "the host that waits"
   leaveHalfWay(h)
   looksLike(`${what}, stopped`, h, { lock: WORKER + 1, undo: 1, demand: CHANGED })
+  kernel.core = undefined
   kernel.awaitLock()
   looksLike(`${what}, repaired`, h, { lock: 0, undo: 0, demand: before })
   goesOn(what, h)

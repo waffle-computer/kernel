@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { rewriteAccesses } from "../threads/rewrite.ts"
 
 test.each([
-  "a?.b[i]",
+  "a?.b.c[i]",
   "a?.[i].b",
   "a?.b?.[i]?.c",
   "({ [i]: x } = a)",
@@ -19,6 +19,7 @@ test.each([
 
 test.each([
   ["a[i]?.b(c[i])", "$get((a), (i))?.b($get((c), (i)))"],
+  ["a?.b[i]", "$maybe((a), () => (i), ($base) => $base.b)"],
   ["a[i]?.[k]", "$maybe(($get((a), (i))), () => (k))"],
   ["a[i]?.()", "a[i]?.()"],
   ["a.b(c)?.[i]", "$maybe((a.b(c)), () => (i))"],

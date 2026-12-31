@@ -181,9 +181,8 @@ export function stepsImport(
   }
   return {
     arity: 5,
-    restart: Restart.NOINTR,
+    restart: Restart.DISK,
     interrupted: () => EINTR,
-    isQuiet: () => true,
     call(a, b, c, d, e) {
       const isNew = seat.deadline === NO_DEADLINE
       if (isNew) {

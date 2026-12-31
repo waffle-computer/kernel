@@ -300,6 +300,7 @@
           "tests/sim/{disk,lock,parts,rust,tabs}/**/*{.sim,-program}.ts",
           // For work on what the suites of the disk try.
           "tests/sim/disk/{case,rates,sweep,torn-pairs}.ts",
+          "tests/sim/rust/{sweep,torn-pairs}.ts",
           // The kernel's Workers are started by path.
           "kernel/worker/{worker,admission/worker}.ts",
           "kernel/lane/{runner,worker}.ts",
@@ -331,9 +332,9 @@
           "tests/kernel/compare/write-answers.ts",
           "tests/kernel/core/write-order-answers.ts",
           "tests/kernel/core/write-proc-answers.ts",
-          "tests/kernel/core/{borders,borders-node,bridge-passing,broken-disk,broken-files,broken-rows,circle-closes,closed-in-a-look,cut-burials,disk-memory,disk-names,disk-pages,disk-parts,epolls,events,facts,file-rules,found-late,full-disk,half-ended,hard-tests,ioctls,lane-calls,lane-passing,lane-room,lane-sockets,like-linux,listed,little-fills,little-room,long-reads,long-renewals,long-sends,long-writes,lost-rings}.ts",
+          "tests/kernel/core/{borders,borders-node,bridge-passing,broken-disk,broken-files,broken-rows,circle-closes,closed-in-a-look,cut-burials,disk-memory,disk-names,disk-pages,disk-parts,epolls,events,facts,file-rules,found-late,full-disk,half-ended,hard-tests,idle-disk,ioctls,kept-file,lane-calls,lane-passing,lane-room,lane-sockets,like-linux,listed,little-fills,little-room,long-reads,long-renewals,long-sends,long-writes,lost-rings}.ts",
           "tests/kernel/core/mapping-{access,admission,brought,checks/stops,futex,group-burial,group-refusals,group-runners,group-turns,group-wait,materialization,replacement,resize,turns}.ts",
-          "tests/kernel/core/{making,many-watches,masked,meeting,memory-groups,messages,mid-look,needs,nested-epolls,next-worker,only-changes,page,page-brings,page-bytes,page-contents,page-names,passing,passing-circles,passing-edges,polls}.ts",
+          "tests/kernel/core/{making,many-ask,many-watches,masked,meeting,memory-groups,messages,mid-look,needs,nested-epolls,next-worker,only-changes,page,page-brings,page-bytes,page-contents,page-names,passing,passing-circles,passing-edges,polls}.ts",
           "tests/kernel/core/{proc-files,proc-itself,proc-later,proc-links,proc-linux,proc-names,process-files,readers,refused,repaired,rights,rooted,second-module,second-names}.ts",
           "tests/kernel/core/{shares,socket-peers,stream-waits,swapped,talks,terminal-names,terminal-waits,thrown,times,two-builds,typed-over,unsettled,volumes,waiting,watched,wrong-calls}.ts",
           "tests/programs/*/{,*.}cases.ts",

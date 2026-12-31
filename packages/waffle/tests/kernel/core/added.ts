@@ -22,7 +22,7 @@ import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
 import { Locks } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { lockImports } from "../../../kernel/core-ts/terminals/lock-calls.ts"
 import { auditFifos, auditLocks } from "../audit/features.ts"
-import { keptIn, Owner } from "./kept-file.ts"
+import { keptIn, Owner } from "./kept-length.ts"
 
 type World = Hand["world"]
 interface Added {

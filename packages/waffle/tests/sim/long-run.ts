@@ -1,7 +1,15 @@
 import { join } from "node:path"
 import { isKnown } from "./known.ts"
-import { type AnySuite, formatSeed, printCampaign, runCampaign, type Seed } from "./engine.ts"
+import {
+  type AnySuite,
+  formatSeed,
+  MANY_MEMORIES,
+  printCampaign,
+  runCampaign,
+  type Seed,
+} from "./engine.ts"
 import type { Search } from "./lock/scripted.ts"
+import { Outcome, outcomeOf, type Said, togetherOf } from "./outcome.ts"
 
 /** What the processes of a campaign start. It knows every suite. */
 const MAIN = join(import.meta.dir, "main.ts")
@@ -20,8 +28,8 @@ export interface LongRun {
 }
 export interface Part {
   readonly name: string
-  /** False when something was wrong. It has said what, and how to repeat it. */
-  run(run: LongRun): Promise<boolean>
+  /** When something was wrong, it has said what, and how to repeat it. */
+  run(run: LongRun): Promise<Outcome>
 }
 
 const seedsFrom = (first: Seed, count: number): readonly Seed[] =>
@@ -78,10 +86,11 @@ export const seedsOf = (suite: AnySuite, count: number): Part => ({
       .concat(suite.always.filter((check) => !checked.has(check)))
     console.log(`  ${done} seeds from ${formatSeed(seed)} pass`)
     for (const [state, seeds] of known) console.log(`  met ${state} with ${seeds} of them`)
-    if (!isRight || done === 0) return false
-    if (done < count || missing.length === 0) return true
+    if (!isRight || done === 0) return Outcome.FAILED
+    if (done < count) console.log(`  cut off after ${done} of ${count} seeds`)
+    if (done < count || missing.length === 0) return outcomeOf(done === count, run.seconds)
     console.log(`  FAILED: never reached or checked ${missing.join(", ")}`)
-    return false
+    return Outcome.FAILED
   },
 })
 
@@ -109,40 +118,69 @@ export const faultIn = (suite: AnySuite, fault: string, most: number, main = MAI
       if (!isRight) printCampaign(`${suite.name} with ${fault}`, report)
       return isRight && found === undefined
     })
-    if (!isRight || (done === 0 && found === undefined)) return false
+    if (!isRight || (done === 0 && found === undefined)) return Outcome.FAILED
     console.log(found ? `  first with seed ${found}` : `  ${done} seeds do not find it`)
-    return found !== undefined || done < most
+    if (found !== undefined) return Outcome.COMPLETE
+    if (done === most) return Outcome.FAILED
+    console.log(`  cut off after ${done} of ${most} seeds`)
+    return outcomeOf(false, run.seconds)
   },
 })
 
+/** A process that goes through its share of a list. */
+class Share {
+  private said: Outcome | undefined
+  private readonly child: Bun.Subprocess
+  constructor(
+    private readonly name: string,
+    command: readonly string[],
+  ) {
+    this.child = Bun.spawn([process.execPath].concat(command), {
+      env: { ...process.env, ...MANY_MEMORIES },
+      stdio: ["ignore", "inherit", "inherit"],
+      ipc: (message) => {
+        this.said = (message as Said).outcome
+      },
+    })
+  }
+  kill(): void {
+    this.child.kill()
+  }
+  /** Its exit code alone doesn't show whether it is through. */
+  async outcome(): Promise<Outcome> {
+    const code = await this.child.exited
+    if (code !== 0) return Outcome.FAILED
+    if (this.said === undefined)
+      console.log(`  FAILED: ${this.name} ended without a word on whether it is through`)
+    return this.said ?? Outcome.FAILED
+  }
+}
+
 /**
- * A program that goes through a fixed list of its own. Its processes share it by `--part I/N`. Each ends with an error at
- * the first thing that is wrong, and that ends the others too.
+ * A program that goes through a fixed list of its own. Its processes share it by `--part I/N`, and each says at its end how far it has
+ * come, see `conclude`. Each ends with an error at the first thing that is wrong, and that ends the others too.
  */
 export const listOf = (name: string, program: string, ...args: readonly string[]): Part => ({
   name,
   async run({ jobs, seconds }) {
-    const shares = Array.from({ length: jobs }, (_, i) =>
-      Bun.spawn(
-        [process.execPath, program, "--part", `${i}/${jobs}`, "--seconds", `${seconds}`].concat(
-          args,
-        ),
-        { stdio: ["ignore", "inherit", "inherit"] },
-      ),
-    )
+    const shares = Array.from({ length: jobs }, (_, i) => {
+      const part = `${i}/${jobs}`
+      const command = [program, "--part", part, "--seconds", `${seconds}`].concat(args)
+      return new Share(`part ${part}`, command)
+    })
     const endAll = (): void => {
       for (const share of shares) share.kill()
     }
     process.once("exit", endAll)
-    const codes = await Promise.all(
+    const outcomes = await Promise.all(
       shares.map(async (share) => {
-        const code = await share.exited
-        if (code !== 0) endAll()
-        return code
+        const outcome = await share.outcome()
+        if (outcome === Outcome.FAILED) endAll()
+        return outcome
       }),
     )
     process.off("exit", endAll)
-    return codes.every((code) => code === 0)
+    return togetherOf(outcomes, seconds)
   },
 })
 
@@ -152,14 +190,20 @@ export const ordersOf = (what: string, searches: Readonly<Record<string, Search>
   listOf(`orders of ${what}`, TRY_ORDERS, ...Object.keys(searches))
 
 /** One part after the other, until one fails. */
-export async function runParts(parts: readonly Part[], run: LongRun): Promise<boolean> {
+export async function runParts(parts: readonly Part[], run: LongRun): Promise<Outcome> {
   const started = performance.now()
+  const spent = (): string => ((performance.now() - started) / 1000).toFixed(0)
+  const outcomes: Outcome[] = []
   for (const { name, run: work } of parts) {
-    const seconds = ((performance.now() - started) / 1000).toFixed(0)
-    console.log(`${seconds} s: ${name}`)
-    if (await work(run)) continue
+    console.log(`${spent()} s: ${name}`)
+    const outcome = await work(run)
+    outcomes.push(outcome)
+    if (outcome !== Outcome.FAILED) continue
     console.log(`${name} has failed, so the rest does not run`)
-    return false
+    return outcome
   }
-  return true
+  const whole = outcomes.filter((outcome) => outcome === Outcome.COMPLETE).length
+  const together = togetherOf(outcomes, run.seconds)
+  console.log(`${spent()} s: ${together}, ${whole} of ${parts.length} parts went through all`)
+  return together
 }

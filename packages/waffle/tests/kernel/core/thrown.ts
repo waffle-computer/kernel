@@ -447,8 +447,7 @@ function cutAtEachStep(f: Findings, call: (h: Hand) => number): void {
 
 const UNSHOWN =
   "a print is cut off with its clean-up, and after the next call the page sees all that was printed"
-/** Another size than the terminal has. */
-const [ROWS, COLUMNS] = [25, 80]
+const [ROWS, COLUMNS] = [24, 80]
 /**
  * What the page sees after a print whose stack is full from that step on, and what it still finds once somebody has looked after the
  * terminal. Undefined when the print is over before that step.
@@ -478,7 +477,7 @@ function printCutOff(f: Findings, step: number): readonly [seen: string, late: s
   doomed.kernel.awaitLock()
   f.equal(`step ${step}: the lock`, kernel.mutex.holder, 0)
   const seen = look()
-  page.askSize(terminal, ROWS, COLUMNS)
+  page.askSize(terminal, ROWS + 1, COLUMNS)
   return isOver ? undefined : [seen, look()]
 }
 
@@ -839,6 +838,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set(
       name === GONE_WITH_LOCK ||
       name === SEND ||
       name === LAST_USE ||
+      name === UNSHOWN ||
       name.startsWith(ALONE) ||
       Object.keys(NEXT).some((next) => name === foundThen(next)) ||
       Object.entries(BROKEN).some(([call, { inRust }]) => inRust && name === brokenIn(call)),

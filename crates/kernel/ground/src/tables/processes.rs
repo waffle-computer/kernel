@@ -218,7 +218,8 @@ row! {
         /// The open file of a call that has several steps, and a second one.
         uses: Word<OrZero<FileId>> = USES;
         uses_too: Word<OrZero<FileId>> = USES_TOO;
-        /// The file of a call that changes its length in several steps.
+        /// The file of a call that changes its length in several steps. One is enough, because no signal handler runs between two of them,
+        /// which could begin another cut. `kept-file.ts` fails when one does.
         cuts: Word<Kept> = CUTS;
         wait_list: Word<WaitSite> = WAIT_LIST;
         /// What a call of the thread at a terminal has begun, and when a `read` there gives up.

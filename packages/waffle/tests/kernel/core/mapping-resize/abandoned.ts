@@ -12,7 +12,7 @@ import { makeWorld, newWorker, OTHER, type World } from "../../world.ts"
 import { type Findings, fileRow } from "../findings.ts"
 import { childOf, thread } from "../relatives.ts"
 import { Volume } from "../disk-volume.ts"
-import { keptBy, Owner, wordOf } from "../kept-file.ts"
+import { keptBy, Owner, wordOf } from "../kept-length.ts"
 import { Host, Lost, Need, PART, PIECE } from "./host.ts"
 import {
   filled,

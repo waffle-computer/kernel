@@ -43,8 +43,6 @@ mod kernel {
         pub safe fn rest(caller: u32) -> LongAnswer;
         pub safe fn rest_at(caller: u32) -> f64;
         pub safe fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how: u32) -> Answer;
-        pub safe fn written(caller: u32, fd: i32, how: u32) -> LongAnswer;
-        pub safe fn leave_written(caller: u32, opened: u64, whole: f64, end: f64) -> Answer;
         pub safe fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn take_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn write_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
@@ -323,8 +321,6 @@ fn read_nothing(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
 struct Taken {
     at: f64,
     bytes: u32,
-    /// The open file of a write. It keeps no hold on that while a handler runs, which may put something else at the descriptor.
-    written: Option<u64>,
 }
 impl Taken {
     /// What the first step has taken that was answered like this. Nothing when it was no file that it read.
@@ -356,10 +352,7 @@ impl Taken {
         let whole = self.at + self.bytes as f64;
         let end = self.at + bytes as f64;
         // Where the file is gone, there is no position either.
-        let _ = once_free(|| match self.written {
-            Some(opened) => kernel::leave_written(caller(), opened, whole, end),
-            None => kernel::leave_position(caller(), fd, whole, end, how),
-        });
+        let _ = once_free(|| kernel::leave_position(caller(), fd, whole, end, how));
     }
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_pread")]
@@ -553,17 +546,6 @@ fn taken_with(moved: u32) -> Option<Taken> {
     Some(Taken {
         at: kernel::rest_at(caller()) - moved as f64,
         bytes: moved + rest as u32,
-        written: None,
-    })
-}
-/// The same for a write to `fd`, whose first half has kept the open file.
-#[inline(always)]
-fn written_with(fd: i32, moved: u32) -> Option<Taken> {
-    let taken = taken_with(moved)?;
-    let written = once_free_long(|| kernel::written(caller(), fd, step::AGAIN));
-    Some(Taken {
-        written: written.and_then(Result::ok),
-        ..taken
     })
 }
 
@@ -762,7 +744,7 @@ fn write_long(
         let is_first = done == 0 && place.is_none();
         if is_first
             && gone < total
-            && let Some(all) = written_with(fd, gone)
+            && let Some(all) = taken_with(gone)
         {
             place = Some(all.at);
             total = all.bytes;
@@ -778,12 +760,6 @@ fn write_long(
         bytes: done,
         end,
         has_to_save,
-    };
-    // A handler has put something else at the descriptor, and it is no file. The rest has nowhere to go then.
-    let moved = if done > 0 {
-        moved.over_with_a_part()
-    } else {
-        moved
     };
     (moved, taken)
 }
