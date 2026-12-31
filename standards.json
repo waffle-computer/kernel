@@ -320,6 +320,7 @@
           "tests/kernel/hosts/{bundled,core-from-in-rust,core-page,new-page,page-core-in-rust,system,system-in-host,without-bun}.ts",
           "tests/kernel/adapters/{nothing,scripts}.ts",
           "tests/kernel/page/api/windows/display-worker.ts",
+          "tests/page/page-life/stuck-worker.ts",
           // An app that a suite installs and builds outside of the repository.
           "tests/kernel/vite-app/{adapter,main,vite.config}.ts",
           "tests/kernel/older-app/{main,vite.config}.ts",
