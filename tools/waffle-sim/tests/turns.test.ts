@@ -96,12 +96,18 @@ async function graphsAlive(): Promise<number> {
 test("a run that is over keeps no program for a joined signal, and calls none of its listeners", async () => {
   const runs = 20
   let ran = 0
+  // A host that keeps the functions of a run doesn't keep the run.
+  const kept: unknown[] = []
   const before = await graphsAlive()
   for (let run = 0; run < runs; run += 1)
-    await inPage((page) => page.joinInCircle(() => (ran += 1)))
+    await inPage((page) => {
+      kept.push(AbortSignal.abort, AbortSignal.any, EventTarget.prototype.addEventListener)
+      page.joinInCircle(() => (ran += 1))
+    })
   expect(ran).toBe(0)
   // The collector may still see the last few.
   expect((await graphsAlive()) - before).toBeLessThan(runs / 2)
+  expect(kept).toHaveLength(3 * runs)
 })
 
 test("the end of a run calls nothing of a program that waits for a joined signal", async () => {

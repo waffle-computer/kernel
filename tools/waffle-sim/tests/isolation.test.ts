@@ -217,6 +217,8 @@ test("checking an exception runs neither its stack nor its sourceURL getter", as
   expect(read).toEqual([])
 })
 
+const nameAndLength = ({ name, length }: { name: string; length: number }) => ({ name, length })
+
 test("a run restores the abort functions installed after import", async () => {
   const { abort, any, timeout } = AbortSignal
   const controllerAbort = AbortController.prototype.abort
@@ -235,6 +237,10 @@ test("a run restores the abort functions installed after import", async () => {
     await simulate(() => {
       expect(AbortSignal.any).not.toBe(installed.any)
       expect(EventTarget.prototype.addEventListener).not.toBe(addEventListener)
+      expect(nameAndLength(AbortSignal.any)).toEqual(nameAndLength(any))
+      expect(nameAndLength(EventTarget.prototype.addEventListener)).toEqual(
+        nameAndLength(addEventListener),
+      )
       return Promise.resolve()
     })
     expect(EventTarget.prototype.addEventListener).toBe(addEventListener)
