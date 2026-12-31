@@ -350,6 +350,18 @@ test("a clear that takes only the files is noticed, although the sign and the fo
   expect(storage.calls).toEqual(["look"])
   expect([file.isLost, storage.files.size]).toEqual([false, 1])
 })
+test("a look for the file that fails is no clear: the file is opened again, with what is in it", async () => {
+  const storage = new FakeStorage()
+  const { file } = await openWithSign(storage, Date.now())
+  file.write(new Uint8Array([1, 2, 3]), { at: 0 })
+  const root = await storage.getDirectory()
+  const look = spyOn(root, "getFileHandle").mockRejectedValueOnce(
+    new DOMException("the process is gone", "UnknownError"),
+  )
+  spyOn(storage, "getDirectory").mockResolvedValueOnce(root)
+  expect([await file.isCurrent(), file.isLost, look.mock.calls.length]).toEqual([false, true, 1])
+  expect([await file.reopen(), file.getSize(), await file.isCurrent()]).toEqual([true, 3, true])
+})
 test("a clear right after the folder was compared keeps this one from looking for its file", async () => {
   const storage = new FakeStorage()
   const { file, clears } = await openWithSign(storage, Date.now())
