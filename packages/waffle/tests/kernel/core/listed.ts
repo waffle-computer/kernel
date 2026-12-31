@@ -28,6 +28,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   revive: ["give the number of a Worker to a new one, and be lost"],
   end_disk_waits: ["say that the disk Worker is gone, and be lost"],
   disk_answered: ["the disk has answered"],
+  listen_for_change: ["the disk Worker rests while another tab has the file"],
   take_changed: ["take what has changed"],
   settle_pages: ["pages are where the disk has put them", "pages could not be written"],
   let_pages_go: [

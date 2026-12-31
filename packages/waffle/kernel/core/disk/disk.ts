@@ -29,6 +29,7 @@ const SETTLED_AT_ONCE = 1024
 /** What the module offers to the disk Worker. It answers one number. The rest is on this Worker's stage. */
 interface DiskCalls {
   disk_answered(caller: number): number
+  listen_for_change(caller: number, isLate: number, looksAgain: number): number
   take_changed(caller: number, part: number): number
   frozen_pages(caller: number, first: number): number
   settle_pages(caller: number, count: number): number
@@ -128,6 +129,11 @@ export class DiskCore {
   /** Wakes everybody who waits for the disk. */
   answered(): void {
     this.made(() => this.calls.disk_answered(this.caller))
+  }
+  /** See `Changes`. */
+  listen(isLate: boolean, looksAgain: boolean): boolean {
+    const [late, again] = [Number(isLate), Number(looksAgain)]
+    return this.made(() => this.calls.listen_for_change(this.caller, late, again)) !== 0
   }
 
   /**
@@ -294,6 +300,9 @@ class ChangesInRust implements Changes {
   }
   putBack(copies: readonly Copy[]): void {
     this.core.settle(copies)
+  }
+  listen(isLate: boolean, looksAgain: boolean): boolean {
+    return this.core.listen(isLate, looksAgain)
   }
 }
 

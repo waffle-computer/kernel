@@ -12,6 +12,7 @@ import { Leaving } from "../../../kernel/core/shared-numbers.ts"
 import {
   COLD_MAP,
   DIRECT_PAGES,
+  DiskState,
   fileAt,
   InodeField,
   NAME_LENGTH,
@@ -480,6 +481,18 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
   "the disk has lost a name that nobody saw": {
     prepare: awayShared,
     call: (h) => expect("told", coreOf(h.world).loseSavedName(shared.inode, shared.file), true),
+    worker,
+  },
+  // Of all files only one without a name was changed since the last save.
+  "the disk Worker rests while another tab has the file": {
+    prepare(h) {
+      const fd = h.open("/open/gone", CREATE)
+      unlink(h, "/open/gone")
+      saveBefore(h)
+      fillAt(h, fd, 0, PAGE)
+      h.world.files.w[Head.DISK_IDLE] = DiskState.AWAKE
+    },
+    call: (h) => expect("whether anything is unsaved", coreOf(h.world).listen(false, false), false),
     worker,
   },
   "the disk has answered": {

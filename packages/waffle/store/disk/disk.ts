@@ -249,6 +249,10 @@ export class SharedDisk {
 
   // ---- A commit ----
 
+  /** See `Changes`. */
+  listen(isLate: boolean, looksAgain: boolean): boolean {
+    return this.changes.listen(isLate, looksAgain)
+  }
   /** Called after waiting programs got their pages or names, also in the middle of a commit, and after syncs got their answer. */
   onAnswered: () => void = () => {}
   readonly retries: Retries

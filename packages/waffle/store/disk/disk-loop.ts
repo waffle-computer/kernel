@@ -495,23 +495,14 @@ class DiskLoop {
   }
   /**
    * The first change that would be lost with this memory wakes this Worker, because somebody has to hear of it. No later one does.
-   * Nobody may be changing anything meanwhile, because in the middle of that first change the answer can still be no.
+   * A yes stays one. A no can come from the middle of that first change, so `listen` asks once more when nobody is changing anything.
    *
    * Whoever hears of it asks the same question once, but later and without the lock. By then programs may be in the middle of other
    * changes. The answer stays yes at each step of those, see `hasUnsaved`.
-   *
-   * `looksAgain`: soon, and without being woken. Then a file without a name, which a program may change all the time, wakes this Worker
-   * only once.
    */
   private listenForChange(looksAgain = false): void {
     if (this.isLate) return
-    const { w, disk } = this.job
-    this.isLate = disk.locked(() => {
-      const isLate = hasUnsaved(this.job)
-      const isAwake = isLate || (looksAgain && isDirty(w))
-      Atomics.store(w, Head.DISK_IDLE, isAwake ? DiskState.AWAKE : DiskState.IDLE)
-      return isLate
-    })
+    this.isLate = this.job.disk.listen(hasUnsaved(this.job), looksAgain)
   }
   /**
    * False if the file is given up once more before it is open. Then this Worker leaves the line, or gives the lock back. The browser
