@@ -362,6 +362,20 @@ fn show_name(edit: Edit, entry: EntryId, directory: InodeId) {
 fn has_brought_file(entry: &'static Entry) -> bool {
     entry.bucket_next().is(None)
 }
+/// Whether this file has come with names that nobody can find yet. No path leads to it, and [`give_back`] can still free it. So whoever
+/// knows only its row must not open it.
+#[inline(always)]
+pub fn is_coming(inode: InodeId) -> bool {
+    let mut next = head().coming_first().get();
+    while let Some(entry) = next {
+        let row = entry.row();
+        if has_brought_file(row) && child_of(entry) == inode {
+            return true;
+        }
+        next = row.next().get();
+    }
+    false
+}
 /// Nobody gets the names that have come. The last one goes first, so a file that has come goes after all its names.
 #[inline(never)]
 pub fn give_back(edit: Edit) {

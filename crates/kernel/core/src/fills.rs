@@ -18,6 +18,7 @@
 //! No program can call this. The part beside it does, or JavaScript for the page.
 use crate::asks::{identity, is_same, source_of};
 use crate::calls::{Caller, begin};
+use crate::disk::names::is_coming;
 use crate::files::open_row;
 use crate::inodes::{dirty_inode, is_kept, lacks_room, no_room};
 use crate::long_writes::{
@@ -52,8 +53,9 @@ impl Small for Count {
 }
 
 /// The page keeps the file in this row, if it waits for the contents that are in the caller's area. Nobody else gets the row then.
-/// Answers a descriptor and one, or 0 when the file waits for others by now, or for none, or is about to be freed: it still says what
-/// it waited for then, but the next step of [`crate::names::reap`] would free it under the page. Whoever wanted it looks again.
+/// Answers a descriptor and one, or 0 when the file waits for others by now, or for none. Also when it can be freed though the page has
+/// it open: it is about to be, by the next step of [`crate::names::reap`], or its names are still coming from the disk. It says what it
+/// waits for then too. Whoever wanted it looks again.
 #[unsafe(no_mangle)]
 pub extern "C" fn keep_waiting(caller: u32, row: i32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -61,7 +63,7 @@ pub extern "C" fn keep_waiting(caller: u32, row: i32) -> Answer {
     edit(&mut outside, me.worker, |edit| {
         let waiting = InodeId::from_word(row)
             .filter(|&inode| source_of(inode).is_some_and(|it| is_same(it, source)))
-            .filter(|&inode| !is_dying(inode));
+            .filter(|&inode| !is_dying(inode) && !is_coming(inode));
         let Some(inode) = waiting else {
             return Ok::<_, Refusal>(OVER);
         };
