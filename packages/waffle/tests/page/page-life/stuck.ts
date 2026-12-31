@@ -6,7 +6,7 @@ import { createRuntime } from "../../../kernel/page/api/start.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { codeOf, sh } from "../../kernel/page/api/life/in-page.ts"
 import { encoder, inVolume, until } from "../../kernel/page/api/life/tools.ts"
-import { STUCK, type Stuck } from "./stuck-word.ts"
+import { HELD_TEXT, HoldWord, STUCK, type Stuck, type TakeFile } from "./stuck-word.ts"
 
 const VOLUME = "life"
 const TEXT = "changed just before"
@@ -40,7 +40,9 @@ class StuckWorkers {
   }
   /** One of them has a program that sleeps, and doesn't hear it. */
   async getStuckWithFile(): Promise<void> {
-    for (const { worker } of this.made) worker.postMessage(STUCK.File)
+    const takeFile = new SharedArrayBuffer(HoldWord.Count * Int32Array.BYTES_PER_ELEMENT)
+    const asked: TakeFile = { takeFile, isForEver: true }
+    for (const { worker } of this.made) worker.postMessage(asked)
     await Promise.race(this.made.map(({ stuck }) => stuck))
   }
 }
@@ -64,7 +66,7 @@ async function endBesideStuck() {
   const seen = await endAndLook(runtime, "/work/file")
   return { ...seen, isFound: seen.found === TEXT }
 }
-/** A program has mapped a file and sleeps, and another Worker has the file for itself. */
+/** A program has mapped a file and sleeps, and another Worker has the file for itself and has written there. */
 async function endBesideMapped() {
   const workers = new StuckWorkers()
   const runtime = createRuntime(inVolume(VOLUME, { workers: { program: workers.program } }))
@@ -75,7 +77,7 @@ async function endBesideMapped() {
   await workers.getStuckWithFile()
   const seen = await endAndLook(runtime, MAPPED)
   await mapping
-  return { ...seen, isFound: seen.found.startsWith(STORED) }
+  return { ...seen, isFound: seen.found.startsWith(HELD_TEXT) }
 }
 export type EndBesideStuck = typeof endBesideStuck
 Object.assign(globalThis, { endBesideStuck, endBesideMapped })
