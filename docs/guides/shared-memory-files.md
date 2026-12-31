@@ -108,27 +108,37 @@ for the grow, seal and advice checks.
 ## Read changed rectangles
 
 The page can copy parts of an image out of a file, also while programs have it
-mapped. Any regular file works.
+mapped. Any regular file works. This one is 64 KiB long, as in
+[Make one page visible](#make-one-page-visible), which is an image of 128 × 128
+pixels with four bytes each.
 
 ```ts
 const files = runtime.filesystem
 const handle = await files.openReadFileHandle("/dev/shm/frame")
-const pixels = await files.readRects({
-  handle,
-  offset: 0,
-  width: 320,
-  height: 200,
-  stride: 320 * 4,
-  bytesPerPixel: 4,
-  rects: [{ x: 16, y: 8, width: 64, height: 32 }],
-})
-await files.closeReadFileHandle(handle)
+try {
+  const pixels = await files.readRects({
+    handle,
+    offset: 0,
+    width: 128,
+    height: 128,
+    stride: 128 * 4,
+    bytesPerPixel: 4,
+    rects: [{ x: 16, y: 8, width: 64, height: 32 }],
+  })
+  console.log(pixels.byteLength) // 8192
+} finally {
+  await files.closeReadFileHandle(handle)
+}
 ```
 
 `readRects` answers one `ArrayBuffer` with the rows of all rectangles, one
-rectangle behind the other and without gaps. It takes up to 1,024 rectangles and
-64 MiB. The image has to be inside the file. As with `pread`, let the program
-finish the frame before you read it.
+rectangle behind the other and without gaps. The image has to be inside the
+file. As with `pread`, let the program finish the frame before you read it.
+
+One call takes up to 1,024 rectangles, 64 MiB and 65,536 separate runs of bytes.
+Each row of a rectangle is a run. A rectangle whose rows take the whole stride is
+only one. More bytes or runs than that fail with `ERANGE`, and more rectangles
+with `EINVAL`.
 
 The handle keeps the file open, also when its name is gone. `createReadRectsPort()`
 gives a port for another Worker. Wrap it there in `new VfsReadRectsClient(port)`,
