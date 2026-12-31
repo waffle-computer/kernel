@@ -1,6 +1,7 @@
 /**
- * The disk Workers that ship, with buffers of mapped files, in real browsers and on real storage.
- * `bun tests/kernel/shared-memory/delivery/browser/run.ts [ENGINE,…] [--measure ROUNDS]`
+ * How long the disk Workers that ship take to save and to read, in real browsers and on real storage. The suite `mapped-disk` is
+ * about whether they are right.
+ * `bun tests/kernel/shared-memory/delivery/browser/measure.ts ROUNDS [ENGINE,…]`
  * The times are printed as JSON, a line for each browser and kind of disk Worker.
  */
 import { join } from "node:path"
@@ -8,11 +9,10 @@ import type { BrowserContext } from "playwright"
 import { navigateTestPage } from "../../../../../testing/browser-navigation.ts"
 import { BrowserRunnerLifecycle, engines } from "../../../../../testing/browser-runner-lifecycle.ts"
 import { buildSite, Site } from "../../../runner/sites.ts"
-import { Home, type TestApi } from "./shared.ts"
+import { Home, type TestApi, type Times } from "./shared.ts"
 
 type Engine = keyof typeof engines
 const LIMIT_MS = 300_000
-const MEASURE = "--measure"
 
 async function site(): Promise<Record<string, Blob | string>> {
   const out = join(life.scratch, "site")
@@ -28,10 +28,8 @@ interface Asked {
   readonly rounds: number
 }
 /** Runs in the page. */
-const ask = ({ home, rounds }: Asked): Promise<unknown> => {
-  const { api } = globalThis as unknown as { api: TestApi }
-  return rounds > 0 ? api.measure(home, rounds) : api.check(home)
-}
+const ask = ({ home, rounds }: Asked): Promise<Times> =>
+  (globalThis as unknown as { api: TestApi }).api.measure(home, rounds)
 /** Prints what the page answers. */
 async function run(
   context: BrowserContext,
@@ -57,11 +55,10 @@ async function runIn(engine: Engine, url: string): Promise<void> {
   }
 }
 
-const [names = Object.keys(engines).join(), option, count] = process.argv.slice(2)
-const rounds = option === MEASURE ? Number(count) : 0
+const [count, names = Object.keys(engines).join()] = process.argv.slice(2)
+const rounds = Number(count)
 const chosen = names.split(",") as Engine[]
-if (option !== undefined && !(option === MEASURE && rounds > 0))
-  throw new Error(`${MEASURE} needs a number of rounds`)
+if (!(rounds > 0)) throw new Error("say how many rounds")
 for (const name of chosen) if (!(name in engines)) throw new Error(`no browser ${name}`)
 
 const life = new BrowserRunnerLifecycle(LIMIT_MS)

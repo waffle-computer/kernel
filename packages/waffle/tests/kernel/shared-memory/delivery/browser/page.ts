@@ -12,7 +12,7 @@ import { defaultSharedMemoryPlatform } from "../../../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../../../memory/reservations.ts"
 import { Doing, G } from "../../../../../kernel/tables/layout.ts"
 import { pageCore } from "../../../hosts/page-core.ts"
-import { Home, MARK, PAGE, TAB_DISK, type TestApi, type Times } from "./shared.ts"
+import { Home, MARK, PAGE, READY, TAB_DISK, type TestApi, type Times } from "./shared.ts"
 import type { Ops } from "./worker.ts"
 
 /** Longer than two looks of a disk Worker that waits for messages, and shorter than any other limit of its sleep. */
@@ -224,4 +224,4 @@ async function measure(home: Home, rounds: number): Promise<Times> {
   return times
 }
 const api: TestApi = { check: checkHome, measure }
-Object.assign(globalThis, { api })
+Object.assign(globalThis, { [READY]: api })

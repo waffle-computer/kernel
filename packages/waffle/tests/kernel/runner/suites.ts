@@ -20,6 +20,7 @@ import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
+import mappedDisk from "../suites/mapped-disk.ts"
 import memoryFiles from "../suites/memory-files.ts"
 import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
@@ -58,6 +59,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   threads,
   lanes,
   late,
+  "mapped-disk": mappedDisk,
   "memory-files": memoryFiles,
   tabs,
   takeover,

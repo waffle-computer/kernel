@@ -25,6 +25,8 @@ export interface Times {
   readonly firstMs: readonly number[]
   readonly allMs: readonly number[]
 }
+/** The global of the page. */
+export const READY = "api"
 export interface TestApi {
   check(home: Home): Promise<string>
   measure(home: Home, rounds: number): Promise<Times>
