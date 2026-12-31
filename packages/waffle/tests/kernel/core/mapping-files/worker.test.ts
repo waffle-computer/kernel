@@ -369,15 +369,13 @@ inRust("a thread waits until somebody else is through with the part", async () =
   file.free()
 })
 
-inRust("the call of a handler waits for itself, and one that is over leaves nothing", () => {
+inRust("a wait goes on where its last look was, and one that is given up leaves nothing", () => {
   const p = new Program()
   const { slot } = p.file.h.task
   p.isHere = false
   expect(p.imports.wait(p.caller, p.file.part)).toBe(BLOCK)
   const mine = p.imports.callOf(slot)
-  const back = p.imports.putAside(slot)
-  expect(p.imports.callOf(slot)).not.toBe(mine)
-  back()
+  expect(p.imports.wait(p.caller, p.file.part)).toBe(BLOCK)
   expect(p.imports.callOf(slot)).toBe(mine)
   p.imports.forget(slot)
   expect(p.imports.callOf(slot)).not.toBe(mine)

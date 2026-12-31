@@ -41,17 +41,13 @@ function renews(m: Mapped, by: By, behind = 0): void {
   // With somebody in the older turn a second call can't begin another one.
   if (behind === 0) assert.equal(entered, before + 1)
 }
-/** What a stop can find of it: out of the old turn, with the next one begun, and in that. */
+/** It is one step for everybody else: a stop in between takes all of it back. */
 const renewed = (m: Mapped, wasIn: boolean): readonly State[] => {
   const turn = m.inMemory(M.Turn)
   const next = turn + 1
-  const begun = [m.wordInMemory(M.Turn), next] as const
-  const out = wasIn ? m.inTurn(turn, false) : []
-  const states = [
-    { name: "with the next turn begun", words: [begun, ...out] },
-    { name: "in the next turn", words: [begun, ...out.slice(0, 1), ...m.inTurn(next, true)] },
-  ]
-  return wasIn ? [{ name: "out of the old turn", words: out }, ...states] : states
+  const out = wasIn ? m.inTurn(turn, false).slice(0, 1) : []
+  const words = [[m.wordInMemory(M.Turn), next] as const, ...out, ...m.inTurn(next, true)]
+  return [{ name: "in the next turn", words }]
 }
 
 export const turns: Readonly<Record<string, Check>> = {

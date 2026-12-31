@@ -13,6 +13,10 @@ import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import type { Args } from "../../../kernel/lane/room.ts"
+import type { FileParts } from "../../../kernel/shared-memory/entry/contract.ts"
+import { FileImports } from "../../../kernel/shared-memory/files/imports.ts"
+import { publishFor } from "../../../kernel/shared-memory/files/publish.ts"
+import { workerFiles } from "../../../kernel/shared-memory/files/worker.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
 import { P } from "../../../kernel/tables/layout.ts"
@@ -73,8 +77,8 @@ export class Lanes {
   private readonly rust: LaneCore
   private late: Promise<number> | undefined
   private other: Rival | undefined
-  constructor(durable = false) {
-    this.h = new Hand(durable)
+  constructor(durable = false, h = new Hand(durable), files?: FileParts) {
+    this.h = h
     const { kernel, calls } = this.h.world
     const core = kernel.core as unknown as RustCore
     const waits = promisedWaits(calls as Calls<Task>, (p) => this.wait(p))
@@ -88,7 +92,9 @@ export class Lanes {
       WINDOW_BYTES,
     ).fill(SECRET)
     const watched = Object.create(core, { kernel: { value: this.watch(core.kernel) } }) as RustCore
-    this.rust = new LaneCore(watched, module, calls, waits, { note, take: () => this.take() })
+    const later = { note, take: () => this.take() }
+    const parts = files ?? new FileImports(workerFiles(core, publishFor(core)))
+    this.rust = new LaneCore(watched, module, calls, waits, later, parts)
   }
   private watch(kernel: WebAssembly.Exports): WebAssembly.Exports {
     const watched = WATCHED.map((name) => {

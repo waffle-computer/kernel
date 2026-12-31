@@ -17,7 +17,18 @@ import { File, heldOff, PATH } from "../mapping-pages/file.ts"
 import { resize } from "../programs.ts"
 import { secondThread } from "../relatives.ts"
 import { heldPart, HomeOfFile, Take } from "./homes.ts"
-import { BOTH, filled, HOME, mapped, NEW, OTHER_PATH, PART, sizeOf, toRead, toWrite } from "./mapped-file.ts"
+import {
+  BOTH,
+  filled,
+  HOME,
+  mapped,
+  NEW,
+  OTHER_PATH,
+  PART,
+  sizeOf,
+  toRead,
+  toWrite,
+} from "./mapped-file.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)

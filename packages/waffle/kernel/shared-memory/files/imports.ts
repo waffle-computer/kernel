@@ -48,12 +48,4 @@ export class FileImports {
       for (const [slot, by] of all) this.waiting.set(slot, by)
     }
   }
-  /** The calls of a signal handler wait for themselves. Answers what brings this one back. */
-  putAside(slot: number): () => void {
-    const by = this.waiting.get(slot)
-    this.forget(slot)
-    return () => {
-      if (by) this.waiting.set(slot, by)
-    }
-  }
 }

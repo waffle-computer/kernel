@@ -114,7 +114,7 @@ const NO_FILES = {
  * Until a part of a file is free. As on Linux no handler runs inside a read or a write of a file: it could put another file where the
  * descriptor is, and the rest of the call would go there. Those that are due run at the end of the program's call, see `called`.
  */
-function fileWait(seat: Seat<Task>, files: FileParts): BlockingImport {
+export function fileWait(seat: Seat<Task>, files: FileParts): BlockingImport {
   /** Whose last look has found nothing. After a kill nobody says that its call is over, and the next process can have its slot. */
   let waiting: Task | undefined
   return {

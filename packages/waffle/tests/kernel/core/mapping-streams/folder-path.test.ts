@@ -25,7 +25,7 @@ const FOR_EVER = 5000
 /** The mapped file, and who knows the folder. That one says how each call goes on that has come there. */
 function scene(goesOn: (own: CoreInRust) => number) {
   const h = new Hand(false)
-  mountOutside(h.world.files)
+  mountOutside(h.world)
   const core = h.world.kernel.core as RustCore
   const own = new CoreInRust(core)
   let visits = 0
