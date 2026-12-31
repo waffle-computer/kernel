@@ -161,6 +161,9 @@ export class Program {
   get isAnswered(): boolean {
     return Atomics.load(this.words, L.Turn) === Turn.Program
   }
+  get result(): number {
+    return this.words[L.Result]!
+  }
   /** Its next loop check has to make a call. */
   get isWanted(): boolean {
     return Atomics.load(this.words, L.Attention) === Flag.Up

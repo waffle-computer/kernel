@@ -775,7 +775,7 @@ export class LaneHost extends Host {
     return this.calls.gone(p) ? GONE : 0
   }
   /** Signal handlers run in the program, while its call waits here. */
-  private async dispatch(runner: Runner, p: Task): Promise<number> {
+  private async dispatch(runner: Runner, p: Task, result = BLOCK): Promise<number> {
     if (runner.handling.length >= MOST_HANDLERS) {
       p.over ??= signaled(Signal.SEGV)
       throw LEAVE
@@ -784,7 +784,7 @@ export class LaneHost extends Host {
     try {
       return await new Promise<number>((resolve, reject) => {
         runner.handling.push({ returned: resolve, jumped: () => reject(JUMPED) })
-        this.reply(runner, Reply.Handle, 0)
+        this.reply(runner, Reply.Handle, result)
       })
     } finally {
       this.kernel.endDispatch(p.slot)
@@ -860,8 +860,8 @@ export class LaneHost extends Host {
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
     this.rust.join(imports, seat, runner.lane.window)
-    seat.dispatch = async () => {
-      const flags = await this.dispatch(runner, p)
+    seat.dispatch = async (result) => {
+      const flags = await this.dispatch(runner, p, result)
       if (flags === (Handled.NOBODY as number)) seat.dispatch = undefined
       return flags
     }

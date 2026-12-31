@@ -1,6 +1,6 @@
 /** The program's end of a lane: its imports, which copy what a call needs into the window and ask the kernel's end. */
 import { now } from "../../store/clock.ts"
-import type { StringBlock } from "../abi/calls.ts"
+import { BLOCK, type StringBlock } from "../abi/calls.ts"
 import { timeOf } from "../abi/clocks.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
@@ -154,8 +154,13 @@ export class Caller implements LaneCalls, Cut {
 
   // The lane
 
-  private ask(index: number): number {
+  /**
+   * `tell` copies what the call has told into the program's memory. It is called once, with the result, as soon as the call is over:
+   * the handlers that run before it returns can see that, change it, or jump out.
+   */
+  private ask(index: number, tell?: (result: number) => void): number {
     const { words } = this
+    let isTold = false
     words[L.Import] = index
     words[L.Depth] = this.depth
     for (;;) {
@@ -163,8 +168,13 @@ export class Caller implements LaneCalls, Cut {
       ring(this.bell)
       this.await()
       const reply: Reply = words[L.Reply]!
-      if (reply === Reply.Done) return words[L.Result]!
       if (reply === Reply.Gone) throw LEAVE
+      const result = words[L.Result]!
+      if (!isTold && (reply === Reply.Done || result !== BLOCK)) {
+        isTold = true
+        tell?.(result)
+      }
+      if (reply === Reply.Done) return result
       const flags = this.handle()
       words[L.Import] = Special.Handled
       words[L.Args] = flags
@@ -314,7 +324,7 @@ export class Caller implements LaneCalls, Cut {
     const length = { ptr: lengthAt, at: place, bytes: LENGTH_BYTES, ifRight: true }
     this.results.push({ ...length, filled: 0, size: 1 })
   }
-  private finish(result: number): void {
+  private readonly finish = (result: number): void => {
     for (const { ptr, at, bytes, ifRight, filled, size } of this.results) {
       if (ifRight && result !== 0) continue
       const used = filled === 0 ? bytes : this.view.getUint32(filled, true) * size
@@ -332,9 +342,7 @@ export class Caller implements LaneCalls, Cut {
   }
   /** Asks, and copies back what the kernel wrote. Only after `begin`, or it would copy the results of an earlier call again. */
   private pull(index: number): number {
-    const result = this.ask(index)
-    this.finish(result)
-    return result
+    return this.ask(index, this.finish)
   }
 
   // Imports
@@ -541,22 +549,26 @@ export class Caller implements LaneCalls, Cut {
     if (!this.guest.holds(out, 4)) return EFAULT
     const total = roomOf(list)
     let done = 0
+    let at = 0
+    let moved = 0
+    const tell = (errno: number): void => {
+      moved = errno === 0 ? this.view.getUint32(WINDOW_START, true) : 0
+      if (isRead) this.spread(list, done, moved, at, true)
+      done += moved
+      if (errno === 0) this.guest.view.setUint32(out, done, true)
+    }
     this.isCut = false
     do {
       const bytes = Math.min(total - done, this.largest)
-      const at = this.piece(fd, bytes)
+      at = this.piece(fd, bytes)
       // One empty piece is a `read` or `write`, and the kernel looks at more for those than for an empty list.
       if (total === 0 && count !== 1 && !place) this.put(2, 0)
       place?.(WINDOW_START, done)
       if (!isRead) this.spread(list, done, bytes, at, false)
-      const errno = this.ask(index)
+      const errno = this.ask(index, tell)
       if (errno !== 0 && done === 0) return errno
-      const moved = errno === 0 ? this.view.getUint32(WINDOW_START, true) : 0
-      if (isRead) this.spread(list, done, moved, at, true)
-      done += moved
       if (moved < bytes) break
     } while (done < total && ((!isRead && !this.isCut) || this.isRegular(fd)))
-    this.guest.view.setUint32(out, done, true)
     return 0
   }
 }

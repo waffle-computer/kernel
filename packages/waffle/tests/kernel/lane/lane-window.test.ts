@@ -45,6 +45,7 @@ async function lane(...answers: ScriptedAnswer[]) {
     { module: FS, name: "not_yet" },
     { module: PROC, name: "not_yet" },
     { module: PROC, name: "tty_ioctl" },
+    { module: WASI, name: "fd_read" },
     { module: WASI, name: "fd_write" },
     { module: WASI, name: "fd_fdstat_get" },
     { module: WASI, name: "poll_oneoff" },
@@ -110,6 +111,77 @@ test("a large message goes in pieces, and only the first may raise a signal", as
   expect([0, 1, 2].map((piece) => askedOf(piece)[2])).toEqual([PIECE_BYTES, PIECE_BYTES, 5])
   expect([0, 1, 2].map((piece) => askedOf(piece)[3])).toEqual([0, MSG_NOSIGNAL, MSG_NOSIGNAL])
 })
+const COUNT = 10
+/** A read that gets `COUNT` bytes. */
+interface Read {
+  readonly answer: Pick<ScriptedAnswer, "bytes" | "number">
+  readonly args: readonly [module: string, name: string, ...args: number[]]
+}
+const READS: Readonly<Record<string, Read>> = {
+  recv: {
+    answer: { bytes: { argument: 1, count: COUNT }, number: { argument: 4, value: COUNT } },
+    args: [NET, "recv", FD, BUFFER, 100, 0, MOVED],
+  },
+  // Its piece begins behind the count, and behind the address and the length of the piece.
+  fd_read: {
+    answer: {
+      bytes: { argument: 1, skip: 8, count: COUNT },
+      number: { argument: 3, value: COUNT },
+    },
+    args: [WASI, "fd_read", FD, IOVEC, 1, MOVED],
+  },
+}
+for (const [name, { answer, args }] of Object.entries(READS)) {
+  const read = async (when: Partial<ScriptedAnswer>) => {
+    const { guest, caller, call, filled } = await lane({ result: 0, ...answer, ...when })
+    guest.view.setUint32(IOVEC, BUFFER, true)
+    guest.view.setUint32(IOVEC + 4, 100, true)
+    guest.view.setUint32(MOVED, 0, true)
+    const seen = (): number[] => [filled(BUFFER, COUNT), guest.view.getUint32(MOVED, true)]
+    const ask = (): number => call(...args)
+    return { guest, caller, seen, ask }
+  }
+  test(`${name}: a handler that runs before a finished call returns finds its results`, async () => {
+    const { caller, seen, ask } = await read({ afterHandlers: true })
+    let inHandler: number[] = []
+    caller.dispatch = () => {
+      inHandler = seen()
+      return Handled.RAN
+    }
+    expect(ask()).toBe(0)
+    expect([inHandler, seen()]).toEqual([
+      [COUNT, COUNT],
+      [COUNT, COUNT],
+    ])
+  })
+  test(`${name}: what a handler changes of the results stays, and a handler that jumps out leaves them there`, async () => {
+    for (const jumps of [false, true]) {
+      const { guest, caller, seen, ask } = await read({ afterHandlers: true })
+      caller.dispatch = () => {
+        if (jumps) throw new Error("jumps")
+        guest.view.setUint32(MOVED, 1, true)
+        return Handled.RAN
+      }
+      if (jumps) expect(ask).toThrow("jumps")
+      else expect(ask()).toBe(0)
+      expect(seen()).toEqual([COUNT, jumps ? COUNT : 1])
+      worker?.terminate()
+    }
+  })
+  test(`${name}: a handler that runs while the call still waits finds nothing`, async () => {
+    const { caller, seen, ask } = await read({ amidHandlers: true })
+    let inHandler: number[] = []
+    caller.dispatch = () => {
+      inHandler = seen()
+      return Handled.RAN
+    }
+    expect(ask()).toBe(0)
+    expect([inHandler, seen()]).toEqual([
+      [0, 0],
+      [COUNT, COUNT],
+    ])
+  })
+}
 for (const [name, flags, waits] of [
   ["without SA_RESTART it may not wait", Handled.RAN, MSG_DONTWAIT],
   ["with SA_RESTART it goes on as before", Handled.RAN | Handled.RESTARTS, 0],
