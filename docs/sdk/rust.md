@@ -304,7 +304,7 @@ kernel doesn't know these socket options, and setting them through `tokio` or
 
 A server that treats these as optional keeps running. The constants for
 raw sockets, sequenced packets and out-of-band data don't exist on Waffle, so
-`socket2` leaves out `Type::RAW`, `Type::SEQPACKET`, `send_out_of_band` and
+`socket2` leaves out `Type::RAW`, `Type::SEQPACKET`, `Protocol::ICMPV4`, `Protocol::ICMPV6`, `send_out_of_band` and
 `recv_out_of_band`. [The socket ABI](../host-abi.md#socket-options) lists every
 option the kernel has.
 

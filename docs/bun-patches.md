@@ -255,7 +255,7 @@ implementation for Waffle. The patch tells it which calls and names Waffle's C
 library has.
 
 - `src/sys/unix.rs` and `src/socket.rs` create nonblocking, close-on-exec descriptors with `SOCK_NONBLOCK`, `SOCK_CLOEXEC` and `accept4`. They also offer the keepalive interval and retries, and read whether a socket listens, its domain and its protocol, as on Linux.
-- The same files leave out raw and sequenced-packet sockets and out-of-band data, as on WASI. The C headers have no numbers for them.
+- The same files and `src/lib.rs` leave out raw and sequenced-packet sockets, the ICMP protocols and out-of-band data, as on WASI. The C headers have no numbers for them, except ICMP for IPv4.
 - `src/sys/unix.rs` defines `SO_REUSEPORT` as 15, its number on Linux, because the C headers don't name it. The kernel answers it with `ENOPROTOOPT`.
 - `src/sockaddr.rs` leaves out `sin_zero`, which Waffle's `sockaddr_in` doesn't have.
 - `Cargo.toml` lists `waffle` among the known systems.

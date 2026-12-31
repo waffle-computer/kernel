@@ -23,6 +23,18 @@
 +            target_os = "waffle",
              target_os = "wasi",
              target_os = "horizon"
+@@ -332,9 +333,9 @@ pub struct Protocol(c_int);
+ impl Protocol {
+     /// Protocol corresponding to `ICMPv4`.
+-    #[cfg(not(target_os = "wasi"))]
++    #[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
+     pub const ICMPV4: Protocol = Protocol(sys::IPPROTO_ICMP);
+ 
+     /// Protocol corresponding to `ICMPv6`.
+-    #[cfg(not(target_os = "wasi"))]
++    #[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
+     pub const ICMPV6: Protocol = Protocol(sys::IPPROTO_ICMPV6);
+ 
 @@ -545,4 +546,5 @@ impl TcpKeepalive {
          target_os = "visionos",
          target_os = "linux",
@@ -158,6 +170,13 @@
 +    not(any(target_os = "espidf", target_os = "waffle", target_os = "wasi", target_os = "horizon"))
  ))]
  pub(crate) use libc::SOCK_SEQPACKET;
+@@ -124,5 +141,5 @@ pub(crate) use libc::IPPROTO_SCTP;
+ ))]
+ pub(crate) use libc::IPPROTO_UDPLITE;
+-#[cfg(not(target_os = "wasi"))]
++#[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
+ pub(crate) use libc::{IPPROTO_ICMP, IPPROTO_ICMPV6};
+ pub(crate) use libc::{IPPROTO_TCP, IPPROTO_UDP};
 @@ -141,5 +158,5 @@ pub(crate) use libc::{
  )))]
  pub(crate) use libc::MSG_TRUNC;
@@ -234,6 +253,16 @@
 +        target_os = "waffle",
          target_os = "netbsd",
          target_os = "openbsd"
+@@ -600,7 +628,7 @@ impl_debug!(
+ impl_debug!(
+     Protocol,
+-    #[cfg(not(target_os = "wasi"))]
++    #[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
+     libc::IPPROTO_ICMP,
+-    #[cfg(not(target_os = "wasi"))]
++    #[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
+     libc::IPPROTO_ICMPV6,
+     libc::IPPROTO_TCP,
 @@ -638,5 +666,5 @@ impl RecvFlags {
      ///
      /// [`SEQPACKET`]: Type::SEQPACKET
