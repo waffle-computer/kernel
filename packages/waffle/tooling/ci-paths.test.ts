@@ -22,6 +22,7 @@ import "./kernel-shares.test.ts"
 import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
 import { recordName } from "../../../tools/ci-same-tree.ts"
 import { RUST_SDK_SUITES } from "../../../tools/rust-sdk/install.ts"
+import { rustSdkInputs } from "../../../tools/rust-sdk/package.ts"
 import { readCommand } from "../tests/kernel/runner/command.ts"
 import { divided } from "../tests/kernel/runner/divided.ts"
 import { SECONDS_IN_CI } from "../tests/kernel/runner/suite-seconds.ts"
@@ -1239,9 +1240,13 @@ const archiveCommands = [
   "bun run pack:check",
   "scripts/test-installed.ts",
   "tooling/libc/program-sdk-smoke.ts",
+  "bun run test:rust-sdk",
 ]
 const usesArchive = (step: Record<string, unknown>) =>
   archiveCommands.some((command) => stringField(step.run).includes(command))
+
+/** The suite of the Rust SDK that installs the packed runtime. */
+const rustSdkPackageSuite = "tools/rust-sdk/package.test.ts"
 
 /** What decides the bytes of the packed runtime, besides the runtime's own source. */
 const packers = [
@@ -1273,6 +1278,7 @@ test("one job packs the published runtime and the jobs that check it share that 
     ["core", coreSteps, 1],
     ["program-smoke", programSmokeSteps, 1],
     ["browser-parallel", browserParallelSteps, 1],
+    ["rust-sdk", rustSdkSteps, 1],
   ] as const) {
     const [download, ...others] = steps.filter(isArchiveDownload)
     expect(others, label).toEqual([])
@@ -1295,6 +1301,7 @@ test("checks of the published package take the shared archive, and two others pa
     "scripts/test-installed.ts",
     "tooling/libc/program-sdk-smoke.ts",
     "tooling/tarball-smoke.ts",
+    `../../${rustSdkPackageSuite}`,
   ])
     expect(source(path), path).toContain("await runtimeArchive(")
   // These test the build tools and the relay, not the rewrite, so they pack Git source.
@@ -1308,6 +1315,19 @@ test("checks of the published package take the shared archive, and two others pa
 test("a change to the packer runs every job that installs the package", () => {
   for (const filter of ["browser", "libc", "program_sdk"])
     for (const path of packers) expect(selected(filter, path), `${filter} ${path}`).toBe(true)
+})
+
+test("a change to what the packaged Rust SDK holds or its suites import runs the job that tests it", () => {
+  expect(RUST_SDK_SUITES).toContain(rustSdkPackageSuite)
+  const inputs = importClosure(rustSdkInputs.concat(RUST_SDK_SUITES))
+  // The closure follows links, so the packaged paths are checked by their own names too.
+  const read = rustSdkInputs.concat(inputs, "docs/sdk/rust.md")
+  expect(read.filter((path) => !selected("libc", path))).toEqual([])
+  // Few of the kernel's tests reach the SDK, so the filter names each one and no others.
+  const isKernelTest = (path: string) => path.startsWith("packages/waffle/tests/kernel/")
+  expect(filterPatterns("libc").filter(isKernelTest).toSorted()).toEqual(
+    inputs.filter(isKernelTest),
+  )
 })
 
 test("the installed package runs the audio browser suite", () => {
