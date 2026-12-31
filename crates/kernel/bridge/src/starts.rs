@@ -122,6 +122,11 @@ impl Starts {
         }
         found
     }
+    /// This try of a call is over, and the next one goes on with what the thread has kept, see `Tries::hands_on`.
+    #[inline(always)]
+    pub fn hand_on(&mut self) {
+        self.may_keep = false;
+    }
     /// The import that was there before makes the call. It starts at the same places.
     #[inline(always)]
     fn hand_over(&mut self) {

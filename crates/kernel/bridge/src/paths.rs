@@ -197,7 +197,7 @@ impl Wanted {
                 })?,
             };
             let whole = match opened {
-                Ok(opened) => fifos::whole(opened),
+                Ok(opened) => fifos::whole(opened, &mut starts),
                 Err(failure) => return Some(Err(failure)),
             };
             if let Some(opened) = whole {
