@@ -199,7 +199,9 @@ function buildKernel(root: string, out: string): void {
 }
 
 if (import.meta.main) {
-  const [out] = process.argv.slice(2)
-  if (!out) throw new Error("bun scripts/build-kernel.ts DIRECTORY")
-  buildKernel(resolve(import.meta.dir, ".."), resolve(out))
+  const [out, ...extra] = process.argv.slice(2)
+  if (!out || out.startsWith("-") || extra.length > 0) {
+    console.error("Usage: bun scripts/build-kernel.ts DIRECTORY")
+    process.exitCode = 1
+  } else buildKernel(resolve(import.meta.dir, ".."), resolve(out))
 }
