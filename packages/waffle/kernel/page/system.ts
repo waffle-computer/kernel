@@ -85,6 +85,7 @@ import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
 import type { Compiled, CompiledFile } from "../worker/program.ts"
 import type { ForkFileRequest } from "../worker/fork-files.ts"
+import { unloadedError } from "../shared-memory/exchange/unloaded.ts"
 import { reasonOf } from "../worker/script/error.ts"
 import { type ImageData, installImage, loadImage, SystemImage } from "../late/system-image.ts"
 import type { ToWorker } from "../worker/messages.ts"
@@ -702,7 +703,7 @@ export class System {
   private async tryStart(number: number, limit: StartLimit): Promise<boolean> {
     const { pageLock } = this
     const { changes } = pageLock
-    const { lanes, program, admission } = this.options.sources
+    const { lanes, program, admission, folder } = this.options.sources
     const source = number === LANES ? lanes : program
     const { makeWorker = createModuleWorker } = this.options
     const worker = makeWorker(source)
@@ -748,7 +749,8 @@ export class System {
       else if ("shared" in data) this.shareMemory(data.shared, number)
       else if ("graphics" in data) this.hearAboutGraphics(remote, data)
       else if ("forkFile" in data) this.hearAboutFile(remote, data)
-      else if ("problem" in data) this.hearOfProblem(data.problem)
+      else if ("problem" in data) this.hearOfProblem(new Error(data.problem))
+      else if ("unloaded" in data) this.hearOfProblem(unloadedError(data.unloaded))
       else this.receive(data)
     }
     this.kernel.allow(number, birth)
@@ -762,6 +764,7 @@ export class System {
       birth,
       pageLock: pageLock.name,
       admission,
+      folder,
       options: this.options.host ?? {},
       known: this.compiled,
       knownFiles: this.compiledFiles.all(),
@@ -850,10 +853,11 @@ export class System {
     if (this.stopped || this.remotes.get(remote.number) !== remote) return
     this.forkFiles.hear(remote.worker, request)
   }
-  private hearOfProblem(problem: string): void {
-    if (this.problems.has(problem)) return
-    this.problems.add(problem)
-    this.tellFailure(new Error(problem))
+  /** Each Worker finds it again, and each program that tries again. The page's owner hears it once. */
+  private hearOfProblem(problem: Error): void {
+    if (this.problems.has(problem.message)) return
+    this.problems.add(problem.message)
+    this.tellFailure(problem)
   }
   private hearAboutGraphics(remote: Remote, request: GraphicsRequest): void {
     if (this.stopped || this.remotes.get(remote.number) !== remote) return

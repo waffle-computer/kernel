@@ -26,6 +26,8 @@ export interface WorkerSetup {
   readonly pageLock: string
   /** Where the Worker comes from that checks large programs. */
   readonly admission: string | undefined
+  /** Where it finds a file of the runtime that only it needs, see `Sources.folder`. */
+  readonly folder: string | undefined
   readonly options: SentOptions
   readonly known: readonly Compiled[]
   readonly knownFiles: readonly CompiledFile[]

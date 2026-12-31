@@ -6,7 +6,7 @@ const LIMIT_MS = 45_000
 
 /** One per program Worker. A host that lays out its own files supplies their directory.
  * Call before taking Busy. Only the binder is shared, never a guest or its instance. */
-export function exchangeLoader(folder?: URL) {
+export function exchangeLoader(folder?: string | URL) {
   let pending: ReturnType<typeof loadExchange> | undefined
   let bypassCache = false
 

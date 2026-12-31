@@ -5,7 +5,6 @@ import type { RustCore } from "./core.ts"
 import { M, MEMORY_BASE } from "./tables/layout.ts"
 import { type Task } from "./worker/task/task.ts"
 import { workerBuffers } from "./shared-memory/delivery/worker.ts"
-import { exchangeLoader } from "./shared-memory/exchange/loader.ts"
 import { FileImports } from "./shared-memory/files/imports.ts"
 import { publishFor } from "./shared-memory/files/publish.ts"
 import { workerFiles } from "./shared-memory/files/worker.ts"
@@ -49,7 +48,7 @@ function signalOf(error: unknown): number | undefined {
 export function mappedWorker(
   core: RustCore,
   worker: Worker,
-  load = exchangeLoader(),
+  load: EntryHost["load"],
 ): MappedWorker {
   const { kernel } = worker
   const buffers = workerBuffers(core)

@@ -119,7 +119,7 @@ const LATER: Partial<Record<Site, readonly string[]>> = {
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
 const CHECKED = { LOCK_CHECKS: "true" }
-/** Beside the page. With the module for mapped files, and with all builds of the core where a site has them. */
+/** Beside the page, with all builds of the core where a site has them. */
 const MODULES = "core"
 /** Such a site can't be built without `LAB_CORE_MODULES`. */
 export const hasAllBuilds = (site: Site): boolean => site === Site.Core || site === Site.Checked
@@ -133,10 +133,8 @@ export async function buildSite(
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
   if (hasAllBuilds(site)) await copyCore(join(out, MODULES))
   if (site === Site.Core) return
-  for (const file of [CORE_FILE, LANES_FILE])
+  for (const file of [CORE_FILE, LANES_FILE, EXCHANGE_FILE])
     await cp(join(PACKAGE, "kernel/core", file), join(out, file))
-  // Workers look for it from their own file, which is at the root of a site.
-  await cp(join(PACKAGE, "kernel/core", EXCHANGE_FILE), join(out, MODULES, EXCHANGE_FILE))
 }
 /** The page and its Workers, without the Wasm modules beside them. */
 export async function buildScripts(

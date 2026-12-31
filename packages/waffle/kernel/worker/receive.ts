@@ -19,6 +19,9 @@ import { ProgramHost } from "./suspend-host.ts"
 import { mappedWorker } from "../mapped.ts"
 import { fillWaiting } from "../late/filled.ts"
 import { SystemImage } from "../late/system-image.ts"
+import { RuntimeFileError } from "../../core/control/runtime-file-error.ts"
+import { exchangeLoader } from "../shared-memory/exchange/loader.ts"
+import { unloadedOf } from "../shared-memory/exchange/unloaded.ts"
 
 /**
  * How this Worker compiles, and where it finds programs beside the store. A test may put something around the first before the setup
@@ -47,12 +50,19 @@ export function workerWith<C extends WorkerCalls>(build: Bind<C>) {
     if (joined === Refusal.OtherLocks) post({ otherLocks: true })
     if (typeof joined === "string") return false
     admission = admissionBy(setup.admission)
+    const bring = exchangeLoader(setup.folder)
+    /** The program only gets `EIO`, and whoever builds the site has to hear which file isn't there. */
+    const load = () =>
+      bring().catch((error: unknown) => {
+        if (error instanceof RuntimeFileError) post({ unloaded: unloadedOf(error) })
+        throw error
+      })
     const all: HostOptions = {
       ...options,
       core: undefined,
       ...own,
       companion,
-      mappings: (worker) => mappedWorker(worker.core!, worker),
+      mappings: (worker) => mappedWorker(worker.core!, worker, load),
       share: (compiled) => post({ compiled }),
       shareFile: (compiledFile) => post({ compiledFile }),
       want: (asked) => post({ asked }),

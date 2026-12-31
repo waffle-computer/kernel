@@ -13,6 +13,7 @@ import { planned } from "../runner/plan.ts"
 import { programFile, receiptOf } from "../runner/programs.ts"
 import { Site } from "../runner/sites.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { EXCHANGE_FILE } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
@@ -28,6 +29,7 @@ const TOOLS = "./tools/"
 const RUNTIME = FILES.slice(2)
 const MODULE = `${RUNTIME}${CORE_FILE}`
 const LANE_MODULE = `${RUNTIME}${LANES_FILE}`
+const EXCHANGE = `${RUNTIME}${EXCHANGE_FILE}`
 const PLACES_OF_PROGRAMS = [`${RUNTIME}programs/`, TOOLS.slice(2)]
 const PLAIN = "/usr/bin/plain"
 const PLAIN_FILE = `${TOOLS}plain.wasm`
@@ -142,6 +144,8 @@ const OTHER_VERSION = "the server has no script for it that this page can use"
 const lost = (): Response => new Response("", { status: NOT_FOUND })
 /** Many servers answer an unknown address with the app's page. */
 const appPage = (): Response => typed(HTML[Form.Module], "text/html")
+const mapping = (page: TestPage) => ask(page, "run", "/usr/bin/maps", "/work/mapped")
+const MAPPED = "stored in a mapping\n"
 const inShell = (page: TestPage) => ask(page, "run", SHELL, "-c", "echo again")
 const LANES = [
   LANE_MODULE,
@@ -240,6 +244,37 @@ const CASES: readonly Case[] = [
     work: afterWrongLanes,
   },
   {
+    name: "a program that maps a file",
+    loads: [EXCHANGE],
+    out: MAPPED,
+    async work(page, _run, asked) {
+      await inShell(page)
+      const early = asked.timesOf(EXCHANGE)
+      if (early !== 0) return { out: "", err: `${EXCHANGE} was wanted before anybody mapped` }
+      return mapping(page)
+    },
+  },
+  {
+    name: "a program that maps a file, after the server had lost what that needs",
+    loads: [EXCHANGE],
+    out: MAPPED,
+    async work(page, _run, asked) {
+      asked.wrong = { file: EXCHANGE, answer: lost, says: REFUSED }
+      const both = [await mapping(page), await mapping(page)]
+      const heard = await ask(page, "heard")
+      const why = unlike(
+        [both.map(({ out, err }) => out + err), heard],
+        [
+          Array(2).fill("map: I/O error\n"),
+          [`RuntimeFileError: ${saysOf(page, EXCHANGE, REFUSED)}`],
+        ],
+      )
+      if (why) return { out: "", err: why }
+      asked.wrong = undefined
+      return mapping(page)
+    },
+  },
+  {
     name: "files that are kept",
     options: SAVED,
     loads: ["runtime/disk-worker.js"],
@@ -336,7 +371,7 @@ const suite: Suite = {
   limitMs: 4 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Package,
-  guests: () => kernelGuests("forker").concat(guestsApart("plain", "jsguest")),
+  guests: () => kernelGuests("forker", "maps").concat(guestsApart("plain", "jsguest")),
   build: buildClassic,
   run: underPath,
 }

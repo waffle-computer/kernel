@@ -7,6 +7,7 @@ import type { WorkerSetup } from "./join.ts"
 import type { Prepared } from "./first-memory.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import type { KnownMemory } from "./shared-images.ts"
+import type { UnloadedFile } from "../shared-memory/exchange/unloaded.ts"
 
 /** From the page. */
 export type ToWorker =
@@ -35,6 +36,8 @@ export type FromWorker =
   | ForkFileRequest
   /** For the page's owner, who can put it right. */
   | { readonly problem: string }
+  /** The same about a file of the runtime. */
+  | { readonly unloaded: UnloadedFile }
   | {
       readonly id: number
       readonly value?: unknown
