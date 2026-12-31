@@ -13,6 +13,7 @@ import type { PageView } from "../../../../kernel/page/api/life/parking.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { Making, type Order } from "../../../../kernel/core/making.ts"
 import type { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { serveFiles } from "../../../../kernel/shared-memory/files/page.ts"
 import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
@@ -342,6 +343,14 @@ const programAt = (path: string): Order => ({
   mode: RUNNABLE,
   bytes: WASM,
 })
+/** No program here maps a file, so the page finds all bytes in the store. */
+const NO_PARTS: Parameters<typeof serveFiles>[1] = {
+  get: () => undefined,
+  request: () => Promise.resolve(Errno.IO),
+}
+const neverPublished = (): never => {
+  throw new Error("nobody has mapped this file")
+}
 /** What `prepare` begins is there before the page makes its first call. The page itself installs the programs in `later`. */
 export function makeRuntime(
   programs: Readonly<Record<string, Behaviour>>,
@@ -355,6 +364,7 @@ export function makeRuntime(
   formatFiles(memory, at, Durable.NO)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
   const { page, files, core, beside, tables: watches } = pageTables(at, tables, lastCalls)
+  if (core) serveFiles(core, NO_PARTS, () => neverPublished)
   const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
