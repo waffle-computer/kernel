@@ -114,6 +114,8 @@ fn wait_up_to(time: f64, mut make: impl FnMut(u32) -> Reply) -> Result<u32, Fail
             return Ok(found);
         }
         may_wait = true;
-        tries = Tries::new(Handled::Ends).until(deadline(host::now() + time, time));
+        // A short time may be over by now, and the wait still has to see a signal that has come.
+        let until = deadline(host::now() + time, time);
+        tries = Tries::new(Handled::Ends).until_after_a_look(until);
     }
 }

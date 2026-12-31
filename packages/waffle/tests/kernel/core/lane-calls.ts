@@ -8,6 +8,7 @@
 import { endLeft, NO_RESTART } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
+  Clock,
   EAGAIN,
   EINTR,
   ENOSYS,
@@ -57,7 +58,7 @@ import {
   hearOf,
   runCases,
 } from "./findings.ts"
-import { putQuestions, toRead } from "./polling.ts"
+import { inTime, putQuestions, toRead } from "./polling.ts"
 import { Program } from "./program.ts"
 import { makeFarApart, moved, socketPair } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
@@ -740,6 +741,49 @@ const cases: Cases = {
       const blocked = lanes.h.world.kernel.proc(first.seat.proc.slot, P.Blocked)
       f.equal("mask after cancellation", blocked, changes ? 1 << Signal.HUP : 0)
     }
+  },
+  async "a masked wait of a lane sees a signal that has come, also when the lock is taken"(f) {
+    for (const isBusy of [false, true]) {
+      const { lanes, first, second, reads } = two()
+      const epoll = first.now(PROC, "epoll_create1", 0)
+      let ran = 0
+      first.handle(Signal.HUP, () => void ran++)
+      await first.mask(MaskChange.Block, bit(Signal.HUP))
+      const waits = {
+        poll: () => first.call(PROC, "ppoll", LIST, BUFFER, 2, OUT, MASK),
+        epoll_wait: () => first.call(PROC, "epoll_pwait", epoll, BUFFER, 1, 1n, MASK, OUT),
+      }
+      for (const [name, wait] of Object.entries(waits)) {
+        const before = ran
+        first.view.setBigUint64(MASK, 0n, true)
+        putQuestions(first.view, LIST, [toRead(reads), inTime(Clock.MONOTONIC, 0)])
+        await second.kill(first.pid, Signal.HUP)
+        const busy = isBusy ? busyAt(lanes, name) : undefined
+        f.equal(name, await lanes.through(wait()), -EINTR)
+        lanes.onCall = () => {}
+        f.equal(`${name}: handlers`, ran, before + 1)
+        if (busy) f.isTrue(`${name}: the lock was taken only once`, busy() > 1)
+        await first.mask(MaskChange.Block, 0n, OUT)
+        f.equal(`${name}: the mask`, first.view.getBigUint64(OUT, true), bit(Signal.HUP))
+      }
+      f.equal("calls in TypeScript", lanes.missed.join(), "")
+    }
+  },
+  async "a lane's wait for no time ends when its program leaves the signal for later"(f) {
+    const { lanes, first, second, reads } = two()
+    first.handle(Signal.HUP, () => {})
+    first.seat.dispatch = () => 0
+    await first.mask(MaskChange.Block, bit(Signal.HUP))
+    first.view.setBigUint64(MASK, 0n, true)
+    putQuestions(first.view, LIST, [toRead(reads), inTime(Clock.MONOTONIC, 0)])
+    await second.kill(first.pid, Signal.HUP)
+    const waits = busyAt(lanes, "poll")
+    f.equal("ppoll", await lanes.through(first.call(PROC, "ppoll", LIST, BUFFER, 2, OUT, MASK)), 0)
+    f.equal("answers", first.out, 1)
+    f.isTrue("the lock was taken only once", waits() > 1)
+    f.equal("signal_pending", first.now(PROC, "signal_pending", INFO), 0)
+    f.equal("what still waits", first.view.getBigUint64(INFO, true), bit(Signal.HUP))
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
   async "sigsuspend lets a signal in and puts the mask back"(f) {
     const { lanes, first, second, disturb } = two()

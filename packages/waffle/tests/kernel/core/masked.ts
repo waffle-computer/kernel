@@ -7,7 +7,8 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Clock, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
-import { stopClock } from "../world.ts"
+import { LockKeeper } from "../lock-keeper.ts"
+import { OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
@@ -114,6 +115,60 @@ function holdsOne(waiter: Waiter): () => number {
   return handled
 }
 
+/**
+ * Another Worker takes the lock when `call` asks for the time and has asked `before` times by then, and has it until somebody waits
+ * for it. False when the call was over first.
+ */
+function meetsLock({ h }: Waiter, before: number, call: () => void): boolean {
+  const { kernel } = h.world
+  const keeper = new LockKeeper(kernel, OTHER)
+  const awaitLock = kernel.awaitLock.bind(kernel)
+  const now = performance.now.bind(performance)
+  let left = before
+  let waits = 0
+  // The other one is played in this thread, so nobody would end a sleep.
+  kernel.mutex.mayPark = false
+  kernel.awaitLock = () => {
+    waits++
+    keeper.drop()
+    awaitLock()
+  }
+  performance.now = () => {
+    if (left-- === 0) keeper.take()
+    return now()
+  }
+  try {
+    call()
+  } finally {
+    performance.now = now
+    kernel.awaitLock = awaitLock
+  }
+  if (left >= 0) return false
+  if (waits !== 1) throw new Error(`${waits} waits for a lock that was taken once`)
+  return true
+}
+/** Makes a new wait for each time that it asks what time it is, and the lock is taken then. Answers how many those are. */
+function atEachTime(make: () => Waiter, run: (waiter: Waiter, call: Meets) => void): number {
+  for (let before = 0; ; before++) {
+    let isMet = false
+    const waiter = make()
+    run(waiter, (call) => void (isMet = meetsLock(waiter, before, call)))
+    if (!isMet) return before
+  }
+}
+type Meets = (call: () => void) => void
+/** Each look at the clock finds that so many milliseconds have gone by since the last one. */
+function whileTimeFlies(ms: number, act: () => void): void {
+  holdsTime((time) => {
+    const { now } = performance
+    performance.now = () => {
+      time.at += ms
+      return now()
+    }
+    act()
+  })
+}
+
 function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
   const isRight = (f: Findings, { h }: Waiter): void => {
     f.isWhole(h)
@@ -154,6 +209,36 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       f.equal("handlers that ran by then", handled(), alwaysLooks ? 2 : 1)
       isRight(f, waiter)
     },
+    "such a signal, a wait for no time, and a lock that is taken"(f) {
+      const times = atEachTime(make, (waiter, meets) => {
+        const handled = holdsOne(waiter)
+        onWaits(waiter.program)
+        meets(() => f.equal("the wait", waiter.wait(0n, 0), alwaysLooks ? -Errno.INTR : 0))
+        f.equal("handlers that ran", handled(), alwaysLooks ? 1 : 0)
+        f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+        isRight(f, waiter)
+      })
+      // `epoll_pwait` is over after its first look.
+      f.equal("whether the lock was taken", times > 0, alwaysLooks)
+    },
+    "such a signal, a wait with a limit, and a lock that is taken"(f) {
+      const times = atEachTime(make, (waiter, meets) => {
+        const handled = holdsOne(waiter)
+        meets(() => f.equal("the wait", waiter.wait(0n, LONG_MS), -Errno.INTR))
+        f.equal("handlers that ran", handled(), 1)
+        f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+        isRight(f, waiter)
+      })
+      f.isTrue("the lock was never taken", times > 0)
+    },
+    "such a signal, and a limit that is over before the call can wait"(f) {
+      const waiter = make()
+      const handled = holdsOne(waiter)
+      whileTimeFlies(2, () => f.equal("the wait", waiter.wait(0n, 1), -Errno.INTR))
+      f.equal("handlers that ran", handled(), 1)
+      f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+      isRight(f, waiter)
+    },
     "what is ready comes before the signal"(f) {
       const waiter = make()
       const handled = holdsOne(waiter)
@@ -181,6 +266,16 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       f.equal("the wait", waiter.wait(0n, 0), 0)
       f.equal("what it found", waiter.found(), late)
       isRight(f, waiter)
+    },
+    "a signal that the program leaves for later, a wait for no time, and a lock that is taken"(f) {
+      const times = atEachTime(make, (waiter, meets) => {
+        leaves(waiter)
+        onWaits(waiter.program)
+        meets(() => f.equal("the wait", waiter.wait(0n, 0), 0))
+        f.equal("what it found", waiter.found(), late)
+        isRight(f, waiter)
+      })
+      f.equal("whether the lock was taken", times > 0, alwaysLooks)
     },
     "a signal that the program leaves for later, and a wait with a limit"(f) {
       const waiter = make()
