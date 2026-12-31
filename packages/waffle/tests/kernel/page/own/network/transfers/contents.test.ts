@@ -1,5 +1,5 @@
 /** Files whose bytes are elsewhere: still to come, in the system image, or only on the disk. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Whence } from "../../../../../../kernel/abi/wire.ts"
 import { Making } from "../../../../../../kernel/core/making.ts"
 import type { Bring } from "../../../../../../kernel/page/own/supplies.ts"
@@ -12,6 +12,7 @@ import { patiently } from "../../../beside.ts"
 import {
   codeOf,
   encoder,
+  endAfter,
   FOLDER,
   isWaiting,
   numberOf,
@@ -21,6 +22,7 @@ import {
 } from "./world.ts"
 
 await chooseForFile(afterAll)
+endAfter(afterEach)
 
 const testInRust = test.skipIf(!isInRust())
 const NAME = "theme"

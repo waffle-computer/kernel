@@ -1,12 +1,23 @@
 /** Files and memfds that a listener's service sends and gets: who may open them, and how long they stay. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Open } from "../../../../../../kernel/abi/wire.ts"
 import { Access } from "../../../../../../kernel/tables/layout.ts"
 import { isInRust } from "../../../../core/files.ts"
 import { chooseForFile } from "../../../../scene.ts"
-import { codeOf, encoder, FOLDER, keptOf, numberOf, patternOf, textOf, world } from "./world.ts"
+import {
+  codeOf,
+  encoder,
+  endAfter,
+  FOLDER,
+  keptOf,
+  numberOf,
+  patternOf,
+  textOf,
+  world,
+} from "./world.ts"
 
 await chooseForFile(afterAll)
+endAfter(afterEach)
 
 const testInRust = test.skipIf(!isInRust())
 const PATH = `${FOLDER}/keymap`

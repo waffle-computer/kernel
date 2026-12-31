@@ -1,12 +1,13 @@
 /** What comes too late for a listener, and what is closed when the page's sockets are gone already. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { P, ProcState } from "../../../../../../kernel/tables/layout.ts"
 import { isInRust } from "../../../../core/files.ts"
 import { LockKeeper } from "../../../../lock-keeper.ts"
 import { chooseForFile } from "../../../../scene.ts"
-import { codeOf, encoder, FOLDER, keptOf, patternOf, world } from "./world.ts"
+import { codeOf, encoder, endAfter, FOLDER, keptOf, patternOf, world } from "./world.ts"
 
 await chooseForFile(afterAll)
+endAfter(afterEach)
 
 const testInRust = test.skipIf(!isInRust())
 const PATH = `${FOLDER}/keymap`

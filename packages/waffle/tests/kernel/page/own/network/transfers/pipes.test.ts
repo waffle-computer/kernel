@@ -1,13 +1,23 @@
 /** Pipe ends of a listener's service: bytes in both directions, the end of them, and calls that are cancelled. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { FdFlag } from "../../../../../../kernel/abi/wire.ts"
 import type { Transfers } from "../../../../../../kernel/page/own/network/transfers/transfers.ts"
 import { isInRust } from "../../../../core/files.ts"
 import { LockKeeper } from "../../../../lock-keeper.ts"
 import { chooseForFile } from "../../../../scene.ts"
-import { codeOf, encoder, isWaiting, numberOf, patternOf, textOf, world } from "./world.ts"
+import {
+  codeOf,
+  encoder,
+  endAfter,
+  isWaiting,
+  numberOf,
+  patternOf,
+  textOf,
+  world,
+} from "./world.ts"
 
 await chooseForFile(afterAll)
+endAfter(afterEach)
 
 const testInRust = test.skipIf(!isInRust())
 /** The most that one call takes, and what a pipe holds. */

@@ -1,5 +1,4 @@
 /** A listener's transfers on real tables, without a socket: a fork gets what the page has open, and a program opens what the page takes over. */
-import { afterEach } from "bun:test"
 import { KernelError } from "../../../../../../kernel/tables/kernel-error.ts"
 import {
   type ReadableFile,
@@ -26,9 +25,11 @@ export const patternOf = (size: number): Uint8Array<ArrayBuffer> =>
   new Uint8Array(size).map((_, at) => (at * 31 + (at >> 8)) & 0xff)
 
 const ends: (() => unknown)[] = []
-afterEach(async () => {
-  for (const end of ends.splice(0).toReversed()) await end()
-})
+/** Each test file gives its own hook, and then its worlds end with the test that has made them. */
+export const endAfter = (hook: (work: () => Promise<void>) => void): void =>
+  hook(async () => {
+    for (const end of ends.splice(0).toReversed()) await end()
+  })
 export const atEnd = (end: () => unknown): void => void ends.push(end)
 
 /** The numbers of WASI, and those of Linux, that these errors carry. */

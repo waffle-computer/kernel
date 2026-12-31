@@ -9,9 +9,10 @@ import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
 import { isInRust } from "../../../core/files.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { codeOf } from "../../own/network/listener-world.ts"
-import { FOLDER, patternOf, world } from "../../own/network/transfers/world.ts"
+import { endAfter, FOLDER, patternOf, world } from "../../own/network/transfers/world.ts"
 
 await chooseForFile(afterAll)
+endAfter(afterEach)
 
 const testInRust = test.skipIf(!isInRust())
 const NAME = "tool"

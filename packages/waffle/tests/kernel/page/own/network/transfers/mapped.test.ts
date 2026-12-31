@@ -1,13 +1,14 @@
 /** `readAt` of a listener's service over a part that a program has mapped, so the newest bytes are in a memory beside the store. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Access } from "../../../../../../kernel/tables/layout.ts"
 import { isInRust } from "../../../../core/files.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { PAGE } from "../../../api/pixels/mapper.ts"
 import { put } from "../../../api/pixels/source-page.ts"
-import { codeOf, encoder, FOLDER, isWaiting, patternOf, textOf, world } from "./world.ts"
+import { codeOf, encoder, endAfter, FOLDER, isWaiting, patternOf, textOf, world } from "./world.ts"
 
 await chooseForFile(afterAll)
+endAfter(afterEach)
 
 const testInRust = test.skipIf(!isInRust())
 const NAME = "image"

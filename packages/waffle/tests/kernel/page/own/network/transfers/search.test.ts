@@ -1,11 +1,12 @@
 /** Which error a service gets for a file it can't open. A program of the same user is told the same about the same path. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { USER } from "../../../../../../kernel/tables/layout.ts"
 import { isInRust } from "../../../../core/files.ts"
 import { chooseForFile } from "../../../../scene.ts"
-import { codeOf, encoder, errnoName, FOLDER, world } from "./world.ts"
+import { codeOf, encoder, endAfter, errnoName, FOLDER, world } from "./world.ts"
 
 await chooseForFile(afterAll)
+endAfter(afterEach)
 
 const testInRust = test.skipIf(!isInRust())
 const DIRECTORY = `${FOLDER}/themes`
