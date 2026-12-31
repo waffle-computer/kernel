@@ -28,7 +28,7 @@ function selectingStep(id: string): Mapping {
 }
 export const filters = mapping(YAML.parse(String(mapping(selectingStep("paths").with).filters)))
 
-function filterPatterns(name: string): string[] {
+export function filterPatterns(name: string): string[] {
   const patterns = filters[name]
   if (!Array.isArray(patterns)) throw new Error(`expected ${name} path patterns`)
   // A shared list is an alias in the workflow, so it comes as a list within the list.
