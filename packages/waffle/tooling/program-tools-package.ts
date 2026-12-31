@@ -68,7 +68,14 @@ export const programToolSources = [
   "program-symbols.ts",
 ] as const
 
-function canonicalRepository(repository: string): boolean {
+/** Only a checkout of this repository tracks these. The package and an installation of it have no Rust sources. */
+const SOURCES = [
+  "crates/kernel/Cargo.toml",
+  "crates/wafflify/Cargo.toml",
+  "packages/waffle/prepare.ts",
+]
+/** Whether this is a checkout of the repository, also of a fork, and not something that uses the package. */
+function isSourceCheckout(repository: string): boolean {
   try {
     const manifest: unknown = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"))
     if (
@@ -86,9 +93,9 @@ function canonicalRepository(repository: string): boolean {
       }).trim()
     if (realpathSync(git(["rev-parse", "--show-toplevel"])) !== realpathSync(repository))
       return false
-    return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)waffle-computer\/kernel(?:\.git)?$/i.test(
-      git(["remote", "get-url", "origin"]),
-    )
+    // Fails when one of them isn't tracked.
+    git(["ls-files", "--error-unmatch", "--"].concat(SOURCES))
+    return true
   } catch {
     return false
   }
@@ -98,7 +105,7 @@ function canonicalRepository(repository: string): boolean {
 export async function packageProgramTools(root: string, bundle = bundleWasiCommand): Promise<void> {
   const repository = resolve(root, "../..")
   const destination = join(root, programToolsDestination)
-  if (resolve(root) !== join(repository, "packages/waffle") || !canonicalRepository(repository)) {
+  if (resolve(root) !== join(repository, "packages/waffle") || !isSourceCheckout(repository)) {
     assert.ok(
       existsSync(join(destination, "program-transformer.json")),
       "Missing packaged program tools",
@@ -191,7 +198,7 @@ export const KERNEL: BuiltWasm = {
 
 const isRepository = (root: string): boolean => {
   const repository = resolve(root, "../..")
-  return resolve(root) === join(repository, "packages/waffle") && canonicalRepository(repository)
+  return resolve(root) === join(repository, "packages/waffle") && isSourceCheckout(repository)
 }
 const run = (root: string, script: string): void =>
   void execFileSync(process.execPath, [join(root, script)], { stdio: "inherit" })

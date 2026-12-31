@@ -2,7 +2,7 @@
 "@waffle-os/runtime": patch
 ---
 
-The Rust kernel has processes, threads, signals, pipes, descriptors and all calls for files. Some repairs come with it:
+Repairs in the calls for files and processes:
 
 - A read or write of nothing fails with `EBADF` or `EISDIR` where a longer one would, as on Linux.
 - `stat` counts the room that a file takes in whole pages of 4 KiB.
