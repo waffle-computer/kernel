@@ -41,7 +41,7 @@ export class LingeringWorker extends PlayedWorker {
 }
 /** Mounts an empty volume. The test does its last save. */
 export class SavingDisk extends PlayedWorker {
-  private setup: DiskSetup | undefined
+  protected setup: DiskSetup | undefined
   override postMessage(message?: unknown): void {
     if (hasKey(message, "goAhead")) return this.mount()
     this.setup = message as DiskSetup
@@ -51,7 +51,7 @@ export class SavingDisk extends PlayedWorker {
   override terminate(): void {
     this.isEnded = true
   }
-  private mount(): void {
+  protected mount(): void {
     const { memory, at } = this.setup!
     formatFiles(memory, at, Durable.NO)
     this.onmessage!({ data: { ready: 1, lostSince: undefined } })

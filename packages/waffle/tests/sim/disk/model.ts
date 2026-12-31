@@ -1,6 +1,7 @@
 import type { Loss } from "./doubt.ts"
 import { BLOCK } from "./whole-roots.ts"
 import { canonicalEntry, EntryType, pictureOf, type Entry } from "./picture.ts"
+import { NS_PER_MS } from "./states.ts"
 import type { Facts, Place } from "./volume-program.ts"
 
 export const OpKind = {
@@ -35,6 +36,21 @@ export type OpKind = (typeof OpKind)[keyof typeof OpKind]
 
 const timesOf = ({ changed, modified, contents }: Facts): string =>
   `${changed} ${modified} ${contents}`
+
+/** The core compares a clock with the latest change without these bits, which are about 4.3 s. */
+const CLOCK_STEP_BITS = 32n
+/** Whether a clock is so far behind a change that the core takes it for one that was put back. Programs see the clock's own time then. */
+const isPutBack = (clock: bigint, changed: bigint): boolean =>
+  (changed >> CLOCK_STEP_BITS) - (clock >> CLOCK_STEP_BITS) > 1n
+/**
+ * Whether a file that was emptied has new times. That of the change always is. The modified one can be the same after the clock was
+ * put back, when the file was emptied before in the same millisecond: both times it is what the clock says.
+ */
+function areRenewed(old: Facts, now: Facts, clock: bigint): boolean {
+  if (old.changed === now.changed) return false
+  if (old.modified !== now.modified) return true
+  return now.modified === clock && isPutBack(clock, old.changed)
+}
 
 /** Stands for the path of the file that a program keeps open. */
 export const KEPT = "the kept file"
@@ -400,14 +416,14 @@ export class Model {
     this.isNewestSaid = false
   }
 
-  /** What the volume says about `path` after a change. Returns what is wrong with that. */
-  learn(path: string, facts: Facts): string | undefined {
+  /** What the volume says about `path` after a change. `ms` is what the clock said then. Returns what is wrong with that. */
+  learn(path: string, facts: Facts, ms: number): string | undefined {
     const number = this.numberOf(path)
     const node = this.nodes.get(number)!
     const { numbers } = this.known
     const owner = numbers.get(facts.number) ?? number
     if (owner !== number) return `${path} has number ${facts.number}, which another file had`
-    const wrong = this.wrongIn(path, node, facts)
+    const wrong = this.wrongIn(path, node, facts, BigInt(ms) * NS_PER_MS)
     const known = { facts, factsFor: node.bytes, areFactsNew: true, hasNewTimes: false }
     this.nodes.set(number, { ...node, ...known })
     if (facts.changed > this.newest) {
@@ -426,13 +442,14 @@ export class Model {
     path: string,
     { facts: old, factsFor, bytes, areFactsNew, hasNewTimes }: Node,
     now: Facts,
+    clock: bigint,
   ): string | undefined {
     const { number, changed, contents } = now
     if (old && old.number !== number) return `${path} had number ${old.number}, and now ${number}`
     if (old && areFactsNew && timesOf(old) !== timesOf(now))
       return `${path} has not changed, and had the times ${timesOf(old)}, and now ${timesOf(now)}`
-    if (old && hasNewTimes && (old.changed === changed || old.modified === now.modified))
-      return `${path} was emptied, and still has the times ${timesOf(old)}`
+    if (old && hasNewTimes && !areRenewed(old, now, clock))
+      return `${path} was emptied at ${clock}, and had the times ${timesOf(old)}, and now ${timesOf(now)}`
     if (old && old.contents === contents && Buffer.compare(factsFor!, bytes) !== 0) {
       return `${path} has other contents, and still version ${contents}`
     }

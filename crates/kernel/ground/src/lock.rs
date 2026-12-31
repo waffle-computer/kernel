@@ -8,7 +8,7 @@ use crate::abi::{Numbered, Refusal, Stop};
 use crate::edit::tell_disk;
 use crate::host;
 use crate::ids::{FileId, InotifyId, Owner, Slot, TerminalId, WorkerId};
-use crate::layout::store;
+use crate::layout::{DiskState, store};
 use crate::rows::Cut;
 use crate::tables::files::{InFolder, mask_words};
 use crate::tables::global;
@@ -118,7 +118,10 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     // Whoever had the lock may have said that it is at work. It is gone, so it doesn't say that this is over.
     head().at_work().put(0);
     let settled = settle();
-    tell_disk();
+    // The change may have been over, and only the disk not told yet. Or that Worker has said that the disk Worker is awake, and ended
+    // before it woke it. Then `tell_disk` would believe that, and so would everybody after it. To wake it once too often does no harm.
+    head().disk_state().store(DiskState::Awake);
+    head().disk_wake().wake();
     held.savepoint();
     count_recovered(held.changes(), settled);
     note_terminals(held.changes());
