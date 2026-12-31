@@ -74,7 +74,7 @@ for socket operations.
 | `fd_read`, `fd_write`, `fd_pread`, `fd_pwrite` | Pass fd, vector pointer, count, optional i64 position for the positioned calls, and a u32 byte-count output. See [positioned I/O](#positioned-reads-and-writes). |
 | `fd_seek`, `fd_tell` | Write the resulting u64 position. Seek takes a signed i64 offset and origin 0 (start), 1 (current) or 2 (end). |
 | `fd_close`, `fd_renumber` | Renumber requires two open numbers. It replaces the destination and closes the source. Equal numbers leave it open. |
-| `fd_prestat_get`, `fd_prestat_dir_name` | For the root preopen the first writes u32 tag 0 and length 1. The second copies `/` without a NUL when there is room. |
+| `fd_prestat_get`, `fd_prestat_dir_name` | For the root preopen the first writes u32 tag 0 and length 1. The second copies `/` without a NUL when there is room. See [the root preopen](#the-root-preopen). |
 | `fd_fdstat_get`, `fd_fdstat_set_flags` | See [descriptor flags](#descriptor-flags-and-duplication). |
 | `fd_filestat_get`, `path_filestat_get` | Write the first 64 bytes of the [extended filestat](#libc-profile-imports). |
 | `fd_filestat_set_times`, `path_filestat_set_times` | See [file times](#file-times). |
@@ -797,6 +797,24 @@ A duplicate is an ordinary binding with its own flag.
 
 Use `path_open` or `path_open_mode` with oflags bit 64 to set close-on-exec as part of the open.
 A separate call leaves a window in which another thread can spawn a child.
+
+### The root preopen
+
+A program that imports `fd_prestat_get` and not `runtime_fs.cwd_route` finds its files through
+the root preopen. That is what wasi-libc, Rust's `wasm32-wasip1` and Go build. Such a program
+has the root preopen however it was started, also when its parent has closed every
+descriptor or has put another file at 3. The kernel looks right before the program begins. Unless
+the preopen is among the open descriptors from 3 up to the first closed one, it opens the root at that
+first closed number. Descriptors from the parent keep their numbers. With no free number below the soft
+`RLIMIT_NOFILE` limit the program begins without the preopen.
+
+These libraries ask `fd_prestat_get` for 3, 4 and so on, and stop at `EBADF`. So an open
+descriptor in front of a root preopen answers 0 with tag 1 and a name of length 0, which they
+pass over, and `fd_prestat_dir_name` writes nothing for it. Any other descriptor that is not
+the preopen gives `EBADF`.
+
+A program linked with Waffle libc leaves its paths to the kernel. It gets no descriptor beyond
+those of its parent.
 
 ## Inherited descriptor list
 

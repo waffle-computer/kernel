@@ -21,12 +21,15 @@ pub extern "C" fn closes_with_exec(caller: u32, fd: i32) -> Answer {
         .ok_or(Refusal::Errno(Errno::EBADF))
         .into()
 }
-/// Whether the host has opened it. `EBADF` for anything else, as Preview 1 has it.
+/// Whether the host has opened it. Libraries ask for one number after the other and stop at `EBADF`, so a descriptor of the program
+/// has that answer only when nothing of the host comes after it.
 #[unsafe(no_mangle)]
 pub extern "C" fn is_of_host(caller: u32, fd: i32) -> Answer {
     // As for the one above.
-    match Caller::of(caller).descriptor(fd) {
-        Some(descriptor) if descriptor.is_of_host() => Ok(()),
+    let me = Caller::of(caller);
+    match me.descriptor(fd) {
+        Some(descriptor) if descriptor.is_of_host() => Ok(true),
+        Some(_) if me.has_of_host(fd as u32 + 1..me.process.fd_high().get()) => Ok(false),
         _ => Err(Refusal::Errno(Errno::EBADF)),
     }
     .into()

@@ -181,8 +181,11 @@ export abstract class Host implements Lifecycle {
     core.readFrom(image)
   }
 
-  protected hasBegun(slot: number): void {
+  /** Before the first instruction of `program`, however it was started. */
+  protected hasBegun(slot: number, program: Program): void {
     const { kernel } = this
+    const errno = program.asksFolders ? kernel.changes.openRoot(slot) : 0
+    if (errno !== 0) this.options.diagnostic?.(`${program.name} finds no files: errno ${-errno}\n`)
     if (isBeginning(kernel, slot)) kernel.changes.hasBegun(slot)
   }
   abstract tick(p: Task): number
@@ -424,7 +427,7 @@ export abstract class Host implements Lifecycle {
     p.next = undefined
     image.start = image.main
     this.occupy(image, p)
-    this.hasBegun(p.slot)
+    this.hasBegun(p.slot, program)
     if (program.asksInherited) p.inherited = this.openIn(p.home)
     return image
   }
