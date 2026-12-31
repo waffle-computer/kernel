@@ -14,7 +14,7 @@ export interface MappingRange {
   readonly bytes: number
 }
 
-interface Selection extends MappingRange {
+export interface Selection extends MappingRange {
   readonly brought: number
 }
 
