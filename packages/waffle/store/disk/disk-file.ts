@@ -209,7 +209,7 @@ export class VolumeFile implements DiskFile {
    */
   isStopped: () => boolean = () => false
   private readonly openedAt = Date.now()
-  /** The folder was the same once the sign was old. Then the sign goes with this file, as one does that was old when it was opened. */
+  /** The folder was the same once the sign was old, and had the file. Then the sign goes with this file, as one does that was old when it was opened. */
   private isCompared = false
   private constructor(
     private readonly storage: SiteStorage,
