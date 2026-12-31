@@ -408,8 +408,8 @@ attempt or an active external shared-file producer can return `EAGAIN`. The page
 the child's full effective shared memory maximum alongside the parent's, or reserve returns
 `ENOMEM`.
 
-Only the caller resumes in the child, as its main thread, with its own signal mask and no
-pending signals. Until successful `exec`, use only async-signal-safe operations and end with
+Only the caller resumes in the child, as its main thread, with its own signal mask. No signal is
+pending there, except those that the process group got while the call was under way, as on Linux. Until successful `exec`, use only async-signal-safe operations and end with
 `exec` or `_exit`. The owner refuses thread creation and another continuation fork, including
 after failed `exec`. If the restored pthread routine returns or the caller invokes
 `pthread_exit`, libc calls `_Exit(0)` immediately. It skips copied cleanup handlers,

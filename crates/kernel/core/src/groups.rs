@@ -1,7 +1,7 @@
 //! Which processes there are, and the groups and sessions that they belong to. A process that ends may have looked after groups,
 //! and those that are stopped hear of it here.
 use crate::calls::{Caller, begin};
-use crate::signals::{rows_in_use, send};
+use crate::signals::{rows_in_use, send_to_each};
 use abi::layout::{Errno, ProcessState, kernel};
 use abi::{Answer, Refusal};
 use ground::ids::Slot;
@@ -234,7 +234,7 @@ fn let_go(me: Locked, group: Group, without: Slot) {
 pub fn signal_group(me: Locked, group: Pid, signal: Signal, without: Option<Slot>) {
     for slot in processes(me.quiet()) {
         if Some(slot) != without && slot.row().group().is(group) {
-            send(me, slot, signal);
+            send_to_each(me, slot, signal);
         }
     }
 }

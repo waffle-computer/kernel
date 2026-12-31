@@ -60,6 +60,9 @@ export const hasToFail =
     }
     f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
   }
+/** The same cases, each of which has to fail. */
+export const turned = (all: Cases): Cases =>
+  Object.fromEntries(Object.entries(all).map(([name, run]) => [name, hasToFail(run)]))
 
 /** What the first process waits for the disk to bring: a page, or one of the numbers beside those. */
 export function askedFor({ world: { words, at }, task }: Hand): number | undefined {
