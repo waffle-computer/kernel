@@ -43,10 +43,10 @@ export const subject: Subject<RestPlan> = {
     formatTables(memory!)
     const scene = restSceneOf(alone)
     const host = scene.host()
-    for (const writer of plan.writers.keys()) {
+    for (const [writer, { acts }] of plan.writers.entries()) {
       const slot = scene.fork(host)
       setWorkerOf(memory!, slot, writer)
-      scene.openAll(slot)
+      scene.openAll(slot, acts)
     }
     giveAway(storeWords(memory!))
   },

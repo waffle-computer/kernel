@@ -11,7 +11,7 @@ import { Act } from "./plan.ts"
 
 /** Both programs have it open, and it has a name until somebody takes that away. */
 const NAMED = "/named"
-/** In the order in which each program has opened them. */
+/** In the order in which each program has opened them, if it has the second one. */
 const [NAMED_FD, NAMELESS_FD] = [0, 1] as const
 const MODES = [0o600, 0o640] as const
 
@@ -24,10 +24,14 @@ class RestScene extends FileSceneInRust {
   constructor(private readonly alone: WasmAlone) {
     super(PAGES_WORKER, alone)
   }
-  /** The files of the program in this row. */
-  openAll(slot: number): void {
-    const own = `/of-${slot}`
+  /**
+   * The files of the program in this row. It has one without a name only when it writes there. When a program with such a file is gone, the
+   * page frees that file and wakes the disk Worker for it, so nobody would see that it was not woken for the change before that.
+   */
+  openAll(slot: number, acts: readonly Act[]): void {
     this.open(slot, NAMED)
+    if (!acts.includes(Act.WRITE_NAMELESS)) return
+    const own = `/of-${slot}`
     this.open(slot, own)
     this.works(removerOf(this.core, slot, this.alone.memory)(own))
   }
