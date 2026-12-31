@@ -1,6 +1,6 @@
 /** Files of a page without a volume, with the Worker that keeps them played in the same thread. */
 import { afterAll, expect, test } from "bun:test"
-import { askLoad, runDisk } from "../../../store/disk/disk-loop.ts"
+import { runDisk } from "../../../store/disk/disk-loop.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
 import {
@@ -72,6 +72,17 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
     asked++
     keeper().serveLoads()
   }
+  /** Asks for the first `count` pages of a file, as a thread of a Worker does, and says what the disk answers. */
+  const bring = (ino: number, count: number): number => {
+    const row = Head.LOADS + ASKER * LoadField.WORDS
+    w[row + LoadField.INODE] = ino
+    w[row + LoadField.FIRST] = 0
+    w[row + LoadField.COUNT] = count
+    Atomics.store(w, row + LoadField.STATE, LoadState.ASKED)
+    answer()
+    expect(Atomics.load(w, row + LoadField.STATE)).toBe(LoadState.DONE)
+    return w[row + LoadField.ERRNO]!
+  }
   let syncs = 0
   const commit = (): number => {
     syncs++
@@ -132,7 +143,7 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
     keeper,
     store,
     file,
-    answer,
+    bring,
     counts,
     fill,
     wrongPages,
@@ -251,14 +262,14 @@ test("files that come and go at random never take much more memory than they may
 })
 
 test("one question brings more pages back than a disk would be asked for at once", () => {
-  const { w, store, keeper, fill, answer, counts } = world()
+  const { store, keeper, fill, bring, counts } = world()
   const pages = SIZES.pages / 2
   fill("/a", pages)
   fill("/b", SIZES.pages * 2)
   const stat = newStat()
   expect(store.stat("/a", true, stat)).toBe(0)
   const before = { ...counts(), loaded: keeper().loaded }
-  expect(askLoad(w, ASKER, stat.row, 0, pages, answer)).toBe(0)
+  expect(bring(stat.row, pages)).toBe(0)
   expect(counts().asked - before.asked).toBe(1)
   expect(keeper().loaded - before.loaded).toBe(pages)
 })

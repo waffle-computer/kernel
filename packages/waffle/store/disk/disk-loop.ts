@@ -1,4 +1,3 @@
-import { Errno } from "../../kernel/tables/files.ts"
 import { isDirty, isInDoubt } from "../../kernel/tables/disk.ts"
 import { loseDisk } from "./answers.ts"
 import {
@@ -7,8 +6,6 @@ import {
   FileState,
   Head,
   type Layout,
-  LoadField,
-  LoadState,
   LossState,
 } from "../../kernel/tables/store.ts"
 import { nextTurn, sleep } from "../../kernel/tables/sleep.ts"
@@ -642,32 +639,4 @@ class Calm {
     const calmAt = Math.min(this.since + QUIET_MS, this.first + LATEST_MS)
     return Math.min(retry, Math.max(calmAt, retries.restUntil) - now)
   }
-}
-
-/** Worker `owner`'s side of `serveLoads`: note what is needed and stop this Worker until it is there. */
-export function askLoad(
-  w: Int32Array,
-  owner: number,
-  ino: number,
-  first: number,
-  count: number,
-  wait = (at: number) => sleep(w, at, LoadState.ASKED),
-): number {
-  const at = Head.LOADS + owner * LoadField.WORDS
-  const state = at + LoadField.STATE
-  // The last Worker with this number may have died waiting. Its answer is written before ours is asked for.
-  while (Atomics.load(w, state) === LoadState.ASKED) wait(state)
-  w[at + LoadField.INODE] = ino
-  w[at + LoadField.FIRST] = first
-  w[at + LoadField.COUNT] = count
-  Atomics.store(w, state, LoadState.ASKED)
-  // Asked first, looked second. Whoever finds the disk Worker gone looks in the other order, so one of us sees the other.
-  if (Atomics.load(w, Head.DISK_GONE) !== Flag.DOWN) {
-    Atomics.store(w, state, LoadState.NONE)
-    return -Errno.IO
-  }
-  Atomics.add(w, Head.DISK_WAKE, 1)
-  Atomics.notify(w, Head.DISK_WAKE)
-  while (Atomics.load(w, state) === LoadState.ASKED) wait(state)
-  return w[at + LoadField.ERRNO]!
 }
