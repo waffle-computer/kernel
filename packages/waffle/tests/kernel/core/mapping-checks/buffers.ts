@@ -1,6 +1,6 @@
 /** Stops of `mapping_buffer`. */
 import { strict as assert } from "node:assert"
-import { MemoryObject, MemoryObjectKind, MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryObject, MemoryObjectKind, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { BufferAction, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { P } from "../../../../kernel/tables/layout.ts"
 import { OTHER, WORKER } from "../../world.ts"

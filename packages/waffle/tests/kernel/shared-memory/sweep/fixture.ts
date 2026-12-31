@@ -5,7 +5,7 @@ import {
   MEMORY_OBJECT_BASE,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../../kernel/core/regions.ts"
+} from "../../../../kernel/tables/regions.ts"
 import { Busy, MappingCalls, Pages, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import type { FromPage, Recipient } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { PageBuffers } from "../../../../kernel/shared-memory/delivery/page.ts"

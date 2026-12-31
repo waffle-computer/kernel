@@ -1,6 +1,6 @@
 /** Stops of `mapping_turn` and `mapping_busy`. */
 import { strict as assert } from "node:assert"
-import { MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { Busy, Turn } from "../../../../kernel/shared-memory/calls.ts"
 import { Errno, M, PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
 import { FREE } from "../mapping-fixture.ts"

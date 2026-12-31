@@ -2,7 +2,7 @@
 import { expect } from "bun:test"
 import { Access, Open } from "../../../../kernel/abi/wire.ts"
 import { Guest } from "../../../../kernel/abi/guest.ts"
-import { MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { Answer } from "../../../../kernel/core/shared-numbers.ts"
 import {
   BufferAction,

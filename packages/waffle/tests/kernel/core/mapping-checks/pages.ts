@@ -1,6 +1,6 @@
 /** Stops of `mapping_pages`. The bytes of the home and of the stage are the caller's own. */
 import { strict as assert } from "node:assert"
-import { MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { Pages, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { Errno } from "../../../../kernel/tables/layout.ts"
 import { PAGE } from "../disk-volume.ts"

@@ -1,6 +1,6 @@
 /** When one thread exchanges its mappings, on the kernel's turns and the real exchange module. It has
  * no store notes, so it compares whole parts. */
-import { MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { Busy, MapFlag, MappingCalls, Turn } from "../../../../kernel/shared-memory/calls.ts"
 import type { HeldPart } from "../../../../kernel/shared-memory/exchange/exchange.ts"
 import type { MappingRange } from "../../../../kernel/shared-memory/exchange/thread.ts"

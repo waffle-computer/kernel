@@ -1,6 +1,6 @@
 /** Stops of `mapping_exchange` and `mapping_split`, which change the copies that memories have of a part. */
 import { strict as assert } from "node:assert"
-import { MemoryMap } from "../../../../kernel/core/regions.ts"
+import { MemoryMap } from "../../../../kernel/tables/regions.ts"
 import { Errno, M, P, Signal } from "../../../../kernel/tables/layout.ts"
 import { Between, type Check, eitherWay } from "./harness.ts"
 import { apart, crowded, mappedTwice } from "./lists.ts"

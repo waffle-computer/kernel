@@ -1,7 +1,7 @@
 /** Brought is the turn that an exchange was told before it, or the one before that when others have the memory too. What it was
  * before doesn't count, nor where the turn is by now. Seen is stored either way. LAB_CORE=rust or rust-checked. */
 import { strictEqual as equal } from "node:assert"
-import { MemoryMap } from "../../../kernel/core/regions.ts"
+import { MemoryMap } from "../../../kernel/tables/regions.ts"
 import { M } from "../../../kernel/tables/layout.ts"
 import { check, group, scene } from "./mapping-group-fixture.ts"
 import { BIG, Busy, copy, COPY, PART, startSibling } from "./mapping-table.ts"

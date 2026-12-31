@@ -2,7 +2,7 @@
  * Busy at a time. A test can come in between any two of them. */
 import { strict as assert } from "node:assert"
 import { AREA } from "../../../../kernel/core/area.ts"
-import { MemoryMap, MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryMap, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { answerOf, valueOf } from "../../../../kernel/core/reply.ts"
 import { Answer, OpenHas, OpenHow, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { BufferAction, Busy, MappingCalls, Pages } from "../../../../kernel/shared-memory/calls.ts"

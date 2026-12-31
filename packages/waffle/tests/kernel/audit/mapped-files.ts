@@ -6,7 +6,7 @@ import {
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import type { Tables } from "./tables.ts"
 
 /** The inodes that mappings hold open. A store on its own has no kernel tables. */

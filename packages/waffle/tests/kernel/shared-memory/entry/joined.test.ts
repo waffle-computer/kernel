@@ -32,7 +32,7 @@ import type { ProgramEntry } from "../../../../kernel/shared-memory/entry/progra
 import { get, I32 } from "../../../../kernel/worker/wasm-code.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../../memory/reservations.ts"
-import { MemoryMap, MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryMap, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { Busy, MappingCalls } from "../../../../kernel/shared-memory/calls.ts"
 import { Lifetime } from "../../../../kernel/shared-memory/lifetime/lifetime.ts"
 import { Kernel, RustCore } from "../../core.ts"

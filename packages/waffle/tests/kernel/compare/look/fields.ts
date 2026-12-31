@@ -45,7 +45,7 @@ import {
   WORKER_BASE,
 } from "../../../../kernel/tables/layout.ts"
 import { L as LineWord, Y as TerminalRow } from "../../../../kernel/tables/terminal.ts"
-import { MAX_PASSED_FILES, PASSED_FILE_BASE } from "../../../../kernel/core/regions.ts"
+import { MAX_PASSED_FILES, PASSED_FILE_BASE } from "../../../../kernel/tables/regions.ts"
 import { mountRow } from "../../../../kernel/tables/mounts.ts"
 
 type Numbers = Readonly<Record<string, number | string>>

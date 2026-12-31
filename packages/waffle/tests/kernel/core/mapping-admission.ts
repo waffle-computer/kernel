@@ -10,7 +10,7 @@ import {
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { OTHER } from "../workers.ts"
 import { Errno, G, Job, M, P } from "../../../kernel/tables/layout.ts"
 import { WaitResult } from "../../../kernel/tables/process.ts"

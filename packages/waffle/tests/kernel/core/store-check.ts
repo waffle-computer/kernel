@@ -13,7 +13,7 @@ import {
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import {
   F,
   FILE_BASE,

@@ -6,7 +6,7 @@ import {
   MemoryMap,
   MemoryObject,
   MemoryObjectKind,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { Flags } from "./mapping-table.ts"

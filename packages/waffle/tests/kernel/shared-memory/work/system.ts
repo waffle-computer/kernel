@@ -16,7 +16,7 @@ import {
 } from "../../../../kernel/abi/placement.ts"
 import { Access } from "../../../../kernel/abi/wire.ts"
 import type { Imports } from "../../../../kernel/core/core.ts"
-import { MAX_MEMORY_OBJECTS, MemoryMap, MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MAX_MEMORY_OBJECTS, MemoryMap, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import {
   BufferAction,
   Busy,

@@ -1,7 +1,7 @@
 /** LAB_CORE=rust or rust-checked, with LAB_CORE_MODULES from build-kernel.ts. */
 import { deepStrictEqual as same, strictEqual as equal, ok } from "node:assert"
 import { ENOTSUP } from "../../../kernel/abi/wire.ts"
-import { MAX_MEMORY_MAPS, MemoryMap as MapRow, MemoryPart } from "../../../kernel/core/regions.ts"
+import { MAX_MEMORY_MAPS, MemoryMap as MapRow, MemoryPart } from "../../../kernel/tables/regions.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { Errno, M, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"

@@ -33,9 +33,7 @@ import { makePlace, type Program } from "../worker/program.ts"
 import type { ProgramFile } from "../worker/program-file.ts"
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { SystemImage } from "../late/system-image.ts"
-import { FileImports } from "../shared-memory/files/imports.ts"
-import { publishFor } from "../shared-memory/files/publish.ts"
-import { workerFiles } from "../shared-memory/files/worker.ts"
+import { mappedFiles } from "../mapped-files.ts"
 import { Turns } from "../worker/turns.ts"
 import { WorkerStarts } from "../worker-starts.ts"
 import type { NumberedAdapter } from "./adapters.ts"
@@ -266,8 +264,7 @@ export class LaneHost extends Host {
       // TypeScript would make all these calls then, and nobody would notice.
       if (!LaneCore || !module) throw new Error("what makes these calls in Rust is not here")
       const later = { note, take: () => this.takeLate() }
-      const files = new FileImports(workerFiles(core, publishFor(core)))
-      this.rust = new LaneCore(core, module, this.calls, waits, later, files)
+      this.rust = new LaneCore(core, module, this.calls, waits, later, mappedFiles(core))
     }
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =

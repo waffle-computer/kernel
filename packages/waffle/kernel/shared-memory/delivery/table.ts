@@ -4,7 +4,7 @@ import {
   MEMORY_OBJECT_BASE,
   MemoryObjectKind,
   MemoryPart,
-} from "../../core/regions.ts"
+} from "../../tables/regions.ts"
 import { Errno } from "../../tables/layout.ts"
 import { LockTaken } from "../../tables/lock.ts"
 import { type BufferAction, MappingCalls, PartState } from "../calls.ts"

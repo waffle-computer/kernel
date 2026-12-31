@@ -11,7 +11,7 @@ import {
   MemoryMap,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { formatFiles, RustCore } from "../core.ts"
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { Errno, M, MEMORY_BASE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"

@@ -12,7 +12,7 @@ import {
 import { EINTR } from "../../abi/wire.ts"
 import { P } from "../../tables/layout.ts"
 import { type Task } from "../../worker/task/task.ts"
-import { MEMORY_OBJECT_BASE, MemoryPart } from "../../core/regions.ts"
+import { MEMORY_OBJECT_BASE, MemoryPart } from "../../tables/regions.ts"
 import { answerOf, valueOf } from "../../core/reply.ts"
 import type { RustCore } from "../../core/core.ts"
 import { Answer } from "../../core/shared-numbers.ts"

@@ -5,7 +5,7 @@ import {
   MemoryMap,
   MemoryObject,
   MemoryPart,
-} from "../../../../kernel/core/regions.ts"
+} from "../../../../kernel/tables/regions.ts"
 import { BufferAction, Busy, Pages, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { M, MEMORY_BASE, P } from "../../../../kernel/tables/layout.ts"
 import { giveMemory } from "../../given-memory.ts"

@@ -1,5 +1,5 @@
 /** Open files in messages, and the peers of sockets, counted anew from their rows. No word that only notes a count is believed. */
-import { MAX_PASSED_FILES, PASSED_FILE_BASE } from "../../../kernel/core/regions.ts"
+import { MAX_PASSED_FILES, PASSED_FILE_BASE } from "../../../kernel/tables/regions.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { F, FILE_BASE, FileKind, I, MAX_FILES, PIPE_BASE } from "../../../kernel/tables/layout.ts"
 import {

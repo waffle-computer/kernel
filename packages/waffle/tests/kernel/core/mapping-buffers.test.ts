@@ -11,7 +11,7 @@ import {
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { RustCore } from "../core.ts"
 import { DISK_OWNER, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"

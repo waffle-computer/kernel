@@ -1,7 +1,7 @@
 /** Which circles of Unix sockets are in the tables: each of these keeps its sockets open until somebody looks for it. */
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { F, FILE_BASE } from "../../../kernel/tables/layout.ts"
-import { PASSED_FILE_BASE } from "../../../kernel/core/regions.ts"
+import { PASSED_FILE_BASE } from "../../../kernel/tables/regions.ts"
 import { MAX_SOCKETS, PassedFile, Socket, SOCKET_BASE } from "../../../kernel/tables/rows.ts"
 import { Domain, SocketState } from "../../../kernel/tables/sockets.ts"
 

@@ -7,7 +7,7 @@ import {
   MemoryObject,
   PASSED_FILE_BASE,
   UNUSED_BASE,
-} from "../../kernel/core/regions.ts"
+} from "../../kernel/tables/regions.ts"
 import {
   COMPUTED,
   DentryField as D,

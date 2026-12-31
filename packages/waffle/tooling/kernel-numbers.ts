@@ -89,7 +89,7 @@ import {
 } from "../kernel/tables/process.ts"
 import * as kernel from "../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../kernel/tables/memory.ts"
-import * as regions from "../kernel/core/regions.ts"
+import * as regions from "../kernel/tables/regions.ts"
 import * as store from "../kernel/tables/store.ts"
 import { Record as LogRecord, Saved, SavedName } from "../store/log/records.ts"
 import {

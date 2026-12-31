@@ -1,6 +1,6 @@
 /** Which words of passed files and of closed sockets count when two systems are compared, and which mean nothing. */
 import { afterAll, expect, test } from "bun:test"
-import { PASSED_FILE_BASE, UNUSED_BASE } from "../../kernel/core/regions.ts"
+import { PASSED_FILE_BASE, UNUSED_BASE } from "../../kernel/tables/regions.ts"
 import { Network, NETWORK_BASE, PassedFile, Socket, SOCKET_BASE } from "../../kernel/tables/rows.ts"
 import { SocketState } from "../../kernel/tables/sockets.ts"
 import { copyOf, differences, tablesOf } from "./compared-tables.ts"

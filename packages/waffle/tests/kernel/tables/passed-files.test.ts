@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { FILES_PER_MESSAGE } from "../../../kernel/abi/socket-wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import * as regions from "../../../kernel/core/regions.ts"
+import * as regions from "../../../kernel/tables/regions.ts"
 import { END_MESSAGE, NEEDS_MORE, Step } from "../../../kernel/core/shared-numbers.ts"
 import { MODULE_BASE, MODULE_WORDS } from "../../../kernel/tables/layout.ts"
 import { MAX_SOCKETS, PassedFile, Socket, SOCKET_BASE } from "../../../kernel/tables/rows.ts"

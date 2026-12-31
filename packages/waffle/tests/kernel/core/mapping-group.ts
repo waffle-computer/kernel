@@ -7,7 +7,7 @@ import {
   MEMORY_OBJECT_BASE,
   MemoryMap,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { Answer, SpawnHow, Step } from "../../../kernel/core/shared-numbers.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { formatFiles } from "../core.ts"

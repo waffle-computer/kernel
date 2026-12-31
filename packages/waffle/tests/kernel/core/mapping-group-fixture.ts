@@ -6,7 +6,7 @@ import {
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { Answer, SpawnHow, Step } from "../../../kernel/core/shared-numbers.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { M, P } from "../../../kernel/tables/layout.ts"

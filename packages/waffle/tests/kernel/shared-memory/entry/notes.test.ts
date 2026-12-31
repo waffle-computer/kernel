@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { StoreNotes } from "../../../../kernel/shared-memory/exchange/contract.ts"
-import { MEMORY_OBJECT_BASE, MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MEMORY_OBJECT_BASE, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { LazyExchange } from "../../../../kernel/shared-memory/entry/lazy.ts"
 import { NO_ROOM, NoteHeader } from "../../../../kernel/shared-memory/entry/notes.ts"
 import { OwnRoom } from "../../../../kernel/shared-memory/entry/own-room.ts"

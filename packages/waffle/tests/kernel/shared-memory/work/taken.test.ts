@@ -3,7 +3,7 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Signal } from "../../../../kernel/abi/wire.ts"
-import { MemoryMap, MemoryObject, MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryMap, MemoryObject, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { Busy, MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { Errno } from "../../../../kernel/tables/layout.ts"
 import { Core } from "../../core/builds.ts"

@@ -3,7 +3,7 @@
 import { CheckedCore } from "../checked.ts"
 import { copyOf, restore, tablesOf } from "../../compared-tables.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
-import { MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryPart } from "../../../../kernel/tables/regions.ts"
 import type { Findings } from "../findings.ts"
 import { partAt } from "../mapping-fixture.ts"
 import { type Home, Host, Lost, PART, PIECE } from "./host.ts"

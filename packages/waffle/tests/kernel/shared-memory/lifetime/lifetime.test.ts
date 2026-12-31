@@ -2,7 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
 import { ENOMEM } from "../../../../kernel/abi/wire.ts"
-import { MAX_MEMORY_MAPS, MemoryMap } from "../../../../kernel/core/regions.ts"
+import { MAX_MEMORY_MAPS, MemoryMap } from "../../../../kernel/tables/regions.ts"
 import { Busy, MapFlag, MappingCalls, Turn } from "../../../../kernel/shared-memory/calls.ts"
 import { refill } from "../../../../kernel/shared-memory/lifetime/refill.ts"
 import { Rows } from "../../../../kernel/shared-memory/lifetime/rows.ts"

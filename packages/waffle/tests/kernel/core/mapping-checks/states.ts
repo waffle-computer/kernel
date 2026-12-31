@@ -1,6 +1,6 @@
 /** What the shared tables may be like while a call is under way: as before it, but for a few words that are named here. Every other
  * word that differs is a mistake, wherever it is. */
-import { MAX_MEMORY_MAPS, MEMORY_MAP_BASE, MemoryMap } from "../../../../kernel/core/regions.ts"
+import { MAX_MEMORY_MAPS, MEMORY_MAP_BASE, MemoryMap } from "../../../../kernel/tables/regions.ts"
 import { type Difference, differentWords, type Tables } from "../../compared-tables.ts"
 import { MAX_WORKERS, P, PROC_BASE, W, WORKER_BASE } from "../../../../kernel/tables/layout.ts"
 import { PAGE_WORDS } from "../../../../kernel/tables/store.ts"

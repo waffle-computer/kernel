@@ -9,7 +9,7 @@ import {
   MemoryObject as File,
   MemoryObjectKind as Kind,
   MemoryPart as Part,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { SpawnHow } from "../../../kernel/core/shared-numbers.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import {

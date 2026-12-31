@@ -12,7 +12,7 @@ import {
   MemoryObject as File,
   MemoryObjectKind as Kind,
   MemoryPart as Part,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { Errno, Futex, G, M, P, WORD_BYTES } from "../../../kernel/tables/layout.ts"
 import { WaitResult } from "../../../kernel/tables/process.ts"
 import { Head } from "../../../kernel/tables/store.ts"

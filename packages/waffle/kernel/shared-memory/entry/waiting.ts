@@ -4,7 +4,7 @@ import { type BlockingImport, Restart, type Seat } from "../../abi/placement.ts"
 import { EINTR } from "../../abi/wire.ts"
 import { P } from "../../tables/layout.ts"
 import { type Task } from "../../worker/task/task.ts"
-import { MEMORY_OBJECT_BASE, MemoryPart } from "../../core/regions.ts"
+import { MEMORY_OBJECT_BASE, MemoryPart } from "../../tables/regions.ts"
 import { RECHECK_MS } from "../delivery/mail.ts"
 import type { EntryHost, Pause, Steps } from "./contract.ts"
 

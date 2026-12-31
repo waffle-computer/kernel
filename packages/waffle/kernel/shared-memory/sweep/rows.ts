@@ -4,7 +4,7 @@ import {
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
-} from "../../core/regions.ts"
+} from "../../tables/regions.ts"
 import { G } from "../../tables/layout.ts"
 import { type KernelLayout } from "../../tables/memory.ts"
 import { FIRST_VOLUME, Head, InodeField } from "../../tables/store.ts"

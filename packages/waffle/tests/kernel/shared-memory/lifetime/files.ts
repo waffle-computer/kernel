@@ -5,7 +5,7 @@
 import { strict as assert } from "node:assert"
 import type { Host } from "../../../../kernel/worker/host.ts"
 import type { Image, Program } from "../../../../kernel/worker/program.ts"
-import { MemoryMap, MemoryObject, MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryMap, MemoryObject, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import {
   Busy,
   MapFlag,

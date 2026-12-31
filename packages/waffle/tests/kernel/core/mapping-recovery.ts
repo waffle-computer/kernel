@@ -5,7 +5,7 @@ import {
   MemoryMap,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, M, P, PAGE_OWNER, ProcState } from "../../../kernel/tables/layout.ts"
 import {

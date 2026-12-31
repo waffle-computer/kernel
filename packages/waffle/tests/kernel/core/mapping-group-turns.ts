@@ -5,7 +5,7 @@ import {
   notStrictEqual as different,
   strictEqual as equal,
 } from "node:assert"
-import { MemoryMap } from "../../../kernel/core/regions.ts"
+import { MemoryMap } from "../../../kernel/tables/regions.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, M, P, PAGE_OWNER, ProcState, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import {

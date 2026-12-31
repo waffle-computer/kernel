@@ -5,7 +5,7 @@ import {
   MEMORY_MAP_BASE,
   MemoryObject,
   MemoryObjectKind,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import {
   DentryField,
   Head,

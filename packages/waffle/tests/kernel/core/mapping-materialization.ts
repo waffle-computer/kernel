@@ -13,7 +13,7 @@ import {
   MemoryMap,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { AskField, LoadField, Head } from "../../../kernel/tables/store.ts"
 import { MappingCalls, Pages } from "../../../kernel/shared-memory/calls.ts"

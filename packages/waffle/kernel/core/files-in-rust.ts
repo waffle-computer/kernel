@@ -28,7 +28,7 @@ import {
 import type { Facts } from "./facts-in-rust.ts"
 import { FactsText } from "./facts.ts"
 import { ActsAs, PageErrno, PathHow } from "./shared-numbers.ts"
-import { Memfd, MEMFD_NAME_MAX } from "./regions.ts"
+import { Memfd, MEMFD_NAME_MAX } from "../tables/regions.ts"
 
 /** What a program learns about a file. It gets three times, and not the one of the contents. */
 export type FileFacts = Pick<

@@ -10,7 +10,7 @@ import {
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer, NEEDS_MORE, OpenHow, Step } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, F, M, MEMORY_BASE, P } from "../../../kernel/tables/layout.ts"

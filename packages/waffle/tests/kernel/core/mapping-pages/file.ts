@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
-import { MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { Answer } from "../../../../kernel/core/shared-numbers.ts"
 import {
   BufferAction,

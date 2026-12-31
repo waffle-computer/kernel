@@ -10,7 +10,7 @@ import { fileRow } from "../findings.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
 import { PAGE, partAt } from "../mapping-fixture.ts"
 import { resize } from "../programs.ts"
-import { MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { nsAt } from "../../../../store/time.ts"
 
 export const SET_USER = 0o4000

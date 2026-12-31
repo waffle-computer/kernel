@@ -9,7 +9,7 @@ import {
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
-} from "../../../kernel/core/regions.ts"
+} from "../../../kernel/tables/regions.ts"
 import { Job, M, P, ProcState } from "../../../kernel/tables/layout.ts"
 import { HOST, memoryWord } from "./memory-groups/table.ts"
 import { FIRST, type GroupCalls, NOW, SECOND, Workers } from "./memory-groups/workers.ts"

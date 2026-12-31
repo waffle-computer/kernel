@@ -2,7 +2,7 @@
  * admits them as it does in a program with so much memory. Neither the memory nor the buffers exist. */
 import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { MemoryMap, MemoryPart } from "../../../../kernel/core/regions.ts"
+import { MemoryMap, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { StoreNotes } from "../../../../kernel/shared-memory/exchange/contract.ts"
 import { Errno } from "../../../../kernel/tables/layout.ts"

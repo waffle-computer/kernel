@@ -4,7 +4,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import { PASSED_FILE_BASE } from "../../../kernel/core/regions.ts"
+import { PASSED_FILE_BASE } from "../../../kernel/tables/regions.ts"
 import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import { F, G } from "../../../kernel/tables/layout.ts"
 import {
