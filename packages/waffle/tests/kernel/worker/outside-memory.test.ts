@@ -238,6 +238,57 @@ test("a memory that another program has left counts once, and no more when nothi
   expect(() => counted.madeIn(left(), ofPages(LIMITS.pages), fails)).toThrow("no memory left")
   expect(held()).toEqual([0, 0])
 })
+/** An instance with a real memory, which counts. The engine may let it have less than the program says. */
+function growing(counted: MemoryBudget, initial: number, maximum: number, most = maximum) {
+  const memory = new WebAssembly.Memory({ initial, maximum: most })
+  const program = ofPages(initial)
+  program.outside = { initial, maximum }
+  const guest = {
+    get all(): Uint8Array {
+      return new Uint8Array(memory.buffer)
+    },
+  }
+  const image = { program, memory, place: { guest } } as unknown as Image
+  counted.made(program, () => image)
+  const has = (): number => memory.buffer.byteLength / PAGE
+  /** Answers how often it has grown until it had so many pages, one after the other. */
+  const growTo = (pages: number): number => {
+    let steps = 0
+    for (let need = has() + 1; need <= pages; need++) {
+      if (need <= has()) continue
+      expect(counted.grow(image, need - has())).toBe(true)
+      steps++
+    }
+    return steps
+  }
+  return { has, growTo, grow: (missing: number) => counted.grow(image, missing) }
+}
+test("a memory that grows by single pages reaches its maximum in few steps, and all of it counts", () => {
+  const { kernel, budget: counted } = budget(true)
+  const { has, growTo, grow } = growing(counted, 4, 1000)
+  expect(growTo(1000)).toBeLessThan(20)
+  expect([has(), kernel.memoryHeld()]).toEqual([1000, 1000])
+  expect(grow(1)).toBe(false)
+  expect(kernel.memoryHeld()).toBe(1000)
+})
+test("what the engine refuses ahead counts no more, and the program gets what it needs", () => {
+  const { kernel, budget: counted } = budget(true)
+  const { has, growTo, grow } = growing(counted, 4, 1000, 500)
+  growTo(500)
+  expect([has(), kernel.memoryHeld()]).toEqual([500, 500])
+  expect(grow(1)).toBe(false)
+  expect(kernel.memoryHeld()).toBe(500)
+})
+test("a program that fits gets its memory when there is no room for its maximum", () => {
+  const { kernel, budget: counted, share } = budget(true)
+  const room = 700
+  share(LIMITS.pages - LIMITS.spare - room)
+  const { has, growTo, grow } = growing(counted, 4, 1000)
+  growTo(room)
+  expect([has(), kernel.memoryHeld()]).toEqual([room, room])
+  expect(grow(1)).toBe(false)
+  expect(kernel.memoryHeld()).toBe(room)
+})
 test("the checked build notices when a Worker gives back more than it had", () => {
   const { budget: counted } = budget(true)
   counted.count(3)

@@ -4,8 +4,9 @@ import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { newBroken, wrapped } from "../abi/gate.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { Guest } from "../abi/wire.ts"
-import { Ask } from "../worker/first-memory.ts"
+import { Guest, PAGE } from "../abi/guest.ts"
+import { Ask, type OutsideMemory } from "../worker/first-memory.ts"
+import { growAhead } from "../worker/grow-ahead.ts"
 import { takePageClock } from "../worker/page-clock.ts"
 import { wantedBy } from "../abi/wanted.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
@@ -19,11 +20,32 @@ import { ALWAYS } from "./shapes.ts"
 
 const SIGSEGV = 11
 
+/**
+ * The memory of a program with an adapter. It grows by more than the program asked for, and then what the program gets next is
+ * in a part that is there already. The kernel asks for the size where it needs it, see `Guest.follow`. An adapter writes to
+ * what the program has just given it and asks for nothing, so these always go as far as the program does.
+ */
+class LaneGuest extends Guest {
+  override get bytes(): Uint8Array<ArrayBufferLike> {
+    this.follow()
+    return super.bytes
+  }
+  override get view(): DataView {
+    this.follow()
+    return super.view
+  }
+  override get words(): Int32Array<ArrayBufferLike> {
+    this.follow()
+    return super.words
+  }
+}
+
 interface Exports {
   readonly memory: WebAssembly.Memory
   readonly _start: () => void
   readonly __waffle_signal_dispatch?: () => number
   readonly __waffle_ask: WebAssembly.Table
+  readonly __waffle_pages: WebAssembly.Global<"i32">
 }
 
 /** Comes before or after the program that waits for it, and only when that has a `connect`. */
@@ -86,9 +108,9 @@ async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<vo
   }
   try {
     caller.begins()
-    const { memory, _start, __waffle_signal_dispatch, __waffle_ask } =
+    const { memory, _start, __waffle_signal_dispatch, __waffle_ask, __waffle_pages } =
       instance.exports as unknown as Exports
-    guest.bind(memory)
+    guest.bind(memory, undefined, __waffle_pages)
     // Nobody else waits for this Worker.
     __waffle_ask.set(
       Ask.PAUSE,
@@ -98,7 +120,7 @@ async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<vo
       Ask.GROW,
       wrapped(
         "i",
-        ((missing: number) => larger(memory, missing)) as WebAssembly.ImportValue,
+        ((missing: number) => larger(memory, outside!, missing)) as WebAssembly.ImportValue,
         broken,
       ),
     )
@@ -121,14 +143,17 @@ function isOverflow(error: unknown): boolean {
     return false
   }
 }
-/** 0 when there is no room. */
-function larger(memory: WebAssembly.Memory, missing: number): number {
-  try {
-    memory.grow(missing)
-    return 1
-  } catch {
-    return 0
+/** 0 when there is no room. Nobody counts this memory: what limits it is its maximum and the browser. */
+function larger(memory: WebAssembly.Memory, began: OutsideMemory, missing: number): number {
+  const add = (pages: number): boolean => {
+    try {
+      memory.grow(pages)
+      return true
+    } catch {
+      return false
+    }
   }
+  return growAhead(began, memory.buffer.byteLength / PAGE, missing, add) ? 1 : 0
 }
 function joined(lane: WebAssembly.Imports, own: Adapter["imports"] = {}): WebAssembly.Imports {
   for (const [module, imports] of Object.entries(own))
@@ -164,7 +189,7 @@ function begin(setup: RunnerSetup): void {
   if (version !== TABLES_VERSION) return postMessage({ otherBuild: true } satisfies RunnerLives)
   const lives = live(setup)
   takePageClock((question) => postMessage(question))
-  const guest = new Guest()
+  const guest = new LaneGuest()
   const caller = new Caller(lane, guest, { spins })
   port.onmessage = async ({ data }: MessageEvent<ToWaiting>) => {
     await lives

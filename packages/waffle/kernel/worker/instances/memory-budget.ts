@@ -7,6 +7,7 @@ import { ForRoom, type Rounds, type Task } from "../task/task.ts"
 import type { WorkerKernel as Kernel } from "../task/binding.ts"
 import type { MemoryLimits, MemoryRoom } from "../../tables/process.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
+import { growAhead } from "../grow-ahead.ts"
 import { isExhausted, mayPass, NoRoom, NotHeardYet, reasonOf } from "./refusal.ts"
 
 export type { MemoryLimits } from "../../tables/process.ts"
@@ -157,14 +158,11 @@ export class MemoryBudget {
     const has = this.kernel.countMemories(change)
     if (this.checked && has < 0) throw new Error(`the programs of a Worker have ${has} memories`)
   }
-  /**
-   * Make a memory at least `missing` pages larger, for its program. It gets half as much again as it has grown since it
-   * began, because WebKit copies every memory after the eighth at each step. A program that grows by one step at a time
-   * would otherwise wait for the square of its size.
-   */
+  /** Make a memory at least `missing` pages larger, for its program. */
   grow(image: Image, missing: number): boolean {
-    const ahead = (sizeOf(image) + missing - image.program.first.pages) >> 1
-    return this.add(image, missing + ahead) || this.add(image, missing)
+    const { first, outside } = image.program
+    const began = { initial: first.pages, maximum: outside?.maximum }
+    return growAhead(began, sizeOf(image), missing, (pages) => this.add(image, pages))
   }
   /** How much there may be of all shared memories, and of all that programs have, when one of them gets this large. */
   roomFor(pages: number): MemoryRoom {
