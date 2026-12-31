@@ -95,7 +95,11 @@ const looks: Readonly<Record<string, (h: Hand) => () => unknown>> = {
 const unreadable = {
   // Whoever remembers the file asks again only when the word is another one.
   "is free": { mode: () => 0, more: 2, place: PLACES.FreeInode },
-  "somebody has not finished": { mode: (now: number) => now, more: 1, place: PLACES.UnfinishedInode },
+  "somebody has not finished": {
+    mode: (now: number) => now,
+    more: 1,
+    place: PLACES.UnfinishedInode,
+  },
 } as const
 
 const cases: Cases = {

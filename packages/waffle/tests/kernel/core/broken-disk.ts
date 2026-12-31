@@ -134,7 +134,13 @@ function comesInVain(f: Findings, field: I, value: number): void {
   const { namesThere } = core
   core.namesThere = (inode, file) => namesThere.call(core, inode, file + 1)
   // Which row the file gets is known only once it has come.
-  stopped(f, h, PLACES.InodeStillInUse, () => row, () => volume.names.bring(directory))
+  stopped(
+    f,
+    h,
+    PLACES.InodeStillInUse,
+    () => row,
+    () => volume.names.bring(directory),
+  )
 }
 
 const cases: Cases = {

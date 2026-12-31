@@ -102,7 +102,9 @@ for (const name of only.length > 0 ? only : CALLS) {
   const { bad } = STOPS.includes(name) ? stopEverywhere([name]) : await stopped(0, 1, name)
   wrong.push(...bad)
   const took = Math.round(performance.now() - begun)
-  console.log(`${wrong.length === before ? "ok" : "WRONG"} ${name}, ${count.ends} ends so far, ${took} ms`)
+  console.log(
+    `${wrong.length === before ? "ok" : "WRONG"} ${name}, ${count.ends} ends so far, ${took} ms`,
+  )
 }
 console.log(JSON.stringify(count))
 if (Object.values(count).includes(0)) wrong.push("one kind never came up")
