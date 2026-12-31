@@ -573,7 +573,7 @@ pull request's merge base and head with `bun pm pack --dry-run`, the packer the 
 each package's `files` field, `.npmignore` and Bun's always-included files decide what counts as
 published. Tests, fixtures, `crates/`, `scripts/` and docs outside a package never count, and
 neither does `tools/`, except the program tools the runtime's prepare step copies into its
-published `tooling/program/` (`programToolSources` in
+published `tooling/program/` (`programToolSources` and `rustSdkSources` in
 `packages/waffle/tooling/program-tools-package.ts`). A change to one of those counts as a change to
 the runtime. A `package.json` edit that only changes `version` passes, so the Version Packages pull
 request passes. Run the check locally with `bun tools/ci-changeset-check.ts origin/main HEAD`.
