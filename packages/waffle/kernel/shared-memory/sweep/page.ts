@@ -1,8 +1,10 @@
-import { Errno, type ErrnoCode, VfsErrnoError } from "../../../vfs/errno.ts"
+import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
 import { Answer, BrokenTable, type RustCore } from "../../core.ts"
 import type { TableOwner } from "../../core/host/table-owner.ts"
+import { failureOf } from "../../core/store-errors.ts"
 import { G } from "../../tables/layout.ts"
 import { changeOrLook } from "../../events/page-waits.ts"
+import { FailedParts } from "./failed.ts"
 import { type Homes, PartKeeper } from "./keeper.ts"
 import { askDisk } from "./needs.ts"
 import { PartRows } from "../../tables/part-rows.ts"
@@ -10,8 +12,6 @@ import { drive } from "./steps.ts"
 
 /** WebKit loses some wake-ups, and a Worker may end between two steps of its own sweep. So the page also looks by itself. */
 const LOOK_MS = 250
-/** A part that could not be saved is tried again after this long. */
-const RETRY_MS = 5000
 
 interface PageSide {
   readonly kernel: Pick<TableOwner, "words" | "at">
@@ -35,7 +35,7 @@ export class PageSweep {
   private readonly homes: Homes
   private readonly failed: (error: unknown) => void
   private readonly lookMs: number
-  private readonly retryAt = new Map<number, number>()
+  private readonly failures: FailedParts
   /** Parts whose buffer the page takes back from the Workers right now. */
   private readonly leaving = new Set<number>()
   private isWatching = false
@@ -48,6 +48,7 @@ export class PageSweep {
     this.failed = failed
     this.lookMs = lookMs
     this.rows = new PartRows(kernel.words.buffer, kernel.at)
+    this.failures = new FailedParts(this.rows)
     this.keeper = new PartKeeper({
       core: () => page.ready,
       rows: this.rows,
@@ -101,7 +102,7 @@ export class PageSweep {
     for (const part of parts) if (this.rows.isLeaving(part)) this.takeBack(part)
     for (const part of parts) {
       if (this.isStopped) return
-      if ((this.retryAt.get(part) ?? 0) <= performance.now()) await this.retire(part)
+      if (this.failures.isInTurn(part)) await this.retire(part)
     }
   }
 
@@ -110,10 +111,10 @@ export class PageSweep {
       request: (id) => this.homes.request(id),
       isOver: () => this.isStopped,
     })
-    this.retryAt.delete(part)
-    if (errno === undefined || errno === Answer.DONE) return
-    this.retryAt.set(part, performance.now() + RETRY_MS)
-    this.failed(new VfsErrnoError(-errno as ErrnoCode, `could not save mapped part ${part}`))
+    if (errno === undefined || errno === Answer.DONE) return this.failures.forget(part)
+    this.failures.note(part)
+    const [code, words] = failureOf(-errno)
+    this.failed(new VfsErrnoError(code, `could not save mapped part ${part}: ${words}`))
   }
 
   /** The Worker that has let it go may have ended before it could say so. A request is answered once all before it are through. */

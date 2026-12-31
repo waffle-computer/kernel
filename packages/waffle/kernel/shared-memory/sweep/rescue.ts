@@ -22,7 +22,11 @@ export class Rescue {
   stamp = 0n
   readonly calls: MappingCalls
 
-  constructor(core: Pick<RustCore, "kernel" | "stage" | "whole">) {
+  /** `buffer`: what it saves. The next part with the same number has another one, and loses nothing. */
+  constructor(
+    core: Pick<RustCore, "kernel" | "stage" | "whole">,
+    readonly buffer: SharedArrayBuffer,
+  ) {
     const save = core.kernel.mapping_pages as SavePages
     const mapping_pages: SavePages = (caller, part, action, first, count, stamp) => {
       this.stamp = stamp

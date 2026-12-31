@@ -104,6 +104,11 @@ export class PartRows {
     return file === 0 ? NO_INODE : this.words[rowOf(file) + MemoryObject.File]!
   }
 
+  /** Whether a part of that file has this number now. One that has gone has none, and its number can be another file's by then. */
+  isOf(part: number, inode: number): boolean {
+    return inode !== NO_INODE && this.inodeOf(part) === inode
+  }
+
   private long(row: number, field: MemoryPart): bigint {
     return Atomics.load(this.longs, (row + field) / INT64_WORDS)
   }
