@@ -50,6 +50,8 @@ const LOOK_MS = 5
 const LOOK_FOR_CHANGES_MS = 250
 /** And this often in line for the lock, whether the page is hidden again. A phone may stop it a moment later. */
 const LOOK_IN_LINE_MS = 50
+/** So long mapped files may have for themselves, before programs that wait for the disk have their turn again. */
+const MAPPED_MS = 100
 /** A browser that has not said by then how much room there is does not say it at all. */
 const ROOM_MS = 5000
 const CLEARED = "the site's data was cleared"
@@ -60,6 +62,33 @@ const PAGE_LIMIT_MS = 10_000
 
 /** Sleep until `DISK_WAKE` is not `wake` any more, for `limitMs` at most. */
 export type DiskSleep = (wake: number, limitMs: number) => void
+
+/** Files that programs have mapped. The last bytes of those are in buffers that only this Worker saves. */
+export interface MappedFiles {
+  readonly hasAny: boolean
+  /** Something isn't in the files' pages yet. */
+  readonly isDirty: boolean
+  /** The same, but not what waits for its next try after a failure. */
+  readonly isDue: boolean
+  /** A save has begun and isn't through. */
+  readonly isSaving: boolean
+  readonly hasUnmapped: boolean
+  /** Another number whenever there is more to save. */
+  readonly changes: number
+  /** `undefined` when it isn't through. Then the next call goes on with it. */
+  save(want: number, limitMs: number): Promise<MappedSave | undefined>
+  /** The same without a wait, and the file does not grow for it. In the last save it takes no more places than the disk gives it. */
+  saveNow(want: number, isLast?: boolean): MappedSave | undefined
+  /** Until a save that isn't through can go on, or so long. */
+  settle(limitMs: number): Promise<void>
+  sweep(limitMs: number): Promise<void>
+}
+export interface MappedSave {
+  /** The last sync that was asked for before it began. Whoever asks later needs one more. */
+  readonly want: number
+  /** Of what could not be saved, or 0. */
+  readonly errno: number
+}
 
 /** What the loop needs of a volume's file beyond its bytes. */
 export interface OpenFile extends DiskFile {
@@ -88,6 +117,7 @@ export interface DiskJob {
   readonly owner: number
   readonly disk: SharedDisk
   readonly file: OpenFile
+  readonly mapped?: MappedFiles | undefined
   readonly sleep?: DiskSleep
   /** A stored volume can receive mapped buffers even while no file request is pending. */
   readonly receiveMessages?: boolean | undefined
@@ -121,7 +151,7 @@ export async function runDisk(job: DiskJob): Promise<never> {
     for (;;) await loop.turn()
   } catch (error) {
     // `loseDisk` puts an error of the kernel's own over that of the last save. So the mark for a save that goes on stays up instead.
-    if (!isAllKept(job)) Atomics.store(w, Head.COMMITTING, Flag.UP)
+    if (!isAllKept(job) || job.mapped?.isDirty) Atomics.store(w, Head.COMMITTING, Flag.UP)
     if (error instanceof MountOver) setFileState(w, error.state)
     loseDisk(w, at, owner)
     throw error
@@ -145,7 +175,7 @@ class DiskLoop {
   private hadFailed = false
   constructor(private readonly job: DiskJob) {
     const { w, disk } = job
-    this.calm = new Calm(w, disk)
+    this.calm = new Calm(w, disk, job.mapped)
     this.sleep = job.sleep ?? ((wake, limitMs) => sleep(w, Head.DISK_WAKE, wake, limitMs))
   }
   private rest(wake: number, limitMs: number): void {
@@ -195,7 +225,7 @@ class DiskLoop {
   private async waitStopped(wake: number): Promise<void> {
     const { w } = this.job
     // A shutdown requested after a resume needs its own save. This stopped file cannot have made it.
-    const heard = hearLetGo(w)
+    const heard = this.hear()
     if (heard !== DiskHold.HEARD) return void (await this.wokenOrLate(wake))
     await this.stayAway(heard)
   }
@@ -225,10 +255,11 @@ class DiskLoop {
 
   /** Do what is due, or sleep. */
   private async work(wake: number): Promise<void> {
-    const { w, disk } = this.job
+    const { w, disk, mapped } = this.job
     if (disk.isTight && !(await this.growFirst())) return
     if (disk.space.isMostOutdated) this.askRoom()
-    const unsaved = isDirty(w) || disk.isGathering
+    if (mapped?.hasUnmapped) await mapped.sweep(MAPPED_MS)
+    const unsaved = isDirty(w) || disk.isGathering || mapped?.isDue === true
     // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
     // needed or too many changed pages should. But on a full disk the next change can give room.
     const isGathering = unsaved && !disk.retries.waitsForNews
@@ -252,7 +283,9 @@ class DiskLoop {
     if (calmMs <= 0) return disk.flushAhead()
     const asideMs = this.asideAt() - now
     if (asideMs <= 0) return this.setAside()
-    return this.restInReach(wake, Math.min(leftMs, calmMs, asideMs))
+    // Nobody wakes this Worker for bytes that only go into a buffer.
+    const mappedMs = this.job.mapped?.hasAny ? LATEST_MS : Infinity
+    return this.restInReach(wake, Math.min(leftMs, calmMs, asideMs, mappedMs))
   }
   /** Sleeps. As long as the browser owes an answer, it does so in a way that lets this Worker hear it. */
   private async restInReach(wake: number, limitMs: number): Promise<void> {
@@ -340,14 +373,26 @@ class DiskLoop {
     const now = performance.now()
     if (!isAsked || now > trustedUntil || !disk.canSaveNow || isInDoubt(w))
       return this.rest(wake, Math.max(0, end - now))
+    const mapped = this.mappedToSave(true)
+    const saved = mapped?.saveNow(want)
     disk.save(true, true)
     this.syncedAt = this.savedAt = performance.now()
     this.tellUnsaved()
     // What did not work, or took too long, is tried again once the browser has answered. So is a save in which a doubt came.
     if (file.isLost || disk.isRefused || this.syncedAt > trustedUntil) return
     if (isInDoubt(w)) return
-    disk.answer(want)
+    const isThrough = !mapped || saved !== undefined
+    // It goes on once messages and timers had their turn, which is after `end`.
+    if (!isThrough) return this.rest(wake, Math.max(0, end - performance.now()))
+    disk.answer(saved?.want ?? want, saved?.errno)
     this.calm.reset()
+  }
+
+  /** Mapped files with something to save. What failed waits for its next try, but not when somebody asks or when the file goes. */
+  private mappedToSave(isAsked: boolean): MappedFiles | undefined {
+    const { mapped } = this.job
+    const isToSave = isAsked ? mapped?.isDirty : mapped?.isDue
+    return isToSave ? mapped : undefined
   }
 
   /** The last question about the file is so old that nobody may be told of a save before the next answer. */
@@ -388,10 +433,16 @@ class DiskLoop {
   private async commit(isLast = false): Promise<void> {
     const { w, disk, file } = this.job
     const want = Atomics.load(w, Head.SYNC_WANT)
+    const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
+    // After `want`, so whoever has asked by then has its mapped bytes in this save.
+    const mapped = this.mappedToSave(isSync || isLast)
+    // Without any, and in a last save, nothing may come before the save itself: the page can end at any moment.
+    const isWaiting = mapped !== undefined && !isLast
+    const saved = isWaiting ? await mapped.save(want, MAPPED_MS) : mapped?.saveNow(want, isLast)
+    const isThrough = !mapped || saved !== undefined
     const early = isLast || !this.isAnswerOld ? undefined : this.ask()
     // If saving throws, that is the error that counts.
     early?.catch(() => undefined)
-    const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
     disk.save(isSync, isLast)
     this.savedAt = performance.now()
     if (isSync) this.syncedAt = this.savedAt
@@ -406,7 +457,9 @@ class DiskLoop {
     const isSure =
       !disk.isRefusing || file.isLost || (!isLast && (await this.workUntil(this.ask())))
     if (file.isLost || (!isSure && disk.isRefused) || isInDoubt(w)) return
-    disk.answer(want)
+    // Not all is saved yet, so whoever waits goes on waiting for the next turn.
+    if (!isThrough) return
+    disk.answer(saved?.want ?? want, saved?.errno)
     this.calm.reset()
   }
 
@@ -428,27 +481,51 @@ class DiskLoop {
     const { w } = this.job
     return isOnceSaved(w) && Atomics.load(w, Head.FAILED) === Flag.DOWN
   }
+  /** Not all that programs have changed is on the disk. */
+  private get hasMore(): boolean {
+    return hasUnsaved(this.job) || this.job.mapped?.isDirty === true
+  }
+  /** And it makes sense to try that at once. */
+  private get canSaveMore(): boolean {
+    if (this.job.disk.isRefused) return false
+    return hasUnsaved(this.job) || this.job.mapped?.isDue === true
+  }
   /** Something was changed during the last save, and the disk took that one quickly. */
   private isWorthAnother(began: number): boolean {
     const isQuick = performance.now() - began < SAVE_AGAIN_WITHIN_MS
-    return isQuick && !this.job.disk.isRefused && hasUnsaved(this.job)
+    return isQuick && this.canSaveMore
+  }
+  /** How the page had given up the file when this Worker last heard of it. */
+  private heardAs: DiskHold = DiskHold.KEEP
+  /**
+   * A page can come back and be left again during a single save, and then this Worker never sees it in between. So only this tells
+   * one time from the next: `HEARD` is what this Worker has made of the same time, and a page that ends says that only once.
+   * Answers which request the next save covers, or nothing if the page has taken the volume back.
+   */
+  private hear(): Heard | undefined {
+    const hold = hearLetGo(this.job.w)
+    if (hold === DiskHold.KEEP) return undefined
+    if (hold !== this.heardAs) this.job.disk.leftAnew()
+    const heard = hold === DiskHold.ONCE_SAVED ? DiskHold.ONCE_SAVED : DiskHold.HEARD
+    this.heardAs = heard
+    return heard
   }
   /**
    * Save, close the file, and wait until somebody wants it back. Then go on, but only if it is as it was. The file goes also when
    * the disk did not take the last save: another tab may be the one in which somebody makes room.
    */
   private async letGo(wake: number): Promise<void> {
-    const { w, disk, file } = this.job
-    const heard = hearLetGo(w)
+    const { w, file, mapped } = this.job
+    const heard = this.hear()
     if (heard === undefined) return
     const began = performance.now()
     await this.commit(true)
     if (file.isLost) return
-    if (this.hasTime && (isInDoubt(w) || hasUnsaved(this.job))) {
+    if (this.hasTime && (isInDoubt(w) || this.hasMore)) {
       // No save counts before it is known what a doubt meant. The disk has it by now, because the page may end this Worker first.
       if (isInDoubt(w)) return void (await this.answerUnless(() => !this.hasTime, this.ask()))
-      // What was only changed during this save goes into another one at once.
-      if (!disk.isRefused) return
+      // What was only changed during this save goes into another one at once, and so do mapped bytes that found no room in this one.
+      if (this.canSaveMore) return void (await mapped?.settle(MAPPED_MS))
       // The disk may soon take what it has refused.
       this.tellUnsaved()
       await this.wokenOrLate(wake)
@@ -460,8 +537,14 @@ class DiskLoop {
     // A page that is left lets go once more for that.
     if (!isHeard(w, heard)) return
     // One that says nothing more gets one more save, and never a third one: a program may go on writing for ever, and others wait for
-    // the file.
-    if (this.isWorthAnother(began)) await this.commit(true)
+    // the file. But a save of mapped files has an end, so what has begun goes on.
+    while (this.isWorthAnother(began)) {
+      await mapped?.settle(LOOK_MS)
+      // Meanwhile the page can have come back, and even be left once more. Then the next turn begins from the start.
+      if (!isHeard(w, heard)) return
+      await this.commit(true)
+      if (file.isLost || !isHeard(w, heard) || !mapped?.isSaving) break
+    }
     if (file.isLost || !isHeard(w, heard)) return
     await this.stayAway(heard)
   }
@@ -619,6 +702,7 @@ class Calm {
   constructor(
     private readonly w: Int32Array,
     private readonly disk: SharedDisk,
+    private readonly mapped: MappedFiles | undefined,
   ) {}
 
   reset(): void {
@@ -635,7 +719,7 @@ class Calm {
       this.first = 0
       return retry
     }
-    const changes = Atomics.load(this.w, Head.CHANGES)
+    const changes = Atomics.load(this.w, Head.CHANGES) + (this.mapped?.changes ?? 0)
     if (this.first === 0 || changes !== this.changes) this.since = now
     if (this.first === 0) this.first = now
     this.changes = changes

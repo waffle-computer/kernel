@@ -6,6 +6,8 @@ import { DISK_OWNER, G, HOME, LANES, NO_BIRTH, NONE } from "../tables/layout.ts"
 import { type KernelLayout, kernelLayout, type Sizes } from "../tables/memory.ts"
 import type { PageBuffers } from "../shared-memory/delivery/page.ts"
 import { systemBuffers } from "../shared-memory/delivery/system.ts"
+import type { ToPage } from "../shared-memory/delivery/mail.ts"
+import { PageSweep } from "../shared-memory/sweep/page.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import type { CoreModules } from "../core/core.ts"
@@ -353,6 +355,8 @@ export class System {
   readonly files: PageFiles
   readonly watches: ReturnType<typeof attachHandles>
   readonly buffers: PageBuffers | undefined
+  /** Lets go what no program has mapped any more. */
+  private readonly mapped: PageSweep | undefined
   readonly remotes = new Map<number, Remote>()
   /** Settled when the disk Worker is gone, however it ended, or when the system is over. */
   private diskGone: Promise<void> | undefined
@@ -432,6 +436,10 @@ export class System {
     this.kernel = kernel
     this.core = core
     this.buffers = core && systemBuffers(this, core, this.watchEnd.signal)
+    this.mapped =
+      core &&
+      this.buffers &&
+      new PageSweep({ kernel, page: core, homes: this.buffers, failed: onError })
     const { forkTool } = options.sources
     this.forkFiles = new ForkFiles({
       tool: forkTool,
@@ -624,6 +632,7 @@ export class System {
     if (this.kernel.broken.found() || signal.aborted) return
     if (this.stopped && !undertaker.hasLock(DISK_OWNER)) return
     await undertaker.loseDisk(DISK_OWNER)
+    this.mapped?.wake()
     if (!this.stopped) this.tellFailure(failure)
   }
   /** `undefined` when it could not even begin. */
@@ -669,6 +678,7 @@ export class System {
     const marking = this.undertaker.loseDisk(DISK_OWNER)
     this.options.onLost?.(this.loss)
     await marking
+    this.mapped?.wake()
   }
 
   /** Resolves when the Worker takes programs, or was ended before. A system that was given up starts none. */
@@ -730,7 +740,7 @@ export class System {
       else if ("notLinked" in data) giveUp(new WebAssembly.LinkError(data.notLinked))
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
-      else if ("wantPart" in data || "leavingPart" in data) this.buffers?.receive(remote, data)
+      else if ("wantPart" in data || "leavingPart" in data) this.hearAboutPart(remote, data)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
       else if ("graphics" in data) this.hearAboutGraphics(remote, data)
@@ -794,6 +804,10 @@ export class System {
   private endWorker({ worker, lockName }: Remote): void {
     worker.terminate()
     this.holders.ended(lockName)
+  }
+  private hearAboutPart(remote: Remote, message: ToPage): void {
+    this.buffers?.receive(remote, message)
+    this.mapped?.wake()
   }
   private welcome(remote: Remote): void {
     remote.works = true
@@ -941,6 +955,8 @@ export class System {
     const gone = this.holders.whenGone(lockName, this.watchEnd.signal)
     const target = { worker, number, gone }
     const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
+    // Only now is nothing held by it any more, neither a buffer nor a mapping of its programs.
+    this.mapped?.wake()
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
     this.burying.delete(number)
     this.startMissing()
@@ -1304,6 +1320,7 @@ export class System {
     const { kernel, undertaker } = this
     this.stopped = undertaker.isOver = true
     this.pending.stop()
+    this.mapped?.stop()
     this.ended.abort()
     // Else `watch` finds out with its next look, and has a timer until then.
     Atomics.notify(kernel.words, G.Demand)

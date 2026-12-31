@@ -26,7 +26,7 @@ use ground::ids::{MemoryId, MemoryMapId, MemoryObjectId};
 use ground::lock::Locked;
 use ground::word::Named;
 
-pub(crate) use lifetime::drop_map;
+pub(crate) use lifetime::{drop_map, has_unsaved};
 pub(crate) use parts::unlink_part;
 
 // Rollback information lives only while CHANGING is set. A duplicate can

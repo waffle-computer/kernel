@@ -1,6 +1,7 @@
 //! `fsync`, `fdatasync` and `sync`. The disk Worker saves everything together, so each of these waits until it has saved what there was
 //! when the call began, whatever file that is in. A file that is only in memory has nothing to wait for, as on Linux.
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin, handle_of, node_at};
+use crate::mappings;
 use crate::waits::wait_on;
 use abi::layout::{DiskState, Durable, Errno, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
@@ -99,13 +100,14 @@ pub fn ask_for_save() -> i32 {
 /// What the last save could not write may be in no list any more. Then `is_committing` stays true until a save has worked. While the
 /// site's data may be gone, only the disk Worker can say it.
 #[inline(always)]
-fn is_all_saved(_: Quiet) -> bool {
+fn is_all_saved(quiet: Quiet) -> bool {
     let head = head();
     head.sync_errno().is(0)
         && head.is_committing().is(false)
         && head.is_marked().get()
         && !is_in_doubt()
         && !has_changes()
+        && !mappings::has_unsaved(quiet)
 }
 /// Whether the disk Worker still has to look if the volume's file is the site's. Nobody needs the lock to begin or to end a doubt.
 #[inline(always)]

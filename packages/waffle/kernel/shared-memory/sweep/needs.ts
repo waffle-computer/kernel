@@ -1,0 +1,133 @@
+import { AREA } from "../../core/area.ts"
+import { Answer, type PageLoader, type RustCore } from "../../core.ts"
+import { PAGE_OWNER } from "../../tables/layout.ts"
+import { ROOM_TRIES } from "../../tables/store.ts"
+import { ENOSPC } from "../../../core/control/errno.ts"
+import type { Allowance } from "./allowance.ts"
+import { type PartWait, pause, type Steps } from "./steps.ts"
+
+/** How an owner gets the page or the room that a save lacks. */
+export interface Needs<T> {
+  /** Under Busy, directly after the call that lacks it. It neither waits nor makes another call for the part. */
+  capture(caller: number, asked: number): T
+  /** After Busy. 0 when the save may try again, or a negative errno. */
+  bring(caller: number, need: T): Steps<number, PartWait>
+}
+
+interface Asking {
+  ask_disk_alone(caller: number, asked: number): bigint
+  is_brought_alone(caller: number, ticket: bigint): number
+}
+
+/** For the page and for Workers with programs: a question in the Worker's own row, which belongs to no thread. */
+export function askDisk(core: RustCore): Needs<bigint> {
+  const calls = core.kernel as unknown as Asking
+  const counts = core.worker === PAGE_OWNER ? pageCounts(core) : undefined
+  return {
+    capture(caller, asked) {
+      if (!counts) return calls.ask_disk_alone(caller, asked)
+      // Rust counts for the page by itself, across all that the page does. That count belongs to its other calls.
+      const before = counts.slice()
+      counts[0] = asked
+      try {
+        return calls.ask_disk_alone(caller, asked)
+      } finally {
+        counts.set(before)
+      }
+    },
+    *bring(caller, ticket) {
+      if (ticket < 0n) return Number(ticket)
+      for (;;) {
+        const answer = calls.is_brought_alone(caller, ticket)
+        if (answer !== 0) return Math.min(answer, Answer.DONE)
+        // Nobody is woken for that row.
+        yield { settles: pause() }
+      }
+    },
+  }
+}
+
+/** How often the page has asked, and the ticket of the save that it has asked for. */
+const pageCounts = ({ stage }: RustCore): Int32Array => areaWords(stage, AREA.ASKED_BEFORE, 2)
+
+const areaWords = (stage: Uint8Array, at: number, count: number): Int32Array =>
+  new Int32Array(stage.buffer, stage.byteOffset - AREA.STAGE + at, count)
+
+interface DiskNeed {
+  /** All that the disk had for this round is used. */
+  readonly isForPlaces: boolean
+  /** There was room for this step already, and it has not come further since. */
+  readonly isRefusedAgain: boolean
+  readonly inode: number
+  readonly first: number
+  readonly count: number
+  readonly asked: number
+}
+
+/** What a volume brings into memory for its own Worker. */
+export interface DiskLoader extends PageLoader {
+  /** It may write changed pages for that. */
+  room(pages: number): number
+  /** The same without a write: only pages leave that a flush has saved. */
+  savedRoom(pages: number): number
+  /** In the last save: so many pages may change before the disk's next one. `undefined`: none yet, but perhaps after it. */
+  placesForMapped(): number | undefined
+}
+
+/**
+ * The disk Worker brings it itself. It would wait for ever for an answer to its own question. To make room it can write changed pages,
+ * but only while it may. Else the next save of the disk has to come first. One of these is for a single pass through a part.
+ */
+export function bringFromDisk(
+  { stage }: RustCore,
+  loader: DiskLoader,
+  allowed: Allowance,
+): Needs<DiskNeed> {
+  const [of, at, many] = [AREA.NEED_OF, AREA.NEED_FIRST, AREA.NEED_COUNT].map((word) =>
+    areaWords(stage, word, 1),
+  ) as [Int32Array, Int32Array, Int32Array]
+  let hadRoom = false
+  return {
+    capture(_caller, asked) {
+      // The pass has come further since the last answer.
+      if (asked === 0) hadRoom = false
+      return {
+        isForPlaces: allowed.isUsedUp,
+        isRefusedAgain: hadRoom,
+        inode: of[0]!,
+        first: at[0]!,
+        count: many[0]!,
+        asked,
+      }
+    },
+    *bring(_caller, { isForPlaces, isRefusedAgain, inode, first, count, asked }) {
+      if (isForPlaces) return yield* morePlaces(allowed)
+      if (asked >= ROOM_TRIES) return -ENOSPC
+      const loaded = first < 0 ? -ENOSPC : loader.load(inode, first, count)
+      if (loaded !== -ENOSPC) return loaded
+      // There was room, and programs were faster, or more is missing than was said. Asked again before the disk's next save, it would
+      // only use up the tries.
+      if (isRefusedAgain && !allowed.mayWrite) yield { turn: true }
+      const errno = yield* makeRoom(loader, allowed, Math.max(1, count))
+      hadRoom = errno === Answer.DONE
+      return errno
+    },
+  }
+}
+
+function* morePlaces(allowed: Allowance): Steps<number, PartWait> {
+  while (allowed.isUsedUp) {
+    if (allowed.isFull) return -ENOSPC
+    yield { turn: true }
+  }
+  return Answer.DONE
+}
+
+function* makeRoom(loader: DiskLoader, allowed: Allowance, pages: number): Steps<number, PartWait> {
+  while (!allowed.mayWrite) {
+    if (loader.savedRoom(pages) === Answer.DONE) return Answer.DONE
+    if (allowed.isFull) return -ENOSPC
+    yield { turn: true }
+  }
+  return loader.room(pages)
+}

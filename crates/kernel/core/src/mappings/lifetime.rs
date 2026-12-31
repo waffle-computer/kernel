@@ -2,13 +2,13 @@
 //! the inode, after the bytes are safe or nobody can read them again.
 use super::{Maps, buffers, change_flags, part_of, parts, turns, unlink_part};
 use crate::calls::begin;
-use abi::layout::{Errno, MemoryObjectKind};
+use abi::layout::{Errno, MemoryObjectKind, store};
 use abi::mappings::{PartState, Retire, flags};
 use abi::{Answer, Refusal};
 use ground::edit::edit;
 use ground::free::Table;
-use ground::ids::{MemoryMapId, Owner};
-use ground::lock::Locked;
+use ground::ids::{MemoryMapId, MemoryObjectId, Owner};
+use ground::lock::{Locked, Quiet};
 use ground::word::{OrZero, Word};
 
 type Link = Word<OrZero<MemoryMapId>>;
@@ -62,6 +62,23 @@ pub(super) fn release(locked: Locked, first: MemoryMapId) -> bool {
         change_flags(locked, id, id.row().flags().load() & !flags::CHANGING);
     }
     last
+}
+
+/// Bytes of a stored file that are only in a buffer. A sync has to wait for
+/// the disk Worker, even if no file has changed for it yet.
+#[inline(never)]
+pub(crate) fn has_unsaved(_: Quiet) -> bool {
+    MemoryObjectId::first(MemoryObjectId::MOST).any(|id| {
+        let row = id.part();
+        id.row().kind().is(MemoryObjectKind::Part)
+            && row.state().is(PartState::Full)
+            && row.saved().get() != row.brings().load_long()
+            && row
+                .of_file()
+                .get()
+                .and_then(|file| file.row().file().get())
+                .is_some_and(|inode| inode.row().volume().is(store::FIRST_VOLUME))
+    })
 }
 
 const _: Retire = mapping_retire;

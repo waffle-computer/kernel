@@ -80,7 +80,7 @@ export class Volume {
   private onStep: (() => void) | undefined
   private onLook: (() => void) | undefined
   private someone: Hand | undefined
-  constructor(rows = ROWS) {
+  constructor(rows = ROWS, pages = PAGES) {
     const made: { disk: SharedDisk; core: Interrupted }[] = []
     const open = (memory: SharedArrayBuffer, at: KernelLayout): void => {
       let core: Interrupted | undefined
@@ -102,7 +102,7 @@ export class Volume {
       disk.lock.onDropped = kernel.mutex.onDropped
       made.push({ disk, core })
     }
-    const world = worldOn(open, { pages: PAGES, rows })
+    const world = worldOn(open, { pages, rows })
     this.disk = made[0]!.disk
     this.core = made[0]!.core
     this.at = world.at

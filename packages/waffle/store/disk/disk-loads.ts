@@ -28,6 +28,18 @@ export interface LoadSource {
   putDown(): void
   /** The disk takes nothing now, so nothing can leave memory by being written. */
   isStuck(): boolean
+  /** A flush has returned for all that was written. */
+  isFlushed(): boolean
+  placesForMapped(): number | undefined
+}
+
+/** For a store in the disk Worker itself, which knows when nothing may be written. */
+export interface OwnLoader extends PageLoader {
+  room(pages: number): number
+  /** The same without a write: only pages that are saved leave, and none before the flush of the last ones that were written. */
+  savedRoom(pages: number): number
+  /** So many pages mapped files may change before the next save, in the last one. `undefined`: none yet, but perhaps after it. */
+  placesForMapped(): number | undefined
 }
 
 /** Answers the programs that wait for pages or names that are only on disk. */
@@ -44,10 +56,13 @@ export class DiskLoads {
   ) {}
 
   /** The same for a store in this Worker, as the tests have it. */
-  readonly loader: PageLoader = {
+  readonly loader: OwnLoader = {
     load: (ino, first, count) => this.read(ino, first, count),
     names: (directory) => this.withRoom(LOAD_NAMES, () => this.bring(directory, LOAD_NAMES, 0)),
     room: (pages) => this.withRoom(LOAD_ROOM, () => this.bring(0, LOAD_ROOM, pages), pages),
+    savedRoom: (pages) =>
+      this.source.isFlushed() ? this.bring(0, LOAD_ROOM, pages) : -Errno.NOSPC,
+    placesForMapped: () => this.source.placesForMapped(),
   }
 
   /** Answer everybody who waits. In the middle of a commit, those for whom there is no room have to wait. */

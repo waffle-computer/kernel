@@ -4,6 +4,7 @@
  * From then on it saves for one system after the other, gives the file up and takes it back when the page says so.
  */
 import "../core-install.ts"
+import { DiskSweep } from "../shared-memory/sweep/disk.ts"
 import { DiskInbox, type ToDisk as BufferMail } from "../shared-memory/delivery/disk.ts"
 import { diskStart } from "../core/disk/parts.ts"
 import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
@@ -69,9 +70,12 @@ async function mount(setup: DiskSetup): Promise<void> {
   const mountMs = performance.now() - started
   tell(DiskNews.MOUNTED, { mountMs, lost: lostIn(w, disk) })
   const unmount = core && inbox.mount(setup.name, core)
+  // After the mount, which is how its messages reach the page.
+  const mapped = core && new DiskSweep(core, disk.loader)
   try {
     await runDisk({
       receiveMessages: Boolean(core),
+      mapped,
       w,
       at: setup.at,
       owner: STORE_OWNER,

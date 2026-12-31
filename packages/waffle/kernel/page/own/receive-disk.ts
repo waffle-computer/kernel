@@ -146,7 +146,7 @@ async function serveVolume(
       file,
       giveBack,
       take,
-      receiveMessages: Boolean(core),
+      core,
     })
   } finally {
     unmount?.()

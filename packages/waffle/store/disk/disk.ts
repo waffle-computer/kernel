@@ -15,9 +15,9 @@ import { putNs } from "../time.ts"
 import { Aside } from "./aside.ts"
 import { Answers, failForGood } from "./answers.ts"
 import { HandleLost, isMissing } from "./disk-file.ts"
-import { DiskLoads } from "./disk-loads.ts"
+import { DiskLoads, type OwnLoader } from "./disk-loads.ts"
 import { APART, isThereFrom } from "./flushes.ts"
-import { Failed, Flag } from "./head-values.ts"
+import { Failed, Flag, NO_ERROR } from "./head-values.ts"
 import type { Held } from "./held.ts"
 import { type Helpers, inTypeScript } from "./helpers.ts"
 import { type BlockChanges, type Index, isAbout } from "./index.ts"
@@ -165,6 +165,8 @@ export class SharedDisk {
       trim: () => this.index.tree.trim(NODES_KEPT),
       putDown: () => this.putDown(),
       isStuck: () => this.isRefusing || this.w[Head.FAILED] !== 0,
+      isFlushed: () => this.isAllWritten && this.w[Head.FAILED] === 0,
+      placesForMapped: () => this.placesForMapped(),
     })
     this.loads.onAnswered = () => this.onAnswered()
     this.refuse(this.makeSure())
@@ -292,6 +294,7 @@ export class SharedDisk {
     if (this.w[Head.FAILED] !== 0) return
     this.retries.begin()
     this.space.beginSave(mustFit)
+    if (!mustFit) this.waitsSince = Infinity
     this.guarded(() => this.saveAll(isSync))
     // The device has no room where the file had nothing yet. Perhaps there is enough where something was.
     if (this.space.hasLearned) this.guarded(() => this.saveAll(isSync))
@@ -728,6 +731,38 @@ export class SharedDisk {
     Atomics.store(w, Head.DISK_AVAILABLE, Math.max(0, Math.min(free, unused - kept)))
   }
 
+  /** The number of commits when mapped files began to wait for the other changes, or Infinity. */
+  private waitsSince = Infinity
+  /** The page is left once more. What was changed since the last time has to be saved first, as if there had been no last time. */
+  leftAnew(): void {
+    this.waitsSince = Infinity
+  }
+  /**
+   * In the last save: so many pages mapped files may change before the disk's next one. They come past the refusal that programs get by
+   * then, so only what is free now counts, without what all the rest takes. `undefined` while other changes have to be saved first: a
+   * commit goes through as a whole or not at all, so what the disk refuses after that are mapped bytes. A program that goes on writing
+   * would hold them up for ever, so they wait for one commit and not for the changes that come during it.
+   */
+  private placesForMapped(): number | undefined {
+    if (this.w[Head.FAILED] !== 0) return 0
+    if (!this.isProven) return undefined
+    if (this.hasChanges && this.commits <= this.waitsSince) return this.placesAfterCommit()
+    this.waitsSince = Infinity
+    this.guarded(() => this.flushForRoom(() => this.placesNow > 0 || !this.isWaitingForRoom))
+    if (this.w[Head.FAILED] !== 0) return 0
+    return this.isProven ? this.placesNow : undefined
+  }
+  /** What was refused before the last save gets its try there first. */
+  private placesAfterCommit(): number | undefined {
+    this.waitsSince = this.commits
+    return this.isRefused && !this.space.mayGrow ? 0 : undefined
+  }
+  private get placesNow(): number {
+    if (this.space.isShortOfSegments) return 0
+    const waiting = this.w[Head.DIRTY_PAGE_COUNT]!
+    return Math.max(0, this.space.free - waiting - this.trees.size - 1)
+  }
+
   private refuse(errno: number): void {
     // What the commit that is being written gives up only comes to `held` with its flush.
     const canHelp = this.isWaitingForRoom || this.freed.length > 0 || this.sweep.isBusy
@@ -875,9 +910,12 @@ export class SharedDisk {
     return true
   }
 
-  /** Tell every sync up to number `want` how the last save went. Before it says that a write was refused, the browser was asked. */
-  answer(want: number): number {
-    const result = this.answers.tell(want, this.isAllWritten)
+  /**
+   * Tell every sync up to number `want` how the last save went. Before it says that a write was refused, the browser was asked.
+   * `unsaved` is why something never came as far as this save, or 0.
+   */
+  answer(want: number, unsaved: number = NO_ERROR): number {
+    const result = this.answers.tell(want, this.isAllWritten, unsaved)
     this.onAnswered()
     return result
   }
@@ -931,7 +969,7 @@ export class SharedDisk {
   }
 
   /** The same for a store in this Worker, as the tests have it. */
-  get loader(): PageLoader {
+  get loader(): OwnLoader {
     return this.loads.loader
   }
   /** Answer the programs that wait for pages or names. In the middle of a commit, those for whom there is no room have to wait. */
