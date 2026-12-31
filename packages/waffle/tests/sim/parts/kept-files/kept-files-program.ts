@@ -1,6 +1,7 @@
 /** The two threads of one process and the process at the other ends of the pipes, each in a Worker of its own. */
+import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
 import { BLOCK_BYTES, P, THREAD_OVER } from "../../../../kernel/tables/layout.ts"
-import { type Kernel, KernelRows as K } from "../../../kernel/core.ts"
+import { KernelRows as K } from "../../../kernel/core.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Context, Subject } from "../../threads.ts"
@@ -68,7 +69,7 @@ function makeCalls(context: Context<KeptPlan>, calls: KeptCalls): void {
     count += answer
   }
 }
-function moveAway({ plan, note }: Context<KeptPlan>, kernel: Kernel): void {
+function moveAway({ plan, note }: Context<KeptPlan>, kernel: WorkerKernel): void {
   const host = hostOf(kernel)
   const [fd, other] = [nearEnd(plan, Place.FIRST), nearEnd(plan, Place.SECOND)]
   for (const { to, afterMs } of plan.moves) {

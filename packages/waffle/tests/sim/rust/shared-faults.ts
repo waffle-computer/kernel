@@ -17,11 +17,11 @@ export const silentRecovery = fault(
   "undone-and-nobody-told",
   LockProperty.WOKEN,
   join(import.meta.dir, "../lock/turns/page-in-rust.ts"),
-  "    useRustInPage(this.kernel, wasm)\n",
+  "    this.kernel = pageInRust(memories[0]!, AT, wasm)\n",
   `    const { core } = wasm.codes
     let recovering = false
     const sim = { ...core.sim, notify: (...args) => recovering ? 0 : core.sim.notify(...args) }
-    useRustInPage(this.kernel, { ...wasm, codes: { ...wasm.codes, core: { ...core, sim } } })
+    this.kernel = pageInRust(memories[0]!, AT, { ...wasm, codes: { ...wasm.codes, core: { ...core, sim } } })
     const recover = this.recover.bind(this)
     this.recover = async (who) => {
       recovering = true

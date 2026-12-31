@@ -2,13 +2,13 @@
  * The calls of a program on the kernel's core in Rust. No program runs here, so these do what the part beside one does, in
  * `crates/kernel/bridge`: they put its bytes on the stage or take them from there, wait, and make a step again until it is over.
  */
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
 import { PROGRAM } from "../../../kernel/core/area.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer, Claimed, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import { type Ctl, EVENT_BYTES as EPOLL_EVENT_BYTES } from "../../../kernel/tables/events.ts"
-import type { Kernel } from "../../kernel/core.ts"
 import type { LockKind, LockMode } from "../../../kernel/tables/file-locks.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
 import { PIPE_BUF } from "../../../kernel/tables/layout.ts"
@@ -108,7 +108,7 @@ export class ProgramInRust {
   /** A step of the write has waited, so the next one goes on with the same call. */
   private hasWaited = false
   constructor(
-    private readonly kernel: Kernel,
+    private readonly kernel: WorkerKernel,
     private readonly slot: number,
     /** Somebody has called the thread. It may be told to leave, and then this throws. */
     private readonly woken: () => void = () => {},

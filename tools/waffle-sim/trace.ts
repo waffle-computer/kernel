@@ -106,6 +106,36 @@ export class TraceWriter {
   }
 }
 
+/**
+ * Enough lines around the first difference to find its cause without another run. Those after it may never come
+ * again, and dozens in a row can be of threads that only look at the time.
+ */
+const [LINES_BEFORE, LINES_AFTER] = [40, 100] as const
+
+export interface TracedRun {
+  readonly hash: string
+  readonly lines: readonly string[]
+}
+
+/** Where two runs of the same seed part, what led to it and what came of it, for a person to read. */
+export function describeDifference(here: TracedRun, elsewhere: TracedRun): string {
+  const longer = here.lines.length > elsewhere.lines.length ? here : elsewhere
+  const at = longer.lines.findIndex((_, line) => here.lines[line] !== elsewhere.lines[line])
+  if (at < 0) return `The traces are the same, with the hashes ${here.hash} and ${elsewhere.hash}`
+  const end = at + 1 + LINES_AFTER
+  return [`line ${at + 1} is the first that differs`, "the same in both, before it:"]
+    .concat(
+      here.lines.slice(Math.max(0, at - LINES_BEFORE), at),
+      `here, hash ${here.hash}, ${here.lines.length} lines:`,
+      here.lines.slice(at, end),
+      `how it ended here: ${here.lines.at(-1)}`,
+      `elsewhere, hash ${elsewhere.hash}, ${elsewhere.lines.length} lines:`,
+      elsewhere.lines.slice(at, end),
+      `how it ended elsewhere: ${elsewhere.lines.at(-1)}`,
+    )
+    .join("\n")
+}
+
 /** A trace read back from its file. */
 export interface RecordedTrace {
   readonly subject: TraceSubject

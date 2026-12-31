@@ -145,6 +145,33 @@ const lateOnReusedBlock = (turn: number, ms: number, path: string): KnownFault =
   points: pointsOf(WITH_POWER_CUT_OR_HIDDEN, `block-that-is-gone-is-used-again/${turn}`),
 })
 
+/**
+ * WebKit's network process restarts while a new volume asks for its first room. The next writes that need more room answer ENOSPC until
+ * the disk Worker asks again, although the disk has room.
+ */
+const fullThoughThereIsRoom = (write: string, events: Steps): KnownFault => ({
+  property: DiskCheck.REPLIES,
+  isIt: (detail, cause) =>
+    cause === "a call failed that no fault of the disk can reach" &&
+    detail === `write ${write}: errno 51`,
+  points: pointsOf(events, "restart-sounds-like-a-full-disk/0"),
+})
+const inEachRestart = (step: string): Steps =>
+  Object.fromEntries(
+    [
+      "moved-fault-0",
+      "broken",
+      "broken-power",
+      "full",
+      "full-long",
+      "torn-in-mark",
+      "torn-after-mark",
+      "torn-twice",
+      "torn-power",
+      "torn-hide",
+    ].map((event) => [event, step]),
+  )
+
 const FAULTS: readonly KnownFault[] = [
   lateOnReusedBlock(1, 0, "/a"),
   lateOnReusedBlock(3, 1016, "/c"),
@@ -157,6 +184,10 @@ const FAULTS: readonly KnownFault[] = [
         "Error: somebody else has written to this volume, or a root record is there in part",
     points: pointsOf(FOURTH_READ_FAILS, "old-piece-of-a-root-record/1"),
   },
+  fullThoughThereIsRoom("/a, 65536 bytes at 1310720", { "moved-fault-0": "13" }),
+  fullThoughThereIsRoom("/a, 65536 bytes at 2293760", { "moved-fault-0": "14" }),
+  fullThoughThereIsRoom("/b, 65536 bytes at 655360", inEachRestart("15")),
+  fullThoughThereIsRoom("/b, 65536 bytes at 1638400", inEachRestart("16")),
   numberComesBack(
     "/z",
     pointsOf(FIFTH_READ_FAILS, "wipe-is-lost/1", "wipe-is-not-flushed/1"),
@@ -254,6 +285,24 @@ const FAULTS: readonly KnownFault[] = [
 const KNOWN: ReadonlyMap<string, KnownFault> = new Map(
   FAULTS.flatMap((fault) => fault.points.map((point) => [point, fault] as const)),
 )
+/** The known points of each turn, as `EVENT/STEP`. */
+const BY_TURN = Map.groupBy(KNOWN.keys(), (point) => point.split("/", 2).join("/"))
+export const turnsWithKnown: readonly string[] = Array.from(BY_TURN.keys())
+type IsChosen = (event: string) => boolean
+export const knownIn = (turn: string, isChosen: IsChosen = () => true): readonly string[] =>
+  (BY_TURN.get(turn) ?? [])
+    .map((point) => point.slice(turn.length + 1))
+    .filter((point) => isChosen(point.split("/")[0]!))
+/** The turns of these cases that have known points at the chosen events, and are not among `turns`. */
+export const goneTurns = (
+  names: readonly string[],
+  turns: ReadonlySet<string>,
+  isChosen: IsChosen,
+): readonly string[] =>
+  turnsWithKnown.filter(
+    (turn) =>
+      names.includes(turn.split("/")[0]!) && !turns.has(turn) && knownIn(turn, isChosen).length > 0,
+  )
 export const knownAt = (point: string): KnownFault | undefined => KNOWN.get(point)
 export const isKnown = (fault: KnownFault, { violation }: RunReport): boolean =>
   violation?.property === fault.property && fault.isIt(violation.detail, violation.cause)

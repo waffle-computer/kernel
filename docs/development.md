@@ -303,8 +303,11 @@ The scheduler lets one access happen after the other, in the order of the progra
 engines and processors that move plain reads and writes, and nothing about bugs in an engine.
 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
-`a[i] += 1` or a default. Some forms can't be rewritten, such as `a[i] ||= 1` and `const { 5: x } = a`, and
-are refused when the program is built. `fill`, `slice` and `set` copy in two steps, so others may find them
+`a?.b[i]`, `a[i] += 1` or a default. Without an `a`, `a?.b[i]` reads neither the field nor `i`, as in the language.
+Some forms can't be rewritten, such as `a[i] ||= 1`, `a?.b.c[i]` and `const { 5: x } = a`, and are refused when
+the program is built. A `DataView` on shared memory offers only `getUint32` of a whole word, at an address
+that is a multiple of four and with `true` for little-endian. That is one step, like a read of an `Int32Array`. Its other
+reads and all its writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
 half done. Nobody ends between the two, and nobody's code is cut off there, as in a browser. `copyWithin`,
 and `set` from shared memory to shared memory, first read in two steps and then write in two. Other functions
 that go through a whole array, such as `indexOf` and `Object.values`, are refused when they run. Other ways
@@ -322,9 +325,10 @@ Each of these suites is there once more, with the same rules: `lock-lives-in-rus
 `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `fifo-in-rust`, `epoll-in-rust`, `file-locks-in-rust`,
 `families-in-rust`, `kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too.
 The Workers and the page make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md).
-In `lock-turns-in-rust` the writers and waiters change the pair of words in Rust. The page runs in
-TypeScript. The lists of orders are there too,
-with `-in-rust` behind their names. All of them need the compiler from `rust-toolchain.toml`, so they run
+In `lock-turns-in-rust` the writers, the waiters and the page all change the pair of words in Rust. The page has
+the host that ships, `RustPageOwner`, and also tells a Worker to stop, takes the lock from one that has ended
+and buries it with calls of that core. TypeScript only waits for the lock and asks again. The lists of orders are
+there too, with `-in-rust` behind their names. All of them need the compiler from `rust-toolchain.toml`, so they run
 by name only:
 
 ```sh
@@ -369,10 +373,13 @@ and makes the copy in two halves, so that others may find it half done. One buil
 that `tests/sim/rust/planted.ts` plants in the Rust module. A run with a fault selects it at startup.
 The faults in `rust/typescript-faults.ts` change the suite programs instead.
 
-A Worker with the core in Rust makes all of its calls there. One that Rust leaves has nobody else to make it,
-so here that fails the run. A Worker that was told to stop is the exception. Its program may be gone with all
-its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists the calls for which
-the same number means something else.
+A page or Worker with the core in Rust has no other core that could make a call. When an answer is missing, the
+Worker's host in `kernel/core/host` and the page's in `kernel/core/page-in-rust.ts` throw, and a call to the
+page's files can also end with an error number. The module still has two answers for a call that it
+doesn't make by itself, `NOT_HERE` and `FROM_PAGE`, and here each of them fails the run, also where a host would
+go on. A Worker that was told to stop is the exception. Its program
+may be gone with all its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists
+the calls for which the same number means something else.
 
 On a page or Worker using Rust, including a waiter in `lock-turns-in-rust`, the guard lets TypeScript
 take the mutex only while `awaitLock` waits for it. A nonblocking attempt, a takeover or a read under the
@@ -444,7 +451,7 @@ of the page and that of the disk Worker have the same guard as in the thread sui
 
 The volume does not show all that this core has to do, so `rust/call-watch.ts` looks at each call too:
 
-- The core makes the call by itself. A call that it leaves to TypeScript fails the run, and so does an error in
+- The core makes the call by itself. A call that it does not make fails the run, and so does an error in
   the module, also when the disk Worker takes it for one of its file and goes on. It may leave a write of more
   than 8 KiB, which then becomes a short one, but only when few pages are free or the disk is full. And it never
   answers `EAGAIN`, but asks for what the call needs.
@@ -467,12 +474,29 @@ What these suites do not see:
 `bun run sim:long` is for a new version of the volume, of its lock, of the kernel's lock or of a part of the
 kernel that has a suite. It runs many more seeds than `test:sim`, all lists of orders, pairs of torn root
 records, and the fixed cases of the disk again with one more crash or failure at each of the first 100
-steps. `--list` prints the parts. That is about ten hours of work for one process. It stops at the first
-failure and prints the seed or the case, and the command that repeats it.
+steps. `--list` prints the parts. It stops at the first failure and prints the seed or the case, and the
+command that repeats it.
+
+The pairs of torn root records, the refused writes and that last list of about 950,000 points run on either core.
+`tests/sim/disk/sweep-list.ts` and `disk/torn-pair-list.ts` are the lists, and `sweep.ts` and `torn-pairs.ts` in `disk/`
+and `rust/` run them with one core each. With the core in Rust the parts have `in-rust` behind their names, and
+`--only in-rust` takes them too. In Rust the points take 40 to 100 hours of processor time, depending on the
+computer, and the other two lists about two and a half. Some points fail for faults of the store that are known.
+`disk/known-points.ts` lists each with the exact way it fails. It is a failure too when such a point passes, fails in
+another way, or isn't there any more because its turn has fewer steps. The runs that only count the steps have to pass as well.
+
+To go on past a failure, run the program itself with `--all`:
+
+```sh
+BUN_JSC_useWasmFastMemory=0 bun packages/waffle/tests/sim/rust/sweep.ts --all --part 0/4
+```
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated
 run gets the same. `--seed` chooses another number, `--only` runs some of the parts, and `--seconds 60`
-shows each for a minute.
+gives each a minute. A list with a known length that the clock stops says `cut off after N of M`. A search
+of orders doesn't know its length and says `N orders, and not all of them`. The last line of the run
+says `complete` or `cut off`, with the number of parts that went through all they have. Being cut off is a success
+only with `--seconds`. Without it, a list that ends early has failed.
 
 ### Plant a fault
 
