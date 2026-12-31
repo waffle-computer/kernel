@@ -298,7 +298,7 @@ const IN_FREE_ROW: ReadonlySet<number> = new Set([GroupRow.UsedFor, GroupRow.Tim
 /** For each of the parts that `save` keeps, in the same order. */
 const MAY_DIFFER: readonly (undefined | ((part: Int32Array, at: number) => boolean))[] = [
   (_, at) => IN_HEAD.has(at),
-  undefined,
+  (rows, at) => at % M.WORDS === M.Turn && rows[at - M.Turn + M.State] === MemoryState.None,
   (rows, at) => {
     const field = at % P.WORDS
     if (field === P.Wake) return true
