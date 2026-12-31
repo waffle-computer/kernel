@@ -6,7 +6,7 @@ import { endProcess } from "../../processes.ts"
 import { makeWorld } from "../../world.ts"
 import type { Findings } from "../findings.ts"
 import { keptBy, Owner } from "../kept-file.ts"
-import { close } from "../programs.ts"
+import { Errno } from "../../../../kernel/tables/layout.ts"
 import { thread } from "../relatives.ts"
 import { stopsAfter } from "./abandoned.ts"
 import { Host, Lost, PART, PIECE, Progress } from "./host.ts"
@@ -152,11 +152,11 @@ export function pageCutsAtOnce(f: Findings): void {
   f.equal("pages that files can have", s.left, left + FREED)
   s.finish()
 }
-/** `open` with `O_TRUNC` over two mapped parts leaves the cut to a resize, which begins as if the first edit had been made. */
-export function pageGoesOnAfterOpen(f: Findings): void {
-  for (const isGivenUp of [false, true]) pageOpensAndCuts(f, isGivenUp)
+/** `open` with `O_TRUNC` never leaves a cut to the page, which would make the whole call again. It cuts such a file with a resize. */
+export function pageCutsBesideOpen(f: Findings): void {
+  for (const isGivenUp of [false, true]) pageRefusedThenCuts(f, isGivenUp)
 }
-function pageOpensAndCuts(f: Findings, isGivenUp: boolean): void {
+function pageRefusedThenCuts(f: Findings, isGivenUp: boolean): void {
   const s = longOne(f)
   const page = s.mapped.onPage()
   const watcher = new Watcher(s)
@@ -167,15 +167,19 @@ function pageOpensAndCuts(f: Findings, isGivenUp: boolean): void {
     if (isGivenUp && heard.length === 2) throw new Lost()
   }
   const what = `O_TRUNC${isGivenUp ? ", given up" : ""}`
+  f.equal(`${what}: open`, page.empty(PATH).opened, -Errno.FBIG)
+  f.equal(`${what}: length after that`, s.size, MANY * PAGE)
+  f.equal(`${what}: pages after that`, s.left, left)
+  watcher.hears(`${what}: told of the open`, 0)
   try {
-    page.empty(PATH)
+    f.equal(what, page.resize(s.fd, 0), 0)
   } catch (error) {
     if (!(error instanceof Lost)) throw error
     page.heard = undefined
     watcher.hears(`${what}: told before`, 0)
-    f.equal(`${what}: abandon`, page.abandon(page.opened), 0)
+    f.equal(`${what}: abandon`, page.abandon(s.fd), 0)
     watcher.hears(`${what}: told by abandon`, 1)
-    f.equal(`${what}, anew`, page.resize(page.opened, 0), 0)
+    f.equal(`${what}, anew`, page.resize(s.fd, 0), 0)
   }
   const all = [Shorter, Shorter, Shorter, Published, Published, Published, Done]
   f.equal(`${what}: answers`, heard.join(), (isGivenUp ? all.slice(0, 2) : all).join())
@@ -183,7 +187,6 @@ function pageOpensAndCuts(f: Findings, isGivenUp: boolean): void {
   watcher.hears(`${what}: told of the end`, 1)
   f.equal("let go", page.calls.let_go(page.caller), 0)
   f.equal(`${what}: pages that files can have`, s.left, left + MANY + 1)
-  f.equal("close", close(s.h, page.opened), 0)
   f.equal(`${what}: grow`, s.resize(BOTH), 0)
   s.shows(`${what}: the old bytes`, 0, BOTH, 0)
   s.finish()

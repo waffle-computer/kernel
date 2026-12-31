@@ -63,7 +63,7 @@ import {
   givesUpShorter,
   mapsBetweenCuts,
   pageCutsAtOnce,
-  pageGoesOnAfterOpen,
+  pageCutsBesideOpen,
   saysShorter,
 } from "./mapping-resize/shorter.ts"
 import {
@@ -504,7 +504,7 @@ const cases: Cases = {
   "who watches a file hears of a long shrink that is given up, and it begins anew": givesUpShorter,
   "a program maps a file in the middle of a long cut": mapsBetweenCuts,
   "the page cuts a long file that nobody has mapped without a step that others see": pageCutsAtOnce,
-  "the page goes on with the cut of an open that has begun it": pageGoesOnAfterOpen,
+  "the page cuts what it could not open with O_TRUNC": pageCutsBesideOpen,
   "a shrink whose length is there needs nobody to hold its file": endsWithoutFile,
   "a handler in the middle of a long cut stops a resize of its own": besideCut,
   "a resize works after a handler has jumped out of a long cut": afterJump,

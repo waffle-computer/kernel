@@ -116,8 +116,6 @@ export class Host {
   /** The disk brings what was asked for. */
   serve: (() => void) | undefined
   steps = 0
-  /** What the last `open` that had more to cut has opened, also when that went no further. */
-  opened = -1
   /** What the last step of a resize has left. */
   private state = new Uint8Array(STATE_BYTES)
 
@@ -197,7 +195,6 @@ export class Host {
     const asks = this.tag === Need.Resize
     if (answer < OpenHas.TOO_LONG) return { opened: answer, asks }
     const opened = answer - OpenHas.TOO_LONG
-    this.opened = opened
     assert.equal(this.resize(opened, 0, Step.MORE | Step.LATER), 0)
     assert.equal(this.calls.let_go(this.caller), 0)
     return { opened, asks }
