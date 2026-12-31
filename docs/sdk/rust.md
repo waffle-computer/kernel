@@ -1,7 +1,8 @@
 # Build a Rust command with Waffle's standard library
 
-Use the SDK in the kernel checkout for Rust programs that need Unix process,
-filesystem or socket calls. A stock `wasm32-wasip1` build can run as an
+Use this SDK for Rust programs that need Unix process, filesystem or socket
+calls. Install it from the `@waffle-os/runtime` package or from a kernel
+checkout. A stock `wasm32-wasip1` build can run as an
 [ordinary Preview 1 program](../guides/run-a-wasi-program.md). It uses
 Rust's WASI standard library and selects different conditional code.
 
@@ -20,11 +21,63 @@ schema. Both specifications set `target_os = "waffle"` and include the
 These are generated target files. Installing a stock target with `rustup`
 alone leaves out the Waffle libraries and linker settings.
 
-## Install from the kernel checkout
+## Install the SDK
 
 On Linux, install Bun, rustup, Git, Node, Python 3, GNU coreutils and
 util-linux for `flock`. Set `WASI_SDK_PATH` to WASI SDK 35.0 or put its
 `bin` directory on `PATH`. Keep Cargo's bin directory on `PATH` too.
+
+### From the runtime package
+
+The SDK is part of `@waffle-os/runtime`, so the version in your lockfile
+selects it. Adding the package builds nothing. Install the SDK with a call
+from a script in your project.
+
+```ts
+import { installRustSdk } from "@waffle-os/runtime/tooling"
+
+const { root } = await installRustSdk({ directory: ".cache/rust-sdk" })
+console.log(root)
+```
+
+Save it as `rust-sdk.ts` and put the SDK's `bin` directory on `PATH`.
+
+```sh
+sdk=$(bun rust-sdk.ts)
+export PATH="$sdk/bin:$PATH"
+```
+
+`installRustSdk` works in Bun and Node and returns three values.
+
+| Value      | Meaning                                             |
+| ---------- | --------------------------------------------------- |
+| `root`     | The installed SDK, laid out like a kernel checkout. |
+| `bin`      | The directory with `cargo-waffle`.                  |
+| `revision` | The SHA-256 of the packaged SDK.                    |
+
+The first call unpacks the SDK, compiles `cargo-waffle` and installs the
+pinned nightly with rust-src and Clippy if rustup doesn't have it. Pass
+`offline: true` to fail instead of downloading the compiler. Pass `signal`
+to stop an installation. The call then removes its unfinished files and
+throws the signal's reason. Messages go to standard error.
+
+Later calls compare the installed files with the package and return the
+same directory. A call fails if a packaged file is changed or missing, or if
+`tools`, `packages` or `node_modules` below `root` has a file the package
+doesn't. The error names the directory to remove. Other files in `root`,
+`.build` and `bin` aren't compared. A runtime version with another SDK
+gets its own directory, so nothing it stages mixes with the old one. Remove
+the old directory when no build uses it.
+
+The SDK keeps its Rust library, C sysroots and patched crates in `.build`
+below `root`. Choose a `directory` outside `node_modules`. The installer
+never writes to the runtime package.
+
+The installed `cargo-waffle` uses only the SDK it was installed with and
+ignores `WAFFLE_SDK_ROOT`. If files of that SDK are missing, it fails. To
+work on a checkout's SDK, use the command installed from that checkout.
+
+### From a kernel checkout
 
 Run these commands at the root of a kernel checkout you plan to keep.
 
@@ -180,7 +233,8 @@ source notes list each change.
 | `backtrace` 0.3.76                 | [its empty backend, without frames](../bun-patches.md#empty-backtraces)     |
 | `mio` 1.2.4                        | [`epoll` and an `eventfd` waker](../bun-patches.md#mio-on-epoll)            |
 
-Set `sdk` to the absolute path to the kernel checkout. From the root of
+Set `sdk` to the `root` that `installRustSdk` returned, or to the absolute
+path of the kernel checkout. From the root of
 your Cargo workspace, stage the patches and update the affected entries in
 `Cargo.lock`. This example assumes the project uses all nine versions.
 Keep only the versions in your lockfile.
@@ -199,7 +253,7 @@ Check the selected packages in `Cargo.lock` for the same `+waffle.` revision
 and commit the lockfile. Cargo may list other versions under `[[patch.unused]]`.
 If a required patch appears there, check the package specification and
 version constraint before building. Pass the same `--config` to host and guest Cargo
-commands. Each checkout stages its own sources without editing the registry
+commands. Each installation stages its own sources without editing the registry
 cache. Once the inputs are cached, use `ports.ts --offline` and build with
 `--frozen`.
 
@@ -255,9 +309,9 @@ executable output.
 
 ## Troubleshooting
 
-- If the Rust compiler or sources are missing, rerun `bun tools/rust-sdk/install-nightly.ts` from the checkout. The SDK uses its pinned compiler even in a project with a toolchain file.
+- If the Rust compiler or sources are missing, run `bun "$sdk/tools/rust-sdk/install-nightly.ts"`. The SDK uses its pinned compiler even in a project with a toolchain file.
 - For a C SDK mismatch, check `VERSION` under `WASI_SDK_PATH`. To use local Waffle C builds, set `WAFFLE_DEV_SYSROOT` to the directory containing the two C target directories.
-- For a cold offline build, run the same build online once. Keep the checkout cache on a local filesystem that supports file locks and atomic rename.
+- For a cold offline build, run the same build online once. Keep the SDK on a local filesystem that supports file locks and atomic rename.
 - Remove guest linker, CC, CXX, AR, RANLIB, CFLAGS, CXXFLAGS, CXXSTDLIB and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
@@ -272,7 +326,8 @@ bun run prepare:package
 bun run test:rust-sdk
 ```
 
-The suite builds
+The [package test](../../tools/rust-sdk/package.test.ts) installs the SDK from
+a packed runtime and compares it with the checkout. The suite builds
 [external projects](../../tools/rust-sdk/external.test.ts) and runs Unix,
 process and pthread commands in Waffle. The runner prepares threaded commands
 before starting them. The raw threaded command declares a 32 MiB maximum.

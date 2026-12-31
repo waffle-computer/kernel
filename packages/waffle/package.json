@@ -201,6 +201,7 @@
     "build": "bun build.ts",
     "prepare": "bun prepare.ts",
     "test": "bun scripts/test-unit.ts",
+    "test:kernel": "bun tests/kernel/run.ts",
     "test:ci": "bun test ./tooling/ci-paths.test.ts",
     "test:cmake": "bun tooling/libc/test-cmake.ts",
     "test:browser": "bun scripts/test-browser.ts",
