@@ -85,7 +85,7 @@ export async function restAsPage(context: Context<RestPlan>): Promise<void> {
   if (plan.wantsAfterMs !== undefined) setTimeout(() => takeBack(files.w), plan.wantsAfterMs)
   if (plan.leavesAfterMs !== undefined) setTimeout(leave, plan.leavesAfterMs)
   // The start is over, so whatever they change counts.
-  for (const writer of plan.writers.keys()) post(actorOf(writer), undefined)
+  for (const writer of plan.writers.keys()) post(actorOf(writer), null)
   await delay(LONG_MS)
   await Promise.all(mortals.filter(({ actor }) => isGone(actor)).map(({ done }) => done))
   note(N.OVER, Number(!ofTab.isEmpty))
