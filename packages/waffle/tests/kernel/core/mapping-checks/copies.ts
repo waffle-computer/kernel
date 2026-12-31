@@ -10,12 +10,12 @@ import { giveBack } from "./turns.ts"
 const SEEN = 1n
 
 /** The copy has all that the home has, and its own notes up to this turn. */
-function catchUp(m: Mapped, { calls, caller }: By): void {
+function catchUp(m: Mapped, { calls, caller }: By, company = 0): void {
   const map = m.inMemory(M.Maps)
   const turn = m.inMemory(M.Turn)
   assert.equal(calls.call("mapping_exchange", caller, map, SEEN, turn, true), 0)
   assert.equal(m.ofMap(map, MemoryMap.Seen), Number(SEEN))
-  assert.equal(m.ofMap(map, MemoryMap.Brought), turn)
+  assert.equal(m.ofMap(map, MemoryMap.Brought), turn - company)
 }
 const split = (m: Mapped, { calls, caller }: By, mover = m.child): number =>
   calls.call("mapping_split", caller, mover)
@@ -65,6 +65,20 @@ export const copies: Readonly<Record<string, Check>> = {
     call: catchUp,
     again: (m, by) => {
       catchUp(m, by)
+      giveBack(m, by)
+    },
+  },
+  // Another thread may have looked at the notes just before, so the copy has them only up to the turn before.
+  "say what a copy has that another thread uses too": {
+    prepare: (h) => {
+      const m = new Mapped(h).filled().written().held().accompanied()
+      m.putInMap(m.inMemory(M.Maps), MemoryMap.Brought, m.inMemory(M.Turn) - 2)
+      return m
+    },
+    between: Between.NOTHING,
+    call: (m, by) => catchUp(m, by, 1),
+    again: (m, by) => {
+      catchUp(m, by, 1)
       giveBack(m, by)
     },
   },

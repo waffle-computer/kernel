@@ -6,7 +6,7 @@ import { Errno, M, PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
 import { FREE } from "../mapping-fixture.ts"
 import { Between, type Check, eitherWay } from "./harness.ts"
 import { ALREADY, type By, HOLDER, Mapped } from "./scene.ts"
-import { AS_BEFORE } from "./states.ts"
+import { AS_BEFORE, type State } from "./states.ts"
 
 const NOTES = 77 * 65536
 const PAGE_HOLDS = PAGE_OWNER + 1
@@ -27,41 +27,82 @@ export function release(m: Mapped, by: By): void {
 export function giveBack(m: Mapped, by: By): void {
   assert.equal(busy(m, by, Busy.Release), 0)
 }
-function leaveTurn(m: Mapped, { calls, caller }: By, entered: number): void {
-  eitherWay(calls.call("mapping_turn", caller, Turn.Out, entered), ALREADY.LEFT)
-  assert.equal(m.inMemory(M.In) + m.inMemory(M.InNext), 0)
+/** The row of the thread says where it is, so the call needs no number. */
+function leaveTurn(m: Mapped, { calls, caller }: By, others = 0): void {
+  eitherWay(calls.call("mapping_turn", caller, Turn.Out, 0), ALREADY.LEFT)
+  assert.equal(m.inMemory(M.In) + m.inMemory(M.InNext), others)
+}
+/** Out, a sample, and in again. The thread is in the turn that it hears, and the sample says since when nobody is behind. */
+function renews(m: Mapped, by: By, behind = 0): void {
+  const before = m.inMemory(M.Turn)
+  assert.equal(by.calls.call("mapping_turn", by.caller, Turn.Renew, 0), 0)
+  const entered = m.inMemory(M.Turn)
+  assert.deepEqual(by.calls.turns(), { entered, since: entered - behind })
+  // With somebody in the older turn a second call can't begin another one.
+  if (behind === 0) assert.equal(entered, before + 1)
+}
+/** What a stop can find of it: out of the old turn, with the next one begun, and in that. */
+const renewed = (m: Mapped, wasIn: boolean): readonly State[] => {
+  const turn = m.inMemory(M.Turn)
+  const next = turn + 1
+  const begun = [m.wordInMemory(M.Turn), next] as const
+  const out = wasIn ? m.inTurn(turn, false) : []
+  const states = [
+    { name: "with the next turn begun", words: [begun, ...out] },
+    { name: "in the next turn", words: [begun, ...out.slice(0, 1), ...m.inTurn(next, true)] },
+  ]
+  return wasIn ? [{ name: "out of the old turn", words: out }, ...states] : states
 }
 
 export const turns: Readonly<Record<string, Check>> = {
   "enter a turn": {
     prepare: (h) => new Mapped(h),
-    between: Between.NOTHING,
+    between: Between.STEPS,
+    states: (m) => [{ name: "in the turn", words: m.inTurn(m.inMemory(M.Turn), true) }],
     call: (m, by) => assert.equal(turn(by, Turn.In), m.inMemory(M.Turn)),
     again: (m, by) => {
       const now = m.inMemory(M.Turn)
-      leaveTurn(m, by, now)
+      leaveTurn(m, by)
       assert.equal(turn(by, Turn.In), now)
       assert.equal(m.inMemory(M.In) + m.inMemory(M.InNext), 1)
-      leaveTurn(m, by, now)
+      leaveTurn(m, by)
     },
   },
   "leave a turn": {
     prepare: (h) => new Mapped(h).entered(),
-    between: Between.NOTHING,
-    call: (m, by) => assert.equal(turn(by, Turn.Out, m.inMemory(M.Turn)), m.inMemory(M.Turn)),
-    again: (m, by) => leaveTurn(m, by, m.inMemory(M.Turn)),
+    between: Between.STEPS,
+    states: (m) => [{ name: "out of the turn", words: m.inTurn(m.inMemory(M.Turn), false) }],
+    call: (m, by) => assert.equal(turn(by, Turn.Out), m.inMemory(M.Turn)),
+    again: leaveTurn,
   },
-  "begin the next turn": {
+  "begin the next turn from outside": {
     prepare: (h) => new Mapped(h),
-    between: Between.NOTHING,
-    call: (m, by) => {
-      const before = m.inMemory(M.Turn)
-      assert.equal(turn(by, Turn.Since), before + 1)
-      assert.equal(m.inMemory(M.Turn), before + 1)
-    },
+    between: Between.STEPS,
+    states: (m) => renewed(m, false),
+    call: renews,
     again: (m, by) => {
-      const before = m.inMemory(M.Turn)
-      assert.equal(turn(by, Turn.Since), before + 1)
+      renews(m, by)
+      leaveTurn(m, by)
+    },
+  },
+  "go on from one turn to the next": {
+    prepare: (h) => new Mapped(h).entered(),
+    between: Between.STEPS,
+    states: (m) => renewed(m, true),
+    call: renews,
+    again: (m, by) => {
+      renews(m, by)
+      leaveTurn(m, by)
+    },
+  },
+  "begin the next turn while another thread is in the last one": {
+    prepare: (h) => new Mapped(h).siblingEntered(),
+    between: Between.STEPS,
+    states: (m) => renewed(m, false),
+    call: (m, by) => renews(m, by, 1),
+    again: (m, by) => {
+      renews(m, by, 1)
+      leaveTurn(m, by, 1)
     },
   },
   "say where the store notes are": {
@@ -100,7 +141,7 @@ export const turns: Readonly<Record<string, Check>> = {
       assert.equal(m.inMemory(M.Torn), 1)
       assert.equal(m.busy, FREE)
       const { calls, caller } = by
-      assert.equal(calls.call("mapping_turn", caller, Turn.Since, 0), -Errno.INTR)
+      assert.equal(calls.call("mapping_turn", caller, Turn.Renew, 0), -Errno.INTR)
       assert.equal(busy(m, by, Busy.Take), -Errno.INTR)
     },
   },

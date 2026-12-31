@@ -7,8 +7,8 @@ import {
 } from "node:assert"
 import { SpawnHow } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, Job, P, Signal, THREAD_OVER, HOME } from "../../../kernel/tables/layout.ts"
-import { actorOf, check, group, refuses, runnerOf, scene, Side } from "./mapping-group-fixture.ts"
-import { INITIAL, startSibling, Turn } from "./mapping-table.ts"
+import { actorOf, check, group, refuses, runnerOf, scene } from "./mapping-group-fixture.ts"
+import { INITIAL, startSibling, Turn, Side } from "./mapping-table.ts"
 import { OTHER } from "../workers.ts"
 import { FIRST, NOW, SECOND, type Workers } from "./memory-groups/workers.ts"
 

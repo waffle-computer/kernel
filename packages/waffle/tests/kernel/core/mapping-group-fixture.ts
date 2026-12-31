@@ -38,8 +38,6 @@ if (core === Core.TYPESCRIPT) throw new Error("mapped groups require a Rust core
 const code = await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
 export const isChecked = core === Core.CHECKED
 
-/** What a thread says of itself while it is counted in a turn. */
-export const Side = { Out: 0, Even: 1, Odd: 2 } as const
 const MOST_STORES = 5_000
 
 export type Calls = ReturnType<typeof actor>["calls"] & {

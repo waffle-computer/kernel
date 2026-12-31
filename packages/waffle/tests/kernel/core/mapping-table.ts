@@ -21,6 +21,8 @@ export const Flags = { Filled: 1, Write: 2, MayWrite: 4, Last: 8, Changing: 16 }
 export const PAGE = 65536
 export const LAST_PAGE = 2 ** 32 - PAGE
 export const [HOME, OTHER] = [0, 1] as const
+/** What a thread says of itself while it is counted in a turn. */
+export const Side = { Out: 0, Even: 1, Odd: 2 } as const
 export const [FILE, PART, COPY] = [1, 4, 7] as const
 export const INITIAL = 2
 export const BIG = 0xfedcba98_76543210n

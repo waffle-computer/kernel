@@ -23,7 +23,8 @@ import type { Lists } from "./lists.ts"
 import { mappedInodes } from "./mapped-files.ts"
 import { countOfMemory, hasFormerPages, type Tree } from "./names.ts"
 
-function openCounts({ w, at }: Tables, { freeHandles }: Lists, say: Say) {
+function openCounts(store: Tables, { freeHandles }: Lists, say: Say) {
+  const { w, at } = store
   const opens = new Map<number, number>()
   for (let h = 1; h < w[Head.HANDLE_HIGH]!; h++) {
     const ino = w[at.handle + h * H.WORDS]!

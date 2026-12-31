@@ -52,7 +52,7 @@ const looks = (asked: Asked, also: (m: Mapped, by: By) => void = () => {}): Chec
     assert.equal(m.inMemory(M.In) + m.inMemory(M.InNext), 1, "the turn that it was in")
     giveBack(m, by)
     const { calls, caller } = by
-    assert.equal(calls.call("mapping_turn", caller, Turn.Out, m.inMemory(M.Turn)), 0)
+    assert.equal(calls.call("mapping_turn", caller, Turn.Out, 0), 0)
   },
 })
 const visit =

@@ -18,8 +18,8 @@ import {
   ProcState,
   HOME,
 } from "../../../kernel/tables/layout.ts"
-import { check, everyStop, group, runnerOf, said, Side } from "./mapping-group-fixture.ts"
-import { INITIAL, Turn } from "./mapping-table.ts"
+import { check, everyStop, group, runnerOf, said } from "./mapping-group-fixture.ts"
+import { INITIAL, Turn, Side } from "./mapping-table.ts"
 import { OTHER } from "../workers.ts"
 import { processWord, rowAt } from "./memory-groups/table.ts"
 import { NOW, SECOND } from "./memory-groups/workers.ts"

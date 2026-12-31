@@ -21,16 +21,20 @@ import {
 } from "../../../../kernel/shared-memory/calls.ts"
 import { Fate } from "../../../../../../lab/combined/core/stops.ts"
 import { RustCore } from "../../core.ts"
-import { DISK_OWNER, Errno, M, MEMORY_BASE, P, PROC_BASE } from "../../../../kernel/tables/layout.ts"
+import { DISK_OWNER, Errno, Job, M, MEMORY_BASE, P, PROC_BASE } from "../../../../kernel/tables/layout.ts"
 import { mountRow } from "../../../../kernel/tables/mounts.ts"
 import { FIRST_VOLUME, Head, InodeField, MountField, PAGE_WORDS, PageField, PageState } from "../../../../kernel/tables/store.ts"
 import { type Task } from "../../../../kernel/worker/task/task.ts"
 import { forkProcess, setProcessWord } from "../../processes.ts"
+import { ProgramStarts } from "../../program-start.ts"
+import { WorkerJobs } from "../../worker-jobs.ts"
 import { newTask, newWorker, OTHER, USERS, WORKER, type World } from "../../world.ts"
 import { CREATE, PAGE } from "../disk-volume.ts"
 import { FREE, mapAt, Operation, PAGE as WASM_PAGE, partAt, PROT } from "../mapping-fixture.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
+import { Side } from "../mapping-table.ts"
 import { fillText, resize, writeAt } from "../programs.ts"
+import type { State } from "./states.ts"
 
 export const OLD = "o".repeat(PAGE)
 const NEW = "n".charCodeAt(0)
@@ -50,6 +54,8 @@ const FOLDER = "/open"
 /** One page of the neighbour and one of the file. */
 const FULL_WITH = 2
 const WORD = Int32Array.BYTES_PER_ELEMENT
+/** The number of the program that a second thread runs. */
+const PROGRAM = 1
 const NO_LISTS = { list: () => {} }
 /** An answer that a second try may give when the first one was over already. */
 export const ALREADY = { GONE: -Errno.AGAIN, LEFT: -Errno.INVAL, FREE: -Errno.PERM } as const
@@ -83,6 +89,8 @@ export class Mapped {
   told = new Uint8Array(0)
   /** Another program with the file, which nobody stops. */
   private neighbour = -1
+  /** Another thread of the program, on a Worker that nobody stops. */
+  private sibling = -1
   /** Whose call is stopped. */
   runner: number
   /** The page that the file had when the disk began to write it. */
@@ -214,6 +222,29 @@ export class Mapped {
     assert.equal(calls.call("mapping_turn", caller, Turn.In, 0), 0)
     return this
   }
+  /** The program has a second thread. */
+  accompanied(): this {
+    const { kernel } = this.unstopped
+    const { kernel: other } = this.h.other
+    other.begin()
+    other.core?.learnMemory(kernel.memoryOf(this.task.slot))
+    other.addModule(PROGRAM, Job.Thread)
+    const number = new ProgramStarts(kernel).spawnThread(this.task.slot, PROGRAM, 0)
+    const jobs = new WorkerJobs(other)
+    this.sibling = jobs.nextJob()
+    assert.equal(this.sibling, kernel.threadOf(this.task.slot, number))
+    other.takeJob(this.sibling)
+    jobs.finishJob(this.sibling)
+    return this
+  }
+  /** That thread has gone in, and stays there. */
+  siblingEntered(): this {
+    const { core } = this.accompanied().h.other.kernel
+    assert.ok(core instanceof RustCore)
+    const calls = new MappingCalls(core)
+    assert.equal(calls.call("mapping_turn", core.caller(this.sibling), Turn.In, 0), 0)
+    return this
+  }
   /** The home has other bytes than the pages of the file. */
   changed(): this {
     return this.full().written()
@@ -306,6 +337,16 @@ export class Mapped {
   wordOfProcess(slot: number, field: P): number {
     return PROC_BASE + slot * P.WORDS + field
   }
+  /** The words that change together when the thread goes in or out. */
+  inTurn(turn: number, isIn: boolean): State["words"] {
+    const isEven = turn % 2 === 0
+    const side = isEven ? Side.Even : Side.Odd
+    const count = this.wordInMemory(isEven ? M.In : M.InNext)
+    return [
+      [count, Number(isIn)],
+      [this.wordOfProcess(this.runner, P.InTurn), isIn ? side : Side.Out],
+    ]
+  }
   get everybody(): readonly number[] {
     return Array.from({ length: this.h.world.at.processes }, (_, slot) => slot)
   }
@@ -324,7 +365,8 @@ export class Mapped {
       page.core.bury(WORKER)
       buried?.(this)
     } else this.exit()
-    if (this.neighbour >= 0) this.h.other.kernel.end(this.neighbour, 0)
+    for (const slot of [this.neighbour, this.sibling])
+      if (slot >= 0) this.h.other.kernel.end(slot, 0)
     assert.equal(this.busy, FREE, "Busy of a program that is over")
     assert.equal(this.inMemory(M.In) | this.inMemory(M.InNext), 0, "a turn that nobody is in")
     assert.equal(this.inMemory(M.Maps) | this.inMemory(M.Torn), 0, "a memory without a program")
@@ -344,7 +386,11 @@ export class Mapped {
     assert.equal(this.busy, FREE, "Busy after the call was made again")
     // Of a torn memory nobody can leave a turn. The end of its program does that.
     if (!this.inMemory(M.Torn))
-      assert.equal(this.inMemory(M.In) | this.inMemory(M.InNext), 0, "a turn after leaving it")
+      assert.equal(
+        this.unstopped.kernel.proc(this.task.slot, P.InTurn),
+        Side.Out,
+        "a turn after leaving it",
+      )
     const { kernel } = this.unstopped
     if (this.child >= 0) kernel.end(this.child, 0)
     kernel.end(this.task.slot, 0)

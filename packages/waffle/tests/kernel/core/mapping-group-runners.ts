@@ -8,18 +8,8 @@ import {
 import { MemberField } from "../../../kernel/core/memory-groups.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { M, P, PAGE_OWNER, Signal, HOME } from "../../../kernel/tables/layout.ts"
-import {
-  asleep,
-  check,
-  everyStop,
-  group,
-  isChecked,
-  isLeftAsleep,
-  runnerOf,
-  said,
-  Side,
-} from "./mapping-group-fixture.ts"
-import { busy, INITIAL, Turn } from "./mapping-table.ts"
+import { asleep, check, everyStop, group, isChecked, isLeftAsleep, runnerOf, said } from "./mapping-group-fixture.ts"
+import { busy, INITIAL, Turn, Side } from "./mapping-table.ts"
 import { OTHER } from "../workers.ts"
 import { processWord } from "./memory-groups/table.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
