@@ -113,6 +113,7 @@ export function everyStop(
   who: number,
   act: () => void,
   check: (step: number) => void,
+  repair: () => void = () => workers.repair(who),
 ): number {
   if (!isChecked) return 0
   const before = workers.save()
@@ -122,7 +123,7 @@ export function everyStop(
       workers.restore(before)
       return step
     }
-    workers.repair(who)
+    repair()
     check(step)
   }
   throw new Error("it never ends")

@@ -70,6 +70,7 @@ type ProcessCalls = Pick<
 >
 /** What the module offers for groups, and what else these tests need. */
 export interface GroupCalls extends ProcessCalls {
+  abandon(caller: number, now: number): void
   kill(caller: number, pid: number, signal: number): number
   pipe(caller: number, flags: number): number
   read(caller: number, fd: number, bytes: number, how: number): bigint
@@ -248,6 +249,15 @@ export class Workers {
   repair(worker: number): void {
     const [page, caller] = this.page
     page.take_over(caller, worker)
+    this.isOver()
+  }
+  /** Only a call of the page was cut off, and the page goes on. It takes back itself what that left half done. */
+  abandon(): void {
+    const [page, caller] = this.page
+    page.abandon(caller, NOW)
+    this.isOver()
+  }
+  private isOver(): void {
     if (this.words[this.at.base + Head.LOCK] !== 0) throw new Error("the lock is still taken")
     if (this.words[this.at.base + Head.UNDO] !== 0) throw new Error("something is left to undo")
   }

@@ -13,7 +13,7 @@ import { MemoryState, Errno, M, P, PAGE_OWNER, ProcState } from "../../../kernel
 import { check, everyStop, group, runnerOf, said } from "./mapping-group-fixture.ts"
 import { INITIAL, Turn, Side, HOME, OTHER } from "./mapping-table.ts"
 import { processWord, rowAt } from "./memory-groups/table.ts"
-import { NOW, SECOND } from "./memory-groups/workers.ts"
+import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 
 /** Both members are counted in the same turn. */
 function lostMember(isMapped: boolean, hasRunner: boolean) {
@@ -84,11 +84,13 @@ interface Way {
 }
 
 /** With and without a mapping, which puts off the end of a member until it is buried, and with and without a runner. */
-const CASES = [false, true].flatMap((isMapped) => [
+const MEMBERS = [false, true].flatMap((isMapped) => [
   { isMapped, hasRunner: false, isRunnerFirst: false },
   { isMapped, hasRunner: true, isRunnerFirst: false },
   { isMapped, hasRunner: true, isRunnerFirst: true },
 ])
+/** Another page takes over, or this one goes on after a call that was cut off. */
+const CASES = [false, true].flatMap((goesOn) => MEMBERS.map((one) => ({ ...one, goesOn })))
 function cutCase({ before, cut, again }: Way, one: (typeof CASES)[number]): number {
   const known = lostMember(one.isMapped, one.hasRunner)
   if (before) known[before]()
@@ -99,7 +101,9 @@ function cutCase({ before, cut, again }: Way, one: (typeof CASES)[number]): numb
       throw new Error(`${JSON.stringify(one)}, stopped at ${step}: ${String(error)}`)
     }
   }
-  const steps = everyStop(known.workers, PAGE_OWNER, known[cut], after)
+  const { workers } = known
+  const repair = (): void => (one.goesOn ? workers.abandon() : workers.repair(PAGE_OWNER))
+  const steps = everyStop(workers, PAGE_OWNER, known[cut], after, repair)
   known[cut]()
   after(steps)
   return steps
@@ -117,7 +121,38 @@ function goOn(known: Known, again: Way["again"], isRunnerFirst: boolean): void {
   known.isGone(asleep)
 }
 
+/**
+ * A member is lost in the middle of its own end, and the Worker of the other one is given up before the page has buried the first.
+ * After both burials nothing is left of either.
+ */
+function twoAreLost(isMapped: boolean): number {
+  const { workers, words, base, memory, turn, other, counts } = group(isMapped)
+  equal(turn(Turn.In), INITIAL)
+  equal(other.turn(Turn.In), INITIAL)
+  const [page, agent] = workers.page
+  const goOn = (): void => {
+    // The next stop begins with the same mappings, which `save` doesn't keep.
+    const kept = words.slice()
+    equal(page.condemn(agent, FIRST, NOW), 0)
+    equal(page.bury(agent, SECOND, NOW), 0)
+    workers.repair(FIRST)
+    equal(page.bury(agent, FIRST, NOW), 0)
+    for (const slot of [HOME, OTHER]) {
+      different(workers.of(slot, P.State), ProcState.Running)
+      equal(workers.of(slot, P.Memory), 0)
+      equal(workers.of(slot, P.InTurn), Side.Out)
+    }
+    same(counts(), [0, 0])
+    equal(words[base + M.Lost], 0)
+    equal(workers.stateOf(memory), MemoryState.Free)
+    words.set(kept)
+  }
+  const end = (): void => void other.calls.end(other.caller, 0, NOW)
+  return everyStop(workers, SECOND, end, goOn)
+}
+
 check({
+  twoAreLost: () => twoAreLost(false) + twoAreLost(true),
   nobodyToldIt: cutShort({ cut: "bury", again: ["bury"] }),
   wasTold: cutShort({ before: "condemn", cut: "bury", again: ["bury"] }),
   toldOnceMore: cutShort({ cut: "condemn", again: ["condemn", "bury"] }),
