@@ -226,14 +226,14 @@ const left: readonly PageCase[] = [
   {
     name: "a page gets its volume although the disk Worker of a page from before a clear still has all its locks",
     async work(t, volume) {
-      const old = await withVolume(t, volume)
+      // The site has no file of this volume, as after a clear.
+      const old = await openPage(t)
       await old.call("order", Deed.LEAVE, volume)
       const page = await openPage(t)
       const failed = await page.call("start", volume)
       t.check("it starts", failed === null, failed)
-      t.check("it has its files", await isKept(page), await page.call("look", FILE))
-      await stopped(page)
-      await Promise.all([old.close(), page.close()])
+      await expectUsable(t, page, volume)
+      await old.close()
     },
   },
   {
