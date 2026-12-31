@@ -483,12 +483,16 @@ function replaceAfter(f: Findings, way: Way, what: "a pipe" | "nothing", steps: 
     else f.equal(`${where}: the dup`, by.dup(h.task, pipe, fd, true, false), fd)
     return RAN_AND_RESTARTS
   }
-  const waits = onWaits(writer, () => {
-    new HostSignals(kernel).kill(h.task.pid, Signal.INT)
-    w[Head.FULL] = 0
-    w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
-    wakes.diskAnswered()
-  })
+  // The signal wakes the call when the disk has nothing for it yet. So it waits once more.
+  const waits = onWaits(
+    writer,
+    () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT),
+    () => {
+      w[Head.FULL] = 0
+      w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+      wakes.diskAnswered()
+    },
+  )
   let errno: number | undefined
   const write = (): void => {
     errno = way === Way.PLACE ? writer.writeAt(fd, 0) : writer.write(fd)
@@ -498,7 +502,7 @@ function replaceAfter(f: Findings, way: Way, what: "a pipe" | "nothing", steps: 
     w[Head.FULL_AT] = w[Head.CHANGES]! - 1
   }
   inTheMiddleOf(write, fillDisk, steps + 1)
-  f.equal(`${where}: handlers and waits`, [handled, waits()].join(), "1,1")
+  f.equal(`${where}: handlers and waits`, [handled, waits()].join(), "1,2")
   f.equal(`${where}: the write`, errno, 0)
   f.equal(`${where}: its count`, writer.moved, PARTS_LENGTH)
   f.equal(`${where}: the size`, h.look(PATH).size, PARTS_LENGTH)
