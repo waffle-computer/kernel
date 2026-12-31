@@ -12,7 +12,7 @@ import { HandleField, Head } from "../../../kernel/tables/store.ts"
 import { AT_CWD, type World } from "../world.ts"
 import type { atEachStep } from "./between.ts"
 import { EventProgram } from "./eventful-program.ts"
-import { Program } from "./program.ts"
+import { emptyMemory, PROGRAM_PAGES, Program } from "./program.ts"
 import { bytesOf, moved, read, readAt, seek, write, writeAt } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
 import { tallies } from "./version.ts"
@@ -155,7 +155,7 @@ const saving: Use = {
   call(h, fd) {
     const { store, wakes } = h.world
     const before = store[Head.SYNC_WANT]!
-    const program = new Program(h)
+    const program = new Program(h, PROGRAM_PAGES, emptyMemory(PROGRAM_PAGES))
     program.onPark = () => {
       store[Head.SYNC_DONE] = store[Head.SYNC_WANT]!
       store[Head.SYNC_ERRNO] = Errno.IO

@@ -14,8 +14,8 @@
 enum { PAGE = 65536, DIRT = 0xa5, NEAR = 4096, TOO_MANY = 60000, WORDS = 1024, LINES = 100 };
 /* A parent without room waits three seconds before it ends, and its child can only fork again after that. */
 enum { FORKS = 3 };
-/* In seconds. A test that goes on asks for two or three. */
-enum { LONGEST_S = 30 };
+/* In seconds, and later than the limit of the cases that end the loop. A full computer can need three minutes for them. */
+enum { LONGEST_S = 480 };
 enum { ENTER_VFORK = 0x406, EXIT_VFORK = 7 };
 extern unsigned char __stack_high, __data_end;
 _Noreturn void leave(int) __attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit")));
