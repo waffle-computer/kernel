@@ -47,6 +47,7 @@ import "./tabs/in-page.ts"
 import "../../../page/page-life/cleared-end.ts"
 import "../../../page/page-life/disk.ts"
 import "../../../page/page-life/kept.ts"
+import "../../../page/page-life/kept-start.ts"
 import "../../../page/page-life/stopped.ts"
 import "../../../page/page-life/stuck.ts"
 
