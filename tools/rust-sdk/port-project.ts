@@ -5,9 +5,11 @@ import { dirname, join } from "node:path"
 import { testDeadline } from "./caps.ts"
 import { commands, execute, invoke, json, run, type Project } from "./external-project.ts"
 import { install } from "./install.ts"
+import { ports as staged } from "./ports.ts"
 import { RUST_NIGHTLY } from "./target.ts"
 
 const cargo = ["rustup", "run", RUST_NIGHTLY, "cargo"]
+const patched = new Set(staged.map((pkg) => pkg.name))
 const stage = [process.execPath, join(import.meta.dir, "ports.ts")]
 
 interface Fixture {
@@ -36,7 +38,7 @@ async function lockPorts(input: Project, config: string[], ports: readonly strin
     patch: { unused: LockedPackage[] }
   }
   const selected = packages
-    .filter((pkg) => pkg.name === "getrandom" || pkg.name === "filetime")
+    .filter((pkg) => patched.has(pkg.name))
     .map((pkg) => `${pkg.name}@${pkg.version}`)
   const revision = selected[0].split("+waffle.")[1]
   assert.match(revision, /^[a-f0-9]{64}$/)
@@ -44,7 +46,7 @@ async function lockPorts(input: Project, config: string[], ports: readonly strin
     selected,
     ports.map((spec) => `${spec}+waffle.${revision}`),
   )
-  assert.equal(selected.length + patch.unused.length, 4)
+  assert.equal(selected.length + patch.unused.length, staged.length)
   for (const pkg of patch.unused) assert.ok(pkg.version.endsWith(`+waffle.${revision}`))
   await run(input, cargo.concat("tree", "--frozen"), /lock file|lockfile/)
   return { lock, pinned }

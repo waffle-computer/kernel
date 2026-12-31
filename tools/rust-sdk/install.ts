@@ -26,6 +26,7 @@ export const RUST_SDK_SUITES = [
   "ports",
   "getrandom",
   "dependencies",
+  "tempfile",
 ].map((suite) => `tools/rust-sdk/${suite}.test.ts`)
 
 export async function install(directory: string, signal: AbortSignal) {

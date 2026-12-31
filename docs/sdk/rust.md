@@ -164,19 +164,25 @@ debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
 ## Use the SDK's crate patches
 
 Some crates select their implementation by OS name or treat every Wasm
-target as a browser. The SDK supplies patches for `getrandom` 0.2.17, 0.3.4
-and 0.4.3 and `filetime` 0.2.29. They select libc's `getentropy` and the
-Unix file timestamp calls. See the [source notes](../bun-patches.md#entropy-for-unix-wasm).
+target as a browser. The SDK supplies patches for these versions. The
+source notes list each change.
+
+| Crate                              | On Waffle it uses                                                           |
+| ---------------------------------- | --------------------------------------------------------------------------- |
+| `getrandom` 0.2.17, 0.3.4 or 0.4.3 | [libc's `getentropy`](../bun-patches.md#entropy-for-unix-wasm)              |
+| `filetime` 0.2.29                  | [Unix file timestamp calls](../bun-patches.md#unix-file-timestamps)         |
+| `errno` 0.2.8 or 0.3.14            | [libc's `__errno_location`](../bun-patches.md#errno-for-unix-wasm)          |
+| `rustix` 1.1.4                     | [its libc backend and Waffle's constants](../bun-patches.md#rustix-on-libc) |
 
 Set `sdk` to the absolute path to the kernel checkout. From the root of
 your Cargo workspace, stage the patches and update the affected entries in
-`Cargo.lock`. This example assumes the project uses all four versions.
+`Cargo.lock`. This example assumes the project uses all seven versions.
 Keep only the versions in your lockfile.
 
 ```sh
 cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
 cargo +nightly-2026-09-15 fetch --locked
-for dep in filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3; do
+for dep in errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 rustix@1.1.4; do
   cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
 done
 cargo +nightly-2026-09-15 build --locked --config "$cfg"
@@ -190,6 +196,24 @@ version constraint before building. Pass the same `--config` to host and guest C
 commands. Each checkout stages its own sources without editing the registry
 cache. Once the inputs are cached, use `ports.ts --offline` and build with
 `--frozen`.
+
+### What rustix supports
+
+The SDK tests the `fs`, `pipe`, `pty`, `stdio` and `termios` features of
+`rustix` 1.1.4. That covers an unmodified `tempfile` 3.27. `param`, `rand`
+and `shm` also compile. The `event`, `mm`, `net`, `process`, `system`,
+`thread` and `time` features don't compile yet because they name constants
+or functions that the `libc` crate doesn't have for Waffle.
+
+These calls behave differently from Linux:
+
+- `fallocate` returns `ENOSYS`.
+- `renameat_with` isn't available. `tempfile`'s `persist_noclobber` makes a hard link and then removes the temporary name.
+- `ioctl_fionread` reports 0 for a regular file. It counts the waiting bytes in a pipe.
+- `statx`, `copy_file_range`, `sendfile` and extended attributes aren't available.
+
+Error numbers differ from Linux too. Compare with names such as
+`Errno::NOENT`.
 
 ## Inspect dependencies and lint the guest
 
