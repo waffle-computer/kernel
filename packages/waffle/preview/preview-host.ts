@@ -3,6 +3,7 @@ import {
   isBodylessHttpResponse,
   serializeUpgrade,
   validateHeaderPairs,
+  validateRequestHeaders,
   type ResponseHead,
 } from "../browser/net/http1.js"
 import type { PreviewServer } from "./preview.js"
@@ -420,7 +421,7 @@ export function createPreviewHostRelay(
     sink: ConnectionSink,
   ): PreviewConnection | null {
     const url = check(input, request.url)
-    const headers = upgradeHeaders(validateHeaderPairs(request.headers), options.originPort)
+    const headers = upgradeHeaders(validateRequestHeaders(request.headers), options.originPort)
     const head = serializeUpgrade(
       { method: request.method, target: url.pathname + url.search, headers },
       `localhost:${authorization.port}`,
