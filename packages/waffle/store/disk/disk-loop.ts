@@ -237,7 +237,6 @@ class DiskLoop {
    * lock stays here, and the file is opened again once the page goes on. No sync is answered before that.
    */
   private async waitStopped(wake: number): Promise<void> {
-    const { w } = this.job
     // A shutdown requested after a resume needs its own save. This stopped file cannot have made it.
     const heard = this.hear()
     if (heard !== DiskHold.HEARD) return void (await this.wokenOrLate(wake))

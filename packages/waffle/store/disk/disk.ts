@@ -1,7 +1,7 @@
 import { Errno } from "../../kernel/tables/files.ts"
 import { type Copy, isDirty } from "../../kernel/tables/disk.ts"
 import { checksum } from "../log/checksum.ts"
-import { SharedLock, type PageLoader } from "../../kernel/core.ts"
+import { SharedLock } from "../../kernel/core.ts"
 import {
   Head,
   type Layout,
