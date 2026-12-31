@@ -383,6 +383,7 @@ jobs:
               - "packages/waffle/tests/**"
               - "packages/waffle/testing/**"
             libc:
+              - "tools/go-sdk/**"
               - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
               - ".github/actions/program-optimizer/action.yml"
@@ -1497,7 +1498,7 @@ jobs:
     name: Rust SDK
     needs: artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc == 'true'
     steps:
       - uses: actions/checkout@v4
@@ -1555,6 +1556,9 @@ jobs:
         run: |
           bun tools/rust-sdk/install-nightly.ts
           bun run test:rust-sdk
+      - name: Run Go programs and Go's own file tests with the Go SDK
+        timeout-minutes: 8
+        run: bun run test:go-sdk
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 

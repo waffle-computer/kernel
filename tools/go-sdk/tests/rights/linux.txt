@@ -1,0 +1,77 @@
+umask at the start 022
+write 666: <nil>
+new -rw-r-----
+write 755: <nil>
+tool -rwxr-x---
+umask before 027
+write 666: <nil>
+open -rw-rw-rw-
+mkdir 1777: <nil>
+shared dtrwxrwxrwx
+mkdir 777: <nil>
+dir drwxr-xr-x
+mkdirall 700: <nil>
+dir/a drwx------
+dir/a/b drwx------
+write again 600: <nil>
+open -rw-rw-rw-
+chmod 000: <nil>
+new ----------
+chmod 444: <nil>
+new -r--r--r--
+chmod 600: <nil>
+new -rw-------
+chmod 640: <nil>
+new -rw-r-----
+chmod 644: <nil>
+new -rw-r--r--
+chmod 755: <nil>
+new -rwxr-xr-x
+chmod 777: <nil>
+new -rwxrwxrwx
+chmod set-id: <nil>
+tool ugtrwxr-xr-x
+open: <nil>
+file chmod 500: <nil>
+file stat: <nil>
+tool -r-x------
+chmod absent: not there
+symlink: <nil>
+chmod link: <nil>
+new -rw----r--
+link Lrwxrwxrwx
+stat link: <nil>
+behind the link -rw----r--
+chmod 444: <nil>
+open 444 to write: no permission
+chmod 222: <nil>
+read 222: no permission
+chmod dir 555: <nil>
+write into 555: no permission
+remove from 555: no permission
+chmod dir 000: <nil>
+list 000: no permission
+lstat dir/a: no permission
+chmod dir 755: <nil>
+dir/a drwx------
+root: <nil>
+root chmod 640: <nil>
+root stat: <nil>
+tool -rw-r-----
+root mkdir 750: <nil>
+rootdir drwxr-x---
+root write 666: <nil>
+rootfile -rw-r--r--
+root lstat: <nil>
+link Lrwxrwxrwx
+root chmod absent: not there
+temporary file: <nil>
+stat: <nil>
+temporary file -rw-------
+temporary folder: <nil>
+stat: <nil>
+temporary folder drwx------
+stat: <nil>
+mine true
+groups: <nil>
+in a group true

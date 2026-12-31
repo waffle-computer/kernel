@@ -1,0 +1,242 @@
+diff --git a/internal/syscall/unix/fchmodat_test.go b/internal/syscall/unix/fchmodat_test.go
+index 49a0985..e0a5fe7 100644
+--- a/internal/syscall/unix/fchmodat_test.go
++++ b/internal/syscall/unix/fchmodat_test.go
+@@ -9,16 +9,11 @@ package unix_test
+ import (
+ 	"internal/syscall/unix"
+ 	"os"
+-	"runtime"
+ 	"testing"
+ )
+ 
+ // TestFchmodAtSymlinkNofollow verifies that Fchmodat honors the AT_SYMLINK_NOFOLLOW flag.
+ func TestFchmodatSymlinkNofollow(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("wasip1 doesn't support chmod")
+-	}
+-
+ 	dir := t.TempDir()
+ 	filename := dir + "/file"
+ 	linkname := dir + "/symlink"
+diff --git a/os/os_test.go b/os/os_test.go
+index 62c8544..4568bf3 100644
+--- a/os/os_test.go
++++ b/os/os_test.go
+@@ -1271,10 +1271,6 @@ func checkMode(t *testing.T, path string, mode FileMode) {
+ }
+ 
+ func TestChmod(t *testing.T) {
+-	// Chmod is not supported on wasip1.
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chmod is not supported on " + runtime.GOOS)
+-	}
+ 	t.Parallel()
+ 
+ 	f := newFile(t)
+@@ -2288,8 +2284,6 @@ func TestFilePermissions(t *testing.T) {
+ 				if test.mode&0444 == 0 {
+ 					t.Skip("write-only files not supported on " + runtime.GOOS)
+ 				}
+-			case "wasip1":
+-				t.Skip("file permissions not supported on " + runtime.GOOS)
+ 			}
+ 			testMaybeRooted(t, func(t *testing.T, r *Root) {
+ 				const filename = "f"
+@@ -2573,9 +2567,6 @@ func TestLargeWriteToConsole(t *testing.T) {
+ }
+ 
+ func TestStatDirModeExec(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chmod is not supported on " + runtime.GOOS)
+-	}
+ 	t.Parallel()
+ 
+ 	const mode = 0111
+@@ -2760,11 +2751,9 @@ func TestLongPath(t *testing.T) {
+ 					if dir.Size() != filesize || filesize != wantSize {
+ 						t.Errorf("Size(%q) is %d, len(ReadFile()) is %d, want %d", path, dir.Size(), filesize, wantSize)
+ 					}
+-					if runtime.GOOS != "wasip1" { // Chmod is not supported on wasip1
+-						err = Chmod(path, dir.Mode())
+-						if err != nil {
+-							t.Fatalf("Chmod(%q) failed: %v", path, err)
+-						}
++					err = Chmod(path, dir.Mode())
++					if err != nil {
++						t.Fatalf("Chmod(%q) failed: %v", path, err)
+ 					}
+ 				}
+ 				if err := Truncate(sizedTempDir+"/bar.txt", 0); err != nil {
+diff --git a/os/os_unix_test.go b/os/os_unix_test.go
+index 6b55e09..27a7320 100644
+--- a/os/os_unix_test.go
++++ b/os/os_unix_test.go
+@@ -40,9 +40,6 @@ func checkUidGid(t *testing.T, path string, uid, gid int) {
+ }
+ 
+ func TestChown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("file ownership not supported on " + runtime.GOOS)
+-	}
+ 	t.Parallel()
+ 
+ 	f := newFile(t)
+@@ -88,9 +85,6 @@ func TestChown(t *testing.T) {
+ }
+ 
+ func TestFileChown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("file ownership not supported on " + runtime.GOOS)
+-	}
+ 	t.Parallel()
+ 
+ 	f := newFile(t)
+@@ -228,9 +222,6 @@ func TestReaddirRemoveRace(t *testing.T) {
+ 
+ // Issue 23120: respect umask when doing Mkdir with the sticky bit
+ func TestMkdirStickyUmask(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("file permissions not supported on " + runtime.GOOS)
+-	}
+ 	// Issue #69788: This test temporarily changes the umask for testing purposes,
+ 	// so it shouldn't be run in parallel with other test cases
+ 	// to avoid other tests (e.g., TestCopyFS) creating files with an unintended umask.
+diff --git a/os/read_test.go b/os/read_test.go
+index 50f0788..10cd034 100644
+--- a/os/read_test.go
++++ b/os/read_test.go
+@@ -74,9 +74,6 @@ func TestReadOnlyWriteFile(t *testing.T) {
+ 	if Getuid() == 0 {
+ 		t.Skipf("Root can write to read-only files anyway, so skip the read-only test.")
+ 	}
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("no support for file permissions on " + runtime.GOOS)
+-	}
+ 	t.Parallel()
+ 
+ 	// We don't want to use CreateTemp directly, since that opens a file for us as 0600.
+diff --git a/os/removeall_test.go b/os/removeall_test.go
+index cef6e6e..53de9dc 100644
+--- a/os/removeall_test.go
++++ b/os/removeall_test.go
+@@ -80,8 +80,8 @@ func TestRemoveAll(t *testing.T) {
+ 		t.Fatalf("Lstat %q succeeded after RemoveAll (third)", path)
+ 	}
+ 
+-	// Chmod is not supported under Windows or wasip1 and test fails as root.
+-	if runtime.GOOS != "windows" && runtime.GOOS != "wasip1" && Getuid() != 0 {
++	// Chmod is not supported under Windows and test fails as root.
++	if runtime.GOOS != "windows" && Getuid() != 0 {
+ 		// Make directory with file and subdirectory and trigger error.
+ 		if err = MkdirAll(dpath, 0777); err != nil {
+ 			t.Fatalf("MkdirAll %q: %s", dpath, err)
+@@ -381,12 +381,9 @@ func TestRemoveAllWithMoreErrorThanReqSize(t *testing.T) {
+ 		return
+ 	}
+ 	if err == nil {
+-		if runtime.GOOS == "windows" || runtime.GOOS == "wasip1" {
++		if runtime.GOOS == "windows" {
+ 			// Marking a directory as read-only in Windows does not prevent the RemoveAll
+ 			// from creating or removing files within it.
+-			//
+-			// For wasip1, there is no support for file permissions so we cannot prevent
+-			// RemoveAll from removing the files.
+ 			return
+ 		}
+ 		t.Fatal("RemoveAll(<read-only directory>) = nil; want error")
+@@ -510,7 +507,7 @@ func TestRemoveAllSymlinkRemovalFailure(t *testing.T) {
+ func testRequiresPermissions(t *testing.T) {
+ 	t.Helper()
+ 	switch runtime.GOOS {
+-	case "js", "wasip1", "windows":
++	case "js", "windows":
+ 		t.Skipf("skipping test: %s does not support chmod", runtime.GOOS)
+ 	}
+ 	if Getuid() == 0 {
+diff --git a/os/root_test.go b/os/root_test.go
+index 353218a..2f2e547 100644
+--- a/os/root_test.go
++++ b/os/root_test.go
+@@ -460,9 +460,6 @@ func TestRootCreate(t *testing.T) {
+ }
+ 
+ func TestRootChmod(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chmod not supported on " + runtime.GOOS)
+-	}
+ 	for _, test := range rootTestCases {
+ 		test.run(t, func(t *testing.T, target string, root *os.Root) {
+ 			if target != "" {
+@@ -1402,9 +1399,6 @@ func TestRootConsistencyCreate(t *testing.T) {
+ }
+ 
+ func TestRootConsistencyChmod(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chmod not supported on " + runtime.GOOS)
+-	}
+ 	for _, test := range rootConsistencyTestCases {
+ 		test.run(t, func(t *testing.T, path string, r *os.Root) (string, error) {
+ 			chmod := os.Chmod
+@@ -2929,9 +2923,6 @@ func TestRootMultiOpen(t *testing.T) {
+ }
+ 
+ func TestRootMultiChmod(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chmod not supported on " + runtime.GOOS)
+-	}
+ 	runRootMultiTest(t, func(t *testing.T, test *rootMultiTest) (string, error) {
+ 		var (
+ 			chmod = os.Chmod
+diff --git a/os/root_unix_test.go b/os/root_unix_test.go
+index 9790a13..0ccce58 100644
+--- a/os/root_unix_test.go
++++ b/os/root_unix_test.go
+@@ -10,16 +10,11 @@ import (
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
+-	"runtime"
+ 	"syscall"
+ 	"testing"
+ )
+ 
+ func TestRootChown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chown not supported on " + runtime.GOOS)
+-	}
+-
+ 	// Look up the current default uid/gid.
+ 	f := newFile(t)
+ 	dir, err := f.Stat()
+@@ -52,10 +47,6 @@ func TestRootChown(t *testing.T) {
+ }
+ 
+ func TestRootLchown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Lchown not supported on " + runtime.GOOS)
+-	}
+-
+ 	// Look up the current default uid/gid.
+ 	f := newFile(t)
+ 	dir, err := f.Stat()
+@@ -91,9 +82,6 @@ func TestRootLchown(t *testing.T) {
+ }
+ 
+ func TestRootConsistencyChown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Chown not supported on " + runtime.GOOS)
+-	}
+ 	groups, err := os.Getgroups()
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -127,9 +115,6 @@ func TestRootConsistencyChown(t *testing.T) {
+ }
+ 
+ func TestRootConsistencyLchown(t *testing.T) {
+-	if runtime.GOOS == "wasip1" {
+-		t.Skip("Lchown not supported on " + runtime.GOOS)
+-	}
+ 	groups, err := os.Getgroups()
+ 	if err != nil {
+ 		t.Fatal(err)

@@ -28,6 +28,7 @@ adds a workspace and shell on top of the kernel.
 ## Build guest programs
 
 - [Build C programs](wasi-libc.md) or [compile C++20 with CMake](cpp.md)
+- [Build a Go command](../tools/go-sdk/README.md) with its file rights
 - [Build a Rust command](sdk/rust.md) or [link a static Wayland client](sdk/wayland.md)
 
 ## Reference
