@@ -274,7 +274,9 @@ test.each(["missing", "Bun", "older Node"])(
       writeFileSync(join(root, file), 'import { test } from "bun:test"; test("one", () => {})')
       const full = await run([], { env })
       expect(full.exitCode).toBe(1)
-      expect(full.stderr.trim()).toBe("The full test suite needs Node.js 26. Run bin/setup, then bin/run bun run test.")
+      expect(full.stderr.trim()).toBe(
+        "The full test suite needs Node.js 26. Run bin/setup, then bin/run bun run test.",
+      )
       expect(existsSync(join(root, ".build"))).toBe(false)
       const focused = await run([file], { env })
       expect(focused.exitCode, focused.stderr).toBe(0)

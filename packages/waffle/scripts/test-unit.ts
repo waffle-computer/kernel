@@ -241,7 +241,9 @@ export async function runUnitTests(
   const env = options.env ?? process.env
   const fullSuite = args.length === 0
   if (fullSuite && !hasNode(env)) {
-    console.error(`The full test suite needs Node.js ${NODE_MAJOR}. Run bin/setup, then bin/run bun run test.`)
+    console.error(
+      `The full test suite needs Node.js ${NODE_MAJOR}. Run bin/setup, then bin/run bun run test.`,
+    )
     return 1
   }
   const { bunArgs, timingsDir } = buildUnitTestArgs(args, { ...options, packageRoot: root, env })
