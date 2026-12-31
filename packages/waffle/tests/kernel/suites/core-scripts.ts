@@ -158,6 +158,9 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["repaired", Core.RUST],
   // Here each case has to fail, which shows that it sees its fault.
   ["repaired", Core.TYPESCRIPT],
+  ["fork-signals", Core.CHECKED],
+  ["fork-signals", Core.RUST],
+  ["fork-signals", Core.TYPESCRIPT],
   ["epolls", Core.CHECKED],
   ["epolls", Core.RUST],
   ["nested-epolls", Core.CHECKED],

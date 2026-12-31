@@ -292,6 +292,12 @@ export enum P {
   /** Whether the thread is counted in its memory for the turn that it has entered: 0 when it is out, 1 at an even turn, 2 at an odd one. */
   InTurn = 93,
   /**
+   * For a thread: signals to its whole group, or to all processes, that a child gets as well. While `Critical` is above 0 these are all
+   * that have come since it began. Otherwise only a stop counts that still holds, and when `Critical` begins what still waits in `Shared`.
+   * Only the core in Rust has it.
+   */
+  Meanwhile = 95,
+  /**
    * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
    * processor's cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between
    * `Stops` and this is room for more fields. Word 88 is reserved for a thread that has a memory of its own, not that of its process.

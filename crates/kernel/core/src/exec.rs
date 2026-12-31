@@ -44,6 +44,7 @@ fn begin_program(me: Locked, process: &Process) {
     me.set(process.no_child_wait(), false);
     me.set(process.no_child_stop(), false);
     me.set(process.critical(), 0);
+    me.set(process.meanwhile(), SignalSet::NONE);
     me.set(process.suspended(), false);
     me.set(process.taken(), None);
     me.set(process.last_thread(), 0);

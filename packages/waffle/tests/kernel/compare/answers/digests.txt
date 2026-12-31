@@ -3659,6 +3659,37 @@ end a part within another
   before: processes #62596280
   after: calls #feb0be5c, processes #2052bad2
 
+fork in a part in which a signal came for the group
+  before: processes #0936cb5d
+  after: calls #b91a1eb4, files #a0feb631, processes #8455cec0, rest #84354369
+  stopped between 1: files #a0feb631, processes #8a2e62de, rest #84354369
+
+fork in a part in which a signal came for the process alone
+  before: processes #0936cb5d
+  after: calls #b91a1eb4, files #a0feb631, processes #08b7ae2d, rest #84354369
+  stopped between 1: files #a0feb631, processes #0e90424b, rest #84354369
+
+fork in a part in which a signal came that ends the group
+  before: processes #f5e91a45
+  after: calls #152baf0f
+
+fork in a part in which the group was stopped
+  before: processes #36f272df
+  after: calls #b91a1eb4, files #a0feb631, processes #5d45c8aa, rest #84354369
+  stopped between 1: files #a0feb631, processes #631e5cc8, rest #84354369
+
+begin a part once a signal has come for the group
+  before: processes #847a38b6
+  after: calls #feb0be5c, processes #84bc92a7
+
+a signal comes for the group in such a part
+  before: processes #2b8183df
+  after: calls #5ae4f0fb, processes #ddb5477e, woken #faebc92d
+
+end a part in which a signal came for the group
+  before: processes #0936cb5d
+  after: calls #feb0be5c, processes #a8875aa6
+
 no signal to handle
   after: calls #0121d7be
 

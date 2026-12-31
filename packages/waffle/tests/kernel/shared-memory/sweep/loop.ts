@@ -135,7 +135,7 @@ export class Loop {
   }
 
   /** `own` is what a test does in another way. */
-  start(own: Partial<Pick<DiskJob, "mail" | "sleep" | "onUnsaved">> = {}): void {
+  start(own: Partial<Pick<DiskJob, "mail" | "sleep" | "onUnsaved" | "takeLock">> = {}): void {
     const { disk, volume, sweep: mapped, words: w } = this.stored
     const { at } = this.scene.world
     const nothing = async (): Promise<void> => {}
@@ -153,12 +153,11 @@ export class Loop {
     })
     this.open = opened
     const file = opened as unknown as OpenFile
-    const job = { w, at, owner: DISK_OWNER + 1, disk, file, mapped, mail: ALWAYS_DUE, ...own }
-    this.ended = runDisk({ ...job, takeLock: nothing, giveLockBack: nothing }).catch(
-      (error: unknown) => {
-        if (this.isThere) this.scene.errors.push(error)
-      },
-    )
+    const lock = { takeLock: nothing, giveLockBack: nothing }
+    const job = { w, at, owner: DISK_OWNER + 1, disk, file, mapped, mail: ALWAYS_DUE }
+    this.ended = runDisk({ ...job, ...lock, ...own }).catch((error: unknown) => {
+      if (this.isThere) this.scene.errors.push(error)
+    })
   }
   /** The browser has ended the open file. The loop opens it again. */
   loseFile(): never {

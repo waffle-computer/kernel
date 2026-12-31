@@ -63,7 +63,7 @@ export class LingeringWorker extends PlayedWorker {
 export class SavingDisk extends PlayedWorker {
   /** The name of the system that it is for. */
   systemName = ""
-  private setup: DiskSetup | MemorySetup | undefined
+  protected setup: DiskSetup | MemorySetup | undefined
   constructor(private readonly onSetup: OnSetup = OnSetup.Ready) {
     super()
   }
@@ -82,7 +82,7 @@ export class SavingDisk extends PlayedWorker {
   override terminate(): void {
     this.isEnded = true
   }
-  private mount(): void {
+  protected mount(): void {
     const { memory, at, name } = this.setup!
     if (name !== undefined) formatFiles(memory, at, Durable.NO)
     this.onmessage!({ data: { ready: 1, lostSince: undefined } })

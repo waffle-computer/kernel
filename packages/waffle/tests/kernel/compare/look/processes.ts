@@ -46,6 +46,7 @@ const PROCESS = fieldsOf(
     Umask: octal,
     Pending: mask,
     Shared: mask,
+    Meanwhile: mask,
     Blocked: mask,
     Caught: mask,
     Ignored: mask,

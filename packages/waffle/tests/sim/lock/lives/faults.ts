@@ -83,6 +83,29 @@ export const faults = [
     "    if (this.isEnding && !this.holdsUpSave(number)) return unburied(overMs)\n",
     "    if (this.isEnding) return unburied(overMs)\n",
   ),
+  // The second wait would hide it.
+  fault(
+    "given-up-after-a-short-first-wait",
+    GIVEN_UP,
+    LIVES,
+    "    let isWhole = await dismissAll(kernel)\n",
+    "    let isWhole = await dismissAll(kernel, 1)\n",
+  ),
+  fault(
+    "given-up-without-a-second-wait",
+    GIVEN_UP,
+    LIVES,
+    "    if (!isWhole) isWhole = await this.getLockBack()\n",
+    "",
+  ),
+  // Whoever is gone with the lock keeps it then.
+  fault(
+    "given-up-and-nothing-inherited",
+    GIVEN_UP,
+    LIVES,
+    "        await undertaker.inherit({ number, gone: context.gone(actor) })\n",
+    "        void number\n",
+  ),
   fault(
     "given-up-and-some-not-told",
     GIVEN_UP,

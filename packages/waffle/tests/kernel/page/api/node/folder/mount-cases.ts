@@ -7,8 +7,9 @@ import { sh } from "../../life/in-page.ts"
 import { endOf, Order, withBreakable } from "../../life/lost-cases.ts"
 import { until } from "../../life/tools.ts"
 import { inSecondThread } from "../cases.ts"
+import { running } from "../running.ts"
 import { asCase, folder, type FolderCase, type FolderOptions, HOST, hostMounts } from "./mounted.ts"
-import { INSIDE, inTree, openIn, type Tree } from "./tree.ts"
+import { filesIn, INSIDE, inTree, nameOf, openIn, type Tree } from "./tree.ts"
 
 const saysOf = (work: Promise<unknown>, { scratch }: Tree): Promise<string> =>
   work.then(
@@ -178,27 +179,48 @@ const APART: readonly PageCase[] = [
       }),
   },
 ]
-/** Ends a runtime in which this runs twice, after so long. */
-async function endAfter(ms: number, script: string, tree: Tree): Promise<void> {
-  const own = new Place()
+/** The runtime says this when threads need longer to end than it waits for them. */
+const LATE = "of the runtime still run"
+/** A write on a busy computer can take many seconds. Only a thread that never ends takes as long as this. */
+const LATE_MS = 60_000
+/**
+ * Waits for threads that are late, and answers what they leave open. The page never closes the folder itself while a thread is in it, so
+ * its descriptor `top` can stay open when the runtime is over, see `Table.left`. Bun doesn't tell of threads, so there only their files show
+ * when they have ended.
+ */
+async function leftByLateThreads(tree: Tree, top: number | undefined): Promise<readonly string[]> {
+  const isTop = (file: number): boolean => file === top && nameOf(String(file)) === tree.top
+  const isOver = await until(() => running.size === 0 && filesIn(tree).every(isTop), LATE_MS)
+  // A thread that still runs may use any of them.
+  if (!isOver) return [`threads or their files are left after ${LATE_MS} ms`].concat(openIn(tree))
+  for (const file of filesIn(tree).filter(isTop)) fs.closeSync(file)
+  return openIn(tree)
+}
+/** Ends a runtime in which this runs twice, after so long. Answers what is still open then, and what else went wrong. */
+async function endAfter(ms: number, script: string, tree: Tree): Promise<readonly string[]> {
+  const failures: string[] = []
+  const own = new Place({ onError: (error) => void failures.push(String(error)) })
   const { runtime } = own
   await runtime.mounts.mount(folder(tree, { readOnly: false }))
-  const running = Promise.allSettled([own.sh(script), own.sh(script)])
+  const [top] = filesIn(tree)
+  const both = Promise.allSettled([own.sh(script), own.sh(script)])
   await sleep(ms)
   await runtime.dispose()
-  await running
+  await both
+  const others = failures.filter((text) => !text.includes(LATE))
+  const isLate = others.length < failures.length
+  return others.concat(isLate ? await leftByLateThreads(tree, top) : openIn(tree))
 }
-/** Ends them at another moment each time, and answers what is still open then. */
+/** Ends them at another moment each time, until one leaves something. */
 async function leftOpen(place: Place, script: string, tree: Tree): Promise<readonly string[]> {
   fs.writeFileSync(tree.at("large"), new Uint8Array(LARGE_BYTES))
   fs.writeFileSync(tree.at("script"), "#!/bin/sh\n:\n", { mode: 0o755 })
   await place.runtime.dispose()
-  const left: string[] = []
   for (let round = 0; round < ROUNDS; round++) {
-    await endAfter(BEGUN_MS + round * STEP_MS, script, tree)
-    left.push(...openIn(tree))
+    const left = await endAfter(BEGUN_MS + round * STEP_MS, script, tree)
+    if (left.length > 0) return left
   }
-  return left
+  return []
 }
 const endings = Object.entries(BUSY).map(([what, script]): PageCase => ({
   name: `nothing stays open when a runtime ends while its programs ${what}`,

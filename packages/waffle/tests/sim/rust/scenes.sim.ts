@@ -4,6 +4,7 @@ import { aloneOf, buildSuite, caseOf, loadCode, outsiderOf } from "../engine.ts"
 import { clearPipeDefaults } from "../../kernel/compared-tables.ts"
 import { AT, TABLES_BYTES } from "../lock/tables.ts"
 import { nameOf } from "../parts/names.ts"
+import { forkSignals } from "../parts/fork-signals/suite.ts"
 import { socket } from "../parts/socket/suite.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import type { WasmAlone } from "../threads.ts"
@@ -33,11 +34,11 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
 }
 const withoutRow = (name: string): string => name.replace(/ \d+/, "")
 
-/** No other core is told of sockets here. */
-const ONLY_IN_RUST = `${socket.name}${SUFFIX}`
+/** No other core is told of sockets here, or gives a child the signals of its group. */
+const ONLY_IN_RUST: readonly string[] = [socket, forkSignals].map(({ name }) => name + SUFFIX)
 /** Those of a volume have other programs, which begin without such a scene. */
 const suites = rustSuites.flatMap((suite) =>
-  "program" in suite && suite.name !== ONLY_IN_RUST ? [suite] : [],
+  "program" in suite && !ONLY_IN_RUST.includes(suite.name) ? [suite] : [],
 )
 test.each(suites.map((suite) => [suite.name, suite] as const))(
   "the runs of %s begin as those on the other core do",

@@ -3,7 +3,7 @@
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin, handle_of, node_at};
 use crate::mappings;
 use crate::waits::wait_on;
-use abi::layout::{DiskState, Durable, Errno, store};
+use abi::layout::{Durable, Errno, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
 use ground::edit::Edit;
 use ground::ids::Node;
@@ -93,7 +93,9 @@ pub fn ask_for_save() -> i32 {
     if ticket == 0 {
         ticket = want.add_one();
     }
-    head.disk_state().without_lock().store(DiskState::Awake);
+    // This doesn't say that the disk Worker is awake, although it soon is. A Worker can end between saying that and the wake, and then no
+    // later change wakes it any more. Only with the lock does somebody put that right. So the next change may wake it once more, which
+    // does no harm.
     head.disk_wake().without_lock().wake();
     ticket
 }

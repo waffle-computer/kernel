@@ -2,7 +2,7 @@
  * What a person hears of a mapped file whose last bytes the disk never got: from the next page, and from a tab. The disk Worker's loop,
  * the volume and the notes are the real ones.
  */
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
@@ -13,7 +13,7 @@ import { FileState, Head } from "../../../../kernel/tables/store.ts"
 import { Losses } from "../../../../kernel/tabs/unsaved.ts"
 import { fileState, letGo, letGoOnceSaved, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { Flag } from "../../../../store/disk/head-values.ts"
-import type { StoreWords } from "../../../../store/disk/unsaved.ts"
+import { hasUnsaved, type StoreWords } from "../../../../store/disk/unsaved.ts"
 import { settledNsAt } from "../../../../store/time.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
@@ -386,3 +386,99 @@ inRust("a tab without its file hears of mapped bytes, although nobody wakes the 
   // It has said it, and has nothing more to look for.
   expect(sleeps[2]!.limitMs).toBe(Infinity)
 })
+/** Longer than a disk Worker in line for its file waits between a few looks. */
+const SOME_LOOKS_MS = 200
+/** While its file is away nobody saves anything, so what a tab has said of mapped bytes stays true at whatever moment it looks. */
+inRust(
+  "a tab in line for its file says that mapped bytes are unsaved until it has the file",
+  async () => {
+    loop = new Loop()
+    const { mapping } = await loop.mapped(PAGE)
+    const tab = tabOn(wordsOf(loop))
+    const lock = Promise.withResolvers<void>()
+    const heard: (number | undefined)[] = []
+    letGo(loop.w)
+    loop.start({
+      takeLock: () => lock.promise,
+      onUnsaved: (refusal) => {
+        heard.push(refusal)
+        tab.losses.hear(refusal)
+      },
+    })
+    await isClosed()
+    takeBack(loop.w)
+    await loop.until("it is in line", () => fileState(loop.w) === FileState.RETURNING)
+    expect([tab.losses.left(), tab.note()]).toEqual([true, ""])
+    loop.scene.write(mapping.part, AT, WRITTEN)
+    await loop.until("the tab has heard it", () => tab.note() !== "")
+    loop.scene.write(mapping.part, AT + 1, WRITTEN)
+    await Bun.sleep(SOME_LOOKS_MS)
+    expect([heard, tab.losses.left(), tab.note()]).toEqual([[NO_REFUSAL], false, LOST])
+    lock.resolve()
+    await loop.until("the bytes are saved", () => loop.stored.saved(AT) === WRITTEN)
+    await loop.until("the tab has heard that too", () => heard.length > 1)
+    expect(heard).toEqual([NO_REFUSAL, undefined])
+    expect([tab.losses.left(), tab.note()]).toEqual([true, ""])
+  },
+)
+inRust(
+  "the mapped file goes while the tab is hidden, and what it had is still unsaved",
+  async () => {
+    loop = new Loop()
+    const { mapping } = await loop.mapped(PAGE)
+    const tab = tabOn(wordsOf(loop))
+    letGo(loop.w)
+    loop.start()
+    await isClosed()
+    loop.scene.write(mapping.part, AT, WRITTEN)
+    expect(tab.losses.left()).toBe(false)
+    expect(unlink(loop.stored.volume.h, PATH)).toBe(0)
+    expect([tab.losses.left(), tab.note()]).toEqual([false, LOST])
+  },
+)
+
+/** `happens` once during a look, right before or after that reads where the list of changed files begins. */
+function lookWhile(when: "before" | "after", happens: () => void): boolean {
+  const words = wordsOf(loop)
+  const load = Atomics.load.bind(Atomics)
+  let isOver = false
+  const loadThen = (from: Int32Array, index: number): number => {
+    const isList = from.buffer === words.w.buffer && index === Head.DIRTY_INODES
+    if (isOver || !isList) return load(from, index)
+    isOver = true
+    const seen = load(from, index)
+    happens()
+    return when === "after" ? seen : load(from, index)
+  }
+  const spy = spyOn(Atomics, "load").mockImplementation(loadThen as typeof Atomics.load)
+  try {
+    return hasUnsaved(words)
+  } finally {
+    spy.mockRestore()
+  }
+}
+inRust(
+  "a look finds what is unsaved, although a save takes the rest in the middle of it",
+  async () => {
+    loop = new Loop()
+    const { mapping } = await loop.mapped(PAGE)
+    loop.writePages(OTHER, WRITTEN, 1)
+    const isFound = lookWhile("before", () => {
+      loop.scene.write(mapping.part, AT, WRITTEN)
+      expect(loop.stored.disk.commit()).toBe(0)
+    })
+    expect(isFound).toBe(true)
+  },
+)
+inRust(
+  "a look finds mapped bytes, although they come into the file in the middle of it",
+  async () => {
+    loop = new Loop()
+    const { mapping } = await loop.mapped(PAGE)
+    loop.scene.write(mapping.part, AT, WRITTEN)
+    const isFound = lookWhile("after", () => {
+      expect(loop.stored.sweep.saveNow(loop.stored.want)?.errno).toBe(0)
+    })
+    expect(isFound).toBe(true)
+  },
+)
