@@ -1,6 +1,7 @@
 /**
  * JavaScript has no vectors to hand over, and the kernel's module takes the path of a name that goes in four of them. In the system the
- * part beside a program calls it, and here this small module does. It calls remove or mknod with the 64 bytes at `path`.
+ * part beside a program calls it, and here these small modules do. One calls remove or mknod with the 64 bytes at `path`, and the
+ * other one calls rename with those at two paths.
  */
 import { AT_CWD } from "../../../kernel/abi/calls.ts"
 
@@ -24,39 +25,76 @@ const constant = (value: number): Bytes => [Code.I32_CONST, value & 0x7f]
 const local = (index: number): Bytes => [Code.LOCAL_GET, index]
 const typeOf = (given: Bytes): Bytes => [0x60].concat(sized(given), sized([I32]))
 
+const numbers = (count: number): Bytes => Array.from({ length: count }, () => I32)
+/** The 64 bytes at the address in this parameter. */
+const vectorsAt = (index: number): Bytes =>
+  VECTORS.flatMap((offset) => local(index).concat(LOAD, offset))
+/** A module that offers one function. It passes its parameters, which are all `I32`, on to an imported one with `types`. */
+function passesOn(given: number, types: Bytes, body: Bytes): Uint8Array<ArrayBuffer> {
+  const code = [0].concat(body, [Code.CALL, 0, Code.END])
+  return Uint8Array.from(
+    [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+      section(Section.TYPE, [typeOf(types), typeOf(numbers(given))]),
+      section(Section.IMPORT, [
+        text("kernel").concat(text("memory"), MEMORY, LIMITS),
+        text("kernel").concat(text("change"), FUNCTION, 0),
+      ]),
+      section(Section.FUNCTION, [[1]]),
+      section(Section.EXPORT, [text("change").concat(FUNCTION, 1)]),
+      section(Section.CODE, [sized(code)]),
+    ),
+  )
+}
+function changeOf(
+  code: Uint8Array<ArrayBuffer>,
+  change: WebAssembly.ExportValue,
+  memory: WebAssembly.Memory,
+): WebAssembly.ExportValue {
+  const module = new WebAssembly.Module(code)
+  return new WebAssembly.Instance(module, { kernel: { memory, change } }).exports.change!
+}
+
+const PATH_TYPES: Bytes = [V128, V128, V128, V128]
 const [CALLER, BYTES, PATH, MODE] = [0, 1, 2, 3] as const
-const body = [0].concat(
-  local(CALLER),
-  constant(AT_CWD),
-  local(MODE),
-  local(BYTES),
-  VECTORS.flatMap((offset) => local(PATH).concat(LOAD, offset)),
-  [Code.CALL, 0, Code.END],
+const AT_ONE_PATH = passesOn(
+  4,
+  numbers(4).concat(PATH_TYPES),
+  local(CALLER).concat(constant(AT_CWD), local(MODE), local(BYTES), vectorsAt(PATH)),
 )
-const CHANGE = typeOf([I32, I32, I32, I32, V128, V128, V128, V128])
-const code = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
-  section(Section.TYPE, [CHANGE, typeOf([I32, I32, I32, I32])]),
-  section(Section.IMPORT, [
-    text("kernel").concat(text("memory"), MEMORY, LIMITS),
-    text("kernel").concat(text("change"), FUNCTION, 0),
-  ]),
-  section(Section.FUNCTION, [[1]]),
-  section(Section.EXPORT, [text("change").concat(FUNCTION, 1)]),
-  section(Section.CODE, [sized(body)]),
+const [FROM_BYTES, FROM, TO_BYTES, TO] = [1, 2, 3, 4] as const
+const AT_TWO_PATHS = passesOn(
+  5,
+  numbers(5).concat(PATH_TYPES, PATH_TYPES),
+  local(CALLER).concat(
+    constant(AT_CWD),
+    local(FROM_BYTES),
+    constant(AT_CWD),
+    local(TO_BYTES),
+    vectorsAt(FROM),
+    vectorsAt(TO),
+  ),
 )
 
 type Changes = (caller: number, bytes: number, path: number, mode: number) => number
-function changeOf(change: WebAssembly.ExportValue, memory: WebAssembly.Memory): Changes {
-  const module = new WebAssembly.Module(Uint8Array.from(code))
-  return new WebAssembly.Instance(module, { kernel: { memory, change } }).exports.change as Changes
-}
 export function makesOf(offered: WebAssembly.Exports, memory: WebAssembly.Memory): Changes {
-  return changeOf(offered.mknod!, memory)
+  return changeOf(AT_ONE_PATH, offered.mknod!, memory) as Changes
 }
 
 export type Removes = (caller: number, bytes: number, path: number) => number
 /** Takes away the name of a file. It is for the module that offers these functions. */
 export function removesOf(offered: WebAssembly.Exports, memory: WebAssembly.Memory): Removes {
-  const remove = changeOf(offered.remove!, memory)
+  const remove = changeOf(AT_ONE_PATH, offered.remove!, memory) as Changes
   return (caller, bytes, path) => remove(caller, bytes, path, 0)
+}
+
+export type Renames = (
+  caller: number,
+  fromBytes: number,
+  from: number,
+  toBytes: number,
+  to: number,
+) => number
+/** Gives a file another name. Somebody else's file can have that one, and loses it. */
+export function renamesOf(offered: WebAssembly.Exports, memory: WebAssembly.Memory): Renames {
+  return changeOf(AT_TWO_PATHS, offered.rename!, memory) as Renames
 }

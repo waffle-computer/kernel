@@ -15,6 +15,7 @@ import { fileLockFaults } from "./file-lock-faults.ts"
 import { forkSignalFaults } from "./fork-signal-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
 import { maskFaults } from "./mask-faults.ts"
+import { openFileFaults } from "./open-file-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
 import { socketFaults } from "./socket-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
@@ -323,6 +324,7 @@ export const RustFaults = {
   PIPE: pipeFaults,
   EPOLL: epollFaults,
   KEPT_FILES: keptFileFaults,
+  OPEN_FILES: openFileFaults,
   FIFO: fifoFaults,
   FILE_LOCKS: fileLockFaults,
   SOCKET: socketFaults,
