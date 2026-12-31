@@ -65,25 +65,25 @@ includes names used for admission. Of those, `fd_allocate`,
 and `sock_shutdown` return `ENOSYS`. Use [kernel sockets](#kernel-posix-sockets-runtime_net)
 for socket operations.
 
-| Implemented calls                                                                                        | Caller contract                                                                                                                                                                                          |
-| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `args_sizes_get`, `environ_sizes_get`                                                                    | Two u32 outputs, string count and total bytes including each NUL.                                                                                                                                        |
-| `args_get`, `environ_get`                                                                                | A u32 pointer array and a byte buffer of those sizes. Each pointer addresses a string in the buffer.                                                                                                     |
-| `clock_res_get`, `clock_time_get`                                                                        | Write u64 nanoseconds. See [clocks](#wasi-clocks).                                                                                                                                                       |
-| `random_get`, `sched_yield`, `proc_exit`                                                                 | Fill the requested bytes, yield, or exit with the given status. Only `proc_exit` has no result.                                                                                                          |
-| `fd_read`, `fd_write`, `fd_pread`, `fd_pwrite`                                                           | Pass fd, vector pointer, count, optional i64 position for the positioned calls, and a u32 byte-count output. See [positioned I/O](#positioned-reads-and-writes).                                         |
-| `fd_seek`, `fd_tell`                                                                                     | Write the resulting u64 position. Seek takes a signed i64 offset and origin 0 (start), 1 (current) or 2 (end).                                                                                           |
-| `fd_close`, `fd_renumber`                                                                                | Renumber requires two open numbers. It replaces the destination and closes the source. Equal numbers leave it open.                                                                                      |
-| `fd_prestat_get`, `fd_prestat_dir_name`                                                                  | For the root preopen the first writes u32 tag 0 and length 1. The second copies `/` without a NUL when there is room.                                                                                    |
-| `fd_fdstat_get`, `fd_fdstat_set_flags`                                                                   | See [descriptor flags](#descriptor-flags-and-duplication).                                                                                                                                               |
-| `fd_filestat_get`, `path_filestat_get`                                                                   | Write the first 64 bytes of the [extended filestat](#libc-profile-imports).                                                                                                                              |
-| `fd_filestat_set_times`, `path_filestat_set_times`                                                       | See [file times](#file-times).                                                                                                                                                                           |
-| `fd_filestat_set_size`, `fd_advise`                                                                      | Set the size in bytes, or give advice 0–5. Advice does not change file contents. Pipes and FIFOs give `ESPIPE` for advice.                                                                               |
-| `fd_sync`, `fd_datasync`                                                                                 | Wait for a [save](#booted-pid-1-systems-sync2-and-reboot2).                                                                                                                                              |
-| `fd_readdir`                                                                                             | Start at cookie 0. Entries have u64 next cookie and inode, u32 name length at 16 and type byte at 20. The name follows the 24-byte header without a NUL. Retry a partial entry from the previous cookie. |
-| `path_open`, `path_create_directory`                                                                     | Use the [open flags and defaults](#libc-profile-imports).                                                                                                                                                |
-| `path_link`, `path_rename`, `path_symlink`, `path_readlink`, `path_unlink_file`, `path_remove_directory` | Use [byte paths](#byte-pathnames). Readlink requires nonzero capacity (`EINVAL` otherwise), copies at most that many bytes without a NUL and writes a u32 count.                                         |
-| `poll_oneoff`                                                                                            | See [poll records and flags](#poll-state).                                                                                                                                                               |
+| Implemented calls | Caller contract |
+| --- | --- |
+| `args_sizes_get`, `environ_sizes_get` | Two u32 outputs, string count and total bytes including each NUL. |
+| `args_get`, `environ_get` | A u32 pointer array and a byte buffer of those sizes. Each pointer addresses a string in the buffer. |
+| `clock_res_get`, `clock_time_get` | Write u64 nanoseconds. See [clocks](#wasi-clocks). |
+| `random_get`, `sched_yield`, `proc_exit` | Fill the requested bytes, yield, or exit with the given status. Only `proc_exit` has no result. |
+| `fd_read`, `fd_write`, `fd_pread`, `fd_pwrite` | Pass fd, vector pointer, count, optional i64 position for the positioned calls, and a u32 byte-count output. See [positioned I/O](#positioned-reads-and-writes). |
+| `fd_seek`, `fd_tell` | Write the resulting u64 position. Seek takes a signed i64 offset and origin 0 (start), 1 (current) or 2 (end). |
+| `fd_close`, `fd_renumber` | Renumber requires two open numbers. It replaces the destination and closes the source. Equal numbers leave it open. |
+| `fd_prestat_get`, `fd_prestat_dir_name` | For the root preopen the first writes u32 tag 0 and length 1. The second copies `/` without a NUL when there is room. |
+| `fd_fdstat_get`, `fd_fdstat_set_flags` | See [descriptor flags](#descriptor-flags-and-duplication). |
+| `fd_filestat_get`, `path_filestat_get` | Write the first 64 bytes of the [extended filestat](#libc-profile-imports). |
+| `fd_filestat_set_times`, `path_filestat_set_times` | See [file times](#file-times). |
+| `fd_filestat_set_size`, `fd_advise` | Set the size in bytes, or give advice 0–5. Advice does not change file contents. Pipes and FIFOs give `ESPIPE` for advice. |
+| `fd_sync`, `fd_datasync` | Wait for a [save](#booted-pid-1-systems-sync2-and-reboot2). |
+| `fd_readdir` | Start at cookie 0. Entries have u64 next cookie and inode, u32 name length at 16 and type byte at 20. The name follows the 24-byte header without a NUL. Retry a partial entry from the previous cookie. |
+| `path_open`, `path_create_directory` | Use the [open flags and defaults](#libc-profile-imports). |
+| `path_link`, `path_rename`, `path_symlink`, `path_readlink`, `path_unlink_file`, `path_remove_directory` | Use [byte paths](#byte-pathnames). Readlink requires nonzero capacity (`EINVAL` otherwise), copies at most that many bytes without a NUL and writes a u32 count. |
+| `poll_oneoff` | See [poll records and flags](#poll-state). |
 
 An I/O vector is a pair of u32 words, address then length. The kernel
 checks all spans before transfer. A bad span gives `EFAULT`. More than
@@ -131,19 +131,20 @@ The runtime has no audio or media sessions yet. `runtime.audio()` and
 
 ## WebGPU presentation
 
-| `runtime_gpu` import                                     | Result in guest memory                                                                                |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `open(flags, out)`                                       | Use flags 0. Writes a 32-bit connection ID.                                                           |
-| `append(id, src, length)`                                | Submits command bytes.                                                                                |
+| `runtime_gpu` import | Result in guest memory |
+| --- | --- |
+| `open(flags, out)` | Use flags 0. Writes a 32-bit connection ID. |
+| `append(id, src, length)` | Submits command bytes. |
 | `completions(id, dst, length, timeout_ns: i64, written)` | Copies replies and writes the byte count as a u32. Zero polls, a negative timeout waits indefinitely. |
-| `payload(id, handle, dst, length)`                       | Copies a payload. The handle points to two u32 words, ID then generation.                             |
-| `close(id)`                                              | Ends the connection.                                                                                  |
+| `payload(id, handle, dst, length)` | Copies a payload. The handle points to two u32 words, ID then generation. |
+| `close(id)` | Ends the connection. |
 
 These calls return 0 or a negative errno. A bad buffer span gives `-EINVAL`.
 Keep the command bytes unchanged until `append` returns. A second concurrent
 completion reader can get `-EBUSY`.
 A timeout can return success with zero bytes. A handler can run during
 `completions`. The wait continues with the same deadline.
+
 
 Pass the result of `display.createGraphicsSession(onOpen)` as the `graphics` option to
 `runtime.spawn` or `runtime.run`. A PTY command has its own policy even when the terminal
@@ -480,11 +481,11 @@ byte or passing a count outside that range gives `EINVAL` for `poll_oneoff`
 and `-EINVAL` for `ppoll`. A handler can end the wait even with
 `SA_RESTART`, giving `EINTR` or `-EINTR` respectively.
 
-| Record                     | Byte offsets                                                                                                                           |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Subscription, 48 bytes     | u64 user data at 0, u8 type at 8. For type 1 (read) or 2 (write), u32 fd at 16.                                                        |
+| Record | Byte offsets |
+| --- | --- |
+| Subscription, 48 bytes | u64 user data at 0, u8 type at 8. For type 1 (read) or 2 (write), u32 fd at 16. |
 | Clock subscription, type 0 | u32 clock at 16 (0 realtime, 1 monotonic), u64 timeout in ns at 24, precision at 32 (ignored), u16 flags at 40 (bit 0 means absolute). |
-| Event, 32 bytes            | Copied u64 user data at 0, u16 errno at 8, u8 type at 10, u64 byte count at 16 (zero), u16 readiness flags at 24.                      |
+| Event, 32 bytes | Copied u64 user data at 0, u16 errno at 8, u8 type at 10, u64 byte count at 16 (zero), u16 readiness flags at 24. |
 
 `nevents` points to a u32 count. An unknown type or clock reports
 `EINVAL` in the event. Test readiness flags, not the byte count.
@@ -624,14 +625,14 @@ The kernel manages 32 pseudoterminal pairs per runtime.
   descriptor gives `-EINVAL`. An unsupported request normally gives
   `-ENOTTY`. Success returns 0 or the new descriptor for `TIOCGPTPEER`.
 
-| Ioctl numbers (hex)                | Requests in order                        |
-| ---------------------------------- | ---------------------------------------- |
-| `5401` through `5404`              | `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` |
-| `5409` through `540b`              | `TCSBRK`, `TCXONC`, `TCFLSH`             |
-| `540e` through `5410`              | `TIOCSCTTY`, `TIOCGPGRP`, `TIOCSPGRP`    |
-| `5413`, `5414`, `541b`             | `TIOCGWINSZ`, `TIOCSWINSZ`, `FIONREAD`   |
-| `5422`, `5429`, `5441`             | `TIOCNOTTY`, `TIOCGSID`, `TIOCGPTPEER`   |
-| `80045430`, `40045431`, `80045439` | `TIOCGPTN`, `TIOCSPTLCK`, `TIOCGPTLCK`   |
+| Ioctl numbers (hex) | Requests in order |
+| --- | --- |
+| `5401` through `5404` | `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` |
+| `5409` through `540b` | `TCSBRK`, `TCXONC`, `TCFLSH` |
+| `540e` through `5410` | `TIOCSCTTY`, `TIOCGPGRP`, `TIOCSPGRP` |
+| `5413`, `5414`, `541b` | `TIOCGWINSZ`, `TIOCSWINSZ`, `FIONREAD` |
+| `5422`, `5429`, `5441` | `TIOCNOTTY`, `TIOCGSID`, `TIOCGPTPEER` |
+| `80045430`, `40045431`, `80045439` | `TIOCGPTN`, `TIOCSPTLCK`, `TIOCGPTLCK` |
 
 `termios` has four u32 flags at 0, 4, 8 and 12 (input, output, control,
 local), a line byte at 16, control characters starting at 17 and u32
@@ -776,10 +777,10 @@ shares the open file description and access mode, but does not inherit
 preopen status. Bit 0 sets close-on-exec on the copy. Bit 1 selects
 `EXACT`. Unknown bits give `-EINVAL` and a closed source gives `-EBADF`.
 
-| Mode            | Target and errors                                                                                                                                                  |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Mode | Target and errors |
+| --- | --- |
 | Without `EXACT` | Take the lowest free descriptor at or above `target`. A nonzero target outside the soft `RLIMIT_NOFILE` limit gives `-EINVAL`. No free slot gives `-EMFILE` (-33). |
-| With `EXACT`    | Replace exactly `target`. A target outside the limit gives `-EBADF` (-8). An in-range target equal to `fd` gives `-EINVAL`. Libc handles `dup2(fd, fd)` itself.    |
+| With `EXACT` | Replace exactly `target`. A target outside the limit gives `-EBADF` (-8). An in-range target equal to `fd` gives `-EINVAL`. Libc handles `dup2(fd, fd)` itself. |
 
 With a valid source and a soft limit of zero, `fd_dup(fd, 0, 0)` and
 `dup(fd)` both return `-EMFILE`. Both start the search at zero.
@@ -912,16 +913,16 @@ thread. An error before the change leaves the calling program in place.
 The list begins at the newest action. Follow `next` to zero, then apply the
 actions oldest first. Each node has a 28-byte prefix of 32-bit fields.
 
-| Offset | Field                                                         |
-| -----: | ------------------------------------------------------------- |
-|      0 | Next node pointer                                             |
-|      4 | Unused by the kernel                                          |
-|      8 | Action number                                                 |
-|     12 | Descriptor or target                                          |
-|     16 | Source descriptor for `dup2`                                  |
-|     20 | Libc open flags                                               |
-|     24 | Creation mode, low 16 bits                                    |
-|     28 | Start of the inline NUL-terminated path for `open` or `chdir` |
+| Offset | Field |
+| ---: | --- |
+| 0 | Next node pointer |
+| 4 | Unused by the kernel |
+| 8 | Action number |
+| 12 | Descriptor or target |
+| 16 | Source descriptor for `dup2` |
+| 20 | Libc open flags |
+| 24 | Creation mode, low 16 bits |
+| 28 | Start of the inline NUL-terminated path for `open` or `chdir` |
 
 Actions are 1 close, 2 duplicate source onto target, 3 open at target,
 4 change directory by path, 5 change directory by descriptor and 6 close
@@ -1058,12 +1059,12 @@ A signal set is a u64 with signal `n` in bit `n - 1`. The kernel tracks
 signals 1–31 and libc cancellation (34). It ignores other mask bits.
 `SIGKILL` and `SIGSTOP` cannot be blocked.
 
-| `signal(number, mode)` | Meaning                                                                                                                                                              |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0, 1, 2                | Set default, ignore or handle. Changing `SIGKILL` or `SIGSTOP` gives `-EINVAL`. For `SIGCHLD` add `0x100` to suppress stop reports or `0x200` to reap automatically. |
-| 3                      | Raise in the calling thread.                                                                                                                                         |
-| 5                      | Return the disposition, 0, 1 or 2.                                                                                                                                   |
-| 9                      | End the process by this signal regardless of its disposition. Libc uses this for `SIGABRT`.                                                                          |
+| `signal(number, mode)` | Meaning |
+| --- | --- |
+| 0, 1, 2 | Set default, ignore or handle. Changing `SIGKILL` or `SIGSTOP` gives `-EINVAL`. For `SIGCHLD` add `0x100` to suppress stop reports or `0x200` to reap automatically. |
+| 3 | Raise in the calling thread. |
+| 5 | Return the disposition, 0, 1 or 2. |
+| 9 | End the process by this signal regardless of its disposition. Libc uses this for `SIGABRT`. |
 
 For other numbers in 1–64 a disposition change succeeds without effect,
 query returns default and raise gives `-ENOSYS`. Invalid numbers or modes
@@ -1104,12 +1105,12 @@ thread signals first but excludes cancellation.
 Both calls use the same six-word record. Even when directed to one
 thread, `SIGPIPE` reports zero for both `code` and `pid`.
 
-| Byte offset | Field                         | Value                                                                                                             |
-| ----------: | ----------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-|           0 | `code`                        | -6 for thread delivery except `SIGPIPE`, a [child code](#typed-wait-results) for child notifications, otherwise 0 |
-|           4 | `pid`                         | Own PID for code -6, child PID for a child notification, otherwise 0                                              |
-|           8 | `status`                      | Child status, otherwise 0                                                                                         |
-|  12, 16, 20 | `val_lo`, `val_hi`, `overrun` | Zero                                                                                                              |
+| Byte offset | Field | Value |
+| ---: | --- | --- |
+| 0 | `code` | -6 for thread delivery except `SIGPIPE`, a [child code](#typed-wait-results) for child notifications, otherwise 0 |
+| 4 | `pid` | Own PID for code -6, child PID for a child notification, otherwise 0 |
+| 8 | `status` | Child status, otherwise 0 |
+| 12, 16, 20 | `val_lo`, `val_hi`, `overrun` | Zero |
 
 ### Masked poll
 
@@ -1292,16 +1293,16 @@ gives `EINVAL`.
 All programs in one runtime share these limits. A duplicate descriptor
 refers to the same object.
 
-| Object                                      |  Limit |
-| ------------------------------------------- | -----: |
-| `eventfd` counters                          |    128 |
-| `timerfd` timers                            |     64 |
-| `signalfd` objects                          |     64 |
-| Process descriptors from `pidfd_open`       |     64 |
-| `epoll` instances                           |     64 |
-| Watches across all `epoll` instances        |  2,048 |
-| Watches on one `epoll` instance             |     32 |
-| `inotify` instances                         |    256 |
+| Object | Limit |
+| --- | ---: |
+| `eventfd` counters | 128 |
+| `timerfd` timers | 64 |
+| `signalfd` objects | 64 |
+| Process descriptors from `pidfd_open` | 64 |
+| `epoll` instances | 64 |
+| Watches across all `epoll` instances | 2,048 |
+| Watches on one `epoll` instance | 32 |
+| `inotify` instances | 256 |
 | File watches across all `inotify` instances | 16,384 |
 
 The 32-watch limit counts incoming watches. An epoll instance can monitor
@@ -1334,13 +1335,13 @@ reused. An open `pidfd` keeps referring to the original process.
 
 Older programs use these `runtime_proc` calls. A job number is a PID.
 
-| Call                             | Result                                                                                                                                                                                                |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `job_of(pid)`                    | The argument, or the caller's PID for 0                                                                                                                                                               |
-| `kill_job(job, sig)`             | Same as `kill(job, sig)`, without walking descendants                                                                                                                                                 |
-| `wait_job(job, flags, out)`      | Consumes an exit. Writes two 32-bit words, kind (0 exit, 1 signal) and status or signal. Bit 0 requests a nonblocking wait. No result gives `-EAGAIN`. A handler without `SA_RESTART` gives `-EINTR`. |
-| `poll(sub, count, timeout, out)` | One event, 0 on interruption, or a negative errno. The timeout is ignored.                                                                                                                            |
-| `interrupted()`                  | Claims and returns the next handled signal number or 0                                                                                                                                                |
+| Call | Result |
+| --- | --- |
+| `job_of(pid)` | The argument, or the caller's PID for 0 |
+| `kill_job(job, sig)` | Same as `kill(job, sig)`, without walking descendants |
+| `wait_job(job, flags, out)` | Consumes an exit. Writes two 32-bit words, kind (0 exit, 1 signal) and status or signal. Bit 0 requests a nonblocking wait. No result gives `-EAGAIN`. A handler without `SA_RESTART` gives `-EINTR`. |
+| `poll(sub, count, timeout, out)` | One event, 0 on interruption, or a negative errno. The timeout is ignored. |
+| `interrupted()` | Claims and returns the next handled signal number or 0 |
 
 `poll` takes one 16-byte subscription and a 16-byte output. Each holds
 four u32 words. Supply kind and PID in the first two words. The other two
@@ -1577,11 +1578,11 @@ by name. Without `O_PATH`, `O_CREAT | O_EXCL` on an existing FIFO gives
 `EEXIST` and `O_DIRECTORY` alone gives `ENOTDIR`. With `O_PATH` the
 descriptor names the FIFO without joining either end of the pipe.
 
-| FIFO access    | Blocking          | With `O_NONBLOCK`                       |
-| -------------- | ----------------- | --------------------------------------- |
-| Read only      | Wait for a writer | Open even without a writer              |
-| Write only     | Wait for a reader | Fail with `ENXIO` if there is no reader |
-| Read and write | Open immediately  | Open immediately                        |
+| FIFO access | Blocking | With `O_NONBLOCK` |
+| --- | --- | --- |
+| Read only | Wait for a writer | Open even without a writer |
+| Write only | Wait for a reader | Fail with `ENXIO` if there is no reader |
+| Read and write | Open immediately | Open immediately |
 
 A handler interrupts a waiting open with `EINTR` unless the first handler
 requests `SA_RESTART`. A job stop suspends the process during the wait.
@@ -1617,15 +1618,15 @@ a little-endian u64 512-byte block count and a little-endian u64 device number. 
 record and its padding are unchanged. `fd_filestat_ext` and `path_filestat_ext` require
 `buf_len == 96`; any other length returns `EINVAL` without writing any destination byte.
 
-| Offset | Field    | Meaning                                                                                                                                            |
-| ------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0      | filestat | The [Preview 1 filestat](#preview-1-imports)                                                                                                       |
-| 64     | flags    | Bit 0: `mode` is set. Bit 1: `uid` and `gid` are set. Bit 2: `blocks` is set. Bit 3: a FIFO. Bit 4: `rdev` is set                                  |
-| 68     | mode     | Permission, set-id and sticky bits (`07777`)                                                                                                       |
-| 72     | uid      | The inode's owner                                                                                                                                  |
-| 76     | gid      | The inode's group                                                                                                                                  |
-| 80     | blocks   | 512-byte blocks in those 4096-byte pages of a regular file that are there, else 0. A hole has none, but may count while only the disk knows of it. |
-| 88     | rdev     | A character device's number in musl's `dev_t` layout, which `major()` and `minor()` decode                                                         |
+| Offset | Field    | Meaning                                                                                                                                                                                                   |
+| ------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0      | filestat | The [Preview 1 filestat](#preview-1-imports)                                                                                                                                                                                      |
+| 64     | flags    | Bit 0: `mode` is set. Bit 1: `uid` and `gid` are set. Bit 2: `blocks` is set. Bit 3: a FIFO. Bit 4: `rdev` is set                                                                                         |
+| 68     | mode     | Permission, set-id and sticky bits (`07777`)                                                                                                                                                              |
+| 72     | uid      | The inode's owner                                                                                                                                                                                         |
+| 76     | gid      | The inode's group                                                                                                                                                                                         |
+| 80     | blocks   | 512-byte blocks in those 4096-byte pages of a regular file that are there, else 0. A hole has none, but may count while only the disk knows of it.  |
+| 88     | rdev     | A character device's number in musl's `dev_t` layout, which `major()` and `minor()` decode                                                                                                                |
 
 Preview 1 has no FIFO filetype, so the Preview 1 record of a FIFO or a pipe descriptor reports
 filetype 0 (unknown), and the extended filestat sets bit 3 (`FILESTAT_EXT_FIFO`), so the libc
@@ -2044,11 +2045,11 @@ For these outputs, a zero pointer omits just that write. Each nonzero
 pointer must address a writable u32. A successful call still transfers
 data when an output is omitted.
 
-| Output              | Calls                                                      | Value                                             |
-| ------------------- | ---------------------------------------------------------- | ------------------------------------------------- |
-| `out_len_ptr`       | `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`, `recvmsg` | Byte count, subject to `MSG_TRUNC` below          |
-| `out_flags_ptr`     | `recvfrom`, `recvmsg`                                      | `MSG_TRUNC` for a truncated datagram, otherwise 0 |
-| `out_fds_count_ptr` | `recvmsg`                                                  | 0                                                 |
+| Output | Calls | Value |
+| --- | --- | --- |
+| `out_len_ptr` | `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`, `recvmsg` | Byte count, subject to `MSG_TRUNC` below |
+| `out_flags_ptr` | `recvfrom`, `recvmsg` | `MSG_TRUNC` for a truncated datagram, otherwise 0 |
+| `out_fds_count_ptr` | `recvmsg` | 0 |
 
 Datagram sockets (`DGRAM`) move one whole datagram per call:
 
@@ -2095,15 +2096,15 @@ At level `SOL_SOCKET` (1) ordinary values are little-endian 32-bit words.
 `getsockopt` takes a u32 capacity by pointer and writes the number of
 bytes copied. `setsockopt` takes a byte count by value.
 
-| Option number                                                     | Behavior                                                                                                                      |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `SO_TYPE` 3, `SO_ACCEPTCONN` 30, `SO_PROTOCOL` 38, `SO_DOMAIN` 39 | Read only.                                                                                                                    |
-| `SO_ERROR` 4                                                      | Reading clears the pending error.                                                                                             |
-| `SO_PEERCRED` 17                                                  | Read only on all socket types. Three 32-bit words, the peer's PID, user and group. Without a Unix peer they are 0, -1 and -1. |
-| `SO_REUSEADDR` 2, `SO_BROADCAST` 6, `SO_KEEPALIVE` 9              | Set zero or nonzero. Reading returns 0 or 1. Setting the broadcast bit does not grant network access.                         |
-| `SO_SNDBUF` 7, `SO_RCVBUF` 8                                      | Setters succeed without changing the reported 65,536 bytes.                                                                   |
-| `SO_LINGER` 13                                                    | Two words, enabled and seconds. Enabled with zero seconds requests reset on close.                                            |
-| `SO_RCVTIMEO` 20, `SO_SNDTIMEO` 21                                | Two i64 values, seconds and microseconds. Supply exactly 16 bytes. Zero disables the timeout.                                 |
+| Option number | Behavior |
+| --- | --- |
+| `SO_TYPE` 3, `SO_ACCEPTCONN` 30, `SO_PROTOCOL` 38, `SO_DOMAIN` 39 | Read only. |
+| `SO_ERROR` 4 | Reading clears the pending error. |
+| `SO_PEERCRED` 17 | Read only on all socket types. Three 32-bit words, the peer's PID, user and group. Without a Unix peer they are 0, -1 and -1. |
+| `SO_REUSEADDR` 2, `SO_BROADCAST` 6, `SO_KEEPALIVE` 9 | Set zero or nonzero. Reading returns 0 or 1. Setting the broadcast bit does not grant network access. |
+| `SO_SNDBUF` 7, `SO_RCVBUF` 8 | Setters succeed without changing the reported 65,536 bytes. |
+| `SO_LINGER` 13 | Two words, enabled and seconds. Enabled with zero seconds requests reset on close. |
+| `SO_RCVTIMEO` 20, `SO_SNDTIMEO` 21 | Two i64 values, seconds and microseconds. Supply exactly 16 bytes. Zero disables the timeout. |
 
 `TCP_NODELAY` (level 6, option 1) applies to TCP. Set `IPV6_V6ONLY`
 (level 41, option 26) before binding an IPv6 port. Unix streams

@@ -290,7 +290,7 @@ These need threads, so build for `wasm32-unknown-waffle-threads`:
 `#[tokio::main(flavor = "current_thread")]` on the private target.
 
 The loop above selects packages that your lockfile already has at the patched
-version. Move an older `tokio`, `mio` or `socket2` there first:
+version. Move another version of `tokio`, `mio` or `socket2` there first:
 
 ```sh
 cargo +nightly-2026-09-15 update -p tokio --precise 1.55.1
@@ -313,7 +313,8 @@ The kernel also doesn't know these socket options, and setting them through `tok
 A server that treats these as optional keeps running. The C library has no
 numbers for raw sockets, sequenced packets, ICMPv6 and out-of-band data, so
 `socket2` leaves out `Type::RAW`, `Type::SEQPACKET`, `Protocol::ICMPV6`,
-`send_out_of_band` and `recv_out_of_band`. [The socket ABI](../host-abi.md#socket-options) lists every
+`send_out_of_band` and `recv_out_of_band`. A socket with `Protocol::ICMPV4`
+is refused with `EPROTONOSUPPORT`. [The socket ABI](../host-abi.md#socket-options) lists every
 option the kernel has.
 
 ## Inspect dependencies and lint the guest
