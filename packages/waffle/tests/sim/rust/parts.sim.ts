@@ -57,6 +57,7 @@ const ONLY_IN_ORDERS = {
   "block-of-a-lost-writer-stays": "every-end-of-a-long-write-in-rust",
   "put-back-twice-and-closed-again": "every-end-of-an-undo-at-an-open-file-in-rust",
   "finished-twice-and-closed-again": "every-end-of-an-undo-at-an-open-file-in-rust",
+  "names-that-moved-closed-after-the-burial": "every-end-of-a-change-of-an-open-file-in-rust",
   "buried-before-it-is-gone": "every-kill-at-an-open-file-in-rust",
 } as const
 /** Those that take a few seconds. */

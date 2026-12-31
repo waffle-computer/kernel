@@ -1,29 +1,41 @@
-/** What a change opens for itself and has to close again before it gives the lock back. */
-import { Head, LOCK_OWNER } from "../../../kernel/tables/store.ts"
+/** What a change opens for itself and has to close again before anybody else gets the lock. */
+import { Head, InodeField, LOCK_OWNER } from "../../../kernel/tables/store.ts"
 import { isSequenceWord } from "../../../kernel/tables/undo.ts"
 import { AT } from "./tables.ts"
 
 const LOCK = AT.base + Head.LOCK
 const UNDO = AT.base + Head.UNDO
+const OF_NAMES = [AT.base + Head.NAMES, AT.base + Head.MOVED] as const
+const INODES_USED = AT.base + Head.INODE_HIGH
+const FIRST_SEQUENCE = AT.base + AT.inode + InodeField.SEQ
 
+type Peek = (address: number) => number
+const isFree = (lock: number): boolean => (lock & LOCK_OWNER) === 0
+
+/**
+ * The first word that says that a change is not over, if there is one. Whoever opened it may be gone and says nothing more, so this
+ * looks into the memory, and does not go by the stores that one actor has heard of.
+ */
+function openWord(peek: Peek): number | undefined {
+  if (peek(UNDO) !== 0) return UNDO
+  const ofNames = OF_NAMES.find((address) => (peek(address) & 1) !== 0)
+  if (ofNames !== undefined) return ofNames
+  const end = FIRST_SEQUENCE + peek(INODES_USED) * InodeField.WORDS
+  for (let address = FIRST_SEQUENCE; address < end; address += InodeField.WORDS)
+    if ((peek(address) & 1) !== 0) return address
+  return undefined
+}
 /**
  * Readers wait for as long as a sequence word is odd, and whoever takes over the lock undoes what the undo list names. So while
  * nobody has the lock every one of these words is even and the list is empty. The lock of somebody who is gone is not free: the
  * page gives it back, once it has repaired what was left.
+ *
+ * This is for a word that has just changed from `old` to what the memory says, and answers which one is wrong. It looks when the lock
+ * becomes free, when somebody takes it from there, and at each of these words that changes in between.
  */
-export class OpenWords {
-  private readonly odd = new Set<number>()
-  private isTaken = false
-  private noted = 0
-  /** The word that is wrong once this is stored, if there is one. */
-  stored(address: number, now: number): number | undefined {
-    if (address === LOCK) this.isTaken = (now & LOCK_OWNER) !== 0
-    else if (address === UNDO) this.noted = now
-    else if (!isSequenceWord(AT, address)) return undefined
-    else if ((now & 1) === 0) this.odd.delete(address)
-    else this.odd.add(address)
-    if (this.isTaken) return undefined
-    if (this.noted !== 0) return UNDO
-    return this.odd.values().next().value
-  }
+export function leftOpen(address: number, old: number, peek: Peek): number | undefined {
+  const isLock = address === LOCK
+  if (!isLock && address !== UNDO && !isSequenceWord(AT, address)) return undefined
+  if (!isFree(peek(LOCK)) && !(isLock && isFree(old))) return undefined
+  return openWord(peek)
 }

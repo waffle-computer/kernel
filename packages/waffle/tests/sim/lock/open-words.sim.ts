@@ -1,37 +1,67 @@
-/** The rule for a free lock hears of each word that a change has left open, and of none while somebody has the lock. */
+/** The rule for a free lock looks at the memory, so it finds a word that somebody else has left open, however that one stored it. */
 import { describe, expect, test } from "bun:test"
 import { Head, InodeField } from "../../../kernel/tables/store.ts"
-import { OpenWords } from "./open-words.ts"
-import { AT } from "./tables.ts"
+import { leftOpen } from "./open-words.ts"
+import { AT, formatTables, storeWords, TABLES_BYTES } from "./tables.ts"
 import { LOCK } from "./watch.ts"
 
-const UNDO = AT.base + Head.UNDO
 const TAKEN = 1
 const FREE = 0
+const LAST_INODE = 3
 const sequences = {
-  "of an inode": AT.base + AT.inode + 3 * InodeField.WORDS + InodeField.SEQ,
-  "of the names": AT.base + Head.NAMES,
-  "of moved names": AT.base + Head.MOVED,
-}
-/** What it says after each store. */
-const after = (...stores: readonly (readonly [address: number, now: number])[]) => {
-  const words = new OpenWords()
-  return stores.map(([address, now]) => words.stored(address, now))
+  "of an inode": AT.inode + LAST_INODE * InodeField.WORDS + InodeField.SEQ,
+  "of the names": Head.NAMES,
+  "of moved names": Head.MOVED,
 }
 
+/** Tables in which nobody does anything, and what the rule says of a word that has just changed there. */
+class Tables {
+  private readonly memory = new SharedArrayBuffer(TABLES_BYTES)
+  private readonly all = new Int32Array(this.memory)
+  readonly store = storeWords(this.memory)
+  constructor() {
+    formatTables(this.memory)
+    this.store[Head.INODE_HIGH] = LAST_INODE + 1
+  }
+  wrongAfter(word: number, now: number): number | undefined {
+    const old = this.store[word]!
+    this.store[word] = now
+    const wrong = leftOpen(AT.base + word, old, (address) => this.all[address]!)
+    return wrong === undefined ? undefined : wrong - AT.base
+  }
+}
+
+test("the lock is where the rule looks for it", () => {
+  expect(LOCK).toBe(AT.base + Head.LOCK)
+})
 describe.each(Object.entries(sequences))("a sequence word %s", (_, word) => {
   test("may be odd while somebody has the lock", () => {
-    expect(after([LOCK, TAKEN], [word, 1], [word, 2], [LOCK, FREE])).toEqual(
-      Array.from({ length: 4 }, () => undefined),
-    )
+    const tables = new Tables()
+    expect(tables.wrongAfter(Head.LOCK, TAKEN)).toBeUndefined()
+    expect(tables.wrongAfter(word, 1)).toBeUndefined()
+    expect(tables.wrongAfter(word, 2)).toBeUndefined()
+    expect(tables.wrongAfter(Head.LOCK, FREE)).toBeUndefined()
   })
-  test("that is odd when the lock is given back is told", () => {
-    expect(after([LOCK, TAKEN], [word, 1], [LOCK, FREE]).at(-1)).toBe(word)
+  test("that nobody has told of is found when the lock becomes free, and when it is taken", () => {
+    const tables = new Tables()
+    tables.wrongAfter(Head.LOCK, TAKEN)
+    tables.store[word] = 1
+    expect(tables.wrongAfter(Head.LOCK, FREE)).toBe(word)
+    expect(tables.wrongAfter(Head.LOCK, TAKEN)).toBe(word)
   })
-  test("that becomes odd without the lock is told", () => {
-    expect(after([word, 3])).toEqual([word])
+  test("that stays odd is no fault while the lock goes from one to another", () => {
+    const tables = new Tables()
+    tables.wrongAfter(Head.LOCK, TAKEN)
+    tables.store[word] = 1
+    expect(tables.wrongAfter(Head.LOCK, TAKEN + 1)).toBeUndefined()
+  })
+  test("that becomes odd without the lock is found at once", () => {
+    expect(new Tables().wrongAfter(word, 1)).toBe(word)
   })
 })
-test.each([2, -2])("an undo list of %d is told once the lock is free", (count) => {
-  expect(after([LOCK, TAKEN], [UNDO, count], [LOCK, FREE])).toEqual([undefined, undefined, UNDO])
+test.each([2, -2])("an undo list of %d is found once the lock is free", (count) => {
+  const tables = new Tables()
+  tables.wrongAfter(Head.LOCK, TAKEN)
+  expect(tables.wrongAfter(Head.UNDO, count)).toBeUndefined()
+  expect(tables.wrongAfter(Head.LOCK, FREE)).toBe(Head.UNDO)
 })

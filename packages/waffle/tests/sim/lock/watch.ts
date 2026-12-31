@@ -1,7 +1,7 @@
 /** Record lock ownership, waits, wakes and retirement at the access that changes them. */
 import type { Watch, Watching } from "../threads.ts"
 import { Head, IS_RETIRED } from "../../../kernel/tables/store.ts"
-import { OpenWords } from "./open-words.ts"
+import { leftOpen } from "./open-words.ts"
 import { AT } from "./tables.ts"
 
 /** Kinds of notes, beyond those of any program. */
@@ -43,14 +43,14 @@ export const isAboutLock = (address: number): boolean =>
   wordOf(address) !== undefined || isMark(address)
 
 export class LockWatch implements Watch {
-  private readonly open = new OpenWords()
   constructor(protected readonly watching: Watching) {}
   /** The host says atomically who is at work. The core takes it back with a plain store. */
   stored(address: number, old: number, now: number): void {
     const { watching } = this
     if (address === AT_WORK) watching.note(Seen.WORKS, old, now)
-    const wrong = this.open.stored(address, now)
-    if (wrong !== undefined) watching.note(Seen.UNSETTLED, wrong, watching.peek(wrong))
+    const { peek } = watching
+    const wrong = leftOpen(address, old, peek)
+    if (wrong !== undefined) watching.note(Seen.UNSETTLED, wrong, peek(wrong))
   }
   changed(address: number, old: number, now: number): void {
     const { watching } = this
