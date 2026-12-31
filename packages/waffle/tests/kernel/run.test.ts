@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readdir, rm, utimes } from "node:fs/promises"
 import { join } from "node:path"
 import { scratchTemplate, SUPERVISED_TMPDIR_LAYOUT } from "../../testing/browser-tmpdir.ts"
 import { processesOf } from "./runner/folder.ts"
-import type { JobResult } from "./runner/report.ts"
+import { type JobResult, PartProgress } from "./runner/report.ts"
 import { CLOSE_FAILED, LAST_WORD, LEFT_OPEN } from "./suites/runner-check.ts"
 
 const HANG_MS = 60_000
@@ -65,6 +65,15 @@ async function expectClean(): Promise<void> {
   expect(await sleepers()).toEqual([])
 }
 
+test("progress counts all parts and leaves 30 seconds between updates", () => {
+  const progress = new PartProgress()
+  expect(progress.complete(0, 5)).toBe("Finished 1 of 5")
+  expect(progress.complete(29_999, 5)).toBeUndefined()
+  expect(progress.complete(30_000, 5)).toBe("Finished 3 of 5")
+  expect(progress.complete(30_000, 5)).toBeUndefined()
+  expect(progress.complete(60_000, 5)).toBe("Finished 5 of 5")
+})
+
 test(
   "it says what was right, wrong and known, and goes on after a case that ends its process",
   async () => {
@@ -85,6 +94,8 @@ test(
       "wrong",
     ])
     expect(wrong.toSorted()).toEqual(["ends its process", "known to fail", "wrong"])
+    expect(text.split("Finished 1 of 1")).toHaveLength(2)
+    expect(text).not.toContain("Finished 2 of 1")
     expect(text).toContain("expected 1, got 2")
     expect(text).toContain("fails no more")
     await expectClean()

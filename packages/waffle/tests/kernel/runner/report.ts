@@ -4,6 +4,21 @@ import type { Job } from "./command.ts"
 import { Engine } from "./names.ts"
 import { type Plan, type Result, type Row, RowKind } from "./plan.ts"
 
+const PROGRESS_INTERVAL_MS = 30_000
+
+/** Count completed parts across all workers, including those between updates. */
+export class PartProgress {
+  private finished = 0
+  private next = 0
+
+  complete(now: number, total: number): string | undefined {
+    this.finished++
+    if (now < this.next) return
+    this.next = now + PROGRESS_INTERVAL_MS
+    return `Finished ${this.finished} of ${total}`
+  }
+}
+
 const LOG_LINES = 30
 export interface PartReport {
   readonly results: Result[]

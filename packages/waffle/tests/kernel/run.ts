@@ -22,6 +22,7 @@ import {
   type JobResult,
   type Outcome,
   outcomeOf,
+  PartProgress,
   printSummary,
   printSurprise,
   seconds,
@@ -45,6 +46,7 @@ class Run {
   /** How long the parts of a suite took together, by title. */
   private readonly times = new Map<string, number>()
   private sides: Comparisons = new Map()
+  private readonly progress = new PartProgress()
   private parts = 0
   private reason = ""
   /** The parts whose browser is there now. */
@@ -123,7 +125,11 @@ class Run {
     for (let browsers = 0; browsers < MOST_BROWSERS; browsers++) {
       if (await this.browser(job, done)) break
     }
-    this.times.set(title, (this.times.get(title) ?? 0) + performance.now() - started)
+    const now = performance.now()
+    this.times.set(title, (this.times.get(title) ?? 0) + now - started)
+    if (this.stopped.signal.aborted) return
+    const update = this.progress.complete(now, this.command.jobs.length)
+    if (update) console.log(`${update} — ${title}, ${job.part}`)
   }
   /** Answers whether the part is through, or whether another browser has to go on. */
   private async browser(job: Job, done: string[]): Promise<boolean> {
