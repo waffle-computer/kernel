@@ -618,13 +618,13 @@ async function saveBesideMapped({ tab }: Bench): Promise<string | undefined> {
 const endAfterNote = (): ReturnType<EndAfterNote> =>
   (globalThis as unknown as InPage).endAfterNote()
 async function endTakesNoteBack({ tab }: Bench): Promise<string | undefined> {
-  const { noted, isClosed, said, left, isFound, heard } = await tab.evaluate(
+  const { noted, isClosed, isWaiting, said, left, isFound, heard } = await tab.evaluate(
     endAfterNote,
     undefined,
   )
   return unlike(
-    [noted, isClosed, said, left, isFound, heard.join()],
-    [1, true, undefined, 0, true, ""],
+    [noted, isClosed, isWaiting, said, left, isFound, heard.join()],
+    [1, true, true, undefined, 0, true, ""],
   )
 }
 
@@ -857,7 +857,7 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       work: saveBesideMapped,
     },
     {
-      name: "a hidden page that ends before it hears of its last save takes back what it has noted of a mapped file",
+      name: "a hidden page that ends before it hears of its last save takes back what it has noted of a mapped file, also when another page has read that",
       work: endTakesNoteBack,
     },
   )

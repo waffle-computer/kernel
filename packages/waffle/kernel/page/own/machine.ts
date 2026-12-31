@@ -91,13 +91,10 @@ export async function stopSystem(
   lostChanges: Pick<LostChanges, "end" | "back"> | undefined,
 ): Promise<true | string> {
   lostChanges?.end()
-  const isSaved = await system.stop()
-  // Whoever has lost the volume was told of it, and has nothing left to save.
-  if (system.loss !== undefined) return true
-  if (!isSaved) return system.saveFailure
   // A hidden page may have noted bytes of a mapped file that were saved since. No time of the volume says so to the next page.
-  lostChanges?.back()
-  return true
+  const isSaved = await system.stop(() => lostChanges?.back())
+  // Whoever has lost the volume was told of it, and has nothing left to save.
+  return isSaved || system.loss !== undefined || system.saveFailure
 }
 /** Only a saved volume can have less than its last page. */
 function lostChangesOf(

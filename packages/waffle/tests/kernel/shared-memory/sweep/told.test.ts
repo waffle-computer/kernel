@@ -13,8 +13,14 @@ import { FileState, Head } from "../../../../kernel/tables/store.ts"
 import { Losses } from "../../../../kernel/tabs/unsaved.ts"
 import { fileState, letGo, letGoOnceSaved, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { Flag } from "../../../../store/disk/head-values.ts"
-import { hasUnsaved, type StoreWords } from "../../../../store/disk/unsaved.ts"
+import type { StoreWords } from "../../../../store/disk/unsaved.ts"
 import { settledNsAt } from "../../../../store/time.ts"
+import { lifeLock } from "../../../../store/disk/disk-watch.ts"
+import { Undertaker } from "../../../../kernel/page/burial.ts"
+import { System } from "../../../../kernel/page/system.ts"
+import { memoryFor } from "../../page/api/memory.ts"
+import { BROKEN, noteBroken } from "../../page/broken-note.ts"
+import { pageTables } from "../../page/page-store.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted } from "../../../store/mounted.ts"
 import { Core } from "../../core/builds.ts"
@@ -36,6 +42,12 @@ const SIZES = { inodes: 256, pages: 256 }
 const [AT, BEFORE, WRITTEN] = [8, 1, 201]
 /** The volume's file is given up, and nobody has to wait for the disk. */
 const NO_REFUSAL = 0
+/** What there is of a page once another one has read its note. */
+const NOTE_AND_MARK = 2
+/** Some turns, in which a page that has its lock tells of a loss. */
+const TOLD_MS = 20
+/** Long enough for a small save, also on a busy computer. */
+const SAVE_LIMIT_MS = 3000
 
 let loop: Loop
 afterEach(() => loop?.end())
@@ -44,21 +56,38 @@ const wordsOf = ({ w, scene }: Loop): StoreWords => ({ w, at: scene.world.at })
 const isClosed = (): Promise<void> =>
   loop.until("the file is closed", () => fileState(loop.w) === FileState.CLOSED)
 
+const lifeOf = (page: number): string => `page-${page}`
+const FIRST = lifeOf(0)
 /** What all pages of a site share, and the pages. */
 class Site {
   readonly storage = new PlayedStorage()
   readonly told: unknown[] = []
   private readonly locks = new FakeLocks()
   private pages = 0
+  private readonly life = Promise.withResolvers<void>()
+  constructor() {
+    void this.locks.request(lifeLock(FIRST), {}, () => this.life.promise)
+  }
+  /** The first page's disk Worker is ended, and its lock is free. */
+  endDisk(): void {
+    this.life.resolve()
+  }
+  readonly diskEnded = this.life.promise
   /** The page whose disk Worker runs in `loop`. Its start is over, and it has saved all that it has. */
   first(): LostChanges {
     return this.page(wordsOf(loop), foundIn(loop.stored.disk))
   }
   /** The next page, on what the disk has by now. Its start is over, and it has looked for notes. */
-  async next(): Promise<unknown[]> {
+  reads(): LostChanges {
     const { store, disk } = mounted(new MemoryFile(loop.stored.volume.file), SIZES, EMPTIED)
     const page = this.page(store, foundIn(disk))
     page.look()
+    return page
+  }
+  /** What that one tells once the first page is gone. */
+  async next(): Promise<unknown[]> {
+    this.endDisk()
+    const page = this.reads()
     await Bun.sleep(0)
     page.end()
     return this.told.splice(0)
@@ -68,7 +97,7 @@ class Site {
       files,
       found,
       volume: VOLUME,
-      life: `page-${this.pages++}`,
+      life: lifeOf(this.pages++),
       told: new AbortController().signal,
       onError: (error) => void this.told.push(error),
       locks: this.locks,
@@ -156,46 +185,114 @@ inRust("a page takes its note back when the bytes still get through before the c
   expect(await site.next()).toEqual([])
 })
 
-const NOT_SAVED = "not saved"
-/** A system of which only the disk is left to end. Its page is hidden, and doesn't get to look at the file again before that. */
-const systemOn = (words: StoreWords) => ({
-  async stop(): Promise<boolean> {
-    letGo(loop.w)
-    loop.start()
-    await isClosed()
-    return !hasUnsaved(words)
-  },
-  loss: undefined,
-  saveFailure: NOT_SAVED,
-})
+// ---- The end of a page, beside one that has read its note ----
 
-inRust("the end of a page takes its note back once everything is saved", async () => {
+const LATE = new Error("the end goes wrong after the last save")
+/** What the disk Worker says and does at the end. */
+interface LastTurn {
+  /** Called once the last save is over, before the page looks at the tables for the last time. */
+  readonly afterClose?: (system: System) => void
+  /** The page has heard that it is gone. */
+  readonly isGone?: boolean
+  readonly fails?: boolean
+}
+/** A system of which only the disk is left to end, in the tables of `loop`. What comes after the end of its disk Worker waits for `goOn`. */
+async function ending(site: Site, { afterClose, isGone, fails }: LastTurn = {}) {
+  const { memory, at } = loop.scene.kernel
+  const { page: kernel, files } = pageTables(at, { memory, core: memoryFor(at).core })
+  const own = await mountedDisk()
+  const { promise: rest, resolve: goOn } = Promise.withResolvers<void>()
+  const { close } = own
+  const system = Object.assign(Object.create(System.prototype) as object, {
+    kernel,
+    files,
+    own: Object.assign(own, {
+      async close(...given: Parameters<typeof close>) {
+        if (!isGone) loop.start()
+        const isSaved = await close.apply(own, given)
+        afterClose?.(system)
+        return isSaved
+      },
+      async end() {
+        site.endDisk()
+        await rest
+        if (fails) throw LATE
+      },
+    }),
+    options: { volume: VOLUME, saveLimitMs: SAVE_LIMIT_MS },
+    diskGone: isGone ? Promise.resolve() : undefined,
+    undertaker: new Undertaker(kernel),
+    remotes: new Map(),
+    pending: { stop() {} },
+    ended: new AbortController(),
+    keeperEnd: new AbortController(),
+    watchEnd: new AbortController(),
+    pageLock: { release() {} },
+  }) as unknown as System
+  return { system, goOn }
+}
+/** The page is hidden and has noted its bytes, and another one has read that. Then the page ends, and `isHeld`: a Worker keeps the file. */
+async function endsBeside(isHeld: boolean, turn?: LastTurn) {
   const { site, page, release } = await held()
   page.leaveNote()
-  expect(site.storage.entries.size).toBe(1)
-  release()
-  expect(await stopSystem(systemOn(wordsOf(loop)), page)).toBe(true)
-  expect(site.storage.entries.size).toBe(0)
-  expect(loop.stored.saved(AT)).toBe(WRITTEN)
-  expect(await site.next()).toEqual([])
-})
-inRust("the end of a page leaves its note when the last save has left something out", async () => {
-  const { site, page } = await held()
-  page.leaveNote()
-  expect(await stopSystem(systemOn(wordsOf(loop)), page)).toBe(NOT_SAVED)
-  expect(site.storage.entries.size).toBe(1)
+  const reader = site.reads()
+  expect(site.storage.entries.size).toBe(NOTE_AND_MARK)
+  if (!isHeld) release()
+  const { system, goOn } = await ending(site, turn)
+  const stopped = stopSystem(system, page).catch(String)
+  await site.diskEnded
+  // The other page has got the lock, and this one has not gone on since.
+  await Bun.sleep(TOLD_MS)
+  const told = site.told.splice(0)
+  const left = site.storage.entries.size
+  goOn()
+  const said = await stopped
+  reader.end()
+  if (isHeld) release()
+  return { told, left, said }
+}
+
+inRust(
+  "a page that waits for the end of another one hears of no loss when that saves everything",
+  async () => {
+    expect(await endsBeside(false)).toEqual({ told: [], left: 0, said: true })
+    expect(loop.stored.saved(AT)).toBe(WRITTEN)
+  },
+)
+inRust("it hears of the loss when the last save has left something out", async () => {
+  const { told, left, said } = await endsBeside(true)
+  expect(told).toEqual([expect.any(ChangesLost)])
+  expect([left, said]).toEqual([0, "The volume closed with unsaved changes."])
   expect(loop.stored.saved(AT)).toBe(BEFORE)
-  expect(await site.next()).toHaveLength(1)
+})
+inRust("it hears of it when the disk Worker is gone before it has saved", async () => {
+  const { told, said } = await endsBeside(false, { isGone: true })
+  expect(told).toEqual([expect.any(ChangesLost)])
+  expect(said).toBe("The disk Worker ended before it confirmed the save.")
+  expect(loop.stored.saved(AT)).toBe(BEFORE)
+})
+inRust("it hears of it when the last look after the save finds a broken table", async () => {
+  const afterClose = ({ kernel }: System): void => noteBroken(kernel)
+  const { told, said } = await endsBeside(false, { afterClose })
+  expect(told).toEqual([expect.any(ChangesLost)])
+  expect(said).toBe(`Error: ${BROKEN}`)
+})
+inRust("it hears of it when the page loses its volume during the save", async () => {
+  const loss = { reason: OwnerLossReason.Superseded, message: "gone" }
+  const { told, said } = await endsBeside(false, { afterClose: (system) => (system.loss = loss) })
+  expect(told).toEqual([expect.any(ChangesLost)])
+  // The page itself has told its app.
+  expect(said).toBe(true)
 })
 inRust(
-  "the end of a page that has lost its volume leaves the note to whoever told of that",
+  "what goes wrong after the last save is told by the page itself, and nothing is lost",
   async () => {
-    const { site, page } = await held()
-    page.leaveNote()
-    const loss = { reason: OwnerLossReason.Superseded, message: "gone" }
-    const lost = { stop: async () => false, loss, saveFailure: NOT_SAVED }
-    expect(await stopSystem(lost, page)).toBe(true)
-    expect(site.storage.entries.size).toBe(1)
+    expect(await endsBeside(false, { fails: true })).toEqual({
+      told: [],
+      left: 0,
+      said: String(LATE),
+    })
+    expect(loop.stored.saved(AT)).toBe(WRITTEN)
   },
 )
 

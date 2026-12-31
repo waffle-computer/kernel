@@ -5,7 +5,7 @@
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { sleep } from "../../kernel/page/api/case.ts"
-import { codeOf, sh } from "../../kernel/page/api/life/in-page.ts"
+import { codeOf, openBeside, sh } from "../../kernel/page/api/life/in-page.ts"
 import { Sight } from "../../../kernel/page/api/life/parking.ts"
 import {
   MEMORY_OBJECT_BASE,
@@ -21,12 +21,15 @@ import {
   Eyes,
   HANGS,
   inVolume,
+  MARK,
   SETTLE_MS,
   until,
   whenDiskHangs,
 } from "../../kernel/page/api/life/tools.ts"
+import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { HELD_TEXT, HoldWord, STUCK, type Stuck, type TakeFile } from "./stuck-word.ts"
 
+const LIFE = lifeLock("")
 const VOLUME = "life"
 const TEXT = "changed just before"
 const MAPPED = "/work/mapped"
@@ -109,34 +112,25 @@ async function endBesideMapped() {
   return { ...seen, isFound: seen.found.startsWith(HELD_TEXT) }
 }
 
-/** Longer than anybody has a mapped file who only reads or writes it. */
-const HELD_MS = 100
-/** The next page looks for notes one second after its start. */
+/** Once it has the lock of the other page it tells of a loss long before this is over. */
 const TOLD_MS = 1500
-/** Once a mapped file is held, it says `HANGS` and does nothing until that is over. So it neither saves nor closes anything meanwhile. */
+/** Says `HANGS` when it has to write the marked text while somebody has the mapped file, and goes on once nobody has it. */
 const waitingDisk = (): Worker =>
   changedDisk(`
-    const { waitAsync } = Atomics
     let words
     addEventListener("message", ({ data: { memory } }) => {
       if (memory) words = new Int32Array(memory)
     })
     const rows = Array.from({ length: ${MAX_MEMORY_OBJECTS} }, (_, i) => ${MEMORY_OBJECT_BASE} + i * ${MemoryPart.WORDS})
-    const isHeld = (row) =>
-      words[row + ${MemoryPart.Kind}] === ${MemoryObjectKind.Part} && Atomics.load(words, row + ${MemoryPart.Busy}) !== 0
-    const nobody = new Int32Array(new SharedArrayBuffer(4))
-    const waitWhileHeld = () => {
-      const row = rows.find(isHeld)
-      if (row === undefined) return
-      Atomics.wait(nobody, 0, 0, ${HELD_MS})
-      if (!isHeld(row)) return
-      postMessage(${JSON.stringify(HANGS)})
-      for (const end = performance.now() + ${SETTLE_MS}; isHeld(row) && performance.now() < end; )
-        Atomics.wait(nobody, 0, 0, 1)
-    }
-    Atomics.waitAsync = (...given) => {
-      waitWhileHeld()
-      return waitAsync(...given)
+    const isHeld = () => rows.some((row) =>
+      words[row + ${MemoryPart.Kind}] === ${MemoryObjectKind.Part} && Atomics.load(words, row + ${MemoryPart.Busy}) !== 0)
+    prototype.write = function (from, options) {
+      if (isMarked(from) && isHeld()) {
+        postMessage(${JSON.stringify(HANGS)})
+        for (const end = performance.now() + ${SETTLE_MS}; isHeld() && performance.now() < end; )
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1)
+      }
+      return write.call(this, from, options)
     }`)
 /** The page is hidden. What it waits for then comes only when the answer is called, as in a browser that gives it no time. */
 function hideWithoutTime(eyes: Eyes): () => void {
@@ -154,9 +148,34 @@ function hideWithoutTime(eyes: Eyes): () => void {
   }
   return () => resolve("ok")
 }
+/** Who only wants to know when a disk Worker is gone asks for a shared lock. */
+async function isAsking(): Promise<boolean> {
+  const { pending = [] } = await navigator.locks.query()
+  return pending.some(({ mode, name }) => mode === "exclusive" && name?.startsWith(LIFE))
+}
+/** Another page that has opened the volume. It waits for the disk Worker of the page before it, because it has found a note. */
+class Reader {
+  private readonly heard: string[] = []
+  private readonly runtime = createRuntime(
+    inVolume(VOLUME, { onError: (error) => void this.heard.push(String(error)) }),
+  )
+  async waits(): Promise<boolean> {
+    await this.runtime.filesystem.ready()
+    return until(isAsking)
+  }
+  async end() {
+    // It has the other page's lock now, and has told what it had to tell.
+    await until(async () => !(await isAsking()))
+    await sleep(TOLD_MS)
+    const isFound = (await sh(this.runtime, `cat ${MAPPED}`)).startsWith(HELD_TEXT)
+    await this.runtime.dispose()
+    return { isFound, heard: this.heard }
+  }
+}
+const readBeside = (): Reader => new Reader()
 /**
- * A hidden page notes the bytes of a mapped file that are saved right after that, and ends before it looks at the file again. The next
- * runtime finds the bytes, and hears of no loss.
+ * A hidden page notes the bytes of a mapped file that are saved right after that, and ends before it looks at the file again. Another
+ * page has read the note by then. It finds the bytes, and hears of no loss.
  */
 async function endAfterNote() {
   const workers = new StuckWorkers()
@@ -165,26 +184,26 @@ async function endAfterNote() {
   const runtime = createRuntime(inVolume(VOLUME, options), undefined, eyes)
   const mapping = await mapFile(runtime)
   await sh(runtime, "sync")
-  const waits = whenDiskHangs()
   const giveBack = await workers.getStuckWithFile(false)
+  const waits = whenDiskHangs()
+  await runtime.filesystem.writeFile("/work/other", encoder.encode(MARK))
+  const syncing = runtime.filesystem.sync().catch(() => {})
   await waits
   const goOn = hideWithoutTime(eyes)
   const noted = notesOf(VOLUME).length
   giveBack()
   const isClosed = await until(() => describeLastDisk()[0]!.includes("file CLOSED"))
+  const beside = await openBeside()
+  const reader = (beside.window as unknown as { readBeside(): Reader }).readBeside()
+  const isWaiting = await reader.waits()
   const said = await codeOf(runtime.dispose())
   const left = notesOf(VOLUME).length
   goOn()
-  await Promise.all(mapping)
-  const heard: string[] = []
-  const next = createRuntime(
-    inVolume(VOLUME, { onError: (error) => void heard.push(String(error)) }),
-  )
-  const isFound = (await sh(next, `cat ${MAPPED}`)).startsWith(HELD_TEXT)
-  await sleep(TOLD_MS)
-  await next.dispose()
-  return { noted, isClosed, said, left, isFound, heard }
+  await Promise.all(mapping.concat(syncing))
+  const seen = await reader.end()
+  beside.close()
+  return { noted, isClosed, isWaiting, said, left, ...seen }
 }
 export type EndAfterNote = typeof endAfterNote
 export type EndBesideStuck = typeof endBesideStuck
-Object.assign(globalThis, { endBesideStuck, endBesideMapped, endAfterNote })
+Object.assign(globalThis, { endBesideStuck, endBesideMapped, endAfterNote, readBeside })

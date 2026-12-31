@@ -1302,19 +1302,23 @@ export class System {
   }
   /**
    * Give everything up. No Worker that was told to stop can change anything, so nobody waits until the browser has ended them.
-   * Only the volume has to be saved and closed, and that has a limit. Answers whether it was.
+   * Only the volume has to be saved and closed, and that has a limit. Answers whether it was. If so, `whenSaved` is called while the disk
+   * Worker still has its Web Lock: another page waits for that one before it tells what this page has lost.
    */
-  stop(): Promise<boolean> {
-    return (this.stopping ??= this.giveUp())
+  stop(whenSaved = (): void => {}): Promise<boolean> {
+    return (this.stopping ??= this.giveUp(whenSaved))
   }
   /** What goes wrong there doesn't hide why the start failed. */
   async stopFailedStart(): Promise<void> {
     const { onError = console.error } = this.options
     await this.stop().catch(unlessTold).catch(onError)
   }
-  private async giveUp(): Promise<boolean> {
+  private async giveUp(whenSaved: () => void): Promise<boolean> {
     try {
-      return await this.saveLast()
+      const isSaved = await this.saveLast()
+      // Nothing after this can still lose a change. Whoever has lost the volume was told so.
+      if (isSaved && this.loss === undefined) whenSaved()
+      return isSaved
     } finally {
       this.undertaker.stopWaiting()
       this.watchEnd.abort()
