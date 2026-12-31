@@ -41,8 +41,11 @@ export class PlayedClock {
   now = 0
   /** How often somebody has looked at it. */
   looks = 0
+  /** Hears of each look, before the one who looks. */
+  onLook = (): void => {}
   private readonly spy = spyOn(performance, "now").mockImplementation(() => {
     this.looks++
+    this.onLook()
     return this.now
   })
   end(): void {

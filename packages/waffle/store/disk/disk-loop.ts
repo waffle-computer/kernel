@@ -14,11 +14,12 @@ import {
   LoadState,
   LossState,
 } from "../../kernel/tables/store.ts"
-import { sleep } from "../../kernel/tables/sleep.ts"
+import { nextTurn, sleep } from "../../kernel/tables/sleep.ts"
 import { Outdated } from "./damage.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import {
+  fileState,
   type Heard,
   hearLetGo,
   isClosed,
@@ -31,6 +32,7 @@ import {
 } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
 import { hasUnsaved, hasUnsavedInFiles, isAllKept } from "./unsaved.ts"
+import { within } from "../patience.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -701,9 +703,10 @@ class DiskLoop {
     return isInTime
   }
   /**
-   * Like a sleep, but the browser's answers and the page's messages reach this Worker. When programs want something already, there is no
-   * wait, and nothing reaches it. `isMailDue`: then it still goes to its event loop once, or programs that go on asking could keep a
-   * message away for ever.
+   * Like a sleep, but the browser's answers and the page's messages reach this Worker. While the file is away, they do so also when there
+   * is nothing to wait for: a program that syncs again right after each error could keep them out for as long as it runs. With an open
+   * file its sleep has no such turns either, and whoever has just woken this Worker would wait for one. `isMailDue`: then it goes to its
+   * event loop once also with an open file, or programs that go on asking could keep a message away for ever.
    */
   private async wokenOrLate(
     wake: number,
@@ -713,8 +716,8 @@ class DiskLoop {
     const { w } = this.job
     const limitMs = Math.min(mostMs, LOOK_FOR_CHANGES_MS)
     const woken = Atomics.waitAsync(w, Head.DISK_WAKE, wake, limitMs)
-    if (woken.async) await Promise.race([woken.value, after(limitMs)])
-    else if (isMailDue) await after(0)
+    if (woken.async) await within(limitMs, woken.value)
+    else if (isMailDue || fileState(w) !== FileState.OPEN) await nextTurn()
     return false
   }
 

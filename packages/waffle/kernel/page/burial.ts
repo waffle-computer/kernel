@@ -82,6 +82,14 @@ export class Undertaker {
     if (!(await this.sees(gone))) return unburied()
     return this.bury(number, started, undefined)
   }
+  /**
+   * After a Worker that was ended without a mark, because the whole system is over. Its number isn't used again, so all that counts is the
+   * lock: the change that it was in the middle of is undone, and others get the lock.
+   */
+  async inherit({ number, gone }: Pick<Mortal, "number" | "gone">): Promise<void> {
+    if (!(await this.sees(gone)) || !this.hasLock(number)) return
+    await this.kernel.recover(number, this.isPointless)
+  }
   /** False when the wait fails and the system is over by then. Nobody here needs the answer any more, and `endMemory` goes on by itself. */
   private async sees(gone: Promise<void>): Promise<boolean> {
     try {
