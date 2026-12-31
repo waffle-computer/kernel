@@ -67,13 +67,31 @@ the answer false. A fork child has neither field until it calls `exec`.
 
 A request names the client and has a unique numeric ID. The reply echoes the ID and
 gives a WASI errno. Send a `Uint8Array` of 1 to 65,536 bytes with `send`.
-Advance by the count returned. For `receive`, give a length in the same range and set
-the descriptor capacity to zero. Empty data means EOF. Close the client
+Advance by the count returned. For `receive`, give a length in the same range and in
+`capacity` how many files the service takes. Empty data means EOF. Close the client
 with `close`. Each client can have one pending send and one pending receive.
 
-The listener's file and pipe helpers, including `openFile` and `createPipe`,
-reject. A send with handles fails with `ENOTSUP`. Files that a program sends to
-the listener are closed, and the service gets only the bytes.
+### Files and pipes
+
+With the kernel's Rust core, a service and a program can pass open files to each other, as with
+`SCM_RIGHTS`. With the TypeScript core the calls below and a send with handles fail with `ENOTSUP`, and
+the service gets only the bytes of what a program sends.
+
+A service knows a file by an ID, which means nothing to another listener:
+
+- `openFile` opens a regular file for reading, if the user in `credentials` may read it.
+- `createMemfd` makes a sealed file in memory from bytes.
+- `createPipe` makes a pipe and answers an ID for each end. `readPipe` and `writePipe` move its bytes.
+- `send` takes up to 253 IDs in `handles`. The files go with the first byte, all or none, and
+  the service keeps its own.
+- The reply to `receive` has `handles` for the files that came, each with whether it can be read and whether it is a
+  pipe. `truncated` says that more came than there was room for. Those are closed.
+- `read` reads a file at an offset and leaves the position that a program shares with it.
+- `retainReadFileHandle` keeps a file for `readRects`, also after its ID is released.
+  `closeReadFileHandle` gives it back.
+
+Call `release` for each ID that the service no longer needs, also after sending it. Closing the
+listener releases all of them.
 
 After the listener has closed, its port answers every request with `ECANCELED`, also one that was on
 its way. Close the port when the service stops, so that the page can forget it.

@@ -3,7 +3,7 @@
  * may be in another Worker. Nothing is read from a program before the service asks for it, and a `send` is answered once
  * there was room, so neither side can fill the page's memory.
  */
-import { EAGAIN, EBADF, ECANCELED, EINVAL, ENOTSUP } from "../../../../core/control/errno.ts"
+import { EAGAIN, EBADF, ECANCELED, EINVAL } from "../../../../core/control/errno.ts"
 import { MessageChannelConstructor } from "../../../../proc/intrinsics/channels.ts"
 import type { Image } from "../../../graphics/messages.ts"
 import type { Connection, Outside } from "../../../sockets/outside.ts"
@@ -11,11 +11,16 @@ import { LocalOp, type LocalSocketEvent, type LocalSocketRequest } from "../../t
 import { errnoOf } from "./service/errors.ts"
 import type { ListenerFiles } from "./service/files.ts"
 import { MOST_BYTES } from "./service/input.ts"
+import { type Received, receiveInto, sendWith } from "./service/messages.ts"
 import { type FileAnswer, type FileRequest, FileRequests } from "./service/requests.ts"
+
+/** As in Linux: one message has no more files. */
+const MOST_FILES = 253
 
 type Request<Op extends LocalSocketRequest["op"]> = LocalSocketRequest & { readonly op: Op }
 type Send = Request<typeof LocalOp.Send>
 type Receive = Request<typeof LocalOp.Receive>
+type Answer = FileAnswer & Partial<Received>
 
 export interface ServiceParts {
   /** What the service has open. It ends with the service. */
@@ -128,9 +133,8 @@ export class LocalService {
     void asked.finally(() => this.filing.delete(asked))
   }
   private async serve(client: Client, request: Send | Receive): Promise<void> {
-    const { connection } = client
     const { id, op } = request
-    const work = op === LocalOp.Send ? sent(connection, request) : received(connection, request)
+    const work = op === LocalOp.Send ? this.sent(client, request) : this.received(client, request)
     const [errno, answer] = await work.then(
       (answer) => [0, answer] as const,
       (error: unknown) => [client.isClosed ? ECANCELED : errnoOf(error), {}] as const,
@@ -139,7 +143,15 @@ export class LocalService {
     this.reply(id, errno, answer)
   }
 
-  private reply(id: number, errno: number, answer: FileAnswer = {}): void {
+  private async sent({ connection }: Client, { data, handles = [] }: Send): Promise<Answer> {
+    return { count: await sendWith(this.parts.files, connection, data, handles) }
+  }
+  /** No bytes when the program has sent its last ones. */
+  private received({ connection }: Client, { length, capacity }: Receive): Promise<Answer> {
+    return receiveInto(this.parts.files, connection, length, Math.min(capacity, MOST_FILES))
+  }
+
+  private reply(id: number, errno: number, answer: Answer = {}): void {
     // The bytes are the page's own copy already, so they need no other one.
     this.post({ ...answer, op: LocalOp.Reply, id, errno }, answer.data ? [answer.data.buffer] : [])
   }
@@ -165,16 +177,8 @@ const isCount = (count: number): boolean =>
 /** An errno, or 0. */
 function wrongSend({ data, handles = [] }: Send): number {
   if (!(data instanceof Uint8Array) || !isCount(data.length)) return EINVAL
-  return handles.length === 0 ? 0 : ENOTSUP
+  return Array.isArray(handles) && handles.length <= MOST_FILES ? 0 : EINVAL
 }
 function wrongReceive({ length, capacity }: Receive): number {
   return isCount(length) && Number.isInteger(capacity) && capacity >= 0 ? 0 : EINVAL
-}
-
-async function sent(connection: Connection, { data }: Send): Promise<FileAnswer> {
-  return { count: await connection.send(data) }
-}
-/** No bytes when the program has sent its last ones. */
-async function received(connection: Connection, { length }: Receive): Promise<FileAnswer> {
-  return { data: (await connection.read(length)) ?? new Uint8Array(0) }
 }

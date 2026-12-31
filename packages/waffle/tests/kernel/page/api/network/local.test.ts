@@ -239,10 +239,19 @@ test("a program that goes away is heard of by whoever waits for its bytes or for
   expect(errno !== 0 || data!.length === 0).toBe(true)
 })
 
+/** One more than Linux takes with one message. */
+const TOO_MANY = Array.from({ length: 254 }, () => "1")
 const wrong: Record<string, readonly [errno: number, wish: Wish]> = {
   "no bytes": [EINVAL, { op: LocalOp.Send, client: 1, data: new Uint8Array(0) }],
   "too many bytes": [EINVAL, { op: LocalOp.Send, client: 1, data: new Uint8Array(ROOM + 1) }],
-  "a file": [ENOTSUP, { op: LocalOp.Send, client: 1, data: bytesOf("x"), handles: ["1"] }],
+  "a file that nobody has": [
+    isInRust() ? EBADF : ENOTSUP,
+    { op: LocalOp.Send, client: 1, data: bytesOf("x"), handles: ["1"] },
+  ],
+  "more files than one message can have": [
+    EINVAL,
+    { op: LocalOp.Send, client: 1, data: bytesOf("x"), handles: TOO_MANY },
+  ],
   "a receive of nothing": [EINVAL, { op: LocalOp.Receive, client: 1, length: 0, capacity: 0 }],
   "room for less than no files": [
     EINVAL,

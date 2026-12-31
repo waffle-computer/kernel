@@ -2,17 +2,10 @@
  * Bytes and files of one message between a program and a service. The kernel has numbers for the files, which are open in the
  * process of the page's sockets. The service has only IDs of its listener.
  */
+import type { Message } from "../../../../sockets/messages.ts"
 import type { ReceivedTransfer } from "../../../types/network.ts"
 import type { ListenerFiles } from "./files.ts"
 
-export interface Message {
-  /** Empty only behind the last byte of the program. */
-  readonly bytes: Uint8Array<ArrayBuffer>
-  /** Whoever gets the message has to close them. */
-  readonly files: readonly number[]
-  /** More files came than there was room for. */
-  readonly isTruncated: boolean
-}
 /** One end of a stream whose messages can have files. */
 export interface Carrier {
   /** Until some bytes have found room. The files go with the first of them, all or none, and the sender keeps its own. */
