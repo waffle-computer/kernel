@@ -35,12 +35,17 @@ import {
   FileKind,
   G,
   I as Pipe,
+  M,
+  MAX_MEMORIES,
   MAX_TERMINALS,
+  MEMORY_BASE,
+  MemoryState,
   MOST_PROCS,
   P,
   PIPE_BASE,
   PROC_BASE,
   ProcState,
+  QUEUE_BASE,
   T,
   WORD_BYTES,
   WORKER_BASE,
@@ -55,7 +60,6 @@ import type { World } from "./world.ts"
 
 const { Fifo, FIFO_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } = features
 const MOST = 12
-const AFTER_TERMINALS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
 const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
 export interface Tables {
@@ -587,9 +591,19 @@ export function rulesFor(
     {
       name: "memories",
       of: "kernel",
-      from: AFTER_TERMINALS,
+      from: MEMORY_BASE,
+      rows: MAX_MEMORIES,
+      words: M.WORDS,
+      // A new row begins with it. The rest of a free row stays as it was.
+      idle: [M.Turn],
+      isFree: (table, row) => table[row + M.State] === MemoryState.None,
+    },
+    {
+      name: "queue",
+      of: "kernel",
+      from: QUEUE_BASE,
       rows: 1,
-      words: COMMAND_BASE - AFTER_TERMINALS,
+      words: COMMAND_BASE - QUEUE_BASE,
     },
     {
       name: "command",
