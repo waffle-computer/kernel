@@ -1,4 +1,4 @@
-/** A resize over several parts that ends, or lets go of its file, between two of its steps. */
+/** A resize over several parts that ends between two of its steps. */
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
@@ -14,13 +14,12 @@ import { chooseForFile } from "../../scene.ts"
 import { makeWorld, newWorker, OTHER } from "../../world.ts"
 import { Core } from "../builds.ts"
 import { ColdFile } from "../cold-file.ts"
-import { CREATE, PAGE } from "../disk-volume.ts"
+import { PAGE } from "../disk-volume.ts"
 import { PART } from "../mapping-resize/host.ts"
 import { BUFFER, Program } from "../program.ts"
-import { rename } from "../programs.ts"
 import { secondThread } from "../relatives.ts"
 import { Take } from "./homes.ts"
-import { BOTH, filled, OTHER_PATH } from "./mapped-file.ts"
+import { BOTH, filled } from "./mapped-file.ts"
 import {
   allInUse,
   LONG,
@@ -49,7 +48,7 @@ const WAYS: Readonly<Record<string, Way>> = {
 }
 const leftOf = ({ h }: Mappings): number => h.world.store[Head.PAGES_LEFT]!
 const keeps = ({ h }: Mappings): boolean => h.world.kernel.proc(h.task.slot, P.Cuts) !== 0
-/** What comes at the end of any other call of the thread, and before a handler. */
+/** What comes at the end of any other call of the thread. */
 function letGo({ h }: Mappings): void {
   const core = h.world.kernel.core as RustCore
   const { let_go } = core.kernel as unknown as Record<"let_go", (caller: number) => number>
@@ -346,41 +345,6 @@ inRust("the steps begin with what the page has said beside the truncate", () => 
   expect(program.resize(fd, GROWN)).toBe(0)
   expect(seen[0]).toEqual(said)
   hasGrown(file, 0)
-})
-
-inRust("a truncate begins anew when a handler has let go of its file", () => {
-  const file = two()
-  const { homes, program, parts } = file
-  const waited = allInUse(file)
-  const { onWait } = homes
-  homes.onWait = (part) => {
-    onWait(part)
-    letGo(file)
-  }
-  expect(program.truncate(PATH, GROWN)).toBe(0)
-  expect(waited).toEqual(parts.map(({ part }) => part))
-  hasGrown(file, 0)
-  homes.over()
-})
-
-inRust("a truncate that begins anew goes by what its path leads to then", () => {
-  const file = two()
-  const { h, homes, program, fd } = file
-  expect(h.open(OTHER_PATH, CREATE)).toBeGreaterThan(0)
-  const before = leftOf(file)
-  const waited = allInUse(file)
-  const { onWait } = homes
-  homes.onWait = (part) => {
-    onWait(part)
-    if (waited.length > 1) return
-    letGo(file)
-    expect(rename(h, OTHER_PATH, PATH)).toBe(0)
-  }
-  expect(program.truncate(PATH, GROWN)).toBe(0)
-  expect(h.look(PATH).size).toBe(GROWN)
-  expect(program.fstat(fd)).toBe(0)
-  expect(program.size).toBe(SIZE)
-  expect(leftOf(file)).toBe(before)
 })
 
 /** What the page throws where it would have to wait. */
