@@ -25,10 +25,10 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
 }
 const LIMIT_MS = 45_000
 /**
- * Beside a loop that asks without a rest, `RUNS` commands take half a minute on a full computer. Only what hangs takes three. The
- * loop's own alarm rings a minute after that.
+ * Beside a loop that asks without a rest, `RUNS` commands take 25 seconds, and close to three minutes on two processors that others
+ * use too. Only what hangs takes six. The loop's own alarm rings two minutes after that.
  */
-const LOOP_LIMIT_MS = 3 * MINUTE_MS
+const LOOP_LIMIT_MS = 6 * MINUTE_MS
 const INTERRUPT = 2
 const INTERRUPTED = 130
 /** What runs beside a shell that starts one short command after the other. */
@@ -418,7 +418,7 @@ const suite: Suite = {
   usesNewLibrary: true,
   parts: Object.keys(WAYS),
   /** Both loops may hang, and the other cases still run. */
-  limitMs: 12 * MINUTE_MS,
+  limitMs: 20 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
   guests: () => kernelGuests(...USUAL),
