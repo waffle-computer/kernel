@@ -39,7 +39,7 @@ export class Place {
     readonly page: Tables["page"],
     readonly beside: Beside,
     readonly outside: Outside,
-    /** The way to the core in Rust. Without it the page asks the one in TypeScript. */
+    /** The page's way to the kernel's core. */
     readonly core: Tables["core"],
   ) {}
   static async open(): Promise<Place> {

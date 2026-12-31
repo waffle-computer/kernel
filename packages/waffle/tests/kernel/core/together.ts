@@ -907,7 +907,7 @@ export class Repairs {
         (this.actsOnStopped(slot, signal) || this.isSecond(slot, signal)),
     )
   }
-  /** In Rust a signal waits until the process goes on. In TypeScript it ends it, and a second stop is forgotten. */
+  /** The signal waits until the process goes on. In TypeScript it ended it, and a second stop was forgotten. */
   private actsOnStopped(slot: number, signal: number): boolean {
     const isKept = (this.home(slot, P.Caught) | this.home(slot, P.Ignored)) & (1 << signal)
     const acts = ENDS.has(signal) || STOPS.has(signal)
@@ -933,7 +933,7 @@ export class Repairs {
   isAtThread(slot: number): boolean {
     return this.isAlone(slot) && this.waits(slot, -1)
   }
-  /** Whether this watch of an `epoll` has something to tell. A change makes it a new one in TypeScript, and in Rust it keeps its place. */
+  /** Whether this watch of an `epoll` has something to tell. After a change it keeps its place. In TypeScript it became a new one. */
   hasNews(slot: number, epoll: number, fd: number): boolean {
     const { kernel } = this
     const [own, file] = [kernel.file(slot, epoll), kernel.file(slot, fd)]

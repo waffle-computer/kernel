@@ -51,7 +51,7 @@ test("a saved volume starts with a new mount below a cold directory", async () =
   expect(await filesystem.readText("/work/a/b/file")).toBe("saved")
 })
 
-test("a cancelled start does not retry a blocked mount step on either core", async () => {
+test("a cancelled start does not retry a blocked mount step", async () => {
   const { files } = await start()
   const stop = new AbortController()
   const steps = new Steps(files, stop.signal)
