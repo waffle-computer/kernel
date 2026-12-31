@@ -1,0 +1,55 @@
+--- a/tokio-1.55.1/Cargo.toml
++++ b/tokio-1.55.1/Cargo.toml
+@@ -991,5 +991,5 @@ default-features = false
+ version = "3.1.0"
+ 
+-[target.'cfg(any(not(target_family = "wasm"), target_os = "emscripten", all(target_os = "wasi", not(target_env = "p1"))))'.dependencies.socket2]
++[target.'cfg(any(target_os = "waffle", not(target_family = "wasm"), target_os = "emscripten", all(target_os = "wasi", not(target_env = "p1"))))'.dependencies.socket2]
+ version = "0.6.3"
+ features = ["all"]
+@@ -1062,4 +1062,4 @@ check-cfg = [
+     "cfg(tokio_no_tuning_tests)",
+     "cfg(tokio_unstable)",
+-    'cfg(target_os, values("cygwin"))',
++    'cfg(target_os, values("cygwin", "waffle"))',
+ ]
+--- a/tokio-1.55.1/src/lib.rs
++++ b/tokio-1.55.1/src/lib.rs
+@@ -522,4 +522,5 @@ compile_error! {
+     target_family = "wasm",
+     not(target_os = "emscripten"),
++    not(target_os = "waffle"),
+     any(
+         feature = "fs",
+@@ -533,4 +534,11 @@ compile_error! {
+ compile_error!("Only features sync,macros,io-util,rt,time are supported on wasm.");
+ 
++#[cfg(all(
++    target_os = "waffle",
++    feature = "rt-multi-thread",
++    not(target_feature = "atomics")
++))]
++compile_error!("The `rt-multi-thread` feature requires the wasm32-unknown-waffle-threads target.");
++
+ #[cfg(all(target_os = "emscripten", any(feature = "process", feature = "signal")))]
+ compile_error!("Features process,signal are not supported on wasm32-unknown-emscripten.");
+--- a/tokio-1.55.1/src/net/unix/ucred.rs
++++ b/tokio-1.55.1/src/net/unix/ucred.rs
+@@ -37,4 +37,5 @@ impl UCred {
+     target_os = "linux",
+     target_os = "redox",
++    target_os = "waffle",
+     target_os = "android",
+     target_os = "openbsd",
+@@ -84,4 +85,5 @@ pub(crate) use self::impl_nto::get_peer_cred;
+     target_os = "linux",
+     target_os = "redox",
++    target_os = "waffle",
+     target_os = "android",
+     target_os = "openbsd",
+@@ -100,4 +102,5 @@ pub(crate) mod impl_linux {
+         target_os = "linux",
+         target_os = "redox",
++        target_os = "waffle",
+         target_os = "android",
+         target_os = "haiku",
