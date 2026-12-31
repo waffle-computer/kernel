@@ -4,7 +4,7 @@ import type { Access, Case, Pause, Switch, ThreadRunner, ThreadSuite } from "../
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { type Search, searchOf } from "../../lock/scripted.ts"
 import { Act, actorOf, diskOf, N, PAGE, type RestPlan, Saw, type Writer, writerOf } from "./plan.ts"
-import { RestMoment as Moment } from "./properties.ts"
+import { NOTE_DROPPED, RestMoment as Moment } from "./properties.ts"
 
 const [FIRST, SECOND] = [actorOf(0), actorOf(1)] as const
 /** By then the page has heard all that the disk Worker says of the first program. */
@@ -153,7 +153,8 @@ export function restSearchesOf(suite: ThreadSuite<RestPlan>) {
     ),
     "every-step-of-a-page-that-is-left": searchOf(
       suite,
-      [Moment.LEFT, Moment.REMOVED],
+      // The last one is a fault of the kernel. When it is repaired, the rule has to refuse what it lets pass now.
+      [Moment.LEFT, Moment.REMOVED, NOTE_DROPPED],
       ...parts(
         [planOf({ leavesAfterMs: LATER_MS }, at(FIRST_MS, Act.CHMOD), at(LATER_MS, Act.REMOVE))],
         (orders) => orders.leaves(),

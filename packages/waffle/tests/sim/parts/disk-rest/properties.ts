@@ -30,5 +30,5 @@ export const RestMoment = {
   /** A name goes away while a page that is left looks through the files. */
   REMOVED: "disk-rest.name-goes-while-a-page-is-left",
 } as const
-/** See `Notice.left` in `rules.ts`. */
+/** See `RestRules.left` in `rules.ts`. */
 export const NOTE_DROPPED = "known.note-dropped-when-a-name-goes-during-the-look"
