@@ -294,11 +294,18 @@ const IN_HEAD: ReadonlySet<number> = new Set([
 const IN_FREE_PROCESS: ReadonlySet<number> = new Set([P.State, P.HeldBy, MemberField.Runner])
 /** Whoever is woken once too often looks and sleeps again. And whoever takes over a lock says that the Worker which had it is gone. */
 const IN_WORKER: ReadonlySet<number> = new Set([W.Wake, W.Woken, W.Woken + 1, W.State])
+/** Whoever takes over says of the memories of that Worker that it may still write there, and that a call of it is torn. */
+const IN_MEMORY: ReadonlySet<number> = new Set([M.Lost, M.Lost + 1, M.Torn])
+const isFreeMemory = (rows: Int32Array, row: number): boolean =>
+  rows[row + M.State] === MemoryState.None
 const IN_FREE_ROW: ReadonlySet<number> = new Set([GroupRow.UsedFor, GroupRow.Times])
 /** For each of the parts that `save` keeps, in the same order. */
 const MAY_DIFFER: readonly (undefined | ((part: Int32Array, at: number) => boolean))[] = [
   (_, at) => IN_HEAD.has(at),
-  (rows, at) => at % M.WORDS === M.Turn && rows[at - M.Turn + M.State] === MemoryState.None,
+  (rows, at) => {
+    const field = at % M.WORDS
+    return IN_MEMORY.has(field) || (field === M.Turn && isFreeMemory(rows, at - field))
+  },
   (rows, at) => {
     const field = at % P.WORDS
     if (field === P.Wake) return true
