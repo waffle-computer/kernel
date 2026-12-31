@@ -12,6 +12,7 @@ import { EINTR } from "../abi/wire.ts"
 import type { WorkerCalls } from "../worker/task/binding.ts"
 import { alarmOf } from "../tables/alarms.ts"
 import type { Task } from "../worker/task/task.ts"
+import type { FileParts, MappedImports } from "../shared-memory/entry/contract.ts"
 import { handles } from "../abi/handling.ts"
 
 /** Synchronous reentry into the bridge, from the promise that owns this transfer. */
@@ -48,7 +49,11 @@ export type Waits = Readonly<
     | "go_on_from"
     | "pause"
     | "mapping_work"
-    | "mapping_futex",
+    | "mapping_futex"
+    | "file_need"
+    | "file_take"
+    | "file_wait"
+    | "file_finish",
     WebAssembly.ImportValue
   >
 >
@@ -56,14 +61,6 @@ export type Waits = Readonly<
 /** The thread has set or stopped the alarm of its process, so its Worker has to know when it rings. */
 export function seeToAlarm({ kernel }: WorkerCalls, p: Task): void {
   p.alarm = alarmOf(kernel, p.slot)
-}
-const never = (): never => {
-  throw new Error("nothing is mapped here")
-}
-/** For a Worker whose programs map no file. */
-export const NO_MAPPINGS: Pick<Waits, "mapping_work" | "mapping_futex"> = {
-  mapping_work: never,
-  mapping_futex: never,
 }
 const interrupted = (): number => EINTR
 /** The bridge ignores the result at the end of a call, but needs it before a masked wait. */
@@ -100,12 +97,67 @@ function transfer(seat: Seat<Task>, resume: ResumeTransfer): BlockingImport {
   }
 }
 
+/** The kernel has let a program map a file in a Worker that has nothing for that. */
+const unmapped = (() => {
+  throw new Error("This Worker has no part in mapped files")
+}) as WebAssembly.ImportValue
+const NO_WORK = { mapping_work: unmapped, mapping_futex: unmapped } as const
+const NO_FILES = {
+  // Every call that waits for the disk asks this first, and there is no part that it could be for.
+  file_need: (() => 0) as WebAssembly.ImportValue,
+  file_take: unmapped,
+  file_wait: unmapped,
+  file_finish: unmapped,
+} as const
+
+/**
+ * Until a part of a file is free. As on Linux no handler runs inside a read or a write of a file: it could put another file where the
+ * descriptor is, and the rest of the call would go there. Those that are due run at the end of the program's call, see `called`.
+ */
+function fileWait(seat: Seat<Task>, files: FileParts): BlockingImport {
+  /** Whose last look has found nothing. After a kill nobody says that its call is over, and the next process can have its slot. */
+  let waiting: Task | undefined
+  return {
+    arity: 2,
+    restart: Restart.NOINTR,
+    isQuiet: () => true,
+    interrupted() {
+      waiting = undefined
+      return EINTR
+    },
+    call(caller, part) {
+      const { proc } = seat
+      if (waiting !== proc) files.forget(proc.slot)
+      waiting = undefined
+      const answer = files.wait(caller, part)
+      if (answer !== BLOCK) return answer
+      waiting = proc
+      // An earlier wait of this program can have left others.
+      proc.deadline = Infinity
+      proc.forChild = false
+      return BLOCK
+    },
+  }
+}
+/** The calls of a file that somebody has mapped. They are for every program, also for one that maps nothing itself. */
+const fileCalls = (
+  seat: Seat<Task>,
+  placement: Placement<Task>,
+  files: FileParts,
+): Pick<Waits, keyof typeof NO_FILES> => ({
+  file_need: files.need as WebAssembly.ImportValue,
+  file_take: files.take as WebAssembly.ImportValue,
+  file_finish: files.finish as WebAssembly.ImportValue,
+  file_wait: placement.blocking(seat, fileWait(seat, files)),
+})
+
 export function waitsOf(
   seat: Seat<Task>,
   calls: WorkerCalls,
   placement: Placement<Task>,
   resume: ResumeTransfer,
-): Omit<Waits, "mapping_work" | "mapping_futex"> {
+  { files, work }: MappedImports = { files: undefined, work: undefined },
+): Waits {
   const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
   // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
@@ -178,5 +230,7 @@ export function waitsOf(
     go_on_from: ((from: number, to: number) =>
       calls.goOnFrom(seat.proc, from, to)) as WebAssembly.ImportValue,
     pause: placement.pause(seat),
+    ...(work ?? NO_WORK),
+    ...(files ? fileCalls(seat, placement, files) : NO_FILES),
   }
 }

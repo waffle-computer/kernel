@@ -205,10 +205,6 @@ interface ByteCalls {
   write_nothing(caller: number, fd: number, place: number, isList: number, how: number): bigint
   seek(caller: number, fd: number, offset: bigint, whence: number): bigint
 }
-/** Imports of the bridge for the bytes of mapped files, see `FileImports`. */
-type PartImports = Readonly<
-  Record<"file_need" | "file_take" | "file_wait" | "file_finish", WebAssembly.ImportValue>
->
 /** In the place of the rest of a write that goes to the end of the file each time. */
 const NO_REST = 2 ** 32 - 1
 /** In the place of a place: where the open file is. That moves on with what is written. */
@@ -417,7 +413,7 @@ export class PageCore {
   newProcess(): number {
     return this.needed.createHost(ROOT_UID, ROOT_UID, NO_MASK)
   }
-  private waits(core: RustCore): Waits & PartImports {
+  private waits(core: RustCore): Waits {
     const block = (): never => {
       this.waiting.add(this.slot)
       throw new WouldWait("the page may not wait")

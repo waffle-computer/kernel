@@ -335,6 +335,7 @@ const DEFAULT_NAMESPACES: ReadonlyMap<string, ReadonlyMap<string, WasmFunctionSi
     [WasiThreads.Module, WASI_THREADS_SIGNATURES],
   ],
 )
+export { DEFAULT_NAMESPACES }
 
 const MAPPED_ATOMIC_IMPORT = "__waffle_atomic"
 

@@ -7,7 +7,6 @@ import type { Guest } from "../../kernel/abi/wire.ts"
 import { makeGuestImports } from "../../kernel/calls/imports.ts"
 import type { Beside } from "../../kernel/core/core.ts"
 import type { RustCalls } from "../../kernel/core/host/rust-calls.ts"
-import { NO_MAPPINGS } from "../../kernel/core/waits.ts"
 import type { KernelLayout } from "../../kernel/tables/memory.ts"
 import type { BellOf } from "../../kernel/tables/process.ts"
 import type { Task } from "../../kernel/worker/task/task.ts"
@@ -90,7 +89,7 @@ export function fiveInRust(calls: RustCalls, seat: Seat<Task>, guest: Guest): Fi
     () => guest.pages(),
     imports,
     placement.budget,
-    { ...core.waitsOf(seat, calls, placement, never), ...NO_MAPPINGS },
+    core.waitsOf(seat, calls, placement, never),
     seat.broken,
   )
   const through = (key: Name) => {
