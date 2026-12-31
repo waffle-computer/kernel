@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { constants, tmpdir } from "node:os"
@@ -259,6 +260,27 @@ test("buildUnitTestArgs applies parallel + timings only on zero-arg invocations 
     bunArgs: ["test", "./tests/sleep.test.ts", "--timeout", "10000"],
   })
 })
+
+test.each(["missing", "Bun", "older Node"])(
+  "the full suite stops before testing when node is %s, but a named file runs",
+  async (kind) => {
+    await withFixtureRoot("waffle-node-", async ({ root, run }) => {
+      const node = join(root, "node")
+      if (kind === "Bun") symlinkSync(process.execPath, node)
+      if (kind === "older Node") writeFileSync(node, "#!/bin/sh\necho 24\n", { mode: 0o755 })
+      const env = cleanEnv({ PATH: root })
+      mkdirSync(join(root, "tests"))
+      const file = "./tests/one.test.ts"
+      writeFileSync(join(root, file), 'import { test } from "bun:test"; test("one", () => {})')
+      const full = await run([], { env })
+      expect(full.exitCode).toBe(1)
+      expect(full.stderr.trim()).toBe("The full test suite needs Node.js 26 on PATH as node.")
+      expect(existsSync(join(root, ".build"))).toBe(false)
+      const focused = await run([file], { env })
+      expect(focused.exitCode, focused.stderr).toBe(0)
+    })
+  },
+)
 
 test("launcher runs ./tests in parallel, writes timings on zero-arg, and scopes options-only vs focused runs end-to-end", async () => {
   await withFixtureRoot("waffle-test-unit-", async ({ root, run }) => {
