@@ -41,25 +41,29 @@ static void epolls(void) {
   say("remove it twice", epoll_ctl(epoll, EPOLL_CTL_DEL, other, NULL));
   close(epoll), close(event), close(other);
 }
-/* The other half watches a timer that isn't due yet for an epoll that this one waits for already. */
+/* The other half watches a timer that isn't due yet for an epoll that this one waits for already. It stays until this one has its
+   event, because the end of a child also wakes whoever waits. */
 static int watch_later(const char *word) {
   struct itimerspec soon = {.it_value = {0, 30000000}};
-  int epoll, timer;
-  if (sscanf(word, "%d %d", &epoll, &timer) != 2) return 2;
+  uint64_t one;
+  int epoll, timer, seen;
+  if (sscanf(word, "%d %d %d", &epoll, &timer, &seen) != 3) return 2;
   rest(A_WHILE);
   if (timerfd_settime(timer, 0, &soon, NULL)) return 1;
   add(epoll, timer, EPOLLIN, 9);
-  return 0;
+  return read(seen, &one, sizeof one) != sizeof one;
 }
 static void timer_of_other(void) {
-  char word[32];
-  int epoll = epoll_create1(0), timer = timerfd_create(CLOCK_MONOTONIC, 0);
-  snprintf(word, sizeof word, "%d %d", epoll, timer);
+  char word[48];
+  uint64_t one = 1;
+  int epoll = epoll_create1(0), timer = timerfd_create(CLOCK_MONOTONIC, 0), seen = eventfd(0, 0);
+  snprintf(word, sizeof word, "%d %d %d", epoll, timer, seen);
   pid_t child = start("watch", word);
   say("epoll_wait for its timer", epoll_wait(epoll, events, MANY, -1));
   printf("%x %d\n", events[0].events, (int)events[0].data.u64);
+  say("tell it", write(seen, &one, sizeof one));
   ended(child);
-  close(epoll), close(timer);
+  close(epoll), close(timer), close(seen);
 }
 static void timers(void) {
   struct itimerspec soon = {.it_value = {0, 30000000}, .it_interval = {5, 0}}, old;
