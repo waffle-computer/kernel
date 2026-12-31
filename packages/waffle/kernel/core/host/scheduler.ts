@@ -220,16 +220,6 @@ export class Scheduler extends TableOwner {
     if (!this.core?.setRoom(workers)) Atomics.store(this.words, G.Room, workers)
   }
 
-  /** This Worker says that there should be one with nothing to do, for whatever starts next. */
-  get needsSpare(): boolean {
-    return this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] === 1
-  }
-
-  set needsSpare(needs: boolean) {
-    if (!this.core?.setSpare(needs))
-      this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] = Number(needs)
-  }
-
   /** How many Workers have nothing to do, beside the one that somebody may need. Negative when that one is missing. */
   get spareWorkers(): number {
     let idle = 0
@@ -431,26 +421,6 @@ export class Scheduler extends TableOwner {
       on(slot)
     }
     if (first !== NONE && first !== last) this.firstWoken = first
-  }
-
-  /** Makes the program in a memory larger. `reserve` makes room for that many pages, or throws. Answers the old size, or -1. */
-  growMemory(memory: number, delta: number, reserve: (pages: number) => void): number {
-    const at = MEMORY_BASE + memory * M.WORDS
-    for (;;) {
-      const pages = this.memoryPages(memory)
-      const wanted = pages + (delta >>> 0)
-      if (wanted > this.words[at + M.Maximum]!) return -1
-      try {
-        reserve(wanted)
-      } catch {
-        return -1
-      }
-      if (
-        this.core?.growMemory(memory, pages, wanted) ??
-        Atomics.compareExchange(this.words, at + M.Pages, pages, wanted) === pages
-      )
-        return pages
-    }
   }
 
   /** The time that a thread has run, in units of 0.01 ms. That of a whole process takes the lock, so the core adds it up. */

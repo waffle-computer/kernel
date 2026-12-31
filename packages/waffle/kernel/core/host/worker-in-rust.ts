@@ -1,6 +1,15 @@
 /** Worker-side scheduling around the Rust instance. It owns the only lock and the wake cursor. */
 import { CommandReader, type Runs } from "../../tables/commands.ts"
-import { ChildNews, type Job, NONE, P } from "../../tables/layout.ts"
+import {
+  ChildNews,
+  type Job,
+  M,
+  MEMORY_BASE,
+  NONE,
+  P,
+  W,
+  WORKER_BASE,
+} from "../../tables/layout.ts"
 import type { JobRequest } from "../../tables/process.ts"
 import type { RustCore } from "../core.ts"
 import type { HostCalls } from "../host-calls.ts"
@@ -57,6 +66,28 @@ export class WorkerInRust extends Scheduler {
   }
   countMemories(count: number): number {
     return this.changes.countMemories(count)
+  }
+  /** Makes the program in a memory larger. `reserve` makes room for that many pages, or throws. Answers the old size, or -1. */
+  growMemory(memory: number, delta: number, reserve: (pages: number) => void): number {
+    const at = MEMORY_BASE + memory * M.WORDS
+    for (;;) {
+      const pages = this.memoryPages(memory)
+      const wanted = pages + (delta >>> 0)
+      if (wanted > this.words[at + M.Maximum]!) return -1
+      try {
+        reserve(wanted)
+      } catch {
+        return -1
+      }
+      if (this.changes.growMemory(memory, pages, wanted)) return pages
+    }
+  }
+  /** This Worker says that there should be one with nothing to do, for whatever starts next. */
+  get needsSpare(): boolean {
+    return this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] === 1
+  }
+  set needsSpare(needs: boolean) {
+    this.changes.setSpare(needs)
   }
   starve(exhausted: boolean): void {
     this.noteStarvation(exhausted, this.changes.starve(exhausted))
