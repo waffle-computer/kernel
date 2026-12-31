@@ -2,10 +2,11 @@
  * More threads wait for the disk than there are free pages, and all of them have asked before it answers. The pages that come for some
  * stay until these had their turn, so the others have to wait for that. No call may say that there is no room, or wait for ever.
  */
+import { spyOn } from "bun:test"
 import { Signal } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { P, PROC_BASE, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { NONE, P, PROC_BASE, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -25,10 +26,10 @@ import { Cold } from "./cold.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { standsFor } from "./image.ts"
-import { BUFFER, Program } from "./program.ts"
+import { Asleep, BUFFER, Program } from "./program.ts"
 import { open, parking } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
-import { chooseCore } from "./version.ts"
+import { chooseCore, watch } from "./version.ts"
 
 const PAGE_BYTES = 4096
 const WASM_PAGE = 65_536
@@ -110,28 +111,30 @@ const ends: Readonly<Record<string, (all: Crowded, holder: Task) => void>> = {
   },
 }
 class Stopped extends Error {}
+/** The question of a thread for a page of the file. It waits then as `like` does. */
+function asksAs({ cold, path }: Crowded, like: Task, slot: number, page: number): void {
+  const { h, words } = cold
+  const { kernel } = h.world
+  const question = questionOf(slot)
+  words[question + LoadField.INODE] = h.world.rowOf(path)
+  words[question + LoadField.FIRST] = page
+  words[question + LoadField.COUNT] = 1
+  words[question + LoadField.STATE] = LoadState.ASKED
+  kernel.words[PROC_BASE + slot * P.WORDS + P.WaitList] = kernel.proc(like.slot, P.WaitList)
+}
 /**
  * One thread after the other asks for a page of its own until there is no room for the next one. That one is answered when the first
  * thread needs its page no longer. All others still do.
  */
 function lastPage(f: Findings, name: string): void {
   const all = crowded(f, MANY, FEW_LEFT)
-  const { cold, fd, program, path } = all
+  const { cold, fd, program } = all
   const { h, words } = cold
-  const { kernel } = h.world
   const holder = childOf(h, h.task)
   if (name.includes("thread")) secondThread(h, holder)
   const later = childOf(h, h.task).slot
   const others = Array.from({ length: MANY - 1 }, () => childOf(h, h.task).slot)
-  /** The question of a thread that then waits as the first one does. */
-  const asks = (slot: number, page: number): void => {
-    const question = questionOf(slot)
-    words[question + LoadField.INODE] = h.world.rowOf(path)
-    words[question + LoadField.FIRST] = page
-    words[question + LoadField.COUNT] = 1
-    words[question + LoadField.STATE] = LoadState.ASKED
-    kernel.words[PROC_BASE + slot * P.WORDS + P.WaitList] = kernel.proc(holder.slot, P.WaitList)
-  }
+  const asks = (slot: number, page: number): void => asksAs(all, holder, slot, page)
   program.by = holder
   let [last, woken] = [0, 0]
   program.onPark = () => {
@@ -167,6 +170,73 @@ function lastPage(f: Findings, name: string): void {
   f.isTrue("the one after it has to wait again", isOpen(all, later))
 }
 
+/**
+ * The first thread has its page, and somebody else waits for it. At step `at` of the rest of its call its Worker is lost. Answers whether
+ * the call got that far. It reads `pages`, and asks for each.
+ */
+function isLostAt(f: Findings, pages: number, at: number): boolean {
+  let left = Infinity
+  const checks = watch.stores
+  watch.stores = (tables, calls) => {
+    const check = checks?.(tables, calls)
+    return (site, address) => {
+      check?.(site, address)
+      if (left-- === 0) throw new Stopped()
+    }
+  }
+  const all = crowded(f, MANY + pages, FEW_LEFT)
+  watch.stores = checks
+  const { cold, fd, program } = all
+  const { h, words } = cold
+  const core = h.world.kernel.core as RustCore
+  const holder = childOf(h, h.task)
+  const others = Array.from({ length: MANY - 1 }, () => childOf(h, h.task).slot)
+  program.by = holder
+  let [last, woken] = [NONE, 0]
+  program.onPark = () => {
+    if (last !== NONE) throw new Asleep("it waits for its next page")
+    servesAndRests(all)
+    last = others.find((slot, i) => {
+      asksAs(all, holder, slot, i + pages)
+      servesAndRests(all)
+      return isOpen(all, slot)
+    })!
+    woken = words[Head.DISK_WAKE]!
+    left = at
+  }
+  program.list([BUFFER, PAGE_BYTES * pages])
+  // Nobody cleans up after a lost Worker but the page.
+  const cleansUp = spyOn(core, "abandon").mockImplementation(() => {})
+  let isLost = false
+  try {
+    program.readAt(fd, 0)
+  } catch (error) {
+    if (!(error instanceof Asleep || error instanceof Stopped)) throw error
+    isLost = error instanceof Stopped
+  } finally {
+    left = Infinity
+    cleansUp.mockRestore()
+  }
+  if (!isLost) return false
+  core.abandon()
+  core.end(holder.slot, THREAD_OVER)
+  const when = `lost at step ${at} of a read of ${pages} pages`
+  f.isTrue(`${when}: somebody has woken the disk Worker`, words[Head.DISK_WAKE] !== woken)
+  servesAndRests(all)
+  f.isTrue(`${when}: whoever waited has an answer`, !isOpen(all, last))
+  return true
+}
+/** The end of a call that has its page, or the question for the next one. */
+const LOST =
+  "whoever waits for the page of another thread gets it when that one's Worker is lost at any step"
+const FEW_STEPS = 10
+function losesWorker(f: Findings): void {
+  for (const pages of [1, 2]) {
+    let steps = 0
+    while (f.wrong.length === 0 && isLostAt(f, pages, steps)) steps++
+    if (f.wrong.length === 0) f.isTrue(`only ${steps} steps`, steps > FEW_STEPS)
+  }
+}
 /** A call that has got a page from the disk then waits for a file that the page of the browser downloads. That can take long. */
 function waitsForPage(f: Findings): void {
   const cold = new Cold(f)
@@ -231,6 +301,7 @@ const cases: Cases = {
       (f: Findings) => lastPage(f, name),
     ]),
   ),
+  [LOST]: losesWorker,
   "whoever waits for the page of the browser keeps nothing that the disk has brought": waitsForPage,
   "a short write ends although the disk Worker always makes room before it goes on": losesEachRace,
 }
@@ -239,4 +310,5 @@ const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
 // The core in TypeScript keeps no page for a reader.
-await runCases(cases, () => chosen === Core.TYPESCRIPT)
+const hasNoSteps = (name: string): boolean => chosen === Core.RUST && name === LOST
+await runCases(cases, (name) => chosen === Core.TYPESCRIPT || hasNoSteps(name))
