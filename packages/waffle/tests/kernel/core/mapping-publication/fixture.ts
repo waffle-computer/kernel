@@ -3,7 +3,7 @@ import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { Busy, Pages } from "../../../../kernel/shared-memory/calls.ts"
 import { type Change, Publication } from "../../../../kernel/shared-memory/publication.ts"
 import { FileTransfer } from "../../../../kernel/shared-memory/transfer.ts"
-import { Kernel, type RustCore } from "../../core.ts"
+import { type RustCore, WorkerKernel } from "../../core.ts"
 import { END, Head, InodeField, ModeFlag } from "../../../../kernel/tables/store.ts"
 import { CREATE } from "../disk-volume.ts"
 import { fileRow } from "../findings.ts"
@@ -139,7 +139,7 @@ export function lockOf({ h }: File, core: RustCore) {
 
 export function onPage({ page }: File): Host {
   const { around } = page.core
-  if (!(around instanceof Kernel)) throw new Error("the page has no kernel")
+  if (!(around instanceof WorkerKernel)) throw new Error("the page has no kernel")
   around.mutex.mayPark = false
   return page
 }
