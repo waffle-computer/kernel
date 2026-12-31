@@ -334,6 +334,28 @@ testReleased(
   },
   HANG_MS,
 )
+/**
+ * How many turns come between the two writes of a script that ends itself. A Worker looks a program up in the first turn that this
+ * program gets, and can use up all of it. No time passes here until the first write, so the shell goes on with a whole turn.
+ */
+async function turnsBetween(host: SuspendHost, script: string): Promise<number> {
+  const at: number[] = []
+  const stopped = performance.now()
+  let ahead = 0
+  clock.mockImplementation(() => (at.length === 0 ? stopped : computedMs() - ahead))
+  const stdout = (): void => {
+    if (at.length === 0) ahead = computedMs() - stopped
+    at.push(host.counters.turns)
+  }
+  try {
+    const { status } = await sh(host, script, { stdout, atOnce: true })
+    expect(status).toBe(KILLED)
+  } finally {
+    clock.mockImplementation(computedMs)
+  }
+  expect(at).toHaveLength(2)
+  return at[1]! - at[0]!
+}
 const COMMANDS = "(while :; do /usr/bin/echo x >/dev/null; done) &"
 const ROUNDS = 5
 for (const [what, loops, most] of [
@@ -353,10 +375,7 @@ for (const [what, loops, most] of [
         })
         // Loading a program for the first time is a wait.
         await sh(host, "/usr/bin/echo x")
-        const before = host.counters.turns
-        const { out } = await sh(host, `${loops} echo through; kill -9 0`)
-        expect(out).toBe("through\n")
-        turns.push(host.counters.turns - before)
+        turns.push(await turnsBetween(host, `echo; ${loops} echo; kill -9 0`))
       }
       // Now and then something in the engine lets the shell go on, so one round says little.
       const usual = turns.toSorted((a, b) => a - b)[ROUNDS >> 1]
