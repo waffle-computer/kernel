@@ -41,9 +41,29 @@ export function decodeBase64(...given: [text: string]): string {
 const aborted = (): DOMException => new DOMException("The operation was aborted.", "AbortError")
 const engineSignal = AbortSignal.abort
 const engineAbort = AbortController.prototype.abort
+const engineAny = AbortSignal.any
 
 function plainAbort(this: AbortController, reason: unknown = aborted()): void {
   engineAbort.call(this, reason)
+}
+
+/** The reason of the joined signals of a run that is over. */
+const RUN_OVER = Symbol("The simulated run is over")
+
+/**
+ * WebKit keeps a signal of `AbortSignal.any` for as long as it may still abort, also when only its own listener leads to what could abort
+ * it. That would keep every program of a run. So each of these signals has `over` as one more source, which aborts when the run is over.
+ * The first listener keeps that from those of the program.
+ */
+function anyUntil(over: AbortSignal): typeof AbortSignal.any {
+  return (signals) => {
+    const joined = engineAny.call(AbortSignal, [...signals, over])
+    const first = (event: Event): void => {
+      if (joined.reason === RUN_OVER) event.stopImmediatePropagation()
+    }
+    joined.addEventListener("abort", first, { capture: true })
+    return joined
+  }
 }
 
 /**
@@ -51,9 +71,11 @@ function plainAbort(this: AbortController, reason: unknown = aborted()): void {
  * are others while `run` goes on.
  */
 export async function withPlainAborts<T>(run: () => Promise<T>): Promise<T> {
-  const { abort, timeout } = AbortSignal
+  const { abort, any, timeout } = AbortSignal
   const controllerAbort = AbortController.prototype.abort
+  const over = new AbortController()
   try {
+    AbortSignal.any = anyUntil(over.signal)
     AbortSignal.abort = (reason: unknown = aborted()) => engineSignal.call(AbortSignal, reason)
     AbortSignal.timeout = () => {
       throw new Error(
@@ -63,7 +85,8 @@ export async function withPlainAborts<T>(run: () => Promise<T>): Promise<T> {
     AbortController.prototype.abort = plainAbort
     return await run()
   } finally {
-    Object.assign(AbortSignal, { abort, timeout })
+    Object.assign(AbortSignal, { abort, any, timeout })
     AbortController.prototype.abort = controllerAbort
+    engineAbort.call(over, RUN_OVER)
   }
 }

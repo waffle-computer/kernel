@@ -218,9 +218,13 @@ test("checking an exception runs neither its stack nor its sourceURL getter", as
 })
 
 test("a run restores the abort functions installed after import", async () => {
-  const { abort, timeout } = AbortSignal
+  const { abort, any, timeout } = AbortSignal
   const controllerAbort = AbortController.prototype.abort
-  const installed = { abort: abort.bind(AbortSignal), timeout: timeout.bind(AbortSignal) }
+  const installed = {
+    abort: abort.bind(AbortSignal),
+    any: any.bind(AbortSignal),
+    timeout: timeout.bind(AbortSignal),
+  }
   const replacement = function (this: AbortController, reason?: unknown) {
     controllerAbort.call(this, reason)
   }
@@ -229,10 +233,11 @@ test("a run restores the abort functions installed after import", async () => {
     AbortController.prototype.abort = replacement
     await simulate(() => Promise.resolve())
     expect(AbortSignal.abort).toBe(installed.abort)
+    expect(AbortSignal.any).toBe(installed.any)
     expect(AbortSignal.timeout).toBe(installed.timeout)
     expect(AbortController.prototype.abort).toBe(replacement)
   } finally {
-    Object.assign(AbortSignal, { abort, timeout })
+    Object.assign(AbortSignal, { abort, any, timeout })
     AbortController.prototype.abort = controllerAbort
   }
 })

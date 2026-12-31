@@ -61,6 +61,19 @@ export async function abortAfter(ms: number) {
   return { before, at: performance.now(), reason: (signal.reason as DOMException).name }
 }
 
+/** Joins a signal whose own listener leads back to what could abort it. */
+export function joinInCircle(ran: () => void): void {
+  const controller = new AbortController()
+  const joined = AbortSignal.any([controller.signal])
+  const heard = () => {
+    ran()
+    return controller
+  }
+  joined.addEventListener("abort", heard)
+  joined.addEventListener("abort", heard, { capture: true })
+  joined.onabort = heard
+}
+
 /** Runs what the host hands in, such as one of its own timers, then uses the simulation. */
 export function resumeFrom(hostTask: (resume: () => void) => void): void {
   hostTask(() => {
