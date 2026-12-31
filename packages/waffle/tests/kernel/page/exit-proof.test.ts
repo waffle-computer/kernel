@@ -4,35 +4,46 @@
  */
 import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { createModuleWorker, type WorkerSource } from "../../../browser/worker/source.ts"
-import type { DiskSetup, MemorySetup } from "../../../kernel/page/disk-messages.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { TableHolders } from "../../../kernel/page/memory/table-holders.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
-import {
-  bytes,
-  declareSharedMemoryPlatform,
-  defaultSharedMemoryPlatform,
-} from "../../../memory/platform.ts"
+import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
-import type { WorkerSetup } from "../../../kernel/worker/join.ts"
+import { makeBell, makeLane } from "../../../kernel/lane/layout.ts"
+import type { FromLaneWorker, RunnerSetup } from "../../../kernel/lane/messages.ts"
+import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
+import { newStat } from "../../../kernel/tables/files.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { isLetGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import { hasUnsaved } from "../../../store/disk/unsaved.ts"
-import { answered } from "../../../store/disk/web-locks.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { Access, G, HOME, LANES } from "../../../kernel/tables/layout.ts"
-import { Durable, END, FileState, Head } from "../../../kernel/tables/store.ts"
+import { Access, G, HOME, LANES, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { FileState, Head } from "../../../kernel/tables/store.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { formatFiles, RustCore } from "../core.ts"
+import { RustCore } from "../core.ts"
 import { PAGES } from "../core/mapping-fixture.ts"
 import { isInRust } from "../core/files.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { giveMemory } from "../given-memory.ts"
+import { createHost, forkProcess } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
 import { beginPart, SIZE } from "../shared-memory/delivery/fixture.ts"
 import { uncaughtIn } from "./broken-note.ts"
-import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import {
+  AskedLocks,
+  change,
+  countedOn,
+  finishSave,
+  heardOn,
+  LingeringWorker,
+  NO_MEMORY,
+  OnSetup,
+  SavingDisk,
+  takesAll,
+  until,
+} from "./exiting.ts"
+import { PlayedWorker, playNoPrograms } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
 
 await chooseForFile(afterAll)
@@ -44,139 +55,15 @@ const NAME = "exit-proof"
 /** Between two tries to collect a system. */
 const PAUSE_MS = 20
 const SECOND_MS = 1000
+/** For a page that waits in vain. */
+const SOON_MS = 50
 /** So many systems one after the other, and tries to collect them. */
 const ABANDONED = 5
-/** A leak keeps each one. The collector also keeps what an old word on the stack happens to name, as the last one or the one before. */
-const STRAY = 2
+/** So many more after those. An old word on the stack may still name one of the last systems, and these take its place. */
+const LATER = 3
+/** A leak keeps each one. The collector may still find an old word that happens to name one. */
+const STRAY = 1
 const COLLECTIONS = 50
-
-/** What a Worker does with the tables that the page sends it. */
-const OnSetup = {
-  Ready: "says that it can take programs",
-  Silent: "says nothing",
-  Late: "has them for a while before it takes its lock",
-  Mounting: "takes its lock, and is not done with its files yet",
-  Throw: "never gets them",
-} as const
-type OnSetup = (typeof OnSetup)[keyof typeof OnSetup]
-const NO_MEMORY = "no memory for the message"
-
-/** The browser frees its Web Lock only when the test says so, however long ago it was ended. */
-class LingeringWorker extends PlayedWorker {
-  lockName = ""
-  constructor(private readonly onSetup: OnSetup) {
-    super()
-  }
-  override postMessage(message?: unknown): void {
-    if (!hasKey(message, "setup")) return super.postMessage(message)
-    if (this.onSetup === OnSetup.Throw) throw new RangeError(NO_MEMORY)
-    const { setup } = message as { readonly setup: Pick<WorkerSetup, "lockName"> }
-    this.lockName = setup.lockName
-    if (this.onSetup === OnSetup.Late) return
-    this.takeLock()
-    if (this.onSetup === OnSetup.Ready) this.onmessage!({ data: { ready: true } })
-  }
-  takeLock(): void {
-    super.postMessage({ setup: { lockName: this.lockName } })
-  }
-  override terminate(): void {
-    this.isEnded = true
-  }
-}
-/** Mounts an empty volume, or keeps the files that are in memory. The test does its last save. */
-class SavingDisk extends PlayedWorker {
-  /** The name of the system that it is for. */
-  systemName = ""
-  private setup: DiskSetup | MemorySetup | undefined
-  constructor(private readonly onSetup: OnSetup) {
-    super()
-  }
-  override postMessage(message?: unknown): void {
-    if (hasKey(message, "goAhead"))
-      return this.onSetup === OnSetup.Mounting ? undefined : this.mount()
-    // It may answer when it has let go, and only hears of the buffers of mapped files.
-    if (this.setup) return
-    if (this.onSetup === OnSetup.Throw) throw new RangeError(NO_MEMORY)
-    this.setup = message as DiskSetup | MemorySetup
-    this.systemName = this.setup.life
-    if (this.onSetup === OnSetup.Late) return
-    super.postMessage({ setup: { lockName: lifeLock(this.systemName) } })
-    if (this.onSetup !== OnSetup.Silent) this.onmessage!({ data: { here: true } })
-  }
-  override terminate(): void {
-    this.isEnded = true
-  }
-  private mount(): void {
-    const { memory, at, name } = this.setup!
-    if (name !== undefined) formatFiles(memory, at, Durable.NO)
-    this.onmessage!({ data: { ready: 1, lostSince: undefined } })
-  }
-}
-const hasKey = (message: unknown, key: string): boolean =>
-  typeof message === "object" && message !== null && key in message
-
-const noLocks = (): DOMException => new DOMException("no locks any more", "SecurityError")
-/** A question that the page has asked, and how the browser refuses to answer it. */
-interface Question {
-  readonly name: string
-  readonly refuse: () => void
-}
-/** Keeps the names that the page waits for, and can refuse to say when some of them are free, or say it late. */
-class AskedLocks extends PlayedLocks {
-  readonly asked: string[] = []
-  private readonly open = new Set<Question>()
-  private readonly refused = new Set<string>()
-  private readonly late = new Map<string, Promise<void>>()
-  private readonly allowed = new Map<string, number>()
-  override request<T>(
-    name: string,
-    options: LockOptions,
-    use: (lock: Lock | null) => T,
-  ): Promise<Awaited<T>> {
-    if (options.mode !== "shared") return super.request(name, options, use)
-    this.asked.push(name)
-    const left = this.allowed.get(name) ?? Infinity
-    this.allowed.set(name, left - 1)
-    if (left <= 0 || this.refused.has(name)) return Promise.reject(noLocks())
-    return this.unlessRefused(name, this.said(name, super.request(name, options, use)))
-  }
-  private async unlessRefused<T>(name: string, answer: Promise<T>): Promise<Awaited<T>> {
-    const { promise: refusal, reject } = Promise.withResolvers<never>()
-    const question = { name, refuse: () => reject(noLocks()) }
-    this.open.add(question)
-    try {
-      return await Promise.race([answer, refusal])
-    } finally {
-      this.open.delete(question)
-    }
-  }
-  private async said<T>(name: string, given: Promise<T>): Promise<Awaited<T>> {
-    const value = await given
-    await this.late.get(name)
-    return value
-  }
-  /** Refuses what is open about these, and whatever is asked later. */
-  refuse(...names: readonly string[]): void {
-    for (const name of names) this.refused.add(name)
-    for (const { name, refuse } of this.open) if (names.includes(name)) refuse()
-  }
-  answersAgain(name: string): void {
-    this.refused.delete(name)
-  }
-  /** What is open about this name is still answered, and so are so many new questions. */
-  willAnswerOnly(name: string, count = 0): void {
-    this.allowed.set(name, count)
-  }
-  howOftenAsked(name: string): number {
-    return this.asked.filter((one) => one === name).length
-  }
-  /** The page hears that this one was free once the function that this answers is called. */
-  willSayLate(name: string): () => void {
-    const { promise, resolve } = Promise.withResolvers<void>()
-    this.late.set(name, promise)
-    return resolve
-  }
-}
 
 const inRust = test.skipIf(!isInRust())
 
@@ -212,15 +99,7 @@ afterEach(async () => {
   errors.mockRestore()
   restore()
 })
-const until = async (isTrue: () => boolean): Promise<void> => {
-  while (!isTrue()) await Bun.sleep(1)
-}
-/** The browser has given each lock that is free now to whoever waits for it, and the page has gone on after that. */
-async function heard(): Promise<void> {
-  await Bun.sleep(0)
-  await answered(locks)
-  await Bun.sleep(0)
-}
+const heard = (): Promise<void> => heardOn(locks)
 async function allGivenBack(): Promise<void> {
   await heard()
   expect(reserved()).toBe(0)
@@ -231,31 +110,8 @@ async function isSettled(promise: Promise<unknown> | undefined): Promise<boolean
   await heard()
   return is
 }
-const finishSave = (): void => setFileState(system.files.w, FileState.CLOSED)
-/** The disk has taken all changes, and closes its file once the page has asked for that. */
-async function saveAll(stopping: Promise<boolean>): Promise<void> {
-  const { w } = system.files
-  let isOver = false
-  void stopping.then(() => (isOver = true))
-  await until(() => isLetGo(w) || isOver)
-  expect(isLetGo(w)).toBe(true)
-  expect(hasUnsaved(system.files)).toBe(true)
-  Atomics.store(w, Head.DIRTY_INODES, END)
-  finishSave()
-}
 const lockOf = (number: number): string => system.remotes.get(number)!.lockName
 
-function countedOn() {
-  const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
-  return {
-    counted: new CountedMemory(ledger.openRuntime(defaultSharedMemoryPlatform)),
-    reserved: (): number => ledger.snapshot().reservedBytes,
-    mapped: (): number[] => {
-      const sizes = ledger.snapshot().holders.map(({ declaredBytes }) => declaredBytes)
-      return sizes.filter((size) => size === SIZE)
-    },
-  }
-}
 function disk(): Worker {
   const worker = new SavingDisk(onDiskSetup)
   disks.push(worker)
@@ -290,7 +146,7 @@ async function boot(options = MOUNTED): Promise<void> {
   const booted = await start(options)
   system = booted
   end = async () => {
-    finishSave()
+    finishSave(booted)
     await booted.stop()
   }
 }
@@ -304,7 +160,7 @@ async function stopWhileKilling(worker: LingeringWorker): Promise<() => Promise<
   expect((await killing).goneMs).toBe(Infinity)
   expect(isOver).toBe(false)
   return () => {
-    finishSave()
+    finishSave(system)
     return stopping
   }
 }
@@ -544,10 +400,8 @@ test.each([
 ])(
   "a system ends beside a stuck Worker that has $has, and the browser $answer about it: the changes are saved is $isSaved",
   async ({ has, answer, isSaved }) => {
-    await boot()
-    // The played disk mounts files that need no save.
-    Atomics.store(system.files.w, Head.DURABLE, Durable.DISK)
-    besideOf(system).root.put("/changed", new Uint8Array(BYTES))
+    await boot({ ...MOUNTED, saveLimitMs: isSaved ? undefined : SOON_MS })
+    change(system)
     const stuck = workers[SECOND]!
     const before = reserved()
     if (has !== "nothing") new LockKeeper(system, SECOND).take()
@@ -559,7 +413,7 @@ test.each([
     const stopping = system.stop()
     await until(() => stuck.isEnded)
     stuck.vanish()
-    if (isSaved) await saveAll(stopping)
+    if (isSaved) expect(await takesAll(system, stopping)).toBe(true)
     expect(await stopping).toBe(isSaved)
     expect(system.isCutShort).toBe(!isSaved)
     expect(hasUnsaved(system.files)).toBe(!isSaved)
@@ -586,7 +440,7 @@ test("a silent Worker whose start goes on during the last save is not welcomed a
   expect(system.remotes.get(SECOND)!.works).toBe(false)
   locks.willAnswerOnly(silent.lockName)
   await until(() => isLetGo(system.files.w))
-  finishSave()
+  finishSave(system)
   await stopping
   await othersGone()
   expect(reserved()).toBe(before)
@@ -654,7 +508,7 @@ test.each([
       // The page still waits for its next look.
       locks.refuse(lockName)
       await heard()
-      finishSave()
+      finishSave(system)
       await stopping
       await gone(...workers.map((worker) => worker.lockName).filter((name) => name !== lockName))
       await gone(lifeLock(NAME))
@@ -685,7 +539,7 @@ test("a disk that may be there without an answer keeps the memory counted for go
     await until(() => looks() > before || disks[0]!.isEnded)
     waits.mockRestore()
     expect(disks[0]!.isEnded).toBe(false)
-    finishSave()
+    finishSave(system)
     await stopping
     await gone(...names)
   })
@@ -890,12 +744,66 @@ async function secondFindsOtherLocks(left: System): Promise<void> {
   const { lockName } = workers.at(-1)!
   await findsOtherLocks(workers.at(-1)!, lockName.slice(0, lockName.lastIndexOf(`-${SECOND}-`)))
 }
+/** Its Worker for lanes wants one more for a program with an adapter. That one lives, or has said nothing yet. */
+async function wantRunner(left: System, number: number): Promise<LingeringWorker> {
+  const lane = makeLane(makeBell())
+  const { port1, port2 } = new MessageChannel()
+  sayFromLanes(left, { wanted: number, init: { lane, port: port2 } })
+  port1.close()
+  await heard()
+  return workers.at(-1)!
+}
+function sayFromLanes(left: System, data: FromLaneWorker): void {
+  const { lockName } = left.remotes.get(LANES)!
+  workers.find((worker) => worker.lockName === lockName)!.onmessage!({ data })
+}
+/** Answers the name of its own lock and of the page's. */
+function setupOf(runner: LingeringWorker): RunnerSetup {
+  if (!runner.runner) throw new Error("this is no Worker for a program with an adapter")
+  return runner.runner
+}
+async function runnerFindsOtherLocks(left: System): Promise<void> {
+  await left.openLanes()
+  const runner = await wantRunner(left, 0)
+  await findsOtherLocks(runner, setupOf(runner).pageLock)
+}
+/** A process goes on with another program, and nobody hears that the Worker of the one before is gone. */
+async function nextProgramWaits(left: System): Promise<void> {
+  const lanes = await left.openLanes()
+  const { kernel } = left
+  const connected: number[] = []
+  const stat = { ...newStat(), ino: 1 }
+  const connect = ({ pid, port }: ConnectedProgram): void => {
+    connected.push(pid)
+    port.close()
+  }
+  lanes.adapt(stat, { name: "bun", url: "https://site.example/bun.js", connect })
+  const host = createHost(kernel, PAGE_OWNER)
+  const pid = kernel.proc(forkProcess(kernel, host), P.Pid)
+  const parentPid = kernel.proc(host, P.Pid)
+  for (const number of [0, 1]) {
+    const runner = await wantRunner(left, number)
+    runner.lockName = setupOf(runner).lockName
+    runner.takeLock()
+    runner.onmessage!({ data: { lives: true } })
+    sayFromLanes(left, { starting: { runner: number, adapter: 1, pid, parentPid } })
+    await heard()
+    if (number === 0) sayFromLanes(left, { spent: number })
+  }
+  expect(connected).toEqual([pid])
+}
 const LEFT = [
   { what: "a disk Worker with other locks", options: UNMOUNTED, prepare: keeperFindsOtherLocks },
   { what: "a new Worker with other locks", options: ALONE, prepare: secondFindsOtherLocks },
   { what: "a Worker that it was ending", options: UNMOUNTED, prepare: killSecond },
   { what: "a Worker that it could not mark", options: UNMOUNTED, prepare: killInVain },
   { what: "a disk Worker that has failed", options: UNMOUNTED, prepare: loseKeeper },
+  {
+    what: "a program's Worker with other locks",
+    options: UNMOUNTED,
+    prepare: runnerFindsOtherLocks,
+  },
+  { what: "the program before another one", options: UNMOUNTED, prepare: nextProgramWaits },
   { what: "the disk Worker of its volume", options: MOUNTED, prepare: async () => {} },
 ]
 test.each(
@@ -907,7 +815,7 @@ test.each(
   "a system that $which goes, also when $what never does",
   async ({ isCounted, options, prepare }) => {
     const systems: WeakRef<System>[] = []
-    for (let i = 0; i < ABANDONED; i++) {
+    for (let i = 0; i < ABANDONED + LATER; i++) {
       ;({ counted, reserved } = countedOn())
       // The Workers of the one before still have their locks.
       const own = { ...options, name: `${NAME}-${i}`, counted: isCounted ? counted : undefined }
@@ -916,7 +824,8 @@ test.each(
     // The browser lets go of what an ended Worker would have told.
     for (const worker of workers) worker.onmessage = worker.onerror = null
     for (const worker of disks) worker.onmessage = worker.onerror = null
-    const isLeft = (): number => systems.filter((one) => one.deref()).length
+    const measured = systems.slice(0, ABANDONED)
+    const isLeft = (): number => measured.filter((one) => one.deref()).length
     for (let i = 0; i < COLLECTIONS && isLeft() > STRAY; i++) {
       await Bun.sleep(PAUSE_MS)
       Bun.gc(true)
@@ -924,6 +833,20 @@ test.each(
     expect(isLeft()).toBeLessThanOrEqual(STRAY)
   },
 )
+
+test("a program's Worker with other locks is not blamed when the system ends, also while that waits for the lock", async () => {
+  await boot(UNMOUNTED)
+  await runnerFindsOtherLocks(system)
+  const holder = new LockKeeper(system, SECOND)
+  holder.take()
+  const stopping = system.stop()
+  await heard()
+  expect(errors.mock.calls.flat().join()).not.toContain("runner")
+  expect(workers.at(-1)!.isEnded).toBe(false)
+  holder.drop()
+  await stopping
+  expect(workers.at(-1)!.isEnded).toBe(true)
+})
 
 test("a Worker for lanes counts as one that has the memory once it was sent, and not when that failed", async () => {
   await boot(UNMOUNTED)
