@@ -739,7 +739,7 @@ const NOT_HERE: ReadonlySet<string> = new Set(
 const isPointer = ({ kind }: Part): boolean => kind !== Kind.I32 && kind !== Kind.I64
 test("no call throws because all of its addresses are outside the memory, and each says that it fails", () => {
   const names = Array.from(SHAPES)
-    .filter(([name, { parts }]) => parts.some(isPointer))
+    .filter(([, { parts }]) => parts.some(isPointer))
     .map(([name]) => name)
     .filter((name) => !NOT_HERE.has(name))
   expect(names.length).toBeGreaterThan(70)
