@@ -28,8 +28,6 @@ const LATE_BYTES = new Uint8Array(4096).fill(VALUE)
 /** The page has waited for the lock for as long as it does before it ends its Workers. */
 const FIRST_WAIT_MS = 1001
 const SAVE_LIMIT_MS = 3000
-/** What the disk Worker says of a change that nobody saves. The disk has refused nothing. */
-const UNSAVED = 0
 
 /** The real one, as the page's own. */
 class HeldDisk extends SavingDisk {
@@ -122,9 +120,8 @@ test.each([
     const { w } = system.files
     if (isFirst) takeBack(w)
     workers[STUCK]!.vanish()
-    // The page can hear of that change already, whether it is seen or not.
-    await until(() => disk.sign(Sign.TOLD) > 0)
-    expect(disk.sign(Sign.REFUSAL)).toBe(UNSAVED)
+    // The page hears of that change, whether it is seen or not. When it is, the disk Worker may have saved the change by now.
+    await until(() => disk.sign(Sign.WARNED) > 0)
     expect(blocks()).toBe(before)
     if (!isFirst) takeBack(w)
     await until(() => state() === FileState.OPEN && !hasUnsaved(system.files))

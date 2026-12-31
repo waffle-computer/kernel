@@ -23,6 +23,8 @@ export enum Sign {
   /** How often it has told something, and what that was, see `NOTHING_REFUSED`. */
   TOLD,
   REFUSAL,
+  /** How often that was a change that would be lost, although the disk has refused nothing. It may have been saved since. */
+  WARNED,
   /** What was in the file `seeks` on the disk when this one was held last, or a negative errno. */
   FOUND,
   COUNT,
@@ -36,6 +38,8 @@ export function letOn(signs: Int32Array): void {
 }
 /** In place of `undefined`. */
 export const NOTHING_REFUSED = -1
+/** What it says of a change that nobody saves while the file is away. */
+const UNSAVED = 0
 export interface HeldVolume {
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -83,6 +87,7 @@ async function serve({ memory, at, signs, seeks, isTaken }: HeldVolume): Promise
     },
     onUnsaved: (refusal = NOTHING_REFUSED) => {
       Atomics.store(signs, Sign.REFUSAL, refusal)
+      if (refusal === UNSAVED) Atomics.add(signs, Sign.WARNED, 1)
       Atomics.add(signs, Sign.TOLD, 1)
     },
   })
