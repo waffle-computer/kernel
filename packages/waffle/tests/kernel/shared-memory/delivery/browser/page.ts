@@ -18,8 +18,11 @@ const QUIET_MS = 600
 const LOOK_MS = 10
 /** Only for what hangs. */
 const PATIENCE_MS = 20_000
-/** One that sleeps for so long with a message on its way doesn't hear it. A Worker without programs leaves later, which would wake it. */
-const DEAF_MS = 5000
+/**
+ * One that sleeps for so long with a message on its way doesn't hear it. With something to save it looks again after 5 s by itself, and
+ * a Worker without programs leaves even later. Both would hide that.
+ */
+const DEAF_MS = 2500
 const LATE = 1
 /** One page of a file, and the note behind it. */
 const SIZE = PAGE + 4 * BigUint64Array.BYTES_PER_ELEMENT
