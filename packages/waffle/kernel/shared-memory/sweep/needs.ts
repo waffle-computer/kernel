@@ -68,6 +68,8 @@ interface DiskNeed {
 export interface DiskLoader extends PageLoader {
   /** It may write changed pages for that. */
   room(pages: number): number
+  /** The last time there was none, but pages stay for programs that have asked for them. Once these had their turn there is some. */
+  isRoomKept(): boolean
   /** The same without a write: only pages leave that a flush has saved. */
   savedRoom(pages: number): number
   /** In the last save: so many pages may change before the disk's next one. `undefined`: none yet, but perhaps after it. */
@@ -110,7 +112,12 @@ export function bringFromDisk(
       // There was room, and programs were faster, or more is missing than was said. Asked again before the disk's next save, it would
       // only use up the tries.
       if (isRefusedAgain && !allowed.mayWrite) yield { turn: true }
-      const errno = yield* makeRoom(loader, allowed, Math.max(1, count))
+      let errno = yield* makeRoom(loader, allowed, Math.max(1, count))
+      // The page can be left in that turn, and the last save has its own way to wait.
+      while (errno === -ENOSPC && allowed.mayWrite && loader.isRoomKept()) {
+        yield { turn: true }
+        errno = yield* makeRoom(loader, allowed, Math.max(1, count))
+      }
       hadRoom = errno === Answer.DONE
       return errno
     },
