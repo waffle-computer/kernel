@@ -15,6 +15,7 @@ import { ROOT_BLOCKS, SEGMENT_BLOCKS, SegmentUse } from "../../../../store/disk/
 import { DISK_OWNER, LANES } from "../../../../kernel/tables/layout.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
 import { Volume } from "../../core/disk-volume.ts"
+import { setAside, setSomeAside } from "../../../store/full-device.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { type Mapping, PAGE, PIECE, STORE_PAGE, until } from "./fixture.ts"
 import { readerOf, Stored } from "./stored.ts"
@@ -210,18 +211,47 @@ export class Loop {
       this.saveRest()
     }
   }
-  /** The machine's own disk has places for all that has one now, and for nothing else. The volume finds that out only at a write. */
-  fillDevice(): void {
+  /** As after some time in which nobody saves anything. */
+  setAside(): void {
+    setAside(this.stored.disk)
+    expect(this.stored.disk.lacksAside).toBe(false)
+  }
+  /** The same, but only until this is so. */
+  setAsideUntil(isEnough: () => boolean): void {
+    const { disk } = this.stored
+    while (!isEnough()) {
+      expect(disk.lacksAside).toBe(true)
+      setSomeAside(disk)
+    }
+  }
+  /** From now on each flush takes so long. */
+  slowFlush(clock: ReturnType<typeof slowClock>, ms: number): void {
+    const { file } = this.stored.volume
+    const flush = file.flush.bind(file)
+    file.flush = () => {
+      clock.pass(ms)
+      flush()
+    }
+  }
+  /** After `fillDevice`: somebody else has deleted something. */
+  makeRoom = (): void => {}
+  /**
+   * The machine's own disk has places for all that has one now, and for nothing else. The volume finds that out only at a write.
+   * `isAsideThere`: false when the disk has nothing of what was set aside, although that was written once.
+   */
+  fillDevice(isAsideThere = true): void {
     const { space } = this.stored.disk
     const { file } = this.stored.volume
-    const hasPlace = (block: number): boolean =>
-      block < ROOT_BLOCKS ||
-      space.written.has(block) ||
-      space.useOf(Math.floor(block / SEGMENT_BLOCKS)) === SegmentUse.LOG
+    const hasPlace = (block: number): boolean => {
+      const use = space.useOf(Math.floor(block / SEGMENT_BLOCKS))
+      if (block < ROOT_BLOCKS || use === SegmentUse.LOG) return true
+      return space.written.has(block) && (isAsideThere || use !== SegmentUse.EMPTY)
+    }
     const there = new Set(
       Array.from({ length: space.segments * SEGMENT_BLOCKS }, (_, i) => i).filter(hasPlace),
     )
     const write = file.write.bind(file)
+    this.makeRoom = () => void (file.write = write)
     file.write = (from, options) => {
       const end = options.at + from.length
       for (let at = options.at; at < end; at += STORE_PAGE)

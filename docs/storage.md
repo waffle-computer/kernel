@@ -466,6 +466,10 @@ its own, and another owner waits until it is done. There is never a third. A `sy
 for during the first save is answered when the second one succeeds, but does not start one by itself.
 Without a second save it waits until the page has its storage back.
 
+The first save also takes up to 1 MiB of changes in [mapped files](guides/shared-memory-files.md), if the
+volume has that much written space to spare. If the device refuses them, the other changes are saved
+alone. What is left of the mapped files goes into the second save.
+
 A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
 that another owner never waits for room. What could not be saved stays in the page's memory, and so can
 what a program changes once the last of these saves has begun. It is saved when the page has its storage

@@ -51,6 +51,16 @@ const ASIDE_AGAIN_MS = 60_000
 const SERVE_PAGES = 64
 /** Of files in memory, one question brings up to so many pages. */
 const LOAD_MOST = 64
+/** So many mapped pages share the save of ordinary changes when a page is left: 1 MiB. The browser may end a page whose save takes longer. */
+const SHARED_MOST = SEGMENT_BLOCKS
+
+/** Ordinary changes that are written, and only their commit is still missing. They don't depend on what comes after them. */
+interface Sealed {
+  /** So many of the records that wait for the log, from the first one on. */
+  readonly count: number
+  /** The time of the latest one, as `Index.latest`. */
+  readonly latest: Int32Array
+}
 
 /** What a mount found, or made. */
 export interface Volume extends Recovery {
@@ -296,6 +306,8 @@ export class SharedDisk {
     this.space.beginSave(mustFit)
     if (!mustFit) this.waitsSince = Infinity
     this.guarded(() => this.saveAll(isSync))
+    // Before any other try, because the page can end at any moment.
+    this.saveSealed()
     // The device has no room where the file had nothing yet. Perhaps there is enough where something was.
     if (this.space.hasLearned) this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
@@ -538,20 +550,58 @@ export class SharedDisk {
     }
     if (!isCommit) this.gatheredBlocks += copies.length
     if (!isCommit || !this.flush()) return
+    // Before anybody hears that nothing is on its way any more.
+    this.countCommit()
+    this.answers.saved()
+  }
+  private countCommit(latest?: Int32Array): void {
     this.commits++
     this.sweep.committed()
-    // Before anybody hears that nothing is on its way any more.
-    this.tellSaved()
+    this.tellSaved(latest)
     Atomics.add(this.w, Head.COMMITS, 1)
-    this.answers.saved()
+  }
+
+  /** Ordinary changes that share their commit with mapped files, until the save that has both is over. */
+  private sealed: Sealed | undefined
+  /**
+   * Writes the contents of all that has changed, before any mapped file gets a place in the same commit. Their records wait for the log.
+   * It needs no flush that the save itself would not need.
+   */
+  private seal(): void {
+    if (!this.prove() || !this.takeOver() || !this.canShare) return
+    this.saveChanges(this.takeChanges(), false)
+    this.sealed = { count: this.unlogged.length, latest: this.index.latest.slice() }
+  }
+  /**
+   * The disk has refused the commit that has mapped bytes too. What was sealed has its places already, so it gets a commit of its own.
+   * Whoever waits still hears of the refusal, because all the rest isn't saved.
+   */
+  private saveSealed(): void {
+    const { sealed } = this
+    this.sealed = undefined
+    if (sealed && this.isRefused && this.w[Head.FAILED] === 0)
+      this.guarded(() => this.commitSealed(sealed))
+  }
+  private commitSealed({ count, latest }: Sealed): void {
+    const { unlogged, applied } = this
+    this.unlogged = unlogged.slice(0, count)
+    try {
+      this.append()
+    } catch (error) {
+      this.unlogged = unlogged
+      throw error
+    }
+    this.unlogged = unlogged.slice(count)
+    this.applied = applied - count
+    if (this.flush()) this.countCommit(latest)
   }
 
   /**
    * A flush has returned for all commits. Before the first new commit this can include the time of an empty /tmp made
    * only in memory. Every change a program makes comes after it.
    */
-  private tellSaved(): void {
-    this.w.set(this.index.latest, Head.LATEST_SAVED)
+  private tellSaved(latest: Int32Array = this.index.latest): void {
+    this.w.set(latest, Head.LATEST_SAVED)
   }
 
   private hasLeftovers = true
@@ -745,22 +795,41 @@ export class SharedDisk {
    */
   private placesForMapped(): number | undefined {
     if (this.w[Head.FAILED] !== 0) return 0
+    if (this.hasChanges && this.commits <= this.waitsSince) return this.placesBesideChanges()
     if (!this.isProven) return undefined
-    if (this.hasChanges && this.commits <= this.waitsSince) return this.placesAfterCommit()
     this.waitsSince = Infinity
     this.guarded(() => this.flushForRoom(() => this.placesNow > 0 || !this.isWaitingForRoom))
     if (this.w[Head.FAILED] !== 0) return 0
     return this.isProven ? this.placesNow : undefined
   }
-  /** What was refused before the last save gets its try there first. */
-  private placesAfterCommit(): number | undefined {
+  /**
+   * The same in the commit of the other changes, because a page that is left may get no second one. A device can be full without this
+   * volume knowing it, so only blocks that were written once count here. What was refused before the last save gets its try there first.
+   */
+  private placesBesideChanges(): number | undefined {
     this.waitsSince = this.commits
-    return this.isRefused && !this.space.mayGrow ? 0 : undefined
+    if (this.isRefused) return this.isProven && !this.space.mayGrow ? 0 : undefined
+    if (this.isRefusing) return undefined
+    this.space.beginSave(true)
+    this.guarded(() => this.seal())
+    // As in `save`. From here on `certain` is all that is free.
+    if (this.space.hasLearned) this.guarded(() => this.seal())
+    if (!this.sealed) return undefined
+    const places = Math.min(SHARED_MOST, this.placesAmong(this.space.certain))
+    // Without any now, there may be some after this save.
+    return places === 0 ? undefined : places
+  }
+  /** Beside all that waits there is room enough that nobody is refused. And on a full device the log has room for a commit. */
+  private get canShare(): boolean {
+    const { space, log } = this
+    if (!space.isReserveWritten || !log.isAheadWritten) return false
+    return space.hasRoom(this.promised + this.w[Head.DIRTY_PAGE_COUNT]!)
   }
   private get placesNow(): number {
-    if (this.space.isShortOfSegments) return 0
-    const waiting = this.w[Head.DIRTY_PAGE_COUNT]!
-    return Math.max(0, this.space.free - waiting - this.trees.size - 1)
+    return this.space.isShortOfSegments ? 0 : this.placesAmong(this.space.free)
+  }
+  private placesAmong(blocks: number): number {
+    return Math.max(0, blocks - this.w[Head.DIRTY_PAGE_COUNT]! - this.trees.size - 1)
   }
 
   private refuse(errno: number): void {
