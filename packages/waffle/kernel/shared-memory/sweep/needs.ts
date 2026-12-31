@@ -72,6 +72,8 @@ export interface DiskLoader extends PageLoader {
   savedRoom(pages: number): number
   /** In the last save: so many pages may change before the disk's next one. `undefined`: none yet, but perhaps after it. */
   placesForMapped(): number | undefined
+  /** In every other save: so many pages may change now. To find some it may write and save what has changed. */
+  placesInSave(): number
 }
 
 /**
@@ -101,7 +103,7 @@ export function bringFromDisk(
       }
     },
     *bring(_caller, { isForPlaces, isRefusedAgain, inode, first, count, asked }) {
-      if (isForPlaces) return yield* morePlaces(allowed)
+      if (isForPlaces) return yield* morePlaces(loader, allowed)
       if (asked >= ROOM_TRIES) return -ENOSPC
       const loaded = first < 0 ? -ENOSPC : loader.load(inode, first, count)
       if (loaded !== -ENOSPC) return loaded
@@ -115,10 +117,11 @@ export function bringFromDisk(
   }
 }
 
-function* morePlaces(allowed: Allowance): Steps<number, PartWait> {
+function* morePlaces(loader: DiskLoader, allowed: Allowance): Steps<number, PartWait> {
   while (allowed.isUsedUp) {
     if (allowed.isFull) return -ENOSPC
-    yield { turn: true }
+    if (allowed.mayWrite) allowed.give(loader.placesInSave())
+    else yield { turn: true }
   }
   return Answer.DONE
 }
@@ -129,5 +132,8 @@ function* makeRoom(loader: DiskLoader, allowed: Allowance, pages: number): Steps
     if (allowed.isFull) return -ENOSPC
     yield { turn: true }
   }
-  return loader.room(pages)
+  const errno = loader.room(pages)
+  // It may have written changed pages, and then the disk has fewer places than before.
+  if (errno === Answer.DONE) allowed.give(loader.placesInSave())
+  return errno
 }

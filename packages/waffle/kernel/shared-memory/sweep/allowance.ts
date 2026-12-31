@@ -6,23 +6,30 @@ import type { SavePages } from "./rescue.ts"
 export class Allowance {
   /** To make room, changed pages may be written. */
   mayWrite = true
-  /** So many more pages of files may change. */
-  private places = Infinity
+  /** So many more pages of files may change. With none left, an ordinary save asks the disk for more. */
+  private places = 0
   /** The disk has none, and its next save doesn't help. */
   isFull = false
 
   /** While `work` runs nothing is written, and only so many pages change. `undefined`: none yet, but perhaps after the next save. */
   during(places: number | undefined, work: () => void): void {
     this.mayWrite = false
-    this.places = places ?? 0
-    this.isFull = places === 0
+    this.give(places)
     try {
       work()
     } finally {
       this.mayWrite = true
-      this.places = Infinity
-      this.isFull = false
+      this.begin()
     }
+  }
+  /** What the disk has said before doesn't count any more. */
+  begin(): void {
+    this.places = 0
+    this.isFull = false
+  }
+  give(places: number | undefined): void {
+    this.places = places ?? 0
+    this.isFull = places === 0
   }
   get isUsedUp(): boolean {
     return this.places === 0

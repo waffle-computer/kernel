@@ -250,6 +250,9 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 - Those tables can fill up when programs go on changing names for a long time, after some thousand
   changes. Then every call on a file whose directory isn't in memory fails with `ENOMEM`, also a delete,
   until the disk takes a save.
+- A [mapped file](guides/shared-memory-files.md) can be changed without any call, so programs don't hear
+  that it has no room. Its changes are saved only as far as there are free blocks, and the rest stays in memory.
+  A `sync()` or `fsync` fails with `ENOSPC` until all of it is saved. Other changes and deletions are saved all the same.
 - After a program has deleted or shortened something, the next try comes 40 ms later, whatever the error
   was. When that takes long and does not help, the pause before the next one is nine times as long as the
   try.

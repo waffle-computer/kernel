@@ -33,6 +33,8 @@ export const FILLER = "/open/filler"
 export const FILLED = 33
 /** Pages behind these are only for the last few places. */
 const FILLER_PAGES = 4000
+/** With a few blocks less free than this, programs may write nothing more: a page for each in memory, and the volume's own. */
+export const LAST_WRITABLE = 280
 /** The page and the program are in this thread too, so the disk Worker may never sleep without hearing them. */
 const ALWAYS_DUE: DiskMail = { isDue: () => true, heard: () => new Promise(() => {}) }
 /** Whoever never waits for anything looks for ever, and then no timer ends the test either. */
@@ -210,6 +212,14 @@ export class Loop {
       this.writePages(FILLER, FILLED, 1, end++)
       this.saveRest()
     }
+  }
+  /** The same with about so many, which are fewer than programs have to find. They were still let write when the disk had these last ones. */
+  fillBelow(free: number): void {
+    this.fillTo(LAST_WRITABLE)
+    this.writePages("/open/last", FILLED, this.stored.disk.space.free - free)
+    this.saveRest()
+    expect(this.stored.disk.space.free).toBeLessThan(free + SETTLED_AFTER)
+    expect(this.w[Head.FULL]).not.toBe(0)
   }
   /** As after some time in which nobody saves anything. */
   setAside(): void {

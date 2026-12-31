@@ -33,11 +33,13 @@ interface Many {
   readonly count: number
   readonly size: number
   readonly step?: number
+  /** `false`: their buffers have what the disk has. */
+  readonly isChanged?: boolean
 }
 /** Mapped files with changes that only their buffers have. */
 export async function mapMany(
   loop: Loop,
-  { count, size, step = STORE_PAGE }: Many,
+  { count, size, step = STORE_PAGE, isChanged = true }: Many,
 ): Promise<MappedOne[]> {
   const all: MappedOne[] = []
   for (let i = 0; i < count; i++) {
@@ -46,7 +48,7 @@ export async function mapMany(
     const { mapping } = await (isWhole
       ? loop.mappedAsWritten(size, one.path)
       : loop.mapped(size, one.path, step))
-    loop.stored.writeAll(mapping, one.value)
+    if (isChanged) loop.stored.writeAll(mapping, one.value)
     all.push({ ...one, part: mapping.part })
   }
   return all

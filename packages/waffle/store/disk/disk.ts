@@ -177,6 +177,7 @@ export class SharedDisk {
       isStuck: () => this.isRefusing || this.w[Head.FAILED] !== 0,
       isFlushed: () => this.isAllWritten && this.w[Head.FAILED] === 0,
       placesForMapped: () => this.placesForMapped(),
+      placesInSave: () => this.placesInSave(),
     })
     this.loads.onAnswered = () => this.onAnswered()
     this.refuse(this.makeSure())
@@ -824,6 +825,21 @@ export class SharedDisk {
     const { space, log } = this
     if (!space.isReserveWritten || !log.isAheadWritten) return false
     return space.hasRoom(this.promised + this.w[Head.DIRTY_PAGE_COUNT]!)
+  }
+  /**
+   * In every other save. As long as nobody is refused, there is a free block for each page in memory. After that, mapped files may not
+   * change more than fits beside what waits: the disk would refuse the commit as a whole, and all later ones too, also one that makes room.
+   */
+  private placesInSave(): number {
+    const places = this.placesUnlessRefused
+    if (places > 0) return places
+    // A file that is gone gives room, and so does what was replaced.
+    this.save()
+    return this.placesUnlessRefused
+  }
+  private get placesUnlessRefused(): number {
+    if (this.w[Head.FAILED] !== 0) return 0
+    return this.isRefusing ? this.placesNow : Infinity
   }
   private get placesNow(): number {
     return this.space.isShortOfSegments ? 0 : this.placesAmong(this.space.free)
