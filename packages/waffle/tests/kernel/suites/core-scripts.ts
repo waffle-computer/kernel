@@ -2,6 +2,7 @@
 import { join } from "node:path"
 import { Core } from "../core/builds.ts"
 import { MAKING, makingParts } from "../core/making-parts.ts"
+import { caseStart, stopParts } from "../core/mapping-checks/parts.ts"
 import { PART, REFUSED, refusalParts } from "../core/refusal-cases.ts"
 import { Engine, When } from "../runner/names.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
@@ -40,7 +41,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["mapping-replacement", Core.RUST],
   ["mapping-turns", Core.CHECKED],
   ["mapping-turns", Core.RUST],
-  ["mapping-checks/stops", Core.CHECKED],
+  ...stopParts.map((part) => ["mapping-checks/stops", Core.CHECKED, caseStart(part)] as const),
   ["mapping-checks/stops", Core.RUST],
   ["mapping-resize", Core.CHECKED],
   ["mapping-resize", Core.RUST],

@@ -6,29 +6,31 @@
 import { stopClock } from "../../world.ts"
 import { Core, coreNamed } from "../builds.ts"
 import { coreFile } from "../files.ts"
-import { runCases } from "../findings.ts"
+import { type Case, runCases } from "../findings.ts"
 import { chooseCore } from "../version.ts"
 import { buffers } from "./buffers.ts"
 import { copies } from "./copies.ts"
-import { stopped } from "./harness.ts"
+import { type Check, stopped } from "./harness.ts"
 import { transfers } from "./pages.ts"
+import { caseStart, type StopPart, stopParts } from "./parts.ts"
 import { reads } from "./reads.ts"
 import { holders, turns } from "./turns.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
 if (core === Core.TYPESCRIPT) throw new Error("mapped files need a Rust core")
-const checks = Object.entries({
-  ...turns,
-  ...holders,
-  ...buffers,
-  ...transfers,
-  ...copies,
-  ...reads,
-})
+const checks: Readonly<Record<StopPart, Readonly<Record<string, Check>>>> = {
+  turns: { ...turns, ...holders },
+  buffers,
+  transfers,
+  copies,
+  reads,
+}
+const casesOf = (part: StopPart): [name: string, run: Case][] =>
+  Object.entries(checks[part]).map(([name, check]) => [
+    `${caseStart(part)} ${name}`,
+    stopped(name, check),
+  ])
 
 stopClock()
 await chooseCore(core, coreFile)
-await runCases(
-  Object.fromEntries(checks.map(([name, check]) => [name, stopped(name, check)])),
-  () => false,
-)
+await runCases(Object.fromEntries(stopParts.flatMap(casesOf)), () => false)
