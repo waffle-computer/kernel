@@ -24,6 +24,7 @@ export function partNeeded(area: DataView): number {
  */
 export function noPartNeeded(stage: Uint8Array): number {
   const area = new DataView(stage.buffer, stage.byteOffset - AREA.STAGE, AREA.BYTES)
-  if (partNeeded(area) !== 0) throw new Error("A call needs a mapped file, and nobody here has its bytes")
+  if (partNeeded(area) !== 0)
+    throw new Error("A call needs a mapped file, and nobody here has its bytes")
   return 0
 }
