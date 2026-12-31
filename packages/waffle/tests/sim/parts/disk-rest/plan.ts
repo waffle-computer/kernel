@@ -3,7 +3,7 @@ import type { Checked } from "../../lock/changes.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 
 export enum Act {
-  /** A byte goes behind the others of the file that both programs know by its name. */
+  /** A byte goes into the file that both programs know by its name, where this program is in it. Each is at its beginning at first. */
   WRITE = 1,
   /** That file gets another mode. */
   CHMOD = 2,
@@ -11,7 +11,7 @@ export enum Act {
   WRITE_NAMELESS = 3,
   /** The file that both programs know loses its name. */
   REMOVE = 4,
-  /** It asks the disk Worker to save everything, and does not wait for that. */
+  /** It asks the disk Worker to save everything. When there is something to save it waits for that until the end, and does no more. */
   SYNC = 5,
 }
 /** What would be lost with this memory. Taking a name away changes the directory. */

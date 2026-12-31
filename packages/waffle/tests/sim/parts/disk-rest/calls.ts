@@ -43,14 +43,16 @@ interface OtherCalls {
 export class Changes extends ProgramInRust {
   private readonly remove: (path: string) => number
   private count = 0
+  /** It has asked for a save, and nobody can do one here. A real program doesn't come back from that call. */
+  isWaiting = false
   constructor(kernel: WorkerInRust, slot: number, memory: WebAssembly.Memory) {
     super(kernel, slot)
     this.remove = removerOf(this.core, slot, memory)
   }
   /** The answer, or an errno below 0. */
   make(act: Act): number {
-    if (act === Act.WRITE) return this.append(NAMED_FD)
-    if (act === Act.WRITE_NAMELESS) return this.append(NAMELESS_FD)
+    if (act === Act.WRITE) return this.writeByte(NAMED_FD)
+    if (act === Act.WRITE_NAMELESS) return this.writeByte(NAMELESS_FD)
     if (act === Act.REMOVE) return this.onceFree(() => this.remove(NAMED))
     if (act === Act.SYNC) return this.askForSave()
     const mode = MODES[this.count++ % MODES.length]!
@@ -62,10 +64,12 @@ export class Changes extends ProgramInRust {
   private askForSave(): number {
     return this.onceFree(() => {
       const ticket = this.others.save_all(this.caller)
-      return ticket > 0n ? 0 : Number(ticket)
+      this.isWaiting = ticket > 0n
+      return this.isWaiting ? 0 : Number(ticket)
     })
   }
-  private append(fd: number): number {
+  /** Where this program is in the file. */
+  private writeByte(fd: number): number {
     const count = this.write(fd, Uint8Array.of(1), 0)
     this.endWrite()
     return count

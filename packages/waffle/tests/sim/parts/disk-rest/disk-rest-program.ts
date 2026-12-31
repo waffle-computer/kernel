@@ -27,6 +27,7 @@ async function run(context: Context<RestPlan>): Promise<void> {
   for (const act of acts) {
     note(N.CHANGES, act)
     note(N.CHANGED, act, changes.make(act))
+    if (changes.isWaiting) return
   }
 }
 /** The volume has everything so far, and the page has just given its file away. */
