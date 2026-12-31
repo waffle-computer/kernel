@@ -825,6 +825,10 @@ pub fn reap_step(edit: Edit, ms: f64) -> bool {
     let Some(inode) = head().dying().get() else {
         return false;
     };
+    // Whoever has opened it since would have the next file of this row, and one that is free already would be the row of two.
+    if !is_dying(inode) || inode.row().mode().is(Mode::FREE) {
+        ground::broken(ground::Place::InodeStillInUse, inode.number());
+    }
     if take_what_it_has(edit, inode, ms) {
         forget(edit, inode);
     }
@@ -869,9 +873,13 @@ fn forget(edit: Edit, inode: InodeId) {
     count_rows::<InodeId>(edit, volume, -1);
     free_inode(edit, inode);
 }
-/// Its row can be another file's.
+/// Its row can be another file's. Of a saved file the disk Worker comes here long after its end, and nobody may have opened it since.
 #[inline(always)]
 pub fn free_inode(edit: Edit, inode: InodeId) {
-    edit.set(inode.row().next_free(), head().inode_free().get());
+    let row = inode.row();
+    if !row.opens().is(0) {
+        ground::broken(ground::Place::InodeStillInUse, inode.number());
+    }
+    edit.set(row.next_free(), head().inode_free().get());
     edit.set(head().inode_free(), Some(inode));
 }

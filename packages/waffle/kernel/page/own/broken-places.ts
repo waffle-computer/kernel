@@ -27,4 +27,7 @@ export const BROKEN_PLACES: Readonly<Record<number, string>> = {
   24: "wait list outside tables",
   25: "watch without block",
   26: "held pages missing",
+  27: "inode still in use",
+  28: "inode not free",
+  29: "handle not free",
 }

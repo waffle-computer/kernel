@@ -1,6 +1,7 @@
 /** One word missing or wrong where only the disk Worker looks. Each case has a volume of its own. */
 import type { DiskCore, Listed } from "../../../kernel/core/disk/disk.ts"
 import { Making } from "../../../kernel/core/making.ts"
+import { Leaving } from "../../../kernel/core/shared-numbers.ts"
 import type { Copy } from "../../../kernel/tables/disk.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
@@ -118,7 +119,46 @@ class InMemory extends OnDisk {
   }
 }
 
+/** The names of the directory come, `field` of the file is `value` then, and nobody needs them any more. */
+function comesInVain(f: Findings, field: I, value: number): void {
+  const disk = new OnDisk(f)
+  disk.save()
+  const { core, disk: volume, h } = disk.volume
+  const directory = disk.row(DIRECTORY)
+  f.equal("they leave", letNamesGo(disk), Leaving.Gone)
+  let row = 0
+  core.between = () => {
+    row = core.stage[0]!
+    h.world.store[disk.volume.at.inode + row * I.WORDS + field] = value
+  }
+  const { namesThere } = core
+  core.namesThere = (inode, file) => namesThere.call(core, inode, file + 1)
+  // Which row the file gets is known only once it has come.
+  stopped(f, h, PLACES.InodeStillInUse, () => row, () => volume.names.bring(directory))
+}
+
 const cases: Cases = {
+  "a file that has come is given back while somebody has it open": (f) =>
+    comesInVain(f, I.OPENS, 1),
+  "a file that has come is given back while it has another name": (f) => comesInVain(f, I.NAMED, 2),
+  "a file that has come is given back while its row is free": (f) => comesInVain(f, I.MODE, 0),
+  "a file ends that somebody has open"(f) {
+    const disk = new OnDisk(f)
+    const { world } = disk.volume.h
+    const row = disk.row()
+    disk.volume.h.open(PATH)
+    f.equal("unlink", world.root.unlink(PATH), 0)
+    disk.w[Head.DYING] = row
+    disk.stops(PLACES.InodeStillInUse, row, () => world.kernel.core!.reap())
+  },
+  "the disk is to free a file that somebody has open"(f) {
+    const disk = new OnDisk(f)
+    disk.save()
+    const [row, opens] = [disk.row(), disk.inode(I.OPENS)]
+    f.equal("unlink", disk.volume.h.world.root.unlink(PATH), 0)
+    disk.w[opens] = 1
+    disk.stops(PLACES.InodeStillInUse, row, () => disk.take())
+  },
   "a save of a name that is in no directory"(f) {
     const disk = new OnDisk(f)
     const entry = disk.entry()

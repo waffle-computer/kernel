@@ -1705,6 +1705,9 @@ crate::numbered! { Place
     WaitListOutsideTables = 24,
     WatchWithoutBlock = 25,
     HeldPagesMissing = 26,
+    InodeStillInUse = 27,
+    InodeNotFree = 28,
+    HandleNotFree = 29,
 }
 pub mod broken {
     pub const NONE: u32 = 0;

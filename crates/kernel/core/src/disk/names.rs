@@ -510,6 +510,10 @@ fn loses_last_name(edit: Edit, child: InodeId) -> bool {
 #[inline(never)]
 fn free_file(edit: Edit, inode: InodeId) -> u32 {
     let row = inode.row();
+    let has_name = !row.mode().get().is(FileType::Dir) && !row.named().is(0);
+    if has_name || row.mode().is(Mode::FREE) {
+        ground::broken(ground::Place::InodeStillInUse, inode.number());
+    }
     let text = Text::of(row);
     edit.open(inode);
     if text.bytes > 0 {
