@@ -260,9 +260,10 @@ testInRust("a message that comes while the listener closes is closed with it", a
   const file = program.files.open(KEYMAP)
   const [read, write] = program.pipe()
   const receiving = client.receive(ROOM, 3)
-  expect(await isWaiting(receiving)).toBe(true)
+  // Only a receive that has begun keeps the next one away.
+  expect(await client.receive()).toMatchObject({ errno: EAGAIN })
   const closing = listener.close()
-  stream.writeFiles(bytesOf("late"), [file, read, write])
+  expect(stream.writeFiles(bytesOf("late"), [file, read, write])).toBe(4)
   scene.close(file, write)
   await closing
   expect(await receiving).toMatchObject({ errno: ECANCELED })
