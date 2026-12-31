@@ -8,7 +8,7 @@ import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Errno, F, FileKind, NONE, P } from "../../../kernel/tables/layout.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import type { atEachStep } from "./between.ts"
-import { BUFFER, Program } from "./program.ts"
+import { BUFFER, emptyMemory, Program } from "./program.ts"
 import { netWith } from "./programs.ts"
 import { inet, RESULT } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
@@ -84,7 +84,7 @@ function writeWhileChanged(
     bytes.length === length && bytes.every((byte) => byte === MARK)
   return eachStep(name, h, OWNER, act, (step) => {
     const where = `${name}, at step ${step}`
-    const program = new Program(h, PAGES)
+    const program = new Program(h, PAGES, emptyMemory(PAGES))
     program.fill(MARK, length)
     program.list([BUFFER, length])
     gone = NONE

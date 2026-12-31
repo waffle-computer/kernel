@@ -30,7 +30,7 @@ const EVENTFUL = [
 ] as const
 const WATCHING = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch"] as const
 const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
-/** Without those of `AT_PLACE`, which `makePlace` has to give to a program that reads and writes, when the core is Rust. */
+/** What such a program imports. */
 const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
