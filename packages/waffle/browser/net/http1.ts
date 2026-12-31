@@ -8,12 +8,14 @@ const decoder = new TextDecoder()
 
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const HTTP_FIELD_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/
-const RESPONSE_FIELD_VALUE = /^[\t\x20-\x7e\u0080-\u{10ffff}]*$/u
+/** Text that travels as UTF-8: any character but the controls. */
+const UTF8_FIELD_VALUE = /^[\t\x20-\x7e\u0080-\u{10ffff}]*$/u
 const ORIGIN_FORM_TARGET = /^\/[\x21-\x7e]*$/
 const HTTP_VISIBLE_ASCII = /^[\x21-\x7e]+$/
 const HTTP_HOST_FORBIDDEN = /[/?#@\\]/
 const OPTIONS_METHOD = "OPTIONS"
 const ASTERISK_TARGET = "*"
+const COOKIE = "cookie"
 
 /** Headers the bridge sets itself (framing and connection management). */
 const HOP_BY_HOP = new Set([
@@ -72,7 +74,10 @@ function validateHost(host: string): void {
   if (lower !== normalized) throw new TypeError("Invalid HTTP host")
 }
 
-export function validateHeaderPairs(headers: readonly [string, string][]): [string, string][] {
+function validatePairs(
+  headers: readonly [string, string][],
+  isValue: (name: string, value: string) => boolean,
+): [string, string][] {
   if (!Array.isArray(headers)) throw new TypeError("Invalid HTTP headers")
   return headers.map((pair) => {
     if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError("Invalid HTTP header pair")
@@ -81,10 +86,22 @@ export function validateHeaderPairs(headers: readonly [string, string][]): [stri
       typeof name !== "string" ||
       typeof value !== "string" ||
       !HTTP_TOKEN.test(name) ||
-      !HTTP_FIELD_VALUE.test(value)
+      !isValue(name, value)
     )
       throw new TypeError("Invalid HTTP header")
     return [name, value]
+  })
+}
+
+export function validateHeaderPairs(headers: readonly [string, string][]): [string, string][] {
+  return validatePairs(headers, (_, value) => HTTP_FIELD_VALUE.test(value))
+}
+
+/** A page may store any text in `document.cookie`, and browsers send it as UTF-8. */
+export function validateRequestHeaders(headers: readonly [string, string][]): [string, string][] {
+  return validatePairs(headers, (name, value) => {
+    const allowed = name.toLowerCase() === COOKIE ? UTF8_FIELD_VALUE : HTTP_FIELD_VALUE
+    return allowed.test(value)
   })
 }
 
@@ -94,7 +111,7 @@ export function serializeRequest(req: PreviewRequest, host: string): Uint8Array 
   validateMethod(method)
   validateRequestTarget(method, target)
   validateHost(host)
-  const headers = validateHeaderPairs(req.headers)
+  const headers = validateRequestHeaders(req.headers)
   const lines = [`${method} ${target} HTTP/1.1`, `host: ${host}`]
   for (const [name, value] of headers) {
     if (!HOP_BY_HOP.has(name.toLowerCase())) lines.push(`${name}: ${value}`)
@@ -119,7 +136,7 @@ export function serializeUpgrade(
   validateMethod(method)
   validateOriginFormTarget(target)
   validateHost(host)
-  const headers = validateHeaderPairs(request.headers)
+  const headers = validateRequestHeaders(request.headers)
   const lines = [`${method} ${target} HTTP/1.1`, `Host: ${host}`]
   for (const [name, value] of headers) {
     if (name.toLowerCase() !== "host") lines.push(`${name}: ${value}`)
@@ -342,14 +359,14 @@ export class ResponseParser {
     if (!match) throw new Error(`malformed status line: ${JSON.stringify(statusLine.slice(0, 80))}`)
     const status = Number(match[1])
     const statusText = match[2] ?? ""
-    if (!RESPONSE_FIELD_VALUE.test(statusText))
+    if (!UTF8_FIELD_VALUE.test(statusText))
       throw new Error(`malformed status line: ${JSON.stringify(statusLine.slice(0, 80))}`)
     const headers: [string, string][] = []
     for (const line of headerLines) {
       const colon = line.indexOf(":")
       const name = line.slice(0, colon)
       const value = line.slice(colon + 1)
-      if (colon <= 0 || !HTTP_TOKEN.test(name) || !RESPONSE_FIELD_VALUE.test(value))
+      if (colon <= 0 || !HTTP_TOKEN.test(name) || !UTF8_FIELD_VALUE.test(value))
         throw new Error("malformed response header")
       headers.push([name.toLowerCase(), value.replace(/^[ \t]+|[ \t]+$/g, "")])
     }
