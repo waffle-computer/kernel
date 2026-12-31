@@ -21,10 +21,11 @@ use ground::tables::processes::Lives;
 use ground::tables::store::{Load, Place, head};
 
 /// What the disk brings for this call stays from now on. `site` says whether that is one page or all of them. The page doesn't need
-/// this, and couldn't wait for the lock to take it back.
+/// this, and couldn't wait for the lock to take it back. A program that has been stopped just before may stay so for hours, and nobody
+/// can wait for its turn. When it goes on, it asks once more if the page has left.
 #[inline(always)]
 pub fn keep_pages(locked: Locked, me: Caller, site: WaitSite) {
-    if me.worker != Owner::PAGE {
+    if me.worker != Owner::PAGE && me.process.stopped().is(None) {
         locked.set(me.thread.wait_list(), site);
     }
 }

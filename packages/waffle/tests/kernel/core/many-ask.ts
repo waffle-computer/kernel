@@ -8,7 +8,8 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { NONE, P, PROC_BASE, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
-import { Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
+import { Errno } from "../../../kernel/tables/files.ts"
+import { Head, LOAD_ROOM, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { newWorker, OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -21,6 +22,7 @@ import {
   isThere,
   markOf,
   servesAndRests,
+  SMALL,
 } from "./crowded.ts"
 import { Cold } from "./cold.ts"
 import { coreFile } from "./files.ts"
@@ -237,6 +239,42 @@ function losesWorker(f: Findings): void {
     if (f.wrong.length === 0) f.isTrue(`only ${steps} steps`, steps > FEW_STEPS)
   }
 }
+/**
+ * A program is stopped while its thread is on its way to ask for a page, and only stops when it waits for that. It can stay so for
+ * hours. Meanwhile somebody asks for more room than there is on a full disk, and hears that at once. Nobody waits behind that question.
+ */
+function stopsOnItsWay(f: Findings): void {
+  const all = crowded(f, 2, FEW_LEFT)
+  const { cold, fd, program } = all
+  const { h, words } = cold
+  const [holder, writer, reader] = [childOf(h, h.task), childOf(h, h.task), childOf(h, h.task)]
+  program.by = holder
+  const answersTo = ({ slot }: Task): string =>
+    [LoadField.STATE, LoadField.ERRNO].map((word) => words[questionOf(slot) + word]).join()
+  program.onPark = () => {
+    program.onPark = () => servesAndRests(all)
+    servesAndRests(all)
+    f.equal("the answer to the stopped one", answersTo(holder), `${LoadState.DONE},0`)
+    asksAs(all, holder, writer.slot, LOAD_ROOM)
+    words[questionOf(writer.slot) + LoadField.COUNT] = SMALL
+    servesAndRests(all)
+    asksAs(all, holder, reader.slot, 1)
+    servesAndRests(all)
+    f.equal("the answer about room", answersTo(writer), `${LoadState.DONE},${-Errno.NOSPC}`)
+    f.equal("the answer to a reader", answersTo(reader), `${LoadState.DONE},0`)
+    h.world.signals.kill(holder.pid, Signal.CONT)
+  }
+  h.world.signals.kill(holder.pid, Signal.STOP)
+  program.list([BUFFER, PAGE_BYTES])
+  f.equal("the read once it goes on", program.readAt(fd, 0), 0)
+  f.equal(
+    "its first wrong byte",
+    firstWrong(program, PAGE_BYTES, () => markOf(0)),
+    -1,
+  )
+  f.isWhole(h)
+}
+
 /** A call that has got a page from the disk then waits for a file that the page of the browser downloads. That can take long. */
 function waitsForPage(f: Findings): void {
   const cold = new Cold(f)
@@ -302,6 +340,7 @@ const cases: Cases = {
     ]),
   ),
   [LOST]: losesWorker,
+  "a program that is stopped on its way to ask for a page keeps nobody waiting": stopsOnItsWay,
   "whoever waits for the page of the browser keeps nothing that the disk has brought": waitsForPage,
   "a short write ends although the disk Worker always makes room before it goes on": losesEachRace,
 }
