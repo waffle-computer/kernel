@@ -17,9 +17,10 @@ import { delimiter, dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import * as wasmFormat from "./wasm-format.ts"
 import { PROGRAM_MAX_MEMORY_PAGES } from "./shared-memory-limits.ts"
+import { BinaryReader, type FunctionSignature, readFunctionTypes } from "./program-fork-wasm.ts"
 import { wasmImports } from "./wasm-function-imports.ts"
 
-const { WASM_FUNC_TYPE, WasmCustomSection, WasmJsKind, WasmSection, WasmValType } = wasmFormat
+const { WasmCustomSection, WasmJsKind, WasmSection, WasmValType } = wasmFormat
 
 export const programOptimizer = {
   version: "wasm-opt version 133 (version_133)",
@@ -107,6 +108,11 @@ export interface ProgramOptimization {
   readonly level?: ProgramOptimizationLevel
   /** For a memory that the program defines without a maximum. The program ceiling when omitted. */
   readonly memoryMaximumPages?: number
+  /**
+   * The numbers of the tables that a program makes larger. It is asked only about a program with a
+   * table without a maximum, which is refused when this is omitted.
+   */
+  readonly growingTables?: (program: Uint8Array) => ReadonlySet<number>
 }
 
 export interface OptimizerOptions {
@@ -263,7 +269,7 @@ function skipTableType(reader: Reader) {
 /** The bytes of a table or memory section in which every entry has a maximum, or the section as it is when none lacks one. */
 function sectionWithMaximums(
   { kind, bytes, raw }: ReturnType<typeof sections>[number],
-  maximumFor: (minimum: number) => number,
+  maximumFor: (minimum: number, index: number) => number,
 ): Uint8Array {
   const reader = new Reader(bytes)
   const count = reader.integer()
@@ -281,7 +287,7 @@ function sectionWithMaximums(
       continue
     }
     isChanged = true
-    const bounded = [LimitsFlags.Maximum, minimum, maximumFor(minimum)].map(integer)
+    const bounded = [LimitsFlags.Maximum, minimum, maximumFor(minimum, index)].map(integer)
     entries.push(bytes.subarray(start, limits), Buffer.concat(bounded))
   }
   if (!isChanged) return raw
@@ -289,13 +295,32 @@ function sectionWithMaximums(
   return Buffer.concat([integer(kind), integer(payload.length), payload])
 }
 
+const unknownGrowth = () =>
+  assert.fail("A table has no maximum, and nothing tells whether the program grows it")
+
 /**
  * The program with the maximums that wasm-ld writes and Go's linker leaves out. A table gets its
- * minimum, so it can't grow into the signal sentinels. A memory gets `memoryMaximumPages`, which
- * the packed program then asks the kernel for. Maximums that are there stay, and a program that
- * has them all is returned as it is.
+ * minimum, so it can't grow into the signal sentinels. One that the program makes larger is
+ * refused, because only its producer knows how large it may become. A memory gets
+ * `memoryMaximumPages`, which the packed program then asks the kernel for. Maximums that are there
+ * stay, and a program that has them all is returned as it is.
  */
-function withMaximums(program: Uint8Array<ArrayBuffer>, memoryMaximumPages: number) {
+function withMaximums(
+  program: Uint8Array<ArrayBuffer>,
+  {
+    memoryMaximumPages = PROGRAM_MAX_MEMORY_PAGES,
+    growingTables = unknownGrowth,
+  }: Pick<ProgramOptimization, "memoryMaximumPages" | "growingTables">,
+) {
+  let growing: ReadonlySet<number> | undefined
+  const tableMaximum = (minimum: number, index: number) => {
+    growing ??= growingTables(program)
+    assert.ok(
+      !growing.has(index),
+      `The program grows table ${index}, which has no maximum. Declare a maximum for it when you build the program.`,
+    )
+    return minimum
+  }
   const memoryMaximum = (minimum: number) => {
     assert.ok(
       minimum <= memoryMaximumPages,
@@ -305,8 +330,7 @@ function withMaximums(program: Uint8Array<ArrayBuffer>, memoryMaximumPages: numb
   }
   const before = sections(program)
   const after = before.map((section) => {
-    if (section.kind === WasmSection.Table)
-      return sectionWithMaximums(section, (minimum) => minimum)
+    if (section.kind === WasmSection.Table) return sectionWithMaximums(section, tableMaximum)
     if (section.kind === WasmSection.Memory) return sectionWithMaximums(section, memoryMaximum)
     return section.raw
   })
@@ -340,27 +364,24 @@ export function verifyCommandTables(
   }
 }
 
-/** The function types of the module by index, each as text that is the same for equal types. */
-function functionTypes(metadata: ReturnType<typeof sections>): readonly string[] {
+/** A value type as its bytes. That of a typed reference has a second number, for what it refers to. */
+function valueType(section: BinaryReader): readonly number[] {
+  const type = section.byte()
+  const isTyped = type === WasmValType.Ref || type === WasmValType.RefNull
+  return isTyped ? [type, section.integer()] : [type]
+}
+
+/** The function types of the module by index. */
+function functionTypes(metadata: ReturnType<typeof sections>) {
   const section = metadata.find(({ kind }) => kind === WasmSection.Type)
-  if (!section) return []
-  const reader = new Reader(section.bytes)
-  const valueType = () => {
-    const type = reader.integer()
-    const isReference = type === WasmValType.Ref || type === WasmValType.RefNull
-    return isReference ? `${type}:${reader.integer()}` : `${type}`
-  }
-  const valueTypes = () => Array.from({ length: reader.integer() }, valueType).join()
-  return Array.from({ length: reader.integer() }, () => {
-    assert.equal(reader.integer(), WASM_FUNC_TYPE, "Unsupported program type")
-    return `(${valueTypes()}) => (${valueTypes()})`
-  })
+  return section ? readFunctionTypes("program", new BinaryReader(section.bytes), valueType) : []
 }
 
 /**
  * What the program asks its host for. Linkers may list a function once for each package that
  * declares it, and wasm-opt merges these, so functions are compared by name and type and not by
- * their number or order. A name has one type: the host has one function for it.
+ * their number or order. A name has one type: the host has one function for it. All other imports
+ * are compared by order, name and kind, and not by type.
  */
 function requestedImports(
   bytes: Uint8Array,
@@ -368,16 +389,17 @@ function requestedImports(
   metadata: ReturnType<typeof sections>,
 ) {
   const types = functionTypes(metadata)
-  const functions = new Map<string, string>()
+  const functions = new Map<string, FunctionSignature<readonly number[]>>()
   for (const { module: from, name, type } of wasmImports(bytes, wasmFormat)) {
     if (type === undefined) continue
-    const key = `${from}.${name}`
+    // Both names can have dots, so the text for people doesn't tell two imports apart.
+    const key = JSON.stringify([from, name])
     const signature = types[type]
-    assert.ok(signature !== undefined, `Missing type of program import ${key}`)
-    assert.equal(
+    assert.ok(signature !== undefined, `Missing type of program import ${from}.${name}`)
+    assert.deepEqual(
       functions.get(key) ?? signature,
       signature,
-      `Program imports ${key} with different types`,
+      `Program imports ${from}.${name} with different types`,
     )
     functions.set(key, signature)
   }
@@ -499,7 +521,7 @@ export function optimizeProgram(program: ProgramOptimization, options: Optimizer
   assertSeparateSource(source, destination)
   const input = readFileSync(source)
   const module = new WebAssembly.Module(input)
-  const bounded = withMaximums(input, program.memoryMaximumPages ?? PROGRAM_MAX_MEMORY_PAGES)
+  const bounded = withMaximums(input, program)
   // Maximums change nothing else, so the module still tells the imports and exports.
   const before = inspectInput(bounded, module)
   const optimizer = tool(options)
