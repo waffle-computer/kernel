@@ -7,6 +7,7 @@
 
 /* A list of so many events is larger than 128 KiB. */
 #define MANY 20000
+#define PATIENCE_MS 5000
 static struct epoll_event events[MANY];
 
 static int later(int fd) {
@@ -42,16 +43,17 @@ static void epolls(void) {
   close(epoll), close(event), close(other);
 }
 /* The other half watches a timer that isn't due yet for an epoll that this one waits for already. It stays until this one has its
-   event, because the end of a child also wakes whoever waits. */
+   event, because the end of a child also wakes whoever waits. It gives up before the page ends Workers that rest, because that can
+   wake this one too. */
 static int watch_later(const char *word) {
   struct itimerspec soon = {.it_value = {0, 30000000}};
-  uint64_t one;
-  int epoll, timer, seen;
-  if (sscanf(word, "%d %d %d", &epoll, &timer, &seen) != 3) return 2;
+  struct pollfd seen = {.events = POLLIN};
+  int epoll, timer;
+  if (sscanf(word, "%d %d %d", &epoll, &timer, &seen.fd) != 3) return 2;
   rest(A_WHILE);
   if (timerfd_settime(timer, 0, &soon, NULL)) return 1;
   add(epoll, timer, EPOLLIN, 9);
-  return read(seen, &one, sizeof one) != sizeof one;
+  return poll(&seen, 1, PATIENCE_MS) == 1 ? 0 : 3;
 }
 static void timer_of_other(void) {
   char word[48];
