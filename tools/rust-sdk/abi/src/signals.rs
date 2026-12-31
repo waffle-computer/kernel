@@ -78,7 +78,7 @@ impl Hasher for Sum {
     }
 }
 
-fn hash(value: &impl Hash) -> u64 {
+pub fn hash(value: &impl Hash) -> u64 {
     let mut sum = Sum(0);
     value.hash(&mut sum);
     sum.finish()
