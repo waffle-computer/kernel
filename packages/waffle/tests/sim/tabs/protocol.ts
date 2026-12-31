@@ -1,5 +1,6 @@
 /** What a simulated page and its disk Worker have in common, and what they tell the suite. */
 import type { WorkspacePresence } from "../../../kernel/page/types/tabs.ts"
+import { MEMORY_MAP_BASE } from "../../../kernel/tables/regions.ts"
 import { Head, InodeField } from "../../../kernel/tables/store.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 
@@ -8,7 +9,8 @@ export const WORKSPACE = "shared"
 /** The words that a page and its disk Worker talk through. Of the tables behind them there are only two inodes here. */
 const WORDS = Head.LOADS
 const INODES = 2
-const ALL_WORDS = WORDS + INODES * InodeField.WORDS
+/** Up to the end of the rows for mapped files, which are all empty: no program here maps one. The page looks at them before it says that all is saved. */
+const ALL_WORDS = MEMORY_MAP_BASE
 /** So many pages that no save is ever hurried because too many of them have changed. */
 const PAGES = 1 << 20
 /** So long a page waits for a file that somebody else still has open, in ms. */
