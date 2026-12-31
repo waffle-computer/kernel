@@ -494,6 +494,12 @@ keep room for a memory that nobody has made
   memory 0 is new: state kept, maximum 100, counts 10
   no Linux has checked this: `world.kernel.core`
 
+keep room for a memory in a Worker that is lost
+  answers true 1 Kept:0/10/100
+  the caller: kept memory none → 1
+  memory 1 is new: state kept, maximum 100, counts 10, turn 2
+  no Linux has checked this: a Worker that ends
+
 keep more than before, and less
   answers true 0 Kept:0/14/70 true 0 Kept:0/18/90 true 0 Kept:0/8/40
   root: kept memory none → 0

@@ -2054,6 +2054,12 @@ keep no memory that this Worker has not
 keep room for a memory that nobody has made
   after: calls #ffb3eb22, processes #92b18745
 
+keep room for a memory in a Worker that is lost
+  before: files #a0feb631, processes #a7df9c23, rest #63c8a3f7
+  after: calls #39b94fad, processes #a917d93c
+  stopped before: files #3e8e7a8b, processes #14fdf602, rest #ee88acc5
+  stopped after: files #3e8e7a8b, processes #9247913b, rest #ee88acc5
+
 keep more than before, and less
   after: calls #34225d98, processes #bc6e127e
   stopped between 1: processes #0153a35f
