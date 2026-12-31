@@ -33,9 +33,11 @@ import { socketSearchesOf } from "../parts/socket/orders.ts"
 import { socket } from "../parts/socket/suite.ts"
 import { terminalHostFaults } from "../parts/terminal/faults.ts"
 import { terminalSearchesOf } from "../parts/terminal/orders.ts"
+import { TerminalProperty } from "../parts/terminal/properties.ts"
 import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
 import { diskSuitesInRust } from "./disk-suites.ts"
+import { neverWokenAgain } from "./family-faults.ts"
 import {
   faultsInTypeScript,
   pageGivesUp,
@@ -91,6 +93,7 @@ export const terminalInRust = inRust(
     InTypeScript.TERMINAL,
     InTypeScript.TRY_UPDATE,
     terminalFaultsInCalls,
+    { ...neverWokenAgain, caughtBy: TerminalProperty.GOES_ON },
     terminalHostFaults,
   ),
 )

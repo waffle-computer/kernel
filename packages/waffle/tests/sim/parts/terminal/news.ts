@@ -1,12 +1,15 @@
 /**
- * Whether a `read` that waits hears of more keys. When it has some already, it goes on without that once its time is over.
+ * Whether a `read` that waits is awake when it has to be. That is as soon as there are keys for it, and as soon as it was let go on
+ * after a stop, whatever there is then. When it has some keys already, it goes on without that once its time is over.
  *
- * Time passes only while nobody can go on. From the moment in which there is something for the reader, until it looks or its wait ends in
- * another way, each such stretch makes it later, unless one of these stands still in it:
+ * Time passes only while nobody can go on. From the moment in which it has to look, until it does or its wait ends in another way,
+ * each such stretch makes it later, unless one of these stands still in it:
  * - the reader, because the simulator holds it up, because its process is stopped, or because it waits for the lock, which has rules of
  *   its own;
  * - whoever has to wake it, because the simulator holds that one up in the same call, and only if that call does wake it;
  * - the page, which has not buried one who had to wake it and has ended.
+ *
+ * Neither its end nor another stop takes back what was late before.
  */
 import { P } from "../../../../kernel/tables/layout.ts"
 import { IS_RETIRED } from "../../../../kernel/tables/store.ts"
@@ -31,10 +34,13 @@ interface Look {
   readonly step: number
   /** It was so late if that call does not tell it. */
   readonly late: number
+  readonly cause: string
 }
+const NOT_TOLD = "there were keys for a reader that waited, and nobody told it"
+const NOT_CONTINUED = "a reader was let go on after a stop, and nobody woke it"
 
 /** After these the reader does nothing more at the terminal. */
-const LEAVES: ReadonlySet<number> = new Set([N.DONE, N.KILLED, N.TOLD, Happened.DIED])
+const LEAVES: ReadonlySet<number> = new Set([N.DONE, N.FAILED, N.KILLED, N.TOLD, Happened.DIED])
 
 export class News {
   private readonly reader: number
@@ -70,8 +76,10 @@ export class News {
   /** Those who had to tell it and have ended, and may have told it nothing. The page wakes everybody when it buries them. */
   private readonly unburied = new Set<number>()
 
-  /** There is something for it. */
+  /** It has to look: there is something for it, or it `isContinued`. */
   private isDue = false
+  /** It was let go on after a stop. Then it makes its call anew, whatever there is, and what comes or goes until then changes nothing. */
+  private isContinued = false
   /** For so long, and nobody has an excuse. */
   private late = 0
   /** For so long whoever has to tell it was held up. That counts too when it tells it nothing after all. */
@@ -104,7 +112,7 @@ export class News {
       // Whatever it was woken for before that, the wake for this comes later.
       this.waking.delete(actor)
       this.isListed = (b & this.bit) !== 0
-      this.tells(this.isListed ? NOBODY : actor)
+      if (!this.isContinued) this.tells(this.isListed ? NOBODY : actor)
       this.settles()
     }
     if (kind === N.BURIED) return this.buried(actorFor(a))
@@ -142,7 +150,7 @@ export class News {
   private reads(note: Note): void {
     const { kind } = note
     this.waitsForLock = kind === Seen.SLEEPS
-    if (kind === N.GOT || kind === N.READ_ENDS || kind === N.FAILED) this.endsWait(note)
+    if (kind === N.GOT || kind === N.READ_ENDS) this.endsWait(note)
     if (LEAVES.has(kind)) this.leaves(note)
   }
   private leaves(at: Pick<Note, "step">): void {
@@ -170,8 +178,12 @@ export class News {
     this.settles()
     this.awaits()
   }
+  /** It is late because of these, and not only because it goes on after a stop. */
+  private get hasKeys(): boolean {
+    return this.isDue && !this.isContinued
+  }
   private awaits(): void {
-    if (this.isDue && this.unburied.size > 0) this.rules.sometimes(WAKER_ENDED)
+    if (this.hasKeys && this.unburied.size > 0) this.rules.sometimes(WAKER_ENDED)
   }
   /** Whoever comes with the next keys finds it on the list, so nobody who has ended keeps them from it. */
   private settles(): void {
@@ -188,21 +200,34 @@ export class News {
   private buried(ended: number): void {
     if (this.unburied.delete(ended)) return
     // Somebody else, and the reader may have been woken for that before there were keys for it.
-    if (this.isDue && this.unburied.size > 0) this.rules.sometimes(ANOTHER_BURIED)
+    if (this.hasKeys && this.unburied.size > 0) this.rules.sometimes(ANOTHER_BURIED)
   }
   /** `isDue` when it has left something that it could have had. */
-  waits(isDue: boolean): void {
+  waits(isDue: boolean, at: Pick<Note, "step">): void {
     if (this.isGone) return
+    // Its try had begun before somebody let it go on, and has looked after that.
+    if (this.isContinued) this.looks(at)
     this.isWaiting = true
     this.isDue ||= isDue
   }
   /** Whoever left it on the list has nothing to tell it: the keys were thrown away, or that is a fault of its own. */
   unlocks(actor: number): void {
-    if (this.isListed && actor === this.teller) this.tells(NOBODY)
+    if (this.isListed && actor === this.teller && !this.isContinued) this.tells(NOBODY)
+  }
+  /** `actor` lets it go on after a stop, and has to wake it for that, on the list or not. */
+  continues(actor: number): void {
+    if (this.isGone) return
+    this.isWaiting = true
+    this.isDue = true
+    this.isContinued = true
+    this.waking.delete(actor)
+    this.unburied.clear()
+    this.tells(actor)
+    this.hasCalled = false
   }
   /** Now there is something that it could take. */
   comes(from: number): void {
-    if (!this.isWaiting) return
+    if (!this.isWaiting || this.isContinued) return
     if (this.isListed) this.tells(from)
     if (this.teller !== from) this.rules.sometimes(BEING_TOLD)
     this.isDue = true
@@ -210,11 +235,13 @@ export class News {
   }
   /** That is gone, and `actor` has thrown it away. So that one has nothing to tell it any more, unless it was late before. */
   forgets({ actor, step }: Pick<Note, "actor" | "step">): void {
+    if (this.isContinued) return
     this.looksBack(step, actor)
     this.clears()
   }
   private clears(): void {
     this.isDue = false
+    this.isContinued = false
     this.late = 0
     this.doubtful = 0
     this.settles()
@@ -229,27 +256,31 @@ export class News {
   private looksBack(step: number, by = NOBODY): void {
     if (!this.isDue) return
     const { late, doubtful, teller } = this
+    const cause = this.isContinued ? NOT_CONTINUED : NOT_TOLD
     if (this.isTelling && !this.hasCalled && doubtful > 0 && teller !== by)
-      this.postpones(teller, { step, late: late + doubtful })
-    this.judges({ step, late })
+      this.postpones(teller, { step, late: late + doubtful, cause })
+    this.judges({ step, late, cause })
   }
   private postpones(teller: number, look: Look): void {
     const before = this.unsettled.get(teller)
     if (before === undefined || before.late < look.late) this.unsettled.set(teller, look)
   }
-  /** It looks now. `hasSome` when it would have done that later by itself. */
-  tries(note: Note, hasSome: boolean): void {
-    const { isDue } = this
-    this.endsWait(note)
+  private looks(at: Pick<Note, "step">): void {
+    this.endsWait(at)
     this.tells(NOBODY)
     this.unburied.clear()
-    if (isDue && hasSome) this.rules.sometimes(TOLD_OF_KEYS)
   }
-  private judges({ step, late }: Look): void {
+  /** It looks now. `hasSome` when it would have done that later by itself. */
+  tries(note: Note, hasSome: boolean): void {
+    const { hasKeys } = this
+    this.looks(note)
+    if (hasKeys && hasSome) this.rules.sometimes(TOLD_OF_KEYS)
+  }
+  private judges({ step, late, cause }: Look): void {
     this.rules.always(
       TerminalProperty.GOES_ON,
       late <= SOON,
-      "there were keys for a reader that waited, and nobody told it",
+      cause,
       `it was ${late / MICROSECONDS} milliseconds late at step ${step}`,
     )
   }

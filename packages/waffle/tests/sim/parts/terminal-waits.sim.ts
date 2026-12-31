@@ -23,11 +23,11 @@ class Told {
   private readonly rules = new PropertyLedger()
   private readonly news = new News(this.rules, 0)
   /** Accesses, each of which takes a microsecond, and the time in which nobody makes any. */
-  private step = 0
+  step = 0
   private idle = 0
   constructor() {
     this.note(PROGRAM, Saw.WAITING, 0, BIT)
-    this.news.waits(false)
+    this.news.waits(false, this)
     this.note(PROGRAM, Called.SLEEPS, OWN_WORD)
   }
   note(actor: number, kind: number, a = 0, b = 0): this {
@@ -60,6 +60,15 @@ class Told {
   }
   unlockedBy(actor: number): this {
     this.news.unlocks(actor)
+    return this
+  }
+  continuedBy(actor: number): this {
+    this.news.continues(actor)
+    return this
+  }
+  /** It has looked in a try that had begun long before, and found nothing. */
+  looks(): this {
+    this.note(PROGRAM, Seen.LOCK).news.waits(false, this)
     return this
   }
   /** Keys come, and whoever has them takes the reader off its list and gives the lock back. */
@@ -198,6 +207,22 @@ test("whoever wakes a reader that is gone by then begins with that, or has left 
   const before = calls(told()).tellsNext(PAGE).note(PAGE, Happened.HELD, LATE).passes(LATE)
   const gone = before.note(PROGRAM, N.KILLED).note(PAGE, Happened.RESUMED)
   expect(gone.note(PAGE, N.TYPES).hasComplained).toBe(true)
+})
+
+test("a reader that goes on after a stop looks at once, whatever there is", () => {
+  const goesOn = () => told().stopped().continuedBy(OTHER)
+  expect(goesOn().passes(LATE).isLate).toBe(true)
+  expect(goesOn().unlockedBy(OTHER).held(OTHER, LATE).wakes(OTHER).isLate).toBe(false)
+  expect(goesOn().unlockedBy(OTHER).held(OTHER, LATE).note(OTHER, N.SENDS).isLate).toBe(true)
+  // Keys that come or go meanwhile change nothing, and neither does whoever brings them.
+  const keys = (one: Told) => one.tellsNext(PAGE).passes(LATE)
+  expect(keys(goesOn()).dropped(PAGE).isLate).toBe(true)
+  const held = () => goesOn().note(OTHER, Happened.HELD, LATE)
+  expect(keys(held()).wakes(PAGE).isLate).toBe(false)
+  // Its try had begun before, and it waits for keys then.
+  expect(goesOn().looks().passes(LATE).isLate).toBe(false)
+  expect(goesOn().passes(LATE).looks().hasComplained).toBe(true)
+  expect(goesOn().stopped().passes(LATE).isLate).toBe(false)
 })
 
 test("only a pause in that call excuses whoever has to tell the reader", () => {
