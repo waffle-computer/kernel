@@ -29,7 +29,7 @@ import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import { type Case, type Findings, isInRust, onWaits, runCases, sleepsAfter } from "./findings.ts"
 import { reachesOthersBy, settle } from "./gateways.ts"
 import { makeTerminal, openSide, typesUnseen } from "./page-terminals.ts"
 import { toRead, toWrite } from "./polling.ts"
@@ -159,8 +159,63 @@ function gatewayOf(f: Findings, h: Hand): readonly [Talker, (errno: number) => n
     },
   ]
 }
+/** How somebody waits until an epoll has something to tell. The last one waits for an epoll around it. */
+type Waits = (program: EventProgram, epoll: number, outer: number) => number | undefined
+const WAITS: Readonly<Record<string, Waits>> = {
+  "a wait": (program, epoll) => program.wait(epoll, -1),
+  "a poll of the epoll": (program, epoll) => program.poll(toRead(epoll)),
+  "a wait for an epoll around it": (program, _, outer) => program.wait(outer, -1),
+}
+/** The timer isn't due yet when this begins, and whoever waits already has to hear of it when it is. */
+function hearsOfTimers(waits: Waits): Case {
+  return (f) => {
+    const [h, program] = programOf()
+    const other = new EventProgram(h)
+    other.by = secondThread(h)
+    const [epoll, outer, inner] = [program.epoll()!, program.epoll()!, program.epoll()!]
+    const timer = program.timerfd(Clock.MONOTONIC)!
+    f.equal("an epoll in another", program.watch(outer, epoll), 0)
+    let told = timer
+    const rings = (ms: number): number | undefined => program.setTime(timer, inMs(ms))
+    const hears = (what: string, act: () => number | undefined): void => {
+      sleepsAfter(other, () => f.equal(what, act(), 0))
+      f.equal(`${what}: the wait of another thread`, waits(other, epoll, outer), 0)
+      f.equal(`${what}: how many it hears of`, other.moved, 1)
+      tells(f, program, epoll, `${what}: the epoll`, `${told} in`)
+    }
+    hears("a new watch", () => {
+      rings(SHORT_MS)
+      return program.watch(epoll, timer)
+    })
+    rings(0)
+    hears("a timer that is set", () => rings(SHORT_MS))
+    rings(LONG_MS)
+    hears("a timer that is set to an earlier time", () => rings(SHORT_MS))
+    rings(0)
+    program.control(epoll, Ctl.MOD, timer, 0)
+    hears("a changed watch", () => {
+      rings(SHORT_MS)
+      return program.control(epoll, Ctl.MOD, timer)
+    })
+    f.equal("no more", program.control(epoll, Ctl.DEL, timer), 0)
+    f.equal("in another one", program.watch(inner, timer), 0)
+    told = inner
+    hears("an epoll with a timer", () => {
+      rings(SHORT_MS)
+      return program.watch(epoll, inner)
+    })
+    isGood(f, h)
+  }
+}
+const ofTimers: Readonly<Record<string, Case>> = Object.fromEntries(
+  Object.entries(WAITS).map(([who, waits]) => [
+    `${who} hears of a timer that comes due later`,
+    hearsOfTimers(waits),
+  ]),
+)
 
 const cases: Readonly<Record<string, Case>> = {
+  ...ofTimers,
   "what cannot be watched"(f) {
     const [h, program] = programOf()
     const epoll = program.epoll()!
