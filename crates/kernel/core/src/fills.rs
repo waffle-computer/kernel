@@ -23,6 +23,7 @@ use crate::inodes::{dirty_inode, is_kept, lacks_room, no_room};
 use crate::long_writes::{
     Hanging, Part, free_all, give_back, most_pages, pages_to_leave, take_empty,
 };
+use crate::names::is_dying;
 use crate::needs::Need;
 use crate::pages::{Halt, MAPS_OF_A_STEP, Spared, pages_of, pages_of_step, place_of, small_step};
 use crate::renewals;
@@ -51,14 +52,16 @@ impl Small for Count {
 }
 
 /// The page keeps the file in this row, if it waits for the contents that are in the caller's area. Nobody else gets the row then.
-/// Answers a descriptor and one, or 0 when the file waits for others by now, or for none.
+/// Answers a descriptor and one, or 0 when the file waits for others by now, or for none, or is about to be freed: it still says what
+/// it waited for then, but the next step of [`crate::names::reap`] would free it under the page. Whoever wanted it looks again.
 #[unsafe(no_mangle)]
 pub extern "C" fn keep_waiting(caller: u32, row: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     let source = me.area().wanted().source();
     edit(&mut outside, me.worker, |edit| {
         let waiting = InodeId::from_word(row)
-            .filter(|&inode| source_of(inode).is_some_and(|it| is_same(it, source)));
+            .filter(|&inode| source_of(inode).is_some_and(|it| is_same(it, source)))
+            .filter(|&inode| !is_dying(inode));
         let Some(inode) = waiting else {
             return Ok::<_, Refusal>(OVER);
         };

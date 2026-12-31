@@ -766,7 +766,7 @@ pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> b
     }
     edit.set(row.changed(), times.latest);
     dirty_inode(edit, inode);
-    let is_gone = row.links().is(0) && row.opens().is(0);
+    let is_gone = is_dying(inode);
     if is_gone {
         let_die(*edit, inode);
     }
@@ -775,6 +775,13 @@ pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> b
 
 // Freeing
 
+/// Whether nothing names or holds this one, so that it is freed or waits for that. No path leads there. Whoever knows only its row must
+/// not open it, because nobody takes it from the list again.
+#[inline(always)]
+pub fn is_dying(inode: InodeId) -> bool {
+    let row = inode.row();
+    row.links().is(0) && row.opens().is(0)
+}
 /// Nothing names or holds this one any more.
 #[inline(always)]
 pub fn let_die(me: Locked, inode: InodeId) {
