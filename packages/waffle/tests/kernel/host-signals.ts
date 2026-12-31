@@ -1,7 +1,6 @@
 /** Signals sent by a system or one of its programs to a process in the same tables. */
 import { SignalMode } from "../../kernel/abi/wire.ts"
 import type { Scheduler } from "../../kernel/core/host/scheduler.ts"
-import { answerOf } from "../../kernel/core/reply.ts"
 import { comparisonKernel } from "./processes.ts"
 import { Disposition, type MaskChange } from "../../kernel/tables/process.ts"
 import { NONE, P } from "../../kernel/tables/layout.ts"
@@ -48,7 +47,7 @@ export class HostSignals {
     const { core } = kernel
     if (!core) return comparisonKernel(kernel).dispose(slot, signal, Disposition.Handle, false)
     const { dispose } = core.kernel as unknown as Handlers
-    return answerOf(dispose(core.caller(slot), signal, SignalMode.HANDLE))
+    return dispose(core.caller(slot), signal, SignalMode.HANDLE)
   }
 
   killGroup(group: number, signal: number): number {

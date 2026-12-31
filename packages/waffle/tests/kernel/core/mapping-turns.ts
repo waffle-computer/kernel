@@ -217,7 +217,7 @@ function undoPublication(before: number): number {
     const stopped = workers.stopAt(cuts, publish)
     if (!stopped) break
     half ||= words[brought] === INITIAL && longs[seen] === BIG - 1n
-    workers.repair(FIRST)
+    workers.undo(FIRST)
     const committed = longs[seen] === BIG
     equal(words[brought], committed ? INITIAL : before)
     equal(longs[seen], committed ? BIG : BIG - 1n)

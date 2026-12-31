@@ -13,7 +13,7 @@ import {
   MemoryObjectKind as Kind,
   MemoryPart as Part,
 } from "../../../kernel/core/regions.ts"
-import { Errno, Futex, G, M, P, W, WORD_BYTES, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { Errno, Futex, G, M, P, WORD_BYTES } from "../../../kernel/tables/layout.ts"
 import { WaitResult } from "../../../kernel/tables/process.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { buildOf, Core, coreNamed } from "./builds.ts"
@@ -402,7 +402,6 @@ const cases: Record<string, (s: Scene) => void> = {
 
 /** A stopped Worker may have committed or rolled back. Its thread and the
  * file's counters must agree on which of those happened. */
-const STATE = WORKER_BASE + FIRST * W.WORDS + W.State
 function stopDuring({ workers, file }: Scene, act: () => void) {
   const save = () => ({ rows: workers.save(), counters: file.slice() })
   const matches = (saved: ReturnType<typeof save>) =>
@@ -416,10 +415,7 @@ function stopDuring({ workers, file }: Scene, act: () => void) {
     workers.restore(before.rows)
     file.set(before.counters)
     const stopped = workers.stopAt(stops, act)
-    const state = workers.words[STATE]!
-    workers.repair(FIRST)
-    // Whoever takes the lock from it says that it is gone, and that belongs to no call.
-    workers.words[STATE] = state
+    workers.undo(FIRST)
     ok(matches(before) || matches(after), `partial futex update at stop ${stops}`)
     if (!stopped) break
     stops++

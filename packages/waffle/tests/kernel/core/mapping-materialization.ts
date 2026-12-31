@@ -102,7 +102,7 @@ class LazyGuest extends Guest {
   waits = 0
   /** Another Worker, and the page. */
   readonly own = newWorker(this.world.kernel.memory, this.world.at, OTHER, this.world.tasks)
-  readonly page = new OwnPage(this.world)
+  readonly thePage = new OwnPage(this.world)
   private readonly mapping = new MappingCalls(this.core)
   private readonly homes = new Map<number, SharedArrayBuffer>()
   override readonly call = this.besideHost()
@@ -211,7 +211,7 @@ class LazyGuest extends Guest {
   }
 
   answer(question: Question, errno = 0): void {
-    assert.ok(this.page.rust.questions.answer(question, -errno))
+    assert.ok(this.thePage.rust.questions.answer(question, -errno))
     this.unanswered.splice(this.unanswered.indexOf(question), 1)
   }
 
@@ -222,7 +222,7 @@ class LazyGuest extends Guest {
 
   /** The page puts all of them there, whatever comes in between. */
   fills(row: number, source: Int32Array, bytes: Uint8Array): number {
-    const { rust } = this.page
+    const { rust } = this.thePage
     const part = { row, file: rust.rows.identityOf(row), program: NO_PROGRAM, first: 0 }
     for (;;) {
       const next = rust.sure(rust.fill(part, { source, bytes }))
@@ -232,7 +232,7 @@ class LazyGuest extends Guest {
   }
 
   isElsewhere(path: string): boolean {
-    return this.page.files.isElsewhere(this.world.rowOf(path))
+    return this.thePage.files.isElsewhere(this.world.rowOf(path))
   }
 
   /** How many parts of files there are. */

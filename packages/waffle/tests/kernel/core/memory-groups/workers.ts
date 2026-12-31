@@ -251,6 +251,15 @@ export class Workers {
     if (this.words[this.at.base + Head.LOCK] !== 0) throw new Error("the lock is still taken")
     if (this.words[this.at.base + Head.UNDO] !== 0) throw new Error("something is left to undo")
   }
+  /** The same for a test that goes on with this Worker. Its programs may trust their memories again, which `repair` tells them not to. */
+  undo(worker: number): void {
+    const { words } = this
+    const rows = Array.from({ length: MAX_MEMORIES }, (_, memory) => MEMORY_BASE + memory * M.WORDS)
+    const trust = rows.flatMap((row) => [row + M.Lost, row + M.Torn])
+    const before = trust.map((word) => words[word]!)
+    this.repair(worker)
+    for (const [i, word] of trust.entries()) words[word] = before[i]!
+  }
   /** After that: its programs end, and another Worker gets its number. That one has every memory, because the page sends them. */
   bury(worker: number): number {
     const [page, caller] = this.page
