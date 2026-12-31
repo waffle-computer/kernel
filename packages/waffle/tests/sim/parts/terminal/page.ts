@@ -25,6 +25,20 @@ const LONGEST_LOOK_MS = 100
 const GIVES_UP_MS = 15_000
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 
+/** Says when it looks, because nothing else tells one look from the next. */
+class TellingScreens extends Screens {
+  constructor(
+    private readonly tells: () => void,
+    ...of: ConstructorParameters<typeof Screens>
+  ) {
+    super(...of)
+  }
+  override look(): void {
+    this.tells()
+    super.look()
+  }
+}
+
 export class Page {
   private readonly kernel: PageOwner
   /** With the core in Rust. */
@@ -51,7 +65,7 @@ export class Page {
     this.look = wasm && lookInRust(kernel, wasm)
     this.undertaker = new Undertaker(kernel)
     this.notices = new Notices(kernel.words)
-    this.screens = new Screens(terminals, this.notices)
+    this.screens = new TellingScreens(() => context.note(N.LOOKS), terminals, this.notices)
     this.screen = this.screens.attach(TERMINAL, this.keys, true)
     this.shown = this.later(this.show())
     for (let number = 0; number < workersOf(context.plan); number++) this.settle(number)
@@ -113,7 +127,9 @@ export class Page {
   private async resize(): Promise<void> {
     for (const [i, afterMs] of this.context.plan.sizes.entries()) {
       await delay(afterMs)
-      if (!this.isShut) this.screen.resize(...sizeOf(i))
+      if (this.isShut) return
+      this.context.note(N.RESIZES)
+      this.screen.resize(...sizeOf(i))
     }
   }
   private async shutEarly(): Promise<void> {

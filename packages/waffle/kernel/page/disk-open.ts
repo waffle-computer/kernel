@@ -3,13 +3,15 @@ import {
   type Directory,
   type DiskFile,
   type FirstLook,
+  type FolderLook,
   type SiteStorage,
   VolumeFile,
+  folderLook,
   openUnlessCleared,
   stopIfCleared,
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
-import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
+import { holdFile, holdVolume, isVolumeLeft, isVolumeTaken } from "../../store/disk/disk-watch.ts"
 import type { Folder } from "../../store/older-workspace.ts"
 import { SiteSign } from "../../store/disk/site-sign.ts"
 import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
@@ -31,6 +33,8 @@ import {
 /** A page that comes back waits so long for one that is hidden in the same moment and lets go. */
 const RETURN_MS = 1000
 const HANDOFF_LOOK_MS = 20
+/** Within this whoever waits has taken a volume that nobody needs any more, see `freeFromLeft`. */
+const LEFT_MS = 2000
 /** What browsers say of a file that another handle has open. WebKit has only the second one for that. */
 const HELD: readonly string[] = ["NoModificationAllowedError", "InvalidStateError"]
 /** So long a browser may need when its process for storage is starting again. */
@@ -42,6 +46,10 @@ export interface VolumeLock {
   take(late: AbortSignal, unwanted?: AbortSignal): Promise<GiveBack>
   /** Whether anybody has it. */
   isTaken(): Promise<boolean>
+  /** Whether whoever has it has a file that is gone. */
+  isLeft(): Promise<boolean>
+  /** Tells the others which file this Worker has opened. */
+  tellFile(path: string): Promise<void>
   /** Something that the browser answers after it has given out what was free. */
   answered(): Promise<unknown>
 }
@@ -52,9 +60,12 @@ export interface VolumeLock {
 export const lockOf = (
   name: string,
   locks: Pick<LockManager, "query" | "request"> = navigator.locks,
+  folder?: FolderLook,
 ): VolumeLock => ({
-  take: (late, unwanted) => holdVolume(name, unwanted, locks, late),
+  take: (late, unwanted) => holdVolume(name, unwanted, locks, late, undefined, folder),
   isTaken: () => isVolumeTaken(name, locks),
+  isLeft: () => isVolumeLeft(name, locks, folder),
+  tellFile: (path) => holdFile(path, locks),
   answered: () => answered(locks).then(() => answered(locks)),
 })
 
@@ -84,6 +95,9 @@ export async function takeVolume(
   }
   // The time is also over when the browser had stopped this page for a while.
   if (!(await lock.isTaken())) return takeVolume(lock, patience, tellStage, unwanted)
+  // A clear has taken the files from the one who has it.
+  if (reloadGraceMs < LEFT_MS && (await lock.isLeft()))
+    return takeVolume(lock, { onBusy, reloadGraceMs: LEFT_MS }, tellStage, unwanted)
   throw new DiskRefusal({
     code: Code.WorkspaceBusy,
     message: "Workspace is open in another owner",
@@ -261,7 +275,7 @@ type OpenFile<File> = (
  * The file is opened only once the sign was found, or a clear in between would never be noticed.
  */
 const opens =
-  <File>(open: OpenFile<File>) =>
+  <File extends VolumeFile | undefined>(open: OpenFile<File>) =>
   (look: Partial<FirstLook> = {}): OpenVolume<File> =>
   (name, patience, tellStage, lock, site) =>
     openUnlessCleared(() => openWith(open, look, name, patience, tellStage, lock, site), look, site)
@@ -269,17 +283,22 @@ export const openOwn = opens(VolumeFile.open)
 /** The same, but it never makes a file. */
 export const openThere = opens<VolumeFile | undefined>(VolumeFile.find)
 
-async function openWith<File>(
+async function openWith<File extends VolumeFile | undefined>(
   open: OpenFile<File>,
   look: Partial<FirstLook>,
   name: string,
   patience: OpenPatience,
   tellStage: TellStage,
-  lock = lockOf(name),
+  given?: VolumeLock,
   site = siteStorage(),
 ): Promise<OwnVolume<File>> {
   // The root from before the wait for the lock: a clear meanwhile has made it another one.
   const before = await (look.root ?? rootOf(site))
+  const first: FirstLook = {
+    root: Promise.resolve(before),
+    sign: look.sign ?? Promise.resolve(undefined),
+  }
+  const lock = given ?? lockOf(name, navigator.locks, folderLook(name, first, site))
   let hasWaited = false
   const giveBack = await takeVolume(lock, patience, (stage, detail) => {
     hasWaited ||= stage === Stage.LockWaiting
@@ -301,6 +320,7 @@ async function openWith<File>(
     throw explained(error, name)
   })
   storage.started()
+  if (file) await lock.tellFile(file.path)
   return { file, giveBack }
 }
 /** Firefox breaks this off when a clear begins. Nothing was read yet, so the volume can as well be the one after that. */

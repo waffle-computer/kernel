@@ -1,4 +1,6 @@
 /** The end of a runtime: what has to be closed, in which order, and what went wrong on the way. */
+import { textOf } from "../../lane/adapters.ts"
+
 type Close = () => void | Promise<void>
 
 /** Lists steps, and runs them once, the youngest first. */
@@ -91,6 +93,8 @@ export class Ending {
     // Whatever else went wrong follows from that. Nobody can say either whether something was unsaved.
     if (this.failure) throw this.failure
     if (errors.length === 1) throw errors[0]
-    if (errors.length > 1) throw new AggregateError(errors, "Runtime disposal failed")
+    // Most callers only show this text, and one of the reasons can be that changes are lost.
+    if (errors.length > 1)
+      throw new AggregateError(errors, `Runtime disposal failed: ${errors.map(textOf).join("; ")}`)
   }
 }

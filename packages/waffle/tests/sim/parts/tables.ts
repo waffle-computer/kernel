@@ -124,7 +124,7 @@ export const usedRows = (
   ).length
 
 /** The word that says how often this Worker was called. */
-const wakeWordOf = ({ worker }: WorkerKernel): number =>
+export const wakeWordOf = ({ worker }: Pick<WorkerKernel, "worker">): number =>
   KernelRows.WORKER_BASE + worker * KernelRows.W.WORDS + KernelRows.W.Wake
 export const timesCalled = (kernel: WorkerKernel): number =>
   Atomics.load(kernel.words, wakeWordOf(kernel))

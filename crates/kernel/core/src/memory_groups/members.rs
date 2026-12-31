@@ -2,9 +2,10 @@
 use super::rows::{give, parts, rows};
 use super::{group_of, is_over, kind_in, member};
 use crate::calls::{Caller, begin};
-use crate::ends::finish_or_go_on;
+use crate::ends::{finish_or_go_on, go_on_after_cut};
 use crate::futexes::stop_waiting;
 use crate::signals::kill;
+use crate::workers::demand_if_queued;
 use abi::layout::{Errno, GroupRowKind, Job, MemoryState, Pinned};
 use abi::times::Moment;
 use abi::{Answer, Refusal, Reply};
@@ -246,9 +247,11 @@ fn forget(me: Locked, slot: Slot, memory: MemoryId) {
 #[unsafe(no_mangle)]
 pub extern "C" fn runner_gone(caller: u32, runner: u32, now: Moment) -> Answer {
     let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |locked| {
+    let answer = lock::with(&mut outside, me.worker, |locked| {
+        // It may have been this runner's process, which says nothing of it any more once its next program begins.
+        go_on_after_cut(locked, now);
         let Some(slot) = whose(locked.quiet(), RunnerId::from_word(runner as i32)) else {
-            return Ok(());
+            return Ok::<_, Refusal>(());
         };
         let row = slot.row();
         let was_over = is_over(row);
@@ -263,8 +266,9 @@ pub extern "C" fn runner_gone(caller: u32, runner: u32, now: Moment) -> Answer {
             locked.wake(slot);
         }
         Ok(())
-    })
-    .into()
+    });
+    demand_if_queued();
+    answer.into()
 }
 /// Also a row behind `proc_high` may wait for its runner.
 #[inline(always)]

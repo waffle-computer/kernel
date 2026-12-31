@@ -14,9 +14,10 @@ import { Called } from "../parts/calls.ts"
 import { Shut } from "../parts/socket/model.ts"
 import { Do, MOST_CONNECTIONS, N as Socket, Saw, type SocketPlan } from "../parts/socket/plan.ts"
 import { SocketProperty } from "../parts/socket/properties.ts"
-import { Changed } from "../parts/terminal/changed.ts"
 import { idleAt, SOON } from "../parts/terminal/idle.ts"
 import { News } from "../parts/terminal/news.ts"
+import { testDroppedLine } from "../parts/terminal/dropped-line-tests.ts"
+import { testLateWakes } from "../parts/terminal/late-wake-tests.ts"
 import { TerminalProperty } from "../parts/terminal/properties.ts"
 import { actorFor, N as Terminal, PAGE, Saw as Read } from "../parts/terminal/plan.ts"
 import { HANG_MS } from "../seed-tests.ts"
@@ -249,14 +250,21 @@ test.each([Terminal.GOT, Terminal.READ_ENDS])(
     const a = kind === Terminal.GOT ? 1 : 0
     const returned = { actor: actorFor(0), kind, a, b: 0, d: 0, step: 0, at: 0 }
     const retry = { ...returned, kind: Terminal.READS, at: SOON + 1 }
-    news.waits()
-    news.comes(new Changed(PAGE, 0, 0, new Map()))
+    news.waits(false)
+    news.comes(PAGE)
     news.add(returned)
+    news.add(retry)
     news.tries(retry, false)
     expect(rules.violation).toBeUndefined()
-    news.waits()
-    news.comes(new Changed(PAGE, 0, retry.at, new Map()))
-    news.tries({ ...retry, at: retry.at * 2 }, true)
+    news.waits(false)
+    news.add({ ...retry, kind: Called.SLEEPS })
+    news.comes(PAGE)
+    const late = { ...retry, at: retry.at * 2 }
+    news.add(late)
+    news.tries(late, true)
     expect(rules.violation?.property).toBe(TerminalProperty.GOES_ON)
   },
 )
+
+testDroppedLine(terminalInRust)
+testLateWakes(terminalInRust)
