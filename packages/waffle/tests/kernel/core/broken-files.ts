@@ -91,14 +91,11 @@ const looks: Readonly<Record<string, (h: Hand) => () => unknown>> = {
       })
   },
 }
-/** What nobody can read, and what the kernel says of it. */
+/** What nobody can read: the mode of its row, by how much the row's sequence word went on, and what the kernel says of it. */
 const unreadable = {
-  "is free": { field: I.MODE, place: PLACES.FreeInode, changed: () => 0 },
-  "somebody has not finished": {
-    field: I.SEQ,
-    place: PLACES.UnfinishedInode,
-    changed: (seq: number) => seq | 1,
-  },
+  // Whoever remembers the file asks again only when the word is another one.
+  "is free": { mode: () => 0, more: 2, place: PLACES.FreeInode },
+  "somebody has not finished": { mode: (now: number) => now, more: 1, place: PLACES.UnfinishedInode },
 } as const
 
 const cases: Cases = {
@@ -258,14 +255,15 @@ for (const [name, call] of Object.entries(kinds)) {
   }
 }
 for (const [who, prepare] of Object.entries(looks))
-  for (const [what, { field, place, changed }] of Object.entries(unreadable))
+  for (const [what, { mode, more, place }] of Object.entries(unreadable))
     all[`${who} finds a file that ${what}`] = (f) => {
       const h = new Hand(false)
       const { at, store } = h.world
       const inode = fileRow(h, FILE)
       const look = prepare(h)
-      const word = at.inode + inode * I.WORDS + field
-      store[word] = changed(store[word]!)
+      const row = at.inode + inode * I.WORDS
+      store[row + I.MODE] = mode(store[row + I.MODE]!)
+      store[row + I.SEQ]! += more
       stopped(f, h, place, inode, look)
     }
 all["a read of a file of /proc whose handle is for a stored file"] = (f) => {

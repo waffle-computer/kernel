@@ -432,7 +432,7 @@ const cases: Cases = {
     h.world.make([{ kind: Making.LATER, ...late }])
     f.equal("the save with it", disk.commit(), 0)
     const { files } = new OwnPage(h.world)
-    const number = files.identityOf(h.look(late.path).ino)
+    const number = files.identityOf(h.world.rowOf(late.path))
     const row = coming.letManyGo(f)
     const free = coming.free
     const answers: number[] = []
@@ -450,7 +450,7 @@ const cases: Cases = {
     hasRowsOf(f, coming.free, free)
     f.isWhole(h)
     f.equal("the names of /many again", disk.names.bring(row), 0)
-    const handle = files.holdPending(h.look(late.path).ino)
+    const handle = files.holdPending(h.world.rowOf(late.path))
     f.isTrue(`once they are there it does: ${handle}`, handle > 0)
     f.equal("the close", files.close(handle), 0)
     f.isWhole(h)

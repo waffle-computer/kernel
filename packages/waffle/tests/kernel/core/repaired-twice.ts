@@ -2,7 +2,7 @@
  * A Worker ends in the middle of a change of files, at every step. Whoever takes the lock from it ends too, at every step of that, also
  * between two words that it puts back. The third one has to leave the same tables as if the second had finished: no reader waits for a
  * file or a name for good, and nothing is left to undo. In a process of its own:
- * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/repaired-twice.ts [CALL]`.
+ * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/repaired-twice.ts [CALL...]`.
  */
 import { repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
 import { Head, InodeField } from "../../../kernel/tables/store.ts"
@@ -96,8 +96,8 @@ repair.with = (judge, gone) => {
 
 stopClock()
 await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
-const [only] = process.argv.slice(2)
-for (const name of only ? [only] : CALLS) {
+const only = process.argv.slice(2)
+for (const name of only.length > 0 ? only : CALLS) {
   const [before, begun] = [wrong.length, performance.now()]
   const { bad } = STOPS.includes(name) ? stopEverywhere([name]) : await stopped(0, 1, name)
   wrong.push(...bad)
@@ -105,6 +105,6 @@ for (const name of only ? [only] : CALLS) {
   console.log(`${wrong.length === before ? "ok" : "WRONG"} ${name}, ${count.ends} ends so far, ${took} ms`)
 }
 console.log(JSON.stringify(count))
-if (!only && Object.values(count).includes(0)) wrong.push("one kind never came up")
+if (Object.values(count).includes(0)) wrong.push("one kind never came up")
 for (const text of wrong.slice(0, MOST_SHOWN)) console.log(`WRONG: ${text}`)
 process.exitCode = wrong.length === 0 ? 0 : 1

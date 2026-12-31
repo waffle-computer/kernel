@@ -141,7 +141,15 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["thrown", Core.RUST],
   // Only this build stops at each step.
   ["half-ended", Core.CHECKED],
-  ["repaired-twice", Core.CHECKED],
+  // A file and its name, two names at once, contents, and a long write that is whole several times. All its calls take minutes.
+  [
+    "repaired-twice",
+    Core.CHECKED,
+    "make a file",
+    "rename a directory",
+    "ftruncate to less",
+    "write into a new file",
+  ],
   ["proc-linux", Core.CHECKED],
   ["proc-linux", Core.RUST],
   ["proc-later", Core.CHECKED],
