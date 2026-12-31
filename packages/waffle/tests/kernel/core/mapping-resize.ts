@@ -22,6 +22,7 @@ import {
   writesFewer,
   storedAndCut,
 } from "./mapping-resize/abandoned.ts"
+import { besideSave, hasRoomForSome } from "./mapping-resize/behind-gap.ts"
 import { type Host, Lost, Need, PART, PIECE } from "./mapping-resize/host.ts"
 import { afterJump, besideCut, thenAnother } from "./mapping-resize/kept.ts"
 import {
@@ -520,6 +521,8 @@ const cases: Cases = {
   "another thread stores in the file and cuts it again while a call makes it longer": storedAndCut,
   "a call is abandoned while the map of its file is only on disk": besideMapOnDisk,
   "a write that has got shorter leaves nothing charged": writesFewer,
+  "a write behind a gap has room for its first page only": hasRoomForSome,
+  "a long write behind a gap changes the page that the disk is saving": besideSave,
   "the page cuts nothing off that it has not seen": appendsBetween,
   "the page makes the same call again after it has given up": beginsAgain,
   "more pages than one change can free go with an abandoned call": manyPages,
