@@ -3,12 +3,11 @@ import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EBADF, EINTR, EIO } from "../../../../core/control/errno.ts"
 import { FdFlag, Open } from "../../../../kernel/abi/wire.ts"
-import { COLD_MAP, InodeField } from "../../../../kernel/core-ts/files/src/shared/layout.ts"
+import { COLD_MAP, Head, InodeField } from "../../../../kernel/tables/store.ts"
 import { MemoryPart } from "../../../../kernel/core/regions.ts"
 import { Answer, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Busy, Pages, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { FileTransfer } from "../../../../kernel/shared-memory/transfer.ts"
-import { Head } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Core } from "../builds.ts"
 import { CREATE } from "../disk-volume.ts"
@@ -18,18 +17,7 @@ import { File, heldOff, PATH } from "../mapping-pages/file.ts"
 import { resize } from "../programs.ts"
 import { secondThread } from "../relatives.ts"
 import { heldPart, HomeOfFile, Take } from "./homes.ts"
-import {
-  BOTH,
-  filled,
-  HOME,
-  mapped,
-  NEW,
-  OTHER_PATH,
-  PART,
-  sizeOf,
-  toRead,
-  toWrite,
-} from "./mapped-file.ts"
+import { BOTH, filled, HOME, mapped, NEW, OTHER_PATH, PART, sizeOf, toRead, toWrite } from "./mapped-file.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
