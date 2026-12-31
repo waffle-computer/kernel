@@ -439,7 +439,7 @@ export class VolumeFile implements DiskFile {
 
 /** Whether the site has a file for this volume now. Nobody else may be making one, so ask only with the volume's lock. */
 export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
-  namesOf(volume, await Array.fromAsync((await storage.getDirectory()).keys())).own.length > 0
+  namesOf(volume, await listed(await storage.getDirectory())).own.length > 0
 
 /** So long whoever asks for a file waits for the browser. */
 const FILE_LOOK_MS = 2000
@@ -471,6 +471,11 @@ async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSig
   await stopIfCleared(found)
   if (!found?.isOld && !(await isSameRoot(storage, root))) throw new SiteCleared()
 }
+async function listed(root: Directory): Promise<string[]> {
+  const names: string[] = []
+  for await (const name of root.keys()) names.push(name)
+  return names
+}
 interface NamesNow {
   readonly names: readonly string[]
   /** The site's sign, if it was found by then. */
@@ -481,7 +486,7 @@ async function namesNow(root: Directory, storage: SiteStorage, sign?: SiteSign):
   // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
   const found = sign?.isFound ? sign : undefined
   await stopIfCleared(found)
-  return { names: await Array.fromAsync(root.keys()), found }
+  return { names: await listed(root), found }
 }
 /**
  * Whoever waited for the lock through a clear may hold another lock than a new tab does. Rejects when an older version has saved a
