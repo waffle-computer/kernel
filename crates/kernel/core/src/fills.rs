@@ -18,7 +18,7 @@
 //! No program can call this. The part beside it does, or JavaScript for the page.
 use crate::asks::{identity, is_same, source_of};
 use crate::calls::{Caller, begin};
-use crate::disk::names::is_coming;
+use crate::disk::is_coming;
 use crate::files::open_row;
 use crate::inodes::{dirty_inode, is_kept, lacks_room, no_room};
 use crate::long_writes::{
