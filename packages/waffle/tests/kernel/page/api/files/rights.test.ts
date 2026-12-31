@@ -1,4 +1,5 @@
 /** A program plants links where the page works, or changes the way while the page is at it. What belongs to the system stays as it is. */
+import { inTypeScript } from "../../../../../kernel/page/own/files-in-typescript.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
@@ -268,7 +269,7 @@ test("the look at a path and the change that rests on it are one hold of the loc
       const isRead = name === "open" && (flags & CHANGES) === 0
       const { acts, from } = { ...ROOTS, ...(isInRust && (given.at(-1) as Partial<Asked>)) }
       const directory = isInRust ? from : given[0]
-      const isRoot = isInRust ? acts !== ActsAs.User : files.uid === 0
+      const isRoot = isInRust ? acts !== ActsAs.User : inTypeScript(files).uid === 0
       if (!isRoot || directory !== ROOT_INO || isRead) return call()
       seen.add(name)
       // Rust looks and changes in one call, unless the page says that it is root in any case.

@@ -3,14 +3,13 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { EIO, ETXTBSY } from "../../../../../../kernel/abi/wire.ts"
 import { computer, type Seen } from "../../../../../../kernel/node/folder/computer.ts"
-import { programsIn } from "../../../../../../kernel/node/folder/install.ts"
 import type { Contents } from "../../../../../../kernel/worker/program-file.ts"
-import { FOLDER } from "../../../../core/outside.ts"
+import { FOLDER, mountOutside } from "../../../../core/outside.ts"
 import { programsFor } from "../../../../../../kernel/worker/starting.ts"
 import { Unfinished } from "../../../../../../kernel/worker/task/unfinished.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { makeWorld, type World } from "../../../../world.ts"
-import { mountIn } from "./in-world.ts"
+import { programsOf } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
 
 await chooseForFile(afterAll)
@@ -36,14 +35,15 @@ beforeEach(() => {
   changed = () => OLD_NS
   failsIn = 0
   world = makeWorld()
-  mountIn([world], tree, {
+  mountOutside(world)
+  const elsewhere = programsOf(tree, {
     look(file) {
       if (--failsIn === 0) return -EIO
       const seen = computer.look(file)
       return typeof seen === "number" ? seen : { ...seen, ctimeNs: changed(seen) }
     },
-  })
-  const elsewhere = programsIn(world.calls)
+  })(world.calls)
+  world.by.beginAnew()
   const { proc } = world.seat
   const files = programsFor(world.calls)
   function look(path: string): number {

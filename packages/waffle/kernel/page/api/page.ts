@@ -1,6 +1,7 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
+import type { PageOwner } from "../../core/page-in-rust.ts"
 import type { RuntimeOptions } from "../../../runtime.ts"
-import type { FileWatches, Kernel, PageInRust } from "../../core.ts"
+import type { FileWatches, PageInRust } from "../../core.ts"
 import type { GetModule } from "../../core/source.ts"
 import type { Desk, Gone } from "../../graphics/messages.ts"
 import type { ImageEntry, SystemImage } from "../../late/system-image.ts"
@@ -36,10 +37,10 @@ export interface HostFolders {
 }
 /** A system with its Workers. A test may give one without any. */
 export interface Machine {
-  readonly kernel: Kernel
+  readonly kernel: PageOwner
   readonly files: PageFiles
   /** The page's calls in Rust. Nothing in a system whose core is in TypeScript. */
-  readonly core?: PageInRust | undefined
+  readonly core: PageInRust | undefined
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
   /**

@@ -128,6 +128,8 @@ export function soundDecoderConfig(
   if (config.codec.startsWith("mp4a")) {
     // Without a description nothing is converted: the configuration is the input format as well.
     if (!(description instanceof Uint8Array)) return config
+    // Chromium and Firefox read an empty one as none (ADTS), and WebKit refuses it.
+    if (description.byteLength === 0) return { ...config, description: undefined }
     return aacFits(description, config) ? config : undefined
   }
   if (config.codec !== "flac" && config.codec !== "vorbis") return config

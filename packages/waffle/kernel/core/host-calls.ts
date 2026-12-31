@@ -7,6 +7,7 @@ import {
   type MemoryNeeds,
   type MemoryRoom,
   WaitResult,
+  PipeEnds,
 } from "../tables/process.ts"
 import type { SharedLock } from "../tables/shared-lock.ts"
 import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../tables/layout.ts"
@@ -24,7 +25,6 @@ import {
   Claimed,
   OpenHas,
   OpenHow,
-  PipeEnds,
   SocketFacts,
   SpawnHow,
   Step,
@@ -177,6 +177,7 @@ export interface KernelExports {
   close(caller: number, fd: number): number
   close_with_exec(caller: number, fd: number, closes: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
+  pipe(caller: number, flags: number): number
   pipes(caller: number, count: number, deferred: number): number
   input_demand(caller: number, fd: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
@@ -358,10 +359,15 @@ const isForTypescript = (answer: number): boolean =>
 const orThere = (answer: number): number | undefined =>
   isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
 
+/** Rust rejected the packed caller before starting a change. There is nothing to abandon. */
+export class InvalidCaller extends RangeError {}
+
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
   abstract readonly kernel: WebAssembly.Exports
   abstract readonly worker: number
+  /** Serve pending terminal notes after a host-side unlock. */
+  abstract lookAfter(): void
   /** The memory with the tables. */
   protected abstract readonly words: Int32Array
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
@@ -586,6 +592,7 @@ export abstract class HostCalls {
     try {
       return work()
     } catch (error) {
+      if (error instanceof InvalidCaller) throw error
       this.abandon()
       throw error
     }

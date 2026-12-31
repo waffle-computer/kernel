@@ -383,7 +383,7 @@ const ofTheRow = [
     "nobody-looks-for-notes-after-the-lock",
     LEFT,
     TTY,
-    "    kernel.mutex.onDropped = () => kernel.pageCore ? kernel.pageCore.afterDrop?.() : this.serveNotes()\n",
+    "      if (kernel.core) return kernel.core.lookAfter()\n      this.serveNotes()\n",
     "",
   ),
   fault(

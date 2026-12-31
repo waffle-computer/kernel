@@ -43,12 +43,12 @@ export class Page {
 
   constructor(private readonly context: Context<TerminalPlan>) {
     context.beMainThread()
-    const { kernel, files, terminals } = tablesOfPage(context)
+    const { kernel, terminals } = tablesOfPage(context)
     const { wasm } = context
     if (wasm) context.note(N.IN_RUST)
     this.kernel = kernel
     this.look = wasm && lookInRust(kernel, wasm)
-    this.undertaker = new Undertaker(kernel, files)
+    this.undertaker = new Undertaker(kernel)
     this.notices = new Notices(kernel.words)
     this.screens = new Screens(terminals ?? terminalsOfPage(kernel), this.notices)
     this.screen = this.screens.attach(TERMINAL, this.keys, true)

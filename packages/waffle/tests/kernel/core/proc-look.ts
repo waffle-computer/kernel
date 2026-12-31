@@ -4,7 +4,7 @@ import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { OTHER } from "../world.ts"
 import type { Findings } from "./findings.ts"
-import { asText } from "./proc-scene.ts"
+import { asText, begins, rename } from "./proc-scene.ts"
 import { BUFFER, Program } from "./program.ts"
 import { childOf } from "./relatives.ts"
 
@@ -26,11 +26,15 @@ export class Look {
   /** A child in another Worker, which has begun a program. */
   child(command = LOOK): Task {
     const child = childOf(this.h, this.h.task, OTHER)
-    this.h.world.kernel.commands.runs(child.slot, command)
+    begins(this.h.other, child.slot, command)
     return child
   }
   end(child: Task): void {
-    this.h.world.processes.end(child.slot, 0)
+    this.h.other.processes.end(child.slot, 0)
+  }
+  /** The process that looks gets another name. */
+  rename(name: string): void {
+    rename(this.h.world, this.h.task, name)
   }
   collect(child: Task): void {
     this.f.equal("waitid", this.program.waitid(WaitId.PID, child.pid, WaitOption.EXITED), 0)
@@ -49,7 +53,9 @@ export class Look {
   read(fd: number, bytes = ROOM): string {
     this.program.list([BUFFER, bytes])
     this.f.equal(`read of ${fd}`, this.program.read(fd), 0)
-    return asText(this.program.bytes.slice(BUFFER, BUFFER + (this.program.moved ?? 0)))
+    const { moved } = this.program
+    if (moved === undefined) throw new Error(`the read of ${fd} does not say how much it moved`)
+    return asText(this.program.bytes.slice(BUFFER, BUFFER + moved))
   }
   text(path: string): string {
     const fd = this.open(path)

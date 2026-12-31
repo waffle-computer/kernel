@@ -3,6 +3,7 @@
  * in the directory where it has come to, whatever links have led there. So the page looks where each prefix leads, marks the
  * directories there, and can say later which prefix a missing name belongs to.
  */
+import { inTypeScript } from "../files-in-typescript.ts"
 import { FactsText, type PageFilesInRust, PathHow } from "../../../core.ts"
 import {
   FileType,
@@ -135,7 +136,7 @@ export class Places {
     const { files, steps } = this
     const stat = newStat()
     const errno = await steps.attempt(
-      () => files.stat(ROOT_INO, path, false, stat),
+      () => inTypeScript(files).stat(ROOT_INO, path, false, stat),
       ROOT,
       (rust) => rust.stat(path, false, stat),
     )
@@ -146,7 +147,7 @@ export class Places {
     if (known?.changed === changed) return known.below
     const mark = (): Promise<number> =>
       steps.attempt(
-        () => files.awaitNames(path),
+        () => inTypeScript(files).awaitNames(path),
         ROOT,
         (rust) => rust.awaitNames(path, stat),
       )
@@ -170,7 +171,7 @@ export class Places {
     const { files, steps } = this
     const flags = OpenFlag.DIRECTORY | OpenFlag.READ | OpenFlag.NOFOLLOW
     const handle = await steps.attempt(
-      () => files.open(ROOT_INO, path, flags, 0),
+      () => inTypeScript(files).open(ROOT_INO, path, flags, 0),
       ROOT,
       (rust, acts) => rust.open(path, flags, 0, { acts }),
     )
@@ -196,7 +197,7 @@ export class Places {
   async isThere(path: string): Promise<boolean> {
     const { files, steps } = this
     const errno = await steps.attempt(
-      () => files.stat(ROOT_INO, path, false, newStat()),
+      () => inTypeScript(files).stat(ROOT_INO, path, false, newStat()),
       ROOT,
       (rust) => rust.isThere(path),
     )

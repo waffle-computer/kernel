@@ -1,5 +1,5 @@
 /** Calls on files, names and descriptors. */
-import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import {
   COLD_MAP,
   DiskState,
@@ -22,9 +22,12 @@ import {
   type Cases,
   close,
   CREATE,
+  cutTo,
   CWD,
   dup2,
+  fileRow,
   freezePages,
+  goTo,
   GROUP,
   MEMORY,
   mountMemory,
@@ -47,9 +50,6 @@ const FIRST_MAPPED = 7 * PAGE
 /** The first one behind a page of such pages. */
 const SECOND_MAPPED = (7 + 1024) * PAGE
 
-/** Where the row of a file begins among the words of the store. */
-const rowOf = ({ world }: Program, path: string): number =>
-  world.at.inode + world.rowOf(path) * InodeField.WORDS
 /** A new file is open, everything is saved, and on a page without storage all files together may get so many pages more. */
 function spent(p: Program, path: string, pages = 0): void {
   open(p, path, CREATE)
@@ -59,9 +59,9 @@ function spent(p: Program, path: string, pages = 0): void {
 /** A file of two pages, open for writing, that are on the disk and no more in memory. */
 function onlyOnDisk(p: Program, path: string): void {
   open(p, path, { ...CREATE, mode: 0o666 })
-  p.world.by.truncate(p.task, 0, 2 * PAGE)
+  cutTo(p, 0, 2 * PAGE)
   const { store: w } = p.world
-  const first = rowOf(p, path) + InodeField.DIRECT
+  const first = fileRow(p, path) + InodeField.DIRECT
   w[first] = w[first + 1] = COLD_MAP
 }
 /** The same in memory, where the pages count. The next place on disk that is lost has to be looked at. */
@@ -69,14 +69,14 @@ function onlyOnDiskInMemory(p: Program): void {
   mountMemory(p)
   onlyOnDisk(p, `${MEMORY}/file`)
   const { store: w } = p.world
-  const volume = w[rowOf(p, MEMORY) + InodeField.VOLUME]!
+  const volume = w[fileRow(p, MEMORY) + InodeField.VOLUME]!
   for (const each of [volume, FIRST_VOLUME]) w[mountRow(each) + MountField.PAGES]! += 2
   w[Head.PLACES_LOST] = PLACES_LOST_LEAST - 2
 }
 function writtenInMemory(p: Program): void {
   mountMemory(p)
   open(p, `${MEMORY}/file`, { ...CREATE, mode: 0o666 })
-  p.world.by.seek(p.task, 0, FIRST_MAPPED - 100, Whence.SET)
+  goTo(p, 0, FIRST_MAPPED - 100)
 }
 
 export const FILE_CASES: Cases = {
@@ -150,7 +150,7 @@ export const FILE_CASES: Cases = {
   },
   "empty a file of which the disk has some pages": {
     prepare: (p) => {
-      p.world.store[rowOf(p, "/home/u/file") + InodeField.CUT] = 3
+      p.world.store[fileRow(p, "/home/u/file") + InodeField.CUT] = 3
     },
     call: (p) => open(p, "/home/u/file", { flags: Open.TRUNC, rights: READ_WRITE }),
   },
@@ -292,6 +292,7 @@ export const FILE_CASES: Cases = {
       w[Head.DISK_IDLE] = DiskState.IDLE
     },
     call: (p) => p.write(0, 100),
+    isDiskWokenByRust: true,
   },
   // The disk Worker can keep pages of such files, but not their maps.
   "write a file in memory when the maps of such files take half of the cache": {
@@ -301,13 +302,13 @@ export const FILE_CASES: Cases = {
       mountMemory(p)
       for (let fd = 0; fd < at.pages / 4; fd++) {
         open(p, `${MEMORY}/${fd}`, CREATE)
-        p.world.by.seek(p.task, fd, SECOND_MAPPED + PAGE, Whence.SET)
+        goTo(p, fd, SECOND_MAPPED + PAGE)
         p.write(fd, 10)
-        p.world.by.truncate(p.task, fd, SECOND_MAPPED + 1)
+        cutTo(p, fd, SECOND_MAPPED + 1)
       }
       const fd = open(p, `${MEMORY}/file`, CREATE)
       if (fd !== 0) throw new Error(`open: ${fd}`)
-      p.world.by.seek(p.task, p.word(), FIRST_MAPPED, Whence.SET)
+      goTo(p, p.word(), FIRST_MAPPED)
     },
     call: (p) => p.write(p.world.files.at.pages / 4, 10),
   },
@@ -344,7 +345,7 @@ export const FILE_CASES: Cases = {
   "write a file that the page made for a program": {
     prepare: (p) => {
       open(p, "/open/a", { rights: READ_WRITE })
-      p.world.store[rowOf(p, "/open/a") + InodeField.MODE]! |= ModeFlag.OF_IMAGE
+      p.world.store[fileRow(p, "/open/a") + InodeField.MODE]! |= ModeFlag.OF_IMAGE
     },
     call: (p) => p.write(0, 5000),
   },
@@ -353,7 +354,7 @@ export const FILE_CASES: Cases = {
     prepare: (p) => {
       p.write(open(p, "/open/a", { rights: READ_WRITE }) as number, 100)
       freezePages(p)
-      p.world.by.seek(p.task, 0, 0, Whence.SET)
+      goTo(p, 0, 0)
     },
     call: (p) => p.write(0, 100),
   },
@@ -362,7 +363,7 @@ export const FILE_CASES: Cases = {
       open(p, "/open/file", CREATE)
       p.write(0, 100)
       freezePages(p)
-      p.world.by.seek(p.task, 0, PAGE + 5, Whence.SET)
+      goTo(p, 0, PAGE + 5)
     },
     call: (p) => p.write(0, 100),
   },
@@ -415,14 +416,14 @@ export const FILE_CASES: Cases = {
       p.write(0, 100)
       allSaved(p)
       keepInMemory(p.world, 0)
-      p.world.by.seek(p.task, 0, 0, Whence.SET)
+      goTo(p, 0, 0)
     },
     call: (p) => p.write(0, 200),
   },
   "write a file far behind its end when all files may have one page more": {
     prepare: (p) => {
       spent(p, "/open/file", 1)
-      p.world.by.seek(p.task, 0, FIRST_MAPPED, Whence.SET)
+      goTo(p, 0, FIRST_MAPPED)
     },
     call: (p) => p.write(0, 100),
   },

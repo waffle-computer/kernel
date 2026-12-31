@@ -105,6 +105,7 @@ export async function loading<T>(
   work: (load: Load, over: AbortSignal) => Promise<T>,
   { signal, startLimit }: HowToLoad = {},
 ): Promise<T> {
+  signal?.throwIfAborted()
   const over = new AbortController()
   const missing = new Set<string>()
   const clock = new StartClock("the server", startLimit, () => missing.size > 0)
@@ -121,6 +122,8 @@ export async function loading<T>(
     const [first = ""] = missing
     throw new RuntimeFileError(urlOf(first), Failure.UNREACHABLE, { cause })
   } finally {
+    // Nobody can stop a hash, a compile or an import. The clock would go on for as long as those.
+    clock.stop()
     over.abort()
   }
 }
@@ -171,20 +174,17 @@ const TRIES = 2
 async function importing<T>(
   get: () => Promise<T>,
   by: URL,
-  requestsTo: RequestsTo,
+  requests: ReturnType<RequestsTo>,
   signal?: AbortSignal,
 ): Promise<T> {
   let failure: unknown
   for (let tries = 0; tries < TRIES; tries++) {
-    const requests = requestsTo(by.origin)
     try {
       return await get()
     } catch (cause) {
       const trouble = await troubleOf(by, requests, cause, signal)
       if (trouble) throw trouble
       failure = cause
-    } finally {
-      requests.stop()
     }
   }
   throw new RuntimeFileError(by, Failure.UNREACHABLE, { cause: failure })
@@ -193,9 +193,20 @@ async function importing<T>(
  * `loading` for one script of the runtime, which `get` imports. `by` is the `import.meta.url` of whoever asks: the error names that
  * one, or the one that is missing. The browser doesn't tell of pieces either, so the script has the limit for all of it.
  */
-export const loadScript = <T>(
+export async function loadScript<T>(
   get: () => Promise<T>,
   by: string,
   { requestsTo = browserRequests, ...how }: HowToLoad = {},
-): Promise<T> =>
-  loading((load) => load((_, signal) => importing(get, urlOf(by), requestsTo, signal), by), how)
+): Promise<T> {
+  const url = urlOf(by)
+  const requests = requestsTo(url.origin)
+  try {
+    return await loading(
+      (load) => load((_, signal) => importing(get, url, requests, signal), by),
+      how,
+    )
+  } finally {
+    // The import itself may go on for longer.
+    requests.stop()
+  }
+}

@@ -2,6 +2,7 @@
  * Files that a page puts into a folder before it has their contents. A program that opens one waits, and the page brings the
  * contents then or earlier. The kernel knows such a file by its number, so it can be found under any name that it has by then.
  */
+import { inTypeScript } from "../files-in-typescript.ts"
 import { FileType, Errno as StoreErrno, type Stat as StoreStat } from "../../../tables/files.ts"
 import { FIRST_VOLUME, Head } from "../../../tables/store.ts"
 import { isSameSource, sourceOf } from "../../../late/source.ts"
@@ -46,9 +47,9 @@ export async function createPending(
     return errno < 0 ? errno : walk.user
   }
   const make: Change = ({ directory, name }) => {
-    const above = files.pathOf(directory)
+    const above = inTypeScript(files).pathOf(directory)
     if (typeof above === "number") return above
-    return files.pend(within(above, name), source, size, mode)
+    return inTypeScript(files).pend(within(above, name), source, size, mode)
   }
   const inRust: ChangeInRust = (rust, walk) =>
     walk.again((name, asked) => rust.makeLater(name, { mode, size, source }, byName(asked)))
@@ -70,7 +71,7 @@ async function giveAway(folder: Folder, path: string, source: Int32Array): Promi
     return ROOT
   }
   const chown: Change = ({ directory: row, name, user }) =>
-    isOwn ? files.chown(row, name, user, user) : 0
+    isOwn ? inTypeScript(files).chown(row, name, user, user) : 0
   await folder.at(path, End.ITSELF, isOurs, chown, () => 0)
 }
 

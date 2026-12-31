@@ -45,9 +45,12 @@ export const after = (files: PageFiles, name: FileCall, then: () => void): (() =
     if (answer !== undefined) then()
     return answer
   })
-/** Runs `then` right after the next such call only. */
+/** Runs `then` right after the next such call only. The page's own call ends after the one in Rust that it makes. */
 export function onceAfter(files: PageFiles, name: FileCall, then: () => void): void {
+  let isOver = false
   const end = after(files, name, () => {
+    if (isOver) return
+    isOver = true
     end()
     then()
   })

@@ -173,7 +173,7 @@ a thread does not wait any more, and was woken
 
 say again that a thread was woken
   root: futex none → woken
-  no Linux has checked this: `world.kernel.wakeAgain`
+  no Linux has checked this: `world.wakes`
 
 the last thread of a stopped program stands still
   root: news stopping → stopped, news signal none → STOP

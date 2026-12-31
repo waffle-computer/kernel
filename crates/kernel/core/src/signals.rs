@@ -326,7 +326,8 @@ fn tell_parent(me: Locked, row: &Process, news: ChildNews, signal: Signal) {
     };
     let above = parent.row();
     wake_threads(me, parent);
-    if above.no_child_stop().get() {
+    // As on Linux, one that ignores the signal isn't sent it, so it doesn't find it waiting when it blocks it too.
+    if above.no_child_stop().get() || above.ignored().get().has(Signal::CHLD) {
         return;
     }
     me.set(above.child_pid(), row.pid().get());

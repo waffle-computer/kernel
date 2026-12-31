@@ -83,6 +83,39 @@ testReleased("a job that computes has its turns although others never stop", asy
 /** Many more than one turn of the Worker has room for. */
 const CROWD = 30
 const [FEW, THREADED] = [4, 10]
+/** How many of them go on in one turn of the Worker. */
+const GROUP = 4
+/** One checkpoint takes so long here, so a slice of 1 ms is this many of them. */
+const CHECKPOINTS_EACH = 16
+/**
+ * Only what programs compute lets the time go by, by the same step at each checkpoint. A pause of the engine in the middle of
+ * a slice can take longer than all slices of a program, and by this clock it takes no time. `run` gets how often each program
+ * has given way.
+ */
+async function byCheckpoints(
+  host: SuspendHost,
+  run: (gaveWay: Map<number, number>) => Promise<void>,
+): Promise<void> {
+  const { tick, wait } = host
+  const gaveWay = new Map<number, number>()
+  let now = Math.ceil(performance.now())
+  clock.mockImplementation(() => now)
+  host.tick = (p) => {
+    now += 1 / CHECKPOINTS_EACH
+    return tick.call(host, p)
+  }
+  host.wait = (p) => {
+    if (p.yielding) gaveWay.set(p.slot, (gaveWay.get(p.slot) ?? 0) + 1)
+    return wait.call(host, p)
+  }
+  try {
+    await run(gaveWay)
+  } finally {
+    host.tick = tick
+    host.wait = wait
+    clock.mockImplementation(computedMs)
+  }
+}
 for (const [what, jobs, count] of [
   ["", ENDLESS.repeat(CROWD), CROWD],
   [
@@ -104,14 +137,25 @@ for (const [what, jobs, count] of [
       const { root } = await sceneOf(host)
       root.mkdir("/work")
       root.put("/work/threads", computes(), 0o755)
-      const times = await jobTimes(
-        host,
-        `${jobs} i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo; kill -9 0`,
-        () => {},
-        KILLED,
-      )
-      expect(times).toHaveLength(count)
-      expect(Math.min(...times)).toBeGreaterThan(Math.max(...times) / 4)
+      const loop = "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo;"
+      await byCheckpoints(host, async (gaveWay) => {
+        let shares: number[] = []
+        const onWrite = (): void => {
+          shares = Array.from(gaveWay.values())
+          gaveWay.clear()
+        }
+        // The first loop lasts until all of them have begun. The shell computes beside them.
+        const times = await jobTimes(host, `${jobs} ${loop} ${loop} kill -9 0`, onWrite, KILLED)
+        expect(times).toHaveLength(2 * count)
+        expect(shares).toHaveLength(count + 1)
+        const [least, most] = [Math.min(...shares), Math.max(...shares)]
+        expect(least).toBeGreaterThan(CROWD)
+        // All stand in one line. Those of one group may come back in another order, so in each round one passes three others at most.
+        expect(most).toBeLessThanOrEqual(least * (1 + (GROUP - 1) / shares.length) + 1)
+        // And their slices are about as long.
+        const ran = times.slice(count).map((time, i) => time - times[i]!)
+        expect(Math.max(...ran)).toBeLessThan(2 * Math.min(...ran))
+      })
       // Messages come between two turns. They need not wait until everybody has had a slice.
       const long = turns.slice(1).filter((at, i) => at - turns[i]! > CROWD / 2)
       expect(long.length).toBeLessThan(turns.length / 4)

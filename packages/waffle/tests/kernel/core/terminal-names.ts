@@ -6,18 +6,21 @@
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FT_CHAR, Open, ENXIO } from "../../../kernel/abi/wire.ts"
-import { May } from "../../../kernel/tables/files.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { CONSOLE } from "../../../kernel/devices/number.ts"
-import { devices } from "../../../kernel/late/system-image.ts"
+import { devices } from "../../../kernel/core/install/image-in-rust.ts"
 import { Device } from "../../../kernel/abi/file-calls.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
-import { PTMX, PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
+import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
+import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
+import { May, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { PTMX, PTY_MAJOR, Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
-import { makeForPage, makeTerminal, takeRest } from "./page-terminals.ts"
+import { makeForPage, makeTerminal, openSide, takeRest, terminalWord } from "./page-terminals.ts"
+import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
 import { Program } from "./program.ts"
 import { Rights } from "./programs.ts"
 import { childOf } from "./relatives.ts"
@@ -38,11 +41,14 @@ const CALLS = ["path_filestat_ext", "fd_filestat_ext", "path_access", "path_read
 const CHANGES = ["path_filestat_set_mode", "fd_filestat_set_mode"] as const
 
 /** A program in a session of its own, with the names that a system has in `/dev`. */
-function scene(f: Findings): readonly [h: Hand, program: Program] {
+function scene(): readonly [h: Hand, program: Program] {
   const h = new Hand(false)
-  const { files, root } = h.world
+  const { root } = h.world
   h.addProc()
-  for (const [what, make] of devices(files)) f.equal(`make ${what}`, make(), 0)
+  // The small kernel has one that is root's alone, and a device that is there keeps its owner.
+  const gone = root.unlink(OWN)
+  if (gone !== 0) throw new Error(`remove ${OWN}: ${gone}`)
+  h.world.make(devices())
   root.device(CONSOLE_NAME, CONSOLE)
   const program = new Program(h)
   program.by = childOf(h, h.task, WORKER)
@@ -114,7 +120,7 @@ function listed(f: Findings, program: Program, folder: string): string {
 
 const cases: Readonly<Record<string, Case>> = {
   "each name leads to what a program opens by it"(f) {
-    const [h, program] = scene(f)
+    const [h, program] = scene()
     becomes(program, USER)
     const [master, unnamed] = program.terminal(PtyFlag.NOCTTY)
     const side = opens(f, program, FIRST_SIDE)
@@ -140,7 +146,7 @@ const cases: Readonly<Record<string, Case>> = {
   "the names in a folder are those of terminals that have a master, with the numbers that `stat` tells"(
     f,
   ) {
-    const [h, program] = scene(f)
+    const [h, program] = scene()
     f.equal("no terminal", listed(f, program, FOLDER), ". .. ptmx")
     const [first] = program.terminal(PtyFlag.NOCTTY)
     const second = opens(f, program, NEW)
@@ -153,7 +159,7 @@ const cases: Readonly<Record<string, Case>> = {
     isGood(f, h, "path_open_mode", "fd_readdir")
   },
   "a side without a master has no name, and tells what it told before"(f) {
-    const [h, program] = scene(f)
+    const [h, program] = scene()
     const [master, side] = program.terminal(PtyFlag.NOCTTY)
     const before = told(program, program.fstat(side))
     const path = opens(f, program, FIRST_SIDE, Open.PATH)
@@ -171,7 +177,7 @@ const cases: Readonly<Record<string, Case>> = {
     isGood(f, h, "path_open_mode")
   },
   "whom a terminal belongs to decides who may use it"(f) {
-    const [h, program] = scene(f)
+    const [h, program] = scene()
     const [, side] = program.terminal(PtyFlag.NOCTTY)
     const link = `/proc/self/fd/${side}`
     const { ACCES } = Errno
@@ -226,7 +232,7 @@ const cases: Readonly<Record<string, Case>> = {
     isGood(f, h, "path_open_mode")
   },
   "a terminal has a mode, which its owner changes by its name or by a descriptor"(f) {
-    const [h, program] = scene(f)
+    const [h, program] = scene()
     becomes(program, USER)
     const [master, side] = program.terminal(PtyFlag.NOCTTY)
     const says = (what: string, mode: number): void => {
@@ -268,7 +274,7 @@ const cases: Readonly<Record<string, Case>> = {
     isGood(f, h, ...CHANGES)
   },
   "nobody changes the mode of `/dev/tty` or `/dev/ptmx` by a descriptor"(f) {
-    const [h, program] = scene(f)
+    const [h, program] = scene()
     const [master] = program.terminal(0)
     const own = opens(f, program, OWN)
     for (const fd of [master, own]) f.equal("root", program.fchmod(fd, 0), Errno.ROFS)
@@ -279,7 +285,7 @@ const cases: Readonly<Record<string, Case>> = {
     isGood(f, h, ...CHANGES)
   },
   "a terminal that the page has made has the usual mode, until somebody changes it"(f) {
-    const [h, program] = scene(f)
+    const [h, program] = scene()
     const { kernel } = h.world
     const made = makeTerminal(kernel)
     f.equal("its number", made, 0)
@@ -289,8 +295,35 @@ const cases: Readonly<Record<string, Case>> = {
     has(f, program, FIRST_SIDE, { ...want, mode: 0 })
     isGood(f, h, ...CHANGES)
   },
+  "a terminal that the page opens is free for the session of a program"(f) {
+    const [h, program] = scene()
+    const { kernel } = h.world
+    f.equal("its number", makeTerminal(kernel), 0)
+    const page = pageBeside(h.world)
+    const slot = pageProcess(page)
+    const files = new PageFilesInRust(coreOf(page), slot)
+    const isFree = (when: string): void => {
+      f.equal(`its session ${when}`, terminalWord(kernel, 0, TerminalRow.Session), 0)
+      f.equal(`the page's terminal ${when}`, kernel.proc(slot, P.Terminal), 0)
+    }
+    const beside = { acts: ActsAs.Itself, from: ROOT_INO }
+    for (const flags of [OpenFlag.READ, OpenFlag.READ | OpenFlag.WRITE]) {
+      // It is no file of the store, so it has no handle there.
+      f.equal("the page opens its name", files.open(FIRST_SIDE, flags, 0, beside), 0)
+      isFree("after that")
+      files.close(0)
+    }
+    const side = openSide(page.kernel, slot, 0)
+    f.isTrue(`the page opens it without a name: ${side}`, side >= 0)
+    isFree("after that too")
+    opens(f, program, FIRST_SIDE)
+    const session = terminalWord(kernel, 0, TerminalRow.Session)
+    f.equal("the session that has it", session, program.by!.pid)
+    opens(f, program, OWN)
+    isGood(f, h, "path_open_mode")
+  },
   "the console is the terminal with which a system begins, and nothing after that is closed"(f) {
-    const [h, program] = scene(f)
+    const [h, program] = scene()
     const { kernel } = h.world
     const { slot } = program.by!
     const usual = { mode: FOR_ALL, owner: "0:0", device: CONSOLE }

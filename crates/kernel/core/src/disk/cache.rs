@@ -40,8 +40,9 @@ pub extern "C" fn let_pages_go(caller: u32, hand: u32, most: u32, enough: u32) -
             if hand >= head().page_high().get() {
                 hand = 1;
             }
+            // There is no page 0.
             let Some(page) = PageId::from_word(hand as i32) else {
-                ground::trap();
+                continue;
             };
             match let_go(edit, page) {
                 Fate::Stays => continue,
@@ -104,7 +105,7 @@ fn let_go(edit: Edit, page: PageId) -> Fate {
         };
     }
     let Some(word) = word_of(file, row.index().get() as u32).filter(is_here) else {
-        ground::trap();
+        ground::broken(ground::Place::PageOutsideItsFile, page.number());
     };
     edit.open(inode);
     edit.set(word.raw(), -place);
@@ -288,7 +289,7 @@ pub extern "C" fn expect_pages(caller: u32, inode: i32, first: u32, most: u32) -
             may_take: 0,
         };
         if hold(*edit, wanted).is_none() {
-            ground::trap();
+            ground::broken(ground::Place::FreePagesMissing, 0);
         }
         let mut next = first_held(*edit, me);
         let mut at = 0;
@@ -371,7 +372,7 @@ pub extern "C" fn put_map(caller: u32, inode: i32, file: u32, map: i32) -> Answe
         };
         hold(*edit, wanted).ok_or(Errno::ENOSPC)?;
         let Some(held) = first_held(*edit, me) else {
-            ground::trap();
+            ground::broken(ground::Place::HeldPagesMissing, 0);
         };
         let cut = row.cut().get();
         for entry in 0..PAGE_WORDS {

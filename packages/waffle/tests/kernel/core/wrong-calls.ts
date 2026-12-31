@@ -110,9 +110,10 @@ class Caller extends EventProgram {
   /** What a call needs that is right. */
   prepare(): Opened {
     const { h } = this
-    h.world.files.makeDirs("/open/folder")
+    h.world.root.mkdir("/open/folder")
     const file = h.open("/open/file", { flags: Open.CREAT, write: true })
     const folder = h.open("/open/folder")
+    if (file < 0 || folder < 0) throw new Error(`no file or folder: ${file}, ${folder}`)
     putText(this.bytes, PATH, "/open/file")
     putText(this.bytes, SECOND_PATH, "/open/other")
     const epoll = this.call(PROC, "epoll_create1", 0)!
@@ -427,7 +428,7 @@ function readsAndWrites(f: Findings): void {
   const { folder } = caller.prepare()
   const written = caller.openToWrite("/open/file")
   const read = h.open("/open/file")
-  h.world.files.device("/dev/full", Device.FULL)
+  h.world.root.device("/dev/full", Device.FULL)
   const nothing = caller.openToWrite("/dev/null")
   const full = caller.openToWrite("/dev/full")
   f.equal("a pipe", caller.pipe(), 0)

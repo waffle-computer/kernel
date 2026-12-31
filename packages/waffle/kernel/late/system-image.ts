@@ -64,6 +64,9 @@ export class SystemImage {
   nameOf(number: number): string {
     return this.entries[number]?.name ?? `program ${number}`
   }
+  sizeOf(index: number): number {
+    return this.entries[index]!.size
+  }
   bytesOf(index: number): Uint8Array {
     const { at, size } = this.entries[index]!
     return this.bytes.subarray(at, at + size)
@@ -142,7 +145,9 @@ export type Step = readonly [what: string, work: () => number]
  * good, and keep the tables.
  */
 export async function installImage(
-  files: Files & { readonly inRust?: PageFilesInRust | undefined },
+  files:
+    | (Files & { readonly inRust?: undefined })
+    | (Pick<Files, "patient" | "isDurable"> & { readonly inRust: PageFilesInRust }),
   image: SystemImage,
   over?: AbortSignal,
 ): Promise<void> {

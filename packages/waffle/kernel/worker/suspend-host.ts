@@ -3,7 +3,7 @@
  * another one, so any number of them can wait here.
  */
 import { deadlineOf, ForRoom, type Task, type ThreadEntry } from "./task/task.ts"
-import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
+import { BLOCK, GONE } from "../abi/calls.ts"
 import { EAGAIN, ENOMEM } from "../abi/wire.ts"
 import type { StartedAs } from "./start-request.ts"
 import {
@@ -14,7 +14,7 @@ import {
   type Placement,
 } from "../abi/placement.ts"
 import { alarmOf } from "../tables/alarms.ts"
-import type { Files, Kernel } from "../core.ts"
+import type { Binding, WorkerCalls } from "./task/binding.ts"
 import { G, HOME, Job, NONE, P, Signal, signaled } from "../tables/layout.ts"
 import { Unfinished } from "./task/unfinished.ts"
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
@@ -57,7 +57,7 @@ const COPY_TRIES = 5
 /** Its first pause between two tries. Each one after that is twice as long. */
 const COPY_RETRY_MS = 250
 
-export class SuspendHost extends Host {
+export class ProgramHost<C extends WorkerCalls> extends Host<C> {
   protected readonly placement: Placement<Task>
   protected readonly entrance: Entrance
   private readonly sliceMs: number
@@ -109,8 +109,9 @@ export class SuspendHost extends Host {
   private checkpoints = 0
   protected breath: ArrayBuffer | undefined
 
-  constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions) {
-    super(kernel, files, image, options)
+  constructor(binding: Binding<C>, image: SystemImage, options: HostOptions) {
+    super(binding, image, options)
+    const { kernel } = binding
     this.sliceMs = options.sliceMs ?? 4
     this.sharedSliceMs = options.sharedSliceMs ?? 1
     this.lentSliceMs = options.lentSliceMs ?? 1
@@ -360,7 +361,7 @@ export class SuspendHost extends Host {
       this.stopsComputing(p)
       p.resume = resolve
       p.seen = seen
-      this.kernel.fallsAsleep(p.slot, seen)
+      this.kernel.changes.fallsAsleep(p.slot, seen)
       // The thread that saw to it may have left since.
       if (p.threaded) p.alarm = alarmOf(this.kernel, p.slot)
       if (!p.outside) this.suspended(p)
@@ -420,9 +421,9 @@ export class SuspendHost extends Host {
   private suspended(p?: Task): void {
     this.active--
     if (p) p.isAway = true
-    this.kernel.setActive(this.active)
+    this.kernel.changes.setActive(this.active)
     if (this.active > 0) return
-    this.kernel.setIdle(true)
+    this.kernel.changes.setIdle(true)
     this.listener.lookSoon()
     // Whoever waits looks at the queue by itself. After one that has ended, nobody would until the next timer.
     if (!p && this.kernel.queued > 0) this.takeNext()
@@ -464,8 +465,8 @@ export class SuspendHost extends Host {
   /** One more runs here. The tables hear of it first, so when a full stack cuts that off, it can begin again. */
   private resumed(p?: Task): void {
     const isFirst = this.active === 0
-    this.kernel.setActive(this.active + 1)
-    if (isFirst) this.kernel.setIdle(false)
+    this.kernel.changes.setActive(this.active + 1)
+    if (isFirst) this.kernel.changes.setIdle(false)
     this.active++
     if (p) p.isAway = false
     if (!isFirst || this.inSameTurn) return
@@ -482,7 +483,7 @@ export class SuspendHost extends Host {
       p.goesOnAt = Infinity
       return
     }
-    this.kernel.setRunning(p.slot, true)
+    this.kernel.changes.setRunning(p.slot, true)
     // Another Worker stopped it just now, and may have seen that it runs.
     if (this.kernel.isStopped(p.slot)) return this.staysStopped(p)
     this.startClock(p)
@@ -498,7 +499,7 @@ export class SuspendHost extends Host {
     p.timer = undefined
   }
   private staysStopped(p: Task): void {
-    this.kernel.setRunning(p.slot, false)
+    this.kernel.changes.setRunning(p.slot, false)
     // The kernel may be waking a list of programs at this moment. Another change of the tables would begin that list again.
     queueMicrotask(() => this.tellStill(p))
   }
@@ -788,22 +789,6 @@ export class SuspendHost extends Host {
     )
     place.seat.proc.over ??= signaled(Signal.KILL)
   }
-  async startFirst(
-    slot: number,
-    path: string,
-    argv: StringBlock,
-    environ: StringBlock,
-  ): Promise<void> {
-    const program = await this.programAt(path)
-    const p = this.adoptTask(slot)
-    p.argv = argv
-    p.environ = environ
-    p.next = program
-    this.kernel.runs(slot, { path, args: argv.bytes, name: path })
-    this.kernel.prepareExec(slot)
-    this.beginTime()
-    this.go(this.started(p))
-  }
   protected enter(first: Image): void {
     let image: Image | undefined = first
     while (image) {
@@ -980,7 +965,7 @@ export class SuspendHost extends Host {
       if (this.calls.gone(p)) return undefined
       return this.copyApart(image, p, (copy, { entry }) => this.goOnFrom(copy, arena, entry))
     } finally {
-      this.kernel.releaseThreads(p.slot)
+      this.kernel.changes.releaseThreads(p.slot)
     }
   }
   /** Puts the stack at `arena` back when `image` starts. If the program has broken what it saved, it ends by that. */
@@ -1050,3 +1035,6 @@ export class SuspendHost extends Host {
     this.go(this.back(home, first))
   }
 }
+
+/** Fixtures can subclass the same host that runs programs in a Worker. */
+export class SuspendHost extends ProgramHost<WorkerCalls> {}

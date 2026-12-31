@@ -2,12 +2,13 @@
 import { countsOf } from "../../../audit/counts.ts"
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import type { Kernel, PageInRust } from "../../../core.ts"
+import type { PageOwner } from "../../../../../kernel/core/page-in-rust.ts"
+import type { PageInRust } from "../../../core.ts"
 import { machineOf } from "../life/machine.ts"
 
 export interface OwnPage {
   readonly process: PageProcess
-  readonly kernel: Kernel
+  readonly kernel: PageOwner
   /** Nothing when all of it is in TypeScript. */
   readonly core: PageInRust | undefined
   /** Processes, open files, pipes and blocks in use. */

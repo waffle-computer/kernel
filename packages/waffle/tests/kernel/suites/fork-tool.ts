@@ -11,6 +11,7 @@ import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import { saidByAll } from "./all-workers.ts"
 import { listenIn, type Told, toldIn } from "./told.ts"
 
 const TOOL = "/wafflify.wasm"
@@ -204,7 +205,7 @@ async function noAdmission(tool: ToolPage): Promise<string> {
   tool.missing = ADMISSION
   const without = await run()
   tool.missing = undefined
-  const said = await page.call<string>("diagnostics")
+  const said = await saidByAll(page)
   const reason = `cannot load ${new URL(ADMISSION, page.tab.url).href}. The app has to serve it.`
   const again = await run()
   return differences([
