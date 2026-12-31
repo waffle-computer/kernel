@@ -54,26 +54,29 @@ export class Doomed {
 
 /** Takes over from the Worker `gone`, and its change back. Answers how many words that were. `before` runs before each store. */
 export type TakeOver = (taker: World, gone: number, before?: () => void) => number
-const paused = await WebAssembly.compile(await coreFile("checked/checks.wasm"))
-export const inRust: TakeOver = ({ kernel, at }, gone, before = nothing) => {
-  const tables = memories.get(kernel.memory)!
-  const { exports } = new WebAssembly.Instance(paused, {
-    kernel: { memory: tables.tables },
-    at: addressesOf(tables, at, kernel.worker),
-    host: {
-      now: () => clock.now,
-      woken: nothing,
-      ring: nothing,
-      notes: nothing,
-      spend: nothing,
-      closed: nothing,
-    },
-    sim: { ...transparent(tables.tables, before) },
-  })
-  const { take_over: take } = exports as unknown as {
-    take_over(worker: number, gone: number): number
+/** Only the build with steps has it, and not every run makes that build. So a script asks for it once it has a case to run. */
+export async function loadInRust(): Promise<TakeOver> {
+  const paused = await WebAssembly.compile(await coreFile("checked/checks.wasm"))
+  return ({ kernel, at }, gone, before = nothing) => {
+    const tables = memories.get(kernel.memory)!
+    const { exports } = new WebAssembly.Instance(paused, {
+      kernel: { memory: tables.tables },
+      at: addressesOf(tables, at, kernel.worker),
+      host: {
+        now: () => clock.now,
+        woken: nothing,
+        ring: nothing,
+        notes: nothing,
+        spend: nothing,
+        closed: nothing,
+      },
+      sim: { ...transparent(tables.tables, before) },
+    })
+    const { take_over: take } = exports as unknown as {
+      take_over(worker: number, gone: number): number
+    }
+    return take(kernel.worker, gone)
   }
-  return take(kernel.worker, gone)
 }
 /** The host can settle the shared undo log without constructing a comparison file store. */
 export const inTypeScript: TakeOver = ({ files, words, at }, gone, before = nothing) => {

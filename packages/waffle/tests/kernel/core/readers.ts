@@ -8,7 +8,7 @@
  * Each time the change is taken back in Rust, and once more by the host, which does that for a Worker whose own call was cut off.
  */
 import { casesFor } from "./chosen-cases.ts"
-import { Doomed, inRust, inTypeScript, type TakeOver } from "./lost.ts"
+import { Doomed, inTypeScript, loadInRust, type TakeOver } from "./lost.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
@@ -272,7 +272,7 @@ function isRight(what: string, change: Change, takeOver: TakeOver, name: string)
   return wrong.length === 0
 }
 const { runs: wanted } = casesFor(CHANGES, process.argv.slice(2))
-const verdicts = Object.entries({ Rust: inRust, TypeScript: inTypeScript }).flatMap(
+const verdicts = Object.entries({ Rust: await loadInRust(), TypeScript: inTypeScript }).flatMap(
   ([name, takeOver]) => wanted.map(([what, change]) => isRight(what, change, takeOver, name)),
 )
 process.exit(verdicts.every(Boolean) ? 0 : 1)
