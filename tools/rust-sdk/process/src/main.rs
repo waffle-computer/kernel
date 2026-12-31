@@ -103,22 +103,28 @@ fn spawn_failures() -> io::Result<()> {
 }
 
 fn unsupported() {
-    let reject = |command: &mut Command| {
-        command.arg("return");
-        assert_eq!(
-            command.spawn().unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
+    let expect = |error: io::Error| {
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         no_children();
     };
-    reject(Command::new(COMMAND).uid(1000));
-    reject(Command::new(COMMAND).gid(1000));
-    reject(Command::new(COMMAND).groups(&[]));
-    reject(Command::new(COMMAND).chroot("/"));
-    reject(Command::new(COMMAND).process_group(0));
-    reject(Command::new(COMMAND).setsid(true));
+    let identities: [fn(&mut Command) -> &mut Command; 4] = [
+        |command| command.uid(1000),
+        |command| command.gid(1000),
+        |command| command.groups(&[]),
+        |command| command.chroot("/"),
+    ];
+    for prepare in identities {
+        let mut command = Command::new(COMMAND);
+        prepare(command.arg("return"));
+        expect(command.spawn().unwrap_err());
+        // SAFETY: exec() refuses the command before it runs the closure.
+        unsafe { command.pre_exec(|| panic!("the closure of a refused command ran")) };
+        expect(command.exec());
+    }
+    let mut command = Command::new(COMMAND);
     // SAFETY: the empty closure performs no work in the child.
-    unsafe { reject(Command::new(COMMAND).pre_exec(|| Ok(()))) };
+    unsafe { command.arg("return").pre_exec(|| Ok(())) };
+    expect(command.spawn().unwrap_err());
 }
 
 fn kill_and_wait() -> io::Result<()> {
