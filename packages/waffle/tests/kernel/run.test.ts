@@ -22,6 +22,25 @@ const start = (...args: readonly string[]) =>
     stdout: "pipe",
     stderr: "inherit",
   })
+test.each([
+  ["programs", "browsers", "sockets/timeouts"],
+  ["core-scripts,contract,written,on-linux", "bun,linux", "no such case here"],
+])("an unknown case in %s stops before the build", async (suite, engines, word) => {
+  const json = join(root, "none.json")
+  const script = join(import.meta.dir, "run.ts")
+  const args = [process.execPath, script, suite, engines, "new", word, "--json", json]
+  // The script is a file. Any attempt to create the build folder under it would fail.
+  const child = Bun.spawnSync(args, {
+    env: { ...process.env, STORAGE_SCRATCH_ROOT: script },
+    timeout: HANG_MS,
+  })
+  expect(child.exitCode, child.stderr.toString()).toBe(1)
+  expect(child.stdout.toString().trim()).toBe("No case has such a name")
+  expect(await Bun.file(json).json()).toEqual([])
+  await rm(json)
+  await expectClean()
+})
+
 /** Starts cases of which the last never ends, and answers once that one hangs, and not the one of an earlier run. */
 async function hangingIn(cases: readonly string[], ...args: readonly string[]) {
   const before = await readdir(root)

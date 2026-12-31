@@ -4,6 +4,7 @@ import { basename, join } from "node:path"
 import { type Case, type ScriptCase, Shell } from "../../programs/case.ts"
 import { programsOf } from "../hosts/machine.ts"
 import { type Guest, isThreaded } from "./guests.ts"
+import { matchesCase } from "./names.ts"
 import { PROGRAM_CASES } from "./places.ts"
 
 export interface FoundCase {
@@ -60,9 +61,7 @@ export async function findCases(wanted: readonly string[]): Promise<FoundCase[]>
     if (names.has(name)) throw new Error(`two cases are called ${name}`)
     names.add(name)
   }
-  return found.filter(
-    ({ name }) => wanted.length === 0 || wanted.some((word) => name.includes(word)),
-  )
+  return found.filter(({ name }) => matchesCase(name, wanted))
 }
 async function casesOf(area: string): Promise<Case[]> {
   const written: Case[] = []

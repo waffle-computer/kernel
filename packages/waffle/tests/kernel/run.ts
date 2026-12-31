@@ -7,6 +7,7 @@ import {
   type Command,
   type Job,
   listSuites,
+  mayMatch,
   readCommand,
   USAGE,
   UsageError,
@@ -30,6 +31,7 @@ import { isLargePart, MANY_MEMORIES } from "./runner/suite.ts"
 import { SUITES } from "./runner/suites.ts"
 
 const EXIT = { Right: 0, Wrong: 1, Usage: 2 } as const
+const NO_CASE = "No case has such a name"
 const TIME_IS_OVER = "the time is over"
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const
 /** A case that ends its browser is skipped by the next one. So often at most. */
@@ -110,7 +112,7 @@ class Run {
       console.log(`These logs stay until the next run:\n  ${this.keptLogs.join("\n  ")}`)
     if (json) await Bun.write(json, `${JSON.stringify(this.results, null, 1)}\n`)
     if (this.reason) return EXIT.Wrong
-    if (this.results.length === 0) console.log("No case has such a name")
+    if (this.results.length === 0) console.log(NO_CASE)
     const isRight = this.results.length > 0 && !this.results.some(isSurprise)
     return isRight ? EXIT.Right : EXIT.Wrong
   }
@@ -173,6 +175,11 @@ class Run {
 
 async function main(argv: readonly string[]): Promise<number> {
   const command = readCommand(argv)
+  if (!(await mayMatch(command))) {
+    console.log(NO_CASE)
+    if (command.json) await Bun.write(command.json, "[]\n")
+    return EXIT.Wrong
+  }
   const folder = await makeRunFolder()
   const run = new Run(command, folder.path)
   for (const signal of SIGNALS) process.on(signal, () => run.stop(`got ${signal}`))

@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util"
 import { availableParallelism } from "node:os"
 import { divided } from "./divided.ts"
-import { Engine, isBrowser, Kernel, When } from "./names.ts"
+import { Engine, isBrowser, Kernel, matchesCase, When } from "./names.ts"
 import { partsFor } from "./suite.ts"
 import { loadOf, SECONDS_IN_CI } from "./suite-seconds.ts"
 import { listed, SUITES } from "./suites.ts"
@@ -96,6 +96,16 @@ export function readCommand(argv: readonly string[]): Command {
     knownLimitMs: knownLimitOf(values["known-seconds"]),
     json: values.json,
   }
+}
+/** Some suites discover cases only while running. Only refuse a filter when every suite can rule it out. */
+export async function mayMatch({ jobs, wanted }: Command): Promise<boolean> {
+  if (wanted.length === 0) return true
+  for (const suite of new Set(jobs.map((job) => job.suite))) {
+    const names = SUITES[suite]!.caseNames
+    if (!names) return true
+    for (const name of await names(wanted)) if (matchesCase(name, wanted)) return true
+  }
+  return false
 }
 /** The suites that one word stands for. */
 function groupOf(word: string): readonly string[] | undefined {
