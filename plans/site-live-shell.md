@@ -1,13 +1,13 @@
 # A live shell on the landing page
 
-Status: **Approved** (owner, 2026-11-16). Scheduled after the process-table landing page.
+Status: **Approved** (2026-11-16). It comes after the landing page with the process table.
 
 The landing page at `/` shows a scripted demo session: the terminal replays a fixed transcript
 and the process-table drawing follows the script (`site/src/scripts/home/session.ts`). The terminal bar
 says "demo session".
 
-The headline already says "A kernel is running in this tab." (owner's choice, 2026-11-16: keep
-that line now and make it true later). Until this plan lands, that headline is ahead of the page.
+The headline already says "A kernel is running in this tab." It stays, and this plan makes it
+true. Until this plan lands, that headline is ahead of the page.
 Closing that gap is the point of this plan.
 
 ## Finish line
