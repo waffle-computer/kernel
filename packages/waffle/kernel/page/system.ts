@@ -1316,6 +1316,7 @@ export class System {
     try {
       return await this.saveLast()
     } finally {
+      this.undertaker.stopWaiting()
       this.watchEnd.abort()
       const isFree = this.own?.end()
       this.pageLock.release()
@@ -1327,7 +1328,7 @@ export class System {
   /** Ends all that could still change something. Answers whether everything is saved after that. */
   private async saveLast(): Promise<boolean> {
     const { kernel, undertaker } = this
-    this.stopped = undertaker.isOver = true
+    this.stopped = undertaker.isEnding = true
     this.pending.stop()
     this.mapped?.stop()
     this.ended.abort()
@@ -1340,7 +1341,7 @@ export class System {
     try {
       isWhole = await dismissAll(kernel)
       // One that still starts may not have its Web Lock yet, and could begin after the page has found that lock free.
-      if (!isWhole) for (const number of this.remotes.keys()) kernel.allow(number, NO_BIRTH)
+      for (const number of this.remotes.keys()) kernel.allow(number, NO_BIRTH)
     } finally {
       // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
       this.endAtOnce(!isWhole)
@@ -1348,7 +1349,10 @@ export class System {
     // Files that are only in memory end here, so there was nothing to save.
     if (!this.options.volume) return true
     // Nor does this system save anything for a disk Worker that somebody else brought.
-    if (!isWhole && this.own) isWhole = await this.getLockBack()
+    if (this.own) {
+      this.inheritAll()
+      isWhole ||= await dismissLate(kernel, this.options.saveLimitMs ?? SAVE_LIMIT_MS)
+    }
     this.isCutShort = !isWhole
     const isSaved = isWhole && (await this.closeVolume())
     // The last save can be the first to find a broken table.
@@ -1356,16 +1360,16 @@ export class System {
     return isSaved
   }
   /**
-   * All Workers were told to end, and one of them has the lock. Any of them can still get it from another one, so each that is gone gives
-   * back what it had. One that `kill` ends is not in the list any more, and its burial does the same.
+   * All Workers were told to end. One of them can have the lock, or get it from another one, and each can hold a mapped file that isn't
+   * saved. So each that is gone gives back what it had, and only the last save waits for that. One that `kill` ends is not in the list
+   * any more, and does the same.
    */
-  private getLockBack(): Promise<boolean> {
-    const { kernel, undertaker, holders, watchEnd } = this
+  private inheritAll(): void {
+    const { undertaker, holders, watchEnd } = this
     for (const { number, lockName } of this.remotes.values()) {
       const gone = holders.whenGone(lockName, watchEnd.signal)
       undertaker.inherit({ number, gone }).catch(unlessTold)
     }
-    return dismissLate(kernel, this.options.saveLimitMs ?? SAVE_LIMIT_MS)
   }
   private endAtOnce(isCutShort: boolean): void {
     this.isCutShort = isCutShort

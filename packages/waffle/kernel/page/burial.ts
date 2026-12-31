@@ -3,6 +3,8 @@
  * alike: mark it, end its processes, stop it, wait for proof that it is gone, then use its number again.
  */
 import type { TableOwner } from "../core/host/table-owner.ts"
+import { unlessTold } from "../core/broken-tables.ts"
+import { PartRows } from "../tables/part-rows.ts"
 import { loseDisk } from "../../store/disk/answers.ts"
 import { pause } from "../../store/disk/web-locks.ts"
 
@@ -44,10 +46,17 @@ const LAST_LOOK_MS = 250
 const pauseAfter = (ms: number): number => Math.min(LAST_LOOK_MS, Math.max(FIRST_LOOK_MS, ms / 10))
 
 export class Undertaker {
-  /** The whole system was given up, so nobody uses these numbers again, and nobody here waits for the lock any more. */
-  isOver = false
+  /** The whole system was given up, so nobody uses these numbers again. What an ended Worker still has counts for the last save. */
+  isEnding = false
+  /** That is through as well. */
+  private isOver = false
   private readonly isPointless = (): boolean => this.isOver
   constructor(private readonly kernel: TableOwner) {}
+
+  /** Nobody here waits for the lock any more, whatever has become of the last save. */
+  stopWaiting(): void {
+    this.isOver = true
+  }
 
   /** End a Worker that may be alive and well. Nobody has to wait for the browser to stop it. */
   async condemn(target: Mortal): Promise<Burial> {
@@ -58,7 +67,7 @@ export class Undertaker {
     const overMs = await kernel.whenFree(
       () => (kernel.condemn(number), performance.now() - started),
       LOCK_LIMIT_MS,
-      () => seen.isGone || this.isOver,
+      () => seen.isGone || this.isEnding,
     )
     if (overMs === undefined) {
       // Perhaps this very Worker has the lock, and stands still or has just ended by itself. Then its end is the way to get it.
@@ -67,7 +76,11 @@ export class Undertaker {
     }
     target.worker.terminate()
     while (!seen.isGone) {
-      if (this.isOver) return unburied(overMs)
+      if (this.isEnding) {
+        // Whoever ends it needs no answer any more, and the last save may need what it holds.
+        this.inherit(target).catch(unlessTold)
+        return unburied(overMs)
+      }
       const { core } = kernel
       if (core) core.releaseFor(number)
       else kernel.mutex.releaseFor(number + 1)
@@ -83,12 +96,17 @@ export class Undertaker {
     return this.bury(number, started, undefined)
   }
   /**
-   * After a Worker that was ended without a mark, because the whole system is over. Its number isn't used again, so all that counts is the
-   * lock: the change that it was in the middle of is undone, and others get the lock.
+   * After a Worker that ends with the whole system. Its number isn't used again, so all that counts is what keeps the last save from its
+   * end. With the lock, the change that it was in the middle of is undone, and others get the lock. A mapped file whose buffer it was
+   * writing to is free again, with what is written by then. For one that is saved nobody waits, and the volume may be closed by now.
    */
   async inherit({ number, gone }: Pick<Mortal, "number" | "gone">): Promise<void> {
-    if (!(await this.sees(gone)) || !this.hasLock(number)) return
+    if (!(await this.sees(gone)) || !this.holdsUpSave(number)) return
     await this.kernel.recover(number, this.isPointless)
+  }
+  private holdsUpSave(number: number): boolean {
+    const { words, at } = this.kernel
+    return this.hasLock(number) || new PartRows(words.buffer, at).holdsUnsaved(number)
   }
   /** False when the wait fails and the system is over by then. Nobody here needs the answer any more, and `endMemory` goes on by itself. */
   private async sees(gone: Promise<void>): Promise<boolean> {
@@ -96,7 +114,7 @@ export class Undertaker {
       await gone
       return true
     } catch (error) {
-      if (this.isOver) return false
+      if (this.isEnding) return false
       throw error
     }
   }
@@ -104,7 +122,7 @@ export class Undertaker {
   private async bury(number: number, started: number, overMs: number | undefined): Promise<Burial> {
     const { kernel } = this
     const { heldLock, undone } = await kernel.recover(number, this.isPointless)
-    if (this.isOver) return unburied(overMs)
+    if (this.isEnding) return unburied(overMs)
     const over = overMs ?? performance.now() - started
     await kernel.revive(number, this.isPointless)
     return { held: heldLock, undone, overMs: over, goneMs: performance.now() - started }

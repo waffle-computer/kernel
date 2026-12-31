@@ -63,6 +63,13 @@ export class PartRows {
       .map(({ part }) => part)
   }
 
+  /** This Worker still has one of those for itself. */
+  holdsUnsaved(worker: number): boolean {
+    return this.unsaved().some(
+      (part) => Atomics.load(this.words, rowOf(part) + MemoryPart.Busy) === worker + 1,
+    )
+  }
+
   /** Another number whenever a part gets something new to save. */
   get brings(): number {
     return Array.from(this.all()).reduce(

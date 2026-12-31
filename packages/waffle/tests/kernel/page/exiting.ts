@@ -11,8 +11,12 @@ import { isLetGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { hasUnsaved } from "../../../store/disk/unsaved.ts"
 import { answered } from "../../../store/disk/web-locks.ts"
-import { formatFiles } from "../core.ts"
-import { SIZE } from "../shared-memory/delivery/fixture.ts"
+import { Open } from "../../../kernel/abi/wire.ts"
+import { Access } from "../../../kernel/tables/layout.ts"
+import { formatFiles, RustCore } from "../core.ts"
+import { PAGES } from "../core/mapping-fixture.ts"
+import { giveMemory } from "../given-memory.ts"
+import { beginPart, SIZE } from "../shared-memory/delivery/fixture.ts"
 import { besideOf } from "./systems.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 
@@ -178,6 +182,19 @@ export function change(system: System): void {
   // The played disk mounts files that need no save.
   Atomics.store(system.files.w, Head.DURABLE, Durable.DISK)
   besideOf(system).root.put("/changed", new Uint8Array(CHANGED_BYTES))
+}
+/** A program maps a page of a file, and each Worker of the system has the buffer for it. Answers the number of that part. */
+export async function mapFile(system: System): Promise<number> {
+  const { world, system: program } = besideOf(system.kernel)
+  const { core } = world.kernel
+  if (!(core instanceof RustCore)) throw new Error("only the core in Rust maps files")
+  const { slot } = program.task
+  core.setMemoryPages(giveMemory(world.kernel, slot, PAGES, PAGES), PAGES)
+  const access = Access.Read | Access.Write
+  const fd = program.open("/mapped", { how: Open.CREAT, access })
+  const { part } = beginPart(core, slot, fd)
+  if ((await system.buffers!.request(part)) !== 0) throw new Error("the buffer has not come")
+  return part
 }
 export const finishSave = ({ files }: System): void => setFileState(files.w, FileState.CLOSED)
 /** The disk takes all changes, and closes its file once the page has asked for that. False when the page never asks. */

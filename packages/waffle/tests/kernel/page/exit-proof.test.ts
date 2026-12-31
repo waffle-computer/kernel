@@ -18,17 +18,13 @@ import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { isLetGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import { hasUnsaved } from "../../../store/disk/unsaved.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { Access, G, HOME, LANES, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { G, HOME, LANES, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { FileState, Head } from "../../../kernel/tables/store.ts"
-import { Open } from "../../../kernel/abi/wire.ts"
-import { RustCore } from "../core.ts"
-import { PAGES } from "../core/mapping-fixture.ts"
 import { isInRust } from "../core/files.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
-import { giveMemory } from "../given-memory.ts"
 import { createHost, forkProcess } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
-import { beginPart, SIZE } from "../shared-memory/delivery/fixture.ts"
+import { SIZE } from "../shared-memory/delivery/fixture.ts"
 import { uncaughtIn } from "./broken-note.ts"
 import {
   AskedLocks,
@@ -37,6 +33,7 @@ import {
   finishSave,
   heardOn,
   LingeringWorker,
+  mapFile,
   NO_MEMORY,
   OnSetup,
   SavingDisk,
@@ -44,7 +41,7 @@ import {
   until,
 } from "./exiting.ts"
 import { PlayedWorker, playNoPrograms } from "./played.ts"
-import { besideOf, chosenCore, workerOf } from "./systems.ts"
+import { chosenCore, workerOf } from "./systems.ts"
 
 await chooseForFile(afterAll)
 
@@ -237,26 +234,13 @@ test("a browser that no longer says whether the Worker is gone has proven nothin
   expect(reserved()).toBe(before)
 })
 
-/** A program maps a page of a file, and each Worker of the system has the buffer for it. */
-async function mapFile(): Promise<void> {
-  const { world, system: program } = besideOf(system.kernel)
-  const { core } = world.kernel
-  if (!(core instanceof RustCore)) throw new Error("only the core in Rust maps files")
-  const { slot } = program.task
-  core.setMemoryPages(giveMemory(world.kernel, slot, PAGES, PAGES), PAGES)
-  const access = Access.Read | Access.Write
-  const fd = program.open("/mapped", { how: Open.CREAT, access })
-  const { part } = beginPart(core, slot, fd)
-  expect(await system.buffers!.request(part)).toBe(0)
-}
-
 inRust.each([{ how: "comes late" }, { how: "is refused", isRefused: true }])(
   "the buffer of a mapped file counts as long as the tables where the proof that a Worker has gone $how",
   async ({ isRefused = false }) => {
     await boot()
     const tables = reserved()
     expect(mapped()).toEqual([])
-    await mapFile()
+    await mapFile(system)
     expect(mapped()).toEqual([SIZE])
     expect(reserved()).toBe(tables + SIZE)
     const name = lockOf(SECOND)

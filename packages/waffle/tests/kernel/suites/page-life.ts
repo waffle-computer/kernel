@@ -53,6 +53,7 @@ interface InPage {
   readonly losing: LosingPage
   readonly clearedEnd: ClearedEnd
   readonly endBesideStuck: EndBesideStuck
+  readonly endBesideMapped: EndBesideStuck
   readonly diskChecks: DiskChecks
   kept?: string
 }
@@ -605,6 +606,14 @@ async function saveBesideStuck({ tab }: Bench): Promise<string | undefined> {
   return seen.isFound && seen.said === KEPT ? undefined : JSON.stringify(seen)
 }
 
+const endBesideMapped = (): ReturnType<EndBesideStuck> =>
+  (globalThis as unknown as InPage).endBesideMapped()
+/** That Worker has only the file. So everything else ends as usual, and the disk waits for this one. */
+async function saveBesideMapped({ tab }: Bench): Promise<string | undefined> {
+  const seen = await tab.evaluate(endBesideMapped, undefined)
+  return seen.isFound && seen.said === undefined ? undefined : JSON.stringify(seen)
+}
+
 const RELOAD = "Load the page again"
 /** EIO, as Linux counts. */
 const UNREADABLE = "start-failed 5"
@@ -829,6 +838,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: "a runtime that ends while a Worker computes for ever in the middle of a change saves what was written before",
       work: saveBesideStuck,
     },
+    {
+      name: "a runtime that ends while a Worker computes for ever with a mapped file for itself saves that file too",
+      work: saveBesideMapped,
+    },
   )
   .concat(STOPPED_CASES, KEPT_CASES)
 
@@ -871,7 +884,10 @@ const suite: Suite = {
   limitMs: 15 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
-  guests: () => [guestOf(join(import.meta.dir, "../page/api/catalog/counting-threads.c"))],
+  guests: () =>
+    ["../page/api/catalog/counting-threads.c", "../guests/memory/maps.c"].map((source) =>
+      guestOf(join(import.meta.dir, source)),
+    ),
   run: pageLife,
 }
 export default suite

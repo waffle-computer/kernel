@@ -180,8 +180,14 @@ saves. This wait ends after about five seconds, or sooner if `filesystem.shutdow
 shorter than four. Without the browser's word nothing is saved. Changes since the last completed
 save are lost then, and the page has to be reloaded before it opens the workspace again.
 
-`dispose()` rejects after such a stop even if everything was saved, because it could not end the
-programs in the usual way. So a rejection alone does not mean that changes are lost.
+A Worker can also stop while it writes to a file that it has mapped. The last save then waits
+only for the bytes of that file, until the browser confirms that this Worker is gone. This has to
+happen in the time that `filesystem.shutdownTimeoutMs` gives the save. If it doesn't, those bytes
+are lost and `dispose()` rejects with `OWNER_LOST`.
+
+`dispose()` rejects after a stop in the middle of a change even if everything was saved, because
+it could not end the programs in the usual way. So a rejection alone does not mean that changes
+are lost.
 
 ### Start another runtime on the same page
 
