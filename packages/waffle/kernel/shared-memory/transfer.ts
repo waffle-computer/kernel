@@ -1,7 +1,7 @@
 import { AREA } from "../core/area.ts"
 import { Answer } from "../core/shared-numbers.ts"
 import { dataBytes } from "./home.ts"
-import { Need, partNeeded } from "./needs.ts"
+import { Need, partNeeded } from "../core/mapped-needs.ts"
 import { StoreNotes } from "./exchange/contract.ts"
 import type { HeldPart } from "./exchange/exchange.ts"
 

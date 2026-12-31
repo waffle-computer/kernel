@@ -1,4 +1,4 @@
-import { AREA } from "../core/area.ts"
+import { AREA } from "./area.ts"
 
 /** The non-disk needs from core/src/needs.rs, in the first word of the need. */
 export enum Need {

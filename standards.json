@@ -320,7 +320,7 @@
           "tests/kernel/hosts/{bundled,core-page,new-page,without-bun}.ts",
           "tests/kernel/adapters/{nothing,scripts}.ts",
           "tests/kernel/page/api/windows/display-worker.ts",
-          "tests/kernel/shared-memory/delivery/browser/{page,run,worker}.ts",
+          "tests/kernel/shared-memory/delivery/browser/{measure,page,worker}.ts",
           // An app that a suite installs and builds outside of the repository.
           "tests/kernel/vite-app/{adapter,main,vite.config}.ts",
           "tests/kernel/older-app/{main,vite.config}.ts",

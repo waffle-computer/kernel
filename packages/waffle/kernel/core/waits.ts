@@ -13,7 +13,7 @@ import type { WorkerCalls } from "../worker/task/binding.ts"
 import { alarmOf } from "../tables/alarms.ts"
 import type { Task } from "../worker/task/task.ts"
 import type { FileParts, MappedImports } from "../shared-memory/entry/contract.ts"
-import { noPartNeeded } from "../shared-memory/needs.ts"
+import { noPartNeeded } from "./mapped-needs.ts"
 import { handles } from "../abi/handling.ts"
 
 /** Synchronous reentry into the bridge, from the promise that owns this transfer. */
