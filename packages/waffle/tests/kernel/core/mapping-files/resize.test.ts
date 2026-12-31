@@ -9,6 +9,7 @@ import { valueOf } from "../../../../kernel/core/reply.ts"
 import { Answer, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { Busy, Pages } from "../../../../kernel/shared-memory/calls.ts"
+import { handlesOf } from "../../audit/handles.ts"
 import { type RustCore } from "../../core.ts"
 import { P } from "../../../../kernel/tables/layout.ts"
 import { LockTaken } from "../../../../kernel/tables/lock.ts"
@@ -374,24 +375,35 @@ inRust(
   },
 )
 
+/** From when `isRefused` says so, nobody gets the second part. */
+function refuse({ core, parts }: Program, second: File, isRefused: () => boolean): void {
+  const { kernel } = core
+  const { mapping_busy } = kernel as unknown as Record<string, (...words: number[]) => number>
+  const refuses = (caller: number, part: number, action: number): number =>
+    part === second.part && action === Busy.Take && isRefused()
+      ? -EIO
+      : mapping_busy!(caller, part, action)
+  Object.assign(core, { kernel: { ...kernel, mapping_busy: refuses } })
+  parts.calls.call = ((name: string, ...words: number[]) =>
+    core.whole(() =>
+      (core.kernel as unknown as Record<string, (...words: number[]) => number>)[name]!(...words),
+    )) as typeof parts.calls.call
+}
+
 inRust("an open that can't get one of the parts gives up its steps and its descriptor", () => {
   const { file, second } = inTwoParts()
   const p = new Program(file)
   p.others.push(second)
   const { core, by } = p
   const { slot } = file.h.task
+  const { files } = file.h.world
+  const before = handlesOf(files).length
   const made = watch(core)
   const { kernel } = core
-  const { mapping_busy } = kernel as unknown as Record<string, (...words: number[]) => number>
-  const refuses = (caller: number, part: number, action: number): number =>
-    part === second.part && action === Busy.Take ? -EIO : mapping_busy!(caller, part, action)
-  Object.assign(core, { kernel: { ...kernel, mapping_busy: refuses } })
-  p.parts.calls.call = ((name: string, ...words: number[]) =>
-    core.whole(() =>
-      (core.kernel as unknown as Record<string, (...words: number[]) => number>)[name]!(...words),
-    )) as typeof p.parts.calls.call
+  refuse(p, second, () => true)
   expect(core.open(slot, PATH, EMPTIES, by)).toBe(-EIO)
   expect(made.at(-1)).toBe(Action.Abandon)
+  expect(handlesOf(files)).toHaveLength(before)
   Object.assign(core, { kernel })
   expect(core.open(slot, PATH, { ...EMPTIES, flags: 0 }, by)).toBe(file.fd + 1)
   file.free()
