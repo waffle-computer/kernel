@@ -172,7 +172,8 @@ for (const [why, stop] of Object.entries(stops)) {
 }
 
 inRust("the page cuts a very long mapped file with one call, over lengths in between", async () => {
-  const pages = 2 * STEP_PAGES + 88
+  // A mapping begins at a whole page of the program.
+  const pages = 2 * STEP_PAGES + PART / PAGE
   const h = new Hand(false).with(makeWorld(false, 2048)).as(0)
   const from = PART + pages * PAGE
   const two = new Two(inTwoParts(from + PART, from, h))

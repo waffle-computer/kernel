@@ -2,7 +2,7 @@
  * for its own one. Nothing of that file may change, and what was charged for the first one is given back. */
 import { DupFlag } from "../../../../kernel/abi/file-calls.ts"
 import { Open } from "../../../../kernel/abi/wire.ts"
-import { Errno } from "../../../../kernel/tables/layout.ts"
+import { Errno, THREAD_OVER } from "../../../../kernel/tables/layout.ts"
 import { InodeField, PAGE, STEP_PAGES } from "../../../../kernel/tables/store.ts"
 import type { Task } from "../../../../kernel/worker/task/task.ts"
 import { endProcess } from "../../processes.ts"

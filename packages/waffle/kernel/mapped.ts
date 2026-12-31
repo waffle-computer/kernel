@@ -1,7 +1,7 @@
 /** What a Worker gives to its programs for the files that they or others have mapped. */
 import type { Placement } from "./abi/placement.ts"
 import { EINTR, Signal } from "./abi/wire.ts"
-import { type Kernel, type RustCore } from "./core.ts"
+import type { RustCore } from "./core.ts"
 import { M, MEMORY_BASE } from "./tables/layout.ts"
 import { type Task } from "./worker/task/task.ts"
 import { workerBuffers } from "./shared-memory/delivery/worker.ts"
@@ -17,6 +17,7 @@ import { Ending, ThreadEnded } from "./shared-memory/turns/steps.ts"
 import { ThreadTurns, threadsIn } from "./shared-memory/turns/thread.ts"
 import { MappingCalls } from "./shared-memory/calls.ts"
 import { locked } from "./shared-memory/work/waiting.ts"
+import type { WaitingKernel } from "./shared-memory/work/contract.ts"
 import { mappingWork } from "./shared-memory/work/work.ts"
 import type { EntryHost, MappedPrograms } from "./shared-memory/entry/contract.ts"
 import { ProgramEntry } from "./shared-memory/entry/program-entry.ts"
@@ -35,7 +36,7 @@ export interface MappedWorker extends MappedThreads<Image> {
   readonly programs: MappedPrograms
 }
 interface Worker {
-  readonly kernel: Kernel
+  readonly kernel: EntryHost["kernel"] & WaitingKernel
   beforeMapping(p: Task): number
 }
 

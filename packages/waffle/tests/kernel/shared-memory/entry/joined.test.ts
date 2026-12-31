@@ -38,7 +38,7 @@ import { Lifetime } from "../../../../kernel/shared-memory/lifetime/lifetime.ts"
 import { Kernel, RustCore } from "../../core.ts"
 import { Errno, Job, LEAVING, M, MEMORY_BASE, P, PAGE_OWNER, signaled } from "../../../../kernel/tables/layout.ts"
 import { Disposition } from "../../../../kernel/tables/process.ts"
-import type { Task } from "../../../../kernel/worker/task/task.ts"
+import { makeTask, type Task } from "../../../../kernel/worker/task/task.ts"
 import { Core } from "../../core/builds.ts"
 import { mapAt, Operation, partAt, PROT } from "../../core/mapping-fixture.ts"
 import { diskCore } from "../../core/version.ts"
@@ -46,7 +46,9 @@ import { giveMemory } from "../../given-memory.ts"
 import { CREATE, Volume } from "../../core/disk-volume.ts"
 import { fillText, writeAt } from "../../core/programs.ts"
 import { endProcess, forkProcess, programTask } from "../../processes.ts"
+import { ProgramStarts } from "../../program-start.ts"
 import { chooseForFile } from "../../scene.ts"
+import { WorkerJobs } from "../../worker-jobs.ts"
 import { AT_CWD, idle, makeWorld, newProgramMemory, newWorkerWith, OTHER, type World } from "../../world.ts"
 import { build, call as calls, I64 } from "../../worker/module.ts"
 import { bind, copy, first, programAt } from "../fixture.ts"
@@ -212,12 +214,14 @@ class System {
     other.kernel.begin()
     rustOf(other.kernel).learnMemory(id)
     other.kernel.addModule(PROGRAM, Job.Thread)
-    const number = world.kernel.spawnThread(slot, 0, 0)
+    const number = new ProgramStarts(world.kernel).spawnThread(slot, 0, 0)
     expect(number).toBeGreaterThan(1)
-    const row = other.kernel.nextJob()
+    const jobs = new WorkerJobs(other.kernel)
+    const row = jobs.nextJob()
+    expect(row).toBeGreaterThanOrEqual(0)
     other.kernel.takeJob(row)
-    other.kernel.finishJob(row)
-    const task = new Task(row, pid, slot, number)
+    jobs.finishJob(row)
+    const task = makeTask(row, pid, slot, number)
     const worker = this.workers.get(other)!
     return this.begun(new Program(other, task, id, worker, hasNotes, memory, pages))
   }
@@ -358,7 +362,7 @@ class Program {
     await this.end()
     const slot = forkProcess(kernel, task.slot)
     expect(slot).toBeGreaterThan(0)
-    const child = new Task(slot, kernel.proc(slot, P.Pid))
+    const child = makeTask(slot, kernel.proc(slot, P.Pid))
     world.tasks.push(child)
     kernel.passMemory(task.slot, slot)
     this.lender = task

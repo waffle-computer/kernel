@@ -36,7 +36,7 @@ const TOUCHES = {
 } as const
 
 let system: System
-afterEach(() => system.page.end(true))
+afterEach(() => system.page.leave()(true))
 
 interface Scene {
   readonly a: Program

@@ -28,7 +28,7 @@ const second = { offset: PAGE, copy: OTHER_BASE, twin: OTHER_TWIN, capacity: PAG
 const touch = { length: 0, prot: 0, old: BASE, oldLength: PAGE }
 
 let system: System
-afterEach(() => system.page.end(true))
+afterEach(() => system.page.leave()(true))
 
 interface Scene {
   /** Its call sleeps. */

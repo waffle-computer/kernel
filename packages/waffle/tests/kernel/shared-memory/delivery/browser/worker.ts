@@ -4,6 +4,7 @@ import { Access, Open } from "../../../../../kernel/abi/wire.ts"
 import { Answer, OpenHow } from "../../../../../kernel/core/shared-numbers.ts"
 import { Busy, MappingCalls } from "../../../../../kernel/shared-memory/calls.ts"
 import { workerBuffers } from "../../../../../kernel/shared-memory/delivery/worker.ts"
+import { wakeDisk } from "../../../../../kernel/shared-memory/delivery/system.ts"
 import type { ToWorker } from "../../../../../kernel/worker/messages.ts"
 import { bind } from "../../../../../kernel/worker/join.ts"
 import { workerWith } from "../../../../../kernel/worker/receive.ts"
@@ -101,7 +102,8 @@ function save(): number {
   const { files } = running()
   const { w } = files
   const from = performance.now()
-  const ticket = files.askSync()
+  const ticket = Atomics.add(w, Head.SYNC_WANT, 1) + 1
+  wakeDisk(w)
   for (;;) {
     const done = Atomics.load(w, Head.SYNC_DONE)
     if (done - ticket >= 0) break

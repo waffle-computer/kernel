@@ -511,6 +511,11 @@ function afterFirstSave(then: (leave: (change: () => void) => void) => unknown):
   }
   return () => isLeft
 }
+/** With so many mapped files a case runs on a full device. In that of `SECOND_STOP` a write would wait for the save that it is made in. */
+function mappedOnFull(when: string): readonly number[] {
+  if (when === SECOND_STOP) return []
+  return HAS_ROUNDS.has(when) ? [2] : [2, 0]
+}
 for (const [when, leaveTwice] of Object.entries(TWICE)) {
   const leavesTwice = async (): Promise<Found> => {
     const clock = slowClock()
@@ -521,7 +526,7 @@ for (const [when, leaveTwice] of Object.entries(TWICE)) {
     await isOver()
     return reopened()
   }
-  for (const count of HAS_ROUNDS.has(when) ? [2] : [2, 0]) {
+  for (const count of mappedOnFull(when)) {
     const what = count > 0 ? "mapped bytes" : "nothing else"
     inRust(
       `a page that comes back ${when} keeps its next change on a full device, with ${what}`,

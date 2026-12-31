@@ -56,7 +56,7 @@ const TAKING: Readonly<Record<string, Taking>> = {
 }
 
 let system: System
-afterEach(() => system.page.end(true))
+afterEach(() => system.page.leave()(true))
 
 function begin(isOnOther = false): Threads {
   system = new System()

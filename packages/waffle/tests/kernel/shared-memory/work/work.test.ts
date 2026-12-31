@@ -44,7 +44,7 @@ const { now } = performance
 let system: System
 afterEach(() => {
   performance.now = now
-  system.page.end(true)
+  system.page.leave()(true)
 })
 
 /** Two pages without the last bytes, so that the end is inside the second one. */

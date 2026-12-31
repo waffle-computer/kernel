@@ -33,7 +33,7 @@ const SIZES: readonly (readonly number[])[] = [
 const sum = (sizes: readonly number[]): number => sizes.reduce((all, one) => all + one, 0)
 
 let system: System
-afterEach(() => system.page.end(true))
+afterEach(() => system.page.leave()(true))
 
 const partOf = (program: Program, map: number): number => program.field(map, MemoryMap.Part)
 const partsOf = (program: Program): number[] => program.maps.map((map) => partOf(program, map))
