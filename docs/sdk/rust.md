@@ -231,18 +231,20 @@ source notes list each change.
 | `errno` 0.2.8 or 0.3.14            | [libc's `__errno_location`](../bun-patches.md#errno-for-unix-wasm)          |
 | `rustix` 1.1.4                     | [its libc backend and Waffle's constants](../bun-patches.md#rustix-on-libc) |
 | `backtrace` 0.3.76                 | [its empty backend, without frames](../bun-patches.md#empty-backtraces)     |
-| `mio` 1.2.4                        | [`epoll` and an `eventfd` waker](../bun-patches.md#mio-on-epoll)            |
+| `mio` 1.2.6                        | [`epoll` and an `eventfd` waker](../bun-patches.md#mio-on-epoll)            |
+| `socket2` 0.6.7                    | [Waffle's socket calls and options](../bun-patches.md#socket2-on-waffle)    |
+| `tokio` 1.55.1                     | [its Unix implementation](../bun-patches.md#tokio-on-waffle)                |
 
 Set `sdk` to the `root` that `installRustSdk` returned, or to the absolute
 path of the kernel checkout. From the root of
 your Cargo workspace, stage the patches and update the affected entries in
-`Cargo.lock`. This example assumes the project uses all nine versions.
+`Cargo.lock`. This example assumes the project uses all eleven versions.
 Keep only the versions in your lockfile.
 
 ```sh
 cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
 cargo +nightly-2026-09-15 fetch --locked
-for dep in backtrace@0.3.76 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.4 rustix@1.1.4; do
+for dep in backtrace@0.3.76 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1; do
   cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
 done
 cargo +nightly-2026-09-15 build --locked --config "$cfg"
@@ -277,18 +279,34 @@ Error numbers differ from Linux too. Compare with names such as
 
 ### Use tokio
 
-`mio` 1.2.4 serves `tokio` 1.51 to 1.54. Later releases require a newer `mio`.
-On Wasm, `tokio` refuses its `rt-multi-thread`, `signal`, `process`, `fs` and
-`io-std` features unless you set `tokio_unstable`. The SDK owns `RUSTFLAGS`, so
-set the flag for that one package.
+`tokio` 1.55.1 works with its `net`, `process`, `signal`, `io-std`, `io-util`,
+`time`, `sync` and `macros` features on both targets, without `tokio_unstable`.
+These need threads, so build for `wasm32-unknown-waffle-threads`:
 
-```sh
-cargo waffle build --target wasm32-unknown-waffle-threads --config "$cfg" -Zprofile-rustflags \
-  --config 'profile.dev.package.tokio.rustflags=["--cfg","tokio_unstable"]'
-```
+- `rt-multi-thread`. The private target refuses it at compile time.
+- `fs`, `spawn_blocking` and connecting to a name such as `localhost:80`, because they use `tokio`'s blocking threads. On the private target they compile and then fail when called. Connect to a numeric address there.
 
-Use `profile.release` for a release build. The `net` feature doesn't compile
-yet because `tokio` leaves out `socket2` on Wasm.
+`#[tokio::main]` starts worker threads when `rt-multi-thread` is on. Use
+`#[tokio::main(flavor = "current_thread")]` on the private target.
+
+A project that holds `tokio` back with a requirement such as `~1.51` can't
+use the patch. Update it to 1.55.1 with the loop above.
+
+TCP listeners and clients, UDP between programs on [the same runtime's
+network](../network.md) and Unix stream sockets behave as on Linux. The
+kernel doesn't know these socket options, and setting them through `tokio` or
+`socket2` returns `ENOPROTOOPT`:
+
+- `SO_REUSEPORT`
+- the keepalive time, interval and retry count. Turning keepalive on and off works.
+- the time to live and the type of service
+- multicast groups and loops
+
+A server that treats these as optional keeps running. The constants for
+raw sockets, sequenced packets and out-of-band data don't exist on Waffle, so
+`socket2` leaves out `Type::RAW`, `Type::SEQPACKET`, `send_out_of_band` and
+`recv_out_of_band`. [The socket ABI](../host-abi.md#socket-options) lists every
+option the kernel has.
 
 ## Inspect dependencies and lint the guest
 
