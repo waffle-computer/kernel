@@ -8,7 +8,6 @@ import { MemoryMap } from "../../../../kernel/core/regions.ts"
 import { MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { settled } from "../../../../kernel/shared-memory/work/waiting.ts"
 import { Errno, M } from "../../../../kernel/tables/layout.ts"
-import { Disposition } from "../../../../kernel/tables/process.ts"
 import { Core } from "../../core/builds.ts"
 import { Operation, PAGE } from "../../core/mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"
@@ -195,7 +194,7 @@ for (const [name, waiting] of Object.entries(askFor)) {
     done.length = 0
     const { asked } = await asleep(a, () => waiting.ask(scene))
     othersGoOn(scene)
-    a.world.kernel.kill(a.seat.proc.pid, Signal.KILL)
+    a.world.signals.kill(a.seat.proc.pid, Signal.KILL)
     await expect(asked).rejects.toBe(LEAVE)
     wait.resolve(0)
     system.letGo()
@@ -209,19 +208,19 @@ for (const [name, waiting] of Object.entries(askFor)) {
 inRust("a handler waits until the mapping work is over", async () => {
   const scene = await begin()
   const { a, done, wait } = scene
-  const { calls, kernel } = a.world
+  const { calls } = a.world
   const { proc } = a.seat
   let handled = 0
   a.seat.dispatch = () => {
     handled++
-    kernel.claimSignal(proc.slot)
+    a.world.signals.claimSignal(proc.slot)
     return HANDLER_RAN
   }
-  kernel.dispose(proc.slot, Signal.INT, Disposition.Handle, false)
+  a.world.signals.handle(proc.slot, Signal.INT)
   done.length = 0
   const { asked } = await asleep(a, () => newMapping.ask(scene))
   const { sleeps } = a
-  kernel.kill(proc.pid, Signal.INT)
+  a.world.signals.kill(proc.pid, Signal.INT)
   await until(() => a.sleeps > sleeps)
   expect(calls.deliverable(proc)).toBe(true)
   othersGoOn(scene)

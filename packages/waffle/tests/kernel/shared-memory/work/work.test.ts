@@ -294,7 +294,7 @@ inRust("a program that ends in its wait leaves nothing for the next one on its s
   system.held = []
   const left = a.request({ ...fresh, fd: a.open(PATH) }).catch((error: unknown) => error)
   await until(() => a.sleeps > 0)
-  kernel.kill(old.pid, Signal.KILL)
+  a.world.signals.kill(old.pid, Signal.KILL)
   expect(await left).toBe(LEAVE)
   clearSeat(a.seat)
   endProcess(kernel, old.slot, signaled(Signal.KILL))

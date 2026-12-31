@@ -7,15 +7,7 @@ import {
 } from "node:assert"
 import { MemoryMap } from "../../../kernel/core/regions.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
-import {
-  Errno,
-  M,
-  P,
-  PAGE_OWNER,
-  ProcState,
-  THREAD_OVER,
-  HOME,
-} from "../../../kernel/tables/layout.ts"
+import { Errno, M, P, PAGE_OWNER, ProcState, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import {
   asleep,
   check,
@@ -37,9 +29,7 @@ import {
   PART,
   startSibling,
   Turn,
-  Side,
-} from "./mapping-table.ts"
-import { OTHER } from "../workers.ts"
+  Side, HOME, OTHER } from "./mapping-table.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 
 /** A lender, whose number is free. */

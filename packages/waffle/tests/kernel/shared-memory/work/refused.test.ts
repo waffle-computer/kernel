@@ -226,7 +226,7 @@ inRust("the wait of a program that has left does not end the next one's call", a
   const { sleeps } = a
   const left = a.request(TOUCHES.unmap).catch((error: unknown) => error)
   await until(() => a.sleeps > sleeps)
-  kernel.kill(proc.pid, Signal.KILL)
+  a.world.signals.kill(proc.pid, Signal.KILL)
   expect(await left).toBe(LEAVE)
   late.resolve(Errno.IO)
   await turn()

@@ -4,7 +4,7 @@ import { ENOTSUP } from "../../../kernel/abi/wire.ts"
 import { MAX_MEMORY_MAPS, MemoryMap as MapRow, MemoryPart } from "../../../kernel/core/regions.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
-import { Errno, M, P, PAGE_OWNER, HOME } from "../../../kernel/tables/layout.ts"
+import { Errno, M, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { buildOf, Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -31,9 +31,7 @@ import {
   rights,
   startSibling,
   State,
-  Turn,
-} from "./mapping-table.ts"
-import { OTHER } from "../workers.ts"
+  Turn, HOME, OTHER } from "./mapping-table.ts"
 import { FIRST, SECOND } from "./memory-groups/workers.ts"
 
 const core = coreNamed(process.env.LAB_CORE)

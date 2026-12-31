@@ -7,7 +7,7 @@ import {
   MemoryPart,
 } from "../../../kernel/core/regions.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { Errno, M, P, PAGE_OWNER, ProcState, HOME } from "../../../kernel/tables/layout.ts"
+import { Errno, M, P, PAGE_OWNER, ProcState } from "../../../kernel/tables/layout.ts"
 import {
   actor,
   BIG,
@@ -27,9 +27,7 @@ import {
   RECIPIENTS,
   rights,
   startSibling,
-  Turn,
-} from "./mapping-table.ts"
-import { OTHER } from "../workers.ts"
+  Turn, HOME, OTHER } from "./mapping-table.ts"
 import { memoryWord } from "./memory-groups/table.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 import { watch } from "./version.ts"

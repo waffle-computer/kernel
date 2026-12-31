@@ -27,7 +27,6 @@ import { mapsFiles } from "../../../../kernel/shared-memory/entry/selected.ts"
 import { makePlace, type Place } from "../../../../kernel/worker/program.ts"
 import { RustCore } from "../../core.ts"
 import { M, MEMORY_BASE, P } from "../../../../kernel/tables/layout.ts"
-import { Disposition } from "../../../../kernel/tables/process.ts"
 import { type Task } from "../../../../kernel/worker/task/task.ts"
 import { giveMemory } from "../../given-memory.ts"
 import { makeWorld } from "../../world.ts"
@@ -366,8 +365,8 @@ export class Rig {
     this.send(signal)
   }
   send(signal: number): void {
-    const { kernel } = this.world
-    kernel.dispose(this.task.slot, signal, Disposition.Handle, false)
-    kernel.kill(this.task.pid, signal)
+    const { signals } = this.world
+    signals.handle(this.task.slot, signal)
+    signals.kill(this.task.pid, signal)
   }
 }

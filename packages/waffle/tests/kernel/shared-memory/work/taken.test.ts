@@ -199,7 +199,7 @@ for (const [name, taking] of Object.entries(TAKING)) {
     const threads = begin(true)
     const { a } = threads
     const { program } = a
-    const { kernel } = system.other
+    const { kernel, signals } = system.other
     const { pid, slot } = program.seat.proc
     await mapped(threads, PATH)
     const oldFlags = (): number | undefined => {
@@ -208,13 +208,13 @@ for (const [name, taking] of Object.entries(TAKING)) {
     }
     program.before = function* () {
       yield* a.turns.before()
-      kernel.kill(pid, Signal.STOP)
+      signals.kill(pid, Signal.STOP)
     }
     const inSleep: (number | undefined)[] = []
     program.hooks.sleep = () => {
       if (!kernel.isStopped(slot)) return
       inSleep.push(oldFlags())
-      kernel.kill(pid, Signal.CONT)
+      signals.kill(pid, Signal.CONT)
     }
     store(threads, MARK)
     expect(await program.request(taking.request)).toBe(0)

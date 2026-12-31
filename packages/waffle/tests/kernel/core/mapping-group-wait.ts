@@ -9,7 +9,6 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import type { Imports } from "../../../kernel/core/core.ts"
 import { SpawnHow } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, P, PAGE_OWNER, Signal } from "../../../kernel/tables/layout.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { setProcessWord } from "../processes.ts"
 import { answering, newWorker } from "../world.ts"
@@ -114,9 +113,9 @@ class Member extends Guest {
   }
 
   handles(signal: number, restarts: boolean): () => number {
-    const { kernel, calls, seat } = this.world
+    const { calls, seat } = this.world
     let handled = 0
-    assert.equal(kernel.dispose(seat.proc.slot, signal, Disposition.Handle, false), 0)
+    this.world.signals.handle(seat.proc.slot, signal)
     seat.dispatch = () => {
       if (calls.claim(seat.proc, new SignalInfo()) !== signal) return 0
       handled++
@@ -126,7 +125,7 @@ class Member extends Guest {
   }
 
   signal(signal: number): void {
-    this.thePage.kernel.kill(this.world.seat.proc.pid, signal)
+    this.thePage.signals.kill(this.world.seat.proc.pid, signal)
   }
 
   told(...words: readonly number[]): void {

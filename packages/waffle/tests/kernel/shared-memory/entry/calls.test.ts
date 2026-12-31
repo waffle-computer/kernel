@@ -268,7 +268,7 @@ inRust(
     rig.hold = new Promise(() => {})
     rig.onSleep = () => {
       rig.hold = undefined
-      rig.world.kernel.kill(rig.task.pid, Signal.KILL)
+      rig.world.signals.kill(rig.task.pid, Signal.KILL)
     }
     await expect(rig.call("sched_yield")).rejects.toBe(LEAVE)
     expect(rig.take()).toEqual(["before", "sleep"])
@@ -734,7 +734,7 @@ inRust(
     const full = new RangeError("the stack is full")
     rig.onBlock = () => (rig.stuck = full)
     // It never gets to sleep.
-    rig.onSleep = () => void rig.world.kernel.kill(rig.task.pid, Signal.KILL)
+    rig.onSleep = () => void rig.world.signals.kill(rig.task.pid, Signal.KILL)
     await expect(rig.move("fd_read", from, MAPPED, 1)).rejects.toBe(full)
     expect(rig.task.over).toBeUndefined()
     expect(rig.thread!.isIn).toBe(true)
@@ -748,7 +748,7 @@ inRust(
 inRust("a thread that is ended in its sleep is out and stays out", async () => {
   const rig = await Rig.started()
   const { from } = await rig.pipe()
-  rig.onSleep = () => rig.world.kernel.kill(rig.task.pid, Signal.KILL)
+  rig.onSleep = () => rig.world.signals.kill(rig.task.pid, Signal.KILL)
   await expect(rig.move("fd_read", from, MAPPED, 1)).rejects.toBe(LEAVE)
   expect(rig.world.kernel.proc(rig.task.slot, P.Kill)).toBe(Signal.KILL)
   expect(rig.thread!.isIn).toBe(false)

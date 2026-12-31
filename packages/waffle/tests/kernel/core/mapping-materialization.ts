@@ -21,10 +21,9 @@ import { MappingCalls, Pages } from "../../../kernel/shared-memory/calls.ts"
 import { StoreNotes } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { PageTransfer } from "../../../kernel/shared-memory/pages/transfer.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { newStat, ROOT_INO } from "../../../kernel/tables/files.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
-import { type Question } from "../../../kernel/worker/task/questions.ts"
+import type { Question } from "../../../kernel/worker/task/questions.ts"
+import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { endProcess } from "../processes.ts"
 import { AT_CWD, newWorker, OTHER } from "../world.ts"
 import { coreFile, withTheRest } from "./files.ts"
@@ -45,6 +44,7 @@ import {
 } from "./mapping-fixture.ts"
 import { finish } from "./mapping-pages/file.ts"
 import { State } from "./mapping-table.ts"
+import { OwnPage } from "./own-page.ts"
 import { Asleep } from "./program.ts"
 import { secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
@@ -102,6 +102,7 @@ class LazyGuest extends Guest {
   waits = 0
   /** Another Worker, and the page. */
   readonly own = newWorker(this.world.kernel.memory, this.world.at, OTHER, this.world.tasks)
+  readonly page = new OwnPage(this.world)
   private readonly mapping = new MappingCalls(this.core)
   private readonly homes = new Map<number, SharedArrayBuffer>()
   override readonly call = this.besideHost()
@@ -205,14 +206,13 @@ class LazyGuest extends Guest {
   /** The page puts the contents of this question into their file. */
   bring(question: Question): void {
     const contents = PROMISED[numberOf(question)]!
-    assert.equal(this.own.files.fillContents(question.ino, question.source!, contents), 0)
+    assert.equal(this.fills(question.ino, question.source!, contents), 0)
     this.answer(question)
   }
 
   answer(question: Question, errno = 0): void {
-    assert.ok(this.own.files.questions.answer(question, -errno))
+    assert.ok(this.page.rust.questions.answer(question, -errno))
     this.unanswered.splice(this.unanswered.indexOf(question), 1)
-    this.own.kernel.wakeProcess(this.world.seat.proc.slot)
   }
 
   /** What stands for the contents that the program has asked for, one after the other. */
@@ -220,11 +220,19 @@ class LazyGuest extends Guest {
     return this.questions.map(numberOf)
   }
 
+  /** The page puts all of them there, whatever comes in between. */
+  fills(row: number, source: Int32Array, bytes: Uint8Array): number {
+    const { rust } = this.page
+    const part = { row, file: rust.rows.identityOf(row), program: NO_PROGRAM, first: 0 }
+    for (;;) {
+      const next = rust.sure(rust.fill(part, { source, bytes }))
+      if (next <= 0) return next
+      part.first = next
+    }
+  }
+
   isElsewhere(path: string): boolean {
-    const { files } = this.own
-    const stat = newStat()
-    assert.equal(files.stat(ROOT_INO, path, true, stat), 0)
-    return files.isElsewhere(stat.row)
+    return this.page.files.isElsewhere(this.world.rowOf(path))
   }
 
   /** How many parts of files there are. */
@@ -407,9 +415,9 @@ function failedPage(): void {
 function interruptedByHandler(): void {
   const [g, fd] = promised()
   const other = g.promise(SECOND)
-  const { kernel, calls } = g.own
+  const { calls } = g.own
   const { seat } = g.world
-  assert.equal(kernel.dispose(seat.proc.slot, USR1, Disposition.Handle, false), 0)
+  g.world.signals.handle(seat.proc.slot, USR1)
   let handled = 0
   seat.dispatch = () => {
     if (calls.claim(seat.proc, new SignalInfo()) !== USR1) return 0
@@ -421,7 +429,7 @@ function interruptedByHandler(): void {
     return RAN
   }
   g.act = (question) => {
-    if (g.waits === 1) return void kernel.kill(seat.proc.pid, USR1)
+    if (g.waits === 1) return void g.own.signals.kill(seat.proc.pid, USR1)
     g.bring(question)
   }
   assert.equal(g.request({ ...long, fd }), 0)
@@ -436,7 +444,7 @@ function endedMeanwhile(): void {
   const [g, fd] = promised()
   const { kernel, seat } = g.world
   // The other Worker signals the waiting process. Its own Worker ends it only after the guest unwinds.
-  g.act = () => assert.equal(g.own.kernel.kill(seat.proc.pid, Signal.KILL), 0)
+  g.act = () => void g.own.signals.kill(seat.proc.pid, Signal.KILL)
   assert.throws(
     () => g.request({ ...long, fd }),
     (error: unknown) => error === LEAVE,
@@ -482,12 +490,11 @@ function restoredMeanwhile(): void {
 /** Somebody else is faster with the same file. */
 function filledMeanwhile(): void {
   const [g, fd] = installed()
-  const { image, own } = g
-  const stat = newStat()
-  assert.equal(own.files.stat(ROOT_INO, SYSTEM, true, stat), 0)
+  const { image } = g
+  const row = g.world.rowOf(SYSTEM)
   image.meanwhile = () => {
     image.meanwhile = () =>
-      assert.equal(own.files.fillContents(stat.row, standsFor(0), PROGRAMS[0]), 0)
+      assert.equal(g.fills(row, standsFor(0), PROGRAMS[0]), 0)
   }
   assert.equal(g.request({ ...long, fd }), 0)
   g.holds(PROGRAMS[0], LONG_PAGES)

@@ -9,7 +9,7 @@ import {
 } from "../../../kernel/core/regions.ts"
 import { Answer, SpawnHow, Step } from "../../../kernel/core/shared-numbers.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
-import { M, P, HOME } from "../../../kernel/tables/layout.ts"
+import { M, P } from "../../../kernel/tables/layout.ts"
 import { buildOf, Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import {
@@ -27,9 +27,7 @@ import {
   PART,
   RECIPIENTS,
   rights,
-  State,
-} from "./mapping-table.ts"
-import { OTHER } from "../workers.ts"
+  State, HOME, OTHER } from "./mapping-table.ts"
 import { memoryWord } from "./memory-groups/table.ts"
 import { FIRST, halvesOf, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
 

@@ -111,7 +111,7 @@ inRust("a kill ends a wait for a file, and the next one in its place begins anew
   const { said, rig, file_wait } = handled(2)
   const { place, task, world } = rig
   rig.isPatient = true
-  rig.onSleep = () => world.kernel.kill(task.pid, Signal.KILL)
+  rig.onSleep = () => world.signals.kill(task.pid, Signal.KILL)
   await expect(rig.run("ii", file_wait, [0, PART])).rejects.toBe(LEAVE)
   expect(said.splice(0)).toEqual(["forget", `wait ${PART}`])
   expect(world.kernel.proc(task.slot, P.Kill)).toBe(Signal.KILL)

@@ -7,7 +7,7 @@ import {
 } from "node:assert"
 import { MemberField } from "../../../kernel/core/memory-groups.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
-import { M, P, PAGE_OWNER, Signal, HOME } from "../../../kernel/tables/layout.ts"
+import { M, P, PAGE_OWNER, Signal } from "../../../kernel/tables/layout.ts"
 import {
   asleep,
   check,
@@ -18,8 +18,7 @@ import {
   runnerOf,
   said,
 } from "./mapping-group-fixture.ts"
-import { busy, INITIAL, Turn, Side } from "./mapping-table.ts"
-import { OTHER } from "../workers.ts"
+import { busy, INITIAL, Turn, Side, HOME, OTHER } from "./mapping-table.ts"
 import { processWord } from "./memory-groups/table.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 

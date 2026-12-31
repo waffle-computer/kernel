@@ -6,10 +6,9 @@ import {
   strictEqual as equal,
 } from "node:assert"
 import { SpawnHow } from "../../../kernel/core/shared-numbers.ts"
-import { Errno, Job, P, Signal, THREAD_OVER, HOME } from "../../../kernel/tables/layout.ts"
+import { Errno, Job, P, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { actorOf, check, group, refuses, runnerOf, scene } from "./mapping-group-fixture.ts"
-import { INITIAL, startSibling, Turn, Side } from "./mapping-table.ts"
-import { OTHER } from "../workers.ts"
+import { INITIAL, startSibling, Turn, Side, HOME, OTHER } from "./mapping-table.ts"
 import { FIRST, NOW, SECOND, type Workers } from "./memory-groups/workers.ts"
 
 const PROGRAM = 1
