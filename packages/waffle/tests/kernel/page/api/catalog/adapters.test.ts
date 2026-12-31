@@ -233,12 +233,14 @@ test("when that Worker can't start, nobody waits for bytes that never come", asy
     given.push(signal)
     return given.length > 1 ? Promise.resolve(WASM) : new Promise(() => {})
   }
-  register(world, { source })
+  const release = register(world, { source })
   expect(await world.exit(TOOL)).toMatchObject({ kind: "start-failed" })
   expect(given.map(({ reason }) => reason)).toEqual([failure])
   world.lanes.failure = undefined
   expect(await world.print(TOOL)).toBe(TOOL)
   expect(given.map(({ aborted }) => aborted)).toEqual([true, false])
+  release()
+  await until(() => given[1]!.aborted)
 })
 test("a program without an adapter asks for no such Worker", async () => {
   const world = open("/bin/plain")

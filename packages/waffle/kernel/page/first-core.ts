@@ -9,7 +9,9 @@ import {
 } from "../../core/control/runtime-file-error.ts"
 import { fetchBytes, urlOf } from "./runtime-files.ts"
 
-/** Addresses whose file was of no use. The browser's own cache may still have it, so the next try asks the server. */
+/**
+ * Addresses that gave something of no use, or an error. The browser's own cache may keep either, so the next try asks the server.
+ */
 const useless = /* @__PURE__ */ new Set<string>()
 
 /** A module with nothing in it. */
@@ -39,7 +41,10 @@ async function compiled(address: string, bytes: BufferSource): Promise<WebAssemb
 export const fetchModule: GetModule = async (address, signal, onPiece) => {
   const { href } = urlOf(address)
   const cache = useless.has(href) ? "reload" : undefined
-  const bytes = await fetchBytes(address, signal, onPiece, cache)
+  const bytes = await fetchBytes(address, signal, onPiece, cache).catch((error: unknown) => {
+    if (error instanceof RuntimeFileError && error.reason === Failure.REFUSED) useless.add(href)
+    throw error
+  })
   useless.delete(href)
   const module = compiled(address, bytes as Uint8Array<ArrayBuffer>)
   // Whoever takes it hears of that. Maybe nobody does.

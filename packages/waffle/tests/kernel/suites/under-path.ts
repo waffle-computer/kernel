@@ -159,7 +159,9 @@ const FORBIDDEN = "the page's Content Security Policy forbids WebAssembly"
 /** What `docs/guides/bundlers.md` says that a policy needs, and the same without the word for WebAssembly. */
 const [STRICT, ENOUGH] = ["script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'"]
 const OTHER_VERSION = "the server has no script for it that this page can use"
-const lost = (): Response => new Response("", { status: NOT_FOUND })
+/** A browser may keep that too. */
+const lost = (): Response =>
+  new Response("", { status: NOT_FOUND, headers: { "cache-control": "max-age=3600" } })
 /** Many servers answer an unknown address with the app's page. */
 const appPage = (): Response => kept(HTML[Form.Module], "text/html")
 const inShell = (page: TestPage) => ask(page, "run", SHELL, "-c", "echo again")
@@ -182,19 +184,20 @@ async function afterWrongLanes(
   run: TestRun,
   asked: Asked,
   answer: NonNullable<Wrong["answer"]>,
+  why: RegExp,
 ): Promise<Output> {
   await addPrinter(page, run)
   asked.wrong = { file: LANE_MODULE, answer, says: OTHER_VERSION }
   const first = await ask(page, "run", PRINTER, "-e", "early")
-  const heard = await ask(page, "heard")
+  const [heard, causes] = [await ask(page, "heard"), await ask(page, "causes")]
   const between = await inShell(page)
   const early = unlike(
     [first.out, heard.length, asked.wrongTimes, between.out],
     ["", 1, 1, "again\n"],
   )
   if (early) return { out: "", err: early }
-  if (!heard[0]!.includes(saysOf(page, LANE_MODULE, OTHER_VERSION)))
-    return { out: "", err: `the app heard ${heard[0]}` }
+  if (!heard[0]!.includes(saysOf(page, LANE_MODULE, OTHER_VERSION)) || !why.test(causes[0]!))
+    return { out: "", err: `the app heard ${heard[0]}, because ${causes[0]}` }
   asked.wrong = undefined
   const both = await Promise.all(
     Array.from({ length: 2 }, () => ask(page, "run", PRINTER, "-e", "here")),
@@ -253,19 +256,29 @@ const CASES: readonly Case[] = [
     },
   },
   {
+    // Only its Worker finds that out: the kernel is of the right build, and wants other imports than the part for lanes.
+    name: "two programs with JavaScript of their own, after the server gave the kernel instead of its part for them",
+    loads: LANES,
+    out: "adapter: here\nadapter: here\n",
+    async work(page, run, asked) {
+      const kernel = Bun.file((await fileAt(MODULE, run))!)
+      return afterWrongLanes(page, run, asked, async () => kept(await kernel.bytes(), WASM_TYPE), /import/i)
+    },
+  },
+  {
     name: "two programs with JavaScript of their own, after the server gave a part for them of another build",
     loads: LANES,
     out: "adapter: here\nadapter: here\n",
-    work: (...given) =>
-      afterWrongLanes(...given, async () =>
-        kept(await kernelOfAnotherBuild(LANES_FILE), WASM_TYPE),
-      ),
+    async work(page, run, asked) {
+      const other = await kernelOfAnotherBuild(LANES_FILE)
+      return afterWrongLanes(page, run, asked, () => kept(other, WASM_TYPE), /another build/)
+    },
   },
   {
     name: "two programs with JavaScript of their own, after the server gave its page instead of the kernel's part for them",
     loads: LANES,
     out: "adapter: here\nadapter: here\n",
-    work: (...given) => afterWrongLanes(...given, appPage),
+    work: (page, run, asked) => afterWrongLanes(page, run, asked, appPage, /CompileError/),
   },
   {
     name: "files that are kept",

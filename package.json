@@ -27,7 +27,7 @@
     "test:sim:rust": "bun run sim:install && bun packages/waffle/tests/sim/rust/build.ts && BUN_JSC_useWasmFastMemory=0 bun test --parallel=4 ./packages/waffle/tests/sim/rust/*.sim.ts",
     "sim": "bun run sim:install && bun packages/waffle/tests/sim/main.ts",
     "sim:long": "bun run sim:install && bun packages/waffle/tests/sim/long.ts",
-    "sim:install": "bun install --cwd tools/waffle-sim --frozen-lockfile --ignore-scripts --silent",
+    "sim:install": "bun install --cwd tools/waffle-sim --frozen-lockfile --ignore-scripts --silent && bun packages/waffle/tests/kernel/runner/stand-in.ts",
     "check:tools": "bun run --cwd packages/waffle tsc -p ../../tools/tsconfig.kernel-tools.json",
     "test:browser": "bun run --cwd packages/waffle test:browser",
     "check:nodenext": "bun run --cwd packages/waffle check:nodenext",

@@ -286,8 +286,10 @@ The suite `costs` times the calls that programs make most and prints nanoseconds
 
 ```sh
 LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts costs chromium           # packaged build
-bun tests/kernel/core/two-builds.ts /tmp/before /tmp/after                  # two folders of `build-kernel.ts`
+bun tests/kernel/core/two-builds.ts /tmp/before@/tmp/main /tmp/after         # another checkout's build, and this one's
 ```
+
+A checkout takes only modules of its own build. So to compare two versions of the Rust code, keep each in a checkout. Run `bun run prepare` and then `bun scripts/build-kernel.ts FOLDER` in both, and name the other checkout after an `@`. Its `two-builds.ts`, `costs.ts`, `caller.ts` and `rounds.ts` have to be the same as here.
 
 A Wasm program makes the calls, as in a system. Don't time a call from JavaScript: turning its arguments into those of a program can take longer than the call. In a page the program is on a stack that the browser can put aside, and from there the way to JavaScript is longer, above all in Firefox.
 

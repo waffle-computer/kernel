@@ -14,15 +14,15 @@ Opening a page over `file://` fails because local file URLs carry no HTTP header
 
 ### Content Security Policy
 
-The page compiles the kernel, and its Workers compile programs. If your site sends a `Content-Security-Policy` with a `script-src` or a `default-src`, it has to allow WebAssembly:
+The page compiles the kernel, and its Workers compile programs. If your site sends a `Content-Security-Policy` with a `script-src` or a `default-src`, it has to allow WebAssembly. This is the narrowest way:
 
 ```http
 Content-Security-Policy: script-src 'self' 'wasm-unsafe-eval'
 ```
 
-`'wasm-unsafe-eval'` allows WebAssembly and no `eval` of JavaScript. Send it with the page and with the Worker scripts, because a Worker goes by the policy that comes with its own script. Only `runner.js` needs [another policy](program-adapters.md#send-this-header-with-the-runner).
+`'wasm-unsafe-eval'` allows WebAssembly and no `eval` of JavaScript. A policy that has `'unsafe-eval'` already allows both. Send it with the page and with the Worker scripts, because a Worker goes by the policy that comes with its own script. Only `runner.js` needs [another policy](program-adapters.md#send-this-header-with-the-runner).
 
-Without that word every start fails with a `RuntimeFileError` whose `reason` is `FORBIDDEN`. Loading the page again doesn't help.
+If the page itself may not compile WebAssembly, the start fails with a `RuntimeFileError` whose `reason` is `FORBIDDEN`. Loading the page again doesn't help. If only the policy of a Worker's script forbids it, the start fails with that Worker's own error, such as `Worker 0: Uncaught CompileError` and the browser's words.
 
 ### Checking browser support before booting
 
@@ -118,7 +118,7 @@ Serve the output with the [isolation headers](#production-isolation-headers). So
 
 ### When a file is missing
 
-If `kernel.wasm` is missing, or isn't of the same build as the page, the start fails with a `RuntimeFileError` that has the file's address in `url`. After you put the right file there, the page can start again without a reload: `await runtime.dispose()` on the runtime that failed, then call `createRuntime()`. A file of another build may be in the browser's cache, and the second start goes past that. A `kernel-lanes.wasm` that is missing or of another build shows only when a program with an adapter starts. That program can't run, [`onError`](../runtime-startup.md#a-file-for-programs-with-an-adapter) gets the same kind of error, and other programs go on. The next program with an adapter asks the server for the file again, in the same runtime.
+If `kernel.wasm` is missing, or isn't of the same build as the page, the start fails with a `RuntimeFileError` that has the file's address in `url`. After you put the right file there, the page can start again without a reload: `await runtime.dispose()` on the runtime that failed, then call `createRuntime()`. The browser's cache may have kept the wrong file or the server's error, and the second start goes past that. A service worker or a CDN can still answer with an old file. A `kernel-lanes.wasm` that is missing or of another build shows only when a program with an adapter starts. That program can't run, [`onError`](../runtime-startup.md#a-file-for-programs-with-an-adapter) gets the same kind of error, and other programs go on. The next program with an adapter asks the server for the file again, in the same runtime.
 
 If the program Worker's or the disk Worker's file is missing, the start fails: `filesystem.ready()` and every other call reject with `cannot load`, and the address. Many servers answer an unknown address with the app's page, and the browser refuses to run that as a Worker. The error is the same. [Troubleshooting](../troubleshooting.md#cannot-load-and-the-address-of-a-worker) says what to do. A missing `wafflify.wasm` shows only when [a program forks](../troubleshooting.md#cannot-fork-or-fork-fails-with-eio).
 

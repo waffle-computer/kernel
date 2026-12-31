@@ -103,35 +103,47 @@ export class Payload {
 
   private async run(): Promise<void> {
     const { signal } = this.closing
+    // Before the app hears anything, because it may end this program at once.
+    const attempt = this.beginAttempt()
     this.isLoaded = this.isRefused = false
     this.tell({ kind: ProgramLoadKind.PREPARING })
     try {
-      const [lanes, bytes] = await this.gather(signal)
+      signal.throwIfAborted()
+      const [lanes, bytes] = await this.gather(attempt.signal)
       signal.throwIfAborted()
       await this.put(bytes, lanes)
       signal.throwIfAborted()
       this.isLoaded = true
       this.tell({ kind: ProgramLoadKind.LOADED })
     } catch (error) {
+      attempt.fail(error)
       this.tell({ kind: ProgramLoadKind.ERROR, error })
       throw error
     } finally {
       this.bytes = undefined
     }
   }
-  /** Side by side. When one fails, nobody needs the other any more, and that may never come. */
-  private async gather(closing: AbortSignal): Promise<[Lanes | undefined, Uint8Array]> {
-    const over = new AbortController()
-    const stop = (): void => over.abort(closing.reason)
+  /**
+   * What the source of the program gets as its signal. It is aborted when this attempt fails, or when the program goes. After a load
+   * that went well only the second can happen, and the app may still listen for it. No `AbortSignal.any`: WebKit never frees a page
+   * that listens to one.
+   */
+  private beginAttempt(): { readonly signal: AbortSignal; readonly fail: (why: unknown) => void } {
+    const { signal: closing } = this.closing
+    const either = new AbortController()
+    const stop = (): void => either.abort(closing.reason)
     closing.addEventListener("abort", stop, { once: true })
-    try {
-      return await Promise.all([this.openLanes(over.signal), this.plan.load(over.signal)])
-    } catch (error) {
-      over.abort(error)
-      throw error
-    } finally {
-      closing.removeEventListener("abort", stop)
+    return {
+      signal: either.signal,
+      fail(why) {
+        closing.removeEventListener("abort", stop)
+        either.abort(why)
+      },
     }
+  }
+  /** Side by side. When one fails, this load doesn't wait for the other, which may never come. */
+  private gather(signal: AbortSignal): Promise<[Lanes | undefined, Uint8Array]> {
+    return Promise.all([this.openLanes(signal), this.plan.load(signal)])
   }
   /** Nothing for a program like any other. No file may have an adapter before there is a Worker that can start it. */
   private openLanes(signal: AbortSignal): Promise<Lanes | undefined> {

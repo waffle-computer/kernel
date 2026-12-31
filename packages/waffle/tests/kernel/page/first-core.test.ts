@@ -165,9 +165,9 @@ test.each([
   const failure = await bootFrom(await reply())
   expect(failure).toMatchObject({ name: "RuntimeFileError", url: ADDRESS, reason })
   expect(asked.map(({ address }) => address)).toEqual([ADDRESS])
-  // The one that is refused is in no cache.
+  // The browser may have kept what came, also a refusal.
   void fetchModule(ADDRESS)
-  expect(asked[1]!.cache).toBe(reason === Failure.OTHER_VERSION ? FROM_SERVER : undefined)
+  expect(asked[1]!.cache).toBe(FROM_SERVER)
   asked[1]!.answer.resolve(served())
   await settled()
 })
