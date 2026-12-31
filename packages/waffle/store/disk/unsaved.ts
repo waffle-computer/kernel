@@ -26,7 +26,7 @@ export interface StoreWords {
  *
  * A save takes everything out of the list, and what programs change meanwhile comes into it again. So "nothing" is only said of a list
  * that no save has touched during the look. A save says that it goes on before it touches the list, and counts itself before it says
- * that it is over. So one that ends in the middle of the look, begins there or does both is always seen.
+ * that it is over. So the look sees one that ends in the middle of it, begins there or does both.
  */
 export function hasUnsaved(store: StoreWords): boolean {
   const { w } = store
