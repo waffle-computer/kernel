@@ -193,9 +193,15 @@ pub fn end_charged(me: Locked, thread: &Process, inode: InodeId) {
 #[inline(always)]
 pub fn end_cut(me: Locked, thread: &Process) {
     if let Some(inode) = thread.cuts().get().inode() {
-        me.set(thread.cuts(), Kept::Nothing);
-        use_less(me, inode);
+        drop_cut(me, thread, inode);
     }
+}
+/// A function of its own, because many ways lead to that end, and hardly any call has kept a file like this.
+#[cold]
+#[inline(never)]
+fn drop_cut(me: Locked, thread: &Process, inode: InodeId) {
+    me.set(thread.cuts(), Kept::Nothing);
+    use_less(me, inode);
 }
 /// Once for the whole call.
 #[inline(always)]

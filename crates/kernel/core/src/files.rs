@@ -340,7 +340,7 @@ impl Opening {
             return Ok(Opened::At(fd));
         }
         make_way(*edit, me);
-        hold_always(*edit, me, to);
+        hold_always(*edit, me.thread, to);
         Ok(Opened::TooLong(fd))
     }
 }

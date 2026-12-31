@@ -12,6 +12,7 @@ use abi::{Answer, Refusal};
 use ground::ids::FileId;
 use ground::lock::{self, Locked};
 use ground::tables::files::{Descriptor, WaitSite};
+use ground::tables::processes::Process;
 use ground::tables::terminals::AtTerminal;
 
 /// Which try or step of a call this is, in the bits of `layout::step`.
@@ -111,15 +112,15 @@ pub fn keep(locked: Locked, me: Caller, file: FileId, step: Step) {
 #[inline(always)]
 pub fn hold(locked: Locked, me: Caller, file: FileId) {
     if me.has_threads() {
-        hold_always(locked, me, file);
+        hold_always(locked, me.thread, file);
     }
 }
 /// The same without other threads too. An `open` that may fail with its descriptor finds by this what it has put there, see
-/// `undone_opens`.
-#[inline(always)]
-pub fn hold_always(locked: Locked, me: Caller, file: FileId) {
-    if me.thread.uses().is(None) {
-        locked.set_hot(me.thread.uses(), Some(file));
+/// `undone_opens`. A function of its own, because every call that may wait or go on has it, and most are over in one step.
+#[inline(never)]
+pub fn hold_always(locked: Locked, thread: &Process, file: FileId) {
+    if thread.uses().is(None) {
+        locked.set_hot(thread.uses(), Some(file));
         locked.add_hot(file.row().refs(), 1);
     }
 }
