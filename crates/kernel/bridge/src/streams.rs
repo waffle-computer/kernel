@@ -709,8 +709,8 @@ fn write_long(
         }
         tries.goes_on(done);
     };
-    // Without an end but with a part, a handler has put something else at the descriptor that is no file. The rest has nowhere to go
-    // then, and the call ends with the part.
+    // It is the same file for all steps: the first one keeps it when there are other threads, and handlers run when the call is over.
+    // So without an end nothing is written, because there was no file.
     let moved = Moved {
         bytes: done,
         end,

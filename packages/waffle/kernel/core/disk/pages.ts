@@ -28,7 +28,7 @@ export class PagesInRust implements PageCache {
   private readonly entries = new Int32Array(PAGE_WORDS)
   constructor(
     private readonly core: DiskCore,
-    private readonly given: Omit<Given, "lock" | "places" | "isTreeCurrent">,
+    private readonly given: Omit<Given, "places" | "isTreeCurrent">,
     private readonly memory: MemoryInRust,
   ) {
     const { w, at } = given
