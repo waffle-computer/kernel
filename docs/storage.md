@@ -844,7 +844,9 @@ Close the site's tabs, back up the named files outside the site, then move the u
 OPFS root before reopening the workspace.
 
 Chromium has another fault that 161 still shows. When the site is cleared while a sync handle is open, the
-call that closes that handle may never return, and its Worker hears nothing any more. `eraseCorrupt` looks at
+call that closes that handle may never return, and its Worker hears nothing any more. That Worker can keep its
+Web Locks even after its page was closed or reloaded. The next page takes the workspace's lock from it after about two
+seconds, once the site has no file of that workspace, the old page is gone and the Worker's own file is gone too. `eraseCorrupt` looks at
 `waffle-site-sign` before it closes the file, which leaves only a clear between the two. A Worker that gives its file
 up, because its page is hidden or left, closes it right after the last save and doesn't look. WebKit stops the
 Workers of a page that is left within milliseconds and can keep that page for half an hour. If the file is

@@ -457,7 +457,11 @@ The guide covers seals, growth and reading damaged rectangles from the host.
 Only one runtime at a time may own a persistent workspace. The kernel worker takes an exclusive
 Web Lock on the workspace before mounting it. With `onBusy: "error"`, a held lock fails startup
 with `VfsError` code `WORKSPACE_BUSY`. With `onBusy: "wait"`, startup waits until the owner
-releases it.
+releases it. After a clear of the site's data a browser can leave the Worker of a closed or reloaded page holding
+the lock for good. The next startup then takes the lock over after about two seconds. It does so only when that page
+is gone and the Worker's file is too, so a Worker that may still be saving keeps its workspace. With `onBusy: "error"`,
+startup waits up to two seconds more in this case. If the browser is slow to answer, it can still fail with
+`WORKSPACE_BUSY`, and works when it is tried again.
 
 A mount checks the two-slot OPFS workspace catalog before it asks for the lock, and checks it again once it holds the lock. A workspace ID the
 catalog never issued, or one whose removal has already been recorded, fails with `ENOENT` straight
