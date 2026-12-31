@@ -7,15 +7,16 @@ import type { Runtime } from "../../../runtime.ts"
 import { heldLocks, sh } from "../../kernel/page/api/life/in-page.ts"
 import { inVolume, until } from "../../kernel/page/api/life/tools.ts"
 import { forget, goElsewhere, note, noteStop, whenBack } from "./kept-notes.ts"
-import { GIVEN_UP, Starting, type StartPlan } from "./kept-plan.ts"
+import { Starting, type StartPlan } from "./kept-plan.ts"
 
 const SCRIPTS: Readonly<Record<Starting, string>> = {
   [Starting.Program]: "/worker.js",
   [Starting.Disk]: "/disk-worker.js",
 }
 const STANDS = "stands before its first lock"
-/** Takes more than one Worker. */
-const WRITES = "sleep 0.1 | cat; echo first >/work/first; sync"
+const WRITES = "echo first >/work/first; sync"
+/** Has more Workers than a page keeps ready, and never ends. */
+const BUSY = "sleep 1000 | cat | cat | cat"
 
 const scriptURL = (script: string): string =>
   URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
@@ -51,57 +52,61 @@ function standingWorker(script: string, stopped: Int32Array, tell: () => void): 
   return worker
 }
 
-async function open({ volume, starting, where }: StartPlan): Promise<void> {
+interface Started {
+  readonly runtime: Runtime
+  /** Has no Worker yet, or no file. */
+  readonly program: Promise<string>
+}
+let started: Started | undefined
+/** Until one of the Workers stands. It goes on when the browser begins to stop this page. */
+async function start({ volume, starting }: StartPlan): Promise<Started> {
   const stopped = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   const stands = Promise.withResolvers<void>()
   let made = 0
   const source = (): Worker => {
-    // Without the first Worker for programs a runtime isn't ready, and the page would be left before it has its volume.
+    // Without the first Worker for programs a runtime isn't ready, and a page that is left before that gives the start up.
     const isFirst = starting === Starting.Program && made++ === 0
     if (isFirst) return new Worker(SCRIPTS[starting], { type: "module" })
     return standingWorker(SCRIPTS[starting], stopped, stands.resolve)
   }
   const runtime = createRuntime(inVolume(volume, { workers: { [starting]: source } }))
-  if (starting === Starting.Program) await runtime.filesystem.ready()
-  const program = sh(runtime, WRITES)
-  // It can fail before anybody goes back.
-  program.catch(() => undefined)
+  if (starting === Starting.Program) {
+    await runtime.filesystem.ready()
+    void sh(runtime, BUSY).catch(() => undefined)
+  }
   await stands.promise
   noteStop(() => {
     Atomics.store(stopped, 0, 1)
     Atomics.notify(stopped, 0)
     return "while a Worker starts"
   })
-  whenBack(starting === Starting.Program ? () => save(runtime, program) : () => startAgain(volume))
-  goElsewhere(where)
-
-  /** A page that is left before it has its volume gives that start up, also when it comes back. It can make the next one. */
-  async function startAgain(volume: string): Promise<void> {
-    note(
-      await program.then(
-        () => "the start went on",
-        () => GIVEN_UP,
-      ),
-    )
-    await runtime.dispose()
-    const next = createRuntime(inVolume(volume))
-    await save(next, sh(next, WRITES))
-  }
+  return { runtime, program: sh(runtime, WRITES) }
 }
-async function save(runtime: Runtime, program: Promise<string>): Promise<void> {
+async function saved({ runtime, program }: Started): Promise<string> {
   const said = await program
-  if (said !== "") note(`the program says ${said}`)
   await runtime.filesystem.sync()
-  note("saved")
-  note("over")
+  return said || "saved"
+}
+async function leave(plan: StartPlan): Promise<void> {
+  const left = await start(plan)
+  // Nobody hears of it unless somebody goes back.
+  left.program.catch(() => undefined)
+  whenBack(async () => note(await saved(left)))
+  goElsewhere(plan.where)
 }
 
 const keptStart = {
   /** Answers at once. The page is left before anybody could hear more of it. */
   begin(plan: StartPlan): void {
     forget()
-    void open(plan).catch((error: unknown) => note(String(error)))
+    void leave(plan).catch((error: unknown) => note(String(error)))
   },
+  /** The page isn't left, and answers what became of it. */
+  async stand(plan: StartPlan): Promise<void> {
+    forget()
+    started = await start(plan)
+  },
+  whenSaved: (): Promise<string> => saved(started!),
   /** In another page. Chromium ends every page that it keeps when somebody asks who has which lock. Nothing, or what is wrong. */
   async drop(): Promise<string | undefined> {
     if ((await heldLocks()).length === 0) return "the page that was left had no lock"

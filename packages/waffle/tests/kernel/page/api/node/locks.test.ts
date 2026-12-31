@@ -2,7 +2,13 @@
 import { expect, test } from "bun:test"
 import { type Ask, LockTable, locksFrom } from "../../../../../kernel/node/locks.ts"
 import { type FromThread, Proxy, type ToThread } from "../../../../../kernel/node/messages.ts"
-import { holdLock, isTaken, KeptLock, whenReleased } from "../../../../../store/disk/web-locks.ts"
+import {
+  holdLock,
+  isTaken,
+  KeptLock,
+  watchLock,
+  whenReleased,
+} from "../../../../../store/disk/web-locks.ts"
 
 const NAME = "one"
 /** Longer than any answer takes here. */
@@ -46,6 +52,15 @@ test("who only looks gets an answer at once, and leaves nothing behind", async (
   await (
     await holdLock(all, NAME)
   )()
+})
+test("one question tells whether somebody has a lock, and when nobody has it any more", async () => {
+  const all = locks()
+  expect(await watchLock(all, NAME)).toBeUndefined()
+  const giveBack = await holdLock(all, NAME)
+  const taken = await watchLock(all, NAME)
+  await giveBack()
+  await taken!.released
+  expect(await isTaken(all, NAME)).toBe(false)
 })
 test("who gives up waiting is told so, and the next one gets the lock", async () => {
   const all = locks()

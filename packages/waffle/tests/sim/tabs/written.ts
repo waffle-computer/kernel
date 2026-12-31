@@ -48,7 +48,7 @@ export const written: Readonly<Record<string, Written>> = {
   "begins-to-watch-without-a-look": { times: { work: 120 }, waits: { 0: [10, 50] } },
   "goes-by-an-old-look": {
     times: { delay: 15, stop: 2000 },
-    waits: { 0: 115, 1: [1010, 1065] },
+    waits: { 0: 160, 1: [1010, 1065] },
   },
   "hidden-tab-goes-on-opening-its-file": { times: { stop: 2000 }, waits: { 4: [290, 330] } },
   "keeps-the-lock-that-it-took": { times: { delay: 2, stop: 2000 }, waits: { 1: [990, 1030] } },
@@ -58,7 +58,7 @@ export const written: Readonly<Record<string, Written>> = {
   },
   "leaves-the-volume-with-a-stopped-page": {
     times: { delay: 15, stop: 2000 },
-    waits: { 0: 115, 1: [925, 980] },
+    waits: { 0: 160, 1: [925, 980] },
   },
   "looks-at-the-volume-by-asking-for-it": {
     times: { delay: 15 },
