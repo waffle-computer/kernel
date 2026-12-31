@@ -82,7 +82,7 @@ async function serve(
     await showLife(lifeLock(life), post)
     if (!pending) return
     if (look) void tellSign(look)
-    // Before that it may not even open the volume: with other locks it would keep nobody else out. And a page that has given this Worker
+    // Until then it may not even open the volume: with other locks it would keep nobody else out. And a page that has given this Worker
     // up may have another one with the same place in the tables.
     if (!(await isSeen(post)) || !pending) return
     const opened = volume && (await openOwn(look)(volume.name, volume.patience, tellStage))
