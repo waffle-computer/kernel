@@ -17,8 +17,8 @@ import {
 import { bytes } from "../../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../../memory/reservations.ts"
 import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../abi/wire.ts"
-import { C } from "../../../tables/commands.ts"
-import { COMMAND_BASE, COMMAND_WORDS, P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
+import { beganAt } from "../../../tables/commands.ts"
+import { P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
 import {
   type Answer,
   Ask,
@@ -50,11 +50,10 @@ interface Held {
 }
 interface Row extends Image {
   readonly slot: number
+  readonly began: number
 }
 /** A process that has opened a connection, until it ends or goes on with another program. */
 interface User extends Row {
-  /** When it began. A later process can have the same number, row and count of programs, but not this. */
-  readonly began: number
   readonly links: Map<number, Held>
   /** The number of the one that the program has, or `NO_CONNECTION`. It has one at a time. */
   current: number
@@ -124,17 +123,18 @@ export class GraphicsDesk implements Desk {
    * Whether the process still runs this program. The tables say so, because the browser doesn't promise the order in which messages
    * of several Workers come: a question may come after the end of the program that asks, and nobody would ever close the connection.
    */
-  private runs({ slot, pid, image }: Row): boolean {
+  private runs({ slot, pid, image, began }: Row): boolean {
     const { words } = this.machine.kernel
     const read = (field: P): number => Atomics.load(words, PROC_BASE + slot * P.WORDS + field)
     const state = read(P.State)
     if (state === ProcState.Free || state === ProcState.Zombie) return false
-    return read(P.Pid) === pid && read(P.Executed) === image
+    if (read(P.Pid) !== pid || read(P.Executed) !== image) return false
+    return beganAt(words, slot) === began
   }
   /** Without what the last program of the same process had, or an ended process with this number. */
-  private userOf({ pid, image, slot }: Row): User {
-    this.look(pid)
-    return this.images.get(pid) ?? this.meet(pid, image, slot)
+  private userOf(row: Row): User {
+    this.look(row.pid)
+    return this.images.get(row.pid) ?? this.meet(row)
   }
   private find({ pid, image: program, id, worker }: FindQuestion): Answer {
     this.look(pid)
@@ -146,9 +146,9 @@ export class GraphicsDesk implements Desk {
     return held.link
   }
   /** `worker` has dropped it already. */
-  private close({ pid, image: program, id, worker }: CloseNews): void {
+  private close({ pid, image: program, began, id, worker }: CloseNews): void {
     const image = this.images.get(pid)
-    if (image?.image !== program || image.current !== id) return
+    if (image?.image !== program || image.began !== began || image.current !== id) return
     image.links.get(id)?.workers.delete(worker)
     image.grant?.close(id)
     this.leave(image)
@@ -178,12 +178,12 @@ export class GraphicsDesk implements Desk {
   }
 
   /** The tables are watched too: nobody tells of a program that has made room for another one, and no Worker that has crashed does. */
-  private meet(pid: number, program: number, slot: number): User {
+  private meet({ pid, image: program, slot, began }: Row): User {
     const image: User = {
       pid,
       image: program,
       slot,
-      began: this.beganOf(slot),
+      began,
       links: new Map(),
       current: NO_CONNECTION,
       lastId: NO_CONNECTION,
@@ -197,13 +197,7 @@ export class GraphicsDesk implements Desk {
   }
   private look(pid: number): void {
     const image = this.images.get(pid)
-    if (!image) return
-    if (!this.runs(image) || this.beganOf(image.slot) !== image.began) this.forget(pid)
-  }
-  private beganOf(slot: number): number {
-    const { buffer, byteOffset, BYTES_PER_ELEMENT } = this.machine.kernel.words
-    const at = COMMAND_BASE + slot * COMMAND_WORDS + C.Started
-    return new Float64Array(buffer, byteOffset + at * BYTES_PER_ELEMENT, 1)[0]!
+    if (image && !this.runs(image)) this.forget(pid)
   }
 
   private grantFor(image: User, session: GraphicsSession): GraphicsGrant {

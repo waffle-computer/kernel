@@ -14,6 +14,12 @@ export enum C {
 /** The words that say when a process began: the only ones that differ when the same calls are made again. */
 export const STARTED_FIELDS: readonly number[] = [C.Started, C.Started + 1]
 
+/** When a process began. A later one can have the same number and row, but not this. */
+export function beganAt({ buffer, byteOffset }: Int32Array, slot: number): number {
+  const at = COMMAND_BASE + slot * COMMAND_WORDS + C.Started
+  return new Float64Array(buffer, byteOffset + at * Int32Array.BYTES_PER_ELEMENT, 1)[0]!
+}
+
 export const NAME_BYTES = 15
 
 const TRIES = 100

@@ -27,8 +27,12 @@ export interface Image {
   readonly pid: number
   readonly image: number
 }
+/** When the process began. The page can read a message of a killed one when another has its number already. */
+interface Began {
+  readonly began: number
+}
 /** `slot` is the row of the process, and `app` the number of the program that the page has started it with. */
-export interface OpenQuestion extends Image {
+export interface OpenQuestion extends Image, Began {
   readonly kind: Ask.Open
   readonly slot: number
   readonly app: number
@@ -40,7 +44,7 @@ export interface FindQuestion extends Image {
   readonly worker: number
 }
 export type Question = OpenQuestion | FindQuestion
-export interface CloseNews extends Image {
+export interface CloseNews extends Image, Began {
   readonly kind: Tell.Close
   readonly id: number
   readonly worker: number

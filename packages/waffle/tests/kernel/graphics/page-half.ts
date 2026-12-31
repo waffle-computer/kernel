@@ -24,6 +24,7 @@ import {
   mockDomEnvironment,
 } from "../../fixtures/display/mock-display.ts"
 import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import { beganAt } from "../../../kernel/tables/commands.ts"
 import { P, ProcState } from "../../../kernel/tables/layout.ts"
 import { makeWorld, newWorker, type OTHER, WORKER, type World } from "../world.ts"
 
@@ -103,10 +104,12 @@ export function pageWith(
     return row
   }
   const imageOf = (pid: number) => ({ pid, image: kernel.proc(rowOf(pid), P.Executed) })
+  const beganOf = (pid: number): number => beganAt(kernel.words, rowOf(pid))
   const question = (pid: number, app = APP): OpenQuestion => ({
     kind: Ask.Open,
     ...imageOf(pid),
     slot: rowOf(pid),
+    began: beganOf(pid),
     app,
     worker: WORKER,
   })
@@ -114,7 +117,7 @@ export function pageWith(
   const find = (pid: number, id: number, by = WORKER): Answer =>
     desk.answer({ kind: Ask.Find, ...imageOf(pid), id, worker: by })
   const close = (pid: number, id: number, by = WORKER): void =>
-    desk.hear({ kind: Tell.Close, ...imageOf(pid), id, worker: by })
+    desk.hear({ kind: Tell.Close, ...imageOf(pid), began: beganOf(pid), id, worker: by })
   const end = (pid: number): void => {
     setProcessWord(kernel, rowOf(pid), P.State, ProcState.Free)
     desk.hear({ kind: Tell.Ended, pid })
@@ -140,6 +143,7 @@ export function pageWith(
   return {
     kernel,
     imageOf,
+    beganOf,
     execute,
     look,
     hold,
