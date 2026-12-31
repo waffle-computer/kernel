@@ -587,6 +587,9 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
 const NOT_REACHED: Readonly<Record<string, string>> = {}
+/** The compiler gives line 0 to code that it has joined from several places, and no line of the source can be looked for then. */
+const HAS_NO_LINE = /:0$/
+
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()
@@ -596,7 +599,9 @@ async function missedLines(directory: string): Promise<ReadonlyMap<string, reado
   )
   const reached = new Set((await Promise.all(read)).flat())
   const cameTo = new Set(sites.filter((_, index) => reached.has(index)).map(({ line }) => line))
-  const missed = sites.filter((site) => isStore(site) && !cameTo.has(site.line))
+  const missed = sites.filter(
+    (site) => isStore(site) && !cameTo.has(site.line) && !HAS_NO_LINE.test(site.line),
+  )
   const byFunction = Map.groupBy(missed, ownerOf)
   return new Map(
     Array.from(byFunction, ([name, all]) => [

@@ -372,6 +372,17 @@ export function clearFirstTurns(words: Int32Array): void {
   for (let row = MEMORY_BASE; row < MEMORY_BASE + MAX_MEMORIES * M.WORDS; row += M.WORDS)
     if (words[row + M.Turn] === FIRST_TURN) words[row + M.Turn] = 0
 }
+/**
+ * After a stop, only Rust notes in the row of a memory that this Worker may still have written into it, until the Worker is buried.
+ * TypeScript notes that of a Worker that was told to stop, and never says that a copy is half done.
+ */
+export function clearStopped(words: Int32Array, worker: number): void {
+  const word = M.Lost + (worker >>> 5)
+  for (let row = MEMORY_BASE; row < MEMORY_BASE + MAX_MEMORIES * M.WORDS; row += M.WORDS) {
+    words[row + word] = words[row + word]! & ~(1 << (worker & 31))
+    words[row + M.Torn] = 0
+  }
+}
 const isDirectoryIn = (store: Int32Array, at: Layout, ino: number): boolean =>
   ino > 0 && ino < COMPUTED && store[at.inode + ino * I.WORDS + I.MODE]! >>> 16 === FileType.DIR
 /** Where an open directory was listed last is only a hint, and TypeScript stores it in no step. */
@@ -601,9 +612,8 @@ export function rulesFor(
       from: MEMORY_BASE,
       rows: MAX_MEMORIES,
       words: M.WORDS,
-      // A new row begins with a turn. A memory that was only kept can be free before its lost Worker is forgotten, and whoever gets the
-      // row clears that. The rest of a free row stays as it was.
-      idle: [M.Turn, M.Lost, M.Lost + 1],
+      // A new row begins with a turn. The rest of a free row stays as it was.
+      idle: [M.Turn],
       isFree: (table, row) => table[row + M.State] === MemoryState.None,
     },
     {
