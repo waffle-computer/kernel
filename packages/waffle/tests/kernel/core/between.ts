@@ -25,6 +25,7 @@ import { fileLookups } from "./file-lookups.ts"
 import { ColdFile } from "./cold-file.ts"
 import { Image, programOf } from "./image.ts"
 import { hasDeleted } from "./last-close.ts"
+import { movedDatagrams } from "./moved-datagrams.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import {
   besideBlocks,
@@ -989,6 +990,7 @@ export function between(): PartResult {
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
   said.push(...fileLookups(atEachStep, bad))
   said.push(...coldWrites(atEachStep, bad))
+  said.push(...movedDatagrams(atEachStep, bad))
   said.push(coldWhileReused("read", bad), coldWhileReused("pread", bad))
   said.push(readWhileAppended(bad), readWhileWritten(bad))
   said.push(talkWhileReplaced("send", bad), talkWhileReplaced("recv", bad))

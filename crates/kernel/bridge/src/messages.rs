@@ -212,8 +212,8 @@ fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32, saying: u32) -> Re
         tries.has_done_a_part(done);
     }
 }
-/// The stream step has already looked up the descriptor. Use its open file and
-/// release it at the end, even if the datagram takes only one step.
+/// A stream step has already looked up the descriptor. What it still keeps is used, and otherwise the descriptor counts again. The
+/// open file is let go at the end, even if the datagram takes only one step.
 const KEPT: u32 = step::AGAIN | step::MORE;
 #[inline(always)]
 fn moved(result: Result<u32, Failure>) -> Option<Moved> {
