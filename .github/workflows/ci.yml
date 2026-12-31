@@ -1577,11 +1577,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Format, lint and test the relay server
-        working-directory: packages/waffle-relay/server
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
+        run: packages/waffle-relay/server/check.sh
       - name: Check that the build producer and Cargo agree on the target directory
         run: bun test ./packages/waffle-relay/scripts/build-server.test.ts
       - name: Install the staged relay binary
@@ -1667,17 +1663,11 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       # cargo test builds the native CLI used below. Shared CI artifacts built the Wasm module.
       - name: Format, lint and test wafflify natively and for wasm32-unknown-unknown
-        working-directory: crates
         env:
           WAFFLIFY_COMPANION_INPUTS: ${{ runner.temp }}/wafflify-companion-inputs
         run: |
           mkdir "$WAFFLIFY_COMPANION_INPUTS"
-          cargo fmt --all -- --check
-          cargo clippy --locked -p wafflify -p wafflify-cli --all-targets -- -D warnings
-          cargo test --locked -p wafflify -p wafflify-cli
-          cargo test --locked -p wafflify --no-default-features --lib --test lazy
-          cargo clippy --locked -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
-          cargo clippy --locked -p wafflify-wasm --features prepare --target wasm32-unknown-unknown -- -D warnings
+          crates/wafflify/check.sh
       - name: Compare the shared Wafflify module with the tested native CLI and test the companion check
         run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts tools/wafflify-companions.test.ts
       # A page's module leaves the check of a companion to the browser.
@@ -1746,16 +1736,7 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Format and lint the core
         if: matrix.half == 'programs'
-        working-directory: crates/kernel
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --locked --workspace -- -D warnings
-      # From the root, because the settings beside the core's crates are for WebAssembly.
-      - name: Format and lint the tool that puts pauses into the tests' modules
-        if: matrix.half == 'programs'
-        run: |
-          cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check
-          cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
+        run: crates/kernel/check.sh
       - name: Build the core and look at what came out
         if: matrix.half != 'simulator'
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
