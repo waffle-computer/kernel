@@ -29,7 +29,7 @@ function arenaRig() {
     },
   }
 }
-test("payload validates capacity and data bounds before consuming; zero and tails copy once", () => {
+test("payload validates capacity and data bounds before consuming; tails copy once", () => {
   const rig = arenaRig()
   try {
     const payload = rig.owner.allocatePayload(new Uint8Array([1, 2, 3, 4]))
@@ -46,11 +46,8 @@ test("payload validates capacity and data bounds before consuming; zero and tail
     expect(rig.directory.copyOnce(payload, output, rig.terminal, rig.terminate)).toBe(0)
     expect(Array.from(output)).toEqual([1, 2, 3, 4, 99, 99, 99, 99])
     expect(rig.directory.copyOnce(payload, output, rig.terminal, rig.terminate)).toBe(-8)
-    const empty = rig.owner.allocatePayload(new Uint8Array())
-    if (!empty) throw new Error("Missing empty payload")
-    expect(empty.generation).toBe(2)
-    expect(rig.directory.copyOnce(empty, new Uint8Array(), rig.terminal, rig.terminate)).toBe(0)
-    expect(rig.directory.copyOnce(empty, new Uint8Array(), rig.terminal, rig.terminate)).toBe(-8)
+    const next = rig.owner.allocatePayload(new Uint8Array(4))
+    expect(next).toEqual({ id: payload.id, generation: 2 })
   } finally {
     rig.owner.terminate(1)
   }
@@ -89,6 +86,36 @@ test("allocator does not trust directory offsets/lengths to free occupied credit
     expect(Array.from(new Uint8Array(rig.backing, layout.dataOffset, 64))).toEqual(
       Array(64).fill(17),
     )
+  } finally {
+    rig.owner.terminate(1)
+  }
+})
+test("an empty result leaves the results around it whole", () => {
+  const rig = arenaRig()
+  try {
+    const first = rig.owner.allocatePayload(new Uint8Array(64).fill(17))
+    const empty = rig.owner.allocatePayload(new Uint8Array())
+    const second = rig.owner.allocatePayload(new Uint8Array(64).fill(23))
+    if (!first || !second) throw new Error("Missing payload")
+    for (const [handle, value] of [
+      [first, 17],
+      [second, 23],
+    ] as const) {
+      const output = new Uint8Array(64)
+      expect(rig.directory.copyOnce(handle, output, rig.terminal, rig.terminate)).toBe(0)
+      expect(Array.from(output)).toEqual(Array(64).fill(value))
+    }
+    expect(empty).toEqual({ id: 0, generation: 0 })
+  } finally {
+    rig.owner.terminate(1)
+  }
+})
+test("empty results that nobody reads never use up the slots", () => {
+  const rig = arenaRig()
+  try {
+    for (let count = 0; count < layout.slots * 2; count++)
+      rig.owner.allocatePayload(new Uint8Array())
+    expect(rig.owner.state).toEqual({ kind: "ready" })
   } finally {
     rig.owner.terminate(1)
   }
@@ -145,12 +172,12 @@ for (const first of [3, 4])
     }
   })
 function exhaustPayload(rig: ReturnType<typeof arenaRig>, mode: string): void {
-  const length = mode === "slots" ? 0 : Math.floor(layout.dataBytes / 64)
+  const length = mode === "slots" ? 4 : Math.floor(layout.dataBytes / 64)
   const handles = Array.from({ length: 64 }, () =>
     rig.owner.allocatePayload(new Uint8Array(length)),
   )
   if (mode === "fragmented") consumeAlternating(rig, handles, length)
-  rig.owner.fillPayload(mode === "slots" ? 0 : length * 2, () => {
+  rig.owner.fillPayload(mode === "slots" ? length : length * 2, () => {
     throw new Error("Must not fill exhausted payload")
   })
 }
