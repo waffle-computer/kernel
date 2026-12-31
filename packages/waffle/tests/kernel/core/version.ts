@@ -188,11 +188,18 @@ function onTables(memory: SharedArrayBuffer, selected: Answering): CoreModules {
   return { ...tables, kernel, bridge, sharedBridge }
 }
 
+/** What the word says when the change that was cut off has been taken back. The first note about it is the oldest. */
+function takenBack({ at, words }: World, word: number): number {
+  const log = at.base + at.undo
+  const notes = Array.from({ length: Math.max(0, words[at.base + Head.UNDO]!) }, (_, i) => log + 2 * i)
+  const noted = notes.find((note) => words[note] === word)
+  return words[noted === undefined ? word : noted + 1]!
+}
 function recover(world: World, gone: number): void {
   const { kernel, words } = world
   if (!kernel.core) return takeOverInTypeScript(world, gone)
   const said = stateOf(gone).concat(COUNTS)
-  const before = said.map((word) => words[word]!)
+  const before = said.map((word) => takenBack(world, word))
   kernel.core.takeOver(gone)
   for (const [i, word] of said.entries()) words[word] = before[i]!
 }
