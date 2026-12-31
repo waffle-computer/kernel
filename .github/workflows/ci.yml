@@ -469,6 +469,14 @@ jobs:
               - "packages/waffle/tests/fixtures/**"
               - "packages/waffle/scripts/build-memory-group-fixture.ts"
               - "tools/threads-guest-module.ts"
+              # What the Rust SDK's suites import from the kernel's tests; ci-paths.test.ts checks the list.
+              - "packages/waffle/tests/dns-lab.ts"
+              - "packages/waffle/tests/kernel/core/builds.ts"
+              - "packages/waffle/tests/kernel/core/files.ts"
+              - "packages/waffle/tests/kernel/page/api/network/names.ts"
+              - "packages/waffle/tests/kernel/places.ts"
+              - "packages/waffle/tests/kernel/runner/names.ts"
+              - "packages/waffle/tests/kernel/suites/c-programs-known.ts"
             wafflify:
               - "tools/stage-wafflify-release.ts"
               - "tools/cargo-about.ts"

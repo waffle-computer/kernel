@@ -1346,10 +1346,15 @@ test("a change to the packer runs every job that installs the package", () => {
     for (const path of packers) expect(selected(filter, path), `${filter} ${path}`).toBe(true)
 })
 
-test("a change to what the packaged Rust SDK holds or its suite reads runs the job that installs it", () => {
+test("a change to what the packaged Rust SDK holds or its suites import runs the job that tests it", () => {
   expect(RUST_SDK_SUITES).toContain(rustSdkPackageSuite)
-  const inputs = importClosure(rustSdkInputs.concat(rustSdkPackageSuite))
+  const inputs = importClosure(rustSdkInputs.concat(RUST_SDK_SUITES))
   expect(inputs.filter((path) => !selected("libc", path))).toEqual([])
+  // Few of the kernel's tests reach the SDK, so the filter names each one and no others.
+  const isKernelTest = (path: string) => path.startsWith("packages/waffle/tests/kernel/")
+  expect(filterPatterns("libc").filter(isKernelTest).toSorted()).toEqual(
+    inputs.filter(isKernelTest),
+  )
 })
 
 test("the installed package runs the audio browser suite", () => {
