@@ -40,7 +40,7 @@ The error for `kernel-lanes.wasm` comes later, when a [program with an adapter](
 
 The kernel found that its own tables contradict each other, which is a fault in Waffle. The message names the table and the row, such as `Broken kernel table: entry without child at row 12`. `onError` hears it once. Every waiting and every later call fails with the same error, `dispose()` too.
 
-The runtime writes nothing more to the volume, so the next page opens it as the last save left it. Load the page again, and report the message as a bug.
+No new save begins, but one that is already under way can still finish. Load the page again, and look at the files before you repeat a change. Report the message as a bug.
 
 ## Node cannot load the runtime or start a worker
 
