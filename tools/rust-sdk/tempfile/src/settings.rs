@@ -5,6 +5,8 @@ use libc::termios as Settings;
 #[cfg(target_os = "linux")]
 use libc::termios2 as Settings;
 use rustix::fs::{Timespec, Timestamps};
+#[cfg(target_os = "waffle")]
+use rustix::io::Errno;
 use rustix::termios::{
     OptionalActions, SpecialCodeIndex, SpecialCodes, Termios, Winsize, tcgetattr, tcsetattr,
 };
@@ -169,4 +171,23 @@ pub fn speeds(terminal: &OwnedFd) -> io::Result<()> {
         [115_200, 115_200, libc::B0, libc::B115200]
     );
     Ok(())
+}
+
+/// `CBAUDEX` alone names no speed. rustix has to refuse it, because its getters can't.
+#[cfg(target_os = "waffle")]
+pub fn undefined_speeds(terminal: &OwnedFd) -> io::Result<()> {
+    let original = libc_read(terminal)?;
+    let input = libc::CIBAUD / libc::CBAUD;
+    for (mask, code) in [
+        (libc::CBAUD, libc::CBAUDEX),
+        (libc::CIBAUD, libc::CBAUDEX * input),
+    ] {
+        let mut settings = original;
+        settings.c_cflag = settings.c_cflag & !mask | code;
+        libc_write(terminal, &settings)?;
+        assert_eq!(libc_read(terminal)?.c_cflag, settings.c_cflag);
+        assert_eq!(tcgetattr(terminal).err(), Some(Errno::RANGE));
+    }
+    libc_write(terminal, &original)?;
+    tcgetattr(terminal).map(drop).map_err(io::Error::from)
 }

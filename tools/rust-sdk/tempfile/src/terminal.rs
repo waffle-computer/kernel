@@ -104,6 +104,8 @@ pub fn check() -> io::Result<()> {
     settings::layouts();
     settings::control_characters(&open()?.1)?;
     settings::speeds(&open()?.1)?;
+    #[cfg(target_os = "waffle")]
+    settings::undefined_speeds(&open()?.1)?;
     no_session()?;
     queues()?;
     standard_input()

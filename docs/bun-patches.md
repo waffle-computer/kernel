@@ -223,7 +223,7 @@ backend what Waffle's C library has.
 - `src/pty.rs` and `src/backend/libc/pty/syscalls.rs` name a pseudoterminal with `ptsname_r`.
 - `src/termios/ioctl.rs` leaves out exclusive terminal access, and `src/backend/libc/pipe/types.rs` leaves out `O_DIRECT`.
 - `src/termios/types.rs` gives `Termios` the line discipline byte that `struct termios` has. It reads the speeds with `cfgetispeed` and `cfgetospeed`. An input speed of zero means the output speed.
-- `src/backend/libc/termios/syscalls.rs` returns `EOPNOTSUPP` from `tcgetpgrp` for a terminal without a foreground group, as on Linux.
+- `src/backend/libc/termios/syscalls.rs` returns `ERANGE` from `tcgetattr` for a speed code without a meaning, which the getters could not return. It also returns `EOPNOTSUPP` from `tcgetpgrp` for a terminal without a foreground group, as on Linux.
 - `Cargo.toml` lists `waffle` among the known systems.
 
 The [test command](../tools/rust-sdk/tempfile/src/main.rs) is original. It
