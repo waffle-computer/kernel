@@ -340,6 +340,8 @@ class Page {
   /** With the core in Rust. */
   private readonly pair: PairInRust | undefined
   private births = NO_BIRTH
+  /** The system has stopped, and nobody waits for a burial any more. */
+  private isGivenUp = false
   constructor(private readonly context: Context<LivesPlan>) {
     const { memories, wasm, atRisk } = context
     const kernel = new Kernel(memories[0]!, AT, PAGE_OWNER)
@@ -370,7 +372,7 @@ class Page {
   private async useNumber(number: number, lives: readonly Life[]): Promise<void> {
     const { plan, post } = this.context
     for (const [i, life] of lives.entries()) {
-      if (this.undertaker.isOver) return
+      if (this.isGivenUp) return
       const actor = actorOf(plan, number, i)
       const letter: Letter = { number, birth: ++this.births }
       hostOf(this.kernel).allow(number, letter.birth)
@@ -404,7 +406,7 @@ class Page {
       ? undertaker.condemn(target)
       : undertaker.find(target))
     // Nobody gets this number again in a system that was given up.
-    if (!undertaker.isOver) note(N.FREED, actor, number, undone)
+    if (!this.isGivenUp) note(N.FREED, actor, number, undone)
   }
   private async loseDisk(afterSteps: number): Promise<void> {
     const { plan, note, terminate, gone, doom } = this.context
@@ -419,11 +421,11 @@ class Page {
   /** What it throws comes out at the call, with nothing changed and the lock given back. */
   private async throwHalfway(afterMs: number): Promise<void> {
     const { note } = this.context
-    const { kernel, undertaker, pair } = this
+    const { kernel, pair } = this
     const { words } = kernel
     await delay(afterMs)
-    if (undertaker.isOver) return
-    const isPointless = (): boolean => undertaker.isOver
+    if (this.isGivenUp) return
+    const isPointless = (): boolean => this.isGivenUp
     const half = (): never => {
       note(N.ENTER, words[FIRST], words[SECOND])
       kernel.set(FIRST, words[FIRST]! + 1)
@@ -445,7 +447,8 @@ class Page {
     const { kernel, undertaker } = this
     await delay(afterMs)
     note(N.GIVES_UP)
-    undertaker.isOver = true
+    undertaker.stopWaiting()
+    this.isGivenUp = true
     const dismiss = (): true => {
       hostOf(kernel).dismissAll()
       note(N.GIVEN_UP)
