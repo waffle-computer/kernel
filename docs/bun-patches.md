@@ -129,6 +129,11 @@ uses on Linux, except `NI_MAXSERV` and `NI_NUMERICSCOPE`. It has those only for 
 `waffle-sockets.o` holds the resolver. `libc.a` has weak refusals for `getaddrinfo` and `getnameinfo` and nothing for
 `res_init`, so a link without the socket object fails on that name. The ABI probe checks both.
 
+`sigset_t` has C's 128 bytes, but
+[`sigemptyset`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/src/signal/sigemptyset.c)
+and `sigfillset` write only the first eight, one bit for each of the 64 signals. The binding declares the rest as Rust libc's
+`Padding`, so comparing and hashing never read it.
+
 With `extra_traits`, `sigaction` compares and hashes its handler, mask and flags.
 [Rust libc's musl definition](https://github.com/rust-lang/libc/blob/ccc2ff4aaab962f7fde7b8edda7379c045b1ca12/src/unix/linux_like/linux/musl/mod.rs#L89-L96)
 derives these traits and includes `sa_restorer`. Waffle leaves that field out because libc never uses it and callers can leave it

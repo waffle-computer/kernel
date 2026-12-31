@@ -1,4 +1,5 @@
 use core::hash::{Hash, Hasher};
+use core::mem::MaybeUninit;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
 use libc::*;
@@ -58,6 +59,7 @@ pub fn round_trip(first: sighandler_t, info: InfoHandler) {
         assert!(check_invalid());
     }
     info_action(info);
+    masks();
     equality(first);
     check_siginfo_accessors();
 }
@@ -76,10 +78,29 @@ impl Hasher for Sum {
     }
 }
 
-fn hash(action: &sigaction) -> u64 {
+fn hash(value: &impl Hash) -> u64 {
     let mut sum = Sum(0);
-    action.hash(&mut sum);
+    value.hash(&mut sum);
     sum.finish()
+}
+
+/// Let libc set a mask in memory that held other bytes. It writes only the signal bits.
+fn mask_over(byte: u8, set: unsafe extern "C" fn(*mut sigset_t) -> c_int) -> sigset_t {
+    let mut mask = MaybeUninit::<sigset_t>::uninit();
+    unsafe {
+        mask.as_mut_ptr().write_bytes(byte, 1);
+        assert_eq!(set(mask.as_mut_ptr()), 0);
+        mask.assume_init()
+    }
+}
+
+fn masks() {
+    for set in [sigemptyset, sigfillset] {
+        let [clean, used] = [0, 0xff].map(|byte| mask_over(byte, set));
+        assert_eq!(clean, used);
+        assert_eq!(hash(&clean), hash(&used));
+    }
+    assert_ne!(mask_over(0, sigemptyset), mask_over(0, sigfillset));
 }
 
 unsafe extern "C" fn restorer() {}

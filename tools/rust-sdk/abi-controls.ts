@@ -87,12 +87,12 @@ export async function checkNegativeControls(
   const root = join(sdk.libc, "src/new")
   await alterBinding(
     join(root, "waffle/process.rs"),
-    "128 / size_of::<c_ulong>()",
-    "1",
+    "Padding<[c_ulong; 30]>",
+    "Padding<[c_ulong; 29]>",
     async () => {
       await expectGuestFailure(
         await commandBytes(probe),
-        /^sizeof\(sigset_t\) differs, C 128, Rust 4\n$/,
+        /^sizeof\(sigset_t\) differs, C 128, Rust 124\n$/,
       )
     },
   )

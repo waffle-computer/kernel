@@ -1843,10 +1843,10 @@ index 0000000..d24a35b
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..50510ed
+index 0000000..eebd87b
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,306 @@
 +use crate::prelude::*;
 +use crate::{pid_t, timespec, uid_t};
 +
@@ -1855,8 +1855,10 @@ index 0000000..50510ed
 +pub type idtype_t = c_uint;
 +
 +s! {
++    // libc writes only the bits of its 64 signals. The rest can stay uninitialized.
 +    pub struct sigset_t {
-+        __bits: [c_ulong; 128 / size_of::<c_ulong>()],
++        __bits: [c_ulong; 2],
++        __unused: Padding<[c_ulong; 30]>,
 +    }
 +
 +    // A union of an int and a pointer, both 32 bits here.
