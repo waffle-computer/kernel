@@ -168,7 +168,7 @@ const FAILURES: Readonly<Record<string, string>> = {
   "TestRootConsistencyRename/from/symlink_slash":
     "rename refuses link/ with ENOTDIR, as on Linux, where Go skips this part",
   TestRootLchown: "no call changes an owner",
-  TestSeek: "a file position ends below 4 GiB",
+  TestSeek: "a file has at most 4,299,190,272 bytes, and it seeks to 8 GiB",
 }
 
 async function copyIn(runtime: Runtime, from: string, to: string): Promise<void> {
