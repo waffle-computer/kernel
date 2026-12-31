@@ -132,6 +132,7 @@ pub type MappingSplit = extern "C" fn(u32, u32) -> Answer;
 pub type MappingBusy = extern "C" fn(u32, u32, i32) -> Answer;
 pub type Exchange = extern "C" fn(u32, u32, u64, u32, bool) -> Answer;
 pub type Part = extern "C" fn(u32, u32) -> Answer;
+pub type Publish = extern "C" fn(u32, u32, u64, bool) -> Answer;
 pub type MappingBuffer = extern "C" fn(u32, u32, i32, u32) -> Answer;
 pub type MappingPages = extern "C" fn(u32, u32, i32, u32, u32, u64) -> Answer;
 pub type MappingResize = extern "C" fn(u32, i32, i32) -> Answer;

@@ -34,6 +34,7 @@ import {
 import * as rows from "../../../kernel/tables/rows.ts"
 import { InodeField, LOCK_NUMBER, UNDO_PAIRS, Head } from "../../../kernel/tables/store.ts"
 import { addressesOf, roomOf, type Tables } from "../../../kernel/core/tables.ts"
+import { PartState } from "../../../kernel/shared-memory/calls.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { AREA, ROOM } from "../../../kernel/core/area.ts"
 import { GroupRow, GroupsHead } from "../../../kernel/core/memory-groups.ts"
@@ -339,6 +340,21 @@ function partLock(site: Site, word: number, words: Int32Array): boolean {
   )
 }
 
+/** Busy guards Brings too, so whoever has it can raise the number without the kernel's lock. Nothing else in the
+ * row may change there, and nothing in a part that is another Worker's or not full. */
+function raisesOwnPart(site: Site, word: number, words: Int32Array, owner: number): boolean {
+  if (site.op !== "I64AtomicStore") return false
+  if (!site.within.includes("mappings::publication::mapping_publish")) return false
+  if (word < MEMORY_OBJECT_BASE || word >= MEMORY_MAP_BASE) return false
+  if ((word - MEMORY_OBJECT_BASE) % MemoryPart.WORDS !== MemoryPart.Brings) return false
+  const row = word - MemoryPart.Brings
+  return (
+    words[row + MemoryPart.Kind] === MemoryObjectKind.Part &&
+    words[row + MemoryPart.State] === PartState.Full &&
+    words[row + MemoryPart.Busy] === owner
+  )
+}
+
 /** Only the build for tests can be asked. */
 export async function checkStores(core: string | undefined): Promise<void> {
   if (core !== Core.CHECKED) return
@@ -387,6 +403,7 @@ export async function checkStores(core: string | undefined): Promise<void> {
       if (isPrivate(address)) return
       if (partLock(site, word, words)) return
       if (!isMine()) {
+        if (raisesOwnPart(site, word, words, worker + 1)) return
         if (!isIn(WITHOUT_LOCK, site)) say("without the lock")
         return
       }

@@ -12,6 +12,7 @@ pub(crate) mod lifecycle;
 mod lifetime;
 mod parts;
 mod protection;
+mod publication;
 mod ranges;
 pub(crate) mod recovery;
 mod resize;
