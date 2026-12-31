@@ -318,8 +318,13 @@ test("launcher runs ./tests in parallel, writes timings on zero-arg, and scopes 
     }
 
     // Zero-arg: runs only ./tests and writes timings.
-    const zero = await run([], { env: cleanEnv({ WAFFLE_TEST_PARALLEL: "2" }) })
+    const zero = await run([], {
+      env: cleanEnv({ WAFFLE_TEST_PARALLEL: "2", WAFFLE_TEST_PROGRAMS: undefined }),
+    })
     expect(zero.exitCode, zero.stdout + zero.stderr).toBe(0)
+    expect(zero.stderr.trim().split("\n").at(-1)).toContain(
+      "export $(bun tests/kernel/fetch-programs.ts)",
+    )
     expect(readLog()).toEqual(["inside"])
     const timingsPath = join(root, ".build", "unit-test-timings.json")
     expect(existsSync(timingsPath)).toBe(true)
@@ -353,7 +358,10 @@ test("launcher runs ./tests in parallel, writes timings on zero-arg, and scopes 
 
     // Optional-value `--config` / `-c` followed by a path is a focused run and must NOT widen to ./tests.
     resetLog()
-    const focusedConfig = await run(["--config", "./tooling/outside.test.ts"])
+    const focusedConfig = await run(["--config", "./tooling/outside.test.ts"], {
+      env: cleanEnv({ WAFFLE_TEST_PROGRAMS: undefined }),
+    })
+    expect(focusedConfig.stderr).not.toContain("fetch-programs.ts")
     expect(focusedConfig.exitCode, focusedConfig.stdout + focusedConfig.stderr).toBe(0)
     expect(readLog()).toEqual(["outside"])
 
@@ -440,7 +448,10 @@ test("parallel launcher preserves SubprocessBudget scratch cleanup on normal com
       ].join("\n"),
     )
 
-    const result = await run([], { env: cleanEnv({ WAFFLE_TEST_PARALLEL: "2" }) })
+    const result = await run([], {
+      env: cleanEnv({ WAFFLE_TEST_PARALLEL: "2", WAFFLE_TEST_PROGRAMS: root }),
+    })
+    expect(result.stderr).not.toContain("fetch-programs.ts")
     expect(result.exitCode, result.stdout + result.stderr).toBe(0)
     expect(existsSync(scratchPath)).toBe(false)
   })

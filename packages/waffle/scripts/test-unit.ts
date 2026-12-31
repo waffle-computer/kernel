@@ -264,6 +264,10 @@ export async function runUnitTests(
     const exitCode = await child.exited
     const signal = child.signalCode
     if (signal !== null) return 128 + signalNumber(signal)
+    if (fullSuite && !env.WAFFLE_TEST_PROGRAMS)
+      console.error(
+        "Skipped kernel tests that need real programs. From packages/waffle, run `export $(bun tests/kernel/fetch-programs.ts)` and then `bun test tests/kernel`.",
+      )
     return exitCode
   } finally {
     process.removeListener("SIGINT", onInt)
