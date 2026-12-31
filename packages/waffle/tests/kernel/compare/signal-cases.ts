@@ -150,6 +150,73 @@ const PARTS: Cases = {
   },
 }
 
+/** What comes for a whole group while one of it is about to fork. */
+const OWN_GROUP = 0
+const HEARS_NOTHING = "the child hears nothing of a signal that came for its group just before"
+const begins = (p: Program): unknown => p.world.signals.critical(p.task.slot, true)
+const toGroup = (p: Program, signal: number): unknown => p.call("kill_group", OWN_GROUP, signal)
+const forks = (p: Program): unknown => {
+  const child = p.fork()
+  return typeof child === "number" ? child : `row ${child.slot}`
+}
+const FORKS: Cases = {
+  "fork in a part in which a signal came for the group": {
+    unlikeTypeScript: HEARS_NOTHING,
+    prepare: (p) => {
+      handled(p, Signal.INT)
+      begins(p)
+      toGroup(p, Signal.INT)
+    },
+    call: forks,
+  },
+  "fork in a part in which a signal came for the process alone": {
+    prepare: (p) => {
+      handled(p, Signal.INT)
+      begins(p)
+      kill(p, Signal.INT)
+    },
+    call: forks,
+  },
+  "fork in a part in which a signal came that ends the group": {
+    unlikeTypeScript: "it makes a child that nobody ends",
+    prepare: (p) => {
+      begins(p)
+      toGroup(p, Signal.TERM)
+    },
+    call: forks,
+  },
+  "fork in a part in which the group was stopped": {
+    unlikeTypeScript: HEARS_NOTHING,
+    prepare: (p) => {
+      begins(p)
+      toGroup(p, Signal.STOP)
+    },
+    call: forks,
+  },
+  "begin a part once a signal has come for the group": {
+    prepare: (p) => {
+      handled(p, Signal.INT)
+      toGroup(p, Signal.INT)
+    },
+    call: begins,
+  },
+  "a signal comes for the group in such a part": {
+    prepare: (p) => {
+      handled(p, Signal.INT)
+      begins(p)
+    },
+    call: (p) => toGroup(p, Signal.INT),
+  },
+  "end a part in which a signal came for the group": {
+    prepare: (p) => {
+      handled(p, Signal.INT)
+      begins(p)
+      toGroup(p, Signal.INT)
+    },
+    call: (p) => p.world.signals.critical(p.task.slot, false),
+  },
+}
+
 /** The next signals of the caller, until there is none. */
 function claimed({ world: { signals }, task }: Program): string {
   const said: string[] = []
@@ -509,4 +576,4 @@ const ALARMS: Cases = {
   },
 }
 
-export const SIGNAL_CASES: Cases = joined(MASKS, WAITS, PARTS, CLAIMS, THREADS, ALARMS)
+export const SIGNAL_CASES: Cases = joined(MASKS, WAITS, PARTS, FORKS, CLAIMS, THREADS, ALARMS)

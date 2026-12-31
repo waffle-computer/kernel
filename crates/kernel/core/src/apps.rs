@@ -8,7 +8,7 @@ use crate::groups::processes;
 use crate::jobs::{Request, place, set_job};
 use crate::kill::Sent;
 use crate::processes::{be_born, begin_leader, free_slot, is_at_limit, refer};
-use crate::signals::send;
+use crate::signals::send_to_each;
 use crate::terminals;
 use abi::layout::{Errno, Job, kernel};
 use abi::times::Moment;
@@ -158,7 +158,7 @@ pub extern "C" fn end_app(caller: u32, app: i32, signal: i32) -> Answer {
         };
         let members = || processes(locked.quiet()).filter(|slot| slot.row().app().is(Some(app)));
         for slot in members() {
-            send(locked, slot, signal);
+            send_to_each(locked, slot, signal);
             locked.savepoint();
         }
         Ok(())

@@ -331,7 +331,7 @@
           "tests/kernel/compare/write-answers.ts",
           "tests/kernel/core/write-order-answers.ts",
           "tests/kernel/core/write-proc-answers.ts",
-          "tests/kernel/core/{borders,borders-node,broken-disk,broken-files,broken-rows,closed-in-a-look,cut-burials,disk-memory,disk-names,disk-pages,disk-parts,epolls,events,facts,file-rules,found-late,full-disk,half-ended,hard-tests,idle-disk,ioctls,kept-file,lane-calls,lane-room,lane-sockets,like-linux,listed,little-fills,little-room,long-reads,long-renewals,long-sends,long-writes}.ts",
+          "tests/kernel/core/{borders,borders-node,broken-disk,broken-files,broken-rows,closed-in-a-look,cut-burials,disk-memory,disk-names,disk-pages,disk-parts,epolls,events,facts,file-rules,fork-signals,found-late,full-disk,half-ended,hard-tests,idle-disk,ioctls,kept-file,lane-calls,lane-room,lane-sockets,like-linux,listed,little-fills,little-room,long-reads,long-renewals,long-sends,long-writes}.ts",
           "tests/kernel/core/{making,many-ask,many-watches,masked,meeting,memory-groups,messages,mid-look,needs,nested-epolls,next-worker,only-changes,page,page-brings,page-bytes,page-contents,page-names,polls}.ts",
           "tests/kernel/core/{proc-files,proc-itself,proc-later,proc-links,proc-linux,proc-names,process-files,readers,refused,repaired,rights,rooted,second-module,second-names}.ts",
           "tests/kernel/core/{shares,stream-waits,swapped,talks,terminal-names,terminal-waits,thrown,times,two-builds,typed-over,unsettled,volumes,waiting,watched,wrong-calls}.ts",

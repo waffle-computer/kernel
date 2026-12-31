@@ -1,0 +1,216 @@
+/** A hidden page whose program changes something while the disk Worker, on another thread, closes the file. */
+import { afterAll, afterEach, expect } from "bun:test"
+import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
+import { FileState, Head, LOCK_NUMBER, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
+import { Losses } from "../../../kernel/tabs/unsaved.ts"
+import { lastChange } from "../../../store/disk/unsaved.ts"
+import type { Programs } from "../../store/programs.ts"
+import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../scene.ts"
+import { WORKER } from "../world.ts"
+import { type HeldVolume, letOn, newSigns, NOTHING_REFUSED, Sign } from "./held-disk.ts"
+import { PlayedBrowser } from "./played-browser.ts"
+import { newVolume, openNew, programsOf, writeFile } from "./two-threads.ts"
+
+await chooseForFile(afterAll)
+
+let worker: Worker
+afterEach(() => worker.terminate())
+
+const HANG_MS = 20_000
+/** This thread gets no message meanwhile, as a program in the middle of a call. */
+function waitUntil(isSo: () => boolean): void {
+  const end = performance.now() + HANG_MS
+  while (!isSo()) {
+    if (performance.now() > end) throw new Error("it never came")
+    Bun.sleepSync(1)
+  }
+}
+
+/** Answers 0 or a negative errno. */
+type Change = (programs: Programs) => number
+/** The steps of a change at which a page that looks finds everything saved. */
+interface Missed {
+  /** One that hears the disk Worker, and would note nothing. */
+  readonly hearing: number[]
+  /** One that has a note already and is left, and would take the note away. */
+  readonly leaving: number[]
+  /** One that looks for the time of the last change. */
+  readonly timing: number[]
+}
+
+/** The page, a program and what they see of the disk Worker. */
+class Hidden {
+  /** Runs around every change that the program makes. */
+  private step = (): void => {}
+  private readonly signs = newSigns()
+  private programs!: Programs
+  private handle = 0
+  private browser = new PlayedBrowser()
+  private losses = new Losses(this.browser.notes, "v")
+  private heard = 0
+
+  async mount(): Promise<void> {
+    const volume = newVolume()
+    worker = new Worker(new URL("held-disk.ts", import.meta.url))
+    const mounted = new Promise((resolve) => worker.addEventListener("message", resolve))
+    const memory = volume.tables.buffer as unknown as SharedArrayBuffer
+    worker.postMessage({ memory, at: volume.at, signs: this.signs } satisfies HeldVolume)
+    await mounted
+    this.programs = programsOf(volume, WORKER, () => this.step())
+    this.handle = openNew(this.programs, "/more")
+  }
+  private get w(): Int32Array {
+    return this.programs.w
+  }
+  private sign(which: Sign): number {
+    return Atomics.load(this.signs, which)
+  }
+
+  /** Everything is saved, and nobody has been told anything of the page's new life. */
+  hide(): void {
+    const ticket = this.programs.askSync()
+    waitUntil(() => Atomics.load(this.w, Head.SYNC_DONE) === ticket)
+    const held = this.sign(Sign.HELD)
+    letGo(this.w)
+    waitUntil(() => this.sign(Sign.HELD) !== held)
+    this.browser = new PlayedBrowser()
+    this.losses = new Losses(this.browser.notes, "v")
+    this.losses.begin(this.words)
+    this.heard = this.sign(Sign.TOLD)
+  }
+  /** The disk Worker says that the file is closed, and looks whether something has changed. */
+  private letOn(): void {
+    letOn(this.signs)
+    waitUntil(() => fileState(this.w) === FileState.CLOSED)
+    this.settle()
+  }
+  /** The disk Worker does no more before something else happens. The page hears what it has said. */
+  private settle(): void {
+    waitUntil(() => this.isAsleep || this.isWaitedFor)
+    const told = this.sign(Sign.TOLD)
+    if (told === this.heard) return
+    this.heard = told
+    const refusal = this.sign(Sign.REFUSAL)
+    this.losses.hear(refusal === NOTHING_REFUSED ? undefined : refusal)
+  }
+  private get isAsleep(): boolean {
+    return this.sign(Sign.SLEEPS_AT) === Atomics.load(this.w, Head.DISK_WAKE)
+  }
+  /** The program is in the middle of a change, and the disk Worker waits for its end. */
+  private get isWaitedFor(): boolean {
+    const lock = Atomics.load(this.w, Head.LOCK)
+    return (lock & LOCK_NUMBER) === WORKER + 1 && (lock & LOCK_WAITERS) !== 0
+  }
+  /** The program writes, and at step `at` of that the disk Worker goes on. Answers how many steps there are. */
+  writeUntil(at: number): number {
+    let steps = 0
+    this.step = () => {
+      if (++steps === at) this.letOn()
+    }
+    expect(this.programs.write(this.handle, new Uint8Array([8]), 0)).toBe(1)
+    this.step = () => {}
+    if (steps < at) this.letOn()
+    this.settle()
+    return steps
+  }
+  /**
+   * The program makes its first change. The page looks only when the disk Worker's message arrives, and by then the program is in the
+   * middle of the `next` one. That is tried for each step of it.
+   */
+  changeTwice(first: Change, next: Change): Missed & { steps: number } {
+    this.letOn()
+    expect(this.note).toBe("")
+    expect(first(this.programs)).toBe(0)
+    waitUntil(() => this.sign(Sign.TOLD) !== this.heard)
+    const missed: Missed = { hearing: [], leaving: [], timing: [] }
+    const before = this.heardNow()
+    expect(before.browser.note).not.toBe("")
+    let steps = 0
+    this.step = () => {
+      steps++
+      if (this.heardNow().browser.note === "") missed.hearing.push(steps)
+      if (before.losses.left() || before.browser.note === "") missed.leaving.push(steps)
+      const { time, saved } = lastChange(this.words, "tmp")
+      if (time <= saved) missed.timing.push(steps)
+    }
+    expect(next(this.programs)).toBe(0)
+    this.step = () => {}
+    this.settle()
+    return { ...missed, steps }
+  }
+  private get words() {
+    return { w: this.w, at: this.programs.at }
+  }
+  /** A page of its own that hears the disk Worker's last message at this moment. */
+  private heardNow() {
+    const browser = new PlayedBrowser()
+    const losses = new Losses(browser.notes, "v")
+    losses.begin(this.words)
+    losses.hear(this.sign(Sign.REFUSAL))
+    return { browser, losses }
+  }
+  /** A program makes something, and it is saved before the page is hidden. */
+  make(what: Change): void {
+    expect(what(this.programs)).toBe(0)
+  }
+  get note(): string {
+    return this.browser.note
+  }
+  show(): void {
+    takeBack(this.w)
+    waitUntil(() => fileState(this.w) === FileState.OPEN)
+  }
+}
+
+testSteps(
+  "the page hears of the first change after the file was given up, at whatever step of it the disk Worker looks",
+  async () => {
+    const hidden = new Hidden()
+    await hidden.mount()
+    const silent: number[] = []
+    let steps = 0
+    // In the last round the disk Worker looks when the write is over.
+    for (let at = 1; at <= steps + 1; at++) {
+      hidden.hide()
+      steps = hidden.writeUntil(at)
+      if (hidden.note === "") silent.push(at)
+      hidden.show()
+    }
+    expect(steps).toBeGreaterThan(10)
+    expect(silent).toEqual([])
+  },
+  ALL_STEPS_HANG_MS,
+)
+
+const removals: Readonly<Record<string, readonly [made: Change, first: Change, next: Change]>> = {
+  "a file is removed": [
+    (programs) => (writeFile(programs, "/file"), 0),
+    (programs) => programs.chmod("/file", 0o600),
+    (programs) => programs.unlink("/file"),
+  ],
+  "a folder is removed": [
+    (programs) => programs.mkdir("/folder", 0o755),
+    (programs) => programs.chmod("/folder", 0o700),
+    (programs) => programs.rmdir("/folder"),
+  ],
+  "another file takes the place of a file": [
+    (programs) => (writeFile(programs, "/file"), writeFile(programs, "/other"), 0),
+    (programs) => programs.chmod("/file", 0o600),
+    (programs) => programs.rename("/other", "/file"),
+  ],
+}
+for (const [what, [made, first, next]] of Object.entries(removals))
+  testSteps(
+    `${what} right after the only change that isn't saved, and at each step of that a page finds that something is unsaved`,
+    async () => {
+      const hidden = new Hidden()
+      await hidden.mount()
+      hidden.make(made)
+      hidden.hide()
+      const { steps, ...missed } = hidden.changeTwice(first, next)
+      expect(steps).toBeGreaterThan(10)
+      expect(missed).toEqual({ hearing: [], leaving: [], timing: [] })
+      expect(hidden.note).not.toBe("")
+    },
+    ALL_STEPS_HANG_MS,
+  )

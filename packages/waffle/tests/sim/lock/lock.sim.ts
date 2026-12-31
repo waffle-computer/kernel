@@ -17,5 +17,10 @@ for (const suite of lockSuites)
 testFaultsInOrders(ONLY_IN_ORDERS, lockSearches, lockSuites)
 
 /** They have only a few hundred at most. */
-const SHORT_LISTS = ["last-win", "retired-writer", "owner-of-the-lock-tidies-up"] as const
+const SHORT_LISTS = [
+  "last-win",
+  "page-gets-the-lock-late",
+  "retired-writer",
+  "owner-of-the-lock-tidies-up",
+] as const
 for (const name of SHORT_LISTS) testOrders(name, lockSearches[name])

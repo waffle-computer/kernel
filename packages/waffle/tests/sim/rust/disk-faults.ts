@@ -278,10 +278,21 @@ const inPrograms: readonly DiskDefect[] = [
     name: "emptied-file-keeps-its-times",
     caughtBy: DiskCheck.GIVES,
     foundIn: "empty-file-is-emptied",
+    alsoIn: ["empty-file-is-emptied-on-an-old-clock"],
     file: Crate.FILES,
     find: "wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File)",
     replace:
       "wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) && !inode.row().size().is(0.0)",
+  },
+  {
+    // The time of the change is new, but not what programs see.
+    name: "old-clock-does-not-show",
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "empty-file-is-emptied-on-an-old-clock",
+    file: Crate.INODES,
+    find: "    marked.put(modified, times.now);\n    marked.put(changed, times.latest);\n    marked.put(contents, times.latest);\n",
+    replace:
+      "    if times.now == times.latest {\n        marked.put(modified, times.now);\n    } else {\n        marked.put(modified, row.modified().get());\n    }\n    marked.put(changed, times.latest);\n    marked.put(contents, times.latest);\n",
   },
 ]
 export const diskFaults = inPrograms.concat(inDiskWorker)
