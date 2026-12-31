@@ -151,7 +151,6 @@ const PARTS: Cases = {
 
 /** What comes for a whole group while one of it is about to fork. */
 const OWN_GROUP = 0
-const HEARS_NOTHING = "the child hears nothing of a signal that came for its group just before"
 const begins = (p: Program): unknown => p.world.signals.critical(p.task.slot, true)
 const toGroup = (p: Program, signal: number): unknown => p.call("kill_group", OWN_GROUP, signal)
 const forks = (p: Program): unknown => {
@@ -160,7 +159,6 @@ const forks = (p: Program): unknown => {
 }
 const FORKS: Cases = {
   "fork in a part in which a signal came for the group": {
-    unlikeTypeScript: HEARS_NOTHING,
     prepare: (p) => {
       handled(p, Signal.INT)
       begins(p)
@@ -177,7 +175,6 @@ const FORKS: Cases = {
     call: forks,
   },
   "fork in a part in which a signal came that ends the group": {
-    unlikeTypeScript: "it makes a child that nobody ends",
     prepare: (p) => {
       begins(p)
       toGroup(p, Signal.TERM)
@@ -185,7 +182,6 @@ const FORKS: Cases = {
     call: forks,
   },
   "fork in a part in which the group was stopped": {
-    unlikeTypeScript: HEARS_NOTHING,
     prepare: (p) => {
       begins(p)
       toGroup(p, Signal.STOP)

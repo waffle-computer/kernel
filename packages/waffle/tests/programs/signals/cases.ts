@@ -57,48 +57,23 @@ const WHILE_CALLING = lines(
   "each call had to let a handler run: 1",
 )
 
-/**
- * What `group-forks` sends to a whole group while one of it forks. Each comes at many moments, some of them inside a `fork`. The core in
- * TypeScript runs only the two that are right at every moment there: an ignored signal does nothing, and one for the parent alone
- * never goes to its child.
- */
-const missesSome = "of a signal that comes while a child is made, that child hears nothing there"
-const goesOn = "one of a group that is killed while a child is made can still say something there"
-const byChance =
-  "right there only by chance: a stop that comes before the child has its own group is for good"
+/** What `group-forks` sends to a whole group while one of it forks. Each comes at many moments, some of them inside a `fork`. */
 const groupForks = [
-  { scene: "default", about: "SIGTERM ends every process of a group", onlyInRust: missesSome },
-  { scene: "kill", about: "SIGKILL ends every process of a group", onlyInRust: goesOn },
-  { scene: "handler", about: "each process handles SIGTERM once", onlyInRust: missesSome },
+  { scene: "default", about: "SIGTERM ends every process of a group" },
+  { scene: "kill", about: "SIGKILL ends every process of a group" },
+  { scene: "handler", about: "each process handles SIGTERM once" },
   { scene: "ignored", about: "nobody minds an ignored SIGTERM" },
-  { scene: "stop", about: "SIGSTOP stops every process of a group", onlyInRust: missesSome },
-  {
-    scene: "continues",
-    about: "each process handles SIGCONT once after SIGSTOP",
-    onlyInRust: missesSome,
-  },
+  { scene: "stop", about: "SIGSTOP stops every process of a group" },
+  { scene: "continues", about: "each process handles SIGCONT once after SIGSTOP" },
   { scene: "alone", about: "a child doesn't hear of a SIGTERM for its parent alone" },
-  {
-    scene: "spawn",
-    about: "SIGTERM ends every process that posix_spawn starts",
-    onlyInRust: missesSome,
-  },
-  {
-    scene: "own-group",
-    about: "no child in a group of its own stays stopped",
-    onlyInRust: byChance,
-  },
-  {
-    scene: "own-session",
-    about: "no child in a session of its own stays stopped",
-    onlyInRust: byChance,
-  },
-].map(({ scene, about, onlyInRust }): Case => ({
+  { scene: "spawn", about: "SIGTERM ends every process that posix_spawn starts" },
+  { scene: "own-group", about: "no child in a group of its own stays stopped" },
+  { scene: "own-session", about: "no child in a session of its own stays stopped" },
+].map(({ scene, about }): Case => ({
   name: `${about}, while one of them makes children`,
   script: `group-forks ${scene}`,
   out: lines("everybody got it once"),
   limitMs: 120_000,
-  ...(onlyInRust && { onlyInRust }),
 }))
 
 /** What each signal from 1 to 31 does to a program, when it comes in one of four ways. */
