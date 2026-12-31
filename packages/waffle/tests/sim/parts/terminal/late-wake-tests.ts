@@ -1,12 +1,13 @@
-/** Two lines for a reader that sleeps. Wakes that are left out or late are planted, and the page stands still at the second line. */
+/** Input for a reader that sleeps. Wakes that are left out or late are planted, and somebody stands still where that must not excuse them. */
 import { expect, test } from "bun:test"
 import type { Case, Pause, ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { MICROSECONDS } from "../../lock/watch.ts"
 import { HANG_MS } from "../../seed-tests.ts"
+import { Called } from "../calls.ts"
 import { NOT_TOLD, violationOf } from "./dropped-line-tests.ts"
 import { SOON } from "./idle.ts"
-import { Mode, PAGE, Saw, type TerminalPlan } from "./plan.ts"
+import { actorFor, Asks, Mode, N, PAGE, Saw, type TerminalPlan } from "./plan.ts"
 import { TerminalProperty } from "./properties.ts"
 
 const [LETTERS, FIRST_LINE_MS, NEXT_LINE_MS, SHUTS_MS] = [3, 20, 100, 300] as const
@@ -80,6 +81,75 @@ const CASES = [
   [NEXT_CHANGE, Held.AFTER_THE_LOCK, TOO_LATE],
 ] as const
 
+interface Story {
+  readonly name: string
+  /** What makes the reader late in it. */
+  readonly mutant: string
+  readonly plan: TerminalPlan
+  /** Who stands still, by a run without that. */
+  readonly pauses: (orders: Told) => readonly Pause[]
+}
+class Told extends LockOrders<TerminalPlan> {
+  constructor(
+    runner: ThreadRunner<TerminalPlan>,
+    suite: ThreadSuite<TerminalPlan>,
+    private readonly story: Story,
+  ) {
+    super(runner, suite, story.plan, PAGE)
+  }
+  order(): Case<TerminalPlan> {
+    this.look([])
+    return this.caseWith([], { pauses: this.story.pauses(this) })
+  }
+  /** Which one of its own accesses this actor makes first when it has said this. */
+  after(who: number, kind: number): number {
+    return this.accessesOf(who, this.noted(who, kind)!.step - 1)[0]!.own
+  }
+  takesAfter(who: number, kind: number): number {
+    return this.takes(who, this.noted(who, kind)!.step)!.own
+  }
+}
+/** Looking at so many letters takes longer than a late wake may. */
+const LONG_LINE = 300
+const STORIES: readonly Story[] = [
+  {
+    name: "a reader that is held up while others work, and then waits for a line that is there",
+    mutant: ONLY_SECOND,
+    plan: {
+      ...PLAN,
+      types: [
+        { afterMs: FIRST_LINE_MS, letters: LONG_LINE },
+        { afterMs: 10, letters: LETTERS },
+      ],
+    },
+    pauses: (orders) => [[actorFor(0), orders.after(actorFor(0), Called.SLEEPS), 30]],
+  },
+  {
+    name: "a page that is held up when it asks for a size, and has told nobody of a line before that",
+    mutant: NEXT_CHANGE,
+    plan: {
+      ...PLAN,
+      mode: Mode.SILENT,
+      types: [{ afterMs: FIRST_LINE_MS, letters: LETTERS }],
+      sizes: [FIRST_LINE_MS + 1],
+    },
+    pauses: (orders) => [[PAGE, orders.takesAfter(PAGE, N.RESIZES), HOLDS_MS]],
+  },
+  {
+    name: "letters that new settings let it have",
+    mutant: "reader-not-told-of-new-settings",
+    plan: {
+      ...PLAN,
+      types: [
+        { afterMs: 10, letters: LETTERS, isOpen: true },
+        { afterMs: NEXT_LINE_MS, letters: LETTERS },
+      ],
+      asks: [{ afterMs: 30, what: Asks.MODE, value: Mode.KEYS }],
+    },
+    pauses: () => [],
+  },
+]
+
 export function testLateWakes(suite: ThreadSuite<TerminalPlan>): void {
   for (const [mutant, held, expected] of CASES)
     test(
@@ -90,6 +160,18 @@ export function testLateWakes(suite: ThreadSuite<TerminalPlan>): void {
         )
         if (expected === undefined) return expect(violation).toBeUndefined()
         expect(violation).toMatchObject(expected)
+      },
+      HANG_MS,
+    )
+  for (const story of STORIES)
+    test(
+      `${suite.name}: ${story.name}`,
+      async () => {
+        const make = (runner: ThreadRunner<TerminalPlan>) => new Told(runner, suite, story).order()
+        const right = await violationOf(suite, undefined, make)
+        expect(right.violation).toBeUndefined()
+        const wrong = await violationOf(suite, story.mutant, make)
+        expect(wrong.violation).toMatchObject(TOO_LATE)
       },
       HANG_MS,
     )

@@ -149,6 +149,10 @@ export class Reader {
   get wantsMore(): boolean {
     return this.call?.hasSeen === true
   }
+  /** It may leave some keys and wait for more. */
+  get mayLeaveKeys(): boolean {
+    return this.call?.modes.includes(Mode.TIMED) === true
+  }
   /** Its time runs, so it goes on when nobody tells it anything. */
   get hasLimit(): boolean {
     return this.call !== undefined && isTimed(this.call) && this.call.runsFrom < Infinity

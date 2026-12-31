@@ -176,6 +176,9 @@ export enum N {
   READ_ENDS = 27,
   /** Somebody types `a` keys on the page. */
   TYPES = 28,
+  /** The page is about to ask for another size, or to look after its terminals. Whatever it was doing before that is over. */
+  RESIZES = 29,
+  LOOKS = 30,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {
