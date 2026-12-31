@@ -74,9 +74,10 @@ export class Questions {
     const { slot } = caller
     const home = kernel.proc(slot, P.Home)
     const image = this.imageOf(kernel, caller)
-    const { worker } = kernel
+    const { worker, commands } = kernel
     const app = appOf(kernel, home)
-    return this.ask(kernel, { kind: Ask.Open, ...image, slot: home, app, worker }, slot)
+    const began = commands.beganAt(home)
+    return this.ask(kernel, { kind: Ask.Open, ...image, slot: home, began, app, worker }, slot)
   }
   find(kernel: Kernel, image: Image, id: number): Asked {
     return this.ask(kernel, { kind: Ask.Find, ...image, id, worker: kernel.worker })
@@ -84,7 +85,8 @@ export class Questions {
   close(kernel: Kernel, caller: Caller, id: number): void {
     const gone = { ...this.imageOf(kernel, caller), id }
     this.forget(gone)
-    this.tell({ kind: Tell.Close, ...gone, worker: kernel.worker })
+    const began = kernel.commands.beganAt(kernel.proc(caller.slot, P.Home))
+    this.tell({ kind: Tell.Close, ...gone, began, worker: kernel.worker })
   }
 
   /** For the Worker's `onmessage`. */
