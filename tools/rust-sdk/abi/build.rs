@@ -55,21 +55,11 @@ impl Oracle {
                 continue;
             }
             let member = field.ident.unwrap();
-            let offset_member = if name == "epoll_event" && member == "u64" {
-                "data.u64".to_string()
-            } else {
-                member.to_string()
-            };
+            let c_member = declarations::c_member(&name, &member.to_string());
             self.compare(
-                &format!("offsetof({c}, {offset_member})"),
+                &format!("offsetof({c}, {c_member})"),
                 &format!("core::mem::offset_of!(libc::{name}, {member})"),
             );
-            // The handler union uses the same bits for an address and for the sentinels.
-            let c_member = if member == "sa_sigaction" {
-                "sa_handler".to_string()
-            } else {
-                offset_member
-            };
             let ty = declarations::c_type(&field.ty);
             writeln!(self.prototypes, "CHECK_TYPE((({c} *)0)->{c_member}, {ty});").unwrap();
         }

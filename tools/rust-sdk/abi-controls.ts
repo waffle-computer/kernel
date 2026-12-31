@@ -103,6 +103,12 @@ export async function checkNegativeControls(
   assert.equal(slots.filter((entry) => entry.isDirectory()).length, 2)
   assert.equal(slots.filter((entry) => entry.name.endsWith(".lock")).length, 2)
   const identity = join(root, "waffle/identity.rs")
+  await alterBinding(
+    join(root, "waffle/fs.rs"),
+    "st_mtime_nsec: c_long",
+    "st_mtime_nsec: c_int",
+    () => rejectPrototype(probe, /st_mtim\.tv_nsec differs from/),
+  )
   await alterBinding(identity, "getgroups(size: c_int", "getgroups(size: size_t", () =>
     rejectPrototype(probe, /&getgroups differs from/),
   )

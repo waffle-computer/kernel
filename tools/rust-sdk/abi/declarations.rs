@@ -30,6 +30,23 @@ pub fn c_name(name: &str) -> String {
     .to_string()
 }
 
+/// The C spelling of a field that Rust names or nests differently.
+pub fn c_member(record: &str, member: &str) -> String {
+    match (record, member) {
+        ("epoll_event", "u64") => "data.u64",
+        // The handler union uses the same bits for an address and for the sentinels.
+        ("sigaction", "sa_sigaction") => "sa_handler",
+        ("stat", "st_atime") => "st_atim.tv_sec",
+        ("stat", "st_atime_nsec") => "st_atim.tv_nsec",
+        ("stat", "st_mtime") => "st_mtim.tv_sec",
+        ("stat", "st_mtime_nsec") => "st_mtim.tv_nsec",
+        ("stat", "st_ctime") => "st_ctim.tv_sec",
+        ("stat", "st_ctime_nsec") => "st_ctim.tv_nsec",
+        _ => member,
+    }
+    .to_string()
+}
+
 fn callback(args: &PathArguments) -> String {
     let PathArguments::AngleBracketed(args) = args else {
         panic!("expected Option<T>")

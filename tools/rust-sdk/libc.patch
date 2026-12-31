@@ -47,10 +47,10 @@ index 34b0526..233cd03 100644
  pub(crate) mod posix;
 diff --git a/src/new/common/wasi_libc.rs b/src/new/common/wasi_libc.rs
 new file mode 100644
-index 0000000..69777d4
+index 0000000..c4b1e4c
 --- /dev/null
 +++ b/src/new/common/wasi_libc.rs
-@@ -0,0 +1,646 @@
+@@ -0,0 +1,633 @@
 +//! Declarations shared by WASI and Waffle.
 +
 +use core::iter::Iterator;
@@ -124,24 +124,6 @@ index 0000000..69777d4
 +        pub fd: c_int,
 +        pub events: c_short,
 +        pub revents: c_short,
-+    }
-+
-+    pub struct stat {
-+        pub st_dev: dev_t,
-+        pub st_ino: ino_t,
-+        pub st_nlink: nlink_t,
-+        pub st_mode: mode_t,
-+        pub st_uid: uid_t,
-+        pub st_gid: gid_t,
-+        __pad0: Padding<c_uint>,
-+        pub st_rdev: dev_t,
-+        pub st_size: off_t,
-+        pub st_blksize: blksize_t,
-+        pub st_blocks: blkcnt_t,
-+        pub st_atim: timespec,
-+        pub st_mtim: timespec,
-+        pub st_ctim: timespec,
-+        __reserved: Padding<[c_longlong; 3]>,
 +    }
 +
 +    pub struct fd_set {
@@ -527,9 +509,9 @@ index 0000000..69777d4
 +    pub fn memset(dest: *mut c_void, c: c_int, n: size_t) -> *mut c_void;
 +
 +    pub fn shutdown(socket: c_int, how: c_int) -> c_int;
-+    pub fn fstat(fildes: c_int, buf: *mut stat) -> c_int;
++    pub fn fstat(fildes: c_int, buf: *mut crate::stat) -> c_int;
 +    pub fn mkdir(path: *const c_char, mode: mode_t) -> c_int;
-+    pub fn stat(path: *const c_char, buf: *mut stat) -> c_int;
++    pub fn stat(path: *const c_char, buf: *mut crate::stat) -> c_int;
 +    pub fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
 +    pub fn creat(path: *const c_char, mode: mode_t) -> c_int;
 +    pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
@@ -543,7 +525,12 @@ index 0000000..69777d4
 +    pub fn telldir(dirp: *mut crate::DIR) -> c_long;
 +
 +    pub fn openat(dirfd: c_int, pathname: *const c_char, flags: c_int, ...) -> c_int;
-+    pub fn fstatat(dirfd: c_int, pathname: *const c_char, buf: *mut stat, flags: c_int) -> c_int;
++    pub fn fstatat(
++        dirfd: c_int,
++        pathname: *const c_char,
++        buf: *mut crate::stat,
++        flags: c_int,
++    ) -> c_int;
 +    pub fn linkat(
 +        olddirfd: c_int,
 +        oldpath: *const c_char,
@@ -577,7 +564,7 @@ index 0000000..69777d4
 +    pub fn pread(fd: c_int, buf: *mut c_void, count: size_t, offset: off_t) -> ssize_t;
 +    pub fn pwrite(fd: c_int, buf: *const c_void, count: size_t, offset: off_t) -> ssize_t;
 +
-+    pub fn lstat(path: *const c_char, buf: *mut stat) -> c_int;
++    pub fn lstat(path: *const c_char, buf: *mut crate::stat) -> c_int;
 +
 +    pub fn fsync(fd: c_int) -> c_int;
 +    pub fn fdatasync(fd: c_int) -> c_int;
@@ -1039,17 +1026,42 @@ index 0000000..48af439
 +}
 diff --git a/src/new/waffle/fs.rs b/src/new/waffle/fs.rs
 new file mode 100644
-index 0000000..c32562d
+index 0000000..c7bfc0d
 --- /dev/null
 +++ b/src/new/waffle/fs.rs
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,276 @@
 +use crate::prelude::*;
-+use crate::{dev_t, mode_t, off_t, size_t, ssize_t, timeval};
++use crate::{
++    blkcnt_t, blksize_t, dev_t, gid_t, ino_t, mode_t, nlink_t, off_t, size_t, ssize_t, time_t,
++    timeval, uid_t,
++};
 +
 +pub type fsblkcnt_t = u64;
 +pub type fsfilcnt_t = u64;
 +
 +s! {
++    // C nests each time in a timespec. The flat fields keep its offsets and padding.
++    pub struct stat {
++        pub st_dev: dev_t,
++        pub st_ino: ino_t,
++        pub st_nlink: nlink_t,
++        pub st_mode: mode_t,
++        pub st_uid: uid_t,
++        pub st_gid: gid_t,
++        __pad0: Padding<c_uint>,
++        pub st_rdev: dev_t,
++        pub st_size: off_t,
++        pub st_blksize: blksize_t,
++        pub st_blocks: blkcnt_t,
++        pub st_atime: time_t,
++        pub st_atime_nsec: c_long,
++        pub st_mtime: time_t,
++        pub st_mtime_nsec: c_long,
++        pub st_ctime: time_t,
++        pub st_ctime_nsec: c_long,
++        __reserved: Padding<[c_longlong; 3]>,
++    }
++
 +    pub struct statvfs {
 +        pub f_bsize: c_ulong,
 +        pub f_frsize: c_ulong,
@@ -2380,7 +2392,7 @@ index 0000000..06acd88
 +    pub fn ptsname_r(fd: c_int, buf: *mut c_char, len: size_t) -> c_int;
 +}
 diff --git a/src/wasi/mod.rs b/src/wasi/mod.rs
-index 32878dc..4406aba 100644
+index 32878dc..7e74f00 100644
 --- a/src/wasi/mod.rs
 +++ b/src/wasi/mod.rs
 @@ -3,32 +3,11 @@
@@ -2484,7 +2496,7 @@ index 32878dc..4406aba 100644
      pub struct lconv {
          pub decimal_point: *mut c_char,
          pub thousands_sep: *mut c_char,
-@@ -147,44 +95,11 @@ s! {
+@@ -147,12 +95,6 @@ s! {
          pub int_n_sign_posn: c_char,
      }
  
@@ -2497,26 +2509,10 @@ index 32878dc..4406aba 100644
      pub struct rusage {
          pub ru_utime: timeval,
          pub ru_stime: timeval,
+@@ -176,15 +118,6 @@ s! {
+         __reserved: Padding<[c_longlong; 3]>,
      }
  
--    pub struct stat {
--        pub st_dev: dev_t,
--        pub st_ino: ino_t,
--        pub st_nlink: nlink_t,
--        pub st_mode: mode_t,
--        pub st_uid: uid_t,
--        pub st_gid: gid_t,
--        __pad0: Padding<c_uint>,
--        pub st_rdev: dev_t,
--        pub st_size: off_t,
--        pub st_blksize: blksize_t,
--        pub st_blocks: blkcnt_t,
--        pub st_atim: timespec,
--        pub st_mtim: timespec,
--        pub st_ctim: timespec,
--        __reserved: Padding<[c_longlong; 3]>,
--    }
--
 -    pub struct fd_set {
 -        __nfds: usize,
 -        __fds: [c_int; FD_SETSIZE as usize],
@@ -2529,7 +2525,7 @@ index 32878dc..4406aba 100644
      pub struct pthread_mutexattr_t {
          __attr: c_uint,
      }
-@@ -218,343 +133,17 @@ s! {
+@@ -218,343 +151,17 @@ s! {
      }
  }
  
@@ -2873,7 +2869,7 @@ index 32878dc..4406aba 100644
  pub const LC_CTYPE: c_int = 0;
  pub const LC_NUMERIC: c_int = 1;
  pub const LC_TIME: c_int = 2;
-@@ -628,8 +217,6 @@ pub const NOEXPR: crate::nl_item = 0x50001;
+@@ -628,8 +235,6 @@ pub const NOEXPR: crate::nl_item = 0x50001;
  pub const YESSTR: crate::nl_item = 0x50002;
  pub const NOSTR: crate::nl_item = 0x50003;
  
@@ -2882,7 +2878,7 @@ index 32878dc..4406aba 100644
  pub const PTHREAD_MUTEX_NORMAL: c_int = 0;
  pub const PTHREAD_MUTEX_DEFAULT: c_int = 0;
  pub const PTHREAD_MUTEX_RECURSIVE: c_int = 1;
-@@ -662,44 +249,6 @@ pub const PTHREAD_CANCEL_DEFERRED: c_int = 0;
+@@ -662,44 +267,6 @@ pub const PTHREAD_CANCEL_DEFERRED: c_int = 0;
  pub const PTHREAD_CANCEL_ASYNCHRONOUS: c_int = 1;
  pub const PTHREAD_CANCELED: *mut c_void = usize::MAX as *mut c_void;
  pub const PTHREAD_BARRIER_SERIAL_THREAD: c_int = -1;
@@ -2927,7 +2923,7 @@ index 32878dc..4406aba 100644
  #[cfg_attr(
      feature = "rustc-dep-of-std",
      link(
-@@ -714,30 +263,13 @@ f! {
+@@ -714,30 +281,13 @@ f! {
      link(name = "c", cfg(not(target_feature = "crt-static")))
  )]
  extern "C" {
@@ -2958,7 +2954,7 @@ index 32878dc..4406aba 100644
      pub fn feof(f: *mut FILE) -> c_int;
      pub fn ferror(f: *mut FILE) -> c_int;
      pub fn fflush(f: *mut FILE) -> c_int;
-@@ -763,7 +295,6 @@ extern "C" {
+@@ -763,7 +313,6 @@ extern "C" {
      pub fn atexit(a: extern "C" fn()) -> c_int;
      pub fn at_quick_exit(a: extern "C" fn()) -> c_int;
      pub fn quick_exit(a: c_int) -> !;
@@ -2966,7 +2962,7 @@ index 32878dc..4406aba 100644
      pub fn rand_r(a: *mut c_uint) -> c_int;
      pub fn random() -> c_long;
      pub fn srandom(a: c_uint);
-@@ -780,13 +311,6 @@ extern "C" {
+@@ -780,13 +329,6 @@ extern "C" {
      pub fn asctime_r(a: *const tm, b: *mut c_char) -> *mut c_char;
      pub fn ctime_r(a: *const time_t, b: *mut c_char) -> *mut c_char;
  
@@ -2980,7 +2976,7 @@ index 32878dc..4406aba 100644
      pub fn isalnum(c: c_int) -> c_int;
      pub fn isalpha(c: c_int) -> c_int;
      pub fn iscntrl(c: c_int) -> c_int;
-@@ -832,18 +356,9 @@ extern "C" {
+@@ -832,18 +374,9 @@ extern "C" {
      pub fn strstr(cs: *const c_char, ct: *const c_char) -> *mut c_char;
      pub fn strcasecmp(s1: *const c_char, s2: *const c_char) -> c_int;
      pub fn strncasecmp(s1: *const c_char, s2: *const c_char, n: size_t) -> c_int;
@@ -2999,7 +2995,7 @@ index 32878dc..4406aba 100644
      pub fn fprintf(stream: *mut crate::FILE, format: *const c_char, ...) -> c_int;
      pub fn printf(format: *const c_char, ...) -> c_int;
      pub fn snprintf(s: *mut c_char, n: size_t, format: *const c_char, ...) -> c_int;
-@@ -854,126 +369,31 @@ extern "C" {
+@@ -854,126 +387,31 @@ extern "C" {
      pub fn getchar_unlocked() -> c_int;
      pub fn putchar_unlocked(c: c_int) -> c_int;
  
@@ -3126,7 +3122,7 @@ index 32878dc..4406aba 100644
  
      pub fn nl_langinfo(item: crate::nl_item) -> *mut c_char;
      pub fn nl_langinfo_l(item: crate::nl_item, loc: crate::locale_t) -> *mut c_char;
-@@ -1081,48 +501,11 @@ extern "C" {
+@@ -1081,48 +519,11 @@ extern "C" {
      pub fn arc4random_buf(a: *mut c_void, b: size_t);
      pub fn arc4random_uniform(a: u32) -> u32;
  

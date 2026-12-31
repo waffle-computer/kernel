@@ -17,8 +17,10 @@ import {
 import { MINUTE_MS, TEST_CAP_MS, testDeadline } from "./caps.ts"
 import { withCommand } from "./command.ts"
 import { testCwd } from "./cwd.ts"
+import { run as runCommand } from "./external-project.ts"
 import { SHARED_FILES, testMman } from "./mman.ts"
 import { profiles, stdFixture } from "./std.ts"
+import { RUST_NIGHTLY } from "./target.ts"
 
 const options = { cwd: "/work", deadlineMs: 2 * MINUTE_MS }
 const decoder = new TextDecoder()
@@ -140,7 +142,31 @@ workload(
   },
 )
 
+const timesOutput = "times ok\n"
+
+test.skipIf(process.platform !== "linux")(
+  "Rust libc and std read exact file times on Linux",
+  async () => {
+    const cwd = await mkdtemp(join(directory, "times-"))
+    const env = { ...process.env, CARGO_TARGET_DIR: join(directory, "native") }
+    const manifest = join(import.meta.dir, "process/Cargo.toml")
+    const cargo = ["rustup", "run", RUST_NIGHTLY, "cargo", "run", "--locked"]
+    const { stdout } = await runCommand(
+      { cwd, env, signal: testDeadline() },
+      cargo.concat("--manifest-path", manifest, "--bin", "times"),
+    )
+    expect(stdout).toBe(timesOutput)
+  },
+  TEST_CAP_MS,
+)
+
 for (const target of WASI_TARGETS) {
+  workload("Rust libc and std read exact file times", target, async (build, profile) => {
+    const bytes = await build({ project: "process", bin: "times", profile })
+    const path = "/bin/times"
+    const result = await withCommand(path, bytes, (runtime) => runtime.run(path, [], options))
+    expectSuccess(result, timesOutput)
+  })
   workload("Rust std follows a renamed working directory", target, testCwd)
   workload(
     "Rust memmap2 reads files and reports ENOSYS for shared mappings and memfd",
