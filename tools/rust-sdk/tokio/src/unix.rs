@@ -28,9 +28,8 @@ async fn streams(path: &str) -> io::Result<()> {
     Ok(())
 }
 
-async fn datagrams(path: &str) -> io::Result<()> {
+async fn datagrams(client: UnixDatagram, path: &str) -> io::Result<()> {
     let server = UnixDatagram::bind(path)?;
-    let client = UnixDatagram::unbound()?;
     client.send_to(b"named", path).await?;
     let mut buffer = [0; 16];
     let (count, peer) = server.recv_from(&mut buffer).await?;
@@ -51,10 +50,15 @@ pub async fn check() -> io::Result<()> {
     let path = path.to_str().unwrap();
     streams(path).await?;
     println!("unix streams ok");
-    match datagrams(path).await {
-        Ok(()) => println!("unix datagrams ok"),
-        Err(error) => println!("unix datagrams: {error:?}"),
+    match UnixDatagram::unbound() {
+        Ok(client) => {
+            datagrams(client, path).await?;
+            println!("unix datagrams ok");
+        }
+        Err(error) if error.raw_os_error() == Some(libc::ENOTSUP) => {
+            println!("unix datagrams: ENOTSUP");
+        }
+        Err(error) => return Err(error),
     }
-    let _ = std::fs::remove_file(path);
     Ok(())
 }

@@ -14,8 +14,8 @@ const settings = [
   "multicast group",
 ]
 
-function output(answer: string, workers: boolean) {
-  const lines = ["tcp ok", "udp ok", "unix streams ok", "unix datagrams ok"].concat(
+function output(datagrams: string, answer: string, workers: boolean) {
+  const lines = ["tcp ok", "udp ok", "unix streams ok", `unix datagrams${datagrams}`].concat(
     settings.map((name) => `${name}: ${answer}`),
     ["options ok", "signal ok", "words from a child"],
     workers ? "worker threads ok" : [],
@@ -32,8 +32,8 @@ describe("tokio serves and connects over TCP, UDP and Unix sockets", () => {
         checkPorts({
           directory: "tokio",
           ports: ["errno@0.3.14", "mio@1.2.6", "socket2@0.6.7", "tokio@1.55.1"],
-          host: output("set", true),
-          guest: output("ENOPROTOOPT", threads),
+          host: output(" ok", "set", true),
+          guest: output(": ENOTSUP", "ENOPROTOOPT", threads),
           threads,
         }),
       TEST_CAP_MS,

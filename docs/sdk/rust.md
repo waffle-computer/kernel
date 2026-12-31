@@ -293,8 +293,9 @@ A project that holds `tokio` back with a requirement such as `~1.51` can't
 use the patch. Update it to 1.55.1 with the loop above.
 
 TCP listeners and clients, UDP between programs on [the same runtime's
-network](../network.md) and Unix stream sockets behave as on Linux. The
-kernel doesn't know these socket options, and setting them through `tokio` or
+network](../network.md) and Unix stream sockets behave as on Linux.
+`UnixDatagram` compiles, but the kernel refuses to create one with `ENOTSUP`.
+The kernel also doesn't know these socket options, and setting them through `tokio` or
 `socket2` returns `ENOPROTOOPT`:
 
 - `SO_REUSEPORT`
