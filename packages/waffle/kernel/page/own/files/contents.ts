@@ -7,6 +7,7 @@ import {
   Errno as StoreErrno,
   type Stat as StoreStat,
 } from "../../../tables/files.ts"
+import { PAGE } from "../../../tables/store.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { above, bare, fromStore, toStore } from "./paths.ts"
 import type { Saving } from "./saving.ts"
@@ -226,9 +227,10 @@ export class Contents {
     bytes: Uint8Array,
     seen?: StoreStat,
   ): Promise<void> {
-    const { size, aux, type } = seen ?? (await this.steps.statOpen(handle, name))
+    const { size, aux, type, volume } = seen ?? (await this.steps.statOpen(handle, name))
     if (type !== FileType.FILE) throw failure(StoreErrno.NOTSUP, name)
     const { length } = bytes
+    if (aux !== 0) await this.mustFit(handle, name, volume, length)
     if (length === 0 || aux !== 0) await this.cut(handle, name, 0)
     const old = aux === 0 ? size : 0
     if (length <= STEP || length <= old) {
@@ -244,6 +246,22 @@ export class Contents {
       throw error
     }
     await this.writeRange(handle, name, bytes, 0, old)
+  }
+  /**
+   * `ENOSPC` when there is no room for so many bytes. Contents that are elsewhere are gone with the first change, and nothing that is
+   * written after that brings them back. So this comes before it.
+   */
+  private async mustFit(
+    handle: number,
+    name: string,
+    volume: number,
+    length: number,
+  ): Promise<void> {
+    const pages = Math.ceil(length / PAGE)
+    const left = (): Promise<number> => this.steps.call((rust) => rust.pagesLeft(handle))
+    if (must(await left(), name) >= pages) return
+    if (this.files.isSaved(volume)) await this.saving.sync()
+    if (must(await left(), name) < pages) throw failure(StoreErrno.NOSPC, name)
   }
   private async writeRange(
     handle: number,

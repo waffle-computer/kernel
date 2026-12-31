@@ -3,7 +3,7 @@ import { type Room, RoomKind } from "../tables/disk.ts"
 import { type GuestMemory, writeU64 } from "./wire.ts"
 
 export const STATFS_BYTES = 88
-enum Statfs {
+export enum Statfs {
   BLOCK_SIZE = 4,
   BLOCKS = 8,
   FREE = 16,

@@ -2,6 +2,7 @@
 import { BLOCK } from "../abi/calls.ts"
 import { Access, FdFlag, rightsOfAccess, SetTime, Whence } from "../abi/wire.ts"
 import { FileSystem, FOLLOW, STAT_BYTES, StatHas } from "../abi/file-calls.ts"
+import { STATFS_BYTES, Statfs } from "../abi/room.ts"
 import { Errno, USER } from "../tables/layout.ts"
 import {
   Errno as StoreErrno,
@@ -369,6 +370,18 @@ export class FilesInRust {
       ({ wasi_snapshot_preview1: wasi }) => wasi.fd_filestat_set_size(own.fd, BigInt(bytes)),
       own.slot,
     )
+  }
+  /** How many pages files can still get where this open one is. For a disk that is what the browser has said last. */
+  pagesLeft(handle: number): number | undefined {
+    const { core } = this
+    const own = this.opened.get(handle)
+    if (!own) return undefined
+    const errno = this.ended(
+      AS_ITSELF,
+      ({ runtime_fs }) => runtime_fs.fd_statfs(own.fd, core.data, STATFS_BYTES),
+      own.slot,
+    )
+    return errno === 0 ? Number(core.view.getBigInt64(core.data + Statfs.AVAILABLE, true)) : errno
   }
   /** Tells `each` of the entries after `after`, which is a cookie or 0, until it is full. */
   readdir(handle: number, after: number, each: DirSink): number | undefined {

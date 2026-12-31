@@ -90,6 +90,7 @@ export interface PageCalls {
       mode: number,
       out: number,
     ): number
+    fd_statfs(fd: number, out: number, bytes: number): number
     inotify_init1(flags: number): number
     inotify_add_watch(fd: number, path: number, pathBytes: number, mask: number): number
     inotify_rm_watch(fd: number, number: number): number

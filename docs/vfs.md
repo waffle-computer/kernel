@@ -240,6 +240,11 @@ Between two of them:
   So it does when `dispose()` ends a write that hangs for more than five seconds, and that call then fails.
   `writeFileDurable` doesn't prevent it either: it only says when everything is saved.
 
+Without room for the new contents, `writeFile` fails with `ENOSPC` and the file keeps what it has. A program of the system, or
+a file whose contents are still to come, has nothing to go back to once the first change is made. So for these the page looks
+first whether the new contents fit. Only when others take that room meanwhile, or the browser gives the site less than it has
+said, such a file is left with a part of the new contents.
+
 To replace a file at once, use [`replaceFile`](#replacing-a-file) of a rooted folder. Or write the contents to a new name in
 the same directory and `move` that over the old name.
 Everybody then sees the old file or the new one. The new file has its own mode and owner, and other names of the old file
