@@ -1,5 +1,5 @@
 /** Reads what a part has written, and prints it for people. */
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import type { Job } from "./command.ts"
 import { Engine } from "./names.ts"
 import { type Result, type Row, RowKind } from "./plan.ts"
@@ -65,6 +65,10 @@ export const lastOf = (log: string): string =>
     ? readFileSync(log, "utf8").trimEnd().split("\n").slice(-LOG_LINES).join("\n")
     : ""
 
+/** How long ago a part wrote its last row, in milliseconds: when the case that runs began, or said something since. */
+export const sinceLastRow = (rows: string): number =>
+  existsSync(rows) ? Math.max(0, Math.round(Date.now() - statSync(rows).mtimeMs)) : 0
+
 const placeOf = ({ engine, kernel }: Job): string =>
   engine === Engine.Linux ? engine : `${engine}, ${kernel} kernel`
 export const titleOf = (job: Job): string => `${job.suite} in ${placeOf(job)}`
@@ -73,15 +77,25 @@ export const titleOf = (job: Job): string => `${job.suite} in ${placeOf(job)}`
 export const isSurprise = ({ problem, known }: Result): boolean =>
   (problem === undefined) === (known !== undefined)
 
+const Verdict = { Right: "right", Wrong: "WRONG", Interrupted: "INTERRUPTED" } as const
+/** What is said of a suite. One that was stopped is not right, but nothing was wrong with it so far. */
+function verdictOf(all: readonly Result[]): string {
+  if (all.some((one) => isSurprise(one) && !one.isInterrupted)) return Verdict.Wrong
+  return all.some(({ isInterrupted }) => isInterrupted) ? Verdict.Interrupted : Verdict.Right
+}
+
 export interface JobResult extends Result {
   readonly job: Job
 }
-export function printSurprise({ job, name, problem, known }: JobResult): void {
+export function printSurprise({ job, name, problem, known, isInterrupted }: JobResult): void {
   if (problem === undefined) {
     console.log(`RIGHT NOW  ${name} — ${titleOf(job)}\n  Remove its note: ${known}`)
     return
   }
-  console.log(`WRONG  ${name} — ${titleOf(job)}\n  ${problem.trimEnd().replaceAll("\n", "\n  ")}`)
+  const verdict = isInterrupted ? Verdict.Interrupted : Verdict.Wrong
+  console.log(
+    `${verdict}  ${name} — ${titleOf(job)}\n  ${problem.trimEnd().replaceAll("\n", "\n  ")}`,
+  )
 }
 
 /** So many names are read, and more are only a number. */
@@ -95,15 +109,17 @@ export function printSummary(
   times: ReadonlyMap<string, number>,
 ): void {
   const groups = Map.groupBy(results, ({ job }) => titleOf(job))
-  for (const [title, all] of groups) {
+  for (const [title, some] of groups) {
+    const all = some.filter(({ isInterrupted }) => !isInterrupted)
     const right = all.filter(({ problem }) => problem === undefined).length
     const known = all.filter(
       ({ problem, known: why }) => problem !== undefined && why !== undefined,
     ).length
     const more = known > 0 ? `, ${known} known to fail` : ""
-    const verdict = all.some(isSurprise) ? "WRONG" : "right"
+    const open = some.length - all.length
+    const stopped = open > 0 ? `, ${open} interrupted` : ""
     console.log(
-      `${verdict}  ${title}: ${right} of ${all.length} right${more}, ${seconds(times.get(title) ?? 0)}`,
+      `${verdictOf(some)}  ${title}: ${right} of ${all.length} right${more}${stopped}, ${seconds(times.get(title) ?? 0)}`,
     )
     printCut(all.filter(({ isCut }) => isCut).map(({ name }) => name))
   }

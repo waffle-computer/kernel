@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { scratchTemplate, SUPERVISED_TMPDIR_LAYOUT } from "../../testing/browser-tmpdir.ts"
 import { processesOf } from "./runner/folder.ts"
 import type { JobResult } from "./runner/report.ts"
-import { LEFT_OPEN } from "./suites/runner-check.ts"
+import { LAST_WORD, LEFT_OPEN } from "./suites/runner-check.ts"
 
 const HANG_MS = 60_000
 const LOOK_MS = 50
@@ -167,6 +167,9 @@ for (const { by, args, signal } of STOPS)
       expect(text).toContain("expected 3, got 4")
       expect(text).toContain(`after "two faults": page error: ${MISUSE}`)
       expect(text).toContain(`in "hangs after a misuse": page error: ${MISUSE}`)
+      expect(text).toContain("INTERRUPTED  hangs after a misuse")
+      // When the time is over, logs stay until then.
+      expect(await start("right").exited).toBe(0)
       await expectClean()
     },
     HANG_MS,
@@ -185,10 +188,36 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
   )
 
 test(
-  "nothing is left when the time is over",
+  "when the time is over, each case under way is named as interrupted, and only its logs stay until the next run",
   async () => {
-    const child = await hanging("--minutes", "0.1")
+    const json = join(root, "out.json")
+    const both = ["--times", "2", "--side-by-side", "2"]
+    const child = start("goes on", "never ends", ...both, "--minutes", "0.1", "--json", json)
+    const text = await new Response(child.stdout).text()
     expect(await child.exited).toBe(1)
+    const results = (await Bun.file(json).json()) as JobResult[]
+    await rm(json)
+    expect(results.map(({ name, isInterrupted }) => [name, isInterrupted])).toEqual([
+      ["never ends", true],
+      ["never ends", true],
+    ])
+    for (const { ms, problem } of results) {
+      expect(problem).toStartWith("the time is over")
+      expect(problem).toEndWith(LAST_WORD)
+      expect(ms).toBeGreaterThan(0)
+    }
+    expect(text.match(/^INTERRUPTED {2}never ends/gm)).toHaveLength(2)
+    expect(text).toContain("0 of 0 right, 2 interrupted")
+    expect(text).not.toContain("WRONG")
+    expect(await sleepers()).toEqual([])
+    const [left, ...others] = await readdir(root)
+    expect(others).toEqual([])
+    const logs = (await readdir(join(root, left!))).filter((name) => name.startsWith("part-"))
+    const kept = [0, 1].flatMap((part) => [`part-${part}.jsonl`, `part-${part}.log`])
+    expect(logs.toSorted()).toEqual(kept)
+    expect(await readdir(join(root, left!))).toHaveLength(kept.length + 1)
+    for (const name of kept) expect(text).toContain(join(root, left!, name))
+    expect(await start("right").exited).toBe(0)
     await expectClean()
   },
   HANG_MS,

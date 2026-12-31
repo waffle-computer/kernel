@@ -1,4 +1,5 @@
 /** Runs the kernel's tests in Bun and in browsers. See `README.md`, or start it without arguments. */
+import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { CommandCleanupError } from "../../scripts/owned-command.ts"
 import { runBrowserSuite } from "../../scripts/browser-command.ts"
@@ -23,12 +24,14 @@ import {
   printSurprise,
   readRows,
   seconds,
+  sinceLastRow,
   titleOf,
 } from "./runner/report.ts"
 import { isLargePart, MANY_MEMORIES } from "./runner/suite.ts"
 import { SUITES } from "./runner/suites.ts"
 
 const EXIT = { Right: 0, Wrong: 1, Usage: 2 } as const
+const TIME_IS_OVER = "the time is over"
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const
 /** A case that ends its browser is skipped by the next one. So often at most. */
 const MOST_BROWSERS = 6
@@ -43,6 +46,8 @@ class Run {
   private sides: Comparisons = new Map()
   private parts = 0
   private reason = ""
+  /** Of the parts that were under way when the run was stopped. */
+  private readonly openLogs: string[] = []
   constructor(
     private readonly command: Command,
     private readonly folder: string,
@@ -54,9 +59,13 @@ class Run {
     console.log(`Stopping: ${reason}`)
     this.stopped.abort()
   }
+  /** What nobody could look at again: why something was still under way when the time was over. */
+  get keptLogs(): readonly string[] {
+    return this.reason === TIME_IS_OVER ? this.openLogs : []
+  }
   async everything(): Promise<number> {
     const { jobs, limitMs, sideBySide, json } = this.command
-    const timer = setTimeout(() => this.stop("the time is over"), limitMs)
+    const timer = setTimeout(() => this.stop(TIME_IS_OVER), limitMs)
     const started = performance.now()
     try {
       this.sides = await prepare(jobs, this.command.wanted, this.folder, this.stopped.signal)
@@ -85,6 +94,10 @@ class Run {
     }
     printSummary(this.results, this.times)
     console.log(`All of it took ${seconds(performance.now() - started)}.`)
+    if (this.keptLogs.length > 0)
+      console.log(
+        `The logs of what was interrupted stay until the next run:\n  ${this.keptLogs.join("\n  ")}`,
+      )
     if (json) await Bun.write(json, `${JSON.stringify(this.results, null, 1)}\n`)
     if (this.reason) return EXIT.Wrong
     if (this.results.length === 0) console.log("No case has such a name")
@@ -155,6 +168,7 @@ class Run {
         .filter(({ problem }) => namesMisuse(problem))
         .concat(unnamed)
         .forEach(add)
+      if (!isOver) add(this.interrupted(plan, running))
       return true
     }
     for (const note of notes) console.log(`${titleOf(job)}: ${note}`)
@@ -164,6 +178,18 @@ class Run {
     add({ name: running ?? `part ${job.part}`, ms: 0, problem })
     const isStuck = results.length === 0 && running === undefined
     return left.length === 0 || isStuck
+  }
+  /** What was under way. It may be what hangs, or only one that others have kept from its end. */
+  private interrupted(plan: Plan, running: string | undefined): Omit<JobResult, "job"> {
+    const { rows, log, browserLog, part } = plan
+    const ms = sinceLastRow(rows)
+    this.openLogs.push(...[rows, log, browserLog].filter((file) => existsSync(file)))
+    return {
+      name: running ?? `part ${part}`,
+      ms,
+      isInterrupted: true,
+      problem: `${this.reason}, and it was under way for ${seconds(ms)}\n${lastOf(log)}`,
+    }
   }
 }
 
@@ -180,7 +206,7 @@ async function main(argv: readonly string[]): Promise<number> {
     throw error
   } finally {
     await endLeftSession(folder.path)
-    if (canRemove) await folder.remove()
+    if (canRemove) await folder.remove(run.keptLogs)
   }
 }
 try {

@@ -67,4 +67,6 @@ export interface Result {
   readonly known?: string
   /** It was ended after `knownLimitMs`. Nobody knows whether it would have been right later. */
   readonly isCut?: boolean
+  /** The whole run was stopped while it was under way. Nobody knows whether it would have been right. */
+  readonly isInterrupted?: boolean
 }

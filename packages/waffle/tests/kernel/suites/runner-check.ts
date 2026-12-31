@@ -21,6 +21,8 @@ interface Check {
 }
 /** A file of the run. The process that a case leaves when it never ends has its path as an argument. */
 export const LEFT_OPEN = "left-open"
+/** What the log of a case has that never ends. */
+export const LAST_WORD = "it waits for nobody"
 /** Nobody waits for it, and its arguments show whose it is. */
 function leaveProcess(run: TestRun): void {
   const file = join(run.plan.folder, LEFT_OPEN)
@@ -54,6 +56,7 @@ async function runnerCheck(run: TestRun): Promise<void> {
     "goes on after that": { work: async () => undefined },
     "never ends": {
       async work() {
+        run.log(LAST_WORD)
         leaveProcess(run)
         await new Promise(() => {})
       },
