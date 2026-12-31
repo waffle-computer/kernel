@@ -664,7 +664,7 @@ The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5
   (`EPERM`, 63, otherwise); a caller outside the tty group cannot set `S_ISGID`. Terminal
   descriptors carry the mode-setting right for this. Changing the mode of
   `/dev/ptmx`, `/dev/tty` or another terminal fails with `EROFS` (69), by path and by descriptor.
-  No import changes a terminal's owner. Libc's `chown` fails with `ENOSYS`.
+  On a terminal, `chown` succeeds with both IDs set to -1 or when the owner leaves both IDs unchanged. Otherwise it fails with `EPERM`.
 
 ### Software output flow control
 
@@ -1751,8 +1751,8 @@ Every character device sets bit 4 (`FILESTAT_EXT_RDEV`) with the number Linux gi
 `path_access` checks existence (`F_OK`, 0), execution (1), writing (2)
 and reading (4). Unknown access bits or lookup bits other than follow (1) give `EINVAL`. See [file permissions](permissions.md).
 
-Waffle libc calls `cwd_route()` to choose between the kernel and its own list of
-preopens. The answer is always 1, for the kernel. Relative paths with
+Only programs built with Waffle libc 0.4.34 or older call `cwd_route()`. It always returns 1,
+so they leave their paths to the kernel too. Relative paths with
 `AT_FDCWD` (signed -2) start at the current directory. Absolute paths
 start at the root. `chdir` and `fchdir` change the working directory.
 `getcwd` writes the path bytes without a terminator and their length to
