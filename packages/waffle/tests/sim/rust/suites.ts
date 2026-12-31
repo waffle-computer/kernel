@@ -8,6 +8,9 @@ import { turnsHostFaults } from "../lock/turns/faults.ts"
 import { turnSearchesOf } from "../lock/turns/orders.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
 import { lockTurns } from "../lock/turns/suite.ts"
+import { restSearchesOf } from "../parts/disk-rest/orders.ts"
+import { RestProperty } from "../parts/disk-rest/properties.ts"
+import { diskRest } from "../parts/disk-rest/suite.ts"
 import { epollSearchesOf } from "../parts/epoll/orders.ts"
 import { epoll } from "../parts/epoll/suite.ts"
 import { familySearchesOf } from "../parts/families/orders.ts"
@@ -94,6 +97,14 @@ export const terminalInRust = inRust(
     terminalHostFaults,
   ),
 )
+/** The volume suites know it too, and find it with a check of their own. */
+const wakesNobody = RustFaults.DISK.filter(({ name }) => name === "change-does-not-wake-the-disk")
+export const diskRestInRust = inRust(
+  diskRest,
+  RustFaults.DISK_REST.concat(
+    wakesNobody.map((fault) => ({ ...fault, caughtBy: RestProperty.HEARD })),
+  ),
+)
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,
   familiesInRust,
@@ -108,7 +119,11 @@ export const partSuitesInRust: readonly AnySuite[] = [
   terminalInRust,
 ]
 const lockSuitesInRust: readonly AnySuite[] = [lockTurnsInRust, lockLivesInRust]
-export const rustSuites = lockSuitesInRust.concat(partSuitesInRust, diskSuitesInRust)
+export const rustSuites = lockSuitesInRust.concat(
+  partSuitesInRust,
+  diskRestInRust,
+  diskSuitesInRust,
+)
 
 const named = <Name extends string>(searches: Readonly<Record<Name, Search>>) =>
   Object.fromEntries(
@@ -132,7 +147,9 @@ export const partSearchesInRust = named({
   ...socketSearchesOf(socketInRust),
   ...terminalSearchesOf(terminalInRust),
 })
+export const diskRestSearchesInRust = named(restSearchesOf(diskRestInRust))
 export const rustSearches: Readonly<Record<string, Search>> = {
   ...lockSearchesInRust,
   ...partSearchesInRust,
+  ...diskRestSearchesInRust,
 }
