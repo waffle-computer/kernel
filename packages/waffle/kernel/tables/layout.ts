@@ -307,7 +307,7 @@ export enum Left {
   FirstThread = 1,
   /**
    * No thread is left, and whoever took the last one away ends the process or begins its next program. That takes several changes, all
-   * with the lock. Whoever finds this at the start of a call goes on with it, because somebody was cut off. Only the core in Rust says it.
+   * with the lock. Whoever finds this at the start of a call goes on with it, because somebody was cut off.
    */
   AllThreads = 2,
 }
