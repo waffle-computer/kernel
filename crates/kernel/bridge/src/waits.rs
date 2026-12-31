@@ -417,8 +417,8 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
     }
 }
 /// The page may not sleep, and a wait there ends the call without an answer. One that has done a part answers that instead, or the
-/// page would do the part again.
-fn ends_here(state: u32) -> bool {
+/// page would do the part again. `state` can also be what a try says about itself, see [`Tries::how`].
+pub fn ends_here(state: u32) -> bool {
     state & step::LATER != 0 && !host::may_sleep()
 }
 /// Sleeps until `wakes`, or until somebody wakes the caller. The call itself is late from `until` on.

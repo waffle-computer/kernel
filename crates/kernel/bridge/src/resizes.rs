@@ -9,6 +9,7 @@ use crate::homes::{self, HELD, IN_USE, NO_PART, Way};
 use crate::program::{Pieces, Span, put_long, take_long};
 use crate::streams::give_pages_back;
 use crate::turns::{caller, turns};
+use crate::waits::ends_here;
 use crate::{disk, host};
 use abi::layout::{Errno, answer, area};
 use abi::mappings::{Progress, Resize};
@@ -258,7 +259,7 @@ impl Steps {
     }
     #[inline(always)]
     fn fail(&self, errno: i32) -> Ended {
-        if self.must_end() {
+        if self.is_cut {
             return self.end_cut();
         }
         self.state.abandon(self.fd);
@@ -326,6 +327,10 @@ fn write_from(
     current: u32,
     current_bytes: u32,
 ) -> Reply {
+    if ends_here(how) {
+        // The steps can wait too, and nothing is got ready yet. The next write begins with the gap.
+        return Err(Refusal::from(Errno::EINTR)).into();
+    }
     let is_long = wanted > area::STAGE_BYTES;
     let mut steps = Steps::of(fd, is_long);
     if let Some(reply) = steps.all().reply() {

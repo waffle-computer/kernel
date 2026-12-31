@@ -88,8 +88,9 @@ function fileAt({ program }: HomeOfFile, fd: number): string | number | undefine
   const errno = program.fstat(fd)
   return errno === 0 ? program.facts.file : errno
 }
-/** The first step has been made, and the second one gets no part. Before the open hears that, others do something. */
-function failsAfterStep(homes: HomeOfFile, meanwhile: () => void): void {
+/** The first step has been made, and the second one gets no part. Before the open hears that, others do something. What they have opened
+ * of the same file goes in the end. */
+function failsAfterStep(homes: HomeOfFile, meanwhile: () => void, inTheEnd = () => {}): void {
   homes.onFinish = () => {
     homes.refuses = () => {
       meanwhile()
@@ -99,6 +100,7 @@ function failsAfterStep(homes: HomeOfFile, meanwhile: () => void): void {
   const before = broken(homes.file.h.world)
   expect(homes.program.open(PATH, BOTH, 0, Open.TRUNC)).toBe(EIO)
   expect(sizeOf(homes)).toBe(REST)
+  inTheEnd()
   // The file of the open is closed, and nobody counts it any more.
   expect(broken(homes.file.h.world)).toEqual(before)
 }
@@ -112,6 +114,29 @@ inRust("an open that fails leaves what another thread has put at its number", ()
   failsAfterStep(homes, () => expect(by.dup(second, other, next, true, false)).toBe(next))
   expect(fileAt(homes, next)).toBe(fileAt(homes, other)!)
   homes.over()
+})
+inRust("an open that fails takes only its own number away", () => {
+  for (const isCopied of [false, true]) {
+    const homes = mapped()
+    const { h, fd } = homes.file
+    const { by } = h.world
+    const next = nextOf(homes)
+    const copy = next + 1
+    const second = secondThread(h)
+    failsAfterStep(
+      homes,
+      () => {
+        if (isCopied) expect(by.dup(second, next, copy, true, false)).toBe(copy)
+        else expect(by.close(second, next)).toBe(0)
+      },
+      () => {
+        expect(fileAt(homes, copy)).toBe(isCopied ? fileAt(homes, fd)! : EBADF)
+        expect(by.close(second, copy)).toBe(isCopied ? 0 : -EBADF)
+      },
+    )
+    expect(nextOf(homes)).toBe(next)
+    homes.over()
+  }
 })
 inRust("an open that fails leaves what a handler has put at its number", () => {
   const homes = mapped()

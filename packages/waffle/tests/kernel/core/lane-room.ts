@@ -523,7 +523,6 @@ class Room {
       ...Object.fromEntries(["wait", "wait_once", "wait_on"].map((name) => [name, wait])),
       ...Object.fromEntries(
         [
-          "may_sleep",
           "called",
           "over",
           "broken_pipe",
@@ -537,6 +536,8 @@ class Room {
           "alarm_is_set",
         ].map((name) => [name, () => 0]),
       ),
+      // A write that may not sleep ends before a gap that comes later, so it never asks for the room there.
+      may_sleep: () => Number(this.gap === Gap.Later),
       done_before: () => {
         const { done } = this
         this.done = 0

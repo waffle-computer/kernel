@@ -1,5 +1,6 @@
 //! What an `open` still has to do when it has opened something: on a FIFO it waits until somebody has opened the other end, and
 //! `O_TRUNC` takes a long file away in several steps.
+use crate::starts::Starts;
 use crate::turns::caller;
 use crate::waits::{Handled, Tries};
 use crate::{again, or_negative, positions};
@@ -16,13 +17,16 @@ mod kernel {
 }
 
 /// The descriptor that the program gets, now that the kernel has `opened` something. `None` when a handler ran while this waited, and
-/// then the call opens it once more.
+/// then the call opens it once more. `starts` are those of the call.
 #[inline(always)]
-pub fn whole(opened: u32) -> Option<Result<u32, Failure>> {
+pub fn whole(opened: u32, starts: &mut Starts) -> Option<Result<u32, Failure>> {
     let closes_with_exec = match Opened::from_small(opened) {
         Opened::At(fd) => return Some(Ok(fd)),
         // Opened twice, others would see an end of the FIFO that is there and goes away again, and the program one descriptor more.
-        _ if again::hands_on(opened) => return Some(Err(Errno::EINTR.into())),
+        _ if again::hands_on(opened) => {
+            starts.hand_on();
+            return Some(Err(Errno::EINTR.into()));
+        }
         Opened::TooLong(fd) => {
             let emptied = Failure::from_wait(positions::errno_of_emptying(fd as i32));
             return Some(emptied.map(|()| fd));

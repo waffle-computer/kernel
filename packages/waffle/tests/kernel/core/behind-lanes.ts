@@ -73,6 +73,10 @@ export class Lanes {
   readonly missed: string[] = []
   /** Runs when the module makes one of the calls in `WATCHED`, before the kernel has it. */
   onCall: (name: string) => void = () => {}
+  /** Runs when a call looks whether the disk has answered, before it does. */
+  onLook: () => void = () => {}
+  /** The errno of one of those calls in place of what the kernel says, or nothing. The kernel doesn't hear of it then. */
+  failsWith: (name: string) => number | undefined = () => undefined
   private readonly waiting = new Map<Task, () => void>()
   private readonly rust: LaneCore
   private late: Promise<number> | undefined
@@ -101,11 +105,17 @@ export class Lanes {
       const make = kernel[name] as (...args: Args) => bigint
       const tells = (...args: Args): bigint => {
         this.onCall(name)
-        return make(...args)
+        const errno = this.failsWith(name)
+        return errno === undefined ? make(...args) : BigInt(-errno) << 32n
       }
       return [name, tells] as const
     })
-    return { ...kernel, ...Object.fromEntries(watched) }
+    const look = kernel.is_brought as (...args: Args) => bigint
+    const looks = (...args: Args): bigint => {
+      this.onLook()
+      return look(...args)
+    }
+    return { ...kernel, ...Object.fromEntries(watched), is_brought: looks }
   }
   /** Only for a case that asks: from then on whoever waits for the lock needs it to be there. */
   get rival(): Rival {

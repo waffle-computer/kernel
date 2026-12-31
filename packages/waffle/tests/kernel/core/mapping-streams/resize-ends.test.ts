@@ -221,6 +221,16 @@ for (const [name, cut] of Object.entries(CUTS)) {
     homes.over()
     growsClean(file)
   })
+  inRust(`${name} that gets no part after its cut is over, and keeps what came after that`, () => {
+    const file = two(PART + SIZE)
+    const { homes, resizeBeside } = file
+    refuseSecond(file, EIO)
+    atStep(file, CUT_STEP, () => resizeBeside(ADDED))
+    expect(cut(file)).toBe(0)
+    expect(file.size()).toBe(ADDED)
+    homes.over()
+    growsClean(file)
+  })
   inRust(`${name} that may not wait is over with its cut, and keeps what came after it`, () => {
     for (const refusal of [Take.IN_USE, EIO]) {
       const file = two(PART + SIZE)
@@ -265,12 +275,21 @@ for (const [name, cut] of Object.entries(CUTS)) {
   })
 }
 
-/** How the steps of a call can end, beside at once. The answer is that of a file which grows, and of one that is cut. */
+/** How the steps of a call can end, beside at once. The answer is that of a file which grows, and of one that is cut: that has its length
+ * before it needs the first part, and nothing can fail any more. */
 const ENDS: readonly (readonly [grown: number, cut: number, prepare: (file: Mappings) => void])[] =
   [
     [0, 0, () => {}],
     [0, 0, (file) => void allInUse(file)],
-    [EIO, EIO, (file) => refuseSecond(file, EIO)],
+    [EIO, 0, (file) => refuseSecond(file, EIO)],
+    [
+      EIO,
+      0,
+      (file) => {
+        file.homes.onWait = () => EIO
+        refuseSecond(file, Take.IN_USE)
+      },
+    ],
     [
       EINTR,
       0,
@@ -302,6 +321,7 @@ for (const [name, call] of GROWS.concat(Object.entries(CUTS)))
       }
       toWrite(homes, 4)
       expect(call(file)).toBe(isCut ? cut : grown)
+      if (isCut) expect(file.size()).toBe(0)
       // A path has its file in another place.
       expect(hasKept).toBe(!name.startsWith("truncate"))
       homes.over()
@@ -361,6 +381,111 @@ inRust("a truncate that begins anew goes by what its path leads to then", () => 
   expect(program.fstat(fd)).toBe(0)
   expect(program.size).toBe(SIZE)
   expect(leftOf(file)).toBe(before)
+})
+
+/** What the page throws where it would have to wait. */
+class WouldWait extends Error {}
+/** So many bytes of a write are in front of the edge of a part, and as many behind it. */
+const HALF = 100
+/** Writes all of it as the page does: a call that has thrown is made again as it was, and a short one goes on behind its bytes. */
+function writeOnPage({ program, fd }: Mappings, free: () => void): void {
+  for (let done = 0; done < 2 * HALF;) {
+    program.list([BUFFER + done, 2 * HALF - done])
+    try {
+      expect(program.write(fd)).toBe(0)
+      done += program.moved!
+    } catch (error) {
+      if (!(error instanceof WouldWait) && !(error instanceof LockTaken)) throw error
+      free()
+    }
+  }
+}
+/** Where the page finds somebody in its way, once the file is shorter than its position. It answers what lets it go on. */
+const IN_THE_WAY: Readonly<Record<string, (file: Mappings) => () => void>> = {
+  "the lock is taken": (file) => {
+    const { h, homes } = file
+    const { mutex } = h.other.kernel
+    atStep(file, 1, () => {
+      expect(mutex.tryTake()).toBe(true)
+      homes.otherHolder = h.world.lockHolder
+    })
+    return () => {
+      homes.otherHolder = 0
+      mutex.drop()
+    }
+  },
+  "the part is in use": ({ homes }) => {
+    homes.refuses = () => Take.IN_USE
+    homes.onWait = () => {
+      throw new WouldWait()
+    }
+    return () => {
+      homes.refuses = () => Take.HELD
+    }
+  },
+}
+for (const [what, stop] of Object.entries(IN_THE_WAY))
+  inRust(`the page writes each byte once when its file gets shorter and ${what}`, () => {
+    const file = two(2 * PART)
+    const { h, homes, program, fd, resizeBeside } = file
+    homes.maySleep = h.world.kernel.mutex.mayPark = false
+    expect(program.seekTo(fd, PART - HALF)).toBe(0)
+    program.fill(NEW, HALF)
+    program.bytes.fill(NEW + 1, BUFFER + HALF, BUFFER + 2 * HALF)
+    let free = (): void => {
+      throw new Error("nobody is in the way")
+    }
+    // The first half is in the file, and its part is free again.
+    homes.onFinish = () => {
+      homes.onFinish = () => {}
+      resizeBeside(0)
+      const goOn = stop(file)
+      free = () => {
+        free = () => {
+          throw new Error("somebody is in the way again")
+        }
+        goOn()
+      }
+    }
+    writeOnPage(file, () => free())
+    expect(file.size()).toBe(PART + HALF)
+    // Whoever has made the file shorter has taken the first half away.
+    expect(file.bytesAt(0, PART)).toEqual(filled(PART, 0))
+    expect(file.bytesAt(PART, PART + HALF)).toEqual(filled(HALF, NEW + 1))
+    homes.over()
+  })
+
+inRust("an allocation counts anew when somebody has cut the file between its steps", () => {
+  const END = 2 * PART
+  // This one has a page everywhere. A resize gives a mapped part all of its pages, so the second one isn't mapped.
+  const written = mappedAt([0], END, { fill })
+  for (const size of [0, SIZE]) {
+    let hasCut = true
+    let at = 1
+    for (; hasCut; at++) {
+      const file = one(PART)
+      const { homes, program, fd, resizeBeside } = file
+      let made = 0
+      hasCut = false
+      homes.after = (name) => {
+        const isHeld = homes.log.lastIndexOf("take") > homes.log.lastIndexOf("finish")
+        if (name !== "allocate" || isHeld || ++made !== at) return
+        // The last step of all is no step between two.
+        hasCut = file.size() < END
+        if (hasCut) resizeBeside(size)
+      }
+      expect(program.allocate(fd, 0, END)).toBe(0)
+      expect(file.size()).toBe(END)
+      // The last time nobody has cut it.
+      const kept = hasCut ? size : PART
+      expect(file.bytesAt(0, kept)).toEqual(filled(kept, OLD))
+      expect(file.bytesAt(kept, END)).toEqual(filled(END - kept, 0))
+      expect(leftOf(file)).toBe(leftOf(written))
+      homes.over()
+    }
+    // At least the first time somebody has.
+    expect(at).toBeGreaterThan(2)
+  }
 })
 
 /** So many pages that one step can't free them. */
