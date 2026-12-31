@@ -65,8 +65,6 @@ fn open_anew(
         Behind::Pipe(_) => return Ok(open_end(locked, me, row, flags, closes)?),
         // The other side of a terminal leads to a new one, as its name does.
         Behind::Tty | Behind::Master => TerminalName::of_open(row),
-        // Such a system has only one, and no name for it.
-        Behind::Terminal => return Ok(bind(locked, me, file, closes)?),
         Behind::Event
         | Behind::Timer
         | Behind::Signals
@@ -74,9 +72,9 @@ fn open_anew(
         | Behind::Socket
         | Behind::Watching
         | Behind::Process => return Err(Errno::ENXIO.into()),
-        // The walk goes on to the file of these.
+        // The walk has gone on to the file of these, with the same lock.
         Behind::Store | Behind::Fifo | Behind::Folder | Behind::Elsewhere => {
-            return Err(Refusal::NotHere);
+            row.broken(ground::Place::InvalidOpenFileKind)
         }
     };
     Ok(open_named(locked, me.number(), name, flags, closes, takes).unpack()?)

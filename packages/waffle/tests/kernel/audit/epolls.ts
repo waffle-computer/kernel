@@ -15,6 +15,13 @@ const {
 const rowOf = (epoll: number): number => EPOLL_BASE + epoll * E.WORDS
 const watchAt = (watch: number): number => WATCH_BASE + (watch - 1) * W.WORDS
 
+/** How many there are, also those that no open file stands for. */
+export function epollsIn({ words }: Pick<KernelTables, "words">): number {
+  let count = 0
+  for (let epoll = 0; epoll < MAX_EPOLLS; epoll++) if (words[rowOf(epoll) + E.State]) count++
+  return count
+}
+
 /** The link to a watch is either the list head or the previous watch's link on that same list. */
 function pointsTo(words: Int32Array, at: number, head: number): number {
   const previous = words[at + Link.Previous]!

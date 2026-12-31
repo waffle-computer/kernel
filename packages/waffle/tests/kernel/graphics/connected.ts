@@ -16,9 +16,9 @@ import type { Caller } from "../../../kernel/graphics/calls.ts"
 import { Connection } from "../../../kernel/graphics/connection.ts"
 import type { Link } from "../../../kernel/graphics/messages.ts"
 import { Questions } from "../../../kernel/graphics/questions.ts"
-import type { Kernel } from "../core.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { P, PROC_BASE } from "../../../kernel/tables/layout.ts"
-import { makeWorld, WORKER } from "../world.ts"
+import { makeWorld } from "../world.ts"
 
 export const RING_BYTES = 4096
 export const ID = 1
@@ -27,7 +27,7 @@ const shared = (bytes: number): SharedArrayBuffer => new SharedArrayBuffer(bytes
 /** Create the process after the test has chosen its core. */
 export function connections() {
   const { kernel } = makeWorld()
-  const slot = createHost(kernel, WORKER)
+  const slot = createHost(kernel)
   let pids = 0
   return () => connect(kernel, slot, ++pids)
 }
@@ -47,7 +47,7 @@ function openLink(): Link {
 const commandsOf = ({ commands }: Link): RecordRing => new RecordRing(commands, 8)
 
 /** Each has a process number of its own, so that no two share a connection. */
-function connect(kernel: Kernel, slot: number, pid: number) {
+function connect(kernel: WorkerKernel, slot: number, pid: number) {
   const link = openLink()
   const memory = new WebAssembly.Memory({ initial: 1 })
   const guest = new Guest()

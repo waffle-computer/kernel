@@ -142,38 +142,38 @@ reserve blocks
   answers 0
   the system: blocks none → 3
   the blocks: of root none → 3
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve blocks behind each other
   answers 2
   the system: blocks 2 → 4
   the blocks: of root 2 → 4
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve blocks that empty pipes have
   answers -1
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve more blocks than there are
   answers -1
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve blocks that are kept for the page
   answers 88
   the system: blocks 88 → 89
   the blocks: of root 88 → 89
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve blocks for the first program of the page
   answers 88
   the system: blocks 88 → 89
   the blocks: of child 1 none → 1
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 give blocks back
   the system: blocks 2 → none
   the blocks: of root 2 → none
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 how long a program has run
   answers 72000000.02,194400000.09,108000000.03,194400000.09
@@ -236,11 +236,11 @@ hold the other threads
 let the other threads go on
   wakes root and root's thread
   root: still 5 → none
-  no Linux has checked this: `world.kernel.holdThreads`
+  no Linux has checked this: `world.processes`
 
 forget a child
   child 1: parent root → none
-  no Linux has checked this: `world.kernel.forgetChild`
+  no Linux has checked this: `world.processes`
 
 begin a program
   root: caught INT CHLD → none, executed none → 1
@@ -351,7 +351,7 @@ a thread that is not the first leaves last for the next program
   root: state has to leave → is ready, threads 1 → none, last thread 2 → none, exit status 0 → none, no longer first left, after exec → none, its threads 2 → none, job none → exec, cpu past none → 11, executed none → 1
   thread 2 of root is gone
   the system: queued none → 1
-  may stop with: root: worker -1 → 1, threads 1 → none, no longer first left, its threads 2 → none, cpu past none → 11; thread 2 of root is gone
+  may stop with: root: threads 1 → none, now first left and all others, its threads 2 → none, cpu past none → 11; thread 2 of root is gone
   no Linux has checked this: `world.jobs`
 
 close the program that was read
@@ -403,7 +403,7 @@ how long a program has run, and how much memory it has
 a thread falls asleep, is woken and goes on
   answers true,false,false
   wakes root
-  no Linux has checked this: `world.kernel.fallsAsleep`
+  no Linux has checked this: `world.wakes`
 
 a Worker that has nothing to do, and has
   answers 1,-1,2,3
@@ -577,8 +577,8 @@ end with something that was kept
   root: last child none → 6 with status 0
   child 1: state runs → over with status 0, worker 2 → -1, kept memory 0 → none, works in /open → none, exit none → status 0
   memory 0 is gone
-  may stop with: child 1: worker 2 → 1, works in /open → none, exit none → status 0
-  may stop with: child 1: worker 2 → 1, kept memory 0 → none, works in /open → none, exit none → status 0; memory 0 is gone
+  may stop with: child 1: works in /open → none, exit none → status 0, first left none → and all others
+  may stop with: child 1: kept memory 0 → none, works in /open → none, exit none → status 0, first left none → and all others; memory 0 is gone
   no Linux has checked this: `world.kernel.core`
 
 hand on what was kept

@@ -62,11 +62,12 @@ export const familyFaults = [
     reply.at(1).put(seen);
 `,
   ),
+  // When the Worker ends right after that, its process is over, and nobody tells the parent.
   fault(
     ...Fault.NOTE,
     ENDS,
     "        me.set(row.state(), ProcessState::Zombie);\n",
-    "        row.state().without_lock().put(ProcessState::Zombie);\n",
+    "        me.set(row.state(), ProcessState::Zombie);\n        me.savepoint();\n",
   ),
   fault(...Fault.MEMORY, ENDS, "    free_memory(me, slot);\n", ""),
 ]

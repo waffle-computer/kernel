@@ -3,15 +3,16 @@ import { Notices } from "../../../../kernel/page/own/notices.ts"
 import { type Mortal, Undertaker } from "../../../../kernel/page/burial.ts"
 import { type Screen, Screens } from "../../../../kernel/terminals/screen.ts"
 import { Typed as Keys } from "../../../../kernel/terminals/typed.ts"
-import { type Kernel, KernelRows } from "../../../kernel/core.ts"
+import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
+import { KernelRows } from "../../../kernel/core.ts"
 import { P, ProcState } from "../../../../kernel/tables/layout.ts"
-import { type Look, lookInRust, terminalsOfPage } from "../../rust/core.ts"
-import type { Context } from "../../threads.ts"
-import { type HasWords, PAGES_WORKER, processWord } from "../tables.ts"
+import { type Look, lookInRust } from "../../rust/core.ts"
+import { type Context, needed } from "../../threads.ts"
+import { type HasWords, PAGES_WORKER, processWord, pageFor } from "../tables.ts"
 import { keysOf } from "./letters.ts"
 import { actorFor, type Ended, N, numberOf, sizeOf, type TerminalPlan, workersOf } from "./plan.ts"
 import { tell } from "./programs.ts"
-import { LEADER, modeOf, ROW, slotOf, tablesOfPage, TERMINAL } from "./tables.ts"
+import { KEYS_AT_ONCE, LEADER, modeOf, ROW, slotOf, TERMINAL } from "./tables.ts"
 
 const { G, T } = KernelRows
 /** Nobody has to see to anything for the page. */
@@ -24,10 +25,23 @@ const LONGEST_LOOK_MS = 100
 const GIVES_UP_MS = 15_000
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 
+/** Says when it looks, because nothing else tells one look from the next. */
+class TellingScreens extends Screens {
+  constructor(
+    private readonly tells: () => void,
+    ...of: ConstructorParameters<typeof Screens>
+  ) {
+    super(...of)
+  }
+  override look(): void {
+    this.tells()
+    super.look()
+  }
+}
+
 export class Page {
-  private readonly kernel: Kernel
-  /** With the core in Rust. */
-  private readonly look: Look | undefined
+  private readonly kernel: PageOwner
+  private readonly look: Look
   private readonly undertaker: Undertaker
   private readonly notices: Notices
   private readonly screens: Screens
@@ -43,14 +57,16 @@ export class Page {
 
   constructor(private readonly context: Context<TerminalPlan>) {
     context.beMainThread()
-    const { kernel, files, terminals } = tablesOfPage(context)
-    const { wasm } = context
-    if (wasm) context.note(N.IN_RUST)
+    const kernel = pageFor(context)
     this.kernel = kernel
-    this.look = wasm && lookInRust(kernel, wasm)
-    this.undertaker = new Undertaker(kernel, files)
+    this.look = lookInRust(kernel, needed(context.wasm))
+    this.undertaker = new Undertaker(kernel)
     this.notices = new Notices(kernel.words)
-    this.screens = new Screens(terminals ?? terminalsOfPage(kernel), this.notices)
+    this.screens = new TellingScreens(
+      () => context.note(N.LOOKS),
+      kernel.page.terminals,
+      this.notices,
+    )
     this.screen = this.screens.attach(TERMINAL, this.keys, true)
     this.shown = this.later(this.show())
     for (let number = 0; number < workersOf(context.plan); number++) this.settle(number)
@@ -112,7 +128,9 @@ export class Page {
   private async resize(): Promise<void> {
     for (const [i, afterMs] of this.context.plan.sizes.entries()) {
       await delay(afterMs)
-      if (!this.isShut) this.screen.resize(...sizeOf(i))
+      if (this.isShut) return
+      this.context.note(N.RESIZES)
+      this.screen.resize(...sizeOf(i))
     }
   }
   private async shutEarly(): Promise<void> {
@@ -156,19 +174,27 @@ export class Page {
   }
   /**
    * What the page has asked for may still be noted for whoever has the lock, who sees to it after giving that back. If the page
-   * gets the lock first, it does so itself. Each Worker may come in between once more.
+   * gets the lock first, it does so itself. Only a look with the lock tells: whoever has it may have taken the note, and leaves a
+   * new one when there are more keys than it looks at in one go.
+   *
+   * So a note may be there once more for each Worker that comes in between, and for each go that leaves keys. Such a go has done
+   * `KEYS_AT_ONCE`, and a key counts at most twice there: when it is looked at, and when an interrupt throws it away. If the note
+   * is still there after so many looks, nobody sees to it, and the rule for what is left finds that.
    */
   private async notesAreDone(): Promise<void> {
-    const { kernel } = this
-    for (let i = 0; i <= workersOf(this.context.plan); i++) {
-      if (Atomics.load(kernel.words, G.Notes) === NO_NOTES) return
-      await this.withRow(() => {})
-    }
+    const { plan } = this.context
+    const keys = keysOf(plan).reduce((count, { length }) => count + length, 0)
+    const most = workersOf(plan) + Math.ceil((2 * keys) / KEYS_AT_ONCE)
+    for (let i = 0; i <= most; i++) if ((await this.notesWithLock()) === NO_NOTES) return
+  }
+  private async notesWithLock(): Promise<number> {
+    const { kernel, look } = this
+    const [notes] = await kernel.whenFree(() => look(G.Notes, 1))
+    return notes!
   }
   /** Reads the terminal's row, which begins at `row` in these words, when nobody is in the middle of a change. */
   private async withRow(read: (tables: HasWords, row: number) => void): Promise<void> {
     const { kernel, look } = this
-    if (!look) return void (await kernel.whenTaken(() => read(kernel, ROW)))
     const words = await kernel.whenFree(() => look(ROW, T.Rules))
     read({ words }, 0)
   }

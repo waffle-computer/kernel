@@ -209,9 +209,10 @@ test("a new file is given away only as long as it has its name", async () => {
   onceAfter(files, "open", () =>
     onceAfter(files, "open", () => swap(beside.user, directory, "/usr/bin")),
   )
-  // Rust gives it away in the same change that makes it, so there the page goes on with its own file.
-  const result = files.inRust ? { answer: undefined } : Errno.ENOENT
-  expect(await errnoOf(filesystem.writeFile(`${directory}/git`, "x"))).toEqual(result)
+  // It is given away in the same change that makes it, so the page goes on with its own file.
+  expect(await errnoOf(filesystem.writeFile(`${directory}/git`, "x"))).toEqual({
+    answer: undefined,
+  })
   expect(await system(all)).toEqual(before)
 })
 test("a new directory is given away only as long as it has its name", async () => {
@@ -222,9 +223,8 @@ test("a new directory is given away only as long as it has its name", async () =
   onceAfter(files, "mkdir", () =>
     onceAfter(files, "mkdir", () => swap(beside.user, directory, "/usr")),
   )
-  // As with a file, Rust makes it for its owner at once.
-  const result = files.inRust ? { answer: undefined } : Errno.EPERM
-  expect(await errnoOf(filesystem.mkdirp(`${directory}/bin`))).toEqual(result)
+  // As with a file, it is made for its owner at once.
+  expect(await errnoOf(filesystem.mkdirp(`${directory}/bin`))).toEqual({ answer: undefined })
   expect(await system(all)).toEqual(before)
 })
 test("a directory that becomes a link while the page removes it stays", async () => {
@@ -263,17 +263,14 @@ test("the look at a path and the change that rests on it are one hold of the loc
   const CHANGES = OpenFlag.WRITE | OpenFlag.CREAT
   const names = ["chmod", "chown", "mkdir", "open", "rename", "rmdir", "unlink"] as const
   for (const name of names)
-    around(files, name, (call, { given, isInRust }) => {
-      const flags = Number(given[isInRust ? 1 : 2])
+    around(files, name, (call, given) => {
+      const flags = Number(given[1])
       const isRead = name === "open" && (flags & CHANGES) === 0
-      const { acts, from } = { ...ROOTS, ...(isInRust && (given.at(-1) as Partial<Asked>)) }
-      const directory = isInRust ? from : given[0]
-      const isRoot = isInRust ? acts !== ActsAs.User : files.uid === 0
-      if (!isRoot || directory !== ROOT_INO || isRead) return call()
+      const { acts, from } = { ...ROOTS, ...(given.at(-1) as Partial<Asked>) }
+      if (acts === ActsAs.User || from !== ROOT_INO || isRead) return call()
       seen.add(name)
       // Rust looks and changes in one call, unless the page says that it is root in any case.
-      const isOneHold = isInRust ? acts !== ActsAs.Itself : files.lock.held()
-      if (!isOneHold) loose.add(name)
+      if (acts === ActsAs.Itself) loose.add(name)
       return call()
     })
   await filesystem.writeFile("/usr/lib/new", "x")
@@ -284,7 +281,7 @@ test("the look at a path and the change that rests on it are one hold of the loc
   await filesystem.remove(GIT, { ifContent: bytesOf("x") })
   await filesystem.remove("/usr/tree")
   // What Rust makes for the programs' user is theirs from the start.
-  const wanted = names.filter((name) => name !== "chown" || !files.inRust)
+  const wanted = names.filter((name) => name !== "chown")
   expect(Array.from(seen).toSorted()).toEqual(wanted)
   expect(Array.from(loose)).toEqual([])
 })
@@ -297,9 +294,9 @@ for (const [old, next] of [
     await filesystem.writeFile("/work/file", old)
     const held: boolean[] = []
     const ends = (["truncate", "write"] as const).map((name) =>
-      around(files, name, (call, { given, isInRust }) => {
+      around(files, name, (call, given) => {
         // Rust compares in the call itself, with what the page has seen.
-        held.push(isInRust ? given.at(-1) !== undefined : files.lock.held())
+        held.push(given.at(-1) !== undefined)
         return call()
       }),
     )

@@ -8,7 +8,6 @@ import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
-import { isInRust } from "../../../core/files.ts"
 import { endAll, start } from "../rooted/product.ts"
 import { chooseForFile } from "../../../scene.ts"
 
@@ -117,7 +116,7 @@ test("a prefix has its place where a link leads, and none when that is a file", 
 })
 
 for (const errno of [StoreErrno.NOENT, StoreErrno.NOTDIR, StoreErrno.LOOP])
-  test.skipIf(!isInRust())(`a lost directory scan is not cached after errno ${errno}`, async () => {
+  test(`a lost directory scan is not cached after errno ${errno}`, async () => {
     const { files, filesystem } = await start()
     await filesystem.mkdirp("/lib/deep")
     const places = new Places(files, () => ["/lib"])
@@ -138,14 +137,9 @@ function aroundOpen(files: PageFiles, turn: () => void): void {
     turn()
     return handle
   }
-  const { inRust } = files
-  if (inRust) {
-    const open = inRust.open.bind(inRust)
-    spyOn(inRust, "open").mockImplementationOnce((...given) => turned(() => open(...given)!))
-    return
-  }
-  const open = files.open.bind(files)
-  spyOn(files, "open").mockImplementationOnce((...given) => turned(() => open(...given)))
+  const inRust = files.inRust!
+  const open = inRust.open.bind(inRust)
+  spyOn(inRust, "open").mockImplementationOnce((...given) => turned(() => open(...given)!))
 }
 test("the names of another directory that was there for a moment are not taken for its own", async () => {
   const { beside, files, filesystem } = await start()
@@ -161,7 +155,7 @@ test("the names of another directory that was there for a moment are not taken f
     ] as const)
       expect(beside.root.rename(from, to)).toBe(0)
   })
-  const marks = files.inRust ? spyOn(files.inRust, "awaitNames") : spyOn(files, "awaitNames")
+  const marks = spyOn(files.inRust!, "awaitNames")
   const marked = (): string[] => marks.mock.calls.map(([path]) => path)
   const places = new Places(files, () => ["/first/lib"])
   await places.look()

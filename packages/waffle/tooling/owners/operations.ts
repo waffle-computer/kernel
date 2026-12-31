@@ -15,8 +15,9 @@
 //   the resolved entry dispatch method; senders are
 //   arguments whose resolved type flows into one of the resolved outbound method declarations
 //   typed as `M` in a reachable sender file;
-// - a guest import module documented in a Markdown index: handlers are the keys of the import
-//   tables in the handler modules (runtime-imports.ts), plus a static check for duplicate
+// - a guest import module documented in a Markdown index: handlers are the exports of the Rust
+//   bridge, which the row names as a directory, and the keys of the import tables in the
+//   TypeScript handler modules (runtime-imports.ts), plus a static check for duplicate
 //   conditional tables in one file. The index also names the imports that nothing answers yet, and
 //   an import leaves that list when it gets a handler.
 import { existsSync, readFileSync, readdirSync } from "node:fs"
@@ -793,6 +794,37 @@ function indexedImports(row: OperationSet, start: string): string[] | undefined 
   return Array.from(line.slice(start.length).matchAll(/`([a-z_0-9]+)`/g), (match) => match[1]!)
 }
 
+/** A handler that is a directory holds the Rust bridge. The others are TypeScript modules. */
+const isBridge = (handler: string) => handler.endsWith("/")
+
+/** `#[unsafe(export_name = "module.name")]`, on a line of its own as rustfmt leaves it. */
+const BRIDGE_EXPORT = /^#\[unsafe\(export_name = "([a-z_0-9]+)\.([a-z_0-9]+)"\)\]$/gm
+
+/** The imports of `module` that the Rust bridge answers. */
+function bridgeHandlers(directory: string, module: string): Site[] {
+  return guestSources(directory).flatMap((path) => {
+    const text = readFileSync(join(packageRoot, path), "utf8")
+    return Array.from(text.matchAll(BRIDGE_EXPORT))
+      .filter(([, from]) => from === module)
+      .map(([, , name]) => ({ name: name!, at: path }))
+  })
+}
+
+/**
+ * Who answers each import of the row's module. A program gets the bridge's export where a
+ * TypeScript table has the same name, so that name counts once, at the bridge.
+ */
+function importHandlers(row: OperationSet): Site[] {
+  const module = row.declaredSymbol
+  const bridge = row.handlers.filter(isBridge).flatMap((path) => bridgeHandlers(path, module))
+  const names = new Set(bridge.map((site) => site.name))
+  const tables = runtimeImportHandlers(
+    row.handlers.filter((path) => !isBridge(path)),
+    module,
+  )
+  return bridge.concat(tables.filter((site) => !names.has(site.name)))
+}
+
 function guestSources(directory: string): string[] {
   const root = join(packageRoot, directory)
   if (!existsSync(root)) return []
@@ -881,7 +913,7 @@ function recordBranchDuplicates(
 function conditionalTableDuplicates(row: OperationSet): Map<string, string> {
   const violations = new Map<string, string>()
   const symbols = new Set(row.handlerSymbols)
-  for (const path of row.handlers) {
+  for (const path of row.handlers.filter((handler) => !isBridge(handler))) {
     const source = readFileSync(join(packageRoot, path), "utf8")
     const file = ts.createSourceFile(
       resolve(packageRoot, path),
@@ -955,7 +987,7 @@ function importViolations(row: OperationSet): Map<string, string> {
     ])
   }
   const later = new Set(indexedImports(row, `- Not built yet in \`${row.declaredSymbol}\`:`))
-  const handlers = runtimeImportHandlers(row.handlers, row.declaredSymbol)
+  const handlers = importHandlers(row)
   const senders = guestImports(row).filter((site) => !later.has(site.name))
   const violations = compare(row, documented, senders, handlers, true)
   for (const site of handlers.filter((site) => later.has(site.name)))

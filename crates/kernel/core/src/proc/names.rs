@@ -344,7 +344,7 @@ fn find_lead(
     if outside::is_there(file) {
         return Ok(Lead::Outside(file));
     }
-    match (node_of(file), subject.about) {
+    match (node_of(quiet, file), subject.about) {
         (Some(node), _) => Ok(Lead::To(node)),
         (None, About::Open(_)) => Ok(Lead::Open(file)),
         (None, About::Entry(_)) => Err(Errno::ENOENT.into()),
@@ -369,13 +369,13 @@ pub fn may_look(who: Who, home: Slot) -> bool {
 }
 /// The file of the store or of `/proc` behind an open file. For one in a folder of the computer see `outside::is_there`.
 #[inline(always)]
-pub fn node_of(file: FileId) -> Option<Node> {
-    handle_of(file).and_then(|handle| handle.row().node().get())
+pub fn node_of(quiet: Quiet, file: FileId) -> Option<Node> {
+    handle_of(quiet, file).map(|handle| handle.open_node(quiet))
 }
 /// By which name the file was opened that a link of `/proc` leads to.
 #[inline(never)]
 pub fn opened_by(quiet: Quiet, link: ProcId) -> OpenedBy {
-    open_file(quiet, link).map_or(OpenedBy::UNKNOWN, name_of)
+    open_file(quiet, link).map_or(OpenedBy::UNKNOWN, |file| name_of(quiet, file))
 }
 /// The open file that a link is about.
 #[inline(always)]
@@ -388,8 +388,8 @@ fn open_file(quiet: Quiet, link: ProcId) -> Option<FileId> {
 }
 /// By which name an open file was opened. A directory has only one.
 #[inline(always)]
-pub fn name_of(file: FileId) -> OpenedBy {
-    let Some(handle) = handle_of(file).map(HandleId::row) else {
+pub fn name_of(quiet: Quiet, file: FileId) -> OpenedBy {
+    let Some(handle) = handle_of(quiet, file).map(HandleId::row) else {
         return OpenedBy::UNKNOWN;
     };
     match handle.node().get() {
@@ -399,15 +399,16 @@ pub fn name_of(file: FileId) -> OpenedBy {
         _ => OpenedBy::UNKNOWN,
     }
 }
+/// What a descriptor has open, or nothing for what has no name.
 #[inline(always)]
-fn handle_of(file: FileId) -> Option<HandleId> {
+fn handle_of(quiet: Quiet, file: FileId) -> Option<HandleId> {
     let row = file.row();
-    let handle = match Behind::of(row.kind().get()) {
-        Behind::Store => row.handle(),
+    match Behind::of(row.kind().get()) {
+        Behind::Store => Some(row.open_handle(quiet)),
         // Its bytes are in a pipe, and it has a name all the same.
-        Behind::Fifo => row.name(),
+        Behind::Fifo => Some(row.fifo_name(quiet)),
+        Behind::Elsewhere => row.broken(ground::Place::InvalidOpenFileKind),
         Behind::Pipe(_)
-        | Behind::Terminal
         | Behind::Tty
         | Behind::Master
         | Behind::Event
@@ -417,10 +418,8 @@ fn handle_of(file: FileId) -> Option<HandleId> {
         | Behind::Socket
         | Behind::Watching
         | Behind::Process
-        | Behind::Folder
-        | Behind::Elsewhere => return None,
-    };
-    handle.get()
+        | Behind::Folder => None,
+    }
 }
 /// Puts the path of the program that a process runs at the start of `to`. How long it is, or 0 when that runs none.
 #[inline(always)]

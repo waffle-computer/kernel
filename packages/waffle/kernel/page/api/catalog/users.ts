@@ -1,18 +1,12 @@
 /** Who runs a program. An uninstalled one may still be running, and what it needs has to stay as long. */
-import type { FilesInRust, Kernel } from "../../../core.ts"
-import {
-  FileType,
-  newStat,
-  ROOT_INO,
-  Errno as StoreErrno,
-  type Stat as StoreStat,
-} from "../../../tables/files.ts"
+import type { FilesInRust, Patient } from "../../../core.ts"
+import type { CommandReader } from "../../../tables/commands.ts"
+import type { Tables } from "../../../tables/readers.ts"
+import { FileType, Errno as StoreErrno, type Stat as StoreStat } from "../../../tables/files.ts"
 import { P, ProcState } from "../../../tables/layout.ts"
 import { FactsText } from "../../../core/facts.ts"
 import { lookLater } from "../../../events/page-waits.ts"
 import { within } from "../../own/files/paths.ts"
-import { ROOT } from "../../own/files/rights.ts"
-import type { PageFiles } from "../../page-files.ts"
 
 /** An installed program: every path of the files that it runs from, and if it is a script, every path of the program that runs it in the end. See `namesOf`. */
 export interface Used {
@@ -21,10 +15,10 @@ export interface Used {
 }
 /** What this needs of the tables. */
 export interface UserTables {
-  readonly kernel: Pick<Kernel, "procHigh" | "proc"> & {
-    readonly commands: Pick<Kernel["commands"], "of">
+  readonly kernel: Pick<Tables, "procHigh" | "proc"> & {
+    readonly commands: Pick<CommandReader, "of">
   }
-  readonly files: Pick<PageFiles, "actFor" | "inRust" | "pathNow" | "patient" | "stat">
+  readonly files: Patient & { readonly inRust: FilesInRust }
 }
 interface Running {
   readonly path: string
@@ -50,8 +44,8 @@ export class Users {
   constructor(private readonly started: UserTables) {}
 
   /**
-   * Every path by which the tables may know a program that was started by one of `paths`. The core in Rust notes where a path leads
-   * and the one in TypeScript what was asked for, which can be any link to it. Asked while the files are still there.
+   * Every path by which the tables may know a program that was started by one of `paths`. The core notes where a path leads, and the
+   * file can have another name by now. Asked while the files are still there.
    */
   async namesOf(paths: readonly string[]): Promise<readonly string[]> {
     const goals = (await this.goalsAt(paths)).filter((goal) => goal !== undefined)
@@ -108,7 +102,7 @@ export class Users {
     const goalAt = async (path: string): Promise<Goal | undefined> => {
       let goal: Goal | undefined
       await files.patient(() => {
-        const found = files.inRust ? goalInRust(files.inRust, path) : goalOf(files, path)
+        const found = goalOf(files.inRust, path)
         goal = typeof found === "number" ? undefined : found
         return typeof found === "number" ? found : 0
       })
@@ -120,15 +114,7 @@ export class Users {
 const identityOf = ({ volume, ino }: Pick<StoreStat, "volume" | "ino">): string =>
   `${volume}:${ino}`
 /** As it is now. An errno when it leads nowhere. */
-function goalOf(files: UserTables["files"], path: string): Goal | number {
-  const stat = newStat()
-  files.actFor(ROOT, ROOT)
-  const errno = files.stat(ROOT_INO, path, true, stat)
-  if (errno < 0) return errno
-  const name = files.pathNow(stat.row)
-  return { identity: identityOf(stat), path: typeof name === "string" ? name : undefined }
-}
-function goalInRust(files: FilesInRust, path: string): Goal | number {
+function goalOf(files: FilesInRust, path: string): Goal | number {
   const facts = files.look(path, { isFollowed: true, wants: FactsText.PATH })
   if (typeof facts !== "object") return files.sure(facts)
   const { stat, name, text } = facts

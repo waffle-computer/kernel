@@ -7,15 +7,19 @@ const PAGE = { address: `${ORIGIN}/apps/one/index.html?tab=2#top`, origin: ORIGI
 const at = (folder?: string | URL) => sourcesOf(folder, {}, PAGE)
 
 test("without a folder an app's bundler has the files, and there is no list of programs", () => {
-  const { forkTool, core, manifest, admission } = at()
+  const { forkTool, core, laneCore, manifest, admission } = at()
   expect(forkTool()).toBe(import.meta.resolve("../../../interrupt/wafflify.wasm"))
-  expect([core, manifest, admission]).toEqual([undefined, undefined, undefined])
+  expect(core()).toBe(import.meta.resolve("../../../kernel/core/kernel.wasm"))
+  expect(laneCore()).toBe(import.meta.resolve("../../../kernel/core/kernel-lanes.wasm"))
+  expect([manifest, admission]).toEqual([undefined, undefined])
   // One that has begun early is found by its source.
   expect(at().program).toBe(at().program)
   expect(at().disk).toBe(at().disk)
 })
 test("a folder has all of them, with these names", () => {
-  const { forkTool, ...others } = at("/")
+  const { forkTool, core, laneCore, ...others } = at("/")
+  expect(core()).toBe(`${ORIGIN}/kernel.wasm`)
+  expect(laneCore()).toBe(`${ORIGIN}/kernel-lanes.wasm`)
   expect(forkTool()).toBe(`${ORIGIN}/wafflify.wasm`)
   expect(others).toEqual({
     program: `${ORIGIN}/worker.js`,
@@ -24,7 +28,6 @@ test("a folder has all of them, with these names", () => {
     disk: `${ORIGIN}/disk-worker.js`,
     display: `${ORIGIN}/display-worker.js`,
     admission: `${ORIGIN}/admission-worker.js`,
-    core: undefined,
     manifest: `${ORIGIN}/programs/manifest.json`,
   })
 })

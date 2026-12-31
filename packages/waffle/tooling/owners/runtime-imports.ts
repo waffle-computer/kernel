@@ -48,19 +48,10 @@ function moduleSites(path: string, module: string): RuntimeImportSite[] {
     .map((key) => ({ name: key.slice(prefix.length), at: path }))
 }
 
-/**
- * The imports of `module` that the handler modules answer. A module may answer a call of another
- * one in its place, so a name counts once per set, at the first module that has it. Two answers
- * in one module stay two.
- */
+/** The imports of `module` that the handler modules answer. Two answers stay two, also from two modules. */
 export function runtimeImportHandlers(
   handlers: readonly string[],
   module: string,
 ): RuntimeImportSite[] {
-  const known = new Set<string>()
-  return handlers.flatMap((path) => {
-    const added = moduleSites(path, module).filter((site) => !known.has(site.name))
-    for (const site of added) known.add(site.name)
-    return added
-  })
+  return handlers.flatMap((path) => moduleSites(path, module))
 }

@@ -12,7 +12,6 @@ import { G, HOME, PAGE_OWNER, P, PROC_BASE } from "../../../../../kernel/tables/
 import { Over } from "../../../../../kernel/tables/apps.ts"
 import { ROOT_INO } from "../../../../../kernel/tables/files.ts"
 import { FileRows } from "../../../core/file-rows.ts"
-import { pageCore } from "../../../hosts/page-core.ts"
 import { bytesAt, moduleOf } from "../adapters/cases.ts"
 import { FIRST, hasPrinted, LETTERS, NOTE } from "../boot/tools.ts"
 import { DASH, ENV, type PageCase, Place } from "../case.ts"
@@ -68,7 +67,7 @@ function breakSave(files: Files, entry: number): string {
   w[entry + D.PARENT] = 0
   w[entry + D.DIRTY] = w[Head.DIRTY_DENTRIES]!
   w[Head.DIRTY_DENTRIES] = row
-  return `Broken kernel table: dirty entry without parent at row ${row}`
+  return `Broken kernel table: entry without parent at row ${row}`
 }
 /** The same for each finder. */
 function breakRow(files: Files, finder: Finder): string {
@@ -311,18 +310,15 @@ const brokenCase = (name: string, use: (options: RuntimeOptions) => Promise<void
   },
 })
 
-/** Only the core in Rust looks for broken tables. */
-export const brokenCases: readonly PageCase[] = pageCore.core
-  ? Object.entries(SYSTEMS)
-      .flatMap(([system, begin]) =>
-        Object.values(Finder).map((finder) =>
-          brokenCase(`${system}, ${finder}`, (options) => live(options, finder, begin)),
-        ),
-      )
-      .concat(
-        brokenCase(`in a start, ${Finder.DISK}`, async (options) => {
-          await save(options)
-          await startInVain(options)
-        }),
-      )
-  : []
+export const brokenCases: readonly PageCase[] = Object.entries(SYSTEMS)
+  .flatMap(([system, begin]) =>
+    Object.values(Finder).map((finder) =>
+      brokenCase(`${system}, ${finder}`, (options) => live(options, finder, begin)),
+    ),
+  )
+  .concat(
+    brokenCase(`in a start, ${Finder.DISK}`, async (options) => {
+      await save(options)
+      await startInVain(options)
+    }),
+  )

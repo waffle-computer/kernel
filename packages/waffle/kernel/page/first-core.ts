@@ -7,18 +7,18 @@ import {
   RuntimeFileError,
   RuntimeFileFailure as Failure,
 } from "../../core/control/runtime-file-error.ts"
-import { fetchBytes } from "./runtime-files.ts"
+import { fetchBytes, urlOf } from "./runtime-files.ts"
 
 async function compiled(address: string, bytes: BufferSource): Promise<WebAssembly.Module> {
   try {
     return await WebAssembly.compile(bytes)
   } catch (cause) {
     // It came, but it is no longer what this page expects.
-    throw new RuntimeFileError(new URL(address), Failure.OTHER_VERSION, { cause })
+    throw new RuntimeFileError(urlOf(address), Failure.OTHER_VERSION, { cause })
   }
 }
-export const fetchModule: GetModule = async (address, signal, onPiece) => {
-  const bytes = await fetchBytes(address, signal, onPiece)
+export const fetchModule: GetModule = async (address, signal, onPiece, cache) => {
+  const bytes = await fetchBytes(address, signal, onPiece, cache)
   const module = compiled(address, bytes as Uint8Array<ArrayBuffer>)
   // Whoever takes it hears of that. Maybe nobody does.
   module.catch(() => {})

@@ -1,11 +1,11 @@
 /** Pages that are saved leave memory and come back, with the core in Rust. Which ones, and what the disk has of them, is said here. */
 import { HandleLost } from "../../../store/disk/disk-file.ts"
-import type { Given, Helpers } from "../../../store/disk/helpers.ts"
+import type { Given, PageCache } from "../../../store/disk/helpers.ts"
 import { checksum } from "../../../store/log/checksum.ts"
 import { Errno } from "../../tables/files.ts"
 import { Head, PAGE, PAGE_WORDS, COLD_MAP, MapPage } from "../../tables/store.ts"
 import { firstOf, LOAD_AHEAD, mapFor } from "../../tables/disk.ts"
-import type { DiskCore, PagesExpected } from "./disk.ts"
+import type { DiskCore, PagesExpected, PagesGone } from "./disk.ts"
 import type { MemoryInRust } from "./memory.ts"
 
 /** So many pages are looked at before others get the lock. */
@@ -15,10 +15,11 @@ const [FEW, ENOUGH] = [4, 2] as const
 /** One load may bring as many as one of so many. */
 const MOST_OF_ALL = 8
 
-/** `PageCache` with the core in Rust. */
-export class PagesInRust implements Readonly<Helpers["cache"]> {
+export class PagesInRust implements PageCache {
   evicted = 0
   loaded = 0
+  /** The last time that room was made, pages stayed only for programs that have asked for them. */
+  keepsSome = false
   private hand = 1
   private readonly bytes: Uint8Array
   private readonly incoming = new Uint8Array(LOAD_AHEAD * PAGE)
@@ -27,7 +28,7 @@ export class PagesInRust implements Readonly<Helpers["cache"]> {
   private readonly entries = new Int32Array(PAGE_WORDS)
   constructor(
     private readonly core: DiskCore,
-    private readonly given: Omit<Given, "lock" | "places" | "isTreeCurrent">,
+    private readonly given: Omit<Given, "places" | "isTreeCurrent">,
     private readonly memory: MemoryInRust,
   ) {
     const { w, at } = given
@@ -37,6 +38,7 @@ export class PagesInRust implements Readonly<Helpers["cache"]> {
 
   /** With few pages free, or fewer than `wanted`, those that nobody uses leave until enough are. */
   makeRoom(wanted = 0): void {
+    this.keepsSome = false
     const { pages } = this.given.at
     if (this.free >= Math.max(Math.floor(pages / FEW), wanted)) return
     this.memory.makeRoom()
@@ -47,6 +49,7 @@ export class PagesInRust implements Readonly<Helpers["cache"]> {
       const looked = this.letGo(this.hand, Math.min(most - seen, LOOKS), enough)
       this.hand = looked.hand
       seen += looked.seen
+      this.keepsSome ||= looked.kept > 0
     }
   }
   /** Whether that many pages are free, after some have left. */
@@ -58,7 +61,7 @@ export class PagesInRust implements Readonly<Helpers["cache"]> {
     return Atomics.load(this.given.w, Head.PAGES_LEFT)
   }
   /** Looks at up to `most` pages behind `hand`. */
-  letGo(hand: number, most: number, enough: number): { hand: number; seen: number } {
+  letGo(hand: number, most: number, enough: number): Omit<PagesGone, "gone" | "aside"> {
     const { gone, aside, ...looked } = this.core.letPagesGo(hand, most, enough)
     this.evicted += gone
     if (aside.length > 0) this.evicted += this.memory.putAside(aside)

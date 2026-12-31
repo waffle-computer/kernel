@@ -1,9 +1,9 @@
 /** What the page does before mounting a volume, and on either side of unmounting one. */
+import { selectedCore } from "../host-reply.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { FIRST_VOLUME, MountField, MountState } from "../../../kernel/tables/store.ts"
-import { mountRow, volumeIn, volumesOf } from "../../../kernel/tables/mounts.ts"
-import { Volumes } from "../core.ts"
-import type { World } from "../world.ts"
+import { FIRST_VOLUME, ModeFlag, MountField, MountState } from "../../../kernel/tables/store.ts"
+import { type MountOptions, mountRow, volumeIn, volumesOf } from "../../../kernel/tables/mounts.ts"
+import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 
 export function sweep(core: HostCalls): number {
   const answer = core.sweep()
@@ -25,22 +25,29 @@ export function unmount(core: HostCalls, path: string): number {
 }
 
 /** Keep the host's mount options and sweep order, but insist that the selected core answers. */
-export function volumesFor({ files, kernel }: Owner): Volumes {
-  const { core } = kernel
-  if (!core) return new Volumes(files)
-  return new Volumes(files, {
-    mount(path, mode, pages, hasOwnRoom) {
-      const answer = core.mount(path, mode, pages, hasOwnRoom)
+export function volumesFor({ files, kernel }: Owner): Mounts {
+  const core = selectedCore(kernel)
+  return {
+    mount(path, { pages, mode = 0o755, computed, outside, hasOwnRoom } = {}) {
+      sweep(core)
+      const limit =
+        computed || outside ? 0 : (pages ?? files.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]!)
+      const flags =
+        mode | (computed ? ModeFlag.NAMES_COMPUTED : 0) | (outside ? ModeFlag.OUTSIDE : 0)
+      const answer = core.mount(path, flags, limit, hasOwnRoom)
       if (answer === undefined) throw new Error(`the core did not mount ${path}`)
       return answer
     },
-    unmount: (path) => remove(core, path),
-    sweep: () => sweep(core),
-  })
+    unmount: (path) => unmount(core, path),
+  }
 }
 
-type Owner = Pick<World, "files" | "kernel">
-export type Mounts = Pick<Volumes, "mount" | "unmount">
+type Owner = Pick<WorkerCalls, "files" | "kernel">
+/** Each answers the number of the volume or 0, or a negative errno. */
+export interface Mounts {
+  mount(path: string, options?: MountOptions): number
+  unmount(path: string): number
+}
 
 /** A fixture that needs a volume to appear or disappear before the next step. */
 export function requiredVolumes(world: Owner): Mounts {

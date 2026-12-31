@@ -5,9 +5,8 @@ engines is one: the core is the same file for all of them, and each engine is a 
 `linkedSource` makes one program of such parts. It loads them when the program first runs and joins
 them into a single Wasm module, so the kernel starts, stops and signals it like any other program.
 
-This page describes [this checkout](../status.md#this-checkout-is-between-two-kernels). Release
-0.0.212 has [`prepareLinkPlan`](../linking.md) instead, and [the last section](#coming-from-preparelinkplan)
-says what became of it.
+See [the linking reference](../linking.md) for the inputs and
+[the migration table](#coming-from-preparelinkplan) for older apps.
 
 ## Build the parts
 
@@ -134,8 +133,10 @@ nothing. If yours doesn't do that, export `__wasm_call_ctors` and put it into th
 the function that copies the data, and after it the one that applies the relocations:
 
 ```ts
-initializeMemory: ["engine_initialize_memory", "engine_apply_data_relocs"],
-initialize: ["engine_call_ctors", "engine_register"],
+const stages = {
+  initializeMemory: ["engine_initialize_memory", "engine_apply_data_relocs"],
+  initialize: ["engine_call_ctors", "engine_register"],
+} satisfies Pick<import("@waffle-os/runtime/programs").LinkedMember, "initializeMemory" | "initialize">
 ```
 
 A library with ordinary data and an export `__wasm_apply_data_relocs` doesn't list that one. It is
@@ -155,6 +156,7 @@ pipe. It doesn't have to call anything for that. A part that looks for signals b
 The program ends with `EIO` when one of its parts doesn't load, isn't valid Wasm or doesn't fit the
 others. A shell says "I/O error", and its status is 126. The next start loads all parts again.
 
+To see why, install with `installPrograms` in place of the `onDemand` option.
 `onLoad` gets the reason. That is the error your own function threw, or one with the `code` `"ENOEXEC"`
 and a message that begins with `link` and the `id` of the part:
 
@@ -168,6 +170,8 @@ and a message that begins with `link` and the `id` of the part:
 | `link core: this core runs only in a memory group`                          | Link the core without `-pie`.                                 |
 
 ```ts
+import { installPrograms } from "@waffle-os/runtime/programs"
+
 await installPrograms(runtime, [adder], {
   onLoad: (program, state) => {
     if (state.kind === "error") console.error(program.path, state.error);
@@ -177,10 +181,8 @@ await installPrograms(runtime, [adder], {
 
 ## What it costs
 
-The page joins the parts once, for the first start. For a core of 17.9 MB with a library of 1.4 MB
-that took 85 ms in Chromium, 110 ms in WebKit and 133 ms in Firefox on a desktop PC. The kernel then
-prepares and compiles the result like any program without a receipt. Later starts use the finished
-module.
+The page joins the parts on first use. The kernel prepares and compiles the
+result like any program without a receipt.
 
 While it joins them, the page holds the parts, what the browser compiles from them and the joined
 program at the same time. That's the moment to look at if an iPhone runs out of memory.

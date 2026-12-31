@@ -1,10 +1,9 @@
 /** One change of an epoll, which may be cut short anywhere. `orders.ts` ends the program before each of its accesses. */
 import { join } from "node:path"
-import { ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Recipe, ThreadProperty } from "../../engine.ts"
 import { Ctl } from "../../../../kernel/tables/events.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
-import { faults } from "./faults.ts"
 import { ACTORS, type EpollPlan, MOST, PARENT, PROGRAM, Trigger, WATCHES } from "./plan.ts"
 import { EpollMoment, EpollProperty } from "./rules.ts"
 
@@ -18,7 +17,7 @@ function* smaller(plan: EpollPlan): Generator<EpollPlan> {
   if (plan.old !== Trigger.LEVEL) yield { ...plan, old: Trigger.LEVEL }
 }
 
-export const epoll: ThreadSuite<EpollPlan> = {
+export const epoll: Recipe<EpollPlan> = {
   name: "epoll",
   program: join(import.meta.dir, "epoll-program.ts"),
   always: Object.values<string>(EpollProperty).concat(
@@ -26,7 +25,6 @@ export const epoll: ThreadSuite<EpollPlan> = {
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(EpollMoment),
-  mutants: faults,
   changes: CHANGES,
   globals: checks,
   actors: ACTORS,

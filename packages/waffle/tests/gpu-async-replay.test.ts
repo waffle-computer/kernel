@@ -271,6 +271,22 @@ test("read/write maps snapshot actual initial bytes, cache one range and preserv
     rig.connection.close()
   }
 })
+test("an empty map succeeds with a null payload and unmaps", async () => {
+  const rig = await opened()
+  try {
+    map(rig, 3, 1, 8, 0n)
+    rig.buffer.fulfill()
+    await settle()
+    expect(rig.responses()).toMatchObject([
+      { kind: 16, bridge: 0, token: 3, fields: { status: 1, payload: null, length: 0 } },
+    ])
+    rig.publish("buffer.unmap", { receiver: handle(4) })
+    expect(rig.buffer.unmaps).toBe(1)
+    expect(rig.connection.state.kind).toBe("ready")
+  } finally {
+    rig.connection.close()
+  }
+})
 test("mapped-at-creation zeroes accept aligned partial writes without changing native usage", async () => {
   const rig = await opened(true)
   try {
@@ -522,12 +538,22 @@ test("compilation translates UTF-16 ranges to UTF-8 C byte positions in one boun
       { message: "bad", type: "error", lineNum: 1, linePos: 2, offset: 1, length: 1 },
     ]),
   ).toThrow("surrogate")
-  expect(() =>
-    compilationMessages("x", [
-      { message: "bad", type: "error", lineNum: 2, linePos: 1, offset: 0, length: 1 },
-    ]),
-  ).toThrow("Inconsistent")
 })
+for (const lineBreak of ["\n", "\r\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u2029"])
+  test(`compilation counts lines as WGSL does after ${JSON.stringify(lineBreak)}`, () => {
+    const start = `// λ${lineBreak}`
+    const message = { message: "bad", type: "error", offset: start.length + 1, length: 1 }
+    const bytes = BigInt(new TextEncoder().encode(start).length)
+    const expected = [{ line_num: 2n, line_pos: 2n, offset: bytes + 1n, length: 1n }]
+    // Chromium counts every WGSL line break, Firefox only line feeds.
+    for (const [lineNum, linePos] of [
+      [2, 2],
+      [1, message.offset + 1],
+    ] as const)
+      expect(compilationMessages(`${start}ab`, [{ ...message, lineNum, linePos }])).toMatchObject(
+        expected,
+      )
+  })
 for (const mode of ["release", "close", "reject", "oversize"] as const)
   test(`compilation source lifetime and ${mode} settlement`, async () => {
     const rig = await opened()

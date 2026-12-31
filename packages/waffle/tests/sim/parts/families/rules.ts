@@ -61,11 +61,10 @@ export function check(
   plan: Family,
   memory: SharedArrayBuffer,
   pids: Int32Array,
-  rust: boolean,
 ): void {
   const parts = new PartRules(rules, pageOf(plan))
   const { words } = wordsOf(memory)
-  const waits = new Waits(rules, plan, rust, (actor) => pids[actor]!)
+  const waits = new Waits(rules, plan, (actor) => pids[actor]!)
   const signals = new Signals(rules, plan)
   const releases = lastReleases(notes, plan)
   for (const note of notes) {

@@ -24,6 +24,8 @@
 
 - [Library adoption](library-adoption.md)
 - [Live shell on the site](site-live-shell.md)
+- [Large media commands](media-large-commands.md): read before connecting `audio` and `media` to the kernel again.
+- [Sound chunks held in the media service](media-sound-queue.md) would replace the large limit on decoded sound.
 - [UDP over WebTransport](udp-over-webtransport.md)
 - [Named semaphores in CPython](named-semaphores-cpython.md)
 - [wgpu backend](wgpu-backend.md)

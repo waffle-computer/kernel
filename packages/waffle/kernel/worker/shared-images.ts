@@ -6,7 +6,7 @@
  * time that the same program, or another thread of it, runs there.
  */
 import { PROGRAM_MAX_MEMORY_PAGES } from "../../memory/shared-memory-limits.ts"
-import type { Kernel } from "../core.ts"
+import type { WorkerKernel as Kernel } from "./task/binding.ts"
 import { MAX_MEMORIES, MemoryState, NONE } from "../tables/layout.ts"
 import type { MemoryNeeds, MemoryRow } from "../tables/process.ts"
 import type { MemoryBudget } from "./instances/memory-budget.ts"
@@ -72,7 +72,7 @@ export class SharedImages {
   /** Another Worker, or the page, has made this memory. */
   learn(shared: KnownMemory): void {
     this.add(shared)
-    this.kernel.learnMemory(shared.number)
+    this.kernel.changes.learnMemory(shared.number)
   }
   private add({ number, memory, most }: KnownMemory): SharedMemory {
     const { kernel } = this
@@ -88,7 +88,7 @@ export class SharedImages {
           return kernel.memoryPages(number)
         },
         set value(pages: number) {
-          kernel.setMemoryPages(number, pages)
+          kernel.changes.setMemoryPages(number, pages)
         },
       },
       sizeAt: kernel.memorySizeAt(number),
@@ -172,12 +172,12 @@ export class SharedImages {
     const pages = Math.max(wanted.pages, alsoFor.pages)
     const most = Math.max(wanted.most, alsoFor.most)
     const tables = Math.max(program.tables, alsoFor.program.tables)
-    if (!this.canChange(kernel.keptFor(slot), wanted)) kernel.giveUpMemory(slot)
+    if (!this.canChange(kernel.keptFor(slot), wanted)) kernel.changes.giveUpMemory(slot)
     const useful = bitsOf(this.usefulFor({ program, pages, most }))
     const preferred = bitsOf(this.idle.filter((image) => image.program === program))
     const needs: MemoryNeeds = { useful, preferred, pages, most, spare: SPARE, tables }
     const room = this.budget.roomFor(pages)
-    const isKept = (): boolean => kernel.keepMemory(slot, needs, room)
+    const isKept = (): boolean => kernel.changes.keepMemory(slot, needs, room)
     // What this Worker only keeps for its next fork goes first.
     if (isKept() || (dropLarge() && isKept())) return undefined
     return this.refusalFor(wanted, NONE) ?? new NoRoom(false)
@@ -199,7 +199,7 @@ export class SharedImages {
     return suits(row, program) && row.most >= Math.max(pages, isLarge(program) ? 0 : most)
   }
   /**
-   * The memory of the process of `slot`, which is kept for it until `Kernel.useMemory`. `program` begins with `pages` there. When the
+   * The memory of the process of `slot`, which is kept for it until a program begins there. `program` begins with `pages` there. When the
    * browser or the page doesn't have the most that a large program may have, that one gets what it begins with, and can't grow.
    */
   memoryFor(program: Program, slot: number, pages: number): Given {
@@ -226,7 +226,7 @@ export class SharedImages {
   }
   private make(slot: number, number: number, pages: number, most: number): SharedMemory {
     const memory = makeMemory(pages, most)
-    this.kernel.madeMemory(slot, pages)
+    this.kernel.changes.madeMemory(slot, pages)
     this.counts.memories++
     const known = { number, memory, most }
     this.tell.shareMemory?.(known)
@@ -285,12 +285,12 @@ export class SharedImages {
   }
   private enlarge(number: number, memory: WebAssembly.Memory, delta: number): void {
     const { kernel, budget } = this
-    const isCounted = (): boolean => kernel.countGrowth(number, delta, budget.limits)
+    const isCounted = (): boolean => kernel.changes.countGrowth(number, delta, budget.limits)
     if (!isCounted() && !(dropLarge() && isCounted())) throw this.refused()
     try {
       memory.grow(delta)
     } catch (error) {
-      kernel.undoGrowth(number, delta)
+      kernel.changes.undoGrowth(number, delta)
       throw error
     }
   }

@@ -8,9 +8,7 @@ import { eraseVolume } from "../../../../kernel/page/disk-erase.ts"
 import { EMPTIED, mountVolume, needsOf } from "../../../../kernel/page/disk-mount.ts"
 import { openThere } from "../../../../kernel/page/disk-open.ts"
 import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
-import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
 import { troubleOf } from "../../../../kernel/page/disk-trouble.ts"
-import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { type FirstLook, VolumeFile } from "../../../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../../../store/disk/disk-loop.ts"
@@ -22,20 +20,17 @@ import { FakeStorage } from "../../../store/fake-storage.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { put as write } from "../../../store/one-value.ts"
 import { Programs } from "../../../store/programs.ts"
-import { DISK_OWNER, PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
-import { Kernel } from "../../core.ts"
 import { kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { OpenFlag, SOURCE_WORDS } from "../../../../kernel/tables/files.ts"
 import { diskSide } from "../../disk-side.ts"
 import { WORKER } from "../../world.ts"
-import { memoryFor, pageCore, type TestMemory } from "../api/memory.ts"
-import { NO_END } from "../api/start-later.ts"
+import { memoryFor, type TestMemory } from "../api/memory.ts"
 import { workerOn } from "../beside.ts"
+import { pageTables } from "../page-store.ts"
 
 export const AT = kernelLayout({ pages: 512, processes: 32 })
 export const PAGE = 4096
-const DISK = DISK_OWNER + 1
 export const HANDOFF_MS = 100
 const FILE_MODE = 0o644
 
@@ -88,23 +83,13 @@ interface Opening {
   readonly emptied?: Emptied | null
   readonly needs?: Needs
 }
-/** The volume in `file`, as the disk Worker with this number opens it in these tables. */
+/** The volume in `file`, as the disk Worker opens it in these tables. */
 const openOn = (
   tables: TestMemory,
-  owner: number,
   file: MemoryFile,
   { emptied, needs }: Opening = {},
 ): SharedDisk =>
-  openVolume(
-    tables.memory,
-    AT,
-    owner,
-    file,
-    undefined,
-    emptied ?? undefined,
-    makerOn(tables),
-    needs,
-  )
+  openVolume(tables.memory, AT, file, undefined, emptied ?? undefined, makerOn(tables), needs)
 
 /** Most of its names are in the tree and not in the log. */
 export async function usedVolume(
@@ -113,7 +98,7 @@ export async function usedVolume(
 ): Promise<MemoryFile> {
   const file = new MemoryFile()
   const tables = memoryFor(AT)
-  const disk = openOn(tables, DISK, file)
+  const disk = openOn(tables, file)
   const programs = await installed(tables, disk, image)
   fill(programs)
   writeAll(programs, disk)
@@ -123,7 +108,7 @@ export async function usedVolume(
 export function usedAgain(before: MemoryFile, fill: (programs: Programs) => void): MemoryFile {
   const file = new MemoryFile(before)
   const tables = memoryFor(AT)
-  const disk = openOn(tables, DISK, file, { emptied: EMPTIED })
+  const disk = openOn(tables, file, { emptied: EMPTIED })
   const programs = programsWith(tables.memory, disk)
   fill(programs)
   writeAll(programs, disk)
@@ -164,6 +149,8 @@ export class Site extends FakeStorage {
     const lock = {
       take: () => Promise.resolve(() => Promise.resolve()),
       isTaken: () => Promise.resolve(false),
+      isLeft: () => Promise.resolve(false),
+      tellFile: () => Promise.resolve(),
       answered: () => Bun.sleep(0),
     }
     return said(
@@ -210,7 +197,7 @@ export const chosen = async (
   image: SystemImage,
   emptied: Emptied | null = EMPTIED,
 ): Promise<SharedDisk> =>
-  openOn(memoryFor(AT), STORE_OWNER, file, { emptied, needs: needsOf(programsOf(image)) })
+  openOn(memoryFor(AT), file, { emptied, needs: needsOf(programsOf(image)) })
 interface Started {
   readonly disk: SharedDisk
   readonly programs: Programs
@@ -222,7 +209,7 @@ export async function startOf(
   emptied: Emptied | null = EMPTIED,
 ): Promise<Started> {
   const tables = memoryFor(AT)
-  const disk = openOn(tables, STORE_OWNER, file, { emptied })
+  const disk = openOn(tables, file, { emptied })
   return { disk, programs: await installed(tables, disk, image) }
 }
 export const startUnchecked = async (...of: Parameters<typeof startOf>): Promise<Programs> =>
@@ -230,7 +217,7 @@ export const startUnchecked = async (...of: Parameters<typeof startOf>): Promise
 /** The volume as it is, with what a start gives away. */
 export function programsOn(file: MemoryFile): Programs {
   const tables = memoryFor(AT)
-  return programsWith(tables.memory, openOn(tables, STORE_OWNER, file))
+  return programsWith(tables.memory, openOn(tables, file))
 }
 /** Without `disk` it is on another thread, and brings contents in by itself. */
 export const programsWith = (memory: SharedArrayBuffer, disk?: SharedDisk): Programs =>
@@ -246,10 +233,8 @@ async function installed(
   return programsWith(tables.memory, disk)
 }
 /** The page's own part of that. */
-export function install({ memory, core }: TestMemory, image: SystemImage): Promise<void> {
-  const page = new Kernel(memory, AT, PAGE_OWNER)
-  page.mutex.mayPark = false
-  return installImage(new PageFiles(memory, AT, NO_END, pageCore(page, core)?.files), image)
+export function install(tables: TestMemory, image: SystemImage): Promise<void> {
+  return installImage(pageTables(AT, tables).files, image)
 }
 /** The disk answers the page whenever that waits. Answers how to end it. */
 function attend(memory: SharedArrayBuffer, disk: SharedDisk): () => void {

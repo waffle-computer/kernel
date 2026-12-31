@@ -1,14 +1,13 @@
 /** A start keeps its argument blocks through lock contention. Only a successful start transfers them to the program. */
 import { Start } from "../tables/apps.ts"
 import { BLOCK_BYTES, Errno, NONE, P, ProcState } from "../tables/layout.ts"
-import { type PageChange, retryIfHeld } from "./page.ts"
-import { KernelError } from "../page/own/kernel-error.ts"
+import { type PageChange, retryIfHeld } from "./host/held.ts"
+import { KernelError } from "../tables/kernel-error.ts"
 import type { HostCalls } from "./host-calls.ts"
-import { Answer } from "./shared-numbers.ts"
 
 const HEADER = Start.WORDS * Int32Array.BYTES_PER_ELEMENT
 
-/** A page that already holds the lock must give it back before Rust can start its own change. */
+/** A page that already holds the lock must give it back before the core can start its own change. */
 export function required<T>(
   page: PageChange,
   what: string,
@@ -18,8 +17,7 @@ export function required<T>(
   const rust = page.kernel.core
   if (!rust) throw new KernelError(Errno.NOMEM, `no instance to ${what}`)
   const result = call(rust)
-  if (result === undefined || result === Answer.NOT_HERE)
-    throw new KernelError(Errno.IO, `Rust could not ${what}`)
+  if (result === undefined) throw new KernelError(Errno.IO, `could not ${what}`)
   return result
 }
 

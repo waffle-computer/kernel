@@ -9,7 +9,7 @@ import {
 } from "../../../kernel/tables/files.ts"
 import { Head, PAGE } from "../../../kernel/tables/store.ts"
 import { checksum } from "../../../store/log/checksum.ts"
-import { stepPages } from "../../kernel/core.ts"
+import { pagesPerWrite } from "./sizes.ts"
 import { nsAt } from "../../../store/time.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { VolumeFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
@@ -19,7 +19,6 @@ import { findRoots, leadsToSame, R, readRoots } from "../../../store/disk/root.t
 import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import { Tree } from "../../../store/disk/tree.ts"
-import { coreInTypescript } from "./calls-in-typescript.ts"
 import { type Calls, Ended, type ProgramCore } from "./calls.ts"
 import {
   type Clock,
@@ -34,7 +33,7 @@ import {
 import { FileRows } from "./file-rows.ts"
 import type { Elsewhere } from "./picture.ts"
 
-let core = coreInTypescript
+let core: ProgramCore
 /** The programs of every volume from now on have this one. */
 export function useCore(other: ProgramCore): void {
   core = other
@@ -173,7 +172,7 @@ export class Volume extends DiskSide {
 
   /** A longer write is several changes, and a crash can come between them. */
   get longestChange(): number {
-    return stepPages(this.tables.at) * PAGE
+    return pagesPerWrite(this.tables.at) * PAGE
   }
 
   // ---- Calls, each with its result or -errno ----
@@ -183,10 +182,6 @@ export class Volume extends DiskSide {
   }
   openEmptied(path: string, mode: number): number {
     return this.calls.open(path, FOR_CHANGES | OpenFlag.TRUNC, mode)
-  }
-  /** See `Calls`. */
-  get renewsEmpty(): boolean {
-    return this.calls.renewsEmpty
   }
   /** A program of the system image: `stamp` stands for its contents, which are not in the volume. */
   install(path: string, stamp: number, size: number): number {

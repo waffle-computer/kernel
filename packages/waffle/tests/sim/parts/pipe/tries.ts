@@ -17,8 +17,6 @@ export const TriesMoment = {
   /** Something of a long write had gone in by then. */
   PART: "pipe.only-a-part-for-a-try",
 } as const
-/** There was room for some of the last piece of a long write, and none of it went in. Seeds hardly ever come to that. */
-export const LAST_PIECE = "pipe.no-room-for-the-last-piece"
 
 /** The pipe as it was when an actor last gave the lock back in its call. */
 interface Found {
@@ -30,7 +28,6 @@ interface Found {
 export class Tries {
   private readonly found = new Map<number, Found>()
   private writers = 1
-  private isInRust = false
   constructor(
     private readonly rules: Rules,
     private readonly plan: PipePlan,
@@ -39,7 +36,6 @@ export class Tries {
   /** After each note, when `held` bytes are in the pipe. */
   look({ actor, kind, b, step }: Note, held: number): void {
     if (kind === Saw.WRITERS) this.writers = b
-    if (kind === N.IN_RUST) this.isInRust = true
     // What it found in one call says nothing about the next one.
     if (kind === N.WRITES || kind === N.GOT) this.found.delete(actor)
     if (kind === Seen.LOCK && b === 0) {
@@ -56,12 +52,11 @@ export class Tries {
   }
   /** A write of `whole` bytes heard that no more of them go in now. */
   hasNoRoom({ actor, step }: Note, whole: number): void {
-    const { rules, isInRust } = this
+    const { rules } = this
     const left = this.waits.wants.get(actor)!
     const room = this.found.get(actor)?.room
-    // A small one goes in as a whole. With the core in TypeScript that also goes for the last piece of a long one.
-    const isAllOrNone = (isInRust ? whole : left) <= PIPE_BUF
-    const needs = isAllOrNone ? left : 1
+    // A small one goes in as a whole. Of a long one goes in what fits.
+    const needs = whole <= PIPE_BUF ? left : 1
     rules.always(
       TRIES,
       room !== undefined && room < needs,
@@ -72,7 +67,6 @@ export class Tries {
     )
     rules.sometimes(TriesMoment.NO_ROOM)
     if (left < whole) rules.sometimes(TriesMoment.PART)
-    if (isAllOrNone && whole > PIPE_BUF && room) rules.sometimes(LAST_PIECE)
   }
   /** `isOver` when everybody has said that it closes the end that takes bytes. The pipe has to count none of them any more either. */
   hasNothing({ actor, step }: Note, isOver: boolean): void {

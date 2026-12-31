@@ -3,13 +3,10 @@
  * The disk Worker of one tab. It gets in line for the volume, and the tab leads once it has both the lock and the open file.
  * From then on it saves for one system after the other, gives the file up and takes it back when the page says so.
  */
-import "../core-install.ts"
-import { partsOf } from "../core/disk/parts.ts"
+import { diskStart } from "../core/disk/parts.ts"
 import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
 import { openForStart } from "../page/disk-mount.ts"
-import { Kernel } from "../core.ts"
-import { DISK_OWNER } from "../tables/layout.ts"
 import { OtherBuild } from "../page/needs-reload.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { SiteCleared, type VolumeFile } from "../../store/disk/disk-file.ts"
@@ -57,14 +54,13 @@ async function mount(setup: DiskSetup): Promise<void> {
   if (!(await isTaken(navigator.locks, setup.pageLock)))
     throw new Error("this Worker and its page do not have the same locks")
   await holdLife(setup.life)
-  const kernel = new Kernel(setup.memory, setup.at, DISK_OWNER, setup.bell)
+  const { kernel, begin } = diskStart(setup)
   const w = new Int32Array(setup.memory, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
   const started = performance.now()
-  const { make, answered } = partsOf(setup.core, kernel)
+  const { make, answered } = begin()
   const disk = await openForStart(setup, file, { make })
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = answered
-  disk.lock.onDropped = kernel.mutex.onDropped
   disk.onDoubt = () => tell(DiskNews.IN_DOUBT, { lost: lostIn(w, disk) })
   const mountMs = performance.now() - started
   tell(DiskNews.MOUNTED, { mountMs, lost: lostIn(w, disk) })

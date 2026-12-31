@@ -2,6 +2,7 @@
  * An app that installs the package and lets Vite serve or build it, as docs/getting-started.md says: no option names a file of the
  * runtime, and nothing is copied. In the built one, each file must also come only when it is needed.
  */
+import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import { guestsApart } from "../runner/kernel-guests.ts"
 import { Engine, When } from "../runner/names.ts"
@@ -33,9 +34,9 @@ const DISK_WORKER = "disk-worker.js"
 /** The display's. */
 const SERVICE_WORKER = "service-worker.js"
 /** The one that answers programs with JavaScript of their own is called like the one for programs too. */
-const LANE_WORKERS = ["runner.js", "worker.js"]
+const LANE_WORKERS = [LANES_FILE, "runner.js", "worker.js"]
 const FORK_TOOL = "wafflify.wasm"
-const OF_RUNTIME = /(?:worker|runner|wafflify)-[\w-]{8}\.\w+$/
+const OF_RUNTIME = /(?:worker|runner|wafflify|kernel|kernel-lanes)-[\w-]{8}\.\w+$/
 /** Vite answers it with the app's page. */
 const NOWHERE = "/assets/not-there.js"
 const HASH = /-[\w-]{8}(?=\.\w+$)/
@@ -133,6 +134,11 @@ const without = (what: string, file: string, wanted: string): Case => ({
   ),
   work: runBoth,
 })
+/** The server gives the app's page for this one, which is no module. */
+const ofModule = (before: string, file: string, after = ""): RegExp =>
+  new RegExp(
+    `${before}RuntimeFileError: Could not load http://127\\.0\\.0\\.1:\\d+/assets/${file}-[\\w-]{8}\\.wasm: [^\\n]+${after}`,
+  )
 const CASES: readonly Case[] = [
   {
     name: "a program runs",
@@ -211,6 +217,20 @@ const CASES: readonly Case[] = [
     ),
     work: (ask) => ask("start"),
   })),
+  {
+    name: "the start says that the kernel's file is missing",
+    missing: /\/kernel-[\w-]{8}\.wasm$/,
+    loads: [PROGRAM_WORKER],
+    says: ofModule("^", "kernel"),
+    work: (ask) => ask("start"),
+  },
+  {
+    name: "a program with JavaScript of its own can't start when the kernel's part for it is missing, and others run",
+    missing: /\/kernel-lanes-/,
+    loads: [LANES_FILE, PROGRAM_WORKER],
+    says: ofModule("^ended with start-failed\n", "kernel-lanes", "\nplain too\nended with 0$"),
+    work: runBoth,
+  },
 ]
 async function viteApp(run: TestRun): Promise<void> {
   const how = run.plan.part as Served
@@ -254,9 +274,10 @@ async function viteApp(run: TestRun): Promise<void> {
         .filter((file) => OF_RUNTIME.test(file))
         .map((file) => file.replace(HASH, ""))
         .toSorted()
-      return String(loaded) === String(loads)
+      const needs = loads.concat(CORE_FILE).toSorted()
+      return String(loaded) === String(needs)
         ? undefined
-        : `the page loaded ${loaded}, and needs ${loads}`
+        : `the page loaded ${loaded}, and needs ${needs}`
     }
     await run.test(name, openAndWork, { limitMs: LIMIT_MS })
   }

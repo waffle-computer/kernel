@@ -3,6 +3,9 @@ import { nextTurn, sleep } from "./sleep.ts"
 /** So long a page looks again whenever it has nothing else to do. Whoever still has the lock then may have been ended with it. */
 const EAGER_MS = 10
 
+/** The lock and the diagnostic work word use zero when nobody holds them. */
+export const NO_HOLDER = 0
+
 /** A sleeper looks again this often, in case the holder was ended before it could wake anyone. */
 const PARK_MS = 50
 

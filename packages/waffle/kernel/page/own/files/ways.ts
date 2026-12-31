@@ -1,18 +1,13 @@
 /** Making directories. A start needs that for what it mounts, and the other calls of the page come later. */
 import { Errno } from "../../../../vfs/errno.ts"
-import type { Files } from "../../../core.ts"
-import { FileType, ROOT_INO, Errno as StoreErrno } from "../../../tables/files.ts"
+import { FileType, Errno as StoreErrno } from "../../../tables/files.ts"
 import { above, toStore } from "./paths.ts"
-import { ROOT } from "./rights.ts"
 import { failure, isErrno, type Steps } from "./steps.ts"
 
 const NEW_DIRECTORY = 0o755
 
 export class Ways {
-  constructor(
-    private readonly files: Files,
-    private readonly steps: Steps,
-  ) {}
+  constructor(private readonly steps: Steps) {}
 
   /** A directory with all that it is in. */
   makeDirs(path: string): Promise<void> {
@@ -43,13 +38,9 @@ export class Ways {
     for (const next of paths.slice(first)) await this.makeOne(next)
   }
   private async makeOne(name: string): Promise<void> {
-    const { files, steps } = this
+    const { steps } = this
     try {
-      await steps.asOwner(
-        name,
-        () => files.mkdir(ROOT_INO, name, NEW_DIRECTORY),
-        (rust, acts) => rust.mkdir(name, NEW_DIRECTORY, { acts }),
-      )
+      await steps.asOwner(name, (rust, acts) => rust.mkdir(name, NEW_DIRECTORY, { acts }))
     } catch (error) {
       if (!isErrno(error, Errno.EEXIST)) throw error
       // Somebody else has made it meanwhile, or it is a link that leads nowhere.
@@ -57,7 +48,5 @@ export class Ways {
       if (there?.type === FileType.DIR) return
       throw failure(there ? StoreErrno.NOTDIR : StoreErrno.NOENT, name)
     }
-    const made = await steps.look(name, false)
-    if (made?.uid === ROOT) await steps.giveAway(name, made)
   }
 }

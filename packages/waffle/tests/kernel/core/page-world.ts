@@ -19,5 +19,5 @@ export const pageBeside = ({ kernel, at, tasks }: World, step?: () => void): Wor
   newWorker(kernel.memory, at, PAGE_OWNER, tasks, step)
 /** A process of the page, as the page makes one for each user that it acts for. */
 export function pageProcess({ kernel }: World, { uid, gid }: User = USERS[0]!): number {
-  return createHost(kernel, PAGE_OWNER, uid, gid)
+  return createHost(kernel, uid, gid)
 }

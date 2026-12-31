@@ -1,5 +1,6 @@
 import { generateHeapSnapshotForDebugging } from "bun:jsc"
 import { collectGarbage } from "./collect-garbage.ts"
+import { weakMapEntries } from "./weak-map-entries.ts"
 
 declare module "bun:jsc" {
   /** JSC's `GCDebugging` heap snapshot, which records each root's reason; bun-types omits it. */
@@ -17,12 +18,14 @@ const ROOT_FIELDS = 3
 const NODE_ID = 0
 const NODE_BYTES = 1
 const NODE_CLASS = 2
+const NODE_ADDRESS = 5
 const EDGE_FROM = 0
 const EDGE_TO = 1
 const EDGE_TYPE = 2
 const EDGE_DATA = 3
 const ROOT_NODE = 0
 const ROOT_REASON = 1
+const ROOT_ACTIVITY = 2
 /** Edge types whose data indexes `edgeNames`. */
 const NAMED_EDGE_TYPES: ReadonlySet<string> = new Set(["Property", "Variable"])
 const INDEX_EDGE_TYPE = "Index"
@@ -33,6 +36,13 @@ const INTERNAL_EDGE_TYPE = "Internal"
  */
 const WEAK_REF_CLASS = "WeakRef"
 const STRUCTURE_CLASS = "Structure"
+const WEAK_MAP_CLASS = "WeakMap"
+/**
+ * With these reasons JSC marks what follows from something that is alive already: the value of a `WeakMap` whose key is alive,
+ * optimized code once everything it refers to weakly is alive, and what listens to an object that is alive. So they never say
+ * that somebody holds the object.
+ */
+const FOLLOWS_REASONS: ReadonlySet<string> = new Set(["Output", "DOMGCOutput"])
 /** A program that waits in one of its calls. JSC scans its saved stack like the thread's, and the snapshot doesn't say what it found there. */
 const SUSPENDED_CLASS = "PinballCompletion"
 
@@ -43,7 +53,8 @@ const BYTES_CELL = 48
 interface GcDebuggingSnapshot {
   readonly version: number
   readonly type: string
-  readonly nodes: readonly number[]
+  /** All are numbers but the addresses, such as `"0x7f0123456780"`. */
+  readonly nodes: readonly (number | string)[]
   readonly nodeClassNames: readonly string[]
   readonly edges: readonly number[]
   readonly edgeTypes: readonly string[]
@@ -53,15 +64,21 @@ interface GcDebuggingSnapshot {
 }
 
 interface Step {
+  readonly to: number
+  readonly name: string
+}
+/** From where a node was reached first. */
+interface Origin {
   readonly from: number
   readonly name: string
 }
 /** Who holds whom in one snapshot. */
 interface Graph {
   readonly classOf: ReadonlyMap<number, string>
-  readonly incoming: ReadonlyMap<number, readonly Step[]>
+  readonly outgoing: ReadonlyMap<number, readonly Step[]>
   /** Why each precise root is one. */
   readonly roots: ReadonlyMap<number, string>
+  readonly addressOf: ReadonlyMap<number, number>
 }
 
 /**
@@ -73,6 +90,9 @@ interface Graph {
  * ports and `BroadcastChannel` listeners, `Atomics.waitAsync` waiters, compiler plans not yet
  * installed (`JITWorkList`), and protected values such as the global object. Stack words are not
  * among them, neither the thread's nor those of a suspended program.
+ *
+ * What only follows from another object is no root here, whatever the snapshot says (`FOLLOWS_REASONS`).
+ * The value of a `WeakMap` counts as held when both the map and its key are.
  */
 export class RetentionProbe {
   /** A property key no other object carries: the snapshot edge it names finds the target. */
@@ -103,22 +123,28 @@ export class RetentionProbe {
   async holder(): Promise<string | undefined> {
     const holder = globalThis as Record<string, unknown>
     const heldKey = `${this.key}-caller`
-    const pending = Promise.withResolvers<GcDebuggingSnapshot>()
+    const pending = Promise.withResolvers<string | undefined>()
     holder[heldKey] = pending.resolve
     setTimeout(() => {
       try {
-        pending.resolve(checkedSnapshot(generateHeapSnapshotForDebugging()))
+        // This looks into the engine's memory too, so nothing else may run between.
+        pending.resolve(this.describeHolder(generateHeapSnapshotForDebugging()))
       } catch (error) {
         pending.reject(error)
       } finally {
         Reflect.deleteProperty(holder, heldKey)
       }
     })
-    const snapshot = await pending.promise
+    return await pending.promise
+  }
+
+  private describeHolder(snapshot: GcDebuggingSnapshot): string | undefined {
+    checkSnapshot(snapshot)
     const target = namedEdgeSource(snapshot, this.key)
     if (target === undefined) return undefined
     const graph = graphOf(snapshot)
-    return describePath(graph, target) ?? describeSuspended(graph)
+    const reached = reachedFrom(graph)
+    return describePath(graph, reached, target) ?? describeSuspended(graph, reached)
   }
 }
 
@@ -148,24 +174,24 @@ export async function holderAmong(
  * asked for, or that has a `subarray`, no longer says its length and is left out.
  */
 export function arraysOf(length: number): number {
-  const { nodes, nodeClassNames } = checkedSnapshot(generateHeapSnapshotForDebugging())
+  const snapshot = generateHeapSnapshotForDebugging()
+  checkSnapshot(snapshot)
+  const { nodes, nodeClassNames } = snapshot
   let count = 0
   for (let i = 0; i < nodes.length; i += NODE_FIELDS) {
     if (nodes[i + NODE_BYTES] !== BYTES_CELL + length) continue
-    if (nodeClassNames[nodes[i + NODE_CLASS]!] === BYTES_CLASS) count++
+    if (nodeClassNames[Number(nodes[i + NODE_CLASS])] === BYTES_CLASS) count++
   }
   return count
 }
 
-/** `snapshot`, refused unless its format is the one this parser reads. */
-function checkedSnapshot(snapshot: GcDebuggingSnapshot): GcDebuggingSnapshot {
+/** Refuses a snapshot whose format is not the one this parser reads. */
+function checkSnapshot(snapshot: GcDebuggingSnapshot): void {
   const shaped =
     snapshot.nodes.length % NODE_FIELDS === 0 &&
     snapshot.edges.length % EDGE_FIELDS === 0 &&
     snapshot.roots.length % ROOT_FIELDS === 0
-  if (snapshot.version === SNAPSHOT_VERSION && snapshot.type === SNAPSHOT_TYPE && shaped) {
-    return snapshot
-  }
+  if (snapshot.version === SNAPSHOT_VERSION && snapshot.type === SNAPSHOT_TYPE && shaped) return
   const shape = shaped ? "" : " with tables of another shape"
   throw new Error(
     `RetentionProbe reads ${SNAPSHOT_TYPE} heap snapshot version ${SNAPSHOT_VERSION}, but this ` +
@@ -188,17 +214,19 @@ function namedEdgeSource(snapshot: GcDebuggingSnapshot, name: string): number | 
 }
 
 function graphOf(snapshot: GcDebuggingSnapshot): Graph {
-  const classOf = nodeClasses(snapshot)
-  return { classOf, incoming: incomingEdges(snapshot, classOf), roots: rootReasons(snapshot) }
-}
-
-function nodeClasses(snapshot: GcDebuggingSnapshot): Map<number, string> {
   const classOf = new Map<number, string>()
+  const addressOf = new Map<number, number>()
   for (let i = 0; i < snapshot.nodes.length; i += NODE_FIELDS) {
-    const className = snapshot.nodeClassNames[snapshot.nodes[i + NODE_CLASS]!]!
-    classOf.set(snapshot.nodes[i + NODE_ID]!, className)
+    const id = Number(snapshot.nodes[i + NODE_ID])
+    classOf.set(id, snapshot.nodeClassNames[Number(snapshot.nodes[i + NODE_CLASS])]!)
+    addressOf.set(id, Number(snapshot.nodes[i + NODE_ADDRESS]))
   }
-  return classOf
+  return {
+    classOf,
+    addressOf,
+    outgoing: outgoingEdges(snapshot, classOf),
+    roots: rootReasons(snapshot),
+  }
 }
 
 function edgeName(snapshot: GcDebuggingSnapshot, index: number): string {
@@ -218,68 +246,98 @@ function isWeakTarget(
   return classOf.get(snapshot.edges[index + EDGE_TO]!) !== STRUCTURE_CLASS
 }
 
-/** Every retainer of each node, except a `WeakRef`'s weak target edge. */
-function incomingEdges(
+/** What each node holds, except a `WeakRef`'s weak target. */
+function outgoingEdges(
   snapshot: GcDebuggingSnapshot,
   classOf: ReadonlyMap<number, string>,
 ): Map<number, Step[]> {
-  const incoming = new Map<number, Step[]>()
+  const outgoing = new Map<number, Step[]>()
   for (let i = 0; i < snapshot.edges.length; i += EDGE_FIELDS) {
     if (isWeakTarget(snapshot, classOf, i)) continue
-    const from = snapshot.edges[i + EDGE_FROM]!
-    const to = snapshot.edges[i + EDGE_TO]!
-    const steps = incoming.get(to) ?? []
-    steps.push({ from, name: edgeName(snapshot, i) })
-    incoming.set(to, steps)
+    const step = { to: snapshot.edges[i + EDGE_TO]!, name: edgeName(snapshot, i) }
+    listIn(outgoing, snapshot.edges[i + EDGE_FROM]!).push(step)
   }
-  return incoming
+  return outgoing
 }
 
+/** The list under this key, made when there is none. */
+function listIn<T>(lists: Map<number, T[]>, key: number): T[] {
+  const list = lists.get(key) ?? []
+  lists.set(key, list)
+  return list
+}
+
+/**
+ * The roots that hold something by themselves. An object that waits for an event is one even when its last reason says that it
+ * follows from another, and what it waits for is in a field of its own.
+ */
 function rootReasons(snapshot: GcDebuggingSnapshot): Map<number, string> {
   const reasons = new Map<number, string>()
   for (let i = 0; i < snapshot.roots.length; i += ROOT_FIELDS) {
     const reason = snapshot.labels[snapshot.roots[i + ROOT_REASON]!]!
-    reasons.set(snapshot.roots[i + ROOT_NODE]!, reason)
+    const activity = snapshot.labels[snapshot.roots[i + ROOT_ACTIVITY]!]!
+    if (FOLLOWS_REASONS.has(reason) && activity === "") continue
+    reasons.set(snapshot.roots[i + ROOT_NODE]!, activity || reason)
   }
   return reasons
 }
 
+type Reached = ReadonlyMap<number, Origin | undefined>
+/** Whatever a root leads to, and on a shortest path from where. A root comes from nowhere. */
+function reachedFrom({ roots, outgoing, classOf, addressOf }: Graph): Reached {
+  const reached = new Map<number, Origin | undefined>()
+  for (const root of roots.keys()) reached.set(root, undefined)
+  const nodeAt = new Map(Array.from(addressOf, ([id, address]) => [address, id]))
+  /** What a key holds as soon as it is held itself, because the map is. */
+  const values = new Map<number, Step[]>()
+  const reach = (from: number, { to, name }: Step): void => {
+    if (!reached.has(to)) reached.set(to, { from, name })
+  }
+  const openMap = (map: number): void => {
+    for (const entry of weakMapEntries(addressOf.get(map)!)) {
+      const key = nodeAt.get(entry.key)
+      const to = nodeAt.get(entry.value)
+      if (key === undefined || to === undefined) continue
+      const step = { to, name: "value in a WeakMap" }
+      listIn(values, key).push(step)
+      if (reached.has(key)) reach(key, step)
+    }
+  }
+  // What is added on the way comes at the end, so the nearest come first.
+  for (const id of reached.keys()) {
+    for (const step of outgoing.get(id) ?? []) reach(id, step)
+    for (const step of values.get(id) ?? []) reach(id, step)
+    if (classOf.get(id) === WEAK_MAP_CLASS) openMap(id)
+  }
+  return reached
+}
+
 /** A path to a program that is suspended and that something holds. Its stack may hold more. */
-function describeSuspended(graph: Graph): string | undefined {
+function describeSuspended(graph: Graph, reached: Reached): string | undefined {
   for (const [id, className] of graph.classOf) {
     if (className !== SUSPENDED_CLASS) continue
-    const path = describePath(graph, id, "a suspended program, whose stack may hold it")
+    const path = describePath(graph, reached, id, "a suspended program, whose stack may hold it")
     if (path !== undefined) return path
   }
   return undefined
 }
 
-/** Walk retainers back from `target` to the nearest precise root, breadth first. */
-function describePath(graph: Graph, target: number, name = "target"): string | undefined {
-  const { incoming, roots } = graph
-  const toward = new Map<number, Step | undefined>([[target, undefined]])
-  const queue = [target]
-  for (let head = 0; head < queue.length; head++) {
-    const id = queue[head]!
-    if (roots.has(id)) return formatPath(graph, toward, id, name)
-    for (const step of incoming.get(id) ?? []) {
-      if (toward.has(step.from)) continue
-      toward.set(step.from, { from: id, name: step.name })
-      queue.push(step.from)
-    }
-  }
-  return undefined
-}
-
-function formatPath(
+/** The way from a root to `target`, or `undefined` if none leads there. */
+function describePath(
   { classOf, roots }: Graph,
-  toward: ReadonlyMap<number, Step | undefined>,
-  root: number,
-  name: string,
-): string {
-  const parts = [`root (${roots.get(root)})`]
-  for (let id = root, step = toward.get(id); step; id = step.from, step = toward.get(id)) {
-    parts.push(`${classOf.get(id)} -${step.name}->`)
+  reached: Reached,
+  target: number,
+  name = "target",
+): string | undefined {
+  if (!reached.has(target)) return undefined
+  const parts = [name]
+  let id = target
+  for (let origin = reached.get(id); origin; origin = reached.get(id)) {
+    parts.push(`${classOf.get(origin.from)} -${origin.name}->`)
+    id = origin.from
   }
-  return parts.concat(name).join(" ")
+  return parts
+    .concat(`root (${roots.get(id)})`)
+    .toReversed()
+    .join(" ")
 }

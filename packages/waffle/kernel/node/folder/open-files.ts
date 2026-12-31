@@ -232,10 +232,7 @@ export class OpenFiles {
     this.errno = 0
     return work() || this.errno
   }
-  /**
-   * The last descriptor that programs had of it is gone. With the core in TypeScript the kernel's lock is held here, and the computer may
-   * take long to close a file.
-   */
+  /** The last descriptor that programs had of it is gone. The kernel's lock can be held here, and the computer may take long to close a file. */
   closeLater(ticket: number): void {
     const { table, thread } = this.shared
     if (table.dropLater(ticket, thread)) this.dropped.push(ticket)

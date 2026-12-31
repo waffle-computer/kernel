@@ -1,11 +1,11 @@
 /** The process that owns the page's pipes and starts its programs. Each change takes its lock in Rust. */
-import { WaitEvent, WaitFor } from "../tables/process.ts"
+import { WaitHow, WaitEvent, WaitFor } from "../tables/process.ts"
 import { USER, WOULD_BLOCK } from "../tables/layout.ts"
 import { EventsInRust } from "./events-in-rust.ts"
 import type { PipePair } from "./host-calls.ts"
 import type { PageCore } from "./page.ts"
 import { PipesInRust } from "./pipes-in-rust.ts"
-import { InputDemand, WaitHow } from "./shared-numbers.ts"
+import { InputDemand } from "./shared-numbers.ts"
 import { required, StartingInRust } from "./starting-in-rust.ts"
 
 const WAIT_FOR_EXIT = WaitEvent.Ended << WaitHow.EVENTS_SHIFT

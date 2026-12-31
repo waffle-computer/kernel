@@ -8,41 +8,36 @@ import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { nsAt } from "../../store/time.ts"
 import { Access } from "../../kernel/tables/layout.ts"
 import { FileSystem } from "../../kernel/abi/file-calls.ts"
-import { HandleField, type Kernel } from "./core.ts"
+import type { WorkerKernel } from "../../kernel/worker/task/binding.ts"
+import { HandleField } from "./core.ts"
 import { Head, InodeField } from "../../kernel/tables/store.ts"
 import { keyOf } from "../../kernel/worker/task/program-facts.ts"
 import { Core, coreNamed } from "./core/builds.ts"
 import { coreFile } from "./core/files.ts"
-import { chooseCore, forgetCore, memories } from "./core/version.ts"
+import { besideCore, chooseCore, forgetCore } from "./core/version.ts"
 import { AT_CWD, newWorker, type World } from "./world.ts"
 
 type Hosted = Pick<SuspendHost, "kernel" | "core">
 /** None of the tests gives it to a host. */
 const WORKER = 6
-const scenes = new WeakMap<Kernel, Promise<World>>()
-/** Whether the file that runs has asked for its core. */
-let isChosen = false
+const scenes = new WeakMap<WorkerKernel, Promise<World>>()
 
 /**
- * All small kernels of this test file get the core that `LAB_CORE` names, or the one in TypeScript when what the file tries is only
- * there. Call it before the first test: with a core in Rust, no kernel is made without it. The next file may run in the same process,
- * and has to choose too, so this one forgets its core `atEnd`.
+ * Each test file selects a build before making any tables. Another file can run in the same process.
  */
 export async function chooseForFile(
   atEnd: typeof afterAll,
   core = coreNamed(process.env.LAB_CORE),
 ): Promise<Core> {
-  isChosen = true
   await chooseCore(core, coreFile)
-  atEnd(() => {
-    isChosen = false
-    forgetCore()
-  })
+  atEnd(forgetCore)
   return core
 }
 
 /** For a test that does something at each step of a Worker. Of the two builds in Rust only the one for tests has steps. */
 export const testSteps = test.skipIf(coreNamed(process.env.LAB_CORE) === Core.RUST)
+/** For a test of a script that ships: it has no pauses to give to a build that asks for them. */
+export const testShipped = test.skipIf(coreNamed(process.env.LAB_CORE) !== Core.RUST)
 /** Only for one that hangs. Some tests that go through every step can take over 30 seconds in CI. */
 export const ALL_STEPS_HANG_MS = 180_000
 
@@ -64,12 +59,8 @@ export async function besideHost(
   { kernel: { memory, at }, core }: Hosted,
   worker = WORKER,
 ): Promise<World> {
-  if (core) memories.set(memory, core.modules)
-  await chooseCore(process.env.LAB_CORE, coreFile)
-  const scene = newWorker(memory, at, worker, [])
-  // This Worker keeps its own, and the next test file may need the usual one.
-  if (!isChosen) forgetCore()
-  return scene
+  besideCore(memory, core)
+  return newWorker(memory, at, worker, [])
 }
 /** Its process of root. Whoever needs it only for a moment ends it with `endRoot`, and may begin another one. */
 export function beginRoot(scene: World): void {

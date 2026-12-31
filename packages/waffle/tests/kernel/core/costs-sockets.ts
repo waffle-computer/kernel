@@ -5,7 +5,6 @@ import { AT_CWD } from "../world.ts"
 import type { Made, Turns } from "./caller.ts"
 import type { Program } from "./costs.ts"
 import { inet, SOCKET_IMPORTS, type SocketName, unix } from "./socket-steps.ts"
-import "./sockets.ts"
 
 const NAMES = [
   "accept4",

@@ -1,10 +1,21 @@
-/** Whether a `read` that waits hears of more keys. When it has some already, it goes on without that once its time is over. */
-import { MICROSECONDS } from "../../lock/watch.ts"
+/**
+ * Whether a `read` that waits hears of more keys. When it has some already, it goes on without that once its time is over.
+ *
+ * Time passes only while nobody can go on. From the moment in which there is something for the reader, until it looks or its wait ends in
+ * another way, each such stretch makes it later, unless one of these stands still in it:
+ * - the reader, because the simulator holds it up, because its process is stopped, or because it waits for the lock, which has rules of
+ *   its own;
+ * - whoever has to wake it, because the simulator holds that one up in the same call, and only if that call does wake it;
+ * - the page, which has not buried one who had to wake it and has ended.
+ */
+import { IS_RETIRED } from "../../../../kernel/tables/store.ts"
+import { MICROSECONDS, Seen } from "../../lock/watch.ts"
 import { NOBODY } from "../../lock/owners.ts"
+import { Called } from "../calls.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
-import type { Changed } from "./changed.ts"
+import { wakeWordOf } from "../tables.ts"
 import { idleAt, SOON } from "./idle.ts"
-import { actorFor, N, Saw } from "./plan.ts"
+import { actorFor, FIRST_PROGRAM, N, Saw } from "./plan.ts"
 import {
   ANOTHER_BURIED,
   BEING_TOLD,
@@ -14,28 +25,56 @@ import {
 } from "./properties.ts"
 import { slotOf } from "./tables.ts"
 
-/** There are keys, and it can't know until the page has buried somebody. */
-const AFTER_THE_BURIAL = Infinity
+/** Its wait was over, or what it waited for was gone, while whoever had to tell it was still held up in its call. */
+interface Look {
+  readonly step: number
+  /** It was so late if that call does not tell it. */
+  readonly late: number
+}
+
+/** After these the reader does nothing more at the terminal. */
+const LEAVES: ReadonlySet<number> = new Set([N.DONE, N.KILLED, N.TOLD, Happened.DIED])
 
 export class News {
   private readonly reader: number
   /** The reader's place on the list. Others who poll the terminal stand there too. */
   private readonly bit: number
+  /** For this one it sleeps. */
+  private readonly word: number
   /** It has given the lock back, and only what others tell it brings it back before its time is over. */
   private isWaiting = false
+  /** It is through, or its process or its Worker has ended. It needs nothing any more. */
+  private isGone = false
+  /** It is on the list of those who wait. */
+  private isListed = false
+  private waitsForLock = false
+  /** Its process is stopped, or somebody is about to do that and may be held up before it counts. The reader sees that at once. */
+  private isStopped = false
+  /** Whom the simulator holds up. */
+  private readonly held = new Set<number>()
+
   /**
-   * Who has to tell it. That is whoever has taken it off the list of those who wait, for whatever reason: others who have keys for it
-   * after that don't find it there. When it isn't on the list at all, it is the first one who has keys.
+   * Who has to tell it. That is whoever has taken it off the list, for whatever reason: others who have keys for it after that don't
+   * find it there. Before that it is the one who has keys, but only until that one gives the lock back.
    */
   private teller = NOBODY
-  /** That one has ended, and may have told it nothing. The page wakes everybody when it buries a Worker. */
-  private hasEnded = false
-  /** Whose burial it waits for. The teller may be forgotten by then, because what it did was undone. */
-  private awaited = NOBODY
-  /** Since when it has to know, as `idleAt` counts. */
-  private since: number | undefined
-  /** Until then the reader or the teller stands still, counted in the same way. */
-  private heldUntil = 0
+  /** That one is still in the same call. It may take the lock once more in it, for work that others have left. */
+  private isTelling = false
+  /** It has changed the reader's word. What is left is to wake it. */
+  private hasCalled = false
+  /** Those who had to tell it and have ended, and may have told it nothing. The page wakes everybody when it buries them. */
+  private readonly unburied = new Set<number>()
+
+  /** There is something for it. */
+  private isDue = false
+  /** For so long, and nobody has an excuse. */
+  private late = 0
+  /** For so long whoever has to tell it was held up. That counts too when it tells it nothing after all. */
+  private doubtful = 0
+  /** By whoever had to tell it. */
+  private readonly unsettled = new Map<number, Look>()
+  /** The time of the last note, as `idleAt` counts. */
+  private now = 0
 
   constructor(
     private readonly rules: Rules,
@@ -43,80 +82,169 @@ export class News {
   ) {
     this.reader = actorFor(program)
     this.bit = 1 << slotOf(program)
+    this.word = wakeWordOf({ worker: this.reader - FIRST_PROGRAM })
   }
   add(note: Note): void {
     const { actor, kind, a, b } = note
+    this.passes(idleAt(note))
+    if (kind === Happened.HELD) this.held.add(actor)
+    if (kind === Happened.RESUMED || kind === Happened.DIED) this.held.delete(actor)
+    if (actor === this.reader) this.reads(note)
+    if (kind === Saw.STOPPED && 1 << a === this.bit) this.isStopped = b !== 0
+    if (kind === Seen.MARK && b === IS_RETIRED && actorFor(a - 1) === this.reader) this.leaves(note)
     // When that is undone, it is on the list again.
-    if (kind === Saw.WAITING && ((a ^ b) & this.bit) !== 0)
-      this.tells((b & this.bit) === 0 ? actor : NOBODY)
-    if (kind === N.BURIED && this.isToldByNow(actorFor(a))) return this.buried(note)
-    const isTeller = actor === this.teller
-    if (kind === Happened.HELD && (isTeller || actor === this.reader)) this.holds(idleAt(note) + a)
-    if (!isTeller || (kind !== Happened.DIED && kind !== N.TOLD)) return
-    this.hasEnded = true
-    if (this.since !== undefined) this.waitsForTheBurial()
+    if (kind === Saw.WAITING && ((a ^ b) & this.bit) !== 0) {
+      this.isListed = (b & this.bit) !== 0
+      this.tells(this.isListed ? NOBODY : actor)
+      this.settles()
+    }
+    if (kind === N.BURIED) return this.buried(actorFor(a))
+    this.settlesLook(note)
+    if (actor === this.teller && this.isTelling) this.goesOn(note)
   }
-  private waitsForTheBurial(): void {
-    this.awaited = this.teller
-    this.since = AFTER_THE_BURIAL
-    this.rules.sometimes(WAKER_ENDED)
+  private settlesLook({ actor, kind, a }: Note): void {
+    const look = this.unsettled.get(actor)
+    if (look === undefined) return
+    const isExcused = kind === Happened.DIED || kind === N.TOLD || this.isOwnWake(kind, a)
+    if (!isExcused && !endsCallWith(kind)) return
+    this.unsettled.delete(actor)
+    if (!isExcused) this.judges(look)
+  }
+  private isOwnWake(kind: number, word: number): boolean {
+    return word === this.word && (kind === Called.CHANGED || kind === Saw.WOKEN)
+  }
+  private passes(now: number): void {
+    const passed = now - this.now
+    this.now = now
+    // Whoever falls asleep counts as an access that takes no time.
+    if (passed <= 0) return
+    // It can have slept only after the end of that call.
+    if (this.isTelling && !this.held.has(this.teller)) this.endsCall()
+    if (!this.isDue || this.isExcused) return
+    if (this.isTelling) this.doubtful += passed
+    else this.late += passed
+  }
+  private get isExcused(): boolean {
+    const isHeld = this.held.has(this.reader)
+    return isHeld || this.isStopped || this.waitsForLock || this.unburied.size > 0
+  }
+  private reads(note: Note): void {
+    const { kind } = note
+    this.waitsForLock = kind === Seen.SLEEPS
+    if (kind === N.GOT || kind === N.READ_ENDS || kind === N.FAILED) this.endsWait(note)
+    if (LEAVES.has(kind)) this.leaves(note)
+  }
+  private leaves(at: Pick<Note, "step">): void {
+    this.endsWait(at)
+    this.isGone = true
+    // Whoever is still held up need not wake one that is gone.
+    this.unsettled.clear()
+  }
+  /** The teller does something. */
+  private goesOn({ kind, a }: Note): void {
+    if (kind === Happened.DIED || kind === N.TOLD) return this.ends()
+    if (kind === Called.CHANGED && a === this.word) this.hasCalled = true
+    const hasTold = kind === Saw.WOKEN && a === this.word
+    if (hasTold || endsCallWith(kind)) this.endsCall()
+  }
+  private endsCall(): void {
+    this.isTelling = false
+    if (!this.hasCalled) this.late += this.doubtful
+    this.doubtful = 0
+  }
+  private ends(): void {
+    this.isTelling = false
+    this.doubtful = 0
+    this.unburied.add(this.teller)
+    this.settles()
+    this.awaits()
+  }
+  private awaits(): void {
+    if (this.isDue && this.unburied.size > 0) this.rules.sometimes(WAKER_ENDED)
+  }
+  /** Whoever comes with the next keys finds it on the list, so nobody who has ended keeps them from it. */
+  private settles(): void {
+    if (this.isListed && !this.isDue) this.unburied.clear()
   }
   private tells(teller: number): void {
+    if (teller === this.teller && this.isTelling) return
+    if (this.isTelling) this.endsCall()
     this.teller = teller
-    this.hasEnded = false
+    this.isTelling = teller !== NOBODY
+    this.hasCalled = false
   }
   /** When the page buries `ended` it wakes everybody. That may be long before it is through with that burial. */
-  private isToldByNow(ended: number): boolean {
-    if (this.hasEnded && ended === this.teller) return true
-    if (this.since !== AFTER_THE_BURIAL) return false
-    if (ended === this.awaited) return true
+  private buried(ended: number): void {
+    if (this.unburied.delete(ended)) return
     // Somebody else, and the reader may have been woken for that before there were keys for it.
-    this.rules.sometimes(ANOTHER_BURIED)
-    return false
+    if (this.isDue && this.unburied.size > 0) this.rules.sometimes(ANOTHER_BURIED)
   }
-  private buried(note: Note): void {
-    this.tells(NOBODY)
-    if (this.since !== undefined) this.since = Math.max(idleAt(note), this.heldUntil)
-  }
-  private holds(until: number): void {
-    this.heldUntil = Math.max(this.heldUntil, until)
-    if (this.since !== undefined) this.since = Math.max(this.since, until)
-  }
-  waits(): void {
+  /** `isDue` when it has left something that it could have had. */
+  waits(isDue: boolean): void {
+    if (this.isGone) return
     this.isWaiting = true
+    this.isDue ||= isDue
   }
-  /** There are keys that it could take. */
-  comes(change: Changed): void {
+  /** Whoever left it on the list has nothing to tell it: the keys were thrown away, or that is a fault of its own. */
+  unlocks(actor: number): void {
+    if (this.isListed && actor === this.teller) this.tells(NOBODY)
+  }
+  /** Now there is something that it could take. */
+  comes(from: number): void {
     if (!this.isWaiting) return
-    if (this.teller === NOBODY) this.tells(change.actor)
-    if (this.teller !== change.actor) this.rules.sometimes(BEING_TOLD)
-    if (this.hasEnded) return this.waitsForTheBurial()
-    this.since ??= Math.max(idleAt(change), this.heldUntil)
+    if (this.isListed) this.tells(from)
+    if (this.teller !== from) this.rules.sometimes(BEING_TOLD)
+    this.isDue = true
+    this.awaits()
   }
-  /** The keys are gone. */
-  forgets(): void {
-    this.since = undefined
+  /** That is gone, and `actor` has thrown it away. So that one has nothing to tell it any more, unless it was late before. */
+  forgets({ actor, step }: Pick<Note, "actor" | "step">): void {
+    this.looksBack(step, actor)
+    this.clears()
   }
-  /** Its process is stopped. It waits for no keys until it has looked again, and it does that by itself when it goes on. */
-  stops(): void {
+  private clears(): void {
+    this.isDue = false
+    this.late = 0
+    this.doubtful = 0
+    this.settles()
+  }
+  /** The read returned or the process stopped. Neither needs a wake until another try blocks. */
+  endsWait({ step }: Pick<Note, "step">): void {
+    this.looksBack(step)
     this.isWaiting = false
-    this.forgets()
+    this.clears()
+  }
+  /** What was late until now stays late. A pause of whoever has to tell it counts only once that one's call has told it nothing. */
+  private looksBack(step: number, by = NOBODY): void {
+    if (!this.isDue) return
+    const { late, doubtful, teller } = this
+    if (this.isTelling && !this.hasCalled && doubtful > 0 && teller !== by)
+      this.postpones(teller, { step, late: late + doubtful })
+    this.judges({ step, late })
+  }
+  private postpones(teller: number, look: Look): void {
+    const before = this.unsettled.get(teller)
+    if (before === undefined || before.late < look.late) this.unsettled.set(teller, look)
   }
   /** It looks now. `hasSome` when it would have done that later by itself. */
   tries(note: Note, hasSome: boolean): void {
-    const { since } = this
-    this.isWaiting = false
+    const { isDue } = this
+    this.endsWait(note)
     this.tells(NOBODY)
-    this.heldUntil = 0
-    this.forgets()
-    if (since === undefined || since === AFTER_THE_BURIAL) return
-    const late = idleAt(note) - since
+    this.unburied.clear()
+    if (isDue && hasSome) this.rules.sometimes(TOLD_OF_KEYS)
+  }
+  private judges({ step, late }: Look): void {
     this.rules.always(
       TerminalProperty.GOES_ON,
       late <= SOON,
       "there were keys for a reader that waited, and nobody told it",
-      `it looked ${late / MICROSECONDS} milliseconds late at step ${note.step}`,
+      `it was ${late / MICROSECONDS} milliseconds late at step ${step}`,
     )
-    if (hasSome) this.rules.sometimes(TOLD_OF_KEYS)
   }
+}
+
+/** Whoever sleeps, or begins or ends something, is through with the call before that. */
+function endsCallWith(kind: number): boolean {
+  return kind === Called.SLEEPS || N[kind] !== undefined
 }

@@ -11,6 +11,7 @@ use super::{WORD, begin};
 use crate::entries::{
     free_entry, free_pieces, link_to, pieces, put_name, put_pieces, rows_for_name, rows_of,
 };
+use crate::leaf::child_of;
 use crate::names::free_inode;
 use crate::pages::pages_of;
 use crate::path::Name;
@@ -169,7 +170,7 @@ fn named_once_more(edit: Edit, child: InodeId, file: u32) -> InodeId {
 #[inline(always)]
 fn put_file(edit: Edit, stage: &'static Bytes, given: Given, directory: InodeId) -> InodeId {
     let Some(free) = Free::<InodeId>::find(edit.quiet()) else {
-        ground::trap();
+        ground::broken(ground::Place::FreeRowsMissing, 0);
     };
     let from = stage.part(given.inode, saved::WORDS);
     let row = free.id.row();
@@ -267,7 +268,7 @@ fn put_places(edit: Edit, row: &'static Inode, places: &Bytes) {
 #[inline(always)]
 fn put_entry(edit: Edit, given: Given, child: InodeId) {
     let Some(free) = Free::<EntryId>::find(edit.quiet()) else {
-        ground::trap();
+        ground::broken(ground::Place::FreeRowsMissing, 0);
     };
     let last = head().coming_last().get();
     let name = Name::new(given.name);
@@ -367,9 +368,7 @@ pub fn give_back(edit: Edit) {
     let (first, last) = (head().coming_first(), head().coming_last());
     while let Some(entry) = last.get() {
         let row = entry.row();
-        let (Some(child), previous) = (row.child().get(), row.previous().get()) else {
-            ground::trap();
-        };
+        let (child, previous) = (child_of(entry), row.previous().get());
         edit.set(last, previous);
         edit.set(
             previous.map_or(first, |previous| previous.row().next()),
@@ -428,7 +427,7 @@ fn may_all_go(directory: &'static Inode, keep: Option<InodeId>) -> bool {
     let keeps_programs = directory.count().get() <= InodeId::count() / PROGRAMS_SHARE;
     let mut next = directory.first().get();
     while let Some(entry) = next {
-        if !may_go(entry.row(), keep, keeps_programs) {
+        if !may_go(entry, keep, keeps_programs) {
             return false;
         }
         next = entry.row().next().get();
@@ -436,16 +435,14 @@ fn may_all_go(directory: &'static Inode, keep: Option<InodeId>) -> bool {
     true
 }
 #[inline(always)]
-fn may_go(entry: &'static Entry, keep: Option<InodeId>, keeps_programs: bool) -> bool {
-    let Some(child) = entry.child().get() else {
-        ground::trap();
-    };
+fn may_go(entry: EntryId, keep: Option<InodeId>, keeps_programs: bool) -> bool {
+    let child = child_of(entry);
     let row = child.row();
     let mode = row.mode().get();
     // Programs of the image have their bytes in memory, so they can start also when the disk is gone for good. They need their
     // names for that, and nobody could bring those back.
     let is_for_starts = keeps_programs && mode.has(mode_flag::OF_IMAGE);
-    if !entry.dirty().is(0) || keep == Some(child) || is_for_starts || !is_idle(child) {
+    if !entry.row().dirty().is(0) || keep == Some(child) || is_for_starts || !is_idle(child) {
         return false;
     }
     if mode.is(FileType::Dir) {
@@ -464,9 +461,7 @@ fn is_idle(inode: InodeId) -> bool {
 #[inline(always)]
 fn let_name_go(edit: Edit, directory: InodeId, entry: EntryId, made: &'static FreeRows) {
     let row = entry.row();
-    let Some(child) = row.child().get() else {
-        ground::trap();
-    };
+    let child = child_of(entry);
     if child.row().named().is(1) {
         pages_leave(edit, child);
     }

@@ -9,7 +9,6 @@ import type { OwnerLossReason } from "../../../vfs/runtime-error.ts"
 import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import type { Files } from "../../kernel/core.ts"
 import { FileState, Head } from "../../../kernel/tables/store.ts"
 import { type HeldSign, holdSign } from "./late-sign.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
@@ -117,7 +116,9 @@ let runtime: Runtime | undefined
 /** Why its volume is gone, once the page has heard that. */
 let lossReason: OwnerLossReason | undefined
 /** The words of the runtime's store. */
-let words: Files["w"] | undefined
+let words: Int32Array | undefined
+/** What it notes of lost changes in `localStorage`. */
+let lostChanges: Awaited<ReturnType<StartMachine>>["lostChanges"]
 function usedBlocks(): number {
   const [all, free, unsaved] = [Head.DISK_BLOCKS, Head.DISK_FREE, Head.DIRTY_PAGE_COUNT].map(
     (count) => Atomics.load(words!, count),
@@ -132,6 +133,7 @@ async function commit(i: number): Promise<void> {
 const start: StartMachine = async (...given) => {
   const machine = await startMachine(...given)
   words = machine.files.w
+  lostChanges = machine.lostChanges
   return machine
 }
 const ops = {
@@ -171,8 +173,13 @@ const ops = {
   showSign: async (): Promise<void> => held!.show(),
   /** How long the page went on asking for the sign before it made its disk Worker. */
   waitedForSign: async (): Promise<number> => diskMadeAt - held!.askedAt!,
-  /** From now on `hearsClear` can tell. */
+  /**
+   * From now on `hearsClear` can tell. The runtime looks into `localStorage` a second after its start. During a clear Firefox lets the page
+   * stand in that call until the clear is over, or for 50 seconds. The page would hear nothing, and a disk Worker that goes on only after
+   * this page has heard of the clear would keep it from ending. So the runtime looks before the clear.
+   */
   async listen(): Promise<void> {
+    lostChanges?.look()
     sign = await openSign(indexedDB)
     sign.onclose = () => signEnded.resolve()
   },

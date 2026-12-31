@@ -5,7 +5,7 @@ import { completionBytes, type WireObject } from "../browser/gpu/codec.ts"
 import { CompletionOwner } from "../browser/gpu/completions.ts"
 import { gpuObjectKinds } from "../browser/gpu/generated/tables.ts"
 import { RecordRing } from "../browser/gpu/ring.ts"
-import { GPU_TERMINAL, ServiceCredit } from "../browser/gpu/protocol.ts"
+import { GPU_LIMITS, GPU_TERMINAL, ServiceCredit } from "../browser/gpu/protocol.ts"
 import { LogicalAppend } from "../browser/gpu/transport.ts"
 import { GpuConnection } from "../browser/gpu/scheduler.ts"
 import {
@@ -36,6 +36,16 @@ describe("bounded completion and async ownership", () => {
         Uint8Array.from(Buffer.from(entry.hex.replaceAll(" ", ""), "hex")),
       )
     }
+  })
+  test("a long browser text is cut between characters and leaves the reply intact", () => {
+    // Three bytes each, and the limit isn't a multiple of that. So it falls inside a character.
+    const value = { status: 1, message: "猫".repeat(100_000) }
+    const bytes = completionBytes("queue-work-result", 9, 0, value, 65536)
+    const length = new DataView(bytes.buffer).getUint32(20, true)
+    expect(length).toBeLessThanOrEqual(GPU_LIMITS.messageBytes)
+    expect(length).toBeGreaterThan(GPU_LIMITS.messageBytes - 4)
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(24, 24 + length))
+    expect(value.message.startsWith(text)).toBe(true)
   })
   test("tiny full completion rings close only their connection without blocking a guest drain", async () => {
     const target = new RecordingTarget()

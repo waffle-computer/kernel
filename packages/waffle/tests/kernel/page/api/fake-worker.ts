@@ -5,31 +5,33 @@ import { fillOnPage } from "../../../../kernel/page/own/fill-on-page.ts"
 import { unpackStart } from "../../../../kernel/worker/start-request.ts"
 import { BLOCK, type ExecRequest, type StringBlock } from "../../../../kernel/abi/calls.ts"
 import { HEAD_BYTES, interpreterOf } from "../../../../kernel/abi/exec-request.ts"
-import { addedTo } from "../../../../kernel/core-install.ts"
 import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
 import { hexOf } from "../../../../kernel/late/source.ts"
 import type { PageAdapter } from "../../../../kernel/lane/adapters.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { PageView } from "../../../../kernel/page/api/life/parking.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
-import { brokenTable } from "../../../../kernel/page/own/broken-table.ts"
 import { Making, type Order } from "../../../../kernel/core/making.ts"
-import { PageFiles } from "../../../../kernel/page/page-files.ts"
+import type { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { Durable } from "../../../../kernel/tables/store.ts"
-import { Errno, exited, NONE, P, PAGE_OWNER, signaled } from "../../../../kernel/tables/layout.ts"
+import { Errno, exited, NONE, P, signaled } from "../../../../kernel/tables/layout.ts"
 import { expectProgramClosed } from "../../program-files.ts"
 import { programsFor } from "../../../../kernel/worker/starting.ts"
-import { formatFiles, hasBegun, Kernel } from "../../core.ts"
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
+import { formatFiles } from "../../core.ts"
+import { completed, selectedCore } from "../../host-reply.ts"
+import { isBeginning } from "../../../../kernel/tables/apps.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { notStarted } from "../../../../kernel/abi/child-status.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
 import type { World } from "../../world.ts"
-import { askThrough, Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
-import { memoryFor, pageCore } from "./memory.ts"
+import { type Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
+import { pageTables } from "../page-store.ts"
+import { memoryFor } from "./memory.ts"
 import { startLater } from "./start-later.ts"
 
 const WORKER = 1
@@ -73,7 +75,7 @@ class FakeWorker {
   forkAnswer: number | undefined
   /** Puts the contents into a file that waits for them. A real Worker asks the page for that. */
   bring: Machine["bring"] = () => Promise.resolve(-Errno.IO)
-  private readonly kernel: Kernel
+  private readonly kernel: WorkerInRust
   private readonly files: ReturnType<typeof programsFor>
   private constructor(
     private readonly world: World,
@@ -107,7 +109,7 @@ class FakeWorker {
     await this.play(slot, async () => {
       const found = await this.find(slot, cwd, request)
       if (typeof found === "number") return notStarted(-found)
-      hasBegun(kernel, slot)
+      this.begins(slot)
       const program = this.programOf(slot, found, linesOf(request.environ))
       const path = found[0]!
       this.world.programs.runs(slot, {
@@ -118,6 +120,14 @@ class FakeWorker {
       this.started.push(path)
       return exited(await this.programs[path]!(program))
     })
+  }
+  /** As a real Worker says it: only the first program of an app has something to tell. */
+  private begins(slot: number): void {
+    const { kernel } = this
+    const core = selectedCore(kernel)
+    if (!isBeginning(kernel, slot)) return
+    completed(core.hasBegun(slot), "say that the app has begun")
+    if (isBeginning(kernel, slot)) throw new Error(`the app in slot ${slot} has not begun`)
   }
   private taskOf(slot: number): Task {
     return makeTask(slot, this.kernel.proc(slot, P.Pid))
@@ -275,7 +285,7 @@ export interface Made {
   /** Other programs, and root. */
   readonly beside: Beside
   /** The tables as the programs see them. */
-  readonly worker: Kernel
+  readonly worker: WorkerInRust
   /** What the Workers would know about programs. */
   readonly image: SystemImage
   /** Paths of the programs that the page wanted compiled before anybody started them. */
@@ -340,32 +350,22 @@ export function makeRuntime(
   later: Readonly<Record<string, Behaviour>> = {},
 ): Made {
   const at = kernelLayout(SIZES)
-  const { memory, core: modules } = memoryFor(at)
+  const tables = memoryFor(at)
+  const { memory } = tables
   formatFiles(memory, at, Durable.NO)
-  const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
-  const core = pageCore(kernel, modules)
-  const files = new PageFiles(memory, at, lastCalls, core?.files)
+  const { page, files, core, beside } = pageTables(at, tables, lastCalls)
   const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
-  // As in `System`: a page may not sleep, and it says which table is broken.
-  kernel.mutex.mayPark = false
-  kernel.broken.errorOf = brokenTable
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, { ...programs, ...later })
   const sent: number[] = []
   const fill = fillOnPage(files)
-  const pending = new Pending(
-    kernel,
-    files,
-    supplies,
-    (ino, source, bytes) => {
-      sent.push(bytes.buffer.byteLength)
-      return fill(ino, source, bytes)
-    },
-    core?.questions,
-  )
-  askThrough(own, (question) => queueMicrotask(() => pending.ask(question)))
+  const pending = new Pending(page, files, supplies, (ino, source, bytes) => {
+    sent.push(bytes.buffer.byteLength)
+    return fill(ino, source, bytes)
+  })
+  own.files.questions.tell = (question) => queueMicrotask(() => pending.ask(question))
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const lanes = new FakeLanes(image)
@@ -373,11 +373,10 @@ export function makeRuntime(
   const placed: (readonly [number, readonly string[]])[] = []
   const remembered: string[] = []
   const machine: Machine = {
-    kernel,
+    kernel: page,
     files,
     core,
     image,
-    watches: () => addedTo(kernel).watches,
     bring,
     serveGraphics: () => {},
     dropGraphics: () => {},
@@ -399,7 +398,7 @@ export function makeRuntime(
   return {
     runtime,
     files,
-    beside: new Beside(memory, at),
+    beside,
     worker: own.kernel,
     image,
     compiled,

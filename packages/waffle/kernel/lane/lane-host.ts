@@ -18,9 +18,10 @@ import {
   type Seat,
   type SeldomWaits,
 } from "../abi/placement.ts"
-import { type Files, type Kernel, hasBegun, type LanesInRust } from "../core.ts"
+import type { Binding } from "../worker/task/binding.ts"
+import type { LanesInRust } from "../core.ts"
 import { Doing, exited, NONE, P, signaled } from "../tables/layout.ts"
-import { isBeginning } from "../tables/apps.ts"
+import { isBeginning, parentPid } from "../tables/apps.ts"
 import { notStarted } from "../abi/child-status.ts"
 import { sleep } from "../tables/sleep.ts"
 import { ofShared } from "../../store/clock.ts"
@@ -28,7 +29,7 @@ import type { OutsideMemory } from "../worker/first-memory.ts"
 import { unpack, unpackState } from "../worker/hand-over.ts"
 import { Host } from "../worker/host.ts"
 import type { HostOptions } from "../worker/options.ts"
-import { makePlace, type Program } from "../worker/program.ts"
+import { answeredHere, type Program } from "../worker/program.ts"
 import type { ProgramFile } from "../worker/program-file.ts"
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { SystemImage } from "../late/system-image.ts"
@@ -103,10 +104,10 @@ export interface LaneOptions extends HostOptions {
   readonly awaitsFirst: boolean
   /** How long to look for the next call before going to sleep, in tries. */
   readonly spins?: number
-  /** Makes the calls that are in Rust, in a Worker that has a core for them. */
-  readonly LaneCore?: typeof LanesInRust | undefined
+  /** Makes the calls of these programs that are the core's. */
+  readonly LaneCore: typeof LanesInRust
   /** What it makes them with. The page sends that. */
-  readonly module?: WebAssembly.Module | undefined
+  readonly module: WebAssembly.Module
 }
 type Answer = number | Promise<number>
 type LaneImport = (...args: readonly (number | bigint)[]) => Answer
@@ -130,7 +131,7 @@ class Runner {
   busy = false
   /** It has said whether it can run its program, so the message that starts it has arrived. */
   began = false
-  /** Its wait is over, and its call has neither been answered nor begun to wait again. */
+  /** Its call goes on here, now or in microtasks: it has neither been answered nor begun to wait. */
   moving = false
   /** The calls that wait for the program's signal handlers, the innermost last. */
   readonly handling: Handling[] = []
@@ -224,8 +225,8 @@ export class LaneHost extends Host {
   private napMs = FIRST_NAP_MS
   private seenWake: number
   /**
-   * This Worker itself woke one of its processes, or gave it a program. Only others change its wake word. True at first,
-   * because it may have been given a program before it was there to see that word change.
+   * This Worker itself woke one of its processes, or gave it a program. Only others change its wake word. Or a wait
+   * was over before it began. True at first, because it may have been given a program before it was there to see that word change.
    */
   private isOwnWake = true
   /** Those that waited here and were woken from here. They go on after the call that woke them, not in the middle of it. */
@@ -237,15 +238,15 @@ export class LaneHost extends Host {
    */
   private late: Promise<number> | undefined
   /** Makes the calls that are in Rust. */
-  private readonly rust: LanesInRust | undefined
+  private readonly rust: LanesInRust
 
   constructor(
-    kernel: Kernel,
-    files: Files,
+    binding: Binding,
     image: SystemImage,
     private readonly own: LaneOptions,
   ) {
-    super(kernel, files, image, own)
+    super(binding, image, own)
+    const { kernel } = binding
     this.bell = kernel.bell!.words
     this.spins = own.spins ?? SPINS
     if (own.awaitsFirst) this.supplies.set(NO_ADAPTER, new Supply())
@@ -256,16 +257,10 @@ export class LaneHost extends Host {
       this.late = answer
       return WAITS
     }
-    const { core } = this
-    if (core) {
-      const { LaneCore, module } = own
-      // TypeScript would make all these calls then, and nobody would notice.
-      if (!LaneCore || !module) throw new Error("what makes these calls in Rust is not here")
-      this.rust = new LaneCore(core, module, this.calls, waits, {
-        note,
-        take: () => this.takeLate(),
-      })
-    }
+    this.rust = new own.LaneCore(this.core, own.module, this.calls, waits, {
+      note,
+      take: () => this.takeLate(),
+    })
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -384,12 +379,7 @@ export class LaneHost extends Host {
   lose({ lost: number, hasLived }: RunnerLost): void {
     const lost = this.runners.find((runner) => runner.number === number)
     if (!lost) return
-    if (hasLived && lost.task) {
-      const { pid, home } = lost.task
-      const { core } = this.kernel
-      if (core) return void core.signalProcess(pid, Signal.KILL, home)
-      return void this.kernel.kill(pid, Signal.KILL)
-    }
+    if (hasLived && lost.task) return this.loseProgram(lost, lost.task)
     this.runners.splice(this.runners.indexOf(lost), 1)
     if (hasLived) {
       this.supplies.get(lost.adapter)?.starts.lost(undefined)
@@ -400,6 +390,18 @@ export class LaneHost extends Host {
     for (const ready of this.unplaced.splice(0))
       if (ready.adapter === lost.adapter) this.failStart(ready.p, EAGAIN)
       else this.unplaced.push(ready)
+  }
+  /**
+   * Its program ends as the kernel has recorded already, or as if by SIGKILL. No signal is sent, because process number 1 is spared
+   * from those: it would stay without a Worker, and its system would never end.
+   *
+   * The task has its end before the call that waits is woken. What its row says can still change by then: a signal is taken back
+   * when its sender is lost in the middle of it, and a stop holds up the end. That call would wait again, and nobody would end it.
+   */
+  private loseProgram(runner: Runner, p: Task): void {
+    this.conclude(p, LEAVE)
+    if (runner.busy) this.woken(p.slot)
+    else this.leave(runner, LEAVE)
   }
   private waitingFor(adapter: number): Runner | undefined {
     return this.runners.find((each) => !each.task && each.adapter === adapter)
@@ -440,6 +442,11 @@ export class LaneHost extends Host {
     for (const slot of this.wokenHere) this.woken(slot)
     this.wokenHere.length = 0
     if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
+      // `look` leaves out a program in the middle of a call. When that call ends after it, nobody looks again.
+      while (this.isMoving) {
+        found = true
+        await undefined
+      }
       this.isOwnWake = false
       this.seenWake = this.kernel.workerWake
       found = this.look() || found
@@ -452,8 +459,7 @@ export class LaneHost extends Host {
       if (deadlineOf(p) <= now) this.woken(p.slot)
     // One that computes makes no call in which it would hear its alarm.
     for (const runner of this.runners) if (runner.due <= now) this.hear(runner, now)
-    // The calls whose waits are over go on in microtasks.
-    while (this.runners.some(({ moving }) => moving)) {
+    while (this.isMoving) {
       found = true
       await undefined
     }
@@ -461,6 +467,10 @@ export class LaneHost extends Host {
     found = this.place() || found || this.isOwnWake || this.wokenHere.length > 0
     if (found) this.napMs = FIRST_NAP_MS
     return found
+  }
+  /** Microtasks bring each of these calls to its next wait or its answer. */
+  private get isMoving(): boolean {
+    return this.runners.some(({ moving }) => moving)
   }
   private isRung(rings: number): boolean {
     for (let i = 0; i < this.spins; i++) {
@@ -570,6 +580,7 @@ export class LaneHost extends Host {
   private answer(runner: Runner): void {
     const p = runner.task!
     runner.busy = true
+    runner.moving = true
     if (!runner.began && !this.begins(runner, p)) return this.refused(runner, p)
     if (this.mayGoOn(runner, p)) return this.perform(runner)
     this.holdBack(runner, p).catch((error: unknown) => this.leave(runner, error))
@@ -578,7 +589,7 @@ export class LaneHost extends Host {
   private begins(runner: Runner, p: Task): boolean {
     runner.began = true
     if (runner.words[L.Import] !== Special.Begins) return false
-    hasBegun(this.kernel, p.slot)
+    this.hasBegun(p.slot)
     return true
   }
   private refused(runner: Runner, p: Task): void {
@@ -627,7 +638,6 @@ export class LaneHost extends Host {
   }
   /** The call that waits for the innermost handler is over. It says so in a microtask, and then the program's new call is made. */
   private dropCall(runner: Runner): void {
-    runner.moving = true
     runner.handling.pop()!.jumped()
   }
   private rejected(runner: Runner, error: unknown): void {
@@ -697,7 +707,6 @@ export class LaneHost extends Host {
   private handled(runner: Runner, flags: number): void {
     const call = runner.handling.pop()
     if (!call) return this.leave(runner, new Error("no handler ran"))
-    runner.moving = true
     call.returned(flags)
   }
   private ended(runner: Runner): void {
@@ -739,12 +748,13 @@ export class LaneHost extends Host {
       const go = (): void => {
         if (runner) runner.moving = true
         p.deadline = Infinity
-        this.kernel.wakesUp(p.slot)
+        this.kernel.changes.wakesUp(p.slot)
         resolve()
       }
-      this.kernel.fallsAsleep(p.slot, p.seen)
+      this.kernel.changes.fallsAsleep(p.slot, p.seen)
       this.waiting.set(p.slot, { p, runner, go })
-      if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
+      // It was woken before it waits. That can happen each time, so it goes on in `look`, once the others have had their turn.
+      if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.isOwnWake = true
     })
   }
   private woken(slot: number): void {
@@ -786,11 +796,15 @@ export class LaneHost extends Host {
   private takeGiven(): boolean {
     const { kernel } = this
     let found = false
-    for (let slot = kernel.nextJob(false); slot !== NONE; slot = kernel.nextJob(false)) {
+    for (
+      let slot = kernel.changes.nextJob(false);
+      slot !== NONE;
+      slot = kernel.changes.nextJob(false)
+    ) {
       const job = kernel.takeJob(slot)
       const p = this.adoptTask(slot)
       const [argv, environ, path] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
-      kernel.finishJob(slot)
+      kernel.changes.finishJob(slot)
       p.argv = argv
       p.environ = environ
       void this.makeReady(p, new TextDecoder().decode(path))
@@ -842,12 +856,10 @@ export class LaneHost extends Host {
   }
   private assign(runner: Runner, { p, program, path }: Ready, adapter: NumberedAdapter): void {
     const wanted = program.wanted.concat(ALWAYS)
-    const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.placement)
+    const { seat, guest, imports } = answeredHere(wanted, this.calls, this.placement)
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
-    this.rust?.join(imports, seat, runner.lane.window)
-    p.isWatched = guest.isShared
-    p.hears = true
+    this.rust.join(imports, seat, runner.lane.window)
     seat.dispatch = async () => {
       const flags = await this.dispatch(runner, p)
       if (flags === (Handled.NOBODY as number)) seat.dispatch = undefined
@@ -879,7 +891,7 @@ export class LaneHost extends Host {
     runner.start(start)
   }
   private askForPort({ number: runner, adapter }: Runner, p: Task): void {
-    this.own.onStarting({ runner, adapter, pid: p.pid, parentPid: this.calls.ppid(p) })
+    this.own.onStarting({ runner, adapter, pid: p.pid, parentPid: parentPid(this.kernel, p.home) })
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     this.load(program, bytes())

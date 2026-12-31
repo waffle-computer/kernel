@@ -1,6 +1,6 @@
 /**
  * The complete half of a written answer. The lines in the other files of `answers/` are for a reader, and leave things out. Here is
- * each word by which `compare` compares two systems, and nothing says which of them matter. Each moment of a case has a digest for
+ * each word by which `differences` tells two systems apart, and nothing says which of them matter. Each moment of a case has a digest for
  * each part of the system in which it isn't like the moment before. `answers/digests.txt` has them.
  */
 import { comparedWords, nextDifference, type Tables } from "../compared-tables.ts"
@@ -62,12 +62,14 @@ export interface State {
   readonly woken: readonly string[]
 }
 const NO_WORDS = new Int32Array(0)
+/** It takes the place of `room`, if there is one. */
 export function stateOf(
   { tables, memory, blocks, woken, hasChanged }: Seen,
   calls: readonly string[] = [],
+  room?: State,
 ): State {
   return {
-    tables: comparedWords(tables),
+    tables: comparedWords(tables, false, room?.tables),
     memory,
     blocks,
     onTerminals: NO_WORDS,
@@ -75,9 +77,9 @@ export function stateOf(
     woken: woken.map((slot) => `thread ${slot}`).concat(hasChanged ? "the disk" : []),
   }
 }
-/** `compare` sees less after a stop: no undo puts back a program's memory or what was in a pipe. */
-export const stateLeft = ({ tables, onTerminals }: Left): State => ({
-  tables: comparedWords(tables, true),
+/** After a stop there is less to compare: no undo puts back a program's memory or what was in a pipe. */
+export const stateLeft = ({ tables, onTerminals }: Left, room?: State): State => ({
+  tables: comparedWords(tables, true, room?.tables),
   memory: NO_WORDS,
   blocks: NO_WORDS,
   onTerminals,

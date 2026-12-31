@@ -21,8 +21,8 @@ export interface LanesOptions extends RunnersOptions {
   readonly spare?: number | undefined
   /** Tries before an end of a lane goes to sleep. */
   readonly spins?: number | undefined
-  /** What makes their calls in Rust, in a page that has its core in Rust. */
-  readonly module?: WebAssembly.Module | undefined
+  /** What makes their calls. */
+  readonly module: WebAssembly.Module
 }
 const SPARE = 1
 /** An adapter under a number, for as long as files have it and starts need it. */

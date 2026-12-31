@@ -1,7 +1,7 @@
 /** The page's locks on files in Rust, for the process of the page that has these files open. */
 import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
-import { LockKind, LockMode, type LockRequest, NO_END } from "../tables/file-locks.ts"
+import { LockKind, LockMode, NO_END } from "../tables/file-locks.ts"
 import type { PageCore } from "./page.ts"
 
 /** What `fd_flock` can ask for, as `LOCK_SH` and the others of the C library. */
@@ -15,7 +15,12 @@ const FLOCK: Readonly<Record<LockMode, number>> = {
 const Command = { SET: 1, SET_WAIT: 2, OF_FILE: 3 } as const
 
 /** On which file is what the descriptor says. */
-export type RangeRequest = Omit<LockRequest, "inode">
+export interface RangeRequest {
+  readonly kind: LockKind
+  readonly mode: LockMode
+  readonly start: number
+  readonly end: number
+}
 
 /** Each takes the lock of the tables by itself. It throws `LockTaken` when somebody else has that, and then nothing has happened. */
 export class LocksInRust {

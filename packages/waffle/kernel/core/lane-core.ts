@@ -29,7 +29,7 @@ import {
 } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EINTR, MOST_PIECES } from "../abi/wire.ts"
-import type { CombinedCalls } from "../core-ts/combined/calls.ts"
+import type { WorkerCalls } from "../worker/task/binding.ts"
 import { PIPE_BUF } from "../tables/layout.ts"
 import type { Task } from "../worker/task/task.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
@@ -44,7 +44,7 @@ import {
   unsigned,
 } from "../lane/room.ts"
 import { SHAPES } from "../lane/shapes.ts"
-import { type Imports, offeredBy, type RustCore } from "./core.ts"
+import { type Imports, linked, offeredBy, type RustCore } from "./core.ts"
 import { handles } from "../abi/handling.ts"
 import { Answer } from "./shared-numbers.ts"
 import { laneRoomOf } from "./tables.ts"
@@ -169,7 +169,7 @@ export class LaneCore {
   constructor(
     private readonly core: RustCore,
     module: WebAssembly.Module,
-    private readonly calls: CombinedCalls,
+    private readonly calls: WorkerCalls,
     private readonly waits: Waits<Task>,
     private readonly later: Later,
   ) {
@@ -180,17 +180,21 @@ export class LaneCore {
     this.view = new DataView(tables.buffer, start, WINDOW_BYTES)
     this.soonest = core.kernel.look_at as LaneImport
     const offered = offeredBy(module)
-    const { exports } = new WebAssembly.Instance(module, {
+    const exports = linked(module, {
       program: { memory: tables },
       room: { start },
       kernel: core.kernel,
       stage: this.stage(),
       host: this.host(),
-      // TypeScript makes such a call when the module is through with it.
+      // The host answers such a call when the module is through with it.
       slow: Object.fromEntries(offered.map(({ whole }) => [whole, as(() => Answer.NOT_HERE)])),
     })
-    this.current = exports.current as WebAssembly.Global<"i32">
-    this.apart = exports.apart as WebAssembly.Global<"i32">
+    const { current, apart } = exports
+    // A module that wants nothing links with anything.
+    if (!(current instanceof WebAssembly.Global && apart instanceof WebAssembly.Global))
+      throw new WebAssembly.LinkError("the module has no calls for programs behind lanes")
+    this.current = current as WebAssembly.Global<"i32">
+    this.apart = apart as WebAssembly.Global<"i32">
     this.offered = new Map(
       offered.flatMap(({ whole, name }): [string, Offered][] => {
         const shape = SHAPES.get(whole)
@@ -344,7 +348,6 @@ export class LaneCore {
   }
   private host(): Imports[string] {
     const { core, calls } = this
-    const { kernel } = calls
     const suspend = as(new Jspi.Suspending(() => this.handed()))
     const wait = (restart: Restart): WebAssembly.ImportValue => {
       const first = (seen: number, until: number, isForChild: number): number => {
@@ -353,11 +356,10 @@ export class LaneCore {
       }
       return returning(WAIT_SIGNATURE, as(first), suspend, this.goOn)
     }
-    const slotOf = (): number => this.now.lane.seat.proc.slot
     return {
       wait: wait(Restart.SYS),
       wait_once: wait(Restart.NOHAND),
-      wait_on: wait(Restart.NOINTR),
+      wait_on: wait(Restart.DISK),
       may_sleep: as(() => (this.now.mayWait ? 1 : 0)),
       before_mask: returning(
         "",
@@ -386,7 +388,6 @@ export class LaneCore {
       of_shared: as(ofShared),
       of_wall: as(ofWall),
       wait_for_lock: as(() => core.around.awaitLock()),
-      let_go: as(() => kernel.releaseFiles(slotOf())),
       alarm_is_set: as(() => seeToAlarm(calls, this.now.lane.seat.proc)),
       handles: as((signal: number) => handles(this.now.lane.seat.proc, signal)),
       // The signal waits by then, so `called` runs its handler.
@@ -395,15 +396,6 @@ export class LaneCore {
         if (result === GONE) throw LEAVE
         return -result
       }),
-      progress: as((bytes: number, fd: number) => {
-        const { seat } = this.now.lane
-        calls.goOnWith(seat.proc, fd)
-        // Last, so that an exception before it leaves no half of this.
-        seat.progress = bytes
-      }),
-      go_on_from: as((from: number, to: number) =>
-        calls.goOnFrom(this.now.lane.seat.proc, from, to),
-      ),
     }
   }
 

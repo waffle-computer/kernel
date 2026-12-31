@@ -2,15 +2,20 @@ import { afterAll, test } from "bun:test"
 import { Core } from "../kernel/core/builds.ts"
 import { coreFile } from "../kernel/core/files.ts"
 import { changes, stopChange } from "../kernel/core/stopped-memory.ts"
-import { chooseCore } from "../kernel/core/version.ts"
+import { prepareCore } from "../kernel/core/version.ts"
 import { makeWorld } from "../kernel/world.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile } from "../kernel/scene.ts"
 
-// Recovery runs on the selected build. Only the Worker that stops needs instrumentation.
+// The Worker that stops needs a build with steps. The next one recovers with the build that everybody gets.
 const core = await chooseForFile(afterAll)
-if (core !== Core.TYPESCRIPT) {
+if (core === Core.CHECKED || core === Core.LOADS) {
+  const [plain, stepped] = await Promise.all([
+    prepareCore(Core.RUST, coreFile),
+    prepareCore(core, coreFile),
+  ])
+  plain()
   const next = makeWorld(true)
-  if (core === Core.RUST) await chooseCore(Core.CHECKED, coreFile)
+  stepped()
   for (const [name, change] of Object.entries(changes))
     test(
       `memory counts after every interruption to ${name}`,

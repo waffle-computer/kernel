@@ -2,15 +2,15 @@
 
 hold a signal back with the lock
   root: blocked none → INT
-  no Linux has checked this: `world.kernel.changeMask`
+  no Linux has checked this: `world.signals`
 
 hold back what nobody can
   root: blocked none → INT
-  no Linux has checked this: `world.kernel.changeMask`
+  no Linux has checked this: `world.signals`
 
 hold back a signal that has come
   root: blocked none → INT
-  no Linux has checked this: `world.kernel.changeMask`
+  no Linux has checked this: `world.signals`
 
 hold back a signal that another thread can take
   wakes root and root's thread
@@ -19,15 +19,15 @@ hold back a signal that another thread can take
 
 let in a signal that is handled
   root: blocked INT → none
-  no Linux has checked this: `world.kernel.changeMask`
+  no Linux has checked this: `world.signals`
 
 let in a signal that ends the program
   root: state runs → is killed by INT, blocked INT → none, shared INT → none
-  no Linux has checked this: `world.kernel.changeMask`
+  no Linux has checked this: `world.signals`
 
 let in a signal that stops the program
   root: blocked TSTP → none, shared TSTP → none
-  no Linux has checked this: `world.kernel.changeMask`
+  no Linux has checked this: `world.signals`
 
 leave a signal of the process to another thread
   wakes root and root's thread
@@ -36,80 +36,121 @@ leave a signal of the process to another thread
 
 wait with another mask
   root: blocked none → INT, puts back none → no signals
-  no Linux has checked this: `world.kernel.suspend`
+  no Linux has checked this: `world.signals`
 
 wait with the own mask
   root: puts back none → INT
-  no Linux has checked this: `world.kernel.suspend`
+  no Linux has checked this: `world.signals`
 
 wait with a mask that lets a signal in
   root: blocked INT → none, puts back none → INT
-  no Linux has checked this: `world.kernel.suspend`
+  no Linux has checked this: `world.signals`
 
 wait with a mask that lets in what ends the program
   root: state runs → is killed by INT, blocked INT → none, shared INT → none, puts back none → INT
-  no Linux has checked this: `world.kernel.suspend`
+  no Linux has checked this: `world.signals`
 
 wait with a mask, and ask again
   changes nothing
-  no Linux has checked this: `world.kernel.suspend`
+  no Linux has checked this: `world.signals`
 
 take the own mask back
   root: blocked INT → TERM, puts back TERM → none
-  no Linux has checked this: `world.kernel.suspend`
+  no Linux has checked this: `world.signals`
 
 take the own mask back, and let a signal in
   root: state runs → is killed by INT, blocked INT → none, shared INT → none, puts back no signals → none
-  no Linux has checked this: `world.kernel.suspend`
+  no Linux has checked this: `world.signals`
 
 take the own mask back without a wait
   changes nothing
-  no Linux has checked this: `world.kernel.endSuspend`
+  no Linux has checked this: `world.signals`
 
 put a wait aside for a handler
   root: puts back no signals → none
-  no Linux has checked this: `world.kernel.suspend`
+  no Linux has checked this: `world.signals`
 
 go on with a wait after a handler
   root: puts back none → TERM
-  no Linux has checked this: `world.kernel.setSuspended`
+  no Linux has checked this: `world.signals`
 
 begin a part that no signal cuts short
   answers true
   root: critical none → 1
-  no Linux has checked this: `world.kernel.critical`
+  no Linux has checked this: `world.signals`
 
 end a part that no signal cuts short
   answers true
   root: critical 1 → none
-  no Linux has checked this: `world.kernel.critical`
+  no Linux has checked this: `world.signals`
 
 end a part that has not begun
   answers true
-  no Linux has checked this: `world.kernel.critical`
+  no Linux has checked this: `world.signals`
 
 end a part while the program has to end
   answers false
   root: state runs → is killed by TERM, critical 1 → none, shared TERM → none
-  no Linux has checked this: `world.kernel.critical`
+  no Linux has checked this: `world.signals`
 
 end a part within another
   answers true
   root: critical 2 → 1
-  no Linux has checked this: `world.kernel.critical`
+  no Linux has checked this: `world.signals`
+
+fork in a part in which a signal came for the group
+  answers row 4
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, caught INT, umask 022, critical 1, thread 1, shared INT, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, caught INT, umask 022, critical 1, thread 1, shared INT, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.signals`
+
+fork in a part in which a signal came for the process alone
+  answers row 4
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, caught INT, umask 022, critical 1, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, caught INT, umask 022, critical 1, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.signals`
+
+fork in a part in which a signal came that ends the group
+  answers -6
+  no Linux has checked this: `world.signals`
+
+fork in a part in which the group was stopped
+  answers row 4
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, critical 1, thread 1, shared STOP, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, critical 1, thread 1, shared STOP, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.signals`
+
+begin a part once a signal has come for the group
+  answers true
+  root: critical none → 1
+  no Linux has checked this: `world.signals`
+
+a signal comes for the group in such a part
+  kill_group → 0
+  wakes root
+  root: shared none → INT, meanwhile none → INT
+  no Linux has checked this: `world.signals`
+
+end a part in which a signal came for the group
+  answers true
+  root: critical 1 → none, meanwhile INT → none
+  no Linux has checked this: `world.signals`
 
 no signal to handle
   answers none
-  no Linux has checked this: `world.kernel.claimSignal`
+  no Linux has checked this: `world.signals`
 
 a signal to handle
   answers 2
   root: shared INT → none, taken none → INT
-  no Linux has checked this: `world.kernel.claimSignal`
+  no Linux has checked this: `world.signals`
 
 a signal to handle that is held back
   answers none
-  no Linux has checked this: `world.kernel.claimSignal`
+  no Linux has checked this: `world.signals`
 
 a signal to handle that was sent to the thread
   answers 15 true
@@ -129,36 +170,36 @@ leave with a signal whose handler has not begun
   wakes root
   root: state has to leave → is killed by INT, worker 1 → -1, caught INT → none, last thread 2 → none, exit status 0 → none, after exec → none, taken INT → none, job none → exec, executed none → 1
   the system: queued none → 1
-  may stop with: root: taken INT → none, shared none → INT
-  no Linux has checked this: `world.kernel.dispose`
+  may stop with: root: worker 1 → -1, taken INT → none, shared none → INT, first left none → and all others
+  no Linux has checked this: `world.signals`
 
 the same when the next program holds that signal back
   wakes root
   root: state has to leave → is ready, worker 1 → -1, caught INT → none, last thread 2 → none, exit status 0 → none, after exec → none, taken INT → none, job none → exec, shared none → INT, executed none → 1
   the system: queued none → 1
-  may stop with: root: taken INT → none, shared none → INT
-  no Linux has checked this: `world.kernel.dispose`
+  may stop with: root: worker 1 → -1, taken INT → none, shared none → INT, first left none → and all others
+  no Linux has checked this: `world.signals`
 
 the same with the end of a thread that was to be handled
   wakes root
   root: state has to leave → is ready, worker 1 → -1, caught CANCEL → none, last thread 2 → none, exit status 0 → none, after exec → none, taken CANCEL → none, job none → exec, executed none → 1
   the system: queued none → 1
-  may stop with: root: taken CANCEL → none, shared none → CANCEL
-  no Linux has checked this: `world.kernel.dispose`
+  may stop with: root: worker 1 → -1, taken CANCEL → none, shared none → CANCEL, first left none → and all others
+  no Linux has checked this: `world.signals`
 
 the same when no program comes
   root: worker 1 → -1, thread 1 → none, taken INT → none, blocked none → all but none, now first left
-  no Linux has checked this: `world.kernel.dispose`
+  no Linux has checked this: `world.signals`
 
 a handler begins
   answers true
   root: critical 1 → none, taken INT → none
-  no Linux has checked this: `world.kernel.critical`
+  no Linux has checked this: `world.signals`
 
 a handler doesn't begin any more
   answers false
   root: critical 1 → none
-  no Linux has checked this: `world.kernel.critical`
+  no Linux has checked this: `world.signals`
 
 a thread does not wait any more
   answers false
@@ -173,7 +214,7 @@ a thread does not wait any more, and was woken
 
 say again that a thread was woken
   root: futex none → woken
-  no Linux has checked this: `world.kernel.wakeAgain`
+  no Linux has checked this: `world.wakes`
 
 the last thread of a stopped program stands still
   root: news stopping → stopped, news signal none → STOP
@@ -201,7 +242,7 @@ a thread stands still for one that wants to copy their memory
 the end of a thread that no signal may cut short
   root: threads 1 → none, its threads 2 → none
   thread 2 of root is gone
-  no Linux has checked this: `world.kernel.critical`
+  no Linux has checked this: `world.signals`
 
 set an alarm
   answers 0 0
@@ -334,4 +375,5 @@ the alarm goes to the next program
   wakes root
   root: state has to leave → is ready, worker 1 → -1, last thread 2 → none, exit status 0 → none, after exec → none, job none → exec, executed none → 1
   the system: queued none → 1
+  may stop with: root: worker 1 → -1, first left none → and all others
   no Linux has checked this: `world.kernel.core`

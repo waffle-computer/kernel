@@ -14,6 +14,7 @@ import { LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile } from "../scene.ts"
 import { newTask, USERS } from "../world.ts"
 import { workerOn } from "./beside.ts"
+import { leaveFileForPage } from "./left-file.ts"
 import { pageStore } from "./page-store.ts"
 import { auditKernel, auditLive } from "../audit/kernel.ts"
 import { auditFiles } from "../audit/files.ts"
@@ -30,11 +31,11 @@ const MOST_CHANGES = 6
 const BEFORE = -1
 const DELAYS = [BEFORE, 0, 1, 2, 3, 5, 8]
 
-function scene() {
-  const { page, files, words } = pageStore()
+function scene(needsReap = false) {
+  const { page, files, words, beside } = pageStore()
   // Give the page its process before the Worker starts. Otherwise it can reuse the very slot we check after burial.
-  if (files.inRust) expect(files.inRust.isThere("/")).toBe(0)
-  const undertaker = new Undertaker(page, files)
+  expect(files.inRust!.isThere("/")).toBe(0)
+  const undertaker = new Undertaker(page)
   const dead = workerOn(page.memory, page.at, DEAD, [])
   dead.jobs.begin()
   const task = newTask(dead, ROOT)
@@ -56,6 +57,7 @@ function scene() {
     watchEnd: new AbortController(),
     pageLock: { release: () => {} },
   }) as unknown as System
+  if (needsReap) leaveFileForPage(beside)
   return { page, files, words, undertaker, eager, slot, system }
 }
 type Scene = ReturnType<typeof scene>
@@ -83,11 +85,11 @@ function beEager({ page, files, words, eager }: Scene) {
     setTimeout(finish, HELD_MS, left)
   }
   files.lock.onDropped = page.mutex.onDropped = begin
-  const places = files.inRust?.placesOf(files) ?? files
+  const places = files.inRust!.placesOf(files)
   const step = (): number => {
     const errno = places.makeDirs("/a/b")
     // Rust gives the lock back inside the call, without going through SharedLock.drop.
-    if (files.inRust && errno === 0) begin()
+    if (errno === 0) begin()
     return errno
   }
   return { faults, begin, count: () => changes, make: () => places.patient(step) }
@@ -114,8 +116,12 @@ const free = async ({ page }: Scene): Promise<void> => {
 
 test("whoever has waited for the lock has it, also when the page uses a file meanwhile", async () => {
   const { page, files } = scene()
-  const waited = page.whenTaken(() => page.mutex.held())
-  const places = files.inRust?.placesOf(files) ?? files
+  const waited = page.mutex.whenTaken(() => {
+    const held = page.mutex.held()
+    page.mutex.drop()
+    return held
+  })
+  const places = files.inRust!.placesOf(files)
   expect(await places.patient(() => places.makeDirs("/a"))).toBe(0)
   expect(await waited).toBe(true)
   expectDirectories(files, ["a"])
@@ -146,9 +152,9 @@ const DEEDS: Readonly<
   auditLive: { do: ({ page }) => auditLive(page) },
   reapLater: {
     do: ({ files }) => {
-      files.mayReap = true
       return files.reapLater()
     },
+    isDone: ({ words }) => words[Head.DYING] === 0,
   },
   stopByForce: {
     do: ({ page }) => stopByForce(page),
@@ -163,7 +169,7 @@ for (const [name, { do: act, isDone }] of Object.entries(DEEDS)) {
   for (const isTaken of [false, true])
     test(`${name}, with a file call of the page and a Worker that takes the lock at once${isTaken ? ", which has it at the start" : ""}`, async () => {
       for (const delay of DELAYS) {
-        const all = scene()
+        const all = scene(act === DEEDS.reapLater!.do)
         const { page, files } = all
         const { faults, begin, count, make } = beEager(all)
         if (isTaken) begin()
@@ -185,7 +191,7 @@ for (const [name, { do: act, isDone }] of Object.entries(DEEDS)) {
       }
     })
   test(`${name}: the page never has the lock at the end of a turn`, async () => {
-    const all = scene()
+    const all = scene(act === DEEDS.reapLater!.do)
     let isOver = false
     void act(all).finally(() => (isOver = true))
     for (let turn = 0; !isOver; turn++) {
@@ -193,5 +199,6 @@ for (const [name, { do: act, isDone }] of Object.entries(DEEDS)) {
       await (turn % 50 === 49 ? Bun.sleep(0) : Promise.resolve())
     }
     expect(all.page.mutex.holder).toBe(0)
+    expect(isDone?.(all) ?? true).toBe(true)
   })
 }

@@ -1,5 +1,4 @@
 //! `statfs`: on what kind of file system a file is, and how much room there is.
-use crate::attributes::node_on;
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
 use crate::files::find_goal;
 use crate::inodes::has_disk_worker;
@@ -191,15 +190,15 @@ pub extern "C" fn fstatfs(caller: u32, fd: i32) -> Answer {
     .into()
 }
 #[inline(always)]
-fn room_of(_: Quiet, file: FileId) -> Result<Room, Refusal> {
+fn room_of(quiet: Quiet, file: FileId) -> Result<Room, Refusal> {
     let file = file.row();
     Ok(match Behind::of(file.kind().get()) {
-        Behind::Store => Room::of_node(node_on(file.handle())?),
+        Behind::Store => Room::of_node(file.open_handle(quiet).open_node(quiet)),
         // Where its name is.
-        Behind::Fifo => Room::of_node(node_on(file.name())?),
+        Behind::Fifo => Room::of_node(file.fifo_name(quiet).open_node(quiet)),
         Behind::Pipe(_) => Room::none(Kind::Pipes),
         Behind::Socket => Room::none(Kind::Sockets),
-        Behind::Terminal | Behind::Tty | Behind::Master => Room::none(Kind::Terminals),
+        Behind::Tty | Behind::Master => Room::none(Kind::Terminals),
         Behind::Event
         | Behind::Timer
         | Behind::Signals
@@ -207,6 +206,6 @@ fn room_of(_: Quiet, file: FileId) -> Result<Room, Refusal> {
         | Behind::Watching
         | Behind::Process => Room::none(Kind::Nameless),
         Behind::Folder => return Err(Refusal::Outside),
-        Behind::Elsewhere => return Err(Refusal::NotHere),
+        Behind::Elsewhere => file.broken(ground::Place::InvalidOpenFileKind),
     })
 }

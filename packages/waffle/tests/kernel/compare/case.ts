@@ -1,24 +1,34 @@
 /** What a case is, and the calls that many of them make. */
-import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import {
+  FdFlag,
+  Open,
+  type SignalMode,
+  WaitId,
+  WaitOption,
+  Whence,
+} from "../../../kernel/abi/wire.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import {
   END,
   Head,
+  InodeField,
   PAGE,
   PAGE_WORDS,
   PageField,
   PageState,
   STEP_LOOKS,
 } from "../../../kernel/tables/store.ts"
-import { freePage } from "../core.ts"
-import { Job, NONE } from "../../../kernel/tables/layout.ts"
+import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
+import { completed, selectedCore } from "../host-reply.ts"
+import { Job, Kept, NONE, P, PROC_BASE, ProcState } from "../../../kernel/tables/layout.ts"
 import { LIBC_CANCEL } from "../../../kernel/abi/process.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { LockKind } from "../../../kernel/tables/file-locks.ts"
 import { observe as observeFor } from "../core/eventful.ts"
 import { lockAll as lockFor } from "../core/programs.ts"
-import { allWritten, AT_CWD } from "../world.ts"
+import { allWritten, AT_CWD, type World } from "../world.ts"
 import { EAGAIN, ENOSPC } from "../../../core/control/errno.ts"
 import type { Listed } from "./look/entries.ts"
 import { errnoName, mistakeOf } from "./look/results.ts"
@@ -30,7 +40,7 @@ export const CANCEL = LIBC_CANCEL
 export interface Case {
   /** What was there before the call. */
   readonly prepare?: (p: Program) => unknown
-  /** What it answers is compared too, also when that takes a while. */
+  /** What it answers is written down too, also when that takes a while. */
   readonly call: (p: Program) => unknown
   /**
    * The Worker of the caller ends for good, with all its programs, and another one clears up. For the end of a process, which
@@ -40,21 +50,11 @@ export interface Case {
   /** After a stop, whoever clears up buries this Worker too. For what the page does with a Worker, which it does again then. */
   readonly buries?: number
   /**
-   * Rust leaves this call to TypeScript, so the case only shows that nothing is left behind by that. Whoever ports the call
-   * takes this away. The comparison fails when it is missing, and when it is no longer true.
-   */
-  readonly notInRust?: true
-  /**
-   * Rust makes several changes where TypeScript makes one, so a stop between them leaves what TypeScript never does. Then only
+   * The call makes several changes, so a stop between them leaves neither what was there before nor what is there afterwards. Then only
    * the rules of the tables hold after a stop. Say why nobody minds. Of a descriptor that closes, the row of the process says
    * what is still to be done, and `ends` in `core/stopped.ts` shows that somebody does it.
    */
   readonly isInPieces?: true
-  /**
-   * The status with which the program ends in this call, for a case that is several changes. When its Worker is lost between them,
-   * everybody hears this in Rust, and in TypeScript that it was killed.
-   */
-  readonly ends?: number
   /** Why real Linux answers something else, see `suites/on-linux.ts`. It has to be true, and to be needed. The written answer says it too. */
   readonly unlikeLinux?: string
   /**
@@ -63,16 +63,6 @@ export interface Case {
    * of these entries it has is up to the file system.
    */
   readonly linuxVaries?: { readonly takesOf: number } | { readonly entries: readonly Listed[] }
-  /**
-   * Why the TypeScript core does something else, which keeps its faults until it goes. The comparison then wants a difference, and
-   * the written answer has what Rust does. For several calls in a row see `core/repaired.ts`.
-   */
-  readonly unlikeTypeScript?: string
-  /**
-   * What has changed may have made room, so the call waits. Rust asks the disk Worker for a save. TypeScript asks it for room, which on
-   * a page without storage never ends the save that is under way, so the call asks until it gives up. Only the questions differ.
-   */
-  readonly waitsForSave?: true
   /** Only a program whose threads share its memory makes this call. */
   readonly needsThreads?: true
 }
@@ -156,12 +146,70 @@ export function childOf(p: Program): Task {
   if (typeof child === "number") throw new Error(`no child: ${child}`)
   return child
 }
+/** Keep the Linux comparison until its sandbox says that it has no more processes. */
+export function fillProcessRows(p: Program): void {
+  const children = new Set<number>()
+  for (;;) {
+    const child = p.fork()
+    if (typeof child === "number") {
+      if (child !== -EAGAIN) throw new Error(`unexpected fork refusal: ${child}`)
+      break
+    }
+    if (children.has(child.slot)) throw new Error(`repeated child slot ${child.slot}`)
+    children.add(child.slot)
+  }
+  // A fork by a program leaves the last rows available to the page.
+  const { kernel } = p
+  for (let slot = 0; slot < kernel.at.processes - Kept.Procs; slot++)
+    if (kernel.proc(slot, P.State) === ProcState.Free)
+      throw new Error(`fork stopped with an unused process slot: ${slot}`)
+}
 /** What `call` does as somebody else. */
 export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () => unknown): void {
   const { task } = p
   p.as(caller)
   call()
   p.as(task)
+}
+/** The core that makes the changes of this Worker. */
+export const coreOf = (kernel: Scheduler): HostCalls => selectedCore(kernel)
+/** Makes a change that answers nothing. The core says when it is done. */
+export function change(
+  kernel: Scheduler,
+  what: string,
+  act: (core: HostCalls) => true | void,
+): void {
+  completed(act(coreOf(kernel)), what)
+}
+/** Where the words of the row of a file begin in the store. */
+export const fileRow = ({ world }: Program, path: string): number =>
+  world.at.inode + world.rowOf(path) * InodeField.WORDS
+/** The next byte that the caller reads or writes is at `place`. */
+export function goTo(p: Program, fd: number, place: number): void {
+  const now = p.world.by.seek(p.task, fd, place, Whence.SET)
+  if (now !== place) throw new Error(`descriptor ${fd} is at ${now}, not at ${place}`)
+}
+/** The file of the caller has so many bytes from now on. */
+export function cutTo(p: Program, fd: number, bytes: number): void {
+  const answer = p.world.by.truncate(p.task, fd, bytes)
+  if (answer !== 0) throw new Error(`descriptor ${fd} was not cut to ${bytes} bytes: ${answer}`)
+}
+/**
+ * As in the middle of a call that uses both files, when somebody has closed their descriptors since. The process keeps each file, so
+ * the files count as many uses as before.
+ */
+export function leaveToCall(
+  { words, kernel }: World,
+  slot: number,
+  fds: readonly [number, number],
+): void {
+  const row = PROC_BASE + slot * P.WORDS
+  for (const [i, use] of [P.Uses, P.UsesToo].entries()) {
+    const file = kernel.file(slot, fds[i]!)
+    if (file < 0 || words[row + use] !== 0) throw new Error(`no use for descriptor ${fds[i]}`)
+    words[row + use] = file + 1
+    words[row + P.Fds + fds[i]!] = 0
+  }
 }
 /** Another thread of the caller. Answers its row, or `NONE` for one that no Worker has begun. */
 export function thread({ world, task }: Pick<Program, "world" | "task">, isBegun = true): number {
@@ -180,13 +228,19 @@ export function thread({ world, task }: Pick<Program, "world" | "task">, isBegun
 /** Files in this directory are only in memory. */
 export const MEMORY = "/open/d"
 export const mountMemory = ({ world: { root } }: Program): void => root.mount(MEMORY)
+/** Nobody needs what this page holds, so it is the first of those that are free. */
+function givePageBack(w: Int32Array, row: number, page: number): void {
+  w[row + PageField.STATE] = w[row + PageField.PLACE] = 0
+  w[row + PageField.NEXT] = w[Head.PAGE_FREE]!
+  w[Head.PAGE_FREE] = page
+  w[Head.PAGES_LEFT]!++
+}
 /** The disk Worker copies all pages that have changed, so they are off the list and no write may touch them. */
 export function freezePages({ world: { at, store: w } }: Pick<Program, "world">): void {
   for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
     const row = at.pageTable + page * PageField.WORDS
     const next = w[row + PageField.NEXT]!
-    // Nobody needs its bytes any more.
-    if ((w[row + PageField.STATE]! & PageState.DROPPED) !== 0) freePage(w, row, page)
+    if ((w[row + PageField.STATE]! & PageState.DROPPED) !== 0) givePageBack(w, row, page)
     else w[row + PageField.STATE] = PageState.FROZEN
     page = next
   }

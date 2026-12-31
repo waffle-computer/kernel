@@ -3,9 +3,9 @@
 //! A program hears that an address of its own is wrong before anything has happened. Only what `fd` is comes before that.
 use crate::program::Span;
 use crate::starts::Starts;
-use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
+use crate::turns::{Call, Done, caller, finish, turns};
 use crate::waits::{Handled, Tries};
-use crate::{Here, errno_of, once_free, replied};
+use crate::{errno_of, once_free, or_no_answer, replied};
 use abi::layout::kernel::NONE;
 use abi::layout::{Domain, Errno, Protocol, SocketType, socket, socket_flag, socket_wire};
 use abi::{Failure, StopOf, start};
@@ -28,83 +28,46 @@ mod kernel {
         pub safe fn shutdown(caller: u32, fd: i32, how: i32) -> Answer;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
-mod slow {
-    // SAFETY: the program was made for these types. The host looks at every address.
-    #[link(wasm_import_module = "slow")]
-    unsafe extern "C" {
-        #[link_name = "runtime_net.socket"]
-        pub safe fn socket(domain: i32, kind: i32, protocol: i32, out: u32) -> i32;
-        #[link_name = "runtime_net.socketpair"]
-        pub safe fn socketpair(domain: i32, kind: i32, protocol: i32, out: u32) -> i32;
-        #[link_name = "runtime_net.bind"]
-        pub safe fn bind(fd: i32, at: u32, bytes: u32) -> i32;
-        #[link_name = "runtime_net.listen"]
-        pub safe fn listen(fd: i32, backlog: i32) -> i32;
-        #[link_name = "runtime_net.connect"]
-        pub safe fn connect(fd: i32, at: u32, bytes: u32) -> i32;
-        #[link_name = "runtime_net.accept4"]
-        pub safe fn accept4(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> i32;
-        #[link_name = "runtime_net.getsockname"]
-        pub safe fn getsockname(fd: i32, at: u32, bytes: u32) -> i32;
-        #[link_name = "runtime_net.getpeername"]
-        pub safe fn getpeername(fd: i32, at: u32, bytes: u32) -> i32;
-        #[link_name = "runtime_net.getsockopt"]
-        pub safe fn getsockopt(fd: i32, level: i32, name: i32, at: u32, bytes: u32) -> i32;
-        #[link_name = "runtime_net.setsockopt"]
-        pub safe fn setsockopt(fd: i32, level: i32, name: i32, at: u32, bytes: u32) -> i32;
-        #[link_name = "runtime_net.shutdown"]
-        pub safe fn shutdown(fd: i32, how: i32) -> i32;
-    }
-}
 
 const WORD: u32 = size_of::<u32>() as u32;
 
 /// The end of a call that needs no more than one of the kernel.
 #[inline(always)]
-fn told<T>(call: Call, came: Here<T>, make: impl FnOnce() -> i32) -> Done {
-    match came {
-        Some(came) => finish(call, 0, errno_of(came)),
-        None => elsewhere(call, 0, 0, make),
-    }
+fn told<T>(call: Call, came: Result<T, Failure>) -> Done {
+    finish(call, 0, errno_of(came))
 }
 /// Which type of socket it is, or why it is none.
 #[inline(always)]
-pub fn socket_type(fd: i32) -> Here<u32> {
+pub fn socket_type(fd: i32) -> Result<u32, Failure> {
     once_free(|| kernel::socket_type(caller(), fd))
 }
 /// An address of the program is not in its memory. When `fd` is no socket, the program hears of that instead.
 #[inline(never)]
 fn errno_without_place(fd: i32) -> i32 {
-    match socket_type(fd) {
-        Some(Err(failure)) => failure.number(),
-        _ => Errno::EFAULT as i32,
-    }
+    socket_type(fd).map_or_else(Failure::number, |_| Errno::EFAULT as i32)
 }
 #[inline(always)]
-pub fn no_place<T>(fd: i32) -> Here<T> {
-    Some(Err(Failure::of(errno_without_place(fd))))
+pub fn no_place<T>(fd: i32) -> Result<T, Failure> {
+    Err(Failure::of(errno_without_place(fd)))
 }
 
 // Making them
 
 #[unsafe(export_name = "runtime_net.socket")]
 pub extern "C" fn socket(domain: i32, kind: i32, protocol: i32, out: u32) -> Done {
-    told(Call::Socket, make(domain, kind, protocol, out), || {
-        slow::socket(domain, kind, protocol, out)
-    })
+    told(Call::Socket, make(domain, kind, protocol, out))
 }
 #[inline(always)]
-fn make(domain: i32, kind: i32, protocol: i32, out: u32) -> Here<()> {
+fn make(domain: i32, kind: i32, protocol: i32, out: u32) -> Result<(), Failure> {
     turns(0);
     let Some(out) = Span::of(out, WORD) else {
-        return Some(Err(Errno::EFAULT.into()));
+        return Err(Errno::EFAULT.into());
     };
     if let Some(errno) = wrong_kind(domain, kind & socket_flag::BASE, protocol) {
-        return Some(Err(errno.into()));
+        return Err(errno.into());
     }
-    let made = once_free(|| kernel::socket(caller(), domain, kind))?;
-    Some(made.map(|fd| out.put_word::<0>(fd)))
+    out.put_word::<0>(once_free(|| kernel::socket(caller(), domain, kind))?);
+    Ok(())
 }
 /// Why nobody can make such a socket.
 #[inline(always)]
@@ -127,28 +90,25 @@ fn wrong_kind(domain: i32, kind: i32, protocol: i32) -> Option<Errno> {
     }
 }
 #[unsafe(export_name = "runtime_net.socketpair")]
-pub extern "C" fn socketpair(domain: i32, kind: i32, protocol: i32, out: u32) -> Done {
-    told(Call::SocketPair, make_pair(domain, kind, out), || {
-        slow::socketpair(domain, kind, protocol, out)
-    })
+pub extern "C" fn socketpair(domain: i32, kind: i32, _protocol: i32, out: u32) -> Done {
+    told(Call::SocketPair, make_pair(domain, kind, out))
 }
 #[inline(always)]
-fn make_pair(domain: i32, kind: i32, out: u32) -> Here<()> {
+fn make_pair(domain: i32, kind: i32, out: u32) -> Result<(), Failure> {
     const BYTES: u32 = 8;
     turns(0);
     let Some(out) = Span::of(out, BYTES) else {
-        return Some(Err(Errno::EFAULT.into()));
+        return Err(Errno::EFAULT.into());
     };
     let is_known =
         domain == Domain::Unix as i32 && kind & socket_flag::BASE == SocketType::Stream as i32;
     if !is_known {
-        return Some(Err(Errno::ENOTSUP.into()));
+        return Err(Errno::ENOTSUP.into());
     }
-    let made = once_free(|| kernel::socket_pair(caller(), kind))?;
-    Some(made.map(|ends| {
-        out.put_word::<0>(ends & 0xffff);
-        out.put_word::<4>(ends >> 16);
-    }))
+    let ends = once_free(|| kernel::socket_pair(caller(), kind))?;
+    out.put_word::<0>(ends & 0xffff);
+    out.put_word::<4>(ends >> 16);
+    Ok(())
 }
 
 // Names
@@ -222,39 +182,32 @@ pub fn staged_address(at: u32, bytes: u32) -> u32 {
 
 #[unsafe(export_name = "runtime_net.bind")]
 pub extern "C" fn bind(fd: i32, at: u32, bytes: u32) -> Done {
-    told(Call::Bind, bind_to(fd, at, bytes), || {
-        slow::bind(fd, at, bytes)
-    })
+    told(Call::Bind, bind_to(fd, at, bytes))
 }
 #[inline(always)]
-fn bind_to(fd: i32, at: u32, bytes: u32) -> Here<u32> {
+fn bind_to(fd: i32, at: u32, bytes: u32) -> Result<u32, Failure> {
     turns(0);
-    Starts::at(start::AT_CWD).find(|start, _| {
+    or_no_answer(Starts::at(start::AT_CWD).find(|start, _| {
         // Others use the stage while this one waits, so the address goes there each time.
         let staged = staged_address(at, bytes);
         kernel::bind(caller(), fd, staged, start).result()
-    })
+    }))
 }
 #[unsafe(export_name = "runtime_net.getsockname")]
 pub extern "C" fn getsockname(fd: i32, at: u32, bytes: u32) -> Done {
-    told(Call::OwnName, tell_name(fd, at, bytes, false), || {
-        slow::getsockname(fd, at, bytes)
-    })
+    told(Call::OwnName, tell_name(fd, at, bytes, false))
 }
 #[unsafe(export_name = "runtime_net.getpeername")]
 pub extern "C" fn getpeername(fd: i32, at: u32, bytes: u32) -> Done {
-    told(Call::PeerName, tell_name(fd, at, bytes, true), || {
-        slow::getpeername(fd, at, bytes)
-    })
+    told(Call::PeerName, tell_name(fd, at, bytes, true))
 }
 #[inline(always)]
-fn tell_name(fd: i32, at: u32, bytes: u32, of_peer: bool) -> Here<()> {
+fn tell_name(fd: i32, at: u32, bytes: u32, of_peer: bool) -> Result<(), Failure> {
     turns(0);
     let Some(place) = NamePlace::of(at, bytes) else {
         return no_place(fd);
     };
-    let told = once_free(|| kernel::name_of(caller(), fd, of_peer))?;
-    Some(told.and_then(|length| place.must_put(length)))
+    place.must_put(once_free(|| kernel::name_of(caller(), fd, of_peer))?)
 }
 
 // Connections
@@ -263,20 +216,18 @@ fn tell_name(fd: i32, at: u32, bytes: u32, of_peer: bool) -> Here<()> {
 pub extern "C" fn listen(fd: i32, backlog: i32) -> Done {
     turns(0);
     let listening = once_free(|| kernel::listen(caller(), fd, backlog));
-    told(Call::Listen, listening, || slow::listen(fd, backlog))
+    told(Call::Listen, listening)
 }
 #[unsafe(export_name = "runtime_net.connect")]
 pub extern "C" fn connect(fd: i32, at: u32, bytes: u32) -> Done {
-    told(Call::Connect, connect_to(fd, at, bytes), || {
-        slow::connect(fd, at, bytes)
-    })
+    told(Call::Connect, connect_to(fd, at, bytes))
 }
 #[inline(always)]
-fn connect_to(fd: i32, at: u32, bytes: u32) -> Here<u32> {
+fn connect_to(fd: i32, at: u32, bytes: u32) -> Result<u32, Failure> {
     turns(0);
     // In the second place, because the first one has the socket while this waits for the other side.
     let mut starts = Starts::of_two(NONE, start::AT_CWD);
-    Tries::new(Handled::Restarts).until_over_on(fd, |how| {
+    Tries::new(Handled::Restarts).until_over(|how| {
         let came = starts.find(|_, start| {
             // Others use the stage while this one waits, so the address goes there each time.
             let staged = staged_address(at, bytes);
@@ -286,35 +237,32 @@ fn connect_to(fd: i32, at: u32, bytes: u32) -> Here<u32> {
                 _ => Ok(reply),
             }
         });
-        replied(came)
+        replied(or_no_answer(came))
     })
 }
 #[unsafe(export_name = "runtime_net.accept4")]
 pub extern "C" fn accept4(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> Done {
-    told(Call::Accept, accept(fd, at, bytes, flags, out), || {
-        slow::accept4(fd, at, bytes, flags, out)
-    })
+    told(Call::Accept, accept(fd, at, bytes, flags, out))
 }
 #[inline(always)]
-fn accept(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> Here<()> {
+fn accept(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> Result<(), Failure> {
     turns(0);
     let (Some(place), Some(out)) = (NamePlace::of(at, bytes), Span::of(out, WORD)) else {
         return no_place(fd);
     };
-    let accepted =
+    let told =
         Tries::new(Handled::Restarts).until_over(|how| kernel::accept(caller(), fd, flags, how))?;
-    Some(accepted.map(|told| {
-        place.put(told >> 16);
-        if let Some(out) = out.unless_at_zero() {
-            out.put_word::<0>(told & 0xffff);
-        }
-    }))
+    place.put(told >> 16);
+    if let Some(out) = out.unless_at_zero() {
+        out.put_word::<0>(told & 0xffff);
+    }
+    Ok(())
 }
 #[unsafe(export_name = "runtime_net.shutdown")]
 pub extern "C" fn shutdown(fd: i32, how: i32) -> Done {
     turns(0);
     let ended = once_free(|| kernel::shutdown(caller(), fd, how));
-    told(Call::Shutdown, ended, || slow::shutdown(fd, how))
+    told(Call::Shutdown, ended)
 }
 
 // Options
@@ -324,13 +272,11 @@ const LONGEST_VALUE: u32 = socket_wire::TIMEVAL_BYTES as u32;
 
 #[unsafe(export_name = "runtime_net.getsockopt")]
 pub extern "C" fn getsockopt(fd: i32, level: i32, name: i32, at: u32, bytes: u32) -> Done {
-    told(Call::GetOption, option(fd, level, name, at, bytes), || {
-        slow::getsockopt(fd, level, name, at, bytes)
-    })
+    told(Call::GetOption, option(fd, level, name, at, bytes))
 }
 /// The value, or as much of it as the program has room for.
 #[inline(always)]
-fn option(fd: i32, level: i32, name: i32, at: u32, length_at: u32) -> Here<()> {
+fn option(fd: i32, level: i32, name: i32, at: u32, length_at: u32) -> Result<(), Failure> {
     turns(0);
     let Some(length) = Span::of(length_at, WORD) else {
         return no_place(fd);
@@ -338,23 +284,17 @@ fn option(fd: i32, level: i32, name: i32, at: u32, length_at: u32) -> Here<()> {
     let Some(room) = Span::of(at, length.word::<0>().min(LONGEST_VALUE)) else {
         return no_place(fd);
     };
-    let told = once_free(|| kernel::option(caller(), fd, level, name))?;
-    Some(told.map(|bytes| {
-        let value = room.first(bytes);
-        value.fill_from_stage();
-        length.put_word::<0>(value.bytes());
-    }))
+    let value = room.first(once_free(|| kernel::option(caller(), fd, level, name))?);
+    value.fill_from_stage();
+    length.put_word::<0>(value.bytes());
+    Ok(())
 }
 #[unsafe(export_name = "runtime_net.setsockopt")]
 pub extern "C" fn setsockopt(fd: i32, level: i32, name: i32, at: u32, bytes: u32) -> Done {
-    told(
-        Call::SetOption,
-        set_option(fd, level, name, at, bytes),
-        || slow::setsockopt(fd, level, name, at, bytes),
-    )
+    told(Call::SetOption, set_option(fd, level, name, at, bytes))
 }
 #[inline(always)]
-fn set_option(fd: i32, level: i32, name: i32, at: u32, bytes: u32) -> Here<u32> {
+fn set_option(fd: i32, level: i32, name: i32, at: u32, bytes: u32) -> Result<u32, Failure> {
     turns(0);
     // One that is not in the memory is as wrong as one without a value.
     let staged = Span::of(at, bytes).map_or(0, |value| {

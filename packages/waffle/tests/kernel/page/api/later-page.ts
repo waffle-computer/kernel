@@ -1,5 +1,6 @@
 /** A page of its own whose later code comes from the test. */
 import { type Mock, mock } from "bun:test"
+import { unlessAborted } from "../../../../kernel/late/aborts.ts"
 import { catalogOf } from "../../../../kernel/page/api/catalog.ts"
 import { filesOf } from "../../../../kernel/page/api/files.ts"
 import type { Download } from "../../../../kernel/page/api/later.ts"
@@ -26,16 +27,23 @@ const ends: (() => Promise<void>)[] = []
 export async function endPages(): Promise<void> {
   for (const end of ends.splice(0)) await end().catch(() => {})
 }
+interface PageOptions {
+  readonly limitMs?: number
+  readonly filesystem?: RuntimeOptions["filesystem"]
+  /** Its system starts for as long as the runtime waits for it. */
+  readonly isStuck?: boolean
+}
 export function begin(
   given: Download,
   programs: ProgramsOptions = {},
-  { limitMs, filesystem }: { limitMs?: number; filesystem?: RuntimeOptions["filesystem"] } = {},
+  { limitMs, filesystem, isStuck = false }: PageOptions = {},
 ) {
   const download = mock(given)
   const machine = machineOf()
   const options = { programs, filesystem }
   const { page, api } = live(options, readLife(options), {
-    start: async () => machine,
+    start: async (_options, _onError, { signal }) =>
+      isStuck ? unlessAborted(new Promise<never>(() => {}), signal) : machine,
     view: undefined,
     onError: () => {},
     leavePage: () => {},

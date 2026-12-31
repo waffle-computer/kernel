@@ -11,7 +11,6 @@ import {
 } from "../../../kernel/tables/files.ts"
 import { Head, PAGE } from "../../../kernel/tables/store.ts"
 import { USER } from "../../../kernel/tables/layout.ts"
-import { isInRust } from "../../kernel/core/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
@@ -294,11 +293,7 @@ function keepsName(isInMemory: boolean): void {
   expect(isThere(after.store, "/home/shared")).toBe(false)
   isRight(after)
 }
-const KEEPS_NAME = "a file with a name elsewhere keeps that one, in memory: %p"
-test.each([false])(KEEPS_NAME, keepsName)
-// The disk Worker in TypeScript drops names and lets others remember the old number of links. The one in Rust doesn't.
-const inMemory = isInRust() ? test : test.failing
-inMemory.each([true])(KEEPS_NAME, keepsName)
+test.each([false, true])("a file with a name elsewhere keeps that one, in memory: %p", keepsName)
 
 test("a file whose name elsewhere goes meanwhile is freed when nobody has it open any more", () => {
   const system = open(linked())

@@ -1,12 +1,13 @@
 //! What a program asks about its descriptors, and what `fcntl` changes. Also `umask`, which only new files ask for.
-use crate::calls::{AT_CWD, Behind, Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, AT_CWD, Behind, Caller, begin, handle_of, kind_of, node_at};
 use crate::ends::put_descriptor;
 use crate::proc;
 use abi::fdstat::FdStat;
 use abi::layout::{Errno, FileKind, FileType, access, fd_flag, open_flag, wire};
 use abi::{Answer, Refusal};
-use ground::ids::{Fd, Node};
-use ground::lock::{self, Locked, Outside};
+use ground::Place;
+use ground::ids::{Fd, HandleId, Node};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::files::{Descriptor, File};
 
 /// `fcntl(F_GETFD)`: whether `exec` closes it.
@@ -36,9 +37,9 @@ pub extern "C" fn advise(caller: u32, fd: i32, length: i64, advice: u32) -> Answ
     /// `POSIX_FADV_NOREUSE`.
     const LAST: u32 = 5;
     let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |_| {
+    lock::with(&mut outside, me.worker, |locked| {
         let file = me.file(fd)?;
-        match Behind::of(file.kind().get()) {
+        match Behind::of(Some(file.open_kind(locked.quiet()))) {
             Behind::Pipe(_) | Behind::Fifo => Err(Errno::ESPIPE.into()),
             _ if length < 0 || advice > LAST => Err(Errno::EINVAL.into()),
             _ => Ok::<_, Refusal>(()),
@@ -77,22 +78,28 @@ pub extern "C" fn fdstat(caller: u32, fd: i32) -> Answer {
         .into();
     }
     // Another thread may close it, and then somebody else gets the rows that this reads.
-    if !me.is_alone() {
-        return lock::with(&mut outside, me.worker, |_| fdstat_of(me, fd)).into();
+    if me.is_alone() {
+        match fdstat_of(None, me, fd) {
+            Err(ANOTHER_BY_NOW) => {}
+            told => return told.into(),
+        }
     }
-    fdstat_of(me, fd).into()
+    lock::with(&mut outside, me.worker, |locked| {
+        fdstat_of(Some(locked.quiet()), me, fd)
+    })
+    .into()
 }
 #[inline(always)]
-fn fdstat_of(me: Caller, fd: i32) -> Result<FdStat, Refusal> {
+fn fdstat_of(quiet: Option<Quiet>, me: Caller, fd: i32) -> Result<FdStat, Refusal> {
     let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
-    let kind = file.kind().get();
-    let behind = Behind::of(kind);
+    let kind = kind_of(quiet, file)?;
+    let behind = Behind::of(Some(kind));
     let has_position = matches!(behind, Behind::Store | Behind::Folder);
     let kind = match behind {
-        Behind::Store => type_of_stored(file)?,
+        Behind::Store => type_of_stored(quiet, file)?,
         // The host has said so when the file was opened.
         Behind::Folder => file.in_folder().get().kind(),
-        _ => type_of(kind.ok_or(Refusal::NotHere)?)?,
+        _ => type_of(kind),
     };
     let flags = file.flags().get();
     Ok(FdStat {
@@ -103,24 +110,35 @@ fn fdstat_of(me: Caller, fd: i32) -> Result<FdStat, Refusal> {
     })
 }
 #[inline(always)]
-fn type_of_stored(file: &File) -> Result<i32, Refusal> {
-    let handle = file.handle().get().ok_or(Refusal::NotHere)?;
-    let kind = match handle.row().node().get().ok_or(Refusal::NotHere)? {
+fn type_of_stored(quiet: Option<Quiet>, file: &File) -> Result<i32, Refusal> {
+    let handle = handle_of(quiet, file)?;
+    let kind = match node_at(quiet, handle)? {
         Node::Stored(inode) => inode.row().mode().get().kind(),
         Node::Computed(file) => proc::kind(file),
     };
-    match kind {
+    let Some(kind) = kind else {
+        return Err(unknown_type(quiet, handle));
+    };
+    Ok(match kind {
         // Preview 1 has no number for a FIFO.
-        Some(FileType::Fifo) => Ok(wire::FT_UNKNOWN),
-        Some(kind) => Ok(kind as i32),
-        None => Err(Refusal::NotHere),
+        FileType::Fifo => wire::FT_UNKNOWN,
+        kind => kind as i32,
+    })
+}
+#[cold]
+#[inline(never)]
+fn unknown_type(quiet: Option<Quiet>, handle: HandleId) -> Refusal {
+    match quiet.map(|quiet| handle.open_node(quiet)) {
+        None => ANOTHER_BY_NOW,
+        Some(Node::Stored(inode)) => ground::broken(Place::InodeOfWrongType, inode.number()),
+        Some(Node::Computed(_)) => ground::broken(Place::InvalidProcSubject, handle.number()),
     }
 }
 /// Of a file that has no handle of the store.
 #[inline(always)]
-fn type_of(kind: FileKind) -> Result<i32, Refusal> {
-    Ok(match kind {
-        FileKind::Terminal | FileKind::Tty | FileKind::Master => wire::FT_CHAR,
+fn type_of(kind: FileKind) -> i32 {
+    match kind {
+        FileKind::Tty | FileKind::Master => wire::FT_CHAR,
         FileKind::Socket => wire::FT_SOCKET,
         FileKind::Free
         | FileKind::Regular
@@ -138,7 +156,7 @@ fn type_of(kind: FileKind) -> Result<i32, Refusal> {
         | FileKind::Inotify
         | FileKind::Process
         | FileKind::Folder => wire::FT_UNKNOWN,
-    })
+    }
 }
 /// `fcntl(F_SETFL)`. Everybody who shares the open file has the new flags.
 #[unsafe(no_mangle)]
@@ -152,14 +170,14 @@ pub extern "C" fn set_flags(caller: u32, fd: i32, flags: i32) -> Answer {
 }
 #[inline(always)]
 fn set_flags_of(me: Locked, file: &File, flags: i32) -> Result<(), Refusal> {
-    let behind = Behind::of(file.kind().get());
+    let behind = Behind::of(Some(file.open_kind(me.quiet())));
     // The computer has to know them first.
     if matches!(behind, Behind::Folder) {
         return Err(Refusal::Outside);
     }
     // The store looks there when it writes.
     if matches!(behind, Behind::Store) {
-        let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
+        let handle = file.open_handle(me.quiet()).row();
         let others = handle.flags().get() & !open_flag::APPEND;
         let appends = flags & fd_flag::APPEND != 0;
         let append = if appends { open_flag::APPEND } else { 0 };

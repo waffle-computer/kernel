@@ -1,5 +1,5 @@
 /**
- * For whom the page acts when it changes something: the core in Rust has to say the same as `own/files/rights.ts`, for paths by
+ * For whom the page acts when it changes something: the core has to say the same as `expected-rights.ts`, for paths by
  * chance in trees by chance. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/rights.ts [CASE...]`, with `SEED` for other trees.
  */
@@ -18,7 +18,6 @@ import { ActsAs, PageErrno, PathHow } from "../../../kernel/core/shared-numbers.
 import { ModeFlag, Head } from "../../../kernel/tables/store.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
-import { Rights } from "../../../kernel/page/own/files/rights.ts"
 import { Errno, MAX_FDS, USER } from "../../../kernel/tables/layout.ts"
 import {
   FileType,
@@ -28,6 +27,7 @@ import {
   type Stat as StoreStat,
 } from "../../../kernel/tables/files.ts"
 import { answering, makeWorld, newWorker, OTHER, WORKER } from "../world.ts"
+import { Rights } from "./expected-rights.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { PathRows } from "./path-rows.ts"
@@ -85,7 +85,7 @@ class Both extends OwnPage {
     const look = (calls: PageCalls): number =>
       (calls as Calls).runtime_fs.path_access(FROM_ROOT, core.path, bytes, IS_THERE, 0)
     const errno = core.make(PAGE_ITSELF, look, beside)
-    if (errno === undefined) return "for TypeScript"
+    if (errno === undefined) return "no core"
     // Without a file that the page expects, whoever is root there finds the same errno in the call itself.
     if (errno !== PageErrno.NOTCAPABLE) return userOf(beside.expected ? -errno : 0)
     if (!beside.expected) return userOf(USER)

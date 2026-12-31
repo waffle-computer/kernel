@@ -48,7 +48,7 @@ fn settle(edit: Edit, page: PageId, place: i32) -> bool {
     let row = page.row();
     let state = row.state().get();
     if state & page_state::FROZEN == 0 {
-        ground::trap();
+        ground::broken(ground::Place::PageNotFrozen, page.number());
     }
     if state & page_state::DROPPED != 0 {
         edit.set_hot(row.state(), 0);

@@ -66,7 +66,7 @@ export class PendingQuestions {
   }
 
   /**
-   * For a call in Rust: whether it has to wait before it is made again. It notes the wake word itself, and finds an errno
+   * For a call of the core: whether it has to wait before it is made again. It notes the wake word itself, and finds an errno
    * in the row.
    */
   request(
@@ -122,10 +122,6 @@ export class PendingQuestions {
     const isIt = this.asker === slot
     this.asker = NO_SLOT
     return isIt
-  }
-  /** The call went on without that wait. */
-  goesOn(): void {
-    this.asker = NO_SLOT
   }
   private lastAside(slot: number): Aside | undefined {
     return this.aside.get(slot)?.at(-1)

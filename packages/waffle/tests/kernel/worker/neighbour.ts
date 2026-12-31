@@ -3,13 +3,12 @@
  * waits. Whatever another program does beside it, this one must end as if it had been alone.
  */
 // Without it the calls for sockets, events, terminals and named pipes would not be there, unless another test had loaded it.
-import "../../../kernel/core-install.ts"
 import type { Root } from "../callers.ts"
 import { bootReleased } from "../check.ts"
 import { type Result, sh } from "./driver.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { brokenRulesLocked } from "../audit/rules.ts"
-import type { Kernel } from "../core.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { P, ProcState, ROOT_UID, Signal, USER } from "../../../kernel/tables/layout.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { sceneOf } from "../scene.ts"
@@ -135,7 +134,7 @@ export function kill({ kernel, by, tasks: [root] }: World, slot: number): void {
   const result = by.call(root!, "kill", pid, Signal.KILL)
   if (result !== 0) throw new Error(`Cannot kill ${pid}: ${result}`)
 }
-export const liveIn = (kernel: Kernel): number[] =>
+export const liveIn = (kernel: Scheduler): number[] =>
   Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) =>
     [ProcState.Running, ProcState.Ready].includes(kernel.proc(slot, P.State)),
   )

@@ -8,9 +8,9 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
 import { GONE as LEFT } from "../../../kernel/abi/calls.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { FdFlag, Open, Signal, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, Signal, SignalMode, Whence } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { Changes } from "../../../kernel/core-ts/files/src/shared/changes.ts"
+import { DiskCore } from "../../../kernel/core/disk/disk.ts"
 import type { Copy } from "../../../kernel/tables/disk.ts"
 import {
   END,
@@ -20,15 +20,31 @@ import {
   MountField,
   PAGE,
   PageField,
+  PageState,
   DIRECT_PAGES as DIRECT,
   FIRST_VOLUME,
   Head,
 } from "../../../kernel/tables/store.ts"
 import { Change } from "../../../kernel/tables/watches.ts"
+import { Index } from "../../../store/disk/index.ts"
+import type { Helpers } from "../../../store/disk/helpers.ts"
+import { Tree } from "../../../store/disk/tree.ts"
+import { MemoryFile } from "../../store/memory-file.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
-import { AT_CWD, keepInMemory, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import {
+  AT_CWD,
+  diskWorker,
+  keepInMemory,
+  makeWorld,
+  newWorker,
+  OTHER,
+  stopClock,
+  WORKER,
+  type World,
+} from "../world.ts"
+import { HostSignals } from "../host-signals.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { CheckedCore, TimedCore } from "./checked.ts"
@@ -46,7 +62,7 @@ import {
 import { BUFFER, type Piece, Program, threadsMemory } from "./program.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { Dice } from "./dice.ts"
-import { chooseCore } from "./version.ts"
+import { chooseCore, diskCore } from "./version.ts"
 
 const PATH = "/open/long"
 /** The memory of a program, in pages of 64 KiB. */
@@ -56,6 +72,10 @@ const MOST_SIZE = 200_000
 const MOST_TOLD = 12
 /** With as few pages as here, one step of a write has no more. */
 const STEP = 16 * PAGE
+/** Three of those, the last one not whole. */
+const PARTS_LENGTH = 160_000
+/** What the dispatcher of a program says after a handler with `SA_RESTART`. */
+const RAN_AND_RESTARTS = 1 | 2
 const [OLD, NEW, THEIRS, GONE] = [0x4f, 0x4e, 0x54, 0xee] as const
 
 /**
@@ -175,20 +195,23 @@ class Team {
     this.f.equal("the new size", this.two.resize(this.position, size), 0)
     this.model.resize(size)
   }
-  positionOf(fd: number): number {
+  /** Once the Worker of the first program is gone, `heir` is the one of the other program, which looks then. */
+  positionOf(fd: number, heir?: World): number {
     const { task, world } = this.h
+    if (heir) return heir.by.seek(this.two.by!, fd, 0, Whence.CUR)
     return world.by.seek(task, fd, 0, Whence.CUR)
   }
-  contents(): Uint8Array {
-    const { one, look } = this
-    one.seekTo(look, 0)
-    one.list([BUFFER, this.memory * 65536 - BUFFER])
-    this.f.equal("the read", one.read(look), 0)
-    return one.bytes.slice(BUFFER, BUFFER + (one.moved ?? 0))
+  contents(heir?: World): Uint8Array {
+    const { look } = this
+    const reader = heir ? this.two : this.one
+    this.f.equal("the seek to the start", reader.seekTo(look, 0), 0)
+    reader.list([BUFFER, this.memory * 65536 - BUFFER])
+    this.f.equal("the read", reader.read(look), 0)
+    return reader.bytes.slice(BUFFER, BUFFER + (reader.moved ?? 0))
   }
-  compare(what: string): void {
+  compare(what: string, heir?: World): void {
     const { f, h, model, position } = this
-    const got = this.contents()
+    const got = this.contents(heir)
     f.equal(`${what}: the size`, got.length, model.bytes.length)
     if (!isSame(got, model.bytes)) {
       const wrong = got.findIndex((byte, index) => byte !== model.bytes[index])
@@ -196,7 +219,7 @@ class Team {
       f.equal(`${what}, after ${last}: the first wrong byte`, wrong, -1)
       f.equal("that byte", got[wrong], model.bytes[wrong])
     }
-    f.equal(`${what}: the position`, this.positionOf(position), model.position)
+    f.equal(`${what}: the position`, this.positionOf(position, heir), model.position)
     f.isWhole(h)
   }
 }
@@ -208,44 +231,104 @@ const long = (way: Way, length: number, place = 0, byte: number = NEW): Write =>
   pieces: 1,
 })
 
-/** Saves what has changed as the disk Worker does. The pages stay frozen until `finish`, which copies them. */
+/** Nothing here needs nearly as many parts. */
+const MOST_PARTS = 100
+/** A save ends here also when the core never says that a part was the last one. */
+class Ending extends DiskCore {
+  override takePart(...[before, names]: Parameters<DiskCore["takePart"]>) {
+    if (before > MOST_PARTS) throw new Error("a save without an end")
+    return super.takePart(before, names)
+  }
+}
+/** A page that is being saved, with the bytes that it had when it was frozen. */
+interface Frozen extends Copy {
+  readonly bytes: Uint8Array
+}
+const placeIn = ({ file, index }: Pick<Copy, "file" | "index">): string => `${file}/${index}`
+/** Takes what has changed and settles it as the disk Worker does. The pages stay frozen until `finish`, which copies them. */
 class Disk {
-  private readonly changes: Changes
+  private readonly changes: Helpers["changes"]
   private readonly saved = new Map<string, Uint8Array>()
-  private copies: readonly Copy[] = []
+  private frozen: readonly Frozen[] = []
   constructor(
     private readonly f: Findings,
     private readonly h: Hand,
   ) {
-    const { store: w, at } = h.world
-    this.changes = new Changes(w, at, (work) => work(), { saved() {}, dropped() {} })
+    const { kernel, at, store: w } = h.world
+    const { side } = diskWorker(kernel.memory, at, (table) => new Ending(diskCore(table)))
+    // The test copies the pages itself, so nobody asks for the tree or the file.
+    const [index, file] = [new Index(Tree.inMemory()), new MemoryFile()]
+    const isTreeCurrent = (): boolean => false
+    this.changes = side.make({ w, at, index, file, places: 0, isTreeCurrent }).changes
   }
   private bytesOf(page: number): Uint8Array {
     const { store: w, at } = this.h.world
     return new Uint8Array(w.buffer, w.byteOffset + at.page * 4 + page * PAGE, PAGE)
   }
+  private wordOf(page: number, field: PageField): number {
+    const { store: w, at } = this.h.world
+    return w[at.pageTable + page * PageField.WORDS + field]!
+  }
+  /** Where the changed pages are that a file has. */
+  private changed(): string[] {
+    const { store: w, at } = this.h.world
+    return Array.from({ length: at.pages }, (_, page) => page)
+      .filter((page) => this.wordOf(page, PageField.STATE) === PageState.DIRTY)
+      .map((page) => ({
+        file: fileAt(w, at, this.wordOf(page, PageField.INODE)),
+        index: this.wordOf(page, PageField.INDEX),
+      }))
+      .map(placeIn)
+      .toSorted()
+  }
   take(): void {
     this.finish()
-    this.copies = this.changes.take().copies
-    const places = new Set(this.copies.map(({ file, index }) => `${file}/${index}`))
-    this.f.equal("places in files that are saved", places.size, this.copies.length)
-    const { store: w, at } = this.h.world
-    const isLost = ({ page }: Copy): boolean =>
-      w[at.pageTable + page * PageField.WORDS + PageField.INODE] === 0
-    this.f.equal("pages of no file that are saved", this.copies.filter(isLost).length, 0)
+    const { f, h } = this
+    const changed = this.changed()
+    const { copies } = this.changes.take()
+    this.frozen = copies.map((copy) => ({ ...copy, bytes: this.bytesOf(copy.page).slice() }))
+    const places = copies.map(placeIn)
+    f.equal("places in files that are saved", new Set(places).size, copies.length)
+    f.equal("pages that are saved", places.toSorted().join(), changed.join())
+    const isLost = ({ page }: Copy): boolean => this.wordOf(page, PageField.INODE) === 0
+    f.equal("pages of no file that are saved", copies.filter(isLost).length, 0)
+    const isFrozen = ({ page }: Copy): boolean =>
+      this.wordOf(page, PageField.STATE) === PageState.FROZEN
+    f.isTrue("all of them are frozen", copies.every(isFrozen))
+    for (const list of [Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES])
+      f.equal(`list ${Head[list]} after a save`, h.head(list), END)
   }
   finish(): void {
-    const { copies } = this
-    const { store: w } = this.h.world
-    for (const { page, file, index } of copies)
-      this.saved.set(`${file}/${index}`, this.bytesOf(page).slice())
-    const blocks = Int32Array.from(copies, (_, index) => index + 1)
-    this.changes.thaw(copies, blocks)
-    this.copies = []
+    const { f, h, frozen } = this
+    const { store: w } = h.world
+    this.frozen = []
+    for (const copy of frozen) {
+      const bytes = this.bytesOf(copy.page).slice()
+      const isFrozen = (this.wordOf(copy.page, PageField.STATE) & PageState.FROZEN) !== 0
+      f.isTrue(`${placeIn(copy)} is frozen until it is copied`, isFrozen)
+      f.isTrue(`${placeIn(copy)} is copied as it was`, isSame(bytes, copy.bytes))
+      this.saved.set(placeIn(copy), bytes)
+    }
+    this.settle(frozen)
     w[Head.COMMITTING] = 0
     w[Head.COMMITS]!++
     w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
-    answerAll(this.h)
+    answerAll(h)
+  }
+  /** Each page has its block then, or is free when its file has let go of it meanwhile. */
+  private settle(copies: readonly Copy[]): void {
+    const { f, h } = this
+    const isDropped = ({ page }: Copy): boolean =>
+      (this.wordOf(page, PageField.STATE) & PageState.DROPPED) !== 0
+    const blocks = Int32Array.from(copies, (_, index) => index + 1)
+    const wanted = copies.map((copy, i) => (isDropped(copy) ? 0 : blocks[i]!))
+    const [left, dropped] = [h.head(Head.PAGES_LEFT), wanted.filter((block) => block === 0).length]
+    this.changes.thaw(copies, blocks)
+    const placed = copies.map(({ page }) => this.wordOf(page, PageField.PLACE))
+    f.equal("the blocks of the pages", placed.join(), wanted.join())
+    const isBusy = ({ page }: Copy): boolean => this.wordOf(page, PageField.STATE) !== 0
+    f.equal("pages that are still frozen", copies.filter(isBusy).length, 0)
+    f.equal("pages that come back", h.head(Head.PAGES_LEFT) - left, dropped)
   }
   /** Once everything is saved, the disk has the pages of the file as they are in memory. */
   check(path: string): void {
@@ -253,17 +336,20 @@ class Disk {
     this.finish()
     const { f, h } = this
     const { store: w, at } = h.world
-    const { ino, size } = h.look(path)
-    const pages = Array.from({ length: at.pages }, (_, page) => page).filter((page) => {
-      const row = at.pageTable + page * PageField.WORDS
-      const isSaved = w[row + PageField.PLACE] !== 0 && w[row + PageField.STATE] === 0
-      return isSaved && w[row + PageField.INODE] === ino && w[row + PageField.INDEX]! >= 0
-    })
+    const { size } = h.look(path)
+    const row = h.world.rowOf(path)
+    const pages = Array.from({ length: at.pages }, (_, page) => page).filter(
+      (page) =>
+        this.wordOf(page, PageField.PLACE) !== 0 &&
+        this.wordOf(page, PageField.STATE) === 0 &&
+        this.wordOf(page, PageField.INODE) === row &&
+        this.wordOf(page, PageField.INDEX) >= 0,
+    )
     f.isTrue("the file has pages", pages.length > 0 || size === 0)
     for (const page of pages) {
-      const index = w[at.pageTable + page * PageField.WORDS + PageField.INDEX]!
-      const saved = this.saved.get(`${fileAt(w, at, ino)}/${index}`)
-      const isRight = saved?.every((byte, place) => byte === this.bytesOf(page)[place]) ?? false
+      const index = this.wordOf(page, PageField.INDEX)
+      const saved = this.saved.get(placeIn({ file: fileAt(w, at, row), index }))
+      const isRight = saved !== undefined && isSame(saved, this.bytesOf(page))
       f.isTrue(`page ${index} is on the disk as it is in memory`, isRight)
     }
   }
@@ -357,6 +443,63 @@ function soil({ h, one }: Pick<Team, "h" | "one">, bytes = 2 * STEP): void {
   one.write(fd)
   h.world.five.close(fd)
   h.world.by.unlink(h.task, AT_CWD, "/open/gone")
+}
+
+/**
+ * A write that waits for the disk once `steps` of it are in the file. A signal comes then, whose handler puts `what` at the descriptor.
+ * It runs when all of the write is in the file.
+ */
+function replaceAfter(f: Findings, way: Way, what: "a pipe" | "nothing", steps: number): void {
+  const where = `${way}, ${what} after ${steps} steps`
+  const h = new Hand(true)
+  const { by, kernel, signals, store: w, wakes } = h.world
+  const writer = new Program(h)
+  const fd = h.open(PATH, { flags: Open.CREAT, write: true, appends: way === Way.END })
+  const twin = by.dup(h.task, fd, 0, false, false)
+  const [reader, pipe] = by.pipe(h.task)
+  by.setFlags(h.task, reader, FdFlag.NONBLOCK)
+  writer.fill(NEW, PARTS_LENGTH)
+  writer.list([BUFFER, PARTS_LENGTH])
+  by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+  let handled = 0
+  writer.place.seat.dispatch = () => {
+    if (signals.claimSignal(h.task.slot) !== Signal.INT) return 0
+    handled++
+    f.equal(`${where}: the size when the handler runs`, h.look(PATH).size, PARTS_LENGTH)
+    if (what === "nothing") by.close(h.task, fd)
+    else f.equal(`${where}: the dup`, by.dup(h.task, pipe, fd, true, false), fd)
+    return RAN_AND_RESTARTS
+  }
+  // The signal wakes the call when the disk has nothing for it yet. So it waits once more.
+  const waits = onWaits(
+    writer,
+    () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT),
+    () => {
+      w[Head.FULL] = 0
+      w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+      wakes.diskAnswered()
+    },
+  )
+  let errno: number | undefined
+  const write = (): void => {
+    errno = way === Way.PLACE ? writer.writeAt(fd, 0) : writer.write(fd)
+  }
+  const fillDisk = (): void => {
+    w[Head.FULL] = Errno.NOSPC
+    w[Head.FULL_AT] = w[Head.CHANGES]! - 1
+  }
+  inTheMiddleOf(write, fillDisk, steps + 1)
+  f.equal(`${where}: handlers and waits`, [handled, waits()].join(), "1,2")
+  f.equal(`${where}: the write`, errno, 0)
+  f.equal(`${where}: its count`, writer.moved, PARTS_LENGTH)
+  f.equal(`${where}: the size`, h.look(PATH).size, PARTS_LENGTH)
+  const position = by.seek(h.task, twin, 0, Whence.CUR)
+  f.equal(`${where}: the position`, position, way === Way.PLACE ? 0 : PARTS_LENGTH)
+  const inPipe = by.read(h.task, reader, new Uint8Array(1))
+  f.equal(`${where}: a read of the pipe`, inPipe, -Errno.AGAIN)
+  f.equal(`${where}: pages still held`, heldBy(h, WORKER), 0)
+  f.isWhole(h)
+  isInRust(f, h, way === Way.PLACE ? "fd_pwrite" : "fd_write")
 }
 
 const cases: Cases = {
@@ -567,7 +710,7 @@ const cases: Cases = {
       () => team.write(one, write),
       () => {
         if (++copies !== 1) return
-        f.equal("changed flags", h.other.calls.setFlags(two.by!, position, FdFlag.APPEND), 0)
+        f.equal("changed flags", h.other.by.setFlags(two.by!, position, FdFlag.APPEND), 0)
       },
     )
     f.equal("copies of the same step", copies, 2)
@@ -590,7 +733,7 @@ const cases: Cases = {
       const team = new Team(f, new Hand(false))
       const { h, model, one, position } = team
       const helper = secondThread(h)
-      const { calls, by } = h.other
+      const { by } = h.other
       team.byOne(long(Way.POSITION, SIZE, 0, OLD))
       const theirs = h.open("/open/theirs", { flags: Open.CREAT, write: true })
       const write = long(Way.PLACE, 50_000, PLACE)
@@ -600,7 +743,7 @@ const cases: Cases = {
         () => {
           if (++copies > MOST) throw new Error(`${what}: the same step again and again`)
           if (copies !== 1) return
-          if (wanted.sets) f.equal("the flag", calls.setFlags(helper, position, FdFlag.APPEND), 0)
+          if (wanted.sets) f.equal("the flag", by.setFlags(helper, position, FdFlag.APPEND), 0)
           if (wanted.puts)
             f.equal("the dup", by.dup(helper, theirs, position, true, false), position)
         },
@@ -629,7 +772,7 @@ const cases: Cases = {
       const victim = childOf(h, h.task, WORKER)
       one.by = victim
       const appends = (flags: number): void =>
-        f.equal("changed flags", h.other.calls.setFlags(two.by!, position, flags), 0)
+        f.equal("changed flags", h.other.by.setFlags(two.by!, position, flags), 0)
       // As in the Worker of a program. The others take the flag away again before the next step takes its pages.
       calls.tick = (task) => {
         if (calls.gone(task)) return LEFT
@@ -647,8 +790,10 @@ const cases: Cases = {
           () => {
             copies++
             if (isDisturbed) appends(FdFlag.APPEND)
-            if (copies === killedAt)
-              f.equal("the kill", h.other.calls.kill(two.by!, victim.pid, Signal.KILL), 0)
+            if (copies !== killedAt) return
+            h.other.signals.kill(victim.pid, Signal.KILL, two.by!.home)
+            if (h.world.kernel.proc(victim.slot, P.Kill) !== Signal.KILL)
+              throw new Error("the writer did not receive SIGKILL")
           },
         )
       } catch (error) {
@@ -658,7 +803,7 @@ const cases: Cases = {
       f.equal(`${what}: copies`, copies, killedAt)
       if (!isDisturbed) model.put(PLACE, write.bytes.subarray(0, STEP - PLACE))
       f.equal(`${what}: pages still held`, heldBy(h, WORKER), 0)
-      h.world.kernel.end(victim.slot, 0)
+      h.world.processes.end(victim.slot, 0)
       one.by = undefined
       f.isTrue(`${what}: what is in the file`, isSame(team.contents(), model.bytes))
       f.isWhole(h)
@@ -718,10 +863,12 @@ const cases: Cases = {
     thread(h, h.task, true)
     team.byOne(long(Way.POSITION, 100, 0, OLD))
     const write = long(Way.POSITION, STEP + 5000)
-    inTheMiddleOf(
+    const isInTheMiddle = inTheMiddleOf(
       () => team.write(one, write),
-      () => void h.world.kernel.close(h.task.slot, position),
+      () => void h.world.processes.close(h.task.slot, position),
     )
+    f.isTrue("it has a middle", isInTheMiddle)
+    f.isTrue("the descriptor is closed", h.world.kernel.file(h.task.slot, position) < 0)
     team.model.put(100, write.bytes)
     const got = team.contents()
     f.isTrue("the bytes", isSame(got, team.model.bytes))
@@ -777,6 +924,13 @@ const cases: Cases = {
       isInRust(f, h, positioned ? "fd_pwrite" : "fd_write")
       f.isWhole(h)
     }
+  },
+  "a handler replaces the descriptor of a write that waits with a part in the file, and all of it goes there first"(
+    f,
+  ) {
+    for (const way of [Way.POSITION, Way.END, Way.PLACE])
+      for (const what of ["a pipe", "nothing"] as const)
+        for (const steps of [1, 2]) replaceAfter(f, way, what, steps)
   },
   "another thread makes the list shorter in the middle, and nothing of old pages comes into the file"(
     f,
@@ -882,7 +1036,7 @@ const cases: Cases = {
     f.equal("pages after the next write", heldBy(h, WORKER), 0)
     team.compare("after the next write")
     cut()
-    h.world.kernel.end(h.task.slot, 0)
+    h.world.processes.end(h.task.slot, 0)
     f.equal("pages after the end of the program", heldBy(h, WORKER), 0)
     f.isWhole(h)
   },
@@ -1087,6 +1241,12 @@ const NEEDS_CHECKS: ReadonlySet<string> = new Set([
   "whoever reads the file during a write gets all of it or nothing",
   "many bytes move without the lock when others were at their place, and with it when that happens again",
 ])
+/** As the page does it once a Worker is gone and nobody has the lock because of it. Its programs end, and its pages go back. */
+function bury({ kernel: { core } }: World, gone: number): void {
+  if (!(core instanceof TimedCore)) throw new Error("no Rust core to bury a Worker")
+  core.bury(gone)
+  while (core.reapStep());
+}
 /**
  * Ends the Worker of a write at some of its steps. Somebody else takes the lock over, and whoever buries it frees its pages. Then
  * all of the write is in the file or nothing. Answers how many words were written down at most.
@@ -1130,21 +1290,25 @@ function loseAt(
   const leftBefore = pagesLeft()
   const steps = run(Infinity)
   const leftAfter = pagesLeft()
-  const count = { old: 0, done: 0 }
+  const count = { old: 0, done: 0, held: 0 }
   for (const last of chosen(steps)) {
     if (f.wrong.length > 0) return most
     const what = `${write.way}, stopped at step ${last} of ${steps}`
     f.equal(`${what}: it is lost`, run(last), -1)
     if (judge.files.lock.holder === WORKER + 1) repair.with(judge, WORKER)
-    while (judge.files.freeHeld(WORKER));
+    // Whoever calls next would wait for ever.
+    if (judge.files.lock.holder !== 0) throw new Error(`${what}: the lock did not come back`)
+    if (heldBy(h, WORKER) !== 0) count.held++
+    bury(judge, WORKER)
     f.equal(`${what}: pages that it still has`, heldBy(h, WORKER), 0)
-    const isDone = isSame(team.contents(), done)
+    const isDone = isSame(team.contents(judge), done)
     count[isDone ? "done" : "old"]++
     f.equal(`${what}: pages that are left`, pagesLeft(), isDone ? leftAfter : leftBefore)
     model.bytes = isDone ? done : old
     model.position = isDone ? moved : position
-    team.compare(what)
+    team.compare(what, judge)
   }
+  f.isTrue("it never had pages when it was lost", count.held > 0)
   f.isTrue(`${count.old} times nothing`, count.old > 0)
   f.isTrue(`${count.done} times everything`, count.done > 0)
   return most

@@ -37,12 +37,16 @@ export class StartClock {
   }
   /** Something has come, so what is missing gets as long again. */
   readonly moved = (): void => void (this.looks = 0)
+  /** For whoever doesn't wait for the end of `wait`. */
+  stop(): void {
+    clearInterval(this.timer)
+  }
   /** Answers as `work` does, or fails with `TookTooLong`. The clock stops with it. */
   async wait<T>(work: Promise<T>): Promise<T> {
     try {
       return await Promise.race([work, this.late.promise])
     } finally {
-      clearInterval(this.timer)
+      this.stop()
     }
   }
 }

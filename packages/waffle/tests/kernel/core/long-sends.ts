@@ -4,9 +4,9 @@
  * step is there at once or nothing of it. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/long-sends.ts [CASE...]`.
  */
+import { endProcess } from "../processes.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
-import { Signal } from "../../../kernel/abi/wire.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
+import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { NetErrno } from "../../../kernel/tables/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
@@ -85,11 +85,10 @@ function readsTheirs({ one, from, f, kind }: Pair, bytes: number): void {
 }
 /** Somebody else takes all blocks but those that are kept and so many more. What comes back gives them back. */
 function takeSpareBlocks(h: Hand, more: number): () => void {
-  const { kernel, at } = h.world
+  const { jobs, at } = h.world
   const bytes = (at.blocks - KEPT_BLOCKS - more - blocksOf({ h })) * BLOCK_BYTES
-  const first = kernel.reserve(childOf(h, h.task).slot, bytes)
-  if (first === NONE) throw new Error("the blocks are not free")
-  return () => kernel.releaseBlocks(first, bytes)
+  const first = jobs.reserve(childOf(h, h.task).slot, bytes)
+  return () => jobs.releaseBlocks(first, bytes)
 }
 const wordOnStage = ({ stage }: RustCore, at: number): number =>
   new DataView(stage.buffer, stage.byteOffset).getUint32(at * WORD_BYTES, true)
@@ -191,7 +190,7 @@ function waitsBesideThread(f: Findings, kind: Kind, hasBegun: boolean, isOvertak
     f.equal(`${what}: a dup`, other.dup(theirs[1], to, DupFlag.EXACT), to)
     f.equal(`${what}: the end of the other thread`, other.endThread(), 0)
     // Its Worker is through with it, so it doesn't count any more.
-    h.world.kernel.end(other.by!.slot, THREAD_OVER)
+    h.world.processes.end(other.by!.slot, THREAD_OVER)
     comes(stream(0, ROOM))
   })
   const last = hasBegun ? 2 : 1
@@ -357,7 +356,7 @@ const cases: Cases = {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
       const { h, one, two, from } = pair
-      h.world.kernel.dispose(two.by!.slot, Signal.PIPE, Disposition.Ignore, false)
+      h.world.by.setSignal(two.by!, Signal.PIPE, SignalMode.IGNORE)
       f.equal(`${kind}: the child has only its end`, two.close(from), 0)
       const copies = whileCopying(
         () => f.equal(`${kind}: the write`, begins(pair, LONG), Errno.PIPE),
@@ -441,9 +440,9 @@ const cases: Cases = {
             SPARE,
           )
           const bytes = (KEPT_BLOCKS - PAGES_BLOCKS) * BLOCK_BYTES
-          const first = kernel.reserve(h.task.slot, bytes)
+          const first = world.jobs.reserve(h.task.slot, bytes)
           f.isTrue(`${kind}: a program that starts gets blocks for its arguments`, first !== NONE)
-          return kernel.releaseBlocks(first, bytes)
+          return world.jobs.releaseBlocks(first, bytes)
         }
         const { program, ends } = all[index]!
         answers[index] = program.write(ends[1])
@@ -496,7 +495,7 @@ const cases: Cases = {
       const pair = new Pair(f, kind)
       losesIn(pair, () => {})
       f.equal(`${kind}: the blocks`, blocksOf(pair), 1)
-      pair.there.kernel.end(pair.two.by!.slot, 0)
+      endProcess(pair.there.kernel, pair.two.by!.slot, 0)
       f.equal(`${kind}: the blocks after its end`, blocksOf(pair), 0)
       pair.f.isWhole(pair.h)
     }
@@ -554,7 +553,7 @@ const cases: Cases = {
       // Its number is given out again, and nobody has buried it.
       coreOf(pair).revive(OTHER)
       saysLive(pair, "before the next one has begun", kept)
-      kernel.end(pair.two.by!.slot, 0)
+      endProcess(kernel, pair.two.by!.slot, 0)
       saysLive(pair, "after the end of its program", "")
     }
   },
@@ -594,14 +593,13 @@ const cases: Cases = {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
       const { h, two } = pair
-      const { kernel } = h.world
-      const { slot, pid } = two.by!
-      kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+      const { pid } = two.by!
+      h.world.by.setSignal(two.by!, Signal.INT, SignalMode.HANDLE)
       let sent: number | undefined
       whileCopying(
         () => pair.sends(LONG),
         () => {
-          sent = kernel.kill(pid, Signal.INT)
+          sent = h.world.signals.kill(pid, Signal.INT)
         },
       )
       f.equal(`${kind}: the signal is sent`, sent, 0)

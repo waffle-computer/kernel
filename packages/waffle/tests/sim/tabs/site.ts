@@ -8,10 +8,10 @@ import {
   TICKS_PER_MS,
   type World,
 } from "../engine.ts"
-import { Browser, Engine, type Worker } from "./browser/browser.ts"
+import { Browser, type Engine, isChromium, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
 import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
-import type { DiskSetup, PageSetup } from "./protocol.ts"
+import { type DiskSetup, type PageSetup, WORKSPACE } from "./protocol.ts"
 import { LOOK_MS, Rules } from "./rules.ts"
 import { type PageProgram, Tab, type TabKind } from "./tab.ts"
 import { type TimeOf, TIMES_MS } from "./times.ts"
@@ -53,8 +53,10 @@ export class Site {
       deletes: (client, isInTime) => this.rules.deletes(this.ownerOf(client), isInTime),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       asksForAll: (client) => {
+        if (!isChromium(engine)) return
         const asker = this.pageNamed(client)
-        if (asker && engine === Engine.Chromium) this.rules.asksForAll(asker)
+        if (asker) return this.rules.asksForAll(asker)
+        this.rules.diskAsksForAll(this.ownerOf(client), this.hasVolume)
       },
       steals: (client, lock) => this.pageNamed(client)?.takes(lock),
     })
@@ -98,6 +100,10 @@ export class Site {
 
   // What the pages do
 
+  /** The site has a file of the workspace. */
+  private get hasVolume(): boolean {
+    return this.browser.origin.opfs.names().some((name) => name.startsWith(`${WORKSPACE}.`))
+  }
   private pageNamed(client: string): Tab | undefined {
     return this.tabs.find(({ name }) => name === client)
   }
@@ -375,11 +381,18 @@ export class Site {
   }
   private checkLeft({ page, name, listened }: Tab): void {
     const { timers, ports } = this.world.resources(page.actor as Actor)
+    // It has asked for a lock of its disk Worker, to hear when that one ends.
+    const stuck = page.workers
+      .filter(({ isStuck }: Worker) => isStuck)
+      .map(({ actor }) => actor.name)
+    const inVain = page.locks
+      .waitsFor(name)
+      .filter((lock) => stuck.includes(page.locks.holder(lock) ?? ""))
     const left = Object.entries({
       channels: this.browser.channelsOf(page),
-      locks: page.locks.entries(name),
+      locks: page.locks.entries(name) - inVain.length,
       listeners: page.window.listening - listened,
-      workers: page.workers.filter(({ actor }: Worker) => actor.alive).length,
+      workers: page.workers.filter(({ actor, isStuck }: Worker) => actor.alive && !isStuck).length,
       timers,
       ports,
     }).filter(([, count]) => count > 0)

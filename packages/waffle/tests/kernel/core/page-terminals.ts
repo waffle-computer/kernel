@@ -1,28 +1,25 @@
-/** The terminals of the page in a small kernel, made and used by the core that it has: Rust or TypeScript. */
-import { FILE_ACCESS, G } from "../../../kernel/tables/layout.ts"
+/** The terminals of the page in a small kernel, made and used by the core that it has. */
+import { F, G } from "../../../kernel/tables/layout.ts"
 import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
-import { PageCore } from "../../../kernel/core/page.ts"
+import { BYTES_AT_ONCE, PageCore } from "../../../kernel/core/page.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import type { Tables } from "../../../kernel/terminals/screen.ts"
-import type { Kernel } from "../core.ts"
-import { Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
-import { terminalPlace } from "../audit/terminal-rows.ts"
-import { terminalsOf } from "./with-terminals.ts"
+import { Master, Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
+import { isOpen, terminalPlace, terminalWord } from "../audit/terminal-rows.ts"
 export { isOpen, terminalWord } from "../audit/terminal-rows.ts"
-
-const READ_WRITE = 3 << FILE_ACCESS
 const [ROWS, COLUMNS] = [24, 80] as const
 
-/** What the page has in Rust, in a kernel that has its core in Rust. */
+/** What the page has in Rust. */
 interface InRust {
   readonly core: RustCore
   readonly terminals: Tables
 }
-const known = new WeakMap<Kernel, InRust>()
-function inRust(kernel: Kernel): InRust | undefined {
+const known = new WeakMap<Scheduler, InRust>()
+function inRust(kernel: Scheduler): InRust {
   const { core } = kernel
-  if (!(core instanceof RustCore)) return undefined
+  if (!(core instanceof RustCore)) throw new Error("missing test core")
   const seen = known.get(kernel)
   if (seen) return seen
   const fail = (error: unknown): never => {
@@ -33,49 +30,62 @@ function inRust(kernel: Kernel): InRust | undefined {
   known.set(kernel, made)
   return made
 }
-/** What the page does with its terminals at any time, in the core that this kernel has. */
-export const pageSide = (kernel: Kernel): Tables => inRust(kernel)?.terminals ?? terminalsOf(kernel)
+/** What the page does with its terminals at any time. */
+export const pageSide = (kernel: Scheduler): Tables => inRust(kernel).terminals
 /** Makes a terminal of the page, and answers its number. One that is `unseen` has nobody who types. */
-export function makeTerminal(kernel: Kernel, isUnseen = false): number {
-  const rust = inRust(kernel)?.core
-  if (rust) return rust.makeTerminal(ROWS, COLUMNS, 0, isUnseen)
-  return kernel.update(() => terminalsOf(kernel).createForPage(ROWS, COLUMNS, 0, isUnseen))
+export function makeTerminal(kernel: Scheduler, isUnseen = false): number {
+  const made = inRust(kernel).core.makeTerminal(ROWS, COLUMNS, 0, isUnseen)
+  if (!Number.isInteger(made)) throw new Error(`no number for a terminal: ${made}`)
+  if (made >= 0 && !isOpen(kernel, made)) throw new Error(`terminal ${made} was not made`)
+  return made
 }
 /** Opens the side that programs have. With `takes` it becomes the terminal of the caller's session, when that has none. */
-export function openSide(kernel: Kernel, slot: number, terminal: number, takes = true): number {
-  const rust = inRust(kernel)?.core
-  if (rust) return rust.openSide(slot, terminal, takes ? 0 : PtyFlag.NOCTTY)
-  return kernel.update(() => terminalsOf(kernel).open(slot, terminal, READ_WRITE, 0, takes))
+export function openSide(kernel: Scheduler, slot: number, terminal: number, takes = true): number {
+  const fd = inRust(kernel).core.openSide(slot, terminal, takes ? 0 : PtyFlag.NOCTTY)
+  if (!Number.isInteger(fd)) throw new Error(`no descriptor for terminal ${terminal}: ${fd}`)
+  if (fd >= 0 && kernel.fileWord(kernel.file(slot, fd), F.Target) !== terminal)
+    throw new Error(`descriptor ${fd} is not for terminal ${terminal}`)
+  return fd
 }
 /** Two changes, as the page makes them: a terminal, and then a descriptor for the side that programs have. */
-export function makeForPage(kernel: Kernel, slot: number, takes = true): number {
+export function makeForPage(kernel: Scheduler, slot: number, takes = true): number {
   const made = makeTerminal(kernel)
   return made < 0 ? made : openSide(kernel, slot, made, takes)
 }
-/** The page takes the rest of what was printed, up to `most` bytes, and with less than that the terminal is over. */
-export function takeRest(kernel: Kernel, slot: number, terminal: number, most: number): void {
-  const rust = inRust(kernel)?.core
-  if (rust) return void rust.takeRest(slot, terminal)
-  const terminals = terminalsOf(kernel)
-  kernel.update(() => {
-    terminals.line(terminal).takeOutput(new Uint8Array(most))
-    terminals.hangUp(terminal)
-  })
+/** The page takes one piece of what was printed and not seen, `BYTES_AT_ONCE` at most. With less than that the terminal is over. */
+export function takeRest(kernel: Scheduler, slot: number, terminal: number): Uint8Array {
+  const piece = inRust(kernel).core.takeRest(slot, terminal)
+  if (!piece) throw new Error(`no answer for the rest of terminal ${terminal}`)
+  if (piece.length < BYTES_AT_ONCE) mustBeOver(kernel, terminal)
+  return piece
+}
+function mustBeOver(kernel: Scheduler, terminal: number): void {
+  if (terminalWord(kernel, terminal, TerminalRow.Master) !== Master.NOBODY)
+    throw new Error(`terminal ${terminal} is not hung up`)
 }
 /** The page types without the lock, and nobody has looked at these keys yet. */
-export function typesUnseen(kernel: Kernel, terminal: number, keys: Uint8Array): void {
-  const rust = inRust(kernel)?.core
-  if (rust) rust.typeKeys(terminal, keys)
-  else terminalsOf(kernel).line(terminal).type(keys)
+export function typesUnseen(kernel: Scheduler, terminal: number, keys: Uint8Array): void {
+  const count = inRust(kernel).core.typeKeys(terminal, keys)
+  if (count !== keys.length) throw new Error(`typed ${count} of ${keys.length} keys`)
 }
 /** A note for whoever has the lock: the page has done something with this terminal. */
-export const leaveNote = ({ words }: Kernel, terminal: number): number =>
+export const leaveNote = ({ words }: Pick<Scheduler, "words">, terminal: number): number =>
   Atomics.or(words, G.Notes, 1 << terminal)
 /** The page changes a word while somebody else has the lock, and leaves a note for them. */
-export function pageAsks(kernel: Kernel, terminal: number, word: number, value: number): void {
+export function pageAsks(
+  kernel: Pick<Scheduler, "words">,
+  terminal: number,
+  word: number,
+  value: number,
+): void {
   Atomics.store(kernel.words, terminalPlace(terminal, word), value)
   leaveNote(kernel, terminal)
 }
-/** Nobody types any more. A starter that collects what a program prints says so. */
-export const endInput = (kernel: Kernel, terminal: number): void =>
-  kernel.update(() => kernel.set(terminalPlace(terminal, TerminalRow.InputOver), 1))
+/**
+ * Stages a terminal on which nobody types any more, before anybody waits for it. A page says that only of one that it makes, see
+ * `isUnseen`, so no core has a call for one that a program has made.
+ */
+export function endInput(kernel: Pick<Scheduler, "words">, terminal: number): void {
+  if (!isOpen(kernel, terminal)) throw new Error(`no terminal ${terminal}`)
+  Atomics.store(kernel.words, terminalPlace(terminal, TerminalRow.InputOver), 1)
+}

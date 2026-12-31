@@ -1,6 +1,4 @@
-/**
- * Faults in how the core in Rust keeps signals back. Those with the name of one in `parts/mask/faults.ts` do the same.
- */
+/** Faults in how the core in Rust keeps signals back. */
 import { ThreadProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"
 import { MaskProperty } from "../parts/mask/rules.ts"

@@ -353,7 +353,12 @@ const inPage = {
       .run(DASH, ["-c", "while :; do :; done"], { env: ENV })
       .catch(() => {})
   },
-  end: (): Promise<string | undefined> => codeOf(live().dispose()),
+  /** The page says the whole error, because a case compares only its code. */
+  end(): Promise<string | undefined> {
+    const ending = live().dispose()
+    ending.catch((error: unknown) => console.warn(`the end: ${String(error)}`))
+    return codeOf(ending)
+  },
   /** Whether this page can have the site's sign. */
   signOpens: (): Promise<boolean> =>
     Promise.race([

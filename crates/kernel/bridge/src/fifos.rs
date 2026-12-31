@@ -41,7 +41,7 @@ pub fn whole(opened: u32) -> Option<Result<u32, Failure>> {
 #[inline(never)]
 fn finish(closes_with_exec: u32) -> Answer {
     let tries = Tries::new(Handled::Restarts).saying(step::MORE);
-    let met = tries.until_over(|_| kernel::finish_open(caller(), closes_with_exec));
+    let met = tries.until_over_here(|_| kernel::finish_open(caller(), closes_with_exec));
     met.map_or(Answer::from(RefusalOf::NotHere), |met| {
         Answer::from_number(or_negative(met))
     })

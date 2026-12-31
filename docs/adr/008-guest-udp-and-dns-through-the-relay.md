@@ -4,6 +4,10 @@
 
 Accepted on 2026-12-09. The [relay](../../packages/waffle-relay/) implements the UDP and DNS grants below.
 
+The relay implements both protocols. The current kernel forwards DNS
+but supports [UDP only on loopback](../network.md#udp-and-dns).
+The integration below describes the original decision.
+
 ## Context
 
 Guest programs linked against Waffle's wasi-libc get UDP sockets and musl's own resolver. The kernel

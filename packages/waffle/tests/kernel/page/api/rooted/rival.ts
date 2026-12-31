@@ -21,13 +21,7 @@ export function betweenHolds(files: PageFiles, act: (gap: number) => void): () =
       letOthers()
       return work()
     })
-  if (files.inRust) return () => void (files.patient = patient)
-  const begin = files.begin.bind(files)
-  files.begin = () => {
-    letOthers()
-    begin()
-  }
-  return () => void Object.assign(files, { begin, patient })
+  return () => void (files.patient = patient)
 }
 
 /** A directory that has a link in its place from time to time. */

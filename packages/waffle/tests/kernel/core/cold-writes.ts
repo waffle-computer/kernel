@@ -6,7 +6,7 @@ import { Access } from "../../../kernel/tables/layout.ts"
 import { AT_CWD } from "../world.ts"
 import type { atEachStep } from "./between.ts"
 import { ColdFile } from "./cold-file.ts"
-import { BUFFER, Program } from "./program.ts"
+import { BUFFER, emptyMemory, PROGRAM_PAGES, Program } from "./program.ts"
 import { onWaits, secondThread } from "./talker.ts"
 
 const [FIRST, SECOND, THIRD] = ["/open/first", "/open/second", "/open/third"] as const
@@ -83,7 +83,7 @@ function coldWrite(
   const check = (step: number, position: (fd: number) => number): void => {
     // The tables are restored after each step, but the data blocks can still contain earlier writes.
     const word = step + 1
-    const program = new Program(h)
+    const program = new Program(h, PROGRAM_PAGES, emptyMemory(PROGRAM_PAGES))
     new Uint32Array(program.bytes.buffer, BUFFER, length / WORD).fill(word)
     program.list([BUFFER, length])
     const waits = displaceEnds(program, first, last)

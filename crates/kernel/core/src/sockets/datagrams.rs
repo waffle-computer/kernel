@@ -281,7 +281,10 @@ pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32)
         {
             return Err(told(locked, row, error).into());
         }
-        let pipe = row.incoming().get().ok_or(Refusal::NotHere)?;
+        let pipe = row
+            .incoming()
+            .get()
+            .unwrap_or_else(|| ground::broken(ground::Place::SocketWithoutPipe, socket.index()));
         let queue = pipe.row();
         let last = me.area().position();
         let tail = queue.tail().get();

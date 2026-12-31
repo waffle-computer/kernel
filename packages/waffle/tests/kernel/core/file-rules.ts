@@ -8,18 +8,19 @@ import { InodeField, Head } from "../../../kernel/tables/store.ts"
 import { Flag } from "../../../kernel/tables/events.ts"
 import { ALL_CHANGES, Bit, Change } from "../../../kernel/tables/watches.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Errno, F, FILE_BASE, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
+import { Errno, F, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { HandleField } from "../core.ts"
 import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
+import { PLACES } from "../../../tooling/kernel-numbers.ts"
 import { clock, stopClock, WORKER } from "../world.ts"
+import { opened, stopped } from "./broken.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
-import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { ColdFile } from "./cold-file.ts"
-import { type Cases, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
+import { type Cases, type Findings, hearOf, isInRust, runCases, setFileWord } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
@@ -87,6 +88,11 @@ function longFile(): { h: Hand; reader: Program; child: Program; fd: number } {
   child.by = childOf(h, h.task, WORKER)
   return { h, reader, child, fd }
 }
+/** What `child` hears while the other program is in the middle of a call. */
+function sizeOf({ world }: Hand, { by }: Program, fd: number): number {
+  const seen = world.by.fstat(by!, fd)
+  return typeof seen === "number" ? seen : seen.size
+}
 /** The three times of a file that a change of its bytes sets. */
 function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; contents: bigint } {
   const { words, at } = h.world
@@ -101,7 +107,6 @@ function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; co
 }
 /** A program watches everything in this directory, as an editor does. */
 function watchAll(h: Hand, path: string): void {
-  eventsOf(h.world)
   const watcher = new WatchProgram(h)
   watcher.observe(watcher.inotify(Flag.NONBLOCK)!, path, ALL_CHANGES | Bit.RECURSIVE)
 }
@@ -114,25 +119,6 @@ function staysInRust(f: Findings, { world }: Hand): void {
   if (!(core instanceof CheckedCore)) return
   for (const [name, { missed }] of Object.entries(core.tally.calls))
     f.equal(`${name}: goes on to TypeScript`, missed, 0)
-}
-
-/** What an open file needs and lacks. */
-const Lost = { HANDLE: "a handle", NODE: "a node", KIND: "a kind" } as const
-type Lost = (typeof Lost)[keyof typeof Lost]
-/** Takes it from the open file. Answers what gives it back. */
-function lose({ task, world: { files, kernel } }: Hand, fd: number, what: Lost): () => void {
-  const { w, at } = files
-  const file = kernel.file(task.slot, fd)
-  const node = at.handle + kernel.fileWord(file, F.Target) * HandleField.WORDS + HandleField.INODE
-  const places = {
-    [Lost.HANDLE]: [kernel.words, FILE_BASE + file * F.WORDS + F.Target],
-    [Lost.NODE]: [w, node],
-    [Lost.KIND]: [w, at.inode + w[node]! * InodeField.WORDS + InodeField.MODE],
-  } satisfies Record<Lost, readonly [Int32Array, number]>
-  const [words, place] = places[what]
-  const before = words[place]!
-  words[place] = 0
-  return () => void (words[place] = before)
 }
 
 function showsNamesToReaders(f: Findings, h: Hand): void {
@@ -728,7 +714,13 @@ const cases: Cases = {
       waits++
       store[Head.SYNC_DONE] = store[Head.SYNC_WANT]!
       store[Head.SYNC_ERRNO] = Errno.IO
-      h.world.kernel.wakeDiskWaiters()
+      const { kernel, tasks } = h.world
+      const other = tasks.find((task) => task.slot !== h.task.slot)!
+      const waiting = kernel.proc(h.task.slot, P.Wake)
+      const idle = kernel.proc(other.slot, P.Wake)
+      h.world.wakes.diskAnswered()
+      f.isTrue("the disk woke its waiter", kernel.proc(h.task.slot, P.Wake) !== waiting)
+      f.equal("the other process did not wait for the disk", kernel.proc(other.slot, P.Wake), idle)
     }
     const saves = (state: string, wantOnDisk: number, wantWaits: number): void => {
       for (const [what, fd, want, times] of [
@@ -786,6 +778,7 @@ const cases: Cases = {
     const h = new Hand(false)
     hearOf(h, Change.READ)
     showsNamesToReaders(f, h)
+    f.equal("what the page still wants to hear", h.world.store[Head.WATCHED], Change.READ)
   },
   "a directory that is gone has nothing in it, not even itself"(f) {
     const h = new Hand(false)
@@ -839,48 +832,23 @@ const cases: Cases = {
     }
     f.isWhole(h)
   },
-  "an image file without a handle fails before any bytes are copied"(f) {
-    for (const threaded of [false, true]) {
-      const h = new Hand(false)
-      const image = new Image([programOf(100, 0)])
-      image.giveTo(h.world)
-      image.install(h.world, "/open/tool", 0)
-      const fd = h.open("/open/tool")
-      if (threaded) secondThread(h)
-      const restore = lose(h, fd, Lost.HANDLE)
-      h.world.kernel.awaitLock = () => {
-        throw new Error("the call is made again")
-      }
-      f.equal("read", read(h, fd, 10), Errno.BADF)
-      f.equal("pread", readAt(h, fd, 0, 10), Errno.BADF)
-      f.equal("copies without a handle", image.shown, 0)
-      restore()
-      f.equal("read with the handle", read(h, fd, 10), 0)
-      f.equal("copies with a handle", image.shown, 1)
-      staysInRust(f, h)
-      f.isWhole(h)
+  "an image file without a handle copies no bytes, and says that it is broken"(f) {
+    const reads = {
+      read: (h: Hand, fd: number) => read(h, fd, 10),
+      pread: (h: Hand, fd: number) => readAt(h, fd, 0, 10),
     }
-  },
-  // As in tables that are wrong. A look without the lock may see this for a file that is just closing, and is made again.
-  "a read of an open file with nothing behind it fails, and isn't made again for ever"(f) {
-    for (const what of Object.values(Lost))
-      for (const isThreaded of [false, true]) {
+    for (const [what, call] of Object.entries(reads))
+      for (const threaded of [false, true]) {
         const h = new Hand(false)
-        const { kernel } = h.world
-        const fd = h.open("/open/a", { write: true })
-        f.equal("write", fill(h, fd, 100), 0)
-        if (isThreaded) secondThread(h)
-        const giveBack = lose(h, fd, what)
-        kernel.awaitLock = () => {
-          throw new Error("the call is made again")
-        }
-        const name = `without ${what}${isThreaded ? ", with threads" : ""}`
-        f.equal(`read ${name}`, read(h, fd, 10), Errno.BADF)
-        f.equal(`pread ${name}`, readAt(h, fd, 0, 10), Errno.BADF)
-        giveBack()
-        f.equal("a read of all of it", readAt(h, fd, 0, 100), 0)
-        staysInRust(f, h)
-        f.isWhole(h)
+        const image = new Image([programOf(100, 0)])
+        image.giveTo(h.world)
+        image.install(h.world, "/open/tool", 0)
+        const fd = h.open("/open/tool")
+        if (threaded) secondThread(h)
+        const { words, target, file } = opened(h, fd)
+        words[target] = 0
+        stopped(f, h, PLACES.FileWithoutHandle, file, () => call(h, fd))
+        f.equal(`${what}: copies without a handle`, image.shown, 0)
       }
   },
   "nothing is left of the open directory whose rows the next one gets"(f) {
@@ -894,7 +862,8 @@ const cases: Cases = {
     const fd = h.open("/open", { flags: Open.DIRECTORY })
     f.equal("a list of it", list(h, fd), 0)
     const file = kernel.file(h.task.slot, fd)
-    kernel.markFile(file)
+    // A handler that runs in the middle of a call leaves this.
+    setFileWord(h, file, F.Mark, 1)
     const old = rowsOf(file)
     f.isTrue("it has a place and a mark", old.place !== 0 && old.mark !== 0)
     h.world.five.close(fd)
@@ -973,9 +942,8 @@ const cases: Cases = {
       reader.onPark = () => {
         pages[parks++]!.answer()
         if (parks < waits.length) return
-        const { by, calls } = h.world
-        const errno = calls.letGo(child.by!, by.truncate(child.by!, fd, left))
-        f.equal("the child cuts the file", errno, 0)
+        f.equal("the child cuts the file", h.world.by.truncate(child.by!, fd, left), 0)
+        f.equal("its size then", sizeOf(h, child, fd), left)
       }
       reader.list([BUFFER, 3 * STEP])
       f.equal("read", reader.read(fd), 0)
@@ -995,9 +963,8 @@ const cases: Cases = {
     const page = new ColdFile(h, "/open/long", 2)
     reader.onPark = () => {
       page.answer()
-      const { by, calls } = h.world
-      const cut = calls.letGo(child.by!, by.truncate(child.by!, fd, STEP))
-      f.equal("the child cuts the file", cut, 0)
+      f.equal("the child cuts the file", h.world.by.truncate(child.by!, fd, STEP), 0)
+      f.equal("its size then", sizeOf(h, child, fd), STEP)
       f.equal("and moves the position", child.seekTo(fd, THEIRS), 0)
     }
     reader.list([BUFFER, 3 * STEP])
@@ -1011,7 +978,6 @@ const cases: Cases = {
   "whoever watches files hears of every call that changes one"(f) {
     const h = new Hand(false)
     const { five } = h.world
-    eventsOf(h.world)
     const watcher = new WatchProgram(h)
     const news = watcher.inotify(Flag.NONBLOCK)!
     /** All that was told since the last look. */

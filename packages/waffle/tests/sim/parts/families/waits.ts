@@ -3,7 +3,6 @@ import { CONTINUED, stoppedBy } from "../../../../kernel/abi/child-status.ts"
 import { Errno, ProcState, Signal, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
 import { WaitEvent, WaitFor } from "../../../../kernel/tables/process.ts"
 import { Sleeps } from "./sleeps.ts"
-import { FamilyKnown } from "./known.ts"
 import type { Note, Rules } from "../../threads.ts"
 import {
   CHILD,
@@ -40,7 +39,6 @@ interface Try {
   readonly ask: Note
   readonly eligible: readonly Child[]
   readonly ready: readonly Child[]
-  readonly zombie: boolean
 }
 
 /** An end and a wait take the same lock. Compare them in the order in which they give it back, even if
@@ -58,7 +56,6 @@ export class Waits {
   constructor(
     private readonly rules: Rules,
     private readonly plan: Family,
-    private readonly rust: boolean,
     pidOf: (actor: number) => number,
   ) {
     this.group = pidOf(CHILD)
@@ -133,27 +130,15 @@ export class Waits {
     const ready = eligible.filter((child) =>
       ends ? child.ended : child.actor === CHILD && event === this.news,
     )
-    const zombie = matches.length === 1 && !eligible.length
-    if (zombie) this.rules.sometimes(Order.ZOMBIE)
-    return { ask, ready, eligible, zombie }
+    if (matches.length === 1 && !eligible.length) this.rules.sometimes(Order.ZOMBIE)
+    return { ask, ready, eligible }
   }
   private answer({ actor, a: answer, b: pid, d: status, step }: Note): void {
     const { rules } = this
-    const { ask, ready, eligible, zombie } = this.tries.get(actor)!
+    const { ask, ready, eligible } = this.tries.get(actor)!
     this.asking.delete(actor)
     this.tries.delete(actor)
     const detail = `actor ${actor} got ${answer}, pid ${pid}, status ${status} at step ${step}`
-    if (
-      !this.rust &&
-      zombie &&
-      ask.d === -WaitEvent.Stopped &&
-      answer === 0 &&
-      pid === 0 &&
-      status === 0
-    ) {
-      rules.sometimes(FamilyKnown.ZOMBIE)
-      return
-    }
     if (!eligible.length) {
       rules.always(
         Rule.WAIT,

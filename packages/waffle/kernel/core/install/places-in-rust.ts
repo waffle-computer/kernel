@@ -22,13 +22,11 @@ export class PlacesInRust {
   patient(work: () => number): Promise<number> {
     return this.files.patient(work)
   }
-  /** Rust always acts for the page here. */
-  actFor(): void {}
   makeDirs(path: string): number {
     return this.lists.now({ kind: Making.DIRECTORY, path })
   }
   /** `path` begins at the root. */
-  stat(_from: number, path: string, isFollowed: boolean, into: Stat): number {
+  stat(path: string, isFollowed: boolean, into: Stat): number {
     const facts = this.own.look(path, { isFollowed })
     // Computed files have no store row. Rust can still stat them, and none belongs to the image.
     if (facts === -Errno.XDEV) {
@@ -55,7 +53,7 @@ export class PlacesInRust {
     return this.lists.now({ kind: Making.LATER, path, mode, source, size, isOfImage: true })
   }
   /** Of what the last look has found there. */
-  unlink(_from: number, path: string): number {
+  unlink(path: string): number {
     return this.own.unlinkSeen(path, this.seen!.stat!)
   }
 }

@@ -3,6 +3,7 @@ import {
   FD_FILE,
   Futex,
   G,
+  Left,
   M,
   MAX_FDS,
   MAX_MEMORIES,
@@ -69,6 +70,18 @@ function auditMemory(words: Int32Array, users: Int32Array, wrong: string[]): voi
   }
 }
 
+/** A Worker that is lost can leave such a process, until it is buried. */
+export const NOBODY_GOES_ON = "no thread is left, and nobody goes on with its end"
+/** Nobody lets the threads of a process go that are held by one that is gone. */
+function isHeldByItself(words: Int32Array, home: number): boolean {
+  const row = processRow(home)
+  const holder = words[row + P.Still]! - 1
+  if (holder === NONE) return true
+  if (holder === home) return words[row + P.FirstLeft] === 0
+  const thread = processRow(holder)
+  return words[thread + P.State] !== ProcState.Free && words[thread + P.Home] === home
+}
+
 export function auditThreads({ words, at }: KernelTables, wrong: string[]): void {
   const threads = new Int32Array(at.processes)
   const waiters = new Int32Array(at.processes)
@@ -85,6 +98,9 @@ export function auditThreads({ words, at }: KernelTables, wrong: string[]): void
   const next = (slot: number) => words[processRow(slot) + P.NextThread]! - 1
   for (let slot = 0; slot < at.processes; slot++) {
     const row = processRow(slot)
+    // Only whoever has the lock may see this, in the middle of its own call. A row that is over or free must not say it either.
+    if (words[row + P.FirstLeft] === Left.AllThreads)
+      wrong.push(`process ${slot}: ${NOBODY_GOES_ON}`)
     if (words[row + P.State] === ProcState.Free) {
       if (threads[slot]) wrong.push(`process ${slot} is gone and has ${threads[slot]} threads`)
       continue
@@ -97,6 +113,8 @@ export function auditThreads({ words, at }: KernelTables, wrong: string[]): void
       wrong.push(
         `process ${slot}: ${words[row + P.Threads]} threads noted, ${listed} listed, ${threads[slot]} there`,
       )
+    if (!isHeldByItself(words, slot))
+      wrong.push(`process ${slot}: a thread that has left still holds the others`)
     if (words[row + P.Waiters] !== waiters[slot])
       wrong.push(`process ${slot}: ${words[row + P.Waiters]} waiters noted, ${waiters[slot]} there`)
   }

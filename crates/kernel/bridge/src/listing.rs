@@ -15,7 +15,7 @@ mod kernel {
         pub safe fn list(caller: u32, fd: i32, cookie: i64, room: u32) -> LongAnswer;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
+/// For directories and links in a folder of the computer.
 mod slow {
     // SAFETY: the program was made for these types. The host looks at every address.
     #[link(wasm_import_module = "slow")]
@@ -50,7 +50,7 @@ pub extern "C" fn fd_readdir(fd: i32, to: u32, room: u32, cookie: i64, out: u32)
 fn list(fd: i32, to: u32, room: u32, mut cookie: i64, out: u32) -> Here<u32> {
     turns(0);
     let (Some(mut left), Some(out)) = (Span::of(to, room), Span::of(out, COUNT_BYTES)) else {
-        return bad_address();
+        return Some(bad_address());
     };
     let mut done = 0;
     let mut starts = Starts::at(fd);

@@ -87,7 +87,7 @@ const oneField = (name: string): readonly Field[] => [{ name, at: 0 }]
 const endOf = ({ first, words, count }: Table): number => first + words * count
 
 const { KNOWN_BASE, KNOWN_WORDS, Knows, PROGRAM_WORDS } = KernelRows
-/** As `late/commands.ts` has them. */
+/** As `kernel/tables/commands.ts` has them. */
 export const Command = {
   SEQ: 0,
   STARTED: 2,

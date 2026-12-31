@@ -45,7 +45,6 @@ class InMemory {
     pages = PAGES,
   ) {
     const { h, disk } = this.volume
-    h.world.files.loader = disk.loader
     parking.park = () => disk.serveLoads()
     mkdir(h, "/memory")
     h.world.root.make({ kind: Making.MOUNT, path: "/memory", mode: 0o755, pages: MOST })

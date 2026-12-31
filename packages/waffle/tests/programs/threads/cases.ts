@@ -10,9 +10,6 @@ const cases: readonly Case[] = [
       "the limit: EAGAIN, some run: 1, with a higher one 3 more, then EAGAIN",
       "above the highest: EPERM, the wrong way round: EINVAL",
     ),
-    fails: {
-      typescript: "RLIMIT_NPROC is kept and has no effect, and anybody may raise its highest value",
-    },
   },
   {
     name: "32 threads run beside the first, and one that ends makes room",

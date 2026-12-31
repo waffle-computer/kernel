@@ -67,9 +67,6 @@ export const RINGS: RingSizes = {
   line: 4096,
 }
 
-export const ringBytes = ({ raw, read, out, lines }: RingSizes): number =>
-  lines * Int32Array.BYTES_PER_ELEMENT + raw + read + out
-
 /**
  * Words of a terminal's row after those of its rules. Each says its value: Bun compiles one file at a time, and a member
  * without one that follows a value from another file would be undefined.

@@ -16,7 +16,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { diskSide } from "../disk-side.ts"
-import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import { G } from "../../../kernel/tables/layout.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { isDirty } from "../../../kernel/tables/disk.ts"
 import { Head, MEMORY_PAGES } from "../../../kernel/tables/store.ts"
@@ -93,14 +93,13 @@ export class NearDisk {
   ) {
     this.words = new Int32Array(memory)
     this.w = this.words.subarray(at.base)
-    const owner = DISK_OWNER + 1
     if (isInMemory) formatInMemory(memory, at, memoryPages)
     this.side = diskSide(memory, at)
     const { make, wakes } = this.side
     this.disk = wakes(
       isInMemory
-        ? openInMemory(memory, at, owner, file, memoryPages, make)
-        : openVolume(memory, at, owner, file, memoryPages, undefined, make),
+        ? openInMemory(memory, at, file, memoryPages, make)
+        : openVolume(memory, at, file, memoryPages, undefined, make),
     )
     this.left = this.draw()
     this.turn()
