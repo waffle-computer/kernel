@@ -6,6 +6,7 @@ import { Open, Signal, SignalMode, Whence } from "../../../kernel/abi/wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { TimedCore } from "./checked.ts"
@@ -133,6 +134,8 @@ async function movesOn(f: Findings, move: Move, how: Moving, size: number): Prom
 /** What ends a program that waits for a disk which never answers. */
 const ENDS = { "SIGKILL ends it": Signal.KILL, "SIGTERM without a handler ends it": Signal.TERM }
 const THIRD = 3
+/** A save or two that were asked for before the disk was full, and the one that says so. */
+const FEW_WAITS = 3
 /**
  * A long write whose disk says nothing from the first wait on. A signal with a handler comes at each wait, and `act` runs at the third.
  * The process isn't number 1, which a signal can't end.
@@ -179,6 +182,38 @@ function losesTheDisk(f: Findings): void {
   f.equal("waits", waits(), THIRD)
   f.equal("handlers that ran", ran(), 1)
   f.equal("a file that it keeps", cold.h.world.kernel.proc(writer.slot, P.Uses), 0)
+}
+
+/**
+ * The disk is full from the third wait on and stays so. No handler can end that wait, so it has to end by itself: each one is for a single
+ * save, and one that fails ends the call. `isBusy`: somebody else changes something all the time, so each time it is worth another look.
+ */
+function endsOnAFullDisk(f: Findings, isBusy: boolean): void {
+  const cold = new Cold(f, { pages: FEW_PAGES })
+  const { h, file, words } = cold
+  const fd = cold.try(() => make(cold, LONG))
+  const program = new Program(h, Math.ceil((BUFFER + BYTES) / WASM_PAGE))
+  program.list([BUFFER, BYTES])
+  const ran = handles(cold, program, () => {})
+  let waits = 0
+  program.onPark = () => {
+    if (++waits > MOST_PARKS) throw new Error("it asks for ever")
+    if (waits === THIRD) {
+      file.isDiskFull = true
+      h.world.signals.kill(h.task.pid, Signal.INT)
+    }
+    if (isBusy) words[Head.CHANGES]!++
+    cold.serve()
+  }
+  const errno = program.write(fd)
+  const { moved = 0 } = program
+  f.isTrue(`errno ${errno} and ${moved} bytes`, errno === 0 && moved > 0 && moved < BYTES)
+  f.isTrue(`it waited ${waits - THIRD} times on the full disk`, waits - THIRD <= FEW_WAITS)
+  f.equal("handlers that ran", ran(), 1)
+  f.equal("the size", h.look(LONG).size, moved)
+  f.equal("the next write", program.write(fd), Errno.NOSPC)
+  f.equal("a file that it keeps", h.world.kernel.proc(h.task.slot, P.Uses), 0)
+  f.isWhole(h)
 }
 
 /** What each cut leaves of the file. */
@@ -256,33 +291,32 @@ function cutsOn(f: Findings, name: keyof typeof cuts, isThreaded: boolean): void
   }
 }
 
-const moving = ([false, true] as const).flatMap((isPromised) =>
+/** The cases of one call, with another file that is short and with one that is long. */
+function movingCases(name: string, move: Move, isThreaded: boolean, isPromised: boolean): Cases {
+  const who = isThreaded ? "one of two threads" : "a program"
+  const where = isPromised ? " whose stack is put aside" : ""
+  const how = { isRead: name.includes("read"), isThreaded, isPromised }
+  const all = OTHER_BYTES.map((size) => [
+    `a long ${name} of ${who}${where} stays in its file, and the other has ${size} bytes`,
+    (f: Findings) => movesOn(f, move, how, size),
+  ])
+  return Object.fromEntries(all)
+}
+const moving = [false, true].flatMap((isPromised) =>
   Object.entries<Move>(isPromised ? promisedMoves : moves).flatMap(([name, move]) =>
-    ([false, true] as const).flatMap((isThreaded) =>
-      OTHER_BYTES.map((size) => {
-        const who = isThreaded ? "one of two threads" : "a program"
-        const where = isPromised ? " whose stack is put aside" : ""
-        const how = { isRead: name.includes("read"), isThreaded, isPromised }
-        return [
-          `a long ${name} of ${who}${where} stays in its file, and the other has ${size} bytes`,
-          (f: Findings) => movesOn(f, move, how, size),
-        ] as const
-      }),
-    ),
+    [false, true].map((isThreaded) => movingCases(name, move, isThreaded, isPromised)),
   ),
 )
 const cutting = (Object.keys(cuts) as (keyof typeof cuts)[]).flatMap((name) =>
-  ([false, true] as const).map(
-    (isThreaded) =>
-      [
-        `a long ${name} of ${isThreaded ? "one of two threads" : "a program"} stays in its file`,
-        (f: Findings) => cutsOn(f, name, isThreaded),
-      ] as const,
-  ),
+  [false, true].map((isThreaded) => {
+    const who = isThreaded ? "one of two threads" : "a program"
+    return {
+      [`a long ${name} of ${who} stays in its file`]: (f: Findings) => cutsOn(f, name, isThreaded),
+    }
+  }),
 )
 const cases: Cases = {
-  ...Object.fromEntries(moving),
-  ...Object.fromEntries(cutting),
+  ...Object.assign({}, ...moving, ...cutting),
   ...Object.fromEntries(
     Object.entries(ENDS).map(([what, signal]) => [
       `a long write waits for a disk that never answers, and ${what}`,
@@ -290,6 +324,10 @@ const cases: Cases = {
     ]),
   ),
   "a long write waits for a disk that is lost, and its handler runs": losesTheDisk,
+  "a long write on a disk that gets full ends by itself, and its handler runs": (f) =>
+    endsOnAFullDisk(f, false),
+  "a long write on a disk that gets full ends by itself while others change files": (f) =>
+    endsOnAFullDisk(f, true),
 }
 
 const chosen = coreNamed(process.env.LAB_CORE)

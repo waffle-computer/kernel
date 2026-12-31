@@ -34,12 +34,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Flag } from "../../../kernel/tables/events.ts"
 import { WatchProgram } from "./watching-program.ts"
 import { Bit, Change } from "../../../kernel/tables/watches.ts"
-import {
-  Errno,
-  P,
-  Signal,
-  THREAD_OVER,
-} from "../../../kernel/tables/layout.ts"
+import { Errno, P, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { failForGood, HandleField, leftInMemory } from "../core.ts"
 import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
