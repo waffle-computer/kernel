@@ -237,13 +237,13 @@ inRust("what a program appends to the shorter file stays", async () => {
   second.free()
 })
 
-inRust("a page that has no bytes of mapped files doesn't say that one is longer", () => {
+inRust("a page that has no bytes of mapped files doesn't say that one is shorter", () => {
   const { file, second } = inTwoParts()
   const p = new PageSide(file)
   const { page } = p
   const size = sizeOf(file)
   page.parts = undefined
-  expect(() => page.truncate(p.slot, p.fd, 2 * LONG, AS_ITSELF)).toThrow("needs a mapped file")
+  expect(() => page.truncate(p.slot, p.fd, 6, AS_ITSELF)).toThrow("needs a mapped file")
   expect(sizeOf(file)).toBe(size)
   second.free()
 })

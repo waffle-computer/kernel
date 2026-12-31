@@ -20,7 +20,7 @@ export function partNeeded(area: DataView): number {
 }
 /**
  * The same where nobody can reach the bytes of a mapped file. A call that waits for the disk goes on. Any other one must not: a file
- * would stay as long as it was, and its program would hear that it is longer.
+ * would stay as long as it was, and its program would hear that it has the new length.
  */
 export function noPartNeeded(stage: Uint8Array): number {
   const area = new DataView(stage.buffer, stage.byteOffset - AREA.STAGE, AREA.BYTES)
