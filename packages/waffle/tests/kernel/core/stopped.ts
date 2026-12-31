@@ -2667,6 +2667,7 @@ const ONLY_IN_RUST = new Set([
   "open a program of several steps to change it",
   "read a program where it is",
   "read a program that somebody has changed",
+  "give back the position of a write that has ended early",
 ])
 
 /** What the kernel does after a Worker that is lost, and has no name for outside of it. */
