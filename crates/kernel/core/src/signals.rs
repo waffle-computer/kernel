@@ -1,5 +1,6 @@
 //! What a signal does to a process, as far as the end of another one can send it: SIGCHLD to a parent, and SIGHUP and SIGCONT
 //! to stopped groups that nobody looks after any more. Everything here runs with the lock held.
+use crate::calls::Caller;
 use crate::ends::{dismiss, finish_when_left};
 use crate::groups::{Group, is_orphaned};
 use crate::signal_files;
@@ -61,7 +62,75 @@ pub fn rows_in_use(_: Quiet) -> impl Iterator<Item = Slot> {
     Slot::first(global::proc_high().get())
 }
 
-/// A fatal signal only marks the process. Its own Worker ends it at the next check.
+/// A signal for each process of a group, or for all. As on Linux, a child that one of them is making right now gets it as well: it
+/// comes after the fork then.
+pub fn send_to_each(me: Locked, home: Slot, signal: Signal) {
+    let row = home.row();
+    send(me, home, signal);
+    if is_over(row) {
+        return;
+    }
+    let waits = row.shared().get().has(signal);
+    let does_nothing = row.ignored().get().has(signal) || is_discarded(row, signal);
+    for thread in threads_of(me.quiet(), home) {
+        let thread = thread.row();
+        let before = thread.meanwhile().get().without(replaced_by(signal));
+        let acts_later = !thread.critical().is(0) || STOPS.has(signal);
+        let is_for_child = waits || acts_later && !does_nothing;
+        let more = if is_for_child {
+            SignalSet::of(signal)
+        } else {
+            SignalSet::NONE
+        };
+        change(me, thread.meanwhile(), before.and(more));
+    }
+}
+/// The first part begins that no signal may cut short, so a child that is made in it gets what comes from now on. What has come
+/// just now came since the program last looked for signals, so that is for the child too: it waits for its handler, or has stopped
+/// the process.
+#[inline(always)]
+pub fn begin_meanwhile(me: Locked, caller: Caller) {
+    let waits = caller.process.shared().get();
+    let open = waits.without(caller.thread.blocked().get());
+    let word = caller.thread.meanwhile();
+    let counts = open.and(stop_of(caller.process));
+    change(me, word, word.get().within(counts));
+}
+/// What a child gets that this thread makes now.
+#[inline(always)]
+pub fn for_child(me: Caller) -> SignalSet {
+    let word = me.thread.meanwhile().get();
+    if me.thread.critical().is(0) {
+        return word.within(stop_of(me.process));
+    }
+    word
+}
+#[inline(always)]
+fn stop_of(process: &Process) -> SignalSet {
+    process
+        .stopped()
+        .get()
+        .map_or(SignalSet::NONE, SignalSet::of)
+}
+/// Whether a signal waits that ends the process as soon as this thread is through with what no signal may cut short. As on Linux
+/// it makes no child any more.
+#[inline(always)]
+pub fn will_end(me: Caller) -> bool {
+    let (thread, process) = (me.thread, me.process);
+    let waiting = thread.pending().get().and(process.shared().get());
+    let deadly = waiting
+        .without(thread.blocked().get())
+        .without(process.caught().get())
+        .without(process.ignored().get())
+        .without(DISCARDED)
+        .without(STOPS);
+    !deadly.is_empty() && !is_spared(thread.home().get())
+}
+#[inline(always)]
+fn is_discarded(process: &Process, signal: Signal) -> bool {
+    DISCARDED.has(signal) && !process.caught().get().has(signal)
+}
+/// A signal for this process alone. A fatal one only marks it. Its own Worker ends it at the next check.
 pub fn send(me: Locked, home: Slot, signal: Signal) {
     let row = home.row();
     if row.state().is(ProcessState::Zombie) {
@@ -71,9 +140,22 @@ pub fn send(me: Locked, home: Slot, signal: Signal) {
     if !row.after().is(Job::None) {
         return send_to_next(me, home, signal);
     }
+    if !row.shared().get().has(signal) {
+        forget_handled(me, home, signal);
+    }
     // As on Linux: the first thread takes it unless it blocks it, and then any other. If all do, it waits for one.
     let taker = threads_of(me.quiet(), home).find(|slot| !slot.row().blocked().get().has(signal));
     send_to(me, taker.unwrap_or(home), signal, row.shared());
+}
+/// The same signal went to the whole group once and was handled since. This one is not for a child.
+#[inline(always)]
+fn forget_handled(me: Locked, home: Slot, signal: Signal) {
+    for thread in threads_of(me.quiet(), home) {
+        let thread = thread.row();
+        if thread.critical().is(0) {
+            drop(me, thread.meanwhile(), SignalSet::of(signal));
+        }
+    }
 }
 /// The threads of the process are leaving for its next program, and take no more signals. As on Linux: what the mask of that
 /// program holds back waits for it, and all else does what it does without a handler.
@@ -93,20 +175,36 @@ fn replaces(me: Locked, home: Slot, signal: Signal) {
         take_back(me, home, signal);
     }
 }
+/// Those that don't wait any more once this one has come.
+#[inline(always)]
+fn replaced_by(signal: Signal) -> SignalSet {
+    if signal == Signal::CONT {
+        return STOPS;
+    }
+    if STOPS.has(signal) {
+        return SignalSet::of(Signal::CONT);
+    }
+    SignalSet::NONE
+}
 // Not inlined, because every signal comes by here and few of them are these.
 #[inline(never)]
 fn take_back(me: Locked, home: Slot, signal: Signal) {
-    if signal != Signal::CONT {
-        return forget(me, home, SignalSet::of(Signal::CONT));
+    forget(me, home, replaced_by(signal));
+    if signal == Signal::CONT {
+        resume(me, home);
     }
-    forget(me, home, STOPS);
-    resume(me, home);
 }
 /// These signals don't wait any more, neither for the process nor for one of its threads.
 pub fn forget(me: Locked, home: Slot, signals: SignalSet) {
     drop(me, home.row().shared(), signals);
     for slot in threads_of(me.quiet(), home) {
         drop(me, slot.row().pending(), signals);
+    }
+}
+#[inline(always)]
+fn change(me: Locked, signals: &Word<SignalSet>, next: SignalSet) {
+    if signals.get() != next {
+        me.set(signals, next);
     }
 }
 #[inline(always)]
@@ -129,8 +227,7 @@ fn send_to(me: Locked, slot: Slot, signal: Signal, keeps: &Word<SignalSet>) {
     let process = home.row();
     let caught = process.caught().get().has(signal);
     let blocked = row.blocked().get().has(signal) && signal != Signal::KILL;
-    let without_effect = !caught && DISCARDED.has(signal);
-    let dropped = without_effect || process.ignored().get().has(signal);
+    let dropped = is_discarded(process, signal) || process.ignored().get().has(signal);
     if dropped && !blocked {
         return;
     }

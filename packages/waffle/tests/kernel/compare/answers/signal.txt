@@ -98,6 +98,47 @@ end a part within another
   root: critical 2 → 1
   no Linux has checked this: `world.signals`
 
+fork in a part in which a signal came for the group
+  answers row 4
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, caught INT, umask 022, critical 1, thread 1, shared INT, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, caught INT, umask 022, critical 1, thread 1, shared INT, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.signals`
+
+fork in a part in which a signal came for the process alone
+  answers row 4
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, caught INT, umask 022, critical 1, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, caught INT, umask 022, critical 1, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.signals`
+
+fork in a part in which a signal came that ends the group
+  answers -6
+  no Linux has checked this: `world.signals`
+
+fork in a part in which the group was stopped
+  answers row 4
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, critical 1, thread 1, shared STOP, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, critical 1, thread 1, shared STOP, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.signals`
+
+begin a part once a signal has come for the group
+  answers true
+  root: critical none → 1
+  no Linux has checked this: `world.signals`
+
+a signal comes for the group in such a part
+  kill_group → 0
+  wakes root
+  root: shared none → INT, meanwhile none → INT
+  no Linux has checked this: `world.signals`
+
+end a part in which a signal came for the group
+  answers true
+  root: critical 1 → none, meanwhile INT → none
+  no Linux has checked this: `world.signals`
+
 no signal to handle
   answers none
   no Linux has checked this: `world.signals`

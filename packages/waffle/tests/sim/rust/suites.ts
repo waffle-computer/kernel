@@ -18,6 +18,8 @@ import { fifoSearchesOf } from "../parts/fifo/orders.ts"
 import { fifo } from "../parts/fifo/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
 import { fileLocks } from "../parts/file-locks/suite.ts"
+import { forkSignalSearchesOf } from "../parts/fork-signals/orders.ts"
+import { forkSignals } from "../parts/fork-signals/suite.ts"
 import { keptFileSearchesOf } from "../parts/kept-files/orders.ts"
 import { keptFiles } from "../parts/kept-files/suite.ts"
 import { maskSearchesOf } from "../parts/mask/orders.ts"
@@ -119,6 +121,8 @@ const epollInRust = inRust(epoll, RustFaults.EPOLL)
 const fifoInRust = inRust(fifo, RustFaults.FIFO.concat(stuckBurial))
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
+/** Only this core gives a child the signals of its group. */
+const forkSignalsInRust = inRust(forkSignals, RustFaults.FORK_SIGNALS)
 /** Only this core is told of sockets here, see `parts/socket/suite.ts`. */
 export const socketInRust = inRust(socket, RustFaults.SOCKET)
 export const terminalInRust = inRust(
@@ -139,6 +143,7 @@ export const partSuitesInRust: readonly AnySuite[] = [
   fifoInRust,
   fileLocksInRust,
   keptFilesInRust,
+  forkSignalsInRust,
   socketInRust,
   terminalInRust,
 ]
@@ -166,6 +171,7 @@ export const partSearchesInRust = named({
   ...fifoSearchesOf(fifoInRust),
   ...fileLockSearchesOf(fileLocksInRust),
   ...keptFileSearchesOf(keptFilesInRust),
+  ...forkSignalSearchesOf(forkSignalsInRust),
   ...socketSearchesOf(socketInRust),
   ...terminalSearchesOf(terminalInRust),
 })

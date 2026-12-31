@@ -141,6 +141,23 @@ export function answerAll({ world }: Hand, errno = 0): void {
   world.wakes.diskAnswered()
 }
 
+/** The same cases, each of which has to fail, for a core that has their faults. */
+export function turned(all: Cases): Cases {
+  return Object.fromEntries(
+    Object.entries(all).map(([name, run]) => [
+      name,
+      async (f: Findings) => {
+        const own = new Findings()
+        try {
+          await run(own)
+        } catch (error) {
+          own.isTrue(String(error), false)
+        }
+        f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
+      },
+    ]),
+  )
+}
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */
 export async function runCases(cases: Cases, isLeftOut: (name: string) => boolean): Promise<never> {
   const asked = process.argv.slice(2)

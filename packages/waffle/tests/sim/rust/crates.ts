@@ -29,6 +29,7 @@ export const Crate = {
   NAMES: join(CRATES, "core/src/names.rs"),
   NEEDS: join(CRATES, "core/src/needs.rs"),
   SIGNALS: join(CRATES, "core/src/signals.rs"),
+  PROCESSES: join(CRATES, "core/src/processes.rs"),
   PIPES: join(CRATES, "core/src/pipes.rs"),
   READS: join(CRATES, "core/src/reads.rs"),
   SAVES: join(CRATES, "core/src/saves.rs"),

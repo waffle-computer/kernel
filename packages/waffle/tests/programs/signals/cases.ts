@@ -57,6 +57,33 @@ const WHILE_CALLING = lines(
   "each call had to let a handler run: 1",
 )
 
+/** What `group-forks` sends to a whole group while one of it forks. Each comes at many moments, some of them inside a `fork`. */
+const missesSome = "of a signal that comes while a child is made, that child hears nothing there"
+const groupForks = [
+  { scene: "default", about: "SIGTERM ends every process of a group", onlyInRust: missesSome },
+  { scene: "kill", about: "SIGKILL ends every process of a group" },
+  { scene: "handler", about: "each process handles SIGTERM once", onlyInRust: missesSome },
+  { scene: "ignored", about: "nobody minds an ignored SIGTERM" },
+  { scene: "stop", about: "SIGSTOP stops every process of a group" },
+  {
+    scene: "continues",
+    about: "each process handles SIGCONT once after SIGSTOP",
+    onlyInRust: missesSome,
+  },
+  { scene: "alone", about: "a child doesn't hear of a SIGTERM for its parent alone" },
+  {
+    scene: "spawn",
+    about: "SIGTERM ends every process that posix_spawn starts",
+    onlyInRust: missesSome,
+  },
+].map(({ scene, about, onlyInRust }): Case => ({
+  name: `${about}, while one of them makes children`,
+  script: `group-forks ${scene}`,
+  out: lines("everybody got it once"),
+  limitMs: 120_000,
+  ...(onlyInRust && { onlyInRust }),
+}))
+
 /** What each signal from 1 to 31 does to a program, when it comes in one of four ways. */
 const ALL = Array.from({ length: 31 }, (_, at) => at + 1)
 const STOPS: readonly number[] = [19, 20, 21, 22]
@@ -129,7 +156,7 @@ const childFlags = [
     out: STILL_IGNORED,
   },
 ])
-const cases: readonly Case[] = fatal.concat(everySignal, childFlags, [
+const cases: readonly Case[] = fatal.concat(everySignal, childFlags, groupForks, [
   {
     name: "a parent that ignores SIGCHLD isn't sent one, though it blocks it too",
     script: "ignored-child",

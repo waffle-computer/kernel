@@ -40,7 +40,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, Findings, runCases } from "./findings.ts"
+import { type Cases, type Findings, runCases, turned } from "./findings.ts"
 import {
   closeAtExec,
   closesAtExec,
@@ -968,21 +968,3 @@ stopClock()
 await chooseCore(chosen, coreFile)
 const all = { ...cases, ...smallCases, ...fileCases, ...socketCases, ...waitCases }
 await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
-
-/** The same cases, each of which has to fail. */
-function turned(all: Cases): Cases {
-  return Object.fromEntries(
-    Object.entries(all).map(([name, run]) => [
-      name,
-      async (f: Findings) => {
-        const own = new Findings()
-        try {
-          await run(own)
-        } catch (error) {
-          own.isTrue(String(error), false)
-        }
-        f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
-      },
-    ]),
-  )
-}

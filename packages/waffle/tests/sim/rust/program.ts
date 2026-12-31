@@ -65,6 +65,7 @@ export interface ProgramExports {
   /** Where in memory it has written its answer: two numbers as in a reply, and then who has sent the signal. */
   take_signal_into(caller: number, signals: number, how: number): number
   kill(caller: number, pid: number, signal: number): number
+  kill_group(caller: number, group: number, signal: number): number
 }
 const UPPER_HALF = 32n
 /** The 64 bits that a program gives a watch as its number. */
@@ -352,5 +353,8 @@ export class ProgramInRust {
   }
   kill(pid: number, signal: number): number {
     return this.onceFree(() => this.calls.kill(this.caller, pid, signal))
+  }
+  killGroup(group: number, signal: number): number {
+    return this.onceFree(() => this.calls.kill_group(this.caller, group, signal))
   }
 }
