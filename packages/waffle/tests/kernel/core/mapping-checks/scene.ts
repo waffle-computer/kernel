@@ -21,9 +21,25 @@ import {
 } from "../../../../kernel/shared-memory/calls.ts"
 import { Fate } from "../../../../../../lab/combined/core/stops.ts"
 import { RustCore } from "../../core.ts"
-import { DISK_OWNER, Errno, Job, M, MEMORY_BASE, P, PROC_BASE } from "../../../../kernel/tables/layout.ts"
+import {
+  DISK_OWNER,
+  Errno,
+  Job,
+  M,
+  MEMORY_BASE,
+  P,
+  PROC_BASE,
+} from "../../../../kernel/tables/layout.ts"
 import { mountRow } from "../../../../kernel/tables/mounts.ts"
-import { FIRST_VOLUME, Head, InodeField, MountField, PAGE_WORDS, PageField, PageState } from "../../../../kernel/tables/store.ts"
+import {
+  FIRST_VOLUME,
+  Head,
+  InodeField,
+  MountField,
+  PAGE_WORDS,
+  PageField,
+  PageState,
+} from "../../../../kernel/tables/store.ts"
 import { type Task } from "../../../../kernel/worker/task/task.ts"
 import { forkProcess, setProcessWord } from "../../processes.ts"
 import { ProgramStarts } from "../../program-start.ts"

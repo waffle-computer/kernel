@@ -16,8 +16,29 @@ import {
   THREAD_OVER,
   HOME,
 } from "../../../kernel/tables/layout.ts"
-import { asleep, check, everyStop, group, isChecked, isLeftAsleep, said, scene } from "./mapping-group-fixture.ts"
-import { actor, BIG, Busy, copy, COPY, INITIAL, makeProcess, PART, startSibling, Turn, Side } from "./mapping-table.ts"
+import {
+  asleep,
+  check,
+  everyStop,
+  group,
+  isChecked,
+  isLeftAsleep,
+  said,
+  scene,
+} from "./mapping-group-fixture.ts"
+import {
+  actor,
+  BIG,
+  Busy,
+  copy,
+  COPY,
+  INITIAL,
+  makeProcess,
+  PART,
+  startSibling,
+  Turn,
+  Side,
+} from "./mapping-table.ts"
 import { OTHER } from "../workers.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 
