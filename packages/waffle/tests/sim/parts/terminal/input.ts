@@ -55,6 +55,10 @@ export class Input {
   get isReady(): boolean {
     return this.isWhole ? this.ends.length > 0 : this.held.length > 0
   }
+  /** There are fewer keys than that. A line is enough, however short it is. */
+  isShortOf(keys: number): boolean {
+    return !this.isWhole && this.held.length < keys
+  }
   get unseen(): number {
     return this.keys.length - this.looked
   }

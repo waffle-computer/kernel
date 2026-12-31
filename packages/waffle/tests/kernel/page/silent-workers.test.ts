@@ -513,7 +513,7 @@ test("a system with a volume that ends while somebody keeps the lock says that n
     eyes.see(Sight.Visible)
     expect(await stopped).toBe(false)
     expect(system.isCutShort).toBe(true)
-    expect(system.saveFailure).toContain("final kernel lock")
+    expect(system.saveFailure).toContain("Changes since the last completed save are lost.")
   } finally {
     parking.stop()
     end()

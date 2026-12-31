@@ -48,6 +48,7 @@ import "../../../page/page-life/cleared-end.ts"
 import "../../../page/page-life/disk.ts"
 import "../../../page/page-life/kept.ts"
 import "../../../page/page-life/stopped.ts"
+import "../../../page/page-life/stuck.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   adapters: adapterCases.concat(portCases, aheadCases),

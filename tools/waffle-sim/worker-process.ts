@@ -17,7 +17,7 @@ const STALL_MS = 60_000
  * Bun has only few places of 4 GiB, in which a Wasm memory needs no look at each address. Once they are taken, each new memory costs
  * a whole garbage collection, and a run can make hundreds of them.
  */
-const MANY_MEMORIES = { BUN_JSC_useWasmFastMemory: "0" } as const
+export const MANY_MEMORIES = { BUN_JSC_useWasmFastMemory: "0" } as const
 
 export interface WorkerResult {
   readonly runs: readonly RunSummary[]

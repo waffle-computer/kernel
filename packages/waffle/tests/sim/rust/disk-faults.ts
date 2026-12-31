@@ -295,7 +295,7 @@ export const diskFaultsInCalls: readonly DiskDefect[] = [
     foundIn: "file-says-what-its-contents-are",
     file: join(import.meta.dir, "volume-calls.ts"),
     find: "() => completed(into, found, this.rows)",
-    replace: "() => this.kernel.update(() => completed(into, found, this.rows))",
+    replace: "() => { this.kernel.take(); return completed(into, found, this.rows) }",
   },
   {
     name: "program-hears-of-no-names",

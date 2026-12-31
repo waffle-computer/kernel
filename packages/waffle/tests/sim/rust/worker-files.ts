@@ -1,9 +1,10 @@
 /** What a Worker does with files beside its changes, with the kernel's core in Rust. A process of its own makes the calls of a program. */
+import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { Access, Errno } from "../../../kernel/tables/layout.ts"
-import { HandleField as H, type Kernel, MAX_FILES } from "../../kernel/core.ts"
+import { Access, Errno, MAX_FILES } from "../../../kernel/tables/layout.ts"
+import { HandleField as H } from "../../../kernel/tables/store.ts"
 import { nextTurn } from "../../../kernel/tables/sleep.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT } from "../lock/tables.ts"
@@ -52,10 +53,10 @@ export class FilesInRust implements WorkerFiles {
   private readonly nameless = new Set<number>()
   private readonly descriptors = new Set<number>()
   constructor(
-    private readonly kernel: Kernel,
+    private readonly kernel: WorkerInRust,
     wasm: WasmContext,
   ) {
-    this.core = kernel.core!
+    this.core = kernel.changes
     this.removes = removesOf(offeredBy(this.core), wasm.memory)
     this.look = lookInRust(kernel, wasm)
   }

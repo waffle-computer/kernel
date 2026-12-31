@@ -1,7 +1,10 @@
 /** What a Worker and the page do for processes, beside the calls that a program makes by itself. Whichever core the kernel has. */
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import type { Kernel } from "../../kernel/core.ts"
+import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
+import type { PageOwner } from "../../../kernel/core/page-in-rust.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import { Kernel } from "../../kernel/core.ts"
 import { WaitHow, WaitEvent, type WaitFor } from "../../../kernel/tables/process.ts"
 import { WOULD_BLOCK } from "../../../kernel/tables/layout.ts"
 
@@ -26,12 +29,20 @@ export interface Host {
   releaseBlocks(first: number, bytes: number): void
   killGroup(group: number, signal: number): number
   /** Read the child's number and status in `out` only on success (0). Otherwise returns a negative errno or `WOULD_BLOCK`. */
-  wait: Kernel["wait"]
+  wait(
+    slot: number,
+    which: WaitFor,
+    id: number,
+    waits: boolean,
+    out: Int32Array,
+    keep?: boolean,
+    events?: number,
+  ): number
 }
 
 /** Each call goes straight to the module. One that it leaves to TypeScript ends the run, see `useRust`. */
 class InRust implements Host {
-  constructor(private readonly kernel: Kernel) {}
+  constructor(private readonly kernel: TableOwner) {}
   /** The page has it only from call to call. */
   private get core(): HostCalls {
     return this.kernel.core!
@@ -91,4 +102,5 @@ class InRust implements Host {
   }
 }
 /** The kernel's tables in TypeScript offer the same by themselves. */
-export const hostOf = (kernel: Kernel): Host => (kernel.core ? new InRust(kernel) : kernel)
+export const hostOf = (kernel: WorkerKernel | PageOwner): Host =>
+  kernel instanceof Kernel ? kernel : new InRust(kernel)

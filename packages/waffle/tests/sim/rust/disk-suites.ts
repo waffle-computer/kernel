@@ -1,12 +1,14 @@
 /** The disk suites with the kernel's core in Rust, for the programs and for what the disk Worker does in the tables. */
 import { join } from "node:path"
 import type { CaseName } from "../disk/cases.ts"
-import type { DiskDefect } from "../disk/mutants.ts"
+import { chosenFrom, type DiskWith, nameOfCode } from "../disk/defects.ts"
+import { type DiskDefect, tornMutants } from "../disk/mutants.ts"
 import type { DiskInput } from "../disk/scenario.ts"
 import { coreFile, kernelFile, tableFile } from "../disk/sources.ts"
 import {
   buildVariants,
   diskSuite,
+  diskSuiteWith,
   type DiskSuite,
   orderSuite,
   looseSuites,
@@ -14,7 +16,7 @@ import {
   promptSuite,
   tornSuites,
 } from "../disk/suite.ts"
-import type { Mutant, SuiteMutant, Suite } from "../engine.ts"
+import { type Mutant, prepareSubject, type SuiteMutant, type Suite } from "../engine.ts"
 import { coreOfPage, isInRust } from "./build.ts"
 import { RustCheck } from "./call-watch.ts"
 import { diskFaultsInCalls, pageFaults } from "./disk-faults.ts"
@@ -86,6 +88,16 @@ export const beyondInRust = looseSuites.map(inRust)
 export const tornInRust = [inRust(tornSuites[0]), inRust(tornSuites[1])] as const
 const volumes: readonly Suite[] = [diskInRust, promptInRust, orderInRust]
 export const diskSuitesInRust = volumes.concat(tornInRust, searchesInRust)
+
+/** The build with faults in the core has a number for the one that counts, so there can be only one of those. */
+export const diskInRustWith: DiskWith = (names) => {
+  const chosen = chosenFrom(diskInRust.mutants.concat(tornMutants), names)
+  const inCore = chosen.filter(isInRust)
+  if (inCore.length > 1) throw new Error(`Only one of these can be in the core: ${names}`)
+  const around = chosen.filter((fault) => !isInRust(fault))
+  const suite = inRust(diskSuiteWith(nameOfCode(names), ...around))
+  return prepareSubject({ ...suite, mutants: inCore }, inCore[0]?.name)
+}
 
 /** The faults around the core, each with the cases that show it. */
 export const defectsInRust = (

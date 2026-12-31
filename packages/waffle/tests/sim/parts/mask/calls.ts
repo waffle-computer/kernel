@@ -1,4 +1,5 @@
 /** What a program does with its signals, whichever core the kernel has. */
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { type Kernel, takeSignal } from "../../../kernel/core.ts"
 import type { MaskChange } from "../../../../kernel/tables/process.ts"
 import { P } from "../../../../kernel/tables/layout.ts"
@@ -89,7 +90,7 @@ class InTypeScript implements SignalCalls {
 class InRust implements SignalCalls {
   private readonly program: ProgramInRust
   constructor(
-    private readonly kernel: Kernel,
+    private readonly kernel: WorkerInRust,
     private readonly slot: number,
   ) {
     this.program = new ProgramInRust(kernel, slot)
@@ -111,7 +112,7 @@ class InRust implements SignalCalls {
   putOff(handle: () => void): void {
     // `claim` asks the module whether a handler is due.
     handle()
-    this.kernel.core!.critical(this.slot, true)
+    this.kernel.changes.critical(this.slot, true)
   }
   sleep(): void {
     this.program.untilCalled()

@@ -456,6 +456,12 @@ Set `workspaceOwnership.reloadGraceMs` to give a closing page time to release th
 (default 0). With `onBusy: "wait"`, the runtime waits for the lock without a deadline.
 Pass `workspaceOwnership.signal` to cancel startup.
 
+After a clear of the site's data a browser can leave the Worker of a closed or reloaded page holding the lock for good.
+The next startup then takes the lock over after about two seconds. It does so only when that page is gone and the
+Worker's file is too, so a Worker that may still be saving keeps its workspace. With `onBusy: "error"`, startup waits
+up to two seconds more in this case. If the browser is slow to answer, it can still fail with `WORKSPACE_BUSY`, and
+works when it is tried again.
+
 Even after the lock is free, the browser may still be closing the old file handle.
 The `storage-handoff` [startup stage](runtime-startup.md) reports this wait.
 The runtime retries for up to `workspaceOwnership.handoffTimeoutMs` (default 20 seconds).

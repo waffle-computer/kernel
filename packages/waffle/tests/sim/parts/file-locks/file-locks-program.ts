@@ -1,6 +1,6 @@
 /** Programs that lock files, and the page, which ends the process of the first one after its Worker has ended. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import { KernelRows, Locks, ModuleRows } from "../../../kernel/core.ts"
+import { Kernel, KernelRows, Locks, ModuleRows } from "../../../kernel/core.ts"
 import { LockKind } from "../../../../kernel/tables/file-locks.ts"
 import { P } from "../../../../kernel/tables/layout.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -70,10 +70,10 @@ function run(context: Context<FileLocksPlan>): void {
   note(N.GONE)
 }
 async function endFirst(context: Context<FileLocksPlan>): Promise<void> {
-  const { note, terminate, gone, isGone, beMainThread, wasm } = context
+  const { note, terminate, gone, isGone, beMainThread } = context
   beMainThread()
   const { kernel } = tablesForPage(context)
-  if (!wasm) new Locks(kernel)
+  if (kernel instanceof Kernel) new Locks(kernel)
   const proof = gone(VICTIM)
   await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
   if (!isGone(VICTIM)) terminate(VICTIM)
