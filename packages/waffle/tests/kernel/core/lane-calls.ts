@@ -243,8 +243,9 @@ function forgetName(h: Hand, path: string): () => void {
   const absent = at.inode + directory * InodeField.WORDS + InodeField.ABSENT
   const hash = child - DentryField.CHILD + DentryField.HASH
   const kept = w[hash]!
-  // Nobody finds the name by its text then.
+  // Nobody finds the name by its text then, or goes where the path has led before.
   w[hash] = ~kept
+  w[Head.MOVED]!++
   w[absent] = 1
   return () => {
     w[hash] = kept
