@@ -1,12 +1,12 @@
 /** When a reader is late for its keys, without a core. `rust/cleanup.sim.ts` has the runs with one. */
 import { expect, test } from "bun:test"
-import { Signal } from "../../../kernel/tables/layout.ts"
+import { P, Signal } from "../../../kernel/tables/layout.ts"
 import { IS_RETIRED } from "../../../kernel/tables/store.ts"
 import { PropertyLedger } from "../engine.ts"
 import { Seen } from "../lock/watch.ts"
 import { Happened } from "../threads.ts"
 import { Called } from "./calls.ts"
-import { wakeWordOf } from "./tables.ts"
+import { rowOf, wakeWordOf } from "./tables.ts"
 import { SOON } from "./terminal/idle.ts"
 import { News } from "./terminal/news.ts"
 import { actorFor, FIRST_PROGRAM, N, PAGE, Saw } from "./terminal/plan.ts"
@@ -17,6 +17,7 @@ const LATE = 2 * SOON
 const [OTHER, PROGRAM] = [actorFor(1), actorFor(0)] as const
 const BIT = 1 << slotOf(0)
 const OWN_WORD = wakeWordOf({ worker: PROGRAM - FIRST_PROGRAM })
+const ITS_PROCESS = rowOf(slotOf(0)) + P.Wake
 /** What happens to a reader that sleeps on its list from the beginning. */
 class Told {
   private readonly rules = new PropertyLedger()
@@ -177,11 +178,26 @@ test("a pause of the waker stays open when the wait ends in another way", () => 
     expect(goesOn().wakes(PAGE).note(PAGE, N.TYPES).hasComplained).toBe(false)
     expect(goesOn().note(PAGE, N.TYPES).hasComplained).toBe(true)
   }
-  // Nobody has to wake one that is gone.
-  const gone = paused().note(PROGRAM, N.KILLED).note(PAGE, Happened.RESUMED)
-  expect(gone.note(PAGE, N.TYPES).hasComplained).toBe(false)
   // Whoever has thrown the keys away itself has nothing to tell.
   expect(paused().dropped(PAGE).note(PAGE, N.TYPES).hasComplained).toBe(false)
+})
+
+test("whoever wakes a reader that is gone by then begins with that, or has left it out", () => {
+  const paused = (before: (one: Told) => Told) =>
+    before(told().tellsNext(PAGE)).note(PAGE, Happened.HELD, LATE).passes(LATE)
+  const calls = (one: Told): Told => one.note(PAGE, Called.CHANGED, ITS_PROCESS)
+  const nothing = (one: Told): Told => one
+  const ends = (before: (one: Told) => Told, after: (one: Told) => Told) =>
+    after(paused(before).note(PROGRAM, N.KILLED).note(PAGE, Happened.RESUMED)).note(PAGE, N.TYPES)
+  expect(ends(nothing, nothing).hasComplained).toBe(true)
+  expect(ends(nothing, calls).hasComplained).toBe(false)
+  expect(ends(calls, nothing).hasComplained).toBe(false)
+  // As long as it is there, that is not enough.
+  expect(calls(paused(nothing)).note(PAGE, Happened.RESUMED).note(PAGE, N.TYPES).isLate).toBe(true)
+  // That was for something else, before it was taken off the list.
+  const before = calls(told()).tellsNext(PAGE).note(PAGE, Happened.HELD, LATE).passes(LATE)
+  const gone = before.note(PROGRAM, N.KILLED).note(PAGE, Happened.RESUMED)
+  expect(gone.note(PAGE, N.TYPES).hasComplained).toBe(true)
 })
 
 test("only a pause in that call excuses whoever has to tell the reader", () => {

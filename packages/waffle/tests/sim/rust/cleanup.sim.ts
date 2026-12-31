@@ -19,6 +19,7 @@ import { News } from "../parts/terminal/news.ts"
 import { testDroppedLine } from "../parts/terminal/dropped-line-tests.ts"
 import { testLastNote } from "../parts/terminal/last-note-tests.ts"
 import { testLateWakes } from "../parts/terminal/late-wake-tests.ts"
+import { testOwedWakes } from "../parts/terminal/owed-tests.ts"
 import { TerminalProperty } from "../parts/terminal/properties.ts"
 import { actorFor, N as Terminal, PAGE, Saw as Read } from "../parts/terminal/plan.ts"
 import { HANG_MS } from "../seed-tests.ts"
@@ -269,4 +270,5 @@ test.each([Terminal.GOT, Terminal.READ_ENDS])(
 
 testDroppedLine(terminalInRust)
 testLateWakes(terminalInRust)
+testOwedWakes(terminalInRust)
 testLastNote(terminalInRust)

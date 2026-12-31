@@ -8,12 +8,13 @@
  * - whoever has to wake it, because the simulator holds that one up in the same call, and only if that call does wake it;
  * - the page, which has not buried one who had to wake it and has ended.
  */
+import { P } from "../../../../kernel/tables/layout.ts"
 import { IS_RETIRED } from "../../../../kernel/tables/store.ts"
 import { MICROSECONDS, Seen } from "../../lock/watch.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import { Called } from "../calls.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
-import { wakeWordOf } from "../tables.ts"
+import { rowOf, wakeWordOf } from "../tables.ts"
 import { idleAt, SOON } from "./idle.ts"
 import { actorFor, FIRST_PROGRAM, N, Saw } from "./plan.ts"
 import {
@@ -41,6 +42,8 @@ export class News {
   private readonly bit: number
   /** For this one it sleeps. */
   private readonly word: number
+  /** Whoever wakes it changes this one first, also when the page has ended it meanwhile. Only then does it look for its Worker. */
+  private readonly process: number
   /** It has given the lock back, and only what others tell it brings it back before its time is over. */
   private isWaiting = false
   /** It is through, or its process or its Worker has ended. It needs nothing any more. */
@@ -62,6 +65,8 @@ export class News {
   private isTelling = false
   /** It has changed the reader's word. What is left is to wake it. */
   private hasCalled = false
+  /** Those who are about to wake it: they have changed the word of its process, and are still in that call. */
+  private readonly waking = new Set<number>()
   /** Those who had to tell it and have ended, and may have told it nothing. The page wakes everybody when it buries them. */
   private readonly unburied = new Set<number>()
 
@@ -83,6 +88,7 @@ export class News {
     this.reader = actorFor(program)
     this.bit = 1 << slotOf(program)
     this.word = wakeWordOf({ worker: this.reader - FIRST_PROGRAM })
+    this.process = rowOf(slotOf(program)) + P.Wake
   }
   add(note: Note): void {
     const { actor, kind, a, b } = note
@@ -92,14 +98,18 @@ export class News {
     if (actor === this.reader) this.reads(note)
     if (kind === Saw.STOPPED && 1 << a === this.bit) this.isStopped = b !== 0
     if (kind === Seen.MARK && b === IS_RETIRED && actorFor(a - 1) === this.reader) this.leaves(note)
+    if (kind === Called.CHANGED && a === this.process) this.waking.add(actor)
     // When that is undone, it is on the list again.
     if (kind === Saw.WAITING && ((a ^ b) & this.bit) !== 0) {
+      // Whatever it was woken for before that, the wake for this comes later.
+      this.waking.delete(actor)
       this.isListed = (b & this.bit) !== 0
       this.tells(this.isListed ? NOBODY : actor)
       this.settles()
     }
     if (kind === N.BURIED) return this.buried(actorFor(a))
     this.settlesLook(note)
+    if (kind === Happened.DIED || endsCallWith(kind)) this.waking.delete(actor)
     if (actor === this.teller && this.isTelling) this.goesOn(note)
   }
   private settlesLook({ actor, kind, a }: Note): void {
@@ -111,6 +121,7 @@ export class News {
     if (!isExcused) this.judges(look)
   }
   private isOwnWake(kind: number, word: number): boolean {
+    if (kind === Called.CHANGED && word === this.process) return this.isGone
     return word === this.word && (kind === Called.CHANGED || kind === Saw.WOKEN)
   }
   private passes(now: number): void {
@@ -137,8 +148,8 @@ export class News {
   private leaves(at: Pick<Note, "step">): void {
     this.endsWait(at)
     this.isGone = true
-    // Whoever is still held up need not wake one that is gone.
-    this.unsettled.clear()
+    // These need not find its Worker any more. All others still have to begin with their wake, or they have left it out.
+    for (const actor of this.waking) this.unsettled.delete(actor)
   }
   /** The teller does something. */
   private goesOn({ kind, a }: Note): void {
