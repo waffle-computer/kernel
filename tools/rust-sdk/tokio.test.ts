@@ -15,10 +15,21 @@ const settings = [
   "multicast group",
 ]
 
-function output(datagrams: string, answer: string, workers: boolean) {
+interface Answers {
+  datagrams: string
+  setting: string
+  realTime: string
+}
+
+const LINUX: Answers = { datagrams: " ok", setting: "set", realTime: " ok" }
+const WAFFLE: Answers = { datagrams: ": ENOTSUP", setting: "ENOPROTOOPT", realTime: ": ENOSYS" }
+
+function output({ datagrams, setting, realTime }: Answers, workers: boolean) {
   const lines = ["tcp ok", "udp ok", "unix streams ok", `unix datagrams${datagrams}`].concat(
-    settings.map((name) => `${name}: ${answer}`),
-    ["options ok", "signals ok", "words from a child"],
+    settings.map((name) => `${name}: ${setting}`),
+    ["options ok", "signals ok"],
+    [`first real-time signal${realTime}`, `last real-time signal${realTime}`],
+    "words from a child",
     workers ? "worker threads ok" : [],
     "network ok",
   )
@@ -33,8 +44,8 @@ describe("tokio serves and connects over TCP, UDP and Unix sockets", () => {
         checkPorts({
           directory: "tokio",
           ports: ["errno@0.3.14", "mio@1.2.6", "socket2@0.6.7", "tokio@1.55.1"],
-          host: output(" ok", "set", true),
-          guest: output(": ENOTSUP", "ENOPROTOOPT", threads),
+          host: output(LINUX, true),
+          guest: output(WAFFLE, threads),
           threads,
         }),
       TEST_CAP_MS,

@@ -273,7 +273,7 @@ Emscripten.
 - `src/lib.rs` accepts all features on Waffle. It refuses `rt-multi-thread` on the target without threads, where a runtime could not start its workers.
 - `src/net/unix/ucred.rs` reads a peer's credentials with `SO_PEERCRED`, as on Linux.
 - `src/net/udp.rs` and `src/net/tcp/socket.rs` offer the IPv6 traffic class.
-- `src/signal/unix.rs` has room for the real-time signals, as on Linux.
+- `src/signal/unix.rs` has room for the real-time signals, as on Linux, so a program can listen for one.
 
 The [test command](../tools/rust-sdk/tokio/src/main.rs) is original. It uses
 both crates.

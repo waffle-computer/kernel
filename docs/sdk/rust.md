@@ -317,6 +317,9 @@ numbers for raw sockets, sequenced packets, ICMPv6 and out-of-band data, so
 is refused with `EPROTONOSUPPORT`. [The socket ABI](../host-abi.md#socket-options) lists every
 option the kernel has.
 
+`tokio::signal` receives [signals 1 to 31](../processes.md#signals-and-cooperative-interruption).
+It accepts a real-time signal too, but the kernel never delivers one, and `raise` fails with `ENOSYS`.
+
 ## Inspect dependencies and lint the guest
 
 Use the same target, package and feature selection as the build. For a
