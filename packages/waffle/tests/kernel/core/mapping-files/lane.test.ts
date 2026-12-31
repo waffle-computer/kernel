@@ -91,24 +91,33 @@ inRust("a part in use lets the other programs of the Worker go on", async () => 
   expect(await lanes.through(other.open(PATH, RIGHT_READ))).toBe(0)
   const own = other.out
   const pieces = other.list([BUFFER, 7])
-  expect(await lanes.through(other.call(WASI, "fd_pread", own, ...pieces, BigInt(PART), OUT))).toBe(0)
+  expect(await lanes.through(other.call(WASI, "fd_pread", own, ...pieces, BigInt(PART), OUT))).toBe(
+    0,
+  )
   expect(new TextDecoder().decode(other.bytes.slice(BUFFER, BUFFER + 7))).toBe(REST.slice(0, 7))
   free()
   expect(await lanes.through(read)).toBe(0)
   expect(program.out).toBe(5)
-  expect(Array.from(program.bytes.subarray(BUFFER, BUFFER + 6))).toEqual([HOME, HOME, HOME, HOME, HOME, 0])
+  expect(Array.from(program.bytes.subarray(BUFFER, BUFFER + 6))).toEqual([
+    HOME,
+    HOME,
+    HOME,
+    HOME,
+    HOME,
+    0,
+  ])
   file.free()
 })
 
 inRust("a handler runs behind the write that waits for a part, and not inside of it", async () => {
-  const { lanes, program, writeAt, take, free, waits, file } = scene()
+  const { lanes, program, other, writeAt, take, free, waits, file } = scene()
   let isUsed = true
   const ran: boolean[] = []
   program.handle(Signal.INT, () => void ran.push(isUsed))
   take()
   const write = writeAt(10, 4)
   expect(await waits(write)).toBe(true)
-  await lanes.through(program.kill(program.pid, Signal.INT))
+  await lanes.through(other.kill(program.pid, Signal.INT))
   expect(await waits(write)).toBe(true)
   expect(ran).toEqual([])
   isUsed = false

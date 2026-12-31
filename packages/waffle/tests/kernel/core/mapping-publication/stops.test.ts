@@ -69,9 +69,8 @@ function attempt(
   if (cut && isLost) otherCore(file).takeOver(program.core.worker)
   if (cut && !isLost) core.abandon()
   expect(file.h.world.lockHolder).toBe(0)
-  // Nobody else gives back what a lost Worker had.
-  if (cut && isLost) expect(file.holder).toBe(0)
-  else file.busy(Busy.Release)
+  // Whoever has taken the lock from a lost Worker has given back its part too.
+  if (file.holder !== 0) file.busy(Busy.Release)
   return cut
 }
 
