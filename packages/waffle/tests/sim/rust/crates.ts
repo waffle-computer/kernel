@@ -21,6 +21,7 @@ export const Crate = {
   FILES: join(CRATES, "core/src/files.rs"),
   FILLS: join(CRATES, "core/src/fills.rs"),
   HELD: join(CRATES, "core/src/held.rs"),
+  INODES: join(CRATES, "core/src/inodes.rs"),
   LENT: join(CRATES, "core/src/lent.rs"),
   LOADS: join(CRATES, "core/src/loads.rs"),
   LONG_WRITES: join(CRATES, "core/src/long_writes.rs"),
