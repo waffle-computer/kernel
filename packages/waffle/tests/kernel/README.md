@@ -162,11 +162,12 @@ The command says for each case what it has changed. Read that, or the diff: is e
 
 ## File orders and mounts
 
-Run these commands from `packages/waffle`. Choose an empty directory for the built modules.
+Run these commands from `packages/waffle`. Choose an empty directory for the built modules. The plain build (`rust`) comes from the package's own folder and not from there. `run.ts` and the commands that write answers bring it up to date, but a script that you start yourself takes what is there. So build that first too.
 
 ```sh
 export LAB_CORE_MODULES="$PWD/.build/order-core"
 bun scripts/build-kernel.ts "$LAB_CORE_MODULES"
+bun scripts/build-kernel-files.ts
 LAB_CORE=rust bun tests/kernel/core/making.ts
 LAB_CORE=rust bun tests/kernel/core/volumes.ts
 ```

@@ -12,6 +12,7 @@ import "../hosts/clocks.ts"
 import { coreFile } from "../core/files.ts"
 import { tellInRust } from "../hosts/written.ts"
 import { makeRunFolder } from "../runner/folder.ts"
+import { buildPackage, PackageScript } from "../runner/package-files.ts"
 import { MANY_MEMORIES } from "../runner/suite.ts"
 import {
   answersFile,
@@ -101,6 +102,7 @@ function report(news: readonly News[]): void {
 async function writeAll(args: readonly string[]): Promise<void> {
   const isMany = args[0] === SIDE_BY_SIDE
   const [count, words] = isMany ? [Number(args[1]), args.slice(2)] : [1, args]
+  await buildPackage(PackageScript.KERNEL)
   const tried = inOneWorld(await inShares(count, words))
   const before = { answers: await readAnswers(), digests: await readDigests() }
   const { files, world, shown, silent, gone } = renew(before, tried, words.length === 0)
