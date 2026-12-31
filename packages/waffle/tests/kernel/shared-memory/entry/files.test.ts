@@ -3,8 +3,11 @@ import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
 import { EINTR } from "../../../../kernel/abi/wire.ts"
+import { AREA } from "../../../../kernel/core/area.ts"
+import type { RustCore } from "../../../../kernel/core/core.ts"
 import { waitsOf } from "../../../../kernel/core/waits.ts"
 import type { FileParts, MappedImports } from "../../../../kernel/shared-memory/entry/contract.ts"
+import { Need } from "../../../../kernel/shared-memory/needs.ts"
 import { P, Signal } from "../../../../kernel/tables/layout.ts"
 import { makeTask } from "../../../../kernel/worker/task/task.ts"
 import { Core } from "../../core/builds.ts"
@@ -59,8 +62,17 @@ function handled(sleeps: number) {
 inRust(
   "without mapped files an ordinary disk need goes on, and any other call says what is missing",
   () => {
-    const { file_need, ...others } = importsOf(new Rig({ canMap: false }))
+    const rig = new Rig({ canMap: false })
+    const { file_need, ...others } = importsOf(rig)
+    const { stage } = rig.world.kernel.core as RustCore
+    const area = new DataView(stage.buffer, stage.byteOffset - AREA.STAGE, AREA.BYTES)
+    area.setInt32(AREA.NEED_FIRST, 0, true)
     expect(file_need(0)).toBe(0)
+    area.setInt32(AREA.NEED_COUNT, PART, true)
+    for (const need of [Need.Mapping, Need.Resize]) {
+      area.setInt32(AREA.NEED_FIRST, need, true)
+      expect(() => file_need(0)).toThrow("needs a mapped file")
+    }
     for (const name of ["file_take", "file_finish", "mapping_work", "mapping_futex"] as const)
       expect(() => others[name](0, PART)).toThrow("no part in mapped files")
   },

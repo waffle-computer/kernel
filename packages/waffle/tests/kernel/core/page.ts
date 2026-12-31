@@ -1207,13 +1207,14 @@ const memoryStops: Readonly<Record<string, Stop>> = {
       setProcessWord(kernel, page.slot, P.Uses, file + 1)
       kernel.words[FILE_BASE + file * F.WORDS + F.Refs]! += 1
     }),
-    call: ({ world: { kernel } }) => {
-      const core = kernel.core as RustCore
-      const { undo_open } = core.kernel as unknown as Undoing
-      const errno = undo_open(core.caller(slot), 0)
-      if (errno !== 0 || kernel.file(slot, 0) !== NONE)
+    call: onPage(({ core, slot }) => {
+      const errno = core.make(slot, (_, host, process) => {
+        const { undo_open } = host.kernel as unknown as Undoing
+        return undo_open(host.caller(process), 0)
+      })
+      if (errno !== 0 || core.kernel.file(slot, 0) !== NONE)
         throw new Error(`the descriptor stays: ${errno}`)
-    },
+    }),
   },
   "close the last memfd": {
     prepare: withMemfd,

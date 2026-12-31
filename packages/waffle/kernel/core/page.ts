@@ -30,6 +30,7 @@ import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
 import type { Contents } from "./host-calls.ts"
 import type { FileImports } from "../shared-memory/files/imports.ts"
+import { noPartNeeded } from "../shared-memory/needs.ts"
 import type { SteppedResize } from "../shared-memory/files/resize.ts"
 import { answerOf, replyOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
@@ -424,7 +425,8 @@ export class PageCore {
       return this.parts
     }
     return {
-      file_need: ((caller: number) => this.parts?.need(caller) ?? 0) as WebAssembly.ImportValue,
+      file_need: ((caller: number) =>
+        this.parts?.need(caller) ?? noPartNeeded(core.stage)) as WebAssembly.ImportValue,
       file_take: ((caller: number, part: number) =>
         parts().take(caller, part)) as WebAssembly.ImportValue,
       file_wait: ((caller: number, part: number) => {
@@ -835,8 +837,10 @@ export class PageCore {
   }
   /** Directly after a call that may have asked for it. */
   private resizeOf(slot: number, fd: number): SteppedResize | undefined {
-    const caller = this.instance!.core.caller(this.processOf(slot))
-    return this.parts?.parts.resizeOf(caller, fd)
+    const { core } = this.instance!
+    if (this.parts) return this.parts.parts.resizeOf(core.caller(this.processOf(slot)), fd)
+    noPartNeeded(core.stage)
+    return undefined
   }
   /** Makes all steps of it. 0 after the last one, and otherwise as `make`. */
   private makeSteps(resize: SteppedResize, slot: number, beside: Beside): number | undefined {

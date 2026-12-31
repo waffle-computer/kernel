@@ -237,6 +237,17 @@ inRust("what a program appends to the shorter file stays", async () => {
   second.free()
 })
 
+inRust("a page that has no bytes of mapped files doesn't say that one is longer", () => {
+  const { file, second } = inTwoParts()
+  const p = new PageSide(file)
+  const { page } = p
+  const size = sizeOf(file)
+  page.parts = undefined
+  expect(() => page.truncate(p.slot, p.fd, 2 * LONG, AS_ITSELF)).toThrow("needs a mapped file")
+  expect(sizeOf(file)).toBe(size)
+  second.free()
+})
+
 const ends: Record<string, (p: PageSide) => void> = {
   "its step is over": ({ page }) => page.over(),
   "the same step wants another length": ({ page, slot, fd }) => {

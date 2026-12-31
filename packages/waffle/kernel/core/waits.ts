@@ -13,6 +13,7 @@ import type { WorkerCalls } from "../worker/task/binding.ts"
 import { alarmOf } from "../tables/alarms.ts"
 import type { Task } from "../worker/task/task.ts"
 import type { FileParts, MappedImports } from "../shared-memory/entry/contract.ts"
+import { noPartNeeded } from "../shared-memory/needs.ts"
 import { handles } from "../abi/handling.ts"
 
 /** Synchronous reentry into the bridge, from the promise that owns this transfer. */
@@ -103,8 +104,6 @@ const unmapped = (() => {
 }) as WebAssembly.ImportValue
 const NO_WORK = { mapping_work: unmapped, mapping_futex: unmapped } as const
 const NO_FILES = {
-  // Every call that waits for the disk asks this first, and there is no part that it could be for.
-  file_need: (() => 0) as WebAssembly.ImportValue,
   file_take: unmapped,
   file_wait: unmapped,
   file_finish: unmapped,
@@ -144,7 +143,7 @@ const fileCalls = (
   seat: Seat<Task>,
   placement: Placement<Task>,
   files: FileParts,
-): Pick<Waits, keyof typeof NO_FILES> => ({
+): Pick<Waits, keyof typeof NO_FILES | "file_need"> => ({
   file_need: files.need as WebAssembly.ImportValue,
   file_take: files.take as WebAssembly.ImportValue,
   file_finish: files.finish as WebAssembly.ImportValue,
@@ -231,6 +230,8 @@ export function waitsOf(
       calls.goOnFrom(seat.proc, from, to)) as WebAssembly.ImportValue,
     pause: placement.pause(seat),
     ...(work ?? NO_WORK),
+    // Every call that waits for the disk asks this first.
+    file_need: (() => noPartNeeded(calls.kernel.core!.stage)) as WebAssembly.ImportValue,
     ...(files ? fileCalls(seat, placement, files) : NO_FILES),
   }
 }
