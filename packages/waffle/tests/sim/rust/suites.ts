@@ -64,6 +64,9 @@ export const lockLivesInRust = {
       sharedFaults(
         lockLives,
         "given-up-while-one-is-gone-with-the-lock",
+        "given-up-after-a-short-first-wait",
+        "given-up-without-a-second-wait",
+        "given-up-and-nothing-inherited",
         "undone-before-its-end",
         "asks-and-goes-on",
       ),
