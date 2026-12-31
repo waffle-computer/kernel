@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto"
-import { spawn } from "node:child_process"
+import { spawn, type ChildProcess } from "node:child_process"
 import { closeSync, existsSync, openSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 
-export const root = resolve(import.meta.dir, "../..")
+export const root = resolve(import.meta.dirname, "../..")
 export const cache = join(root, ".build/rust-sdk")
 const receipt = "recipe.sha256"
 
@@ -65,21 +65,25 @@ async function publishLocked({ destination, create, check, signal }: Publication
   }
 }
 
+/** Waits for a child even after an abort has stopped it, so its files may be removed. */
+export async function exitStatus(child: ChildProcess, signal?: AbortSignal) {
+  const stop = () => child.kill()
+  signal?.addEventListener("abort", stop, { once: true })
+  try {
+    return await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject)
+      child.once("close", resolve)
+    })
+  } finally {
+    signal?.removeEventListener("abort", stop)
+  }
+}
+
 async function acquire(lock: number, { signal, destination }: Publication) {
   const child = spawn("flock", ["-x", "-w", "600", "3"], {
     stdio: ["ignore", "inherit", "inherit", lock],
   })
-  const stop = () => child.kill()
-  signal?.addEventListener("abort", stop, { once: true })
-  try {
-    const status = await new Promise<number | null>((resolve, reject) => {
-      child.once("error", reject)
-      child.once("close", resolve)
-    })
-    if (status !== 0) throw new Error(`Cannot lock ${destination}`)
-  } finally {
-    signal?.removeEventListener("abort", stop)
-  }
+  if ((await exitStatus(child, signal)) !== 0) throw new Error(`Cannot lock ${destination}`)
 }
 // flock locks the shared open file description. Closing our copy releases it.
 export async function publish(input: Publication) {
