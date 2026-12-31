@@ -38,8 +38,12 @@ int main(void) {
   if (mkfifo("fifo", 0600) != 0) give_up("mkfifo");
   const pthread_t starter = start(starts, NULL);
   const int64_t end = now_ms() + PATIENCE_MS;
-  while (!has_child() && now_ms() < end) rest(1);
-  printf("a child is on its way: %d\n", has_child());
+  while (!has_child() && !is_started && now_ms() < end) rest(1);
+  if (!has_child()) {
+    printf("no child waits, the start is over: %d, %s\n", is_started, error_name(start_error));
+    return 1;
+  }
+  puts("a child is on its way");
   const pthread_t waiter = start(waits_for_any, NULL);
   rest(AT_REST_MS);
   printf("it waits: %d\n", !is_over);

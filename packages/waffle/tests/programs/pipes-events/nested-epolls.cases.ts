@@ -2,7 +2,7 @@
 import { type Case, lines } from "../case.ts"
 
 const OF_TIMERS =
-  "a new watch: exited with 0, a timer that was off: exited with 0, an earlier time: exited with 0, a changed watch: exited with 0, an epoll with a timer: exited with 0"
+  "a new watch: exited with 0, a timer that was off: exited with 0, an earlier time: exited with 0, a changed watch: exited with 0, one that had told once: exited with 0, an epoll with a timer: exited with 0"
 const ALL_WAYS = lines(
   "epoll_wait has told the first: exited with 0, then exited with 0",
   "nobody has asked for it: exited with 0, then exited with 0",

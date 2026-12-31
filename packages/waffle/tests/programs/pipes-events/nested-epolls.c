@@ -253,6 +253,12 @@ static void timers(void) {
     rings_in(0);
     sure(change(watching, EPOLL_CTL_MOD, timer, 0), "epoll_ctl");
     printf(", a changed watch: %s", hears(watching, outer, ask_again));
+    sure(change(watching, EPOLL_CTL_MOD, timer, EPOLLIN | EPOLLONESHOT), "epoll_ctl");
+    rings_soon();
+    struct epoll_event event;
+    if (epoll_wait(watching, &event, 1, PATIENCE_MS) != 1) printf(" (not told)");
+    rings_in(0);
+    printf(", one that had told once: %s", hears(watching, outer, ask_again));
     sure(change(watching, EPOLL_CTL_DEL, timer, 0), "epoll_ctl");
     printf(", an epoll with a timer: %s\n", hears(watching, outer, watch_around));
   }

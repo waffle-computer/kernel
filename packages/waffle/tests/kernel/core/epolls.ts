@@ -197,6 +197,13 @@ function hearsOfTimers(waits: Waits): Case {
       rings(SHORT_MS)
       return program.control(epoll, Ctl.MOD, timer)
     })
+    program.control(epoll, Ctl.MOD, timer, Ready.In | ONCE)
+    tells(f, program, epoll, "once", `${timer} in`)
+    rings(0)
+    hears("a watch that had told once", () => {
+      rings(SHORT_MS)
+      return program.control(epoll, Ctl.MOD, timer)
+    })
     f.equal("no more", program.control(epoll, Ctl.DEL, timer), 0)
     f.equal("in another one", program.watch(inner, timer), 0)
     told = inner
