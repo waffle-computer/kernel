@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "readiness"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = "=0.2.191"
+mio = { version = "=1.2.4", features = ["net", "os-ext", "os-poll"] }

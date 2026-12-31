@@ -2,7 +2,7 @@
 "@waffle-os/runtime": patch
 ---
 
-With the kernel's core in Rust:
+Waits end when they should:
 
 - `poll`, `epoll_wait`, `sigtimedwait` and waits on a futex no longer end a little before their time, and a limit below a microsecond is no longer taken for none.
 - `sigsuspend`, `ppoll` and `epoll_pwait` don't begin to wait when a signal handler has just canceled the thread. A program in a Worker of its own slept for good there.

@@ -452,7 +452,8 @@ async function checkRunner(scratch: string, installed: string) {
   }
 }
 
-test(
+// It prepares a C library, which needs Linux.
+test.skipIf(process.platform !== "linux")(
   "packed build tools work without the repository in Node, Bun and a typed consumer",
   async () => {
     const head = assertPreparedForHead()
@@ -493,6 +494,8 @@ test(
           "user.name=fixture",
           "-c",
           "user.email=fixture@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
           "commit",
           "--allow-empty",
           "--quiet",
@@ -632,13 +635,17 @@ globalThis.fetch = async (input, init) => {
   testCap(17),
 )
 
-function workspaceFixture(scratch: string, name: string, origin: string): string {
+function workspaceFixture(scratch: string, name: string, tracked: readonly string[]): string {
   const installed = join(scratch, "packages/waffle")
   mkdirSync(join(installed, "tooling/program"), { recursive: true })
   mkdirSync(join(scratch, "tools"))
   writeFileSync(join(scratch, "package.json"), JSON.stringify({ name, private: true }))
   execFileSync("git", ["init", "--quiet"], { cwd: scratch })
-  execFileSync("git", ["remote", "add", "origin", origin], { cwd: scratch })
+  for (const file of tracked) {
+    mkdirSync(dirname(join(scratch, file)), { recursive: true })
+    writeFileSync(join(scratch, file), "")
+  }
+  execFileSync("git", ["add", "--"].concat("package.json", tracked), { cwd: scratch })
   execFileSync(
     "git",
     [
@@ -646,6 +653,8 @@ function workspaceFixture(scratch: string, name: string, origin: string): string
       "user.name=fixture",
       "-c",
       "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
       "commit",
       "--allow-empty",
       "--quiet",
@@ -663,17 +672,18 @@ function workspaceFixture(scratch: string, name: string, origin: string): string
   return installed
 }
 
-test.each([
-  "https://github.com/waffle-computer/kernel",
-  "https://github.com/waffle-computer/kernel.git",
-  "git@github.com:waffle-computer/kernel.git",
-  "ssh://git@github.com/waffle-computer/kernel",
-])(
-  "the canonical repository packages its own tool sources (%s)",
-  async (origin) => {
+const SOURCES = [
+  "crates/kernel/Cargo.toml",
+  "crates/wafflify/Cargo.toml",
+  "packages/waffle/prepare.ts",
+]
+
+test(
+  "a checkout of the repository packages its own tool sources, whatever its remotes are",
+  async () => {
     const scratch = mkdtempSync(join(tmpdir(), "waffle-tool-canonical-"))
     try {
-      const installed = workspaceFixture(scratch, "waffle-monorepo", origin)
+      const installed = workspaceFixture(scratch, "waffle-monorepo", SOURCES)
       const staged = join(installed, "tooling/program")
       await packageProgramTools(installed, async () => {})
       for (const file of programToolSources)
@@ -690,22 +700,23 @@ test.each([
 )
 
 test.each([
-  ["consumer", "https://github.com/example/consumer.git"],
-  ["waffle-monorepo", "https://github.com/example/consumer.git"],
-  ["waffle-monorepo", "https://github.com/ShaulLavo/waffle.git"],
-  ["waffle-monorepo", "https://github.com/waffle-computer/kernel-fork.git"],
+  { name: "consumer", tracked: SOURCES },
+  { name: "waffle-monorepo", tracked: [] },
+  // The package itself has this one.
+  { name: "waffle-monorepo", tracked: ["packages/waffle/prepare.ts"] },
 ])(
-  "workspace-shaped consumers preserve packaged tools (%s, %s)",
-  async (name, origin) => {
+  "workspace-shaped consumers preserve packaged tools (%j)",
+  async ({ name, tracked }) => {
     const scratch = mkdtempSync(join(tmpdir(), "waffle-tool-workspace-"))
     try {
-      const installed = workspaceFixture(scratch, name, origin)
+      const installed = workspaceFixture(scratch, name, tracked)
       const staged = join(installed, "tooling/program")
       writeToolSources(staged, (file) => "packaged " + file)
       const metadata = join(staged, "program-transformer.json")
       const receipt = '{"commit":"' + "a".repeat(40) + '"}\n'
       writeFileSync(metadata, receipt)
       writeFileSync(join(staged, "wasi-command.mjs"), "// packaged runner")
+      writeFileSync(join(staged, "rust-sdk.tar.gz"), "packaged SDK")
       await packageProgramTools(installed)
       for (const file of programToolSources)
         assert.equal(readFileSync(join(staged, file), "utf8"), "packaged " + file)

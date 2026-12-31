@@ -43,6 +43,7 @@ adds a workspace and shell on top of the kernel.
 
 ## Contribute
 
+- [Set up, check a change and open a pull request](../CONTRIBUTING.md)
 - [Development](development.md), [quality gates](quality.md), [maintainable code](maintainable-code.md) and [benchmarks](benchmarks/)
 - [Architecture](architecture.md), [module owners](architecture/owners.md) and [private authority](private-authority.md)
 - [Inspect and prepare WebAssembly with Wafflify](contributor/wafflify.md)

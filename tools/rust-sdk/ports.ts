@@ -9,16 +9,17 @@ import { RUST_NIGHTLY } from "./target.ts"
 
 const source = join(import.meta.dir, "ports")
 const lock = join(source, "Cargo.lock")
-const crates = ["filetime", "getrandom"]
+const crates = ["backtrace", "errno", "filetime", "getrandom", "mio", "rustix"]
 const patches = crates.map((name) => join(import.meta.dir, name + ".patch"))
 const { package: packages } = Bun.TOML.parse(await readFile(lock, "utf8")) as {
   package: { name: string; version: string }[]
 }
-const ports = packages.filter((pkg) => crates.includes(pkg.name))
+/** The staged releases, in lockfile order. */
+export const ports = packages.filter((pkg) => crates.includes(pkg.name))
 const config = ".cargo/config.toml"
-// Computed from the four checksum-verified registry archives after patching,
+// Computed from the nine checksum-verified registry archives after patching,
 // including the generated config. Cargo can reuse a stale archive when offline.
-const expectedSources = "8bbacb49c7489f55d5199327b83966ea32790406ee10bd51e80a6e2915542201"
+const expectedSources = "12190e58d3fe10c1995ede1ac3105670434026d756e0dbdd0e41c6bb38e176be"
 
 function contents(directory: string) {
   const files = ports.flatMap(({ name, version }) =>
