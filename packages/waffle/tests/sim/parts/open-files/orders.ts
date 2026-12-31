@@ -275,12 +275,31 @@ const kills: readonly Kill[] = [
   { marks: true, goesOn: GOES_ON },
   { marks: true },
 ]
-/** The page ends the Worker while that is before one of its accesses. It goes on from there, and the browser stops it a little later. */
+/**
+ * The page ends the Worker while that is before one of its accesses. It goes on from there, and the browser stops it a little later. The
+ * seed says how much later. With the same one everywhere it could always be after the end of the program.
+ */
 class Killed extends LockOrders<OpenFilesPlan> {
   *all(plan: OpenFilesPlan): Generator<Case<OpenFilesPlan>> {
     this.look([], { plan: { ...plan, kill: undefined } })
-    for (const { own } of this.accessesOf(VICTIM))
-      yield this.caseWith([[VICTIM, own, pageOf(plan)]], { plan })
+    for (const { own } of this.accessesOf(VICTIM)) {
+      const script: Script = [[VICTIM, own, pageOf(plan)]]
+      const more = { plan, seed: own }
+      yield this.caseWith(script, more)
+      const later = plan.kill?.marks ? this.onceFree(script, more) : undefined
+      if (later) yield this.caseWith(later, more)
+    }
+  }
+  /** The page needs the lock to tell a Worker to stop. When it finds it taken, it goes on as soon as the program has given it back. */
+  private onceFree(script: Script, more: Partial<Case<OpenFilesPlan>>): Script | undefined {
+    this.look(script, more)
+    const page = pageOf(more.plan!)
+    const waits = this.notes.find(
+      ({ actor, kind, b }) =>
+        actor === page && kind === (Seen.LOCK as number) && (b & LOCK_OWNER) === VICTIM + 1,
+    )
+    const gives = waits && this.givesBack(VICTIM, waits.step)
+    return gives && script.concat([[VICTIM, gives.own + 1, page]])
   }
 }
 
@@ -302,14 +321,13 @@ export const openFileSearchesOf = (suite: ThreadSuite<OpenFilesPlan>) => ({
         new Tidying(runner, suite, plan, VICTIM).endsOf(plan, SOME),
     ),
   ),
-  "every-kill-at-an-open-file": searchOf(
+  "every-kill-at-an-open-file": searchInParts(
     suite,
-    [Moment.SEEN],
-    ...kills.flatMap((kill) =>
-      changes.map(
-        (plan) => (runner: ThreadRunner<OpenFilesPlan>) =>
-          new Killed(runner, suite, plan, VICTIM).all({ ...plan, kill }),
-      ),
+    kills.flatMap((kill) =>
+      changes.map((plan) => ({
+        reaches: kill.marks ? [Moment.STOPPED, Moment.SEEN] : [Moment.UNDONE, Moment.SEEN],
+        casesOf: (runner) => new Killed(runner, suite, plan, VICTIM).all({ ...plan, kill }),
+      })),
     ),
   ),
   "both-end-at-the-same-files": searchOf(

@@ -259,9 +259,9 @@ export function watchCopies(): void {
     copyInto(this as Whole, source, offset)
   }
 }
-/** Numbers of one word or two. Each is one step, as an element of a typed array. */
-const READS = ["getUint32", "getBigInt64"] as const
-const WRITES = ["setFloat64"] as const
+/** Numbers of one word or two, and how many bytes each takes. An access is one step, as to an element of a typed array. */
+const READS = { getUint32: 4, getBigInt64: 8 } as const
+const WRITES = { setFloat64: 8 } as const
 type Read = (this: DataView, offset: number, littleEndian: boolean) => number | bigint
 type Write = (this: DataView, offset: number, value: unknown, littleEndian: boolean) => void
 /**
@@ -270,16 +270,16 @@ type Write = (this: DataView, offset: number, value: unknown, littleEndian: bool
  */
 function sharedView(view: DataView, id: number): DataView {
   const words = new Int32Array(view.buffer)
-  const placeAt = (offset: number, littleEndian: boolean): number => {
+  const placeAt = (offset: number, bytes: number, littleEndian: boolean): number => {
     const byte = view.byteOffset + offset
-    if (!littleEndian || !Number.isSafeInteger(offset) || byte % WORD !== 0)
+    if (!littleEndian || !Number.isSafeInteger(offset) || byte % bytes !== 0)
       return refuse("unaligned or big-endian DataView access")
     return byte / WORD
   }
   const reader =
-    (native: Read) =>
+    (native: Read, bytes: number) =>
     (offset: number, littleEndian = false): number | bigint => {
-      const address = placeAt(offset, littleEndian)
+      const address = placeAt(offset, bytes, littleEndian)
       if (realm.isQuiet(id, address)) return native.call(view, offset, true)
       realm.baton.step(C.PLAIN_ODDS)
       const value = native.call(view, offset, true)
@@ -287,9 +287,9 @@ function sharedView(view: DataView, id: number): DataView {
       return value
     }
   const writer =
-    (native: Write) =>
+    (native: Write, bytes: number) =>
     (offset: number, value: unknown, littleEndian = false): void => {
-      const address = placeAt(offset, littleEndian)
+      const address = placeAt(offset, bytes, littleEndian)
       if (realm.isQuiet(id, address)) return native.call(view, offset, value, true)
       realm.baton.step(C.PLAIN_ODDS)
       native.call(view, offset, value, true)
@@ -297,8 +297,14 @@ function sharedView(view: DataView, id: number): DataView {
     }
   const { prototype } = DataView
   const methods = new Map<unknown, unknown>([
-    ...READS.map((name) => [name, reader(prototype[name] as Read)] as const),
-    ...WRITES.map((name) => [name, writer(prototype[name] as Write)] as const),
+    ...Object.entries(READS).map(
+      ([name, bytes]) =>
+        [name, reader(prototype[name as keyof typeof READS] as Read, bytes)] as const,
+    ),
+    ...Object.entries(WRITES).map(
+      ([name, bytes]) =>
+        [name, writer(prototype[name as keyof typeof WRITES] as Write, bytes)] as const,
+    ),
   ])
   return new Proxy(view, {
     get(target, key) {
