@@ -1,0 +1,24 @@
+--- a/errno-0.2.8/src/unix.rs
++++ b/errno-0.2.8/src/unix.rs
+@@ -69,5 +69,5 @@
+                    target_os = "illumos"),
+                link_name = "___errno")]
+-    #[cfg_attr(target_os = "linux",
++    #[cfg_attr(any(target_os = "linux", target_os = "waffle"),
+                link_name = "__errno_location")]
+     fn errno_location() -> *mut c_int;
+--- a/errno-0.3.14/Cargo.toml
++++ b/errno-0.3.14/Cargo.toml
+@@ -65,3 +65,3 @@
+ level = "warn"
+ priority = 0
+-check-cfg = ['cfg(target_os, values("cygwin"))']
++check-cfg = ['cfg(target_os, values("cygwin", "waffle"))']
+--- a/errno-0.3.14/src/unix.rs
++++ b/errno-0.3.14/src/unix.rs
+@@ -96,4 +96,5 @@
+             target_os = "dragonfly",
+             target_os = "emscripten",
++            target_os = "waffle",
+         ),
+         link_name = "__errno_location"

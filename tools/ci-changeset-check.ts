@@ -8,6 +8,8 @@ import {
   programToolSources,
   programToolsDestination,
   programToolsSourceDirectory,
+  rustSdkBundle,
+  rustSdkSources,
   wasiCommandBundle,
   wasiCommandSources,
   waylandSdkDestination,
@@ -79,6 +81,13 @@ export const packageCopies: readonly PackageCopy[] = [
     destination: waylandSdkDestination,
     source: waylandSdkSourceDirectory,
     files: waylandSdkSources,
+  },
+  {
+    directory: "packages/waffle",
+    destination: programToolsDestination,
+    source: ".",
+    files: rustSdkSources,
+    bundle: rustSdkBundle,
   },
 ]
 type Manifest = { name?: unknown; private?: unknown; workspaces?: unknown; version?: unknown }

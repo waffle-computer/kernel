@@ -55,7 +55,7 @@ Without Vite, [build the runtime's Workers into a folder](https://github.com/waf
 | `@waffle-os/runtime/programs` | `installPrograms()`, `defineProgramPackage()`, custom program catalogs |
 | `@waffle-os/runtime/preview` | Separate-origin preview router, authenticated host relay, and service-worker activation helper |
 | `@waffle-os/runtime/workers/*` | Browser entries for `display`, `media` and `audio-worklet` |
-| `@waffle-os/runtime/tooling` | Prepare and package programs in a build |
+| `@waffle-os/runtime/tooling` | Prepare and package programs in a build, and install the [Rust SDK](https://github.com/waffle-computer/kernel/blob/main/docs/sdk/rust.md) |
 
 ## Links
 
