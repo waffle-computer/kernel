@@ -500,7 +500,24 @@
 
 --- a/rustix-1.1.4/src/backend/libc/termios/syscalls.rs
 +++ b/rustix-1.1.4/src/backend/libc/termios/syscalls.rs
-@@ -171,5 +171,6 @@
+@@ -106,4 +106,16 @@
+         ret(c::tcgetattr(borrowed_fd(fd), result.as_mut_ptr().cast()))?;
+
++        // `CBAUDEX` alone stands for no speed, so `input_speed` and
++        // `output_speed` couldn't decode it. Fail as the Linux fallback does.
++        #[cfg(target_os = "waffle")]
++        {
++            let termios = result.as_ptr().cast();
++            for encoded_speed in [c::cfgetispeed(termios), c::cfgetospeed(termios)] {
++                if crate::termios::speed::decode(encoded_speed).is_none() {
++                    return Err(io::Errno::RANGE);
++                }
++            }
++        }
++
+         Ok(result.assume_init())
+     }
+@@ -171,5 +183,6 @@
          // `tcsetpgrp` can succeed and set the pid to 0 if we pass it a
          // pseudo-terminal device fd. For now, translate it into `OPNOTSUPP`.
 -        #[cfg(linux_kernel)]

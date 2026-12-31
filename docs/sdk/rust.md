@@ -96,6 +96,8 @@ so it can start the SDK with Bun. If you move the checkout, reinstall with
 
 Change to the directory containing your Cargo project. The first build needs
 network access to fetch missing crates and the pinned Waffle C sysroot.
+If rustup has no default toolchain, write `cargo +nightly-2026-09-15 waffle`
+instead of `cargo waffle`.
 
 ```sh
 cargo waffle build --release
