@@ -178,7 +178,8 @@ pub fn lose_memory(me: Locked, thread: &Process, gone: WorkerId) {
 pub fn forget_memories(me: Locked, gone: WorkerId) {
     for memory in MemoryId::first(MemoryId::MOST) {
         let row = memory.row();
-        if row.state().is(MemoryState::None) {
+        // One that was only kept is nobody's by now, and still has the mark.
+        if row.state().is(MemoryState::None) && !has_bit(row.lost(), gone.index()) {
             continue;
         }
         put_bit(me, row.known(), gone.index(), false);

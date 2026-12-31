@@ -784,6 +784,12 @@ const MEMORIES: Cases = {
   "keep room for a memory that nobody has made": {
     call: (p) => keeps(p, { pages: 7, most: SOME_PAGES, tables: 3 }),
   },
+  // The burial comes right after each stop, and no memory says any more that this Worker may still write into it.
+  "keep room for a memory in a Worker that is lost": {
+    isLost: true,
+    prepare: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES),
+    call: (p) => keeps(p, { pages: 7, most: SOME_PAGES, tables: 3 }),
+  },
   "keep more than before, and less": {
     call: (p) =>
       [7, 9, 4].map((pages) => keeps(p, { pages, most: 10 * pages, tables: pages })).join(" "),

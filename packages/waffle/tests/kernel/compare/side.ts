@@ -38,7 +38,7 @@ import {
   clearListHints,
   clearOpenedNames,
   clearFirstTurns,
-  clearStopped,
+  clearUntilBurial,
   clearPipeDefaults,
   clearSocketDefaults,
   clearTerminalModes,
@@ -435,7 +435,7 @@ export class Side {
   /** What there is after a stop and `mend`. The tables go to `room`, if there is some. */
   left(room?: Tables): Left {
     const tables = comparable(this.live, room)
-    clearStopped(tables.kernel, WORKER)
+    if (!this.tried.isLost) clearUntilBurial(tables.kernel, WORKER)
     return leftIn(tables, this.onTerminals())
   }
   private woken(): readonly number[] {

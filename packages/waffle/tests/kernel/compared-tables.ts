@@ -373,13 +373,14 @@ export function clearFirstTurns(words: Int32Array): void {
     if (words[row + M.Turn] === FIRST_TURN) words[row + M.Turn] = 0
 }
 /**
- * After a stop, only Rust notes in the row of a memory that this Worker may still have written into it, until the Worker is buried.
- * TypeScript notes that of a Worker that was told to stop, and never says that a copy is half done.
+ * Rust notes already when it takes the lock from a Worker that has ended that this one may have left a memory half written, and takes
+ * the note back in the burial. TypeScript never says so. This is for the time in between only: a burial has to leave nothing.
  */
-export function clearStopped(words: Int32Array, worker: number): void {
-  const word = M.Lost + (worker >>> 5)
+export function clearUntilBurial(words: Int32Array, worker: number): void {
+  const [word, bit] = [M.Lost + (worker >>> 5), 1 << (worker & 31)]
   for (let row = MEMORY_BASE; row < MEMORY_BASE + MAX_MEMORIES * M.WORDS; row += M.WORDS) {
-    words[row + word] = words[row + word]! & ~(1 << (worker & 31))
+    if ((words[row + word]! & bit) === 0) continue
+    words[row + word] = words[row + word]! & ~bit
     words[row + M.Torn] = 0
   }
 }
