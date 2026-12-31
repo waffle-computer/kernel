@@ -381,6 +381,78 @@ inRust("a truncate that begins anew goes by what its path leads to then", () => 
   expect(leftOf(file)).toBe(before)
 })
 
+/** What the page throws where it would have to wait. */
+class WouldWait extends Error {}
+/** So many bytes of a write are in front of the edge of a part, and as many behind it. */
+const HALF = 100
+/** Writes all of it as the page does: a call that has thrown is made again as it was, and a short one goes on behind its bytes. */
+function writeOnPage({ program, fd }: Mappings, free: () => void): void {
+  for (let done = 0; done < 2 * HALF;) {
+    program.list([BUFFER + done, 2 * HALF - done])
+    try {
+      expect(program.write(fd)).toBe(0)
+      done += program.moved!
+    } catch (error) {
+      if (!(error instanceof WouldWait) && !(error instanceof LockTaken)) throw error
+      free()
+    }
+  }
+}
+/** Where the page finds somebody in its way, once the file is shorter than its position. It answers what lets it go on. */
+const IN_THE_WAY: Readonly<Record<string, (file: Mappings) => () => void>> = {
+  "the lock is taken": (file) => {
+    const { h, homes } = file
+    const { mutex } = h.other.kernel
+    atStep(file, 1, () => {
+      expect(mutex.tryTake()).toBe(true)
+      homes.otherHolder = h.world.lockHolder
+    })
+    return () => {
+      homes.otherHolder = 0
+      mutex.drop()
+    }
+  },
+  "the part is in use": ({ homes }) => {
+    homes.refuses = () => Take.IN_USE
+    homes.onWait = () => {
+      throw new WouldWait()
+    }
+    return () => {
+      homes.refuses = () => Take.HELD
+    }
+  },
+}
+for (const [what, stop] of Object.entries(IN_THE_WAY))
+  inRust(`the page writes each byte once when its file gets shorter and ${what}`, () => {
+    const file = two(2 * PART)
+    const { h, homes, program, fd, resizeBeside } = file
+    homes.maySleep = h.world.kernel.mutex.mayPark = false
+    expect(program.seekTo(fd, PART - HALF)).toBe(0)
+    program.fill(NEW, HALF)
+    program.bytes.fill(NEW + 1, BUFFER + HALF, BUFFER + 2 * HALF)
+    let free = (): void => {
+      throw new Error("nobody is in the way")
+    }
+    // The first half is in the file, and its part is free again.
+    homes.onFinish = () => {
+      homes.onFinish = () => {}
+      resizeBeside(0)
+      const goOn = stop(file)
+      free = () => {
+        free = () => {
+          throw new Error("somebody is in the way again")
+        }
+        goOn()
+      }
+    }
+    writeOnPage(file, () => free())
+    expect(file.size()).toBe(PART + HALF)
+    // Whoever has made the file shorter has taken the first half away.
+    expect(file.bytesAt(0, PART)).toEqual(filled(PART, 0))
+    expect(file.bytesAt(PART, PART + HALF)).toEqual(filled(HALF, NEW + 1))
+    homes.over()
+  })
+
 /** So many pages that one step can't free them. */
 const LONG_SIZE = (STEP_PAGES + 128) * PAGE
 function fill(h: Hand, fd: number, size: number): void {
