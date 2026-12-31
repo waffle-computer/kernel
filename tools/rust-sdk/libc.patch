@@ -47,10 +47,10 @@ index 34b0526..233cd03 100644
  pub(crate) mod posix;
 diff --git a/src/new/common/wasi_libc.rs b/src/new/common/wasi_libc.rs
 new file mode 100644
-index 0000000..c4b1e4c
+index 0000000..0a9f1f6
 --- /dev/null
 +++ b/src/new/common/wasi_libc.rs
-@@ -0,0 +1,633 @@
+@@ -0,0 +1,638 @@
 +//! Declarations shared by WASI and Waffle.
 +
 +use core::iter::Iterator;
@@ -484,6 +484,7 @@ index 0000000..c4b1e4c
 +    pub fn malloc(amt: size_t) -> *mut c_void;
 +    pub fn read(fd: c_int, ptr: *mut c_void, size: size_t) -> ssize_t;
 +    pub fn realloc(ptr: *mut c_void, amt: size_t) -> *mut c_void;
++    pub fn putenv(a: *mut c_char) -> c_int;
 +    pub fn setenv(k: *const c_char, v: *const c_char, a: c_int) -> c_int;
 +    pub fn unsetenv(k: *const c_char) -> c_int;
 +    pub fn clearenv() -> c_int;
@@ -494,6 +495,10 @@ index 0000000..c4b1e4c
 +
 +    static _CLOCK_MONOTONIC: u8;
 +    static _CLOCK_REALTIME: u8;
++    pub fn mktime(a: *mut crate::tm) -> time_t;
++    pub fn timegm(tm: *mut crate::tm) -> time_t;
++    pub fn gmtime_r(a: *const time_t, b: *mut crate::tm) -> *mut crate::tm;
++    pub fn localtime_r(a: *const time_t, b: *mut crate::tm) -> *mut crate::tm;
 +    pub fn nanosleep(a: *const timespec, b: *mut timespec) -> c_int;
 +    pub fn clock_getres(a: clockid_t, b: *mut timespec) -> c_int;
 +    pub fn clock_gettime(a: clockid_t, b: *mut timespec) -> c_int;
@@ -1026,10 +1031,10 @@ index 0000000..48af439
 +}
 diff --git a/src/new/waffle/fs.rs b/src/new/waffle/fs.rs
 new file mode 100644
-index 0000000..c7bfc0d
+index 0000000..7d2cefd
 --- /dev/null
 +++ b/src/new/waffle/fs.rs
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,277 @@
 +use crate::prelude::*;
 +use crate::{
 +    blkcnt_t, blksize_t, dev_t, gid_t, ino_t, mode_t, nlink_t, off_t, size_t, ssize_t, time_t,
@@ -1269,6 +1274,7 @@ index 0000000..c7bfc0d
 +    pub fn fstatvfs(fd: c_int, buf: *mut statvfs) -> c_int;
 +    pub fn statfs(path: *const c_char, buf: *mut statfs) -> c_int;
 +    pub fn fstatfs(fd: c_int, buf: *mut statfs) -> c_int;
++    pub fn sync();
 +    pub fn sysinfo(info: *mut sysinfo) -> c_int;
 +    pub fn get_nprocs() -> c_int;
 +    pub fn get_nprocs_conf() -> c_int;
@@ -1308,10 +1314,10 @@ index 0000000..c7bfc0d
 +}
 diff --git a/src/new/waffle/identity.rs b/src/new/waffle/identity.rs
 new file mode 100644
-index 0000000..7587ad1
+index 0000000..7b1765f
 --- /dev/null
 +++ b/src/new/waffle/identity.rs
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,75 @@
 +use crate::prelude::*;
 +use crate::{gid_t, size_t, uid_t};
 +
@@ -1339,6 +1345,10 @@ index 0000000..7587ad1
 +    pub fn geteuid() -> uid_t;
 +    pub fn getgid() -> gid_t;
 +    pub fn getegid() -> gid_t;
++    pub fn setuid(uid: uid_t) -> c_int;
++    pub fn seteuid(uid: uid_t) -> c_int;
++    pub fn setgid(gid: gid_t) -> c_int;
++    pub fn setegid(gid: gid_t) -> c_int;
 +    pub fn getpwuid(uid: uid_t) -> *mut passwd;
 +    pub fn getpwnam(name: *const c_char) -> *mut passwd;
 +    pub fn getgrgid(gid: gid_t) -> *mut group;
@@ -1385,10 +1395,10 @@ index 0000000..7587ad1
 +}
 diff --git a/src/new/waffle/mod.rs b/src/new/waffle/mod.rs
 new file mode 100644
-index 0000000..a72d2b4
+index 0000000..9e61b81
 --- /dev/null
 +++ b/src/new/waffle/mod.rs
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,114 @@
 +//! The wasm32 Waffle command ABI.
 +
 +pub use crate::new::common::wasi_libc::*;
@@ -1404,6 +1414,7 @@ index 0000000..a72d2b4
 +mod spawn;
 +mod stdio;
 +mod terminal;
++mod time;
 +pub use events::*;
 +pub use fs::*;
 +pub use identity::*;
@@ -1414,6 +1425,7 @@ index 0000000..a72d2b4
 +pub use spawn::*;
 +pub use stdio::*;
 +pub use terminal::*;
++pub use time::*;
 +
 +s! {
 +    pub struct utsname {
@@ -1465,6 +1477,10 @@ index 0000000..a72d2b4
 +pub const F_RDLCK: c_int = 0;
 +pub const F_WRLCK: c_int = 1;
 +pub const F_UNLCK: c_int = 2;
++pub const F_ULOCK: c_int = 0;
++pub const F_LOCK: c_int = 1;
++pub const F_TLOCK: c_int = 2;
++pub const F_TEST: c_int = 3;
 +pub const LOCK_SH: c_int = 1;
 +pub const LOCK_EX: c_int = 2;
 +pub const LOCK_NB: c_int = 4;
@@ -1649,10 +1665,10 @@ index 0000000..14bd32e
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..500860c
+index 0000000..b73d9ac
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,281 @@
 +use crate::prelude::*;
 +use crate::{pid_t, timespec, uid_t};
 +
@@ -1898,6 +1914,7 @@ index 0000000..500860c
 +    pub fn waitid(idtype: idtype_t, id: id_t, infop: *mut siginfo_t, options: c_int) -> c_int;
 +    pub fn signal(sig: c_int, handler: sighandler_t) -> sighandler_t;
 +    pub fn raise(sig: c_int) -> c_int;
++    pub fn strsignal(sig: c_int) -> *mut c_char;
 +    // C passes `union sigval` by reference on wasm32. Rust would pass this one-field struct as a
 +    // scalar.
 +    #[link_name = "sigqueue"]
@@ -1935,12 +1952,12 @@ index 0000000..500860c
 +}
 diff --git a/src/new/waffle/resource.rs b/src/new/waffle/resource.rs
 new file mode 100644
-index 0000000..02bf1aa
+index 0000000..fb2db2b
 --- /dev/null
 +++ b/src/new/waffle/resource.rs
-@@ -0,0 +1,44 @@
-+use crate::pid_t;
+@@ -0,0 +1,51 @@
 +use crate::prelude::*;
++use crate::{id_t, pid_t};
 +
 +pub type rlim_t = c_ulonglong;
 +
@@ -1972,6 +1989,11 @@ index 0000000..02bf1aa
 +pub const RLIMIT_RTTIME: c_int = 15;
 +pub const RLIMIT_NLIMITS: c_int = 16;
 +pub const RLIM_NLIMITS: c_int = RLIMIT_NLIMITS;
++pub const PRIO_MIN: c_int = -20;
++pub const PRIO_MAX: c_int = 20;
++pub const PRIO_PROCESS: c_int = 0;
++pub const PRIO_PGRP: c_int = 1;
++pub const PRIO_USER: c_int = 2;
 +
 +extern "C" {
 +    pub fn getrlimit(resource: c_int, rlim: *mut rlimit) -> c_int;
@@ -1982,6 +2004,8 @@ index 0000000..02bf1aa
 +        new_limit: *const rlimit,
 +        old_limit: *mut rlimit,
 +    ) -> c_int;
++    pub fn getpriority(which: c_int, who: id_t) -> c_int;
++    pub fn setpriority(which: c_int, who: id_t, prio: c_int) -> c_int;
 +}
 diff --git a/src/new/waffle/sched.rs b/src/new/waffle/sched.rs
 new file mode 100644
@@ -2391,8 +2415,49 @@ index 0000000..06acd88
 +    pub fn ptsname(fd: c_int) -> *mut c_char;
 +    pub fn ptsname_r(fd: c_int, buf: *mut c_char, len: size_t) -> c_int;
 +}
+diff --git a/src/new/waffle/time.rs b/src/new/waffle/time.rs
+new file mode 100644
+index 0000000..88b690d
+--- /dev/null
++++ b/src/new/waffle/time.rs
+@@ -0,0 +1,35 @@
++use crate::prelude::*;
++use crate::timeval;
++
++s! {
++    pub struct tm {
++        pub tm_sec: c_int,
++        pub tm_min: c_int,
++        pub tm_hour: c_int,
++        pub tm_mday: c_int,
++        pub tm_mon: c_int,
++        pub tm_year: c_int,
++        pub tm_wday: c_int,
++        pub tm_yday: c_int,
++        pub tm_isdst: c_int,
++        // C names these two __tm_gmtoff and __tm_zone without _GNU_SOURCE or _BSD_SOURCE.
++        pub tm_gmtoff: c_int,
++        pub tm_zone: *const c_char,
++        pub __tm_nsec: c_int,
++    }
++
++    pub struct itimerval {
++        pub it_interval: timeval,
++        pub it_value: timeval,
++    }
++}
++
++pub const ITIMER_REAL: c_int = 0;
++pub const ITIMER_VIRTUAL: c_int = 1;
++pub const ITIMER_PROF: c_int = 2;
++
++extern "C" {
++    pub fn tzset();
++    pub fn getitimer(which: c_int, value: *mut itimerval) -> c_int;
++    pub fn setitimer(which: c_int, value: *const itimerval, old: *mut itimerval) -> c_int;
++}
 diff --git a/src/wasi/mod.rs b/src/wasi/mod.rs
-index 32878dc..7e74f00 100644
+index 32878dc..15c4b0a 100644
 --- a/src/wasi/mod.rs
 +++ b/src/wasi/mod.rs
 @@ -3,32 +3,11 @@
@@ -2954,7 +3019,7 @@ index 32878dc..7e74f00 100644
      pub fn feof(f: *mut FILE) -> c_int;
      pub fn ferror(f: *mut FILE) -> c_int;
      pub fn fflush(f: *mut FILE) -> c_int;
-@@ -763,7 +313,6 @@ extern "C" {
+@@ -763,30 +313,18 @@ extern "C" {
      pub fn atexit(a: extern "C" fn()) -> c_int;
      pub fn at_quick_exit(a: extern "C" fn()) -> c_int;
      pub fn quick_exit(a: c_int) -> !;
@@ -2962,7 +3027,16 @@ index 32878dc..7e74f00 100644
      pub fn rand_r(a: *mut c_uint) -> c_int;
      pub fn random() -> c_long;
      pub fn srandom(a: c_uint);
-@@ -780,13 +329,6 @@ extern "C" {
+-    pub fn putenv(a: *mut c_char) -> c_int;
+     pub fn clock() -> clock_t;
+     pub fn time(a: *mut time_t) -> time_t;
+     pub fn difftime(a: time_t, b: time_t) -> c_double;
+-    pub fn mktime(a: *mut tm) -> time_t;
+     pub fn strftime(a: *mut c_char, b: size_t, c: *const c_char, d: *const tm) -> size_t;
+     pub fn gmtime(a: *const time_t) -> *mut tm;
+-    pub fn gmtime_r(a: *const time_t, b: *mut tm) -> *mut tm;
+     pub fn localtime(a: *const time_t) -> *mut tm;
+-    pub fn localtime_r(a: *const time_t, b: *mut tm) -> *mut tm;
      pub fn asctime_r(a: *const tm, b: *mut c_char) -> *mut c_char;
      pub fn ctime_r(a: *const time_t, b: *mut c_char) -> *mut c_char;
  
@@ -2976,7 +3050,7 @@ index 32878dc..7e74f00 100644
      pub fn isalnum(c: c_int) -> c_int;
      pub fn isalpha(c: c_int) -> c_int;
      pub fn iscntrl(c: c_int) -> c_int;
-@@ -832,18 +374,9 @@ extern "C" {
+@@ -832,18 +370,9 @@ extern "C" {
      pub fn strstr(cs: *const c_char, ct: *const c_char) -> *mut c_char;
      pub fn strcasecmp(s1: *const c_char, s2: *const c_char) -> c_int;
      pub fn strncasecmp(s1: *const c_char, s2: *const c_char, n: size_t) -> c_int;
@@ -2995,7 +3069,7 @@ index 32878dc..7e74f00 100644
      pub fn fprintf(stream: *mut crate::FILE, format: *const c_char, ...) -> c_int;
      pub fn printf(format: *const c_char, ...) -> c_int;
      pub fn snprintf(s: *mut c_char, n: size_t, format: *const c_char, ...) -> c_int;
-@@ -854,126 +387,31 @@ extern "C" {
+@@ -854,126 +383,29 @@ extern "C" {
      pub fn getchar_unlocked() -> c_int;
      pub fn putchar_unlocked(c: c_int) -> c_int;
  
@@ -3082,8 +3156,8 @@ index 32878dc..7e74f00 100644
  
 -    pub fn readlink(path: *const c_char, buf: *mut c_char, bufsz: size_t) -> ssize_t;
 -
-     pub fn timegm(tm: *mut crate::tm) -> time_t;
- 
+-    pub fn timegm(tm: *mut crate::tm) -> time_t;
+-
 -    pub fn sysconf(name: c_int) -> c_long;
 -
 -    pub fn ioctl(fd: c_int, request: c_int, ...) -> c_int;
@@ -3122,7 +3196,7 @@ index 32878dc..7e74f00 100644
  
      pub fn nl_langinfo(item: crate::nl_item) -> *mut c_char;
      pub fn nl_langinfo_l(item: crate::nl_item, loc: crate::locale_t) -> *mut c_char;
-@@ -1081,48 +519,11 @@ extern "C" {
+@@ -1081,48 +513,11 @@ extern "C" {
      pub fn arc4random_buf(a: *mut c_void, b: size_t);
      pub fn arc4random_uniform(a: u32) -> u32;
  

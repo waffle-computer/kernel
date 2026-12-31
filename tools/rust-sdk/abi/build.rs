@@ -177,6 +177,7 @@ fn main() {
         "waffle/spawn.rs",
         "waffle/stdio.rs",
         "waffle/terminal.rs",
+        "waffle/time.rs",
     ] {
         let path = root.join(file);
         println!("cargo:rerun-if-changed={}", path.display());
