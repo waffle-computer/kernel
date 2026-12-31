@@ -1,7 +1,7 @@
 /** What was deleted is freed after the call, a step at a time, and that too ends with the runtime. */
 import { afterAll, expect, test } from "bun:test"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { pageFiles } from "../../../kernel/page/page-files.ts"
 import { Durable, Head } from "../../../kernel/tables/store.ts"
 import { formatFiles, newMemory } from "../core.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
@@ -24,7 +24,7 @@ function filesWithLarge() {
   const memory = newMemory(at)
   formatFiles(memory, at, Durable.NO)
   const end = new AbortController()
-  const files = new PageFiles(memory, at, new LastCalls(LIMIT_MS, end.signal))
+  const files = pageFiles(memory, at, new LastCalls(LIMIT_MS, end.signal))
   files.putNow("/large", new Uint8Array(LARGE))
   files.actFor(0, 0)
   const lock = new LockKeeper(files, PAGE_OWNER + 2)

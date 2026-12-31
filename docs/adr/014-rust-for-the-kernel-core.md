@@ -51,8 +51,8 @@ Workers, making instances and memories, suspending a program, timers, the disk a
 - **One list of numbers.** Offsets, states and error numbers come from TypeScript.
   `packages/waffle/tooling/kernel-tables.ts` writes them down for Rust, and `bun run check:kernel-tables` fails when the two
   differ. Both sides also carry a checksum of the list, so a module for other tables does not start.
-- **One core in the end.** The two versions exist side by side only while calls move over. A call that Rust does not have
-  yet goes on in TypeScript, on the same tables and under the same lock. The suite `compare` makes each call on both and
+- **One core in the end.** The two versions exist side by side only until the one in TypeScript goes. A page and all of
+  its Workers have the same one, and neither hands a call to the other. The suite `compare` makes each call on both and
   compares all tables. It also stops both at every step.
 
 ### How it is built and loaded

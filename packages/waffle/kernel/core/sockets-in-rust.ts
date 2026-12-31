@@ -10,10 +10,10 @@ import {
   SocketOption,
   TypeFlag,
 } from "../abi/socket-wire.ts"
-import { NONE } from "../tables/layout.ts"
+import { MAX_SOCKETS, Socket } from "../tables/rows.ts"
 import { unlessTaken } from "../tables/lock.ts"
-import { Domain, NetErrno, type Shut, SocketType } from "../tables/sockets.ts"
-import type { Sockets } from "../core-ts/terminals/kernel/sockets.ts"
+import { Domain, NetErrno, Option, type Shut, SocketState, SocketType } from "../tables/sockets.ts"
+import type { SocketRows } from "../sockets/listening.ts"
 import type { Arrived, Here, PageSockets, Server } from "../sockets/tables.ts"
 import { MOST_NEWS, PAGE_DATAGRAM_BYTES } from "./area.ts"
 import { EventsInRust } from "./events-in-rust.ts"
@@ -40,7 +40,7 @@ export class SocketsInRust implements PageSockets {
     /** The process that has the descriptors. */
     private readonly slot: number,
     /** The same tables, for a look that needs no lock. */
-    private readonly known: Pick<Sockets, "atPort" | "listeners">,
+    private readonly known: SocketRows,
   ) {
     this.bytes = new PipesInRust(core, slot)
     this.events = new EventsInRust(core, slot)
@@ -148,11 +148,35 @@ export class SocketsInRust implements PageSockets {
   }
 
   isSending(port: number): boolean {
-    return this.known.atPort(port, SocketType.DGRAM) !== NONE
+    if (port === 0) return false
+    const { known } = this
+    for (let socket = 0; socket < MAX_SOCKETS; socket++) {
+      if (
+        known.get(socket, Socket.Port) !== port ||
+        known.get(socket, Socket.Type) !== SocketType.DGRAM
+      )
+        continue
+      if (
+        known.get(socket, Socket.State) === SocketState.FREE ||
+        known.get(socket, Socket.Domain) === Domain.UNIX
+      )
+        continue
+      const hears = Option.HEARS_IPV4 | Option.HEARS_IPV6 | Option.HEARS_LOCAL
+      if (known.get(socket, Socket.Options) & hears) return true
+    }
+    return false
   }
 
   isListening({ number }: Server): boolean {
-    return this.known.listeners().some((one) => one.number === number)
+    const { known } = this
+    for (let socket = 0; socket < MAX_SOCKETS; socket++)
+      if (
+        known.get(socket, Socket.State) === SocketState.LISTENING &&
+        known.get(socket, Socket.Port) !== 0 &&
+        known.get(socket, Socket.Inode) === number
+      )
+        return true
+    return false
   }
 
   // One call of a program

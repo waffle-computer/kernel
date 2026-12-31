@@ -73,7 +73,7 @@ export async function answerOf(
 
 /** Calls `onChange` with the servers that there are, now and whenever one comes or goes. Answers how to end that. */
 export function watchServers(
-  kernel: Kernel,
+  kernel: Pick<Kernel, "words">,
   onChange: (servers: readonly { port: number; number: number }[]) => void,
 ): () => void {
   let last = ""

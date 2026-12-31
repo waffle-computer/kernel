@@ -3,11 +3,12 @@
  * leave with it, or go on in the next program when one of them has called exec, and nobody holds that one.
  */
 import { afterAll, expect, test } from "bun:test"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
-import { Job, P, PAGE_OWNER, Signal } from "../../../kernel/tables/layout.ts"
+import { Job, P, Signal } from "../../../kernel/tables/layout.ts"
 import { auditKernel } from "../audit/kernel.ts"
-import { bootReleased } from "../check.ts"
-import type { Kernel } from "../core.ts"
+import { bootReleased, pageFor } from "../check.ts"
+import { ProcessCalls } from "../processes.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { testReleased } from "../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost, chooseForFile, sceneOf, testSteps } from "../scene.ts"
@@ -21,9 +22,11 @@ import {
   LAST,
   leave,
   outcome,
+  recover,
   runs,
   scene,
   type Scene,
+  type Thread,
   Who,
   WORKERS,
 } from "./exec-scene.ts"
@@ -40,7 +43,7 @@ async function until(isSo: () => boolean): Promise<void> {
   while (!isSo()) await Bun.sleep(1)
 }
 /** A second thread for the program of `slot`, in the Worker of `other`. No other one has `program`. */
-function threadBeside(kernel: Kernel, slot: number, { jobs, programs }: World, program: number) {
+function threadBeside(kernel: Scheduler, slot: number, { jobs, programs }: World, program: number) {
   jobs.begin()
   jobs.addModule(program, Job.Thread)
   expect(new ProgramStarts(kernel).spawnThread(slot, program, 0)).toBeGreaterThan(0)
@@ -74,7 +77,7 @@ testReleased(
     const replace = kernel.replace.bind(kernel)
     let hasHeld = false
     kernel.replace = (...given) => {
-      hasHeld = other.kernel.holdThreads(thread)
+      hasHeld = other.processes.holdThreads(thread)
       replace(...given)
     }
     keys!.type(NEWLINE)
@@ -82,8 +85,8 @@ testReleased(
       () => kernel.proc(slot, P.After) !== Job.None && kernel.proc(slot, P.FirstLeft) !== 0,
     )
     expect(hasHeld).toBe(true)
-    const page = await besideHost(host, PAGE_OWNER)
-    await new Undertaker(page.kernel, page.files).find({ number: LOST, gone: Promise.resolve() })
+    const { page } = pageFor(host.files)
+    await new Undertaker(page).find({ number: LOST, gone: Promise.resolve() })
 
     expect((await running).status).toBe(JOINED)
     expect(auditKernel(kernel)).toEqual([])
@@ -91,18 +94,21 @@ testReleased(
   HANG_MS,
 )
 
+const holdsOthers = ({ kernel, slot }: Thread): boolean =>
+  new ProcessCalls(kernel).holdThreads(slot)
 /** One thread holds the others when another one calls exec. */
 const heldBy = (holder: Who, by: Who) => (): Scene => {
   const all = scene()
-  expect(all[holder].kernel.holdThreads(all[holder].slot)).toBe(true)
+  expect(holdsOthers(all[holder])).toBe(true)
   exec(all[by])
   return all
 }
 /** What the next program is, and whether one of its threads can hold the others. */
 function nextOf(all: Scene): string {
   const { page, next, slot } = all
-  const isFree = !page.mustHold(slot) && next.holdThreads(slot)
-  if (isFree) next.releaseThreads(slot)
+  const threads = new ProcessCalls(next)
+  const isFree = !page.mustHold(slot) && threads.holdThreads(slot)
+  if (isFree) threads.releaseThreads(slot)
   return `${outcome(all)}, ${isFree ? "free" : "held"}`
 }
 for (const [holder, by] of [
@@ -125,10 +131,10 @@ for (const [holder, by] of [
 test("a thread that waits for a lost one to let it go leaves with the process", async () => {
   const all = scene()
   const { page, first, second, third } = all
-  expect(third.kernel.holdThreads(third.slot)).toBe(true)
-  expect(second.kernel.holdThreads(second.slot)).toBe(false)
+  expect(holdsOthers(third)).toBe(true)
+  expect(holdsOthers(second)).toBe(false)
   condemn(page, WORKERS.third)
-  await page.recover(WORKERS.third)
+  await recover(all, WORKERS.third)
   for (const thread of [first, second]) leave(thread)
   expect(outcome(all)).toBe(ended(Signal.KILL))
 })

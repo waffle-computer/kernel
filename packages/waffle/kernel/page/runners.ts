@@ -1,9 +1,9 @@
 /** The page's side of the lanes: it starts and ends Workers for programs that run JavaScript in their realm. */
+import type { PageOwner } from "../core/page-in-rust.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { BellOf } from "../tables/process.ts"
-import type { Kernel } from "../core.ts"
 import type { CountedMemory } from "./memory/counted-memory.ts"
 import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
@@ -47,7 +47,7 @@ interface Running {
   connected?: Connected
 }
 export interface RunnersOptions {
-  readonly kernel: Kernel
+  readonly kernel: PageOwner
   readonly bell: BellOf
   /** Of the Worker for one program. */
   readonly source: WorkerSource

@@ -11,7 +11,7 @@ import { Errno } from "../../../../../vfs/errno.ts"
 import { OwnerLossReason, VfsError, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Access } from "../../../../../kernel/tables/layout.ts"
-import type { Files } from "../../../core.ts"
+import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { FIRST_VOLUME, MountField } from "../../../../../kernel/tables/store.ts"
 import { LockTaken } from "../../../../../kernel/tables/lock.ts"
 import { mountRow } from "../../../../../kernel/tables/mounts.ts"
@@ -37,7 +37,8 @@ const saved = (more: RuntimeOptions = {}): RuntimeOptions => ({
   filesystem: { storage: "opfs" },
 })
 /** Of all that is in memory. */
-const pagesIn = ({ w }: Files): number => w[mountRow(FIRST_VOLUME) + MountField.PAGES]!
+const pagesIn = ({ w }: Pick<PageFiles, "w">): number =>
+  w[mountRow(FIRST_VOLUME) + MountField.PAGES]!
 const placeOf = ({ at }: MountInfo): string => String.fromCharCode(...at)
 const inShort = (mounts: readonly MountInfo[]): string[] =>
   mounts.map((mount) => `${placeOf(mount)} ${mount.type}`)

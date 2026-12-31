@@ -1,11 +1,11 @@
 /** Inspect a socket by row even when no program has a descriptor for it. */
 import { F } from "../../../kernel/tables/layout.ts"
-import type { Kernel } from "../core.ts"
+import type { Tables as Readers } from "../../../kernel/tables/readers.ts"
 import { MAX_SOCKETS, Socket } from "../../../kernel/tables/rows.ts"
 import { SocketState } from "../../../kernel/tables/sockets.ts"
 import { SOCKET_BASE } from "../core/row-layout.ts"
 
-type Tables = Pick<Kernel, "words">
+type Tables = Pick<Readers, "words">
 
 export const socketField = ({ words }: Tables, row: number, field: Socket): number =>
   Atomics.load(words, SOCKET_BASE + row * Socket.WORDS + field)
@@ -22,7 +22,7 @@ export function listenersOf(kernel: Tables): { port: number; number: number }[] 
 }
 
 /** What the row of the socket `fd` has in this word. */
-export function socketWord(kernel: Kernel, slot: number, fd: number, word: Socket): number {
+export function socketWord(kernel: Readers, slot: number, fd: number, word: Socket): number {
   const socket = kernel.fileWord(kernel.file(slot, fd), F.Target)
   return socketField(kernel, socket, word)
 }

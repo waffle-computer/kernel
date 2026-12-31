@@ -9,6 +9,7 @@ import {
 } from "../../../tables/layout.ts"
 import { OpenFlag } from "../../../tables/files.ts"
 import type { UnderLock } from "../../../tables/lock.ts"
+import type { Kernel } from "../../../core.ts"
 import { addedTo } from "../../../core-install.ts"
 import { canceled } from "../last-calls.ts"
 import {
@@ -28,7 +29,7 @@ import type { OpenedFile } from "./opened.ts"
  * that ends waits for it no longer than for its files. Nothing when that was too long.
  */
 function whenTaken<T>(
-  { kernel, files }: Tables,
+  { kernel, files }: Tables<Kernel>,
   work: UnderLock<T>,
 ): Promise<{ readonly answer: T } | undefined> {
   const isTooLate = files.lastCalls.waiting(files.w)
@@ -39,17 +40,17 @@ function whenTaken<T>(
   )
 }
 /** The same for a caller who needs the answer. */
-async function changeTables<T>(tables: Tables, work: UnderLock<T>): Promise<T> {
+async function changeTables<T>(tables: Tables<Kernel>, work: UnderLock<T>): Promise<T> {
   const done = await whenTaken(tables, work)
   if (!done) throw canceled()
   return done.answer
 }
 
-export class HolderInTypeScript extends Holder {
+export class HolderInTypeScript extends Holder<Kernel> {
   /** The files that it has. */
   private readonly descriptors = new WeakMap<OpenedFile, Promise<number>>()
 
-  static async start(tables: Tables, notices: Watching): Promise<Holder> {
+  static async start(tables: Tables<Kernel>, notices: Watching): Promise<Holder> {
     const { kernel } = tables
     const slot = await changeTables(tables, () => kernel.createHost(kernel.worker))
     if (slot < 0) throw bad(Errno.ENOLCK, NO_PROCESS)

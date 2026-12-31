@@ -1,5 +1,6 @@
 /** The page's own calls to the file store, and what it makes in there for the system. */
 import { Errno } from "../tables/layout.ts"
+import type { SharedLock } from "../tables/shared-lock.ts"
 import { ROOT_INO } from "../tables/files.ts"
 import { type Descriptor, FilesInRust } from "./files-in-rust.ts"
 import type { Bound, SocketName } from "./host-calls.ts"
@@ -12,7 +13,7 @@ import { type LaterOrder, Making, type Order } from "./making.ts"
 import { MountsInRust } from "./mounts-in-rust.ts"
 import { type Beside, PAGE_ITSELF, type PageCore } from "./page.ts"
 import { PlacesInRust } from "./install/places-in-rust.ts"
-import { ActsAs, PageErrno } from "./shared-numbers.ts"
+import { ActsAs, Answer, PageErrno } from "./shared-numbers.ts"
 import { SystemInRust } from "./install/system-in-rust.ts"
 
 type Later = Pick<LaterOrder, "mode" | "size" | "source">
@@ -36,6 +37,18 @@ export class PageFilesInRust extends FilesInRust {
     this.mounts = new MountsInRust(core, this)
     this.system = new SystemInRust(this.lists)
     this.locks = new LocksInRust(core)
+  }
+  get lock(): SharedLock {
+    return this.core.kernel.mutex
+  }
+  /** A copy can be interrupted between taking its pages and committing them. */
+  givePagesBack(): void {
+    const core = this.core.needed
+    const answer = core.locked("give_pages_back", core.caller(0))
+    if (answer !== Answer.DONE) throw new Error(`Cannot release the page's file buffers: ${answer}`)
+  }
+  reapStep(): boolean {
+    return this.core.needed.reapStep()
   }
   /** One more process of the page for `open`, or a negative errno. */
   newProcess(): number {

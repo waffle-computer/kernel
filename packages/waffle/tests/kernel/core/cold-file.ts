@@ -50,6 +50,6 @@ export class ColdFile {
   /** The page has to make room for another one before the call sees it. */
   answerInVain(): void {
     this.w[this.question + LoadField.STATE] = LoadState.DONE
-    this.h.world.kernel.wakeDiskWaiters()
+    this.h.world.wakes.diskAnswered()
   }
 }

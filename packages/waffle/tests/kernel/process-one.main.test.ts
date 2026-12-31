@@ -14,7 +14,7 @@ import { run } from "./worker/driver.ts"
 import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { ProcessExitKind } from "../../proc/types.ts"
 import { lines } from "../programs/case.ts"
-import { bootWith } from "./check.ts"
+import { bootWith, pageFor } from "./check.ts"
 // As every kernel in Bun has them: locks on files come with the terminals.
 import "./hosts/new-bun.ts"
 import { ENV, inTime, WORK } from "./hosts/machine.ts"
@@ -79,7 +79,7 @@ async function begin(...scene: readonly string[]) {
 }
 async function played(...scene: readonly string[]) {
   const { host, said, ended } = await begin(...scene)
-  const end = await inTime(whenOver(host.kernel, { signal: NEVER }), HANG_MS)
+  const end = await inTime(whenOver(pageFor(host.files).page, { signal: NEVER }), HANG_MS)
   if (!end) throw new Error(`it hangs after "${said.text}": ${host.describe()}`)
   await ended
   return { said: said.text, ...end }
@@ -198,8 +198,8 @@ describe.skipIf(!isBuilt)("process number 1 of the kernel", () => {
     async () => {
       const { host, said, ended } = await begin("stays")
       while (!said.text) await Bun.sleep(1)
-      await stopByForce(host.kernel)
-      expect(await whenOver(host.kernel, { signal: NEVER })).toEqual({
+      await stopByForce(pageFor(host.files).page)
+      expect(await whenOver(pageFor(host.files).page, { signal: NEVER })).toEqual({
         outcome: { kind: BootOutcomeKind.STOPPED },
         left: 0,
       })

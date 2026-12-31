@@ -14,9 +14,9 @@ import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import type { Args } from "../../../kernel/lane/room.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head } from "../../../kernel/tables/store.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
 import { P } from "../../../kernel/tables/layout.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { AT_CWD, OTHER, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -69,6 +69,7 @@ export class Lanes {
   private readonly waiting = new Map<Task, () => void>()
   private readonly rust: LaneCore
   private late: Promise<number> | undefined
+  private other: Rival | undefined
   constructor(durable = false) {
     this.h = new Hand(durable)
     const { kernel, calls } = this.h.world
@@ -96,6 +97,11 @@ export class Lanes {
       return [name, tells] as const
     })
     return { ...kernel, ...Object.fromEntries(watched) }
+  }
+  /** Only for a case that asks: from then on whoever waits for the lock needs it to be there. */
+  get rival(): Rival {
+    this.other ??= new Rival(this.h.world)
+    return this.other
   }
   take(): Promise<number> | undefined {
     const { late } = this
@@ -274,32 +280,54 @@ export function two(lanes = new Lanes()): {
   }
   return { lanes, first, second, reads, writes, disturb }
 }
+/** Another Worker that has the lock now and then. It lets go when somebody waits for the lock, and at no other time. */
+class Rival {
+  /** How often it has taken the lock, and how often a call has waited for it. */
+  taken = 0
+  waited = 0
+  private readonly keeper: LockKeeper
+  constructor({ kernel }: Hand["world"]) {
+    this.keeper = new LockKeeper(kernel, OTHER)
+    const awaitLock = kernel.awaitLock.bind(kernel)
+    // It is played in this thread. A missing release must fail instead of sleeping on it.
+    kernel.mutex.mayPark = false
+    kernel.awaitLock = () => {
+      this.keeper.drop()
+      this.waited++
+      awaitLock()
+    }
+  }
+  take(): void {
+    this.keeper.take()
+    this.taken++
+  }
+}
 /** Each step of this call finds that somebody else has the lock, and is made again when that is over. */
 export function busyAt(lanes: Lanes, call: string): () => number {
-  const { disturb, waitEntries } = busyEveryOtherTry(lanes)
+  const { disturb, waits } = busyEveryOtherTry(lanes)
   lanes.onCall = (name) => {
     if (name === call) disturb()
   }
-  return waitEntries
+  return waits
 }
-export function busyEveryOtherTry(lanes: Lanes) {
-  const { kernel, words, at } = lanes.h.world
-  const lock = at.base + Head.LOCK
-  const awaitLock = kernel.awaitLock.bind(kernel)
-  // The holder is simulated in this thread. A missing release must fail instead of sleeping on it.
-  kernel.mutex.mayPark = false
-  let entries = 0
-  kernel.awaitLock = () => {
-    words[lock] = 0
-    entries++
-    awaitLock()
-  }
+/** `waits` answers how many steps have found the lock taken until now. Each of them has waited for it once. */
+export function busyEveryOtherTry({ rival }: Lanes): {
+  readonly disturb: () => void
+  readonly waits: () => number
+} {
+  const { taken, waited } = rival
   let tries = 0
   return {
     disturb() {
-      if (tries++ % 2 === 0) words[lock] = OTHER + 1
+      if (tries++ % 2 === 0) rival.take()
     },
-    waitEntries: () => entries,
+    waits() {
+      const waits = rival.waited - waited
+      const takes = rival.taken - taken
+      if (waits !== takes)
+        throw new Error(`${waits} waits for a lock that was taken ${takes} times`)
+      return waits
+    },
   }
 }
 export const areOf = (bytes: Uint8Array, byte: number): boolean =>

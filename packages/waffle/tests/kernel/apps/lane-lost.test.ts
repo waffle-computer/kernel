@@ -16,7 +16,8 @@ import {
   signaled,
 } from "../../../kernel/tables/layout.ts"
 import { auditKernel } from "../audit/kernel.ts"
-import { Kernel } from "../core.ts"
+import { testSteps } from "../scene.ts"
+import { newWorker } from "../world.ts"
 import {
   CLAIM,
   comes,
@@ -238,19 +239,28 @@ test(
   },
   HANG_MS,
 )
-test(
+/** Sends the signal from a Worker that is lost once it is written down. Whoever recovers that Worker takes the signal back. */
+function sendsAndIsLost({ kernel, wordOf }: Scene, program: Program, signal: Signal): void {
+  const words = new Int32Array(kernel.memory)
+  const lost = new Error("its Worker ends here")
+  let then: Int32Array | undefined
+  const { signals } = newWorker(kernel.memory, kernel.at, SENDER, [], () => {
+    if (then || wordOf(program, P.Kill) !== signal) return
+    then = words.slice()
+    throw lost
+  })
+  expect(() => signals.kill(program.pid, signal)).toThrow(lost)
+  // It would tidy up after an error. One that is lost doesn't.
+  words.set(then!)
+}
+testSteps(
   "a program without a Worker ends although the signal that ended it is taken back before its call is woken",
   async () => {
     const scene = await open()
     const { kernel } = scene
-    // Its Worker is lost in the middle of a signal, so whoever recovers it takes the signal back.
-    const sender = new Kernel(kernel.memory, kernel.at, SENDER)
     const status = await endsWhileItWakes(
       scene,
-      ({ pid }) => {
-        sender.lock()
-        sender.sendLocked(kernel.find(pid), Signal.INT)
-      },
+      (program) => sendsAndIsLost(scene, program, Signal.INT),
       async (program) => {
         expect((await kernel.recover(SENDER)).heldLock).toBe(true)
         expect(scene.wordOf(program, P.Kill)).toBe(0)

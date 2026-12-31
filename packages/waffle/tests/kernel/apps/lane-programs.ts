@@ -85,7 +85,7 @@ export async function openPrograms(options: ProgramsOptions = {}): Promise<Progr
   }
   const holdTurn = async (): Promise<void> => {
     Atomics.store(hold, 0, Hold.Wanted)
-    page.host.kernel.wakeWorker(LANES)
+    page.kernel.wakeWorker(LANES)
     const isHeld = await comes(() => Atomics.load(hold, 0) === (Hold.Held as number))
     if (!isHeld) throw new Error("the Worker takes no turn")
   }

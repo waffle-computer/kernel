@@ -6,7 +6,7 @@
 import type { FreeRows } from "../../../kernel/core/disk/names.ts"
 import { Leaving } from "../../../kernel/core/shared-numbers.ts"
 import { fileAt } from "../../../kernel/tables/store.ts"
-import { ROOT_INO, Errno } from "../../../kernel/tables/files.ts"
+import { Errno } from "../../../kernel/tables/files.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { Item } from "../../../store/disk/items.ts"
@@ -40,9 +40,7 @@ const [FIRST, MIDDLE, LAST] = [1, 301, 598] as const
 /** So few that programs can soon take all that are free. The texts of the links need most of those for names. */
 const FEW_ROWS = 3_600
 
-const fileIn = ({ world: { files, at } }: Hand, row: number): number => fileAt(files.w, at, row)
-/** Where a file is in memory. Programs are told its number, and that is its row only until something has left memory. */
-const rowOf = ({ world: { files } }: Hand, path: string): number => files.find(ROOT_INO, path, true)
+const fileIn = ({ world: { store, at } }: Hand, row: number): number => fileAt(store, at, row)
 /** A directory with a name of each kind, and one that isn't there. */
 const FEW = ["/few/a", `/few/${LONG}`, "/few/link", "/few/directory", "/few/b"] as const
 const ASKED: readonly (readonly [path: string, errno: number])[] = [
@@ -59,7 +57,6 @@ function fewNames(f: Findings): { volume: Volume; row: number } {
   mkdir(h, directory)
   link(h, file, second)
   f.equal("the save before", disk.commit(), 0)
-  h.world.files.loader = disk.loader
   return { volume, row: h.look("/few").ino }
 }
 /** Somebody asks for each of these names. */
@@ -90,7 +87,6 @@ class Coming {
     h.world.five.close(fd)
     for (const i of [FIRST, MIDDLE, LAST]) link(h, `/many/f${i}`, `/links/also${i}`)
     f.equal("the save before", disk.commit(), 0)
-    h.world.files.loader = disk.loader
     this.before = this.lines
   }
   get lines(): string[] {
@@ -205,11 +201,11 @@ const cases: Cases = {
     // Empty it leaves with the one above it, and nobody asks for its names.
     unlink(h, "/above/below/first")
     save()
-    const [above, before] = [rowOf(h, "/above"), rowOf(h, "/above/below")]
+    const [above, before] = [h.world.rowOf("/above"), h.world.rowOf("/above/below")]
     f.equal("both", core.letNamesGo(above, fileIn(h, above), 0).leaving, Leaving.Gone)
     make("/in-its-place")
     f.equal("the names of /above", disk.names.bring(above), 0)
-    const below = rowOf(h, "/above/below")
+    const below = h.world.rowOf("/above/below")
     f.isTrue("it has another row", below !== before)
     make("/above/below/second")
     save()
@@ -224,12 +220,12 @@ const cases: Cases = {
     f.equal("the pipe", mkfifo(h, "/few/pipe"), 0)
     mkdir(h, "/gone")
     f.equal("the save before", disk.commit(), 0)
-    const [few, gone] = [rowOf(h, "/few"), rowOf(h, "/gone")]
+    const [few, gone] = [h.world.rowOf("/few"), h.world.rowOf("/gone")]
     f.equal("the names", core.letNamesGo(few, fileIn(h, few), 0).leaving, Leaving.Gone)
     rmdir(h, "/gone")
     f.equal("the next save", disk.commit(), 0)
     f.equal("the names of /few", disk.names.bring(few), 0)
-    f.equal("the row of the pipe", rowOf(h, "/few/pipe"), gone)
+    f.equal("the row of the pipe", h.world.rowOf("/few/pipe"), gone)
     f.isWhole(h)
   },
   "a name for which the stage has no room is told before any other comes"(f) {

@@ -1,8 +1,8 @@
 /** What a Worker and the page do for processes, beside the calls that a program makes by itself. Whichever core the kernel has. */
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { Answer, WaitHow } from "../../../kernel/core/shared-numbers.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Kernel } from "../../kernel/core.ts"
-import { WaitEvent, type WaitFor } from "../../../kernel/tables/process.ts"
+import { WaitHow, WaitEvent, type WaitFor } from "../../../kernel/tables/process.ts"
 import { WOULD_BLOCK } from "../../../kernel/tables/layout.ts"
 
 /** The page may not wait for the lock. When somebody has it, each call that takes it throws there, with nothing changed. */

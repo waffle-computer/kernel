@@ -5,7 +5,6 @@ import { AREAS, buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
 import { memories } from "../core/version.ts"
-import type { Kernel } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Beside, workerOn } from "./beside.ts"
 
@@ -31,7 +30,7 @@ interface Tables {
   readonly at: KernelLayout
 }
 /** The tables as Worker `number` has them. */
-export const workerOf = ({ memory, at }: Tables, number: number): Kernel =>
+export const workerOf = ({ memory, at }: Tables, number: number) =>
   workerOn(memory, at, number, []).kernel
 /** Programs beside the page and its Workers. */
 export const besideOf = ({ memory, at }: Tables): Beside => new Beside(memory, at)

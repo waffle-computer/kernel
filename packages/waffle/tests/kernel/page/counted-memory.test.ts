@@ -1,4 +1,5 @@
 /** The new kernel's shared memory in the page's ledger. */
+import { comparisonKernel } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { PageAllowance } from "../../../kernel/page/memory/page-allowance.ts"
@@ -153,7 +154,7 @@ function workers() {
   const { kernel, tasks } = makeWorld()
   const slots = tasks.map(({ slot }) => slot).values()
   return {
-    kernel,
+    owner: kernel.core ?? comparisonKernel(kernel),
     left: (): number => kernel.memoryLeft(0),
     /** A Worker makes a memory that may become so large. Whether it may, and how to give that up again. */
     makes(most: number): (() => void) | undefined {
@@ -173,7 +174,7 @@ function workers() {
 test("the page publishes the memory limit immediately, even while it holds the lock", () => {
   const { page, core } = pageStore()
   const { counted } = countedOn(atMost(100 * PAGE))
-  const owner = core ?? page
+  const owner = core ?? comparisonKernel(page)
   const publish = core && spyOn(core.needed, "limitMemories")
   const word = () => Atomics.load(page.words, G.MemoryLimit)
   const limit = (pages: number, expected: number) => {
@@ -205,8 +206,8 @@ test("the page publishes the memory limit immediately, even while it holds the l
 
 test("Workers may take what is left of the page's limit, and it counts once", () => {
   const { ledger, counted } = countedOn(atMost(100 * PAGE))
-  const { kernel, left, makes } = workers()
-  const page = new PageAllowance(counted, kernel)
+  const { owner, left, makes } = workers()
+  const page = new PageAllowance(counted, owner)
   expect(left()).toBe(100)
   expect(makes(30)).toBeDefined()
   expect(makes(71)).toBeUndefined()
@@ -232,8 +233,8 @@ test("a refused Worker report cannot give its memory to another Worker", () => {
   const most = 4160
   const spare = 6
   const { counted, ledger } = countedOn(atMost((most + spare) * PAGE))
-  const { kernel, left, makes } = workers()
-  const page = new PageAllowance(counted, kernel)
+  const { owner, left, makes } = workers()
+  const page = new PageAllowance(counted, owner)
   expect(makes(most)).toBeDefined()
   // A fixed buffer takes the last page before the Worker reports its memory.
   const release = counted.add((spare + 1) * PAGE)
@@ -251,7 +252,7 @@ test("once a runtime is over its limit follows nothing any more, and the next on
   const platform = atMost(100 * PAGE)
   const { ledger, counted } = countedOn(platform)
   const before = workers()
-  const page = new PageAllowance(counted, before.kernel)
+  const page = new PageAllowance(counted, before.owner)
   expect(before.makes(60)).toBeDefined()
   page.count(60)
   counted.end()
@@ -259,7 +260,7 @@ test("once a runtime is over its limit follows nothing any more, and the next on
   const said = before.left()
   const next = new CountedMemory(ledger.openRuntime(platform))
   const after = workers()
-  new PageAllowance(next, after.kernel)
+  new PageAllowance(next, after.owner)
   expect(after.left()).toBe(100)
   next.add(30 * PAGE)
   expect(after.left()).toBe(70)
@@ -268,8 +269,8 @@ test("once a runtime is over its limit follows nothing any more, and the next on
 })
 test("a page without a limit gives all that they ask for", () => {
   for (const counted of [undefined, countedOn().counted]) {
-    const { kernel, makes } = workers()
-    const page = new PageAllowance(counted, kernel)
+    const { owner, makes } = workers()
+    const page = new PageAllowance(counted, owner)
     expect(makes(65536)).toBeDefined()
     page.count(65536)
     expect(makes(2 ** 30)).toBeDefined()
@@ -283,8 +284,8 @@ test("a shared-memory-only budget charges program maxima once and ignores contro
     counts: { fixedBuffer: false, sharedMemory: true, privateMemory: false },
   })
   const { ledger, counted } = countedOn(platform)
-  const { kernel, left, makes } = workers()
-  const page = new PageAllowance(counted, kernel)
+  const { owner, left, makes } = workers()
+  const page = new PageAllowance(counted, owner)
   counted.make(PAGE)
   counted.add(PAGE)
   expect(reserved(ledger)).toBe(0)
@@ -305,8 +306,8 @@ test("a fixed-buffer-only budget does not cap or charge shared Wasm", () => {
   })
   const { ledger, counted } = countedOn(platform)
   counted.make(PAGE)
-  const { kernel, makes } = workers()
-  const page = new PageAllowance(counted, kernel)
+  const { owner, makes } = workers()
+  const page = new PageAllowance(counted, owner)
   expect(makes(60)).toBeDefined()
   page.count(60)
   expect(reserved(ledger)).toBe(PAGE)

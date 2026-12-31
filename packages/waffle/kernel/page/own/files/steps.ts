@@ -3,6 +3,7 @@
  * lock was taken or the disk has to bring something. That is why no step opens something and then goes on: done again, it
  * would open it a second time, and nobody would know the first one any more. Open, use and close are steps of their own.
  */
+import { inTypeScript as comparison } from "../files-in-typescript.ts"
 import { type ErrnoCode, Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { BLOCK } from "../../../abi/calls.ts"
 import {
@@ -122,15 +123,17 @@ export class Steps {
   private readonly saving = new Set<Promise<unknown>>()
   private isOver = false
 
-  readonly rights: Rights
+  private comparisonRights: Rights | undefined
+
+  get rights(): Rights {
+    return (this.comparisonRights ??= new Rights(comparison(this.files)))
+  }
 
   constructor(
     readonly files: PageFiles,
     /** A cancelled start must stop retrying its mount operations, whichever core was chosen. */
     private readonly signal?: AbortSignal,
-  ) {
-    this.rights = new Rights(files)
-  }
+  ) {}
 
   /** A file call of the page. When the volume is lost by its end, that is its answer, whatever it has found or done. */
   admit<T>(call: () => Promise<T>, running = this.running): Promise<T> {
@@ -242,7 +245,7 @@ export class Steps {
     return result
   }
   private hold(look: () => number, change: () => number): number {
-    const { files } = this
+    const files = comparison(this.files)
     files.begin()
     try {
       const user = look()
@@ -263,7 +266,7 @@ export class Steps {
     inRust: InRust,
   ): Promise<number> {
     return this.either(acts, inRust, () => {
-      this.files.actFor(ROOT, ROOT)
+      comparison(this.files).actFor(ROOT, ROOT)
       return this.hold(look, change)
     })
   }
@@ -282,7 +285,7 @@ export class Steps {
     const now = newStat()
     const look = (): number => {
       const user = this.rights.at([name])
-      const errno = user < 0 ? user : this.files.stat(ROOT_INO, name, false, now)
+      const errno = user < 0 ? user : comparison(this.files).stat(ROOT_INO, name, false, now)
       if (errno < 0) return errno
       return isSameFile(now, directory) ? user : -StoreErrno.AGAIN
     }
@@ -321,7 +324,7 @@ export class Steps {
     return this.changeAs(
       ActsAs.Name,
       look,
-      () => this.files.unlink(ROOT_INO, name),
+      () => comparison(this.files).unlink(ROOT_INO, name),
       (rust, acts) => rust.unlink(name, { acts, expected: file, unchanged: unchanged?.seen }),
     )
   }
@@ -345,8 +348,9 @@ export class Steps {
   }
   /** What root has made for the page belongs to the programs' user from now on, if it still has this name. Rust makes it for that one. */
   async giveAway(name: string, made: FileFacts): Promise<void> {
-    if (this.files.inRust) return
-    const chown = (): number => this.files.chown(ROOT_INO, name, USER, USER)
+    const { files } = this
+    if (files.inRust) return
+    const chown = (): number => files.chown(ROOT_INO, name, USER, USER)
     must(await this.inOneHold(() => this.rights.toTake(name, made), chown), name)
   }
 
@@ -369,10 +373,10 @@ export class Steps {
     name: string,
     how: Parameters<PageFilesInRust["find"]>[1],
   ): Promise<FoundWhole | undefined> {
-    const { files } = this
     let stat = newStat()
     let target = ""
     const inTypeScript = (): number => {
+      const files = comparison(this.files)
       const { from, isFollowed } = how
       const missing = files.stat(from, name, isFollowed, stat)
       if (missing < 0 || stat.type !== FileType.LINK) return missing
@@ -403,8 +407,8 @@ export class Steps {
     mode = 0,
     made: (isNew: boolean) => void = () => {},
   ): readonly [work: () => number, inRust: InRust] {
-    const { files } = this
     const inTypeScript = (): number => {
+      const files = comparison(this.files)
       const handle = files.open(ROOT_INO, name, flags, mode)
       made(files.created)
       return handle
@@ -436,7 +440,7 @@ export class Steps {
     follow = false,
   ): Promise<T> {
     const flags = OpenFlag.READ | OpenFlag.DIRECTORY | (follow ? 0 : OpenFlag.NOFOLLOW)
-    const work = (): number => this.files.open(from, name, flags, 0)
+    const work = (): number => comparison(this.files).open(from, name, flags, 0)
     const inRust: InRust = (rust, acts) => rust.open(name, flags, 0, { acts, from })
     return this.using(await this.step(name, work, ROOT, inRust), name, use)
   }

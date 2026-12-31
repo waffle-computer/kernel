@@ -19,6 +19,8 @@ import {
   WorkerState,
 } from "../../../kernel/tables/layout.ts"
 import { hasBegun } from "../core.ts"
+import { isBeginning } from "../../../kernel/tables/apps.ts"
+import { comparisonKernel, completed } from "../host-reply.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
 import { makeTerminal } from "../core/page-terminals.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
@@ -33,7 +35,7 @@ function fillAll(call: () => number): void {
   while (call() >= 0);
 }
 const severalPipes = (p: Program, count = 3): Answer => {
-  const made = p.kernel.pipes(p.task.slot, count)
+  const made = p.world.processes.pipes(p.task.slot, count)
   if (typeof made === "number") return made
   return made.flat().reduce((all, fd) => all * 100 + fd, 0)
 }
@@ -44,8 +46,8 @@ function rests({ world: { words } }: Program): void {
   words[WORKER_BASE + RESTING * W.WORDS + W.State] = WorkerState.Idle
   words[WORKER_BASE + RESTING * W.WORDS + W.Used] = SINCE
 }
-const endResting = ({ kernel }: Program, stamp: number = SINCE): Answer =>
-  Number(kernel.retire(RESTING, stamp))
+const endResting = ({ world }: Program, stamp: number = SINCE): Answer =>
+  Number(world.jobs.retire(RESTING, stamp))
 const HOSTS: Cases = {
   "a process of the page": { call: host },
   "a process of the page for a user": { call: (p) => tryCreateHost(p.kernel, WORKER, 1000, 100) },
@@ -54,8 +56,8 @@ const HOSTS: Cases = {
   "several pipes with room for one": {
     prepare: (p) => {
       isPage(p)
-      while (typeof p.kernel.pipes(p.task.slot, 1) !== "number");
-      for (const fd of [0, 1]) p.kernel.close(p.task.slot, fd)
+      while (typeof p.world.processes.pipes(p.task.slot, 1) !== "number");
+      for (const fd of [0, 1]) p.world.processes.close(p.task.slot, fd)
     },
     call: severalPipes,
   },
@@ -112,9 +114,9 @@ const GROUPS: Cases = {
 }
 
 const first = (p: Program): number => p.world.programs.tryBeFirst(p.task.slot)
-const off = (p: Program): number => p.kernel.reboot(RebootCommand.POWER_OFF)
-const stop = ({ kernel }: Program): void => kernel.forceStop()
-const endAll = ({ kernel }: Program): void => kernel.endEverybody()
+const off = (p: Program): number => p.world.processes.reboot(RebootCommand.POWER_OFF)
+const stop = ({ world }: Program): void => world.processes.forceStop()
+const endAll = ({ world }: Program): void => world.processes.endEverybody()
 /** The first process and some children, one of which holds all back. */
 function system(p: Program): void {
   p.world.programs.beFirst(p.task.slot)
@@ -130,11 +132,11 @@ const SYSTEMS: Cases = {
   },
   "restart a system": {
     prepare: system,
-    call: (p) => p.kernel.reboot(RebootCommand.AUTOBOOT),
+    call: (p) => p.world.processes.reboot(RebootCommand.AUTOBOOT),
   },
   "halt a system": {
     prepare: system,
-    call: (p) => p.kernel.reboot(RebootCommand.HALT_SYSTEM),
+    call: (p) => p.world.processes.reboot(RebootCommand.HALT_SYSTEM),
   },
   "turn a system off": { prepare: system, call: off },
   "turn a system off twice": {
@@ -147,7 +149,7 @@ const SYSTEMS: Cases = {
   "turn off what is no system": { call: off },
   "do something with a system that there is not": {
     prepare: system,
-    call: (p) => p.kernel.reboot(0),
+    call: (p) => p.world.processes.reboot(0),
   },
   "a program restarts the system": {
     prepare: system,
@@ -216,6 +218,13 @@ function app(p: Program): number {
 }
 const APP = { pid: 0 }
 const withApp = (p: Program): void => void (APP.pid = app(p))
+/** The program that the page has started runs from now on. */
+function begins({ kernel }: Program, slot: number): void {
+  const { core } = kernel
+  if (!core) return hasBegun(comparisonKernel(kernel), slot)
+  completed(core.hasBegun(slot), "say that the app has begun")
+  if (isBeginning(kernel, slot)) throw new Error(`the app in slot ${slot} has not begun`)
+}
 const APPS: Cases = {
   // Rust puts the request into blocks of the page's process first. Those are free again when that process ends.
   "start a program": { isInPieces: true, prepare: page, call: (p) => start(p) },
@@ -326,7 +335,7 @@ const APPS: Cases = {
   },
   "the program of an app has begun": {
     prepare: withApp,
-    call: (p) => hasBegun(p.kernel, p.kernel.find(APP.pid)),
+    call: (p) => begins(p, p.kernel.find(APP.pid)),
   },
   "start a program with a terminal": {
     isInPieces: true,

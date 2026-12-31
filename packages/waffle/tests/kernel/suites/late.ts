@@ -1,4 +1,6 @@
 /** Files that the page brings only when a program asks for them, mounted volumes, and Workers that end meanwhile. */
+import { Errno } from "../../../kernel/tables/files.ts"
+import { isInRust } from "../core/files.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -50,6 +52,8 @@ async function late(run: TestRun): Promise<void> {
       name: `${part}: a save with a mount in it`,
       work: (page) => saveWithMount(page, way),
     })
+  if (part === "opfs" && isInRust())
+    all.push({ name: `${part}: the disk refuses once`, work: (page) => refusedOnce(page, way) })
   all.push({ name: `${part}: Workers end meanwhile`, work: (page) => storm(run, page, way) })
   const chosen = run.choose(all)
   if (chosen.length === 0) return
@@ -65,6 +69,19 @@ async function saveWithMount(page: KernelPage, way: BootOptions): Promise<string
   await page.again(way)
   const { out } = await page.sh("cd /work/saved; ls m; cat m/a c; ls /dev/null; rm -rf /work/saved")
   return out === "a\nold\ntwo\n/dev/null\n" ? undefined : `got ${JSON.stringify(out)}`
+}
+/** Nothing of the folder is in memory after the page was loaded anew, so the Worker's order has to wait for the disk. */
+async function refusedOnce(page: KernelPage, way: BootOptions): Promise<string | undefined> {
+  await page.sh(
+    "mkdir -p /work/cold/a/b; echo old >/work/cold/a/b/one; late save /work/cold/a/b/one",
+  )
+  await page.again(way)
+  const refused = await page.call<number>("giveDirRefused", "/work/cold/a/b/more", Errno.IO)
+  const made = await page.call<number>("giveDir", "/work/cold/a/b/more")
+  const { out } = await page.sh("cd /work/cold; ls a/b; cat a/b/one; rm -rf /work/cold")
+  const wrong = await page.call<readonly string[]>("audit")
+  const isRight = refused === -Errno.IO && made === 0 && out === "more\none\nold\n"
+  return isRight && wrong.length === 0 ? undefined : JSON.stringify({ refused, made, out, wrong })
 }
 async function storm(run: TestRun, page: KernelPage, way: BootOptions): Promise<string> {
   await page.again({ ...MANY, ...way, ...(way === WAYS.usual && { restMs: 1e6 }) })
