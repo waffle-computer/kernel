@@ -388,6 +388,7 @@ const THREADS: Cases = {
   "forget a child": {
     prepare: childOf,
     call: (p) => p.world.processes.forgetChild(p.children[0]!.slot),
+    unlikeTypeScript: "it wakes nobody, and another thread that waits for this child sleeps on",
   },
 }
 
