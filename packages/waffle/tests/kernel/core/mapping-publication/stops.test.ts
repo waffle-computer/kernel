@@ -69,7 +69,9 @@ function attempt(
   if (cut && isLost) otherCore(file).takeOver(program.core.worker)
   if (cut && !isLost) core.abandon()
   expect(file.h.world.lockHolder).toBe(0)
-  file.busy(Busy.Release)
+  // Nobody else gives back what a lost Worker had.
+  if (cut && isLost) expect(file.holder).toBe(0)
+  else file.busy(Busy.Release)
   return cut
 }
 
@@ -88,8 +90,8 @@ function isWhole(file: Mapped, before: ReturnType<Mapped["facts"]>, change: Chan
 }
 
 function everyStep(change: Change, isLost: boolean): void {
-  const file = new Mapped()
-  const stop = stopping(file)
+  let file = new Mapped()
+  let stop = stopping(file)
   const { brings } = file.facts()
   const seen = { before: 0, after: 0 }
   let step = 0
@@ -98,6 +100,11 @@ function everyStep(change: Change, isLost: boolean): void {
     const before = file.facts()
     goesOn = attempt(file, stop, change, isLost, step)
     seen[isWhole(file, before, change) ? "after" : "before"]++
+    // Its program can't go on, so the next one is lost in another world.
+    if (goesOn && isLost) {
+      file = new Mapped()
+      stop = stopping(file)
+    }
   }
   expect(step).toBeLessThan(MOST_STEPS)
   expect(seen.before).toBeGreaterThan(0)

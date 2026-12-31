@@ -106,8 +106,8 @@ class Trial {
     // One that goes on wakes whom its change was for, also when that is taken back. They look, and sleep again.
     const wakes = fate === Fate.ENDS ? undefined : this.states.find((state) => state.wakes)?.wakes
     const unchanged: State = { ...AS_BEFORE, wakes }
-    const { name, wrong } = stateOf(now, before, [unchanged].concat(this.states))
-    if (name !== undefined) this.seen.add(name)
+    const { names, wrong } = stateOf(now, before, [unchanged].concat(this.states))
+    for (const name of names) this.seen.add(name)
     return wrong
   }
   private pagesIn(now: Tables, before: Tables): readonly string[] {

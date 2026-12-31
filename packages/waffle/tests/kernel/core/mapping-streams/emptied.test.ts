@@ -4,17 +4,15 @@ import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EBADF, EFBIG, EIO } from "../../../../core/control/errno.ts"
 import { Open } from "../../../../kernel/abi/wire.ts"
-import { LockTaken } from "../../../../kernel/tables/lock.ts"
 import { PageFilesInRust } from "../../../../kernel/core/page-files-in-rust.ts"
 import { ActsAs } from "../../../../kernel/core/shared-numbers.ts"
-import type { RustCore } from "../../core.ts"
 import { OpenFlag } from "../../../../kernel/tables/files.ts"
 import { STEP_PAGES } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
 import { makeWorld } from "../../world.ts"
 import { Core } from "../builds.ts"
 import { CREATE } from "../disk-volume.ts"
-import { PATH } from "../mapping-pages/file.ts"
+import { File, PATH } from "../mapping-pages/file.ts"
 import { coreOf, pageBeside, pageProcess } from "../page-world.ts"
 import { BUFFER, Program } from "../program.ts"
 import { type HomeOfFile, Take } from "./homes.ts"
@@ -81,40 +79,40 @@ inRust("an open fails without a descriptor when a later step does", () => {
   }
 })
 
-inRust("an open that empties a long file is refused on the page, and leaves no descriptor", () => {
-  const { h } = written()
-  const world = pageBeside(h.world)
-  const core = world.kernel.core as unknown as { -readonly [Key in keyof RustCore]: RustCore[Key] }
-  const { mutex } = h.world.kernel
-  // Somebody has the lock where the second step wants it. The page may not wait for that.
-  const { truncate } = core.kernel as unknown as Record<"truncate", (...args: unknown[]) => bigint>
-  const busy = (...args: unknown[]): bigint => {
-    expect(mutex.tryTake()).toBe(true)
-    try {
-      return truncate(...args)
-    } finally {
-      mutex.drop()
-    }
-  }
-  core.kernel = { ...core.kernel, truncate: busy as unknown as WebAssembly.ExportValue }
-  const files = new PageFilesInRust(coreOf(world), pageProcess(world))
-  const beside = { acts: ActsAs.Itself }
+/** The page beside the program, and the number that its next open file gets. */
+function page({ world }: Hand) {
+  const beside = pageBeside(world)
+  const files = new PageFilesInRust(coreOf(beside), pageProcess(beside))
+  const open = (flags: number): number | undefined =>
+    files.open(PATH, flags, 0, { acts: ActsAs.Itself })
   const nextFd = (): number => {
-    const handle = files.open(PATH, OpenFlag.READ, 0, beside)!
+    const handle = open(OpenFlag.READ)!
     const { fd } = files.descriptorOf(handle)!
     expect(files.close(handle)).toBe(0)
     return fd
   }
+  return { files, nextFd, empty: () => open(OpenFlag.WRITE | OpenFlag.TRUNC) }
+}
+
+inRust("an open of the page empties a long file in one go", () => {
+  const { h } = written()
+  const { files, nextFd, empty } = page(h)
   const next = nextFd()
-  const tries = Array.from({ length: 3 }, () => {
-    try {
-      return files.open(PATH, OpenFlag.WRITE | OpenFlag.TRUNC, 0, beside)
-    } catch (error) {
-      if (!(error instanceof LockTaken)) throw error
-      return "the lock is taken"
-    }
-  })
+  const handle = empty()!
+  expect(files.descriptorOf(handle)!.fd).toBe(next)
+  expect(h.look(PATH).size).toBe(0)
+  expect(files.close(handle)).toBe(0)
+})
+
+inRust("on the page it is refused for a file in two mapped parts, and leaves no descriptor", () => {
+  const homes = mapped()
+  const { h, fd } = homes.file
+  const second = new File(h, fd, PART, PART, 3 * PART)
+  const { nextFd, empty } = page(h)
+  const next = nextFd()
+  expect([empty(), empty(), empty()]).toEqual([-EFBIG, -EFBIG, -EFBIG])
   expect(nextFd()).toBe(next)
-  expect(tries).toEqual(tries.map(() => -EFBIG))
-  expect(h.look(PATH).size).toBe(SIZE)
+  expect(sizeOf(homes)).toBe(SIZE)
+  second.retire()
+  homes.over()
 })

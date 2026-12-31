@@ -2,15 +2,17 @@
  * buffers, and says who uses a part. */
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
+import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { Open, RIGHT_READ, RIGHT_WRITE, Signal } from "../../../../kernel/abi/wire.ts"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
 import { EIO } from "../../../../core/control/errno.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { chooseForFile } from "../../scene.ts"
-import { AT_CWD } from "../../world.ts"
+import { AT_CWD, WORKER } from "../../world.ts"
 import { BUFFER, FS, Lanes, OUT, PATH as PATH_AT, WASI } from "../behind-lanes.ts"
 import { Core } from "../builds.ts"
 import { PATH } from "../mapping-pages/file.ts"
+import { childOf } from "../relatives.ts"
 import { HOME, PART, Program, REST } from "./shared.ts"
 
 const chosen = await chooseForFile(afterAll)
@@ -18,12 +20,15 @@ const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 const NEW = 0x21
 const BOTH = RIGHT_READ | RIGHT_WRITE
 
-/** The program that has the file open, and another one of the same Worker that has nothing to do with it. */
+/** The program that has mapped the file, and another one of the same Worker. */
 function scene() {
-  const shared = new Program()
+  const h = new Hand(false)
+  // Nobody forks once the file is mapped.
+  const child = childOf(h, h.task, WORKER)
+  const shared = new Program(Program.full(h))
   const { file, imports } = shared
-  const lanes = new Lanes(false, file.h, imports)
-  const [program, other] = [lanes.program(), lanes.child()]
+  const lanes = new Lanes(false, h, imports)
+  const [program, other] = [lanes.program(), lanes.program(child)]
   /** Ends when the call has come to its wait, and answers whether it is over. */
   const waits = async (answer: number | Promise<number>): Promise<boolean> => {
     let isOver = false
@@ -36,7 +41,6 @@ function scene() {
   return {
     shared,
     file,
-    fd,
     lanes,
     program,
     other,
@@ -79,13 +83,15 @@ inRust("its writes reach the part, and are published there", async () => {
 })
 
 inRust("a part in use lets the other programs of the Worker go on", async () => {
-  const { lanes, program, other, fd, readAt, take, free, waits, file } = scene()
+  const { lanes, program, other, readAt, take, free, waits, file } = scene()
   take()
   const read = readAt(0, 5)
   expect(await waits(read)).toBe(true)
   // The same addresses, with something else in them.
+  expect(await lanes.through(other.open(PATH, RIGHT_READ))).toBe(0)
+  const own = other.out
   const pieces = other.list([BUFFER, 7])
-  expect(await lanes.through(other.call(WASI, "fd_pread", fd, ...pieces, BigInt(PART), OUT))).toBe(0)
+  expect(await lanes.through(other.call(WASI, "fd_pread", own, ...pieces, BigInt(PART), OUT))).toBe(0)
   expect(new TextDecoder().decode(other.bytes.slice(BUFFER, BUFFER + 7))).toBe(REST.slice(0, 7))
   free()
   expect(await lanes.through(read)).toBe(0)
@@ -98,11 +104,11 @@ inRust("a handler runs behind the write that waits for a part, and not inside of
   const { lanes, program, writeAt, take, free, waits, file } = scene()
   let isUsed = true
   const ran: boolean[] = []
-  program.handle(Signal.USR1, () => void ran.push(isUsed))
+  program.handle(Signal.INT, () => void ran.push(isUsed))
   take()
   const write = writeAt(10, 4)
   expect(await waits(write)).toBe(true)
-  await lanes.through(program.kill(program.pid, Signal.USR1))
+  await lanes.through(program.kill(program.pid, Signal.INT))
   expect(await waits(write)).toBe(true)
   expect(ran).toEqual([])
   isUsed = false

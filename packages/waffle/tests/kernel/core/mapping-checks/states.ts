@@ -46,20 +46,21 @@ function mistakes(
     .map(({ text }) => text)
     .concat(missing.map(([word, value]) => `word ${word}: ${now.kernel[word]}, not ${value}`))
 }
-/** Which of the states it is, or what is wrong with the one that is nearest. */
+/** Which of the states it is, or what is wrong with the one that is nearest. Two of them can be the same: a Worker that is gone has
+ * left a torn memory behind also where the call was not to tear it. */
 export function stateOf(
   now: Tables,
   before: Tables,
   states: readonly State[],
-): { readonly name?: string; readonly wrong: readonly string[] } {
+): { readonly names: readonly string[]; readonly wrong: readonly string[] } {
   const changed = differentWords(now, before, true, MANY).filter(
     ({ of, word }) => of !== "kernel" || !isLeftOver(now, before, word),
   )
   const tried = states.map((state) => ({ name: state.name, wrong: mistakes(now, changed, state) }))
-  const right = tried.find(({ wrong }) => wrong.length === 0)
-  if (right) return right
+  const names = tried.filter(({ wrong }) => wrong.length === 0).map(({ name }) => name)
+  if (names.length > 0) return { names, wrong: [] }
   const [nearest] = tried.toSorted((a, b) => a.wrong.length - b.wrong.length)
-  return { wrong: (nearest?.wrong ?? []).map((text) => `not ${nearest?.name}: ${text}`) }
+  return { names, wrong: (nearest?.wrong ?? []).map((text) => `not ${nearest?.name}: ${text}`) }
 }
 
 /** Bytes of pages that differ, but for those of `page`. */

@@ -129,8 +129,8 @@ export class Shared {
   }
 
   constructor(readonly file = Shared.full()) {}
-  static full(): File {
-    const { h, fd } = longFile()
+  static full(world = new Hand(false)): File {
+    const { h, fd } = longFile(world)
     const file = new File(h, fd)
     file.run(Pages.Load)
     file.home.fill(HOME)
