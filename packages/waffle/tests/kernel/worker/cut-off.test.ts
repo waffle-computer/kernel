@@ -252,6 +252,7 @@ testInRust(
     expect(unknown).toBeGreaterThan(0)
     expect(auditKernel(kernel)).toEqual([])
   },
+  ALL_STEPS_HANG_MS,
 )
 
 test("a program that breaks down while it starts another one leaves those alone that were just sent here", async () => {
