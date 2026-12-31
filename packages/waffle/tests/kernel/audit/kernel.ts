@@ -21,6 +21,7 @@ import { Head, LOCK_NUMBER } from "../../../kernel/tables/store.ts"
 import { MODULE_TAG } from "../../../kernel/tables/process.ts"
 import { Core } from "../core/builds.ts"
 import { auditFiles, auditOpenFiles, type PipeEnds } from "./files.ts"
+import { workersHandles } from "./handles.ts"
 import { auditPassedFiles } from "./passed-files.ts"
 import {
   auditApps,
@@ -144,23 +145,55 @@ export function auditKernel(
 
 /** The page must wait asynchronously for the lock. */
 export function auditLive(kernel: TableOwner, core?: Core): Promise<string[]> {
-  return kernel.mutex.whenTaken(() => auditNow(kernel, core))
+  return kernel.mutex.whenTaken(() => auditNow(kernel, undefined, core))
 }
 
+/** So long a Worker can be without the processor before it closes a file. The cases end later than this. */
+const CLOSED_WITHIN_MS = 4000
+const NEXT_LOOK_MS = 5
+
+/** Whether Workers still have files open for themselves, and all other handles are right. */
+function isClosing(kernel: KernelTables, files: Tables): boolean {
+  const own = workersHandles(files)
+  return own.length > 0 && auditFiles(kernel, files, own).length === 0
+}
+
+/**
+ * After the last command. A Worker that has started a program in another one closes the program's file only then, and the
+ * program can be over by that time. So this looks again until no Worker has a handle of its own. One that stays is wrong.
+ * `madeBy` is the core of these tables, which a running system has under another type as `core`.
+ */
 export async function auditSystem(
-  { kernel, files }: { kernel: TableOwner; files: Tables },
-  core?: Core,
+  {
+    kernel,
+    files,
+    madeBy,
+  }: { readonly kernel: TableOwner; readonly files: Tables; readonly madeBy?: Core },
+  limitMs = CLOSED_WITHIN_MS,
 ): Promise<string[]> {
-  return (await auditLive(kernel, core)).concat(auditFiles(kernel, files))
+  const { mutex } = kernel
+  const end = performance.now() + limitMs
+  const look = (): string[] | undefined => {
+    if (performance.now() >= end || !isClosing(kernel, files))
+      return auditNow(kernel, files, madeBy)
+    mutex.drop()
+    return undefined
+  }
+  for (;;) {
+    const wrong = await mutex.whenTaken(look)
+    if (wrong) return wrong
+    await new Promise((resolve) => setTimeout(resolve, NEXT_LOOK_MS))
+  }
 }
 
-/** A Worker may sleep. Settle a previous interrupted update without committing a new one. */
-export function auditNow(kernel: TableOwner, core?: Core): string[] {
+/** A Worker may sleep. Settle a previous interrupted update without committing a new one. `files` adds their handles. */
+export function auditNow(kernel: TableOwner, files?: Tables, core?: Core): string[] {
   const { mutex } = kernel
   kernel.take()
   let wrong: string[]
   try {
     wrong = auditKernel(kernel, { locked: true, ...(core && { core }) })
+    if (files) wrong.push(...auditFiles(kernel, files))
     if (!mutex.held()) wrong.push(`the audit read without the lock, which ${mutex.holder} has`)
   } finally {
     mutex.drop()

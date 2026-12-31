@@ -27,7 +27,10 @@ let kept = 0
 /** The system that runs now. */
 export const current = (): System => system!
 /** Every rule of its tables. The page knows which core it got. */
-export const auditCurrent = (): Promise<string[]> => auditSystem(current(), pageCore.core ? Core.RUST : Core.TYPESCRIPT)
+export const auditCurrent = (): Promise<string[]> => {
+  const { kernel, files } = current()
+  return auditSystem({ kernel, files, madeBy: pageCore.core ? Core.RUST : Core.TYPESCRIPT })
+}
 export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async boot({ host: { lanes, adapters, ...host } = {}, ...options }: BootOptions = {}) {
     await system?.stop()
