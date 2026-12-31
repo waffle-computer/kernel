@@ -47,6 +47,10 @@ pub extern "C" fn take_changed(caller: u32, part: u32) -> Answer {
             return Part::Last;
         }
         edit.set(head().is_committing(), true);
+        // Whoever looks without the lock and finds less in the lists also sees that a save goes on. On ARM only with the atomic load, as
+        // in `lose_name`.
+        edit.confirm(head().is_committing());
+        head().is_committing().load();
         while let Some(next) = next_changed() {
             let has_room = match next {
                 Changed::Name(entry) => take_name(sheet, edit, entry),

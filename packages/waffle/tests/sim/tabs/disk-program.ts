@@ -89,6 +89,8 @@ class OneRecord {
   readonly refusal = NO_ERROR
   readonly isShortOfFree = false
   readonly canSaveNow = true
+  /** A change is one step here, so nobody is ever in the middle of one. */
+  locked = <T>(work: () => T): T => work()
   step = (): boolean => false
   serveLoads = (): boolean => false
   learnRoom(): void {}
