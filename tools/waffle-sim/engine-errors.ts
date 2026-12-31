@@ -42,27 +42,42 @@ const aborted = (): DOMException => new DOMException("The operation was aborted.
 const engineSignal = AbortSignal.abort
 const engineAbort = AbortController.prototype.abort
 const engineAny = AbortSignal.any
+const engineRemove = EventTarget.prototype.removeEventListener
+const setOnAbort = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "onabort")!.set!
 
 function plainAbort(this: AbortController, reason: unknown = aborted()): void {
   engineAbort.call(this, reason)
 }
 
-/** The reason of the joined signals of a run that is over. */
-const RUN_OVER = Symbol("The simulated run is over")
+type AddListener = typeof EventTarget.prototype.addEventListener
+type Listener = Parameters<AddListener>[1]
 
 /**
- * WebKit keeps a signal of `AbortSignal.any` for as long as it may still abort, also when only its own listener leads to what could abort
- * it. That would keep every program of a run. So each of these signals has `over` as one more source, which aborts when the run is over.
- * The first listener keeps that from those of the program.
+ * WebKit keeps a signal of `AbortSignal.any` for as long as it has a listener and may still abort, also when only that listener leads to
+ * what could abort it. That would keep every program of a run. So these signals lose their listeners when the run is over. Nothing aborts
+ * for that, because the engine itself may wait for it, as in `pipeTo`, and would call the program.
  */
-function anyUntil(over: AbortSignal): typeof AbortSignal.any {
-  return (signals) => {
-    const joined = engineAny.call(AbortSignal, [...signals, over])
-    const first = (event: Event): void => {
-      if (joined.reason === RUN_OVER) event.stopImmediatePropagation()
-    }
-    joined.addEventListener("abort", first, { capture: true })
+class JoinedSignals {
+  private readonly listeners = new Map<EventTarget, Set<Listener>>()
+
+  any(signals: AbortSignal[]): AbortSignal {
+    const joined = engineAny.call(AbortSignal, signals)
+    this.listeners.set(joined, new Set())
     return joined
+  }
+
+  heard(target: EventTarget, listener: Listener): void {
+    this.listeners.get(target)?.add(listener)
+  }
+
+  letGo(): void {
+    for (const [signal, listeners] of this.listeners) {
+      setOnAbort.call(signal, null)
+      for (const listener of listeners) {
+        engineRemove.call(signal, "abort", listener, false)
+        engineRemove.call(signal, "abort", listener, true)
+      }
+    }
   }
 }
 
@@ -73,9 +88,14 @@ function anyUntil(over: AbortSignal): typeof AbortSignal.any {
 export async function withPlainAborts<T>(run: () => Promise<T>): Promise<T> {
   const { abort, any, timeout } = AbortSignal
   const controllerAbort = AbortController.prototype.abort
-  const over = new AbortController()
+  const { addEventListener } = EventTarget.prototype
+  const joined = new JoinedSignals()
   try {
-    AbortSignal.any = anyUntil(over.signal)
+    AbortSignal.any = (signals) => joined.any(signals)
+    EventTarget.prototype.addEventListener = function (this: EventTarget, ...given) {
+      addEventListener.apply(this, given)
+      joined.heard(this, given[1])
+    }
     AbortSignal.abort = (reason: unknown = aborted()) => engineSignal.call(AbortSignal, reason)
     AbortSignal.timeout = () => {
       throw new Error(
@@ -87,6 +107,7 @@ export async function withPlainAborts<T>(run: () => Promise<T>): Promise<T> {
   } finally {
     Object.assign(AbortSignal, { abort, any, timeout })
     AbortController.prototype.abort = controllerAbort
-    engineAbort.call(over, RUN_OVER)
+    EventTarget.prototype.addEventListener = addEventListener
+    joined.letGo()
   }
 }

@@ -104,6 +104,20 @@ test("a run that is over keeps no program for a joined signal, and calls none of
   expect((await graphsAlive()) - before).toBeLessThan(runs / 2)
 })
 
+test("the end of a run calls nothing of a program that waits for a joined signal", async () => {
+  const ran: string[] = []
+  await inPage((page) => page.pipeUntilJoined((what) => ran.push(what)))
+  await Bun.sleep(1)
+  expect(ran).toEqual([])
+})
+
+test("AbortSignal.any refuses a wrong signal before it asks for the next", async () => {
+  let ran = 0
+  const { result } = await inPage((page) => page.joinWrong(() => (ran += 1)))
+  expect(result).toBe("TypeError")
+  expect(ran).toBe(0)
+})
+
 test("AbortSignal.timeout follows virtual time, also through AbortSignal.any", async () => {
   const { result } = await inPage((page) => page.abortAfter(1_500))
   expect(result).toEqual({ before: false, at: 1_500, reason: "TimeoutError" })

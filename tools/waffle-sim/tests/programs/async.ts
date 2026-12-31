@@ -74,6 +74,31 @@ export function joinInCircle(ran: () => void): void {
   joined.onabort = heard
 }
 
+/** Leaves a pipe that a joined signal could still stop, and that signal with a `reason` of its own. */
+export function pipeUntilJoined(ran: (what: string) => void): void {
+  const controller = new AbortController()
+  const joined = AbortSignal.any([controller.signal])
+  joined.onabort = () => ran("onabort")
+  Object.defineProperty(joined, "reason", { get: () => ran("reason") })
+  new ReadableStream({ cancel: () => ran("cancel") })
+    .pipeTo(new DecompressionStream("gzip").writable, { signal: joined })
+    .catch(() => ran("caught"))
+}
+
+/** The engine looks at each signal before it asks for the next. */
+export function joinWrong(ran: () => void): string {
+  function* signals() {
+    yield 1
+    ran()
+  }
+  try {
+    AbortSignal.any(signals() as Iterable<unknown> as AbortSignal[])
+  } catch (error) {
+    return (error as Error).name
+  }
+  return "nothing"
+}
+
 /** Runs what the host hands in, such as one of its own timers, then uses the simulation. */
 export function resumeFrom(hostTask: (resume: () => void) => void): void {
   hostTask(() => {
