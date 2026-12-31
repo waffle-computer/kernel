@@ -1083,6 +1083,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("its wait", other.waitid(WaitId.ALL, 0, WaitOption.EXITED), -Errno.CHILD)
     f.isWhole(h)
   },
+  "another thread waits for the only child, and this one hears of its end first"(f) {
+    const h = new Hand(false)
+    const child = childOf(h, h.task)
+    const [first, other] = [new Program(h), new Program(h)]
+    other.by = secondThread(h)
+    sleepsAfter(other, () => {
+      h.world.processes.end(child.slot, exited(1))
+      f.equal("asked for", first.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    })
+    f.equal("its wait", other.waitid(WaitId.ALL, 0, WaitOption.EXITED), -Errno.CHILD)
+    f.isWhole(h)
+  },
   "a parent hears that a program has stopped when no thread of it runs"(f) {
     const h = new Hand(false)
     const { kernel } = h.world

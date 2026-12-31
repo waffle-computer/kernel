@@ -41,6 +41,26 @@ static void epolls(void) {
   say("remove it twice", epoll_ctl(epoll, EPOLL_CTL_DEL, other, NULL));
   close(epoll), close(event), close(other);
 }
+/* The other half watches a timer that isn't due yet for an epoll that this one waits for already. */
+static int watch_later(const char *word) {
+  struct itimerspec soon = {.it_value = {0, 30000000}};
+  int epoll, timer;
+  if (sscanf(word, "%d %d", &epoll, &timer) != 2) return 2;
+  rest(A_WHILE);
+  if (timerfd_settime(timer, 0, &soon, NULL)) return 1;
+  add(epoll, timer, EPOLLIN, 9);
+  return 0;
+}
+static void timer_of_other(void) {
+  char word[32];
+  int epoll = epoll_create1(0), timer = timerfd_create(CLOCK_MONOTONIC, 0);
+  snprintf(word, sizeof word, "%d %d", epoll, timer);
+  pid_t child = start("watch", word);
+  say("epoll_wait for its timer", epoll_wait(epoll, events, MANY, -1));
+  printf("%x %d\n", events[0].events, (int)events[0].data.u64);
+  ended(child);
+  close(epoll), close(timer);
+}
 static void timers(void) {
   struct itimerspec soon = {.it_value = {0, 30000000}, .it_interval = {5, 0}}, old;
   uint64_t rounds = 0;
@@ -96,9 +116,11 @@ int main(int count, char **arguments) {
   self = arguments[0];
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (count == 3 && !strcmp(arguments[1], "later")) return later(atoi(arguments[2]));
+  if (count == 3 && !strcmp(arguments[1], "watch")) return watch_later(arguments[2]);
   if (count == 3) return send_signal(arguments[1], arguments[2]);
   epolls();
   timers();
+  timer_of_other();
   signals();
   return 0;
 }
