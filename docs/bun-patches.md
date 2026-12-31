@@ -255,7 +255,8 @@ implementation for Waffle. The patch tells it which calls and names Waffle's C
 library has.
 
 - `src/sys/unix.rs` and `src/socket.rs` create nonblocking, close-on-exec descriptors with `SOCK_NONBLOCK`, `SOCK_CLOEXEC` and `accept4`. They also offer the keepalive interval and retries, and read whether a socket listens, its domain and its protocol, as on Linux.
-- The same files and `src/lib.rs` leave out raw and sequenced-packet sockets, the ICMP protocols and out-of-band data, as on WASI. The C headers have no numbers for them, except ICMP for IPv4.
+- `src/sys/unix.rs` also offers the IPv6 traffic class.
+- These files and `src/lib.rs` leave out raw and sequenced-packet sockets, ICMPv6 and out-of-band data, as on WASI. The C headers have no numbers for them.
 - `src/sys/unix.rs` defines `SO_REUSEPORT` as 15, its number on Linux, because the C headers don't name it. The kernel answers it with `ENOPROTOOPT`.
 - `src/sockaddr.rs` leaves out `sin_zero`, which Waffle's `sockaddr_in` doesn't have.
 - `Cargo.toml` lists `waffle` among the known systems.
@@ -264,12 +265,15 @@ library has.
 
 `tools/rust-sdk/tokio.patch` changes
 [tokio 1.55.1](https://github.com/tokio-rs/tokio/tree/72d242f2e21b021a3a2abeac0d60b11acc009e1d/tokio),
-under the MIT license. The published release treats every Wasm target except
-WASI and Emscripten as one without an operating system.
+under the MIT license. The published release refuses its features for files,
+processes, signals, sockets and worker threads on Wasm targets other than
+Emscripten.
 
 - `Cargo.toml` depends on `socket2` for Waffle and lists it among the known systems.
 - `src/lib.rs` accepts all features on Waffle. It refuses `rt-multi-thread` on the target without threads, where a runtime could not start its workers.
 - `src/net/unix/ucred.rs` reads a peer's credentials with `SO_PEERCRED`, as on Linux.
+- `src/net/udp.rs` and `src/net/tcp/socket.rs` offer the IPv6 traffic class.
+- `src/signal/unix.rs` has room for the real-time signals, as on Linux.
 
 The [test command](../tools/rust-sdk/tokio/src/main.rs) is original. It uses
 both crates.

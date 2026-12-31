@@ -279,18 +279,25 @@ Error numbers differ from Linux too. Compare with names such as
 
 ### Use tokio
 
-`tokio` 1.55.1 works with its `net`, `process`, `signal`, `io-std`, `io-util`,
-`time`, `sync` and `macros` features on both targets, without `tokio_unstable`.
+`tokio` 1.55.1 works with its `net`, `process`, `signal`, `io-util`, `time`,
+`sync` and `macros` features on both targets, without `tokio_unstable`.
 These need threads, so build for `wasm32-unknown-waffle-threads`:
 
 - `rt-multi-thread`. The private target refuses it at compile time.
-- `fs`, `spawn_blocking` and connecting to a name such as `localhost:80`, because they use `tokio`'s blocking threads. On the private target they compile and then fail when called. Connect to a numeric address there.
+- `fs`, `io-std`, `spawn_blocking` and connecting to a name such as `localhost:80`, because they use `tokio`'s blocking threads. They compile on the private target. There most of these calls panic, which ends the program, and writes to `tokio`'s standard output, standard error and `File` return an error. Use `std` for files and standard streams there, and connect to a numeric address.
 
 `#[tokio::main]` starts worker threads when `rt-multi-thread` is on. Use
 `#[tokio::main(flavor = "current_thread")]` on the private target.
 
-A project that holds `tokio` back with a requirement such as `~1.51` can't
-use the patch. Update it to 1.55.1 with the loop above.
+The loop above selects packages that your lockfile already has at the patched
+version. Move an older `tokio`, `mio` or `socket2` there first:
+
+```sh
+cargo +nightly-2026-09-15 update -p tokio --precise 1.55.1
+```
+
+If a requirement such as `~1.51` holds `tokio` back, change it in
+`Cargo.toml` before that.
 
 TCP listeners and clients, UDP between programs on [the same runtime's
 network](../network.md) and Unix stream sockets behave as on Linux.
@@ -300,13 +307,13 @@ The kernel also doesn't know these socket options, and setting them through `tok
 
 - `SO_REUSEPORT`
 - the keepalive time, interval and retry count. Turning keepalive on and off works.
-- the time to live and the type of service
+- the time to live, the type of service and the IPv6 traffic class
 - multicast groups and loops
 
-A server that treats these as optional keeps running. The constants for
-raw sockets, sequenced packets and out-of-band data don't exist on Waffle, so
-`socket2` leaves out `Type::RAW`, `Type::SEQPACKET`, `Protocol::ICMPV4`, `Protocol::ICMPV6`, `send_out_of_band` and
-`recv_out_of_band`. [The socket ABI](../host-abi.md#socket-options) lists every
+A server that treats these as optional keeps running. The C library has no
+numbers for raw sockets, sequenced packets, ICMPv6 and out-of-band data, so
+`socket2` leaves out `Type::RAW`, `Type::SEQPACKET`, `Protocol::ICMPV6`,
+`send_out_of_band` and `recv_out_of_band`. [The socket ABI](../host-abi.md#socket-options) lists every
 option the kernel has.
 
 ## Inspect dependencies and lint the guest

@@ -33,6 +33,34 @@
 +
  #[cfg(all(target_os = "emscripten", any(feature = "process", feature = "signal")))]
  compile_error!("Features process,signal are not supported on wasm32-unknown-emscripten.");
+--- a/tokio-1.55.1/src/net/tcp/socket.rs
++++ b/tokio-1.55.1/src/net/tcp/socket.rs
+@@ -532,4 +532,5 @@ impl TcpSocket {
+         target_os = "fuchsia",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "macos",
+         target_os = "netbsd",
+@@ -570,4 +571,5 @@ impl TcpSocket {
+         target_os = "fuchsia",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "macos",
+         target_os = "netbsd",
+--- a/tokio-1.55.1/src/net/udp.rs
++++ b/tokio-1.55.1/src/net/udp.rs
+@@ -1985,4 +1985,5 @@ impl UdpSocket {
+         target_os = "fuchsia",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "macos",
+         target_os = "netbsd",
+@@ -2023,4 +2024,5 @@ impl UdpSocket {
+         target_os = "fuchsia",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "macos",
+         target_os = "netbsd",
 --- a/tokio-1.55.1/src/net/unix/ucred.rs
 +++ b/tokio-1.55.1/src/net/unix/ucred.rs
 @@ -37,4 +37,5 @@ impl UCred {
@@ -53,3 +81,30 @@
 +        target_os = "waffle",
          target_os = "android",
          target_os = "haiku",
+--- a/tokio-1.55.1/src/signal/unix.rs
++++ b/tokio-1.55.1/src/signal/unix.rs
+@@ -18,8 +18,8 @@ use std::sync::OnceLock;
+ use std::task::{Context, Poll};
+ 
+-#[cfg(not(any(target_os = "linux", target_os = "illumos")))]
++#[cfg(not(any(target_os = "linux", target_os = "illumos", target_os = "waffle")))]
+ pub(crate) struct OsStorage([SignalInfo; 33]);
+ 
+-#[cfg(any(target_os = "linux", target_os = "illumos"))]
++#[cfg(any(target_os = "linux", target_os = "illumos", target_os = "waffle"))]
+ pub(crate) struct OsStorage(Box<[SignalInfo]>);
+ 
+@@ -33,5 +33,5 @@ impl Default for OsStorage {
+     fn default() -> Self {
+         // There are reliable signals ranging from 1 to 33 available on every Unix platform.
+-        #[cfg(not(any(target_os = "linux", target_os = "illumos")))]
++        #[cfg(not(any(target_os = "linux", target_os = "illumos", target_os = "waffle")))]
+         let inner = std::array::from_fn(|_| SignalInfo::default());
+ 
+@@ -39,5 +39,5 @@ impl Default for OsStorage {
+         // available. (This is also likely true on Solaris, but this should be
+         // verified before being enabled.)
+-        #[cfg(any(target_os = "linux", target_os = "illumos"))]
++        #[cfg(any(target_os = "linux", target_os = "illumos", target_os = "waffle"))]
+         let inner = std::iter::repeat_with(SignalInfo::default)
+             .take(libc::SIGRTMAX() as usize)

@@ -10,6 +10,7 @@ const settings = [
   "keepalive retries",
   "time to live",
   "type of service",
+  "traffic class",
   "multicast loop",
   "multicast group",
 ]
@@ -17,7 +18,7 @@ const settings = [
 function output(datagrams: string, answer: string, workers: boolean) {
   const lines = ["tcp ok", "udp ok", "unix streams ok", `unix datagrams${datagrams}`].concat(
     settings.map((name) => `${name}: ${answer}`),
-    ["options ok", "signal ok", "words from a child"],
+    ["options ok", "signals ok", "words from a child"],
     workers ? "worker threads ok" : [],
     "network ok",
   )

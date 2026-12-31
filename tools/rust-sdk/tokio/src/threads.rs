@@ -42,7 +42,11 @@ async fn exchange() -> io::Result<()> {
     let path = std::env::temp_dir().join(format!("tokio-{}.txt", std::process::id()));
     tokio::fs::write(&path, "file").await?;
     assert_eq!(tokio::fs::read_to_string(&path).await?, "file");
-    tokio::fs::remove_file(&path).await
+    tokio::fs::remove_file(&path).await?;
+
+    let mut stdout = tokio::io::stdout();
+    stdout.write_all(b"worker threads ok\n").await?;
+    stdout.flush().await
 }
 
 pub fn check() -> io::Result<()> {
@@ -50,7 +54,5 @@ pub fn check() -> io::Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()?
-        .block_on(exchange())?;
-    println!("worker threads ok");
-    Ok(())
+        .block_on(exchange())
 }

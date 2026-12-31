@@ -1,5 +1,6 @@
-use socket2::{SockRef, TcpKeepalive};
+use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
 use std::io;
+use std::os::fd::{AsFd, AsRawFd};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 
@@ -14,6 +15,11 @@ fn report(name: &str, result: io::Result<()>) {
     }
 }
 
+fn closes_on_exec(socket: &impl AsFd) -> bool {
+    let flags = unsafe { libc::fcntl(socket.as_fd().as_raw_fd(), libc::F_GETFD) };
+    flags != -1 && flags & libc::FD_CLOEXEC != 0
+}
+
 fn known(stream: &TcpStream) -> io::Result<()> {
     assert!(!stream.nodelay()?);
     stream.set_nodelay(true)?;
@@ -26,9 +32,9 @@ fn known(stream: &TcpStream) -> io::Result<()> {
     assert_eq!(socket.linger()?, None);
     socket.set_linger(Some(Duration::from_secs(3)))?;
     assert_eq!(socket.linger()?, Some(Duration::from_secs(3)));
-    assert_eq!(socket.r#type()?, socket2::Type::STREAM);
-    assert_eq!(socket.domain()?, socket2::Domain::IPV4);
-    assert_eq!(socket.protocol()?, Some(socket2::Protocol::TCP));
+    assert_eq!(socket.r#type()?, Type::STREAM);
+    assert_eq!(socket.domain()?, Domain::IPV4);
+    assert_eq!(socket.protocol()?, Some(Protocol::TCP));
     assert!(socket.nonblocking()?);
     assert!(socket.recv_buffer_size()? > 0 && socket.send_buffer_size()? > 0);
     assert!(socket.take_error()?.is_none());
@@ -47,11 +53,14 @@ pub async fn check() -> io::Result<()> {
     let listener: TcpListener = socket.listen(16)?;
     assert!(SockRef::from(&listener).is_listener()?);
 
-    let (stream, _) = tokio::join!(
+    let (stream, accepted) = tokio::join!(
         TcpStream::connect(listener.local_addr()?),
         listener.accept()
     );
     let stream = stream?;
+    let plain = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+    assert!(closes_on_exec(&listener) && closes_on_exec(&stream));
+    assert!(closes_on_exec(&accepted?.0) && closes_on_exec(&plain));
     known(&stream)?;
     let times = TcpKeepalive::new().with_time(Duration::from_secs(60));
     report(
@@ -70,6 +79,9 @@ pub async fn check() -> io::Result<()> {
     );
     report("time to live", stream.set_ttl(50));
     report("type of service", SockRef::from(&stream).set_tos_v4(0x10));
+
+    let version_6 = TcpSocket::new_v6()?;
+    report("traffic class", version_6.set_tclass_v6(0x10));
 
     let udp = UdpSocket::bind("127.0.0.1:0").await?;
     udp.set_broadcast(true)?;
