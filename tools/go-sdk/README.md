@@ -2,7 +2,8 @@
 
 Go can build for WASI, and Waffle runs what it builds. But Go's own library for WASI
 makes rights up: `os.Stat` reports 0700 for every folder and 0600 for every file,
-`os.Chmod` does nothing and says that it worked, and `umask` is always 0. A formatter
+`os.Chmod` does nothing and says that it worked, and `umask` is always 0. It also takes the
+current folder from `PWD`, whether that is right or not. A formatter
 that rewrites a file with mode 755 takes its execute bits away.
 
 This SDK builds Go programs that see and keep the rights that the kernel has.
@@ -64,6 +65,7 @@ import that only the overlay adds:
 | `os.Chmod`, `File.Chmod`, `Root.Chmod`                                            | change the mode                                          |
 | `os.OpenFile`, `os.WriteFile`, `os.Mkdir`, `os.MkdirAll`, `os.CreateTemp`, `Root` | create with that mode, less the process's `umask`        |
 | `syscall.Umask`                                                                   | change the `umask` and return the former one             |
+| `os.Getwd`, `os.Chdir`, every relative path                                       | name the current folder, and change it                   |
 
 A call that the kernel refuses returns the kernel's error.
 
@@ -74,13 +76,21 @@ only group. Go's own library for WASI says 1.
 Every path goes to the kernel as the program wrote it. Go's own library for WASI takes `..` out
 of the text first, so `os.Chmod("link/../file", 0o600)` would change another file than on Linux.
 
+The current folder is the kernel's too, and a program needs no `PWD`. As on Linux, `os.Getwd` returns
+`PWD` when that names the current folder, through a link for example, and the kernel's name
+otherwise. When another program moves the folder, relative paths follow it. When it has been
+removed, they fail with `ENOENT` until the program changes to another folder. That includes `.` and
+`..`, which still work on Linux. Absolute paths always work.
+
 ## What doesn't
 
 These programs are still WASI programs (`GOOS=wasip1`), and the SDK changes nothing
-except for rights and `umask`:
+except for rights, `umask`, paths and the current folder:
 
 - `os.Chown`, `os.Lchown`, `File.Chown` and `Root.Chown` fail with `ENOSYS`. The kernel has
   no call that changes an owner.
+- `File.Chdir` changes to the path that the folder was opened with. When the folder has moved
+  since, that is another folder or none.
 - `os/exec`, `os.Pipe` and `os.StartProcess` fail. A program can't start another one.
 - `os/signal` gets no signals. A signal that ends a process does end it.
 - Goroutines work, all on one thread. Nothing runs at the same time.
@@ -96,11 +106,12 @@ bun test tools/go-sdk/sdk.test.ts   # the checks above, without a toolchain
 bun run test:go-sdk                 # builds and runs programs
 ```
 
-`test:go-sdk` runs a [program that uses every call about rights](tests/rights/main.go) and
-compares its output with [a recording from Linux](tests/rights/linux.txt), with the overlay
-and without it. It then runs Go's own tests of `os`, `syscall`, `internal/syscall/unix` and
+`test:go-sdk` runs two programs with the overlay and without it, and compares their output with
+recordings from Linux: [one that uses every call about rights](tests/rights/main.go), and
+[one that starts with a missing, an old and a wrong `PWD`](tests/folder/main.go) and then changes,
+moves and removes its folder. It then runs Go's own tests of `os`, `syscall`, `internal/syscall/unix` and
 `io/fs`. [`go-tests.patch`](tests/go-tests.patch) takes out the lines that skip the tests of
-rights on WASI.
+rights and paths on WASI.
 
 ## Take a new version of Go
 
@@ -109,5 +120,5 @@ rights on WASI.
 2. Run `bun tools/go-sdk/go.ts version`. It stops at an original that changed and says which.
 3. Read what changed. Update `library.patch` where it no longer applies, then the SHA-256
    of the originals.
-4. Update `tests/go-tests.patch` the same way, record `linux.txt` again with the new Go
-   (`umask 022`, on Linux) and run both tests.
+4. Update `tests/go-tests.patch` the same way. On Linux, `GO_SDK_RECORD=1 bun run test:go-sdk`
+   records both programs again with the new Go. Look at what changed, then run both tests.

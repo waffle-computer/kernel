@@ -1,5 +1,14 @@
 import { afterAll, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Runtime } from "../../../packages/waffle/index.ts"
@@ -13,26 +22,56 @@ import {
   sdk,
   withChangedTests,
 } from "./build.ts"
+import { LAUNCHES, recording, type Launch } from "./launches.ts"
 
 const RUN_CAP_MS = 300_000
 const TEST_CAP_MS = 900_000
 const OUTPUT_LIMIT = 16 * 1024 * 1024
+/** Set it to write the recordings of Linux again. */
+const RECORD = "GO_SDK_RECORD"
 const RIGHTS = join(import.meta.dir, "rights")
-const RECORDED = readFileSync(join(RIGHTS, "linux.txt"), "utf8")
+const FOLDER = join(import.meta.dir, "folder")
+const RECORDED = "linux.txt"
+const recorded = (program: string): string => readFileSync(join(program, RECORDED), "utf8")
 const scratch = mkdtempSync(join(tmpdir(), "waffle-go-programs-"))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
 
 const decoder = new TextDecoder()
 
+interface Start {
+  readonly args: readonly string[]
+  readonly cwd: string
+  readonly env: Record<string, string>
+}
+
+async function outputOnWaffle(runtime: Runtime, path: string, start: Start): Promise<string> {
+  const { args, cwd, env } = start
+  const { exit, stdout, stderr } = await runtime.run(path, args, {
+    cwd,
+    env,
+    deadlineMs: RUN_CAP_MS,
+  })
+  expect(decoder.decode(stderr.bytes)).toBe("")
+  expect(exit).toMatchObject({ kind: "exited", code: 0 })
+  return decoder.decode(stdout.bytes)
+}
+
+async function outputOnLinux(program: string, { args, cwd, env }: Start): Promise<string> {
+  const { exitCode, stdout } = await startOwned(
+    // The shell sets PWD, and env(1) starts again with nothing.
+    ["sh", "-c", 'umask 022; exec env -i "$@"', "sh"]
+      .concat(Object.entries(env).map(([name, value]) => `${name}=${value}`))
+      .concat(program, args),
+    { cwd, env: process.env, timeoutMs: RUN_CAP_MS, output: "pipe" },
+  ).result
+  expect(exitCode).toBe(0)
+  return stdout
+}
+
 async function rightsOnWaffle(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   let output = ""
   await withCommand("/usr/bin/rights", bytes, async (runtime) => {
-    const { exit, stdout, stderr } = await runtime.run("/usr/bin/rights", ["/tmp"], {
-      deadlineMs: RUN_CAP_MS,
-    })
-    expect(decoder.decode(stderr.bytes)).toBe("")
-    expect(exit).toMatchObject({ kind: "exited", code: 0 })
-    output = decoder.decode(stdout.bytes)
+    output = await outputOnWaffle(runtime, "/usr/bin/rights", { args: ["/tmp"], cwd: "/", env: {} })
   })
   return output
 }
@@ -42,38 +81,77 @@ async function rightsOnLinux(): Promise<string> {
   const folder = join(scratch, "rights-folder")
   mkdirSync(folder)
   await buildForThisComputer(RIGHTS, program)
-  const { exitCode, stdout } = await startOwned(
-    ["sh", "-c", 'umask 022; exec "$@"', "sh", program, folder],
-    {
-      cwd: scratch,
-      env: process.env,
-      timeoutMs: RUN_CAP_MS,
-      output: "pipe",
-    },
-  ).result
-  expect(exitCode).toBe(0)
-  return stdout
+  return outputOnLinux(program, { args: [folder], cwd: scratch, env: {} })
 }
 
-test(
-  "a Go program sees and changes rights as on Linux, and only with the overlay",
-  async () => {
-    const [withOverlay, without] = await Promise.all([
-      buildForWaffle(sdk, ["build"], { cwd: RIGHTS, output: join(scratch, "rights.wasm") }),
-      buildForWaffle(plainGo(scratch), ["build"], {
-        cwd: RIGHTS,
-        output: join(scratch, "plain.wasm"),
-      }),
-    ])
-    expect(await rightsOnWaffle(withOverlay)).toBe(RECORDED)
-    expect(await rightsOnWaffle(without)).not.toBe(RECORDED)
+const startOf = ({ pwd, args }: Launch, top: string): Start => ({
+  args: [top].concat(args),
+  cwd: `${top}/here`,
+  env: pwd ? { PWD: pwd(top) } : {},
+})
+
+async function folderOnWaffle(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const printed: string[] = []
+  await withCommand("/usr/bin/folder", bytes, async (runtime) => {
+    for (const [index, launch] of LAUNCHES.entries()) {
+      const top = `/tmp/${index}`
+      for (const name of ["here", "before"]) await runtime.filesystem.mkdirp(`${top}/${name}`)
+      const root = await runtime.filesystem.root(top)
+      await root.symlink("here", "way")
+      await root.close()
+      printed.push(await outputOnWaffle(runtime, "/usr/bin/folder", startOf(launch, top)))
+    }
+  })
+  return recording(printed)
+}
+
+async function folderOnLinux(): Promise<string> {
+  const program = join(scratch, "folder")
+  await buildForThisComputer(FOLDER, program)
+  const printed: string[] = []
+  for (const [index, launch] of LAUNCHES.entries()) {
+    const top = join(scratch, `folder-${index}`)
+    for (const name of ["here", "before"]) mkdirSync(join(top, name), { recursive: true })
+    symlinkSync("here", join(top, "way"))
+    printed.push(await outputOnLinux(program, startOf(launch, top)))
+  }
+  return recording(printed)
+}
+
+const PROGRAMS = [
+  {
+    name: "sees and changes rights",
+    source: RIGHTS,
+    onWaffle: rightsOnWaffle,
+    onLinux: rightsOnLinux,
+  },
+  {
+    name: "knows its folder",
+    source: FOLDER,
+    onWaffle: folderOnWaffle,
+    onLinux: folderOnLinux,
+  },
+]
+
+test.each(PROGRAMS)(
+  "a Go program $name as on Linux, and only with the overlay",
+  async ({ source, onWaffle }) => {
+    const output = join(scratch, "program.wasm")
+    const withOverlay = await buildForWaffle(sdk, ["build"], { cwd: source, output })
+    const without = await buildForWaffle(plainGo(scratch), ["build"], { cwd: source, output })
+    expect(await onWaffle(withOverlay)).toBe(recorded(source))
+    expect(await onWaffle(without)).not.toBe(recorded(source))
   },
   TEST_CAP_MS,
 )
 
-test.skipIf(process.platform !== "linux")(
-  "the recording is what Linux says",
-  async () => expect(await rightsOnLinux()).toBe(RECORDED),
+test.skipIf(process.platform !== "linux").each(PROGRAMS)(
+  "the recording of the program that $name is what Linux says",
+  async ({ source, onLinux }) => {
+    const output = await onLinux()
+    if (process.env[RECORD]) writeFileSync(join(source, RECORDED), output)
+    expect(output).toBe(recorded(source))
+  },
   TEST_CAP_MS,
 )
 
@@ -108,8 +186,8 @@ async function runGoTests(bytes: Uint8Array<ArrayBuffer>, path: string): Promise
     await copyIn(runtime, join(sdk.goroot, "src", path), cwd)
     for (const file of GOROOT_FILES)
       await copyIn(runtime, join(sdk.goroot, file), `${GUEST_GOROOT}/${file}`)
-    // GOWASIRUNTIME lifts the skips for faults of wasmtime.
-    const env = { PWD: cwd, GOROOT: GUEST_GOROOT, GOWASIRUNTIME: "waffle", TMPDIR: "/tmp" }
+    // GOWASIRUNTIME lifts the skips for faults of wasmtime. PWD is missing on purpose.
+    const env = { GOROOT: GUEST_GOROOT, GOWASIRUNTIME: "waffle", TMPDIR: "/tmp" }
     const { exit, stdout } = await runtime.run("/usr/bin/go.test", ["-test.v"], {
       cwd,
       env,
