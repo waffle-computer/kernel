@@ -24,6 +24,8 @@ async function buildDriver(signal: AbortSignal) {
   // The consumer's own Cargo settings may name another target or toolchain.
   const command = ["rustup", "run", RUST_NIGHTLY, "cargo", "install", "--locked", OFFLINE].concat(
     ["--target", "host-tuple"],
+    // Ties the driver to the SDK around it, whatever WAFFLE_SDK_ROOT names.
+    ["--features", "packaged"],
     ["--path", join(root, "tools/rust-sdk/cargo-waffle"), "--root", scratch],
   )
   await runOwned(command, {

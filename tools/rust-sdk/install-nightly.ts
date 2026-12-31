@@ -5,10 +5,11 @@ import { RUST_NIGHTLY } from "./target.ts"
 
 const components = ["rust-src", "clippy"]
 
-/** Asks rustup, which answers from its own files. */
+/** Asks rustup, which would download a missing toolchain to answer unless told not to. */
 export async function hasNightly(signal: AbortSignal) {
   const command = ["rustup", "component", "list", "--installed", "--toolchain", RUST_NIGHTLY]
   const { exitCode, stdout } = await startOwned(command, {
+    env: { ...process.env, RUSTUP_AUTO_INSTALL: "0" },
     output: "pipe",
     signal,
     timeoutMs: PROBE_CAP_MS,

@@ -50,6 +50,8 @@ async function publishLocked({ destination, create, check, signal }: Publication
       await check(destination)
       return
     } catch (error) {
+      // A stopped check says nothing about the files.
+      signal?.throwIfAborted()
       throw new Error(`Corrupt SDK cache. Remove ${destination} when unused and retry. ${error}`)
     }
   }
@@ -69,6 +71,8 @@ async function publishLocked({ destination, create, check, signal }: Publication
 export async function exitStatus(child: ChildProcess, signal?: AbortSignal) {
   const stop = () => child.kill()
   signal?.addEventListener("abort", stop, { once: true })
+  // A signal that has already aborted sends no event.
+  if (signal?.aborted) stop()
   try {
     return await new Promise<number | null>((resolve, reject) => {
       child.once("error", reject)
@@ -80,19 +84,21 @@ export async function exitStatus(child: ChildProcess, signal?: AbortSignal) {
 }
 
 async function acquire(lock: number, { signal, destination }: Publication) {
+  signal?.throwIfAborted()
   const child = spawn("flock", ["-x", "-w", "600", "3"], {
     stdio: ["ignore", "inherit", "inherit", lock],
   })
-  if ((await exitStatus(child, signal)) !== 0) throw new Error(`Cannot lock ${destination}`)
+  const status = await exitStatus(child, signal)
+  signal?.throwIfAborted()
+  if (status !== 0) throw new Error(`Cannot lock ${destination}`)
 }
 // flock locks the shared open file description. Closing our copy releases it.
 export async function publish(input: Publication) {
+  input.signal?.throwIfAborted()
   await mkdir(dirname(input.destination), { recursive: true })
   const lock = openSync(input.destination + ".lock", "a")
   try {
-    input.signal?.throwIfAborted()
     await acquire(lock, input)
-    input.signal?.throwIfAborted()
     await publishLocked(input)
   } finally {
     closeSync(lock)
