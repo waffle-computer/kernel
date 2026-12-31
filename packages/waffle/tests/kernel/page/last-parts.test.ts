@@ -5,11 +5,15 @@
  */
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { PartState } from "../../../kernel/shared-memory/calls.ts"
+import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { DISK_OWNER, G, HOME } from "../../../kernel/tables/layout.ts"
 import { MEMORY_OBJECT_BASE, MemoryPart } from "../../../kernel/tables/regions.ts"
 import { isLetGo } from "../../../store/disk/disk-hold.ts"
+import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { hasUnsaved } from "../../../store/disk/unsaved.ts"
+import { Durable, END, Head } from "../../../kernel/tables/store.ts"
+import { formatFiles } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile } from "../scene.ts"
@@ -26,7 +30,8 @@ import {
   takesAll,
   until,
 } from "./exiting.ts"
-import { playNoPrograms } from "./played.ts"
+import { uncaughtIn } from "./broken-note.ts"
+import { PlayedWorker, playNoPrograms } from "./played.ts"
 import { chosenCore } from "./systems.ts"
 
 await chooseForFile(afterAll)
@@ -132,8 +137,8 @@ async function boot(options: SystemOptions = {}): Promise<void> {
 const heard = (): Promise<void> => heardOn(locks)
 const isAsked = (): boolean => isLetGo(system.files.w)
 /** The stop goes on until the disk is asked for the last save, with nobody gone yet. */
-async function stopUntilAsked(isKilled: boolean): Promise<Promise<boolean>[]> {
-  if (isKilled) void system.kill(SECOND)
+async function stopUntilAsked(end: Order["end"]): Promise<Promise<boolean>[]> {
+  end()
   const stopping = system.stop()
   await until(isAsked)
   await heard()
@@ -147,17 +152,23 @@ async function saveAll(stopping: Promise<boolean>): Promise<void> {
   expect(await takesAll(system, stopping)).toBe(true)
   expect(await stopping).toBe(true)
 }
-const ORDERS = [
-  { how: "the page was ending already", isKilled: true },
-  { how: "nobody had ended before", isKilled: false },
+/** What has become of the Worker when the stop begins. */
+interface Order {
+  readonly how: string
+  readonly end: () => void
+}
+const ORDERS: readonly Order[] = [
+  { how: "the page was ending already", end: () => void system.kill(SECOND) },
+  { how: "the page was ending without a mark", end: () => void system.kill(SECOND, false) },
+  { how: "nobody had ended before", end: () => {} },
 ]
 
 inRust.each(ORDERS)(
   "a Worker that $how ends while it writes into a mapped file: the file is free once the Worker is gone, and is saved",
-  async ({ isKilled }) => {
+  async ({ end }) => {
     await boot()
     part.isWrittenBy(SECOND)
-    const [stopping] = await stopUntilAsked(isKilled)
+    const [stopping] = await stopUntilAsked(end)
     // The disk is at work already, and this one has to wait.
     expect(part.holder).toBe(SECOND + 1)
     workers[SECOND]!.vanish()
@@ -209,10 +220,10 @@ inRust(
 
 inRust.each(ORDERS)(
   "a Worker that $how is gone just when the disk has the kernel's lock: its mapped file is free after that",
-  async ({ isKilled }) => {
+  async ({ end }) => {
     await boot()
     part.isWrittenBy(SECOND)
-    const [stopping] = await stopUntilAsked(isKilled)
+    const [stopping] = await stopUntilAsked(end)
     const keeper = new LockKeeper(system, DISK_OWNER)
     keeper.take()
     workers[SECOND]!.vanish()
@@ -227,10 +238,10 @@ inRust.each(ORDERS)(
 
 inRust.each(ORDERS)(
   "a Worker that $how never goes: its mapped file isn't touched, and the stop says that it is lost",
-  async ({ isKilled }) => {
+  async ({ end }) => {
     await boot({ saveLimitMs: SHORT_MS })
     part.isWrittenBy(SECOND)
-    const [stopping] = await stopUntilAsked(isKilled)
+    const [stopping] = await stopUntilAsked(end)
     // The disk saves all the rest.
     expect(await takesAll(system, stopping!)).toBe(true)
     expect(await stopping).toBe(false)
@@ -242,10 +253,10 @@ inRust.each(ORDERS)(
 
 inRust.each(ORDERS)(
   "nobody waits for a Worker that $how and only has a mapped file that is saved, and nobody buries it after the save",
-  async ({ isKilled }) => {
+  async ({ end }) => {
     await boot()
     part.isTakenBy(SECOND)
-    const [stopping] = await stopUntilAsked(isKilled)
+    const [stopping] = await stopUntilAsked(end)
     const recover = spyOn(system.kernel, "recover")
     workers[SECOND]!.vanish()
     await heard()
@@ -253,5 +264,85 @@ inRust.each(ORDERS)(
     expect(await stopping).toBe(true)
     expect(recover).not.toHaveBeenCalled()
     recover.mockRestore()
+  },
+)
+
+inRust.each(ORDERS)(
+  "a browser that refuses to say whether a Worker that $how is gone: its mapped file isn't touched, and the stop says that it is lost",
+  async ({ end }) => {
+    await boot({ saveLimitMs: SHORT_MS })
+    part.isWrittenBy(SECOND)
+    const uncaught = await uncaughtIn(async () => {
+      const [stopping] = await stopUntilAsked(end)
+      locks.refuse(workers[SECOND]!.lockName)
+      await heard()
+      // Nobody can hear of that any more.
+      workers[SECOND]!.vanish()
+      expect(await takesAll(system, stopping!)).toBe(true)
+      expect(await stopping).toBe(false)
+    })
+    expect(uncaught).toEqual([])
+    expect(part.holder).toBe(SECOND + 1)
+    expect(hasUnsaved(system.files)).toBe(true)
+  },
+)
+
+inRust(
+  "a Worker that has ended by itself just before the stop: its mapped file is free, and is saved",
+  async () => {
+    await boot()
+    part.isWrittenBy(SECOND)
+    workers[SECOND]!.vanish()
+    const stopping = system.stop()
+    await until(isAsked)
+    await until(() => part.holder === 0)
+    await saveAll(stopping)
+  },
+)
+
+inRust(
+  "a Worker that has ended by itself, and whose burial still waits for the kernel's lock at the stop: its mapped file is free after that",
+  async () => {
+    await boot({ onError: () => {} })
+    part.isWrittenBy(SECOND)
+    const keeper = new LockKeeper(system, HOME)
+    keeper.take()
+    workers[SECOND]!.vanish()
+    await until(() => !system.remotes.has(SECOND))
+    await heard()
+    const stopping = system.stop()
+    await Bun.sleep(LOOKS_MS)
+    expect(part.holder).toBe(SECOND + 1)
+    keeper.drop()
+    await until(() => part.holder === 0)
+    await saveAll(stopping)
+  },
+)
+
+inRust(
+  "a disk Worker that somebody else has brought: the end of a system sets no mapped file free for it, and says that one is lost",
+  async () => {
+    const life = Promise.withResolvers<void>()
+    const startDisk = async ({ memory, at, life: name }: DiskSetup): Promise<Worker> => {
+      void locks.request(lifeLock(name), {}, () => life.promise)
+      formatFiles(memory, at, Durable.NO)
+      return new PlayedWorker() as unknown as Worker
+    }
+    await boot({ startDisk })
+    part.isWrittenBy(SECOND)
+    // Its owner has it save all the rest before this system ends.
+    Atomics.store(system.files.w, Head.DIRTY_INODES, END)
+    finishSave(system)
+    const recover = spyOn(system.kernel, "recover")
+    const stopping = system.stop()
+    await until(() => workers[SECOND]!.isEnded)
+    workers[SECOND]!.vanish()
+    await heard()
+    expect(await stopping).toBe(false)
+    expect(recover).not.toHaveBeenCalled()
+    expect(part.holder).toBe(SECOND + 1)
+    expect(hasUnsaved(system.files)).toBe(true)
+    recover.mockRestore()
+    life.resolve()
   },
 )

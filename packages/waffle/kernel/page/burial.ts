@@ -121,6 +121,8 @@ export class Undertaker {
 
   private async bury(number: number, started: number, overMs: number | undefined): Promise<Burial> {
     const { kernel } = this
+    // As in `inherit`. What a burial changes after the last save would pass for a change that is lost.
+    if (this.isEnding && !this.holdsUpSave(number)) return unburied(overMs)
     const { heldLock, undone } = await kernel.recover(number, this.isPointless)
     if (this.isEnding) return unburied(overMs)
     const over = overMs ?? performance.now() - started

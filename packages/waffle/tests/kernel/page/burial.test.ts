@@ -122,6 +122,21 @@ test("a burial goes on during the last save until it gets the lock", async () =>
   expect(holderOf(page)).toBe(0)
 })
 
+test("a Worker that is proven gone just as the system ends isn't buried when the last save needs nothing of it", async () => {
+  const { page, undertaker } = burying()
+  const { promise: gone, resolve } = Promise.withResolvers<void>()
+  let isEnded = false
+  const worker = { terminate: () => (isEnded = true) } as unknown as Worker
+  const ending = undertaker.condemn({ worker, number: OTHER, gone })
+  await until(() => isEnded)
+  const recover = spyOn(page, "recover")
+  undertaker.isEnding = true
+  resolve()
+  expect((await ending).goneMs).toBe(Infinity)
+  expect(recover).not.toHaveBeenCalled()
+  recover.mockRestore()
+})
+
 const REFUSED = "no locks any more"
 /** A wait that ends has never looked this often. */
 const MANY_LOOKS = 1000
