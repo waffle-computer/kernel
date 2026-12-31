@@ -388,6 +388,21 @@ function handlesHup(s: Records): () => void {
   s.reads.seat.dispatch = () => (s.world.signals.claimSignal(s.task.slot) === Signal.HUP ? 1 : 0)
   return () => void s.world.signals.kill(s.task.pid, Signal.HUP)
 }
+/** A signal ends it at once, so all of its time is left. */
+function cutSleep(s: Records): Sleep {
+  const wake = handlesHup(s)
+  const rest = s.room("rest", 16)
+  return {
+    name: `${PROC}.clock_nanosleep`,
+    args: [Clock.MONOTONIC, 0, s.times("time", 300n, 0n), rest],
+    answer: -INTR,
+    asleep: () => deadlineIn(s),
+    sees: 300,
+    wake,
+    tells: () => [s.long(rest), s.word(rest + 8)],
+    leaves: [300n, 0],
+  }
+}
 const SLEEPS: Readonly<Record<string, (s: Records) => Sleep>> = {
   "sigsuspend has its mask while it sleeps, and the old one again after that"(s) {
     const wake = handlesHup(s)
@@ -403,20 +418,7 @@ const SLEEPS: Readonly<Record<string, (s: Records) => Sleep>> = {
       leaves: toBits(HUP),
     }
   },
-  "clock_nanosleep sleeps for the time that was there, and says what is left of it"(s) {
-    const wake = handlesHup(s)
-    const rest = s.room("rest", 16)
-    return {
-      name: `${PROC}.clock_nanosleep`,
-      args: [Clock.MONOTONIC, 0, s.times("time", 300n, 0n), rest],
-      answer: -INTR,
-      asleep: () => deadlineIn(s),
-      sees: 300,
-      wake,
-      tells: () => [s.long(rest), s.word(rest + 8)],
-      leaves: [300n, 0],
-    }
-  },
+  "clock_nanosleep sleeps for the time that was there, and says what is left of it": cutSleep,
   "sigtimedwait waits for the signals and the time that were there"(s) {
     holdsBack(s, HUP | USR1)
     // This one isn't asked for.
@@ -481,6 +483,17 @@ for (const [what, given] of Object.entries(SLEEPS))
       sleeps(s, given(s))
     })
   })
+/** Here `now + 300_000 - now` is a little less than 300,000. Which moments are like that depends on how a number is rounded. */
+const INEXACT_AT = 262_144.00002
+test("a sleep that a signal ends has all of its time left, also when the clock makes that inexact", () => {
+  const LONG = 300_000
+  expect(INEXACT_AT + LONG - INEXACT_AT).toBeLessThan(LONG)
+  holdsTime((time) => {
+    time.at = INEXACT_AT
+    const s = new Records(IMPORTS)
+    sleeps(s, cutSleep(s))
+  })
+})
 /** Before it sleeps, and after that, a poll asks the program for its questions again, so a program that changes them asks for something else. */
 test("ppoll has its mask while it sleeps, and tells what has an answer", () => {
   const s = new Records(IMPORTS, false)
