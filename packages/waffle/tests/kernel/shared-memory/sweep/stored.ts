@@ -107,7 +107,7 @@ export class Stored {
     expect(by.seek(seat.proc, fd, at, 0)).toBe(at)
     expect(by.write(seat.proc, fd, new Uint8Array(STORE_PAGE).fill(1))).toBe(STORE_PAGE)
   }
-  writeAll({ part, length }: Mapping, value: number): void {
+  writeAll({ part, length }: Pick<Mapping, "part" | "length">, value: number): void {
     for (let at = 0; at < length; at += PIECE) this.scene.write(part, at, value)
   }
   /** The disk Worker ends, and nobody can read the volume any more. */

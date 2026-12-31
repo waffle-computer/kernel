@@ -32,6 +32,7 @@ export interface LoadSource {
   /** A flush has returned for all that was written. */
   isFlushed(): boolean
   placesForMapped(): number | undefined
+  placesInSave(): number
 }
 
 /** For a store in the disk Worker itself, which knows when nothing may be written. */
@@ -41,6 +42,8 @@ export interface OwnLoader extends PageLoader {
   savedRoom(pages: number): number
   /** So many pages mapped files may change before the next save, in the last one. `undefined`: none yet, but perhaps after it. */
   placesForMapped(): number | undefined
+  /** The same in every other save. To find some it may write and save what has changed. */
+  placesInSave(): number
 }
 
 /** Answers the programs that wait for pages or names that are only on disk. */
@@ -64,6 +67,7 @@ export class DiskLoads {
     savedRoom: (pages) =>
       this.source.isFlushed() ? this.bring(0, LOAD_ROOM, pages) : -Errno.NOSPC,
     placesForMapped: () => this.source.placesForMapped(),
+    placesInSave: () => this.source.placesInSave(),
   }
 
   /**

@@ -4,6 +4,7 @@ import { ENOSPC } from "../../../../core/control/errno.ts"
 import { Busy, MappingCalls } from "../../../../kernel/shared-memory/calls.ts"
 import type { Homes } from "../../../../kernel/shared-memory/sweep/keeper.ts"
 import { pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
+import { HandleLost } from "../../../../store/disk/disk-file.ts"
 import { doubtFile } from "../../../../store/disk/disk-hold.ts"
 import {
   type DiskJob,
@@ -15,6 +16,7 @@ import { ROOT_BLOCKS, SEGMENT_BLOCKS, SegmentUse } from "../../../../store/disk/
 import { DISK_OWNER, LANES } from "../../../../kernel/tables/layout.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
 import { Volume } from "../../core/disk-volume.ts"
+import { setAside, setSomeAside } from "../../../store/full-device.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { type Mapping, PAGE, PIECE, STORE_PAGE, until } from "./fixture.ts"
 import { readerOf, Stored } from "./stored.ts"
@@ -32,6 +34,8 @@ export const FILLER = "/open/filler"
 export const FILLED = 33
 /** Pages behind these are only for the last few places. */
 const FILLER_PAGES = 4000
+/** With a few blocks less free than this, programs may write nothing more: a page for each in memory, and the volume's own. */
+export const LAST_WRITABLE = 280
 /** The page and the program are in this thread too, so the disk Worker may never sleep without hearing them. */
 const ALWAYS_DUE: DiskMail = { isDue: () => true, heard: () => new Promise(() => {}) }
 /** Whoever never waits for anything looks for ever, and then no timer ends the test either. */
@@ -67,6 +71,9 @@ export class Loop {
   isFull = false
   /** Before the disk Worker makes room, while nobody has the buffer. */
   onRoom = (): void => {}
+  /** Before the disk brings a page for a mapped file. */
+  onLoad = (): void => {}
+  private open: { isLost: boolean } | undefined
   /** For each sync that was answered, what the disk had then. */
   private readonly answered: { want: number; file: MemoryFile }[] = []
   private isThere = true
@@ -87,7 +94,10 @@ export class Loop {
           ...own,
           room: room(own.room),
           savedRoom: room(own.savedRoom),
-          load: (...page) => (this.isFull ? -ENOSPC : own.load(...page)),
+          load: (...page) => {
+            this.onLoad()
+            return this.isFull ? -ENOSPC : own.load(...page)
+          },
         }
       },
     })
@@ -130,14 +140,30 @@ export class Loop {
     const { at } = this.scene.world
     const nothing = async (): Promise<void> => {}
     const isThere = async (): Promise<boolean> => this.isThere
-    const opened = { isLost: false, isSiteKept: isThere, isCurrent: isThere, reopen: isThere }
-    const file = Object.assign(volume.file, { ...opened, close() {} }) as unknown as OpenFile
+    const reopen = async (): Promise<boolean> => {
+      opened.isLost = false
+      return this.isThere
+    }
+    const opened = Object.assign(volume.file, {
+      isLost: false,
+      isSiteKept: isThere,
+      isCurrent: isThere,
+      reopen,
+      close() {},
+    })
+    this.open = opened
+    const file = opened as unknown as OpenFile
     const job = { w, at, owner: DISK_OWNER + 1, disk, file, mapped, mail: ALWAYS_DUE, ...own }
     this.ended = runDisk({ ...job, takeLock: nothing, giveLockBack: nothing }).catch(
       (error: unknown) => {
         if (this.isThere) this.scene.errors.push(error)
       },
     )
+  }
+  /** The browser has ended the open file. The loop opens it again. */
+  loseFile(): never {
+    this.open!.isLost = true
+    throw new HandleLost("the browser has ended it")
   }
   /** The site's data is cleared, which ends every mount. */
   async end(): Promise<void> {
@@ -210,18 +236,55 @@ export class Loop {
       this.saveRest()
     }
   }
-  /** The machine's own disk has places for all that has one now, and for nothing else. The volume finds that out only at a write. */
-  fillDevice(): void {
+  /** The same with about so many, which are fewer than programs have to find. They were still let write when the disk had these last ones. */
+  fillBelow(free: number): void {
+    this.fillTo(LAST_WRITABLE)
+    this.writePages("/open/last", FILLED, this.stored.disk.space.free - free)
+    this.saveRest()
+    expect(this.stored.disk.space.free).toBeLessThan(free + SETTLED_AFTER)
+    expect(this.w[Head.FULL]).not.toBe(0)
+  }
+  /** As after some time in which nobody saves anything. */
+  setAside(): void {
+    setAside(this.stored.disk)
+    expect(this.stored.disk.lacksAside).toBe(false)
+  }
+  /** The same, but only until this is so. */
+  setAsideUntil(isEnough: () => boolean): void {
+    const { disk } = this.stored
+    while (!isEnough()) {
+      expect(disk.lacksAside).toBe(true)
+      setSomeAside(disk)
+    }
+  }
+  /** From now on each flush takes so long. */
+  slowFlush(clock: ReturnType<typeof slowClock>, ms: number): void {
+    const { file } = this.stored.volume
+    const flush = file.flush.bind(file)
+    file.flush = () => {
+      clock.pass(ms)
+      flush()
+    }
+  }
+  /** After `fillDevice`: somebody else has deleted something. */
+  makeRoom = (): void => {}
+  /**
+   * The machine's own disk has places for all that has one now, and for nothing else. The volume finds that out only at a write.
+   * `isAsideThere`: false when the disk has nothing of what was set aside, although that was written once.
+   */
+  fillDevice(isAsideThere = true): void {
     const { space } = this.stored.disk
     const { file } = this.stored.volume
-    const hasPlace = (block: number): boolean =>
-      block < ROOT_BLOCKS ||
-      space.written.has(block) ||
-      space.useOf(Math.floor(block / SEGMENT_BLOCKS)) === SegmentUse.LOG
+    const hasPlace = (block: number): boolean => {
+      const use = space.useOf(Math.floor(block / SEGMENT_BLOCKS))
+      if (block < ROOT_BLOCKS || use === SegmentUse.LOG) return true
+      return space.written.has(block) && (isAsideThere || use !== SegmentUse.EMPTY)
+    }
     const there = new Set(
       Array.from({ length: space.segments * SEGMENT_BLOCKS }, (_, i) => i).filter(hasPlace),
     )
     const write = file.write.bind(file)
+    this.makeRoom = () => void (file.write = write)
     file.write = (from, options) => {
       const end = options.at + from.length
       for (let at = options.at; at < end; at += STORE_PAGE)

@@ -116,6 +116,7 @@ export class DiskSweep {
    */
   async save(want: number, limitMs = Infinity): Promise<Saved | undefined> {
     const save = this.takeSave(want, RETRY_MS)
+    this.allowed.begin()
     await save.runs.within(limitMs, () => save.isThrough)
     return this.keep(save)
   }
@@ -143,6 +144,7 @@ export class DiskSweep {
     // One that is mapped again or has gone would only keep its buffer in memory.
     this.leaving.keep(parts)
     this.leaving.add(parts)
+    this.allowed.begin()
     await this.leaving.within(limitMs, () => this.leaving.isEmpty)
   }
 
