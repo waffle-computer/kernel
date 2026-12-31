@@ -162,6 +162,8 @@ export class Site extends FakeStorage {
     const lock = {
       take: () => Promise.resolve(() => Promise.resolve()),
       isTaken: () => Promise.resolve(false),
+      isLeft: () => Promise.resolve(false),
+      tellFile: () => Promise.resolve(),
       answered: () => Bun.sleep(0),
     }
     return said(

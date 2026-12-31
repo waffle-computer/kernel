@@ -145,6 +145,34 @@ export const computes = (
   code: readonly number[] = LOOP_FOREVER,
   more: Partial<Threaded> = {},
 ): Uint8Array<ArrayBuffer> => threaded({ main: spawn(1).concat(DROP, code), thread: code, ...more })
+/** Where it has a record that names a program and no arguments, for `exec`. */
+const [RECORD, STRINGS, NAME] = [64, 96, 128]
+const EXEC: Import = {
+  module: "runtime_proc",
+  name: "exec",
+  params: [I32, I32],
+  results: [I32],
+}
+/** Goes on as another program while its second thread waits. */
+export const execsBesideThread = (name: string): Uint8Array<ArrayBuffer> => {
+  const record = words(NAME, STRINGS, STRINGS + 8)
+  return threaded({
+    imports: [EXIT, SPAWN, EXEC],
+    main: spawnOrExit(1).concat(
+      waitUntil(BEGUN, 1, 0),
+      constant(RECORD),
+      constant(record.byteLength),
+      call(2),
+      EXITS,
+    ),
+    thread: add(BEGUN, constant(1)).concat(wake(BEGUN), waitUntil(DONE, 1, 0)),
+    data: [
+      { at: RECORD, bytes: record },
+      { at: STRINGS, bytes: words(NAME) },
+      { at: NAME, bytes: new TextEncoder().encode(`${name}\0`) },
+    ],
+  })
+}
 /** The start function never comes back. */
 export const startsForever = threaded({ first: LOOP_FOREVER, main: [], thread: [] })
 /** Only the start function of the second thread never does. */

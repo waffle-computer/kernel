@@ -351,7 +351,7 @@ a thread that is not the first leaves last for the next program
   root: state has to leave → is ready, threads 1 → none, last thread 2 → none, exit status 0 → none, no longer first left, after exec → none, its threads 2 → none, job none → exec, cpu past none → 11, executed none → 1
   thread 2 of root is gone
   the system: queued none → 1
-  may stop with: root: worker -1 → 1, threads 1 → none, no longer first left, its threads 2 → none, cpu past none → 11; thread 2 of root is gone
+  may stop with: root: threads 1 → none, now first left and all others, its threads 2 → none, cpu past none → 11; thread 2 of root is gone
   no Linux has checked this: `world.jobs`
 
 close the program that was read
@@ -577,8 +577,8 @@ end with something that was kept
   root: last child none → 6 with status 0
   child 1: state runs → over with status 0, worker 2 → -1, kept memory 0 → none, works in /open → none, exit none → status 0
   memory 0 is gone
-  may stop with: child 1: worker 2 → 1, works in /open → none, exit none → status 0
-  may stop with: child 1: worker 2 → 1, kept memory 0 → none, works in /open → none, exit none → status 0; memory 0 is gone
+  may stop with: child 1: works in /open → none, exit none → status 0, first left none → and all others
+  may stop with: child 1: kept memory 0 → none, works in /open → none, exit none → status 0, first left none → and all others; memory 0 is gone
   no Linux has checked this: `world.kernel.core`
 
 hand on what was kept

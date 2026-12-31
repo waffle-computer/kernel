@@ -214,7 +214,7 @@ export class VolumeFile implements DiskFile {
   private constructor(
     private readonly storage: SiteStorage,
     private root: Directory,
-    private readonly path: string,
+    readonly path: string,
     private handle: DiskFile,
     private readonly sign?: SiteSign,
   ) {}
@@ -439,13 +439,66 @@ export class VolumeFile implements DiskFile {
 
 /** Whether the site has a file for this volume now. Nobody else may be making one, so ask only with the volume's lock. */
 export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
-  (await namesOf(volume, await storage.getDirectory())).own.length > 0
+  namesOf(volume, await listed(await storage.getDirectory())).own.length > 0
+
+/** So long whoever looks into the site's folder waits for the browser. */
+const FOLDER_LOOK_MS = 2000
+/**
+ * The site's folder, for whoever waits for a volume that somebody else has open. As long as the browser doesn't answer, or not in time, a
+ * file counts as there. Both reject with `SiteCleared` when the site of the one who looks was cleared, and with nothing else.
+ */
+export interface FolderLook {
+  /** Whether the site has any file of this volume. */
+  hasAny(): Promise<boolean>
+  /** Whether it has the one with this name. Only a clear of the site's data or an erasure takes a volume's file from its owner. */
+  has(path: string): Promise<boolean>
+}
+export function folderLook(volume: string, first: FirstLook, storage = siteStorage()): FolderLook {
+  const look = (isMeant: (names: readonly string[]) => boolean): Promise<boolean> => {
+    const looking = namesFirst(first, storage)
+      .then(isMeant)
+      .catch((error: unknown) => {
+        if (error instanceof SiteCleared) throw error
+        return true
+      })
+    const over = new AbortController()
+    const late = pause(FOLDER_LOOK_MS, over.signal).then(() => true)
+    return Promise.race([looking, late]).finally(() => over.abort())
+  }
+  return {
+    hasAny: () => look((names) => namesOf(volume, names).own.length > 0),
+    has: (path) => look((names) => names.includes(path)),
+  }
+}
+/** Asks the sign before the folder: somebody else can have a file from before a clear open, see `stopIfCleared`. */
+async function namesFirst(first: FirstLook, storage: SiteStorage): Promise<readonly string[]> {
+  const [root, sign] = await Promise.all([first.root, first.sign])
+  await stopIfCleared(sign?.isFound ? sign : undefined)
+  return (await namesNow(root, storage, sign)).names
+}
 
 /** Before an empty file counts. No start waits here for a sign that is late. The folder tells then, and beside a sign that is young. */
 async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSign): Promise<void> {
   const found = sign?.isFound ? sign : undefined
   await stopIfCleared(found)
   if (!found?.isOld && !(await isSameRoot(storage, root))) throw new SiteCleared()
+}
+async function listed(root: Directory): Promise<string[]> {
+  const names: string[] = []
+  for await (const name of root.keys()) names.push(name)
+  return names
+}
+interface NamesNow {
+  readonly names: readonly string[]
+  /** The site's sign, if it was found by then. */
+  readonly found: SiteSign | undefined
+}
+async function namesNow(root: Directory, storage: SiteStorage, sign?: SiteSign): Promise<NamesNow> {
+  if (!(await isSameRoot(storage, root))) throw new SiteCleared()
+  // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
+  const found = sign?.isFound ? sign : undefined
+  await stopIfCleared(found)
+  return { names: await listed(root), found }
 }
 /**
  * Whoever waited for the lock through a clear may hold another lock than a new tab does. Rejects when an older version has saved a
@@ -457,11 +510,8 @@ async function pathIn(
   storage: SiteStorage,
   sign?: SiteSign,
 ): Promise<string | undefined> {
-  if (!(await isSameRoot(storage, root))) throw new SiteCleared()
-  // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
-  const found = sign?.isFound ? sign : undefined
-  await stopIfCleared(found)
-  const { own, older } = await namesOf(volume, root)
+  const { names, found } = await namesNow(root, storage, sign)
+  const { own, older } = namesOf(volume, names)
   const path = await choosePath(own, root)
   await stopIfCleared(found)
   if (path === undefined)
@@ -474,15 +524,10 @@ interface Names {
   /** Folders in which an older version has saved workspaces. */
   readonly older: readonly string[]
 }
-async function namesOf(volume: string, root: Directory): Promise<Names> {
-  const own: string[] = []
-  const older: string[] = []
-  for await (const name of root.keys()) {
-    if (name.startsWith(`${volume}.`)) own.push(name)
-    if (isOlderPlace(name)) older.push(name)
-  }
-  return { own, older }
-}
+const namesOf = (volume: string, names: readonly string[]): Names => ({
+  own: names.filter((name) => name.startsWith(`${volume}.`)),
+  older: names.filter(isOlderPlace),
+})
 async function sizeOf(name: string, root: Directory): Promise<number> {
   const entry = (await root.getFileHandle(name)) as Openable
   return (await entry.getFile()).size

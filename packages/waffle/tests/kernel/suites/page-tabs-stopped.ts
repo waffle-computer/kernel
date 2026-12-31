@@ -38,7 +38,7 @@ async function told(tab: Tab): Promise<number> {
 /** The browser kept a page, and ended it when somebody asked for a lock that it had. */
 const ASKED_FOR_ITS_LOCK = "weblocks-contention"
 /** Why somebody who went back to this page did not find it as it was left. */
-const whyNotKept = ({ page }: Tab): Promise<string[]> =>
+export const whyNotKept = ({ page }: Tab): Promise<string[]> =>
   page.evaluate(() => {
     const [entry] = performance.getEntriesByType("navigation") as (PerformanceNavigationTiming & {
       readonly notRestoredReasons?: { readonly reasons: readonly { readonly reason: string }[] }

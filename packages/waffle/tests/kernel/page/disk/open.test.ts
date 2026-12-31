@@ -23,7 +23,10 @@ import {
 } from "../../../../store/disk/disk-file.ts"
 import { MountOver } from "../../../../store/disk/disk-loop.ts"
 import type { Databases } from "../../../../store/database.ts"
+import { lifeLock } from "../../../../store/disk/disk-watch.ts"
+import { newPageLife } from "../../../../store/page-life.ts"
 import { type Sign, type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
+import { holdLock } from "../../../../store/disk/web-locks.ts"
 import { keepForGoingBack } from "../../../store/disk/kept-pages.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { FileState } from "../../../../kernel/tables/store.ts"
@@ -57,6 +60,8 @@ function lockThatIsTaken(isTaken = true): VolumeLock & { release(): void } {
       return free.promise
     },
     isTaken: () => Promise.resolve(isTaken),
+    isLeft: () => Promise.resolve(false),
+    tellFile: () => Promise.resolve(),
     answered: () => Bun.sleep(0),
     release: () => free.resolve(giveBack),
   }
@@ -81,6 +86,43 @@ test("the browser's locks say at once that a volume is free, or that somebody ha
     await second
   )()
   expect([told, locks.heldNames()]).toEqual([["lock-waiting"], []])
+})
+/** A disk Worker that the browser never ends has the volume, and `isThere` says whether the site still has its file. */
+async function takenFrom(goneNames: readonly string[], isThere: () => Promise<boolean>) {
+  const locks = new FakeLocks()
+  const page = newPageLife()
+  await holdLock(locks.manager("owner"), page)
+  await holdLock(locks.manager("disk"), lifeLock(page))
+  const patience = { onBusy: Busy.Error, reloadGraceMs: 0 }
+  const lock = (name: string): VolumeLock =>
+    lockOf(VOLUME, locks.manager(name), { hasAny: isThere, has: isThere })
+  await takeVolume(lock("disk"), patience, () => {})
+  await lock("disk").tellFile(`${VOLUME}.1234`)
+  for (const name of goneNames) locks.exit(name)
+  const code = await codeOf(takeVolume(lock("next"), patience, () => {}))
+  return { code, holder: locks.holder(LOCK), hasAsked: locks.queries > 0 }
+}
+const FREE = { code: undefined, holder: "next" }
+const BUSY = { code: "WORKSPACE_BUSY", holder: "disk" }
+/** Chromium ends the pages that it keeps for going back when somebody asks who has which lock. */
+const ASKED = { hasAsked: true }
+const NOT_ASKED = { hasAsked: false }
+test.each([
+  { gone: ["owner"], isThere: false, is: { ...FREE, ...ASKED } },
+  { gone: ["disk", "owner"], isThere: true, is: { ...FREE, ...NOT_ASKED } },
+  // It may still be saving.
+  { gone: ["owner"], isThere: true, is: { ...BUSY, ...NOT_ASKED } },
+  { gone: [], isThere: false, is: { ...BUSY, ...ASKED } },
+])(
+  "a volume is not busy once the page and the file of its disk Worker are gone, or that Worker, and who has it is asked only without a file: %p",
+  async ({ gone, isThere, is }) => {
+    expect(await takenFrom(gone, () => Promise.resolve(isThere))).toEqual(is)
+  },
+)
+test("who waits for a volume and is from before the clear itself hears that, and takes nothing", async () => {
+  const { code, holder } = await takenFrom(["owner"], () => Promise.reject(new SiteCleared()))
+  expect(code).toBeInstanceOf(SiteCleared)
+  expect(holder).toBe("disk")
 })
 test("two that wait both get the volume of a kept page that ends when the second one comes", async () => {
   const locks = new FakeLocks()
@@ -139,6 +181,8 @@ test("a volume that became free while the page stood still is not refused", asyn
   const lock: VolumeLock = {
     take: (...ends) => (asked++ === 0 ? taken : free).take(...ends),
     isTaken: () => Promise.resolve(false),
+    isLeft: taken.isLeft,
+    tellFile: taken.tellFile,
     answered: taken.answered,
   }
   const patience = { onBusy: "error", reloadGraceMs: SOON } as const
@@ -168,6 +212,8 @@ test("that is so also when it waits once more, because the volume was free as it
       return second.take(...ends)
     },
     isTaken: () => Promise.resolve(false),
+    isLeft: first.isLeft,
+    tellFile: first.tellFile,
     answered: first.answered,
   }
   const patience = { onBusy: "error", reloadGraceMs: SOON } as const

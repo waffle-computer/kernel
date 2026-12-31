@@ -192,6 +192,18 @@ export class Rules {
     const cause = "a page ends those that the browser keeps, without need"
     this.check(Rule.LEAVES_KEPT, isHarmless, cause, tab)
   }
+  /**
+   * The same for a disk Worker of this tab. It may ask when the site has no file of the volume, and when nobody but a page can have the
+   * volume. A page that is just being left counts too: the browser keeps it a moment before it hears that, and its last save is cut off.
+   */
+  diskAsksForAll(tab: Tab, hasVolume: boolean): void {
+    const { locks, tabs } = this.site
+    const kept = tabs.filter((other) => other !== tab && other.isKept && other.page.locks === locks)
+    const hasOwner = tabs.some(({ holder }) => holder?.locks === locks)
+    const isHarmless = !hasVolume || !hasOwner || kept.length === 0
+    const cause = "a disk Worker ends pages that the browser keeps, without need"
+    this.check(Rule.LEAVES_KEPT, isHarmless, cause, tab)
+  }
   hasLeft(tab: Tab): void {
     const isExcused = !tab.leftWithout || tab.hasCrashed || tab.hasLostFiles || tab.clears > 0
     const isTold = isExcused || tab.hasReported || tab.savedChanges >= tab.changes

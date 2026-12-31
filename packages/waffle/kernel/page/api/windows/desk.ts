@@ -17,7 +17,8 @@ import {
 import { bytes } from "../../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../../memory/reservations.ts"
 import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../abi/wire.ts"
-import { P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
+import { C } from "../../../tables/commands.ts"
+import { COMMAND_BASE, COMMAND_WORDS, P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
 import {
   type Answer,
   Ask,
@@ -52,6 +53,8 @@ interface Row extends Image {
 }
 /** A process that has opened a connection, until it ends or goes on with another program. */
 interface User extends Row {
+  /** When it began. A later process can have the same number, row and count of programs, but not this. */
+  readonly began: number
   readonly links: Map<number, Held>
   /** The number of the one that the program has, or `NO_CONNECTION`. It has one at a time. */
   current: number
@@ -128,14 +131,13 @@ export class GraphicsDesk implements Desk {
     if (state === ProcState.Free || state === ProcState.Zombie) return false
     return read(P.Pid) === pid && read(P.Executed) === image
   }
-  /** Without what the last program of the same process had. */
+  /** Without what the last program of the same process had, or an ended process with this number. */
   private userOf({ pid, image, slot }: Row): User {
-    const known = this.images.get(pid)
-    if (known?.image === image) return known
-    this.forget(pid)
-    return this.meet(pid, image, slot)
+    this.look(pid)
+    return this.images.get(pid) ?? this.meet(pid, image, slot)
   }
   private find({ pid, image: program, id, worker }: FindQuestion): Answer {
+    this.look(pid)
     const image = this.images.get(pid)
     if (image?.image !== program || id === NO_CONNECTION || id > image.lastId) return -EBADF
     const held = image.links.get(id)
@@ -181,6 +183,7 @@ export class GraphicsDesk implements Desk {
       pid,
       image: program,
       slot,
+      began: this.beganOf(slot),
       links: new Map(),
       current: NO_CONNECTION,
       lastId: NO_CONNECTION,
@@ -194,7 +197,13 @@ export class GraphicsDesk implements Desk {
   }
   private look(pid: number): void {
     const image = this.images.get(pid)
-    if (image && !this.runs(image)) this.forget(pid)
+    if (!image) return
+    if (!this.runs(image) || this.beganOf(image.slot) !== image.began) this.forget(pid)
+  }
+  private beganOf(slot: number): number {
+    const { buffer, byteOffset, BYTES_PER_ELEMENT } = this.machine.kernel.words
+    const at = COMMAND_BASE + slot * COMMAND_WORDS + C.Started
+    return new Float64Array(buffer, byteOffset + at * BYTES_PER_ELEMENT, 1)[0]!
   }
 
   private grantFor(image: User, session: GraphicsSession): GraphicsGrant {

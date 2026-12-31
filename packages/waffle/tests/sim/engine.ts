@@ -48,6 +48,6 @@ export {
 export type { ThreadSuite } from "../../../../tools/waffle-sim/threads/suite.ts"
 export { aloneOf } from "../../../../tools/waffle-sim/threads/wasm.ts"
 export { JobKind } from "../../../../tools/waffle-sim/shard.ts"
-export { Verdict } from "../../../../tools/waffle-sim/trace.ts"
+export { describeDifference, type TracedRun, Verdict } from "../../../../tools/waffle-sim/trace.ts"
 export { endOnSignals, runInWorker } from "../../../../tools/waffle-sim/worker-process.ts"
 export type { World } from "../../../../tools/waffle-sim/world.ts"
