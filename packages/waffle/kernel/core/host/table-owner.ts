@@ -4,9 +4,10 @@ import { BrokenTables } from "../broken-tables.ts"
 import type { HostCalls } from "../host-calls.ts"
 import { BrokenWord } from "../shared-numbers.ts"
 import { type Doing, Errno, G, MAX_WORKERS, W, WORKER_BASE } from "../../tables/layout.ts"
-import { LockTaken, type UnderLock } from "../../tables/lock.ts"
+import type { UnderLock } from "../../tables/lock.ts"
 import type { KernelLayout } from "../../tables/memory.ts"
 import { type BellOf, Condemned } from "../../tables/process.ts"
+import { retryIfHeld } from "./held.ts"
 import { Tables } from "../../tables/readers.ts"
 import { SharedLock } from "../../tables/shared-lock.ts"
 import { settle } from "../../tables/undo.ts"
@@ -134,11 +135,17 @@ export class TableOwner extends Tables {
     Atomics.notify(this.words, G.Demand)
   }
 
-  /** A call through the page must not take back the lock from an update still in progress. */
+  /**
+   * Throws `LockTaken` when the page has the lock itself, see `retryIfHeld`: a call through the page must not take it back from an update
+   * still in progress.
+   */
+  mustNotHold(what: string): void {
+    retryIfHeld({ kernel: this, forNotes: this.rust }, what)
+  }
   private recoveryCore(): HostCalls {
     const core = this.core
     if (core) return core
-    if (this.mutex.held()) throw new LockTaken("a page update is in progress")
+    this.mustNotHold("recover a Worker")
     throw new KernelError(Errno.NOMEM, "no core to recover a Worker")
   }
 
