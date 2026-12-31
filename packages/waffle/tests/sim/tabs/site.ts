@@ -11,7 +11,7 @@ import {
 import { Browser, type Engine, isChromium, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
 import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
-import type { DiskSetup, PageSetup } from "./protocol.ts"
+import { type DiskSetup, type PageSetup, WORKSPACE } from "./protocol.ts"
 import { LOOK_MS, Rules } from "./rules.ts"
 import { type PageProgram, Tab, type TabKind } from "./tab.ts"
 import { type TimeOf, TIMES_MS } from "./times.ts"
