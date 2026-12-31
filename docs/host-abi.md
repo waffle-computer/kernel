@@ -706,6 +706,10 @@ waits for room and nothing is missing on the screen.
 Input that nobody has read stays when `ICANON` is cleared and set again. The line that was being
 typed then counts as finished, and further keys wait until there is room behind it.
 
+`tcflush` counts from the side that calls it. On the master `TCIFLUSH` discards what the program has
+printed, and `TCOFLUSH` the typed bytes that the terminal has not taken yet. What it has taken stays
+readable for the program, as on Linux.
+
 ### Job control
 
 Job control on controlling terminals follows POSIX semantics:
@@ -733,8 +737,8 @@ Job control on controlling terminals follows POSIX semantics:
 - Background writes when `TOSTOP` is set, and background mutating terminal ioctls (`TCSETS*`,
   `TCFLSH`, `TCSBRK`, `TCXONC`, `TIOCSPGRP`), return `-EIO` for an orphaned process group and
   otherwise deliver `SIGTTOU` to the caller's process group (proceeding directly if `SIGTTOU` is
-  ignored or blocked). `TIOCSPGRP` of an orphaned process group returns `-ENOTTY` instead, as on
-  Linux.
+  ignored or blocked). On the master only `TCSETS*` does so, because both sides share the settings.
+  `TIOCSPGRP` of an orphaned process group returns `-ENOTTY` instead, as on Linux.
 - Closing the last PTY master sends `SIGHUP` and `SIGCONT` to the session leader. When the leader
   exits, the former foreground group gets both signals. Acquiring another controlling terminal
   clears the saved group. If the leader exits with a PTY still attached, its foreground group

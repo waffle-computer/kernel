@@ -1,4 +1,4 @@
-/* Input that nobody has read yet: when nobody looks at its echo and when the mode changes. */
+/* Input that nobody has read yet: when nobody looks at its echo, when the mode changes, and when whoever types throws something away. */
 #include "common.h"
 
 static pid_t copy(void) { return fork(); }
@@ -74,7 +74,45 @@ static void turned(void) {
   printf("A %d, B %d, C %d, in order %d\n", seen['A'], seen['B'], seen['C'], is_ordered);
 }
 
+/* Each end calls what it reads its input. */
+static void flushes(void) {
+  static const struct {
+    int what;
+    const char *name;
+  } KINDS[] = {{TCIFLUSH, "TCIFLUSH"}, {TCOFLUSH, "TCOFLUSH"}, {TCIOFLUSH, "TCIOFLUSH"}};
+  for (int at = 0; at < 3; at++) {
+    open_pair();
+    make_raw(slave, 1, 0);
+    put(slave, "out");
+    put(master, "in");
+    until_holds(slave, 2);
+    until_holds(master, 3);
+    printf("%s by the master %s", KINDS[at].name, did(tcflush(master, KINDS[at].what)));
+    printf(", input %s", left_in(slave));
+    printf(", output %s\n", left_in(master));
+    close_pair();
+  }
+}
+
+/* The master belongs to no job, so nobody is stopped for it. */
+static void flushes_master(void) {
+  say(did(tcflush(master, TCIFLUSH)));
+  say(did(tcdrain(master)));
+  tcflush(slave, TCIFLUSH);
+  say("the slave is flushed too");
+}
+static void behind_there(void) {
+  lends_master = 1;
+  struct job job = start(flushes_master, OWN_GROUP);
+  printf("from the background, tcflush %s", said(job));
+  printf(", tcdrain %s", said(job));
+  printf(", and for the slave it is %s\n", stop_of(job.pid));
+  send_to(job.pid, SIGKILL);
+  puts(end_of(job));
+}
+static void behind(void) { in_session(behind_there); }
+
 int main(int count, char **args) {
-  static const struct scene scenes[] = {{"unseen", unseen}, {"turned", turned}, {0}};
+  static const struct scene scenes[] = {{"unseen", unseen}, {"turned", turned}, {"flushes", flushes}, {"behind", behind}, {0}};
   return play(count, args, scenes);
 }

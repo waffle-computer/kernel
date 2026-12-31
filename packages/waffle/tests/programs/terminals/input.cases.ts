@@ -354,5 +354,24 @@ const cases: readonly Case[] = [
     script: "typed-ahead turned; echo status $?",
     out: lines("A 4095, B 4095, C 4095, in order 1", "status 0"),
   },
+  {
+    name: "the master throws away what it could read, and no input that has arrived",
+    script: "typed-ahead flushes; echo status $?",
+    out: lines(
+      'TCIFLUSH by the master ok, input "in", output nothing',
+      'TCOFLUSH by the master ok, input "in", output "out"',
+      'TCIOFLUSH by the master ok, input "in", output nothing',
+      "status 0",
+    ),
+  },
+  {
+    name: "a flush by the master stops nobody in the background",
+    script: "typed-ahead behind; echo status $?",
+    out: lines(
+      "from the background, tcflush ok, tcdrain ok, and for the slave it is stopped by 22",
+      "ended by 9",
+      "status 0",
+    ),
+  },
 ]
 export default cases

@@ -1,10 +1,19 @@
 /**
- * What becomes of typed input that nobody has read, when the output is full and when the mode changes. Each answer is
- * what Linux gives.
+ * What becomes of typed input that nobody has read, when the output is full, when the mode changes, and when it is thrown away. Each
+ * answer is what Linux gives.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/terminal-input.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { defaultTermios, Ioctl, Lflag, PtyFlag, TermiosWord } from "../../../kernel/tables/termios.ts"
+import { FdFlag, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
+import {
+  defaultTermios,
+  Flush,
+  Ioctl,
+  Lflag,
+  PtyFlag,
+  TermiosWord,
+} from "../../../kernel/tables/termios.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -12,6 +21,7 @@ import { type Case, type Findings, runCases } from "./findings.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
 import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
+import { raw } from "./with-terminals.ts"
 
 /** With its return, a line of 100 bytes. */
 const LINE = `${"x".repeat(99)}\n`
@@ -21,6 +31,9 @@ const FEW = 300
 const MANY = 600
 /** A line without its return has room for no more. */
 const LONG = 4095
+/** What a raw terminal takes, and what waits behind that. */
+const FULL = 12_288
+const WAITING = 8192
 const PIECE = 4096
 
 interface Scene {
@@ -127,6 +140,50 @@ function unread(f: Findings, more: string, turns: boolean): void {
   f.isWhole(h)
 }
 
+type Side = "master" | "slave"
+/** Both sides have something to read. Then one of them throws `what` away. */
+function flushed(f: Findings, side: Side, what: Flush): string {
+  const scene = begin(f, raw(1, 0))
+  const { h, parent, reader, master, slave } = scene
+  f.equal("type", parent.writeText(master, "in"), 0)
+  f.equal("print", reader.writeText(slave, "out"), 0)
+  f.equal("flush", parent.ioctl(scene[side], Ioctl.TCFLSH, what), 0)
+  f.isWhole(h)
+  return `${reader.readText(slave)}, ${parent.readText(master)}`
+}
+/** So many bytes stay of more input than the terminal takes. */
+function leftOfFull(f: Findings, what: Flush): number {
+  const scene = begin(f, raw(1, 0))
+  const { h, parent, reader, master, slave } = scene
+  type(f, scene, "k".repeat(FULL + WAITING))
+  h.world.by.setFlags(h.task, master, FdFlag.NONBLOCK)
+  f.isTrue("there is no room for another key", parent.writeText(master, "k") !== 0)
+  f.equal("flush", parent.ioctl(master, Ioctl.TCFLSH, what), 0)
+  f.isWhole(h)
+  let left = 0
+  for (let part = ""; part !== "waits"; part = reader.readText(slave)) left += part.length
+  // What is typed after that arrives, and in its order.
+  type(f, scene, "next")
+  f.equal("typed after that", reader.readText(slave), "next")
+  f.isWhole(h)
+  return left
+}
+/** A program in the background of its own terminal holds the master too. */
+function inBackground(f: Findings): Scene {
+  const h = new Hand(false)
+  const [parent, reader] = [new Program(h), new Program(h)]
+  const [master, slave] = parent.terminal(0)
+  reader.by = childOf(h, h.task, WORKER)
+  f.equal("a group of its own", h.world.by.call(reader.by, "setpgid", 0, 0), 0)
+  h.world.by.setSignal(reader.by, Signal.TTOU, SignalMode.HANDLE)
+  return { h, parent, reader, master, slave }
+}
+const asksToStop = ({ h: { world }, reader }: Scene): boolean => {
+  const { slot } = reader.by!
+  const waiting = world.kernel.proc(slot, P.Pending) | world.kernel.proc(slot, P.Shared)
+  return ((waiting >>> Signal.TTOU) & 1) === 1
+}
+
 const cases: Readonly<Record<string, Case>> = {
   "a few lines, one by one, with echo": (f) => lineByLine(f, true, FEW),
   "many lines, one by one, without echo": (f) => lineByLine(f, false, MANY),
@@ -138,6 +195,40 @@ const cases: Readonly<Record<string, Case>> = {
   "a full terminal": (f) => unread(f, "", false),
   "a full terminal whose mode turns, and one more key": (f) => unread(f, "X", true),
   "a full terminal whose mode turns, and more keys": (f) => unread(f, "XY".repeat(100), true),
+  "the program throws away what was typed": (f) =>
+    f.equal("left", flushed(f, "slave", Flush.INPUT), "waits, out"),
+  "whoever types throws away what was printed": (f) =>
+    f.equal("left", flushed(f, "master", Flush.INPUT), "in, waits"),
+  "whoever types can't take back what the terminal has": (f) =>
+    f.equal("left", flushed(f, "master", Flush.OUTPUT), "in, out"),
+  "whoever types throws both away": (f) =>
+    f.equal("left", flushed(f, "master", Flush.BOTH), "in, waits"),
+  "keys that wait for room stay when what was printed is thrown away": (f) =>
+    f.equal("left", leftOfFull(f, Flush.INPUT), FULL + WAITING),
+  "whoever types takes back the keys that wait for room": (f) => {
+    f.equal("left", leftOfFull(f, Flush.OUTPUT), FULL)
+    f.equal("left after both", leftOfFull(f, Flush.BOTH), FULL)
+  },
+  "the master is told of a flush that there is not"(f) {
+    const { parent, master } = begin(f, raw(1, 0))
+    f.equal("flush", parent.ioctl(master, Ioctl.TCFLSH, Flush.BOTH + 1), -Errno.INVAL)
+  },
+  "in the background, only the program's side and new settings wait"(f) {
+    for (const [request, argument] of [
+      [Ioctl.TCFLSH, Flush.INPUT],
+      [Ioctl.TCSBRK, 1],
+    ] as const) {
+      const scene = inBackground(f)
+      const name = Ioctl[request]
+      f.equal(`${name} by the master`, scene.reader.ioctl(scene.master, request, argument), 0)
+      f.isTrue(`${name} by the master asks nobody to stop`, !asksToStop(scene))
+      scene.reader.ioctl(scene.slave, request, argument)
+      f.isTrue(`${name} by the other side does`, asksToStop(scene))
+    }
+    const scene = inBackground(f)
+    scene.reader.ioctl(scene.master, Ioctl.TCSETS, raw(1, 0))
+    f.isTrue("TCSETS by the master does", asksToStop(scene))
+  },
 }
 
 stopClock()

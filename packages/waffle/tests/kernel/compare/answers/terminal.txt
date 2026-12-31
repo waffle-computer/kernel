@@ -578,8 +578,8 @@ throw the output away, for somebody who waits
 
 throw both away
   tty_ioctl → 0
-  terminal 0: column 10 → none, to read "one\n" → none, unfinished line "half" → none, printed "one\r\nhalfoutput" → none, lines end at 4 → none
-  may stop with: terminal 0: column 10 → none, to read "one\n" → none, unfinished line "half" → none, lines end at 4 → none
+  terminal 0: column 10 → none, printed "one\r\nhalfoutput" → none
+  may stop with: terminal 0: column 10 → none
 
 throw away what there is not
   tty_ioctl → EINVAL

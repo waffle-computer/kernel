@@ -741,6 +741,14 @@ pub fn flush(locked: Locked, id: TerminalId, what: Flush) {
     editing.end(end);
     drop_output(terminal, end);
 }
+/// Throws away the typed keys that wait for room. As on Linux, what the terminal has taken stays for its program.
+#[inline(always)]
+pub fn drop_waiting(locked: Locked, terminal: &'static Terminal) {
+    let editing = Editing::begin(locked, terminal);
+    let end = terminal.ends().raw_head().load();
+    editing.line().put(Line::raw_tail, end);
+    editing.end(shown_end(terminal));
+}
 /// Nobody will type or look any more. What is finished can still be read.
 ///
 /// It is one change with the rest of the hang-up, or whoever ends in between would leave a terminal that nobody ever hangs up. So

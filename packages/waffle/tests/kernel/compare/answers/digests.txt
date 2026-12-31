@@ -4795,8 +4795,8 @@ throw the output away, for somebody who waits
 
 throw both away
   before: memory #ce4bd844, files #1314e244, processes #57e7f363, pipes #cde5a281, terminals #54aa4548, rest #cf002b2f
-  after: calls #612fff68, terminals #13d9b0c4
-  stopped between 1: terminals #388443ce
+  after: calls #612fff68, terminals #6a972f30
+  stopped between 1: terminals #99297875
 
 throw away what there is not
   before: memory #651c98a8, files #1314e244, processes #57e7f363, pipes #9563e5cf, terminals #a7c7f317, rest #cf002b2f
