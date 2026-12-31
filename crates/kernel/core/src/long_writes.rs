@@ -317,8 +317,8 @@ impl Write {
         let count = match route {
             Source::Pages(count) => count,
             Source::Home(count) => {
+                // The file is open for this change since it got the pages for its part.
                 stage_prefix(first, area, count);
-                edit.open(inode);
                 if start > size
                     && let Some(page) = clear_past_end(edit, inode, size, start, Spared::NONE)?
                 {
