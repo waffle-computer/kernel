@@ -899,7 +899,7 @@ function messageOf(call: () => unknown): string | undefined {
   }
 }
 /** What a call says that the page may not make with the lock in its hands. */
-const HAS_LOCK = "the page has the lock already"
+const HAS_LOCK = "the page has the lock already, so it can't make a call"
 /** The tables without the lock, in whose word somebody may have said that they want it. */
 function unlocked(world: World): ReturnType<typeof copyOf> {
   const tables = copyOf(tablesOf(world))

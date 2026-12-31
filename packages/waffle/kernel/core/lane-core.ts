@@ -361,7 +361,7 @@ export class LaneCore {
     return {
       wait: wait(Restart.SYS),
       wait_once: wait(Restart.NOHAND),
-      wait_on: wait(Restart.NOINTR),
+      wait_on: wait(Restart.DISK),
       may_sleep: as(() => (this.now.mayWait ? 1 : 0)),
       before_mask: returning(
         "",

@@ -38,8 +38,13 @@ export interface LaneStart {
   /** One word, see `Hold`. */
   readonly hold?: Int32Array | undefined
 }
+/** Ends the turn that is held. */
+export interface TurnEnds {
+  readonly turnEnds: true
+}
 export type ToLane =
   | LaneStart
+  | TurnEnds
   | Extract<ToLaneWorker, { compiled: unknown } | { adapter: unknown } | { unused: unknown }>
   | RunnerLost
 export interface Failed {
@@ -71,14 +76,15 @@ const stuck = (OfBuild: AnyRustCore): AnyRustCore =>
       return this.around.blockUntil(waiter)
     }
   }
-/** Holds a call that is woken, when the test wants it, until the test lets it go on. */
+/** Stops this Worker here, when the test wants it, until the test lets it go on. */
+function stopHere(hold: Int32Array | undefined, wanted: Hold, held: Hold): void {
+  if (hold && Atomics.compareExchange(hold, 0, wanted, held) === (wanted as number))
+    Atomics.wait(hold, 0, held)
+}
 const holdsWakes = (hold: Int32Array | undefined): typeof LaneHost =>
   class extends LaneHost {
     protected override mayRun(p: Task): boolean {
-      const { WakeWanted, WakeHeld } = Hold
-      const isWanted =
-        hold && Atomics.compareExchange(hold, 0, WakeWanted, WakeHeld) === (WakeWanted as number)
-      if (isWanted) Atomics.wait(hold, 0, WakeHeld)
+      stopHere(hold, Hold.WakeWanted, Hold.WakeHeld)
       return super.mayRun(p)
     }
   }
@@ -109,6 +115,11 @@ function start(given: LaneStart): void {
     LaneCore,
     module,
     askTurn: turnsWith(hold),
+    // It asks for this once a call was made.
+    get traceLanes() {
+      stopHere(hold, Hold.AnswerWanted, Hold.AnswerHeld)
+      return false
+    },
     compile: async (id, source, checked, signal) => {
       await Bun.sleep(COMPILE_MS)
       // As in a page, the tool that checks a stranger is loaded with the first one.
@@ -129,13 +140,17 @@ function start(given: LaneStart): void {
 }
 const admitter = async () =>
   (await import("../../../interrupt/rewriter-internal.ts")).rewriteInterruptsOwned
-function lose(lost: RunnerLost): void {
-  host!.lose(lost)
+function turnEnds(): void {
   endTurn()
   endTurn = () => {}
 }
+function lose(lost: RunnerLost): void {
+  host!.lose(lost)
+  turnEnds()
+}
 onmessage = ({ data }: MessageEvent<ToLane>) => {
   if ("lost" in data) lose(data)
+  else if ("turnEnds" in data) turnEnds()
   else if ("compiled" in data) host!.learn(data.compiled)
   else if ("adapter" in data) host!.hearOf(data.adapter)
   else if ("unused" in data) host!.forget(data.unused)

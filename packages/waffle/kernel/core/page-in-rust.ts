@@ -36,7 +36,7 @@ export class RustPageOwner extends Scheduler {
   }
 
   allow(worker: number, birth: number): void {
-    this.page.needed.allow(worker, birth)
+    this.page.withoutLock.allow(worker, birth)
   }
   retire(worker: number, stamp: number): boolean {
     return required(this.page, "retire Worker", (rust) => rust.endResting(worker, stamp))
@@ -45,7 +45,7 @@ export class RustPageOwner extends Scheduler {
     required(this.page, "dismiss Workers", (rust) => rust.dismissAll())
   }
   wakeProcess(slot: number): void {
-    this.page.needed.wakeProcess(slot)
+    this.page.withoutLock.wakeProcess(slot)
   }
   /** A lane also waits at its bell, including before it can run its first program. */
   wakeWorker(worker: number): void {

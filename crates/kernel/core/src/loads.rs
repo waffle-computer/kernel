@@ -1,6 +1,7 @@
 //! Pages that are only on disk. A call asks for them as TypeScript does it, in the row that each thread has for that. The disk
 //! Worker answers and wakes whoever waits. Then the call is made again, and looks at the file anew.
 use crate::calls::{Caller, changed};
+use crate::disk::{answer_over, keep_pages};
 use crate::held::{Step, hold, opened};
 use crate::needs::{Need, wake_disk, why};
 use crate::pages::Halt;
@@ -12,6 +13,7 @@ use core::cmp::Ordering;
 use ground::ids::{InodeId, Owner};
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
+use ground::tables::files::WaitSite;
 use ground::tables::global;
 use ground::tables::store::{Load, head};
 
@@ -64,17 +66,23 @@ fn ask_and_wait(
     let asked = lock::with(outside, me.worker, |locked| {
         ask(locked, me, fd, step, first, count)
     });
-    let seen = match asked {
-        Ok(Some(seen)) => seen,
+    let (seen, is_new) = match asked {
+        Ok(Some(asked)) => asked,
         Ok(None) => return Packed::new(Need::Previous.note(me.area()).into()),
         Err(refusal) => return Packed::new(refusal.into()),
     };
     wake_disk();
     // It may have answered before it could see who waits, and then it wakes nobody.
     let is_asked = me.slot.load().state().load() == Some(LoadState::Asked);
-    Packed::new(Stop::FromDisk(if is_asked { seen } else { seen.over() }))
+    let seen = if is_asked { seen } else { seen.over() };
+    Packed::new(if is_new {
+        Stop::FromDisk(seen)
+    } else {
+        Stop::StillAsked(seen)
+    })
 }
-/// Under the lock no other thread closes the file before this one keeps it.
+/// Answers how the call waits, and whether its question is a new one. Under the lock no other thread closes the file before this one
+/// keeps it.
 #[inline(always)]
 fn ask(
     locked: Locked,
@@ -83,7 +91,7 @@ fn ask(
     step: Step,
     first: u32,
     count: u32,
-) -> Result<Option<Seen>, Refusal> {
+) -> Result<Option<(Seen, bool)>, Refusal> {
     let file = opened(me, fd, step)?;
     // Before the hold, a different kind may have taken the descriptor. It may have no handle at all.
     if !file.row().kind().is(FileKind::Regular) {
@@ -102,7 +110,8 @@ fn ask(
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
-    if state != Some(LoadState::Asked) {
+    let is_new = state != Some(LoadState::Asked);
+    if is_new {
         let count = worth_asking(answered_for(me, step, reader.inode), first, count);
         put_question(row, Some(reader.inode), first, count);
         // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
@@ -114,8 +123,11 @@ fn ask(
     // Keeping the file and joining the wait list must commit together. For a previous user's request the bridge waits through
     // is_brought, which discards that answer even if it arrives before the next try.
     let seen = wait_on(locked, me.slot, global::disk_wait());
-    let previous = state == Some(LoadState::Asked) && !has_waited(me, step);
-    Ok((!previous).then_some(seen))
+    let previous = !is_new && !has_waited(me, step);
+    if !previous {
+        keep_pages(locked, me, WaitSite::of(global::disk_wait()));
+    }
+    Ok((!previous).then_some((seen, is_new)))
 }
 /// The count for a page that has left again before the call saw all of its pages. The disk Worker brings one page for it.
 const ALONE: u32 = 0;
@@ -187,8 +199,5 @@ pub extern "C" fn file_over(caller: u32) {
     let area = me.area();
     area.asked_before().put(0);
     area.asked_save().put(0);
-    let state = me.slot.load().state();
-    state
-        .without_lock()
-        .replace(LoadState::Done, LoadState::None);
+    answer_over(me.slot);
 }

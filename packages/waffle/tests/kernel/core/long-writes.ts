@@ -459,10 +459,10 @@ function soil({ h, one }: Pick<Team, "h" | "one">, bytes = 2 * STEP): void {
 }
 
 /**
- * A write whose handler puts `what` at the descriptor once `steps` of it are in the file. The disk is full then, and stays so when the
- * signal ends the first wait. So the call has to wait once more, and its handler comes before that.
+ * A write that waits for the disk once `steps` of it are in the file. A signal comes then, whose handler puts `what` at the descriptor.
+ * It runs when all of the write is in the file.
  */
-function endWithPart(f: Findings, way: Way, what: "a pipe" | "nothing", steps: number): void {
+function replaceAfter(f: Findings, way: Way, what: "a pipe" | "nothing", steps: number): void {
   const where = `${way}, ${what} after ${steps} steps`
   const h = new Hand(true)
   const { by, kernel, signals, store: w, wakes } = h.world
@@ -478,14 +478,21 @@ function endWithPart(f: Findings, way: Way, what: "a pipe" | "nothing", steps: n
   writer.place.seat.dispatch = () => {
     if (signals.claimSignal(h.task.slot) !== Signal.INT) return 0
     handled++
-    w[Head.FULL] = 0
-    w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
-    wakes.diskAnswered()
+    f.equal(`${where}: the size when the handler runs`, h.look(PATH).size, PARTS_LENGTH)
     if (what === "nothing") by.close(h.task, fd)
     else f.equal(`${where}: the dup`, by.dup(h.task, pipe, fd, true, false), fd)
     return RAN_AND_RESTARTS
   }
-  const waits = onWaits(writer, () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT))
+  // The signal wakes the call when the disk has nothing for it yet. So it waits once more.
+  const waits = onWaits(
+    writer,
+    () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT),
+    () => {
+      w[Head.FULL] = 0
+      w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+      wakes.diskAnswered()
+    },
+  )
   let errno: number | undefined
   const write = (): void => {
     errno = way === Way.PLACE ? writer.writeAt(fd, 0) : writer.write(fd)
@@ -495,13 +502,12 @@ function endWithPart(f: Findings, way: Way, what: "a pipe" | "nothing", steps: n
     w[Head.FULL_AT] = w[Head.CHANGES]! - 1
   }
   inTheMiddleOf(write, fillDisk, steps + 1)
-  const part = steps * STEP
-  f.equal(`${where}: handlers and waits`, [handled, waits()].join(), "1,1")
+  f.equal(`${where}: handlers and waits`, [handled, waits()].join(), "1,2")
   f.equal(`${where}: the write`, errno, 0)
-  f.equal(`${where}: its count`, writer.moved, part)
-  f.equal(`${where}: the size`, h.look(PATH).size, part)
+  f.equal(`${where}: its count`, writer.moved, PARTS_LENGTH)
+  f.equal(`${where}: the size`, h.look(PATH).size, PARTS_LENGTH)
   const position = by.seek(h.task, twin, 0, Whence.CUR)
-  f.equal(`${where}: the position`, position, way === Way.PLACE ? 0 : part)
+  f.equal(`${where}: the position`, position, way === Way.PLACE ? 0 : PARTS_LENGTH)
   const inPipe = by.read(h.task, reader, new Uint8Array(1))
   f.equal(`${where}: a read of the pipe`, inPipe, -Errno.AGAIN)
   f.equal(`${where}: pages still held`, heldBy(h, WORKER), 0)
@@ -932,12 +938,12 @@ const cases: Cases = {
       f.isWhole(h)
     }
   },
-  "a handler replaces the descriptor when a part is in the file, and the program hears of the part"(
+  "a handler replaces the descriptor of a write that waits with a part in the file, and all of it goes there first"(
     f,
   ) {
     for (const way of [Way.POSITION, Way.END, Way.PLACE])
       for (const what of ["a pipe", "nothing"] as const)
-        for (const steps of [1, 2]) endWithPart(f, way, what, steps)
+        for (const steps of [1, 2]) replaceAfter(f, way, what, steps)
   },
   "another thread makes the list shorter in the middle, and nothing of old pages comes into the file"(
     f,

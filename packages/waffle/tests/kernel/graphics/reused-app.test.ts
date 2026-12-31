@@ -1,8 +1,14 @@
 /** Which graphics session a program has that got the number of an ended one. Real tables and the page's own process. No program runs. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { GraphicsSession } from "../../../browser/display/owner.ts"
-import { EBADF, ENODEV } from "../../../kernel/abi/wire.ts"
-import { Ask } from "../../../kernel/graphics/messages.ts"
+import { EBADF, ENODEV, EPIPE } from "../../../kernel/abi/wire.ts"
+import {
+  type Answer,
+  Ask,
+  type GraphicsRequest,
+  type Question,
+} from "../../../kernel/graphics/messages.ts"
+import { Questions } from "../../../kernel/graphics/questions.ts"
 import type { Program, StartPlan } from "../../../kernel/page/own/process.ts"
 import { mockDomEnvironment } from "../../fixtures/display/mock-display.ts"
 import { G, NONE, P, ProcState } from "../../../kernel/tables/layout.ts"
@@ -46,6 +52,10 @@ async function world(budget = CONNECTION_BYTES) {
     return program
   }
   const end = (slot: number): void => endProcess(beside.kernel, slot, 0)
+  /** What the Worker has sent, in its order. The page gets it when a test says so. */
+  const sent: GraphicsRequest[] = []
+  const worker = new Questions((message) => void sent.push(message))
+  const callerOf = ({ pid }: Program) => ({ pid, slot: kernel.find(pid) })
   return {
     newSession: () => owner.display.createGraphicsSession(() => {}),
     start,
@@ -62,10 +72,16 @@ async function world(budget = CONNECTION_BYTES) {
       Atomics.store(kernel.words, G.NextPid, program.pid)
       return program
     },
-    open({ pid }: Program) {
-      const slot = kernel.find(pid)
-      const image = kernel.proc(slot, P.Executed)
-      return desk.answer({ kind: Ask.Open, pid, image, slot, app: pid, worker: WORKER })
+    asksToOpen: (program: Program) => void worker.open(beside.kernel, callerOf(program)),
+    closes: (program: Program, id: number) => worker.close(beside.kernel, callerOf(program), id),
+    /** The page gets the next message of the Worker. */
+    arrives(): Answer | undefined {
+      const message = sent.shift()!
+      return "number" in message ? desk.answer(message.graphics) : void desk.hear(message.graphics)
+    },
+    open(program: Program): Answer {
+      worker.open(beside.kernel, callerOf(program))
+      return desk.answer(sent.pop()!.graphics as Question)
     },
     find({ pid }: Program, id: number) {
       const image = kernel.proc(kernel.find(pid), P.Executed)
@@ -106,5 +122,30 @@ test("a program neither finds the open connection of an ended one with its numbe
   const own = open(next)
   expect(own).toBeObject()
   expect(own).not.toBe(answers[0])
+  expect(find(next, 1)).toBe(own)
+})
+
+test("the question of a killed program opens nothing for the next one with its number", async () => {
+  const { arrives, asksToOpen, gone, newSession, open, start } = await world(2 * CONNECTION_BYTES)
+  const old = await gone(newSession(), asksToOpen)
+  await Bun.sleep(2)
+  const next = await start(newSession())
+  expect(next.pid).toBe(old.pid)
+  expect(arrives()).toBe(-EPIPE)
+  expect(open(next)).toBeObject()
+})
+
+test("a killed program doesn't close the connection of the next one with its number", async () => {
+  const { arrives, closes, find, gone, newSession, open, start } = await world(2 * CONNECTION_BYTES)
+  const old = await gone(newSession(), (program) => {
+    expect(open(program)).toEqual(expect.objectContaining({ id: 1 }))
+    closes(program, 1)
+  })
+  await Bun.sleep(2)
+  const next = await start(newSession())
+  expect(next.pid).toBe(old.pid)
+  const own = open(next)
+  expect(own).toEqual(expect.objectContaining({ id: 1 }))
+  arrives()
   expect(find(next, 1)).toBe(own)
 })

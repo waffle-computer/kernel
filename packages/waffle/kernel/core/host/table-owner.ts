@@ -189,6 +189,18 @@ export class TableOwner extends Tables {
     )
   }
 
+  /** The disk Worker has provably stopped. What it was bringing or taking away is nobody's, or is all there. */
+  async loseDisk(isPointless?: () => boolean): Promise<void> {
+    await this.whenFree(
+      () => {
+        if (!this.recoveryCore().loseDisk())
+          throw new KernelError(Errno.IO, "cannot give up the disk Worker's work")
+      },
+      Infinity,
+      isPointless,
+    )
+  }
+
   async endDiskWaits(isPointless?: () => boolean): Promise<void> {
     await this.whenFree(
       () => {

@@ -10,6 +10,7 @@
 //! To be woken promises nothing: somebody else may have been faster, or it was for another reason. So a call that is made again
 //! looks at everything anew. It stays on its list when something else woke it, and then it is woken once in vain.
 use crate::calls::Caller;
+use crate::disk::pages_over;
 use crate::held::{Step, hold};
 use crate::terminals;
 use abi::layout::{Errno, FileKind, feature, kernel, store};
@@ -84,6 +85,7 @@ pub fn end_wait(locked: Locked, slot: Slot) {
         locked.add(socket.row().connectors(), -1);
     }
     locked.set(list, WaitSite::NONE);
+    pages_over(slot, site);
 }
 #[inline(always)]
 fn is_on(list: &WaitList, slot: Slot) -> bool {

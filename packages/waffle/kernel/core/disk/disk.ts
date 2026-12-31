@@ -59,7 +59,7 @@ interface DiskCalls {
 /** Whoever has to know on which lists the disk Worker has a file. */
 export type Listed = Pick<NamesInRust, "list">
 /** Pages that have left memory. */
-interface PagesGone {
+export interface PagesGone {
   /** The page at which the call has looked last, and at how many. */
   readonly hand: number
   readonly seen: number
@@ -67,6 +67,8 @@ interface PagesGone {
   readonly gone: number
   /** These are of files in memory, so somebody has to keep their bytes first. They are frozen until `settleAside`. */
   readonly aside: Int32Array
+  /** So many could leave, but stay for somebody who has asked for them. */
+  readonly kept: number
 }
 /** A page in the cache for one whose bytes are at this place. */
 interface PlaceExpected {
@@ -174,6 +176,7 @@ export class DiskCore {
       hand: this.said[PAGES_GONE.HAND]!,
       gone: this.said[PAGES_GONE.GONE]!,
       aside: this.stage.slice(0, this.said[PAGES_GONE.ASIDE]),
+      kept: this.said[PAGES_GONE.KEPT]!,
     }
   }
   /** For each page that `letPagesGo` has named, where its bytes are now, or 0 when it has to stay. Answers the places that nobody needs. */
