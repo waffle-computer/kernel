@@ -82,7 +82,7 @@ function pageOn(tables: TestMemory, at: KernelLayout, save: () => void) {
     rows: new FileRows(world.files),
     /** The disk Worker comes in when it wants. */
     rival: new LockKeeper(kernel, DISK_OWNER),
-    repairs: () => REPAIRS.map((count) => kernel.words[count]!).concat(w[Head.RECOVERIES]!),
+    repairs: () => REPAIRS.map((count) => kernel.words[count]!),
   }
 }
 type OnTables = ReturnType<typeof pageOn>

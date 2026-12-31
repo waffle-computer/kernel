@@ -47,7 +47,6 @@ export enum Head {
   SYNC_WANT = 22,
   SYNC_DONE = 23,
   SYNC_ERRNO = 24,
-  RECOVERIES = 27,
   /** 1 from the first change that is written until the flush after it has returned. It stays when the disk refused something. */
   COMMITTING = 28,
   COMMITS = 29,
