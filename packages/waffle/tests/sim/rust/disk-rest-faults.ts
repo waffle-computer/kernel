@@ -1,4 +1,5 @@
 /** Faults in who wakes the disk Worker while another tab has the file, and in what it asks. */
+import { kernelFile } from "../disk/sources.ts"
 import { change, fault } from "../lock/changes.ts"
 import { RestExtra, RestProperty } from "../parts/disk-rest/properties.ts"
 import { Crate } from "./crates.ts"
@@ -27,7 +28,23 @@ export const diskRestFaults = [
     "looks_again != 0 && has_changes()",
     "looks_again > 1 && has_changes()",
   ),
+  // It ends before the wake and has no lock, so nobody puts that right.
+  fault(
+    "said-to-be-awake-before-a-sync-wakes-it",
+    RestProperty.HEARD,
+    Crate.SAVES,
+    "    if ticket == 0 {\n        ticket = want.add_one();\n    }\n",
+    "    if ticket == 0 {\n        ticket = want.add_one();\n    }\n    head.disk_state().without_lock().store(abi::layout::DiskState::Awake);\n",
+  ),
 ]
+/** It sees a change that is not over. When the program ends, that is taken back, and the next change wakes nobody. */
+export const looksWithoutTheLock = fault(
+  "looks-at-the-files-without-the-lock",
+  RestProperty.HEARD,
+  kernelFile("..", "store", "disk", "disk-loop.ts"),
+  "listen(isSaveOpen(this.job.w), looksAgain)",
+  "listen(hasUnsaved(this.job), looksAgain)",
+)
 
 /**
  * The disk Worker is woken before a program has the lock, and with the fault not when the change is over. While the program has the lock
