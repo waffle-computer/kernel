@@ -1968,6 +1968,16 @@ export const cases = {
     turn([empty, empty, sync, empty, sync]),
     turn([read]),
   ),
+  /**
+   * The clock is a day back. What changes now is later than all before, but programs see the clock's own time. It is the same for
+   * the two that come while the disk Worker writes, and another one for each of the others.
+   */
+  "empty-file-is-emptied-on-an-old-clock": scenario(
+    CHROMIUM,
+    turn([empty, sync], { ahead: DAY_MS }),
+    turn([other, sync, meanwhile(empty), meanwhile(empty), sync, empty, empty, sync]),
+    turn([read]),
+  ),
   /** Of a long file most pages are there, and whoever empties it is ended on the way. */
   "emptying-ends-between-two-steps": scenario(
     CHROMIUM,

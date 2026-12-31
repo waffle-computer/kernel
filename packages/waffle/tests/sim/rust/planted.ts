@@ -12,6 +12,7 @@ import { familyFaults } from "./family-faults.ts"
 import { fastFaults } from "./fast-faults.ts"
 import { fifoFaults } from "./fifo-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
+import { forkSignalFaults } from "./fork-signal-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
 import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
@@ -327,6 +328,7 @@ export const RustFaults = {
   SOCKET: socketFaults,
   TERMINAL: terminalFaults,
   MASK: maskFaults,
+  FORK_SIGNALS: forkSignalFaults,
   FAMILIES: familyFaults,
   DISK: diskFaults,
 } as const

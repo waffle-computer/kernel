@@ -724,8 +724,9 @@ fn remove_name(
         pass_name(edit, inode, entry, OpenedBy::REMOVED);
         take_away(edit, entry);
         let times = Times::take(edit.quiet(), ms);
-        let is_gone = lose_name(edit, parent, inode, times);
+        // The directory first. A page looks without the lock whether anything is unsaved, and a file without a name doesn't count.
         touch_directory(edit, parent, times);
+        let is_gone = lose_name(edit, parent, inode, times);
         Ok(is_gone && reap_step(edit, ms))
     })
 }
@@ -751,6 +752,10 @@ fn pass_to_handles(edit: Edit, inode: InodeId, from: EntryId, to: OpenedBy) {
 pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> bool {
     let row = inode.row();
     edit.open(inode);
+    // Whoever sees without the lock that the name is gone also sees that the directory is in the list. On ARM the plain store of the
+    // link count may move above the atomic one, but not above the atomic load behind it.
+    edit.confirm(head().dirty_inodes());
+    head().dirty_inodes().load();
     if is_directory(inode) {
         edit.set(row.links(), 0);
         edit.set(row.above(), parent.row().file().get() & !store::ON_DISK);

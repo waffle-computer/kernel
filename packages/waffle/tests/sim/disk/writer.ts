@@ -20,6 +20,8 @@ export interface Interruption {
 export interface WriterReport {
   /** Nothing that happens now reaches a program any more. */
   isOver(): boolean
+  /** What the clock says, in ms since 1970. No call takes any of its time. */
+  now(): number
   /** So many faults the disk has had. */
   faults(): number
   /** So many flushes have returned. */
@@ -409,7 +411,7 @@ export class Writer {
     const model = past.stateAt(past.latest).copy()
     change(model)
     const facts = changed === KEPT ? undefined : this.volume.factsOf(changed)
-    const wrong = facts && model.learn(changed, facts)
+    const wrong = facts && model.learn(changed, facts, this.report.now())
     if (wrong) this.report.misgiven(wrong)
     const time = this.timeBeside(changed)
     if (time !== undefined) model.learnTime(time)

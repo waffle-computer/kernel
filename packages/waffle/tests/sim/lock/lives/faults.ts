@@ -48,6 +48,29 @@ export const livesHostFaults = [
     "    const { heldLock, undone } = await kernel.recover(number, this.isPointless)\n",
     "    if (this.isOver) return unburied(overMs)\n    const { heldLock, undone } = await kernel.recover(number, this.isPointless)\n",
   ),
+  // The second wait would hide it.
+  fault(
+    "given-up-after-a-short-first-wait",
+    GIVEN_UP,
+    LIVES,
+    "    let isWhole = await dismissAll(kernel)\n",
+    "    let isWhole = await dismissAll(kernel, 1)\n",
+  ),
+  fault(
+    "given-up-without-a-second-wait",
+    GIVEN_UP,
+    LIVES,
+    "    if (!isWhole) isWhole = await this.getLockBack()\n",
+    "",
+  ),
+  // Whoever is gone with the lock keeps it then.
+  fault(
+    "given-up-and-nothing-inherited",
+    GIVEN_UP,
+    LIVES,
+    "        await undertaker.inherit(number)\n",
+    "        void number\n",
+  ),
   fault(
     "undone-before-its-end",
     ALONE,

@@ -103,8 +103,11 @@ const ROWS = 512
 /** Counters that say how much work it was, and nothing about the system. */
 const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 
-/** How often a thread was woken, what its call on a terminal keeps for the next step, and which list the call has joined. */
-const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall, P.WaitList]
+/**
+ * How often a thread was woken, what its call on a terminal keeps for the next step, which list the call has joined, and which signals of
+ * its group a child gets that is being made. What such a child has is compared.
+ */
+const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall, P.WaitList, P.Meanwhile]
 
 /**
  * The tables without what an answer doesn't say: how often somebody was woken, the time of day, where a thread has waited

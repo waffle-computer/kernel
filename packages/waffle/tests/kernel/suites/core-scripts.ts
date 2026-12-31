@@ -100,6 +100,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["shares", Core.RUST],
   ["repaired", Core.CHECKED],
   ["repaired", Core.RUST],
+  ["fork-signals", Core.CHECKED],
+  ["fork-signals", Core.RUST],
   ["epolls", Core.CHECKED],
   ["epolls", Core.RUST],
   ["nested-epolls", Core.CHECKED],

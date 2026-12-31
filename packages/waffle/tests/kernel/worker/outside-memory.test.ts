@@ -309,6 +309,12 @@ testReleased("a program gets its memory only when the page has counted it", asyn
     expect(why).toMatchObject({ errno: ENOMEM })
   }
   expect(await clear()).toEqual({ code: 0, signal: 0 })
+  const { slots } = host
+  // The checked build compares a kept instance with one that nobody runs, and makes that one only once. So it is there from here on,
+  // whether the Worker has already tidied by itself or not.
+  slots.tidy()
+  const compared = slots.counts.checked
+  expect(compared).toBeGreaterThan(0)
   const program = host.programs.of(host.image.entries.findIndex(({ name }) => name === "clear"))
   const { initial, maximum } = program.outside!
   let made = 0
@@ -320,11 +326,7 @@ testReleased("a program gets its memory only when the page has counted it", asyn
     },
     maximum,
   }
-  const { slots } = host
   slots.makeRoom()
-  // The checked build makes another one, which nobody runs, for each comparison with a kept instance.
-  const before = slots.counts.checked
-  const madeToRun = (): number => made - (slots.counts.checked - before)
   // That can never be enough, so nobody is asked for room.
   memory.pages = initial - 1
   await isRefused()
@@ -338,11 +340,10 @@ testReleased("a program gets its memory only when the page has counted it", asyn
   expect(made).toBe(0)
   isRight(host)
   expect(await clear()).toEqual({ code: 0, signal: 0 })
-  expect(madeToRun()).toBe(1)
-  // A Worker does this once it has nothing else to do, which can be before or after the line above.
+  expect(made).toBe(1)
   slots.tidy()
-  expect(slots.counts.checked).toBeGreaterThan(before)
-  expect(madeToRun()).toBe(1)
+  expect(slots.counts.checked).toBeGreaterThan(compared)
+  expect(made).toBe(1)
   isRight(host)
 })
 testReleased(

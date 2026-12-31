@@ -1934,11 +1934,12 @@ function grandchild(h: Hand, signal: Signal, hasThreads = false): number {
   const parent = child(h)
   h.world.by.setGroup(h.task, parent.pid, parent.pid)
   h.world.by.setSignal(parent, Signal.CHLD, SignalMode.HANDLE)
+  // First, because a process that such a signal ends makes no child any more.
+  let slot: number = NONE
+  going(h, () => (slot = child(h, WORKER).slot), parent)
   setProcessWord(kernel, parent.slot, P.Blocked, -1)
   h.world.signals.kill(parent.pid, signal)
   setProcessWord(kernel, parent.slot, P.Blocked, 0)
-  let slot: number = NONE
-  going(h, () => (slot = child(h, WORKER).slot), parent)
   if (hasThreads) going(h, () => thread(h, true), parent)
   return slot
 }

@@ -23,6 +23,8 @@ export const [PAGES_OWN, LEADER] = [0, 1] as const
 export const slotOf = (program: number): number => LEADER + 1 + program
 export const programIn = (slot: number): number => slot - slotOf(0)
 
+/** Whoever looks at typed keys lets others have the lock after so many, see `WORK` in `line.rs`. */
+export const KEYS_AT_ONCE = 512
 /** With `TIMED`: so many keys, or those of a tenth of a second. */
 export const [LEAST_KEYS, TENTHS] = [5, 1] as const
 export function settingsOf(mode: Mode, holdsBack: boolean): Int32Array {

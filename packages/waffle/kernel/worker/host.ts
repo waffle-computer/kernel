@@ -1513,7 +1513,8 @@ export abstract class Host implements Lifecycle {
     const slot = this.calls.spawnChild(p, request)
     if (slot < 0) {
       p.preparing = undefined
-      return slot
+      // A program that was told to end gets no child, and as on Linux this call never comes back to it.
+      return this.calls.gone(p) ? GONE : slot
     }
     preparing.pid = this.kernel.proc(slot, P.Pid)
     preparing.slot = slot

@@ -332,8 +332,8 @@ built for the program. That is a bug in Wafflify, and every `fork` of the progra
 The page also loads its own fork code with the first `fork`. If that file does not load, `fork_reserve`
 returns `-EIO` to every program that waited for it, and the next `fork` loads it again.
 
-A pthread can also fork. The child has separate memory. Only the caller resumes in the child, as its main thread, with its own signal mask and no
-pending signals. Until successful `exec`, use only async-signal-safe operations and end with
+A pthread can also fork. The child has separate memory. Only the caller resumes in the child, as its main thread, with its own signal mask. No signal is
+pending there, except those that the process group got while the call was under way, as on Linux. Until successful `exec`, use only async-signal-safe operations and end with
 `exec` or `_exit`. The kernel refuses thread creation and another continuation fork, including
 after failed `exec`. If the restored pthread routine returns or the caller invokes
 `pthread_exit`, libc calls `_Exit(0)` immediately. It skips copied cleanup handlers,
