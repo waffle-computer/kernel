@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-A page notices that its files were cleared also when it had started in the middle of the clear and Chromium kept the site's folder and locks. Before, it went on for good, said that everything was saved, and lost it all when it was closed.
+A page that starts in the middle of a clear of the site's data notices when its file goes, also when the browser keeps the site's folder as it was. Before, it could go on for good and say that everything was saved.
