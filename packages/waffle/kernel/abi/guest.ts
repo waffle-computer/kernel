@@ -82,9 +82,6 @@ export interface GuestMemory {
   pointers(list: number, most: number): readonly number[] | number
   /** Adds the string at `ptr` with its NUL to `into`. With it, it has at most `limit` bytes. Answers 0 or a negative errno. */
   addString(into: Gathered, ptr: number, limit: number): number
-  /** The only look at a word that is meant to change. One that waits for it looks again. */
-  isStill32(at: number, expected: number): boolean
-  isStill64(at: number, expected: bigint): boolean
 }
 
 const PIECES = new Uint32Array(MOST_PIECES * 2)
@@ -237,12 +234,6 @@ export class Guest implements GuestMemory {
       return 0
     }
     return end < ptr + limit ? -EFAULT : -E2BIG
-  }
-  isStill32(at: number, expected: number): boolean {
-    return Atomics.load(this.words, at / Int32Array.BYTES_PER_ELEMENT) === expected
-  }
-  isStill64(at: number, expected: bigint): boolean {
-    return Atomics.load(new BigInt64Array(this.words.buffer, at, 1), 0) === expected
   }
 }
 

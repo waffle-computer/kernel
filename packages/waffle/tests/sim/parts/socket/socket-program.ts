@@ -7,7 +7,7 @@ import { NetErrno } from "../../../../kernel/tables/sockets.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
 import { SocketProgram, SocketScene } from "../../rust/socket-calls.ts"
-import type { Context, Subject } from "../../threads.ts"
+import { type Context, needed, type Subject } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { type Host, hostOf } from "../host.ts"
 import { nameOf } from "../names.ts"
@@ -16,11 +16,11 @@ import { setWorkerOf } from "../scene.ts"
 import {
   AT,
   formatTables,
+  kernelFor,
   PAGES_WORKER,
   processWord,
   TABLES_BYTES,
-  tablesFor,
-  tablesForPage,
+  pageFor,
   usedRows,
   wordsOf,
 } from "../tables.ts"
@@ -60,7 +60,7 @@ class Program {
   /** Its descriptor of the listener. */
   private readonly listener = 0
   constructor(private readonly run: Run) {
-    const { kernel } = tablesFor(run)
+    const kernel = kernelFor(run)
     this.calls = new SocketProgram(kernel, slotOf(run.me))
     this.host = hostOf(kernel)
   }
@@ -216,7 +216,7 @@ function act(run: Run): void {
 async function watchOver(run: Run): Promise<void> {
   const { plan, note, terminate, gone, isGone, beMainThread } = run
   beMainThread()
-  const { kernel } = tablesForPage(run)
+  const kernel = pageFor(run)
   const undertaker = new Undertaker(kernel)
   const bury = async (actor: number): Promise<void> => {
     await undertaker.find({ number: actor, gone: gone(actor) })
@@ -246,9 +246,8 @@ export const subject: Subject<SocketPlan> = {
   sizes: [TABLES_BYTES],
   /** As a shell does it: a listener, a child for each server, and then it lets go of that. Clients come after it. */
   setUp([memory], plan, alone) {
-    if (!alone) throw new Error("only the core in Rust is told of sockets here")
     formatTables(memory!)
-    const scene = new SocketScene(PAGES_WORKER, alone)
+    const scene = new SocketScene(PAGES_WORKER, needed(alone))
     const shell = scene.host()
     if (plan.free < AT.blocks) scene.reserve(shell, (AT.blocks - plan.free) * BLOCK_BYTES)
     const listener = scene.listener(shell, plan.isLocal, plan.backlog)

@@ -114,7 +114,7 @@ bun tests/kernel/run.ts host-calls bun                                          
 
 ## What a call answers, in words
 
-Each case of `compare/` also has a written answer in `compare/answers/`, and the suite `written` runs it on the core in Rust alone. An answer says what somebody could tell who sees the whole system:
+Each case of `compare/` also has a written answer in `compare/answers/`, and the suite `written` runs it. An answer says what somebody could tell who sees the whole system:
 
 ```
 rename a file onto another
@@ -146,7 +146,7 @@ rename a file onto another
 - Another way has a line only where it isn't like the first.
 - `runs only: with threads` names the ways in which the case runs, when that isn't all of them. `stopped between: not compared` is there for a case with `isInPieces`. So a case that suddenly does less has another answer.
 
-A failure names the way, the moment and the part, and says some of the words that this part has now, such as `process 5 SavedMask 0: 0 → 63`. What the suite leaves out has its reason in `comparable` of `compare/side.ts` and in `compared-tables.ts`. `written.test.ts` changes a word of every kind of row in turn, and fails unless the digest is another one just when `compare` finds that word.
+A failure names the way, the moment and the part, and says some of the words that this part has now, such as `process 5 SavedMask 0: 0 → 63`. What the suite leaves out has its reason in `comparable` of `compare/side.ts` and in `compared-tables.ts`. `written.test.ts` changes a word of every kind of row in turn, and fails unless the digest is another one just when `differences` finds that word.
 
 **No test writes an answer.** For a new case, or when a call does something else on purpose:
 
@@ -162,11 +162,12 @@ The command says for each case what it has changed. Read that, or the diff: is e
 
 ## File orders and mounts
 
-Run these commands from `packages/waffle`. Choose an empty directory for the built modules.
+Run these commands from `packages/waffle`. Choose an empty directory for the built modules. The plain build (`rust`) comes from the package's own folder and not from there. `run.ts` and the commands that write answers bring it up to date, but a script that you start yourself takes what is there. So build that first too.
 
 ```sh
 export LAB_CORE_MODULES="$PWD/.build/order-core"
 bun scripts/build-kernel.ts "$LAB_CORE_MODULES"
+bun scripts/build-kernel-files.ts
 LAB_CORE=rust bun tests/kernel/core/making.ts
 LAB_CORE=rust bun tests/kernel/core/volumes.ts
 ```
@@ -263,7 +264,7 @@ bun tests/kernel/core/hard-tests.ts histories --write
 
 - **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is about half an hour of work. Chromium and Firefox have a job each, where three parts run at a time. WebKit and Bun together take twice as long, so they have two jobs with a half each, `--share 1/2` and `--share 2/2`. There two parts already keep all processors busy. A suite is in one half as a whole. `runner/suite-seconds.ts` says how long each takes, so that both halves end at about the same time, and a new suite needs no line there.
 - **Not in CI yet:** `takeover`, `forks` and `foreign-long`, and `change` with `--times 3`.
-- **When something of the core changes:** `contract`, `core-scripts` and `written` in Bun and `on-linux`, as many parts at a time as there are processors. Beside them the simulator runs with the core in Rust. The tests of Workers and apps run on the checked build, and so do the other files that need its steps. The package tests and the browser jobs use the packaged build.
+- **When something of the core changes:** `contract`, `core-scripts` and `written` in Bun and `on-linux`, as many parts at a time as there are processors. Beside them the simulator runs with the core. The tests of Workers and apps run on the checked build, and so do the other files that need its steps. The package tests and the browser jobs use the packaged build.
 - **What no test comes to:** in Bun, `core-scripts` and the parts of `contract` that stop or count look at each store of the Rust core. With `LAB_REACHED` they write down which lines they came to, and `core/listed.ts` then names the lines that change the tables and that nobody came to.
 - **Never on `today`.** Linux says what is right.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.

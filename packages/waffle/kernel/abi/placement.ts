@@ -122,8 +122,6 @@ export type SystemCall = (a: number, b: number, c: number, d: number, e: number)
 export interface BlockingImport {
   /** Never blocks. It answers `BLOCK`, and is made again with the same arguments after the wait. */
   readonly call: SystemCall
-  /** Answers like `call` where that is all there is to it: no handler is due and the program goes on. Otherwise it does nothing and answers `SLOW`. */
-  readonly quick?: SystemCall
   /**
    * Whether the handlers that are due run before the call is made, because it would hold their signals back. Elsewhere a
    * signal interrupts a program, so one that has come is handled before the next call. Nothing interrupts a Worker. A
@@ -578,7 +576,7 @@ export function jspiPlacement<P>(
   meteredCalls = 0,
 ): Placement<P> {
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls || ENDLESS)
-  const { rest, finish, whole, again } = promisedWaits(calls, wait)
+  const { rest, finish, again } = promisedWaits(calls, wait)
   const waiter = newWaiter()
   /** One for all calls of a seat that have the same `waits`. */
   const rests = new WeakMap<Seat<P>, Map<SeldomWaits | undefined, WebAssembly.ImportValue>>()
@@ -630,16 +628,8 @@ export function jspiPlacement<P>(
         "i",
       ),
     blocking(seat, spec) {
-      const { call, quick, holdsBack } = spec
+      const { call, holdsBack } = spec
       const signature = signatureOf(spec)
-      if (quick)
-        return gate(
-          signature,
-          quick,
-          (a, b, c, d, e) => waiter.handOver(() => whole(seat, spec, a, b, c, d, e)),
-          waiter.wait,
-          seat.broken,
-        )
       // Nothing else runs in this Worker before what is left of the call takes it.
       let first = 0
       const once: SystemCall = (a, b, c, d, e) => {
@@ -817,10 +807,8 @@ export function parkPlacement<P>(calls: TurnCalls<P>, park: (p: P) => void): Pla
         seat.broken,
       ),
     blocking(seat, spec) {
-      const { call, quick, holdsBack } = spec
+      const { call, holdsBack } = spec
       const whole: SystemCall = (a, b, c, d, e) => {
-        const first = quick ? quick(a, b, c, d, e) : SLOW
-        if (first !== SLOW) return first
         if (holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
         const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE

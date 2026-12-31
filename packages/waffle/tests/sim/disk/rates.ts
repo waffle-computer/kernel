@@ -1,9 +1,8 @@
 import { parseArgs } from "node:util"
 import { prepareSubject, runSeed } from "../engine.ts"
-import { beyondInRust, diskSuitesInRust } from "../rust/disk-suites.ts"
+import { beyondInRust, diskInRust, diskSuitesInRust } from "../rust/disk-suites.ts"
 import { tally } from "./order.ts"
-import { diskSuite } from "./suite.ts"
-import { beyondSuites, diskSuites } from "./suites.ts"
+import { rootSuite } from "./search/roots.ts"
 
 /**
  * How often ordinary seeds show something, without making any of it smaller:
@@ -14,11 +13,11 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     first: { type: "string", default: "0" },
-    suite: { type: "string", default: diskSuite.name },
+    suite: { type: "string", default: diskInRust.name },
   },
 })
-const suite = diskSuites
-  .concat(beyondSuites, diskSuitesInRust, beyondInRust)
+const suite = diskSuitesInRust
+  .concat(beyondInRust, rootSuite)
   .find(({ name }) => name === values.suite)
 if (!suite) throw new Error(`No suite ${values.suite}`)
 const [seconds = "10", ...chosen] = positionals

@@ -18,17 +18,24 @@ import { pipeFaults } from "./pipe-faults.ts"
 import { socketFaults } from "./socket-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
 
-const { BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
+const { BRIDGE, BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 
-/** As `few-spins` in `lock/changes.ts`. */
 export const RUST_CHANGES: readonly Mutant[] = [
+  // As `few-spins` in `lock/changes.ts`.
   {
     name: "few-spins-in-rust",
     file: LOCK,
     find: "const SPINS: u32 = 200;\n",
     replace: "const SPINS: u32 = 3;\n",
+  },
+  // A program hears `EIO` of a call that the core can't make, and of a disk that fails too. With a trap the disk suites know which.
+  {
+    name: "refused-call-traps",
+    file: BRIDGE,
+    find: "fn no_answer() -> Failure {\n    Errno::EIO.into()\n}\n",
+    replace: "fn no_answer() -> Failure {\n    core::arch::wasm32::unreachable()\n}\n",
   },
 ]
 /** Every change takes the lock in the same place and gives it back in the same place, so two suites have to find these. */
@@ -46,17 +53,20 @@ const freesTheLockAndTellsNobody = fault(
   "    if lock.swap(0) & store::LOCK_WAITERS != 0 {\n        lock.notify(1);\n    }\n",
   "    lock.store(0);\n",
 )
+export const stopsAnotherOne = fault(
+  "another-one-told-to-stop",
+  LivesProperty.STOPPED,
+  LOCK,
+  "        let life = life_of(worker.into());\n        life.store(life.load() | store::IS_RETIRED);\n",
+  "        let life = life_of(WorkerId::at(worker.index() ^ 1).into());\n        life.store(life.load() | store::IS_RETIRED);\n",
+)
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
  * there instead. Faults in Rust sources go into one module, which selects a fault at startup. Faults in TypeScript
- * sources go into the bundled program. The same fault in the TypeScript core has the same name. There
- * are more of those, and each of the others has its reason. None is missing because nothing found it.
+ * sources go into the bundled program, and those beside the core are registered in suites.ts.
  *
- * Host faults that still apply on both sides are registered in suites.ts. Rust never hands a held lock across
- * a promise. Its retirement check runs inside the same call that takes the lock, also when freeing files.
- *
- * A call in Rust makes no handle that only it knows of, so `kept-handle-stays-open` and `kept-handle-closed-without-the-lock` have
- * nothing to be planted in. What it keeps meanwhile is in `kept-file-stays-open`.
+ * The core never hands a held lock across a promise. Its retirement check runs inside the same call that takes the lock, also when
+ * freeing files.
  *
  * The waiter-bit fault runs in lock-turns, where burial cannot hide it.
  */
@@ -167,13 +177,7 @@ const lives = [
     "(life.load() | store::IS_RETIRED) + 1",
     "(life.load() | store::IS_RETIRED) + 2",
   ),
-  fault(
-    "another-one-told-to-stop",
-    LivesProperty.STOPPED,
-    LOCK,
-    "        let life = life_of(worker.into());\n        life.store(life.load() | store::IS_RETIRED);\n",
-    "        let life = life_of(WorkerId::at(worker.index() ^ 1).into());\n        life.store(life.load() | store::IS_RETIRED);\n",
-  ),
+  stopsAnotherOne,
   // It may be at work under the lock, and whoever waits takes the lock from one with this mark.
   fault(
     "system-given-up-without-the-lock",
@@ -211,7 +215,7 @@ const lives = [
     "    if is_owned_as(mine) {\n        return false;\n    }\n",
     "    if is_owned_as(mine) {\n        return true;\n    }\n",
   ),
-  // In the system TypeScript would do the same then, so only the look at each answer finds these.
+  // Only the look at each answer finds these.
   fault(
     "stop-left-to-typescript",
     NO_ERROR,
@@ -272,7 +276,7 @@ const lives = [
   ),
 ]
 /**
- * This one is in the TypeScript that waits for the lock with both cores, so it is not in the module. A Worker gives the lock back in
+ * This one is in the TypeScript that waits for the lock, so it is not in the module. A Worker gives the lock back in
  * Rust, wins it again while it waits, hears that it has to stop, and keeps it. In the orders of `ends-after-stop-in-rust` a Worker may
  * leave its lock to the page, and there too this one has to be found.
  */

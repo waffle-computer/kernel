@@ -2,13 +2,13 @@
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import { answerOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import type { HostCalls, Waited } from "../../../kernel/core/host-calls.ts"
-import type { PageCore } from "../../../kernel/core/page.ts"
-import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
+import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import { PageInRust, PageOwner } from "../../../kernel/core/page-in-rust.ts"
+import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
+import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
-import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { Errno, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
-import type { Files, Kernel } from "../../kernel/core.ts"
 import { AREAS } from "../../kernel/core/builds.ts"
 import type { WasmAlone, WasmContext } from "../threads.ts"
 
@@ -32,8 +32,8 @@ const told = (
 /** None of them, for what is made before a run and asked after it. */
 const NO_FAULT = { planted: 0 } as const
 /**
- * In the system the core in Rust may leave any call to TypeScript, and nobody notices, because both cores keep the same rules. Here
- * each such call fails the run, so a suite that passes has looked at Rust. These may answer so, for these reasons:
+ * A missing Rust answer fails the run even when a caller would accept it. These exports use
+ * the same answers for ordinary outcomes:
  *
  * - `take_over`: it says so that the Worker didn't have the lock, see `TakenOver`.
  * - `take_pages` and `rest`: only a file has pages and a place where the next step goes on. The part beside a program asks for both
@@ -44,7 +44,7 @@ export function leave(name: string): never {
   throw new Error(`the core in Rust left ${name} to TypeScript`)
 }
 type Call = (...given: unknown[]) => unknown
-/** After these the host makes the call in TypeScript. The second one says that the page has to bring a name first. */
+/** These replies would leave a call to the host or ask the page to bring a name first. */
 const FOR_TYPESCRIPT: ReadonlySet<unknown> = new Set([Answer.NOT_HERE, Answer.FROM_PAGE])
 /** One number, two in one, or a long one, see `Answer`, `Reply` and `LongAnswer` in `crates/kernel/abi`. */
 const isOneOf = (answers: ReadonlySet<unknown>, answer: unknown): boolean =>
@@ -81,34 +81,19 @@ class OnlyRust extends RustCore {
     this.ownExports = this.kernel
     this.kernel = watched(this.kernel, heed)
   }
-  /** Its answer is in the tables, and not what the module gives back. */
-  override wait(...given: Parameters<RustCore["wait"]>): Waited {
-    return super.wait(...given) ?? leave("wait_into")
-  }
 }
 function modulesWith(kernel: WebAssembly.Module, wasm: Pick<WasmContext, "memory">): CoreModules {
   const bridge = nothing()
   return { kernel, bridge, sharedBridge: bridge, ...tablesIn(wasm) }
 }
-function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
-  onlyWaits(kernel)
-  const { module, sim } = wasm.codes.core!
-  const imports = { sim, at: told(wasm, kernel) }
-  return new OnlyRust(modulesWith(module, wasm), kernel, imports, () => kernel.heed())
+function newCore(kernel: TableOwner, wasm: WasmContext, modules: CoreModules): RustCore {
+  const { sim } = wasm.codes.core!
+  return new OnlyRust(modules, kernel, { sim, at: told(wasm, kernel) }, () => kernel.heed())
 }
-/**
- * SharedLock has four ways to take the lock.
- * - `take` covers updates, `condemn`, `auditNow` and cleanup. Only `awaitLock` may take it, including repair of a broken call.
- * - `tryTake` serves `tryUpdate`. Even a read under the lock belongs in Rust.
- * - `whenTaken` takes the lock itself. A page that gave up during `revive` or `endDiskWaits` may skip the change.
- * - `takeOver` inherits a dead Worker's lock. Rust does that in `recoverWith`.
- *
- * `whenFree` only retries. `takeFrom` drains wakes through Rust. `loseDisk` repairs and frees the disk Worker's lock
- * without acquiring it. The page's store has another view of the lock, guarded by `onlyReads` below. The fast calls in
- * `combined/core/fast.ts` use compareExchange directly, but need a store that Rust workers never get. `fastCallsOf` refuses
- * them to a page, which has one.
+/** The production hosts still share SharedLock. Only awaitLock may acquire it from TypeScript.
+ * The simulator rejects direct changes, nonblocking reads, takeovers and page callbacks under it.
  */
-export function onlyWaits(kernel: Kernel): void {
+export function onlyWaits(kernel: TableOwner): void {
   const { mutex } = kernel
   const awaitLock = kernel.awaitLock.bind(kernel)
   const take = mutex.take.bind(mutex)
@@ -128,58 +113,38 @@ export function onlyWaits(kernel: Kernel): void {
     kernel.worker === PAGE_OWNER && isPointless?.() ? undefined : leave("a lock through whenTaken")
   mutex.whenTaken = refusing as typeof mutex.whenTaken
 }
-/** The page still hands a store to those who end its Workers. It may not acquire the lock through that store. */
-export function onlyReads({ lock }: Files): void {
-  lock.take = lock.tryTake = lock.takeOver = lock.whenTaken = () => leave("a change of a file")
-}
 /** For whoever has the tables alone. Nobody is told to stop then. */
 export function coreAlone(around: Around, { memory, modules }: WasmAlone): RustCore {
   const at = told({ memory, numbers: NO_FAULT }, around)
   return new OnlyRust(modulesWith(modules.core!, { memory }), around, { at }, () => {})
 }
-/** As a Worker for programs has it. A call that Rust leaves to TypeScript fails the run. */
-export function useRust(kernel: Kernel, wasm: WasmContext): void {
-  kernel.core = newCore(kernel, wasm)
-}
-/** As `PageCore` offers it. No suite calls it with the lock held. */
-export function useRustInPage(kernel: Kernel, wasm: WasmContext): void {
-  const core = newCore(kernel, wasm)
-  // The page looks after terminal notes as soon as it gives the lock back, even in `awaitLock`.
-  kernel.mutex.onDropped = () => core.lookAfter()
-  kernel.pageCore = {
-    get ready() {
-      return kernel.mutex.held() ? leave("a call of the page, which has the lock,") : core
-    },
-  }
+/** The caller owns this area already. A reused Worker number must pass its birth check first. */
+export function useRust(kernel: WorkerInRust, wasm: WasmContext): void {
+  onlyWaits(kernel)
+  kernel.attach(newCore(kernel, wasm, modulesWith(wasm.codes.core!.module, wasm)))
 }
 
-/**
- * How a process of the page reads and writes. It looks at the numbers of its core with a `DataView`, which the simulator doesn't
- * have for shared memory.
- */
-export function pipesOfPage(kernel: Kernel, { memory }: WasmContext, slot: number): PipesInRust {
-  const words = new Int32Array(memory.buffer)
-  const page = {
-    get ready() {
-      return kernel.pageCore!.ready
-    },
-    bytes: new Uint8Array(memory.buffer),
-    view: { getUint32: (place: number) => words[place / WORD_BYTES]! >>> 0 },
-  }
-  return new PipesInRust(page as unknown as PageCore, slot)
-}
-
-/** How the page types, looks and asks for things. */
-export const terminalsOfPage = (kernel: Kernel): TerminalsInRust =>
-  new TerminalsInRust({
-    kernel,
-    get forNotes() {
-      return kernel.pageCore!.ready as RustCore
-    },
+export function pageInRust(
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  wasm: WasmContext,
+): PageOwner {
+  const modules = modulesWith(wasm.codes.core!.module, wasm)
+  return new PageOwner(memory, at, undefined, (owner) => {
+    onlyWaits(owner)
+    return new PageInRust(
+      owner,
+      modules,
+      (error) => {
+        throw error
+      },
+      () => newCore(owner, wasm, modules),
+    )
   })
+}
 
 /** What nobody names or has open is freed in steps, as when the page closes a volume. It gives up after waiting for so long. */
-export async function freeDeleted(kernel: Kernel, limitMs: number): Promise<void> {
+export async function freeDeleted(kernel: TableOwner, limitMs: number): Promise<void> {
   while (await kernel.whenFree(() => kernel.core!.reapStep(), limitMs)) {}
 }
 
@@ -204,7 +169,7 @@ interface Checks {
   break_pair(worker: number, pair: number, seen: number): number
   refuse_pair(worker: number, pair: number): number
 }
-function checksOf(kernel: Kernel, wasm: WasmContext): Checks {
+function checksOf(kernel: TableOwner, wasm: WasmContext): Checks {
   const { module, sim } = wasm.codes.checks!
   const host = {
     woken: (slot: number) => kernel.onWake?.(slot),
@@ -219,11 +184,11 @@ function checksOf(kernel: Kernel, wasm: WasmContext): Checks {
   }).exports as unknown as Checks
 }
 /** Somebody has left a note about a terminal for whoever has the lock next. */
-function lookAfter({ core }: Kernel): void {
+function lookAfter({ core }: TableOwner): void {
   if (core instanceof OnlyRust) core.lookAfter()
 }
 /** Makes a call again until it has got the lock. In the page this throws when somebody has it. */
-export function onceFree(kernel: Kernel, make: () => number): number {
+export function onceFree(kernel: TableOwner, make: () => number): number {
   for (;;) {
     const answer = make()
     if (answer !== Answer.BUSY) return answer
@@ -233,7 +198,7 @@ export function onceFree(kernel: Kernel, make: () => number): number {
 /** So many words of the tables from `at` on, as they are in one moment. */
 export type Look = (at: number, words: number) => Int32Array
 /** Nobody can change them meanwhile, because this takes the lock. */
-export function lookInRust(kernel: Kernel, wasm: WasmContext): Look {
+export function lookInRust(kernel: TableOwner, wasm: WasmContext): Look {
   const checks = checksOf(kernel, wasm)
   return (at, words) => {
     const into = kernel.core!.stage.byteOffset
@@ -247,7 +212,7 @@ export function lookInRust(kernel: Kernel, wasm: WasmContext): Look {
 export class PairInRust {
   private readonly checks: Checks
   constructor(
-    private readonly kernel: Kernel,
+    private readonly kernel: TableOwner,
     wasm: WasmContext,
     /** Where the words are, and three more for what each change has found there and how many there were. In bytes. */
     private readonly pair: number,

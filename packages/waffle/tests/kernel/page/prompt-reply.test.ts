@@ -7,7 +7,6 @@ import { newStat } from "../../../kernel/tables/files.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import { Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { isInRust } from "../core/files.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile } from "../scene.ts"
@@ -15,8 +14,6 @@ import { memoryFor } from "./api/memory.ts"
 import { pageTables } from "./page-store.ts"
 
 await chooseForFile(afterAll)
-
-const testInRust = test.skipIf(!isInRust())
 const AT = kernelLayout({ pages: 512, processes: 32 })
 const FOLDER = "/a/b"
 const PATH = `${FOLDER}/file`
@@ -113,7 +110,7 @@ function expectFound({ stat, question, inRust }: ColdPage, asked: readonly strin
   expect(inRust.asked).toBe(0)
 }
 
-testInRust("a disk that answers before the page sleeps is asked once for each thing", async () => {
+test("a disk that answers before the page sleeps is asked once for each thing", async () => {
   const page = coldPage()
   const { seen, step } = watched(page, () => expect(page.near.disk.serveLoads()).toBe(true))
   expect(await page.files.patient(step)).toBe(0)
@@ -127,64 +124,55 @@ testInRust("a disk that answers before the page sleeps is asked once for each th
   expect(again.seen).toEqual({ looks: 1, taken: 0, asked: [], sleptMs: [] })
 })
 
-testInRust(
-  "the page asks a slow disk once, looks ever less often, and soon again after an answer",
-  async () => {
-    const page = coldPage()
-    const { seen, step } = watched(page, (looks) => {
-      if (looks < PAUSES_MS.length) return
-      expect(page.near.disk.serveLoads()).toBe(true)
-    })
-    expect(await page.files.patient(step)).toBe(0)
-    expectFound(page, seen.asked)
-    const later = seen.asked.slice(1)
-    expect(seen.looks).toBe(PAUSES_MS.length + later.length + 1)
-    expect(seen.sleptMs).toEqual(Array.from<number>(PAUSES_MS).concat(later.map(() => SHORTEST_MS)))
-  },
-)
+test("the page asks a slow disk once, looks ever less often, and soon again after an answer", async () => {
+  const page = coldPage()
+  const { seen, step } = watched(page, (looks) => {
+    if (looks < PAUSES_MS.length) return
+    expect(page.near.disk.serveLoads()).toBe(true)
+  })
+  expect(await page.files.patient(step)).toBe(0)
+  expectFound(page, seen.asked)
+  const later = seen.asked.slice(1)
+  expect(seen.looks).toBe(PAUSES_MS.length + later.length + 1)
+  expect(seen.sleptMs).toEqual(Array.from<number>(PAUSES_MS).concat(later.map(() => SHORTEST_MS)))
+})
 
-testInRust(
-  "a page that finds the lock taken after an answer looks again, and asks for nothing twice",
-  async () => {
-    const TRIES = 3
-    const page = coldPage()
-    const { files, near, lock } = page
-    const { seen, step } = watched(page, (looks) => {
-      expect(near.disk.serveLoads()).toBe(true)
-      if (looks === 1) lock.take()
-    })
-    const result = await files.patient(() => {
-      try {
-        return step()
-      } catch (error) {
-        if (seen.taken === TRIES) lock.drop()
-        throw error
-      }
-    })
-    expect(result).toBe(0)
-    expectFound(page, seen.asked)
-    expect(seen.taken).toBe(TRIES)
-    expect(seen.looks).toBe(seen.asked.length + TRIES + 1)
-    // The tries for the lock are no waits for the disk.
-    expect(seen.sleptMs).toEqual(seen.asked.map(() => SHORTEST_MS))
-  },
-)
+test("a page that finds the lock taken after an answer looks again, and asks for nothing twice", async () => {
+  const TRIES = 3
+  const page = coldPage()
+  const { files, near, lock } = page
+  const { seen, step } = watched(page, (looks) => {
+    expect(near.disk.serveLoads()).toBe(true)
+    if (looks === 1) lock.take()
+  })
+  const result = await files.patient(() => {
+    try {
+      return step()
+    } catch (error) {
+      if (seen.taken === TRIES) lock.drop()
+      throw error
+    }
+  })
+  expect(result).toBe(0)
+  expectFound(page, seen.asked)
+  expect(seen.taken).toBe(TRIES)
+  expect(seen.looks).toBe(seen.asked.length + TRIES + 1)
+  // The tries for the lock are no waits for the disk.
+  expect(seen.sleptMs).toEqual(seen.asked.map(() => SHORTEST_MS))
+})
 
-testInRust(
-  "what the disk refuses a call that gave up is not the answer of the next one",
-  async () => {
-    const page = coldPage()
-    const { files, look, near, question, refuse } = page
-    const GAVE_UP = 1
-    const first = await files.patient(() => {
-      expect(look()).toBe(BLOCK)
-      expect(question()).toBeDefined()
-      refuse()
-      return GAVE_UP
-    })
-    expect(first).toBe(GAVE_UP)
-    const { seen, step } = watched(page, () => expect(near.disk.serveLoads()).toBe(true))
-    expect(await files.patient(step)).toBe(0)
-    expectFound(page, seen.asked)
-  },
-)
+test("what the disk refuses a call that gave up is not the answer of the next one", async () => {
+  const page = coldPage()
+  const { files, look, near, question, refuse } = page
+  const GAVE_UP = 1
+  const first = await files.patient(() => {
+    expect(look()).toBe(BLOCK)
+    expect(question()).toBeDefined()
+    refuse()
+    return GAVE_UP
+  })
+  expect(first).toBe(GAVE_UP)
+  const { seen, step } = watched(page, () => expect(near.disk.serveLoads()).toBe(true))
+  expect(await files.patient(step)).toBe(0)
+  expectFound(page, seen.asked)
+})

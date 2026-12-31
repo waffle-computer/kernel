@@ -19,7 +19,6 @@ import { AT } from "../tables.ts"
 import { For, Seen } from "../watch.ts"
 import { Call, pageOf, type TurnsPlan } from "./plan.ts"
 import { Moment } from "./properties.ts"
-import { lockTurns } from "./suite.ts"
 
 const WRITER = 0
 /** What becomes of somebody at one of their steps: an end, or so many milliseconds in which it stands still. */
@@ -245,4 +244,3 @@ export const turnSearchesOf = (suite: ThreadSuite<TurnsPlan>) => ({
     new LastTake(runner, suite, retire, WRITER).handoff(),
   ),
 })
-export const turnSearches = turnSearchesOf(lockTurns)

@@ -66,7 +66,7 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   let disk: ReturnType<typeof openInMemory> | undefined
   const { make } = diskSide(memory, at)
-  const keeper = () => (disk ??= openInMemory(memory, at, KEEPER, file, limit, make))
+  const keeper = () => (disk ??= openInMemory(memory, at, file, limit, make))
   let asked = 0
   const answer = (): void => {
     asked++
@@ -459,7 +459,7 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
   let isNeeded = false
   const starting = needed(w, at).then(() => (isNeeded = true))
   const files = filesOf(all)
-  const places = files.inRust ? files.inRust.placesOf(files) : files
+  const places = files.inRust!.placesOf(files)
   expect(await places.patient(() => places.makeDirs("/made"))).toBe(0)
   const made = newStat()
   expect(all.store.stat("/made", false, made)).toBe(0)

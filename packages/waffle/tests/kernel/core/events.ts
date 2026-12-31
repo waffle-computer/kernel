@@ -14,7 +14,6 @@ import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
-import { eventsOf } from "./eventful.ts"
 import { comesDue, EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
@@ -43,7 +42,6 @@ const CALLS = [
 ] as const
 function programOf(): readonly [h: Hand, program: EventProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   return [h, new EventProgram(h)]
 }
 const send = (h: Hand, signal: Signal): void => void h.world.signals.kill(h.task.pid, signal)
@@ -101,8 +99,7 @@ function whenClockIsRead(h: Hand, ms: number, meanwhile: () => void): void {
   }
 }
 const chosen = coreNamed(process.env.LAB_CORE)
-const isTypeScript = chosen === Core.TYPESCRIPT
-/** TypeScript has the lock when it reads the clock, so nobody comes in between. And the module of a page has no place for a test. */
+/** The module of a page has no place for a test. */
 const COUNTED_MEANWHILE = "another Worker counts a time of the timer while this one reads the clock"
 
 /** Linux writes each eventfd number separately. Only the number in progress can keep waiting. */
@@ -200,8 +197,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("an empty one doesn't count", program.write(event), 0)
     program.list([BUFFER, 3], [BUFFER + 3, 9])
     f.isWhole(h)
-    // TypeScript looks at each piece of a read alone too, and Linux doesn't.
-    if (isTypeScript) return
+    // The pieces of a read count together, as in Linux.
     f.equal("a read", program.read(event), 0)
     f.equal("its count", program.moved, 8)
     f.equal("the number", program.view.getBigUint64(BUFFER, true), 7n)
@@ -754,5 +750,5 @@ const cases: Readonly<Record<string, Case>> = {
 
 stopClock()
 await chooseCore(chosen, coreFile)
-const hasNoPlace = isTypeScript || chosen === Core.RUST
+const hasNoPlace = chosen === Core.RUST
 await runCases(cases, (name) => hasNoPlace && name === COUNTED_MEANWHILE)

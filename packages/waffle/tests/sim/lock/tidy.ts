@@ -1,5 +1,5 @@
 import { Condemned } from "../../../kernel/tables/process.ts"
-import type { Kernel } from "../../kernel/core.ts"
+import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import type { Context } from "../threads.ts"
 
 export interface Tidies {
@@ -13,23 +13,19 @@ export interface Tidies {
 export interface Closes {
   closeKept(): void
 }
-/** The core undoes what the call has left half done, and gives the lock back. */
-function abandon(kernel: Kernel): void {
-  if (kernel.core) kernel.core.abandon()
-  else kernel.abandon()
-}
 /** What is done after a call that broke down. False when that has broken down too, or has said that this Worker has to stop. */
 export function tidy(
-  kernel: Kernel,
+  kernel: WorkerInRust,
   { plan, wasCutOff }: Pick<Context<Tidies>, "plan" | "wasCutOff">,
   files?: Closes,
-  /** Called once the core in Rust has tidied up, before `files` begin a change of their own. */
-  afterRust?: () => void,
+  /** Called once the core has tidied up, before `files` begin a change of their own. */
+  afterCore?: () => void,
 ): boolean {
   try {
     if (plan.asks) kernel.heed()
-    abandon(kernel)
-    if (kernel.core) afterRust?.()
+    // The core undoes what the call has left half done, and gives the lock back.
+    kernel.changes.abandon()
+    afterCore?.()
     files?.closeKept()
   } catch (error) {
     if (error instanceof Condemned || wasCutOff(error)) return false

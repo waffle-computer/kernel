@@ -11,7 +11,7 @@ import {
   ROOT_UID,
   Signal,
 } from "../../../kernel/tables/layout.ts"
-import { formatFiles, Files, Kernel } from "../core.ts"
+import { formatFiles } from "../core.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
@@ -19,10 +19,11 @@ import { BIRTH, fixtureBinding } from "../apps/own-core.ts"
 import { countsOf } from "../audit/counts.ts"
 import { auditFiles } from "../audit/files.ts"
 import { auditKernel } from "../audit/kernel.ts"
+import { undone } from "../host-reply.ts"
 import { bootReleased, pageFor, usualCore } from "../check.ts"
 import { memoryFor } from "../page/api/memory.ts"
 import { pageTables } from "../page/page-store.ts"
-import { testInRust, testReleased } from "../program-tests.ts"
+import { testReleased } from "../program-tests.ts"
 import { DASH, ENV, sh } from "./driver.ts"
 
 type Host = Awaited<ReturnType<typeof bootReleased>>
@@ -52,12 +53,7 @@ test("a stale birth cannot bind the test Worker or touch its area", () => {
   page.allow(number, BIRTH)
   const before = new Uint8Array(memory).slice()
   const bind = (birth: number) =>
-    fixtureBinding(
-      { memory, at, number, birth, bell: undefined },
-      core,
-      usualCore,
-      () => new Files(memory, at, number + 1),
-    )
+    fixtureBinding({ memory, at, number, birth, bell: undefined }, core, usualCore)
   expect(() => bind(BIRTH + 1)).toThrow(Condemned)
   expect(Buffer.compare(before, new Uint8Array(memory))).toBe(0)
   expect(bind(BIRTH).kernel.isAllowed(BIRTH)).toBe(true)
@@ -73,7 +69,7 @@ testReleased(
     const { kernel, calls } = host
     const { page } = pageFor(host.files)
     expect(page.memory).toBe(kernel.memory)
-    expect(kernel).toBeInstanceOf(host.core ? WorkerInRust : Kernel)
+    expect(kernel).toBeInstanceOf(WorkerInRust)
     const wake = kernel.onWake!
     const seen: string[] = []
     const restored: number[] = []
@@ -206,14 +202,14 @@ testReleased("the first program sees PID 1 and a second start cannot replace it"
 })
 
 for (const [reason, reply, errno] of [
-  ["missing reply", undefined, Errno.IO],
-  ["refused descriptor", -Errno.BADF, Errno.BADF],
-  ["lost start", 0, Errno.SRCH],
+  ["missing reply", undone("start_for"), Errno.IO],
+  ["refused descriptor", () => -Errno.BADF, Errno.BADF],
+  ["lost start", () => 0, Errno.SRCH],
 ] as const) {
-  testInRust(`a ${reason} at handoff releases pipes, preopen and arguments`, async () => {
+  testReleased(`a ${reason} at handoff releases pipes, preopen and arguments`, async () => {
     const host = await bootReleased()
     const clean = inventory(host)
-    const start = spyOn(host.core!, "startFor").mockReturnValueOnce(reply)
+    const start = spyOn(host.core!, "startFor").mockImplementationOnce(reply)
     try {
       const failed = sh(host, "echo never", { stdin: new Uint8Array(1), atOnce: true })
       await expect(failed).rejects.toBeInstanceOf(KernelError)
@@ -234,7 +230,7 @@ for (const [reason, reply, errno] of [
   })
 }
 
-testInRust("an exception after reserving the start request leaves PID 1 available", async () => {
+testReleased("an exception after reserving the start request leaves PID 1 available", async () => {
   const host = await bootReleased()
   const clean = inventory(host)
   const interrupted = new Error("interrupted handoff")

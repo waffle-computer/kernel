@@ -4,14 +4,14 @@ import { Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Durable, PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
 import { check } from "../../kernel/audit/store.ts"
-import { formatFiles } from "../../kernel/core.ts"
+import { formatFiles } from "../../../kernel/core/new-files.ts"
 import { BYTES, LONGEST, PAGES, PATH, SOURCE, testEmptying, type World } from "../disk/emptying.ts"
 import { coreOfPage } from "./build.ts"
 import { RUST_CHANGES } from "./planted.ts"
 import { PROGRAM_OWNER, rustTables } from "./volume-calls.ts"
 
 const core = await coreOfPage(RUST_CHANGES)
-// 64 pages per fill, as in the other core. More than enough room for the file and its map.
+// More than enough room for the file and its map, with 64 pages per fill.
 const at = kernelLayout({ processes: 32, pipes: 16, blocks: 32, rows: 64, pages: 1024 })
 
 function unexpected(): never {

@@ -121,9 +121,7 @@ test(
   "a program at a pipe never meets the page there",
   async () => {
     const scene = await start()
-    const { core, files, open } = scene
-    // In TypeScript the page's open files are no ends of a pipe.
-    if (!core) return
+    const { files, open } = scene
     const before = open()
     const seen: number[] = []
     aroundSteps(files, (step) => {

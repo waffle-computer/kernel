@@ -1,5 +1,5 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
-import type { Around, CoreModules, RustCore } from "../core.ts"
+import type { CoreModules } from "../core.ts"
 import type { WorkerCalls } from "./task/binding.ts"
 import type { Question } from "./task/questions.ts"
 import type { KnownMemory } from "./shared-images.ts"
@@ -34,11 +34,6 @@ export interface Copies {
   readonly hasAll: boolean
 }
 export interface HostOptions {
-  /**
-   * Makes this Worker's core in Rust, for the calls that programs make most. Without it they are in TypeScript. A test puts one
-   * here that counts the calls and can be stopped in the middle.
-   */
-  readonly core?: ((around: Around) => RustCore) | undefined
   readonly sliceMs?: number
   /** The same for a program that has used up one already, while one that has not could go on. */
   readonly sharedSliceMs?: number
@@ -56,8 +51,6 @@ export interface HostOptions {
   readonly calmMs?: number
   /** Compare every kept instance with one that never ran. For tests. */
   readonly checked?: boolean
-  /** Let a test stop this Worker at any store of the calls in `core/`. */
-  readonly stepped?: boolean
   /** Tell the page what a process waits for. */
   readonly want?: (question: Question) => void
   readonly trace?: (line: string) => void
@@ -94,8 +87,8 @@ export interface HostOptions {
   readonly foresees?: boolean
 }
 /** What the page tells a Worker of them. That makes its core of the modules. */
-export interface SentOptions extends Partial<Omit<HostOptions, "core">> {
-  readonly core?: CoreModules | undefined
+export interface SentOptions extends Partial<HostOptions> {
+  readonly core: CoreModules
 }
 export interface Counters {
   forks: number

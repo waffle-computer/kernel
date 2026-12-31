@@ -198,7 +198,7 @@ fn room_of(quiet: Quiet, file: FileId) -> Result<Room, Refusal> {
         Behind::Fifo => Room::of_node(file.fifo_name(quiet).open_node(quiet)),
         Behind::Pipe(_) => Room::none(Kind::Pipes),
         Behind::Socket => Room::none(Kind::Sockets),
-        Behind::Terminal | Behind::Tty | Behind::Master => Room::none(Kind::Terminals),
+        Behind::Tty | Behind::Master => Room::none(Kind::Terminals),
         Behind::Event
         | Behind::Timer
         | Behind::Signals

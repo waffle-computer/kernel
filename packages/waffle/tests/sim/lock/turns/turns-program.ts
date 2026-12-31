@@ -4,25 +4,23 @@
  * change that is only half done.
  */
 import { Condemned } from "../../../../kernel/tables/process.ts"
-import { Files, Kernel, SharedLock } from "../../../kernel/core.ts"
+import { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
+import { SharedLock } from "../../../../kernel/tables/shared-lock.ts"
 import { G, PAGE_OWNER, WORD_BYTES } from "../../../../kernel/tables/layout.ts"
 import { onlyWaits, PairInRust } from "../../rust/core.ts"
-import type { Context, Subject, WasmContext } from "../../threads.ts"
+import { type Context, needed, type Subject } from "../../threads.ts"
 import { COUNT, FIRST, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
-import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
+import { AT, formatTables, nameOf, TABLES_BYTES } from "../tables.ts"
 import { PageInRust } from "./page-in-rust.ts"
 import { LOCK_NUMBER } from "../../../../kernel/tables/store.ts"
 import { LOCK, Seen } from "../watch.ts"
-import { Call, type End, mayGiveUp, N, type PageCall, pageOf, type TurnsPlan } from "./plan.ts"
+import { type End, mayGiveUp, N, type PageCall, pageOf, type TurnsPlan } from "./plan.ts"
 import { check } from "./rules.ts"
 
 /** The real one looks less often after ten milliseconds. */
 const POLL_MS = 1
 /** The page asks again for as long as the real one. */
 const LOCK_LIMIT_MS = 2000
-/** What a call of the page threw, once it had the lock. */
-class Refused extends Error {}
-
 /** What a change in Rust would say of itself. */
 class TurnsWatch extends PairWatch {
   private gone = 0
@@ -50,17 +48,6 @@ class TurnsWatch extends PairWatch {
   }
 }
 
-/** What everybody does with the lock in hand. */
-function change({ memories, note, pause }: Context<TurnsPlan>, steps = 0): void {
-  const words = new Int32Array(memories[0]!)
-  note(N.ENTER)
-  const [first, second] = [words[FIRST]!, words[SECOND]!]
-  if (first !== second) note(N.TORN, first, second)
-  words[FIRST] = first + 1
-  for (let step = 0; step < steps; step++) pause()
-  words[SECOND] = first + 1
-  note(N.LEAVE)
-}
 /** Says when this Worker hears that it was told to stop. */
 function listened(lock: SharedLock, { note, atRisk }: Context<TurnsPlan>): SharedLock {
   const asBefore = lock.onRetired
@@ -71,36 +58,24 @@ function listened(lock: SharedLock, { note, atRisk }: Context<TurnsPlan>): Share
   }
   return lock
 }
-const lockOf = (context: Context<TurnsPlan>): SharedLock =>
-  listened(new SharedLock(storeWords(context.memories[0]!), context.me + 1), context)
-/** A change with a lock of its own. */
+/** A change. It has no pauses in the middle but those of its accesses. */
 function oneChange(context: Context<TurnsPlan>): () => void {
-  const lock = lockOf(context)
-  return () => {
-    lock.take()
-    change(context, context.plan.inside)
-    lock.drop()
-  }
-}
-/** The same in Rust. It has no pauses in the middle but those of its accesses. */
-function oneInRust(context: Context<TurnsPlan>, wasm: WasmContext): () => void {
-  const { me, memories } = context
-  const kernel = new Kernel(memories[0]!, AT, me)
+  const { me, memories, wasm } = context
+  const kernel = new WorkerInRust(memories[0]!, AT, me)
   listened(kernel.mutex, context)
   onlyWaits(kernel)
-  const pair = new PairInRust(kernel, wasm, FIRST * WORD_BYTES, seenBy(me) * WORD_BYTES)
+  const pair = new PairInRust(kernel, needed(wasm), FIRST * WORD_BYTES, seenBy(me) * WORD_BYTES)
   return () => pair.change()
 }
 function work(context: Context<TurnsPlan>): void {
-  const { plan, me, pause, wasm } = context
+  const { plan, me, pause } = context
   const writer = me < plan.writers
   const changes = writer ? plan.steps : plan.times
-  const changeOnce = wasm ? oneInRust(context, wasm) : oneChange(context)
+  const changeOnce = oneChange(context)
   for (let time = 0; time < changes; time++) {
     try {
       changeOnce()
     } catch (error) {
-      // A Worker of the kernel hears it so. One of the files alone never comes back.
       if (error instanceof Condemned) return
       throw error
     }
@@ -111,19 +86,13 @@ function work(context: Context<TurnsPlan>): void {
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 class Page {
-  private readonly files: Files | undefined
-  private readonly rust: PageInRust | undefined
+  private readonly rust: PageInRust
   private readonly lock: SharedLock
   /** False once the Worker that may end by itself says that it is through. */
   private readonly survival: Promise<boolean>
   constructor(private readonly context: Context<TurnsPlan>) {
-    if (context.wasm) {
-      this.rust = new PageInRust(context, context.wasm)
-      this.lock = this.rust.kernel.mutex
-    } else {
-      this.files = new Files(context.memories[0]!, AT, PAGE_OWNER + 1)
-      this.lock = this.files.lock
-    }
+    this.rust = new PageInRust(context, needed(context.wasm))
+    this.lock = this.rust.kernel.mutex
     this.lock.mayPark = false
     this.lock.chaos = context.atRisk
     const { nextLook } = SharedLock.prototype
@@ -147,7 +116,9 @@ class Page {
   }
   private async askAgain(calls: readonly PageCall[], rounds: number): Promise<void> {
     for (let round = 0; round < rounds; round++)
-      await Promise.all(calls.map((call, i) => this.ask(i, mayGiveUp(call), () => this.make(call))))
+      await Promise.all(
+        calls.map((call, i) => this.ask(i, mayGiveUp(call), () => this.rust.make(call))),
+      )
   }
   private async ask(
     number: number,
@@ -160,65 +131,19 @@ class Page {
     note(N.OVER, number, Number(hadLock))
     return hadLock
   }
-  private readonly changes = (): true => {
-    change(this.context)
-    this.lock.drop()
-    return true
-  }
-  /** Whether it had the lock. */
-  private async make(call: PageCall): Promise<boolean> {
-    if (this.rust) return this.rust.make(call)
-    const { what, limitMs } = call
-    if (what === Call.CHANGE) return (await this.lock.whenTaken(this.changes, limitMs)) ?? false
-    if (what === Call.FILE) return (await this.files!.patient(this.inCall)) === 0
-    if (what === Call.POINTLESS)
-      return (await this.lock.whenTaken(this.changes, Infinity, () => true)) ?? false
-    if (what === Call.LOOKS) return this.look() ?? (await this.lock.again(this.look))
-    const refuse = (): never => {
-      this.inCall()
-      throw new Refused()
-    }
-    return this.files!.patient(refuse).then(
-      () => false,
-      (error: unknown) => {
-        if (error instanceof Refused) return true
-        throw error
-      },
-    )
-  }
-  private readonly look = (): true | undefined => {
-    return this.lock.tryTake() ? this.changes() : undefined
-  }
-  /** As a call to files does it: it takes the lock by itself, and leaves when somebody else has it. */
-  private readonly inCall = (): number => {
-    this.lock.take()
-    this.changes()
-    return 0
-  }
-
   // As `Undertaker` in `burial.ts` does it
 
   private async end({ who, isTold, afterMs }: End): Promise<void> {
     const { terminate, gone } = this.context
-    const { lock } = this
+    const { rust } = this
     if (afterMs > 0) await delay(afterMs)
     let isGone = false
     const end = gone(who).then(() => void (isGone = true))
-    const mark = (): true => {
-      lock.retire(who + 1)
-      lock.drop()
-      lock.wakeAll()
-      return true
-    }
-    const tell = () =>
-      this.rust
-        ? this.rust.mark(who, LOCK_LIMIT_MS, () => isGone)
-        : lock.whenTaken(mark, LOCK_LIMIT_MS, () => isGone)
+    const tell = () => rust.mark(who, LOCK_LIMIT_MS, () => isGone)
     const wasTold = isTold && (await this.wait(true, tell))
     terminate(who)
     while (wasTold && !isGone) {
-      if (this.rust) this.rust.release(who)
-      else lock.releaseFor(who + 1)
+      rust.release(who)
       await Promise.race([end, delay(POLL_MS)])
     }
     await this.recover(who)
@@ -229,25 +154,10 @@ class Page {
   }
   /** After its end, whatever that came of. */
   private async recover(who: number): Promise<void> {
-    const { gone, note, memories } = this.context
-    const words = new Int32Array(memories[0]!)
+    const { gone, note } = this.context
     await gone(who)
-    const { rust } = this
-    if (rust) {
-      await this.wait(false, () => rust.recover(who))
-      return note(N.TOLD_ALL, who)
-    }
-    const undo = (): true => {
-      const isHalf = words[FIRST] !== words[SECOND]
-      if (isHalf) words[FIRST] = words[SECOND]!
-      note(N.RECOVERED, who, Number(isHalf))
-      this.lock.drop()
-      this.lock.wakeAll()
-      note(N.TOLD_ALL, who)
-      return true
-    }
-    if (this.lock.takeOver(who + 1)) return void undo()
-    await this.wait(false, () => this.lock.whenTaken(undo))
+    await this.wait(false, () => this.rust.recover(who))
+    note(N.TOLD_ALL, who)
   }
   /** These count as calls of the page too, after those of the plan. */
   private wait(mayGiveUp: boolean, ask: () => Promise<true | undefined>): Promise<boolean> {

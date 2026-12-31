@@ -61,5 +61,5 @@ test("a cancelled start does not retry a blocked mount step on either core", asy
     stop.abort(reason)
     return BLOCK
   }
-  await expect(steps.attempt(attempt, USER, attempt)).rejects.toBe(reason)
+  await expect(steps.attempt(attempt)).rejects.toBe(reason)
 })

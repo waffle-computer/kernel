@@ -1,6 +1,6 @@
 /** Who waits for something that the page brings, also while a signal handler of theirs waits for something else. */
-import type { Kernel } from "../core.ts"
 import { P, ProcState } from "../tables/layout.ts"
+import type { Tables } from "../tables/readers.ts"
 import type { Question } from "../worker/task/questions.ts"
 
 export interface Waiter {
@@ -15,8 +15,8 @@ interface Kept {
   readonly errno: number
 }
 interface Questions {
-  readonly wakesAsker?: boolean
   stateOf(slot: number): number
+  /** Wakes whoever has asked. False when this question isn't in the row now. */
   answer(question: Question, errno: number): boolean
 }
 
@@ -29,7 +29,7 @@ export class Waiting {
   private kept: Kept[] = []
 
   constructor(
-    private readonly kernel: Pick<Kernel, "proc" | "wakeProcess">,
+    private readonly kernel: Pick<Tables, "proc">,
     private readonly questions: Questions,
   ) {}
 
@@ -49,8 +49,6 @@ export class Waiting {
     if (this.questions.answer(question, errno)) {
       this.answered.set(question.slot, question.number)
       this.all.delete(waiter)
-      // Rust wakes the asker when it publishes the answer.
-      if (!this.questions.wakesAsker) this.kernel.wakeProcess(question.slot)
       return
     }
     if (this.has(waiter)) this.kept.push({ waiter, errno })

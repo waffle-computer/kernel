@@ -3,15 +3,16 @@ import { Notices } from "../../../../kernel/page/own/notices.ts"
 import { type Mortal, Undertaker } from "../../../../kernel/page/burial.ts"
 import { type Screen, Screens } from "../../../../kernel/terminals/screen.ts"
 import { Typed as Keys } from "../../../../kernel/terminals/typed.ts"
-import { type Kernel, KernelRows } from "../../../kernel/core.ts"
+import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
+import { KernelRows } from "../../../kernel/core.ts"
 import { P, ProcState } from "../../../../kernel/tables/layout.ts"
-import { type Look, lookInRust, terminalsOfPage } from "../../rust/core.ts"
-import type { Context } from "../../threads.ts"
-import { type HasWords, PAGES_WORKER, processWord } from "../tables.ts"
+import { type Look, lookInRust } from "../../rust/core.ts"
+import { type Context, needed } from "../../threads.ts"
+import { type HasWords, PAGES_WORKER, processWord, pageFor } from "../tables.ts"
 import { keysOf } from "./letters.ts"
 import { actorFor, type Ended, N, numberOf, sizeOf, type TerminalPlan, workersOf } from "./plan.ts"
 import { tell } from "./programs.ts"
-import { LEADER, modeOf, ROW, slotOf, tablesOfPage, TERMINAL } from "./tables.ts"
+import { LEADER, modeOf, ROW, slotOf, TERMINAL } from "./tables.ts"
 
 const { G, T } = KernelRows
 /** Nobody has to see to anything for the page. */
@@ -25,9 +26,8 @@ const GIVES_UP_MS = 15_000
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 
 export class Page {
-  private readonly kernel: Kernel
-  /** With the core in Rust. */
-  private readonly look: Look | undefined
+  private readonly kernel: PageOwner
+  private readonly look: Look
   private readonly undertaker: Undertaker
   private readonly notices: Notices
   private readonly screens: Screens
@@ -43,14 +43,12 @@ export class Page {
 
   constructor(private readonly context: Context<TerminalPlan>) {
     context.beMainThread()
-    const { kernel, terminals } = tablesOfPage(context)
-    const { wasm } = context
-    if (wasm) context.note(N.IN_RUST)
+    const kernel = pageFor(context)
     this.kernel = kernel
-    this.look = wasm && lookInRust(kernel, wasm)
+    this.look = lookInRust(kernel, needed(context.wasm))
     this.undertaker = new Undertaker(kernel)
     this.notices = new Notices(kernel.words)
-    this.screens = new Screens(terminals ?? terminalsOfPage(kernel), this.notices)
+    this.screens = new Screens(kernel.page.terminals, this.notices)
     this.screen = this.screens.attach(TERMINAL, this.keys, true)
     this.shown = this.later(this.show())
     for (let number = 0; number < workersOf(context.plan); number++) this.settle(number)
@@ -168,7 +166,6 @@ export class Page {
   /** Reads the terminal's row, which begins at `row` in these words, when nobody is in the middle of a change. */
   private async withRow(read: (tables: HasWords, row: number) => void): Promise<void> {
     const { kernel, look } = this
-    if (!look) return void (await kernel.whenTaken(() => read(kernel, ROW)))
     const words = await kernel.whenFree(() => look(ROW, T.Rules))
     read({ words }, 0)
   }

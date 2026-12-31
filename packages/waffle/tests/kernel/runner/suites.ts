@@ -3,7 +3,6 @@ import abuse from "../suites/abuse.ts"
 import brokenCall from "../suites/broken-call.ts"
 import cPrograms from "../suites/c-programs.ts"
 import clocks from "../suites/clocks.ts"
-import compare from "../suites/compare.ts"
 import contract from "../suites/contract.ts"
 import coreScripts from "../suites/core-scripts.ts"
 import costs from "../suites/costs.ts"
@@ -78,7 +77,6 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   contract,
   "core-scripts": coreScripts,
   sleepers,
-  compare,
   written,
   "on-linux": onLinux,
   "host-calls": hostCalls,

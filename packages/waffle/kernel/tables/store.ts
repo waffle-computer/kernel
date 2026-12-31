@@ -6,8 +6,6 @@
  * Enums, because Bun puts their numbers into the code. The fields of an object would be loads at run time.
  */
 export const PAGE = 4096
-/** What `stat` says that a file of so many bytes takes, in units of 512 bytes. It takes whole pages. */
-export const blocksOf = (size: number): number => Math.ceil(size / PAGE) * (PAGE / 512)
 export const PAGE_WORDS = PAGE / 4
 
 export enum Head {
@@ -49,14 +47,12 @@ export enum Head {
   SYNC_WANT = 22,
   SYNC_DONE = 23,
   SYNC_ERRNO = 24,
-  RECOVERIES = 27,
   /** 1 from the first change that is written until the flush after it has returned. It stays when the disk refused something. */
   COMMITTING = 28,
   COMMITS = 29,
   /** Finished changes that the disk has to hear of, so that the disk Worker can tell when programs have gone quiet. */
   CHANGES = 30,
-  /** Sums over all commits, for the report: microseconds the disk Worker held the lock, wrote and flushed, and bytes. */
-  LOCK_US = 31,
+  /** Sums over all commits, for the report: microseconds the disk Worker wrote and flushed, and bytes. */
   WRITE_US = 32,
   FLUSH_US = 33,
   LOG_BYTES = 34,
@@ -72,8 +68,6 @@ export enum Head {
   FULL_AT = 41,
   /** 1 once the disk Worker is known to be gone. */
   DISK_GONE = 42,
-  /** The longest the disk Worker has held the lock, in microseconds. */
-  LOCK_MAX_US = 43,
   /** Not 0 once a flush has failed, or the disk Worker is gone: nothing will be saved any more. See `Failed` in `store/disk/`. */
   FAILED = 44,
   /** The longest flush, in microseconds. */
@@ -131,7 +125,7 @@ export enum Head {
   DOUBTS_SETTLED = 339,
   /**
    * Inodes, and slots of the names' table, that all volumes in memory have together. Theirs cannot leave the tables, so beside a
-   * saved volume there is a limit on both, see `mostInMemory`.
+   * saved volume there is a limit on both, see `shares.rs`.
    */
   MEMORY_INODES = 341,
   MEMORY_SLOTS = 342,
@@ -149,7 +143,7 @@ export enum Head {
   /** 1 once somebody has looked at the page of this volume. */
   SEEN = 349,
   /**
-   * The first and the last of the names that the disk Worker is bringing into memory, where that is in Rust. No path leads to them yet. Then
+   * The first and the last of the names that the disk Worker is bringing into memory. No path leads to them yet. Then
    * their directory, from when they are on its list until a lookup finds all of them. Should the disk Worker be lost, others end this.
    */
   COMING_FIRST = 350,
@@ -406,8 +400,6 @@ export enum DentryField {
 export const LONGEST_NAME = 255
 /** As on Linux, where the zero at the end counts too. */
 export const LONGEST_PATH = 4095
-/** A path may go through links, which have text of their own. All of it together, since the lock is held while it is read. */
-export const MOST_LINK_TEXT = 4 * PAGE
 /** The part of `DentryField.LENGTH` that is the length. */
 export const NAME_LENGTH = 0xffff
 export enum DentryFlag {
@@ -433,9 +425,8 @@ export enum HandleField {
   OWNER = 2,
   FLOCK = 3,
   /**
-   * Of a directory: the name that its listing was at last, as a hint. Of any other file: the name that it was opened by, which
-   * only the core in Rust notes, and which a move there passes on. With `NAME_REMOVED` once that is gone, and then the rest is a hint
-   * for those who watch. 0 when nobody has said.
+   * Of a directory: the name that its listing was at last, as a hint. Of any other file: the name that it was opened by, which a
+   * move passes on. With `NAME_REMOVED` once that is gone, and then the rest is a hint for those who watch. 0 when nobody has said.
    */
   DIR_AT = 4,
   NEXT = 5,

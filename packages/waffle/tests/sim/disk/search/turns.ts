@@ -1,7 +1,7 @@
 import { fc } from "../../engine.ts"
 import { TurnCheck, TurnWitness } from "./checks.ts"
 import { turnMutants } from "./mutants.ts"
-import { searchSuite } from "./suite.ts"
+import type { SearchOptions } from "./suite.ts"
 import {
   Leaves,
   Mishap,
@@ -75,20 +75,23 @@ function turnsInput({ hasLateThrows, isYoung }: Odds): fc.Arbitrary<TurnsInput> 
 
 const { WENT_ON, STOPPED, TORN_ROOT, ENDED, ONLY_LOOKED } = TurnWitness
 
-const turnSuite = (name: string, odds: Odds, ...witnesses: readonly string[]) =>
-  searchSuite({
-    name,
-    program: "turns-program.ts",
-    usesStore: true,
-    input: turnsInput(odds),
-    checks: Object.values(TurnCheck),
-    witnesses: witnesses.concat(WENT_ON, STOPPED, TORN_ROOT, ENDED),
-    mutants: turnMutants,
-  })
+const turnSearch = (
+  name: string,
+  odds: Odds,
+  ...witnesses: readonly string[]
+): SearchOptions<TurnsInput> => ({
+  name,
+  program: "turns-program.ts",
+  usesStore: true,
+  input: turnsInput(odds),
+  checks: Object.values(TurnCheck),
+  witnesses: witnesses.concat(WENT_ON, STOPPED, TORN_ROOT, ENDED),
+  mutants: turnMutants,
+})
 
 /** Up to three tabs take turns with one volume, on a disk that takes a part of what it gets and ends open files. */
-export const turnSuites = [
-  turnSuite("disk-turns", { hasLateThrows: false, isYoung: false }, ONLY_LOOKED),
-  turnSuite("disk-turns-late", { hasLateThrows: true, isYoung: false }, ONLY_LOOKED),
-  turnSuite("disk-turns-young", { hasLateThrows: false, isYoung: true }),
+export const turnSearches = [
+  turnSearch("disk-turns", { hasLateThrows: false, isYoung: false }, ONLY_LOOKED),
+  turnSearch("disk-turns-late", { hasLateThrows: true, isYoung: false }, ONLY_LOOKED),
+  turnSearch("disk-turns-young", { hasLateThrows: false, isYoung: true }),
 ] as const

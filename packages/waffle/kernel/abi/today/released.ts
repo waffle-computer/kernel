@@ -3,7 +3,7 @@
  * A job is the process that leads it here, so ending one leaves what that process started. They can go once those
  * programs use `posix_spawn` and `waitid`.
  */
-import { AT_CWD, BLOCK, type Calls, ChildEvent, GONE, SignalInfo, Stat } from "../calls.ts"
+import { BLOCK, type Calls, ChildEvent, GONE } from "../calls.ts"
 import { codeOf, valueOf } from "../child-status.ts"
 import { handles } from "../handling.ts"
 import { fromTables } from "../process.ts"
@@ -15,23 +15,19 @@ import type { AnyImport } from "../imports.ts"
 import { type BlockingImport, Restart, type Seat } from "../placement.ts"
 import {
   ChildCode,
-  EACCES,
   EAGAIN,
   EFAULT,
   EINTR,
   EINVAL,
   ENOENT,
   ENOSYS,
-  FT_FILE,
   type GuestMemory,
-  WaitId,
   WaitOption,
 } from "../wire.ts"
 
 const POLL_BYTES = 16
 const RESULT_BYTES = 8
 const NOWAIT = 1
-const EXEC_BITS = 0o111
 /** `runtime_proc.poll` kinds. */
 enum PollKind {
   JOB = 4,
@@ -53,22 +49,9 @@ interface Jobs {
   access(path: string): () => number
 }
 
-export function releasedImports<P>(seat: Seat<P>, guest: GuestMemory, calls: Calls<P>) {
-  return bind(seat, guest, {
-    pid: () => calls.pid(seat.proc),
-    inherited: (index) => calls.inherited?.(seat.proc)[index] ?? -ENOENT,
-    interrupted: () => calls.claim(seat.proc, new SignalInfo()),
-    pipe: () => calls.pipe(seat.proc, 0),
-    kill: (job, signal) => calls.kill(seat.proc, job, signal),
-    wait: (job, options, child) =>
-      calls.waitid(seat.proc, WaitId.PID, job, WaitOption.EXITED | options, child),
-    access: (path) => () => {
-      const stat = new Stat()
-      const errno = calls.stat(seat.proc, AT_CWD, path, true, stat)
-      if (errno < 0) return errno
-      return stat.type === FT_FILE && stat.mode & EXEC_BITS ? 0 : -EACCES
-    },
-  })
+export interface ReleasedImports {
+  readonly blocking: Record<string, BlockingImport>
+  readonly plain: Record<string, AnyImport>
 }
 
 /** The host owns the wake word and the current task, even when a child borrows its parent's image. */
@@ -78,7 +61,7 @@ export function releasedInRust(
   core: HostCalls,
   host: { parkedAt: number },
   calls: Pick<Calls<Task>, "gone">,
-) {
+): ReleasedImports {
   return bind(seat, guest, {
     pid: () => seat.proc.pid,
     inherited: (index) => seat.proc.inherited[index] ?? -ENOENT,
@@ -90,7 +73,6 @@ export function releasedInRust(
     pipe: () => core.locked("pipe", core.caller(seat.proc.slot), 0),
     kill(job, signal) {
       const result = core.kill(seat.proc.slot, job, signal)
-      if (result === undefined) throw new Error("missing kill reply")
       return calls.gone(seat.proc) ? GONE : result
     },
     wait(job, options, child) {
@@ -98,7 +80,6 @@ export function releasedInRust(
       if (options & WaitOption.NOHANG) how |= WaitHow.RETURNS
       if (options & WaitOption.NOWAIT) how |= WaitHow.KEEPS
       const reply = core.wait(seat.proc.slot, WaitFor.Pid, job, how)
-      if (!reply) throw new Error("missing wait reply")
       seat.proc.forChild = reply.answer === BLOCK
       if (seat.proc.forChild) host.parkedAt = reply.value
       if (reply.answer < 0) return reply.answer
@@ -117,11 +98,7 @@ export function releasedInRust(
   })
 }
 
-function bind<P>(
-  seat: Seat<P>,
-  guest: GuestMemory,
-  jobs: Jobs,
-): { blocking: Record<string, BlockingImport>; plain: Record<string, AnyImport> } {
+function bind(seat: Seat<Task>, guest: GuestMemory, jobs: Jobs): ReleasedImports {
   const child = new ChildEvent()
   let asked: DataView | undefined
   let looking: (() => number) | undefined

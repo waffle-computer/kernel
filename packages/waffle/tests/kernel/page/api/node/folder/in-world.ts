@@ -1,14 +1,10 @@
 /** The folder of a tree in the tables of a test, without a runtime or threads. */
+import { selectedCore } from "../../../../host-reply.ts"
 import type { WorkerCalls, WorkerKernel } from "../../../../../../kernel/worker/task/binding.ts"
 import type { Computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { Folders } from "../../../../../../kernel/node/folder/folders.ts"
 import type { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
-import {
-  folderInThread,
-  folderOnPage,
-  inThread,
-  pageFolder,
-} from "../../../../../../kernel/node/folder/install.ts"
+import { inThread, pageFolder } from "../../../../../../kernel/node/folder/install.ts"
 import {
   type MountedAs,
   Table,
@@ -19,7 +15,6 @@ import { Turn, TURN_WORDS } from "../../../../../../kernel/node/folder/turn.ts"
 import { type FolderOrder, MountKind } from "../../../../../../kernel/page/api/mounts/options.ts"
 import type { HostOptions } from "../../../../../../kernel/worker/options.ts"
 import { mountOutside } from "../../../../core/outside.ts"
-import { comparisonKernel } from "../../../../processes.ts"
 import { holderOf } from "../../../../lock-keeper.ts"
 import { makeWorld, type World } from "../../../../world.ts"
 import { computerWith, lookedAt, type Tree } from "./tree.ts"
@@ -39,12 +34,7 @@ class InOrder extends Table {
     private readonly kernel: WorkerKernel,
   ) {
     super(buffer)
-    const { core, mutex } = kernel
-    if (!core) {
-      const take = mutex.take.bind(mutex)
-      mutex.take = () => this.withoutTurn(take)
-      return
-    }
+    const core = selectedCore(kernel)
     // Every call of the core in Rust that may take the lock says first who makes it.
     const caller = core.caller.bind(core)
     core.caller = (slot) => this.withoutTurn(() => caller(slot))
@@ -122,12 +112,6 @@ function attach(calls: WorkerCalls, { buffer }: Table, thread: number, computer:
   const turn = new Turn(words)
   const shared = { table, turn, thread }
   const find = () => shared
-  if ("fast" in calls) {
-    const feature = folderInThread(find, computer)
-    feature.tables!(calls.kernel)
-    calls.files.lock.onDropped = calls.kernel.mutex.onDropped
-    feature.calls!(calls)
-  }
   return inThread(find, computer)(calls)
 }
 
@@ -148,8 +132,7 @@ export function foldersWith(
   own: Partial<Computer> = {},
 ): Folders {
   const { kernel } = makeWorld()
-  if (kernel.core) pageFolder(kernel, computerWith(own))
-  else folderOnPage.tables!(comparisonKernel(kernel))
+  pageFolder(kernel, computerWith(own))
   const memory = { make: (bytes: number) => new SharedArrayBuffer(bytes) }
   return new Folders(kernel, memory, { share }, computerWith(own))
 }

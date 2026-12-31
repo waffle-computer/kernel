@@ -6,7 +6,6 @@
  */
 import { handlesOf } from "../audit/handles.ts"
 import { endProcess } from "../processes.ts"
-import { comparisonFiles } from "../in-typescript.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
@@ -14,7 +13,6 @@ import { FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
 import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
-import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
@@ -28,8 +26,6 @@ import {
   Signal,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
-import type { CombinedCalls } from "../core.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -43,7 +39,7 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { coreNamed } from "./builds.ts"
 import { TimedCore } from "./checked.ts"
 import { FileRows } from "./file-rows.ts"
 import { coreFile } from "./files.ts"
@@ -263,21 +259,14 @@ function writesOn(
 const FAR_APART = "/open/far"
 /** In which call a program breaks down, and how. */
 interface Broken {
-  /** The core that makes such a call. Each has its own way to be cut off in the middle. */
-  readonly inRust: boolean
   /** What the thread keeps then, until the host ends it. */
   readonly keeps?: P
   readonly call: (h: Hand, program: Program) => void
   /** What the next program finds of it. */
   readonly after?: (f: Findings, h: Hand, next: Program) => void
 }
-function comparisonCalls(calls: WorkerCalls): CombinedCalls {
-  if ("fast" in calls) return calls
-  throw new Error("no calls in TypeScript in this Worker")
-}
 const BROKEN: Readonly<Record<string, Broken>> = {
   "a long read": {
-    inRust: true,
     keeps: P.Uses,
     call: (_, program) => {
       cutCopy()
@@ -285,7 +274,6 @@ const BROKEN: Readonly<Record<string, Broken>> = {
     },
   },
   "a long write": {
-    inRust: true,
     keeps: P.Uses,
     call: (_, program) => {
       cutCopy()
@@ -293,7 +281,6 @@ const BROKEN: Readonly<Record<string, Broken>> = {
     },
   },
   "a truncate of several steps": {
-    inRust: true,
     keeps: P.Cuts,
     call: (h, program) => {
       const { core } = h.world.kernel
@@ -306,20 +293,6 @@ const BROKEN: Readonly<Record<string, Broken>> = {
       f.isTrue("nothing was left to cut", h.world.root.look(FAR_APART).size > 0)
       f.equal("the next truncate", next.truncate(FAR_APART, 0), 0)
       f.equal("the size after it", h.world.root.look(FAR_APART).size, 0)
-    },
-  },
-  "a call of TypeScript": {
-    inRust: false,
-    // A program's truncate never comes here, so it is called itself. The file is cut and closed again when it breaks down.
-    call: ({ world }, { by }) => {
-      const files = comparisonFiles(world.files)
-      const { waited } = files
-      files.waited = (...asked) => {
-        files.waited = waited
-        const errno = waited.apply(files, asked)
-        return errno === 0 ? breaksDown() : errno
-      }
-      truncatePath(comparisonCalls(world.calls), by!, AT_CWD, "/open/b", 0)
     },
   },
 }
@@ -786,29 +759,8 @@ const cases: Readonly<Record<string, Case>> = {
   },
 }
 
-const NEEDS_RUST: ReadonlySet<string> = new Set(
-  Object.keys(cases).filter(
-    (name) =>
-      name === GONE_WITH_LOCK ||
-      name === SEND ||
-      name === LAST_USE ||
-      name.startsWith(ALONE) ||
-      Object.keys(NEXT).some((next) => name === foundThen(next)) ||
-      Object.entries(BROKEN).some(([call, { inRust }]) => inRust && name === brokenIn(call)),
-  ),
-)
-/** They go with that core. */
-const NEEDS_TYPESCRIPT: ReadonlySet<string> = new Set(
-  Object.entries(BROKEN).flatMap(([call, { inRust }]) => (inRust ? [] : [brokenIn(call)])),
-)
 /** Only the build for tests can be cut off at any step. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([LEFT_WAIT].concat(Object.keys(CUT).map(cutOff)))
 stopClock()
 await chooseCore(chosen, coreFile)
-const isRust = chosen === Core.RUST || chosen === Core.CHECKED
-await runCases(
-  cases,
-  (name) =>
-    (isRust ? NEEDS_TYPESCRIPT : NEEDS_RUST).has(name) ||
-    (!answering.isStepped && NEEDS_STEPS.has(name)),
-)
+await runCases(cases, (name) => !answering.isStepped && NEEDS_STEPS.has(name))

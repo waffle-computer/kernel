@@ -1,4 +1,4 @@
-/** Scheduling decisions see the same table rows on either core. Only the chosen core may claim the job. */
+/** What a Worker or the page sees of the queue, the Workers and the memories, and when it looks for a job. */
 import type { HostCalls } from "../host-calls.ts"
 import { longTime, LongTime } from "../long-times.ts"
 import { sharedNow } from "../../../store/clock.ts"
@@ -69,7 +69,7 @@ export class Scheduler extends TableOwner {
   protected exhausted = 0
   /** The earliest moment at which one of the files that were asked for is ready by itself, as `sharedNow` counts. */
   soonest = Infinity
-  /** The core in Rust has closed the last use of a file in a folder of the computer. Without the lock. Answers 0 or a negative errno. */
+  /** The core has closed the last use of a file in a folder of the computer. Without the lock. Answers 0 or a negative errno. */
   onClosedInFolder: ((ticket: number) => number) | undefined
 
   /** Counts every wake-up for this Worker. */
@@ -453,21 +453,9 @@ export class Scheduler extends TableOwner {
     }
   }
 
-  /** The time that a thread has run, or with `all` every thread of its process, in units of 0.01 ms. */
-  timeOf(slot: number, all: boolean): number {
-    if (!all) return this.longTime(slot, P.Cpu, LongTime.Cpu)
-    const home = this.proc(slot, P.Home)
-    let sum = this.longTime(home, P.CpuPast, LongTime.Past)
-    for (let at = home; at !== NONE; at = this.nextThread(at))
-      sum += this.longTime(at, P.Cpu, LongTime.Cpu)
-    return sum
-  }
-  /** The time of the children that the process of a thread has waited for, with that of their own children. */
-  childrenTime(slot: number): number {
-    return this.longTime(this.proc(slot, P.Home), P.CpuChildren, LongTime.Children)
-  }
-  private longTime(slot: number, field: P, which: LongTime): number {
-    return longTime(this.proc(slot, field), this.bytes[byteOf(slot, which)]!)
+  /** The time that a thread has run, in units of 0.01 ms. That of a whole process takes the lock, so the core adds it up. */
+  timeOf(slot: number): number {
+    return longTime(this.proc(slot, P.Cpu), this.bytes[byteOf(slot, LongTime.Cpu)]!)
   }
   /** Milliseconds for which programs have run in a Worker. */
   ranIn(worker: number): number {

@@ -1,5 +1,4 @@
 /** The page's side of a system that has started. */
-import { ROOT_INO } from "../../tables/files.ts"
 import type { Life, Machine, Started } from "../api/page.ts"
 import { PageWatches } from "../page-watch.ts"
 import { unlessAborted } from "../../late/aborts.ts"
@@ -18,7 +17,7 @@ export async function furnished(
   life: Life,
   onError: (error: unknown) => void,
 ): Promise<Started> {
-  const { core, kernel, files, image, watches, folders } = machine
+  const { core, kernel, files, folders } = machine
   const { plan, signal } = life
   const starting = new Steps(files, signal)
   const mounts = new Mounts(starting, folders)
@@ -32,20 +31,14 @@ export async function furnished(
   const steps = new Steps(files)
   const saving = new Saving(files, steps)
   try {
-    const opening = PageProcess.open(kernel, files, image, notices, life, core)
+    const opening = PageProcess.open(core, notices, life)
     const process = await unlessAborted(opening, signal)
     const { rootMode } = plan.mounts
     // The page's process has the root open by now, so it may be one that nobody can list.
-    if (rootMode !== undefined) {
-      const { inRust } = files
-      const making = inRust
-        ? steps.made(inRust.system.giveMode(steps, ROOT, rootMode))
-        : steps.step(ROOT, () => files.chmod(ROOT_INO, ROOT, rootMode))
-      await unlessAborted<unknown>(making, signal)
-    }
+    if (rootMode !== undefined)
+      await unlessAborted(steps.made(files.inRust.system.giveMode(steps, ROOT, rootMode)), signal)
     let opened: PageWatches | undefined
-    const openWatches = (): PageWatches =>
-      (opened ??= new PageWatches(kernel, files, watches(), core?.watches))
+    const openWatches = (): PageWatches => (opened ??= new PageWatches(kernel, files, core.watches))
     const tellWatchers = async (): Promise<void> => opened?.flush()
     return { ...machine, mounts, notices, process, steps, saving, openWatches, tellWatchers }
   } catch (error) {

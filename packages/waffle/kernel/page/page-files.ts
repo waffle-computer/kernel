@@ -1,41 +1,17 @@
-/** The page selects its file owner before opening any file, including its own system image. */
+/** The files as the page uses them. It waits for the lock and for the disk in its own way. */
 import { Whence } from "../abi/wire.ts"
 import type { DirSink, PageFilesInRust } from "../core.ts"
 import { DiskState, Durable, Head } from "../tables/store.ts"
 import { Errno, type Stat } from "../tables/files.ts"
 import type { KernelLayout } from "../tables/memory.ts"
 import type { SharedLock } from "../tables/shared-lock.ts"
-import { FilesInTypescript } from "./own/files-in-typescript.ts"
 import type { LastCalls } from "./own/last-calls.ts"
 import { PageTurns } from "./own/page-turns.ts"
 
 const DISK_PRESENT = 0
 
-export type PageFiles = RustPageFiles | FilesInTypescript
-
-export function pageFiles(
-  memory: SharedArrayBuffer,
-  at: KernelLayout,
-  lastCalls: LastCalls,
-): FilesInTypescript
-export function pageFiles(
-  memory: SharedArrayBuffer,
-  at: KernelLayout,
-  lastCalls: LastCalls,
-  inRust: PageFilesInRust | undefined,
-): PageFiles
-export function pageFiles(
-  memory: SharedArrayBuffer,
-  at: KernelLayout,
-  lastCalls: LastCalls,
-  inRust?: PageFilesInRust,
-): PageFiles {
-  if (inRust) return new RustPageFiles(inRust, lastCalls)
-  return new FilesInTypescript(memory, at, lastCalls)
-}
-
-/** Open handles belong to the page's processes. Only the Rust core can operate on them. */
-class RustPageFiles {
+/** Open handles belong to the page's processes. Only the core can operate on them. */
+export class PageFiles {
   readonly memory: SharedArrayBuffer
   readonly lock: SharedLock
   readonly w: Int32Array

@@ -13,9 +13,9 @@ import {
 import { PROBE_CHANGE, seededMap, seededOwnershipMap, type ProbeWorkspace } from "./workspace.ts"
 
 /** A module only the kernel may import, and a type it exports. */
-const OWNED = "kernel/calls/more-imports.ts"
-const OWNED_TYPE = "MoreImport"
-const OWNED_FROM_SEED = "../../kernel/calls/more-imports.js"
+const OWNED = "kernel/abi/imports.ts"
+const OWNED_TYPE = "AddedImport"
+const OWNED_FROM_SEED = "../../kernel/abi/imports.js"
 
 async function retiredImportProbes(workspace: ProbeWorkspace, baseMap: string): Promise<void> {
   const { kernelSeed, nestedSeed, transportSeed } = workspace

@@ -1,7 +1,7 @@
-/** What a Worker and the page do for processes, beside the calls that a program makes by itself. Whichever core the kernel has. */
+/** What a Worker and the page do for processes, beside the calls that a program makes by itself. */
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import type { Kernel } from "../../kernel/core.ts"
+import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { WaitHow, WaitEvent, type WaitFor } from "../../../kernel/tables/process.ts"
 import { WOULD_BLOCK } from "../../../kernel/tables/layout.ts"
 
@@ -26,12 +26,20 @@ export interface Host {
   releaseBlocks(first: number, bytes: number): void
   killGroup(group: number, signal: number): number
   /** Read the child's number and status in `out` only on success (0). Otherwise returns a negative errno or `WOULD_BLOCK`. */
-  wait: Kernel["wait"]
+  wait(
+    slot: number,
+    which: WaitFor,
+    id: number,
+    waits: boolean,
+    out: Int32Array,
+    keep?: boolean,
+    events?: number,
+  ): number
 }
 
-/** Each call goes straight to the module. One that it leaves to TypeScript ends the run, see `useRust`. */
+/** Each call goes straight to the module. */
 class InRust implements Host {
-  constructor(private readonly kernel: Kernel) {}
+  constructor(private readonly kernel: TableOwner) {}
   /** The page has it only from call to call. */
   private get core(): HostCalls {
     return this.kernel.core!
@@ -49,10 +57,10 @@ class InRust implements Host {
     this.core.dismissAll()
   }
   close(slot: number, fd: number): number {
-    return this.core.close(slot, fd)!
+    return this.core.close(slot, fd)
   }
   dup(slot: number, fd: number, target: number, exact: boolean, closesWithExec: boolean): number {
-    return this.core.dup(slot, fd, target, exact, closesWithExec)!
+    return this.core.dup(slot, fd, target, exact, closesWithExec)
   }
   end(slot: number, status: number): void {
     const needsWorker = this.core.end(slot, status)
@@ -65,7 +73,7 @@ class InRust implements Host {
     this.core.releaseBlocks(first, bytes)
   }
   killGroup(group: number, signal: number): number {
-    return this.core.signalGroup(group, signal)!
+    return this.core.signalGroup(group, signal)
   }
   wait(
     slot: number,
@@ -79,7 +87,7 @@ class InRust implements Host {
     const { core, kernel } = this
     const how =
       (waits ? 0 : WaitHow.RETURNS) | (keep ? WaitHow.KEEPS : 0) | (events << WaitHow.EVENTS_SHIFT)
-    const { answer, value, status } = core.wait(slot, which, id, how)!
+    const { answer, value, status } = core.wait(slot, which, id, how)
     if (answer === Answer.NOT_YET) {
       kernel.parkedAt = value
       return WOULD_BLOCK
@@ -90,5 +98,4 @@ class InRust implements Host {
     return 0
   }
 }
-/** The kernel's tables in TypeScript offer the same by themselves. */
-export const hostOf = (kernel: Kernel): Host => (kernel.core ? new InRust(kernel) : kernel)
+export const hostOf = (kernel: TableOwner): Host => new InRust(kernel)

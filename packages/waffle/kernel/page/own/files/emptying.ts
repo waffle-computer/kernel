@@ -5,7 +5,6 @@
  * Only the lowest directories stay open, because a tree can be deeper than the page may have files open. The way back to one that was
  * closed is `..`, and it has to be the same directory. The library of `rm` does that too (`fts_safe_changedir` in Gnulib's `fts.c`).
  */
-import { inTypeScript } from "../files-in-typescript.ts"
 import type { FileFacts } from "../../../core.ts"
 import { FileType, OpenFlag, Errno as StoreErrno } from "../../../tables/files.ts"
 import { nextTurn } from "../../../tables/sleep.ts"
@@ -156,25 +155,18 @@ export class Emptying {
   private open(from: Level, name: string): Promise<number> {
     const { files } = this.steps
     const row = files.inoOf(from.at as number)
-    return this.steps.attempt(
-      () => inTypeScript(files).open(row, name, TO_EMPTY, 0),
-      this.top.user,
+    return this.steps.call(
       (rust, acts) => rust.open(name, TO_EMPTY, 0, { acts, from: row }),
+      this.top.user,
     )
   }
   private remove(from: Level, { name, type }: Listed): Promise<number> {
     const { files } = this.steps
     const row = files.inoOf(from.at as number)
-    const isDirectory = type === FileType.DIR
-    return this.steps.attempt(
-      () =>
-        isDirectory ? inTypeScript(files).rmdir(row, name) : inTypeScript(files).unlink(row, name),
-      this.top.user,
-      (rust, acts) => {
-        const beside = { acts, from: row }
-        return isDirectory ? rust.rmdir(name, beside) : rust.unlink(name, beside)
-      },
-    )
+    return this.steps.call((rust, acts) => {
+      const beside = { acts, from: row }
+      return type === FileType.DIR ? rust.rmdir(name, beside) : rust.unlink(name, beside)
+    }, this.top.user)
   }
   private async close(levels: readonly Level[]): Promise<void> {
     const { files } = this.steps

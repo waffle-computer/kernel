@@ -7,7 +7,6 @@ import { Core } from "./builds.ts"
  * `LAB_CORE_MODULES` has it. Undefined where nothing can be stopped.
  */
 export function buildWithSteps(selected: Core): Core | undefined {
-  if (selected === Core.TYPESCRIPT) return undefined
   if (selected !== Core.RUST) return selected
   return CORE_MODULES === "" ? undefined : Core.CHECKED
 }

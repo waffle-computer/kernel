@@ -5,8 +5,7 @@ import { endProcess, forkProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import { type AlarmSetting, alarmOf } from "../../../kernel/tables/alarms.ts"
 import { P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
-import { readAlarm, ringAlarm, setAlarm } from "../core.ts"
-import { comparisonKernel } from "../host-reply.ts"
+import { selectedCore } from "../host-reply.ts"
 import { chooseForFile } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import {
@@ -36,20 +35,17 @@ const nothing = (): AlarmSetting => ({ left: 0, every: 0 })
 function set({ kernel, slot }: Thread, left: number, every = 0): AlarmSetting {
   const old = nothing()
   const next = { left, every }
-  if (kernel.core) expect(kernel.core.exchangeAlarm(slot, old, next)).toBe(true)
-  else setAlarm(comparisonKernel(kernel), slot, next, old)
+  expect(selectedCore(kernel).exchangeAlarm(slot, old, next)).toBe(true)
   return old
 }
 function read({ kernel, slot }: Thread): AlarmSetting {
   const now = nothing()
-  if (kernel.core) expect(kernel.core.exchangeAlarm(slot, now)).toBe(true)
-  else readAlarm(comparisonKernel(kernel), slot, now)
+  expect(selectedCore(kernel).exchangeAlarm(slot, now)).toBe(true)
   return now
 }
 const at = ({ kernel, slot }: Thread): number => alarmOf(kernel, slot)
 function ring({ kernel, slot }: Thread): number {
-  if (!kernel.core) return ringAlarm(comparisonKernel(kernel), slot)
-  expect(kernel.core.ringAlarm(slot)).toBe(true)
+  expect(selectedCore(kernel).ringAlarm(slot)).toBe(true)
   return alarmOf(kernel, slot)
 }
 const keepers = (all: Scene): readonly Who[] => EVERYBODY.filter((who) => at(all[who]) !== Infinity)

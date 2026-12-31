@@ -61,7 +61,7 @@ const TEXTS = [
   "x".repeat(300),
   "y".repeat(4100),
 ] as const
-/** No longer than the stage. What is longer the two cores move in other pieces. */
+/** No longer than the stage. */
 const LENGTHS = [1, 2, 10, 100, 1000, 4096, 5000, 8192] as const
 const INPUT_BITS = [
   Iflag.ISTRIP,
@@ -112,8 +112,8 @@ const ASKED = [
 const some = (dice: Dice, bits: readonly number[]): number =>
   bits.reduce((all, bit) => (dice.rarely(4) ? all ^ bit : all), 0)
 /**
- * The settings of a new terminal with a few changes. No time limits: the two cores would look at the clock one after the other. And no
- * least count above one: a `read` that has some of its bytes keeps them in Rust, as on Linux, and TypeScript leaves them to others.
+ * The settings of a new terminal with a few changes. No time limits: the two builds would look at the clock one after the
+ * other. The recorded histories have no least count above one either.
  */
 function settingsFrom(dice: Dice): Uint8Array {
   const words = defaultTermios()

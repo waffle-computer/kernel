@@ -19,7 +19,7 @@ import { type Ahead, firstLine } from "./first-line.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { timeline } from "./timeline.ts"
-import { comparisonFiles } from "../../packages/waffle/tests/kernel/in-typescript.ts"
+import { selectedCore } from "../../packages/waffle/tests/kernel/host-reply.ts"
 import { BLOCK } from "../../packages/waffle/kernel/abi/calls.ts"
 import type { RustCore } from "../../packages/waffle/kernel/core.ts"
 import { Making, type Order, partsOf } from "../../packages/waffle/kernel/core/making.ts"
@@ -72,12 +72,10 @@ export function make(core: RustCore, order: Order, look = (): void => {}): Promi
     if (waiting !== undefined) {
       look()
       const ready = core.withoutLock("is_brought_alone", caller, waiting)
-      if (ready === undefined) throw new Error("missing disk reply")
       if (ready <= 0) return ready || BLOCK
       waiting = undefined
     }
     const { answer } = makePart(core, part)
-    if (answer === Answer.NOT_HERE) throw new Error(`unsupported order for ${order.path}`)
     if (answer !== Answer.NEEDS) return answer
     const ticket: unknown = ask(caller, asked++)
     if (typeof ticket !== "bigint") throw new Error("invalid disk request")
@@ -98,10 +96,9 @@ async function mustMake(core: RustCore, order: Order): Promise<void> {
 }
 /** A file with these bytes, and all directories above it. One that is there gets them, and keeps its mode. */
 async function put(path: string, given: ArrayLike<number>, mode = FILE_MODE): Promise<void> {
-  const { host, files } = running()
-  const { core } = host
+  const { host } = running()
+  const core = selectedCore(host)
   const bytes = Uint8Array.from(given)
-  if (!core) return comparisonFiles(files).put(path, bytes, mode)
   const isShort = bytes.length <= SHORT_BYTES
   const first = isShort ? bytes : bytes.subarray(0, 0)
   await mustMake(core, { kind: Making.DIRECTORY, path: path.slice(0, path.lastIndexOf("/")) || "/" })
@@ -175,7 +172,7 @@ Object.assign(ops, {
   },
   resetCost: (name: string, batches: number) => resetCost(running().host, name, batches),
   ...delayOps(() => running().host),
-  /** A mishap within the next `steps` stores of the calls in `core/`, with the option `stepped`. */
+  /** A mishap within the next `steps` steps of calls, with the build for tests. */
   arm: async (steps: number, mishap: Mishap) => arm(running().kernel.words, running().kernel.worker, steps, mishap),
   disarm: async () => disarm(),
 })

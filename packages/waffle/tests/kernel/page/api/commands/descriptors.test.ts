@@ -2,14 +2,11 @@
 import { countsOf } from "../../../audit/counts.ts"
 import type { KernelTables } from "../../../audit/processes.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
-import { Kernel } from "../../../core.ts"
-import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 import { chooseForFile } from "../../../scene.ts"
-import { Core } from "../../../core/builds.ts"
 import { ProcessInRust } from "../../../../../kernel/core/process-in-rust.ts"
 
-const selected = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 
 const HANG_MS = 90_000
 /** An end takes fewer turns of the page than this. */
@@ -41,43 +38,27 @@ afterEach(async () => {
 })
 
 function recordCloses(closed: number[]) {
-  if (selected !== Core.TYPESCRIPT) {
-    const { close } = ProcessInRust.prototype
-    return spyOn(ProcessInRust.prototype, "close").mockImplementation(function (
-      this: ProcessInRust,
-      fd,
-    ) {
-      const errno = close.call(this, fd)
-      closed.push(errno)
-      return errno
-    })
-  }
-  const { close } = Kernel.prototype
-  return spyOn(Kernel.prototype, "close").mockImplementation(function (this: Kernel, slot, fd) {
-    const errno = close.call(this, slot, fd)
-    if (this.worker === PAGE_OWNER) closed.push(errno)
+  const { close } = ProcessInRust.prototype
+  return spyOn(ProcessInRust.prototype, "close").mockImplementation(function (
+    this: ProcessInRust,
+    fd,
+  ) {
+    const errno = close.call(this, fd)
+    closed.push(errno)
     return errno
   })
 }
 
 /** Start the second command in the very turn in which the page collected the first. */
 function afterWait(ended: () => void) {
-  if (selected !== Core.TYPESCRIPT) {
-    const { collect } = ProcessInRust.prototype
-    return spyOn(ProcessInRust.prototype, "collect").mockImplementation(function (
-      this: ProcessInRust,
-      status,
-    ) {
-      const collected = collect.call(this, status)
-      if (collected) ended()
-      return collected
-    })
-  }
-  const { wait } = Kernel.prototype
-  return spyOn(Kernel.prototype, "wait").mockImplementation(function (this: Kernel, ...given) {
-    const errno = wait.apply(this, given)
-    if (errno === 0 && given[4][0] !== 0) ended()
-    return errno
+  const { collect } = ProcessInRust.prototype
+  return spyOn(ProcessInRust.prototype, "collect").mockImplementation(function (
+    this: ProcessInRust,
+    status,
+  ) {
+    const collected = collect.call(this, status)
+    if (collected) ended()
+    return collected
   })
 }
 

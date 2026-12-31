@@ -8,8 +8,7 @@ import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { sh } from "./driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import type { Image, Snapshot } from "../../../kernel/worker/program.ts"
-import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
-import { ProgramHost } from "../../../kernel/worker/suspend-host.ts"
+import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased, joinHost, pageFor } from "../check.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { formatFiles } from "../core.ts"
@@ -40,7 +39,7 @@ const FORKS = "i=0; while [ $i -lt 300 ]; do (:); i=$((i+1)); done; echo $i"
 function failing() {
   const seen = { caught: 0 }
   let isInTurn = false
-  class Failing extends ProgramHost<WorkerCalls> {
+  class Failing extends SuspendHost {
     protected override enter(image: Image): void {
       super.enter(image)
       if (isInTurn && seen.caught < FAILURES) throw injected
@@ -87,8 +86,8 @@ afterEach(() => {
   looks.length = 0
 })
 /** A Worker without programs. */
-function emptyHost<Made extends ProgramHost<WorkerCalls>>(
-  Host: new (...given: ConstructorParameters<typeof ProgramHost<WorkerCalls>>) => Made,
+function emptyHost<Made extends SuspendHost>(
+  Host: new (...given: ConstructorParameters<typeof SuspendHost>) => Made,
   options: Partial<HostOptions> = {},
 ): Made {
   const at = kernelLayout({ pages: 256, processes: 64 })
@@ -106,13 +105,13 @@ function emptyHost<Made extends ProgramHost<WorkerCalls>>(
   })
 }
 /** Each look at a call from another Worker throws the injected error. */
-function failLooks({ kernel }: ProgramHost<WorkerCalls>): void {
+function failLooks({ kernel }: SuspendHost): void {
   kernel.helpStarving = () => {
     throw injected
   }
 }
 /** Makes the page. The Worker is told to stop when the answer is called. */
-function pageOf(host: ProgramHost<WorkerCalls>): () => void {
+function pageOf(host: SuspendHost): () => void {
   const { page } = pageFor(host.files)
   return () => page.condemn(host.kernel.worker)
 }
@@ -121,7 +120,7 @@ function pageOf(host: ProgramHost<WorkerCalls>): () => void {
  * from here on could find a look of another one among its own.
  */
 async function idleHost() {
-  const host = emptyHost(ProgramHost<WorkerCalls>)
+  const host = emptyHost(SuspendHost)
   const tellToStop = pageOf(host)
   spied = spies.map((spy) => spy())
   host.open()
@@ -129,10 +128,9 @@ async function idleHost() {
   return { host, tellToStop }
 }
 /** Somebody wakes the Worker. */
-const call = ({ kernel }: ProgramHost<WorkerCalls>): unknown =>
-  Atomics.add(kernel.words, kernel.workerWakeAt, 1)
+const call = ({ kernel }: SuspendHost): unknown => Atomics.add(kernel.words, kernel.workerWakeAt, 1)
 /** Somebody wakes the Worker, and then both of its looks come: one for the wake, and one after some time. */
-function wake(host: ProgramHost<WorkerCalls>): void {
+function wake(host: SuspendHost): void {
   for (const look of looks.splice(0)) {
     call(host)
     expectInjected(look)
@@ -154,18 +152,18 @@ test("a Worker that was told to stop looks no more", async () => {
   expect(looks.length).toBe(0)
 })
 test("a call that wants the lock after its Worker was told to stop changes nothing, and gives the lock back", async () => {
-  const host = emptyHost(ProgramHost<WorkerCalls>)
+  const host = emptyHost(SuspendHost)
   const { kernel } = host
   const tellToStop = pageOf(host)
   tellToStop()
   const before = kernel.procHigh
   expect(kernel.mutex.holder).toBe(0)
-  expect(() => createHost(kernel, kernel.worker)).toThrow(Condemned)
+  expect(() => createHost(kernel)).toThrow(Condemned)
   expect([kernel.procHigh, kernel.mutex.holder]).toEqual([before, 0])
 })
 
 /** Tells the host that a program has left its instance. */
-class Told extends ProgramHost<WorkerCalls> {
+class Told extends SuspendHost {
   hearsOf(image: Image, error: unknown): void {
     this.outcome(image, error)
   }
@@ -208,7 +206,7 @@ test.each([
 )
 
 /** Its programs are only functions. Each waits for a turn, as one does that finds its slice used up. */
-class Steps extends ProgramHost<WorkerCalls> {
+class Steps extends SuspendHost {
   private readonly steps = new Map<Image, () => void>()
   add(step: () => void): void {
     const image = { lenders: [] as Snapshot[] } as unknown as Image

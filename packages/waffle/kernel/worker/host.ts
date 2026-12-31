@@ -11,7 +11,7 @@ import { LEAVE } from "../abi/trap.ts"
 import { EAGAIN, ENOEXEC, ENOMEM } from "../abi/wire.ts"
 import { type StartedAs, unpackStart } from "./start-request.ts"
 import { alarmOf } from "../tables/alarms.ts"
-import { type RustCore, hasBegun, TIME_UNITS } from "../core.ts"
+import { type RustCore, TIME_UNITS } from "../core.ts"
 import type { JobRequest } from "../tables/process.ts"
 import {
   exited,
@@ -28,8 +28,8 @@ import {
   THREAD_OVER,
   wasSignaled,
 } from "../tables/layout.ts"
-import type { Binding, WorkerCalls } from "./task/binding.ts"
-import { Waiter, Unfinished } from "./task/unfinished.ts"
+import type { Binding, WorkerCalls, WorkerKernel } from "./task/binding.ts"
+import { Unfinished } from "./task/unfinished.ts"
 import { isBeginning } from "../tables/apps.ts"
 import { notStarted } from "../abi/child-status.ts"
 import { page } from "../graphics/questions.ts"
@@ -37,7 +37,6 @@ import type { KnownMemory, SharedImages } from "./shared-images.ts"
 import { compileNow } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
 import { forkErrno } from "./fork-errno.ts"
-import { stepped } from "./stepped.ts"
 import {
   adopt,
   arenaOf,
@@ -102,7 +101,7 @@ interface Made {
   readonly compiled: Compiled | undefined
 }
 
-export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifecycle {
+export abstract class Host implements Lifecycle {
   readonly counters: Counters = {
     forks: 0,
     splits: 0,
@@ -118,15 +117,15 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     threads: 0,
     unforeseen: 0,
   }
-  readonly calls: C
-  readonly kernel: C["kernel"]
-  readonly files: C["files"]
+  readonly calls: WorkerCalls
+  readonly kernel: WorkerKernel
+  readonly files: Binding["files"]
   readonly instances: Instances
   private readonly budget: MemoryBudget
   protected readonly room: Room
   readonly slots: Slots
   readonly shared: SharedImages
-  readonly core: RustCore | undefined
+  readonly core: RustCore
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
   readonly programs: KnownPrograms
@@ -137,7 +136,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
   protected abstract readonly entrance: Entrance | undefined
 
   constructor(
-    binding: Binding<C>,
+    binding: Binding,
     readonly image: SystemImage,
     protected readonly options: HostOptions,
   ) {
@@ -165,7 +164,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
       (what) => kernel.doing(what),
       (pages) => this.budget.count(pages),
     )
-    const calls = binding.calls(image, this, options.stepped ? stepped : undefined)
+    const calls = binding.calls(image, this)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
     this.finder = new ProgramFinder(
       this.calls,
@@ -175,18 +174,15 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
       // It has no number by which another Worker could know it.
       (p, program) => program.id === NONE && this.startsApart(p, program),
     )
-    const measure = (slot: number): void => {
+    core.onMeasure = (slot) => {
       const p = this.tasks.get(slot)
       if (p) this.stopClock(p)
     }
-    if ("proc" in this.calls) this.calls.proc.refresh = measure
-    if (this.core) this.core.onMeasure = measure
-    this.core?.readFrom(image)
+    core.readFrom(image)
   }
 
   protected hasBegun(slot: number): void {
     const { kernel } = this
-    if ("update" in kernel) return hasBegun(kernel, slot)
     if (isBeginning(kernel, slot)) kernel.changes.hasBegun(slot)
   }
   abstract tick(p: Task): number
@@ -384,7 +380,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
   /** The other Workers hear of the program in this file, if it could be compiled. */
   async compileAhead(path: string): Promise<void> {
     const { files, budget, programs, core } = this
-    if (core && this.kernel.mutex.holder !== 0) return
+    if (this.kernel.mutex.holder !== 0) return
     const load = (program: Program, lent: Lent): void =>
       this.loadFile(program, lent, (error) => {
         this.refuse(program, error)
@@ -403,7 +399,6 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     seat.proc = p
     guest.follow()
     beside?.enter(p.slot)
-    p.isWatched = guest.isShared
     p.image = image
     if (seat.dispatch) return
     const dispatch = image.exports.__waffle_signal_dispatch
@@ -580,16 +575,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
    */
   private abandonCall(): void {
     this.kernel.heed()
-    const { calls } = this
-    if ("fast" in calls) {
-      calls.files.waiter = Waiter.NOBODY
-      calls.halfOpen = 0
-      this.core?.abandon()
-      calls.kernel.abandon()
-      calls.files.closeKept()
-      return
-    }
-    calls.core.abandon()
+    this.core.abandon()
   }
   /** How it ends, when a signal or another thread has told it to. */
   private toldStatus({ slot }: Task): number | undefined {
@@ -735,10 +721,6 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     const failure = forkFailures.get(p) ?? 0
     forkFailures.delete(p)
     return failure
-  }
-  willFork({ image }: Task): void {
-    const { program } = image!
-    if (program.fork && program.companions.length === 0) this.loadCompanion(program)
   }
   /** `BLOCK` while the program's companion is made, for a host whose programs can suspend. */
   protected abstract awaitCompanion(p: Task, program: Program): number
@@ -902,14 +884,13 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     child.argv = parent.argv
     child.environ = parent.environ
     child.entry = parent.entry
-    for (const [which, limit] of parent.limits) child.limits.set(which, limit)
     return child
   }
   protected adoptTask(slot: number): Task {
     const { kernel } = this
     const home = kernel.proc(slot, P.Home)
     const task = makeTask(slot, kernel.proc(home, P.Pid), home, kernel.proc(slot, P.Thread))
-    task.ran = kernel.timeOf(slot, false) / TIME_UNITS
+    task.ran = kernel.timeOf(slot) / TIME_UNITS
     task.alarm = alarmOf(kernel, slot)
     this.startClock(task)
     this.tasks.set(slot, task)
@@ -1074,7 +1055,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
   /** Its links are not followed. Whoever asks for the name does that. */
   private absolute(p: Task, path: string): string {
     if (path.charCodeAt(0) === 47) return path
-    return `${this.core?.getcwd(p.slot) ?? this.calls.getcwd(p)}/${path}`
+    return `${this.calls.getcwd(p)}/${path}`
   }
   /** Whether `program` cannot start in this Worker. */
   protected mustLeave(_p: Task, program: Program): boolean {
@@ -1097,7 +1078,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     const errno = program.id === NONE ? file!.contents.keep(p.slot) : 0
     if (errno < 0) return errno
     const path = this.absolute(p, executable)
-    // The Worker of a program with an adapter can't take it from the tables, where the core in Rust keeps the path of the file.
+    // The Worker of a program with an adapter can't take it from the tables, where the core keeps the path of the file.
     const strings = pack(argv, environ, hasAdapter ? path : "")
     // Until the process has the file and these, they belong to the thread that asks, and end with its Worker.
     const job = this.request(p, p.slot, program, START, strings)

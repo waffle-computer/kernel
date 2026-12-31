@@ -10,7 +10,6 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { eventsOf } from "./eventful.ts"
 import { comesDue, EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
@@ -39,7 +38,6 @@ function listens(h: Hand): void {
 
 /** A program of the calling process, or of a child of it. */
 function programOf(h: Hand, isOther = false): EventProgram {
-  eventsOf(h.world)
   const program = new EventProgram(h)
   if (isOther) program.by = childOf(h, h.task)
   return program
@@ -113,7 +111,6 @@ export const eventStops: Readonly<Record<string, Stop>> = {
   "make an eventfd without a descriptor": {
     prepare: (h) => setProcessWord(h.world.kernel, h.task.slot, P.FileLimit, 0),
     call: (h) => programOf(h).eventfd(3),
-    quiet: true,
   },
 
   // Numbers

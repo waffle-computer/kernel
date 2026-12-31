@@ -2,12 +2,13 @@ import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-te
 import { testFaults, testSeeds } from "../seed-tests.ts"
 import { lockLivesInRust, lockSearchesInRust, lockTurnsInRust } from "./suites.ts"
 
-/** As for the core in TypeScript. */
-const [TURNS, LIVES, FAULT_SEEDS] = [1_000, 500, 5_000] as const
+/** So many that a change of the kernel, which gives every seed another run, still leaves some for each rare state. */
+const [TURNS, LIVES] = [1_000, 500] as const
+/** About nine times as many as the rarest of these faults takes on average. */
+const FAULT_SEEDS = 5_000
 const suites = [lockTurnsInRust, lockLivesInRust]
 /**
- * Seeds seldom find the first fault. The middle faults need the same lists as in TypeScript.
- * Seeds also find the last two, but their list lets a Worker leave its lock to the page.
+ * Seeds seldom find any but the last two. Those are here because their list lets a Worker leave its lock to the page.
  */
 const ONLY_IN_ORDERS = {
   "given-back-once": "owner-of-the-lock-dies-in-rust",

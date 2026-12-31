@@ -3,7 +3,6 @@
  * with a step before each store can be stopped there, so this needs `LAB_CORE_MODULES`, and CI runs it where it makes that build.
  */
 import type { BrokenCall, Fault } from "../../../../../lab/combined/broken-call.ts"
-import { isInRust } from "../core/files.ts"
 import { type BootOptions, type Ended, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
@@ -23,10 +22,10 @@ const LOOK_MS = 20
 /** What the program ends with, and the one call that breaks down. In Rust that is in the middle of its change. */
 function brokenOnce(): BrokenCall {
   const fault: Fault = {
-    call: isInRust() ? "path_remove_directory" : "spawn",
+    call: "path_remove_directory",
     isReady: true,
     isLocked: true,
-    hasChanged: isInRust(),
+    hasChanged: true,
     isAwaited: true,
   }
   return { code: 1, signal: 0, faults: [fault], releases: [true] }
@@ -77,7 +76,7 @@ async function breaksBeside(page: KernelPage): Promise<string | undefined> {
   const answer = next && (await inTime(shell))
   if (!answer) return "the shell still waits for the lock"
   const wrong = await page.call<readonly string[]>("pageAudit")
-  const isRight = answer.out === "went on\n" && next.out === (isInRust() ? "caught\n" : "")
+  const isRight = answer.out === "went on\n" && next.out === "caught\n"
   const haveEnded = answer.status === 0 && next.status === 0
   if (isRight && haveEnded && wrong.length === 0) return undefined
   return JSON.stringify({ answer, next, wrong })

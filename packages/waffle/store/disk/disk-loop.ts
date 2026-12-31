@@ -7,8 +7,6 @@ import {
   FileState,
   Head,
   type Layout,
-  LOAD_NAMES,
-  LOAD_ROOM,
   LoadField,
   LoadState,
   LossState,
@@ -28,7 +26,6 @@ import {
   isStopped,
   setFileState,
 } from "./disk-hold.ts"
-import type { PageLoader } from "./disk-loads.ts"
 import { Flag } from "./head-values.ts"
 import { hasUnsaved, isAllKept } from "./unsaved.ts"
 
@@ -55,8 +52,6 @@ const ROOM_MS = 5000
 const CLEARED = "the site's data was cleared"
 /** Work that ends the open file this many times in a row is not the browser's restart but a device that fails. */
 export const LOSSES_MOST = 3
-/** A page must not hang when the disk Worker is gone. */
-const PAGE_LIMIT_MS = 10_000
 
 /** Sleep until `DISK_WAKE` is not `wake` any more, for `limitMs` at most. */
 export type DiskSleep = (wake: number, limitMs: number) => void
@@ -641,13 +636,6 @@ class Calm {
   }
 }
 
-/** What a store in a Worker of its own needs as its `loader`. */
-export const loaderFor = (w: Int32Array, owner: number): PageLoader => ({
-  load: (ino, first, count) => askLoad(w, owner, ino, first, count),
-  names: (directory) => askLoad(w, owner, directory, LOAD_NAMES, 0),
-  room: (pages) => askLoad(w, owner, 0, LOAD_ROOM, pages),
-})
-
 /** Worker `owner`'s side of `serveLoads`: note what is needed and stop this Worker until it is there. */
 export function askLoad(
   w: Int32Array,
@@ -656,30 +644,6 @@ export function askLoad(
   first: number,
   count: number,
   wait = (at: number) => sleep(w, at, LoadState.ASKED),
-): number {
-  return ask(w, owner, ino, first, count, wait)
-}
-/** For the tests' main thread, which engines do not let wait. */
-export function askLoadSpinning(
-  w: Int32Array,
-  owner: number,
-  ino: number,
-  first: number,
-  count: number,
-): number {
-  const limit = performance.now() + PAGE_LIMIT_MS
-  return ask(w, owner, ino, first, count, () => {
-    if (performance.now() > limit)
-      throw new Error(`the disk Worker did not bring page ${first} of row ${ino}`)
-  })
-}
-function ask(
-  w: Int32Array,
-  owner: number,
-  ino: number,
-  first: number,
-  count: number,
-  wait: (state: number) => void,
 ): number {
   const at = Head.LOADS + owner * LoadField.WORDS
   const state = at + LoadField.STATE

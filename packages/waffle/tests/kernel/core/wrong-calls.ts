@@ -1,6 +1,6 @@
 /**
  * Calls with something that can't be right: an address outside the memory, an option or a clock that nobody knows, a descriptor that
- * nobody has open. Rust says so itself, and says the same as TypeScript. But a call that waits has its file already, whatever
+ * nobody has open. A call that waits has its file already, whatever
  * becomes of the descriptor. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/wrong-calls.ts [CASE...]`.
  */
@@ -22,9 +22,8 @@ import { Errno, F } from "../../../kernel/tables/layout.ts"
 import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { AT_CWD, stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
-import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
@@ -48,7 +47,7 @@ const MAKES_FOLDER = Open.CREAT | Open.DIRECTORY
 /** How long the record of `path_filestat_ext` is. */
 const FILE_FACTS = 96
 const LONGEST_PATH = 4095
-const { BADF, FAULT, INVAL, IO, ISDIR, NOENT, NOSPC, SPIPE, SRCH } = Errno
+const { BADF, FAULT, INVAL, IO, ISDIR, NOENT, NOSPC, SPIPE } = Errno
 const { NAMETOOLONG } = StoreErrno
 /** As in `prlimit` for the caller itself, and `RLIMIT_NOFILE`. */
 const [OWN, OPEN_FILES] = [0, 7] as const
@@ -70,15 +69,10 @@ interface Wrong {
   readonly name: string
   readonly args: readonly (number | bigint)[]
   readonly errno: number
-  /** Rust answers as Linux does. TypeScript takes 0 for an address like any other, and a missing file for one without a size. */
-  readonly isOnlyInRust?: boolean
-  /** What TypeScript says where it looks at something else first. */
-  readonly inTypeScript?: number
 }
 /** A small kernel whose programs can make the calls for events too. */
 function eventful(): Hand {
   const h = new Hand(false)
-  eventsOf(h.world)
   return h
 }
 /** The descriptors that the calls get. */
@@ -233,7 +227,6 @@ const inProcesses = ({ epoll, timer, file }: Opened): readonly Wrong[] => [
     name: "epoll_ctl",
     args: [epoll, ADD, timer, 0],
     errno: FAULT,
-    isOnlyInRust: true,
   },
   { module: PROC, name: "epoll_pwait", args: [epoll, ZEROS, 0, 0n, 0, OUT], errno: INVAL },
   { module: PROC, name: "epoll_pwait", args: [epoll, OUTSIDE, 4, 0n, 0, OUT], errno: FAULT },
@@ -253,7 +246,6 @@ const inProcesses = ({ epoll, timer, file }: Opened): readonly Wrong[] => [
     name: "timerfd_settime",
     args: [timer, 0, 0, 0],
     errno: FAULT,
-    isOnlyInRust: true,
   },
   { module: PROC, name: "timerfd_gettime", args: [timer, OUTSIDE], errno: FAULT },
   { module: PROC, name: "timerfd_gettime", args: [NOTHING_OPEN, OUTSIDE], errno: BADF },
@@ -293,49 +285,42 @@ const twoMistakes = (): readonly Wrong[] => [
     name: "inotify_add_watch",
     args: [NOTHING_OPEN, OUTSIDE, 4, CHANGES],
     errno: -FAULT,
-    inTypeScript: -BADF,
   },
   {
     module: WASI,
     name: "fd_tell",
     args: [NOTHING_OPEN, OUTSIDE],
     errno: FAULT,
-    inTypeScript: BADF,
   },
   {
     module: PROC,
     name: "timerfd_settime",
     args: [NOTHING_OPEN, 0, OUTSIDE, 0],
     errno: FAULT,
-    inTypeScript: BADF,
   },
   {
     module: PROC,
     name: "prlimit",
     args: [NOBODY, OPEN_FILES, OUTSIDE, 0],
     errno: FAULT,
-    inTypeScript: SRCH,
   },
   {
     module: PROC,
     name: "prlimit",
     args: [OWN, UNKNOWN, OUTSIDE, 0],
     errno: FAULT,
-    inTypeScript: INVAL,
   },
   {
     module: PROC,
     name: "pipe2",
     args: [OUTSIDE, UNKNOWN_FLAGS],
     errno: INVAL,
-    inTypeScript: FAULT,
   },
   {
     module: FS,
     name: "path_open_mode",
     args: [AT_CWD, 0, OUTSIDE, 4, MAKES_FOLDER, 2n, 0n, 0, 0, OUT],
     errno: INVAL,
-    inTypeScript: FAULT,
   },
   {
     module: FS,
@@ -345,7 +330,7 @@ const twoMistakes = (): readonly Wrong[] => [
   },
 ]
 
-/** How many calls have gone on to TypeScript so far. */
+/** How many calls Rust has left so far. */
 const missed = (tally: Tally | undefined): number =>
   Object.values(tally?.calls ?? {}).reduce((sum, call) => sum + call.missed, 0)
 
@@ -355,13 +340,11 @@ function tryAll(f: Findings, list: (opened: Opened) => readonly Wrong[]): void {
   const { core } = h.world.kernel
   const tally = core instanceof CheckedCore ? core.tally : undefined
   for (const wrong of list(caller.prepare())) {
-    if (wrong.isOnlyInRust && chosen === Core.TYPESCRIPT) continue
-    const { name, args, inTypeScript = wrong.errno } = wrong
-    const errno = chosen === Core.TYPESCRIPT ? inTypeScript : wrong.errno
+    const { name, args, errno } = wrong
     const before = missed(tally)
     const what = `${name}(${args.join(", ")})`
     f.equal(what, caller.make(wrong), errno)
-    f.equal(`${what} in TypeScript`, missed(tally) - before, 0)
+    f.equal(`${what} is left`, missed(tally) - before, 0)
   }
   f.isWhole(h)
 }
@@ -399,11 +382,9 @@ const asks = (count: number): Wrong => ({
   errno: 0,
 })
 /**
- * Linux looks at all addresses of a list before it moves anything. TypeScript moves what comes before the wrong one. Of a list for
- * nobody Linux says that nobody is there, and so does TypeScript.
+ * As in Linux all addresses of a list are looked at before anything moves.
  */
 function wrongPiece(f: Findings): void {
-  if (chosen === Core.TYPESCRIPT) return
   const h = eventful()
   const caller = new Caller(h)
   const { file } = caller.prepare()
@@ -446,13 +427,12 @@ function readsAndWrites(f: Findings): void {
   f.equal("write the end for reading", caller.write(from), BADF)
   f.equal("read a pipe at a place", caller.readAt(from, 0), SPIPE)
   f.equal("write a pipe at a place", caller.writeAt(to, 0), SPIPE)
-  // TypeScript still checks access first. Linux checks whether a pipe has positions first.
-  const wrongEnd = chosen === Core.TYPESCRIPT ? BADF : SPIPE
-  f.equal("pread the write end", caller.readAt(to, 0), wrongEnd)
-  f.equal("pwrite the read end", caller.writeAt(from, 0), wrongEnd)
+  // As in Linux, whether a pipe has positions comes before the access.
+  f.equal("pread the write end", caller.readAt(to, 0), SPIPE)
+  f.equal("pwrite the read end", caller.writeAt(from, 0), SPIPE)
   secondThread(h)
-  f.equal("pread the write end with a sibling", caller.readAt(to, 0), wrongEnd)
-  f.equal("pwrite the read end with a sibling", caller.writeAt(from, 0), wrongEnd)
+  f.equal("pread the write end with a sibling", caller.readAt(to, 0), SPIPE)
+  f.equal("pwrite the read end with a sibling", caller.writeAt(from, 0), SPIPE)
   f.equal("write half a number", caller.write(event), INVAL)
   caller.list([BUFFER, EVENT_BYTES / 2], [BUFFER, EVENT_BYTES / 2])
   f.equal("write a number in two pieces", caller.write(event), INVAL)
@@ -460,7 +440,7 @@ function readsAndWrites(f: Findings): void {
   f.equal("write a lot to /dev/null", caller.write(nothing), 0)
   f.equal("how much that was", caller.moved, LONG)
   f.equal("write a lot to /dev/full", caller.write(full), NOSPC)
-  f.equal("calls in TypeScript", missed(tally) - before, 0)
+  f.equal("calls that Rust left", missed(tally) - before, 0)
   f.isWhole(h)
 }
 /** While a device takes very much, another thread puts a file where it was. The rest must not go there. */
@@ -516,7 +496,6 @@ const atNothing = (): readonly Wrong[] => [
     name: "fd_filestat_set_size",
     args: [NOTHING_OPEN, 4n],
     errno: BADF,
-    isOnlyInRust: true,
   },
   { module: PROC, name: "epoll_pwait", args: [NOTHING_OPEN, ZEROS, 4, 0n, 0, OUT], errno: BADF },
   { module: PROC, name: "timerfd_settime", args: [NOTHING_OPEN, 0, ZEROS, 0], errno: BADF },
@@ -535,7 +514,7 @@ function movesAtNothing(f: Findings): void {
     f.equal(`write ${bytes} bytes`, caller.write(NOTHING_OPEN), BADF)
     f.equal(`write ${bytes} bytes at a place`, caller.writeAt(NOTHING_OPEN, 0), BADF)
   }
-  f.equal("calls in TypeScript", missed(tally), 0)
+  f.equal("calls that Rust left", missed(tally), 0)
   f.isWhole(h)
 }
 /** What another thread puts where the descriptor of a call was that waits. */
@@ -599,18 +578,16 @@ const cases: Cases = {
     const writer = openAs(h, FIFO, Rights.WRITE, FdFlag.NONBLOCK)
     f.isTrue("both ends opened", reader >= 0 && writer >= 0)
     const caller = new Caller(h)
-    // TypeScript checks access before asking whether the file has positions.
-    const wrongEnd = chosen === Core.TYPESCRIPT ? BADF : SPIPE
     for (const length of [0, 1]) {
       caller.list([BUFFER, length])
       f.equal("ordinary read", caller.read(writer), BADF)
       f.equal("ordinary write", caller.write(reader), BADF)
-      f.equal("pread the writer", caller.readAt(writer, 0), wrongEnd)
-      f.equal("pwrite the reader", caller.writeAt(reader, 0), wrongEnd)
+      f.equal("pread the writer", caller.readAt(writer, 0), SPIPE)
+      f.equal("pwrite the reader", caller.writeAt(reader, 0), SPIPE)
     }
     secondThread(h)
-    f.equal("pread the writer with a sibling", caller.readAt(writer, 0), wrongEnd)
-    f.equal("pwrite the reader with a sibling", caller.writeAt(reader, 0), wrongEnd)
+    f.equal("pread the writer with a sibling", caller.readAt(writer, 0), SPIPE)
+    f.equal("pwrite the reader with a sibling", caller.writeAt(reader, 0), SPIPE)
     isInRust(f, h, "fd_pread", "fd_pwrite")
     f.isWhole(h)
   },

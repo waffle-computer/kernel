@@ -5,8 +5,7 @@ import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { alarmOf, type AlarmSetting } from "../../../kernel/tables/alarms.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
 import { Job, P, Signal as KernelSignal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
-import { readAlarm, ringAlarm, setAlarm } from "../core.ts"
-import { comparisonKernel, completed } from "../host-reply.ts"
+import { completed, selectedCore } from "../host-reply.ts"
 import { as, CANCEL, type Cases, joined, childOf, isOwn, mask, thread } from "./case.ts"
 import type { Answer, At, Program } from "./program.ts"
 
@@ -357,10 +356,7 @@ const told = ({ left, every }: AlarmSetting): string => `${left} ${every}`
 /** The alarm of the process as it was, and `next` in its place if there is one. */
 function exchange({ kernel }: Program, slot: number, next?: AlarmSetting): string {
   const old = { left: NaN, every: NaN }
-  const { core } = kernel
-  if (core) completed(core.exchangeAlarm(slot, old, next), "exchange the alarm")
-  else if (next) setAlarm(comparisonKernel(kernel), slot, next, old)
-  else readAlarm(comparisonKernel(kernel), slot, old)
+  completed(selectedCore(kernel).exchangeAlarm(slot, old, next), "exchange the alarm")
   if (Number.isNaN(old.left + old.every)) throw new Error("nobody told the old alarm")
   return told(old)
 }
@@ -397,9 +393,7 @@ const setTimer = (p: Program, left: Time, every: Time = NO_TIME, old?: null | At
   p.call("itimer_set", Timer.REAL, setting(left, every), old)
 /** When the alarm has to ring the next time, as the host of the thread hears it. */
 function ring({ kernel, task }: Program, slot = task.slot): number {
-  const { core } = kernel
-  if (!core) return ringAlarm(comparisonKernel(kernel), slot)
-  completed(core.ringAlarm(slot), "ring the alarm")
+  completed(selectedCore(kernel).ringAlarm(slot), "ring the alarm")
   return alarmOf(kernel, slot)
 }
 const ALARMS: Cases = {

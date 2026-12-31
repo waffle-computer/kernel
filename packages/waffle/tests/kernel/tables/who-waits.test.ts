@@ -1,6 +1,5 @@
 /** The report of a hang says on which lists the sleeping threads are, and what the `open` of each FIFO goes by. */
 import { afterAll, expect, test } from "bun:test"
-import "../../../kernel/core-install.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { Ended, Program } from "../compare/program.ts"
 import { Access, F, P } from "../../../kernel/tables/layout.ts"

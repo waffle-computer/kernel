@@ -3,7 +3,6 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../../kernel/page/api/catalog.ts"
 import { Places } from "../../../kernel/page/api/catalog/places.ts"
 import { ProgramConflictError, type ProgramPackage } from "../../../kernel/page/types/programs.ts"
-import { Core } from "../../kernel/core/builds.ts"
 import {
   endWorlds,
   failureOf,
@@ -20,7 +19,7 @@ import {
 import { DEADLINE_MS, playDeadline } from "../../kernel/page/played.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 
@@ -195,14 +194,9 @@ async function leftAfterRemovals(): Promise<unknown[]> {
 test("a file that somebody puts in a program's place before its removal looks at it stays", async () => {
   expect((await leftAfterRemovals())[0]).toBe("mine")
 })
-// Only the TypeScript store removes a replacement between the look and the unlink.
-const testRemoval = core === Core.TYPESCRIPT ? test.failing : test
-testRemoval(
-  "a file that somebody puts in a program's place just as it is removed stays",
-  async () => {
-    const left = await leftAfterRemovals()
-    // Without a file that was moved this would say nothing.
-    expect(left.length).toBeGreaterThan(0)
-    expect(left).toEqual(left.map(() => "mine"))
-  },
-)
+test("a file that somebody puts in a program's place just as it is removed stays", async () => {
+  const left = await leftAfterRemovals()
+  // Without a file that was moved this would say nothing.
+  expect(left.length).toBeGreaterThan(0)
+  expect(left).toEqual(left.map(() => "mine"))
+})

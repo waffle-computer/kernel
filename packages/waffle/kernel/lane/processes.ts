@@ -1,8 +1,8 @@
 /** The processes whose programs have a port to the page. The page holds on to the process itself and not to its number, as a pidfd does on Linux. */
-import { G, NONE, P, ProcState, Signal } from "../tables/layout.ts"
+import { NONE, P, ProcState, Signal } from "../tables/layout.ts"
 import { LockTaken } from "../tables/lock.ts"
-import type { PageOwner } from "../core/page-in-rust.ts"
-import { Kernel, unlessTold } from "../core.ts"
+import type { TableOwner } from "../core/host/table-owner.ts"
+import { unlessTold } from "../core.ts"
 
 /** One process, whatever it goes on as with `exec`. A later one with the same number is another one. */
 export interface Process {
@@ -20,7 +20,7 @@ export interface Process {
 export class Processes {
   private readonly known = new Map<number, Process>()
   constructor(
-    private readonly kernel: PageOwner,
+    private readonly kernel: TableOwner,
     /** The whole system has ended. */
     private readonly ended: AbortSignal,
   ) {}
@@ -56,30 +56,15 @@ export class Processes {
     const { ended } = this
     const isPointless = (): boolean => ended.aborted || !this.isAlive(process)
     const { kernel } = this
-    if (kernel.pageCore || kernel.core) {
-      const stop = (): void => {
-        if (isPointless()) return
-        const rust = kernel.core
-        // The page hides its instance until the current change has finished.
-        if (!rust && kernel.mutex.held()) throw new LockTaken("a page update is in progress")
-        if (!rust) throw new Error("no instance to end a lane process")
-        rust.signalProcess(process.pid, Signal.KILL, process.slot, true)
-      }
-      kernel.whenFree(stop, undefined, isPointless).catch(unlessTold)
-      return
+    const stop = (): void => {
+      if (isPointless()) return
+      const { core } = kernel
+      // The page hides its instance until the current change has finished.
+      if (!core && kernel.mutex.held()) throw new LockTaken("a page update is in progress")
+      if (!core) throw new Error("no instance to end a lane process")
+      // The page stands outside of the system, so this ends its first process too, as Linux ends a container.
+      core.signalProcess(process.pid, Signal.KILL, process.slot, true)
     }
-    if (!(kernel instanceof Kernel)) throw new Error("no core to end a lane process")
-    const end = (): void => {
-      if (!isPointless()) this.end(kernel, process)
-    }
-    void kernel.whenTaken(end, undefined, isPointless)
-  }
-  /**
-   * No signal ends process number 1 of a system. But the page stands outside of it, and there Linux ends a container with its first
-   * process.
-   */
-  private end(kernel: Kernel, { pid, slot }: Process): void {
-    if (kernel.words[G.First] === slot + 1) kernel.forceStop()
-    else kernel.kill(pid, Signal.KILL)
+    kernel.whenFree(stop, undefined, isPointless).catch(unlessTold)
   }
 }

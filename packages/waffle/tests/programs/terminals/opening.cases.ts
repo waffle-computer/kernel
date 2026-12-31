@@ -1,9 +1,6 @@
 /** The names, numbers and modes of terminals. The programs beside this say what they do, and what they print is what Linux prints. */
 import { type Case, lines } from "../case.ts"
 
-const MODES = "chmod and fchmod don't work on terminals, and their mode decides nothing"
-const NAMES = "the name of a terminal stays while a program has it open, though its master has gone"
-
 const cases: readonly Case[] = [
   {
     name: "/dev/tty without a terminal",
@@ -19,7 +16,6 @@ const cases: readonly Case[] = [
     name: "/dev/tty has a number of its own, also for its descriptor",
     script: "opening dev-tty-number; echo status $?",
     out: lines("path and descriptor agree: 1, 5:0", "status 0"),
-    fails: { typescript: "a descriptor of /dev/tty says the numbers of the terminal behind it" },
   },
   {
     name: "a new terminal is locked until its maker unlocks it",
@@ -47,7 +43,6 @@ const cases: readonly Case[] = [
     name: "ttyname gives the name of a terminal",
     script: "opening ttyname; echo status $?",
     out: lines("its name", "status 0"),
-    fails: { typescript: "ttyname finds no terminal" },
   },
   {
     name: "TIOCGPTPEER opens the other end as it is asked",
@@ -86,7 +81,6 @@ const cases: readonly Case[] = [
       "without its master: listed 0, stat ENOENT",
       "status 0",
     ),
-    fails: { typescript: NAMES },
   },
   {
     name: "the number of a terminal is free again when both ends have gone",
@@ -137,7 +131,6 @@ const cases: readonly Case[] = [
       "with the bits of a file ok: 0622 by its path, 0622 by its descriptor",
       "status 0",
     ),
-    fails: { typescript: MODES },
   },
   {
     name: "the mode of a terminal decides who can open it",
@@ -148,7 +141,6 @@ const cases: readonly Case[] = [
       "0200: open to read EACCES, to write ok",
       "status 0",
     ),
-    fails: { typescript: MODES },
   },
   {
     name: "the mode of /dev/tty can't be changed by a user",

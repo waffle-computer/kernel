@@ -312,10 +312,6 @@ export class Model {
         hash,
       })
   }
-  /** An update was ended after it had said what the new contents are, and taken away what is behind `length`. The next start does it again. */
-  halfInstalled(path: string, length: number, hash: string): void {
-    this.change(path, { bytes: this.bytesOf(path).slice(0, length), hash })
-  }
   /** Some contents are written, which nobody can see. */
   broughtSome(): void {}
   /** All of them. They are what they were, so the file has not changed. */

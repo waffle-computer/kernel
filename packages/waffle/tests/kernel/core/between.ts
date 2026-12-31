@@ -20,12 +20,12 @@ import { broken, newProgramMemory, newWorker, newWorkerWith, OTHER, WORKER } fro
 import { makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { coldWrites } from "./cold-writes.ts"
-import { telling } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { fileLookups } from "./file-lookups.ts"
 import { ColdFile } from "./cold-file.ts"
 import { Image, programOf } from "./image.ts"
 import { hasDeleted } from "./last-close.ts"
+import { movedDatagrams } from "./moved-datagrams.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import {
   besideBlocks,
@@ -752,7 +752,7 @@ function preadWhileRestricted(pathOnly: boolean, wanted: number, bad: string[]):
 function addWhileReplaced(bad: string[]): string {
   const name = "write two numbers while another thread puts a file there"
   const NUMBER_BYTES = 8
-  const h = telling(new Hand(false))
+  const h = new Hand(false)
   const first = new EventProgram(h)
   if (first.eventfd(0, Flag.NONBLOCK) !== OWN || first.dup(OWN, NEXT) !== NEXT)
     throw new Error("there is no counter")
@@ -762,7 +762,7 @@ function addWhileReplaced(bad: string[]): string {
     putAt(other, helper, file, OWN)
   }
   return atEachStep(name, h, OWN, act, (step, position) => {
-    const program = new EventProgram(telling(h))
+    const program = new EventProgram(h)
     program.view.setBigUint64(BUFFER, 1n, true)
     program.view.setBigUint64(BUFFER + NUMBER_BYTES, 2n, true)
     program.list([BUFFER, NUMBER_BYTES], [BUFFER + NUMBER_BYTES, NUMBER_BYTES])
@@ -875,7 +875,7 @@ function cutWhileReplaced(
       bad.push(`${what}, at step ${step}: it goes on to TypeScript`)
   })
 }
-/** Either file can answer. Neither needs the TypeScript core. */
+/** Either file can answer. */
 function switchKind(use: string, bad: string[]): string {
   const h = new Hand(false)
   const { open, call, name } = changes[use]!
@@ -990,6 +990,7 @@ export function between(): PartResult {
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
   said.push(...fileLookups(atEachStep, bad))
   said.push(...coldWrites(atEachStep, bad))
+  said.push(...movedDatagrams(atEachStep, bad))
   said.push(coldWhileReused("read", bad), coldWhileReused("pread", bad))
   said.push(readWhileAppended(bad), readWhileWritten(bad))
   said.push(talkWhileReplaced("send", bad), talkWhileReplaced("recv", bad))

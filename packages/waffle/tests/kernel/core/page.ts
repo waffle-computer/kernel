@@ -71,7 +71,7 @@ import {
 } from "../../../kernel/worker/task/questions.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { pageFiles } from "../../../kernel/page/page-files.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { LockErrno, LockKind, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
 import {
   Errno as StoreErrno,
@@ -98,7 +98,6 @@ import {
   worldOn,
 } from "../world.ts"
 import { works } from "./event-stops.ts"
-import "./eventful.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { TimedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
@@ -318,7 +317,7 @@ class Rival {
   private readonly locks: LocksInRust
   constructor(h: Hand) {
     const { kernel } = h.other
-    this.slot = createHost(kernel, OTHER)
+    this.slot = createHost(kernel)
     const task = makeTask(this.slot, kernel.proc(this.slot, P.Pid), this.slot)
     const fd = h.other.by.open(task, AT_CWD, LOCKED, true, 0, Access.Read | Access.Write, 0, 0)
     if (fd !== 0) throw new Error(`the rival can't open the file: ${fd}`)
@@ -490,12 +489,10 @@ const stops: Readonly<Record<string, Stop>> = {
   stat: {
     prepare: makeSlot,
     call: onPage((page) => page.files.stat("/homel/file", true, newStat())),
-    quiet: true,
   },
   "learn all about a path": {
     prepare: makeSlot,
     call: onPage((page) => page.files.look("/homel/file")),
-    quiet: true,
   },
   open: { prepare: makeSlot, call: onPage((page) => page.open("/etc/passwd")) },
   "make a file": {
@@ -1012,18 +1009,12 @@ const LINK = "/open/link"
 const STRANGER = 3
 /** How the page opens a file to empty it. */
 const EMPTIES = OpenFlag.WRITE | OpenFlag.TRUNC
-/** In the place of what the page does in TypeScript. */
-const onlyInRust = (): never => {
-  throw new Error("this page has the core in Rust")
-}
 
 /** The page is about to empty a file, as root. A program puts a link to a file of the system in the place of that one. */
 class Swapped {
   readonly h = new Hand(false)
   readonly page = pageOf(this.h.world, PAGE_ITSELF)
-  readonly steps = new Steps(
-    pageFiles(this.h.world.kernel.memory, this.h.world.at, new LastCalls(0), this.page.files),
-  )
+  readonly steps = new Steps(new PageFiles(this.page.files, new LastCalls(0)))
   swaps = 0
   private readonly ofSystem = this.h.world.root.read(OF_SYSTEM)
   private readonly links: number
@@ -1179,9 +1170,7 @@ const cases: Readonly<Record<string, Case>> = {
       core.beforeTime = undefined
       all.swap()
     }
-    const errno = await all.steps.changeFile(NAME, onlyInRust, (rust, acts) =>
-      rust.open(NAME, EMPTIES, 0, { acts }),
-    )
+    const errno = await all.steps.changeFile((rust, acts) => rust.open(NAME, EMPTIES, 0, { acts }))
     f.equal("the page's open", errno, -Errno.ACCES)
     all.isUnharmed()
   },
@@ -1198,7 +1187,7 @@ const cases: Readonly<Record<string, Case>> = {
       if (all.swaps === 0) all.swap()
       return facts.user
     }
-    const errno = await all.steps.lookAndChange(look, onlyInRust, (rust) => {
+    const errno = await all.steps.lookAndChange(look, (rust) => {
       const reply = rust.open(NAME, EMPTIES, 0, { acts: ActsAs.File, expected: seen.at(-1) })
       replies.push(reply)
       return reply
@@ -1212,9 +1201,7 @@ const cases: Readonly<Record<string, Case>> = {
   async "a file that nobody swaps is empty after that"(f) {
     const all = new Swapped(f)
     const { page, steps } = all
-    const handle = await steps.changeFile(NAME, onlyInRust, (rust, acts) =>
-      rust.open(NAME, EMPTIES, 0, { acts }),
-    )
+    const handle = await steps.changeFile((rust, acts) => rust.open(NAME, EMPTIES, 0, { acts }))
     works(handle)
     f.equal("the end", page.files.close(handle), 0)
     f.equal("its size", all.sizeSeen, 0)
@@ -1305,7 +1292,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const { modules } = kernel.core as RustCore
     let [last, now] = [-1, 0]
-    for (let slot = 0; slot >= 0; slot = tryCreateHost(kernel, PAGE_OWNER)) last = slot
+    for (let slot = 0; slot >= 0; slot = tryCreateHost(kernel)) last = slot
     const makeCore = (): RustCore => kernel.core as RustCore
     const files = new FilesInRust(new PageCore(kernel, modules, fail, makeCore, () => now))
     const stat = newStat()
@@ -2170,8 +2157,7 @@ const cases: Readonly<Record<string, Case>> = {
   async "a step of the page hears what the disk can't bring, whichever of its calls has asked"(f) {
     const cold = new ColdPage()
     const { files: rust, core } = cold.page
-    const { kernel, at } = cold.h.world
-    const files = pageFiles(kernel.memory, at, new LastCalls(0), rust)
+    const files = new PageFiles(rust, new LastCalls(0))
     // Nobody has anything in these directories in use, so their names can leave.
     const [FIRST, DIRECTORY] = ["/home/u/pub/deep", "/home/u/pub/more"]
     const SECOND = `${DIRECTORY}/file`

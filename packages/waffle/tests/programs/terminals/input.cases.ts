@@ -100,9 +100,6 @@ const cases: readonly Case[] = [
       'the next read: "cdef"',
       "status 0",
     ),
-    fails: {
-      typescript: "a raw read that a signal ends says EINTR and leaves its bytes to the next one",
-    },
   },
   {
     name: "two processes that wait get one line each",
@@ -167,7 +164,6 @@ const cases: readonly Case[] = [
       "hung up: in out hup err, again 0",
       "status 0",
     ),
-    fails: { typescript: "it tells the same room again and again" },
   },
   {
     name: "a poll of three terminals sleeps until one has input",

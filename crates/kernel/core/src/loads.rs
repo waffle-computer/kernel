@@ -1,5 +1,5 @@
-//! Pages that are only on disk. A call asks for them as TypeScript does it, in the row that each thread has for that. The disk
-//! Worker answers and wakes whoever waits. Then the call is made again, and looks at the file anew.
+//! Pages that are only on disk. A call asks for them in the row that each thread has for that. The disk Worker answers and wakes
+//! whoever waits. Then the call is made again, and looks at the file anew.
 use crate::calls::{Caller, changed};
 use crate::held::{Step, hold, opened};
 use crate::needs::{Need, wake_disk, why};

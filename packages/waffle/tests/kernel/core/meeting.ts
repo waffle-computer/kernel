@@ -695,4 +695,4 @@ const cases: Readonly<Record<string, Case>> = Object.fromEntries(
 )
 stopClock()
 await chooseCore(chosen, coreFile)
-await runCases(cases, (name) => chosen === Core.TYPESCRIPT && meetings[name]!.fifo === true)
+await runCases(cases, () => false)

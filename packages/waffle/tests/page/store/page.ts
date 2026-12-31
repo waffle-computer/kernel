@@ -9,7 +9,6 @@ import type { OwnerLossReason } from "../../../vfs/runtime-error.ts"
 import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import type { Files } from "../../kernel/core.ts"
 import { FileState, Head } from "../../../kernel/tables/store.ts"
 import { type HeldSign, holdSign } from "./late-sign.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
@@ -117,7 +116,7 @@ let runtime: Runtime | undefined
 /** Why its volume is gone, once the page has heard that. */
 let lossReason: OwnerLossReason | undefined
 /** The words of the runtime's store. */
-let words: Files["w"] | undefined
+let words: Int32Array | undefined
 function usedBlocks(): number {
   const [all, free, unsaved] = [Head.DISK_BLOCKS, Head.DISK_FREE, Head.DIRTY_PAGE_COUNT].map(
     (count) => Atomics.load(words!, count),

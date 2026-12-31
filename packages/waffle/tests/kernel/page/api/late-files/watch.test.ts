@@ -247,8 +247,8 @@ test("many changes at once come in few batches, whole and in their order", async
 })
 
 /** How often the page looks for changes in a moment in which nothing happens. */
-async function looksAtRest({ watches, core }: FileRuntime): Promise<number> {
-  const look = core ? spyOn(core.watches, "take") : spyOn(watches!, "takeFor")
+async function looksAtRest({ core }: FileRuntime): Promise<number> {
+  const look = spyOn(core!.watches, "take")
   try {
     await Bun.sleep(MOMENT_MS)
     return look.mock.calls.length

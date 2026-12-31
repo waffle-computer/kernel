@@ -13,7 +13,6 @@ import { Errno } from "../../../kernel/tables/layout.ts"
 import { stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, isInRust, runCases } from "./findings.ts"
@@ -21,7 +20,6 @@ import { BUFFER, OUT } from "./program.ts"
 import { inet, putAddress, RESULT, type SocketName, unix } from "./socket-steps.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
-import "./sockets.ts"
 import "./with-terminals.ts"
 
 /** No program here has that much memory. */
@@ -51,7 +49,6 @@ const errnoOf = (answer: number | undefined): string => Errno[0 - (answer ?? 0)]
 class Asking extends WatchProgram {
   constructor(readonly f: Findings) {
     super(new Hand(false))
-    eventsOf(this.h.world)
     this.h.addProc()
   }
   /** Descriptors come back as they are, and everything else is an error of the test. */

@@ -26,13 +26,3 @@ export class Unfinished {
   hasAskedPage = false
   constructor(readonly waiter: number) {}
 }
-
-/** What calls that are under way have asked the disk Worker and the page for so far. A call that has to wait is made again from its start. */
-
-/** Who waits, when it is no process. */
-export const Waiter = {
-  /** Nobody can wait here. Whoever needs the disk then has forgotten to say for whom. */
-  NOBODY: -1,
-  /** Work of the Worker or the page itself, in `Files.patient`. */
-  OWN: -2,
-} as const

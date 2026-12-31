@@ -10,18 +10,19 @@ import type { Facts } from "../../../kernel/core/facts-in-rust.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
 import { type LaterOrder, Making } from "../../../kernel/core/making.ts"
-import { type Beside, PageCore } from "../../../kernel/core/page.ts"
-import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
+import type { Beside, PageCore } from "../../../kernel/core/page.ts"
 import { answerOf } from "../../../kernel/core/reply.ts"
 import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kernel/core/tables.ts"
-import { DISK_OWNER, PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
+import { PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
 import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Head, InodeField, LoadField, PAGE } from "../../../kernel/tables/store.ts"
-import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
+import { PageInRust } from "../../../kernel/core/page-in-rust.ts"
+import { diskStart } from "../../../kernel/core/disk/parts.ts"
+import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { Kernel } from "../../kernel/core.ts"
 import { transparent } from "../../kernel/core/sim.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import {
@@ -72,13 +73,13 @@ interface Saves {
 type Truncate = (caller: number, fd: number, size: bigint, how: number) => bigint
 
 /** What the module gets with its start, for the Worker of this kernel. */
-const startOf = (modules: CoreModules, { at, worker }: Kernel, planted: number) => ({
+const startOf = (modules: CoreModules, { at, worker }: TableOwner, planted: number) => ({
   at: { ...addressesOf(modules, at, worker), planted },
 })
 /** The disk Worker's instance. Whenever it has given the lock back, others can have a turn. */
 class PausingCore extends RustCore {
   declare readonly kernel: WebAssembly.Exports
-  constructor(modules: CoreModules, kernel: Kernel, planted: number, onUnlocked: () => void) {
+  constructor(modules: CoreModules, kernel: TableOwner, planted: number, onUnlocked: () => void) {
     super(modules, kernel, startOf(modules, kernel, planted))
     const pausing =
       (call: Call): Call =>
@@ -110,7 +111,7 @@ class SecondStep {
   private readonly changed = new Set<number>()
   constructor(
     memory: WebAssembly.Memory,
-    private readonly kernel: Kernel,
+    private readonly kernel: TableOwner,
   ) {
     this.words = new Int32Array(memory.buffer)
     this.rows = kernel.at.base + kernel.at.inode + InodeField.SEQ
@@ -157,7 +158,7 @@ class SteppedCore extends RustCore {
   readonly slot: number
   constructor(
     modules: CoreModules,
-    kernel: Kernel,
+    kernel: TableOwner,
     { planted, paused }: Omit<BuiltCore, "modules">,
   ) {
     const secondStep = paused && new SecondStep(modules.tables, kernel)
@@ -191,12 +192,24 @@ class SteppedCore extends RustCore {
   }
 }
 /** For what Rust leaves, and `FilesInRust` then does in another way, so that its answer would not show it. */
-class PageAlone extends PageCore {
+class PageAlone extends PageInRust {
+  readonly watch: CallWatch
+  readonly stepped: SteppedCore
   constructor(
-    private readonly watch: CallWatch,
-    ...of: ConstructorParameters<typeof PageCore>
+    owner: TableOwner,
+    modules: CoreModules,
+    built: Omit<BuiltCore, "modules">,
+    check: Check,
   ) {
-    super(...of)
+    onlyWaits(owner)
+    const core = new SteppedCore(modules, owner, built)
+    const fail = (error: unknown): never => {
+      throw error
+    }
+    super(owner, modules, fail, () => core)
+    this.stepped = core
+    const question = Head.LOADS + (FIRST_PROCESS_LOAD + core.slot) * LoadField.WORDS
+    this.watch = new CallWatch(owner, question, check)
   }
   /** Without an answer it becomes a short one. */
   override writeLong(...of: Parameters<PageCore["writeLong"]>): number | undefined {
@@ -221,7 +234,6 @@ interface Bringing {
 }
 
 class CallsInRust implements Calls {
-  readonly renewsEmpty = true
   /** A call waits for a page or a name. The question is in the tables. */
   isWaiting = false
   /** That call is being made again. What the disk has answered is for it alone. */
@@ -230,9 +242,9 @@ class CallsInRust implements Calls {
   private isForRoom = false
   /** The contents that a call brings which waits. */
   private bringing: Bringing | undefined
-  private readonly kernel: Kernel
+  private readonly kernel: TableOwner
   private readonly core: SteppedCore
-  private readonly page: PageCore
+  private readonly page: PageAlone
   readonly pageFiles: PageFiles
   private readonly files: FilesInRust
   private readonly lists: ListsInRust
@@ -251,21 +263,16 @@ class CallsInRust implements Calls {
     owner: number,
   ) {
     const { memory, at } = tables
-    const kernel = new Kernel(memory, at, owner)
-    onlyWaits(kernel)
+    const kernel = new TableOwner(memory, at, owner)
     // Nobody can have the lock while a call is made, or it would never be free.
     kernel.mutex.mayPark = false
     this.kernel = kernel
-    this.core = new SteppedCore(modules, kernel, built)
+    this.page = new PageAlone(kernel, modules, built, check)
+    kernel.pageCore = this.page
+    this.pageFiles = new PageFiles(this.page.files, new LastCalls(Infinity))
+    this.core = this.page.stepped
     this.slot = this.core.slot
-    const fail = (error: unknown): never => {
-      throw error
-    }
-    const question = Head.LOADS + (FIRST_PROCESS_LOAD + this.slot) * LoadField.WORDS
-    this.watch = new CallWatch(tables, question, check)
-    this.page = new PageAlone(this.watch, kernel, modules, fail, () => this.core)
-    const owned = new PageFilesInRust(this.page, this.slot)
-    this.pageFiles = pageFiles(memory, at, new LastCalls(Infinity), owned)
+    this.watch = this.page.watch
     this.files = new FilesInRust(this.page, this.slot)
     this.lists = new ListsInRust(this.page)
     this.rows = new FileRows(tables)
@@ -304,7 +311,7 @@ class CallsInRust implements Calls {
     this.isWaiting = !this.disk.serve()
     return !this.isWaiting
   }
-  /** The call has asked for a save. When nobody can make one now, it waits or fails, as in the other core. */
+  /** The call has asked for a save. When nobody can make one now, it waits or fails. */
   private makeRoom(waitsForRoom: boolean): boolean {
     if (this.disk.save() !== undefined) return true
     if (waitsForRoom && !this.isWaiting) {
@@ -357,9 +364,7 @@ class CallsInRust implements Calls {
 
   // ---- Files whose contents are elsewhere ----
 
-  // Rust makes, fills, empties and replaces them. A page makes its programs and time zones with such lists too. Only the row of a
-  // pending file in one of its folders is still from `Files.pend` in TypeScript, because the folder makes that in the same hold of
-  // the lock in which it has looked at the directory. Nothing here does.
+  // A page makes its programs and time zones with such lists too.
   install(path: string, source: Int32Array, size: number): number {
     return this.later("install", { path, source, size, mode: LateMode.PROGRAM, isOfImage: true })
   }
@@ -498,10 +503,11 @@ export function rustTables({ modules, ...built }: BuiltCore, check: Check, at: K
   return {
     ...tables,
     diskParts: (onUnlocked) => {
-      const kernel = new Kernel(tables.memory, at, DISK_OWNER)
-      onlyWaits(kernel)
-      const disk = new DiskCore(new PausingCore(all, kernel, built.planted, onUnlocked))
-      return { make: inRust(disk), answered: () => disk.answered() }
+      return diskStart({ ...tables, core: all }, (_, kernel) => () => {
+        onlyWaits(kernel)
+        const disk = new DiskCore(new PausingCore(all, kernel, built.planted, onUnlocked))
+        return { make: inRust(disk), answered: () => disk.answered() }
+      }).begin()
     },
     callsWith: (disk: Answering, owner: number = PAGE_OWNER) =>
       new CallsInRust(tables, all, built, disk, check, owner),

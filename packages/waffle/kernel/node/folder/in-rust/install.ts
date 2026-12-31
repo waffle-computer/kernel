@@ -71,19 +71,14 @@ function addToHost(core: RustCore, folder: Folder): void {
   core.open = (slot, path, how, by) => {
     const { access, fdFlags, flags, follow, mode } = how
     const order = { oflags: flags, access, fdflags: fdFlags, mode }
-    const ask = (next: string): number | undefined => open(slot, next, how, by)
+    const ask = (next: string): number => open(slot, next, how, by)
     return openOften(order, () =>
-      paths.through<number | undefined>(slot, path, ask, opening.file(order, follow)),
+      paths.through<number>(slot, path, ask, opening.file(order, follow)),
     )
   }
   const chdir = core.chdir.bind(core)
   core.chdir = (slot, path, by) =>
-    paths.through<number | undefined>(
-      slot,
-      path,
-      (next) => chdir(slot, next, by),
-      opening.directory,
-    )
+    paths.through<number>(slot, path, (next) => chdir(slot, next, by), opening.directory)
   const fchdir = core.fchdir.bind(core)
   core.fchdir = (slot, fd) => {
     for (;;) {

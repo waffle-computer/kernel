@@ -37,18 +37,18 @@ export interface May {
 /** The part of `Notices` that this needs. */
 export type Watching = Pick<Notices, "watch">
 /** What the holder works on. */
-export interface Tables<Owner extends PageOwner = PageOwner> {
-  readonly kernel: Owner
+export interface Tables {
+  readonly kernel: PageOwner
   readonly files: PageFiles
 }
 
-export abstract class Holder<Owner extends PageOwner = PageOwner> {
+export abstract class Holder {
   private waiting: (() => void)[] = []
   private readonly wakeAt: number
   private readonly leave: () => void
 
   protected constructor(
-    protected readonly tables: Tables<Owner>,
+    protected readonly tables: Tables,
     readonly slot: number,
     notices: Watching,
   ) {

@@ -255,24 +255,11 @@ class Disk {
     private readonly h: Hand,
   ) {
     const { kernel, at, store: w } = h.world
-    const { side, kernel: owner } = diskWorker(
-      kernel.memory,
-      at,
-      (table) => new Ending(diskCore(table)),
-    )
-    const { mutex: lock } = owner
-    const locked = <T>(work: () => T): T => {
-      lock.take()
-      try {
-        return work()
-      } finally {
-        lock.drop()
-      }
-    }
+    const { side } = diskWorker(kernel.memory, at, (table) => new Ending(diskCore(table)))
     // The test copies the pages itself, so nobody asks for the tree or the file.
     const [index, file] = [new Index(Tree.inMemory()), new MemoryFile()]
     const isTreeCurrent = (): boolean => false
-    this.changes = side.make({ w, at, lock, locked, index, file, places: 0, isTreeCurrent }).changes
+    this.changes = side.make({ w, at, index, file, places: 0, isTreeCurrent }).changes
   }
   private bytesOf(page: number): Uint8Array {
     const { store: w, at } = this.h.world

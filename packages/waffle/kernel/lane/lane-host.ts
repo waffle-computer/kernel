@@ -21,7 +21,7 @@ import {
 import type { Binding } from "../worker/task/binding.ts"
 import type { LanesInRust } from "../core.ts"
 import { Doing, exited, NONE, P, signaled } from "../tables/layout.ts"
-import { isBeginning } from "../tables/apps.ts"
+import { isBeginning, parentPid } from "../tables/apps.ts"
 import { notStarted } from "../abi/child-status.ts"
 import { sleep } from "../tables/sleep.ts"
 import { ofShared } from "../../store/clock.ts"
@@ -29,7 +29,7 @@ import type { OutsideMemory } from "../worker/first-memory.ts"
 import { unpack, unpackState } from "../worker/hand-over.ts"
 import { Host } from "../worker/host.ts"
 import type { HostOptions } from "../worker/options.ts"
-import { makePlace, type Program } from "../worker/program.ts"
+import { answeredHere, type Program } from "../worker/program.ts"
 import type { ProgramFile } from "../worker/program-file.ts"
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { SystemImage } from "../late/system-image.ts"
@@ -104,10 +104,10 @@ export interface LaneOptions extends HostOptions {
   readonly awaitsFirst: boolean
   /** How long to look for the next call before going to sleep, in tries. */
   readonly spins?: number
-  /** Makes the calls that are in Rust, in a Worker that has a core for them. */
-  readonly LaneCore?: typeof LanesInRust | undefined
+  /** Makes the calls of these programs that are the core's. */
+  readonly LaneCore: typeof LanesInRust
   /** What it makes them with. The page sends that. */
-  readonly module?: WebAssembly.Module | undefined
+  readonly module: WebAssembly.Module
 }
 type Answer = number | Promise<number>
 type LaneImport = (...args: readonly (number | bigint)[]) => Answer
@@ -238,7 +238,7 @@ export class LaneHost extends Host {
    */
   private late: Promise<number> | undefined
   /** Makes the calls that are in Rust. */
-  private readonly rust: LanesInRust | undefined
+  private readonly rust: LanesInRust
 
   constructor(
     binding: Binding,
@@ -257,16 +257,10 @@ export class LaneHost extends Host {
       this.late = answer
       return WAITS
     }
-    const { core } = this
-    if (core) {
-      const { LaneCore, module } = own
-      // TypeScript would make all these calls then, and nobody would notice.
-      if (!LaneCore || !module) throw new Error("what makes these calls in Rust is not here")
-      this.rust = new LaneCore(core, module, this.calls, waits, {
-        note,
-        take: () => this.takeLate(),
-      })
-    }
+    this.rust = new own.LaneCore(this.core, own.module, this.calls, waits, {
+      note,
+      take: () => this.takeLate(),
+    })
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -854,12 +848,10 @@ export class LaneHost extends Host {
   }
   private assign(runner: Runner, { p, program, path }: Ready, adapter: NumberedAdapter): void {
     const wanted = program.wanted.concat(ALWAYS)
-    const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.placement)
+    const { seat, guest, imports } = answeredHere(wanted, this.calls, this.placement)
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
-    this.rust?.join(imports, seat, runner.lane.window)
-    p.isWatched = guest.isShared
-    p.hears = true
+    this.rust.join(imports, seat, runner.lane.window)
     seat.dispatch = async () => {
       const flags = await this.dispatch(runner, p)
       if (flags === (Handled.NOBODY as number)) seat.dispatch = undefined
@@ -891,7 +883,7 @@ export class LaneHost extends Host {
     runner.start(start)
   }
   private askForPort({ number: runner, adapter }: Runner, p: Task): void {
-    this.own.onStarting({ runner, adapter, pid: p.pid, parentPid: this.calls.ppid(p) })
+    this.own.onStarting({ runner, adapter, pid: p.pid, parentPid: parentPid(this.kernel, p.home) })
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     this.load(program, bytes())

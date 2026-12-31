@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs"
 import { Core } from "./builds.ts"
 import { HISTORY_FILE, type Proposal, RECORDED } from "./proc-history.ts"
 import { runNames } from "./proc-names.ts"
+import { buildPackage, PackageScript } from "../runner/package-files.ts"
 
 const WRITE = "--write"
 const SHOW = "--show"
@@ -33,6 +34,7 @@ const proposal: Proposal = {
   },
 }
 process.env.LAB_CORE ??= Core.CHECKED
+await buildPackage(PackageScript.KERNEL)
 await runNames(proposal)
 if (proposal.rows.length !== RECORDED) throw new Error("incomplete proc history")
 console.log(`${changes} changed steps in ${RECORDED} seeds`)

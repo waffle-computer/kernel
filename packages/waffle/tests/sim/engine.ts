@@ -27,8 +27,6 @@ export {
   type Suite,
   type SuiteMutant,
 } from "../../../../tools/waffle-sim/suite.ts"
-export { caseOf } from "../../../../tools/waffle-sim/threads/cases.ts"
-export { loadCode, outsiderOf } from "../../../../tools/waffle-sim/threads/code.ts"
 export { Policy } from "../../../../tools/waffle-sim/threads/control.ts"
 export type { Dice } from "../../../../tools/waffle-sim/threads/dice.ts"
 export type {
@@ -39,15 +37,17 @@ export type {
   Switch,
 } from "../../../../tools/waffle-sim/threads/lab.ts"
 export { Op } from "../../../../tools/waffle-sim/threads/realm.ts"
-export {
-  buildSuite,
-  judge,
-  ThreadProperty,
-  ThreadRunner,
-} from "../../../../tools/waffle-sim/threads/runner.ts"
-export type { ThreadSuite } from "../../../../tools/waffle-sim/threads/suite.ts"
+export { judge, ThreadProperty, ThreadRunner } from "../../../../tools/waffle-sim/threads/runner.ts"
+import type { ThreadSuite } from "../../../../tools/waffle-sim/threads/suite.ts"
+export type { ThreadSuite }
+/** What a suite checks, and how it is run. Whoever builds the core adds that, with the faults that are planted in it. */
+export type Recipe<Plan> = Omit<ThreadSuite<Plan>, "mutants" | "wasm">
 export { aloneOf } from "../../../../tools/waffle-sim/threads/wasm.ts"
 export { JobKind } from "../../../../tools/waffle-sim/shard.ts"
 export { Verdict } from "../../../../tools/waffle-sim/trace.ts"
-export { endOnSignals, runInWorker } from "../../../../tools/waffle-sim/worker-process.ts"
+export {
+  endOnSignals,
+  MANY_MEMORIES,
+  runInWorker,
+} from "../../../../tools/waffle-sim/worker-process.ts"
 export type { World } from "../../../../tools/waffle-sim/world.ts"

@@ -3,12 +3,11 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { Places } from "../../../../../kernel/page/api/catalog/places.ts"
 import { ProgramConflictError } from "../../../../../kernel/page/types/programs.ts"
-import { Core } from "../../../core/builds.ts"
 import type { Beside } from "../../beside.ts"
 import { endWorlds, failureOf, World } from "./world.ts"
 import { chooseForFile } from "../../../scene.ts"
 
-const chosen = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 
@@ -44,8 +43,6 @@ test("a link that somebody puts there at this moment stays, and the installation
   expect(world.beside.root.readlink(PATH)).toBe("/etc")
 })
 
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
-
 /** Let a program change the file after the page decided to remove it. */
 async function leaveDuring(change: (beside: Beside, attempt: number) => void) {
   const world = new World()
@@ -55,10 +52,10 @@ async function leaveDuring(change: (beside: Beside, attempt: number) => void) {
   const places = new Places(
     {
       ...files,
-      unlink(from, path) {
+      unlink(path) {
         if (++attempts > 3) throw new Error("unlink keeps retrying")
         change(world.beside, attempts)
-        return files.unlink(from, path)
+        return files.unlink(path)
       },
     },
     new SystemImage(NO_PROGRAMS),
@@ -69,14 +66,14 @@ async function leaveDuring(change: (beside: Beside, attempt: number) => void) {
   return world
 }
 
-inRust("changing the mode at each unlink cannot keep an installed program in place", async () => {
+test("changing the mode at each unlink cannot keep an installed program in place", async () => {
   const world = await leaveDuring(({ root }, attempt) => {
     expect(root.chmod(PATH, attempt % 2 ? 0o711 : 0o755)).toBe(0)
   })
   expect(await world.mode(PATH)).toBeUndefined()
 })
 
-inRust("a program that writes over the installed file keeps its changes", async () => {
+test("a program that writes over the installed file keeps its changes", async () => {
   const world = await leaveDuring(({ root }) => root.put(PATH, new Uint8Array([42])))
   expect(await world.runtime.filesystem.readFile(PATH)).toEqual(new Uint8Array([42]))
 })

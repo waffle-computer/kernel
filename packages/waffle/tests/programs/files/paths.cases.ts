@@ -138,7 +138,6 @@ const cases: readonly ScriptCase[] = [
     name: "there is nothing below the name of the output",
     script: "file-links below-output",
     out: lines("open out/child O_RDONLY: ENOTDIR", "stat out/child: ENOTDIR"),
-    fails: { typescript: "the name of a descriptor may have more names behind it" },
   },
   {
     name: "forty links are followed and the next is one too many",
@@ -257,7 +256,6 @@ const cases: readonly ScriptCase[] = [
     name: "and twenty of them reach a file too",
     script: "long-links many",
     out: lines('hop0 has "text"'),
-    fails: { typescript: "the text of all links of a path may have 16 KiB together" },
   },
   {
     name: "one name and one path have their limits",
@@ -360,7 +358,6 @@ const cases: readonly ScriptCase[] = [
       "open dir/. O_WRONLY | O_CREAT | O_EXCL: EEXIST",
       "open dir/../ O_WRONLY | O_CREAT | O_EXCL: EEXIST",
     ),
-    fails: { typescript: "it is EISDIR for a new file with dots at the end" },
   },
   {
     name: "a folder is removed with slashes and not with dots at the end",
@@ -394,7 +391,6 @@ const cases: readonly ScriptCase[] = [
       "lstat file: file",
       "lstat file-link: link",
     ),
-    fails: { typescript: "unlink and rmdir don't see the slash at the end" },
   },
   {
     name: "a folder is moved with slashes and not with dots at the end",
@@ -428,7 +424,6 @@ const cases: readonly ScriptCase[] = [
       "lstat link: link",
       "lstat moved: ENOENT",
     ),
-    fails: { typescript: "rename doesn't see the slash at the end" },
   },
   {
     name: "no second name where one is, and none for a folder",
@@ -615,7 +610,6 @@ const cases: readonly ScriptCase[] = [
       'write(again, "abc", 3): 3',
       "read(ends[0], text, sizeof text): 3",
     ),
-    fails: { typescript: "the name of a descriptor opens a pipe only as it is open" },
   },
   {
     name: "devices open for writing, to be made and to be emptied",

@@ -22,41 +22,18 @@ function watched() {
   return { ...store, heard, onBatch, create }
 }
 
-/** TypeScript can throw on release. Rust returns a whole batch, so interrupt the next read in the same turn. */
-function failAfterBatch(
-  { inRust, tables, page }: ReturnType<typeof watched>,
-  error: Error,
-): () => void {
+/** The core returns a whole batch, so this interrupts the next read in the same turn. */
+function failAfterBatch({ inRust }: ReturnType<typeof watched>, error: Error): () => void {
   const fail = (): never => {
     throw error
   }
-  if (inRust) {
-    const read = inRust.take.bind(inRust)
-    const take = spyOn(inRust, "take").mockImplementation((into) => {
-      const bytes = read(into)
-      if (bytes !== undefined && bytes > 0) take.mockImplementationOnce(fail)
-      return bytes
-    })
-    return () => take.mockRestore()
-  }
-  if (!tables) throw new Error("missing watch tables")
-  const takeFor = tables.takeFor.bind(tables)
-  const drop = page.mutex.drop.bind(page.mutex)
-  const dropping = spyOn(page.mutex, "drop")
-  const take = spyOn(tables, "takeFor").mockImplementation((...given) => {
-    const bytes = takeFor(...given)
-    if (bytes === 0) return bytes
-    take.mockRestore()
-    dropping.mockImplementationOnce(() => {
-      drop()
-      throw error
-    })
+  const read = inRust.take.bind(inRust)
+  const take = spyOn(inRust, "take").mockImplementation((into) => {
+    const bytes = read(into)
+    if (bytes !== undefined && bytes > 0) take.mockImplementationOnce(fail)
     return bytes
   })
-  return () => {
-    take.mockRestore()
-    dropping.mockRestore()
-  }
+  return () => take.mockRestore()
 }
 
 test("events that were taken reach their watcher, also when something throws after that change of the tables", async () => {
@@ -96,7 +73,7 @@ test("a new watch goes on when the last one of the same file ends while it is be
   watches.stop()
 })
 test("nobody goes on looking for a file that was gone again before its watch was ready", async () => {
-  const { files, beside, tables, inRust, watches, heard, onBatch, create } = watched()
+  const { files, beside, inRust, watches, heard, onBatch, create } = watched()
   create("gone")
   const patient = files.patient.bind(files)
   spyOn(files, "patient").mockImplementationOnce(async (work) => {
@@ -107,7 +84,7 @@ test("nobody goes on looking for a file that was gone again before its watch was
   })
   await watches.watch("/gone", { onBatch })
   expect(heard).toContain(WatchBatchKind.closed)
-  const looks = inRust ? spyOn(inRust, "take") : spyOn(tables!, "takeFor")
+  const looks = spyOn(inRust, "take")
   // The first look would come at once, and the next one after 4 ms.
   await Bun.sleep(SOME_LOOKS_MS)
   expect(looks).not.toHaveBeenCalled()

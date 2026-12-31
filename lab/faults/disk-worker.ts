@@ -1,2 +1,2 @@
 import "./silence.ts"
-import "../terminals/disk-worker.ts"
+import "../combined/disk-worker.ts"

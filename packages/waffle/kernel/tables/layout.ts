@@ -30,9 +30,6 @@ export const LIMITS = 16
 const LIMIT_WORDS = 4
 /** Beside a limit of descriptors, so that it can be 0. */
 export const LIMIT_IS_SET = 1 << 16
-/** How many descriptors a process may have, by its word `FileLimit` or `FileLimitHard`. */
-export const descriptorsIn = (limit: number): number =>
-  limit === 0 ? MAX_FDS : Math.min(MAX_FDS, limit & ~LIMIT_IS_SET)
 export const MAX_FILES = 4096
 /** In `F.Aux` of an open file of `/proc`: its text has been read to the end. Above 0 it is the block with the text, plus 1. */
 export const TEXT_OVER = -1
@@ -249,18 +246,18 @@ export enum P {
   CpuChildren = 65,
   /** The size of its memory when it last waited or its slice was over, in Wasm pages. */
   Pages = 66,
-  /** The command or app that it belongs to, as a row number plus one, or 0. Its children get the same. See `apps.ts`. */
+  /** The command or app that it belongs to, as a row number plus one, or 0. Its children get the same. See `App`. */
   App = 67,
   /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
   AfterMask = 68,
-  /** The alarm of the process, see `alarms.ts`: the thread that sees to it, as a row number plus one, or 0 if none is set. */
+  /** The alarm of the process, see `alarms.rs`: the thread that sees to it, as a row number plus one, or 0 if none is set. */
   AlarmBy = 69,
   /** When it rings, on the clock that all Workers share, and how long after that it rings again, or 0. Both are doubles. */
   AlarmAt = 70,
   AlarmEvery = 72,
   /** When its `read` on a terminal gives up, two words: a moment on the clock of `kernel/clock.ts`, or 0. */
   TtyUntil = 74,
-  /** How far its `read` or `write` on a terminal has come, or 0 for none, see `TtyCall` in `terminals/kernel/tty.ts`. */
+  /** How far its `read` or `write` on a terminal has come, or 0 for none, see `TtyCall`. */
   TtyCall = 76,
   /** An open file, as a row number plus one, that no descriptor of this process has any more and that is still to be closed, see `put_descriptor` in `ends.rs`. */
   Closing = 77,
@@ -276,13 +273,13 @@ export enum P {
   LongTimes = 85,
   /** For a thread that is about to start: which contents of the file `Program` its process runs, as their `Time.CONTENTS`, in two words. */
   Version = 86,
-  /** For a process: how often it was stopped. Both cores count that, but only calls of the core in Rust look at it, see `CombinedCalls.stops`. */
+  /** For a process: how often it was stopped. A call that waits looks at it, for a stop may have cut its wait short. */
   Stops = 89,
   /** For a process: the shared memory in which it goes on or begins its next program, as a row number plus one, see `MemoryState.Kept`. */
   KeptMemory = 90,
-  /** The inode that a `truncate` by name of this thread cuts in several steps, or 0. It counts as open meanwhile. Only the core in Rust does that. */
+  /** The inode that a `truncate` by name of this thread cuts in several steps, or 0. It counts as open meanwhile. */
   Cuts = 91,
-  /** The wait list of this thread's blocking file call in Rust, or zero between calls. */
+  /** The wait list of this thread's blocking file call, or zero between calls. */
   WaitList = 92,
   /**
    * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
@@ -332,7 +329,7 @@ export enum Job {
   Thread = 3,
   /** `Resume` for a stack that may need any copy of the program's functions, not only the usual ones. */
   ResumeWhole = 4,
-  /** Start what a request of the page names, see `startLocked`. Whoever takes it looks the program up, as `exec` does. */
+  /** Start what a request of the page names, see `start_for` in `apps.rs`. Whoever takes it looks the program up, as `exec` does. */
   Begin = 5,
 }
 
@@ -366,14 +363,13 @@ export enum FileKind {
   Free = 0,
   PipeRead = 1,
   PipeWrite = 2,
-  Terminal = 4,
   /** From here on, `Target` is a handle of the file store. */
   Regular = 5,
   Directory = 6,
   Device = 7,
   /** A file whose bytes are in the system image. */
   Image = 8,
-  /** A file of `/proc`, see `late/proc.ts`. */
+  /** A file of `/proc`, see `proc/mod.rs`. */
   Computed = 9,
 }
 /** Kinds from here on belong to modules beside the kernel, see `FileType`. */
@@ -399,7 +395,6 @@ export enum I {
   Need = 7,
   /**
    * Who is copying bytes from here without the lock, one more than its number, or 0. Whoever takes bytes out meanwhile makes it 0.
-   * Only the core in Rust reads that way.
    */
   Shown = 8,
   /** One plus the slot that opens a deferred source on the first request, or zero. */
@@ -419,8 +414,6 @@ export enum I {
 export enum T {
   /** 1 when in use. */
   State = 0,
-  Input = 1,
-  Output = 2,
   Foreground = 3,
   Rows = 4,
   Columns = 5,
@@ -430,7 +423,6 @@ export enum T {
   /** It has three lists of who waits. */
   WORDS = 84 + 3 * MASK_WORDS,
 }
-export const TERMIOS_WORDS = 15
 
 /** No start of a Worker, see `W.Birth`. */
 export const NO_BIRTH = 0
@@ -532,7 +524,7 @@ export const QUEUE_BASE = MEMORY_BASE + MAX_MEMORIES * M.WORDS
 /** For each Worker what it knows, see `Knows`. Apart from the rows of the Workers, which somebody goes through again and again. */
 export const KNOWN_BASE = QUEUE_BASE + MOST_PROCS
 export const KNOWN_WORDS = Knows.KINDS * PROGRAM_WORDS
-/** What each process runs, see `late/commands.ts`. This and the tables behind it hold numbers of 64 bits, which need an even place. */
+/** What each process runs, see `commands.ts`. This and the tables behind it hold numbers of 64 bits, which need an even place. */
 export const COMMAND_BASE = Math.ceil((KNOWN_BASE + MAX_WORKERS * KNOWN_WORDS) / 16) * 16
 export const COMMAND_WORDS = 64
 /** Tables of modules beside the kernel, and room for those of features to come, see `kernel/core/regions.ts`. */
@@ -559,9 +551,6 @@ export enum Access {
   Read = 1,
   Write = 2,
 }
-
-/** Somebody who waits wants to know, beside the two of `Access`, that the other side sends no more. */
-export const WANT_END = 4
 
 export const PIPE_BYTES = BLOCK_BYTES
 export const PIPE_BUF = 4096
@@ -627,6 +616,4 @@ export const MAX_SIGNAL = 31
 /** Exit status word: code in bits 8 to 15, or a signal number in the low 7 bits. */
 export const exited = (code: number) => (code & 255) << 8
 export const signaled = (signal: number) => signal
-/** The signal in an exit status word, or 0. */
-export const signalIn = (status: number) => status & 127
 export const wasSignaled = (status: number) => (status & 127) !== 0

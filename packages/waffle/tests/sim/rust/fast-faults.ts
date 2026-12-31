@@ -1,11 +1,7 @@
 /**
- * Faults in the short calls of the core in Rust, which take the lock by themselves. Those with the name of one in
- * `parts/fast/faults.ts` do the same. The others of that list are not here:
- *
- * - `goes-on-after-its-mark` and `gives-the-lock-back-and-tells-nobody`: in Rust every change takes the lock in the same place and
- *   gives it back in the same place. So these are `told-to-stop-and-takes-the-lock` and `freed-and-nobody-told` in `planted.ts`,
- *   which this suite has to find too.
- * - `asks-and-goes-on`: with both cores the same code in TypeScript asks.
+ * Faults in the short calls of the core, which take the lock by themselves. Every change takes the lock in the same place and gives it
+ * back in the same place, so `told-to-stop-and-takes-the-lock` and `freed-and-nobody-told` are in `planted.ts`, and this suite has to
+ * find them too. The host's own are in `parts/fast/faults.ts`.
  */
 import { fault } from "../lock/changes.ts"
 import { LockProperty } from "../lock/properties.ts"

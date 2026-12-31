@@ -24,18 +24,15 @@ import { MaskChange } from "../../../kernel/tables/process.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 
-import { isInRust } from "../core/files.ts"
 import { Asleep, BUFFER, isLeft, JUMP, Program, threadsMemory } from "../core/program.ts"
 import { childOf, secondThread } from "../core/relatives.ts"
 import { chooseForFile } from "../scene.ts"
 import { AT_CWD, broken } from "../world.ts"
 
 await chooseForFile(afterAll)
-/** With the core in TypeScript `abi/saved-writes.test.ts` has these cases. */
-const inRust = test.skipIf(!isInRust())
 
 /** It needs the core in Rust as soon as it is loaded. */
-const behind = isInRust() ? await import("../core/behind-lanes.ts") : undefined
+const behind = await import("../core/behind-lanes.ts")
 
 const PAGES = 4
 const LENGTH = 100
@@ -176,8 +173,8 @@ class Scene {
   }
 }
 function both(name: string, work: (make: () => Scene) => void): void {
-  inRust(name, () => work(() => new Scene(false)))
-  inRust(`${name}, in a program with threads`, () => work(() => new Scene(true)))
+  test(name, () => work(() => new Scene(false)))
+  test(`${name}, in a program with threads`, () => work(() => new Scene(true)))
 }
 
 both("a saved write is made once and told once, however often its program wakes", (make) => {
@@ -279,7 +276,7 @@ both("what becomes of the pieces while the disk is asked makes no difference", (
     }
 })
 
-/** The core in TypeScript wrote what comes before such a piece. As on Linux, nothing of this list is written or saved. */
+/** As on Linux, nothing of this list is written or saved, not even what comes before such a piece. */
 both("a list with a piece outside the memory asks the disk for nothing", (make) => {
   for (const [name, write] of Object.entries(WRITES)) {
     const s = make()
@@ -420,57 +417,54 @@ both("a write whose program is ended leaves nothing to the next program", (make)
   }
 })
 
-inRust(
-  "behind a lane a write that a handler jumps out of leaves nothing to the next call",
-  async () => {
-    const { BUFFER: AT, counted, Lanes, OUT, two, WASI } = behind!
-    for (const name of Object.keys(WRITES)) {
-      const jumped = new Error("the program is somewhere else")
-      const { lanes, first, second, reads, writes } = two(new Lanes(true))
-      const { kernel, store, wakes } = lanes.h.world
-      first.handle(Signal.HUP, () => {
-        throw jumped
-      })
-      expect(await first.open(SAVED, RIGHT_WRITE, Open.CREAT, FdFlag.SYNC)).toBe(0)
-      const fd = first.out
-      const make = (bytes: Uint8Array, place: bigint): number | Promise<number> => {
-        if (name === "fd_write") return first.write(fd, bytes)
-        first.bytes.set(bytes, AT)
-        return first.call(WASI, name, fd, ...first.list([AT, bytes.length]), place, OUT)
-      }
-      const waiting = make(counted(LENGTH), 0n)
-      expect([name, typeof waiting]).toEqual([name, "object"])
-      await lanes.settle()
-      void second.kill(first.pid, Signal.HUP)
-      const thrown = await lanes.through(waiting).catch((error: unknown) => error)
-      expect([name, thrown === jumped]).toEqual([name, true])
-      endLeft(first.seat)
-      expect([name, kernel.proc(first.seat.proc.slot, P.Uses)]).toEqual([name, 0])
-      expect(await lanes.through(first.mask(MaskChange.Set, 0n))).toBe(0)
-      const answers = (errno: number): void => {
-        store[Head.SYNC_ERRNO] = errno
-        store[Head.SYNC_DONE] = store[Head.SYNC_WANT]!
-        wakes.diskAnswered()
-      }
-      const pipeIsNew = async (what: string): Promise<void> => {
-        const before = store[Head.SYNC_WANT]
-        const bytes = counted(LENGTH - 1)
-        expect([what, first.write(writes, bytes), first.out]).toEqual([what, 0, bytes.length])
-        expect([what, await lanes.through(second.read(reads, PIPE_BYTES / 2))]).toEqual([what, 0])
-        expectBytes(what, second.bytes.slice(AT, AT + second.out), bytes)
-        expect([what, store[Head.SYNC_WANT]]).toEqual([what, before])
-      }
-      await pipeIsNew(`${name}, before the disk answers`)
-      answers(Errno.IO)
-      await pipeIsNew(`${name}, after that`)
-      expect([name, lanes.h.look(SAVED).size]).toEqual([name, LENGTH])
-      const saving = make(counted(LENGTH), BigInt(LENGTH))
-      await lanes.settle()
-      answers(0)
-      expect([name, await lanes.through(saving), first.out]).toEqual([name, 0, LENGTH])
-      const all = lanes.h.world.root.read(SAVED)
-      expectBytes(name, all, Uint8Array.from(Buffer.concat([counted(LENGTH), counted(LENGTH)])))
-      expect([name, lanes.missed, broken(lanes.h.world)]).toEqual([name, [], []])
+test("behind a lane a write that a handler jumps out of leaves nothing to the next call", async () => {
+  const { BUFFER: AT, counted, Lanes, OUT, two, WASI } = behind!
+  for (const name of Object.keys(WRITES)) {
+    const jumped = new Error("the program is somewhere else")
+    const { lanes, first, second, reads, writes } = two(new Lanes(true))
+    const { kernel, store, wakes } = lanes.h.world
+    first.handle(Signal.HUP, () => {
+      throw jumped
+    })
+    expect(await first.open(SAVED, RIGHT_WRITE, Open.CREAT, FdFlag.SYNC)).toBe(0)
+    const fd = first.out
+    const make = (bytes: Uint8Array, place: bigint): number | Promise<number> => {
+      if (name === "fd_write") return first.write(fd, bytes)
+      first.bytes.set(bytes, AT)
+      return first.call(WASI, name, fd, ...first.list([AT, bytes.length]), place, OUT)
     }
-  },
-)
+    const waiting = make(counted(LENGTH), 0n)
+    expect([name, typeof waiting]).toEqual([name, "object"])
+    await lanes.settle()
+    void second.kill(first.pid, Signal.HUP)
+    const thrown = await lanes.through(waiting).catch((error: unknown) => error)
+    expect([name, thrown === jumped]).toEqual([name, true])
+    endLeft(first.seat)
+    expect([name, kernel.proc(first.seat.proc.slot, P.Uses)]).toEqual([name, 0])
+    expect(await lanes.through(first.mask(MaskChange.Set, 0n))).toBe(0)
+    const answers = (errno: number): void => {
+      store[Head.SYNC_ERRNO] = errno
+      store[Head.SYNC_DONE] = store[Head.SYNC_WANT]!
+      wakes.diskAnswered()
+    }
+    const pipeIsNew = async (what: string): Promise<void> => {
+      const before = store[Head.SYNC_WANT]
+      const bytes = counted(LENGTH - 1)
+      expect([what, first.write(writes, bytes), first.out]).toEqual([what, 0, bytes.length])
+      expect([what, await lanes.through(second.read(reads, PIPE_BYTES / 2))]).toEqual([what, 0])
+      expectBytes(what, second.bytes.slice(AT, AT + second.out), bytes)
+      expect([what, store[Head.SYNC_WANT]]).toEqual([what, before])
+    }
+    await pipeIsNew(`${name}, before the disk answers`)
+    answers(Errno.IO)
+    await pipeIsNew(`${name}, after that`)
+    expect([name, lanes.h.look(SAVED).size]).toEqual([name, LENGTH])
+    const saving = make(counted(LENGTH), BigInt(LENGTH))
+    await lanes.settle()
+    answers(0)
+    expect([name, await lanes.through(saving), first.out]).toEqual([name, 0, LENGTH])
+    const all = lanes.h.world.root.read(SAVED)
+    expectBytes(name, all, Uint8Array.from(Buffer.concat([counted(LENGTH), counted(LENGTH)])))
+    expect([name, lanes.missed, broken(lanes.h.world)]).toEqual([name, [], []])
+  }
+})

@@ -132,7 +132,6 @@ const FLAGS = [
 const KINDS: Readonly<Record<number, string>> = {
   [FileKind.PipeRead]: "pipe",
   [FileKind.PipeWrite]: "pipe",
-  [FileKind.Terminal]: "terminal",
   [Kind.TERMINAL]: "terminal",
   [Kind.MASTER]: "the other side of terminal",
   [Kind.SOCKET]: "socket",

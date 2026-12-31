@@ -1,9 +1,10 @@
-/** How the programs ask for locks, whichever core the kernel has. */
+/** How the programs ask for locks. */
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { F } from "../../../../kernel/tables/layout.ts"
-import { HandleField, type Kernel, Locks } from "../../../kernel/core.ts"
-import { LockKind, type LockRequest, NO_END } from "../../../../kernel/tables/file-locks.ts"
+import { HandleField } from "../../../kernel/core.ts"
+import { LockKind } from "../../../../kernel/tables/file-locks.ts"
 import { Ask, ProgramInRust } from "../../rust/program.ts"
-import { AT, fileWord, type HasWords, type Tables, untilAnswered } from "../tables.ts"
+import { AT, fileWord, type HasWords } from "../tables.ts"
 import { LAST_BYTE, type Request } from "./plan.ts"
 
 export interface LockCalls {
@@ -16,32 +17,10 @@ export function inodeBehind(kernel: HasWords, file: number): number {
   return kernel.words[AT.base + AT.handle + handle * HandleField.WORDS + HandleField.INODE]!
 }
 
-class InTypeScript implements LockCalls {
-  private readonly locks: Locks
-  constructor(
-    private readonly kernel: Kernel,
-    private readonly slot: number,
-    private readonly kind: LockKind,
-  ) {
-    this.locks = new Locks(kernel)
-  }
-  private wanted(file: number, { mode, from, to }: Request): LockRequest {
-    const { kind } = this
-    const inode = inodeBehind(this.kernel, file)
-    if (kind === LockKind.FLOCK) return { kind, inode, mode, start: 0, end: NO_END }
-    return { kind, inode, mode, start: from, end: to === LAST_BYTE ? NO_END : to }
-  }
-  change(request: Request, mayWait: boolean): number {
-    const { kernel, slot, locks } = this
-    const file = kernel.file(slot, request.file)
-    const wanted = this.wanted(file, request)
-    return untilAnswered(kernel, slot, () => locks.change(slot, file, wanted, mayWait))
-  }
-}
 class InRust implements LockCalls {
   private readonly program: ProgramInRust
   constructor(
-    kernel: Kernel,
+    kernel: WorkerInRust,
     slot: number,
     private readonly kind: LockKind,
   ) {
@@ -54,5 +33,5 @@ class InRust implements LockCalls {
     return program.lock(file, kind, ask, mode, from, to === LAST_BYTE ? 0 : to - from + 1)
   }
 }
-export const lockCallsFor = ({ kernel, files }: Tables, slot: number, kind: LockKind): LockCalls =>
-  new (files ? InTypeScript : InRust)(kernel, slot, kind)
+export const lockCallsFor = (kernel: WorkerInRust, slot: number, kind: LockKind): LockCalls =>
+  new InRust(kernel, slot, kind)

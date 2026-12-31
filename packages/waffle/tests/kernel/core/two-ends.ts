@@ -1,5 +1,5 @@
 /** A pipe or a connection and who is at its two ends, for the tests of long reads and writes. */
-import { comparisonKernel, setProcessWord } from "../processes.ts"
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
@@ -12,7 +12,6 @@ import { newWorker, OTHER, type World } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import { BUFFER, OUT, type Piece, Program } from "./program.ts"
 import { childOf } from "./relatives.ts"
-import { socketsOf } from "./sockets.ts"
 
 /** The memory of a program, in pages of 64 KiB. */
 export const MEMORY = 4
@@ -105,7 +104,6 @@ const hasBegun = (h: Hand, { slot }: Task): void =>
 /** A system whose tables count the ends of connections too. */
 export function newHand(): Hand {
   const h = new Hand(false)
-  if (!h.world.kernel.core) socketsOf(comparisonKernel(h.world.kernel))
   hasBegun(h, h.task)
   return h
 }

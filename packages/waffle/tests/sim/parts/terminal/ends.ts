@@ -47,8 +47,6 @@ export class Ends {
   private readonly fronts: Front[]
   private readonly stops: Stop[] = []
   private readonly interrupts: Interrupt[] = []
-  /** Calls that have failed at these steps, for a reason that is known. */
-  private readonly excused = new Set<number>()
   private shutAt = NEVER
   private shellGoneAt = NEVER
   /** From then on the signals of its end are sent. */
@@ -74,9 +72,6 @@ export class Ends {
     const notes = this.notes.get(program) ?? []
     this.notes.set(program, notes)
     notes.push(note)
-  }
-  excuse(step: number): void {
-    this.excused.add(step)
   }
   comesToFront(pid: number, step: number): void {
     this.fronts.push({ pid, step })
@@ -186,7 +181,7 @@ export class Ends {
     if (kind === N.FAILED)
       this.rules.always(
         ENDS,
-        this.excused.has(step) || (step > this.shutAt && (a === 0 || a === -Errno.IO)),
+        step > this.shutAt && (a === 0 || a === -Errno.IO),
         "a call has failed at a terminal that works",
         `program ${program} got ${a} at step ${step}`,
       )

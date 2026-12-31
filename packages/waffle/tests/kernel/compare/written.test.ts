@@ -509,9 +509,6 @@ describe("a preparation", () => {
   })
   testSteps("that breaks a rule is found, also when the call takes the fault away", async () => {
     const tried = CASES.get("exit with open files")!
-    let answered = 0
-    // Only of a core that answers itself is this a rule.
-    const itself: Version = { ...version, answered: () => answered++ }
     const prepare = (p: Program): void => {
       tried.prepare!(p)
       const { store, at } = p.world
@@ -519,7 +516,7 @@ describe("a preparation", () => {
       const other = store[at.inode + p.world.rowOf("/open") * I.WORDS + I.FIRST]!
       store[at.handle + handle * HandleField.WORDS + HandleField.DIR_AT] = other
     }
-    const { bad } = await tell({ ...tried, prepare }, itself)
+    const { bad } = await tell({ ...tried, prepare }, version)
     expect(bad.join("\n")).toMatch(
       /the preparation: handle \d+ says that file \d+ was opened by name \d+, which is not its own/,
     )

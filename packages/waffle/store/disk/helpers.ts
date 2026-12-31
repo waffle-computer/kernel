@@ -1,6 +1,5 @@
 /** What the disk Worker does in the tables that programs use too, in four parts that need each other. */
 import type { Copy } from "../../kernel/tables/disk.ts"
-import type { SharedLock } from "../../kernel/tables/shared-lock.ts"
 import type { Layout } from "../../kernel/tables/store.ts"
 import type { MemoryPlaces } from "../cache/memory-places.ts"
 import type { DiskFile } from "./disk-file.ts"
@@ -11,9 +10,6 @@ import type { NamesInMemory } from "./sweep.ts"
 export interface Given {
   readonly w: Int32Array
   readonly at: Layout
-  readonly lock: SharedLock
-  /** Runs its argument with the lock held, on the disk's own clock. */
-  readonly locked: <T>(work: () => T) => T
   readonly index: Index
   readonly file: DiskFile
   /** Pages of volumes in memory that this Worker keeps when the cache has no room. */

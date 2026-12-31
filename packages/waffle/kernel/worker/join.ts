@@ -1,7 +1,7 @@
 /** How a Worker that has the tables begins: it proves that it lives, and learns whether it may touch them. */
 import type { KernelLayout } from "../tables/memory.ts"
 import { bindWorker, RustCore } from "../core.ts"
-import { type Binding, type WorkerCalls, comparisonAt } from "./task/binding.ts"
+import type { Binding } from "./task/binding.ts"
 import type { BellOf } from "../tables/process.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import type { KnownMemory } from "./shared-images.ts"
@@ -32,15 +32,10 @@ export interface WorkerSetup {
   readonly memories: readonly KnownMemory[]
   readonly bell: BellOf | undefined
 }
-export type Bind<C extends WorkerCalls = WorkerCalls> = (
-  setup: WorkerSetup,
-) => Binding<C> | undefined
+export type Bind = (setup: WorkerSetup) => Binding | undefined
 
-export function bind(setup: WorkerSetup): Binding | undefined {
-  const { core } = setup.options
-  if (!core) return comparisonAt(setup)
-  return bindWorker(setup, (around) => new RustCore(core, around))
-}
+export const bind: Bind = (setup) =>
+  bindWorker(setup, (around) => new RustCore(setup.options.core, around))
 
 export enum Refusal {
   /** Its script has other tables than the page, and would write into the wrong words. */
@@ -50,10 +45,7 @@ export enum Refusal {
   /** It was ended while it started, and its number may belong to another one. */
   Ended = "ended",
 }
-export async function join<C extends WorkerCalls>(
-  setup: WorkerSetup,
-  build: Bind<C>,
-): Promise<Binding<C> | Refusal> {
+export async function join(setup: WorkerSetup, build: Bind): Promise<Binding | Refusal> {
   const { version, lockName, pageLock } = setup
   if (version !== TABLES_VERSION) return Refusal.OtherBuild
   // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
