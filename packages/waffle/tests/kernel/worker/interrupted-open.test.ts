@@ -76,20 +76,24 @@ interface Scene {
   /** How many pages were free before there was the long file. */
   readonly free: number
 }
+/** A byte in each map of the file. */
+function lengthen({ by, tasks: [root] }: World): void {
+  const fd = by.open(root!, AT_CWD, LOG, true, 0, Access.WRITE, 0, 0)
+  expect(fd).toBeGreaterThanOrEqual(0)
+  for (let map = 0; map < MAPS; map++) {
+    expect(by.seek(root!, fd, map * MAP_BYTES, 0)).toBe(map * MAP_BYTES)
+    expect(by.write(root!, fd, Uint8Array.of(1))).toBe(1)
+  }
+  expect(by.close(root!, fd)).toBe(0)
+}
 /** The long file has a byte in each of its maps, and the next one is a short one with bytes of its own. */
 function newScene(): Scene {
   const world = makeWorld()
-  const { root, by, tasks, store } = world
+  const { root, store } = world
   root.put(NEXT, NEXT_BYTES, MODE)
   const free = store[Head.PAGES_LEFT]!
   root.put(LOG, new Uint8Array(0), MODE)
-  const fd = by.open(tasks[0]!, AT_CWD, LOG, true, 0, Access.WRITE, 0, 0)
-  expect(fd).toBeGreaterThanOrEqual(0)
-  for (let map = 0; map < MAPS; map++) {
-    expect(by.seek(tasks[0]!, fd, map * MAP_BYTES, 0)).toBe(map * MAP_BYTES)
-    expect(by.write(tasks[0]!, fd, Uint8Array.of(1))).toBe(1)
-  }
-  expect(by.close(tasks[0]!, fd)).toBe(0)
+  lengthen(world)
   const [long, next] = [root.look(LOG), root.look(NEXT)]
   expect(long.size).toBe((MAPS - 1) * MAP_BYTES + 1)
   expect(store[Head.PAGES_LEFT]).toBeLessThan(free)
@@ -239,6 +243,24 @@ for (const [how, call] of Object.entries(HOW))
       },
       ALL_STEPS_HANG_MS,
     )
+
+testInRust(
+  "a child has nothing open from the long files that its file actions have emptied",
+  () => {
+    const { world, long } = newScene()
+    const task = newProgram(world)
+    const count = openCount(world)
+    // A thread has room to keep two files. Each action puts the file at the same descriptor, and so closes the one before it.
+    for (let times = 0; times < 3; times++) {
+      if (times > 0) lengthen(world)
+      expect(world.root.look(LOG).size).toBe(long.size)
+      expect(HOW["a file action with O_TRUNC"]!(nextIn(world, task))).toBe(0)
+      expect(openCount(world)).toBe(count + 1)
+    }
+    world.processes.end(task.slot, 0)
+    expect([openCount(world), opensOf(world), broken(world)]).toEqual([count, 0, []])
+  },
+)
 
 for (const fate of Object.values(Fate))
   withSteps(

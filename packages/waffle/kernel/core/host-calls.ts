@@ -595,7 +595,7 @@ export abstract class HostCalls {
     return this.mapped ? this.mapped.through(by, attempt, write) : attempt()
   }
   /** The same for `name` until it has got the lock. For that it waits with nothing in its hands. */
-  protected lockedWithParts(
+  lockedWithParts(
     _name: keyof KernelExports | keyof InSteps,
     by: Unfinished,
     attempt: () => number,
@@ -973,9 +973,10 @@ export abstract class HostCalls {
       }
       if (answer < 0) long.resize?.abandon()
       this.emptying.delete(by)
-      if (answer === Answer.DONE) return fd
-      this.close(slot, fd)
-      return answer
+      if (answer !== Answer.DONE) this.close(slot, fd)
+      // The steps have kept the file, also for a child that isn't there yet and makes no call that would let go of it.
+      this.releaseFiles(slot)
+      return answer === Answer.DONE ? fd : answer
     }
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */
