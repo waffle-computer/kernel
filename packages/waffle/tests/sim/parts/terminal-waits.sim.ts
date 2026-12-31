@@ -103,6 +103,13 @@ test("a reader that waits for the lock is not late, and one that sleeps is", () 
   expect(sleeps(Called.SLEEPS).isLate).toBe(true)
 })
 
+test("a reader that nobody has told of a free lock still waits for it, and one that was not told of keys is late", () => {
+  const missed = (kind: number) =>
+    told().keysBy(PAGE).note(PROGRAM, kind).note(PROGRAM, Happened.MISSED).passes(LATE)
+  expect(missed(Seen.SLEEPS).isLate).toBe(false)
+  expect(missed(Called.SLEEPS).isLate).toBe(true)
+})
+
 test("keys that somebody leaves without a word stay late, whoever has to tell the reader after that", () => {
   const left = (time: number) =>
     told().keysBy(PAGE).unlockedBy(PAGE).held(OTHER, time).tellsNext(PAGE)

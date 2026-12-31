@@ -149,6 +149,8 @@ export class News {
   }
   private reads(note: Note): void {
     const { kind } = note
+    // That one is said about it while it sleeps on.
+    if (kind === Happened.MISSED) return
     this.waitsForLock = kind === Seen.SLEEPS
     if (kind === N.GOT || kind === N.READ_ENDS) this.endsWait(note)
     if (LEAVES.has(kind)) this.leaves(note)
