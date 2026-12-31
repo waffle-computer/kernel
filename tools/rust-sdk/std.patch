@@ -130,12 +130,12 @@ index 436062c..0a73407 100644
      pub use crate::os::aix::*;
 diff --git a/std/src/os/unix/waffle.rs b/std/src/os/unix/waffle.rs
 new file mode 100644
-index 0000000..b7510b8
+index 0000000..0d5f67a
 --- /dev/null
 +++ b/std/src/os/unix/waffle.rs
 @@ -0,0 +1,8 @@
-+// The Unix accessors use libc's nested timespec fields on both targets.
-+#[path = "../nuttx/fs.rs"]
++// Fuchsia's accessors read the same flat libc timestamp fields.
++#[path = "../fuchsia/fs.rs"]
 +pub mod fs;
 +
 +pub mod raw {
@@ -260,7 +260,7 @@ index b2666eb..6fcdfd8 100644
          #[cfg(not(target_os = "wasi"))]
          pub(crate) use unix::debug_assert_fd_is_open;
 diff --git a/std/src/sys/fs/unix.rs b/std/src/sys/fs/unix.rs
-index 613397e..29632d7 100644
+index 613397e..643ae7d 100644
 --- a/std/src/sys/fs/unix.rs
 +++ b/std/src/sys/fs/unix.rs
 @@ -14,10 +14,16 @@ use libc::c_char;
@@ -281,39 +281,7 @@ index 613397e..29632d7 100644
  use libc::fstatat as fstatat64;
  #[cfg(any(all(target_os = "linux", not(target_env = "musl")), target_os = "hurd"))]
  use libc::fstatat64;
-@@ -574,6 +580,7 @@ impl FileAttr {
-         target_os = "hurd",
-         target_os = "rtems",
-         target_os = "nuttx",
-+        target_os = "waffle",
-     )))]
-     pub fn modified(&self) -> io::Result<SystemTime> {
-         #[cfg(target_pointer_width = "32")]
-@@ -600,6 +607,7 @@ impl FileAttr {
-         target_os = "horizon",
-         target_os = "hurd",
-         target_os = "nuttx",
-+        target_os = "waffle",
-         all(target_os = "vxworks", not(vxworks_lt_25_09))
-     ))]
-     pub fn modified(&self) -> io::Result<SystemTime> {
-@@ -614,6 +622,7 @@ impl FileAttr {
-         target_os = "hurd",
-         target_os = "rtems",
-         target_os = "nuttx",
-+        target_os = "waffle",
-     )))]
-     pub fn accessed(&self) -> io::Result<SystemTime> {
-         #[cfg(target_pointer_width = "32")]
-@@ -640,6 +649,7 @@ impl FileAttr {
-         target_os = "horizon",
-         target_os = "hurd",
-         target_os = "nuttx",
-+        target_os = "waffle",
-         all(target_os = "vxworks", not(vxworks_lt_25_09))
-     ))]
-     pub fn accessed(&self) -> io::Result<SystemTime> {
-@@ -1023,6 +1033,7 @@ impl DirEntry {
+@@ -1023,6 +1029,7 @@ impl DirEntry {
              target_os = "fuchsia",
              target_os = "hurd",
              target_os = "illumos",
@@ -321,7 +289,7 @@ index 613397e..29632d7 100644
              target_vendor = "apple",
          ),
          not(miri) // no dirfd on Miri
-@@ -1054,6 +1065,7 @@ impl DirEntry {
+@@ -1054,6 +1061,7 @@ impl DirEntry {
              target_os = "fuchsia",
              target_os = "hurd",
              target_os = "illumos",
@@ -329,7 +297,7 @@ index 613397e..29632d7 100644
              target_vendor = "apple",
          )),
          miri // no dirfd on Miri
-@@ -1333,6 +1345,7 @@ impl File {
+@@ -1333,6 +1341,7 @@ impl File {
                  target_os = "illumos",
                  target_os = "aix",
                  target_os = "android",
@@ -337,7 +305,7 @@ index 613397e..29632d7 100644
                  target_vendor = "apple",
              ) => {
                  cvt(unsafe { libc::flock(self.as_raw_fd(), libc::LOCK_EX) })?;
-@@ -1355,6 +1368,7 @@ impl File {
+@@ -1355,6 +1364,7 @@ impl File {
                  target_os = "illumos",
                  target_os = "aix",
                  target_os = "android",
@@ -345,7 +313,7 @@ index 613397e..29632d7 100644
                  target_vendor = "apple",
              ) => {
                  cvt(unsafe { libc::flock(self.as_raw_fd(), libc::LOCK_SH) })?;
-@@ -1377,6 +1391,7 @@ impl File {
+@@ -1377,6 +1387,7 @@ impl File {
                  target_os = "illumos",
                  target_os = "aix",
                  target_os = "android",
@@ -353,7 +321,7 @@ index 613397e..29632d7 100644
                  target_vendor = "apple",
              ) => {
                  let result =
-@@ -1411,6 +1426,7 @@ impl File {
+@@ -1411,6 +1422,7 @@ impl File {
                  target_os = "illumos",
                  target_os = "aix",
                  target_os = "android",
@@ -361,7 +329,7 @@ index 613397e..29632d7 100644
                  target_vendor = "apple",
              ) => {
                  let result =
-@@ -1445,6 +1461,7 @@ impl File {
+@@ -1445,6 +1457,7 @@ impl File {
                  target_os = "illumos",
                  target_os = "aix",
                  target_os = "android",
@@ -369,7 +337,7 @@ index 613397e..29632d7 100644
                  target_vendor = "apple",
              ) => {
                  cvt(unsafe { libc::flock(self.as_raw_fd(), libc::LOCK_UN) })?;
-@@ -2393,7 +2410,12 @@ pub fn lchown(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
+@@ -2393,7 +2406,12 @@ pub fn lchown(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
      Err(io::const_error!(io::ErrorKind::Unsupported, "lchown not supported by vxworks"))
  }
 

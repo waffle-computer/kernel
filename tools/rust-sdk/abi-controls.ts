@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { ENOSYS } from "../../packages/waffle/core/control/errno.ts"
 import { ProcessExitKind } from "../../packages/waffle/proc/types.ts"
 import { MINUTE_MS } from "./caps.ts"
-import { commandBytes } from "./std.ts"
+import { commandBytes, withUnknownImport } from "./std.ts"
 import { privateLibrary, type Library } from "./library.ts"
 import { withCommand } from "./command.ts"
 
@@ -49,7 +49,7 @@ async function alterBinding(
   }
 }
 
-async function rejectPrototype(probe: Probe, diagnostic: RegExp) {
+async function rejectBuild(probe: Probe, ...expected: readonly RegExp[]) {
   let stderr = ""
   await assert.rejects(
     commandBytes({
@@ -60,9 +60,11 @@ async function rejectPrototype(probe: Probe, diagnostic: RegExp) {
     }),
     /Cargo/,
   )
-  assert.match(stderr, /oracle\.c/)
-  assert.match(stderr, diagnostic)
+  for (const diagnostic of expected) assert.match(stderr, diagnostic)
 }
+
+const rejectPrototype = (probe: Probe, diagnostic: RegExp) =>
+  rejectBuild(probe, /oracle\.c/, diagnostic)
 
 export async function checkNegativeControls(
   request: Probe,
@@ -71,25 +73,36 @@ export async function checkNegativeControls(
 ) {
   const sdk = await privateLibrary(request.sdk, join(directory, "negative-sdk"))
   const probe = { ...request, sdk, targetDirectory: join(directory, "negative-target") }
-  const stray = Buffer.from(bytes)
-  const start = stray.indexOf("runtime_proc")
-  assert.ok(start >= 0)
-  stray.write("unknown_proc", start)
-  await assert.rejects(runAbi(stray), /unsupported import unknown_proc/)
+  await assert.rejects(runAbi(withUnknownImport(bytes)), /unsupported import unknown_proc/)
+  // Only the socket object defines res_init. The other calls fall back to libc's weak refusals.
+  const detached = { ...probe, omitSockets: true }
+  await rejectBuild(detached, /undefined symbol: res_init/)
   await expectGuestFailure(
-    await commandBytes({ ...probe, omitSockets: true }),
+    await commandBytes({
+      ...detached,
+      args: probe.args.concat("--features", "weak-resolver"),
+    }),
     new RegExp(String.raw`^src/sockets\.rs line \d+, errno ${ENOSYS}\n$`),
   )
   const root = join(sdk.libc, "src/new")
   await alterBinding(
     join(root, "waffle/process.rs"),
-    "128 / size_of::<c_ulong>()",
-    "1",
+    "Padding<[c_ulong; 30]>",
+    "Padding<[c_ulong; 29]>",
     async () => {
       await expectGuestFailure(
         await commandBytes(probe),
-        /^sizeof\(sigset_t\) differs, C 128, Rust 4\n$/,
+        /^sizeof\(sigset_t\) differs, C 128, Rust 124\n$/,
       )
+    },
+  )
+  const pthread = join(root, "common/wasi_pthread.rs")
+  await alterBinding(
+    pthread,
+    "pthread_cond_t { __i: [0; 12] }",
+    "pthread_cond_t { __i: [1; 12] }",
+    async () => {
+      await expectGuestFailure(await commandBytes(probe), /^PTHREAD_COND_INITIALIZER differs\n$/)
     },
   )
   await alterBinding(
@@ -102,7 +115,16 @@ export async function checkNegativeControls(
   const slots = await readdir(join(directory, "linkers"), { withFileTypes: true })
   assert.equal(slots.filter((entry) => entry.isDirectory()).length, 2)
   assert.equal(slots.filter((entry) => entry.name.endsWith(".lock")).length, 2)
+  await alterBinding(pthread, "clock_id: clockid_t)", "clock_id: *mut clockid_t)", () =>
+    rejectPrototype(probe, /&pthread_condattr_setclock differs from/),
+  )
   const identity = join(root, "waffle/identity.rs")
+  await alterBinding(
+    join(root, "waffle/fs.rs"),
+    "st_mtime_nsec: c_long",
+    "st_mtime_nsec: c_int",
+    () => rejectPrototype(probe, /st_mtim\.tv_nsec differs from/),
+  )
   await alterBinding(identity, "getgroups(size: c_int", "getgroups(size: size_t", () =>
     rejectPrototype(probe, /&getgroups differs from/),
   )

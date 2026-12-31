@@ -1,0 +1,18 @@
+--- a/backtrace-0.3.76/src/backtrace/mod.rs
++++ b/backtrace-0.3.76/src/backtrace/mod.rs
+@@ -175,5 +175,5 @@
+             all(
+                 unix,
+-                not(target_os = "emscripten"),
++                not(any(target_os = "emscripten", target_os = "waffle")),
+                 not(all(target_os = "ios", target_arch = "arm")),
+             ),
+--- a/backtrace-0.3.76/src/symbolize/mod.rs
++++ b/backtrace-0.3.76/src/symbolize/mod.rs
+@@ -441,5 +441,5 @@
+         any(unix, all(windows, target_env = "gnu")),
+         not(target_vendor = "uwp"),
+-        not(target_os = "emscripten"),
++        not(any(target_os = "emscripten", target_os = "waffle")),
+         any(not(backtrace_in_libstd), feature = "backtrace"),
+     ))] {
