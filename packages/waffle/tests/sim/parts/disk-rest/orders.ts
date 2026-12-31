@@ -23,11 +23,21 @@ const lost = (act: Act, more: Partial<RestPlan> = {}): RestPlan =>
   planOf({ ends: [0], ...more }, at(0, act), at(LATER_MS, Act.WRITE))
 
 class RestOrders extends LockOrders<RestPlan> {
-  /** The accesses of `who` from the beginning of its first act until that is over. */
+  /** The accesses of `who` from the beginning of its act until that is over. It is the first one of its kind after step `after`. */
+  private between(who: number, from: N, to: N, after = 0): readonly Access[] {
+    const [first, last] = [this.noted(who, from, after)!, this.noted(who, to, after)!]
+    return this.accessesOf(who, first.step).filter(({ step }) => step <= last.step)
+  }
   private during(who: number, plan: RestPlan, from = N.CHANGES, to = N.CHANGED): readonly Access[] {
     this.look([], { plan })
-    const [first, last] = [this.noted(who, from)!, this.noted(who, to)!]
-    return this.accessesOf(who, first.step).filter(({ step }) => step <= last.step)
+    return this.between(who, from, to)
+  }
+  /** The first program ends before each access of its second act, and the disk Worker sleeps since the first one. */
+  *endsLater(plan: RestPlan): Generator<Case<RestPlan>> {
+    this.look([], { plan })
+    const accesses = this.between(FIRST, N.CHANGES, N.CHANGED, this.noted(FIRST, N.CHANGED)!.step)
+    const script: Switch[] = [[FIRST, accesses[0]!.own, diskOf(plan)]]
+    for (const { own } of accesses) yield this.caseWith(script, { plan, deaths: [[FIRST, own]] })
   }
   /** The first program ends before each access of its act, just when the disk Worker looks. */
   *ends(plan: RestPlan): Generator<Case<RestPlan>> {
@@ -95,6 +105,20 @@ export function restSearchesOf(suite: ThreadSuite<RestPlan>) {
           planOf(more, at(0, Act.WRITE_NAMELESS, Act.WRITE_NAMELESS), at(LATER_MS, Act.WRITE)),
         ),
         (orders, plan) => orders.looks(plan),
+      ),
+    ),
+    "every-end-of-a-sync": searchOf(
+      suite,
+      [Moment.ASKED, Moment.NOTED],
+      ...parts(
+        [{}, IN_LINE].map((more) =>
+          planOf(
+            { ends: [0], ...more },
+            at(0, Act.WRITE_NAMELESS, Act.SYNC),
+            at(LATER_MS, Act.WRITE),
+          ),
+        ),
+        (orders, plan) => orders.endsLater(plan),
       ),
     ),
     "every-step-of-a-page-that-is-left": searchOf(

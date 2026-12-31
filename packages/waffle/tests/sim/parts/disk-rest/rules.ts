@@ -52,6 +52,9 @@ class Deeds {
   isOpen(actor: number): boolean {
     return this.open.has(actor)
   }
+  asksForSave(actor: number): boolean {
+    return this.open.get(actor)?.act === Act.SYNC
+  }
   /** Lasting changes only. */
   some(isIt: (deed: Deed) => boolean): boolean {
     return this.all.some((deed) => isLasting(deed.act) && isIt(deed))
@@ -97,6 +100,8 @@ class RestRules {
   }
   private wakesDisk(actor: number): void {
     if (actor === PAGE || actor === this.disk) return
+    // That is not for a change, and may happen as often as programs like.
+    if (this.deeds.asksForSave(actor)) return this.rules.sometimes(Moment.ASKED)
     this.wakes.all++
     if (!this.isInLine) return
     this.wakes.inLine++

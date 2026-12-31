@@ -34,9 +34,11 @@ class RestScene extends FileSceneInRust {
 }
 export const restSceneOf = (alone: WasmAlone | undefined): RestScene => new RestScene(needed(alone))
 
-interface ModeCalls {
+interface OtherCalls {
   /** `fchmod` */
   chmod_open(caller: number, fd: number, mode: number): number
+  /** The first half of `sync`. The second one waits. */
+  save_all(caller: number): bigint
 }
 export class Changes extends ProgramInRust {
   private readonly remove: (path: string) => number
@@ -50,9 +52,18 @@ export class Changes extends ProgramInRust {
     if (act === Act.WRITE) return this.append(NAMED_FD)
     if (act === Act.WRITE_NAMELESS) return this.append(NAMELESS_FD)
     if (act === Act.REMOVE) return this.onceFree(() => this.remove(NAMED))
+    if (act === Act.SYNC) return this.askForSave()
     const mode = MODES[this.count++ % MODES.length]!
-    const calls = this.core.kernel as unknown as ModeCalls
-    return this.onceFree(() => calls.chmod_open(this.caller, NAMED_FD, mode))
+    return this.onceFree(() => this.others.chmod_open(this.caller, NAMED_FD, mode))
+  }
+  private get others(): OtherCalls {
+    return this.core.kernel as unknown as OtherCalls
+  }
+  private askForSave(): number {
+    return this.onceFree(() => {
+      const ticket = this.others.save_all(this.caller)
+      return ticket > 0n ? 0 : Number(ticket)
+    })
   }
   private append(fd: number): number {
     const count = this.write(fd, Uint8Array.of(1), 0)

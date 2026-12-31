@@ -11,9 +11,11 @@ export enum Act {
   WRITE_NAMELESS = 3,
   /** The file that both programs know loses its name. */
   REMOVE = 4,
+  /** It asks the disk Worker to save everything, and does not wait for that. */
+  SYNC = 5,
 }
 /** What would be lost with this memory. Taking a name away changes the directory. */
-export const isLasting = (act: number): boolean => act !== Act.WRITE_NAMELESS
+export const isLasting = (act: number): boolean => act !== Act.WRITE_NAMELESS && act !== Act.SYNC
 
 export interface Writer {
   readonly acts: readonly Act[]

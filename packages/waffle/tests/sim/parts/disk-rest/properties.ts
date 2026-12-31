@@ -23,6 +23,8 @@ export const RestMoment = {
   /** Nothing lasting was changed, and the disk Worker was woken all the same. */
   NAMELESS: "disk-rest.woken-for-a-file-without-a-name",
   NOTED: "disk-rest.noted",
+  /** A program asks for a save, which wakes it too. */
+  ASKED: "disk-rest.asked-to-save",
   IN_LINE: "disk-rest.changed-while-it-is-in-line",
   LEFT: "disk-rest.left-with-a-note",
   /** A name goes away while a page that is left looks through the files. */

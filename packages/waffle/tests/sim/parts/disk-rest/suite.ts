@@ -5,15 +5,16 @@ import { PartProperty } from "../rules.ts"
 import { Act, actorOf, actorsOf, MOST_WRITERS, type RestPlan, type Writer } from "./plan.ts"
 import { RestExtra, RestMoment, RestProperty } from "./properties.ts"
 
+const FLEETING = [Act.WRITE_NAMELESS, Act.WRITE_NAMELESS, Act.SYNC] as const
 const LASTING = [Act.WRITE, Act.WRITE, Act.CHMOD, Act.REMOVE] as const
 const MOST_ACTS = 3
-const [NAMELESS, MORTAL, IN_LINE, LEAVES] = [0.4, 0.5, 0.3, 0.4] as const
+const [NOT_LASTING, MORTAL, IN_LINE, LEAVES] = [0.4, 0.5, 0.3, 0.4] as const
 const WAITS_MS = [0, 0, 0.1, 0.5, 2] as const
 const HEARS_MS = [0, 0, 0.2, 5] as const
 
 const writerOf = (dice: Dice): Writer => ({
   acts: Array.from({ length: dice.between(1, MOST_ACTS) }, () =>
-    dice.chance(NAMELESS) ? Act.WRITE_NAMELESS : dice.pick(LASTING),
+    dice.pick(dice.chance(NOT_LASTING) ? FLEETING : LASTING),
   ),
   afterMs: dice.pick(WAITS_MS),
 })
