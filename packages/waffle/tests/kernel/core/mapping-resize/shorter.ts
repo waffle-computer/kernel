@@ -1,12 +1,12 @@
 /** A long shrink says when a length in between is there. Whoever can keep its state goes on with that, whatever comes between. Whoever
  * can't may give it up, and begin anew. */
+import { EFBIG } from "../../../../core/control/errno.ts"
 import { THREAD_OVER } from "../../../../kernel/tables/layout.ts"
 import { PAGE, STEP_PAGES } from "../../../../kernel/tables/store.ts"
 import { endProcess } from "../../processes.ts"
 import { makeWorld } from "../../world.ts"
 import type { Findings } from "../findings.ts"
 import { keptBy, Owner } from "../kept-file.ts"
-import { Errno } from "../../../../kernel/tables/layout.ts"
 import { thread } from "../relatives.ts"
 import { stopsAfter } from "./abandoned.ts"
 import { Host, Lost, PART, PIECE, Progress } from "./host.ts"
@@ -167,7 +167,7 @@ function pageRefusedThenCuts(f: Findings, isGivenUp: boolean): void {
     if (isGivenUp && heard.length === 2) throw new Lost()
   }
   const what = `O_TRUNC${isGivenUp ? ", given up" : ""}`
-  f.equal(`${what}: open`, page.empty(PATH).opened, -Errno.FBIG)
+  f.equal(`${what}: open`, page.empty(PATH).opened, -EFBIG)
   f.equal(`${what}: length after that`, s.size, MANY * PAGE)
   f.equal(`${what}: pages after that`, s.left, left)
   watcher.hears(`${what}: told of the open`, 0)
@@ -181,7 +181,7 @@ function pageRefusedThenCuts(f: Findings, isGivenUp: boolean): void {
     watcher.hears(`${what}: told by abandon`, 1)
     f.equal(`${what}, anew`, page.resize(s.fd, 0), 0)
   }
-  const all = [Shorter, Shorter, Shorter, Published, Published, Published, Done]
+  const all = [Progress.More, Shorter, Shorter, Published, Published, Published, Done]
   f.equal(`${what}: answers`, heard.join(), (isGivenUp ? all.slice(0, 2) : all).join())
   f.equal(`${what}: length`, s.size, 0)
   watcher.hears(`${what}: told of the end`, 1)
