@@ -37,8 +37,11 @@ async function withRunner(
   }
 }
 
-/** The first seeds have these hashes in another process too, where a command has started them and not a test. */
-async function expectSameElsewhere(suite: AnySuite, hashes: readonly string[]): Promise<void> {
+/** The hash of each of these runs in another process, where a command has started them and not a test. */
+async function hashesElsewhere(
+  suite: AnySuite,
+  hashes: readonly string[],
+): Promise<readonly string[]> {
   // A run that fails there, and did not here, leaves its trace.
   const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
   try {
@@ -53,7 +56,7 @@ async function expectSameElsewhere(suite: AnySuite, hashes: readonly string[]): 
     })
     expect(problem).toBeUndefined()
     for (const run of runs) if (run.lines) await showDifference(suite, run, hashes)
-    expect(runs.map(({ hash }) => hash)).toEqual(hashes)
+    return runs.map(({ hash }) => hash)
   } finally {
     await rm(out, { recursive: true, force: true })
   }
@@ -120,7 +123,7 @@ export function testSeeds(suite: AnySuite, count: number): void {
       expect(suite.always.filter((name) => !checked.has(name))).toEqual([])
       expect(suite.sometimes.filter((name) => !reached.has(name))).toEqual([])
       const again = hashes.slice(0, Math.min(Math.ceil(count / ONE_AGAIN_IN), AGAIN_MOST))
-      await expectSameElsewhere(suite, again)
+      expect(await hashesElsewhere(suite, again)).toEqual(again)
     },
     HANG_MS,
   )
