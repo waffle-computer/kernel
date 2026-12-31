@@ -126,24 +126,22 @@ impl Poll {
             Err(failure) => return Some(Err(failure)),
         };
         let mut tries = Tries::new(Handled::Ends).saying(step::LATE);
-        let (mut began, mut woken) = (None, None);
-        let mut has_looked = false;
+        let mut began = None;
         let told = loop {
             // Others use the stage while this one waits, so the questions go there each time, and nothing looks at them before.
             let timed = self.ask();
-            if let Some(since) = woken.take() {
+            if let Some(since) = began.filter(|_| tries.has_begun()) {
                 tries = tries.until(self.first_due(since));
             }
             match tries.after(self.look(tries.how())) {
                 Tried::Done(0) => {}
                 Tried::Done(_) => break self.tell(0.0, f64::NEG_INFINITY),
-                Tried::Again => {
-                    woken = began;
-                    continue;
-                }
+                Tried::Again => continue,
                 Tried::Failed(failure) => return Some(Err(failure)),
                 Tried::NotHere => return None,
             }
+            // Not when it has only waited for the lock: nobody looks for signals then.
+            let has_waited = tries.has_begun();
             tries = Tries::new(Handled::Ends);
             if timed == 0 {
                 continue;
@@ -151,16 +149,11 @@ impl Poll {
             let now = host::now();
             let since = *began.get_or_insert(now);
             let first = self.first_due(since);
-            if first > now {
-                tries = tries.until(first);
-                continue;
-            }
-            if mask == 0 || has_looked || !has_come() {
-                break self.tell(since, now);
-            }
             // A signal that only this mask lets in ends the call also when it has no time. The wait sees it. When the program leaves
             // that signal for later, the call ends in time.
-            has_looked = true;
+            if first <= now && (mask == 0 || has_waited || !has_come()) {
+                break self.tell(since, now);
+            }
             tries = tries.until_after_a_look(first);
         };
         self.out.put_word::<0>(told);
