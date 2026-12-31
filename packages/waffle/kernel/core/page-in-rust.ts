@@ -1,5 +1,4 @@
 /** The core of a page with its calls by what they are about, so that whoever has it needs no other code. */
-import { EventsInRust } from "./events-in-rust.ts"
 import { PageCore } from "./page.ts"
 import { PageFilesInRust } from "./page-files-in-rust.ts"
 import { ProcessInRust } from "./process-in-rust.ts"
@@ -73,10 +72,6 @@ export class PageInRust extends PageCore {
   /** Of the process that has the descriptors. */
   pipesOf(slot: number): PipesInRust {
     return new PipesInRust(this, slot)
-  }
-  /** Of the process that has the descriptors. */
-  eventsOf(slot: number): EventsInRust {
-    return new EventsInRust(this, slot)
   }
   /** Of the process that has the descriptors. `known` are the same tables. */
   socketsOf(slot: number, known: SocketRows): SocketsInRust {

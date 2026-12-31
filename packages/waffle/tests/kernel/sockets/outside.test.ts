@@ -61,7 +61,7 @@ type Wait = (isLasting: boolean) => number | undefined
 const NEWS = Ready.In | EpollBit.ET
 function waitInRust(core: PageInRust, reader: number, from: number): Wait {
   const news = core.socketsOf(reader, socketRows(core.kernel.words))
-  const events = core.eventsOf(reader)
+  const events = new EventsInRust(core, reader)
   const epoll = news.openNews()
   expect(epoll).toBeGreaterThanOrEqual(0)
   expect(news.watch(from, Ctl.ADD, NEWS)).toBe(0)
