@@ -1,7 +1,7 @@
 import type { Loss } from "./doubt.ts"
 import { BLOCK } from "./whole-roots.ts"
 import { canonicalEntry, EntryType, pictureOf, type Entry } from "./picture.ts"
-import { NS_PER_MS } from "./states.ts"
+import { type Before, canFollow, NS_PER_MS, timesOf, Touch, wrongAfter } from "./times.ts"
 import type { Facts, Place } from "./volume-program.ts"
 
 export const OpKind = {
@@ -34,24 +34,10 @@ export const OpKind = {
 } as const
 export type OpKind = (typeof OpKind)[keyof typeof OpKind]
 
-const timesOf = ({ changed, modified, contents }: Facts): string =>
-  `${changed} ${modified} ${contents}`
-
-/** The core compares a clock with the latest change without these bits, which are about 4.3 s. */
-const CLOCK_STEP_BITS = 32n
-/** Whether a clock is so far behind a change that the core takes it for one that was put back. Programs see the clock's own time then. */
-const isPutBack = (clock: bigint, changed: bigint): boolean =>
-  (changed >> CLOCK_STEP_BITS) - (clock >> CLOCK_STEP_BITS) > 1n
-/**
- * Whether a file that was emptied has new times. That of the change always is. The modified one can be the same after the clock was
- * put back, when the file was emptied before in the same millisecond: both times it is what the clock says.
- */
-function areRenewed(old: Facts, now: Facts, clock: bigint): boolean {
-  if (old.changed === now.changed) return false
-  if (old.modified !== now.modified) return true
-  return now.modified === clock && isPutBack(clock, old.changed)
-}
-
+/** What `parentOf` says of everything that is in no other directory. */
+export const TOP = ""
+/** The node of that one. It is there from the start and in no picture. */
+const TOP_NODE = -1
 /** Stands for the path of the file that a program keeps open. */
 export const KEPT = "the kept file"
 const BY_HANDLE: readonly OpKind[] = [
@@ -99,8 +85,8 @@ interface Node {
   readonly factsFor?: Uint8Array
   /** Nothing has changed since then. */
   readonly areFactsNew?: boolean
-  /** A program can't see the last change but by the times. */
-  readonly hasNewTimes?: boolean
+  /** Its contents have changed since then, or the names in it. */
+  readonly hasNewContents?: boolean
   /** In which blocks a mount has found its pages. One that was written since is somewhere else. */
   readonly blocks?: ReadonlyMap<number, number> | undefined
   /** Some of them are gone, so a call that needs its contents has no plain answer any more. */
@@ -159,15 +145,28 @@ export class Model {
   private newest = 0n
   /** The volume has said the time of the very last change. */
   private isNewestSaid = false
-  constructor(private readonly known: Known = { lastNode: 0, numbers: new Map() }) {}
+  /** What was known before the call that is noted now. */
+  private before: Before = { clock: 0n, newest: 0n, isSaid: false }
+  /** What that call has changed. */
+  private readonly touched = new Map<number, Touch>()
+  constructor(private readonly known: Known = { lastNode: 0, numbers: new Map() }) {
+    const top = { type: EntryType.DIR, mode: DIR_MODE, bytes: NO_BYTES, target: "" }
+    this.nodes.set(TOP_NODE, top)
+  }
 
-  copy(): Model {
+  /** For what the next call changes. `ms` is what the clock says then. */
+  copy(ms: number): Model {
     const other = new Model(this.known)
     for (const [number, node] of this.nodes) other.nodes.set(number, node)
     for (const [path, number] of this.names) other.names.set(path, number)
     other.kept = this.kept
     other.newest = this.newest
     other.isNewestSaid = this.isNewestSaid
+    other.before = {
+      clock: BigInt(ms) * NS_PER_MS,
+      newest: this.newest,
+      isSaid: this.isNewestSaid,
+    }
     return other
   }
 
@@ -221,7 +220,7 @@ export class Model {
   private isFree(path: string): boolean {
     if (path === KEPT) return false
     const parent = parentOf(path)
-    return !this.names.has(path) && (parent === "" || this.typeOf(parent) === EntryType.DIR)
+    return !this.names.has(path) && this.typeOf(parent) === EntryType.DIR
   }
 
   private isEmpty(path: string): boolean {
@@ -229,10 +228,11 @@ export class Model {
   }
 
   has(path: string): boolean {
-    return this.names.has(path)
+    return path === TOP || this.names.has(path)
   }
 
   private numberOf(path: string): number {
+    if (path === TOP) return TOP_NODE
     return path === KEPT ? this.kept : (this.names.get(path) ?? 0)
   }
   private typeOf(path: string): EntryType | undefined {
@@ -272,12 +272,14 @@ export class Model {
     this.known.lastNode += 1
     this.nodes.set(this.known.lastNode, node)
     this.names.set(path, this.known.lastNode)
+    const touch = node.type === EntryType.DIR ? Touch.NAMES : Touch.CONTENTS
+    this.touched.set(this.known.lastNode, touch)
     this.changedIn(path)
   }
   /** The directory of this path has got new times too. */
   private changedIn(path: string): void {
     const parent = parentOf(path)
-    if (this.names.has(parent)) this.change(parent, {})
+    if (this.has(parent)) this.change(parent, {}, Touch.NAMES)
   }
 
   wrote(path: string, bytes: Uint8Array, at: number): void {
@@ -287,7 +289,7 @@ export class Model {
     next.set(bytes, at)
     const [first, end] = [Math.floor(at / BLOCK), (at + bytes.length) / BLOCK]
     const blocks = this.blocksOf(path, (page) => page < first || page >= end)
-    this.change(path, { bytes: next, mode: this.ownMode(path), blocks })
+    this.change(path, { bytes: next, mode: this.ownMode(path), blocks }, Touch.CONTENTS)
   }
 
   resized(path: string, length: number): void {
@@ -295,12 +297,9 @@ export class Model {
     next.set(this.bytesOf(path).subarray(0, length))
     const blocks = this.blocksOf(path, (page) => page * BLOCK < length)
     const isHurt = length > 0 && this.nodes.get(this.numberOf(path))!.isHurt
-    this.change(path, { bytes: next, hash: undefined, mode: this.ownMode(path), blocks, isHurt })
-  }
-  /** It was empty and is, but somebody has emptied it, which gives it new times. */
-  renewed(path: string): void {
-    this.resized(path, 0)
-    this.change(path, { hasNewTimes: true })
+    const mode = this.ownMode(path)
+    const part = { bytes: next, hash: undefined, mode, blocks, isHurt }
+    this.change(path, part, Touch.CONTENTS)
   }
   /** Of a file that somebody has written to: it is not the system image's any more. */
   private ownMode(path: string): number {
@@ -318,7 +317,10 @@ export class Model {
     return (this.nodes.get(this.numberOf(path))!.mode & OF_IMAGE) !== 0
   }
   installed(path: string, bytes: Uint8Array, hash: string): void {
-    if (this.names.has(path)) this.change(path, { bytes, hash })
+    const old = this.nodes.get(this.numberOf(path))
+    // It says that already, so nothing changes.
+    if (old?.hash === hash && old.bytes.length === bytes.length) return
+    if (old) this.change(path, { bytes, hash }, Touch.CONTENTS)
     else
       this.add(path, {
         type: EntryType.FILE,
@@ -341,12 +343,15 @@ export class Model {
     this.change(path, { mode: (mode & ~PERMISSIONS) | permissions })
   }
 
-  private change(path: string, part: Partial<Node>): void {
+  private change(path: string, part: Partial<Node>, touch: Touch = Touch.ATTRIBUTES): void {
     const number = this.numberOf(path)
+    const old = this.nodes.get(number)!
+    const hasNewContents = touch !== Touch.ATTRIBUTES || old.hasNewContents === true
+    this.touched.set(number, touch)
     // New contents are in other blocks.
     const fresh = part.bytes ? { blocks: undefined, isHurt: undefined } : {}
     this.isNewestSaid = false
-    this.nodes.set(number, { ...this.nodes.get(number)!, areFactsNew: false, ...fresh, ...part })
+    this.nodes.set(number, { ...old, areFactsNew: false, hasNewContents, ...fresh, ...part })
   }
 
   keptOpen(path: string): void {
@@ -412,45 +417,43 @@ export class Model {
     this.isNewestSaid = false
   }
 
-  /** What the volume says about `path` after a change. `ms` is what the clock said then. Returns what is wrong with that. */
-  learn(path: string, facts: Facts, ms: number): string | undefined {
+  /** What the volume says about `path` after the call that this model was copied for. Returns what is wrong with that. */
+  learn(path: string, facts: Facts): string | undefined {
     const number = this.numberOf(path)
     const node = this.nodes.get(number)!
     const { numbers } = this.known
     const owner = numbers.get(facts.number) ?? number
     if (owner !== number) return `${path} has number ${facts.number}, which another file had`
-    const wrong = this.wrongIn(path, node, facts, BigInt(ms) * NS_PER_MS)
-    const known = { facts, factsFor: node.bytes, areFactsNew: true, hasNewTimes: false }
+    // Nobody has asked yet when the top directory was made.
+    const isUnknown = number === TOP_NODE && !node.facts
+    const old = isUnknown ? { facts: { ...facts, changed: 0n }, factsFor: node.bytes } : {}
+    const wrong = this.wrongIn({ ...node, ...old }, facts, this.touched.get(number))
+    const known = { facts, factsFor: node.bytes, areFactsNew: true, hasNewContents: false }
     this.nodes.set(number, { ...node, ...known })
     if (facts.changed > this.newest) {
       this.newest = facts.changed
       this.isNewestSaid = true
     }
-    return wrong
-  }
-  /** Something that has changed too says when: the directory of a file that is gone, or a file without a name. */
-  learnTime(changed: bigint): void {
-    if (changed < this.newest) return
-    this.newest = changed
-    this.isNewestSaid = true
+    return wrong && `${path || "/"} ${wrong}`
   }
   private wrongIn(
-    path: string,
-    { facts: old, factsFor, bytes, areFactsNew, hasNewTimes }: Node,
+    { facts: old, factsFor, bytes, areFactsNew, hasNewContents }: Node,
     now: Facts,
-    clock: bigint,
+    touch: Touch | undefined,
   ): string | undefined {
-    const { number, changed, contents } = now
-    if (old && old.number !== number) return `${path} had number ${old.number}, and now ${number}`
+    const { number, contents } = now
+    if (old && old.number !== number) return `had number ${old.number}, and now ${number}`
     if (old && areFactsNew && timesOf(old) !== timesOf(now))
-      return `${path} has not changed, and had the times ${timesOf(old)}, and now ${timesOf(now)}`
-    if (old && hasNewTimes && !areRenewed(old, now, clock))
-      return `${path} was emptied at ${clock}, and had the times ${timesOf(old)}, and now ${timesOf(now)}`
-    if (old && old.contents === contents && Buffer.compare(factsFor!, bytes) !== 0) {
-      return `${path} has other contents, and still version ${contents}`
-    }
-    if (old?.changed === changed || changed > this.newest) return undefined
-    return `${path} changed at ${changed}, and something else at ${this.newest} before that`
+      return `has not changed, and had the times ${timesOf(old)}, and now ${timesOf(now)}`
+    if (old && old.contents === contents && Buffer.compare(factsFor!, bytes) !== 0)
+      return `has other contents, and still version ${contents}`
+    if (areFactsNew) return undefined
+    // It was an earlier call that has changed it.
+    if (!touch && old && !canFollow(now, old, hasNewContents === true))
+      return `has changed since it had the times ${timesOf(old)}, and now has ${timesOf(now)}`
+    if (!touch) return undefined
+    const known = hasNewContents && touch === Touch.ATTRIBUTES ? undefined : old
+    return wrongAfter(touch, known, now, this.before)
   }
 
   /**
@@ -467,18 +470,17 @@ export class Model {
 
   /** Whether a mount shows something else than what the volume has said about its files. */
   misses(found: ReadonlyMap<string, Facts>): string | undefined {
-    for (const [path, number] of this.names) {
-      const { facts, areFactsNew } = this.nodes.get(number)!
+    for (const [path, number] of Array.from(this.names).concat([[TOP, TOP_NODE]])) {
+      const { facts, areFactsNew, hasNewContents } = this.nodes.get(number)!
       const now = found.get(path)
       if (!facts || !now) continue
       if (facts.number !== now.number)
         return `${path} had number ${facts.number}, and after a mount ${now.number}`
-      const isSame =
-        facts.changed === now.changed &&
-        facts.modified === now.modified &&
-        facts.contents === now.contents
-      if (areFactsNew && !isSame)
-        return `${path} had the times ${timesOf(facts)}, and after a mount ${timesOf(now)}`
+      const isSame = areFactsNew
+        ? timesOf(facts) === timesOf(now)
+        : canFollow(now, facts, hasNewContents === true)
+      if (!isSame)
+        return `${path || "/"} had the times ${timesOf(facts)}, and after a mount ${timesOf(now)}`
     }
     return undefined
   }

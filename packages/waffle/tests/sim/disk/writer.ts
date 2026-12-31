@@ -1,4 +1,5 @@
 import type { Past, Volume } from "./tab.ts"
+import type { Facts } from "./volume-program.ts"
 import {
   DIR_MODE,
   FILE_MODE,
@@ -365,10 +366,8 @@ export class Writer {
     const { past } = this
     const model = past.stateAt(past.latest)
     if (!model.has(path)) this.add((next) => next.created(path), path)
-    else if (model.bytesOf(path).length > 0 || model.isElsewhere(path))
-      this.add((next) => next.resized(path, 0), path)
-    // As on Linux.
-    else this.add((next) => next.renewed(path), path)
+    // One that was empty has new times too, as on Linux.
+    else this.add((next) => next.resized(path, 0), path)
   }
 
   private keep(path: string): void {
@@ -400,29 +399,28 @@ export class Writer {
   private changed(op: Op, result: number, change: (model: Model) => void): boolean {
     const { kind, path, to } = op
     if (result < 0) this.refused(describe(op), result)
-    else this.add(change, kind === OpKind.RENAME || kind === OpKind.LINK ? to : path)
+    else this.add(change, ...(kind === OpKind.RENAME || kind === OpKind.LINK ? [to, path] : [path]))
     return result >= 0
   }
 
-  /** `changed` is where the volume can say more about what has changed. */
-  private add(change: (model: Model) => void, changed: string = KEPT): void {
-    const { past } = this
+  /** `paths` are where the volume can say more about what has changed, the most certain one first. */
+  private add(change: (model: Model) => void, ...paths: readonly string[]): void {
+    const { past, volume, kept } = this
     if (this.report.isOver()) return
-    const model = past.stateAt(past.latest).copy()
+    const model = past.stateAt(past.latest).copy(this.report.now())
     change(model)
-    const facts = changed === KEPT ? undefined : this.volume.factsOf(changed)
-    const wrong = facts && model.learn(changed, facts, this.report.now())
-    if (wrong) this.report.misgiven(wrong)
-    const time = this.timeBeside(changed)
-    if (time !== undefined) model.learnTime(time)
+    const named = paths.filter((path) => path !== KEPT)
+    // A file that is gone can't say when that was, but its directory can.
+    const asked = named.filter((path) => model.has(path)).concat(named.map(parentOf))
+    for (const path of new Set(asked)) this.learn(model, path, volume.factsOf(path || "/"))
+    if (kept !== undefined) this.learn(model, KEPT, volume.factsOfOpen(kept))
     past.add(model.picture(), model)
     this.report.changed()
   }
-  /** A file that is gone can't say when that was, but its directory can. */
-  private timeBeside(changed: string): bigint | undefined {
-    const { volume, kept } = this
-    if (changed !== KEPT) return volume.factsOf(parentOf(changed) || "/")?.changed
-    return kept === undefined ? undefined : volume.changedAt(kept)
+  private learn(model: Model, path: string, facts: Facts | undefined): void {
+    if (!facts) return
+    const wrong = model.learn(path, facts)
+    if (wrong) this.report.misgiven(wrong)
   }
 
   private refused(what: string, result: number, since = this.since): void {

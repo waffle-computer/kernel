@@ -70,7 +70,7 @@ interface Look {
   readonly traces: ReturnType<VolumeProgram["traces"]>
   readonly isLike: (state: State) => boolean
 }
-const NO_FACTS: Facts = { number: 0, changed: 0n, modified: 0n, contents: 0n }
+const NO_FACTS: Facts = { number: 0, changed: 0n, modified: 0n, contents: 0n, accessed: 0n }
 
 /** Cut the power, look, go on, and do that again. */
 export function liveOn(

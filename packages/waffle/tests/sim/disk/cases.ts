@@ -1,4 +1,5 @@
 import { Aim, type Target } from "./aims.ts"
+import { clockTurns } from "./clock-cases.ts"
 import { Engine, FaultKind, IoCall, type CallPoint, type Fault } from "./device.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { AfterFailure, NOTHING_SURVIVES, Survival, type Survivors } from "./medium.ts"
@@ -1978,6 +1979,19 @@ export const cases = {
     turn([other, sync, meanwhile(empty), meanwhile(empty), sync, empty, empty, sync]),
     turn([read]),
   ),
+  /** The volume says when each of these changes was made. */
+  "empty-file-is-emptied-in-one-millisecond": scenario(
+    CHROMIUM,
+    ...clockTurns["empty-file-is-emptied-in-one-millisecond"],
+  ),
+  "times-of-every-change": scenario(CHROMIUM, ...clockTurns["times-of-every-change"]),
+  "times-of-every-change-on-an-old-clock": scenario(
+    CHROMIUM,
+    ...clockTurns["times-of-every-change-on-an-old-clock"],
+  ),
+  "new-files-on-an-old-clock": scenario(CHROMIUM, ...clockTurns["new-files-on-an-old-clock"]),
+  "clock-is-a-little-behind": scenario(CHROMIUM, ...clockTurns["clock-is-a-little-behind"]),
+  "clock-is-some-seconds-behind": scenario(CHROMIUM, ...clockTurns["clock-is-some-seconds-behind"]),
   /** Of a long file most pages are there, and whoever empties it is ended on the way. */
   "emptying-ends-between-two-steps": scenario(
     CHROMIUM,
