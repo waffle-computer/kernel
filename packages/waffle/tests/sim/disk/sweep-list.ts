@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util"
 import { type RunReport, type Subject, Verdict } from "../engine.ts"
-import { AS_PROGRAM, Outcome, outcomeOf, parseSeconds, TimeLimit } from "../outcome.ts"
+import { AS_PROGRAM, Outcome, outcomeOf, parseSeconds, parseShare, TimeLimit } from "../outcome.ts"
 import { caseNames, cases, type CaseName } from "./cases.ts"
 import { type DiskWith, nameOfCode } from "./defects.ts"
 import { isKnown, knownAt, knownIn, turnsWithKnown } from "./known-points.ts"
@@ -201,7 +201,7 @@ class Sweep {
   }
   async all(): Promise<Outcome> {
     const { options, limit, say } = this
-    const [part = 0, parts = 1] = options.part.split("/").map(Number)
+    const [part, parts] = parseShare(options.part)
     const all = options.names.flatMap((name) =>
       sweptTurns(inputOf(name, options)).map((turn) => [name, turn] as const),
     )

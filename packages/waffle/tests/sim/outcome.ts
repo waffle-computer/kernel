@@ -24,6 +24,12 @@ export function parseSeconds(text: string): number {
   if (seconds > 0) return seconds
   throw new Error(`Not a number of seconds: ${text}`)
 }
+/** A share of a list as `I/N`: every Nth, from the Ith on. With other than whole numbers nothing of the list would be in it. */
+export function parseShare(text: string): readonly [part: number, parts: number] {
+  const [part = 0, parts = 0] = /^\d+\/\d+$/.test(text) ? text.split("/").map(Number) : []
+  if (part < parts) return [part, parts]
+  throw new Error(`Not a part like 0/4: ${text}`)
+}
 /** In milliseconds, from any beginning. */
 export type Clock = () => number
 export class TimeLimit {

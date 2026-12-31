@@ -2,7 +2,7 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import type { RunReport } from "./engine.ts"
 import type { Search } from "./lock/scripted.ts"
-import { conclude, Outcome, outcomeOf, parseSeconds, togetherOf } from "./outcome.ts"
+import { conclude, Outcome, outcomeOf, parseSeconds, parseShare, togetherOf } from "./outcome.ts"
 import { rustSearches } from "./rust/suites.ts"
 
 /**
@@ -26,8 +26,7 @@ function named(name: string): Named {
   throw new Error(`No search ${name}, only: ${Object.keys(rustSearches).join(", ")}`)
 }
 function share(): readonly Named[] {
-  const [part = NaN, parts = NaN] = values.part.split("/").map(Number)
-  if (!(part >= 0 && part < parts)) throw new Error(`Not a part like 0/4: ${values.part}`)
+  const [part, parts] = parseShare(values.part)
   const chosen = positionals.length > 0 ? positionals.map(named) : Object.entries(rustSearches)
   return chosen.filter((_, i) => i % parts === part)
 }

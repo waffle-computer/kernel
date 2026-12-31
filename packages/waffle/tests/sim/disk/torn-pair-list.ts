@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util"
 import { APART } from "../../../store/disk/flushes.ts"
 import { type RunReport, type Subject, Verdict } from "../engine.ts"
-import { AS_PROGRAM, Outcome, outcomeOf, parseSeconds, TimeLimit } from "../outcome.ts"
+import { AS_PROGRAM, Outcome, outcomeOf, parseSeconds, parseShare, TimeLimit } from "../outcome.ts"
 import { refusedAndTorn, type RefusedAndTorn, tornTwice, type TornVisit } from "./cases.ts"
 import { type DiskWith, nameOfCode } from "./defects.ts"
 import { FaultKind } from "./device.ts"
@@ -229,7 +229,7 @@ export async function runTornPairs(
     showTrace(await runInput(subject, inputOf(plan)))
     return Outcome.COMPLETE
   }
-  const [part = 0, parts = 1] = options.part.split("/").map(Number)
+  const [part, parts] = parseShare(options.part)
   const findings = new Findings(options)
   const beginnings = new Beginnings(healthy, findings)
   const begun = await (options.refused ? beginnings.refusals() : beginnings.pairs())
