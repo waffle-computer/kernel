@@ -18,16 +18,21 @@ const MIDWAY = 30
 
 class Stopped extends Error {}
 
-/** The same Worker's core, which stops before the step of this number. */
-function stopping(file: Mapped, onStop = (): void => {}) {
+/** The same Worker's core, which stops before the step of this number. It says whether it had the kernel's lock then. */
+function stopping(file: Mapped) {
   let left = Infinity
-  const { kernel } = file.h.world
-  const core = new CheckedCore(file.program.core.modules, kernel, () => {
+  let holder = 0
+  const { world } = file.h
+  const core = new CheckedCore(file.program.core.modules, world.kernel, () => {
     if (left-- !== 0) return
-    onStop()
+    holder = world.lockHolder
     throw new Stopped()
   })
-  return { core, at: (step: number): void => void (left = step) }
+  const at = (step: number): void => {
+    left = step
+    holder = 0
+  }
+  return { core, at, hadLock: () => holder !== 0 }
 }
 type Stopping = ReturnType<typeof stopping>
 
@@ -50,7 +55,7 @@ function otherCore({ h }: Mapped): RustCore {
 /** One publication that is cut off at this step, and then taken back. False when it was over before. */
 function attempt(
   file: Mapped,
-  { core, at }: Stopping,
+  { core, at, hadLock }: Stopping,
   change: Change,
   isLost: boolean,
   step: number,
@@ -65,12 +70,14 @@ function attempt(
   file.busy(Busy.Take)
   at(step)
   const cut = isStopped(publish)
+  // Whoever takes the lock from a lost Worker gives its part back too. Without the lock that waits for the end of its program.
+  const isFreed = cut && isLost && hadLock()
   at(Infinity)
   if (cut && isLost) otherCore(file).takeOver(program.core.worker)
   if (cut && !isLost) core.abandon()
   expect(file.h.world.lockHolder).toBe(0)
-  // Whoever has taken the lock from a lost Worker has given back its part too.
-  if (file.holder !== 0) file.busy(Busy.Release)
+  expect(file.holder).toBe(isFreed ? 0 : program.core.worker + 1)
+  if (!isFreed) file.busy(Busy.Release)
   return cut
 }
 
@@ -131,8 +138,7 @@ for (const [step, hasLock] of [
     const file = new Mapped()
     const { h, page, part, program } = file
     const { caller, calls } = program
-    let holder = 0
-    const { core, at } = stopping(file, () => void (holder = h.world.lockHolder))
+    const { core, at, hadLock } = stopping(file)
     const { run, map, data } = scene()
     data[copy] = 7
     run.note(copy, 1)
@@ -141,8 +147,8 @@ for (const [step, hasLock] of [
     const held = file.publication(Change.Program, program, core)
     at(step)
     expect(() => run.exchange(map, held)).toThrow(Stopped)
+    expect(hadLock()).toBe(hasLock)
     at(Infinity)
-    expect(holder !== 0).toBe(hasLock)
     // The twin says that the file has the byte, so another exchange would lose it.
     expect([data[map.copy], data[map.twin]]).toEqual([7, 7])
     expect([file.home[0], file.marks[0]]).toEqual([0, 0n])
