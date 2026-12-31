@@ -1,5 +1,5 @@
 /** Faults in who wakes the disk Worker while another tab has the file, and in what it asks. */
-import { fault } from "../lock/changes.ts"
+import { change, fault } from "../lock/changes.ts"
 import { RestExtra, RestProperty } from "../parts/disk-rest/properties.ts"
 import { Crate } from "./crates.ts"
 
@@ -28,3 +28,21 @@ export const diskRestFaults = [
     "looks_again > 1 && has_changes()",
   ),
 ]
+
+/**
+ * The disk Worker is woken before a program has the lock, and with the fault not when the change is over. While the program has the lock
+ * an early wake would do no harm, because the disk Worker needs it to look. That makes two places, so there is a suite for the first.
+ */
+export const wokenEarly = change(
+  "woken-before-the-lock",
+  Crate.LOCK,
+  "        if take(worker) {\n            Some(Held { worker })\n",
+  "        tell_disk();\n        if take(worker) {\n            Some(Held { worker })\n",
+)
+export const onlyWokenEarly = fault(
+  "woken-only-before-the-change",
+  RestProperty.HEARD,
+  Crate.EDIT,
+  "        if what & at_end::TO_SAVE != 0 {\n            tell_disk();\n        }\n",
+  "",
+)

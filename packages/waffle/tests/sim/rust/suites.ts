@@ -38,6 +38,7 @@ import { terminalHostFaults } from "../parts/terminal/faults.ts"
 import { terminalSearchesOf } from "../parts/terminal/orders.ts"
 import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
+import { onlyWokenEarly, wokenEarly } from "./disk-rest-faults.ts"
 import { diskSuitesInRust } from "./disk-suites.ts"
 import {
   faultsInTypeScript,
@@ -105,6 +106,13 @@ export const diskRestInRust = inRust(
     wakesNobody.map((fault) => ({ ...fault, caughtBy: RestProperty.HEARD })),
   ),
 )
+/** Has a build of its own, so only the test of its fault uses it. */
+export const restWokenEarly: typeof diskRestInRust = {
+  ...diskRestInRust,
+  name: `disk-rest-woken-early${SUFFIX}`,
+  mutants: [onlyWokenEarly],
+  changes: diskRestInRust.changes.concat(wokenEarly),
+}
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,
   familiesInRust,
@@ -148,6 +156,7 @@ export const partSearchesInRust = named({
   ...terminalSearchesOf(terminalInRust),
 })
 export const diskRestSearchesInRust = named(restSearchesOf(diskRestInRust))
+export const wokenEarlySearchesInRust = named(restSearchesOf(restWokenEarly))
 export const rustSearches: Readonly<Record<string, Search>> = {
   ...lockSearchesInRust,
   ...partSearchesInRust,
