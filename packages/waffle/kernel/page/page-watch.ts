@@ -1,9 +1,7 @@
 /** Watching files from the page, for `runtime.filesystem.watch`. All watches of a page share one queue. */
-import { type FileWatches, watchPath, type WatchesInRust } from "../core.ts"
-import type { PageOwner } from "../core/page-in-rust.ts"
-import { inTypeScript } from "./own/page-in-typescript.ts"
-import { Change, Bit, Event, EVENT_BYTES, InotifyState } from "../tables/watches.ts"
-import { ROOT_INO } from "../tables/files.ts"
+import type { WatchesInRust } from "../core.ts"
+import type { Scheduler } from "../core/host/scheduler.ts"
+import { Change, Bit, Event, EVENT_BYTES } from "../tables/watches.ts"
 import { Inotify, INOTIFY_BASE } from "../tables/rows.ts"
 import { Lookout } from "../events/lookout.ts"
 import { reportLater, tell } from "./own/callbacks.ts"
@@ -39,11 +37,9 @@ export class PageWatches {
   private isAsking = false
   private isOver = false
   constructor(
-    private readonly kernel: PageOwner,
+    private readonly kernel: Scheduler,
     private readonly files: PageFiles,
-    private readonly watches: FileWatches | undefined,
-    /** The same calls in Rust, when the system has that core. */
-    private readonly inRust?: WatchesInRust | undefined,
+    private readonly inRust: WatchesInRust,
   ) {}
 
   /** From when this is answered, `onBatch` hears of every change. The answer ends it. */
@@ -51,7 +47,7 @@ export class PageWatches {
     const watcher = { ...options, events: [] }
     const mask = WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0)
     const number = await this.files.patient(() => {
-      const given = this.inRust ? this.addInRust(this.inRust, path, mask) : this.add(path, mask)
+      const given = this.add(path, mask)
       if (given > 0) this.enter(given, watcher)
       return given
     })
@@ -77,20 +73,7 @@ export class PageWatches {
     all.add(watcher)
   }
   private add(path: string, mask: number): number {
-    const { files, watches } = this
-    if (files.inRust || !watches) throw new Error("no comparison watch tables")
-    const kernel = inTypeScript(this.kernel)
-    const add = (): number => {
-      files.actFor(0, 0)
-      const inotify = this.inotify ?? watches.open(InotifyState.PAGE)
-      // None is free now, and the next call may find one.
-      if (inotify < 0) return inotify
-      this.inotify = inotify
-      return watchPath(files, watches, inotify, ROOT_INO, path, mask)
-    }
-    return files.withNames(() => kernel.update(add))
-  }
-  private addInRust(inRust: WatchesInRust, path: string, mask: number): number {
+    const { inRust } = this
     if (this.inotify === undefined) {
       const inotify = inRust.open()
       if (inotify < 0) return inotify
@@ -102,12 +85,8 @@ export class PageWatches {
     const all = this.watchers.get(number)
     if (!all?.delete(watcher) || all.size > 0) return
     this.forget(number)
-    const remove = (): number => this.watches!.remove(this.inotify!, number)
-    await this.files.patient(() => {
-      // Somebody may have begun to watch the same file meanwhile.
-      if (this.watchers.has(number)) return 0
-      return this.inRust ? this.inRust.remove(number) : inTypeScript(this.kernel).update(remove)
-    })
+    // Somebody may have begun to watch the same file meanwhile.
+    await this.files.patient(() => (this.watchers.has(number) ? 0 : this.inRust.remove(number)))
   }
   /** With nobody left the page no longer looks. The next watch begins that again. */
   private forget(number: number): void {
@@ -148,21 +127,9 @@ export class PageWatches {
   }
   /** Notes as many events as the buffer holds. Answers how many bytes that were, or nothing when somebody else has the lock. */
   private takeSome(): number | undefined {
-    if (this.inRust) {
-      const taken = this.inRust.take(this.buffer)
-      if (taken !== undefined) this.noteAll(taken)
-      return taken
-    }
-    let count = 0
-    try {
-      const isFree = inTypeScript(this.kernel).tryUpdate(() => {
-        count = this.watches!.takeFor(this.inotify!, this.buffer)
-      })
-      return isFree ? count : undefined
-    } finally {
-      // The tables have them no more, also when something throws after the change.
-      this.noteAll(count)
-    }
+    const taken = this.inRust.take(this.buffer)
+    if (taken !== undefined) this.noteAll(taken)
+    return taken
   }
   private noteAll(count: number): void {
     if (count <= 0) return

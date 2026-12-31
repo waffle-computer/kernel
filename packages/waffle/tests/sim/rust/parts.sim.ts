@@ -4,10 +4,10 @@ import { testFaults, testSeeds } from "../seed-tests.ts"
 import { SUFFIX } from "./suffix.ts"
 import { partSearchesInRust, partSuitesInRust, terminalInRust } from "./suites.ts"
 
-/** As for the core in TypeScript. */
+/** So many that a change of the kernel, which gives every seed another run, still leaves some for each rare state. */
 const SEEDS = 500
 const family = familyLists(SUFFIX)
-/** Most of these need the same list there, and the others are only planted here. */
+/** Which list finds what hardly any seed comes to. */
 const ONLY_IN_ORDERS = {
   ...family.faults,
   "slept-without-a-second-look": "every-turn-of-a-mask-change-in-rust",

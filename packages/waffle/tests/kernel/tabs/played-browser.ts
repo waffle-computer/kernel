@@ -11,6 +11,7 @@ import {
   type Sizes as StoreSizes,
 } from "../../../kernel/tables/store.ts"
 import { formatFiles } from "../core.ts"
+import { chosenCore } from "../page/systems.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import type { SystemOptions } from "../../../kernel/page/system.ts"
@@ -205,16 +206,21 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
     return this.system
   }
 
-  async open(options: TabOptions = {}): Promise<Tab<PlayedSystem>> {
-    const tab = await Tab.openIn(this, "v", options, async (system, script) => ({
-      script,
-      started: this.systems.indexOf(system),
-    }))
+  async open(options: Partial<TabOptions> = {}): Promise<Tab<PlayedSystem>> {
+    const tab = await Tab.openIn(
+      this,
+      "v",
+      { ...chosenCore, ...options },
+      async (system, script) => ({
+        script,
+        started: this.systems.indexOf(system),
+      }),
+    )
     this.tabs.push(tab)
     return tab
   }
   /** A tab that leads. */
-  async lead(options?: TabOptions): Promise<Tab<PlayedSystem>> {
+  async lead(options?: Partial<TabOptions>): Promise<Tab<PlayedSystem>> {
     const tab = await this.open(options)
     this.disk.isFirst()
     await settle()

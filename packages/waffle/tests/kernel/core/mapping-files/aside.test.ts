@@ -1,10 +1,10 @@
 /** While a program uses a mapped part, the page's calls about other files go on, and those about the same one keep their order. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { Whence } from "../../../../kernel/abi/wire.ts"
 import { AS_ITSELF } from "../../../../kernel/core/page.ts"
+import { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
 import { Busy, Pages } from "../../../../kernel/shared-memory/calls.ts"
 import { serveFiles } from "../../../../kernel/shared-memory/files/page.ts"
 import { FileVisits } from "../../../../kernel/shared-memory/files/visit.ts"
@@ -16,8 +16,9 @@ import { PageStore } from "../../../../kernel/page/own/store.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { LockKind, LockMode } from "../../../../kernel/tables/file-locks.ts"
 import { OpenFlag } from "../../../../kernel/tables/files.ts"
+import type { RustCore } from "../../core.ts"
+import { pageCore } from "../../page/api/memory.ts"
 import { chooseForFile } from "../../scene.ts"
-import { Core } from "../builds.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
 import { CREATE } from "../disk-volume.ts"
 import { OwnPage } from "../own-page.ts"
@@ -25,8 +26,7 @@ import { resize } from "../programs.ts"
 import { coldFile, evict, HOME, PAGE, PART, REST, Shared, SIZE, tick } from "./shared.ts"
 import { never } from "./page-side.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const FLAGS = OpenFlag.READ | OpenFlag.WRITE
 const OTHER = "/open/other"
 const TEXT = new TextEncoder().encode("nobody has mapped this")
@@ -100,7 +100,7 @@ const calls: Record<string, (file: OpenedFile) => Promise<unknown>> = {
   "shorter length": (file) => file.truncate(BigInt(PAGE + 5)),
 }
 for (const [name, call] of Object.entries(calls))
-  inRust(`other files are read while a ${name} waits for a part that is in use`, async () => {
+  test(`other files are read while a ${name} waits for a part that is in use`, async () => {
     const a = await Aside.withOther()
     const file = await a.open()
     a.file.busy(Busy.Take)
@@ -115,7 +115,7 @@ for (const [name, call] of Object.entries(calls))
     a.file.free()
   })
 
-inRust("other files are read while a buffer is on its way, which is asked for once", async () => {
+test("other files are read while a buffer is on its way, which is asked for once", async () => {
   for (const errno of [0, Errno.EIO]) {
     const a = await Aside.withOther()
     const file = await a.open()
@@ -135,7 +135,7 @@ inRust("other files are read while a buffer is on its way, which is asked for on
   }
 })
 
-inRust("a call that waits for the disk keeps its turn", async () => {
+test("a call that waits for the disk keeps its turn", async () => {
   // In the part, whose contents have to be read first, and behind it.
   for (const place of [0, PART]) {
     const { file, volume } = coldFile()
@@ -169,7 +169,7 @@ inRust("a call that waits for the disk keeps its turn", async () => {
   }
 })
 
-inRust("a wait for the disk keeps its turn beside a wait for a part", async () => {
+test("a wait for the disk keeps its turn beside a wait for a part", async () => {
   const { file, volume } = coldFile()
   const a = new Aside(file)
   const { files, rust } = a.own
@@ -235,54 +235,48 @@ async function coldAndUsed() {
   }
   return { a, used, handles, until, free }
 }
-inRust(
-  "a visit that waits for the disk behind a call that has left its turn keeps its own",
-  async () => {
-    const { a, used, handles, until, free } = await coldAndUsed()
-    const { files, rust, core } = a.own
-    const write = new Noted(files.patient(() => files.writeNext(handles.inUse, filled(5, 7), 0)))
-    const order: string[] = []
-    const visits = new FileVisits(core, (step) => files.patient(step))
-    const file = rust.descriptorOf(handles.onDisk)!
-    const visit = visits
-      .visit(file, 0, 4, never, () => void order.push("visit"))
-      .then((size) => expect(size).toBe(SIZE))
-    const behind = files.patient(() => order.push("other"))
-    await Bun.sleep(LOOKS_MS)
-    // The disk hasn't answered, so the visit still has its turn.
-    expect(order).toEqual([])
-    await until(Promise.all([visit, behind]))
-    expect(write.isOver).toBe(false)
-    used.busy(Busy.Release)
-    expect(await write.answer).toBe(5)
-    free()
-  },
-)
+test("a visit that waits for the disk behind a call that has left its turn keeps its own", async () => {
+  const { a, used, handles, until, free } = await coldAndUsed()
+  const { files, rust, core } = a.own
+  const write = new Noted(files.patient(() => files.writeNext(handles.inUse, filled(5, 7), 0)))
+  const order: string[] = []
+  const visits = new FileVisits(core, (step) => files.patient(step))
+  const file = rust.descriptorOf(handles.onDisk)!
+  const visit = visits
+    .visit(file, 0, 4, never, () => void order.push("visit"))
+    .then((size) => expect(size).toBe(SIZE))
+  const behind = files.patient(() => order.push("other"))
+  await Bun.sleep(LOOKS_MS)
+  // The disk hasn't answered, so the visit still has its turn.
+  expect(order).toEqual([])
+  await until(Promise.all([visit, behind]))
+  expect(write.isOver).toBe(false)
+  used.busy(Busy.Release)
+  expect(await write.answer).toBe(5)
+  free()
+})
 
-inRust(
-  "a call outside the turns that waits for a part takes no turn from the next one",
-  async () => {
-    const { a, used, handles, until, free } = await coldAndUsed()
-    const { files, rust } = a.own
-    const order: string[] = []
-    const into = new Uint8Array(REST.length)
-    const reading = files.patient(() => {
-      const count = rust.sure(rust.read(handles.onDisk, into, PART))
-      if (count !== BLOCK) order.push("read")
-      return count
-    })
-    const behind = files.patient(() => order.push("other"))
-    expect(rust.read(handles.inUse, new Uint8Array(1), 0)).toBe(BLOCK)
-    await Bun.sleep(LOOKS_MS)
-    expect(order).toEqual([])
-    await until(Promise.all([reading, behind]))
-    expect(order).toEqual(["read", "other"])
-    used.busy(Busy.Release)
-    free()
-  },
-)
+test("a call outside the turns that waits for a part takes no turn from the next one", async () => {
+  const { a, used, handles, until, free } = await coldAndUsed()
+  const { files, rust } = a.own
+  const order: string[] = []
+  const into = new Uint8Array(REST.length)
+  const reading = files.patient(() => {
+    const count = rust.sure(rust.read(handles.onDisk, into, PART))
+    if (count !== BLOCK) order.push("read")
+    return count
+  })
+  const behind = files.patient(() => order.push("other"))
+  expect(rust.read(handles.inUse, new Uint8Array(1), 0)).toBe(BLOCK)
+  await Bun.sleep(LOOKS_MS)
+  expect(order).toEqual([])
+  await until(Promise.all([reading, behind]))
+  expect(order).toEqual(["read", "other"])
+  used.busy(Busy.Release)
+  free()
+})
 
-inRust("whole contents that come one after another stay in that order", async () => {
+test("whole contents that come one after another stay in that order", async () => {
   const a = await Aside.withOther()
   a.file.busy(Busy.Take)
   const all = [
@@ -299,7 +293,7 @@ inRust("whole contents that come one after another stay in that order", async ()
   a.file.free()
 })
 
-inRust("calls on one opened file stay in their order", async () => {
+test("calls on one opened file stay in their order", async () => {
   const a = await Aside.withOther()
   const file = await a.open()
   const into = new Uint8Array(4)
@@ -321,9 +315,12 @@ inRust("calls on one opened file stay in their order", async () => {
   a.file.free()
 })
 
-inRust("a lock from the end on counts from where earlier calls have put that", async () => {
+test("a lock from the end on counts from where earlier calls have put that", async () => {
   const a = await Aside.withOther()
-  const { files, kernel } = a.own
+  const { files } = a.own
+  const { at, kernel: worker } = a.file.h.world
+  const { modules } = worker.core as RustCore
+  const kernel = new PageOwner(worker.memory, at, undefined, (owner) => pageCore(owner, modules))
   const locks = new FileLocks(kernel, files, { watch: () => () => {} })
   const file = await a.open()
   a.file.busy(Busy.Take)
@@ -348,7 +345,7 @@ inRust("a lock from the end on counts from where earlier calls have put that", a
   a.file.free()
 })
 
-inRust("the end of the runtime ends a call whose part never gets free", async () => {
+test("the end of the runtime ends a call whose part never gets free", async () => {
   const ending = new AbortController()
   const a = await Aside.withOther(new LastCalls(LOOKS_MS, ending.signal))
   const file = await a.open()
@@ -365,7 +362,7 @@ inRust("the end of the runtime ends a call whose part never gets free", async ()
   a.file.free()
 })
 
-inRust("a start that is given up ends its call, and others go on", async () => {
+test("a start that is given up ends its call, and others go on", async () => {
   const a = await Aside.withOther()
   const handle = await a.handle()
   const start = new AbortController()
@@ -395,7 +392,7 @@ async function useOften(file: File, isOver: () => boolean): Promise<void> {
 /** Its times are for whoever compares them. They decide nothing here. */
 for (const isUsed of [false, true]) {
   const how = isUsed ? "in use" : "that nobody uses"
-  inRust(`a page writes to a part ${how} and reads another file 100 times`, async () => {
+  test(`a page writes to a part ${how} and reads another file 100 times`, async () => {
     const a = await Aside.withOther()
     const file = await a.open()
     let isOver = false

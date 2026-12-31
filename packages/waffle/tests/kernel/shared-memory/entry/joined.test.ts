@@ -2,7 +2,6 @@
  * Programs on two Workers that map the same file, on the real core, bridge, delivery, exchange, turns, publication and storage.
  * They store and note as compiled code does.
  */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { wrapped } from "../../../../kernel/abi/gate.ts"
 import type { GuestImport } from "../../../../kernel/abi/imports.ts"
@@ -35,7 +34,8 @@ import { SharedMemoryLedger } from "../../../../memory/reservations.ts"
 import { MemoryMap, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { Busy, MappingCalls } from "../../../../kernel/shared-memory/calls.ts"
 import { Lifetime } from "../../../../kernel/shared-memory/lifetime/lifetime.ts"
-import { Kernel, RustCore } from "../../core.ts"
+import { RustCore } from "../../core.ts"
+import { TableOwner } from "../../../../kernel/core/host/table-owner.ts"
 import {
   Errno,
   Job,
@@ -47,7 +47,6 @@ import {
   signaled,
 } from "../../../../kernel/tables/layout.ts"
 import { makeTask, type Task } from "../../../../kernel/worker/task/task.ts"
-import { Core } from "../../core/builds.ts"
 import { mapAt, Operation, partAt, PROT } from "../../core/mapping-fixture.ts"
 import { diskCore } from "../../core/version.ts"
 import { giveMemory } from "../../given-memory.ts"
@@ -70,8 +69,7 @@ import { build, call as calls, I64 } from "../../worker/module.ts"
 import { bind, copy, first, programAt } from "../fixture.ts"
 import { type Wake, wakeOf, wakingProgram } from "./table.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const PAGE = 65536
 const PAGES = copy / PAGE + 8
 /** With a page for the exchanges of each of two threads that have no notes. */
@@ -106,14 +104,14 @@ const WAIT_TYPES: Readonly<Record<string, string>> = {
 const PROGRAM = 0
 const turn = (): Promise<void> => new Promise((resolve) => void setImmediate(resolve))
 
-function rustOf({ core }: Kernel): RustCore {
+function rustOf({ core }: World["kernel"]): RustCore {
   if (!(core instanceof RustCore)) throw new Error("A mapping needs the core in Rust")
   return core
 }
 
 class System {
   readonly other: World
-  readonly forPage: Kernel
+  readonly forPage: TableOwner
   readonly errors: unknown[] = []
   readonly ledger: SharedMemoryLedger
   readonly page: PageBuffers
@@ -138,8 +136,10 @@ class System {
     const lifecycle = { ...idle, tick: (p: Task) => this.tick(p) }
     const own = newProgramMemory()
     this.other = newWorkerWith(own, kernel.memory, at, OTHER, tasks, undefined, lifecycle)
-    const forPage = new Kernel(kernel.memory, at, PAGE_OWNER)
+    const forPage = new TableOwner(kernel.memory, at, PAGE_OWNER)
     forPage.mutex.mayPark = false
+    const core = diskCore(forPage)
+    forPage.core = core
     this.forPage = forPage
     const platform = declareSharedMemoryPlatform({
       kind: "bounded",
@@ -147,7 +147,7 @@ class System {
       counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
     })
     this.ledger = new SharedMemoryLedger(platform)
-    this.page = new PageBuffers({ ready: diskCore(forPage) }, this.ledger.openRuntime(platform), {
+    this.page = new PageBuffers({ ready: core }, this.ledger.openRuntime(platform), {
       all: () => this.recipients.values(),
       current: (target) => this.recipients.get(target.number) === target,
       wake() {},
@@ -587,33 +587,30 @@ class Program {
 }
 
 for (const hasNotes of [true, false])
-  inRust(
-    `stores arrive with the call that tells of them, ${hasNotes ? "with" : "without"} notes`,
-    async () => {
-      const system = new System()
-      const a = await system.program(system.world, hasNotes)
-      const b = await system.program(system.other)
-      expect(system.loads).toBe(0)
-      expect(await a.map(a.open())).toBe(0)
-      expect(await b.map(b.open())).toBe(0)
-      expect(b.load(COPY + 4)).toBe(0x07060504)
-      a.store(COPY + 4, 0xabcdef)
-      expect(b.load(COPY + 4)).toBe(0x07060504)
-      expect(await a.call("sched_yield")).toBe(0)
-      expect(b.load(COPY + 4)).toBe(0x07060504)
-      expect(await b.call("sched_yield")).toBe(0)
-      expect(b.load(COPY + 4)).toBe(0xabcdef)
-      b.store(COPY + 40_000, 77)
-      await b.end()
-      expect(await a.call("sched_yield")).toBe(0)
-      expect(a.load(COPY + 40_000)).toBe(77)
-      expect(await a.unmap()).toBe(0)
-      expect(a.isMapped).toBe(false)
-      expect(system.errors).toEqual([])
-    },
-  )
+  test(`stores arrive with the call that tells of them, ${hasNotes ? "with" : "without"} notes`, async () => {
+    const system = new System()
+    const a = await system.program(system.world, hasNotes)
+    const b = await system.program(system.other)
+    expect(system.loads).toBe(0)
+    expect(await a.map(a.open())).toBe(0)
+    expect(await b.map(b.open())).toBe(0)
+    expect(b.load(COPY + 4)).toBe(0x07060504)
+    a.store(COPY + 4, 0xabcdef)
+    expect(b.load(COPY + 4)).toBe(0x07060504)
+    expect(await a.call("sched_yield")).toBe(0)
+    expect(b.load(COPY + 4)).toBe(0x07060504)
+    expect(await b.call("sched_yield")).toBe(0)
+    expect(b.load(COPY + 4)).toBe(0xabcdef)
+    b.store(COPY + 40_000, 77)
+    await b.end()
+    expect(await a.call("sched_yield")).toBe(0)
+    expect(a.load(COPY + 40_000)).toBe(77)
+    expect(await a.unmap()).toBe(0)
+    expect(a.isMapped).toBe(false)
+    expect(system.errors).toEqual([])
+  })
 
-inRust("instructions of two programs count together, and one wakes the other", async () => {
+test("instructions of two programs count together, and one wakes the other", async () => {
   const system = new System()
   const a = await system.program()
   const b = await system.program(system.other)
@@ -637,47 +634,41 @@ inRust("instructions of two programs count together, and one wakes the other", a
   expect(b.load(COPY + 68)).toBe(98)
 })
 
-inRust(
-  "an instruction that stores where the program may only read ends it, and nothing changes",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    const reads = 1
-    expect(await a.map(a.open(), reads, 0)).toBe(0)
-    await expect(a.atomic(ADD32, COPY, 1n, 0n)).rejects.toBe(LEAVE)
-    expect(a.task.over).toBe(Signal.SEGV)
-    expect(a.load(COPY)).toBe(0x03020100)
-  },
-)
+test("an instruction that stores where the program may only read ends it, and nothing changes", async () => {
+  const system = new System()
+  const a = await system.program()
+  const reads = 1
+  expect(await a.map(a.open(), reads, 0)).toBe(0)
+  await expect(a.atomic(ADD32, COPY, 1n, 0n)).rejects.toBe(LEAVE)
+  expect(a.task.over).toBe(Signal.SEGV)
+  expect(a.load(COPY)).toBe(0x03020100)
+})
 
-inRust(
-  "a thread sees what its sibling maps, and both store there with rooms of their own",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    const b = await system.thread(a)
-    const c = await system.program()
-    for (const each of [a, c]) expect(await each.map(each.open())).toBe(0)
-    a.store(COPY + 4, 1)
-    b.store(COPY + 40_000, 2)
-    expect(await b.call("sched_yield")).toBe(0)
-    expect(await a.call("sched_yield")).toBe(0)
-    expect(await c.call("sched_yield")).toBe(0)
-    expect([c.load(COPY + 4), c.load(COPY + 40_000)]).toEqual([1, 2])
-    c.store(COPY + 80, 3)
-    await c.end()
-    expect(await b.call("sched_yield")).toBe(0)
-    expect(a.load(COPY + 80)).toBe(3)
-    const rooms = new BigUint64Array(a.memory.buffer, first - StoreNotes.header, 2)
-    expect(rooms[1]).toBe(3n)
-    await b.end()
-    await a.end()
-    expect(rooms[1]).toBe(0n)
-    expect(system.errors).toEqual([])
-  },
-)
+test("a thread sees what its sibling maps, and both store there with rooms of their own", async () => {
+  const system = new System()
+  const a = await system.program()
+  const b = await system.thread(a)
+  const c = await system.program()
+  for (const each of [a, c]) expect(await each.map(each.open())).toBe(0)
+  a.store(COPY + 4, 1)
+  b.store(COPY + 40_000, 2)
+  expect(await b.call("sched_yield")).toBe(0)
+  expect(await a.call("sched_yield")).toBe(0)
+  expect(await c.call("sched_yield")).toBe(0)
+  expect([c.load(COPY + 4), c.load(COPY + 40_000)]).toEqual([1, 2])
+  c.store(COPY + 80, 3)
+  await c.end()
+  expect(await b.call("sched_yield")).toBe(0)
+  expect(a.load(COPY + 80)).toBe(3)
+  const rooms = new BigUint64Array(a.memory.buffer, first - StoreNotes.header, 2)
+  expect(rooms[1]).toBe(3n)
+  await b.end()
+  await a.end()
+  expect(rooms[1]).toBe(0n)
+  expect(system.errors).toEqual([])
+})
 
-inRust("a program that maps nothing loads nothing", async () => {
+test("a program that maps nothing loads nothing", async () => {
   const system = new System()
   const a = await system.program()
   a.store(DATA, 1)
@@ -686,7 +677,7 @@ inRust("a program that maps nothing loads nothing", async () => {
   expect([system.loads, a.isMapped]).toEqual([0, false])
 })
 
-inRust("a wait in a file whose buffer has not arrived sleeps for that first", async () => {
+test("a wait in a file whose buffer has not arrived sleeps for that first", async () => {
   const system = new System()
   const a = await system.program()
   const b = await system.thread(a)
@@ -714,190 +705,166 @@ inRust("a wait in a file whose buffer has not arrived sleeps for that first", as
   expect(system.errors).toEqual([])
 })
 
-inRust(
-  "what a quiet call writes reaches others also from a thread that has mapped nothing itself",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    const b = await system.thread(a)
-    const c = await system.program()
-    for (const each of [a, c]) expect(await each.map(each.open())).toBe(0)
-    const [realtime, was] = [0, c.load(COPY + 16)]
-    expect(await b.call("clock_time_get", realtime, 0n, COPY + 16)).toBe(0)
-    const written = b.load(COPY + 16)
-    expect(written).not.toBe(was)
-    expect(await b.call("sched_yield")).toBe(0)
-    expect(await c.call("sched_yield")).toBe(0)
-    expect(c.load(COPY + 16)).toBe(written)
-    expect(system.errors).toEqual([])
-  },
-)
+test("what a quiet call writes reaches others also from a thread that has mapped nothing itself", async () => {
+  const system = new System()
+  const a = await system.program()
+  const b = await system.thread(a)
+  const c = await system.program()
+  for (const each of [a, c]) expect(await each.map(each.open())).toBe(0)
+  const [realtime, was] = [0, c.load(COPY + 16)]
+  expect(await b.call("clock_time_get", realtime, 0n, COPY + 16)).toBe(0)
+  const written = b.load(COPY + 16)
+  expect(written).not.toBe(was)
+  expect(await b.call("sched_yield")).toBe(0)
+  expect(await c.call("sched_yield")).toBe(0)
+  expect(c.load(COPY + 16)).toBe(written)
+  expect(system.errors).toEqual([])
+})
 
 const [EXPECTED, OFFSET, A_WHILE] = [77, 16, 5_000_000n]
-inRust(
-  "a direct wait of a program without notes finds its own store, and its Worker gets the buffer first",
-  async () => {
-    const system = new System()
-    const a = await system.program(system.world, false)
-    const b = await system.thread(a)
-    system.holdBack(system.other)
-    expect(await a.map(a.open())).toBe(0)
-    // This is only in the copy, and the file has something else there.
-    b.store(COPY + OFFSET, EXPECTED)
-    b.onSleep = () => system.arrive(system.other)
-    const timedOut = 2
-    expect(await b.call("__waffle_wait32", COPY, EXPECTED, A_WHILE, OFFSET)).toBe(timedOut)
-    expect(b.task.over).toBeUndefined()
-    expect(await b.call("__waffle_wait64", COPY, 1n, A_WHILE, OFFSET)).toBe(1)
-    const { sleeps } = b
-    const waited = b.call("__waffle_wait32", COPY, EXPECTED, -1n, OFFSET)
-    while (b.sleeps === sleeps) await turn()
-    expect(b.thread!.isIn).toBe(false)
-    a.world.signals.kill(b.task.pid, Signal.KILL)
-    await expect(waited).rejects.toBe(LEAVE)
-    expect(system.errors).toEqual([])
-  },
-)
+test("a direct wait of a program without notes finds its own store, and its Worker gets the buffer first", async () => {
+  const system = new System()
+  const a = await system.program(system.world, false)
+  const b = await system.thread(a)
+  system.holdBack(system.other)
+  expect(await a.map(a.open())).toBe(0)
+  // This is only in the copy, and the file has something else there.
+  b.store(COPY + OFFSET, EXPECTED)
+  b.onSleep = () => system.arrive(system.other)
+  const timedOut = 2
+  expect(await b.call("__waffle_wait32", COPY, EXPECTED, A_WHILE, OFFSET)).toBe(timedOut)
+  expect(b.task.over).toBeUndefined()
+  expect(await b.call("__waffle_wait64", COPY, 1n, A_WHILE, OFFSET)).toBe(1)
+  const { sleeps } = b
+  const waited = b.call("__waffle_wait32", COPY, EXPECTED, -1n, OFFSET)
+  while (b.sleeps === sleeps) await turn()
+  expect(b.thread!.isIn).toBe(false)
+  a.world.signals.kill(b.task.pid, Signal.KILL)
+  await expect(waited).rejects.toBe(LEAVE)
+  expect(system.errors).toEqual([])
+})
 
 for (const [who, wakes] of [
   ["a program", (each: Program) => each.wake],
   ["a fork's copies", (each: Program) => each.wakeInFork],
 ] as const) {
-  inRust(
-    `${who} without notes: what it stores is in the file when it wakes another program`,
-    async () => {
-      const system = new System()
-      const a = await system.program(system.world, false)
-      const b = await system.program(system.other, false)
-      for (const each of [a, b]) expect(await each.map(each.open())).toBe(0)
-      b.store(COPY + OFFSET, 0)
-      expect(await b.call("sched_yield")).toBe(0)
-      const { sleeps } = b
-      const waited = b.call("__waffle_wait32", COPY, 0, -1n, OFFSET)
-      while (b.sleeps === sleeps) await turn()
-      a.store(COPY + OFFSET, EXPECTED)
-      expect(await wakes(a)(COPY + OFFSET, 1)).toBe(1)
-      expect(await waited).toBe(0)
-      expect(b.load(COPY + OFFSET)).toBe(EXPECTED)
-      expect(system.errors).toEqual([])
-    },
-  )
-  inRust(
-    `${who} without notes: a wake just before a sibling counts as a waiter is not lost`,
-    async () => {
-      const system = new System()
-      const a = await system.program(system.world, false)
-      const b = await system.thread(a)
-      expect(await a.map(a.open())).toBe(0)
-      expect(await b.call("sched_yield")).toBe(0)
-      b.store(COPY + OFFSET, EXPECTED)
-      let woken: Promise<number> | undefined
-      b.onLook = () => {
-        a.store(COPY + OFFSET, 0)
-        woken = wakes(a)(COPY + OFFSET, 1)
-      }
-      const [notEqual, aSecond] = [1, 1_000_000_000n]
-      expect(await b.call("__waffle_wait32", COPY, EXPECTED, aSecond, OFFSET)).toBe(notEqual)
-      expect(await woken).toBe(0)
-      expect(system.errors).toEqual([])
-    },
-  )
+  test(`${who} without notes: what it stores is in the file when it wakes another program`, async () => {
+    const system = new System()
+    const a = await system.program(system.world, false)
+    const b = await system.program(system.other, false)
+    for (const each of [a, b]) expect(await each.map(each.open())).toBe(0)
+    b.store(COPY + OFFSET, 0)
+    expect(await b.call("sched_yield")).toBe(0)
+    const { sleeps } = b
+    const waited = b.call("__waffle_wait32", COPY, 0, -1n, OFFSET)
+    while (b.sleeps === sleeps) await turn()
+    a.store(COPY + OFFSET, EXPECTED)
+    expect(await wakes(a)(COPY + OFFSET, 1)).toBe(1)
+    expect(await waited).toBe(0)
+    expect(b.load(COPY + OFFSET)).toBe(EXPECTED)
+    expect(system.errors).toEqual([])
+  })
+  test(`${who} without notes: a wake just before a sibling counts as a waiter is not lost`, async () => {
+    const system = new System()
+    const a = await system.program(system.world, false)
+    const b = await system.thread(a)
+    expect(await a.map(a.open())).toBe(0)
+    expect(await b.call("sched_yield")).toBe(0)
+    b.store(COPY + OFFSET, EXPECTED)
+    let woken: Promise<number> | undefined
+    b.onLook = () => {
+      a.store(COPY + OFFSET, 0)
+      woken = wakes(a)(COPY + OFFSET, 1)
+    }
+    const [notEqual, aSecond] = [1, 1_000_000_000n]
+    expect(await b.call("__waffle_wait32", COPY, EXPECTED, aSecond, OFFSET)).toBe(notEqual)
+    expect(await woken).toBe(0)
+    expect(system.errors).toEqual([])
+  })
 }
 
-inRust(
-  "a read that began before its sibling mapped a file sees what another program stored before the byte that it reads",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    const b = await system.thread(a)
-    const c = await system.program()
-    expect(await c.map(c.open())).toBe(0)
-    const { by } = system.world
-    const [from, to] = by.pipe(a.task)
-    const { sleeps } = b
-    expect(b.isMapped).toBe(false)
-    const read = b.move("fd_read", from, DATA)
-    while (b.sleeps === sleeps) await turn()
+test("a read that began before its sibling mapped a file sees what another program stored before the byte that it reads", async () => {
+  const system = new System()
+  const a = await system.program()
+  const b = await system.thread(a)
+  const c = await system.program()
+  expect(await c.map(c.open())).toBe(0)
+  const { by } = system.world
+  const [from, to] = by.pipe(a.task)
+  const { sleeps } = b
+  expect(b.isMapped).toBe(false)
+  const read = b.move("fd_read", from, DATA)
+  while (b.sleeps === sleeps) await turn()
+  expect(await a.map(a.open())).toBe(0)
+  c.store(COPY + 4, EXPECTED)
+  expect(await c.call("sched_yield")).toBe(0)
+  expect(b.load(COPY + 4)).not.toBe(EXPECTED)
+  expect(by.write(a.task, to, Uint8Array.of(7))).toBe(1)
+  expect(await read).toBe(0)
+  expect([b.load(DATA) & 0xff, b.load(COPY + 4)]).toEqual([7, EXPECTED])
+  expect(system.errors).toEqual([])
+})
+
+test("a read that never sleeps, while its sibling maps a file, sees what another program stored before the byte that it reads", async () => {
+  const system = new System()
+  const a = await system.program()
+  const b = await system.thread(a)
+  const c = await system.program()
+  expect(await c.map(c.open())).toBe(0)
+  const { by } = system.world
+  const [from, to] = by.pipe(a.task)
+  const byte = 7
+  b.onRead = async () => {
     expect(await a.map(a.open())).toBe(0)
     c.store(COPY + 4, EXPECTED)
     expect(await c.call("sched_yield")).toBe(0)
     expect(b.load(COPY + 4)).not.toBe(EXPECTED)
-    expect(by.write(a.task, to, Uint8Array.of(7))).toBe(1)
-    expect(await read).toBe(0)
-    expect([b.load(DATA) & 0xff, b.load(COPY + 4)]).toEqual([7, EXPECTED])
-    expect(system.errors).toEqual([])
-  },
-)
+    expect(by.write(a.task, to, Uint8Array.of(byte))).toBe(1)
+  }
+  // The exchange after the read may sleep, and the read may not. A thread that has slept has the news without a look.
+  let hasByte = true
+  b.onBlock = () => (hasByte = (b.load(DATA) & 0xff) === byte)
+  expect(b.isMapped).toBe(false)
+  expect(await b.move("fd_read", from, DATA)).toBe(0)
+  expect(b.onRead).toBeUndefined()
+  expect(hasByte).toBe(true)
+  expect([b.load(DATA) & 0xff, b.load(COPY + 4)]).toEqual([byte, EXPECTED])
+  expect(system.errors).toEqual([])
+})
 
-inRust(
-  "a read that never sleeps, while its sibling maps a file, sees what another program stored before the byte that it reads",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    const b = await system.thread(a)
-    const c = await system.program()
-    expect(await c.map(c.open())).toBe(0)
-    const { by } = system.world
-    const [from, to] = by.pipe(a.task)
-    const byte = 7
-    b.onRead = async () => {
-      expect(await a.map(a.open())).toBe(0)
-      c.store(COPY + 4, EXPECTED)
-      expect(await c.call("sched_yield")).toBe(0)
-      expect(b.load(COPY + 4)).not.toBe(EXPECTED)
-      expect(by.write(a.task, to, Uint8Array.of(byte))).toBe(1)
-    }
-    // The exchange after the read may sleep, and the read may not. A thread that has slept has the news without a look.
-    let hasByte = true
-    b.onBlock = () => (hasByte = (b.load(DATA) & 0xff) === byte)
-    expect(b.isMapped).toBe(false)
-    expect(await b.move("fd_read", from, DATA)).toBe(0)
-    expect(b.onRead).toBeUndefined()
-    expect(hasByte).toBe(true)
-    expect([b.load(DATA) & 0xff, b.load(COPY + 4)]).toEqual([byte, EXPECTED])
-    expect(system.errors).toEqual([])
-  },
-)
+test("a memory that is torn between the exchange of a call and its sleep ends the thread with a signal", async () => {
+  const system = new System()
+  const a = await system.program()
+  expect(await a.map(a.open())).toBe(0)
+  a.onBlock = () => {
+    Atomics.store(system.world.words, MEMORY_BASE + a.id * M.WORDS + M.Torn, 1)
+  }
+  await expect(a.atomic(WAIT32, DATA, 0n, -1n)).rejects.toBe(LEAVE)
+  expect(a.task.over).toBe(Signal.KILL)
+  expect(a.thread!.isIn).toBe(false)
+})
 
-inRust(
-  "a memory that is torn between the exchange of a call and its sleep ends the thread with a signal",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    expect(await a.map(a.open())).toBe(0)
-    a.onBlock = () => {
-      Atomics.store(system.world.words, MEMORY_BASE + a.id * M.WORDS + M.Torn, 1)
-    }
-    await expect(a.atomic(WAIT32, DATA, 0n, -1n)).rejects.toBe(LEAVE)
-    expect(a.task.over).toBe(Signal.KILL)
-    expect(a.thread!.isIn).toBe(false)
-  },
-)
-
-inRust(
-  "mmap that waits for a buffer stays in once, and its sibling goes on meanwhile",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    const b = await system.thread(a)
-    let calls = 0
-    system.holdBack(system.world)
-    a.onSleep = async () => {
-      expect(a.inside).toBe(2)
-      for (; calls < 3; calls++) expect(await b.call("sched_yield")).toBe(0)
-      system.arrive(system.world)
-    }
-    expect(await a.map(a.open())).toBe(0)
-    expect(calls).toBe(3)
+test("mmap that waits for a buffer stays in once, and its sibling goes on meanwhile", async () => {
+  const system = new System()
+  const a = await system.program()
+  const b = await system.thread(a)
+  let calls = 0
+  system.holdBack(system.world)
+  a.onSleep = async () => {
     expect(a.inside).toBe(2)
-    await a.end()
-    expect(b.inside).toBe(1)
-    await b.end()
-    expect(b.inside).toBe(0)
-  },
-)
+    for (; calls < 3; calls++) expect(await b.call("sched_yield")).toBe(0)
+    system.arrive(system.world)
+  }
+  expect(await a.map(a.open())).toBe(0)
+  expect(calls).toBe(3)
+  expect(a.inside).toBe(2)
+  await a.end()
+  expect(b.inside).toBe(1)
+  await b.end()
+  expect(b.inside).toBe(0)
+})
 
-inRust("a handler waits until mmap is done, and sees what it has mapped", async () => {
+test("a handler waits until mmap is done, and sees what it has mapped", async () => {
   const system = new System()
   const a = await system.program()
   const said: string[] = []
@@ -913,7 +880,7 @@ inRust("a handler waits until mmap is done, and sees what it has mapped", async 
   expect(a.inside).toBe(1)
 })
 
-inRust("a program that is killed while mmap waits has gone in only once", async () => {
+test("a program that is killed while mmap waits has gone in only once", async () => {
   const system = new System()
   const a = await system.program()
   system.holdBack(system.world)
@@ -928,7 +895,7 @@ inRust("a program that is killed while mmap waits has gone in only once", async 
   expect(a.inside).toBe(0)
 })
 
-inRust("mmap that breaks while it fills ends the program with a signal", async () => {
+test("mmap that breaks while it fills ends the program with a signal", async () => {
   const system = new System()
   const a = await system.program()
   system.breaks = true
@@ -938,38 +905,35 @@ inRust("mmap that breaks while it fills ends the program with a signal", async (
   await expect(a.end()).rejects.toThrow("shared mappings")
 })
 
-inRust(
-  "a thread that gives way is out, its sibling's turns go on, and it takes the news before it returns",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    const b = await system.thread(a)
-    const c = await system.program()
-    for (const each of [a, c]) expect(await each.map(each.open())).toBe(0)
-    const turnOf = () => a.notes.note_turn.value
-    let turns = 0
-    // It gets its exchange first, or its next sleep would be for that.
-    expect(await b.call("sched_yield")).toBe(0)
-    system.endTurn()
-    b.onSleep = async () => {
-      expect([b.thread!.isIn, a.inside]).toEqual([false, 1])
-      const had = turnOf()
-      for (let i = 0; i < 4; i++) expect(await a.call("sched_yield")).toBe(0)
-      turns = turnOf() - had
-      c.store(COPY + 8, 77)
-      expect(await c.call("sched_yield")).toBe(0)
-    }
-    expect(await b.call("sched_yield")).toBe(0)
-    expect(turns).toBeGreaterThan(1)
-    expect([b.thread!.isIn, a.inside]).toEqual([true, 2])
-    expect(b.load(COPY + 8)).toBe(77)
-    await b.end()
-    await a.end()
-    expect(a.inside).toBe(0)
-  },
-)
+test("a thread that gives way is out, its sibling's turns go on, and it takes the news before it returns", async () => {
+  const system = new System()
+  const a = await system.program()
+  const b = await system.thread(a)
+  const c = await system.program()
+  for (const each of [a, c]) expect(await each.map(each.open())).toBe(0)
+  const turnOf = () => a.notes.note_turn.value
+  let turns = 0
+  // It gets its exchange first, or its next sleep would be for that.
+  expect(await b.call("sched_yield")).toBe(0)
+  system.endTurn()
+  b.onSleep = async () => {
+    expect([b.thread!.isIn, a.inside]).toEqual([false, 1])
+    const had = turnOf()
+    for (let i = 0; i < 4; i++) expect(await a.call("sched_yield")).toBe(0)
+    turns = turnOf() - had
+    c.store(COPY + 8, 77)
+    expect(await c.call("sched_yield")).toBe(0)
+  }
+  expect(await b.call("sched_yield")).toBe(0)
+  expect(turns).toBeGreaterThan(1)
+  expect([b.thread!.isIn, a.inside]).toEqual([true, 2])
+  expect(b.load(COPY + 8)).toBe(77)
+  await b.end()
+  await a.end()
+  expect(a.inside).toBe(0)
+})
 
-inRust("a thread that waits for a buffer ends when its memory is torn", async () => {
+test("a thread that waits for a buffer ends when its memory is torn", async () => {
   const system = new System()
   const a = await system.program()
   const b = await system.thread(a)
@@ -990,67 +954,58 @@ async function missesBuffer(system: System, a: Program, b: Program): Promise<voi
   a.atWork(() => b.store(COPY_2 + 8, 5))
 }
 
-inRust(
-  "munmap whose last exchange finds no buffer answers why, changes nothing and can be made again",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    const b = await system.thread(a)
-    const c = await system.program(system.other)
-    expect(await a.map(a.open())).toBe(0)
-    await missesBuffer(system, a, b)
-    expect(await c.map(c.open(PATH_2), PROT, TWIN_2, COPY_2)).toBe(0)
-    system.refuses = true
-    expect(await a.unmap()).toBe(Errno.NOMEM)
-    expect(a.task.over).toBeUndefined()
-    expect([a.maps, a.inside]).toEqual([2, 2])
-    system.refuses = false
-    system.arrive(system.world)
-    expect(await a.unmap()).toBe(0)
-    expect(a.maps).toBe(1)
-    expect(await c.call("sched_yield")).toBe(0)
-    expect(c.load(COPY_2 + 8)).toBe(5)
-    expect(system.errors).toEqual([])
-  },
-)
+test("munmap whose last exchange finds no buffer answers why, changes nothing and can be made again", async () => {
+  const system = new System()
+  const a = await system.program()
+  const b = await system.thread(a)
+  const c = await system.program(system.other)
+  expect(await a.map(a.open())).toBe(0)
+  await missesBuffer(system, a, b)
+  expect(await c.map(c.open(PATH_2), PROT, TWIN_2, COPY_2)).toBe(0)
+  system.refuses = true
+  expect(await a.unmap()).toBe(Errno.NOMEM)
+  expect(a.task.over).toBeUndefined()
+  expect([a.maps, a.inside]).toEqual([2, 2])
+  system.refuses = false
+  system.arrive(system.world)
+  expect(await a.unmap()).toBe(0)
+  expect(a.maps).toBe(1)
+  expect(await c.call("sched_yield")).toBe(0)
+  expect(c.load(COPY_2 + 8)).toBe(5)
+  expect(system.errors).toEqual([])
+})
 
-inRust(
-  "a handler that sleeps in its first call at the end of munmap is out meanwhile",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    expect(await a.map(a.open())).toBe(0)
-    const asleep: unknown[] = []
-    a.atWork(() => a.raiseAsleep(Signal.INT, () => void asleep.push([a.isMapped, a.inside])))
-    expect(await a.unmap()).toBe(0)
-    expect(asleep).toEqual([[false, 0]])
-    expect(a.inside).toBe(1)
-    await a.end()
-    expect(a.inside).toBe(0)
-  },
-)
+test("a handler that sleeps in its first call at the end of munmap is out meanwhile", async () => {
+  const system = new System()
+  const a = await system.program()
+  expect(await a.map(a.open())).toBe(0)
+  const asleep: unknown[] = []
+  a.atWork(() => a.raiseAsleep(Signal.INT, () => void asleep.push([a.isMapped, a.inside])))
+  expect(await a.unmap()).toBe(0)
+  expect(asleep).toEqual([[false, 0]])
+  expect(a.inside).toBe(1)
+  await a.end()
+  expect(a.inside).toBe(0)
+})
 
-inRust(
-  "a stop in the last exchange of munmap comes after its end, and the thread is out meanwhile",
-  async () => {
-    const system = new System()
-    const a = await system.program(system.other)
-    expect(await a.map(a.open())).toBe(0)
-    const { kernel, signals } = system.other
-    const asleep: unknown[] = []
-    a.atWork(() => {
-      signals.kill(a.task.pid, Signal.STOP)
-      a.onSleep = () => {
-        asleep.push([kernel.isStopped(a.task.slot), a.isMapped, a.inside])
-        signals.kill(a.task.pid, Signal.CONT)
-      }
-    })
-    expect(await a.unmap()).toBe(0)
-    expect(await a.call("sched_yield")).toBe(0)
-    expect(asleep).toEqual([[true, false, 0]])
-    expect(a.inside).toBe(1)
-  },
-)
+test("a stop in the last exchange of munmap comes after its end, and the thread is out meanwhile", async () => {
+  const system = new System()
+  const a = await system.program(system.other)
+  expect(await a.map(a.open())).toBe(0)
+  const { kernel, signals } = system.other
+  const asleep: unknown[] = []
+  a.atWork(() => {
+    signals.kill(a.task.pid, Signal.STOP)
+    a.onSleep = () => {
+      asleep.push([kernel.isStopped(a.task.slot), a.isMapped, a.inside])
+      signals.kill(a.task.pid, Signal.CONT)
+    }
+  })
+  expect(await a.unmap()).toBe(0)
+  expect(await a.call("sched_yield")).toBe(0)
+  expect(asleep).toEqual([[true, false, 0]])
+  expect(a.inside).toBe(1)
+})
 
 const KILLED = signaled(Signal.KILL)
 /** So often a thread brings its stores while another one sleeps. */
@@ -1154,77 +1109,68 @@ const WAITS: Readonly<Record<string, () => Promise<Waiting>>> = {
 }
 
 for (const [name, begin] of Object.entries(WAITS)) {
-  inRust(
-    `a thread that is killed while mmap waits for ${name} counts no more, and its sibling does`,
-    async () => {
-      const { system, a, ask, comes, holdsAll, b = await system.thread(a) } = await begin()
-      const { asked } = await untilAsleep(a, ask)
-      expect(a.inside).toBe(2)
-      if (!holdsAll) expect(await turnsBy(b)).toBeLessThanOrEqual(1)
-      system.world.signals.kill(a.task.pid, Signal.KILL)
-      await expect(asked).rejects.toBe(LEAVE)
-      // Its last stores can need the same buffer.
-      comes()
-      expect(await a.isOver()).toBe(KILLED)
-      expect(a.inside).toBe(1)
-      expect(await turnsBy(b)).toBeGreaterThanOrEqual(ROUNDS - 1)
-      for (let i = 0; i < 3; i++) await turn()
-      expect(b.inside).toBe(1)
-      await b.end()
-      expect(b.inside).toBe(0)
-      expect(system.errors).toEqual([])
-    },
-  )
+  test(`a thread that is killed while mmap waits for ${name} counts no more, and its sibling does`, async () => {
+    const { system, a, ask, comes, holdsAll, b = await system.thread(a) } = await begin()
+    const { asked } = await untilAsleep(a, ask)
+    expect(a.inside).toBe(2)
+    if (!holdsAll) expect(await turnsBy(b)).toBeLessThanOrEqual(1)
+    system.world.signals.kill(a.task.pid, Signal.KILL)
+    await expect(asked).rejects.toBe(LEAVE)
+    // Its last stores can need the same buffer.
+    comes()
+    expect(await a.isOver()).toBe(KILLED)
+    expect(a.inside).toBe(1)
+    expect(await turnsBy(b)).toBeGreaterThanOrEqual(ROUNDS - 1)
+    for (let i = 0; i < 3; i++) await turn()
+    expect(b.inside).toBe(1)
+    await b.end()
+    expect(b.inside).toBe(0)
+    expect(system.errors).toEqual([])
+  })
 
   if (name !== "a buffer in its exchange")
-    inRust(
-      `a borrower that is killed while mmap waits for ${name} leaves its lender alone in the memory`,
-      async () => {
-        const { system, a, ask, comes } = await begin()
-        const parent = a.task
-        await a.lends()
-        expect(a.task).not.toBe(parent)
-        const { asked } = await untilAsleep(a, ask)
-        expect(a.inside).toBe(1)
-        system.world.signals.kill(a.task.pid, Signal.KILL)
-        await expect(asked).rejects.toBe(LEAVE)
-        comes()
-        expect(await a.isOver()).toBe(KILLED)
-        expect(a.inside).toBe(0)
-        await a.givesBack()
-        expect(a.task).toBe(parent)
-        expect([a.inside, a.isMapped]).toEqual([1, true])
-        expect(await turnsBy(a)).toBeGreaterThanOrEqual(ROUNDS - 1)
-        a.store(COPY + 64, 99)
-        expect(await a.call("sched_yield")).toBe(0)
-        expect(a.load(COPY + 64)).toBe(99)
-        expect(parent.over).toBeUndefined()
-        await a.end()
-        expect(a.inside).toBe(0)
-        expect(system.errors).toEqual([])
-      },
-    )
+    test(`a borrower that is killed while mmap waits for ${name} leaves its lender alone in the memory`, async () => {
+      const { system, a, ask, comes } = await begin()
+      const parent = a.task
+      await a.lends()
+      expect(a.task).not.toBe(parent)
+      const { asked } = await untilAsleep(a, ask)
+      expect(a.inside).toBe(1)
+      system.world.signals.kill(a.task.pid, Signal.KILL)
+      await expect(asked).rejects.toBe(LEAVE)
+      comes()
+      expect(await a.isOver()).toBe(KILLED)
+      expect(a.inside).toBe(0)
+      await a.givesBack()
+      expect(a.task).toBe(parent)
+      expect([a.inside, a.isMapped]).toEqual([1, true])
+      expect(await turnsBy(a)).toBeGreaterThanOrEqual(ROUNDS - 1)
+      a.store(COPY + 64, 99)
+      expect(await a.call("sched_yield")).toBe(0)
+      expect(a.load(COPY + 64)).toBe(99)
+      expect(parent.over).toBeUndefined()
+      await a.end()
+      expect(a.inside).toBe(0)
+      expect(system.errors).toEqual([])
+    })
 }
 
-inRust(
-  "a thread that sleeps in mmap ends as SIGKILL does when the Worker of its sibling is lost",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    await system.thread(a)
-    expect(await a.map(a.open())).toBe(0)
-    system.holdBack(system.world)
-    const { asked } = await untilAsleep(a, () => second(a))
-    const gone = rustOf(system.other.kernel).worker
-    system.forPage.condemn(gone)
-    for (let i = 0; i < 3; i++) await turn()
-    // The lost one may still store until it has stopped, so it counts.
-    expect(a.inside).toBe(2)
-    await system.forPage.recover(gone)
-    await expect(asked).rejects.toBe(LEAVE)
-    expect(await a.isOver()).toBe(KILLED)
-  },
-)
+test("a thread that sleeps in mmap ends as SIGKILL does when the Worker of its sibling is lost", async () => {
+  const system = new System()
+  const a = await system.program()
+  await system.thread(a)
+  expect(await a.map(a.open())).toBe(0)
+  system.holdBack(system.world)
+  const { asked } = await untilAsleep(a, () => second(a))
+  const gone = rustOf(system.other.kernel).worker
+  system.forPage.condemn(gone)
+  for (let i = 0; i < 3; i++) await turn()
+  // The lost one may still store until it has stopped, so it counts.
+  expect(a.inside).toBe(2)
+  await system.forPage.recover(gone)
+  await expect(asked).rejects.toBe(LEAVE)
+  expect(await a.isOver()).toBe(KILLED)
+})
 
 const [LONG, OTHER_FILE] = ["/open/long", "/open/other"]
 const [AHEAD, COUNT, STORED, OTHERS] = [100, 200, 0x55, 0xee]
@@ -1297,30 +1243,27 @@ const MOVES: Readonly<
   pwrite: { isWrite: true, make: ({ a, fd }) => a.moveAt("fd_pwrite", fd, START, COUNT) },
 }
 for (const [way, { isWrite, make }] of Object.entries(MOVES)) {
-  inRust(
-    `a handler that puts another file at the descriptor of a ${way} runs after all its bytes are in one file`,
-    async () => {
-      const border = await overBorder()
-      const { system, a, fd, own, other, bytes, said, seen, comes } = border
-      bytes.fill(STORED)
-      let hasSlept = false
-      a.onSleep = () => {
-        hasSlept = true
-        expect(said).toEqual([])
-        comes()
-      }
-      expect(await make(border)).toBe(0)
-      expect([hasSlept, a.load(OUT)]).toEqual([true, COUNT])
-      // It has run by the time the call answers, and only once.
-      expect(said).toEqual(["handler"])
-      if (!isWrite) expect(Array.from(bytes)).toEqual(BEFORE)
-      expect(await seen(own)).toEqual(isWrite ? all(STORED) : BEFORE)
-      expect(await seen(other)).toEqual(all(OTHERS))
-      expect(await seen(fd)).toEqual(all(OTHERS))
-      expect(system.errors).toEqual([])
-    },
-  )
-  inRust(`a kill ends a ${way} that waits for a part, also when a handler is due`, async () => {
+  test(`a handler that puts another file at the descriptor of a ${way} runs after all its bytes are in one file`, async () => {
+    const border = await overBorder()
+    const { system, a, fd, own, other, bytes, said, seen, comes } = border
+    bytes.fill(STORED)
+    let hasSlept = false
+    a.onSleep = () => {
+      hasSlept = true
+      expect(said).toEqual([])
+      comes()
+    }
+    expect(await make(border)).toBe(0)
+    expect([hasSlept, a.load(OUT)]).toEqual([true, COUNT])
+    // It has run by the time the call answers, and only once.
+    expect(said).toEqual(["handler"])
+    if (!isWrite) expect(Array.from(bytes)).toEqual(BEFORE)
+    expect(await seen(own)).toEqual(isWrite ? all(STORED) : BEFORE)
+    expect(await seen(other)).toEqual(all(OTHERS))
+    expect(await seen(fd)).toEqual(all(OTHERS))
+    expect(system.errors).toEqual([])
+  })
+  test(`a kill ends a ${way} that waits for a part, also when a handler is due`, async () => {
     const border = await overBorder()
     const { system, a, c, bytes, said, comes } = border
     bytes.fill(STORED)
@@ -1336,23 +1279,20 @@ for (const [way, { isWrite, make }] of Object.entries(MOVES)) {
   })
 }
 
-inRust(
-  "mmap that breaks in its fill lets go of the part, and another program writes to the file",
-  async () => {
-    const system = new System()
-    const a = await system.program()
-    const c = await system.program(system.other)
-    const fd = c.open()
-    expect(await c.map(fd)).toBe(0)
-    const { part } = c
-    system.breaks = true
-    await expect(a.map(a.open())).rejects.toBe(LEAVE)
-    system.breaks = false
-    expect(await a.isOver()).toBe(KILLED)
-    expect(system.world.words[partAt(part) + MemoryPart.Busy]).toBe(0)
-    c.store(DATA, 0x11223344)
-    expect(await c.move("fd_write", fd, DATA, 4)).toBe(0)
-    expect(c.load(COPY)).toBe(0x11223344)
-    expect(c.task.over).toBeUndefined()
-  },
-)
+test("mmap that breaks in its fill lets go of the part, and another program writes to the file", async () => {
+  const system = new System()
+  const a = await system.program()
+  const c = await system.program(system.other)
+  const fd = c.open()
+  expect(await c.map(fd)).toBe(0)
+  const { part } = c
+  system.breaks = true
+  await expect(a.map(a.open())).rejects.toBe(LEAVE)
+  system.breaks = false
+  expect(await a.isOver()).toBe(KILLED)
+  expect(system.world.words[partAt(part) + MemoryPart.Busy]).toBe(0)
+  c.store(DATA, 0x11223344)
+  expect(await c.move("fd_write", fd, DATA, 4)).toBe(0)
+  expect(c.load(COPY)).toBe(0x11223344)
+  expect(c.task.over).toBeUndefined()
+})

@@ -15,7 +15,6 @@ import { Errno } from "../../../kernel/tables/layout.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { BUFFER, Program } from "./program.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { ColdFile } from "./cold-file.ts"
 import { type Cases, isInRust } from "./findings.ts"
@@ -89,7 +88,6 @@ export const fileCases: Cases = {
   },
   "empty reads and positions on event and process descriptors"(f) {
     const h = new Hand(false)
-    eventsOf(h.world)
     const program = new EventProgram(h)
     const epoll = program.epoll()!
     const event = program.eventfd(1)!

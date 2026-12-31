@@ -10,3 +10,9 @@ export {
   type Watch,
   type Watching,
 } from "../../../../tools/waffle-sim/threads/subject.ts"
+
+/** The simulator also runs suites without code in WebAssembly. Those at the kernel's tables always have its core. */
+export function needed<Given>(given: Given | undefined): Given {
+  if (given === undefined) throw new Error("this suite needs the kernel's core")
+  return given
+}

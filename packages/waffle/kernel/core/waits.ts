@@ -42,12 +42,9 @@ export type Waits = Readonly<
     | "of_wall"
     | "may_sleep"
     | "wait_for_lock"
-    | "let_go"
     | "alarm_is_set"
     | "handles"
     | "broken_pipe"
-    | "progress"
-    | "go_on_from"
     | "pause"
     | "mapping_work"
     | "mapping_futex"
@@ -156,7 +153,6 @@ export function waitsOf(
   resume: ResumeTransfer,
   { files, work }: MappedImports = { files: undefined, work: undefined },
 ): Waits {
-  const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
   // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
   // exception between the two the next wait is over at once, and its call only looks once more.
@@ -168,7 +164,7 @@ export function waitsOf(
     // a wait in the handler must not count as the answer to this one, or the call would sleep on what the handler has changed.
     // Nor does the program wait for a lock meanwhile, which it would seem to.
     putAside() {
-      letGo()
+      calls.kernel.releaseFiles(seat.proc.slot)
       const [was, wasLeft] = [isAsked, left.isLeft]
       isAsked = left.isLeft = false
       return () => {
@@ -212,7 +208,6 @@ export function waitsOf(
     of_wall: ofWall as WebAssembly.ImportValue,
     may_sleep: (() => 1) as WebAssembly.ImportValue,
     wait_for_lock: (() => calls.kernel.awaitLock()) as WebAssembly.ImportValue,
-    let_go: letGo as WebAssembly.ImportValue,
     alarm_is_set: (() => seeToAlarm(calls, seat.proc)) as WebAssembly.ImportValue,
     handles: ((signal: number) => handles(seat.proc, signal)) as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {
@@ -221,17 +216,10 @@ export function waitsOf(
       interrupted,
       call: brokenPipe,
     }),
-    progress: ((bytes: number, fd: number) => {
-      calls.goOnWith(seat.proc, fd)
-      // Last, so that an exception before it leaves no half of this.
-      seat.progress = bytes
-    }) as WebAssembly.ImportValue,
-    go_on_from: ((from: number, to: number) =>
-      calls.goOnFrom(seat.proc, from, to)) as WebAssembly.ImportValue,
     pause: placement.pause(seat),
     ...(work ?? NO_WORK),
     // Every call that waits for the disk asks this first.
-    file_need: (() => noPartNeeded(calls.kernel.core!.stage)) as WebAssembly.ImportValue,
+    file_need: (() => noPartNeeded(calls.core.stage)) as WebAssembly.ImportValue,
     ...(files ? fileCalls(seat, placement, files) : NO_FILES),
   }
 }

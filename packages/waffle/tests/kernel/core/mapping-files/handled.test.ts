@@ -2,7 +2,6 @@
  * A signal comes while a call changes the length of a mapped file in several steps and waits between two of them. Its handler runs when
  * the call is over, so nothing of the call is left for the handler to change.
  */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Open, RIGHT_WRITE, Signal, SignalMode } from "../../../../kernel/abi/wire.ts"
 import type { MappedPrograms } from "../../../../kernel/shared-memory/entry/contract.ts"
@@ -10,7 +9,6 @@ import { Busy, Pages } from "../../../../kernel/shared-memory/calls.ts"
 import { Errno, P } from "../../../../kernel/tables/layout.ts"
 import { handlesOf } from "../../audit/handles.ts"
 import { chooseForFile } from "../../scene.ts"
-import { Core } from "../builds.ts"
 import { Cold, MOST_PARKS } from "../cold.ts"
 import { Findings } from "../findings.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
@@ -18,8 +16,7 @@ import { Program as Bridged } from "../program.ts"
 import { fillText, makeFarApart, open, resize, writeAt } from "../programs.ts"
 import { PAGE, PART, Program } from "./shared.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const OTHER = "/open/other"
 /** What a program's dispatcher answers after a handler. */
 const RAN = 1
@@ -119,7 +116,7 @@ function growsAt(ran: number, signals: readonly Signal[], at: number): boolean {
   return isThere
 }
 for (const [what, [ran, signals]] of Object.entries(events))
-  inRust(`a mapped file grows by its path to its whole length after ${what}`, () => {
+  test(`a mapped file grows by its path to its whole length after ${what}`, () => {
     let at = 1
     while (growsAt(ran, signals, at)) at++
     expect(at).toBeGreaterThan(1)
@@ -184,7 +181,7 @@ function failsAt(handler: (s: Scene) => void, isPut: boolean, at: number): boole
   return true
 }
 for (const [what, handler] of Object.entries(handlers))
-  inRust(`an open can't get the part of the file that it empties, and a handler ${what}`, () => {
+  test(`an open can't get the part of the file that it empties, and a handler ${what}`, () => {
     const isPut = what !== "does nothing"
     let at = 1
     while (failsAt(handler, isPut, at)) at++

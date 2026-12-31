@@ -1,7 +1,6 @@
 /**
- * Who may give a file another name: its owner, root, and whoever may read and write it anyway, as on Linux. Both cores ask, on
- * every way to the file. TypeScript also answers for Rust when a path leads through `/proc`, or while somebody watches files. In a
- * process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/second-names.ts [CASE...]`.
+ * Who may give a file another name: its owner, root, and whoever may read and write it anyway, as on Linux. The kernel
+ * asks on every way to the file. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/second-names.ts [CASE...]`.
  */
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"

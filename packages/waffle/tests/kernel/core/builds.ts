@@ -1,6 +1,6 @@
 /**
- * The versions of the core that a test can choose, and where `scripts/build-kernel.ts` puts those in Rust. Nothing here reads a
- * variable or a file, because pages load it too.
+ * The builds of the core that a test can choose, and where `scripts/build-kernel.ts` puts them. Nothing here reads a variable or a
+ * file, because pages load it too.
  */
 import type { CoreModules, BytesOf } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
@@ -21,7 +21,6 @@ declare global {
   }
 }
 export const Core = {
-  TYPESCRIPT: "typescript",
   RUST: "rust",
   /** The same module with a call to JavaScript before every store and atomic access, see `checked.ts`. */
   CHECKED: "rust-checked",
@@ -35,15 +34,14 @@ export function coreNamed(name: string = Core.RUST): Core {
   if (!core) throw new Error(`no core is called ${name}`)
   return core
 }
-type InRust = Exclude<Core, typeof Core.TYPESCRIPT>
-const FOLDERS: Readonly<Record<InRust, string>> = {
+const FOLDERS: Readonly<Record<Core, string>> = {
   [Core.RUST]: "plain",
   [Core.CHECKED]: "checked",
   [Core.LOADS]: "loads",
 }
 /** Gets the files of one build, where `bytesOf` gets those of all. */
 export const buildOf =
-  (core: InRust, bytesOf: BytesOf): BytesOf =>
+  (core: Core, bytesOf: BytesOf): BytesOf =>
   (file) =>
     bytesOf(`${FOLDERS[core]}/${file}`)
 /** What a page loads, below the folder with all builds. */
@@ -55,13 +53,11 @@ export const FILES: readonly string[] = Object.values(FOLDERS).flatMap((folder) 
 export const AREAS: Areas = { workers: 8, hasDisk: true }
 /** The disk can start on the new tables before the first program or test scene. */
 export const memories = new WeakMap<SharedArrayBuffer, Tables>()
-/** Undefined for TypeScript, which needs nothing. */
 export async function modulesFor(
   core: Core,
   bytesOf: BytesOf,
   at: KernelLayout,
-): Promise<CoreModules | undefined> {
-  if (core === Core.TYPESCRIPT) return undefined
+): Promise<CoreModules> {
   const modules = await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
   memories.set(wordsOf(modules), modules)
   return modules

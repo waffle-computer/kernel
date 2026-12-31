@@ -1,5 +1,4 @@
 /** The Worker ends, or its call is cut off, at each step of a publication. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect } from "bun:test"
 import { EINTR } from "../../../../core/control/errno.ts"
 import { Busy, Turn } from "../../../../kernel/shared-memory/calls.ts"
@@ -7,12 +6,10 @@ import { Change } from "../../../../kernel/shared-memory/publication.ts"
 import { RustCore } from "../../core.ts"
 import { CheckedCore } from "../checked.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../../scene.ts"
-import { Core } from "../builds.ts"
 import { copy, scene } from "../../shared-memory/fixture.ts"
 import { callsOf, Mapped } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const testStops = chosen === Core.TYPESCRIPT ? testSteps.skip : testSteps
+await chooseForFile(afterAll)
 const MOST_STEPS = 500
 const MIDWAY = 30
 
@@ -123,7 +120,7 @@ const cases = [Change.File, Change.Program].flatMap((change) => [
   { change, isLost: true, how: "a Worker that ends" },
 ])
 for (const { change, isLost, how } of cases)
-  testStops(
+  testSteps(
     `${how} leaves all of a publication or nothing (${Change[change]})`,
     () => everyStep(change, isLost),
     ALL_STEPS_HANG_MS,
@@ -134,7 +131,7 @@ for (const [step, hasLock] of [
   [0, false],
   [MIDWAY, true],
 ] as const)
-  testStops(`an exchange that is cut off at step ${step} ends its program and nobody else`, () => {
+  testSteps(`an exchange that is cut off at step ${step} ends its program and nobody else`, () => {
     const file = new Mapped()
     const { h, page, part, program } = file
     const { caller, calls } = program

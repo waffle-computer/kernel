@@ -5,12 +5,10 @@ import type { FromPage } from "../../../../kernel/shared-memory/delivery/mail.ts
 import { type RuntimeReservations, SharedMemoryLedger } from "../../../../memory/reservations.ts"
 import { Answer } from "../../core.ts"
 import { LANES } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Scene, SIZE } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** So long nothing happens by itself. */
 const QUIET_MS = 20
 let restore = (): void => {}
@@ -107,26 +105,23 @@ for (const { when, leave } of [
   { when: "a retirement whose row is free", leave: afterFree },
 ])
   for (const proven of [true, false])
-    inRust(
-      `the end in the middle of ${when} settles the buffer once, proven: ${proven}`,
-      async () => {
-        const watched = watchedScene()
-        const { scene, released, unproven } = watched
-        const settle = await leave(watched)
-        await Bun.sleep(QUIET_MS)
-        // Whatever was under way finds nothing any more.
-        expect([released, unproven]).toEqual([[], []])
-        expect(scene.ledger.snapshot().reservedBytes).toBe(SIZE)
-        settle(proven)
-        settle(!proven)
-        expect([released.length, unproven.length]).toEqual(proven ? [1, 0] : [0, 1])
-        const { reservedBytes, debtBytes } = scene.ledger.snapshot()
-        expect([reservedBytes, debtBytes]).toEqual(proven ? [0, 0] : [SIZE, SIZE])
-        expect(scene.errors).toEqual([])
-      },
-    )
+    test(`the end in the middle of ${when} settles the buffer once, proven: ${proven}`, async () => {
+      const watched = watchedScene()
+      const { scene, released, unproven } = watched
+      const settle = await leave(watched)
+      await Bun.sleep(QUIET_MS)
+      // Whatever was under way finds nothing any more.
+      expect([released, unproven]).toEqual([[], []])
+      expect(scene.ledger.snapshot().reservedBytes).toBe(SIZE)
+      settle(proven)
+      settle(!proven)
+      expect([released.length, unproven.length]).toEqual(proven ? [1, 0] : [0, 1])
+      const { reservedBytes, debtBytes } = scene.ledger.snapshot()
+      expect([reservedBytes, debtBytes]).toEqual(proven ? [0, 0] : [SIZE, SIZE])
+      expect(scene.errors).toEqual([])
+    })
 
-inRust("a delivery that still waits for the lock at the end makes no buffer", async () => {
+test("a delivery that still waits for the lock at the end makes no buffer", async () => {
   const { scene, released, unproven } = watchedScene()
   const { mutex } = scene.world.kernel
   const { part } = scene.begin()

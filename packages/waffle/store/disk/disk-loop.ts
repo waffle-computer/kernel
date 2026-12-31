@@ -1,6 +1,4 @@
-import { Errno } from "../../kernel/tables/files.ts"
 import { isDirty, isInDoubt } from "../../kernel/tables/disk.ts"
-import type { PageLoader } from "../../kernel/core.ts"
 import { loseDisk } from "./answers.ts"
 import {
   DiskHold,
@@ -8,10 +6,6 @@ import {
   FileState,
   Head,
   type Layout,
-  LOAD_NAMES,
-  LOAD_ROOM,
-  LoadField,
-  LoadState,
   LossState,
 } from "../../kernel/tables/store.ts"
 import { nextTurn, sleep } from "../../kernel/tables/sleep.ts"
@@ -30,7 +24,7 @@ import {
   setFileState,
 } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
-import { hasUnsaved, hasUnsavedInFiles, isAllKept } from "./unsaved.ts"
+import { hasUnsaved, hasUnsavedInFiles, isAllKept, isUnsavedUnlisted } from "./unsaved.ts"
 import { within } from "../patience.ts"
 
 /** Commit once programs have been quiet this long, as today. */
@@ -60,8 +54,6 @@ const ROOM_MS = 5000
 const CLEARED = "the site's data was cleared"
 /** Work that ends the open file this many times in a row is not the browser's restart but a device that fails. */
 export const LOSSES_MOST = 3
-/** A page must not hang when the disk Worker is gone. */
-const PAGE_LIMIT_MS = 10_000
 
 /** Sleep until `DISK_WAKE` is not `wake` any more, for `limitMs` at most. */
 export type DiskSleep = (wake: number, limitMs: number) => void
@@ -129,7 +121,7 @@ export interface DiskJob {
   readonly file: OpenFile
   readonly mapped?: MappedFiles | undefined
   readonly sleep?: DiskSleep
-  /** Only a stored volume with the core in Rust gets any. */
+  /** Only a stored volume gets any. */
   readonly mail?: DiskMail | undefined
   /** The volume's lock: take it, which can take as long as another tab lives, or give it back. The signal ends the wait. */
   takeLock(signal: AbortSignal): Promise<void>
@@ -631,23 +623,15 @@ class DiskLoop {
   }
   /**
    * The first change that would be lost with this memory wakes this Worker, because somebody has to hear of it. No later one does.
-   * Nobody may be changing anything meanwhile, because in the middle of that first change the answer can still be no.
+   * The list of what they have changed is for `listen` to look at, when none of them is in the middle of a change. What this Worker says
+   * before that stays so while the file is away: a mapped file's bytes only leave their buffer for that list.
    *
    * Whoever hears of it asks the same question once, but later and without the lock. By then programs may be in the middle of other
    * changes. The answer stays yes at each step of those, see `hasUnsaved`.
-   *
-   * `looksAgain`: soon, and without being woken. Then a file without a name, which a program may change all the time, wakes this Worker
-   * only once.
    */
   private listenForChange(looksAgain = false): void {
     if (this.isLate) return
-    const { w, disk } = this.job
-    this.isLate = disk.locked(() => {
-      const isLate = hasUnsaved(this.job)
-      const isAwake = isLate || (looksAgain && isDirty(w))
-      Atomics.store(w, Head.DISK_IDLE, isAwake ? DiskState.AWAKE : DiskState.IDLE)
-      return isLate
-    })
+    this.isLate = this.job.disk.listen(isUnsavedUnlisted(this.job), looksAgain)
   }
   /**
    * False if the file is given up once more before it is open. Then this Worker leaves the line, or gives the lock back. The browser
@@ -804,63 +788,4 @@ class Calm {
     const calmAt = Math.min(this.since + QUIET_MS, this.first + LATEST_MS)
     return Math.min(retry, Math.max(calmAt, retries.restUntil) - now)
   }
-}
-
-/** What a store in a Worker of its own needs as its `loader`. */
-export const loaderFor = (w: Int32Array, owner: number): PageLoader => ({
-  load: (ino, first, count) => askLoad(w, owner, ino, first, count),
-  names: (directory) => askLoad(w, owner, directory, LOAD_NAMES, 0),
-  room: (pages) => askLoad(w, owner, 0, LOAD_ROOM, pages),
-})
-
-/** Worker `owner`'s side of `serveLoads`: note what is needed and stop this Worker until it is there. */
-export function askLoad(
-  w: Int32Array,
-  owner: number,
-  ino: number,
-  first: number,
-  count: number,
-  wait = (at: number) => sleep(w, at, LoadState.ASKED),
-): number {
-  return ask(w, owner, ino, first, count, wait)
-}
-/** For the tests' main thread, which engines do not let wait. */
-export function askLoadSpinning(
-  w: Int32Array,
-  owner: number,
-  ino: number,
-  first: number,
-  count: number,
-): number {
-  const limit = performance.now() + PAGE_LIMIT_MS
-  return ask(w, owner, ino, first, count, () => {
-    if (performance.now() > limit)
-      throw new Error(`the disk Worker did not bring page ${first} of row ${ino}`)
-  })
-}
-function ask(
-  w: Int32Array,
-  owner: number,
-  ino: number,
-  first: number,
-  count: number,
-  wait: (state: number) => void,
-): number {
-  const at = Head.LOADS + owner * LoadField.WORDS
-  const state = at + LoadField.STATE
-  // The last Worker with this number may have died waiting. Its answer is written before ours is asked for.
-  while (Atomics.load(w, state) === LoadState.ASKED) wait(state)
-  w[at + LoadField.INODE] = ino
-  w[at + LoadField.FIRST] = first
-  w[at + LoadField.COUNT] = count
-  Atomics.store(w, state, LoadState.ASKED)
-  // Asked first, looked second. Whoever finds the disk Worker gone looks in the other order, so one of us sees the other.
-  if (Atomics.load(w, Head.DISK_GONE) !== Flag.DOWN) {
-    Atomics.store(w, state, LoadState.NONE)
-    return -Errno.IO
-  }
-  Atomics.add(w, Head.DISK_WAKE, 1)
-  Atomics.notify(w, Head.DISK_WAKE)
-  while (Atomics.load(w, state) === LoadState.ASKED) wait(state)
-  return w[at + LoadField.ERRNO]!
 }

@@ -1,6 +1,6 @@
 /**
  * The bytes of the page's pipes and connections. Each call answers as those of a program do: a number from 0 on, `BLOCK` when it
- * would have to wait, or a negative errno. And `undefined` when TypeScript has to make it, with nothing changed.
+ * would have to wait, or a negative errno. And `undefined` while the page has no core, with nothing changed.
  *
  * The page makes these calls without the module that is beside every program, which would copy the bytes once more. All steps of a
  * call come without a pause. So its descriptor stays the same meanwhile, and nobody has to keep the open file.
@@ -8,6 +8,7 @@
 import { PIPE_BUF } from "../tables/layout.ts"
 import { unlessTaken } from "../tables/lock.ts"
 import type { RustCore } from "./core.ts"
+import { notDone } from "./host-calls.ts"
 import type { PageCore } from "./page.ts"
 import { Answer, Shown, Step } from "./shared-numbers.ts"
 
@@ -53,14 +54,14 @@ export class PipesInRust {
     fd: number,
     most: number,
     how: number,
-  ): Uint8Array<ArrayBuffer> | number | undefined {
+  ): Uint8Array<ArrayBuffer> | number {
     const { stage } = rust
     const moves = movesOf(rust)
     const caller = rust.caller(this.slot)
     let count: number
-    do count = this.cameTo(rust, moves.read(caller, fd, most, how))
+    do count = this.cameTo(rust, "read", moves.read(caller, fd, most, how))
     while (count === Answer.BUSY)
-    if (count <= 0) return count === Answer.NOT_HERE ? undefined : count
+    if (count <= 0) return count
     if (count <= stage.length) return stage.slice(0, count)
     const tail = this.shown(stage, Shown.TAIL)
     const bytes = this.copied(stage, count)
@@ -98,7 +99,7 @@ export class PipesInRust {
   write(fd: number, from: Uint8Array): number | undefined {
     return this.whole((rust) => this.writeTo(rust, fd, from))
   }
-  private writeTo(rust: RustCore, fd: number, from: Uint8Array): number | undefined {
+  private writeTo(rust: RustCore, fd: number, from: Uint8Array): number {
     const most = rust.stage.length
     const first = this.writeStep(rust, fd, from, 0)
     if (first !== most) return first
@@ -106,12 +107,12 @@ export class PipesInRust {
     // What has gone counts, whatever the next step says, also when somebody else has the lock by then.
     unlessTaken(() => {
       for (let count = most; count === most && done < from.length; done += count)
-        count = Math.max(0, this.writeStep(rust, fd, from, done) ?? 0)
+        count = Math.max(0, this.writeStep(rust, fd, from, done))
     })
     return done
   }
   /** Writes what `from` has from `at` on, as much as one step takes and as there is room for. */
-  writeStep(rust: RustCore, fd: number, from: Uint8Array, at: number): number | undefined {
+  writeStep(rust: RustCore, fd: number, from: Uint8Array, at: number): number {
     const { stage } = rust
     const left = from.length - at
     // The page can have sent the buffer away. Then nothing is left of it, and `subarray` would throw.
@@ -121,16 +122,17 @@ export class PipesInRust {
     const moves = movesOf(rust)
     const caller = rust.caller(this.slot)
     let count: number
-    do count = this.cameTo(rust, moves.write(caller, fd, NO_PLACE, left, how))
+    do count = this.cameTo(rust, "write", moves.write(caller, fd, NO_PLACE, left, how))
     while (count === Answer.BUSY)
-    return count === Answer.NOT_HERE ? undefined : count
+    return count
   }
   /** What a step says: how many bytes, or its answer when it has moved none. After `BUSY` the lock is free, and the step has to be made again. */
-  private cameTo(rust: RustCore, reply: bigint): number {
+  private cameTo(rust: RustCore, name: string, reply: bigint): number {
     const { said, saidWords } = this
     said[0] = reply
     const answer = saidWords[1]!
     if (answer === Answer.DONE) return saidWords[0]!
+    if (answer === Answer.NOT_HERE) throw notDone(name)
     if (answer === Answer.BUSY) rust.around.awaitLock()
     return answer
   }

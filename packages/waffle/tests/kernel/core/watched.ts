@@ -16,20 +16,16 @@ import {
   ALL_CHANGES,
   Bit,
   EVENT_BYTES,
-  InotifyState,
   MAX_FILE_WATCHES,
   MOST_BLOCKS,
 } from "../../../kernel/tables/watches.ts"
 import { ENOTSUP, FdFlag, Open, SetTime } from "../../../kernel/abi/wire.ts"
-import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { Flag } from "../../../kernel/tables/events.ts"
 import { INOTIFY_BASE, Inotify, MAX_INOTIFY } from "../../../kernel/tables/rows.ts"
-import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { AT_CWD, LONG, OTHER, USERS, type World } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { FOLDER, mountOutside } from "./outside.ts"
@@ -71,25 +67,15 @@ const CALLS = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch", "fd_rea
 
 function programOf(): readonly [h: Hand, program: WatchProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   return [h, new WatchProgram(h)]
 }
 /** The page owns a separate descriptor. Its first wake starts a batch of records. */
 function watchReads(world: World) {
-  const { kernel, files: names } = world
   const into = new Uint8Array(BYTES_AT_ONCE)
-  if (kernel.core) {
-    const page = new WatchesInRust(coreOf(pageBeside(world)), pageProcess(world))
-    const inotify = page.open()
-    if (inotify < 0) throw new Error(`no page watcher: ${inotify}`)
-    return { inotify, into, added: page.add("/open", Change.READ), take: () => page.take(into) }
-  }
-  const files = eventsOf(world)?.files
-  if (!files) throw new Error("no comparison watches")
-  const inotify = kernel.update(() => files.open(InotifyState.PAGE))
-  const add = () => watchPath(names, files, inotify, ROOT_INO, "/open", Change.READ)
-  const added = names.withNames(() => kernel.update(add))
-  return { inotify, into, added, take: () => kernel.update(() => files.takeFor(inotify, into)) }
+  const page = new WatchesInRust(coreOf(pageBeside(world)), pageProcess(world))
+  const inotify = page.open()
+  if (inotify < 0) throw new Error(`no page watcher: ${inotify}`)
+  return { inotify, into, added: page.add("/open", Change.READ), take: () => page.take(into) }
 }
 /** The tables hold together, and Rust has made these calls. */
 function isGood(f: Findings, h: Hand, ...names: readonly string[]): void {
@@ -701,13 +687,11 @@ const cases: Readonly<Record<string, Case>> = {
     // Of another file, because the same news twice in a row are one record and would wake nobody anyway.
     readsFile(f, program, h.open("/open/b"))
     f.equal("the next one doesn't", wakes(), before + 1)
-    // The page may not sleep. It asks again, and nothing is lost meanwhile. The comparison host would wait here for ever.
-    if (kernel.core) {
-      const lock = new LockKeeper(kernel, OTHER)
-      lock.take()
-      f.equal("another Worker has the lock", take(), undefined)
-      lock.drop()
-    }
+    // The page may not sleep. It asks again, and nothing is lost meanwhile.
+    const lock = new LockKeeper(kernel, OTHER)
+    lock.take()
+    f.equal("another Worker has the lock", take(), undefined)
+    lock.drop()
     const bytes = EVENT_BYTES + 16
     f.equal("two records", take(), 2 * bytes)
     for (const [index, name] of ["a", "b"].entries()) {

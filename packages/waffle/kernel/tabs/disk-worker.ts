@@ -3,7 +3,6 @@
  * The disk Worker of one tab. It gets in line for the volume, and the tab leads once it has both the lock and the open file.
  * From then on it saves for one system after the other, gives the file up and takes it back when the page says so.
  */
-import "../core-install.ts"
 import { DiskSweep } from "../shared-memory/sweep/disk.ts"
 import { DiskInbox, type ToDisk as BufferMail } from "../shared-memory/delivery/disk.ts"
 import { workerBuffers } from "../shared-memory/delivery/worker.ts"
@@ -66,16 +65,15 @@ async function mount(setup: DiskSetup): Promise<void> {
   const disk = await openForStart(setup, file, { make })
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = answered
-  disk.lock.onDropped = kernel.mutex.onDropped
   disk.onDoubt = () => tell(DiskNews.IN_DOUBT, { lost: lostIn(w, disk) })
   const mountMs = performance.now() - started
   tell(DiskNews.MOUNTED, { mountMs, lost: lostIn(w, disk) })
-  const unmount = core && inbox.mount(setup.name, core)
+  const unmount = inbox.mount(setup.name, core)
   // After the mount, which is how its messages reach the page.
-  const mapped = core && new DiskSweep(core, disk.loader)
+  const mapped = new DiskSweep(core, disk.loader)
   try {
     await runDisk({
-      mail: core && workerBuffers(core),
+      mail: workerBuffers(core),
       mapped,
       w,
       at: setup.at,
@@ -92,7 +90,7 @@ async function mount(setup: DiskSetup): Promise<void> {
     answered()
     if (!(error instanceof MountOver)) throw error
   } finally {
-    unmount?.()
+    unmount()
   }
 }
 

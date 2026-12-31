@@ -1,16 +1,13 @@
 /** Threads that stand still while the turns of their siblings go on: between two kernel calls, in a walk, and before a store. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Turn } from "../../../../kernel/shared-memory/calls.ts"
 import type { ThreadOptions } from "../../../../kernel/shared-memory/turns/part.ts"
 import { WaitFor } from "../../../../kernel/shared-memory/turns/steps.ts"
 import { M } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { AT, piece, run, System, type Thread } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const [HERE] = AT
 const HALF = 2 ** 31
 const CYCLE = 2 ** 32
@@ -53,26 +50,23 @@ function standing(pass: (a: Thread, sibling: Thread) => void) {
   return { system, a, sibling, map, before }
 }
 
-inRust(
-  "a sample is at most one turn old, however long a thread stands still before it goes in",
-  () => {
-    for (const ahead of [40, HALF + 6, CYCLE - 2]) {
-      const { system, a, map, before } = standing(({ of }) =>
-        of.setWord(M.Turn, of.word(M.Turn) + ahead),
-      )
-      a.store(HERE, 1)
-      before()
-      // One for the sample, and one for the company.
-      expect((a.turn - a.of.row(map).brought) >>> 0).toBeLessThanOrEqual(2)
-      expect(system.file(map.part)[0]).toBe(1)
-      a.store(HERE + 1, 2)
-      a.call()
-      expect(system.file(map.part)[1]).toBe(2)
-    }
-  },
-)
+test("a sample is at most one turn old, however long a thread stands still before it goes in", () => {
+  for (const ahead of [40, HALF + 6, CYCLE - 2]) {
+    const { system, a, map, before } = standing(({ of }) =>
+      of.setWord(M.Turn, of.word(M.Turn) + ahead),
+    )
+    a.store(HERE, 1)
+    before()
+    // One for the sample, and one for the company.
+    expect((a.turn - a.of.row(map).brought) >>> 0).toBeLessThanOrEqual(2)
+    expect(system.file(map.part)[0]).toBe(1)
+    a.store(HERE + 1, 2)
+    a.call()
+    expect(system.file(map.part)[1]).toBe(2)
+  }
+})
 
-inRust("siblings that have passed a sample make nobody look at what isn't noted", () => {
+test("siblings that have passed a sample make nobody look at what isn't noted", () => {
   const { system, a, map, before } = standing((_, sibling) => {
     run(sibling.turns.enter())
     for (let i = 1; i <= 40; i++) {
@@ -88,7 +82,7 @@ inRust("siblings that have passed a sample make nobody look at what isn't noted"
   expect([file[0], file[2 * piece]]).toEqual([1, 0])
 })
 
-inRust("an exchange that waited takes Brought back by one turn, and hides nothing", () => {
+test("an exchange that waited takes Brought back by one turn, and hides nothing", () => {
   for (const turn of TURNS) {
     const system = new System()
     const a = system.program().thread()
@@ -135,7 +129,7 @@ inRust("an exchange that waited takes Brought back by one turn, and hides nothin
  * note, the third one begins a call too, so the first one can go in one turn later. It writes its note over that of the second one, and
  * hasn't stored yet. That note is one turn after the second one's own.
  */
-inRust("a sibling's note that is one turn ahead hides no store that is under it", () => {
+test("a sibling's note that is one turn ahead hides no store that is under it", () => {
   for (const turn of TURNS) {
     const system = new System()
     let atNote: (() => void) | undefined

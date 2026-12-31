@@ -4,7 +4,6 @@ import { type Case, lines } from "../case.ts"
 const cases: readonly Case[] = [
   {
     name: "shm_open: its flags",
-    fails: { typescript: "/dev/shm is missing" },
     script: "named flags; echo status $?",
     out: lines(
       "one that is not there: ENOENT",
@@ -19,7 +18,6 @@ const cases: readonly Case[] = [
   },
   {
     name: "shm_open: names",
-    fails: { typescript: "/dev/shm is missing" },
     script: "named names; echo status $?",
     out: lines(
       "256 bytes: ENAMETOOLONG",
@@ -43,7 +41,6 @@ const cases: readonly Case[] = [
   },
   {
     name: "shm_open: permissions",
-    fails: { typescript: "/dev/shm is missing" },
     script: "named may; echo status $?",
     out: lines(
       "mode 644, mine: 1",

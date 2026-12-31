@@ -4,7 +4,6 @@ import { AREA } from "../../../../kernel/core/area.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE } from "../../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../../kernel/tables/memory.ts"
 import { Head, LOAD_ROOM, LoadField, LoadState } from "../../../../kernel/tables/store.ts"
-import { Core } from "../../core/builds.ts"
 import { childOf } from "../../core/relatives.ts"
 import type { RustCore } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
@@ -12,8 +11,7 @@ import { AFTER } from "./beside.ts"
 import { PAGE, STORE_PAGE } from "./fixture.ts"
 import { isWhole, Loop } from "./loop.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 
 let loop: Loop
 afterEach(() => loop?.end())
@@ -45,7 +43,7 @@ async function keepAll(): Promise<number> {
   return question
 }
 
-inRust("a sync waits for the room that programs leave once they had their turn", async () => {
+test("a sync waits for the room that programs leave once they had their turn", async () => {
   loop = new Loop()
   const { mapping } = await loop.mapped(PAGE, MAPPED)
   loop.stored.writeAll(mapping, AFTER)
@@ -156,7 +154,7 @@ const ENDS: readonly (readonly [string, number | undefined, (asker: Asker) => vo
   ],
 ]
 for (const [how, worker, goesOn] of ENDS)
-  inRust(`a full disk ends a sync for which a program keeps a page, once ${how}`, async () => {
+  test(`a full disk ends a sync for which a program keeps a page, once ${how}`, async () => {
     loop = new Loop()
     const { scene, stored, w } = loop
     const { h } = stored.volume
@@ -178,7 +176,7 @@ for (const [how, worker, goesOn] of ENDS)
   })
 
 /** The page makes its call again from the start. So it can need a save first, and only then what it was refused. */
-inRust("the page hears why there is no room, also when it has waited for a save in between", async () => {
+test("the page hears why there is no room, also when it has waited for a save in between", async () => {
   loop = new Loop()
   const { scene, stored } = loop
   const { h } = stored.volume

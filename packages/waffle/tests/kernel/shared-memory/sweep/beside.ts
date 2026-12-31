@@ -1,17 +1,15 @@
 /** Mapped files beside ordinary ones in the disk Worker's real loop, and what the next mount finds of both. */
 import { expect } from "bun:test"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
-import { openVolume } from "../../../../store/disk/volume.ts"
-import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
-import { OpenFlag, ROOT_INO } from "../../../../kernel/tables/files.ts"
-import { layoutOf } from "../../../../kernel/tables/store.ts"
+import { OpenFlag } from "../../../../kernel/tables/files.ts"
+import { mounted } from "../../../store/mounted.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { checkDisk } from "../../audit/disk.ts"
 import { check } from "../../audit/store.ts"
-import { SharedStore } from "../../core.ts"
 import { unlink } from "../../core/programs.ts"
 import { PIECE, STORE_PAGE } from "./fixture.ts"
 import type { Loop } from "./loop.ts"
+import { NEXT_SIZES } from "./stored.ts"
 
 const FIRST_VALUE = 100
 export const CHANGE = "/open/change"
@@ -56,20 +54,14 @@ export async function mapMany(
 
 /** What the next mount of that volume finds. */
 export function reopened(file: MemoryFile) {
-  const at = layoutOf({ inodes: 4096, dentries: 8192, handles: 32, pages: 1024 })
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK_OWNER + 1, file)
-  const store = new SharedStore(memory, at, 1)
-  store.loader = disk.loader
-  store.actFor(0, 0)
+  const { store, disk } = mounted(file, NEXT_SIZES)
   /** `undefined` without the file. */
   const bytes = (path: string, size: number): Uint8Array | undefined => {
-    const handle = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+    const handle = store.open(path, OpenFlag.READ, 0)
     if (handle < 0) return undefined
     const all = new Uint8Array(size)
     for (let from = 0; from < size; from += STORE_PAGE) {
       const page = all.subarray(from, from + STORE_PAGE)
-      if (store.read(handle, page, from) < 0) disk.serveLoads()
       expect(store.read(handle, page, from)).toBe(page.length)
     }
     store.close(handle)

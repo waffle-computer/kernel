@@ -5,7 +5,6 @@ import { Making } from "../../../../../../kernel/core/making.ts"
 import type { Bring } from "../../../../../../kernel/page/own/supplies.ts"
 import { SOURCE_WORDS } from "../../../../../../kernel/tables/files.ts"
 import { F, FileKind } from "../../../../../../kernel/tables/layout.ts"
-import { isInRust } from "../../../../core/files.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { SAVED, TOOL } from "../../../api/pixels/source-page.ts"
 import { patiently } from "../../../beside.ts"
@@ -24,7 +23,6 @@ import {
 await chooseForFile(afterAll)
 endAfter(afterEach)
 
-const testInRust = test.skipIf(!isInRust())
 const NAME = "theme"
 const PATH = `${FOLDER}/${NAME}`
 const SOURCE = new Int32Array(SOURCE_WORDS).fill(9)
@@ -77,7 +75,7 @@ async function untilCounts(
   expect(counts()).toEqual(wanted)
 }
 
-testInRust("a file has its contents before there is an ID for it", async () => {
+test("a file has its contents before there is an ID for it", async () => {
   const scene = await world()
   const { counts, listener, peer, place, supplies } = scene
   promise(scene)
@@ -104,7 +102,7 @@ testInRust("a file has its contents before there is an ID for it", async () => {
   expect(counts()).toEqual(before)
 })
 
-testInRust("an installed program can be sent before anybody has read it", async () => {
+test("an installed program can be sent before anybody has read it", async () => {
   const scene = await world({ tool: CONTENTS })
   const { counts, directories, listener, peer, place } = scene
   const directory = await directories.hold("/bin")
@@ -121,7 +119,7 @@ testInRust("an installed program can be sent before anybody has read it", async 
   expect(counts()).toEqual(before)
 })
 
-testInRust("without its contents a file gets no ID, and nothing stays open", async () => {
+test("without its contents a file gets no ID, and nothing stays open", async () => {
   const scene = await world()
   const { counts, listener, place, supplies } = scene
   promise(scene)
@@ -140,7 +138,7 @@ testInRust("without its contents a file gets no ID, and nothing stays open", asy
   expect(counts()).toEqual(before)
 })
 
-testInRust("a user who may not read a file doesn't have it downloaded", async () => {
+test("a user who may not read a file doesn't have it downloaded", async () => {
   const scene = await world()
   const { listener, place, root, supplies } = scene
   promise(scene)
@@ -151,7 +149,7 @@ testInRust("a user who may not read a file doesn't have it downloaded", async ()
   expect(times()).toBe(0)
 })
 
-testInRust("the end of the listener ends a download that a file waits for", async () => {
+test("the end of the listener ends a download that a file waits for", async () => {
   const scene = await world()
   const { counts, listener, place, supplies } = scene
   promise(scene)
@@ -173,7 +171,7 @@ testInRust("the end of the listener ends a download that a file waits for", asyn
   expect(counts()).toEqual(before)
 })
 
-testInRust("a file that has arrived without its contents gets them for a read", async () => {
+test("a file that has arrived without its contents gets them for a read", async () => {
   const scene = await world()
   const { counts, listener, peer, supplies, system } = scene
   const before = counts()
@@ -202,7 +200,7 @@ testInRust("a file that has arrived without its contents gets them for a read", 
   expect(counts()).toEqual(before)
 })
 
-testInRust("the end of the listener ends a read that waits for a download", async () => {
+test("the end of the listener ends a read that waits for a download", async () => {
   const scene = await world()
   const { counts, listener, supplies } = scene
   const before = counts()
@@ -219,40 +217,37 @@ testInRust("the end of the listener ends a read that waits for a download", asyn
 })
 
 for (const isStored of [false, true])
-  testInRust(
-    `an installed file that arrives ${isStored ? "with" : "before"} its contents is read before its sender reads it`,
-    async () => {
-      const scene = await world({ tool: CONTENTS })
-      const { arrived, beside, counts, directories, listener, own, peer, place, system } = scene
-      const directory = await directories.hold("/bin")
-      const { by } = beside.world
-      const before = counts()
-      const transfers = listener()
-      const fd = arrived.open(TOOL)
-      expect(kindOf(scene, fd)).toBe(FileKind.Image)
-      // The page puts its bytes into the store for this one.
-      if (isStored) await transfers.openFile({ ...place("tool"), directory })
-      expect(by.seek(own, fd, PLACE, Whence.SET)).toBe(PLACE)
-      const { program: sender, end } = peer()
-      const { handles } = transfers.adopt([fd])
-      expect(handles).toMatchObject([{ readable: true, pipe: false }])
-      const { id } = handles[0]!
-      expect(system.rename(TOOL, `${TOOL}-old`)).toBe(0)
-      system.write(TOOL, encoder.encode("another"))
-      expect(await transfers.readAt(id, 1n, ALL)).toEqual(CONTENTS.slice(1))
-      expect(await transfers.readAt(id, BigInt(CONTENTS.length), 1)).toHaveLength(0)
-      // The page's reads change neither what the sender has open nor where it is.
-      expect(kindOf(scene, fd)).toBe(FileKind.Image)
-      const into = new Uint8Array(PART)
-      expect(sender.readFrom(fd, into)).toBe(PART)
-      expect(into).toEqual(CONTENTS.slice(PLACE, PLACE + PART))
-      expect(kindOf(scene, fd)).toBe(FileKind.Regular)
-      expect(await transfers.readAt(id, 0n, PART)).toEqual(CONTENTS.slice(0, PART))
-      end()
-      await transfers.end()
-      expect(counts()).toEqual(before)
-    },
-  )
+  test(`an installed file that arrives ${isStored ? "with" : "before"} its contents is read before its sender reads it`, async () => {
+    const scene = await world({ tool: CONTENTS })
+    const { arrived, beside, counts, directories, listener, own, peer, place, system } = scene
+    const directory = await directories.hold("/bin")
+    const { by } = beside.world
+    const before = counts()
+    const transfers = listener()
+    const fd = arrived.open(TOOL)
+    expect(kindOf(scene, fd)).toBe(FileKind.Image)
+    // The page puts its bytes into the store for this one.
+    if (isStored) await transfers.openFile({ ...place("tool"), directory })
+    expect(by.seek(own, fd, PLACE, Whence.SET)).toBe(PLACE)
+    const { program: sender, end } = peer()
+    const { handles } = transfers.adopt([fd])
+    expect(handles).toMatchObject([{ readable: true, pipe: false }])
+    const { id } = handles[0]!
+    expect(system.rename(TOOL, `${TOOL}-old`)).toBe(0)
+    system.write(TOOL, encoder.encode("another"))
+    expect(await transfers.readAt(id, 1n, ALL)).toEqual(CONTENTS.slice(1))
+    expect(await transfers.readAt(id, BigInt(CONTENTS.length), 1)).toHaveLength(0)
+    // The page's reads change neither what the sender has open nor where it is.
+    expect(kindOf(scene, fd)).toBe(FileKind.Image)
+    const into = new Uint8Array(PART)
+    expect(sender.readFrom(fd, into)).toBe(PART)
+    expect(into).toEqual(CONTENTS.slice(PLACE, PLACE + PART))
+    expect(kindOf(scene, fd)).toBe(FileKind.Regular)
+    expect(await transfers.readAt(id, 0n, PART)).toEqual(CONTENTS.slice(0, PART))
+    end()
+    await transfers.end()
+    expect(counts()).toEqual(before)
+  })
 
 /** A saved file that a listener has open, and of which nothing is in memory. */
 async function cold() {
@@ -268,7 +263,7 @@ async function cold() {
   return { ...scene, before, id, transfers }
 }
 
-testInRust("pages that are only on the disk come for the page and for a program", async () => {
+test("pages that are only on the disk come for the page and for a program", async () => {
   const { before, counts, id, peer, source, transfers } = await cold()
   expect(await transfers.readAt(id, BigInt(PLACE), ALL)).toEqual(CONTENTS.slice(PLACE))
   const { program, end } = peer()
@@ -282,7 +277,7 @@ testInRust("pages that are only on the disk come for the page and for a program"
   expect(counts()).toEqual(before)
 })
 
-testInRust("the end of the listener ends a read that waits for the disk", async () => {
+test("the end of the listener ends a read that waits for the disk", async () => {
   const { before, counts, id, source, transfers } = await cold()
   source.stopDisk()
   const reading = codeOf(() => transfers.readAt(id, 0n, ALL))

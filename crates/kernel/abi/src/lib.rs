@@ -113,7 +113,7 @@ pub enum RefusalOf<E> {
     /// The call is about a file in a folder of the computer, and whoever has mounted that makes it. For a path, the Worker's area says
     /// where it goes on.
     Outside,
-    /// This call is not made in Rust, or not for this case. It exists as long as the TypeScript core stands beside this one.
+    /// This way can't make the call. Whoever has tried it takes the longer way, and no program hears of it.
     NotHere,
     /// Somebody else has the lock for longer than it takes to look a few times, or this Worker has a change open that a trap cut
     /// short, or it was told to stop. JavaScript waits, repairs or leaves, and then the call is made again.

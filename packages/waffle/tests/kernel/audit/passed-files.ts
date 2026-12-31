@@ -11,7 +11,6 @@ import {
   SOCKET_BASE,
 } from "../../../kernel/tables/rows.ts"
 import { Domain, SocketState, SocketType } from "../../../kernel/tables/sockets.ts"
-import { Core } from "../core/builds.ts"
 import type { KernelTables } from "./processes.ts"
 
 /** Rows are named by their number plus one, so 0 is none. */
@@ -32,7 +31,6 @@ class Audit {
     { words, at }: KernelTables,
     private readonly refs: Int32Array,
     private readonly wrong: string[],
-    private readonly core: Core,
   ) {
     this.words = words
     this.pipes = at.pipes
@@ -198,17 +196,10 @@ class Audit {
     for (let socket = 0; socket < MAX_SOCKETS; socket++) {
       const state = this.socket(socket, Socket.State)
       if (state === SocketState.FREE) continue
-      this.checkPeerCount(socket, peers[socket]!)
+      this.equal(`peers of socket ${socket}`, this.socket(socket, Socket.Peers), peers[socket]!)
       if (state === SocketState.GONE && peers[socket] === 0)
         this.wrong.push(`socket ${socket} is closed and kept for nobody`)
     }
-  }
-  /** The core in TypeScript never notes a peer. So a number here shows that somebody has said the wrong core. */
-  private checkPeerCount(socket: number, there: number): void {
-    const noted = this.socket(socket, Socket.Peers)
-    if (this.core !== Core.TYPESCRIPT) return this.equal(`peers of socket ${socket}`, noted, there)
-    if (noted !== 0)
-      this.wrong.push(`peers of socket ${socket}: ${noted} noted, and TypeScript notes none`)
   }
   /** A closed peer is only a name. One that is there has to be the other side of this very connection. */
   private faultOfPeer(socket: number, peer: number): string | undefined {
@@ -264,10 +255,6 @@ class Audit {
   }
 }
 
-/** Adds what messages hold to `refs`, which has what processes hold already. `core` has made these tables. */
-export const auditPassedFiles = (
-  tables: KernelTables,
-  refs: Int32Array,
-  wrong: string[],
-  core: Core,
-): void => new Audit(tables, refs, wrong, core).run()
+/** Adds what messages hold to `refs`, which has what processes hold already. */
+export const auditPassedFiles = (tables: KernelTables, refs: Int32Array, wrong: string[]): void =>
+  new Audit(tables, refs, wrong).run()

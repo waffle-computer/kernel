@@ -1,8 +1,9 @@
 import { AREA } from "../../core/area.ts"
-import { Answer, type PageLoader, type RustCore } from "../../core.ts"
+import { Answer, type RustCore } from "../../core.ts"
 import { PAGE_OWNER } from "../../tables/layout.ts"
 import { ROOM_TRIES } from "../../tables/store.ts"
 import { ENOSPC } from "../../../core/control/errno.ts"
+import type { PageLoader } from "../../../store/disk/disk-loads.ts"
 import type { Allowance } from "./allowance.ts"
 import { type PartWait, pause, type Steps } from "./steps.ts"
 

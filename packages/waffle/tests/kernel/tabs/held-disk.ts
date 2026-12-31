@@ -1,5 +1,4 @@
 /** A disk Worker over a file in memory. A test holds it each time before it says that the file is closed. */
-import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { sleep } from "../../../kernel/tables/sleep.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { Head } from "../../../kernel/tables/store.ts"
@@ -11,7 +10,8 @@ import { mounted } from "../../store/mounted.ts"
 import { valueOf } from "../../store/one-value.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore } from "../core/version.ts"
-import { DISK } from "./two-threads.ts"
+import { diskSide } from "../disk-side.ts"
+import { DISK, memoryOf, type Tables } from "./two-threads.ts"
 
 /** What both threads say to each other while neither gets messages. */
 export enum Sign {
@@ -41,8 +41,7 @@ export const NOTHING_REFUSED = -1
 /** What it says of a change that nobody saves while the file is away. */
 const UNSAVED = 0
 export interface HeldVolume {
-  readonly memory: SharedArrayBuffer
-  readonly at: KernelLayout
+  readonly volume: Tables
   readonly signs: Int32Array
   /** A file with one number in it, see `Sign.FOUND`. */
   readonly seeks?: string
@@ -58,11 +57,14 @@ function valueIn(file: MemoryFile, path: string): number {
 const givenUp = (signal: AbortSignal): Promise<never> =>
   new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
 
-async function serve({ memory, at, signs, seeks, isTaken }: HeldVolume): Promise<void> {
+async function serve({ volume, signs, seeks, isTaken }: HeldVolume): Promise<void> {
   await chooseCore(process.env.LAB_CORE, coreFile)
+  const { at } = volume
+  const memory = memoryOf(volume)
   const w = new Int32Array(memory).subarray(at.base)
   const file = new EndingFile(new MemoryFile())
-  const disk = openVolume(memory, at, DISK, file)
+  const side = diskSide(memory, at)
+  const disk = side.wakes(openVolume(memory, at, file, undefined, undefined, side.make))
   // All names in memory, because nobody serves the page's thread in the middle of a call.
   disk.loader.names(ROOT_INO)
   postMessage("mounted")

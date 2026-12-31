@@ -41,7 +41,6 @@ import { coreFile } from "./files.ts"
 import { type Case, type Cases, type Findings, runCases } from "./findings.ts"
 import { answersAt, type Asked, inTime, putQuestions, toRead } from "./polling.ts"
 import { inet, type SocketName } from "./socket-steps.ts"
-import "./sockets.ts"
 import { chooseCore } from "./version.ts"
 import { raw } from "./with-terminals.ts"
 

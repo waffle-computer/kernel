@@ -110,8 +110,7 @@ export class OwnDisk {
     try {
       disk.worker.postMessage(setup)
       // Not before: one that never got this has nothing to give back, unless it was prepared with the tables.
-      if ("core" in setup && setup.core && setup.name !== undefined)
-        hooks.counted?.sentToDisk(disk.worker)
+      if ("core" in setup && setup.name !== undefined) hooks.counted?.sentToDisk(disk.worker)
       hooks.onSent?.()
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)

@@ -22,7 +22,6 @@ const writing: KeptPlan = {
   moves: [{ to: Place.NOWHERE, afterMs: 0 }],
 }
 
-/** Whichever core the suite has. */
 export const keptFileSearchesOf = (suite: ThreadSuite<KeptPlan>) => ({
   // Two parts, because each of the plans has to come to that.
   "every-turn-of-a-kept-file": searchOf(

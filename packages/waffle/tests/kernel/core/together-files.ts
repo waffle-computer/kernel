@@ -47,7 +47,7 @@ const PLACES = [
   SECOND_MAP - 10,
   SECOND_MAP + 5000,
 ] as const
-/** Rust writes up to 8 KiB, and TypeScript what is longer. */
+/** Around each border. What is longer than 8 KiB doesn't fit on the stage, so it is written in another way. */
 const LENGTHS = [
   0, 1, 5, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 5000, 8191, 8192, 8193, 20_000, 70_000,
 ] as const

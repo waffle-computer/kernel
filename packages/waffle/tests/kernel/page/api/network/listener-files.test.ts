@@ -6,7 +6,6 @@ import { filesOfListeners } from "../../../../../kernel/page/api/network/listene
 import type { Bring } from "../../../../../kernel/page/own/supplies.ts"
 import { SOURCE_WORDS } from "../../../../../kernel/tables/files.ts"
 import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
-import { isInRust } from "../../../core/files.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { codeOf } from "../../own/network/listener-world.ts"
 import { endAfter, FOLDER, patternOf, world } from "../../own/network/transfers/world.ts"
@@ -14,7 +13,6 @@ import { endAfter, FOLDER, patternOf, world } from "../../own/network/transfers/
 await chooseForFile(afterAll)
 endAfter(afterEach)
 
-const testInRust = test.skipIf(!isInRust())
 const NAME = "tool"
 const OWNER = { uid: 0, gid: 0 }
 const CONTENTS = patternOf(5000)
@@ -69,7 +67,7 @@ async function scene() {
   return { allClosed, asked: asked.promise, endPage: () => source.end(), files, id, page }
 }
 
-testInRust("a listener that closes doesn't wait for the contents of a retained file", async () => {
+test("a listener that closes doesn't wait for the contents of a retained file", async () => {
   const errors = errorsOfPage()
   const { allClosed, asked, files, id } = await scene()
   const retaining = codeOf(files.retainReadFileHandle(id))
@@ -81,7 +79,7 @@ testInRust("a listener that closes doesn't wait for the contents of a retained f
   await nextTurn()
   expect(errors).toEqual([])
 })
-testInRust("the end of the page cancels a retain that waits for contents", async () => {
+test("the end of the page cancels a retain that waits for contents", async () => {
   const errors = errorsOfPage()
   const { asked, endPage, files, id } = await scene()
   const retaining = codeOf(files.retainReadFileHandle(id))
@@ -92,7 +90,7 @@ testInRust("the end of the page cancels a retain that waits for contents", async
   await nextTurn()
   expect(errors).toEqual([])
 })
-testInRust("the end of the page cancels a retain that waits for the reader", async () => {
+test("the end of the page cancels a retain that waits for the reader", async () => {
   const errors = errorsOfPage()
   const { endPage, files, id, page } = await scene()
   const early = codeOf(files.retainReadFileHandle(id))

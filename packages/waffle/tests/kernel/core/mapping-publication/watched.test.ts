@@ -1,5 +1,4 @@
 /** The watcher of `store-check.ts` looks at each store of a publication, with the lock and without it. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"

@@ -6,7 +6,6 @@ import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openInMemory, openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
-import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { PAGE_WORDS } from "../../../kernel/tables/store.ts"
 import { diskSide } from "../disk-side.ts"
@@ -37,7 +36,6 @@ type Request =
   | { readonly op: Operation.Evict; readonly leaf: number }
 type Message = Request & { readonly reply: Int32Array }
 const HANG_CAP_MS = 30_000
-const OWNER = DISK_OWNER + 1
 
 export class AllocationDisk {
   constructor(private readonly memoryPages?: number) {}
@@ -101,10 +99,10 @@ if (!Bun.isMainThread) {
     memories.set(memory, tables)
     side = diskSide(memory, at)
     if (memoryPages !== undefined) {
-      disk = side.wakes(openInMemory(memory, at, OWNER, file, memoryPages, side.make))
+      disk = side.wakes(openInMemory(memory, at, file, memoryPages, side.make))
       return
     }
-    disk = side.wakes(openVolume(memory, at, OWNER, file, undefined, undefined, side.make))
+    disk = side.wakes(openVolume(memory, at, file, undefined, undefined, side.make))
     if (disk.loader.names(ROOT_INO) !== 0) throw new Error("cannot load root")
   }
   function answer(reply: Int32Array, result: Result): void {

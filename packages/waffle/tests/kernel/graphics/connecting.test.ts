@@ -11,7 +11,6 @@ import { Directories } from "../../../kernel/page/own/directories.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { PageProcess, type Program, type StartPlan } from "../../../kernel/page/own/process.ts"
 import { SocketFileInRust } from "../../../kernel/page/own/network/socket-file-in-rust.ts"
-import { SocketFileInTypeScript } from "../../../kernel/page/own/network/socket-file-in-typescript.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
@@ -51,12 +50,12 @@ afterEach(async () => {
 /** A page with a display and a service, and programs that connect to it. */
 async function world() {
   mockDomEnvironment(cleanups)
-  const { kernel, files, core, beside, image } = machineOf()
+  const { kernel, files, core, beside } = machineOf()
   const notices = new Notices(kernel.words)
   cleanups.push(() => notices.stop())
   const { signal } = new AbortController()
   const life = { signal, ending: signal }
-  const process = await PageProcess.open(kernel, files, image, notices, life, core)
+  const process = await PageProcess.open(core, notices, life)
   cleanups.push(() => process.stop())
 
   const platform = declareSharedMemoryPlatform({
@@ -80,9 +79,7 @@ async function world() {
   const outside = await Outside.start(kernel, { core })
   cleanups.push(() => outside.stop())
   const place = { directory: await directories.hold(FOLDER), name: "door", uid: 0, gid: 0 }
-  const file = files.inRust
-    ? await SocketFileInRust.at(files, files.inRust, directories, place)
-    : await SocketFileInTypeScript.at(files, directories, place)
+  const file = await SocketFileInRust.at(files, files.inRust, directories, place)
   const listener = await outside.listenAt(MOST_WAITING, (socket) => file.give(outside, socket))
   expect(beside.root.chmod(DOOR, FOR_ALL)).toBe(0)
   /** The page accepts the next connection only now, and learns who has made it. */

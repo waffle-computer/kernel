@@ -1,12 +1,10 @@
 /** `mremap`, `munmap` and an `mprotect` that takes writing away, while a sibling still stores where it
  * could before. The sibling makes no call after its store, so the call itself has to bring it. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Signal } from "../../../../kernel/abi/wire.ts"
 import { MemoryMap, MemoryObject, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { Busy, MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { Errno } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { CREATE, Volume } from "../../core/disk-volume.ts"
 import { Operation, PAGE, partAt, READ } from "../../core/mapping-fixture.ts"
 import { fillText, writeAt } from "../../core/programs.ts"
@@ -14,8 +12,7 @@ import { chooseForFile } from "../../scene.ts"
 import { System, turn, until } from "./system.ts"
 import { asleep, BASE, call, FIRST, mapped, run, type Threads, threadsOf, TWIN } from "./threads.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const PATH = "/open/mapped"
 const MOVED = 4 * PAGE
 const LAST = 7 * PAGE
@@ -81,7 +78,7 @@ function arrives({ a, peer }: Threads, { copy, flags }: Taking, value: number, a
 
 for (const [name, taking] of Object.entries(TAKING)) {
   if (taking.request !== unmap)
-    inRust(`${name} brings a store from while it waits for a buffer`, async () => {
+    test(`${name} brings a store from while it waits for a buffer`, async () => {
       const threads = begin()
       const { a, peer, sibling } = threads
       // The sibling's Worker has the buffer, and the message for the other Worker is on its way.
@@ -97,7 +94,7 @@ for (const [name, taking] of Object.entries(TAKING)) {
       arrives(threads, taking, MARK)
     })
 
-  inRust(`${name} brings a store from just before it`, async () => {
+  test(`${name} brings a store from just before it`, async () => {
     const threads = begin()
     const { a } = threads
     await mapped(threads, PATH)
@@ -107,7 +104,7 @@ for (const [name, taking] of Object.entries(TAKING)) {
     arrives(threads, taking, MARK)
   })
 
-  inRust(`${name} exchanges again when its end has to wait`, async () => {
+  test(`${name} exchanges again when its end has to wait`, async () => {
     const threads = begin()
     const { a, peer } = threads
     await mapped(threads, PATH)
@@ -130,7 +127,7 @@ for (const [name, taking] of Object.entries(TAKING)) {
     arrives(threads, taking, MARK, AT + 1)
   })
 
-  inRust(`${name} exchanges again when a later part has kept it waiting`, async () => {
+  test(`${name} exchanges again when a later part has kept it waiting`, async () => {
     const threads = begin()
     const { a, peer } = threads
     const last = { offset: 2 * PAGE, copy: LAST, twin: 16 * PAGE, capacity: PAGE }
@@ -154,7 +151,7 @@ for (const [name, taking] of Object.entries(TAKING)) {
     arrives(threads, taking, MARK)
   })
 
-  inRust(`${name} changes nothing when its exchange fails`, async () => {
+  test(`${name} changes nothing when its exchange fails`, async () => {
     const threads = begin()
     const { a } = threads
     const { program } = a
@@ -195,7 +192,7 @@ for (const [name, taking] of Object.entries(TAKING)) {
 }
 
 for (const [name, taking] of Object.entries(TAKING)) {
-  inRust(`${name} is over before a stop in its last exchange puts it to sleep`, async () => {
+  test(`${name} is over before a stop in its last exchange puts it to sleep`, async () => {
     const threads = begin(true)
     const { a } = threads
     const { program } = a
@@ -225,7 +222,7 @@ for (const [name, taking] of Object.entries(TAKING)) {
   })
 
   for (const place of ["its exchange", "its exchange and its end by turns"])
-    inRust(`${name} ends although others always keep ${place} waiting`, async () => {
+    test(`${name} ends although others always keep ${place} waiting`, async () => {
       const threads = begin()
       const { a, peer } = threads
       const { program } = a
@@ -260,7 +257,7 @@ for (const [name, taking] of Object.entries(TAKING)) {
 }
 
 /** Only this one can wait for the disk. The others change parts that are full already. */
-inRust("a remap to another place brings a store from while it waits for the disk", async () => {
+test("a remap to another place brings a store from while it waits for the disk", async () => {
   const volume = new Volume()
   const { h, disk, core, at } = volume
   const fd = h.open(PATH, CREATE)
@@ -289,7 +286,7 @@ inRust("a remap to another place brings a store from while it waits for the disk
 })
 
 /** The range is in the same parts as before, so the mapping stays and nobody has to do anything. */
-inRust("a remap in place drops no copy, and does not wait", async () => {
+test("a remap in place drops no copy, and does not wait", async () => {
   const threads = begin()
   const { a } = threads
   const { program } = a

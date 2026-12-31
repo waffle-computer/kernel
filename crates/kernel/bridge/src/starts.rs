@@ -1,8 +1,8 @@
 //! Where the paths of a call start. While a call waits for the disk or the page, another thread may go to another directory, or put
-//! another file at a descriptor. The call goes on from where it began, as on Linux, also when the import that was there before ends it.
+//! another file at a descriptor. The call goes on from where it began, as on Linux.
 use crate::turns::caller;
 use crate::waits::let_go_of_files;
-use crate::{Here, asks, disk, homes, host, once_free};
+use crate::{Here, asks, disk, homes, host, no_answer, once_free};
 use abi::layout::kernel::NONE;
 use abi::{Failure, RefusalOf, start};
 
@@ -12,7 +12,6 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn keep_starts(caller: u32, from: i32, to: i32) -> Answer;
-        pub safe fn outside_over(caller: u32);
     }
 }
 
@@ -85,12 +84,7 @@ impl Starts {
             match call(from, to) {
                 Ok(value) => break Some(Ok(value)),
                 Err(RefusalOf::Errno(failure)) => break Some(Err(failure)),
-                Err(RefusalOf::NotHere) => {
-                    // An earlier try may have found that the path leads into a folder of the computer.
-                    kernel::outside_over(caller());
-                    self.hand_over();
-                    break None;
-                }
+                Err(RefusalOf::NotHere) => break Some(Err(no_answer())),
                 // The kernel has said in which open file the path is, so nobody has to look for its start again.
                 Err(RefusalOf::Outside) => break None,
                 Err(RefusalOf::Busy) => host::wait_for_lock(),
@@ -126,14 +120,6 @@ impl Starts {
     #[inline(always)]
     pub fn hand_on(&mut self) {
         self.may_keep = false;
-    }
-    /// The import that was there before makes the call. It starts at the same places.
-    #[inline(always)]
-    fn hand_over(&mut self) {
-        if self.may_keep {
-            self.may_keep = false;
-            host::go_on_from(self.from, self.to);
-        }
     }
 }
 
@@ -172,7 +158,7 @@ fn wait_for_part(part: u32, from: i32, to: i32) -> i32 {
 #[inline(never)]
 fn keep(from: i32, to: i32) -> i32 {
     let kept = once_free(|| kernel::keep_starts(caller(), from, to));
-    if matches!(kept, Some(Ok(1..))) {
+    if matches!(kept, Ok(1..)) {
         SOMETHING
     } else {
         NOTHING

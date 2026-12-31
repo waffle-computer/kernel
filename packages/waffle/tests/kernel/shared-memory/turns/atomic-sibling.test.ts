@@ -1,16 +1,13 @@
 /** A sibling wakes and stores beside a word while an atomic instruction works on it, at every moment from the look at who is in. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import wabt from "wabt"
 import { EXCHANGE_VALUES } from "../../../../kernel/shared-memory/exchange/contract.ts"
 import { loadExchange } from "../../../../kernel/shared-memory/exchange/exchange.ts"
 import type { ThreadOptions } from "../../../../kernel/shared-memory/turns/part.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { AT, PAGE, run, System, type Thread } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const [HERE] = AT
 const VECTOR = 16
 /** In the middle of a piece, with a whole vector before and behind it. */
@@ -264,7 +261,7 @@ for (const [index, bits] of [
   [2, 8],
   [3, 16],
 ] as const)
-  inRust(`a waking sibling's store beside a word of ${bits} bits is never lost`, () => {
+  test(`a waking sibling's store beside a word of ${bits} bits is never lost`, () => {
     const tally = new Tally(scene().play)
     for (const it of casesOf(bits, index)) tally.tryAll(it)
     const { early, late, losses } = tally

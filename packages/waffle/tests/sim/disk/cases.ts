@@ -2004,8 +2004,8 @@ export const cases = {
     turn([read]),
   ),
   /**
-   * With an update of the system image, the next start sees from the length that it has to do it again. With the core in Rust the file is the
-   * new one by then, and nothing of the old one comes back when it grows.
+   * The file is the new version of a program by then. The next start has nothing to do, and nothing of the old one comes back when it
+   * grows.
    */
   "update-ends-between-two-steps": scenario(
     CHROMIUM,
@@ -2106,8 +2106,7 @@ export const cases = {
     pages: SMALL_CACHE,
   },
   /**
-   * The same on a disk that is full for a moment. With the core in TypeScript only the sync hears of that, and the program
-   * that waits gets the simulator's own `EAGAIN`. The one in Rust tells it that the disk is full. The read after the next
+   * The same on a disk that is full for a moment. The program that waits hears that the disk is full. The read after the next
    * sync does not get the error that was meant for it.
    */
   "contents-wait-for-room-on-a-full-disk": {

@@ -24,7 +24,6 @@ import { FIRST, SECOND, Workers } from "./memory-groups/workers.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
-if (core === Core.TYPESCRIPT) throw new Error("shared file waits need the Rust core")
 await checkStores(core)
 const { kernel, sharedBridge } = await compileCore(modulesFrom(buildOf(core, coreFile)))
 const [A, B, C, D] = [0, 4, 1, 5] as const

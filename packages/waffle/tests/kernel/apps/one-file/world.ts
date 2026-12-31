@@ -8,7 +8,7 @@ import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { bootWith, pageFor, usualCore } from "../../check.ts"
 import { codeOf, startErrnoOf } from "../../../../kernel/abi/child-status.ts"
-import { Files, type RustCore } from "../../core.ts"
+import type { RustCore } from "../../core.ts"
 import { NONE, Signal, signaled } from "../../../../kernel/tables/layout.ts"
 import { openFiles, sceneOf } from "../../scene.ts"
 import { type AnyRustCore, BIRTH, fixtureBinding, type OwnCore, ownCore } from "../own-core.ts"
@@ -38,34 +38,7 @@ function stepIn(worker: number): void {
   taken[worker] = (taken[worker] ?? 0) + 1
   between()
 }
-class WatchedFiles extends Files {
-  /** A step inside of a change is none: nobody else can do anything then. */
-  private step(): void {
-    // The lock has the number of the Worker plus one, because 0 is nobody.
-    if (!this.lock.held()) stepIn(this.lock.owner - 1)
-  }
-  override stat(...given: Parameters<Files["stat"]>): number {
-    this.step()
-    return super.stat(...given)
-  }
-  override open(...given: Parameters<Files["open"]>): number {
-    this.step()
-    return super.open(...given)
-  }
-  override fstat(...given: Parameters<Files["fstat"]>): number {
-    this.step()
-    return super.fstat(...given)
-  }
-  override readAt(...given: Parameters<Files["readAt"]>): number {
-    this.step()
-    return super.readAt(...given)
-  }
-  override close(handle: number): number {
-    this.step()
-    return super.close(handle)
-  }
-}
-/** Its steps are the calls for a start. What one of them does in Rust is a change of its own, or only a look. */
+/** Its steps are the calls for a start. What one of them does is a change of its own, or only a look. */
 const watched = (OfBuild: AnyRustCore): AnyRustCore =>
   class extends OfBuild {
     override findProgram(
@@ -112,16 +85,14 @@ export function beside(
   {
     coreOf = usualCore,
     ...options
-  }: Pick<HostOptions, "compile" | "checked" | "memory" | "elsewhere"> & OwnCore,
+  }: Pick<HostOptions, "compile" | "checked" | "memory" | "elsewhere"> & Partial<OwnCore>,
   Host = SuspendHost,
-  OwnFiles = Files,
 ): SuspendHost {
   pageFor(files).page.allow(SECOND, BIRTH)
   const binding = fixtureBinding(
     { memory, at, number: SECOND, bell: undefined, birth: BIRTH },
-    core?.modules,
+    core.modules,
     coreOf,
-    () => new OwnFiles(memory, at, SECOND + 1),
   )
   const host = new Host(binding, image, {
     spread: Spread.NONE,
@@ -182,14 +153,13 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
   const steps = isApart ? [0, 0] : [0]
   taken = steps
   const host = await boot({
-    Files: WatchedFiles,
     Host,
     ...own,
     ...options,
   })
   const { files } = host
   const hosts = [host]
-  if (isApart) hosts.push(beside(host, own, Host, WatchedFiles))
+  if (isApart) hosts.push(beside(host, own, Host))
   const scene = await sceneOf(host)
   const other = new OtherProcess(scene)
   // Every system begins with the folder above it.

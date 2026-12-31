@@ -1,6 +1,6 @@
 /**
  * Files, memfds and pipe ends of the process that has the page's sockets. A message names descriptors of whoever sends it, so all
- * that a service sends or gets is open there. Only the core in Rust passes files, so nothing here has another way.
+ * that a service sends or gets is open there.
  *
  * Each call asks first whether that process is still there. After its end another one may have its row, and the same numbers
  * are its files then.

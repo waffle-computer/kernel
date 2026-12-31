@@ -3,12 +3,11 @@ import { DiskSweep } from "../../../../kernel/shared-memory/sweep/disk.ts"
 import type { Homes } from "../../../../kernel/shared-memory/sweep/keeper.ts"
 import type { DiskLoader } from "../../../../kernel/shared-memory/sweep/needs.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
-import { openVolume } from "../../../../store/disk/volume.ts"
-import { SharedStore } from "../../core.ts"
-import { OpenFlag, ROOT_INO } from "../../../../kernel/tables/files.ts"
+import { OpenFlag } from "../../../../kernel/tables/files.ts"
 import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
-import { Head, layoutOf } from "../../../../kernel/tables/store.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
 import { Volume } from "../../core/disk-volume.ts"
+import { mounted } from "../../../store/mounted.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { type Mapping, PIECE, Scene, STORE_PAGE } from "./fixture.ts"
 
@@ -16,6 +15,8 @@ export const PATH = "/open/mapped"
 export const OTHER = "/open/other"
 /** Such a part of the memory for pages is written one after the other, or a file would fill it. */
 const COLD_PART = 4
+/** Of the tables of whoever mounts the volume next. */
+export const NEXT_SIZES = { inodes: 4096, pages: 1024 } as const
 
 interface Options {
   readonly budget?: number
@@ -122,17 +123,11 @@ export class Stored {
 
 /** A byte of the file, as the next mount of that volume finds it. */
 export function readerOf(file: MemoryFile, path = PATH): (at: number) => number {
-  const at = layoutOf({ inodes: 4096, dentries: 8192, handles: 32, pages: 1024 })
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK_OWNER + 1, file)
-  const store = new SharedStore(memory, at, 1)
-  store.loader = disk.loader
-  store.actFor(0, 0)
-  const handle = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+  const { store } = mounted(file, NEXT_SIZES)
+  const handle = store.open(path, OpenFlag.READ, 0)
   expect(handle).toBeGreaterThanOrEqual(0)
   return (position) => {
     const into = new Uint8Array(1)
-    if (store.read(handle, into, position) < 0) disk.serveLoads()
     expect(store.read(handle, into, position)).toBe(1)
     return into[0]!
   }

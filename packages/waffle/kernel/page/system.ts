@@ -1,7 +1,7 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import { Head } from "../tables/store.ts"
 import type { BellOf } from "../tables/process.ts"
-import { type Kernel, newMemory, wordsOf, unlessTold } from "../core.ts"
+import { wordsOf, unlessTold } from "../core.ts"
 import { DISK_OWNER, G, HOME, LANES, NO_BIRTH, NONE } from "../tables/layout.ts"
 import { type KernelLayout, kernelLayout, type Sizes } from "../tables/memory.ts"
 import type { PageBuffers } from "../shared-memory/delivery/page.ts"
@@ -24,8 +24,7 @@ import {
 import type { Areas } from "../core/tables.ts"
 import { compileForLanes, type Gates, loadModules } from "../core/load.ts"
 import { fetchModule } from "./first-core.ts"
-import { PageInRust, type PageOwner, type RustPageOwner } from "../core/page-in-rust.ts"
-import { attachHandles, pageInTypeScript } from "./own/page-in-typescript.ts"
+import { PageInRust, PageOwner } from "../core/page-in-rust.ts"
 import { makeBell } from "../lane/layout.ts"
 import {
   type FromLaneWorker,
@@ -65,7 +64,7 @@ import { diskEnded, isAllSaved, type OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { dismissAll, dismissLate, LAST_LOCK_MS } from "./own/last-lock.ts"
-import { pageFiles, type PageFiles } from "./page-files.ts"
+import { PageFiles } from "./page-files.ts"
 import { besides, programRows } from "./program-rows.ts"
 import {
   fetchBytes,
@@ -80,7 +79,7 @@ import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { WorkerStarts } from "../worker-starts.ts"
-import type { SentOptions } from "../worker/options.ts"
+import type { HostOptions, SentOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
@@ -100,8 +99,8 @@ import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
 const PATIENT: Patience = { onBusy: Busy.Wait, reloadGraceMs: 0, handoffTimeoutMs: 20_000 }
 
 export interface SystemOptions extends Sizes {
-  /** The core in Rust, which then answers the calls that programs make most. Without it TypeScript does. */
-  readonly core?: CoreSource
+  /** Where the kernel's core comes from. */
+  readonly core: CoreSource
   /** Names the Web Locks that say whether its page and its Workers live. No other system may have it. */
   readonly name?: string
   /** The name of an OPFS volume. Without one, files are only in memory. */
@@ -150,7 +149,7 @@ export interface SystemOptions extends Sizes {
    * disk Worker before one is needed.
    */
   readonly memoryPages?: number
-  readonly host?: SentOptions
+  readonly host?: Partial<HostOptions>
   /** Workers for programs with an adapter that are started before one is wanted. */
   readonly runners?: number
   /** Tries before an end of a lane goes to sleep. */
@@ -173,6 +172,10 @@ export interface SystemOptions extends Sizes {
 /** With an address or a function for each file. */
 interface FullOptions extends SystemOptions {
   readonly sources: Sources
+}
+/** Once the core has come. All Workers make theirs of the same modules, also the one for the disk. */
+interface LoadedOptions extends FullOptions {
+  readonly host: SentOptions
 }
 interface Remote {
   readonly worker: Worker
@@ -245,7 +248,6 @@ export function coreIn(
     addressOf: (file) => (file === CORE_FILE ? core() : laneCore()),
     getModule,
     loadModules,
-    compileForLanes,
     PageInRust,
   }
 }
@@ -268,13 +270,11 @@ const modulesOf =
   async (file) =>
     (await load(getModule, core.addressOf(file))).module
 /** What the page works on the tables with. */
-interface RustPage {
-  readonly kernel: RustPageOwner
+interface PageSide {
+  readonly kernel: PageOwner
   readonly core: PageInRust
   readonly modules: CoreModules
 }
-
-type PageSide = RustPage | { readonly kernel: Kernel; readonly core?: never }
 /** What a start knows before it has loaded anything. */
 interface Ground {
   readonly options: FullOptions
@@ -283,18 +283,17 @@ interface Ground {
   readonly bell: BellOf
 }
 /**
- * All that a start with the core in Rust can do while its programs come. It works on tables that nobody else has yet, and asks for no
- * lock and no volume.
+ * All that a start can do while its programs come. It works on tables that nobody else has yet, and asks for no lock and no volume.
  */
 async function whileProgramsCome(
   source: CoreSource,
   moduleOf: ModuleOf,
   { at, areas, bell, options }: Ground,
   gates: Gates,
-): Promise<RustPage> {
+): Promise<PageSide> {
   const { volume, onError = console.error, makeWorker, sources, startDisk } = options
   const modules = await source.loadModules(moduleOf, at, areas, gates)
-  const kernel = new source.PageInRust.Owner(
+  const kernel = new PageOwner(
     wordsOf(modules),
     at,
     bell,
@@ -312,7 +311,7 @@ async function whileProgramsCome(
   return { kernel, core, modules }
 }
 /** Downloads and memory admission happen before the page takes a lock or starts a disk. */
-function loadPage(ground: Ground): Promise<[Programs, RustPage | undefined]> {
+function loadPage(ground: Ground): Promise<[Programs, PageSide]> {
   const { options, bell } = ground
   const { counted, core: source, firstPrograms } = options
   const asked = Promise.withResolvers<void>()
@@ -327,13 +326,12 @@ function loadPage(ground: Ground): Promise<[Programs, RustPage | undefined]> {
     (load, over) =>
       Promise.all([
         firstPrograms?.() ?? loadPrograms(load, options, asked.resolve),
-        source &&
-          whileProgramsCome(source, modulesOf(source, load, options.getModule), ground, {
-            asked: asked.promise,
-            admit: (bytes) => admit(bytes, over),
-          }).catch((cause: unknown) => {
-            throw loadFailure(source, cause)
-          }),
+        whileProgramsCome(source, modulesOf(source, load, options.getModule), ground, {
+          asked: asked.promise,
+          admit: (bytes) => admit(bytes, over),
+        }).catch((cause: unknown) => {
+          throw loadFailure(source, cause)
+        }),
       ]),
     options,
   ).catch((error: unknown) => {
@@ -355,10 +353,9 @@ const NO_DESK: Desk = {
 export class System {
   readonly memory: SharedArrayBuffer
   readonly kernel: PageOwner
-  /** The page's calls in Rust, for all its parts. Nothing in a system whose core is in TypeScript. */
-  readonly core: PageInRust | undefined
+  /** The page's calls to the core, for all its parts. */
+  readonly core: PageInRust
   readonly files: PageFiles
-  readonly watches: ReturnType<typeof attachHandles>
   readonly buffers: PageBuffers | undefined
   /** Lets go what no program has mapped any more. */
   private readonly mapped: PageSweep | undefined
@@ -426,7 +423,7 @@ export class System {
     { kernel, core }: PageSide,
     readonly at: KernelLayout,
     readonly image: ImageData,
-    readonly options: FullOptions,
+    readonly options: LoadedOptions,
     private readonly pageLock: KeptLock,
     /** Without a volume there is none until the shared pages run low. */
     private own: OwnDisk | undefined,
@@ -440,11 +437,9 @@ export class System {
     this.memory = memory
     this.kernel = kernel
     this.core = core
-    this.buffers = core && systemBuffers(this, core, this.watchEnd.signal)
+    this.buffers = systemBuffers(this, core, this.watchEnd.signal)
     this.mapped =
-      core &&
-      this.buffers &&
-      new PageSweep({ kernel, page: core, homes: this.buffers, failed: onError })
+      this.buffers && new PageSweep({ kernel, page: core, homes: this.buffers, failed: onError })
     const { forkTool } = options.sources
     this.forkFiles = new ForkFiles({
       tool: forkTool,
@@ -454,9 +449,8 @@ export class System {
     const { saveLimitMs = SAVE_LIMIT_MS } = options
     const { lastCalls = new LastCalls(saveLimitMs, this.ended.signal) } = options
     kernel.broken.onFound = (error) => this.endBroken(error)
-    this.files = pageFiles(memory, at, lastCalls, core?.files)
-    if (core && this.buffers) serveFiles(core, this.buffers, publishFor)
-    this.watches = attachHandles(kernel, this.files)
+    this.files = new PageFiles(core.files, lastCalls)
+    if (this.buffers) serveFiles(core, this.buffers, publishFor)
     this.undertaker = new Undertaker(this.kernel)
     this.pending = new Pending(
       this.kernel,
@@ -464,7 +458,6 @@ export class System {
       options.supplier ?? {},
       (ino, source, bytes, signal) =>
         this.call("fillPending", [ino, source, bytes], undefined, this.anyNumber, signal),
-      this.core?.questions,
     )
     this.locks = options.locks ?? navigator.locks
     this.holders = new TableHolders(this.locks)
@@ -497,27 +490,23 @@ export class System {
     const areas = { workers: Math.max(workers, options.warm ?? FEWEST), hasDisk: true }
     // The Workers get the bell before there is a program with an adapter: a later message could miss one that computes or sleeps.
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
-    const [{ rows, image }, inRust] = await loadPage({ at, areas, bell, options })
-    const page: PageSide = inRust ?? {
-      kernel: pageInTypeScript(counted?.makeTables(at) ?? newMemory(at), at, bell),
-    }
+    const [{ rows, image }, page] = await loadPage({ at, areas, bell, options })
     const { memory } = page.kernel
     const { name = `page-${Math.random()}` } = options
     const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
     let opening: Promise<OpenFiles> | undefined
-    const cancel = volume && source && !options.startDisk ? new AbortController() : undefined
+    const cancel = volume && !options.startDisk ? new AbortController() : undefined
     try {
-      counted?.add(imageBytes(image) + (inRust ? 0 : bell.words.byteLength))
+      counted?.add(imageBytes(image))
       await unlessAborted(pageLock.held, signal)
-      const host = inRust ? { ...options.host, core: inRust.modules } : options.host
-      const withCore = { ...options, ...(host && { host }) }
+      const withCore = { ...options, host: { ...options.host, core: page.modules } }
       const disk = cancel ? { ...withCore, signal: duringOpen(cancel, signal) } : withCore
       opening = openFiles(memory, at, image, disk, pageLock, bell)
       // While the disk Worker opens the volume, the page thread is free of program downloads.
-      if (volume && source && page.core) linkPage(page.core, source)
+      if (volume) linkPage(page.core, source)
       // A bounded ledger calls back immediately. Link first so that a wrong build keeps its cause.
-      const allowance = new PageAllowance(counted, "modules" in page ? page.core : page.kernel)
+      const allowance = new PageAllowance(counted, page.core)
       const { own, brought } = await opening
       const chosen = { ...withCore, workers }
       system = new System(page, at, image, chosen, pageLock, own, brought, bell, allowance)
@@ -654,7 +643,7 @@ export class System {
       pageLock: life,
       memoryPages,
       bell,
-      core: options.host?.core,
+      core: options.host.core,
     }
     let hasBegun = false
     const onGoAhead = (): void => {
@@ -767,7 +756,7 @@ export class System {
       pageLock: pageLock.name,
       admission,
       folder,
-      options: this.options.host ?? {},
+      options: this.options.host,
       known: this.compiled,
       knownFiles: this.compiledFiles.all(),
       memories: this.memories,
@@ -1062,7 +1051,7 @@ export class System {
   /** A module from another build is of no use to the next start either, and only the server can have the right one. */
   private withoutLanes(error: unknown): unknown {
     const { core } = this.options
-    if (!core || !(error instanceof WebAssembly.LinkError)) return error
+    if (!(error instanceof WebAssembly.LinkError)) return error
     this.lanes = undefined
     this.laneCache = "reload"
     return loadFailure(core, error, LANES_FILE)
@@ -1087,16 +1076,16 @@ export class System {
     try {
       const get = () => import("./lanes.ts")
       const getModule: GetModule = (address, over, onPiece) =>
-        core!.getModule(address, over, onPiece, cache)
+        core.getModule(address, over, onPiece, cache)
       const [{ Lanes }, module] = await Promise.all([
         loadScript(get, import.meta.url, how),
-        core && loading((load) => core.compileForLanes(modulesOf(core, load, getModule)), how),
+        loading((load) => compileForLanes(modulesOf(core, load, getModule)), how),
       ])
       return new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
     } catch (error) {
       if (this.isEnding) throw this.givenUp
       // Outside a page the file was there, and only its compile failed.
-      const failure = core ? loadFailure(core, error, LANES_FILE) : error
+      const failure = loadFailure(core, error, LANES_FILE)
       this.tellFailure(failure)
       throw failure
     }
@@ -1506,7 +1495,7 @@ async function openFiles(
   memory: SharedArrayBuffer,
   at: KernelLayout,
   { entries }: ImageData,
-  options: FullOptions,
+  options: LoadedOptions,
   pageLock: KeptLock,
   bell: BellOf,
 ): Promise<OpenFiles> {
@@ -1526,7 +1515,7 @@ async function openFiles(
     checkpointAt,
     memoryPages,
     bell,
-    core: options.host?.core,
+    core: options.host.core,
     programs: oneInEach(entries.flatMap(({ paths }) => paths)),
   }
   if (options.startDisk) return { brought: await options.startDisk(setup) }

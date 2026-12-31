@@ -1,4 +1,3 @@
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
@@ -10,12 +9,10 @@ import type { FileParts, MappedImports } from "../../../../kernel/shared-memory/
 import { Need } from "../../../../kernel/core/mapped-needs.ts"
 import { P, Signal } from "../../../../kernel/tables/layout.ts"
 import { makeTask } from "../../../../kernel/worker/task/task.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Rig } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const PART = 5
 type Call = (...args: number[]) => number
 
@@ -59,26 +56,23 @@ function handled(sleeps: number) {
   return { rig, said, file_wait: importsOf(rig, { files, work: undefined }).file_wait }
 }
 
-inRust(
-  "without mapped files an ordinary disk need goes on, and any other call says what is missing",
-  () => {
-    const rig = new Rig({ canMap: false })
-    const { file_need, ...others } = importsOf(rig)
-    const { stage } = rig.world.kernel.core as RustCore
-    const area = new DataView(stage.buffer, stage.byteOffset - AREA.STAGE, AREA.BYTES)
-    area.setInt32(AREA.NEED_FIRST, 0, true)
-    expect(file_need(0)).toBe(0)
-    area.setInt32(AREA.NEED_COUNT, PART, true)
-    for (const need of [Need.Mapping, Need.Resize]) {
-      area.setInt32(AREA.NEED_FIRST, need, true)
-      expect(() => file_need(0)).toThrow("needs a mapped file")
-    }
-    for (const name of ["file_take", "file_finish", "mapping_work", "mapping_futex"] as const)
-      expect(() => others[name](0, PART)).toThrow("no part in mapped files")
-  },
-)
+test("without mapped files an ordinary disk need goes on, and any other call says what is missing", () => {
+  const rig = new Rig({ canMap: false })
+  const { file_need, ...others } = importsOf(rig)
+  const { stage } = rig.world.kernel.core as RustCore
+  const area = new DataView(stage.buffer, stage.byteOffset - AREA.STAGE, AREA.BYTES)
+  area.setInt32(AREA.NEED_FIRST, 0, true)
+  expect(file_need(0)).toBe(0)
+  area.setInt32(AREA.NEED_COUNT, PART, true)
+  for (const need of [Need.Mapping, Need.Resize]) {
+    area.setInt32(AREA.NEED_FIRST, need, true)
+    expect(() => file_need(0)).toThrow("needs a mapped file")
+  }
+  for (const name of ["file_take", "file_finish", "mapping_work", "mapping_futex"] as const)
+    expect(() => others[name](0, PART)).toThrow("no part in mapped files")
+})
 
-inRust("a program that maps nothing has the calls for files that others have mapped", async () => {
+test("a program that maps nothing has the calls for files that others have mapped", async () => {
   const rig = new Rig({ canMap: false })
   const { said, files } = parts(rig, 2)
   const { file_need, file_take, file_finish, file_wait } = importsOf(rig, {
@@ -100,7 +94,7 @@ for (const [when, isDue] of [
   ["is due before it sleeps", true],
   ["comes while it sleeps", false],
 ] as const)
-  inRust(`a wait for a file runs no handler of a signal that ${when}`, async () => {
+  test(`a wait for a file runs no handler of a signal that ${when}`, async () => {
     const { said, rig, file_wait } = handled(2)
     const { kernel } = rig.world
     rig.isPatient = true
@@ -119,7 +113,7 @@ for (const [when, isDue] of [
     expect(said.at(-1)).toBe("handler")
   })
 
-inRust("a kill ends a wait for a file, and the next one in its place begins anew", async () => {
+test("a kill ends a wait for a file, and the next one in its place begins anew", async () => {
   const { said, rig, file_wait } = handled(2)
   const { place, task, world } = rig
   rig.isPatient = true
@@ -133,18 +127,15 @@ inRust("a kill ends a wait for a file, and the next one in its place begins anew
   expect(said).toEqual(["forget", `wait ${PART}`])
 })
 
-inRust(
-  "a program without handlers can be asked to end while the page brings a file, and its next wait begins anew",
-  async () => {
-    const rig = new Rig({ canMap: false })
-    const { said, files } = parts(rig, 1)
-    const { file_wait } = importsOf(rig, { files, work: undefined })
-    const { calls } = rig.world
-    calls.takeAskedPage = () => true
-    rig.send(Signal.INT)
-    expect(await rig.run("ii", file_wait, [0, PART])).toBe(EINTR)
-    calls.takeAskedPage = () => false
-    expect(await rig.run("ii", file_wait, [0, PART])).toBe(0)
-    expect(said).toEqual(["forget", `wait ${PART}`, "forget", `wait ${PART}`])
-  },
-)
+test("a program without handlers can be asked to end while the page brings a file, and its next wait begins anew", async () => {
+  const rig = new Rig({ canMap: false })
+  const { said, files } = parts(rig, 1)
+  const { file_wait } = importsOf(rig, { files, work: undefined })
+  const { calls } = rig.world
+  calls.takeAskedPage = () => true
+  rig.send(Signal.INT)
+  expect(await rig.run("ii", file_wait, [0, PART])).toBe(EINTR)
+  calls.takeAskedPage = () => false
+  expect(await rig.run("ii", file_wait, [0, PART])).toBe(0)
+  expect(said).toEqual(["forget", `wait ${PART}`, "forget", `wait ${PART}`])
+})

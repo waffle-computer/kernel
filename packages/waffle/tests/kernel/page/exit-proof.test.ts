@@ -20,7 +20,6 @@ import { hasUnsaved } from "../../../store/disk/unsaved.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { G, HOME, LANES, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { FileState, Head } from "../../../kernel/tables/store.ts"
-import { isInRust } from "../core/files.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { createHost, forkProcess } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
@@ -61,8 +60,6 @@ const LATER = 3
 /** A leak keeps each one. The collector may still find an old word that happens to name one. */
 const STRAY = 1
 const COLLECTIONS = 50
-
-const inRust = test.skipIf(!isInRust())
 
 let locks: AskedLocks
 let workers: LingeringWorker[]
@@ -119,7 +116,7 @@ function program(): Worker {
   workers.push(worker)
   return worker as unknown as Worker
 }
-const start = (options: SystemOptions): Promise<System> =>
+const start = (options: Partial<SystemOptions>): Promise<System> =>
   System.boot({
     ...chosenCore,
     name: NAME,
@@ -135,10 +132,10 @@ const start = (options: SystemOptions): Promise<System> =>
     },
     ...options,
   })
-const MOUNTED: SystemOptions = { volume: "one" }
+const MOUNTED: Partial<SystemOptions> = { volume: "one" }
 /** Files in memory, and no disk Worker. */
-const UNMOUNTED: SystemOptions = {}
-const ALONE: SystemOptions = { ...UNMOUNTED, warm: 1 }
+const UNMOUNTED: Partial<SystemOptions> = {}
+const ALONE: Partial<SystemOptions> = { ...UNMOUNTED, warm: 1 }
 async function boot(options = MOUNTED): Promise<void> {
   const booted = await start(options)
   system = booted
@@ -234,7 +231,7 @@ test("a browser that no longer says whether the Worker is gone has proven nothin
   expect(reserved()).toBe(before)
 })
 
-inRust.each([{ how: "comes late" }, { how: "is refused", isRefused: true }])(
+test.each([{ how: "comes late" }, { how: "is refused", isRefused: true }])(
   "the buffer of a mapped file counts as long as the tables where the proof that a Worker has gone $how",
   async ({ isRefused = false }) => {
     await boot()
@@ -671,7 +668,7 @@ test("a system that is over hears nothing of what the next one reserves, however
 
 /** Boots a system, and gives it up while the browser has not answered about its Workers. Answers what is left of the system. */
 async function abandoned(
-  options: SystemOptions,
+  options: Partial<SystemOptions>,
   prepare: (left: System) => Promise<void>,
 ): Promise<WeakRef<System>> {
   const left = await start(options)
@@ -854,24 +851,20 @@ test("a start that can't send the tables to its first Worker gives them back, al
   await allGivenBack()
 })
 
-// In TypeScript nothing counts for a disk Worker before its system is there.
-inRust(
-  "a start that is given up while its volume's disk Worker is silent keeps the memory counted until that one has let go",
-  async () => {
-    onDiskSetup = OnSetup.Silent
-    locks.refuse(lifeLock(NAME))
-    const stop = new AbortController()
-    const starting = start({ ...MOUNTED, signal: stop.signal }).catch(String)
-    await until(() => locks.held.has(lifeLock(NAME)))
-    const before = reserved()
-    stop.abort("not now")
-    expect(await starting).toBe("not now")
-    await heard()
-    expect(reserved()).toBe(before)
-    disks[0]!.onmessage!({ data: { dropped: true } })
-    await allGivenBack()
-  },
-)
+test("a start that is given up while its volume's disk Worker is silent keeps the memory counted until that one has let go", async () => {
+  onDiskSetup = OnSetup.Silent
+  locks.refuse(lifeLock(NAME))
+  const stop = new AbortController()
+  const starting = start({ ...MOUNTED, signal: stop.signal }).catch(String)
+  await until(() => locks.held.has(lifeLock(NAME)))
+  const before = reserved()
+  stop.abort("not now")
+  expect(await starting).toBe("not now")
+  await heard()
+  expect(reserved()).toBe(before)
+  disks[0]!.onmessage!({ data: { dropped: true } })
+  await allGivenBack()
+})
 
 test.each([
   { which: "never had the tables gives them back", isPrepared: false },

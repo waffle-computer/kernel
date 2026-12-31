@@ -69,7 +69,6 @@ import { inTime, putQuestions, toRead } from "./polling.ts"
 import { Program } from "./program.ts"
 import { makeFarApart, moved, socketPair } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
-import "./sockets.ts"
 import { chooseCore } from "./version.ts"
 import { raw } from "./with-terminals.ts"
 import {
@@ -1214,7 +1213,6 @@ const cases: Cases = {
     answerAll(h)
     f.equal("what it answers", await lanes.through(opening), 0)
     f.equal("calls in TypeScript", lanes.missed.join(), "")
-    world.calls.letGo(task, 0)
     f.equal("a kept file", world.kernel.proc(task.slot, P.Uses), 0)
     f.equal("the file", h.stat("/open/cold/new"), 0)
     f.isWhole(h)

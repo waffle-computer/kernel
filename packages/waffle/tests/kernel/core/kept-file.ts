@@ -9,7 +9,7 @@ import { Errno, F, P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { stopClock } from "../world.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { coreNamed } from "./builds.ts"
 import { TimedCore } from "./checked.ts"
 import { Cold, MOST_PARKS } from "./cold.ts"
 import { coreFile } from "./files.ts"
@@ -362,8 +362,6 @@ const cases: Cases = {
     endsOnAFullDisk(f, true),
 }
 
-const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
-await chooseCore(chosen, coreFile)
-// The core in TypeScript looks at the descriptor again after each wait, and ends the call when another file is there.
-await runCases(cases, () => chosen === Core.TYPESCRIPT)
+await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
+await runCases(cases, () => false)

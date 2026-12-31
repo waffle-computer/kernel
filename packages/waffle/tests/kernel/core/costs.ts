@@ -1,7 +1,7 @@
 /**
  * What the calls cost that programs make most, in nanoseconds. A Wasm program makes them, see `caller.ts`, on a stack that the
- * engine can put aside where there is one, as in a page. `suites/costs.ts` puts both versions of the core beside each other in
- * any engine, and `two-builds.ts` two builds of the one in Rust.
+ * engine can put aside where there is one, as in a page. `suites/costs.ts` times them in any browser, and `two-builds.ts` puts two
+ * builds of the core beside each other.
  */
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
@@ -27,30 +27,22 @@ import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { makePlace } from "../../../kernel/worker/program.ts"
 import { bindOn } from "../../../kernel/core/host/bind.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
-import {
-  type Binding,
-  comparison,
-  type WorkerCalls,
-  type WorkerKernel,
-} from "../../../kernel/worker/task/binding.ts"
-import { type CombinedCalls, Files, formatFiles, Kernel, newMemory } from "../core.ts"
+import { type WorkerCalls, type WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import { formatFiles } from "../core.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { Job, P, THREAD_OVER, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { fiveInRust } from "../selected-world.ts"
 import { AT_CWD, idle, newProgramMemory, newTask, USERS, WORKER, World } from "../world.ts"
-import { makerInTypeScript } from "../in-typescript.ts"
 import { Command, Flock } from "./added.ts"
-import { AREAS, buildOf, Core } from "./builds.ts"
+import { AREAS, buildOf, type Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
 import "./with-terminals.ts"
 import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
 import { EVENT_CALLS, eventCosts } from "./event-costs.ts"
-import { eventsOf } from "./eventful.ts"
 import { Rounds } from "./rounds.ts"
-import { answering, madeInRust } from "./version.ts"
-// For `sigtimedwait` in TypeScript.
-import "./timers.ts"
+import { madeInRust } from "./version.ts"
 
 const [WASI, FS, PROC] = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
 const WANTED = [
@@ -105,15 +97,13 @@ const DEEP = "/open/one/two/three/four"
 /** A kernel as a Worker of a page has it. The one of `../world.ts` can be stopped at each step, and that costs time. */
 async function newKernel(core: Core, bytesOf: BytesOf): Promise<WorkerCalls> {
   const at = kernelLayout({ pages: PAGES, processes: PROCESSES })
-  const modules =
-    core === Core.TYPESCRIPT
-      ? undefined
-      : await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
-  const memory = modules ? wordsOf(modules) : newMemory(at)
+  const modules = await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
+  const memory = wordsOf(modules)
   formatFiles(memory, at, Durable.NO)
-  const binding: Binding = modules
-    ? bindOn(new WorkerInRust(memory, at, WORKER), (around) => new RustCore(modules, around))
-    : comparison(new Kernel(memory, at, WORKER), new Files(memory, at, WORKER + 1))
+  const binding = bindOn(
+    new WorkerInRust(memory, at, WORKER),
+    (around) => new RustCore(modules, around),
+  )
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   return binding.calls(image, idle)
 }
@@ -138,7 +128,7 @@ export class Program {
       },
       calls,
       parkPlacement(calls as Calls<Task>, onPark),
-      calls.kernel.core as RustCore | undefined,
+      calls.core,
       shared,
     )
     this.memory = this.place.memory!
@@ -173,8 +163,7 @@ export class Program {
   }
   /** Wakes one thread that waits for a word, as `memory.atomic.notify` does. */
   wakes(word: number, into?: number): Made {
-    const { beside, wake } = this.place
-    const call = (beside?.wake ?? wake) as WebAssembly.ImportValue
+    const call = this.place.beside.wake as WebAssembly.ImportValue
     return { call, args: [word, 1, 0], ...(into === undefined ? {} : { into }) }
   }
   /** What runs when a signal has a handler. */
@@ -544,7 +533,6 @@ function threadAndEnd(kernel: WorkerKernel, home: number): () => number {
 const [BLOCK, UNBLOCK] = [0, 1] as const
 /** The same for the calls that wait for several files. Their pipe is another one, because each write to it tells an `epoll`. */
 function eventCostsOf(calls: WorkerCalls): Costs {
-  eventsOf({ kernel: calls.kernel, calls })
   const task = worldOf(calls).tasks[0]!
   let wake = (): void => {}
   const program = new Program(calls, task, () => wake())
@@ -594,15 +582,12 @@ function childWithThreads(calls: WorkerCalls, parent: Task): readonly [first: Ta
   return [first, makeTask(slot, first.pid, first.slot, kernel.proc(slot, P.Thread))]
 }
 /** The same system with a process of root, which works in `/open`. */
-function worldOf(given: WorkerCalls): World {
-  // `World` still declares the types of the comparison, see `newWorkerWith`.
-  const calls = given as CombinedCalls
+function worldOf(calls: WorkerCalls): World {
   const { files, kernel } = calls
   const tasks: Task[] = []
   const seat = newSeat(undefined as unknown as Task)
   const guest = new Guest()
   guest.bind(newProgramMemory())
-  const core = kernel.core as RustCore | undefined
   const world = new World({
     seat,
     guest,
@@ -610,10 +595,10 @@ function worldOf(given: WorkerCalls): World {
     kernel,
     files,
     tasks,
-    five: answering.five(calls, seat, guest),
+    five: fiveInRust(calls, seat, guest),
     isForOneCall: false,
     stops: { meanwhile: undefined },
-    maker: core ? (order) => madeInRust(core, order) : makerInTypeScript({ files }),
+    maker: (order) => madeInRust(calls.core, order),
   })
   world.root.mkdir("/open")
   tasks.push(newTask(world, USERS[0]!))

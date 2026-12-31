@@ -9,11 +9,11 @@ function brief(value: unknown): string {
 }
 
 const QUIET = new Set(["gone", "deliverable", "spent", "isStopped", "stops"])
-export function traced<C extends WorkerCalls>(
-  calls: C,
+export function traced(
+  calls: WorkerCalls,
   worker: number,
   trace: (line: string) => void,
-): C {
+): WorkerCalls {
   return new Proxy(calls, {
     get(target, name) {
       const value = Reflect.get(target, name, target) as unknown

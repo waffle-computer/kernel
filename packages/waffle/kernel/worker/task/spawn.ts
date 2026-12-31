@@ -9,7 +9,7 @@ import type { Task } from "./task.ts"
 import type { Unfinished } from "./unfinished.ts"
 import { CANCEL_BIT, toBits } from "../../abi/process.ts"
 import type { WorkerCalls } from "./binding.ts"
-import type { Kernel } from "../../core.ts"
+import type { RustCore } from "../../core.ts"
 /** libc's flags for `open`: those of Preview 1's descriptors, its other ones from bit 12 on, and libc's own above them. */
 export enum LibcOpen {
   FDFLAGS = 0x1f,
@@ -51,8 +51,6 @@ export interface Lifecycle {
   /** A signal has ended the `spawn` that this process waited in. */
   leaveSpawn(p: Task): void
   forkReserve(p: Task): number
-  /** It controls a terminal, as a shell with a prompt does, so it will fork for the first command. */
-  willFork(p: Task): void
   spawnThread(p: Task, argument: number): number
   cpuTime(p: Task, all: boolean): number
   /** Whether the program has had its turn. */
@@ -62,7 +60,7 @@ export interface Lifecycle {
 
 /** The row of the child, or why there is none. */
 export function spawnChild(
-  changes: Pick<Kernel, "spawnChild">,
+  changes: Pick<RustCore, "spawnChild">,
   p: Task,
   { beginsSession, group, signalMask, signalDefault }: SpawnRequest,
 ): number {
@@ -87,15 +85,11 @@ export function act(calls: WorkerCalls, p: Task, action: FileAction, by: Unfinis
       return 0
     case FileActionKind.DUP2:
       if (action.source !== action.fd) return calls.dup(p, action.source, action.fd, true, false)
-      if ("core" in calls) return calls.core.clearCloseOnExec(p.slot, action.fd)
-      return (
-        calls.kernel.core?.clearCloseOnExec(p.slot, action.fd) ?? calls.cloexec(p, action.fd, 0)
-      )
+      return calls.core.clearCloseOnExec(p.slot, action.fd)
     case FileActionKind.CHDIR:
       return calls.workIn(p, action.path, by)
     case FileActionKind.FCHDIR:
-      if ("core" in calls) return calls.changeDirectory(p, action.fd)
-      return calls.kernel.core?.fchdir(p.slot, action.fd) ?? calls.changeDirectory(p, action.fd)
+      return calls.changeDirectory(p, action.fd)
   }
 }
 
@@ -105,10 +99,9 @@ function openAt(
   { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN },
   by: Unfinished,
 ): number {
-  const core = "core" in calls ? calls.core : calls.kernel.core
   // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough. The next tries of the same action must
   // leave it alone: by then it can be the file that this one has opened.
-  if (!core?.isEmptying(by)) calls.close(p, fd)
+  if (!calls.core.isEmptying(by)) calls.close(p, fd)
   const follow = (oflags & LibcOpen.NOFOLLOW) === 0
   const flags = openFlagsOf(oflags)
   const access = accessOfFlags(oflags)

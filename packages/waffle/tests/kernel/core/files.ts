@@ -4,7 +4,7 @@ import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { CORE_MODULES } from "../places.ts"
 import type { Imports } from "../../../kernel/core/core.ts"
 import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
-import { buildOf, Core, coreNamed, FILES, FOLDER_FOR_PAGES } from "./builds.ts"
+import { buildOf, Core, FILES, FOLDER_FOR_PAGES } from "./builds.ts"
 
 const packaged = new Map(
   [CORE_FILE, LANES_FILE].map((file) => [
@@ -33,9 +33,7 @@ export function withTheRest(module: WebAssembly.Module, offered: Imports): Impor
   }
   return all
 }
-/** The comparison site can select the build for each world. */
+/** The site can select the build for each world. */
 export async function copyCore(out: string): Promise<void> {
   await Promise.all(FILES.map((path) => Bun.write(join(out, path), Bun.file(modulePath(path)))))
 }
-/** Whether the selected test Worker uses the Rust core. */
-export const isInRust = (): boolean => coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT

@@ -7,7 +7,7 @@ import { createHost, startFor } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
-import { HOME, NONE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { HOME, NONE } from "../../../kernel/tables/layout.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { chosenCore, workerOf } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
@@ -68,7 +68,7 @@ beforeEach(async () => {
   first = workerOf(system, HOME)
   jobs = new WorkerJobs(first)
   jobs.begin()
-  self = createHost(system.kernel, PAGE_OWNER)
+  self = createHost(system.kernel)
   queue(1)
   take()
   jobs.setActive(1)

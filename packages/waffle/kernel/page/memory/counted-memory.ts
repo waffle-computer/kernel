@@ -6,7 +6,6 @@ import { bytes, pages } from "../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../memory/reservations.ts"
 import { reservationUpdates } from "../../../memory/runtime-budget.ts"
 import type { DiskDropped, DropDisk } from "../disk-messages.ts"
-import type { KernelLayout } from "../../tables/memory.ts"
 
 const LABEL = "control"
 /** How long a disk has to answer before the page ends it and checks its lifetime lock. */
@@ -23,10 +22,6 @@ export class CountedMemory {
 
   constructor(readonly ledger: RuntimeReservations) {}
 
-  /** The tables of a system, as `newMemory` makes them. Throws when the page may not have so much. */
-  makeTables({ base, bytes: more }: KernelLayout): SharedArrayBuffer {
-    return this.make(base * Int32Array.BYTES_PER_ELEMENT + more)
-  }
   /** Throws when the page may not have so many bytes more. */
   make(length: number): SharedArrayBuffer {
     this.mustGoOn()

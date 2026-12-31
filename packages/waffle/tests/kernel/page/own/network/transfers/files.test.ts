@@ -2,7 +2,6 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Open } from "../../../../../../kernel/abi/wire.ts"
 import { Access } from "../../../../../../kernel/tables/layout.ts"
-import { isInRust } from "../../../../core/files.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import {
   codeOf,
@@ -19,7 +18,6 @@ import {
 await chooseForFile(afterAll)
 endAfter(afterEach)
 
-const testInRust = test.skipIf(!isInRust())
 const PATH = `${FOLDER}/keymap`
 const NO_NAME = new Uint8Array(0)
 const signal = new AbortController().signal
@@ -28,30 +26,27 @@ const USER = 1000
 const MANY_BYTES = 512 * 1024 + 7
 const TOO_MANY_BYTES = 4 * 1024 * 1024
 
-testInRust(
-  "a file that is sent stays readable without its name, its ID and the listener",
-  async () => {
-    const { counts, listener, peer, place, system } = await world()
-    system.write(PATH, encoder.encode("keys"))
-    const before = counts()
-    const transfers = listener()
-    const id = await transfers.openFile(place("keymap"))
-    const pinned = transfers.pin(id)
-    const { program, end } = peer()
-    pinned.unpin()
-    expect(system.unlink(PATH)).toBe(0)
-    await transfers.release(id)
-    await transfers.end()
-    const into = new Uint8Array(8)
-    expect(program.readFrom(pinned.descriptor, into)).toBe(4)
-    expect(textOf(into.subarray(0, 4))).toBe("keys")
-    expect(program.writeTo(pinned.descriptor, encoder.encode("x"))).toBeLessThan(0)
-    end()
-    expect(counts()).toEqual(before)
-  },
-)
+test("a file that is sent stays readable without its name, its ID and the listener", async () => {
+  const { counts, listener, peer, place, system } = await world()
+  system.write(PATH, encoder.encode("keys"))
+  const before = counts()
+  const transfers = listener()
+  const id = await transfers.openFile(place("keymap"))
+  const pinned = transfers.pin(id)
+  const { program, end } = peer()
+  pinned.unpin()
+  expect(system.unlink(PATH)).toBe(0)
+  await transfers.release(id)
+  await transfers.end()
+  const into = new Uint8Array(8)
+  expect(program.readFrom(pinned.descriptor, into)).toBe(4)
+  expect(textOf(into.subarray(0, 4))).toBe("keys")
+  expect(program.writeTo(pinned.descriptor, encoder.encode("x"))).toBeLessThan(0)
+  end()
+  expect(counts()).toEqual(before)
+})
 
-testInRust("a memfd has all of its bytes, and nobody who gets it can change them", async () => {
+test("a memfd has all of its bytes, and nobody who gets it can change them", async () => {
   const { counts, listener, peer } = await world()
   const before = counts()
   const transfers = listener()
@@ -71,7 +66,7 @@ testInRust("a memfd has all of its bytes, and nobody who gets it can change them
   expect(counts()).toEqual(before)
 })
 
-testInRust("a memfd can be empty, and a name that is too long is refused", async () => {
+test("a memfd can be empty, and a name that is too long is refused", async () => {
   const { counts, listener } = await world()
   const before = counts()
   const transfers = listener()
@@ -84,7 +79,7 @@ testInRust("a memfd can be empty, and a name that is too long is refused", async
   expect(counts()).toEqual(before)
 })
 
-testInRust("a memfd that finds no room leaves nothing open", async () => {
+test("a memfd that finds no room leaves nothing open", async () => {
   const { counts, listener } = await world()
   const before = counts()
   const transfers = listener()
@@ -95,7 +90,7 @@ testInRust("a memfd that finds no room leaves nothing open", async () => {
   expect(await make(MANY_BYTES)).toBe("ok")
 })
 
-testInRust("a file that has arrived can be read and kept after its ID is released", async () => {
+test("a file that has arrived can be read and kept after its ID is released", async () => {
   const { arrived, counts, listener, slot, system } = await world()
   system.write(PATH, encoder.encode("pixels"))
   const before = counts()
@@ -121,32 +116,29 @@ testInRust("a file that has arrived can be read and kept after its ID is release
   expect(counts()).toEqual(before)
 })
 
-testInRust(
-  "a pin keeps the descriptor of a released ID, and gives nothing out after it ends",
-  async () => {
-    const { counts, listener, peer } = await world()
-    const before = counts()
-    const transfers = listener()
-    const id = await transfers.createMemfd(encoder.encode("abc"), NO_NAME)
-    const [one, other] = [transfers.pin(id), transfers.pin(id)]
-    await transfers.release(id)
-    expect(await codeOf(() => transfers.pin(id))).toBe("EBADF")
-    one.unpin()
-    one.unpin()
-    const { program, end } = peer()
-    expect(program.readFrom(other.descriptor, new Uint8Array(3))).toBe(3)
-    end()
-    expect(await codeOf(() => one.duplicate(signal))).toBe("EBADF")
-    expect(await codeOf(() => other.duplicate(AbortSignal.abort()))).toBe("ECANCELED")
-    expect(counts().files).toBe(before.files + 1)
-    other.unpin()
-    await transfers.end()
-    expect(await codeOf(() => other.duplicate(signal))).toBe("ECANCELED")
-    expect(counts()).toEqual(before)
-  },
-)
+test("a pin keeps the descriptor of a released ID, and gives nothing out after it ends", async () => {
+  const { counts, listener, peer } = await world()
+  const before = counts()
+  const transfers = listener()
+  const id = await transfers.createMemfd(encoder.encode("abc"), NO_NAME)
+  const [one, other] = [transfers.pin(id), transfers.pin(id)]
+  await transfers.release(id)
+  expect(await codeOf(() => transfers.pin(id))).toBe("EBADF")
+  one.unpin()
+  one.unpin()
+  const { program, end } = peer()
+  expect(program.readFrom(other.descriptor, new Uint8Array(3))).toBe(3)
+  end()
+  expect(await codeOf(() => one.duplicate(signal))).toBe("EBADF")
+  expect(await codeOf(() => other.duplicate(AbortSignal.abort()))).toBe("ECANCELED")
+  expect(counts().files).toBe(before.files + 1)
+  other.unpin()
+  await transfers.end()
+  expect(await codeOf(() => other.duplicate(signal))).toBe("ECANCELED")
+  expect(counts()).toEqual(before)
+})
 
-testInRust("only a regular file that is open for reading can be read or kept", async () => {
+test("only a regular file that is open for reading can be read or kept", async () => {
   const { arrived, listener, system } = await world()
   system.write(PATH, encoder.encode("secret"))
   const transfers = listener()
@@ -168,7 +160,7 @@ testInRust("only a regular file that is open for reading can be read or kept", a
   expect(await codeOf(() => transfers.readAt(file, 2n ** 53n, 1))).toBe("EINVAL")
 })
 
-testInRust("an ID means nothing to another listener", async () => {
+test("an ID means nothing to another listener", async () => {
   const { listener } = await world()
   const [own, other] = [listener(), listener()]
   const file = await own.createMemfd(encoder.encode("abc"), NO_NAME)
@@ -186,7 +178,7 @@ testInRust("an ID means nothing to another listener", async () => {
   expect(await own.writePipe(write, Uint8Array.of(1))).toBe(1)
 })
 
-testInRust("a service opens only what its user may read, and follows no link", async () => {
+test("a service opens only what its user may read, and follows no link", async () => {
   const { counts, directories, directory, listener, place, root, system } = await world()
   system.write(PATH, encoder.encode("keys"))
   system.symlink(PATH, `${FOLDER}/link`)
@@ -209,22 +201,19 @@ testInRust("a service opens only what its user may read, and follows no link", a
   expect(await open("keymap")).toBe("EBADF")
 })
 
-testInRust(
-  "an opened file is the one that has the name, also when it was replaced before",
-  async () => {
-    const { listener, place, system } = await world()
-    const transfers = listener()
-    system.write(PATH, encoder.encode("one"))
-    const first = await transfers.openFile(place("keymap"))
-    system.write(`${PATH}-new`, encoder.encode("two"))
-    expect(system.rename(`${PATH}-new`, PATH)).toBe(0)
-    const second = await transfers.openFile(place("keymap"))
-    expect(textOf(await transfers.readAt(first, 0n, 9))).toBe("one")
-    expect(textOf(await transfers.readAt(second, 1n, 9))).toBe("wo")
-  },
-)
+test("an opened file is the one that has the name, also when it was replaced before", async () => {
+  const { listener, place, system } = await world()
+  const transfers = listener()
+  system.write(PATH, encoder.encode("one"))
+  const first = await transfers.openFile(place("keymap"))
+  system.write(`${PATH}-new`, encoder.encode("two"))
+  expect(system.rename(`${PATH}-new`, PATH)).toBe(0)
+  const second = await transfers.openFile(place("keymap"))
+  expect(textOf(await transfers.readAt(first, 0n, 9))).toBe("one")
+  expect(textOf(await transfers.readAt(second, 1n, 9))).toBe("wo")
+})
 
-testInRust("a socket that arrives is closed, and the rest of the message stays", async () => {
+test("a socket that arrives is closed, and the rest of the message stays", async () => {
   const { arrived, counts, listener, socket, system } = await world()
   system.write(PATH, encoder.encode("keys"))
   const before = counts()

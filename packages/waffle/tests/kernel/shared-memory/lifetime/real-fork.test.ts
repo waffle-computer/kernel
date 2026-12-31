@@ -10,7 +10,7 @@ import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { auditKernel } from "../../audit/kernel.ts"
 import { bootReleased } from "../../check.ts"
 import { memoryCalls } from "../../given-memory.ts"
-import { testInRust } from "../../program-tests.ts"
+import { testReleased } from "../../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost } from "../../scene.ts"
 import { sh } from "../../worker/driver.ts"
 import { type Layout, MappedFiles } from "./files.ts"
@@ -142,7 +142,7 @@ async function run(made: Mapping, script: string) {
   return { out, status, sent, moved, fills }
 }
 const inRust = (name: string, work: () => Promise<void>): void =>
-  testInRust(name, work, ALL_STEPS_HANG_MS)
+  testReleased(name, work, ALL_STEPS_HANG_MS)
 
 inRust("its child borrows the memory, and gives it back before its files close", async () => {
   const made = await boot({ spread: Spread.NONE, sliceMs: Infinity })

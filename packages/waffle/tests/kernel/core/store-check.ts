@@ -150,6 +150,8 @@ const FILLS: Reasons = {
     "the same about a program, and a sequence word is odd until all of it is there",
   "reads::mark_used": "a hint for the disk Worker",
   "loads::put_question": "the question for the disk Worker, which is the thread's own",
+  "disk::unsaved::listen_for_change":
+    "whether the disk Worker sleeps, which it says itself, and whoever takes its lock wakes it",
   "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
   "disk::cache::let_go": "the same hint",
   "disk::cache::pages_arrived": "the same",

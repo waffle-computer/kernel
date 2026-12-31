@@ -1,11 +1,9 @@
 /** A call of up to 8 KiB that begins in front of a mapped part takes two steps, and another thread comes between them. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EFAULT, EIO } from "../../../../core/control/errno.ts"
 import { Whence } from "../../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
-import { Core } from "../builds.ts"
 import { ColdFile } from "../cold-file.ts"
 import { CREATE } from "../disk-volume.ts"
 import { onWaits } from "../findings.ts"
@@ -16,8 +14,7 @@ import { secondThread } from "../relatives.ts"
 import type { HomeOfFile } from "./homes.ts"
 import { firstOther, HOME, mapped, NEW, OTHER_PATH, PART, toRead, toWrite } from "./mapped-file.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** So many bytes in front of the part. */
 const AHEAD = 100
 const START = PART - AHEAD
@@ -85,7 +82,7 @@ const WRITES: Readonly<Record<string, Way>> = {
 const both = Object.values(Change)
 
 for (const [name, { kernel, make }] of Object.entries(READS))
-  inRust(`a short ${name} brings all its bytes from one file`, () => {
+  test(`a short ${name} brings all its bytes from one file`, () => {
     for (const change of both)
       for (const count of COUNTS) {
         const { homes, program, fd, changeAfter } = scene()
@@ -100,7 +97,7 @@ for (const [name, { kernel, make }] of Object.entries(READS))
   })
 
 for (const [name, { kernel, make }] of Object.entries(WRITES))
-  inRust(`a short ${name} puts all its bytes into one file`, () => {
+  test(`a short ${name} puts all its bytes into one file`, () => {
     for (const change of both)
       for (const count of COUNTS) {
         const { homes, program, h, fd, changeAfter, others } = scene()
@@ -120,7 +117,7 @@ for (const [name, { kernel, make }] of Object.entries(WRITES))
   })
 
 for (const [name, { kernel, make }] of Object.entries(READS).concat(Object.entries(WRITES)))
-  inRust(`a short ${name} answers what it has moved when its second step fails`, () => {
+  test(`a short ${name} answers what it has moved when its second step fails`, () => {
     const reads = Object.hasOwn(READS, name)
     for (const change of both)
       for (const count of COUNTS) {
@@ -156,7 +153,7 @@ function leaveOnePage({ program, file: { h } }: HomeOfFile): void {
   expect(program.resize(filler, size - STORE_PAGE)).toBe(0)
 }
 
-inRust("a write that a full store has cut in two goes into one file", () => {
+test("a write that a full store has cut in two goes into one file", () => {
   for (const change of both) {
     const { homes, program, h, put, changeAfter, others } = scene()
     const path = "/open/short"
@@ -180,7 +177,7 @@ inRust("a write that a full store has cut in two goes into one file", () => {
   }
 })
 
-inRust("a read lets go of its file when its list has become too short", () => {
+test("a read lets go of its file when its list has become too short", () => {
   const [ONE, REST] = [AHEAD - 1, AHEAD + 1]
   for (const left of [0, ONE]) {
     const { homes, program, fd } = scene()
@@ -197,35 +194,32 @@ inRust("a read lets go of its file when its list has become too short", () => {
   }
 })
 
-inRust(
-  "a read goes on in its file after a handler, also when its pages displace each other",
-  () => {
-    const { homes, program, h, fd, put, changeAfter } = scene()
-    put(fd, FIRST, 2 * STORE_PAGE, 0)
-    const [first, last] = [new ColdFile(h, PATH, 0), new ColdFile(h, PATH, 1)]
-    const core = h.world.kernel.core as RustCore
-    const { let_go } = core.kernel as unknown as Record<"let_go", (caller: number) => number>
-    const waits = onWaits(
-      program,
-      () => first.answer(),
-      () => {
-        first.leave()
-        last.answer()
-      },
-      () => {
-        last.leave()
-        first.answer()
-        // As before a handler. From then on the descriptor counts again.
-        let_go(core.caller(h.task.slot))
-        changeAfter("read_at", Change.DUP)
-      },
-      () => last.answer(),
-    )
-    toRead(homes, 2 * AHEAD)
-    expect(program.readAt(fd, STORE_PAGE - AHEAD)).toBe(0)
-    expect(waits()).toBe(4)
-    expect(program.moved).toBe(2 * AHEAD)
-    expect(firstOther(homes.bytes(2 * AHEAD), FIRST)).toBe(-1)
-    homes.over()
-  },
-)
+test("a read goes on in its file after a handler, also when its pages displace each other", () => {
+  const { homes, program, h, fd, put, changeAfter } = scene()
+  put(fd, FIRST, 2 * STORE_PAGE, 0)
+  const [first, last] = [new ColdFile(h, PATH, 0), new ColdFile(h, PATH, 1)]
+  const core = h.world.kernel.core as RustCore
+  const { let_go } = core.kernel as unknown as Record<"let_go", (caller: number) => number>
+  const waits = onWaits(
+    program,
+    () => first.answer(),
+    () => {
+      first.leave()
+      last.answer()
+    },
+    () => {
+      last.leave()
+      first.answer()
+      // As before a handler. From then on the descriptor counts again.
+      let_go(core.caller(h.task.slot))
+      changeAfter("read_at", Change.DUP)
+    },
+    () => last.answer(),
+  )
+  toRead(homes, 2 * AHEAD)
+  expect(program.readAt(fd, STORE_PAGE - AHEAD)).toBe(0)
+  expect(waits()).toBe(4)
+  expect(program.moved).toBe(2 * AHEAD)
+  expect(firstOther(homes.bytes(2 * AHEAD), FIRST)).toBe(-1)
+  homes.over()
+})

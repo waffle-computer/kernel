@@ -97,10 +97,9 @@ export function readVolume(file: DiskFile, emptied?: Emptied, needs?: Needs): Vo
 export function showVolume(
   memory: SharedArrayBuffer,
   at: Layout,
-  owner: number,
   volume: Volume,
   memoryPages = inCache(at),
-  make?: MakeHelpers,
+  make: MakeHelpers,
 ): SharedDisk {
   formatFiles(memory, at, Durable.DISK)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
@@ -109,7 +108,7 @@ export function showVolume(
   made.push(...volume.leftovers)
   showRoot(volume.index, w, at, made)
   const places = Math.max(0, memoryPages + SYSTEM_PAGES - inCache(at))
-  return new SharedDisk(memory, at, owner, { ...volume, leftovers: made.taken() }, places, make)
+  return new SharedDisk(memory, at, { ...volume, leftovers: made.taken() }, places, make)
 }
 /** `made` gets the top directory when the volume has none yet. */
 export function showRoot(
@@ -129,13 +128,12 @@ export function showRoot(
 export const openVolume = (
   memory: SharedArrayBuffer,
   at: Layout,
-  owner: number,
   file: DiskFile,
-  memoryPages?: number,
-  emptied?: Emptied,
-  make?: MakeHelpers,
+  memoryPages: number | undefined,
+  emptied: Emptied | undefined,
+  make: MakeHelpers,
   needs?: Needs,
-): SharedDisk => showVolume(memory, at, owner, readVolume(file, emptied, needs), memoryPages, make)
+): SharedDisk => showVolume(memory, at, readVolume(file, emptied, needs), memoryPages, make)
 
 /**
  * Nothing opens without the top folder and the list of files without a name, nor without the name of a folder that begins empty. That one
@@ -155,15 +153,14 @@ function beginIn(index: Index, emptied: Emptied | undefined): Given {
 export function openInMemory(
   memory: SharedArrayBuffer,
   at: Layout,
-  owner: number,
   file: DiskFile,
   places: number,
-  make?: MakeHelpers,
+  make: MakeHelpers,
 ): SharedDisk {
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }
   const volume = { ...found, latest: 0n, leftovers: NOTHING, nameless: [] }
-  return new SharedDisk(memory, at, owner, volume, places + SYSTEM_PAGES, make)
+  return new SharedDisk(memory, at, volume, places + SYSTEM_PAGES, make)
 }
 
 /**

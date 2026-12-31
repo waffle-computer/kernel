@@ -1,4 +1,4 @@
-//! `read`, and the reading of files. As in TypeScript, a reader takes no lock: it looks at the file's sequence word, copies to
+//! `read`, and the reading of files. A reader takes no lock: it looks at the file's sequence word, copies to
 //! the stage, and looks again. So what comes to the program is of this file, and one step shows one state of it. A file that
 //! somebody changes all the time may be another one after each look, so after some of them a reader takes the lock. A long read
 //! has several steps, and another process may write between two of them, as on Linux, which copies page by page.

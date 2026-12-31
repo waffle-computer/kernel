@@ -41,7 +41,7 @@ export const isAboutLock = (address: number): boolean =>
 
 export class LockWatch implements Watch {
   constructor(protected readonly watching: Watching) {}
-  /** The core in TypeScript says atomically who is at work. The one in Rust takes it back with a plain store. */
+  /** The host says atomically who is at work. The core takes it back with a plain store. */
   stored(address: number, old: number, now: number): void {
     if (address === AT_WORK) this.watching.note(Seen.WORKS, old, now)
   }

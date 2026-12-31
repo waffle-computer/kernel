@@ -1,5 +1,4 @@
 /** Visits to a file that a program has opened while its bytes were still in the system image. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { Open, Whence } from "../../../../kernel/abi/wire.ts"
@@ -9,11 +8,10 @@ import { RustCore } from "../../core.ts"
 import { Errno, F, FileKind } from "../../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../../scene.ts"
 import { FURNITURE, TOOL } from "../../world.ts"
-import { Core } from "../builds.ts"
 import { close } from "../programs.ts"
 import { File } from "./file.ts"
 
-const inRust = test.skipIf((await chooseForFile(afterAll)) === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const PATH = "/bin/tool"
 const PAGE = 4096
 /** Behind the three numbers that a visit leaves on the stage. */
@@ -24,7 +22,7 @@ function visitor() {
   const h = new Hand(false)
   const { world, task } = h
   const { core } = world.kernel
-  if (!(core instanceof RustCore)) throw new Error("visits are only in Rust")
+  if (!(core instanceof RustCore)) throw new Error("visits need the core in Rust")
   const calls = new MappingCalls(core)
   const caller = core.caller(task.slot)
   const { stage } = core
@@ -50,7 +48,7 @@ function visitor() {
   }
 }
 
-inRust("a file from the image is visited as soon as its bytes are in the store", () => {
+test("a file from the image is visited as soon as its bytes are in the store", () => {
   const { visit, found, lent, kind, position, store } = visitor()
   expect(kind()).toBe(FileKind.Image)
   expect([visit(0, 0), visit(0, 10)]).toEqual([-Errno.INVAL, -Errno.INVAL])
@@ -67,7 +65,7 @@ inRust("a file from the image is visited as soon as its bytes are in the store",
   expect(position()).toBe(PLACE)
 })
 
-inRust("a file that gets other contents from the image is refused until they are here", () => {
+test("a file that gets other contents from the image is refused until they are here", () => {
   const { h, visit, found, store } = visitor()
   const ordinary = store()
   expect(visit(0, 10)).toBe(0)
@@ -82,7 +80,7 @@ inRust("a file that gets other contents from the image is refused until they are
   expect(found().count).toBe(10)
 })
 
-inRust("a mapped part of it is lent only to who has the part", () => {
+test("a mapped part of it is lent only to who has the part", () => {
   const { h, visit, found, kind, store } = visitor()
   const mapped = new File(h, store())
   mapped.run(Pages.Load)
@@ -97,7 +95,7 @@ inRust("a mapped part of it is lent only to who has the part", () => {
   mapped.retire()
 })
 
-inRust("rights, places and other kinds of files are refused as before", () => {
+test("rights, places and other kinds of files are refused as before", () => {
   const { h, file, visit, store } = visitor()
   store()
   expect(visit(0, 10, file, true)).toBe(-Errno.BADF)

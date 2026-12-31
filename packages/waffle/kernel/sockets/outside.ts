@@ -8,13 +8,13 @@ import {
   type NetOutboundStream,
   type NetworkEgress,
 } from "../../browser/net/outbound.ts"
-import { Kernel, unlessTold } from "../core.ts"
+import { unlessTold } from "../core.ts"
 import { Ready } from "../tables/process.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE, WOULD_BLOCK } from "../tables/layout.ts"
 import type { Settled, UnderLock } from "../tables/lock.ts"
 import { Ctl, EpollBit } from "../tables/events.ts"
 import { Domain, NetErrno, Shut, SocketType } from "../tables/sockets.ts"
-import { ECANCELED, ENOTSUP } from "../../core/control/errno.ts"
+import { ECANCELED } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
 import { IpFamily, IPV4_BYTES } from "../../browser/net/net-constants.ts"
 import { unmapped } from "../../browser/net/own-address.ts"
@@ -23,15 +23,9 @@ import type { SocketLook } from "../core/host-calls.ts"
 import { type SocketRows, socketRows } from "./listening.ts"
 import { Lookout } from "../events/lookout.ts"
 import { letGo, MOST_STALL_MS, opened, relay } from "./far-side.ts"
-import { SocketsInTypeScript } from "./in-typescript.ts"
 import type { Message, PageMessages } from "./messages.ts"
 import { MessagesInRust } from "./messages-in-rust.ts"
 import { type Arrived, type Here, MOST_NEWS, type PageSockets, type Server } from "./tables.ts"
-
-function comparison(kernel: PageOwner): Kernel {
-  if (kernel instanceof Kernel) return kernel
-  throw new Error("no TypeScript socket tables")
-}
 
 const CHUNK = 65536
 /** So long a listener waits after a table was full, and each time twice as long. */
@@ -187,8 +181,7 @@ export interface OutsideOptions {
   readonly patience?: Patience
   /** See `MOST_STALL_MS`. */
   readonly mostStall?: number
-  /** For a page whose system has its core in Rust. Then nothing here is made in TypeScript. */
-  readonly core?: PageInRust | undefined
+  readonly core: PageInRust
 }
 
 export class Outside {
@@ -212,8 +205,8 @@ export class Outside {
     /** For a look at the tables without their lock. */
     readonly sockets: SocketRows,
     private readonly calls: PageSockets,
-    /** Open files beside the bytes. Only the core in Rust passes them. */
-    private readonly messages: PageMessages | undefined,
+    /** Open files beside the bytes. */
+    private readonly messages: PageMessages,
     readonly slot: number,
     load: NamesLoader,
     private readonly patience: Patience,
@@ -232,15 +225,12 @@ export class Outside {
   }
   static async start(
     kernel: PageOwner,
-    { load = loadNames, patience = endless, mostStall = MOST_STALL_MS, core }: OutsideOptions = {},
+    { load = loadNames, patience = endless, mostStall = MOST_STALL_MS, core }: OutsideOptions,
   ): Promise<Outside> {
     const sockets = socketRows(kernel.words)
-    const make = core ? () => core.newProcess() : () => comparison(kernel).createHost(kernel.worker)
-    const slot = await answered(whenFree(kernel, patience, make))
+    const slot = await answered(whenFree(kernel, patience, () => core.newProcess()))
     if (slot < 0) throw new SocketError(-slot)
-    const calls = core
-      ? core.socketsOf(slot, sockets)
-      : new SocketsInTypeScript(comparison(kernel), slot, new Uint8Array(CHUNK))
+    const calls = core.socketsOf(slot, sockets)
     try {
       const news = await answered(whenFree(kernel, patience, () => calls.openNews()))
       if (news < 0) throw new SocketError(-news)
@@ -248,7 +238,7 @@ export class Outside {
       await whenFree(kernel, patience, () => kernel.end(slot, 0))
       throw error
     }
-    const messages = core && new MessagesInRust(core, slot)
+    const messages = new MessagesInRust(core, slot)
     return new Outside(kernel, sockets, calls, messages, slot, load, patience, mostStall)
   }
   /** Every connection that it holds is lost. */
@@ -272,16 +262,12 @@ export class Outside {
 
   /** Makes a call as soon as nobody else has the lock. */
   private async call<T>(work: UnderLock<T>): Promise<T> {
-    const { calls, kernel, patience } = this
+    const { kernel, patience } = this
     const whole = (): { readonly answer: Settled<T> } => {
       if (this.isStopped) throw new SocketError(Errno.BADF)
       return { answer: work() }
     }
-    const isPointless = patience()
-    const change = calls.takesLock
-      ? kernel.whenFree(whole, undefined, isPointless)
-      : comparison(kernel).whenTaken(whole, undefined, isPointless)
-    return (await answered(change)) as T
+    return (await answered(kernel.whenFree(whole, undefined, patience()))) as T
   }
   /** The same for a connection, as long as it is open. */
   private on<T>(connection: Connection, work: Call<T>): Promise<T> {
@@ -404,13 +390,12 @@ export class Outside {
     bytes: Uint8Array,
     files: readonly number[],
   ): Promise<number> {
-    return this.wait(connection, (_calls, fd) => this.messages?.send(fd, bytes, files) ?? -ENOTSUP)
+    return this.wait(connection, (_calls, fd) => this.messages.send(fd, bytes, files))
   }
   /** What is there, as `read`, with its files. */
   receiveMessage(connection: Connection, most: number, room: number): Promise<Message | number> {
-    return this.on<Message | number>(
-      connection,
-      (calls, fd) => this.messages?.receive(fd, most, room) ?? onlyBytes(calls, fd, most),
+    return this.on<Message | number>(connection, (_calls, fd) =>
+      this.messages.receive(fd, most, room),
     )
   }
   /** Closes files that came in a message. After `stop` they are closed already, and another process may have their numbers. */
@@ -577,8 +562,7 @@ export class Outside {
     return this.ways.get((await this.factsOf(connection)).gateway)?.way
   }
   /**
-   * Who has connected. With the core in Rust these are the user and the group from the `connect`, also when that process has ended. The
-   * core in TypeScript remembers only the number of the process, and looks for the rest now. When nobody is known, both are 65534.
+   * Who has connected: the user and the group from the `connect`, also when that process has ended. When nobody is known, both are 65534.
    */
   async peerOf(connection: Connection): Promise<Peer> {
     const { pid, uid, gid, image } = await this.factsOf(connection)
@@ -640,13 +624,6 @@ export class Outside {
   }
 }
 
-/** What `read` says, as a message. */
-function onlyBytes(calls: PageSockets, fd: number, most: number): Message | number {
-  if (most < 1) return -Errno.INVAL
-  const came = calls.read(fd, most)
-  if (typeof came === "number" && came !== 0) return came
-  return { bytes: came === 0 ? new Uint8Array(0) : came, files: [], isTruncated: false }
-}
 /** Whether `work` is over after this time, in whichever way. The answer comes as soon as it is. */
 function endsWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>()

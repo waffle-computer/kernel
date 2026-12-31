@@ -1,6 +1,5 @@
 /** Programs behind lanes whose files somebody has mapped. The room, the module and the kernel are the real ones. The test has the
  * buffers, and says who uses a part. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { Open, RIGHT_READ, RIGHT_WRITE, Signal } from "../../../../kernel/abi/wire.ts"
@@ -10,13 +9,11 @@ import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { chooseForFile } from "../../scene.ts"
 import { AT_CWD, WORKER } from "../../world.ts"
 import { BUFFER, FS, Lanes, OUT, PATH as PATH_AT, WASI } from "../behind-lanes.ts"
-import { Core } from "../builds.ts"
 import { PATH } from "../mapping-pages/file.ts"
 import { childOf } from "../relatives.ts"
 import { HOME, PART, Program, REST } from "./shared.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const NEW = 0x21
 const BOTH = RIGHT_READ | RIGHT_WRITE
 
@@ -63,7 +60,7 @@ function scene() {
   }
 }
 
-inRust("a program behind a lane reads what others have stored in the mapped part", async () => {
+test("a program behind a lane reads what others have stored in the mapped part", async () => {
   const { lanes, program, readAt, file } = scene()
   expect(await lanes.through(readAt(PART - 3, 3 + REST.length))).toBe(0)
   expect(program.out).toBe(3 + REST.length)
@@ -73,7 +70,7 @@ inRust("a program behind a lane reads what others have stored in the mapped part
   file.free()
 })
 
-inRust("its writes reach the part, and are published there", async () => {
+test("its writes reach the part, and are published there", async () => {
   const { lanes, program, writeAt, shared, file } = scene()
   expect(await lanes.through(writeAt(PART - 2, 4))).toBe(0)
   expect(program.out).toBe(4)
@@ -82,7 +79,7 @@ inRust("its writes reach the part, and are published there", async () => {
   file.free()
 })
 
-inRust("a part in use lets the other programs of the Worker go on", async () => {
+test("a part in use lets the other programs of the Worker go on", async () => {
   const { lanes, program, other, readAt, take, free, waits, file } = scene()
   take()
   const read = readAt(0, 5)
@@ -109,7 +106,7 @@ inRust("a part in use lets the other programs of the Worker go on", async () => 
   file.free()
 })
 
-inRust("a handler runs behind the write that waits for a part, and not inside of it", async () => {
+test("a handler runs behind the write that waits for a part, and not inside of it", async () => {
   const { lanes, program, other, writeAt, take, free, waits, file } = scene()
   let isUsed = true
   const ran: boolean[] = []
@@ -128,7 +125,7 @@ inRust("a handler runs behind the write that waits for a part, and not inside of
   file.free()
 })
 
-inRust("a program that is killed while it waits leaves the part alone", async () => {
+test("a program that is killed while it waits leaves the part alone", async () => {
   const { lanes, program, other, writeAt, take, free, waits, file } = scene()
   take()
   const write = writeAt(10, 4)
@@ -139,7 +136,7 @@ inRust("a program that is killed while it waits leaves the part alone", async ()
   expect(file.home[10]).toBe(HOME)
 })
 
-inRust("a buffer that never comes is an error of the call", async () => {
+test("a buffer that never comes is an error of the call", async () => {
   const { lanes, shared, readAt, waits, file } = scene()
   shared.isHere = false
   const read = readAt(0, 5)
@@ -150,7 +147,7 @@ inRust("a buffer that never comes is an error of the call", async () => {
   file.free()
 })
 
-inRust("a file is emptied and cut behind a lane while its part is in use", async () => {
+test("a file is emptied and cut behind a lane while its part is in use", async () => {
   const { lanes, program, take, free, waits, file } = scene()
   take()
   const cut = program.call(FS, "path_truncate", AT_CWD, ...program.text(PATH_AT, PATH), 20n)

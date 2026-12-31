@@ -1,12 +1,11 @@
 /** A member of a memory group is lost while another one maps its first file, or has one mapped. */
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { Step } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, M, P, Signal } from "../../../kernel/tables/layout.ts"
 import {
   expectClosed,
   expectOpened,
   expectWait,
-  inRust,
   isRunning,
   LIVING,
   LOST,
@@ -18,7 +17,7 @@ import { FIRST, SECOND } from "./memory-groups/workers.ts"
 const UNRELATED = 2
 const WORD = 4096
 
-inRust("the first mapping waits for a lost member and then succeeds", () => {
+test("the first mapping waits for a lost member and then succeeds", () => {
   const scene = new Scene()
   scene.condemn()
   const wake = expectClosed(scene)
@@ -26,7 +25,7 @@ inRust("the first mapping waits for a lost member and then succeeds", () => {
   expectOpened(scene, wake)
 })
 
-inRust("the first mapping after the burial of a lost member succeeds", () => {
+test("the first mapping after the burial of a lost member succeeds", () => {
   const scene = new Scene()
   scene.condemn()
   scene.bury()
@@ -34,7 +33,7 @@ inRust("the first mapping after the burial of a lost member succeeds", () => {
   expect(scene.its(M.Torn)).toBe(0)
 })
 
-inRust("a mapped program in the lost Worker does not tear the memory of an unmapped group", () => {
+test("a mapped program in the lost Worker does not tear the memory of an unmapped group", () => {
   const scene = new Scene()
   scene.addMapped(UNRELATED)
   scene.condemn()
@@ -48,7 +47,7 @@ inRust("a mapped program in the lost Worker does not tear the memory of an unmap
   scene.map()
 })
 
-inRust("a member that is lost between the two admission calls sends the second one back", () => {
+test("a member that is lost between the two admission calls sends the second one back", () => {
   const scene = new Scene()
   expect(scene.size()).toBe(0)
   scene.condemn()
@@ -60,7 +59,7 @@ inRust("a member that is lost between the two admission calls sends the second o
   expectOpened(scene, wake)
 })
 
-inRust("a mapped group is torn at once, and Busy stays until its member has stopped", () => {
+test("a mapped group is torn at once, and Busy stays until its member has stopped", () => {
   const scene = new Scene()
   const map = scene.map()
   const part = scene.partOf(map)
@@ -82,7 +81,7 @@ inRust("a mapped group is torn at once, and Busy stays until its member has stop
   expect(scene.counts).toEqual([1, 0])
 })
 
-inRust("a mapping that is attached but not filled counts as mapped at the loss", () => {
+test("a mapping that is attached but not filled counts as mapped at the loss", () => {
   const scene = new Scene()
   expect(scene.attach()).toBeGreaterThan(0)
   scene.condemn()
@@ -91,7 +90,7 @@ inRust("a mapping that is attached but not filled counts as mapped at the loss",
   expect(scene.its(M.Torn)).toBe(1)
 })
 
-inRust("a last unmap between loss and burial leaves the memory torn", () => {
+test("a last unmap between loss and burial leaves the memory torn", () => {
   const scene = new Scene()
   const map = scene.map()
   scene.condemn()
@@ -101,7 +100,7 @@ inRust("a last unmap between loss and burial leaves the memory torn", () => {
   expect(scene.its(M.Torn)).toBe(1)
 })
 
-inRust("a last unmap that had begun before the loss leaves the memory torn", () => {
+test("a last unmap that had begun before the loss leaves the memory torn", () => {
   const scene = new Scene()
   const map = scene.map()
   expect(scene.beginUnmap()).toBe(map)
@@ -111,14 +110,14 @@ inRust("a last unmap that had begun before the loss leaves the memory torn", () 
   expect(scene.its(M.Torn)).toBe(1)
 })
 
-inRust("a Worker that ends by itself tears a mapped group", () => {
+test("a Worker that ends by itself tears a mapped group", () => {
   const scene = new Scene()
   scene.map()
   scene.bury()
   expect(scene.its(M.Torn)).toBe(1)
 })
 
-inRust("a member that is over keeps the first mapping back until its runner has stopped", () => {
+test("a member that is over keeps the first mapping back until its runner has stopped", () => {
   const scene = new Scene()
   const runner = scene.runner(LOST)
   scene.end(LOST)
@@ -127,7 +126,7 @@ inRust("a member that is over keeps the first mapping back until its runner has 
   expectOpened(scene, wake)
 })
 
-inRust("a signal wakes whoever waits with a first mapping", () => {
+test("a signal wakes whoever waits with a first mapping", () => {
   const scene = new Scene({ members: 1 })
   const sender = scene.join(FIRST)
   scene.join(SECOND)
@@ -138,7 +137,7 @@ inRust("a signal wakes whoever waits with a first mapping", () => {
   expect(expectWait(scene, Step.AGAIN)).not.toBe(wake)
 })
 
-inRust("the last living member can end while its first mapping waits", () => {
+test("the last living member can end while its first mapping waits", () => {
   const scene = new Scene()
   scene.condemn()
   expectClosed(scene)
@@ -150,7 +149,7 @@ inRust("the last living member can end while its first mapping waits", () => {
   expect(scene.counts).toEqual([0, 0])
 })
 
-inRust("private waits go on beside a lost member", () => {
+test("private waits go on beside a lost member", () => {
   const scene = new Scene({ members: 1 })
   const waiter = scene.join(FIRST)
   scene.join(SECOND)
@@ -188,13 +187,13 @@ function expectCleanStop(scene: Scene, part: number, runner: number): void {
   expect(scene.busyOf(part)).toBe(FIRST + 1)
 }
 
-inRust("a runner that stops after its member has ended leaves a mapped group whole", () => {
+test("a runner that stops after its member has ended leaves a mapped group whole", () => {
   const { scene, part, runner } = mappedWithRunner()
   scene.end(LOST)
   expectCleanStop(scene, part, runner)
 })
 
-inRust("a Worker that is lost after its member has ended leaves the turn to the runner", () => {
+test("a Worker that is lost after its member has ended leaves the turn to the runner", () => {
   const { scene, part, runner } = mappedWithRunner()
   scene.end(LOST)
   scene.condemn()
@@ -203,7 +202,7 @@ inRust("a Worker that is lost after its member has ended leaves the turn to the 
   expectCleanStop(scene, part, runner)
 })
 
-inRust("a member stays in its turn when its runner stops first, until it ends", () => {
+test("a member stays in its turn when its runner stops first, until it ends", () => {
   const { scene, part, runner } = mappedWithRunner()
   scene.runnerGone(runner)
   expect(scene.of(LOST, P.Kill)).toBe(Signal.KILL)

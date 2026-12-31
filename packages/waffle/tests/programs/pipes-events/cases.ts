@@ -511,7 +511,6 @@ const cases: readonly Case[] = sent.concat([
       "the time of the thread is there: 1, and none of the first one: 1",
       "the process has both: 1",
     ),
-    fails: { typescript: "the program goes on with the time of the first thread" },
   },
   // Waits
   {
@@ -773,7 +772,6 @@ const cases: readonly Case[] = sent.concat([
     name: "the name of an epoll in /proc",
     script: "event-files its-name",
     out: lines("anon_inode:[eventpoll]"),
-    fails: { typescript: "in /proc an epoll has the name of a pipe" },
   },
   {
     name: "what can't be written is neither read nor told",
@@ -822,7 +820,6 @@ const cases: readonly Case[] = sent.concat([
       "the counter: 19, the timer: 1, the signal: 1",
       "epoll is ready: 1, and still tells it: 1",
     ),
-    fails: { typescript: "sockets can't carry descriptors yet" },
   },
   {
     name: "lseek leaves a descriptor of events at its start",
@@ -941,7 +938,6 @@ const cases: readonly Case[] = sent.concat([
       "then it is closed: 0",
       "the counter: 3, the timer: 1",
     ),
-    fails: { typescript: "sockets can't carry descriptors yet" },
   },
   {
     name: "a timerfd and an alarm in a month",
@@ -1080,7 +1076,6 @@ const cases: readonly Case[] = sent.concat([
       "by the second name, the first directory: nothing",
       "  the other one: 1 modify b;",
     ),
-    fails: { typescript: "only the core in Rust notes by which name it opens a file" },
   },
   {
     name: "a change has the name that the file had then",
@@ -1179,9 +1174,6 @@ const cases: readonly Case[] = sent.concat([
       "changes that nobody asked for: nothing",
       "the directory goes: 1 end;",
     ),
-    fails: {
-      typescript: "a mask without a change is refused, and a bit that nobody knows is taken",
-    },
   },
   {
     name: "a read of a watcher for no bytes",
@@ -1192,7 +1184,6 @@ const cases: readonly Case[] = sent.concat([
       "two empty pieces: it works",
       "it is still there: 1 create file;",
     ),
-    fails: { typescript: "a read for no bytes always works" },
   },
   {
     name: "a file that is removed and still written goes on telling its directory",
@@ -1205,9 +1196,6 @@ const cases: readonly Case[] = sent.concat([
       "  only of files that are there: nothing",
       "  the file: nothing",
     ),
-    fails: {
-      typescript: "nobody hears of a file without a name but those who watch the file itself",
-    },
   },
   {
     name: "a file that is removed and still open tells its directory of all that becomes of it",

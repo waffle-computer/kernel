@@ -1,8 +1,8 @@
 /** The program that changes an epoll, its parent that waits for news, and the page that ends one of them and writes. */
-import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { EpollBit } from "../../../../kernel/tables/events.ts"
-import { Epolls, Kernel, KernelRows, ModuleRows } from "../../../kernel/core.ts"
+import { KernelRows, ModuleRows } from "../../../kernel/core.ts"
 import { Errno } from "../../../../kernel/tables/layout.ts"
 import { Ready } from "../../../../kernel/tables/process.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -11,14 +11,7 @@ import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { PartProperty } from "../rules.ts"
 import { setWorkerOf } from "../scene.ts"
-import {
-  formatTables,
-  TABLES_BYTES,
-  tablesFor,
-  tablesForPage,
-  targetOf,
-  usedRows,
-} from "../tables.ts"
+import { formatTables, kernelFor, TABLES_BYTES, pageFor, usedRows } from "../tables.ts"
 import { type EpollCalls, epollCallsFor } from "./calls.ts"
 import {
   type EpollPlan,
@@ -53,14 +46,12 @@ const LONG_MS = 1000
 const byte = new Uint8Array(1)
 /** A process that is there until the end. */
 const survivorOf = ({ ends }: EpollPlan): number => (ends === PARENT ? PROGRAM_SLOT : PARENT_SLOT)
-const write = (kernel: Kernel, slot: number): number =>
-  kernel.writePipe(slot, targetOf(kernel, slot, TO), false, byte)
 /** Answers 0 when it got what was there. */
 function read(calls: EpollCalls, hasBytes: boolean): number {
   const count = calls.read(FROM, new Uint8Array(MOST))
   return count === (hasBytes ? 1 : -Errno.AGAIN) ? 0 : count
 }
-function change(context: Context<EpollPlan>, kernel: WorkerKernel): void {
+function change(context: Context<EpollPlan>, kernel: WorkerInRust): void {
   const { plan, note, atRisk } = context
   const { reads, hasBytes, how, which, now } = plan
   const calls = epollCallsFor(kernel, PROGRAM_SLOT)
@@ -70,7 +61,7 @@ function change(context: Context<EpollPlan>, kernel: WorkerKernel): void {
   const upper = upperHalfOf(number)
   note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], number, upper))
 }
-function hear(context: Context<EpollPlan>, kernel: WorkerKernel): void {
+function hear(context: Context<EpollPlan>, kernel: WorkerInRust): void {
   const { plan, note } = context
   const calls = epollCallsFor(kernel, PARENT_SLOT)
   const tell = (number: number, upper: number, events: number) =>
@@ -81,8 +72,7 @@ async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
   const { plan, note, terminate, gone, beMainThread } = context
   const rest = () => new Promise((resolve) => void setTimeout(resolve, LONG_MS))
   beMainThread()
-  const { kernel } = tablesForPage(context)
-  if (kernel instanceof Kernel) new Epolls(kernel)
+  const kernel = pageFor(context)
   await rest()
   const { ends } = plan
   if (ends !== undefined) {
@@ -92,9 +82,7 @@ async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
     await rest()
   }
   note(N.WRITES)
-  const slot = survivorOf(plan)
-  if (kernel instanceof Kernel) return void (await kernel.whenTaken(() => write(kernel, slot)))
-  const pipes = kernel.page.pipesOf(slot)
+  const pipes = kernel.page.pipesOf(survivorOf(plan))
   await kernel.whenFree(() => pipes.write(TO, byte))
 }
 
@@ -140,10 +128,10 @@ export const subject: Subject<EpollPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], { old, hasBytes, isHeard }, alone) {
     formatTables(memory!)
-    const scene = epollSceneOf(memory!, PARENT, alone)
+    const scene = epollSceneOf(PARENT, alone)
     const parent = scene.host()
     scene.pipe(parent)
-    // The core in Rust asks the open file whether a read may wait.
+    // The kernel asks the open file whether a read may wait.
     scene.neverWaits(parent, FROM)
     scene.epoll(parent)
     for (let which = 0; which <= WATCHES; which++) {
@@ -159,8 +147,8 @@ export const subject: Subject<EpollPlan> = {
   },
   act(context) {
     const { me } = context
-    if (me === PROGRAM) return change(context, tablesFor(context).kernel)
-    if (me === PARENT) return hear(context, tablesFor(context).kernel)
+    if (me === PROGRAM) return change(context, kernelFor(context))
+    if (me === PARENT) return hear(context, kernelFor(context))
     return endAndWrite(context)
   },
   watch: (watching) => new EpollWatch(watching),
@@ -168,7 +156,7 @@ export const subject: Subject<EpollPlan> = {
     const words = new Int32Array(memory!)
     if (isBroken(rules, words)) return
     const { ends } = plan
-    const scene = epollSceneOf(memory!, ends === PARENT ? PROGRAM : PARENT, alone)
+    const scene = epollSceneOf(ends === PARENT ? PROGRAM : PARENT, alone)
     const slot = survivorOf(plan)
     const heard = (): readonly number[] => scene.heard(slot, EPOLL, MOST)
     const later = [heard(), heard()]

@@ -8,13 +8,11 @@ import { pause, type Steps } from "../../../../kernel/shared-memory/sweep/steps.
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { type Mapping, PAGE, PartState, PIECE, type Scene, STORE_PAGE, until } from "./fixture.ts"
 import { OTHER, PATH, Stored } from "./stored.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** More pages than the volume keeps in memory. */
 const LARGE = 20 * PAGE
 const EIO = 29
@@ -52,7 +50,7 @@ async function sync(stored: Stored, storage: MappedStorage, part: number): Promi
   }
 }
 
-inRust("a sync has the mapped bytes, and the next mount finds them", async () => {
+test("a sync has the mapped bytes, and the next mount finds them", async () => {
   const stored = storedVolume()
   const fd = await stored.cold(PAGE)
   const mapping = await scene.map(fd)
@@ -75,25 +73,22 @@ inRust("a sync has the mapped bytes, and the next mount finds them", async () =>
   expect(stored.failures).toEqual([])
 })
 
-inRust(
-  "msync answers once the disk has the bytes, also of pages that had left memory",
-  async () => {
-    const stored = storedVolume()
-    const fd = await stored.cold(PAGE)
-    const mapping = await scene.map(fd)
-    stored.evict()
-    scene.write(mapping.part, PIECE + 1, 70)
-    const storage = mappedStorage(scene.core, scene.program)
-    expect(await sync(stored, storage, mapping.part)).toBe(0)
-    expect(stored.saved(PIECE + 1)).toBe(70)
-    expect(stored.saved(PIECE + 2)).toBe(1)
-    scene.unmap(mapping)
-    storage.sweep()
-    await scene.isBack()
-  },
-)
+test("msync answers once the disk has the bytes, also of pages that had left memory", async () => {
+  const stored = storedVolume()
+  const fd = await stored.cold(PAGE)
+  const mapping = await scene.map(fd)
+  stored.evict()
+  scene.write(mapping.part, PIECE + 1, 70)
+  const storage = mappedStorage(scene.core, scene.program)
+  expect(await sync(stored, storage, mapping.part)).toBe(0)
+  expect(stored.saved(PIECE + 1)).toBe(70)
+  expect(stored.saved(PIECE + 2)).toBe(1)
+  scene.unmap(mapping)
+  storage.sweep()
+  await scene.isBack()
+})
 
-inRust("a Worker leaves the last bytes of a stored file to the disk and wakes it", async () => {
+test("a Worker leaves the last bytes of a stored file to the disk and wakes it", async () => {
   const stored = storedVolume()
   const fd = await stored.cold(PAGE)
   const mapping = await scene.map(fd)
@@ -109,7 +104,7 @@ inRust("a Worker leaves the last bytes of a stored file to the disk and wakes it
   expect(stored.saved(2)).toBe(80)
 })
 
-inRust("a mapping larger than the memory for pages is saved whole", async () => {
+test("a mapping larger than the memory for pages is saved whole", async () => {
   const stored = storedVolume()
   const fd = await stored.cold(LARGE)
   expect(LARGE / STORE_PAGE).toBeGreaterThan(stored.volume.at.pages)
@@ -123,28 +118,25 @@ inRust("a mapping larger than the memory for pages is saved whole", async () => 
   for (let at = 0; at < LARGE; at += PIECE) expect([saved(at), saved(at + 1)]).toEqual([90, 1])
 })
 
-inRust(
-  "where the disk may not write, a save says that it isn't done, and loses nothing",
-  async () => {
-    const stored = storedVolume()
-    const fd = await stored.cold(LARGE)
-    const mapping = await scene.map(fd, LARGE)
-    stored.writeAll(mapping, 91)
-    stored.evict()
-    const { want } = stored
-    expect(stored.sweep.saveNow(want)).toBeUndefined()
-    expect(stored.sweep.isDirty).toBe(true)
-    expect(await stored.commit()).toBe(0)
-    expect(stored.sweep.saveNow(want)).toEqual({ want, errno: 0 })
-    const { saved } = stored
-    for (let at = 0; at < LARGE; at += PIECE) expect(saved(at)).toBe(91)
-    scene.unmap(mapping)
-    mappedStorage(scene.core, scene.program).sweep()
-    await scene.isBack()
-  },
-)
+test("where the disk may not write, a save says that it isn't done, and loses nothing", async () => {
+  const stored = storedVolume()
+  const fd = await stored.cold(LARGE)
+  const mapping = await scene.map(fd, LARGE)
+  stored.writeAll(mapping, 91)
+  stored.evict()
+  const { want } = stored
+  expect(stored.sweep.saveNow(want)).toBeUndefined()
+  expect(stored.sweep.isDirty).toBe(true)
+  expect(await stored.commit()).toBe(0)
+  expect(stored.sweep.saveNow(want)).toEqual({ want, errno: 0 })
+  const { saved } = stored
+  for (let at = 0; at < LARGE; at += PIECE) expect(saved(at)).toBe(91)
+  scene.unmap(mapping)
+  mappedStorage(scene.core, scene.program).sweep()
+  await scene.isBack()
+})
 
-inRust("a save that takes too long ends without holding the buffer", async () => {
+test("a save that takes too long ends without holding the buffer", async () => {
   const stored = storedVolume()
   const fd = await stored.cold(PAGE)
   const mapping = await scene.map(fd)
@@ -164,7 +156,7 @@ inRust("a save that takes too long ends without holding the buffer", async () =>
   await scene.isBack()
 })
 
-inRust("a page that cannot be read is no saved one, and the next try can work", async () => {
+test("a page that cannot be read is no saved one, and the next try can work", async () => {
   const stored = storedVolume()
   const fd = await stored.cold(PAGE)
   const mapping = await scene.map(fd)
@@ -187,30 +179,27 @@ inRust("a page that cannot be read is no saved one, and the next try can work", 
   await scene.isBack()
 })
 
-inRust(
-  "after the disk is lost the page saves what it can, says what is lost and frees all",
-  async () => {
-    const stored = storedVolume()
-    const fd = await stored.cold(PAGE)
-    const mapping = await scene.map(fd)
-    stored.evict()
-    const ino = scene.world.rowOf(PATH)
-    expect(stored.disk.load(ino, 0, 1)).toBe(0)
-    scene.write(mapping.part, 4, 94)
-    scene.write(mapping.part, 2 * PIECE, 95)
-    scene.unmap(mapping)
-    stored.lose()
-    scene.sweep.wake()
-    await until("the page has told what is lost", () => scene.errors.length > 0)
-    await until("the buffer is free", () => scene.reserved === 0)
-    await pause()
-    expect(scene.state(mapping.part)).toBe(PartState.None)
-    // Where the third piece belongs was only on the disk. The first one needs no more than the row of the file.
-    expect(scene.errors).toHaveLength(1)
-    expect(String(scene.errors[0])).toContain("4 pages")
-    expect(scene.read(fd, 4)).toBe(94)
-  },
-)
+test("after the disk is lost the page saves what it can, says what is lost and frees all", async () => {
+  const stored = storedVolume()
+  const fd = await stored.cold(PAGE)
+  const mapping = await scene.map(fd)
+  stored.evict()
+  const ino = scene.world.rowOf(PATH)
+  expect(stored.disk.load(ino, 0, 1)).toBe(0)
+  scene.write(mapping.part, 4, 94)
+  scene.write(mapping.part, 2 * PIECE, 95)
+  scene.unmap(mapping)
+  stored.lose()
+  scene.sweep.wake()
+  await until("the page has told what is lost", () => scene.errors.length > 0)
+  await until("the buffer is free", () => scene.reserved === 0)
+  await pause()
+  expect(scene.state(mapping.part)).toBe(PartState.None)
+  // Where the third piece belongs was only on the disk. The first one needs no more than the row of the file.
+  expect(scene.errors).toHaveLength(1)
+  expect(String(scene.errors[0])).toContain("4 pages")
+  expect(scene.read(fd, 4)).toBe(94)
+})
 
 /** Its bytes are in the third piece, whose pages only the lost disk had. The file's row is still here. */
 async function mappedWithLostPages(stored: Stored, size: number) {
@@ -223,52 +212,46 @@ async function mappedWithLostPages(stored: Stored, size: number) {
   return { fd, mapping }
 }
 
-inRust(
-  "a thread that sleeps on a file of a lost disk holds up its end, and not the page",
-  async () => {
-    const stored = storedVolume()
-    const { fd, mapping } = await mappedWithLostPages(stored, PAGE)
-    const wakeUp = scene.sleepOn(mapping)
-    scene.unmap(mapping)
-    stored.lose()
-    scene.sweep.wake()
-    await pause()
-    expect(scene.errors).toEqual([])
-    expect(scene.state(mapping.part)).toBe(PartState.Full)
-    // The thread stores something more, and only then goes on.
-    scene.write(mapping.part, 5, 96)
-    wakeUp()
-    await scene.isFree()
-    expect(scene.errors.map(String)).toEqual([expect.stringContaining("4 pages")])
-    expect([scene.read(fd, 4), scene.read(fd, 5)]).toEqual([94, 96])
-  },
-)
+test("a thread that sleeps on a file of a lost disk holds up its end, and not the page", async () => {
+  const stored = storedVolume()
+  const { fd, mapping } = await mappedWithLostPages(stored, PAGE)
+  const wakeUp = scene.sleepOn(mapping)
+  scene.unmap(mapping)
+  stored.lose()
+  scene.sweep.wake()
+  await pause()
+  expect(scene.errors).toEqual([])
+  expect(scene.state(mapping.part)).toBe(PartState.Full)
+  // The thread stores something more, and only then goes on.
+  scene.write(mapping.part, 5, 96)
+  wakeUp()
+  await scene.isFree()
+  expect(scene.errors.map(String)).toEqual([expect.stringContaining("4 pages")])
+  expect([scene.read(fd, 4), scene.read(fd, 5)]).toEqual([94, 96])
+})
 
-inRust(
-  "a file of a lost disk that is mapped again meanwhile is left alone until it is unmapped",
-  async () => {
-    const stored = storedVolume()
-    const { fd, mapping } = await mappedWithLostPages(stored, LARGE)
-    scene.unmap(mapping)
-    stored.lose()
-    // Its pages are more than the page saves in one go.
-    scene.sweep.wake()
-    const second = await scene.map(fd, LARGE)
-    expect(second.part).toBe(mapping.part)
-    await pause(SOME_LOOKS_MS)
-    const { retires } = scene
-    await pause(SOME_LOOKS_MS)
-    expect(scene.retires - retires).toBeLessThan(FEW)
-    expect(scene.errors).toEqual([])
-    expect(scene.state(second.part)).toBe(PartState.Full)
-    scene.write(second.part, 5, 96)
-    scene.unmap(second)
-    mappedStorage(scene.core, scene.program).sweep()
-    await scene.isFree()
-    expect(scene.errors.map(String)).toEqual([expect.stringContaining("4 pages")])
-    expect([scene.read(fd, 4), scene.read(fd, 5)]).toEqual([94, 96])
-  },
-)
+test("a file of a lost disk that is mapped again meanwhile is left alone until it is unmapped", async () => {
+  const stored = storedVolume()
+  const { fd, mapping } = await mappedWithLostPages(stored, LARGE)
+  scene.unmap(mapping)
+  stored.lose()
+  // Its pages are more than the page saves in one go.
+  scene.sweep.wake()
+  const second = await scene.map(fd, LARGE)
+  expect(second.part).toBe(mapping.part)
+  await pause(SOME_LOOKS_MS)
+  const { retires } = scene
+  await pause(SOME_LOOKS_MS)
+  expect(scene.retires - retires).toBeLessThan(FEW)
+  expect(scene.errors).toEqual([])
+  expect(scene.state(second.part)).toBe(PartState.Full)
+  scene.write(second.part, 5, 96)
+  scene.unmap(second)
+  mappedStorage(scene.core, scene.program).sweep()
+  await scene.isFree()
+  expect(scene.errors.map(String)).toEqual([expect.stringContaining("4 pages")])
+  expect([scene.read(fd, 4), scene.read(fd, 5)]).toEqual([94, 96])
+})
 
 /** Each file has a byte that only its buffer has. */
 async function severalFiles(stored: Stored, paths: readonly string[]): Promise<Mapping[]> {
@@ -281,7 +264,7 @@ async function severalFiles(stored: Stored, paths: readonly string[]): Promise<M
   return files
 }
 
-inRust("parts that are held wait together, and not the one behind them", async () => {
+test("parts that are held wait together, and not the one behind them", async () => {
   let looks = 0
   const stored = new Stored({
     homes: (own) => ({
@@ -312,7 +295,7 @@ inRust("parts that are held wait together, and not the one behind them", async (
   expect(stored.sweep.isDirty).toBe(false)
 })
 
-inRust("an unmapped file that is held doesn't keep the others in memory", async () => {
+test("an unmapped file that is held doesn't keep the others in memory", async () => {
   const stored = storedVolume()
   const [first, second] = await severalFiles(stored, [PATH, OTHER])
   scene.unmap(first!)
@@ -331,7 +314,7 @@ inRust("an unmapped file that is held doesn't keep the others in memory", async 
   ])
 })
 
-inRust("a save that isn't through has all of the next file in the same row", async () => {
+test("a save that isn't through has all of the next file in the same row", async () => {
   const stored = storedVolume()
   const mapping = await scene.map(await stored.cold(LARGE), LARGE)
   stored.writeAll(mapping, 91)
@@ -366,7 +349,7 @@ function withPlaces() {
   return { stored, turn }
 }
 
-inRust("a last save changes as many pages as the disk has places for", async () => {
+test("a last save changes as many pages as the disk has places for", async () => {
   const { stored, turn } = withPlaces()
   const mapping = await scene.map(await stored.cold(PAGE))
   expect(stored.disk.commit()).toBe(0)
@@ -385,7 +368,7 @@ inRust("a last save changes as many pages as the disk has places for", async () 
   for (let at = 0; at < PAGE; at += PIECE) expect(stored.saved(at)).toBe(91)
 })
 
-inRust("the first file gets the places of a last save, unless it is held", async () => {
+test("the first file gets the places of a last save, unless it is held", async () => {
   const { stored, turn } = withPlaces()
   const [held, first, second] = await severalFiles(stored, [PATH, OTHER, "/open/last"])
   for (const one of [first!, second!]) stored.writeAll(one, 91)
@@ -400,35 +383,32 @@ inRust("the first file gets the places of a last save, unless it is held", async
 
 /** Each step that comes further may ask again. One that doesn't would ask 64 times and then give up. */
 const ASKS_MOST = 10
-inRust(
-  "a step that is refused although there was room waits for the disk's next save",
-  async () => {
-    let asks = 0
-    const stored = new Stored({
-      loader: (own) => ({
-        ...own,
-        // Programs may take the room at once, so this proves nothing.
-        savedRoom: () => {
-          asks++
-          return Answer.DONE
-        },
-      }),
-    })
-    scene = stored.scene
-    const mapping = await scene.map(await stored.cold(LARGE), LARGE)
+test("a step that is refused although there was room waits for the disk's next save", async () => {
+  let asks = 0
+  const stored = new Stored({
+    loader: (own) => ({
+      ...own,
+      // Programs may take the room at once, so this proves nothing.
+      savedRoom: () => {
+        asks++
+        return Answer.DONE
+      },
+    }),
+  })
+  scene = stored.scene
+  const mapping = await scene.map(await stored.cold(LARGE), LARGE)
+  expect(stored.disk.commit()).toBe(0)
+  stored.writeAll(mapping, 91)
+  const { want } = stored
+  let saved = undefined
+  for (let turn = 0; !saved && turn < LARGE / STORE_PAGE; turn++) {
+    asks = 0
+    saved = stored.sweep.saveNow(want, true)
+    expect(asks).toBeLessThanOrEqual(ASKS_MOST)
     expect(stored.disk.commit()).toBe(0)
-    stored.writeAll(mapping, 91)
-    const { want } = stored
-    let saved = undefined
-    for (let turn = 0; !saved && turn < LARGE / STORE_PAGE; turn++) {
-      asks = 0
-      saved = stored.sweep.saveNow(want, true)
-      expect(asks).toBeLessThanOrEqual(ASKS_MOST)
-      expect(stored.disk.commit()).toBe(0)
-      stored.evict()
-    }
-    expect(saved).toEqual({ want, errno: 0 })
-    expect(stored.failures).toEqual([])
-    for (let at = 0; at < LARGE; at += PIECE) expect(stored.saved(at)).toBe(91)
-  },
-)
+    stored.evict()
+  }
+  expect(saved).toEqual({ want, errno: 0 })
+  expect(stored.failures).toEqual([])
+  for (let at = 0; at < LARGE; at += PIECE) expect(stored.saved(at)).toBe(91)
+})

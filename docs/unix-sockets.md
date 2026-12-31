@@ -73,9 +73,7 @@ with `close`. Each client can have one pending send and one pending receive.
 
 ### Files and pipes
 
-With the kernel's Rust core, a service and a program can pass open files to each other, as with
-`SCM_RIGHTS`. With the TypeScript core the calls below and a send with handles fail with `ENOTSUP`, and
-the service gets only the bytes of what a program sends.
+A service and a program can pass open files to each other, as with `SCM_RIGHTS`.
 
 A service knows a file by an ID, which means nothing to another listener:
 

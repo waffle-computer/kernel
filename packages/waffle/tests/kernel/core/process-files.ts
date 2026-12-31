@@ -10,7 +10,6 @@ import { MAX_PROCESS_FILES, PROCESS_FILES_OPEN } from "../../../kernel/tables/ro
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
@@ -24,7 +23,6 @@ const STATUS = 3 << 8
 
 function programOf(): readonly [h: Hand, program: EventProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   return [h, new EventProgram(h)]
 }
 const ends = (h: Hand, { slot }: Task, status = STATUS): void => h.world.processes.end(slot, status)

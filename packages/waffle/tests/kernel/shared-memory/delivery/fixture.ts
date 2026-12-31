@@ -7,7 +7,8 @@ import { PageBuffers } from "../../../../kernel/shared-memory/delivery/page.ts"
 import { WorkerBuffers } from "../../../../kernel/shared-memory/delivery/worker.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../../memory/platform.ts"
 import { type ReservationAllocator, SharedMemoryLedger } from "../../../../memory/reservations.ts"
-import { Kernel, RustCore } from "../../core.ts"
+import { RustCore } from "../../core.ts"
+import { TableOwner } from "../../../../kernel/core/host/table-owner.ts"
 import { Errno, PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
 import { Operation, PAGE, PAGES, READ } from "../../core/mapping-fixture.ts"
 import { diskCore } from "../../core/version.ts"
@@ -114,7 +115,7 @@ export class Scene {
 
   forWorker(number: number): RustCore {
     const { kernel, at } = this.world
-    const joined = new Kernel(kernel.memory, at, number)
+    const joined = new TableOwner(kernel.memory, at, number)
     if (number === PAGE_OWNER) joined.mutex.mayPark = false
     return diskCore(joined)
   }

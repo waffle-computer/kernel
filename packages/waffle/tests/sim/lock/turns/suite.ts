@@ -1,9 +1,8 @@
 /** Repeated writes compete with waiting Workers and page calls while Workers stop or lose their turn to run. */
 import { join } from "node:path"
-import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Dice, type Recipe, ThreadProperty } from "../../engine.ts"
 import { CHANGES, checks } from "../changes.ts"
 import { LockProperty } from "../properties.ts"
-import { faults } from "./faults.ts"
 import { Call, type PageCall, pageOf, type TurnsPlan } from "./plan.ts"
 import { Moment, TurnProperty } from "./properties.ts"
 
@@ -71,16 +70,15 @@ function smaller(plan: TurnsPlan): readonly TurnsPlan[] {
   return plans
 }
 
-export const lockTurns: ThreadSuite<TurnsPlan> = {
+export const lockTurns: Recipe<TurnsPlan> = {
   name: "lock-turns",
   program: join(import.meta.dir, "turns-program.ts"),
   always: Object.values<string>(LockProperty).concat(
     Object.values(TurnProperty),
     Object.values(ThreadProperty),
   ),
-  // The retired writer's last acquisition is checked by a scripted handoff on both cores.
+  // The retired writer's last acquisition is checked by a scripted handoff.
   sometimes: Object.values(Moment),
-  mutants: faults,
   changes: CHANGES,
   globals: checks,
   actors: MOST_WRITERS + MOST_WAITERS + 1,

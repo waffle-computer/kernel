@@ -1,4 +1,4 @@
-/** What the page can see directly while Rust owns the descriptors and changes the files. */
+/** What the page can see directly while the core owns the descriptors and changes the files. */
 import {
   COMPUTED,
   DentryField,

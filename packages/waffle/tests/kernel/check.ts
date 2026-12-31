@@ -5,17 +5,17 @@ import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
-import { type Around, type CoreModules, RustCore, Files, formatFiles } from "./core.ts"
+import { type Around, type CoreModules, RustCore, formatFiles } from "./core.ts"
 import type { BellOf } from "../../kernel/tables/process.ts"
 import { type KernelLayout, kernelLayout } from "../../kernel/tables/memory.ts"
-import { newStat, ROOT_INO } from "../../kernel/tables/files.ts"
+import { newStat } from "../../kernel/tables/files.ts"
 import { Durable } from "../../kernel/tables/store.ts"
 import { coreNamed, Core } from "./core/builds.ts"
 import { CheckedCore } from "./core/checked.ts"
 import { BIRTH, fixtureBinding } from "./apps/own-core.ts"
 import { type TestMemory, memoryFor } from "./page/api/memory.ts"
 import { pageTables } from "./page/page-store.ts"
-import type { Binding, WorkerCalls } from "../../kernel/worker/task/binding.ts"
+import type { Binding } from "../../kernel/worker/task/binding.ts"
 import { CASES } from "./cases/shell-cases.ts"
 import type { Admit } from "../../kernel/worker/admission/admitted.ts"
 import { admit } from "../../kernel/worker/admission/admit.ts"
@@ -30,7 +30,7 @@ import { type HostOptions, Spread } from "../../kernel/worker/options.ts"
 import { ADDED_GUESTS, GUESTS, PROGRAMS, RELEASE, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./cases/proc-cases.ts"
 import { STARTER_CASES } from "./cases/starter-cases.ts"
-import { ProgramHost } from "../../kernel/worker/suspend-host.ts"
+import { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { installImage, loadImage, SystemImage } from "../../kernel/late/system-image.ts"
 import type { ProgramRow } from "../../kernel/late/start-names.ts"
 import { VFORK_CASES } from "./cases/vfork-cases.ts"
@@ -40,7 +40,7 @@ import { auditFiles } from "./audit/files.ts"
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
 type Options = Partial<
-  Omit<HostOptions, "core"> &
+  HostOptions &
     Pick<Admission, "away"> & {
       readonly bell: BellOf
       /** How many pages of 4 KiB the files may take. */
@@ -53,9 +53,8 @@ type Options = Partial<
       readonly disk: boolean
       /** Its number. The first Worker has 0. */
       readonly worker: number
-      /** A Worker that differs from the real one, or its files. */
-      readonly Host: typeof ProgramHost<WorkerCalls>
-      readonly Files: typeof Files
+      /** A Worker that differs from the real one. */
+      readonly Host: typeof SuspendHost
       /** A core that differs from the real one. */
       readonly coreOf: (modules: CoreModules, around: Around) => RustCore
       /** A file of copies for `fork` of a program that the build has packed. */
@@ -67,7 +66,7 @@ export async function boot(
   trace?: (line: string) => void,
   more: Options = {},
   added: readonly string[] = [],
-): Promise<ProgramHost<WorkerCalls>> {
+): Promise<SuspendHost> {
   const guests = Array.from(new Set(GUEST_NAMES.concat(ADDED_GUESTS, added)))
   const rows = (await releasedPrograms()).concat(
     guests.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })),
@@ -80,7 +79,7 @@ export async function boot(
   )
 }
 /** The same with the programs of the pinned release, and no others. */
-export const bootReleased = async (more?: Options): Promise<ProgramHost<WorkerCalls>> =>
+export const bootReleased = async (more?: Options): Promise<SuspendHost> =>
   bootWith(await releasedPrograms(RELEASE), (id) => `${RELEASE}/${id}.wasm`, undefined, more)
 export async function releasedPrograms(folder = PROGRAMS): Promise<ProgramRow[]> {
   if (!folder)
@@ -114,18 +113,12 @@ export function joinHost(
   worker: number,
   bell?: BellOf,
   coreOf = usualCore,
-  OwnFiles = Files,
 ): Binding {
   const owner = pageTables(at, tables, undefined, bell)
   owner.page.allow(worker, BIRTH)
   if (bell) owner.page.allow(bell.worker, BIRTH)
   const { memory, core } = tables
-  const binding = fixtureBinding(
-    { memory, at, number: worker, bell, birth: BIRTH },
-    core,
-    coreOf,
-    () => new OwnFiles(memory, at, worker + 1),
-  )
+  const binding = fixtureBinding({ memory, at, number: worker, bell, birth: BIRTH }, core, coreOf)
   pagesOf.set(binding.files, owner)
   return binding
 }
@@ -138,11 +131,9 @@ export function adapt(
   adapter = 1,
 ): void {
   const { files } = pageFor(worker)
-  const places = files.inRust ? files.inRust.placesOf(files) : files
+  const places = files.inRust.placesOf(files)
   const stat = newStat()
-  places.actFor(0, 0)
-  if (places.stat(ROOT_INO, path, true, stat) !== 0 || !adapted.add(stat, adapter))
-    throw new Error(path)
+  if (places.stat(path, true, stat) !== 0 || !adapted.add(stat, adapter)) throw new Error(path)
 }
 /** The same with these programs only. `fileOf` names the file of each, or is what would be in it. Its copies for `fork` are beside the file. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
@@ -150,7 +141,7 @@ export async function bootWith(
   fileOf: (id: string) => string | Uint8Array,
   trace?: (line: string) => void,
   more: Options = {},
-): Promise<ProgramHost<WorkerCalls>> {
+): Promise<SuspendHost> {
   const load = async (id: string): Promise<Uint8Array> => {
     const file = fileOf(id)
     return typeof file === "string" ? new Uint8Array(await readFile(file)) : file
@@ -180,13 +171,12 @@ export async function bootImage(
     lanes = [],
     disk = Boolean(process.env.LAB_DISK),
     worker = 0,
-    Host = ProgramHost<WorkerCalls>,
-    Files: OwnFiles = Files,
+    Host = SuspendHost,
     copiesOf = noCopies,
     coreOf = usualCore,
     ...more
   }: Options = {},
-): Promise<ProgramHost<WorkerCalls>> {
+): Promise<SuspendHost> {
   const openStore = disk ? openNear : openInMemory
   const at = kernelLayout({
     pages: chosen("LAB_PAGES") ?? pages,
@@ -195,7 +185,7 @@ export async function bootImage(
   })
   const tables = memoryFor(at)
   await openStore(tables.memory, at)
-  const binding = joinHost(at, tables, worker, bell, coreOf, OwnFiles)
+  const binding = joinHost(at, tables, worker, bell, coreOf)
   const { files } = binding
   await installImage(pageFor(files).files, image)
   for (const { name, paths } of image.entries)
@@ -223,7 +213,7 @@ export async function bootImage(
 export type Cases = readonly (readonly [script: string, out: string | undefined, status?: number])[]
 /** Run them one after the other in one kernel. Answers how many were wrong. */
 export async function runCases(
-  host: ProgramHost<WorkerCalls>,
+  host: SuspendHost,
   cases: Cases,
   lines: string[] = [],
   hangMs = HANG_MS,
@@ -238,7 +228,7 @@ export async function runCases(
     const got = await sh(host, script)
     clearTimeout(hang)
     const wrong = auditFiles(host.kernel, pageFor(host.files).files).concat(
-      auditKernel(host.kernel, { core: coreNamed(process.env.LAB_CORE) }),
+      auditKernel(host.kernel),
     )
     if (out === undefined) console.log(JSON.stringify(got))
     if (wrong.length === 0 && (out === undefined || (got.out === out && got.status === status)))
@@ -281,7 +271,7 @@ if (import.meta.main) {
 }
 
 /** Milliseconds per command in a shell loop, with the empty loop taken off. */
-async function time(host: ProgramHost<WorkerCalls>, command: string): Promise<void> {
+async function time(host: SuspendHost, command: string): Promise<void> {
   const count = 200
   const script = (body: string): string =>
     `i=0; while [ $i -lt ${count} ]; do ${body}; i=$((i+1)); done; echo $i`

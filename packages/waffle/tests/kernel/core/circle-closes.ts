@@ -32,13 +32,12 @@ import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
 import { Domain } from "../../../kernel/tables/sockets.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { PtyFlag } from "../../../kernel/tables/termios.ts"
-import type { Kernel, RustCore } from "../core.ts"
+import type { RustCore } from "../core.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { giveMemory } from "../given-memory.ts"
 import { countsOf } from "../audit/counts.ts"
 import { GONE, newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { Channel } from "./file-channel.ts"
 import { coreFile } from "./files.ts"
@@ -63,7 +62,7 @@ const LEADS_IN = 0
 /** The process that ends. */
 const child = { slot: 0 }
 
-const network = ({ words }: Kernel, field: number): number => words[NETWORK_BASE + field]!
+const network = ({ words }: World["kernel"], field: number): number => words[NETWORK_BASE + field]!
 const start = (f: Findings): Channel => new Channel(f, new Hand(false))
 const refs = (c: Channel, fd: number): number => c.h.row(fd, F.Refs)
 
@@ -152,7 +151,6 @@ function stops(f: Findings, name: string, stop: Stop, look: (world: World) => st
   }
 }
 function watch(c: Channel, fd: number): void {
-  eventsOf(c.h.world)
   const events = new EventProgram(c.h)
   const epoll = events.epoll()
   if (epoll === undefined || epoll < 0) throw new Error(`epoll: ${epoll}`)

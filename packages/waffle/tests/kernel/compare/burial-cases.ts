@@ -99,8 +99,7 @@ function letsGo(p: Program, fd: number): void {
 /** It was about to start a program, whose file has no name any more, and it was in the middle of a long write. */
 function hasForItself(p: Program): void {
   const theirs = workerOf(p, GONE)
-  // Free pages stand in another order when TypeScript puts more than one back, or a deleted file and then the pages that it held. So
-  // this file is empty, and there is one free page.
+  // This file is empty, and there is one free page.
   open(p, "/open/empty", CREATE)
   close(p, 0)
   opensProgram(theirs, "/open/empty")

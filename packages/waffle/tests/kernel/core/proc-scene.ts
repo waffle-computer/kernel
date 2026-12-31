@@ -1,6 +1,6 @@
 /** Many processes, threads and numbers for the tests of `/proc`, all by chance. */
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { comparisonKernel, completed } from "../host-reply.ts"
+import { completed, selectedCore } from "../host-reply.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
@@ -72,15 +72,13 @@ export function rename({ by, kernel }: World, task: Task, name: string, row = ta
 
 /** The Worker of a thread says that it sleeps until its wake word is another than `seen`. */
 export function fallsAsleep(kernel: Scheduler, slot: number, seen: number): void {
-  const { core } = kernel
-  if (core) completed(core.fallsAsleep(slot, seen), "let the thread sleep")
-  else comparisonKernel(kernel).fallsAsleep(slot, seen)
+  const core = selectedCore(kernel)
+  completed(core.fallsAsleep(slot, seen), "let the thread sleep")
   if (kernel.proc(slot, P.Asleep) !== asleepAt(seen)) throw new Error(`thread ${slot} is awake`)
 }
 export function wakesUp(kernel: Scheduler, slot: number): void {
-  const { core } = kernel
-  if (core) completed(core.wakesUp(slot), "let the thread go on")
-  else comparisonKernel(kernel).wakesUp(slot)
+  const core = selectedCore(kernel)
+  completed(core.wakesUp(slot), "let the thread go on")
   if (kernel.proc(slot, P.Asleep) !== 0) throw new Error(`thread ${slot} still sleeps`)
 }
 

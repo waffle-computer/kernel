@@ -1,4 +1,3 @@
-import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { clearSeat } from "../../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
@@ -9,7 +8,6 @@ import { loseDisk } from "../../core.ts"
 import { DISK_OWNER, Errno, M, signaled } from "../../../../kernel/tables/layout.ts"
 import { WaitResult } from "../../../../kernel/tables/process.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
-import { Core } from "../../core/builds.ts"
 import { CREATE, Volume } from "../../core/disk-volume.ts"
 import { FREE, Operation, PAGE, partAt, READ } from "../../core/mapping-fixture.ts"
 import { fillText, writeAt } from "../../core/programs.ts"
@@ -19,8 +17,7 @@ import { chooseForFile } from "../../scene.ts"
 import { makeWorld } from "../../world.ts"
 import { type Program, SIZE, System, turn, until } from "./system.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const PATH = "/open/mapped"
 const MODE = 0o666
 const BASE = 2 * PAGE
@@ -69,7 +66,7 @@ async function turns(): Promise<void> {
   for (let i = 0; i < TURNS; i++) await turn()
 }
 
-inRust("a sizing answer loads nothing, and the mapping has the bytes of the file", async () => {
+test("a sizing answer loads nothing, and the mapping has the bytes of the file", async () => {
   const a = begin()
   const fd = a.open(PATH)
   expect(await a.request({ fd, offset: PAGE })).toBe(0)
@@ -88,7 +85,7 @@ inRust("a sizing answer loads nothing, and the mapping has the bytes of the file
   await system.isEmpty()
 })
 
-inRust("programs on two Workers fill the same new part at once", async () => {
+test("programs on two Workers fill the same new part at once", async () => {
   const a = begin()
   const b = system.program(system.other)
   const asked = [a, b].map((program) => program.request({ ...wide, fd: program.open(PATH) }))
@@ -106,7 +103,7 @@ inRust("programs on two Workers fill the same new part at once", async () => {
   await system.isEmpty()
 })
 
-inRust("a sibling's duplicate looks again while the first is on its way, then counts", async () => {
+test("a sibling's duplicate looks again while the first is on its way, then counts", async () => {
   const a = begin()
   const b = system.thread(a)
   const fd = a.open(PATH)
@@ -135,7 +132,7 @@ inRust("a sibling's duplicate looks again while the first is on its way, then co
   await system.isEmpty()
 })
 
-inRust("a reservation that fails for the second part upgrades neither", async () => {
+test("a reservation that fails for the second part upgrades neither", async () => {
   const world = makeWorld(true)
   system = new System(world)
   world.root.mount("/open", 36, 0o777)
@@ -161,7 +158,7 @@ inRust("a reservation that fails for the second part upgrades neither", async ()
   expect(a.copyOf(WIDE_BASE, WIDE)).toEqual(new Uint8Array(WIDE))
 })
 
-inRust("a part that gets no buffer is given back, and the other one stays as it was", async () => {
+test("a part that gets no buffer is given back, and the other one stays as it was", async () => {
   const a = begin(undefined, SIZE)
   const fd = a.open(PATH)
   expect(await a.request({ ...fresh, fd })).toBe(0)
@@ -176,7 +173,7 @@ inRust("a part that gets no buffer is given back, and the other one stays as it 
   await system.isEmpty()
 })
 
-inRust("a remap fills the larger copy before the smaller one goes", async () => {
+test("a remap fills the larger copy before the smaller one goes", async () => {
   const a = begin()
   const fd = a.open(PATH)
   expect(await a.request({ ...fresh, fd })).toBe(0)
@@ -195,7 +192,7 @@ inRust("a remap fills the larger copy before the smaller one goes", async () => 
   await system.isEmpty()
 })
 
-inRust("protection fills a copy to write to, and leaves one to read alone", async () => {
+test("protection fills a copy to write to, and leaves one to read alone", async () => {
   const a = begin()
   const fd = a.open(PATH)
   expect(await a.request({ ...readOnly, fd })).toBe(0)
@@ -213,7 +210,7 @@ inRust("protection fills a copy to write to, and leaves one to read alone", asyn
   await system.isEmpty()
 })
 
-inRust("a file that may only be read has no copy to write to", async () => {
+test("a file that may only be read has no copy to write to", async () => {
   const a = begin()
   const fd = a.open(PATH, Access.READ)
   expect(await a.request({ ...fresh, fd })).toBe(Errno.ACCES)
@@ -226,7 +223,7 @@ inRust("a file that may only be read has no copy to write to", async () => {
   await system.isEmpty()
 })
 
-inRust("an unmap waits for a sibling that has won Busy after the last exchange", async () => {
+test("an unmap waits for a sibling that has won Busy after the last exchange", async () => {
   const a = begin()
   const b = system.thread(a)
   expect(await a.request({ ...fresh, fd: a.open(PATH) })).toBe(0)
@@ -262,7 +259,7 @@ inRust("an unmap waits for a sibling that has won Busy after the last exchange",
 /** Each is a moment at which nobody has noted the wait yet. With the clock at rest, only the release
  * itself can end it. */
 for (const gap of ["words", "proc", "parked", "sleep"] as const) {
-  inRust(`a release is not lost between the look at Busy and the sleep (${gap})`, async () => {
+  test(`a release is not lost between the look at Busy and the sleep (${gap})`, async () => {
     const a = begin()
     const b = system.program(system.other)
     expect(await b.request({ ...fresh, fd: b.open(PATH) })).toBe(0)
@@ -287,7 +284,7 @@ for (const gap of ["words", "proc", "parked", "sleep"] as const) {
   })
 }
 
-inRust("a program that ends in its wait leaves nothing for the next one on its seat", async () => {
+test("a program that ends in its wait leaves nothing for the next one on its seat", async () => {
   const a = begin()
   const { kernel } = a.world
   const old = a.seat.proc
@@ -319,24 +316,21 @@ inRust("a program that ends in its wait leaves nothing for the next one on its s
   await system.isEmpty()
 })
 
-inRust(
-  "a memory that is torn during a wait gets its error, and the change is taken back",
-  async () => {
-    const a = begin()
-    system.held = []
-    const asked = a.request({ ...fresh, fd: a.open(PATH) })
-    await until(() => a.sleeps > 0)
-    Atomics.store(a.world.words, a.memoryWord(M.Torn), 1)
-    system.letGo()
-    expect(await asked).toBe(Errno.INTR)
-    expect(a.maps).toEqual([])
-    expect(a.sweeps).toBe(1)
-    await system.isEmpty()
-  },
-)
+test("a memory that is torn during a wait gets its error, and the change is taken back", async () => {
+  const a = begin()
+  system.held = []
+  const asked = a.request({ ...fresh, fd: a.open(PATH) })
+  await until(() => a.sleeps > 0)
+  Atomics.store(a.world.words, a.memoryWord(M.Torn), 1)
+  system.letGo()
+  expect(await asked).toBe(Errno.INTR)
+  expect(a.maps).toEqual([])
+  expect(a.sweeps).toBe(1)
+  await system.isEmpty()
+})
 
 for (const letsGo of [true, false]) {
-  inRust(`a fill that breaks off ends the thread and keeps nothing (${letsGo})`, async () => {
+  test(`a fill that breaks off ends the thread and keeps nothing (${letsGo})`, async () => {
     const a = begin()
     const { proc } = a.seat
     const cause = new Error("The fill has broken off")
@@ -357,7 +351,7 @@ for (const letsGo of [true, false]) {
   })
 }
 
-inRust("others get their turn between parts, and nothing is held meanwhile", async () => {
+test("others get their turn between parts, and nothing is held meanwhile", async () => {
   begin()
   const b = system.program(system.other)
   const fd = b.open(PATH)
@@ -391,7 +385,7 @@ function cold(): { readonly volume: Volume; readonly a: Program } {
   return { volume, a: system.program() }
 }
 
-inRust("a page that is on the disk comes while the program sleeps", async () => {
+test("a page that is on the disk comes while the program sleeps", async () => {
   const { volume, a } = cold()
   const asked = a.request({ ...fresh, fd: a.open(PATH) })
   let isOver = false
@@ -409,7 +403,7 @@ inRust("a page that is on the disk comes while the program sleeps", async () => 
   expect(a.copyOf(TWIN)).toEqual(expected)
 })
 
-inRust("a page that never comes takes the mapping back", async () => {
+test("a page that never comes takes the mapping back", async () => {
   const { a } = cold()
   const fd = a.open(PATH)
   a.world.store[Head.DISK_GONE] = 1
@@ -418,7 +412,7 @@ inRust("a page that never comes takes the mapping back", async () => {
   expect(a.sweeps).toBe(1)
 })
 
-inRust("a disk that goes while a program waits for it takes the mapping back", async () => {
+test("a disk that goes while a program waits for it takes the mapping back", async () => {
   const { a } = cold()
   const { files, kernel } = a.world
   const asked = a.request({ ...fresh, fd: a.open(PATH) })
@@ -430,7 +424,7 @@ inRust("a disk that goes while a program waits for it takes the mapping back", a
   expect(a.sweeps).toBe(1)
 })
 
-inRust("msync publishes first and saves each part until one fails", async () => {
+test("msync publishes first and saves each part until one fails", async () => {
   const a = begin()
   const fd = a.open(PATH)
   expect(await a.request({ ...fresh, fd })).toBe(0)
@@ -460,7 +454,7 @@ inRust("msync publishes first and saves each part until one fails", async () => 
   await system.isEmpty()
 })
 
-inRust("an unmap that is made does not fail for want of a stack", async () => {
+test("an unmap that is made does not fail for want of a stack", async () => {
   const a = begin()
   expect(await a.request({ ...fresh, fd: a.open(PATH) })).toBe(0)
   a.hooks.stack = () => {
@@ -476,7 +470,7 @@ const WAITS = [
   { name: "__waffle_wait64", expected: 7n, bytes: 8 },
 ] as const
 for (const { name, expected, bytes } of WAITS) {
-  inRust(`${name} reads the file's word after it counts as waiting`, async () => {
+  test(`${name} reads the file's word after it counts as waiting`, async () => {
     const a = begin()
     const b = system.program(system.other)
     system.world.root.put(PATH, Uint8Array.of(7, 0, 0, 0, 0, 0, 0, 0), MODE)

@@ -1,10 +1,9 @@
 //! The memory of the program. Every look into it is in this file or in `registers`: other threads may write it at any moment, so
 //! what is read once is used once, and only a [`Span`] leads there.
-use crate::Here;
 use crate::registers::{put_whole, take_into};
 use crate::turns::caller;
 use abi::layout::{Errno, area, shown, wire};
-use abi::{LED, ON_STAGE, REGISTERS};
+use abi::{Failure, LED, ON_STAGE, REGISTERS};
 use core::arch::asm;
 use memory::{holds, start};
 
@@ -94,8 +93,8 @@ pub struct Span {
 }
 /// What a call answers that names bytes outside the memory.
 #[inline(always)]
-pub fn bad_address<T>() -> Here<T> {
-    Some(Err(Errno::EFAULT.into()))
+pub fn bad_address<T>() -> Result<T, Failure> {
+    Err(Errno::EFAULT.into())
 }
 impl Span {
     pub const NONE: Span = Span { at: 0, bytes: 0 };

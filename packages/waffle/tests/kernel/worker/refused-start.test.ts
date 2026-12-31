@@ -12,7 +12,6 @@ import { MAX_MEMORIES, MemoryState, NONE } from "../../../kernel/tables/layout.t
 import { giveMemory } from "../given-memory.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
-import { OTHER } from "../world.ts"
 import { limitMemories } from "./fork-scene.ts"
 import { printsOnce, spawnsLater } from "./threaded.ts"
 
@@ -49,7 +48,7 @@ function countInstances(): () => number {
 /** Other programs have all the shared memories that there may be, but one. */
 function fillTable(kernel: Kernel): void {
   for (let number = 1; number < MAX_MEMORIES; number++)
-    expect(giveMemory(kernel, createHost(kernel, OTHER), USUAL)).not.toBe(NONE)
+    expect(giveMemory(kernel, createHost(kernel), USUAL)).not.toBe(NONE)
 }
 const rowsOf = (kernel: Kernel) =>
   Array.from({ length: MAX_MEMORIES }, (_, number) => kernel.memoryAt(number))

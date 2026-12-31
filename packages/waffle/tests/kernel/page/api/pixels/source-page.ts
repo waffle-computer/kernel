@@ -57,13 +57,12 @@ function tablesOf(hasDisk: boolean) {
   const watch: Watch = {}
   const page = pageTables(at, made, undefined, undefined, () => watch.onStep?.())
   const { core } = page
-  if (!core) throw new Error("only the core in Rust has files that pixels are read from")
   return { ...page, core, disk, watch, lock: new LockKeeper(page.page, KEEPER) }
 }
 type Tables = ReturnType<typeof tablesOf>
 
 function machineOf(
-  { page: kernel, core, files, tables, disk }: Tables,
+  { page: kernel, core, files, disk }: Tables,
   image: SystemImage,
   supplies: Supplies,
 ) {
@@ -73,7 +72,6 @@ function machineOf(
     files,
     core,
     image,
-    watches: () => tables,
     bring: (...file) => pending.bringContents(...file),
     serveGraphics: () => {},
     dropGraphics: () => {},

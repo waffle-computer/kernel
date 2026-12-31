@@ -19,8 +19,7 @@ pub const OF_OPEN_FILES: i32 = told::READ
     | told::CLOSED_READER
     | told::OPENED;
 
-/// Whether anybody is told that it is opened and closed. Not of a mere name. The handles that TypeScript makes for a call on a path
-/// tell nothing either, but they never have a descriptor, so none of them comes here.
+/// Whether anybody is told that it is opened and closed. Not of a mere name.
 #[inline(always)]
 fn is_noted(handle: &Handle) -> bool {
     handle.flags().get() & open_flag::PATH == 0

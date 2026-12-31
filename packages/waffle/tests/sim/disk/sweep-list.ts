@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util"
 import { type RunReport, type Subject, Verdict } from "../engine.ts"
-import { AS_PROGRAM, Outcome, outcomeOf, parseSeconds, TimeLimit } from "../outcome.ts"
+import { AS_PROGRAM, Outcome, outcomeOf, parseSeconds, parseShare, TimeLimit } from "../outcome.ts"
 import { caseNames, cases, type CaseName } from "./cases.ts"
 import { type DiskWith, nameOfCode } from "./defects.ts"
 import { goneTurns, isKnown, knownAt, knownIn } from "./known-points.ts"
@@ -11,7 +11,7 @@ import { runInput, showTrace, turnsOf, type TurnNote } from "./trace.ts"
 /**
  * Take each directed case, and let one more thing happen at every single step of it: a crash, a failure, a change of
  * tabs or a call. It ends at the first of these that is wrong, or with `--all` at the end.
- * `disk/sweep.ts` and `rust/sweep.ts` are the programs, one for each core:
+ * `rust/sweep.ts` is the program:
  * `bun sweep.ts [--with DEFECT,…] [--part I/N] [--seconds S] [--event NAME,…] [--all] [--packed] [--forgetful] [CASE…]`,
  * or `bun sweep.ts [--with DEFECT,…] --show CASE/TURN/EVENT/STEP` for one of them line by line. `--show CASE/TURN` is the turn without
  * an event, whose steps the sweep counts.
@@ -199,7 +199,7 @@ class Sweep {
   }
   async all(): Promise<Outcome> {
     const { options, limit, say } = this
-    const [part = 0, parts = 1] = options.part.split("/").map(Number)
+    const [part, parts] = parseShare(options.part)
     const all = options.names.flatMap((name) =>
       sweptTurns(inputOf(name, options)).map((turn) => [name, turn] as const),
     )

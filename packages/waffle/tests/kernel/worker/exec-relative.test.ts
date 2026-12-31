@@ -4,7 +4,7 @@ import { BLOCK, GONE } from "../../../kernel/abi/calls.ts"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
-import { ProgramHost } from "../../../kernel/worker/suspend-host.ts"
+import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { ending } from "../apps/one-file/programs.ts"
 import { AT_CWD } from "../callers.ts"
@@ -32,7 +32,7 @@ test(
     root.put(path, ending(7), 0o755)
     const row = world.rowOf(path)
     const nothing = { entries: [], bytes: new SharedArrayBuffer(0) }
-    const host = new ProgramHost(world.binding, new SystemImage(nothing), {
+    const host = new SuspendHost(world.binding, new SystemImage(nothing), {
       compile: (id, source, checked, signal) => compile(id, source, ADMISSION, checked, signal),
       companion: () => Promise.reject(new Error("nobody forks")),
     })

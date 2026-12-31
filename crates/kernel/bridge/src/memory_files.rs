@@ -42,7 +42,7 @@ mod kernel {
 #[inline(always)]
 fn tell(out: u32, call: impl FnMut() -> abi::Answer) -> Result<(), Failure> {
     let out = Span::of(out, size_of::<u32>() as u32).ok_or(Errno::EFAULT)?;
-    let value = once_free(call).ok_or(Errno::ENOSYS)??;
+    let value = once_free(call)?;
     out.put_word::<0>(value);
     Ok(())
 }
@@ -73,8 +73,7 @@ pub extern "C" fn fd_get_seals(fd: i32, out: u32) -> Done {
 #[unsafe(export_name = "runtime_fs.fd_add_seals")]
 pub extern "C" fn fd_add_seals(fd: i32, bits: u32) -> Done {
     turns(0);
-    let result =
-        once_free(|| kernel::add_seals(caller(), fd, bits)).unwrap_or(Err(Errno::ENOSYS.into()));
+    let result = once_free(|| kernel::add_seals(caller(), fd, bits));
     finish(Call::AddSeals, 0, errno_of(result))
 }
 

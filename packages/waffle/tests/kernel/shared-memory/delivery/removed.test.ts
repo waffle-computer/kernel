@@ -2,13 +2,11 @@
 import { afterAll, expect, test } from "bun:test"
 import { BufferAction, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { Errno, LANES } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { OTHER } from "../../workers.ts"
 import { Scene, SIZE } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 
 /** What `recover` does for a Worker once it is gone. */
 function recover(scene: Scene, part: number, owner: number): void {
@@ -29,24 +27,21 @@ async function retiredByRemoved() {
   return { scene, gone, stays, part }
 }
 
-inRust(
-  "a part goes also when the Worker that retired it was removed before its message",
-  async () => {
-    const { scene, gone, stays, part } = await retiredByRemoved()
-    gone.local.leaving(part)
-    while (stays.local.get(part)) await Bun.sleep(1)
-    expect(stays.messages.at(-1)).toEqual({ forgetPart: part })
-    // The removed Worker may still use the buffer, so nothing is given back before it is gone.
-    expect(gone.messages.some((mail) => "forgetPart" in mail)).toBe(false)
-    expect(scene.state(part)).toBe(PartState.Leaving)
-    expect(scene.ledger.snapshot().reservedBytes).toBe(SIZE)
-    recover(scene, part, OTHER)
-    await scene.freed(part)
-    expect(scene.errors).toEqual([])
-  },
-)
+test("a part goes also when the Worker that retired it was removed before its message", async () => {
+  const { scene, gone, stays, part } = await retiredByRemoved()
+  gone.local.leaving(part)
+  while (stays.local.get(part)) await Bun.sleep(1)
+  expect(stays.messages.at(-1)).toEqual({ forgetPart: part })
+  // The removed Worker may still use the buffer, so nothing is given back before it is gone.
+  expect(gone.messages.some((mail) => "forgetPart" in mail)).toBe(false)
+  expect(scene.state(part)).toBe(PartState.Leaving)
+  expect(scene.ledger.snapshot().reservedBytes).toBe(SIZE)
+  recover(scene, part, OTHER)
+  await scene.freed(part)
+  expect(scene.errors).toEqual([])
+})
 
-inRust("a late or repeated message changes nothing for the next part in that row", async () => {
+test("a late or repeated message changes nothing for the next part in that row", async () => {
   const { scene, gone, stays, part } = await retiredByRemoved()
   gone.local.leaving(part)
   recover(scene, part, OTHER)
@@ -69,7 +64,7 @@ inRust("a late or repeated message changes nothing for the next part in that row
   await scene.freed(part)
 })
 
-inRust("a message for a row that was freed and is empty is no error", async () => {
+test("a message for a row that was freed and is empty is no error", async () => {
   const { scene, gone, part } = await retiredByRemoved()
   gone.local.leaving(part)
   recover(scene, part, OTHER)
@@ -80,7 +75,7 @@ inRust("a message for a row that was freed and is empty is no error", async () =
   expect(scene.errors).toEqual([])
 })
 
-inRust("a removed Worker gets no buffer, and its replacement has to give up its own", async () => {
+test("a removed Worker gets no buffer, and its replacement has to give up its own", async () => {
   const scene = new Scene()
   const gone = scene.join(OTHER)
   const mapping = scene.begin()

@@ -1,6 +1,6 @@
 /** Files of a page without a volume, with the Worker that keeps them played in the same thread. */
 import { afterAll, expect, test } from "bun:test"
-import { askLoad, runDisk } from "../../../store/disk/disk-loop.ts"
+import { runDisk } from "../../../store/disk/disk-loop.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
 import {
@@ -66,11 +66,22 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   let disk: ReturnType<typeof openInMemory> | undefined
   const { make } = diskSide(memory, at)
-  const keeper = () => (disk ??= openInMemory(memory, at, KEEPER, file, limit, make))
+  const keeper = () => (disk ??= openInMemory(memory, at, file, limit, make))
   let asked = 0
   const answer = (): void => {
     asked++
     keeper().serveLoads()
+  }
+  /** Asks for the first `count` pages of a file, as a thread of a Worker does, and says what the disk answers. */
+  const bring = (ino: number, count: number): number => {
+    const row = Head.LOADS + ASKER * LoadField.WORDS
+    w[row + LoadField.INODE] = ino
+    w[row + LoadField.FIRST] = 0
+    w[row + LoadField.COUNT] = count
+    Atomics.store(w, row + LoadField.STATE, LoadState.ASKED)
+    answer()
+    expect(Atomics.load(w, row + LoadField.STATE)).toBe(LoadState.DONE)
+    return w[row + LoadField.ERRNO]!
   }
   let syncs = 0
   const commit = (): number => {
@@ -132,7 +143,7 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
     keeper,
     store,
     file,
-    answer,
+    bring,
     counts,
     fill,
     wrongPages,
@@ -251,14 +262,14 @@ test("files that come and go at random never take much more memory than they may
 })
 
 test("one question brings more pages back than a disk would be asked for at once", () => {
-  const { w, store, keeper, fill, answer, counts } = world()
+  const { store, keeper, fill, bring, counts } = world()
   const pages = SIZES.pages / 2
   fill("/a", pages)
   fill("/b", SIZES.pages * 2)
   const stat = newStat()
   expect(store.stat("/a", true, stat)).toBe(0)
   const before = { ...counts(), loaded: keeper().loaded }
-  expect(askLoad(w, ASKER, stat.row, 0, pages, answer)).toBe(0)
+  expect(bring(stat.row, pages)).toBe(0)
   expect(counts().asked - before.asked).toBe(1)
   expect(keeper().loaded - before.loaded).toBe(pages)
 })
@@ -368,26 +379,30 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
   keeper().commit()
   const { pages } = fill("/a", SMALL_LIMIT - 10)
   const other = store.open("/b", MAKE, 0o644)
-  const waits = new Error("it waits for the Worker")
+  const [SAVE, OTHER] = ["it waits for a save", "it asks the Worker for room, names or pages"]
   const { onLoad, onSync } = store
   const seen: unknown[] = []
   meanwhile = () => {
     const { free, available } = room("/")
     seen.push(free <= SMALL_LIMIT - pages, available <= SMALL_LIMIT - pages)
-    const wait = (): never => {
-      throw waits
+    store.onSync = () => {
+      throw new Error(SAVE)
     }
-    // The core in Rust waits for a save here, and the one in TypeScript for room.
-    store.onLoad = store.onSync = wait
-    expect(() => {
+    store.onLoad = () => {
+      throw new Error(OTHER)
+    }
+    // An error here would be lost in the save that is under way.
+    try {
       for (let at = 0; at < SMALL_LIMIT; at++) store.write(other, new Uint8Array(PAGE), at * PAGE)
-    }).toThrow(waits)
+    } catch (error) {
+      seen.push((error as Error).message)
+    }
     store.onLoad = onLoad
     store.onSync = onSync
     seen.push(room("/").free)
   }
   keeper().commit()
-  expect(seen).toEqual([true, true, 0])
+  expect(seen).toEqual([true, true, SAVE, 0])
   // Nothing was counted twice for good.
   store.close(other)
   keeper().commit()
@@ -459,7 +474,7 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
   let isNeeded = false
   const starting = needed(w, at).then(() => (isNeeded = true))
   const files = filesOf(all)
-  const places = files.inRust ? files.inRust.placesOf(files) : files
+  const places = files.inRust!.placesOf(files)
   expect(await places.patient(() => places.makeDirs("/made"))).toBe(0)
   const made = newStat()
   expect(all.store.stat("/made", false, made)).toBe(0)

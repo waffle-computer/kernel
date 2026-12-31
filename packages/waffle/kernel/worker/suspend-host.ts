@@ -14,7 +14,7 @@ import {
   type Placement,
 } from "../abi/placement.ts"
 import { alarmOf } from "../tables/alarms.ts"
-import type { Binding, WorkerCalls } from "./task/binding.ts"
+import type { Binding } from "./task/binding.ts"
 import { G, HOME, Job, NONE, P, Signal, signaled } from "../tables/layout.ts"
 import { Unfinished } from "./task/unfinished.ts"
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
@@ -57,7 +57,7 @@ const COPY_TRIES = 5
 /** Its first pause between two tries. Each one after that is twice as long. */
 const COPY_RETRY_MS = 250
 
-export class ProgramHost<C extends WorkerCalls> extends Host<C> {
+export class SuspendHost extends Host {
   protected readonly placement: Placement<Task>
   protected readonly entrance: Entrance
   private readonly sliceMs: number
@@ -109,7 +109,7 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
   private checkpoints = 0
   protected breath: ArrayBuffer | undefined
 
-  constructor(binding: Binding<C>, image: SystemImage, options: HostOptions) {
+  constructor(binding: Binding, image: SystemImage, options: HostOptions) {
     super(binding, image, options)
     const { kernel } = binding
     this.sliceMs = options.sliceMs ?? 4
@@ -862,10 +862,7 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
     const isOver = proc.over !== undefined || this.captured(image)
     if (!exit || isOver || proc.next || proc.moved || proc.slot !== proc.home)
       return this.left(image, undefined)
-    const held = this.core
-      ? this.core.holdsBack(proc.slot, ALL_SIGNALS)
-      : this.calls.wouldHoldBack(proc)
-    if (!held) return this.left(image, undefined)
+    if (!this.core.holdsBack(proc.slot, ALL_SIGNALS)) return this.left(image, undefined)
     Jspi.promising(exit)(0).catch((error: unknown) => this.go(this.left(image, error)))
     return undefined
   }
@@ -1056,6 +1053,3 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
     this.go(this.back(home, first))
   }
 }
-
-/** Fixtures can subclass the same host that runs programs in a Worker. */
-export class SuspendHost extends ProgramHost<WorkerCalls> {}

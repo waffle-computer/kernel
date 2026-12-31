@@ -3,7 +3,6 @@ import { BLOCK } from "../abi/calls.ts"
 import { Access, FdFlag, rightsOfAccess, SetTime, Whence } from "../abi/wire.ts"
 import { FileSystem, FOLLOW, STAT_BYTES, StatHas } from "../abi/file-calls.ts"
 import { Errno, USER } from "../tables/layout.ts"
-import type { DirSink } from "../core-ts/files/src/store.ts"
 import {
   Errno as StoreErrno,
   FileType,
@@ -35,6 +34,8 @@ export type FileFacts = Pick<
   Stat,
   "ino" | "volume" | "type" | "mode" | "uid" | "gid" | "nlink" | "size" | "times"
 >
+/** Receives directory entries. Returns false when it is full: that entry is offered again. */
+export type DirSink = (name: string, ino: number, type: number, cookie: number) => boolean
 /** Where `path_filestat_ext` puts them, in bytes. */
 const At = {
   VOLUME: 0,
@@ -103,8 +104,8 @@ export class FilesInRust {
   ) {}
 
   /**
-   * As `Files.stat`, with a path from the root or from a directory that somebody has open. `undefined` when TypeScript has to make
-   * the call, with nothing changed.
+   * What is at a path from the root or from a directory that somebody has open. `undefined` while the page has no core, with nothing
+   * changed.
    */
   stat(path: string, follow: boolean, into: FileFacts, from?: number): number | undefined {
     const { core, slot } = this
@@ -170,8 +171,8 @@ export class FilesInRust {
   }
 
   /**
-   * As `Files.open`, and the handle is one as there. It goes back with `close` here. `hasMade` says whether the file is new. The page
-   * can have as many files open as any process. `slot` is another process that has the file then.
+   * Opens a file and answers its handle, or a negative errno. It goes back with `close`. `hasMade` says whether the file is new. The
+   * page can have as many files open as any process. `slot` is another process that has the file then.
    */
   open(
     path: string,
@@ -238,9 +239,7 @@ export class FilesInRust {
         offset += count
       }
       const result = await step(
-        () =>
-          core.make(slot, (_, host, process) => host.finishMemfd(process, fd) ?? -Errno.NOSYS) ??
-          -Errno.NOSYS,
+        () => core.make(slot, (_, host, process) => host.finishMemfd(process, fd)) ?? -Errno.NOSYS,
       )
       if (result < 0) return result
       finished = true
@@ -254,11 +253,14 @@ export class FilesInRust {
     }
   }
 
-  /** `undefined` for a file that TypeScript has opened. */
+  /** `undefined` for a file that is not open through this. */
   descriptorOf(handle: number): Descriptor | undefined {
     return this.opened.get(handle)
   }
-  /** As `Files.hold`, for `close` here. */
+  /**
+   * Keeps a pending file in memory while its contents are on the way. A handle for `close`, or 0 when the row has something else by
+   * now or the file has its contents.
+   */
   hold(row: number, source: Int32Array): number | undefined {
     const kept = this.core.keep(this.slot, row, source)
     return kept === undefined || kept <= 0 ? kept : this.handleOf({ slot: this.slot, fd: kept - 1 })
@@ -287,7 +289,7 @@ export class FilesInRust {
   mustBeWhole(): void {
     this.core.kernel.broken.mustBeWhole()
   }
-  /** `undefined` for a file that TypeScript has opened. */
+  /** `undefined` for a file that is not open through this. */
   close(handle: number): number | undefined {
     const { core, opened } = this
     const own = opened.get(handle)
@@ -300,7 +302,7 @@ export class FilesInRust {
     return errno === 0 ? 0 : -Math.abs(errno)
   }
 
-  /** What an open file is. `undefined` for one that TypeScript has opened. */
+  /** What an open file is. `undefined` for one that is not open through this. */
   statOpen(handle: number): Stat | number | undefined {
     const { core } = this
     const own = this.opened.get(handle)
@@ -345,7 +347,7 @@ export class FilesInRust {
     return typeof name === "string" ? name : this.core.sure(name)
   }
 
-  /** As `Files.read`, for a handle of `open` here. It may bring less than there is, but not nothing. */
+  /** The bytes at a place. It may bring less than there is, but not nothing. */
   read(handle: number, into: Uint8Array, place: number): number | undefined {
     const own = this.opened.get(handle)
     return own && this.core.read(own.slot, own.fd, into, place)
@@ -363,8 +365,8 @@ export class FilesInRust {
     return errno === undefined || errno < 0 ? errno : count
   }
   /**
-   * As `Files.write`, for a handle of `open` here. What it answers for has become part of the file in one change. That is all, up
-   * to 4 MiB, unless few pages are left or a program has mapped a part of the file. With `seen` only while the file is still as it was then. Without a place it goes to where
+   * What it answers for has become part of the file in one change. That is all, up to 4 MiB, unless few pages are left or a program has
+   * mapped a part of the file. With `seen` only while the file is still as it was then. Without a place it goes to where
    * the open file is, and that moves with it.
    */
   write(
@@ -407,7 +409,7 @@ export class FilesInRust {
     )
     return errno === 0 ? count : errno
   }
-  /** As `Files.seek`, for a handle of `open` here. */
+  /** Moves the position, and answers where it is now. */
   seek(handle: number, offset: number, whence: number): number | undefined {
     const { core } = this
     const own = this.opened.get(handle)
@@ -420,13 +422,13 @@ export class FilesInRust {
     )
     return errno === 0 ? Number(core.view.getBigInt64(core.answer, true)) : errno
   }
-  /** As `Files.truncate`, for a handle of `open` here. With `seen` only while the file is still as it was then. */
+  /** With `seen` only while the file is still as it was then. */
   truncate(handle: number, bytes: number, seen?: Stat): number | undefined {
     const own = this.opened.get(handle)
     if (!own) return undefined
     return this.core.truncate(own.slot, own.fd, bytes, whileAs(seen))
   }
-  /** As `Files.readdir`, for a handle of `open` here. */
+  /** Tells `each` of the entries after `after`, which is a cookie or 0, until it is full. */
   readdir(handle: number, after: number, each: DirSink): number | undefined {
     const { core } = this
     const own = this.opened.get(handle)
@@ -463,7 +465,7 @@ export class FilesInRust {
     }
     return next
   }
-  /** As `Files.readlink`, with a path as `stat`. */
+  /** What a link says, with a path as `stat`. */
   readlink(path: string, from?: number): string | number | undefined {
     return this.textOfLink(path, { acts: ActsAs.Itself, from })
   }

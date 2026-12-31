@@ -1,10 +1,5 @@
-/**
- * FIFOs and locks for the small kernels of `../world.ts`, which have nothing of what `terminals/install.ts` adds. Loading this
- * file adds them to every kernel that is made afterwards.
- */
-import type { Kernel } from "../core.ts"
+/** FIFOs, locks and signal files in the small kernels of `../world.ts`: how a test makes them, and what has to be right in their tables. */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { modules } from "../../../kernel/modules.ts"
 import {
   LOCK_WAIT_BASE,
   LockWait,
@@ -17,29 +12,10 @@ import {
 } from "../../../kernel/tables/rows.ts"
 import { SocketState } from "../../../kernel/tables/sockets.ts"
 import { G, P, PROC_BASE, WORD_BYTES } from "../../../kernel/tables/layout.ts"
-import { addFifoCalls, fifoImports } from "../../../kernel/core-ts/terminals/fifo-calls.ts"
-import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
-import { Locks } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { lockImports } from "../../../kernel/core-ts/terminals/lock-calls.ts"
 import { auditFifos, auditLocks } from "../audit/features.ts"
 import { keptIn, Owner } from "./kept-length.ts"
 
 type World = Hand["world"]
-interface Added {
-  readonly fifos: Fifos
-  readonly locks: Locks
-}
-const known = new WeakMap<Kernel, Added>()
-const addedTo = (kernel: Kernel): Added => known.get(kernel)!
-modules.kernel.push((kernel) => {
-  const added = { fifos: new Fifos(kernel), locks: new Locks(kernel) }
-  known.set(kernel, added)
-})
-modules.calls.push((calls) => addFifoCalls(calls, addedTo(calls.kernel).fifos))
-modules.imports.push((seat, guest, calls) => {
-  const { fifos, locks } = addedTo(calls.kernel)
-  return { ...fifoImports(seat, guest, calls, fifos), ...lockImports(seat, guest, calls, locks) }
-})
 /** Check the extra tables and the resources held by calls in progress. */
 export function auditAdded(kernel: World["kernel"]): readonly string[] {
   return auditFifos(kernel).concat(
@@ -93,7 +69,7 @@ function auditSignalFiles(words: Int32Array): readonly string[] {
 
 /**
  * Takes the notes that nobody reads any more out of a copy of the tables. Once a wait for a lock is over, only the first word of its
- * note says so. And only Rust notes who waits with the lock of an open file.
+ * note says so.
  */
 export function dropOldNotes(words: Int32Array, processes: number): void {
   for (let slot = 0; slot < processes; slot++) {

@@ -1,4 +1,3 @@
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EBADF, EINVAL, EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
@@ -13,18 +12,16 @@ import { OpenFlag } from "../../../../kernel/tables/files.ts"
 import { LockTaken } from "../../../../kernel/tables/lock.ts"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { chooseForFile } from "../../scene.ts"
-import { Core } from "../builds.ts"
 import { CREATE, Volume } from "../disk-volume.ts"
 import { File, heldOff, PATH } from "../mapping-pages/file.ts"
 import { bytesOf, fillText, readAt, resize, writeAt } from "../programs.ts"
 import { coldFile, coldPages, evict, HOME, LATER, PAGE, PART, REST, SIZE, tick } from "./shared.ts"
 import { never, PageSide } from "./page-side.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const text = (value: string): number[] => Array.from(new TextEncoder().encode(value))
 
-inRust("the page reads all of a file across the part and its ordinary rest", () => {
+test("the page reads all of a file across the part and its ordinary rest", () => {
   const p = new PageSide()
   const into = new Uint8Array(SIZE + 10)
   expect(p.page.read(p.slot, p.fd, into, 0)).toBe(SIZE)
@@ -35,7 +32,7 @@ inRust("the page reads all of a file across the part and its ordinary rest", () 
   p.file.free()
 })
 
-inRust("a read of the page that has to wait is made again as a whole", async () => {
+test("a read of the page that has to wait is made again as a whole", async () => {
   const p = new PageSide()
   p.file.busy(Busy.Take)
   const into = new Uint8Array(4)
@@ -64,7 +61,7 @@ async function writeAll(p: PageSide, bytes: Uint8Array, place: number): Promise<
 
 for (const place of [0, AT_POSITION]) {
   const where = place === AT_POSITION ? "at the position" : "at a place"
-  inRust(`a long write ${where} goes on behind the part without a gap`, async () => {
+  test(`a long write ${where} goes on behind the part without a gap`, async () => {
     const p = new PageSide()
     const free = p.file.h.head(Head.PAGES_LEFT)
     const bytes = Uint8Array.from({ length: SIZE }, (_, i) => i % 251)
@@ -83,7 +80,7 @@ for (const place of [0, AT_POSITION]) {
   })
 }
 
-inRust("a long write that waits for the part gives its pages back and is made once", async () => {
+test("a long write that waits for the part gives its pages back and is made once", async () => {
   const p = new PageSide()
   const { h } = p.file
   const bytes = new Uint8Array(3 * PAGE).fill(7)
@@ -120,7 +117,7 @@ function withLateLock(p: PageSide): { take(isTaken: boolean): void } {
   }
   return { take: (now) => void (isTaken = now) }
 }
-inRust("a lock that is taken right after the write doesn't make it a second time", () => {
+test("a lock that is taken right after the write doesn't make it a second time", () => {
   const p = new PageSide()
   const bytes = new Uint8Array(3 * PAGE).fill(7)
   const lock = withLateLock(p)
@@ -133,24 +130,21 @@ inRust("a lock that is taken right after the write doesn't make it a second time
   p.file.free()
 })
 
-inRust(
-  "a write of the page whose publication fails isn't made again, and leaves the part free",
-  () => {
-    const p = new PageSide()
-    const error = new Error("no note")
-    p.beforeRaise = () => {
-      throw error
-    }
-    const before = p.file.home.slice()
-    const bytes = new Uint8Array(3 * PAGE).fill(7)
-    expect(() => p.page.writeLong(p.slot, p.fd, bytes, 0, AS_ITSELF)).toThrow(error)
-    expect(p.raised).toBe(0)
-    expect(p.file.home).toEqual(before)
-    p.file.free()
-  },
-)
+test("a write of the page whose publication fails isn't made again, and leaves the part free", () => {
+  const p = new PageSide()
+  const error = new Error("no note")
+  p.beforeRaise = () => {
+    throw error
+  }
+  const before = p.file.home.slice()
+  const bytes = new Uint8Array(3 * PAGE).fill(7)
+  expect(() => p.page.writeLong(p.slot, p.fd, bytes, 0, AS_ITSELF)).toThrow(error)
+  expect(p.raised).toBe(0)
+  expect(p.file.home).toEqual(before)
+  p.file.free()
+})
 
-inRust("the next long write is a new one, also when nobody came back for the last", () => {
+test("the next long write is a new one, also when nobody came back for the last", () => {
   const p = new PageSide()
   const lock = withLateLock(p)
   const write = (byte: number) => {
@@ -167,7 +161,7 @@ inRust("the next long write is a new one, also when nobody came back for the las
   p.file.free()
 })
 
-inRust("a long write that fails after it has got pages gives them back", async () => {
+test("a long write that fails after it has got pages gives them back", async () => {
   const { file, volume } = coldFile()
   const p = new PageSide(file)
   p.serveDisk(volume)
@@ -180,7 +174,7 @@ inRust("a long write that fails after it has got pages gives them back", async (
   file.free()
 })
 
-inRust("a turn that ends without its long write gives the pages back", () => {
+test("a turn that ends without its long write gives the pages back", () => {
   const p = new PageSide()
   const { h } = p.file
   const free = h.head(Head.PAGES_LEFT)
@@ -202,7 +196,7 @@ inRust("a turn that ends without its long write gives the pages back", () => {
 
 for (const isShared of [false, true]) {
   const whose = isShared ? "that others can move" : "of its own"
-  inRust(`a short write of the page over the end of a part, at a position ${whose}`, () => {
+  test(`a short write of the page over the end of a part, at a position ${whose}`, () => {
     const p = new PageSide()
     const { h } = p.file
     const files = new PageFilesInRust(p.page)
@@ -239,7 +233,7 @@ for (const isShared of [false, true]) {
   })
 }
 
-inRust("the page empties a long mapped file at once", () => {
+test("the page empties a long mapped file at once", () => {
   const h = new Hand(false)
   const fd = h.open(PATH, CREATE)
   // More places than one step looks at, with a page in each map of them.
@@ -269,30 +263,27 @@ inRust("the page empties a long mapped file at once", () => {
   file.free()
 })
 
-inRust(
-  "a visit shows home under Busy, ordinary pages, and never more than was asked for",
-  async () => {
-    const p = new PageSide()
-    p.file.home.set([1, 2, 3, 4], 100)
-    expect(await p.visit(100, 4)).toEqual({ size: SIZE, shown: [[1, 2, 3, 4]] })
-    const long = await p.visit(PART - 5, 256 * 1024)
-    expect(long.shown).toEqual([Array.from({ length: 5 }, () => HOME)])
-    expect((await p.visit(PART, 6)).shown).toEqual([text(REST).slice(0, 6)])
-    expect((await p.visit(PART + 10, 2 * PAGE)).shown[0]!.length).toBe(PAGE - 10)
-    expect((await p.visit(SIZE - 3, 100)).shown[0]!.length).toBe(3)
-    for (const [offset, length] of [
-      [SIZE, 1],
-      [SIZE + 5, 100],
-      [0, 0],
-      [PART, 0],
-    ] as const)
-      expect(await p.visit(offset, length)).toEqual({ size: SIZE, shown: [] })
-    expect(p.turns).toBe(0)
-    p.file.free()
-  },
-)
+test("a visit shows home under Busy, ordinary pages, and never more than was asked for", async () => {
+  const p = new PageSide()
+  p.file.home.set([1, 2, 3, 4], 100)
+  expect(await p.visit(100, 4)).toEqual({ size: SIZE, shown: [[1, 2, 3, 4]] })
+  const long = await p.visit(PART - 5, 256 * 1024)
+  expect(long.shown).toEqual([Array.from({ length: 5 }, () => HOME)])
+  expect((await p.visit(PART, 6)).shown).toEqual([text(REST).slice(0, 6)])
+  expect((await p.visit(PART + 10, 2 * PAGE)).shown[0]!.length).toBe(PAGE - 10)
+  expect((await p.visit(SIZE - 3, 100)).shown[0]!.length).toBe(3)
+  for (const [offset, length] of [
+    [SIZE, 1],
+    [SIZE + 5, 100],
+    [0, 0],
+    [PART, 0],
+  ] as const)
+    expect(await p.visit(offset, length)).toEqual({ size: SIZE, shown: [] })
+  expect(p.turns).toBe(0)
+  p.file.free()
+})
 
-inRust("a visit refuses what is no place, no length and no file to read", async () => {
+test("a visit refuses what is no place, no length and no file to read", async () => {
   const p = new PageSide()
   for (const [offset, length] of [
     [-1, 1],
@@ -311,23 +302,20 @@ inRust("a visit refuses what is no place, no length and no file to read", async 
   expect(await p.visits.visit({ slot, fd }, 0, 1, never, copy)).toBe(-EBADF)
 })
 
-inRust(
-  "a visit needs contents that are in the store, but tells the size without them",
-  async () => {
-    const p = new PageSide()
-    const { slot } = p
-    const fd = p.opened(LATER, Access.READ)
-    const { size } = p.file.h.look(LATER)
-    const shown: number[] = []
-    const visit = (length: number): Promise<number> =>
-      p.visits.visit({ slot, fd }, 0, length, never, (bytes) => void shown.push(bytes.length))
-    expect(await visit(0)).toBe(size)
-    expect(await visit(8)).toBe(-EIO)
-    expect(shown).toEqual([])
-  },
-)
+test("a visit needs contents that are in the store, but tells the size without them", async () => {
+  const p = new PageSide()
+  const { slot } = p
+  const fd = p.opened(LATER, Access.READ)
+  const { size } = p.file.h.look(LATER)
+  const shown: number[] = []
+  const visit = (length: number): Promise<number> =>
+    p.visits.visit({ slot, fd }, 0, length, never, (bytes) => void shown.push(bytes.length))
+  expect(await visit(0)).toBe(size)
+  expect(await visit(8)).toBe(-EIO)
+  expect(shown).toEqual([])
+})
 
-inRust("a copy that throws ends the visit with that error and leaves the part free", async () => {
+test("a copy that throws ends the visit with that error and leaves the part free", async () => {
   const p = new PageSide()
   const error = new Error("no texture")
   let copies = 0
@@ -343,7 +331,7 @@ inRust("a copy that throws ends the visit with that error and leaves the part fr
   expect(copies).toBe(2)
 })
 
-inRust("two visits wait for Busy at once, and other calls of the page go on", async () => {
+test("two visits wait for Busy at once, and other calls of the page go on", async () => {
   const p = new PageSide()
   p.file.busy(Busy.Take)
   const both = Promise.all([p.visit(0, 1), p.visit(PART - 1, 1)])
@@ -359,29 +347,26 @@ inRust("two visits wait for Busy at once, and other calls of the page go on", as
   p.file.free()
 })
 
-inRust(
-  "a visit that waits goes on after a while in which somebody has the kernel lock",
-  async () => {
-    const p = new PageSide()
-    const { mutex } = p.file.h.other.kernel
-    p.isHere = false
-    let looks = 0
-    p.beforeGet = () => {
-      looks++
-      // The visit knows that it has to wait, and looks for how long.
-      if (looks === 1) expect(mutex.tryTake()).toBe(true)
-    }
-    const visit = p.visit(0, 1)
-    for (let i = 0; i < 5; i++) await tick()
-    p.isHere = true
-    mutex.drop()
-    expect((await visit).shown).toEqual([[HOME]])
-    expect(p.turns).toBe(0)
-    p.file.free()
-  },
-)
+test("a visit that waits goes on after a while in which somebody has the kernel lock", async () => {
+  const p = new PageSide()
+  const { mutex } = p.file.h.other.kernel
+  p.isHere = false
+  let looks = 0
+  p.beforeGet = () => {
+    looks++
+    // The visit knows that it has to wait, and looks for how long.
+    if (looks === 1) expect(mutex.tryTake()).toBe(true)
+  }
+  const visit = p.visit(0, 1)
+  for (let i = 0; i < 5; i++) await tick()
+  p.isHere = true
+  mutex.drop()
+  expect((await visit).shown).toEqual([[HOME]])
+  expect(p.turns).toBe(0)
+  p.file.free()
+})
 
-inRust("a visit ends with the reason of its signal, whatever it waits for", async () => {
+test("a visit ends with the reason of its signal, whatever it waits for", async () => {
   const reason = new Error("not needed")
   const waits: readonly ((p: PageSide) => void)[] = [
     (p) => p.file.busy(Busy.Take),
@@ -409,7 +394,7 @@ inRust("a visit ends with the reason of its signal, whatever it waits for", asyn
   expect((await p.visit(5 * PAGE, 4)).shown).toEqual([text("cold")])
 })
 
-inRust("a visit fills the part and brings ordinary pages from the disk, in turns", async () => {
+test("a visit fills the part and brings ordinary pages from the disk, in turns", async () => {
   const { file, volume } = coldFile()
   const p = new PageSide(file)
   p.serveDisk(volume)
@@ -426,7 +411,7 @@ inRust("a visit fills the part and brings ordinary pages from the disk, in turns
   file.free()
 })
 
-inRust("one visit can bring more pages from the disk than one call may ask for", async () => {
+test("one visit can bring more pages from the disk than one call may ask for", async () => {
   const bytes = 10 * PART
   expect(bytes / (2 * PAGE)).toBeGreaterThan(ROOM_TRIES)
   const { file, volume } = coldPages(bytes)
@@ -438,31 +423,28 @@ inRust("one visit can bring more pages from the disk than one call may ask for",
   file.free()
 })
 
-inRust(
-  "visits of a long cold file ask the disk once for each run of pages that lie together there",
-  async () => {
-    const volume = new Volume()
-    const { h } = volume
-    const fd = h.open(PATH, CREATE)
-    const last = 5 * PART - PAGE
-    for (let at = 0; at <= last; at += PAGE) expect(writeAt(h, fd, at, fillText(h, "cold"))).toBe(0)
-    expect(volume.disk.commit()).toBe(0)
-    evict(volume)
-    const p = new PageSide(new File(h, fd))
-    p.serveDisk(volume)
-    const size = last + "cold".length
-    for (let at = PART; at < size; at += PAGE) {
-      const seen = await p.visit(at, size - at)
-      expect(seen.size).toBe(size)
-      expect(seen.shown[0]!.slice(0, 4)).toEqual(text("cold"))
-    }
-    // This one lies in two runs. Without that, each of the 64 pages would be a question of its own.
-    expect(p.turns).toBeLessThanOrEqual(2)
-    p.file.free()
-  },
-)
+test("visits of a long cold file ask the disk once for each run of pages that lie together there", async () => {
+  const volume = new Volume()
+  const { h } = volume
+  const fd = h.open(PATH, CREATE)
+  const last = 5 * PART - PAGE
+  for (let at = 0; at <= last; at += PAGE) expect(writeAt(h, fd, at, fillText(h, "cold"))).toBe(0)
+  expect(volume.disk.commit()).toBe(0)
+  evict(volume)
+  const p = new PageSide(new File(h, fd))
+  p.serveDisk(volume)
+  const size = last + "cold".length
+  for (let at = PART; at < size; at += PAGE) {
+    const seen = await p.visit(at, size - at)
+    expect(seen.size).toBe(size)
+    expect(seen.shown[0]!.slice(0, 4)).toEqual(text("cold"))
+  }
+  // This one lies in two runs. Without that, each of the 64 pages would be a question of its own.
+  expect(p.turns).toBeLessThanOrEqual(2)
+  p.file.free()
+})
 
-inRust("a lost disk fails only the visits that need it", async () => {
+test("a lost disk fails only the visits that need it", async () => {
   const { file, volume } = coldFile()
   const p = new PageSide(file)
   p.serveDisk(volume)
@@ -474,7 +456,7 @@ inRust("a lost disk fails only the visits that need it", async () => {
   file.free()
 })
 
-inRust("a visit sees a cut that came while it waited", async () => {
+test("a visit sees a cut that came while it waited", async () => {
   const p = new PageSide()
   p.file.busy(Busy.Take)
   const visit = p.visit(PART, 4)

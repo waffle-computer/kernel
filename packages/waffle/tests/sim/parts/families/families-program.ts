@@ -4,7 +4,7 @@ import { Seen } from "../../lock/watch.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
-import { AT, rowOf, TABLES_BYTES, tablesFor, tablesForPage } from "../tables.ts"
+import { AT, kernelFor, rowOf, TABLES_BYTES, pageFor } from "../tables.ts"
 import { CHILD, type Family, INIT, MOST, N, pageOf, PARENT, Saw } from "./plan.ts"
 import { Program } from "./programs.ts"
 import { check } from "./rules.ts"
@@ -18,7 +18,7 @@ async function page(context: Context<Family>): Promise<void> {
   const proof = gone(CHILD)
   await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
   if (!isGone(CHILD)) return
-  const { kernel } = tablesForPage(context)
+  const kernel = pageFor(context)
   await new Undertaker(kernel).find({ number: CHILD, gone: proof })
   note(N.BURIED)
 }
@@ -47,13 +47,13 @@ export const subject: Subject<Family> = {
   act(context) {
     const { me, plan } = context
     if (me === pageOf(plan)) return page(context)
-    const program = new Program(context, tablesFor(context))
+    const program = new Program(context, kernelFor(context))
     if (me === INIT) return program.first()
     return me === PARENT ? program.parent() : program.child()
   },
   watch: (watching) => new FamilyWatch(watching),
-  check: (rules, { notes, plan, memories }, alone) =>
-    check(rules, notes, plan, memories[0]!, new Int32Array(memories[1]!), alone !== undefined),
+  check: (rules, { notes, plan, memories }) =>
+    check(rules, notes, plan, memories[0]!, new Int32Array(memories[1]!)),
   nameOf: (memory, address) => (memory === 0 ? nameOf(address) : `pid of actor ${address}`),
   noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,
 }

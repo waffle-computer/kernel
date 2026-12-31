@@ -1,6 +1,5 @@
 /** A thread stays in its turn while the mapping work of its call sleeps. Its siblings go on, and
  * turns move again once it is back. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
 import { Signal } from "../../../../kernel/abi/wire.ts"
@@ -8,15 +7,13 @@ import { MemoryMap } from "../../../../kernel/tables/regions.ts"
 import { MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { settled } from "../../../../kernel/shared-memory/work/waiting.ts"
 import { Errno, M } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { Operation, PAGE } from "../../core/mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"
 import { type Program, System, turn, until } from "./system.ts"
 import { asleep, BASE, call, mapped, run, type Thread, threadsOf } from "./threads.ts"
 import type { Turns } from "./turns.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const PATH = "/open/mapped"
 const OTHER_BASE = 4 * PAGE
 const OTHER_TWIN = 12 * PAGE
@@ -163,7 +160,7 @@ function allLeave({ a, turns, sibling }: Scene): void {
 
 for (const [name, waiting] of Object.entries(askFor)) {
   for (const errno of [0, Errno.IO]) {
-    inRust(`a thread that waits for ${name} stays in, and comes back with ${errno}`, async () => {
+    test(`a thread that waits for ${name} stays in, and comes back with ${errno}`, async () => {
       const scene = await begin()
       const { a, done, wait } = scene
       done.length = 0
@@ -188,7 +185,7 @@ for (const [name, waiting] of Object.entries(askFor)) {
     })
   }
 
-  inRust(`a program that is ended while it waits for ${name} leaves once`, async () => {
+  test(`a program that is ended while it waits for ${name} leaves once`, async () => {
     const scene = await begin()
     const { a, done, wait } = scene
     done.length = 0
@@ -205,7 +202,7 @@ for (const [name, waiting] of Object.entries(askFor)) {
   })
 }
 
-inRust("a handler waits until the mapping work is over", async () => {
+test("a handler waits until the mapping work is over", async () => {
   const scene = await begin()
   const { a, done, wait } = scene
   const { calls } = a.world

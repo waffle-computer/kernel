@@ -21,7 +21,6 @@ import {
   SOCKET_BASE,
 } from "../../../kernel/tables/rows.ts"
 import { Domain, SocketState, SocketType } from "../../../kernel/tables/sockets.ts"
-import { Core } from "../core/builds.ts"
 import { auditPassedFiles } from "./passed-files.ts"
 
 const PIPES = 8
@@ -111,11 +110,11 @@ class Scene {
   setFile(file: number, field: F, value: number): void {
     this.words[FILE_BASE + file * F.WORDS + field] = value
   }
-  wrong(core: Core = Core.RUST): string[] {
+  wrong(): string[] {
     const wrong: string[] = []
     const at = { pipes: PIPES } as KernelLayout
     this.counted = this.refs.slice()
-    auditPassedFiles({ words: this.words, at }, this.counted, wrong, core)
+    auditPassedFiles({ words: this.words, at }, this.counted, wrong)
     return wrong
   }
 }
@@ -385,25 +384,6 @@ for (const [name, breaks, ...says] of faults)
     breaks(scene)
     expect(scene.wrong()).toEqual(says)
   })
-
-test("TypeScript counts no peers, and everything else is checked there too", () => {
-  const scene = new Scene()
-  for (const socket of [LEFT, RIGHT, CLOSED]) scene.setSocket(socket, Socket.Peers, 0)
-  expect(scene.wrong(Core.TYPESCRIPT)).toEqual([])
-  scene.setSocket(LEFT, Socket.Peer, UNUSED + 1)
-  expect(scene.wrong(Core.TYPESCRIPT)).toEqual([
-    `socket ${LEFT} has peer ${UNUSED}, which is free`,
-    `socket ${RIGHT} has peer ${LEFT}, which has another one`,
-  ])
-})
-
-test("who takes tables of Rust for those of TypeScript hears of it", () => {
-  expect(new Scene().wrong(Core.TYPESCRIPT)).toEqual(
-    [LEFT, RIGHT, CLOSED].map(
-      (socket) => `peers of socket ${socket}: 1 noted, and TypeScript notes none`,
-    ),
-  )
-})
 
 test("a peer stays until somebody has heard why the connection failed", () => {
   const scene = new Scene()

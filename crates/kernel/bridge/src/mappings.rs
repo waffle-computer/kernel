@@ -4,7 +4,7 @@ use crate::program::{Span, take_long};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, finish, turns};
 use crate::waits::{Handled, Tries};
-use crate::{errno_of, once_free};
+use crate::{errno_of, once_free, or_no_answer};
 use abi::layout::Errno;
 use abi::layout::kernel::NONE;
 use abi::mappings::{self, Operation, Work, result};
@@ -84,18 +84,15 @@ impl Admission {
     #[inline(always)]
     fn of(asks: bool, begin: impl Fn() -> Answer) -> Result<Admission, Failure> {
         loop {
-            let admission = Starts::at(NONE)
-                .find(|_, _| begin().result().map(Admission::take))
-                .unwrap_or(Err(Errno::EIO.into()));
+            let admission =
+                or_no_answer(Starts::at(NONE).find(|_, _| begin().result().map(Admission::take)));
             let is_closed = admission
                 .as_ref()
                 .is_err_and(|error| error.is(Errno::EAGAIN));
             if !asks || !is_closed {
                 return admission;
             }
-            Tries::new(Handled::Restarts)
-                .until_over(|how| mapping_wait(caller(), how))
-                .unwrap_or(Err(Errno::EIO.into()))?;
+            Tries::new(Handled::Restarts).until_over(|how| mapping_wait(caller(), how))?;
         }
     }
 }
@@ -149,8 +146,7 @@ impl Change {
                     self.prot,
                     commit,
                 )
-            })
-            .ok_or(Errno::EIO)?;
+            });
             if !result.is_err_and(|error| error.is(Errno::EAGAIN)) {
                 return result;
             }

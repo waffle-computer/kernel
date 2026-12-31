@@ -1,5 +1,4 @@
 /** A program that was compiled from a mapped file must not start again once somebody has stored into it. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { ETXTBSY } from "../../../../kernel/abi/wire.ts"
 import { Change } from "../../../../kernel/shared-memory/publication.ts"
@@ -7,7 +6,6 @@ import { type OpenPrograms, StoredContents } from "../../../../kernel/worker/pro
 import { ModeFlag } from "../../../../kernel/tables/store.ts"
 import { type ProgramFacts } from "../../../../kernel/worker/task/program-facts.ts"
 import { NO_THREAD, Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
-import { Core } from "../builds.ts"
 import { CREATE } from "../disk-volume.ts"
 import { fileRow } from "../findings.ts"
 import { PATH } from "../mapping-pages/file.ts"
@@ -16,8 +14,7 @@ import { chooseForFile } from "../../scene.ts"
 import { copy, scene } from "../../shared-memory/fixture.ts"
 import { callsOf, Mapped, PROGRAM } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const NEXT = "/open/next"
 const PART_OF_IT = 100
 
@@ -55,7 +52,7 @@ for (const [name, isAhead] of [
   ["a start", false],
   ["a compile ahead", true],
 ] as const) {
-  inRust(`${name} notices stores between two reads, and the next one gets the new bytes`, () => {
+  test(`${name} notices stores between two reads, and the next one gets the new bytes`, () => {
     const file = new Mapped()
     const program = scene()
     const slot = isAhead ? NO_THREAD : file.h.task.slot
@@ -80,7 +77,7 @@ for (const [name, isAhead] of [
   })
 }
 
-inRust("the sender's descriptor may be closed and the name gone before it stores", () => {
+test("the sender's descriptor may be closed and the name gone before it stores", () => {
   const file = new Mapped()
   const { h, fd } = file
   const slot = h.task.slot
@@ -95,7 +92,7 @@ inRust("the sender's descriptor may be closed and the name gone before it stores
   old.close()
 })
 
-inRust("stores go to the mapped file and not to the one that replaced it at the path", () => {
+test("stores go to the mapped file and not to the one that replaced it at the path", () => {
   const file = new Mapped()
   const { h } = file
   const slot = h.task.slot

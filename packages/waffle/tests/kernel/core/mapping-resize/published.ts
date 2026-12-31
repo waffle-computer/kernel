@@ -6,7 +6,6 @@ import { Errno, THREAD_OVER } from "../../../../kernel/tables/layout.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
 import { Change } from "../../../../kernel/tables/watches.ts"
 import { endProcess } from "../../processes.ts"
-import { eventsOf } from "../eventful.ts"
 import type { Findings } from "../findings.ts"
 import { keptBy, Owner } from "../kept-length.ts"
 import { close, unlink } from "../programs.ts"
@@ -214,7 +213,6 @@ export class Watcher {
   private readonly program: WatchProgram
   private readonly inbox: number
   constructor(private readonly s: Scene) {
-    eventsOf(s.h.world)
     this.program = new WatchProgram(s.h)
     this.inbox = this.program.inotify(Flag.NONBLOCK)!
     this.program.observe(this.inbox, "/open", Change.WRITTEN)

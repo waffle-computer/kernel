@@ -30,7 +30,6 @@ const ADDRESS = 16
 const RESET = Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0)
 
 export class SocketsInRust implements PageSockets {
-  readonly takesLock = true
   private readonly bytes: PipesInRust
   private readonly events: EventsInRust
   private epoll = -1

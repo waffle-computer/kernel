@@ -161,14 +161,12 @@ function awaited(p: Program): void {
 }
 const copy = (p: Program, fd: number, from: number, flags = 0): Answer =>
   p.call("fd_dup", fd, from, flags)
-/** The caller is in a call that uses the files of both descriptors, which are closed by now. */
-function usedByCall(p: Program, first: number, second: number): void {
-  const { slot } = p.task
-  // Rust only keeps the files of a call that it makes itself, so there is no such request to its core.
-  if (typeof p.kernel.useFile !== "function") return leaveToCall(p.world, slot, [first, second])
-  for (const fd of [first, second]) p.kernel.useFile(slot, fd)
-  for (const fd of [first, second]) close(p, fd)
-}
+/**
+ * The caller is in a call that uses the files of both descriptors, which are closed by now. The core only keeps the files of a call
+ * that it makes itself, so there is no request for this.
+ */
+const usedByCall = (p: Program, first: number, second: number): void =>
+  leaveToCall(p.world, p.task.slot, [first, second])
 const ENDS: Cases = {
   // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {

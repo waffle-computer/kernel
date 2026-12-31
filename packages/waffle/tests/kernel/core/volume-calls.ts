@@ -1,9 +1,8 @@
 /** What the page does before mounting a volume, and on either side of unmounting one. */
+import { selectedCore } from "../host-reply.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { FIRST_VOLUME, ModeFlag, MountField, MountState } from "../../../kernel/tables/store.ts"
-import { mountRow, volumeIn, volumesOf } from "../../../kernel/tables/mounts.ts"
-import { Volumes } from "../core.ts"
-import { comparisonFiles } from "../in-typescript.ts"
+import { type MountOptions, mountRow, volumeIn, volumesOf } from "../../../kernel/tables/mounts.ts"
 import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 
 export function sweep(core: HostCalls): number {
@@ -27,8 +26,7 @@ export function unmount(core: HostCalls, path: string): number {
 
 /** Keep the host's mount options and sweep order, but insist that the selected core answers. */
 export function volumesFor({ files, kernel }: Owner): Mounts {
-  const { core } = kernel
-  if (!core) return new Volumes(comparisonFiles(files))
+  const core = selectedCore(kernel)
   return {
     mount(path, { pages, mode = 0o755, computed, outside, hasOwnRoom } = {}) {
       sweep(core)
@@ -45,7 +43,11 @@ export function volumesFor({ files, kernel }: Owner): Mounts {
 }
 
 type Owner = Pick<WorkerCalls, "files" | "kernel">
-export type Mounts = Pick<Volumes, "mount" | "unmount">
+/** Each answers the number of the volume or 0, or a negative errno. */
+export interface Mounts {
+  mount(path: string, options?: MountOptions): number
+  unmount(path: string): number
+}
 
 /** A fixture that needs a volume to appear or disappear before the next step. */
 export function requiredVolumes(world: Owner): Mounts {

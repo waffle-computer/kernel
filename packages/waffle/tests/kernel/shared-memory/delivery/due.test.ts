@@ -3,13 +3,11 @@ import { afterAll, expect, test } from "bun:test"
 import type { FromPage } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { WorkerBuffers } from "../../../../kernel/shared-memory/delivery/worker.ts"
 import { DISK_OWNER, Errno, LANES } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { PAGE } from "../../core/mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Scene, SIZE } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 
 /** A disk Worker that sleeps: what the page posts waits until the test lets it in. */
 function asleep(scene: Scene) {
@@ -21,7 +19,7 @@ function asleep(scene: Scene) {
   return { ...disk, waiting, hear }
 }
 
-inRust("it is due from the page's mark until it has the buffer, and again to drop it", async () => {
+test("it is due from the page's mark until it has the buffer, and again to drop it", async () => {
   const scene = new Scene({ stored: true })
   const { local, waiting, hear } = asleep(scene)
   expect(local.isDue()).toBe(false)
@@ -50,7 +48,7 @@ inRust("it is due from the page's mark until it has the buffer, and again to dro
   expect(local.isDue()).toBe(false)
 })
 
-inRust("what others have on its way is nothing to it", async () => {
+test("what others have on its way is nothing to it", async () => {
   const scene = new Scene({ stored: true, budget: 2 * SIZE })
   const { local, hear } = asleep(scene)
   const program = scene.join(LANES, () => {})
@@ -67,7 +65,7 @@ inRust("what others have on its way is nothing to it", async () => {
   scene.page.leave()(true)
 })
 
-inRust("without storage it is never due, whatever is mapped", async () => {
+test("without storage it is never due, whatever is mapped", async () => {
   const scene = new Scene()
   const { local, waiting } = asleep(scene)
   const program = scene.join(scene.core.worker)
@@ -82,7 +80,7 @@ inRust("without storage it is never due, whatever is mapped", async () => {
   expect(scene.woken).not.toContain(DISK_OWNER)
 })
 
-inRust("a post that fails wakes it only after its mark is gone", async () => {
+test("a post that fails wakes it only after its mark is gone", async () => {
   const scene = new Scene({ stored: true })
   const error = new Error("failed post")
   const states: boolean[] = []
@@ -101,7 +99,7 @@ inRust("a post that fails wakes it only after its mark is gone", async () => {
   await scene.freed(a.part)
 })
 
-inRust("it stays due while a drop waits for the lock", async () => {
+test("it stays due while a drop waits for the lock", async () => {
   const scene = new Scene({ stored: true })
   const { local, waiting, hear } = asleep(scene)
   const a = scene.begin()
@@ -126,7 +124,7 @@ inRust("it stays due while a drop waits for the lock", async () => {
   await scene.freed(a.part)
 })
 
-inRust("its own request keeps it due until there is an answer", async () => {
+test("its own request keeps it due until there is an answer", async () => {
   const scene = new Scene({ stored: true })
   const a = scene.begin()
   const local = new WorkerBuffers(scene.forWorker(DISK_OWNER), () => {})

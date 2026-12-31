@@ -5,16 +5,17 @@ import { readFileSync } from "node:fs"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { installImage, SystemImage } from "../../../kernel/late/system-image.ts"
-import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { Access, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { Durable, Head } from "../../../kernel/tables/store.ts"
-import { formatFiles, Kernel, type PageLoader, PageInRust } from "../core.ts"
+import type { PageLoader } from "../../../store/disk/disk-loads.ts"
+import { formatFiles, PageInRust } from "../core.ts"
+import { PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { SOURCE_WORDS, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { check } from "../audit/store.ts"
-import { isInRust } from "../core/files.ts"
 import { treeOf, unlike } from "../core/whole-tree.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { LockKeeper } from "../lock-keeper.ts"
@@ -30,7 +31,6 @@ const KEEPER = PAGE_OWNER + 3
 /** So many that their names take several parts of the list. */
 const NAMES = 60
 const text = new TextEncoder()
-const testInRust = test.skipIf(!isInRust())
 
 /** A system with these programs, each at a path in `/usr/bin` and one in `/bin`. `version` says which bytes they have. */
 const imageOf = (names: readonly string[], version: number): SystemImage =>
@@ -61,9 +61,8 @@ function pageOn(volume?: MemoryFile) {
     near = new NearDisk(memory, AT, true, volume)
     ends.push(() => near!.end())
   } else formatFiles(memory, AT, Durable.NO)
-  const kernel = new Kernel(memory, AT, PAGE_OWNER)
-  kernel.mutex.mayPark = false
-  const files = pageFiles(memory, AT, NO_END, pageCore(kernel, core)?.files)
+  const kernel = new PageOwner(memory, AT, undefined, (owner) => pageCore(owner, core))
+  const files = new PageFiles(kernel.page.files, NO_END)
   /** Saves all and ends the disk Worker, as a page that is closed. */
   const close = (): void => {
     near!.forget()
@@ -181,7 +180,6 @@ test("a start goes on when others have the lock at each of its steps, and leaves
       return whileKept(work)
     })
   }
-  // In TypeScript the directory was opened in the same step.
   files.readdir = (...given) => {
     files.readdir = readdir
     return whileKept(() => readdir(...given))
@@ -266,23 +264,7 @@ test("a start makes the directory that a link names, and puts the programs there
   close()
 })
 
-testInRust("with the core in Rust nothing of it is made in TypeScript", async () => {
-  const { files } = pageOn(new MemoryFile())
-  const used = new Set<string>()
-  /** What the page has beside the core: when to do a step again, and whether files are saved. */
-  const seen = new Proxy(files, {
-    get(target, key) {
-      used.add(String(key))
-      const value: unknown = Reflect.get(target, key)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  })
-  await installImage(seen, FIRST)
-  await installImage(seen, NEXT)
-  expect(Array.from(used).toSorted()).toEqual(["inRust", "isDurable", "patient"])
-})
-
-testInRust("what somebody writes to a former program after the look at it stays", async () => {
+test("what somebody writes to a former program after the look at it stays", async () => {
   const { files, beside, close } = pageOn(new MemoryFile())
   await installImage(files, FIRST)
   const { system } = beside
@@ -307,24 +289,24 @@ testInRust("what somebody writes to a former program after the look at it stays"
   close()
 })
 
-testInRust.each([
+test.each([
   [new RangeError("no memory"), Errno.ENOMEM],
   [new Error("the kernel's module was built for other tables"), Errno.EIO],
 ])("a start without its core fails: %s", async (cause, errno) => {
   const { memory, core } = memoryFor(AT)
   formatFiles(memory, AT, Durable.NO)
-  const kernel = new Kernel(memory, AT, PAGE_OWNER)
-  kernel.mutex.mayPark = false
   const heard: unknown[] = []
-  const inRust = new PageInRust(
-    kernel,
-    core!,
-    (error) => heard.push(error),
-    () => {
-      throw cause
-    },
+  const hear = (error: unknown): void => void heard.push(error)
+  const fails = (): never => {
+    throw cause
+  }
+  const { page } = new PageOwner(
+    memory,
+    AT,
+    undefined,
+    (owner) => new PageInRust(owner, core, hear, fails),
   )
-  const files = pageFiles(memory, AT, NO_END, inRust.files)
+  const files = new PageFiles(page.files, NO_END)
   const error: unknown = await installImage(files, FIRST).catch((thrown: unknown) => thrown)
   expect(isVfsErrnoError(error) && error.errno).toBe(errno)
   expect(error).toMatchObject({ cause })

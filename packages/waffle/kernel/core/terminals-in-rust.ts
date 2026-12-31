@@ -6,7 +6,6 @@ import { KernelError } from "../tables/kernel-error.ts"
 import { retryIfHeld } from "./host/held.ts"
 import { BYTES_AT_ONCE, type PageCore } from "./page.ts"
 import type { RustCore } from "./core.ts"
-import { Answer } from "./shared-numbers.ts"
 
 const PIECE_BYTES = 32_768
 
@@ -51,13 +50,10 @@ export class TerminalsInRust {
   }
 
   /** A change takes its own lock. The page tries again after the current holder has finished. */
-  private change<T>(what: string, work: (rust: RustCore) => T | undefined): T {
+  private change<T>(what: string, work: (rust: RustCore) => T): T {
     this.kernel.broken.mustBeWhole()
     retryIfHeld(this.core, what)
-    const answer = work(this.instance(what))
-    if (answer === undefined || answer === Answer.NOT_HERE)
-      throw new KernelError(Errno.IO, `cannot ${what} terminal`)
-    return answer
+    return work(this.instance(what))
   }
   /** A terminal for a person, or one that is unseen and whose input is over. */
   make(rows: number, columns: number, owner: number, unseen: boolean): number {
@@ -69,7 +65,7 @@ export class TerminalsInRust {
       rust.openSide(slot, terminal, PtyFlag.NOCTTY | PtyFlag.CLOEXEC),
     )
   }
-  /** Rust excludes other printers between pieces and hangs up while taking the last one. */
+  /** The core excludes other printers between pieces and hangs up while taking the last one. */
   drain(
     slot: number,
     terminal: number,

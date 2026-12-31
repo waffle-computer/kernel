@@ -11,6 +11,7 @@ import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { countsOf } from "../audit/counts.ts"
+import { selectedCore } from "../host-reply.ts"
 import { OTHER, WORKER, type World } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { Channel } from "./file-channel.ts"
@@ -103,8 +104,7 @@ function lost(world: World, processes: readonly Task[]): number[] {
 
 /** As `Kernel.recover` does it, in one go. */
 function bury({ kernel }: World): void {
-  const { core } = kernel
-  if (!core) throw new Error("this needs the core in Rust")
+  const core = selectedCore(kernel)
   core.bury(WORKER)
   while (core.reapStep()) {}
 }

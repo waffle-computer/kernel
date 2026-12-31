@@ -30,7 +30,7 @@ const mapsOf = (memory: number): number => MEMORY_BASE + memory * M.WORDS + M.Ma
 /** No word lies in two parts, so the smallest one that a program can wait for finds the same as a longer one. */
 const WORD = 4
 
-/** One for each Worker with the Rust core. Its host begins and ends the turns of a thread, and `programs` is for each new instance. */
+/** One for each Worker. Its host begins and ends the turns of a thread, and `programs` is for each new instance. */
 export interface MappedWorker extends MappedThreads<Image> {
   readonly programs: MappedPrograms
 }

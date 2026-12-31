@@ -21,7 +21,7 @@ const HANG_MS = 30_000
 const HANDLED = Signal.HUP
 /** The program has no such descriptor. */
 const NOT_OPEN = 99
-/** The core in Rust makes a longer read on a stack that can wait, and answers it later although it doesn't wait. */
+/** The core makes a longer read on a stack that can wait, and answers it later although it doesn't wait. */
 const SHORT_BYTES = 4096
 const PIECE_BYTES = 8
 const BUFFER = WINDOW_START + PIECE_BYTES

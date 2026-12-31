@@ -5,7 +5,6 @@ import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { fileState, letGo, letGoOnceSaved, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { hasUnsaved, hasUnsavedInFiles } from "../../../../store/disk/unsaved.ts"
 import { FileState, Head } from "../../../../kernel/tables/store.ts"
-import { Core } from "../../core/builds.ts"
 import { unlink } from "../../core/programs.ts"
 import { chooseForFile } from "../../scene.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
@@ -29,8 +28,7 @@ import {
 import { PAGE, PIECE, STORE_PAGE } from "./fixture.ts"
 import { LARGE, Loop, slowClock } from "./loop.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** Longer than a failed file waits for its next try. */
 const NEXT_TRY_MS = 600
 const LATE = Array.from({ length: 12 }, (_, i) => `/open/late${i}`)
@@ -81,7 +79,7 @@ for (const many of [
 ]) {
   const what = `${many.count} x ${many.size / (16 * PAGE)} MiB of mapped files`
   for (const { who, leave } of WAYS)
-    inRust(`the last save of ${who} has all of ${what}`, async () => {
+    test(`the last save of ${who} has all of ${what}`, async () => {
       loop = new Loop()
       const all = await mapMany(loop, many)
       slowClock()
@@ -91,7 +89,7 @@ for (const many of [
       hasAllOf(all)
     })
 
-  inRust(`the last save has all of ${what} while another one is held`, async () => {
+  test(`the last save has all of ${what} while another one is held`, async () => {
     loop = new Loop()
     const held = (await loop.mapped(PAGE)).mapping
     loop.scene.write(held.part, 8, 201)
@@ -109,7 +107,7 @@ for (const many of [
 // Pages of the cache. The file has far more.
 for (const pages of [64, 128, 512]) {
   for (const { who, leave } of WAYS)
-    inRust(`the last save of ${who} has all of a file with a cache of ${pages} pages`, async () => {
+    test(`the last save of ${who} has all of a file with a cache of ${pages} pages`, async () => {
       loop = new Loop({ pages })
       const all = await mapMany(loop, { count: 1, size: 104 * PAGE })
       slowClock()
@@ -122,7 +120,7 @@ for (const pages of [64, 128, 512]) {
 
 /** Fewer places than the file has pages, so it needs those that its own saves give back. */
 const FEWER = [440, 453, 466, 479, 492, 505, 518]
-inRust("a file with fewer free places than pages gets through, and no try fails", async () => {
+test("a file with fewer free places than pages gets through, and no try fails", async () => {
   for (const free of FEWER) {
     loop = new Loop()
     const all = await mapMany(loop, { count: 1, size: LARGE })
@@ -137,61 +135,55 @@ inRust("a file with fewer free places than pages gets through, and no try fails"
 
 // The cache is full of changed pages then, and programs were refused in the last save.
 for (const rounds of [1, 2, 3]) {
-  inRust(
-    `a page that comes back after ${rounds} rounds of its last save goes on with it`,
-    async () => {
-      loop = new Loop()
-      const all = await mapMany(loop, { count: 1, size: 104 * PAGE })
-      const last = loop.saves + rounds
-      loop.afterSave = () => {
-        if (loop.saves === last) takeBack(loop.w)
-      }
-      slowClock()
-      letGo(loop.w)
-      loop.start()
-      await loop.until("the page is back", () => loop.saves >= last)
-      mock.restore()
-      await loop.until("the file is saved or has failed", () => {
-        return !isDirty(all[0]!) || loop.stored.failures.length > 0
-      })
-      letGo(loop.w)
-      await isClosed()
-      hasAllOf(all)
-    },
-  )
+  test(`a page that comes back after ${rounds} rounds of its last save goes on with it`, async () => {
+    loop = new Loop()
+    const all = await mapMany(loop, { count: 1, size: 104 * PAGE })
+    const last = loop.saves + rounds
+    loop.afterSave = () => {
+      if (loop.saves === last) takeBack(loop.w)
+    }
+    slowClock()
+    letGo(loop.w)
+    loop.start()
+    await loop.until("the page is back", () => loop.saves >= last)
+    mock.restore()
+    await loop.until("the file is saved or has failed", () => {
+      return !isDirty(all[0]!) || loop.stored.failures.length > 0
+    })
+    letGo(loop.w)
+    await isClosed()
+    hasAllOf(all)
+  })
 }
 
 /** Three of four pages have no place yet. A file that has one for each of them gets through with far less room than that. */
 const FULL = { count: 5, size: 24 * PAGE, step: PIECE }
-inRust(
-  "with room for only some mapped files, ordinary changes are saved and the rest is reported",
-  async () => {
-    loop = new Loop()
-    writePlainFiles(loop)
-    const all = await mapMany(loop, FULL)
-    for (const path of LATE) loop.savePages(path, BEFORE, 1)
-    loop.fillTo(900)
-    changePlainFiles(loop)
-    // A full disk still takes each removal. Mapped files may not have more than fits beside it.
-    const late = Array.from(LATE)
-    loop.afterSave = () => {
-      if (late.length === 0 || loop.w[Head.FULL] === 0) return
-      expect(unlink(loop.stored.volume.h, late.pop()!)).toBe(0)
-    }
-    const isTried = (): boolean => loop.stored.failures.length === all.filter(isDirty).length
-    const store = { w: loop.w, at: loop.scene.world.at }
-    await lastSave(() => isTried() && late.length === 0 && !hasUnsavedInFiles(store))
-    const left = all.filter(isDirty)
-    expect(left.length).toBeGreaterThan(0)
-    expect(left.length).toBeLessThan(all.length)
-    expect(saysAllSaved()).toBe(false)
-    const found = reopenedNow(loop)
-    expect(plainFiles(found)).toEqual(ALL_PLAIN)
-    for (const path of LATE) expect(found.plain(path, 1)).toBeUndefined()
-    for (const one of all) expect(isThere(found, one)).toBe(!isDirty(one))
-    expect(found.problems()).toEqual([])
-  },
-)
+test("with room for only some mapped files, ordinary changes are saved and the rest is reported", async () => {
+  loop = new Loop()
+  writePlainFiles(loop)
+  const all = await mapMany(loop, FULL)
+  for (const path of LATE) loop.savePages(path, BEFORE, 1)
+  loop.fillTo(900)
+  changePlainFiles(loop)
+  // A full disk still takes each removal. Mapped files may not have more than fits beside it.
+  const late = Array.from(LATE)
+  loop.afterSave = () => {
+    if (late.length === 0 || loop.w[Head.FULL] === 0) return
+    expect(unlink(loop.stored.volume.h, late.pop()!)).toBe(0)
+  }
+  const isTried = (): boolean => loop.stored.failures.length === all.filter(isDirty).length
+  const store = { w: loop.w, at: loop.scene.world.at }
+  await lastSave(() => isTried() && late.length === 0 && !hasUnsavedInFiles(store))
+  const left = all.filter(isDirty)
+  expect(left.length).toBeGreaterThan(0)
+  expect(left.length).toBeLessThan(all.length)
+  expect(saysAllSaved()).toBe(false)
+  const found = reopenedNow(loop)
+  expect(plainFiles(found)).toEqual(ALL_PLAIN)
+  for (const path of LATE) expect(found.plain(path, 1)).toBeUndefined()
+  for (const one of all) expect(isThere(found, one)).toBe(!isDirty(one))
+  expect(found.problems()).toEqual([])
+})
 
 /** A mapped file of which nothing is on the disk, so it gives nothing back while it is saved. */
 const NEW_PAGES = 320
@@ -227,7 +219,7 @@ async function savedWith(more: number): Promise<boolean> {
   await loop.end()
   return isSaved
 }
-inRust("one place decides whether a mapped file is saved", async () => {
+test("one place decides whether a mapped file is saved", async () => {
   const saved: boolean[] = []
   for (const more of AROUND) saved.push(await savedWith(more))
   const first = saved.indexOf(true)
@@ -248,21 +240,18 @@ async function onFullDevice(count = 2): Promise<MappedOne[]> {
   return all
 }
 
-inRust(
-  "what is changed and removed before the last save is saved on a full device, without the mapped bytes",
-  async () => {
-    const all = await onFullDevice()
-    changePlainFiles(loop)
-    await lastSave(() => loop.stored.failures.length === all.length)
-    expect(saysAllSaved()).toBe(false)
-    const found = reopenedNow(loop)
-    expect(plainFiles(found)).toEqual(ALL_PLAIN)
-    for (const one of all) expect(isThere(found, one)).toBe(!isDirty(one))
-    expect(found.problems()).toEqual([])
-  },
-)
+test("what is changed and removed before the last save is saved on a full device, without the mapped bytes", async () => {
+  const all = await onFullDevice()
+  changePlainFiles(loop)
+  await lastSave(() => loop.stored.failures.length === all.length)
+  expect(saysAllSaved()).toBe(false)
+  const found = reopenedNow(loop)
+  expect(plainFiles(found)).toEqual(ALL_PLAIN)
+  for (const one of all) expect(isThere(found, one)).toBe(!isDirty(one))
+  expect(found.problems()).toEqual([])
+})
 
-inRust("a disk that takes nothing at all keeps what it had, and the last save ends", async () => {
+test("a disk that takes nothing at all keeps what it had, and the last save ends", async () => {
   loop = new Loop()
   writePlainFiles(loop)
   const all = await mapMany(loop, { count: 2, size: LARGE / 2 })
@@ -279,35 +268,32 @@ inRust("a disk that takes nothing at all keeps what it had, and the last save en
 // A commit goes through as a whole or not at all. So on such a device a change can be lost that comes while a page is left and that
 // shares its commit with more than fits, whether that is of mapped files or of ordinary ones.
 for (const more of ["mapped", "ordinary"]) {
-  inRust(
-    `a change that shares its commit with ${more} bytes that don't fit takes nothing along`,
-    async () => {
-      const all = await onFullDevice(more === "mapped" ? 2 : 0)
-      changePlainFiles(loop)
-      const first = loop.saves + 1
-      let hasChanged = false
-      loop.afterSave = () => {
-        if (loop.saves !== first) return
-        hasChanged = true
-        if (more === "ordinary") loop.writePages("/open/many", AFTER, 170)
-        loop.writePages(KEEP, AFTER, PLAIN)
-      }
-      slowClock()
-      letGo(loop.w)
-      loop.start()
-      await isClosed()
-      mock.restore()
-      await isOver()
-      expect(hasChanged).toBe(true)
-      expect(saysAllSaved()).toBe(false)
-      const found = reopenedNow(loop)
-      // What was there before the page was left is saved. What came meanwhile is not, and it has damaged nothing.
-      expect({ ...plainFiles(found), keep: 0 }).toEqual({ ...ALL_PLAIN, keep: 0 })
-      expect(found.plain(KEEP)).toBe(BEFORE)
-      for (const one of all) isThere(found, one)
-      expect(found.problems()).toEqual([])
-    },
-  )
+  test(`a change that shares its commit with ${more} bytes that don't fit takes nothing along`, async () => {
+    const all = await onFullDevice(more === "mapped" ? 2 : 0)
+    changePlainFiles(loop)
+    const first = loop.saves + 1
+    let hasChanged = false
+    loop.afterSave = () => {
+      if (loop.saves !== first) return
+      hasChanged = true
+      if (more === "ordinary") loop.writePages("/open/many", AFTER, 170)
+      loop.writePages(KEEP, AFTER, PLAIN)
+    }
+    slowClock()
+    letGo(loop.w)
+    loop.start()
+    await isClosed()
+    mock.restore()
+    await isOver()
+    expect(hasChanged).toBe(true)
+    expect(saysAllSaved()).toBe(false)
+    const found = reopenedNow(loop)
+    // What was there before the page was left is saved. What came meanwhile is not, and it has damaged nothing.
+    expect({ ...plainFiles(found), keep: 0 }).toEqual({ ...ALL_PLAIN, keep: 0 })
+    expect(found.plain(KEEP)).toBe(BEFORE)
+    for (const one of all) isThere(found, one)
+    expect(found.problems()).toEqual([])
+  })
 }
 
 /** So long the first save takes, for a page that is left. Then it gets no second one. */
@@ -440,19 +426,16 @@ for (const [when, leaveTwice] of Object.entries(TWICE)) {
   }
   for (const count of mappedOnFull(when)) {
     const what = count > 0 ? "mapped bytes" : "nothing else"
-    inRust(
-      `a page that comes back ${when} keeps its next change on a full device, with ${what}`,
-      async () => {
-        const all = await onFullDevice(count)
-        const found = await leavesTwice()
-        expect(found.plain(CHANGE)).toBe(AFTER)
-        expect(saysAllSaved()).toBe(count === 0)
-        for (const one of all) isThere(found, one)
-        expect(found.problems()).toEqual([])
-      },
-    )
+    test(`a page that comes back ${when} keeps its next change on a full device, with ${what}`, async () => {
+      const all = await onFullDevice(count)
+      const found = await leavesTwice()
+      expect(found.plain(CHANGE)).toBe(AFTER)
+      expect(saysAllSaved()).toBe(count === 0)
+      for (const one of all) isThere(found, one)
+      expect(found.problems()).toEqual([])
+    })
   }
-  inRust(`a page that comes back ${when} saves everything on a disk with room`, async () => {
+  test(`a page that comes back ${when} saves everything on a disk with room`, async () => {
     loop = new Loop()
     writePlainFiles(loop)
     const all = await mapMany(loop, { count: 2, size: LARGE / 2 })
@@ -462,7 +445,7 @@ for (const [when, leaveTwice] of Object.entries(TWICE)) {
   })
 }
 
-inRust("a program that goes on writing doesn't keep mapped files from the last save", async () => {
+test("a program that goes on writing doesn't keep mapped files from the last save", async () => {
   loop = new Loop()
   writePlainFiles(loop)
   const [one] = await mapMany(loop, { count: 1, size: PAGE })
@@ -476,40 +459,37 @@ inRust("a program that goes on writing doesn't keep mapped files from the last s
   expect(isThere(reopenedNow(loop), one!)).toBe(true)
 })
 
-inRust(
-  "whenever the power goes in a last save, each file has its old bytes or its new ones",
-  async () => {
-    loop = new Loop()
-    writePlainFiles(loop)
-    const [one] = await mapMany(loop, { count: 1, size: LARGE })
-    changePlainFiles(loop)
-    const { file } = loop.stored.volume
-    const moments: MemoryFile[] = []
-    const flush = file.flush.bind(file)
-    file.flush = () => {
-      moments.push(
-        file.crashed(() => false),
-        file.crashed(() => true),
-        file.crashed((s) => s % 2 === 0),
-      )
-      flush()
-    }
-    letGoOnceSaved(loop.w)
-    loop.start()
-    await isClosed()
-    expect(saysAllSaved()).toBe(true)
-    expect(moments.length).toBeGreaterThan(LARGE / STORE_PAGE / 256)
-    for (const moment of moments) {
-      const found = reopened(moment)
-      isThere(found, one!)
-      expect(found.plain(KEEP)).toBe(BEFORE)
-      expect([BEFORE, AFTER]).toContain(found.plain(CHANGE)!)
-      expect(found.problems()).toEqual([])
-    }
-  },
-)
+test("whenever the power goes in a last save, each file has its old bytes or its new ones", async () => {
+  loop = new Loop()
+  writePlainFiles(loop)
+  const [one] = await mapMany(loop, { count: 1, size: LARGE })
+  changePlainFiles(loop)
+  const { file } = loop.stored.volume
+  const moments: MemoryFile[] = []
+  const flush = file.flush.bind(file)
+  file.flush = () => {
+    moments.push(
+      file.crashed(() => false),
+      file.crashed(() => true),
+      file.crashed((s) => s % 2 === 0),
+    )
+    flush()
+  }
+  letGoOnceSaved(loop.w)
+  loop.start()
+  await isClosed()
+  expect(saysAllSaved()).toBe(true)
+  expect(moments.length).toBeGreaterThan(LARGE / STORE_PAGE / 256)
+  for (const moment of moments) {
+    const found = reopened(moment)
+    isThere(found, one!)
+    expect(found.plain(KEEP)).toBe(BEFORE)
+    expect([BEFORE, AFTER]).toContain(found.plain(CHANGE)!)
+    expect(found.problems()).toEqual([])
+  }
+})
 
-inRust("a page leaves memory only once a flush has saved it", async () => {
+test("a page leaves memory only once a flush has saved it", async () => {
   loop = new Loop()
   const { disk, volume } = loop.stored
   const { loader } = disk as unknown as { loader: Loader }
@@ -529,24 +509,21 @@ inRust("a page leaves memory only once a flush has saved it", async () => {
   expect(loader.placesForMapped()).toBeGreaterThan(0)
   expect(reopenedNow(loop).plain(CHANGE, pages)).toBe(AFTER)
 })
-inRust(
-  "pages that wait for the disk already have their places before mapped files get any",
-  async () => {
-    loop = new Loop()
-    const { disk } = loop.stored
-    const { loader } = disk as unknown as { loader: Loader }
-    const waiting = 100
-    loop.savePages(CHANGE, BEFORE, waiting)
-    loop.writePages(KEEP, AFTER, 1)
-    expect(loader.placesForMapped()).toBeUndefined()
-    disk.save(true, true)
-    // Mapped files have waited for one commit, and don't wait for this.
-    loop.writePages(CHANGE, AFTER, waiting)
-    const places = loader.placesForMapped()!
-    expect(places).toBeGreaterThan(0)
-    expect(places).toBeLessThan(disk.space.free - waiting)
-  },
-)
+test("pages that wait for the disk already have their places before mapped files get any", async () => {
+  loop = new Loop()
+  const { disk } = loop.stored
+  const { loader } = disk as unknown as { loader: Loader }
+  const waiting = 100
+  loop.savePages(CHANGE, BEFORE, waiting)
+  loop.writePages(KEEP, AFTER, 1)
+  expect(loader.placesForMapped()).toBeUndefined()
+  disk.save(true, true)
+  // Mapped files have waited for one commit, and don't wait for this.
+  loop.writePages(CHANGE, AFTER, waiting)
+  const places = loader.placesForMapped()!
+  expect(places).toBeGreaterThan(0)
+  expect(places).toBeLessThan(disk.space.free - waiting)
+})
 interface Loader {
   savedRoom(pages: number): number
   placesForMapped(): number | undefined

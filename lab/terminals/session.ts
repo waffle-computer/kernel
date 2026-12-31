@@ -1,5 +1,4 @@
 /** Starts a program as the first of a new session on a new terminal. The page types at it and draws it. */
-import type { Terminals } from "../../packages/waffle/kernel/core.ts"
 import { Driver, type ExitStatus, type Runner } from "../combined/driver.ts"
 
 export interface SessionPlan {
@@ -21,13 +20,12 @@ export interface Session {
 
 export async function openSession(
   runner: Runner,
-  terminals: Terminals | undefined,
   plan: SessionPlan,
 ): Promise<Session> {
   const driver = new Driver(runner, plan.user)
   try {
     await driver.settle()
-    const { terminal, fd, tables } = driver.terminal(plan.rows, plan.columns, terminals)
+    const { terminal, fd, tables } = driver.terminal(plan.rows, plan.columns)
     try {
       const pid = driver.start({ cwd: "/work", ...plan }, [fd, fd, fd], terminal)
       // The lab page takes the master. The parent keeps only its root while it waits.

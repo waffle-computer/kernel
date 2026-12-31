@@ -4,7 +4,7 @@
  * The build for pages has no stops. It runs each case to its end.
  */
 import { stopClock } from "../../world.ts"
-import { Core, coreNamed } from "../builds.ts"
+import { coreNamed } from "../builds.ts"
 import { coreFile } from "../files.ts"
 import { runCases } from "../findings.ts"
 import { chooseCore } from "../version.ts"
@@ -16,7 +16,6 @@ import { reads } from "./reads.ts"
 import { holders, turns } from "./turns.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
-if (core === Core.TYPESCRIPT) throw new Error("mapped files need a Rust core")
 const checks = Object.entries({
   ...turns,
   ...holders,

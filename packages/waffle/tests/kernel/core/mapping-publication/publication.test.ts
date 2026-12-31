@@ -1,4 +1,3 @@
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EAGAIN, EINVAL, EPERM } from "../../../../core/control/errno.ts"
 import { answerOf, valueOf } from "../../../../kernel/core/reply.ts"
@@ -8,7 +7,6 @@ import { atomicInstruction } from "../../../../kernel/shared-memory/exchange/ato
 import { Change, type Publication } from "../../../../kernel/shared-memory/publication.ts"
 import { LockTaken } from "../../../../kernel/tables/lock.ts"
 import { END } from "../../../../kernel/tables/store.ts"
-import { Core } from "../builds.ts"
 import { Operation, PROT } from "../mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"
 import { OTHER } from "../../workers.ts"
@@ -16,13 +14,12 @@ import { copy, scene } from "../../shared-memory/fixture.ts"
 import { callsOf, counted, lockOf, Mapped, onPage, PROGRAM, SET_USER } from "./fixture.ts"
 import type { Held, Start } from "./remote.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const HIGH = (1n << 63n) + 9n
 const PIECE = 16_384
 const AtomicOp = { Load: 0x10, Add: 0x1e, CompareExchange: 0x48 } as const
 
-inRust("stores of a program change the file's version once, before the first byte", () => {
+test("stores of a program change the file's version once, before the first byte", () => {
   const file = new Mapped(PROGRAM | SET_USER)
   const { run, data, map } = scene()
   Atomics.store(file.brings, 0, HIGH)
@@ -60,7 +57,7 @@ inRust("stores of a program change the file's version once, before the first byt
   expect(Array.from(file.marks)).toEqual([HIGH + 1n, 0n, HIGH + 1n, 0n])
 })
 
-inRust("the inode of a stored file waits for the disk Worker after that", () => {
+test("the inode of a stored file waits for the disk Worker after that", () => {
   const file = new Mapped(PROGRAM, true)
   file.settle()
   expect(file.facts().isDirty).toBe(false)
@@ -69,7 +66,7 @@ inRust("the inode of a stored file waits for the disk Worker after that", () => 
   expect(file.facts().firstDirty).not.toBe(END)
 })
 
-inRust("an exchange without a new byte and a read leave the file as it was", () => {
+test("an exchange without a new byte and a read leave the file as it was", () => {
   // Only an inode that the disk keeps can become dirty at all.
   const file = new Mapped(PROGRAM, true)
   file.settle()
@@ -111,7 +108,7 @@ inRust("an exchange without a new byte and a read leave the file as it was", () 
   expect(file.marks.every((mark) => mark === 0n)).toBe(true)
 })
 
-inRust("an atomic beside other stores needs one new version for its whole hold", () => {
+test("an atomic beside other stores needs one new version for its whole hold", () => {
   const file = new Mapped()
   const { run, map, data } = scene()
   const { core, program } = counted(file.program.core)
@@ -142,7 +139,7 @@ inRust("an atomic beside other stores needs one new version for its whole hold",
   expect(file.home[PIECE]).toBe(5)
 })
 
-inRust("a file call finishes its copy although somebody else has the lock, on the page too", () => {
+test("a file call finishes its copy although somebody else has the lock, on the page too", () => {
   for (const by of [(file: Mapped) => file.program, onPage]) {
     const file = new Mapped(PROGRAM | SET_USER)
     const host = by(file)
@@ -179,7 +176,7 @@ inRust("a file call finishes its copy although somebody else has the lock, on th
   }
 })
 
-inRust("a Worker waits for the lock with Busy and publishes once", () => {
+test("a Worker waits for the lock with Busy and publishes once", () => {
   const file = new Mapped()
   const before = file.facts()
   const other = lockOf(file, file.program.core)
@@ -198,7 +195,7 @@ inRust("a Worker waits for the lock with Busy and publishes once", () => {
   file.free()
 })
 
-inRust("the page may not wait, so it hears of the lock before anything has changed", () => {
+test("the page may not wait, so it hears of the lock before anything has changed", () => {
   const file = new Mapped()
   const page = onPage(file)
   const before = file.facts()
@@ -219,35 +216,31 @@ inRust("the page may not wait, so it hears of the lock before anything has chang
   expect(file.facts().isOfImage).toBe(false)
 })
 
-inRust(
-  "a real Worker with the lock lets the holder of Busy go on",
-  async () => {
-    const file = new Mapped()
-    const { at } = file.h.world
-    const { modules } = file.program.core
-    const worker = new Worker(new URL("./remote.ts", import.meta.url))
-    try {
-      const held = Promise.withResolvers<Held>()
-      worker.onmessage = ({ data }: MessageEvent<Held>) => held.resolve(data)
-      worker.onerror = (event) => held.reject(new Error(event.message))
-      const before = file.facts()
-      file.busy(Busy.Take)
-      const publication = file.publication(Change.Program)
-      worker.postMessage({ modules, at, owner: OTHER + 1 } satisfies Start)
-      expect(await held.promise).toEqual({ hasLock: true })
-      expect(file.h.world.lockHolder).toBe(OTHER + 2)
-      expect(publication.raise()).toBe(before.brings + 1n)
-      file.busy(Busy.Release)
-      file.free()
-      expect(file.facts().contents).toBeGreaterThan(before.contents)
-    } finally {
-      worker.terminate()
-    }
-  },
-  30_000,
-)
+test("a real Worker with the lock lets the holder of Busy go on", async () => {
+  const file = new Mapped()
+  const { at } = file.h.world
+  const { modules } = file.program.core
+  const worker = new Worker(new URL("./remote.ts", import.meta.url))
+  try {
+    const held = Promise.withResolvers<Held>()
+    worker.onmessage = ({ data }: MessageEvent<Held>) => held.resolve(data)
+    worker.onerror = (event) => held.reject(new Error(event.message))
+    const before = file.facts()
+    file.busy(Busy.Take)
+    const publication = file.publication(Change.Program)
+    worker.postMessage({ modules, at, owner: OTHER + 1 } satisfies Start)
+    expect(await held.promise).toEqual({ hasLock: true })
+    expect(file.h.world.lockHolder).toBe(OTHER + 2)
+    expect(publication.raise()).toBe(before.brings + 1n)
+    file.busy(Busy.Release)
+    file.free()
+    expect(file.facts().contents).toBeGreaterThan(before.contents)
+  } finally {
+    worker.terminate()
+  }
+}, 30_000)
 
-inRust("nobody publishes without Busy, on an old look or for a part that is not there", () => {
+test("nobody publishes without Busy, on an old look or for a part that is not there", () => {
   const file = new Mapped()
   const { page, program, part } = file
   const { mapping_publish } = callsOf(program)

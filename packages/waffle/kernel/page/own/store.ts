@@ -23,7 +23,7 @@ export class PageStore {
     steps = new Steps(files),
     readonly saving = new Saving(files, steps),
   ) {
-    this.ways = new Ways(files, steps)
+    this.ways = new Ways(steps)
     this.tree = new Tree(files, steps, this.ways)
     this.contents = new Contents(files, steps, this.ways, saving)
   }

@@ -8,7 +8,7 @@ import { createHost, startFor } from "../processes.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { PageInRust } from "../core.ts"
-import { NONE, P, PAGE_OWNER, Signal, USER } from "../../../kernel/tables/layout.ts"
+import { NONE, P, Signal, USER } from "../../../kernel/tables/layout.ts"
 import { pageFor } from "../check.ts"
 import { childNews, signalFrom } from "../worker/children.ts"
 import { sceneOf } from "../scene.ts"
@@ -32,7 +32,7 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
   const { page: kernel, core, files } = pageFor(host.files)
   // This synchronous test host can wait for the lane Worker that shares its tables.
   kernel.mutex.mayPark = true
-  const self = createHost(kernel, PAGE_OWNER)
+  const self = createHost(kernel)
   const { by } = await sceneOf(host)
   const task = makeTask(self, kernel.proc(self, P.Pid))
   if (by.chdir(task, "/") !== 0) throw new Error("the page could not enter /")
@@ -65,11 +65,11 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
 
 /** A page holds the file while its bytes arrive and answers through the same core as its Workers. */
 export function loading(
-  { host, kernel, files, pageCore }: Page,
+  { host, kernel, files }: Page,
   contents: NonNullable<Supplier["contents"]>,
 ) {
   const fill = fillOnPage(files)
-  const pending = new Pending(kernel, files, { contents }, fill, pageCore?.questions)
+  const pending = new Pending(kernel, files, { contents }, fill)
   host.files.questions.tell = (question) => pending.ask(question)
   return fill
 }

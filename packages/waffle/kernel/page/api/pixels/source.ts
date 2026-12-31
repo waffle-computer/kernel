@@ -25,8 +25,6 @@ export interface ReadableFile extends Descriptor {
 const RECEIVED = "a file from a program"
 
 const nothing = (): void => {}
-/** The same call without Rust, which nobody makes. */
-const nowhereElse = (): number => -StoreErrno.NOSYS
 /** Only a file with places in it has pixels. */
 function mustBeFile(type: number, name: string): void {
   if (type === FileType.DIR) throw failure(StoreErrno.ISDIR, name)
@@ -117,8 +115,6 @@ async function bringContents(acquired: Acquired): Promise<void> {
 async function ready(given: Omit<Acquired, "core">): Promise<PixelFile> {
   const { started, file, name, signal } = given
   const { core, files } = started
-  // Without Rust nobody can map a file, and no visit can find its bytes.
-  if (!core) throw failure(StoreErrno.NOSYS, name)
   await bringContents({ ...given, core })
   const visits = new FileVisits(core, (step) => files.patient(step))
   const pixels = new OpenPixels(file, visits, name)
@@ -139,16 +135,13 @@ async function owning<T>(file: ReadableFile, work: () => Promise<T>): Promise<T>
 
 async function openPath({ files, steps }: Started, name: string): Promise<ReadableFile> {
   const { inRust } = files
-  if (!inRust) throw failure(StoreErrno.NOSYS, name)
   mustHaveVolume(files)
   const found = await steps.look(name, true)
   if (!found) throw failure(StoreErrno.NOENT, name)
   // Before it is opened: whoever has the other side of a terminal would see somebody come and go.
   mustBeFile(found.type, name)
   // Something else can have the name by now. The page gets no end of a pipe, and `ready` looks at whatever else has been opened.
-  const opening = steps.asOwner(name, nowhereElse, (rust, acts) =>
-    rust.open(name, OpenFlag.READ, 0, { acts }),
-  )
+  const opening = steps.asOwner(name, (rust, acts) => rust.open(name, OpenFlag.READ, 0, { acts }))
   const handle = await opening.catch((error: unknown) => {
     throw isErrno(error, Errno.ENXIO) ? failure(StoreErrno.INVAL, name) : error
   })

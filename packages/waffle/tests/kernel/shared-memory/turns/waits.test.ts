@@ -1,17 +1,14 @@
 /** Threads that wait in the middle of an exchange. They stay in, so nobody may depend on their going out. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import type { MapReference } from "../../../../kernel/shared-memory/turns/part.ts"
 import { type Steps, WaitFor } from "../../../../kernel/shared-memory/turns/steps.ts"
 import type { ThreadTurns } from "../../../../kernel/shared-memory/turns/thread.ts"
 import { M } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { AT, type Program, run, System, type Thread } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const [OLDER, NEWER] = AT
 const ADD32 = 0x1e
 /** From the start of a mapping, behind the stores of both. */
@@ -134,15 +131,13 @@ function meetInEachWay(kind: Kind): void {
   }
 }
 
-inRust("two threads that wait for each other's part with Busy both finish", () =>
-  meetInEachWay(WaitFor.Busy),
-)
+test("two threads that wait for each other's part with Busy both finish", () =>
+  meetInEachWay(WaitFor.Busy))
 
-inRust("two threads that wait for the buffers of each other's part both finish", () =>
-  meetInEachWay(WaitFor.Buffer),
-)
+test("two threads that wait for the buffers of each other's part both finish", () =>
+  meetInEachWay(WaitFor.Buffer))
 
-inRust("a sibling's calls go on while one waits in its exchange, and the turns after it", () => {
+test("a sibling's calls go on while one waits in its exchange, and the turns after it", () => {
   const { system, a, b, newer } = siblings()
   const other = system.program(system.other).thread()
   run(other.turns.start())

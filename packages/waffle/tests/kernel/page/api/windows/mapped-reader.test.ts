@@ -5,15 +5,13 @@ import { retainPixelFile } from "../../../../../kernel/page/api/pixels/source.ts
 import { pixelsOf } from "../../../../../kernel/page/api/windows.ts"
 import { VfsReadRectsClient } from "../../../../../vfs/worker/read-rects-port.ts"
 import { Access } from "../../../../../kernel/tables/layout.ts"
-import { Core } from "../../../core/builds.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { patiently } from "../../beside.ts"
 import { PAGE } from "../pixels/mapper.ts"
 import { sourcePage } from "../pixels/source-page.ts"
 import { packed } from "./packed.ts"
 
-const core = await chooseForFile(afterAll)
-const testInRust = test.skipIf(core === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** Ended after the test, because that ends the played programs too. */
 const ends: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -34,7 +32,7 @@ const image = {
   ],
 }
 
-testInRust("the page and a port see a mapped part, and the sender's position stays", async () => {
+test("the page and a port see a mapped part, and the sender's position stays", async () => {
   const { page, end, beside, mapper } = await sourcePage()
   ends.push(end)
   const bytes = Uint8Array.from({ length: SIZE }, (_, at) => (at * 7 + (at >> 8) * 31) & 255)

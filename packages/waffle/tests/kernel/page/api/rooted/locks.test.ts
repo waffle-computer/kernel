@@ -7,7 +7,6 @@ import { Errno } from "../../../../../vfs/errno.ts"
 import { Access, PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
 import { LockErrno, LockMode, NO_END } from "../../../../../kernel/tables/file-locks.ts"
 import type { Task } from "../../../../../kernel/worker/task/task.ts"
-import { isInRust } from "../../../core/files.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { type Beside, isWaiting, Someone } from "../../beside.ts"
 import { Command, Flock, ProgramCalls } from "../../program-calls.ts"
@@ -244,7 +243,7 @@ test("a lock needs one more process, and the page can ask again when there was n
   }
   const last = fill(beside)
   // With Rust a file belongs to that process from the start, so opening it is what fails.
-  expect(await errnoOf(ask())).toBe(isInRust() ? Errno.EAGAIN : Errno.ENOLCK)
+  expect(await errnoOf(ask())).toBe(Errno.EAGAIN)
   endProcess(beside.world.kernel, last.slot, 0)
   expect(await errnoOf(ask())).toEqual(DONE)
 })
@@ -352,7 +351,7 @@ for (const when of ["before the end", "from a hook at the end"])
     expect(await answer).toBe(Errno.EINTR)
     expect(await errnoOf(third.lock(WHOLE))).toBe(Errno.EBADF)
     // That for the locks has ended. With the core in Rust the page keeps one for its files.
-    expect(processes(all)).toBe(all.core ? 1 : 0)
+    expect(processes(all)).toBe(1)
     const program = new Program(all, "/data")
     expect(program.flock(Flock.EXCLUSIVE)).toBe(0)
     expect(program.lock(LockMode.WRITE)).toBe(0)

@@ -1,8 +1,8 @@
 /**
  * What a change of the core's Rust costs: the calls of `costs.ts`, each timed in two builds by turns. The builds are directories
- * as `build-kernel.ts` makes them, for the same tables. `typescript` in the place of one is the core in TypeScript.
- * `DIRECTORY@CHECKOUT` is a build of another checkout, which has tables of its own. This file, `costs.ts`, `caller.ts`
- * and `rounds.ts` have to be the same there. It runs in Bun. The suite `costs` compares both versions of the core in browsers.
+ * as `build-kernel.ts` makes them, for the same tables. `DIRECTORY@CHECKOUT` is a build of another checkout, which has tables of its
+ * own. This file, `costs.ts`, `caller.ts` and `rounds.ts` have to be the same there. It runs in Bun. The suite `costs` times one build
+ * in browsers.
  * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [PAIRS]`
  */
 import { positiveCount } from "./counts.ts"
@@ -54,8 +54,7 @@ async function twoBuilds(before: string, after: string, pairs: number): Promise<
 const [first, second, third = "20"] = process.argv.slice(2)
 if (!first || !second) throw new Error("two directories, please: BEFORE AFTER [PAIRS]")
 if (first === ONE) {
-  const core = second === Core.TYPESCRIPT ? second : Core.RUST
-  const times = await timesOf(core, async (path) => Bun.file(`${second}/${path}`).bytes())
+  const times = await timesOf(Core.RUST, async (path) => Bun.file(`${second}/${path}`).bytes())
   console.log(JSON.stringify(times))
 } else console.log(await twoBuilds(first, second, positiveCount(third, "pair count")))
 process.exit(0)

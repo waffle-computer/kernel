@@ -42,7 +42,7 @@ import { tablesFor } from "../../kernel/world.ts"
 import { expectSyncWait, reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs } from "../programs.ts"
-import { expectDiskCore, expectRemoved, removeIfPresent } from "./checked.ts"
+import { expectRemoved, removeIfPresent } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -262,10 +262,7 @@ async function tablesOf(file: OpenFile): Promise<Buffer> {
   const memory = tablesFor(at)
   const { make } = diskSide(memory, at)
   // Retry in the same tables. Only the store, not the kernel clock or the disk's scratch, must match.
-  const disk = await readWithRetries(file, (volume) =>
-    showVolume(memory, at, DISK, volume, 100, make),
-  )
-  expectDiskCore(disk)
+  await readWithRetries(file, (volume) => showVolume(memory, at, volume, 100, make))
   return Buffer.from(memory, at.base * Int32Array.BYTES_PER_ELEMENT, at.bytes)
 }
 

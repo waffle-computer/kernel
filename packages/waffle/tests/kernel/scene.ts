@@ -4,11 +4,11 @@
  */
 import { endProcess, programTask } from "./processes.ts"
 import { type afterAll, test } from "bun:test"
-import type { ProgramHost } from "../../kernel/worker/suspend-host.ts"
+import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { nsAt } from "../../store/time.ts"
 import { Access } from "../../kernel/tables/layout.ts"
 import { FileSystem } from "../../kernel/abi/file-calls.ts"
-import type { WorkerCalls, WorkerKernel } from "../../kernel/worker/task/binding.ts"
+import type { WorkerKernel } from "../../kernel/worker/task/binding.ts"
 import { HandleField } from "./core.ts"
 import { Head, InodeField } from "../../kernel/tables/store.ts"
 import { keyOf } from "../../kernel/worker/task/program-facts.ts"
@@ -17,15 +17,13 @@ import { coreFile } from "./core/files.ts"
 import { besideCore, chooseCore, forgetCore } from "./core/version.ts"
 import { AT_CWD, newWorker, type World } from "./world.ts"
 
-type Hosted = Pick<ProgramHost<WorkerCalls>, "kernel" | "core">
+type Hosted = Pick<SuspendHost, "kernel" | "core">
 /** None of the tests gives it to a host. */
 const WORKER = 6
 const scenes = new WeakMap<WorkerKernel, Promise<World>>()
 
 /**
- * All small kernels of this test file get the core that `LAB_CORE` names, or the one in TypeScript when what the file tries is only
- * there. Call it before the first test: with a core in Rust, no kernel is made without it. The next file may run in the same process,
- * and has to choose too, so this one forgets its core `atEnd`.
+ * Each test file selects a build before making any tables. Another file can run in the same process.
  */
 export async function chooseForFile(
   atEnd: typeof afterAll,
@@ -38,6 +36,8 @@ export async function chooseForFile(
 
 /** For a test that does something at each step of a Worker. Of the two builds in Rust only the one for tests has steps. */
 export const testSteps = test.skipIf(coreNamed(process.env.LAB_CORE) === Core.RUST)
+/** For a test of a script that ships: it has no pauses to give to a build that asks for them. */
+export const testShipped = test.skipIf(coreNamed(process.env.LAB_CORE) !== Core.RUST)
 /** Only for one that hangs. Some tests that go through every step can take over 30 seconds in CI. */
 export const ALL_STEPS_HANG_MS = 180_000
 

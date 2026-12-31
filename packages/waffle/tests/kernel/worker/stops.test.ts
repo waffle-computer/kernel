@@ -1,15 +1,13 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
 import { ProgramStarts } from "../program-start.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { KernelError } from "../../../kernel/tables/kernel-error.ts"
-import { Core } from "../core/builds.ts"
 import { childNews, condemn, signalFrom } from "./children.ts"
 import { createHost, endProcess, forkProcess, ProcessCalls } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import { CONTINUED, stoppedBy } from "../../../kernel/abi/child-status.ts"
-import { Errno, Job, P, Signal, THREAD_OVER, signaled } from "../../../kernel/tables/layout.ts"
+import { Job, P, Signal, THREAD_OVER, signaled } from "../../../kernel/tables/layout.ts"
 import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { WaitEvent } from "../../../kernel/tables/process.ts"
 import { testReleased } from "../program-tests.ts"
@@ -21,7 +19,7 @@ import { learnMemory } from "./fork-scene.ts"
 import { SECOND, scene, send, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
-const selected = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 
 const PROGRAM = 3
 const SOME_PAGES = 10
@@ -37,20 +35,6 @@ function newsFor(kernel: WorkerKernel, parent: number, pid: number) {
   return (...statuses: number[]): void => {
     for (const status of statuses) expect(collect()).toEqual([status === 0 ? 0 : pid, status])
   }
-}
-
-function missingReply(what: string, call: () => unknown): void {
-  try {
-    call()
-  } catch (error) {
-    expect(error).toBeInstanceOf(KernelError)
-    expect(error).toMatchObject({
-      errno: Errno.IO,
-      message: `Rust could not ${what}: errno ${Errno.IO}`,
-    })
-    return
-  }
-  throw new Error(`No error for a missing reply to ${what}`)
 }
 
 /** One thread plays all Workers, so everything has one order. No thread runs yet. */
@@ -69,21 +53,6 @@ function stopScene() {
   }
   return { page, first, second, third, news, signal, runs, pauses }
 }
-
-test.skipIf(selected === Core.TYPESCRIPT)(
-  "an unfinished host operation cannot fall through to another core",
-  () => {
-    const { page, self, pid } = scene()
-    const { core } = page
-    if (!core) throw new Error("missing Rust host")
-    core.kill = () => undefined
-    core.wait = () => undefined
-    core.condemn = () => undefined
-    missingReply("signal a child", () => signalFrom(page, self, pid, Signal.STOP))
-    missingReply("wait for a child", childNews(page, self))
-    missingReply("stop a Worker", () => condemn(page, SECOND))
-  },
-)
 
 test("a program of which no thread runs has stopped at once", () => {
   const { news, signal } = stopScene()
@@ -137,7 +106,7 @@ interface Inside {
 async function bareHost() {
   const host = await bootWith([], () => "")
   const { kernel } = host
-  const parent = createHost(kernel, 0)
+  const parent = createHost(kernel)
   const slot = forkProcess(kernel, parent)
   expect(slot).toBeGreaterThanOrEqual(0)
   const p = makeTask(slot, kernel.proc(slot, P.Pid))

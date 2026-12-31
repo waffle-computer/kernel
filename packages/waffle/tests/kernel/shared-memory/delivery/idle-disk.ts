@@ -116,10 +116,9 @@ async function serve({ tables, at, told, losesWakes }: IdleDisk): Promise<void> 
     core = diskCore(owner)
     return new DiskCore(core)
   })
-  if (!core) throw new Error("only a disk Worker in Rust gets buffers")
+  if (!core) throw new Error("the disk is already bound")
   const file = new QuietFile(told)
-  const disk = openVolume(memory, at, STORE_OWNER, file, undefined, undefined, side.make)
-  disk.lock.onDropped = kernel.mutex.onDropped
+  const disk = openVolume(memory, at, file, undefined, undefined, side.make)
   disk.loader.names(ROOT_INO)
   disk.commit()
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)

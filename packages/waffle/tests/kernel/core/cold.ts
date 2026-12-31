@@ -7,7 +7,6 @@ import { MemoryFile } from "../../store/memory-file.ts"
 import { loseDisk } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { worldOn } from "../world.ts"
-import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import type { Findings } from "./findings.ts"
 import { parking, stat } from "./programs.ts"
@@ -124,7 +123,7 @@ export class Cold {
     const kept = h.world.kernel.words[PROC_BASE + h.task.slot * P.WORDS + P.Uses]
     f.equal(`${what}: the open file that it still keeps`, kept, 0)
   }
-  /** The same with nothing in memory that can leave it. The call has to wait for that, and has to be made in Rust all the same. */
+  /** The same with nothing in memory that can leave it. The call has to wait for that. */
   cold(what: string, call: (h: Hand) => number, want: number, park?: () => void): void {
     const { f, h } = this
     const { core } = h.world.kernel
@@ -132,11 +131,9 @@ export class Cold {
     if (core instanceof CheckedCore) core.tally.clear()
     this.gives(what, call, want, park)
     f.isTrue(`${what}: it waited for nothing`, this.parks > 0)
-    // TypeScript takes that away when the program makes its next call.
-    if (coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT)
-      f.equal(`${what}: the question that is left`, this.words[this.question + LoadField.STATE], 0)
+    f.equal(`${what}: the question that is left`, this.words[this.question + LoadField.STATE], 0)
     if (!(core instanceof CheckedCore)) return
     const missed = Object.entries(core.tally.calls).filter(([, { missed }]) => missed > 0)
-    f.equal(`${what}: went on in TypeScript`, missed.map(([name]) => name).join(), "")
+    f.equal(`${what}: what the module did not make`, missed.map(([name]) => name).join(), "")
   }
 }

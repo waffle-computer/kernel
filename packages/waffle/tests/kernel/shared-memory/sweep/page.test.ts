@@ -11,14 +11,12 @@ import { AT_CWD } from "../../world.ts"
 import { type RustCore } from "../../core.ts"
 import { G, LANES } from "../../../../kernel/tables/layout.ts"
 import { InodeField, PAGE_WORDS } from "../../../../kernel/tables/store.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { OTHER } from "../../workers.ts"
 import { LET_GO, type Start } from "./dying.ts"
 import { NEVER_MS, PAGE, PartState, PIECE, Scene, STORE_PAGE, until } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const PATH = "/open/mapped"
 const LONG = 6 * PAGE
 let scene: Scene
@@ -38,7 +36,7 @@ function keeperOf({ core: own, program }: Scene, core = own) {
   return new PartKeeper({ ...owner, isDisk: false, givesTurns: true })
 }
 
-inRust("the last bytes go to the file at once, and a second sweep finds nothing", async () => {
+test("the last bytes go to the file at once, and a second sweep finds nothing", async () => {
   scene = new Scene()
   const fd = opened()
   const mapping = await scene.map(fd)
@@ -57,7 +55,7 @@ inRust("the last bytes go to the file at once, and a second sweep finds nothing"
   expect(scene.read(fd, 7)).toBe(0)
 })
 
-inRust("bytes that come after the save began stay for the next one", async () => {
+test("bytes that come after the save began stay for the next one", async () => {
   scene = new Scene()
   const fd = opened(LONG)
   const mapping = await scene.map(fd, LONG)
@@ -76,7 +74,7 @@ inRust("bytes that come after the save began stay for the next one", async () =>
   expect(scene.read(fd, LONG - PIECE)).toBe(1)
 })
 
-inRust("a holder that lets go between two looks costs a save nothing", async () => {
+test("a holder that lets go between two looks costs a save nothing", async () => {
   scene = new Scene()
   const fd = opened(LONG)
   const mapping = await scene.map(fd, LONG)
@@ -108,7 +106,7 @@ inRust("a holder that lets go between two looks costs a save nothing", async () 
   expect(scene.read(fd, 5)).toBe(9)
 })
 
-inRust("two saves of one part at once both end, and neither loses a byte", async () => {
+test("two saves of one part at once both end, and neither loses a byte", async () => {
   scene = new Scene()
   const fd = opened(LONG)
   const mapping = await scene.map(fd, LONG)
@@ -124,7 +122,7 @@ inRust("two saves of one part at once both end, and neither loses a byte", async
   for (let at = 0; at < LONG; at += PIECE) expect(scene.read(fd, at)).toBe(3)
 })
 
-inRust("a file that is mapped again during its last save keeps its part and bytes", async () => {
+test("a file that is mapped again during its last save keeps its part and bytes", async () => {
   scene = new Scene()
   const fd = opened(LONG)
   const first = await scene.map(fd, LONG)
@@ -150,7 +148,7 @@ for (const { what, value } of [
   { what: "with something to save", value: 8 },
   { what: "with nothing to save", value: 0 },
 ]) {
-  inRust(`a sweep ${what} waits for whoever holds the buffer, but its Worker doesn't`, async () => {
+  test(`a sweep ${what} waits for whoever holds the buffer, but its Worker doesn't`, async () => {
     scene = new Scene()
     const fd = opened()
     const mapping = await scene.map(fd)
@@ -170,7 +168,7 @@ for (const { what, value } of [
   })
 }
 
-inRust("a refused part, and one that nobody has delivered, go without a buffer", async () => {
+test("a refused part, and one that nobody has delivered, go without a buffer", async () => {
   scene = new Scene({ budget: PAGE })
   const fd = opened(2 * PAGE)
   const refused = scene.begin(fd)
@@ -185,7 +183,7 @@ inRust("a refused part, and one that nobody has delivered, go without a buffer",
   scene.close(fd)
 })
 
-inRust("nobody saves the bytes of a file that nobody can open any more", async () => {
+test("nobody saves the bytes of a file that nobody can open any more", async () => {
   scene = new Scene()
   const fd = opened()
   const mapping = await scene.map(fd)
@@ -206,7 +204,7 @@ inRust("nobody saves the bytes of a file that nobody can open any more", async (
   await scene.isBack()
 })
 
-inRust("the last thread that waits on a file starts the sweep that it held up", async () => {
+test("the last thread that waits on a file starts the sweep that it held up", async () => {
   scene = new Scene({ lookMs: NEVER_MS })
   const fd = opened()
   const mapping = await scene.map(fd)
@@ -225,7 +223,7 @@ inRust("the last thread that waits on a file starts the sweep that it held up", 
   expect(scene.read(fd, 9)).toBe(2)
 })
 
-inRust("a notification that never arrives leaves nothing behind", async () => {
+test("a notification that never arrives leaves nothing behind", async () => {
   scene = new Scene()
   const fd = opened()
   const mapping = await scene.map(fd)
@@ -244,7 +242,7 @@ inRust("a notification that never arrives leaves nothing behind", async () => {
   await scene.isBack()
 })
 
-inRust("the page saves and frees what an ended Worker's program had mapped", async () => {
+test("the page saves and frees what an ended Worker's program had mapped", async () => {
   scene = new Scene()
   const fd = opened()
   const mapping = await scene.map(fd)
@@ -279,7 +277,7 @@ function byteInMemory(row: number, at: number): number {
 
 type Report = ToPage | { failure: string } | { ready: true }
 
-inRust("an owner that dies after it has let a part go, and before it says so", async () => {
+test("an owner that dies after it has let a part go, and before it says so", async () => {
   scene = new Scene()
   const { core, kernel, page, recipients, sweep } = scene
   const fd = opened()

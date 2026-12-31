@@ -1,5 +1,4 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
-import "../../../kernel/core-install.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
@@ -16,7 +15,6 @@ import { type ImageData, SystemImage } from "../../../kernel/late/system-image.t
 import { compile } from "../../../kernel/worker/compile.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { BellOf } from "../../../kernel/tables/process.ts"
-import { Files, type Kernel } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Hold } from "./lane-hold.ts"
 import { type AnyRustCore, BIRTH, fixtureBinding, ownCore } from "./own-core.ts"
@@ -24,10 +22,10 @@ import { type AnyRustCore, BIRTH, fixtureBinding, ownCore } from "./own-core.ts"
 export interface LaneStart {
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
-  /** The core in Rust that the page has, if it has one. */
-  readonly core?: CoreModules | undefined
+  /** The core that the page has. */
+  readonly core: CoreModules
   /** What makes the calls of lanes in it. */
-  readonly module?: WebAssembly.Module | undefined
+  readonly module: WebAssembly.Module
   readonly bell: BellOf
   readonly image: ImageData
   /** What the page had told of before this Worker started. */
@@ -55,19 +53,7 @@ export type FromLane = Failed | RunnerNews | Extract<FromLaneWorker, { compiled:
 /** Longer than this Worker looks for something to do before it sleeps. Else it would be luck whether it is asleep by then. */
 const COMPILE_MS = 50
 const post = (message: FromLane, moved: Transferable[] = []): void => postMessage(message, moved)
-class StuckFiles extends Files {
-  constructor(
-    private readonly kernel: Kernel,
-    at: KernelLayout,
-  ) {
-    super(kernel.memory, at, LANES + 1)
-  }
-  /** It waits as for a real disk. With `BLOCK` alone it would ask again at once and for ever, and no message would get a turn. */
-  override waited(): number {
-    return this.kernel.blockUntil(this.waiter)
-  }
-}
-/** The same with the core in Rust, which reads a program's file by itself. */
+/** It waits as for a real disk. With `BLOCK` alone it would ask again at once and for ever, and no message would get a turn. */
 const stuck = (OfBuild: AnyRustCore): AnyRustCore =>
   class extends OfBuild {
     override readProgram(...given: Parameters<RustCore["readProgram"]>): number {
@@ -102,12 +88,7 @@ let host: LaneHost | undefined
 function start(given: LaneStart): void {
   const { memory, at, core, module, bell, image, adapters, spins, isStuck, hold } = given
   const { coreOf } = ownCore(isStuck ? stuck : (Usual) => Usual)
-  const binding = fixtureBinding(
-    { memory, at, number: LANES, bell, birth: BIRTH },
-    core,
-    coreOf,
-    (kernel) => (isStuck ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1)),
-  )
+  const binding = fixtureBinding({ memory, at, number: LANES, bell, birth: BIRTH }, core, coreOf)
   host = new (holdsWakes(hold))(binding, new SystemImage(image), {
     spare: 1,
     awaitsFirst: adapters.length === 0,

@@ -28,7 +28,7 @@ import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
 import { type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
-import type { Contents } from "./host-calls.ts"
+import { type Contents, notDone } from "./host-calls.ts"
 import type { FileImports } from "../shared-memory/files/imports.ts"
 import { noPartNeeded } from "./mapped-needs.ts"
 import type { SteppedResize } from "../shared-memory/files/resize.ts"
@@ -253,7 +253,7 @@ const Said = {
 } as const
 const NOTHING_SAID: AskedPath = {}
 const SAID_WORDS = Said.HAS_MADE + 1
-/** What is behind a call that is not in Rust, or not for this case. */
+/** What is behind a call that is about a file in a folder of the computer. The page has no part in those. */
 const notHere = (() => Answer.NOT_HERE) as WebAssembly.ImportValue
 /** Browsers say with a `RangeError` that they have no memory for it. */
 function noCore(cause: unknown): VfsErrnoError {
@@ -293,7 +293,7 @@ interface Resizing {
   readonly resize: SteppedResize
 }
 
-/** The system makes one and keeps it, for every part of the page that has calls in Rust. */
+/** The system makes one and keeps it, for every part of the page that calls it. */
 export class PageCore {
   /** All of the memory with the tables. What a call takes and answers is at the addresses below, and nothing else is the page's here. */
   readonly bytes: Uint8Array
@@ -317,8 +317,6 @@ export class PageCore {
   private pauseMs = FIRST_PAUSE_MS
   /** Whose call it is now. */
   private slot = 0
-  /** What a `read` or `write` has moved before it came to a part that is for TypeScript. */
-  private moved = 0
   /** Processes with a call that would have waited, in a step of the page that is not over. */
   private readonly waiting = new Set<number>()
   /** For files that programs have mapped, once the page has the buffers of these. */
@@ -359,7 +357,7 @@ export class PageCore {
     const area = areaOf(modules, kernel.at, PAGE_OWNER)
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
     this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
-    // The TypeScript terminal and folder handlers already forward to the current page core.
+    // The handlers of terminals and folders already forward to the current page core.
     kernel.mutex.onDropped ??= () => kernel.pageCore?.afterDrop?.()
   }
   /** From now on, its calls reach the bytes of mapped files. */
@@ -452,9 +450,6 @@ export class PageCore {
         core.around.awaitLock()
       }) as WebAssembly.ImportValue,
       broken_pipe: (() => Errno.PIPE) as WebAssembly.ImportValue,
-      // Only a process with threads keeps a file.
-      let_go: never,
-      go_on_from() {},
       // `alarm` is for programs.
       alarm_is_set: never,
       // The page has no memory that a file could be mapped into.
@@ -463,14 +458,13 @@ export class PageCore {
       handles: never,
       // `enter` gives each call more than it can use up.
       pause: never,
-      progress: ((bytes: number) => void (this.moved = bytes)) as WebAssembly.ImportValue,
     }
   }
 
   /**
    * Makes a call of a program for process `slot` of the page, or for `PAGE_ITSELF`, and answers what that returns. `BLOCK` when it
-   * would have to wait, and `undefined` when TypeScript has to make it. It throws `LockTaken` when somebody else has the lock. The
-   * call has done nothing then. So it belongs into `Files.patient` or `SharedLock.again`.
+   * would have to wait, and `undefined` while the page has no core, or for a file in a folder of the computer. It throws `LockTaken`
+   * when somebody else has the lock. The call has done nothing then. So it belongs into `patient` or `SharedLock.again`.
    */
   make(slot: number, call: PageCall, beside: Beside = AS_ITSELF): number | undefined {
     const process = this.prepared(slot, beside)
@@ -555,7 +549,7 @@ export class PageCore {
   get hasMade(): boolean {
     return this.said[Said.HAS_MADE] !== 0
   }
-  /** The open file of the store behind a descriptor of the process, for what TypeScript still does with it. */
+  /** The open file of the store behind a descriptor of the process. The page calls it by that. */
   handleOf(slot: number, fd: number): number {
     const { kernel } = this
     const file = kernel.file(this.processOf(slot), fd)
@@ -581,7 +575,7 @@ export class PageCore {
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
-  /** For what only Rust can do. Throws why it can't be done, and `LockTaken` when the page still has the lock itself. */
+  /** The core. Throws why there is none, and `LockTaken` when the page still has the lock itself. */
   get needed(): RustCore {
     const { ready } = this
     if (!ready) throw this.missing()
@@ -628,7 +622,7 @@ export class PageCore {
     this.say(beside)
     const answer = call(this.needed)
     if (answer === Answer.NEEDS) return this.askFor(self)
-    return this.sure(answer === Answer.NOT_HERE ? undefined : answer)
+    return this.sure(answer)
   }
   private asDisk(process: number, answer: number): number {
     if (answer !== Answer.NEEDS) return answer
@@ -636,8 +630,8 @@ export class PageCore {
     return BLOCK
   }
   /**
-   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` when nothing can
-   * tell it, for `sure`. An errno is below 0.
+   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` for `sure` while
+   * the page can make no call. An errno is below 0.
    */
   look(slot: number, path: string, beside: Beside, wants?: FactsText): Facts | number | undefined {
     return this.looking(slot, beside, (core, caller) => factsAt(core, caller, path, wants))
@@ -656,7 +650,8 @@ export class PageCore {
     const { core } = this.instance!
     const facts = look(core, core.caller(process))
     if (facts === Answer.NEEDS) return this.askFor(process)
-    return facts === Answer.NOT_HERE ? undefined : facts
+    if (facts === Answer.NOT_HERE) throw notDone("look")
+    return facts
   }
   /** Whether a call as the page itself has been able to get its row. */
   get hasProcess(): boolean {
@@ -697,11 +692,10 @@ export class PageCore {
   private run(instance: Instance, slot: number, call: PageCall): number | undefined {
     const { core, calls } = instance
     this.slot = slot
-    this.moved = 0
     instance.enter(slot)
     try {
       const result = call(calls, core, slot)
-      return result === Answer.NOT_HERE ? this.elsewhere() : result
+      return result === Answer.NOT_HERE ? undefined : result
     } catch (error) {
       // The part beside a program lets no exception out, but notes it and traps.
       const cause = causeOf(instance, error)
@@ -969,11 +963,6 @@ export class PageCore {
     const process = this.prepared(slot, AS_ITSELF)
     if (process === undefined) return undefined
     return this.asDisk(process, this.instance!.core.bringStep(process, filling, contents))
-  }
-  private elsewhere(): number | undefined {
-    if (this.moved === 0) return undefined
-    this.view.setUint32(this.answer, this.moved, true)
-    return 0
   }
   /**
    * Puts a path where a call can name it, and answers how long it is. As everywhere in the store, each character is one byte. Of

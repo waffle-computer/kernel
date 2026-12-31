@@ -5,7 +5,7 @@ use crate::program::{Path, Span, bad_address};
 use crate::registers::{self, Found};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free, with_path};
+use crate::{Here, errno_of, once_free_here, with_path};
 use abi::layout::{Errno, may, store, wire};
 use abi::{Answer, follow};
 
@@ -24,7 +24,7 @@ mod kernel {
         ) -> Answer;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
+/// For files in a folder of the computer.
 mod slow {
     // SAFETY: the program was made for these types. The host looks at every address.
     #[link(wasm_import_module = "slow")]
@@ -87,7 +87,7 @@ fn told<const BYTES: u32>(
     mut ask: impl FnMut(i32) -> (Answer, Found),
 ) -> Here<u32> {
     let Some(out) = Span::of(out, BYTES) else {
-        return bad_address();
+        return Some(bad_address());
     };
     Starts::at(at).find(|at, _| {
         let (answer, found) = ask(at);
@@ -193,7 +193,7 @@ pub extern "C" fn path_filestat_set_mode(
 pub extern "C" fn fd_filestat_set_mode(fd: i32, mode: i32) -> Done {
     const CALL: Call = Call::SetModeOpen;
     turns(0);
-    match once_free(|| crate::onward::on_file(fd, kernel::chmod_open(caller(), fd, mode))) {
+    match once_free_here(|| crate::onward::on_file(fd, kernel::chmod_open(caller(), fd, mode))) {
         Some(set) => finish(CALL, 0, errno_of(set)),
         None => elsewhere(CALL, 0, 0, || slow::fd_filestat_set_mode(fd, mode)),
     }
@@ -205,7 +205,7 @@ pub extern "C" fn fd_filestat_set_mode(fd: i32, mode: i32) -> Done {
 pub extern "C" fn fd_filestat_set_times(fd: i32, accessed: i64, modified: i64, which: i32) -> Done {
     const CALL: Call = Call::SetTimesOpen;
     turns(0);
-    let set = once_free(|| {
+    let set = once_free_here(|| {
         crate::onward::on_file(
             fd,
             kernel::set_times(caller(), fd, which, accessed, modified),

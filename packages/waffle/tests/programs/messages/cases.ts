@@ -1,11 +1,7 @@
 /** Files, names and datagrams that programs send each other over sockets. What a case expects is what Linux printed. */
 import { lines, type ScriptCase } from "../case.ts"
 
-const NO_FILES = { typescript: "files in messages aren't there yet" }
 const NO_DATAGRAMS = { new: "Unix datagrams aren't there yet" }
-const ONE_FAMILY = {
-  typescript: "both families share their ports, and nobody knows which one a caller used",
-}
 
 const cases: readonly ScriptCase[] = [
   // Files in messages. unix(7) says where a read ends and what happens to files without room.
@@ -27,7 +23,6 @@ const cases: readonly ScriptCase[] = [
       "a TCP connection: works",
       "a UDP socket: works",
     ),
-    fails: NO_FILES,
   },
   {
     name: "both sides have the same open file",
@@ -40,7 +35,6 @@ const cases: readonly ScriptCase[] = [
       "with MSG_CMSG_CLOEXEC: 1",
       "the same file twice: 2 numbers, apart: 1",
     ),
-    fails: NO_FILES,
   },
   {
     name: "a read ends behind the first message with files",
@@ -54,7 +48,6 @@ const cases: readonly ScriptCase[] = [
       'the rest: "cdefgh" with 2',
       'all eight, MSG_WAITALL: "abcd" with 1',
     ),
-    fails: NO_FILES,
   },
   {
     name: "files that nobody made room for are closed",
@@ -67,7 +60,6 @@ const cases: readonly ScriptCase[] = [
       'the bytes behind it: "cd" with 0',
       "read: 1, the pipe: closed",
     ),
-    fails: NO_FILES,
   },
   {
     name: "a peek gives files and leaves them there",
@@ -78,7 +70,6 @@ const cases: readonly ScriptCase[] = [
       'take: "abc" with 1',
       "the pipe with one left: open, it works: 1, with none: closed",
     ),
-    fails: NO_FILES,
   },
   {
     name: "a peek without room for all files",
@@ -89,7 +80,6 @@ const cases: readonly ScriptCase[] = [
       "the pipes: open, open",
       'both are still there: "ab" with 2',
     ),
-    fails: NO_FILES,
   },
   {
     name: "a long message goes in part, and its file with the first bytes",
@@ -98,7 +88,6 @@ const cases: readonly ScriptCase[] = [
       "only a part of it went: 1, another one with a file: EAGAIN, its pipe: closed",
       "files with the first bytes: 1, with the others: 0, all bytes came: 1, the pipe: closed",
     ),
-    fails: NO_FILES,
   },
   {
     name: "what a message with files may not have",
@@ -111,7 +100,6 @@ const cases: readonly ScriptCase[] = [
       "without a byte: 0, the pipe: closed",
       "nobody there: EPIPE, the pipe: closed",
     ),
-    fails: NO_FILES,
   },
   {
     name: "a reader without free descriptors",
@@ -122,7 +110,6 @@ const cases: readonly ScriptCase[] = [
       'no number is free: "y" with 0, files cut',
       "the pipe: closed",
     ),
-    fails: NO_FILES,
   },
   {
     name: "a reader that waits gets the file",
@@ -133,20 +120,17 @@ const cases: readonly ScriptCase[] = [
       "the child exited with 0",
       "through the pipe: from the child, which is closed now",
     ),
-    fails: NO_FILES,
   },
   {
     name: "TCP and UDP leave files out",
     script: "passing elsewhere",
     out: lines('TCP: "x" with 0', 'UDP: "x" with 0', "the pipe: closed"),
-    fails: NO_FILES,
   },
   // Files that only a message has.
   {
     name: "the sender ends before somebody takes the file",
     script: "owners sender",
     out: lines("the sender exited with 0, the pipe: open", "through it: still, then: closed"),
-    fails: NO_FILES,
   },
   {
     name: "the reader ends before it takes the file",
@@ -160,13 +144,11 @@ const cases: readonly ScriptCase[] = [
       "the only reader leaves by SIGKILL, the pipe: closed",
       "it ended by 9",
     ),
-    fails: NO_FILES,
   },
   {
     name: "a message keeps a lock and a file without a name",
     script: "owners kept",
     out: lines("a lock in a message: held, then: free", "a file without a name: its bytes"),
-    fails: NO_FILES,
   },
   {
     name: "a socket that is sent over itself",
@@ -177,7 +159,6 @@ const cases: readonly ScriptCase[] = [
       'taken out of its own queue again: "over" with 0',
       "the pipe: closed",
     ),
-    fails: NO_FILES,
   },
   {
     name: "the last number of a circle goes without a close",
@@ -188,13 +169,11 @@ const cases: readonly ScriptCase[] = [
       "only a child has it: open, it leaves by exit: closed, it exited with 0",
       "only a child has it: open, it leaves by SIGKILL: closed, it ended by 9",
     ),
-    fails: NO_FILES,
   },
   {
     name: "sockets that only hold each other",
     script: "owners circles",
     out: lines("a circle of 2: closed", "a circle of 3: closed", "a circle of 50: closed"),
-    fails: NO_FILES,
   },
   {
     name: "a circle that somebody still holds",
@@ -204,13 +183,11 @@ const cases: readonly ScriptCase[] = [
       "the one that is held: open",
       "taken out one by one: 5, the pipe: closed",
     ),
-    fails: NO_FILES,
   },
   {
     name: "queues in queues",
     script: "owners nested",
     out: lines("200 deep: open, then: closed"),
-    fails: NO_FILES,
   },
   {
     name: "files for a connection that nobody has accepted",
@@ -220,13 +197,11 @@ const cases: readonly ScriptCase[] = [
       "the client left: open, the listener left: closed",
       "a listener in a connection that waits for it: closed",
     ),
-    fails: NO_FILES,
   },
   {
     name: "more circles than there are sockets",
     script: "owners rounds",
     out: lines("circles that went: 6000 of 6000"),
-    fails: NO_FILES,
   },
   // Unix datagrams.
   {
@@ -379,9 +354,6 @@ const cases: readonly ScriptCase[] = [
       "after it has left: @hidden",
       "left before accept: short",
     ),
-    fails: {
-      typescript: "the name of a client isn't kept yet, and a client isn't told the listener's",
-    },
   },
   {
     name: "a client without a name",
@@ -392,7 +364,6 @@ const cases: readonly ScriptCase[] = [
       "a name that came later: later",
       "a pair: no name, no name",
     ),
-    fails: { typescript: "the name of a client isn't kept yet" },
   },
   {
     name: "whose connection it is",
@@ -412,7 +383,6 @@ const cases: readonly ScriptCase[] = [
       "TCP client: nobody, user -1, group -1",
       "TCP server: nobody, user -1, group -1",
     ),
-    fails: { typescript: "user and group are 0, and a client is told process 0" },
   },
   // Other computers, and both families on this one.
   {
@@ -437,7 +407,6 @@ const cases: readonly ScriptCase[] = [
       "IPv4 as IPv6, from ::ffff:127.0.0.1: accept 127.0.0.1, its own 127.0.0.1, the same port: 1",
       "IPv4 where only ::1 listens: ECONNREFUSED",
     ),
-    fails: ONE_FAMILY,
   },
   {
     name: "one port for each family",
@@ -446,7 +415,6 @@ const cases: readonly ScriptCase[] = [
       "TCP: beside 127.0.0.1, ::1: 0, all: EADDRINUSE",
       "UDP: beside 127.0.0.1, ::1: 0, all: EADDRINUSE",
     ),
-    fails: ONE_FAMILY,
   },
   {
     name: "datagrams in both families",
@@ -456,7 +424,6 @@ const cases: readonly ScriptCase[] = [
       "its answer by IPv4: x from 127.0.0.1",
       "a socket for ::1 gets 6 from ::1",
     ),
-    fails: ONE_FAMILY,
   },
   {
     name: "a client that never called bind gets its answer",
@@ -466,7 +433,6 @@ const cases: readonly ScriptCase[] = [
       "a client of ::1, the answer: woken, a from ::1",
       "a client of ::ffff:127.0.0.1, the answer: woken, a from ::ffff:127.0.0.1",
     ),
-    fails: ONE_FAMILY,
   },
   {
     name: "a socket with a peer hears only that one, not its port in the other family",
@@ -474,7 +440,6 @@ const cases: readonly ScriptCase[] = [
     out: lines(
       "its peer has the same port in the other family: 4 from ::ffff:127.0.0.1, then EAGAIN",
     ),
-    fails: ONE_FAMILY,
   },
 ]
 export default cases

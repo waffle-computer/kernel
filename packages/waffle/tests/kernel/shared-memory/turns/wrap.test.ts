@@ -1,14 +1,11 @@
 /** Turns that are far ahead of what a mapping has brought, or go round, and notes that are as old as the program. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import type { MapReference } from "../../../../kernel/shared-memory/turns/part.ts"
 import { M } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { AT, PAGE, piece, run, System, type Thread } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const [HERE, NEXT, READ_ONLY] = AT
 const QUARTER = 2 ** 30
 const HALF = 2 ** 31
@@ -51,7 +48,7 @@ function storeUnnoted(a: Thread, map: MapReference): void {
     a.of.data[map.copy + i * piece + at] = i + 1
 }
 
-inRust("a quiet mapping takes no Busy one turn before a quarter of the cycle", () => {
+test("a quiet mapping takes no Busy one turn before a quarter of the cycle", () => {
   for (const from of FROM) {
     const { system, a, map } = one(from)
     const brought = far(a, map, QUARTER - 1)
@@ -63,7 +60,7 @@ inRust("a quiet mapping takes no Busy one turn before a quarter of the cycle", (
   }
 })
 
-inRust("from a quarter of the cycle on a mapping is taken once, and only for what is noted", () => {
+test("from a quarter of the cycle on a mapping is taken once, and only for what is noted", () => {
   for (const from of FROM)
     for (const distance of TOO_FAR) {
       const { system, a, map } = one(from)
@@ -84,7 +81,7 @@ inRust("from a quarter of the cycle on a mapping is taken once, and only for wha
     }
 })
 
-inRust("a store that is noted goes out at any distance, beside old notes and news", () => {
+test("a store that is noted goes out at any distance, beside old notes and news", () => {
   for (const from of FROM)
     for (const distance of TOO_FAR) {
       const { system, a, map } = one(from)
@@ -107,36 +104,33 @@ inRust("a store that is noted goes out at any distance, beside old notes and new
     }
 })
 
-inRust(
-  "each writable mapping is looked at, also while a sibling sleeps, and none for reading",
-  () => {
-    const { system, a, map } = one(100)
-    const sibling = a.of.sibling()
-    run(sibling.turns.start())
-    sibling.turns.leave()
-    const next = a.of.map("next", a, { at: NEXT })
-    const read = a.of.map("read", a, { at: READ_ONLY, isWritten: false })
-    far(a, map, HALF + 2)
-    run(sibling.turns.enter())
-    sibling.store(HERE + 1, 5)
-    sibling.turns.leave()
-    const taken: number[] = []
-    system.held = (part) => void taken.push(part)
-    run(a.turns.before())
-    expect(taken.toSorted()).toEqual([map.part, next.part].toSorted())
-    expect(taken).not.toContain(read.part)
-    expect(system.file(map.part)[1]).toBe(5)
-    // With company Brought stays one turn behind the sample.
-    const { brought } = a.of.row(map)
-    expect(brought).toBe((a.of.word(M.Turn) - 1) >>> 0)
-    run(sibling.turns.enter())
-    sibling.store(HERE + 2, 6)
-    sibling.call()
-    expect(system.file(map.part)[2]).toBe(6)
-  },
-)
+test("each writable mapping is looked at, also while a sibling sleeps, and none for reading", () => {
+  const { system, a, map } = one(100)
+  const sibling = a.of.sibling()
+  run(sibling.turns.start())
+  sibling.turns.leave()
+  const next = a.of.map("next", a, { at: NEXT })
+  const read = a.of.map("read", a, { at: READ_ONLY, isWritten: false })
+  far(a, map, HALF + 2)
+  run(sibling.turns.enter())
+  sibling.store(HERE + 1, 5)
+  sibling.turns.leave()
+  const taken: number[] = []
+  system.held = (part) => void taken.push(part)
+  run(a.turns.before())
+  expect(taken.toSorted()).toEqual([map.part, next.part].toSorted())
+  expect(taken).not.toContain(read.part)
+  expect(system.file(map.part)[1]).toBe(5)
+  // With company Brought stays one turn behind the sample.
+  const { brought } = a.of.row(map)
+  expect(brought).toBe((a.of.word(M.Turn) - 1) >>> 0)
+  run(sibling.turns.enter())
+  sibling.store(HERE + 2, 6)
+  sibling.call()
+  expect(system.file(map.part)[2]).toBe(6)
+})
 
-inRust("old notes leave a mapping quiet after a few calls, wherever the turn is", () => {
+test("old notes leave a mapping quiet after a few calls, wherever the turn is", () => {
   for (const note of [0, 5, HALF, CYCLE - 1])
     // Just before the turn comes past the note, and with the note a half and three quarters of the cycle back.
     for (const ahead of [-3, HALF - 2, HALF + 10, HALF + QUARTER]) {
@@ -153,7 +147,7 @@ inRust("old notes leave a mapping quiet after a few calls, wherever the turn is"
     }
 })
 
-inRust("the distance is that of the sample, and not of the turn during the walk", () => {
+test("the distance is that of the sample, and not of the turn during the walk", () => {
   const { system, a, map } = one(100)
   const next = a.of.map("next", a, { at: NEXT })
   far(a, map, QUARTER - 1)

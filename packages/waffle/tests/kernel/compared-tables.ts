@@ -60,8 +60,6 @@ import type { World } from "./world.ts"
 
 const { Fifo, FIFO_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } = features
 const MOST = 12
-/** `INITIAL_TURN` in crates/kernel/abi/src/mappings.rs. */
-const FIRST_TURN = 2
 const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
 export interface Tables {
@@ -306,8 +304,8 @@ export function clearOldLinks({ at, store }: Tables): void {
       store[wordOf(page, PageField.INODE)] = store[wordOf(page, PageField.INDEX)] = 0
 }
 /**
- * Free handles say what they were when they were in use, and only TypeScript takes one for a call that works on a file by its name. When
- * the list was empty that is the next one after all that were ever used, and it is the last of the list from then on.
+ * Free handles say what they were when they were in use. When the list is empty, the next one comes after all that were ever used, and
+ * it is the last of the list from then on. Whether a call has taken one for a while says nothing about the system.
  */
 export function clearFreeHandles({ at, store }: Tables): void {
   const rowOf = (handle: number): number => at.handle + handle * H.WORDS
@@ -328,8 +326,7 @@ export function clearFreeHandles({ at, store }: Tables): void {
     if (!isFree.has(handle)) store[rowOf(handle) + H.NEXT] = 0
 }
 /**
- * By which name a file was opened. Only Rust notes that, for `/proc/PID/fd/N`. The core in TypeScript says any name of the file, as it
- * always did, because it goes when the last call is in Rust. `core/repaired.ts` and `core/terminal-names.ts` have the cases for it.
+ * By which name a file was opened, for `/proc/PID/fd/N`. `core/repaired.ts` and `core/terminal-names.ts` have the cases for it.
  */
 export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
   for (let row = FILE_BASE; row < FILE_BASE + MAX_FILES * F.WORDS; row += F.WORDS)
@@ -341,7 +338,7 @@ export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
     if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
   }
 }
-/** TypeScript synthesizes mode 0777. Keep all changes and the TCP queue visible. */
+/** The mode of a new socket counts as zero. Changes and the TCP queue stay visible. */
 export function clearSocketDefaults(words: Int32Array): void {
   const socketMode = (FileType.SOCKET << 16) | 0o777
   for (let socket = 0; socket < MAX_SOCKETS; socket++) {
@@ -349,7 +346,7 @@ export function clearSocketDefaults(words: Int32Array): void {
     if (words[mode] === socketMode) words[mode] = 0
   }
 }
-/** TypeScript has no pipe attributes. Compare the initial values as zero, leaving later changes visible. */
+/** The attributes of a new pipe count as zero. Later changes stay visible. */
 export function clearPipeDefaults({ kernel: words, at }: Pick<Tables, "kernel" | "at">): void {
   const initial = (FileType.FIFO << 16) | 0o600
   for (let pipe = 0; pipe < at.pipes; pipe++) {
@@ -362,31 +359,14 @@ export function clearPipeDefaults({ kernel: words, at }: Pick<Tables, "kernel" |
       words.fill(0, row + Pipe.Accessed, row + Pipe.Mode + 1)
   }
 }
-/** The modes of terminals. Only Rust has them, see `core/terminal-names.ts`. TypeScript goes before it would need them. */
+/** The modes of terminals. `core/terminal-names.ts` has the cases for them. */
 export function clearTerminalModes(words: Int32Array): void {
   for (let terminal = 0; terminal < MAX_TERMINALS; terminal++)
     words[TERMINAL_BASE + terminal * T.WORDS + TerminalRow.Mode] = 0
 }
-/** A memory that nobody maps a file into is in its first turn. Only Rust counts turns, because TypeScript has no mapped files. */
-export function clearFirstTurns(words: Int32Array): void {
-  for (let row = MEMORY_BASE; row < MEMORY_BASE + MAX_MEMORIES * M.WORDS; row += M.WORDS)
-    if (words[row + M.Turn] === FIRST_TURN) words[row + M.Turn] = 0
-}
-/**
- * Rust notes already when it takes the lock from a Worker that has ended that this one may have left a memory half written, and takes
- * the note back in the burial. TypeScript never says so. This is for the time in between only: a burial has to leave nothing.
- */
-export function clearUntilBurial(words: Int32Array, worker: number): void {
-  const [word, bit] = [M.Lost + (worker >>> 5), 1 << (worker & 31)]
-  for (let row = MEMORY_BASE; row < MEMORY_BASE + MAX_MEMORIES * M.WORDS; row += M.WORDS) {
-    if ((words[row + word]! & bit) === 0) continue
-    words[row + word] = words[row + word]! & ~bit
-    words[row + M.Torn] = 0
-  }
-}
 const isDirectoryIn = (store: Int32Array, at: Layout, ino: number): boolean =>
   ino > 0 && ino < COMPUTED && store[at.inode + ino * I.WORDS + I.MODE]! >>> 16 === FileType.DIR
-/** Where an open directory was listed last is only a hint, and TypeScript stores it in no step. */
+/** Where an open directory was listed last is only a hint. */
 export function clearListHints({ at, store }: Tables): void {
   for (let handle = 1; handle < at.handles; handle++)
     store[at.handle + handle * H.WORDS + H.DIR_AT] = 0
@@ -466,14 +446,13 @@ const WITH_OWN: readonly number[] = [
 const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean =>
   field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
 /**
- * Rust has a closed file of a folder of the computer on a list until the host has heard of it, and its row still says so once it is
- * free. TypeScript tells the host while it closes the file.
+ * A closed file of a folder of the computer is on a list until the host has heard of it, and its row still says so once it is free.
  */
 const wasOnList = (table: Int32Array, row: number, field: number): boolean =>
   (field === F.Target || field === F.Own) &&
   table[row + F.Kind] === FileKind.Free &&
   table[row + F.Own]! < 0
-/** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
+/** Of the head: when the lock was used and who lost it, for the message when it was misused. */
 const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
@@ -496,8 +475,8 @@ function clearEven(table: Int32Array, words: readonly number[]): void {
 }
 
 /**
- * Takes what waits for the first thread alone for what waits for its process. In Rust that is told apart, as on Linux, and in
- * TypeScript only while there is a second thread. `core/repaired.ts` has the cases for it.
+ * Takes what waits for the first thread alone for what waits for its process. `core/repaired.ts` has the cases that tell them apart, as
+ * on Linux.
  */
 export function joinWaiting({ kernel: words, at }: Tables): void {
   for (let slot = 0; slot < at.processes; slot++) {

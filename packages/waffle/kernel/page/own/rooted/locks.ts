@@ -5,13 +5,11 @@
 import { Errno } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
 import type { PageOwner } from "../../../core/page-in-rust.ts"
-import { inTypeScript } from "../page-in-typescript.ts"
 import { LockKind, LockMode, NO_END } from "../../../tables/file-locks.ts"
 import { OpenFlag } from "../../../tables/files.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { bad, failure, type Holder, type Watching } from "./holder.ts"
 import { HolderInRust } from "./holder-in-rust.ts"
-import { HolderInTypeScript } from "./holder-in-typescript.ts"
 import type { OpenedFile } from "./opened.ts"
 
 export interface LockOrder {
@@ -60,9 +58,9 @@ export class FileLocks {
     private readonly files: PageFiles,
     private readonly notices: Watching,
   ) {}
-  /** The process that has to open a file which may get locks. Nothing with the core in TypeScript: there it gets the file later. */
-  async process(): Promise<number | undefined> {
-    return this.files.inRust && (await this.start()).slot
+  /** The process that has to open a file which may get locks. */
+  async process(): Promise<number> {
+    return (await this.start()).slot
   }
   /** Nobody waits any longer, and no later call does. Locks stay until their files are closed. */
   interrupt(): void {
@@ -99,8 +97,7 @@ export class FileLocks {
     // As on Linux, it stays the same while the call waits, whatever happens to the position and the end of the file.
     let base = 0
     if (kind !== LockKind.FLOCK && whence !== Whence.SET) {
-      const look = (): number => files.seekBase(handle, whence)
-      base = files.inRust ? await file.attempt(look) : look()
+      base = await file.attempt(() => files.seekBase(handle, whence))
       if (base < 0) throw failure(-base)
     }
     const [start, end] = kind === LockKind.FLOCK ? EVERYTHING : rangeOf(base, order)
@@ -133,10 +130,7 @@ export class FileLocks {
   private start(): Promise<Holder> {
     if (this.holder) return this.holder
     const { files, kernel, notices } = this
-    const { inRust } = files
-    const start = inRust
-      ? HolderInRust.start({ files, kernel }, inRust, notices)
-      : HolderInTypeScript.start({ files, kernel: inTypeScript(kernel) }, notices)
+    const start = HolderInRust.start({ files, kernel }, files.inRust, notices)
     this.holder = start
     // The next lock may find room.
     start.catch(() => (this.holder = undefined))

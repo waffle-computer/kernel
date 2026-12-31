@@ -4,7 +4,6 @@ import { EAGAIN, ECANCELED } from "../../../../../core/control/errno.ts"
 import { Message } from "../../../../../kernel/abi/socket-wire.ts"
 import { LocalOp, type RuntimeLocalListener } from "../../../../../kernel/page/types/network.ts"
 import { countsOf } from "../../../audit/counts.ts"
-import { isInRust } from "../../../core/files.ts"
 import { chooseForFile } from "../../../scene.ts"
 import type { WithFiles } from "../../sockets.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
@@ -16,7 +15,6 @@ await chooseForFile(afterAll)
 
 afterEach(endAll)
 
-const testInRust = test.skipIf(!isInRust())
 const FOLDER = "/run/app"
 const PATH = `${FOLDER}/service`
 const KEYMAP = `${FOLDER}/keymap`
@@ -120,7 +118,7 @@ class Scene {
 }
 const idsOf = ({ handles = [] }: Reply): string[] => handles.map(({ id }) => id)
 
-testInRust("a file, a memfd and both ends of a pipe reach the program", async () => {
+test("a file, a memfd and both ends of a pipe reach the program", async () => {
   const scene = await Scene.start()
   const { client, listener, program } = scene
   const before = scene.counts()
@@ -146,69 +144,63 @@ testInRust("a file, a memfd and both ends of a pipe reach the program", async ()
   scene.close(ownFile, ownMemfd, ownRead)
   await scene.untilCounts(before)
 })
-testInRust(
-  "a file and both ends of a pipe reach the service, and it reads and writes them",
-  async () => {
-    const scene = await Scene.start()
-    const { client, listener, program, stream } = scene
-    const before = scene.counts()
-    const file = program.files.open(KEYMAP)
-    const [read, write] = program.pipe()
-    expect(stream.writeFiles(bytesOf("three"), [file, read, write])).toBe(5)
-    scene.close(file, write)
+test("a file and both ends of a pipe reach the service, and it reads and writes them", async () => {
+  const scene = await Scene.start()
+  const { client, listener, program, stream } = scene
+  const before = scene.counts()
+  const file = program.files.open(KEYMAP)
+  const [read, write] = program.pipe()
+  expect(stream.writeFiles(bytesOf("three"), [file, read, write])).toBe(5)
+  scene.close(file, write)
 
-    const message = await client.receive(ROOM, 3)
-    expect(textOf(message.data!)).toBe("three")
-    expect(message).toMatchObject({
-      errno: 0,
-      handles: [
-        { readable: true, pipe: false },
-        { readable: true, pipe: true },
-        { readable: false, pipe: true },
-      ],
-    })
-    expect(message.truncated ?? false).toBe(false)
-    const [ownFile, ownRead, ownWrite] = idsOf(message) as [string, string, string]
-    expect(textOf((await scene.readAt(ownFile, 9, 1n)).data!)).toBe("eys")
-    // The program still has the other end, so the bytes of the service come there.
-    expect(await listener.writePipe(ownWrite, bytesOf("back"))).toBe(4)
-    await scene.release(ownWrite)
-    const into = new Uint8Array(4)
-    expect(program.files.readFrom(read, into)).toBe(4)
-    expect(textOf(into)).toBe("back")
-    scene.close(read)
-    expect(await listener.readPipe(ownRead, 9)).toHaveLength(0)
-    await scene.release(ownFile, ownRead)
-    await scene.untilCounts(before)
-  },
-)
-testInRust(
-  "what finds no room in a message is closed, for the program and for the service",
-  async () => {
-    const scene = await Scene.start()
-    const { client, listener, program, stream } = scene
-    const before = scene.counts()
-    const { read, write } = await listener.createPipe()
-    expect(await client.send(bytesOf("x"), [read, write])).toMatchObject({ errno: 0 })
-    await scene.release(read, write)
-    const message = await scene.arrived(1)
-    expect(message.files).toHaveLength(1)
-    expect(message.flags & Message.CTRUNC).toBe(Message.CTRUNC)
-    // Nobody has the end to write to any more.
-    expect(scene.bytesIn(message.files[0]!)).toHaveLength(0)
-    scene.close(...message.files)
-    await scene.untilCounts(before)
+  const message = await client.receive(ROOM, 3)
+  expect(textOf(message.data!)).toBe("three")
+  expect(message).toMatchObject({
+    errno: 0,
+    handles: [
+      { readable: true, pipe: false },
+      { readable: true, pipe: true },
+      { readable: false, pipe: true },
+    ],
+  })
+  expect(message.truncated ?? false).toBe(false)
+  const [ownFile, ownRead, ownWrite] = idsOf(message) as [string, string, string]
+  expect(textOf((await scene.readAt(ownFile, 9, 1n)).data!)).toBe("eys")
+  // The program still has the other end, so the bytes of the service come there.
+  expect(await listener.writePipe(ownWrite, bytesOf("back"))).toBe(4)
+  await scene.release(ownWrite)
+  const into = new Uint8Array(4)
+  expect(program.files.readFrom(read, into)).toBe(4)
+  expect(textOf(into)).toBe("back")
+  scene.close(read)
+  expect(await listener.readPipe(ownRead, 9)).toHaveLength(0)
+  await scene.release(ownFile, ownRead)
+  await scene.untilCounts(before)
+})
+test("what finds no room in a message is closed, for the program and for the service", async () => {
+  const scene = await Scene.start()
+  const { client, listener, program, stream } = scene
+  const before = scene.counts()
+  const { read, write } = await listener.createPipe()
+  expect(await client.send(bytesOf("x"), [read, write])).toMatchObject({ errno: 0 })
+  await scene.release(read, write)
+  const message = await scene.arrived(1)
+  expect(message.files).toHaveLength(1)
+  expect(message.flags & Message.CTRUNC).toBe(Message.CTRUNC)
+  // Nobody has the end to write to any more.
+  expect(scene.bytesIn(message.files[0]!)).toHaveLength(0)
+  scene.close(...message.files)
+  await scene.untilCounts(before)
 
-    const file = program.files.open(KEYMAP)
-    expect(stream.writeFiles(bytesOf("x"), [file, file])).toBe(1)
-    scene.close(file)
-    const reply = await client.receive(ROOM, 1)
-    expect(reply).toMatchObject({ errno: 0, truncated: true })
-    await scene.release(...idsOf(reply))
-    await scene.untilCounts(before)
-  },
-)
-testInRust("a program that has sent a file and ended leaves it to the service", async () => {
+  const file = program.files.open(KEYMAP)
+  expect(stream.writeFiles(bytesOf("x"), [file, file])).toBe(1)
+  scene.close(file)
+  const reply = await client.receive(ROOM, 1)
+  expect(reply).toMatchObject({ errno: 0, truncated: true })
+  await scene.release(...idsOf(reply))
+  await scene.untilCounts(before)
+})
+test("a program that has sent a file and ended leaves it to the service", async () => {
   const scene = await Scene.start()
   const { client, program, stream } = scene
   expect(stream.writeFiles(bytesOf("last"), [program.files.open(KEYMAP)])).toBe(4)
@@ -222,7 +214,7 @@ testInRust("a program that has sent a file and ended leaves it to the service", 
   await scene.untilCounts({ ...withFile, files: withFile.files - 1 })
   expect((await client.receive()).data).toHaveLength(0)
 })
-testInRust("a send that waits keeps its file though the ID is released", async () => {
+test("a send that waits keeps its file though the ID is released", async () => {
   const scene = await Scene.start()
   const { client, listener, stream } = scene
   const before = scene.counts()
@@ -238,7 +230,7 @@ testInRust("a send that waits keeps its file though the ID is released", async (
   scene.close(...files)
   await scene.untilCounts(before)
 })
-testInRust("a send that is cancelled leaves nothing open", async () => {
+test("a send that is cancelled leaves nothing open", async () => {
   const scene = await Scene.start()
   const { client, listener, stream } = scene
   await client.sendAll(patterned(ROOM))
@@ -254,7 +246,7 @@ testInRust("a send that is cancelled leaves nothing open", async () => {
   const { pipes } = scene.counts()
   expect(pipes).toBe(0)
 })
-testInRust("a message that comes while the listener closes is closed with it", async () => {
+test("a message that comes while the listener closes is closed with it", async () => {
   const scene = await Scene.start()
   const { client, listener, program, stream } = scene
   const file = program.files.open(KEYMAP)
@@ -273,7 +265,7 @@ testInRust("a message that comes while the listener closes is closed with it", a
   scene.close(read)
   expect(scene.counts().pipes).toBe(0)
 })
-testInRust("an installed program whose bytes are still to come goes both ways", async () => {
+test("an installed program whose bytes are still to come goes both ways", async () => {
   const contents = patterned(3 * 4096 + 5)
   const scene = await Scene.start(contents)
   const { client, stream } = scene

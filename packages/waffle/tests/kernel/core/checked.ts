@@ -4,9 +4,9 @@ import type { InSteps, KernelExports, WithoutLock } from "../../../kernel/core/h
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Question } from "../../../kernel/worker/task/questions.ts"
 import type { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
-import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
+import { stepped } from "./when-stepped.ts"
 
 /** The calls of a program, by the numbers that `bridge` tells. */
 export const CALLS = [
@@ -299,7 +299,7 @@ export class CheckedCore extends TimedCore {
   override withoutLock<Name extends keyof WithoutLock>(
     name: Name,
     ...given: Parameters<WithoutLock[Name]>
-  ): number | undefined {
+  ): ReturnType<WithoutLock[Name]> {
     const before = this.isOurs
     this.isOurs = this.hasLock
     try {

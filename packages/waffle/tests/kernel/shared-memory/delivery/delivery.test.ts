@@ -2,17 +2,15 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { Busy, MappingCalls, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import type { FromPage } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { DISK_OWNER, Errno, LANES } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { PAGE } from "../../core/mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Scene, SIZE } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 let scene: Scene
 afterEach(() => scene?.page.leave()(true))
 
-inRust("a single charge and one wrapper per Worker through retirement and row reuse", async () => {
+test("a single charge and one wrapper per Worker through retirement and row reuse", async () => {
   scene = new Scene()
   const first = scene.join(scene.core.worker)
   const disk = scene.join(DISK_OWNER)
@@ -55,7 +53,7 @@ inRust("a single charge and one wrapper per Worker through retirement and row re
   expect(scene.errors).toEqual([])
 })
 
-inRust("the last drop makes room for exactly one retry of a refused charge", async () => {
+test("the last drop makes room for exactly one retry of a refused charge", async () => {
   scene = new Scene()
   const a = scene.begin()
   const delayed = Promise.withResolvers<FromPage>()
@@ -82,7 +80,7 @@ inRust("the last drop makes room for exactly one retry of a refused charge", asy
 })
 
 for (const config of [{ budget: SIZE - 1 }, { counted: false }]) {
-  inRust(`refusal wakes all waiters and sends no buffer ${JSON.stringify(config)}`, async () => {
+  test(`refusal wakes all waiters and sends no buffer ${JSON.stringify(config)}`, async () => {
     scene = new Scene(config)
     const a = scene.begin()
     const one = scene.join(scene.core.worker)
@@ -99,7 +97,7 @@ for (const config of [{ budget: SIZE - 1 }, { counted: false }]) {
   })
 }
 
-inRust("a failed post undoes only that Share and a later request can try again", async () => {
+test("a failed post undoes only that Share and a later request can try again", async () => {
   scene = new Scene({ stored: true })
   const disk = scene.join(DISK_OWNER)
   const error = new Error("failed post")
@@ -124,36 +122,33 @@ inRust("a failed post undoes only that Share and a later request can try again",
   expect(disk.local.get(a.part)).toBeUndefined()
 })
 
-inRust(
-  "a request fails although neither its buffer nor its answer could be posted at first",
-  async () => {
-    scene = new Scene({ stored: true })
-    const first = scene.join(scene.core.worker)
-    const a = scene.begin()
-    await scene.fill(a, first.local)
-    const error = new Error("failed post")
-    let failures = 0
-    // The buffer, its answer, and that answer once more.
-    const disk = scene.join(DISK_OWNER, (mail, local) => {
-      if (failures++ < 3) throw error
-      local.receive(mail)
-    })
-    // Because it has just joined, the page has tried by itself.
-    expect(await scene.page.request(a.part)).toBe(0)
-    failures = 0
-    expect(await disk.local.request(a.part)).toBe(Errno.IO)
-    expect(scene.errors).toEqual(Array.from({ length: 4 }, () => error))
-    expect(disk.local.isDue()).toBe(false)
-    expect(await disk.local.request(a.part)).toBe(0)
-    expect(disk.local.get(a.part)).toBe(first.local.get(a.part))
-    scene.commitAndUnmap(a.first)
-    scene.retire(a.part)
-    scene.page.leaving(a.part)
-    await scene.freed(a.part)
-  },
-)
+test("a request fails although neither its buffer nor its answer could be posted at first", async () => {
+  scene = new Scene({ stored: true })
+  const first = scene.join(scene.core.worker)
+  const a = scene.begin()
+  await scene.fill(a, first.local)
+  const error = new Error("failed post")
+  let failures = 0
+  // The buffer, its answer, and that answer once more.
+  const disk = scene.join(DISK_OWNER, (mail, local) => {
+    if (failures++ < 3) throw error
+    local.receive(mail)
+  })
+  // Because it has just joined, the page has tried by itself.
+  expect(await scene.page.request(a.part)).toBe(0)
+  failures = 0
+  expect(await disk.local.request(a.part)).toBe(Errno.IO)
+  expect(scene.errors).toEqual(Array.from({ length: 4 }, () => error))
+  expect(disk.local.isDue()).toBe(false)
+  expect(await disk.local.request(a.part)).toBe(0)
+  expect(disk.local.get(a.part)).toBe(first.local.get(a.part))
+  scene.commitAndUnmap(a.first)
+  scene.retire(a.part)
+  scene.page.leaving(a.part)
+  await scene.freed(a.part)
+})
 
-inRust("a failed post is undone also when its recipient holds the part for a moment", async () => {
+test("a failed post is undone also when its recipient holds the part for a moment", async () => {
   scene = new Scene({ stored: true })
   const a = scene.begin()
   expect(await scene.page.request(a.part)).toBe(0)
@@ -187,7 +182,7 @@ inRust("a failed post is undone also when its recipient holds the part for a mom
   await scene.freed(a.part)
 })
 
-inRust("a failed start cannot claim the bit of its replacement", async () => {
+test("a failed start cannot claim the bit of its replacement", async () => {
   scene = new Scene()
   const a = scene.begin()
   expect(await scene.page.request(a.part)).toBe(0)
@@ -202,7 +197,7 @@ inRust("a failed start cannot claim the bit of its replacement", async () => {
   await scene.freed(a.part)
 })
 
-inRust("a blocked delivery cannot outlive termination or refund an unproven mapping", async () => {
+test("a blocked delivery cannot outlive termination or refund an unproven mapping", async () => {
   scene = new Scene()
   const a = scene.begin()
   const arrived = Promise.withResolvers<void>()
@@ -221,7 +216,7 @@ inRust("a blocked delivery cannot outlive termination or refund an unproven mapp
   expect(scene.page.get(a.part)).toBeUndefined()
 })
 
-inRust("lock contention leaves the page free to run, then delivery resumes", async () => {
+test("lock contention leaves the page free to run, then delivery resumes", async () => {
   scene = new Scene()
   const a = scene.begin()
   const { mutex } = scene.world.kernel

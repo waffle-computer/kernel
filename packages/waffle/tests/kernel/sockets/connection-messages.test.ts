@@ -1,13 +1,11 @@
 /** Messages with open files, as a service of the page sends and receives them: it waits, it closes, and nothing that it holds is lost. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
-import { ENOTSUP } from "../../../core/control/errno.ts"
 import { Message as Flag } from "../../../kernel/abi/socket-wire.ts"
 import { MessagesInRust } from "../../../kernel/sockets/messages-in-rust.ts"
 import { type Connection, Outside, SocketError } from "../../../kernel/sockets/outside.ts"
 import { Errno, PAGE_OWNER, WOULD_BLOCK } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Domain } from "../../../kernel/tables/sockets.ts"
-import { isInRust } from "../core/files.ts"
 import { unix } from "../core/socket-steps.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { ProcessCalls } from "../processes.ts"
@@ -15,8 +13,6 @@ import { chooseForFile } from "../scene.ts"
 import { Client, here, newPage } from "./clients.ts"
 
 await chooseForFile(afterAll)
-
-const testInRust = test.skipIf(!isInRust())
 
 const at = kernelLayout({ pages: 64 })
 const PORT = 80
@@ -102,15 +98,7 @@ test("closing a connection ends a receive that waits", async () => {
   await connection.close()
   expect(await waiting).toEqual(refusal(Errno.BADF))
 })
-test.skipIf(isInRust())("the core in TypeScript takes no files", async () => {
-  const { connection, line } = await met()
-  expect(await connection.send(byte(1), [connection.fd]).catch(String)).toBe(
-    String(refusal(ENOTSUP)),
-  )
-  expect(line.read()).toBe(-Errno.AGAIN)
-})
-
-testInRust("a send that waits names the same files again, once there is room", async () => {
+test("a send that waits names the same files again, once there is room", async () => {
   const { connection, line } = await met()
   await filled(connection)
   const asked: (readonly number[])[] = []
@@ -130,7 +118,7 @@ testInRust("a send that waits names the same files again, once there is room", a
   expect(asked.length).toBeGreaterThan(1)
   expect(asked.every((files) => files[0] === 7 && files[1] === 8 && files.length === 2)).toBe(true)
 })
-testInRust("closing a connection ends a send that waits, and it asks no more", async () => {
+test("closing a connection ends a send that waits, and it asks no more", async () => {
   const { connection } = await met()
   const spy = spyOn(MessagesInRust.prototype, "send").mockReturnValue(WOULD_BLOCK)
   ends.push(() => spy.mockRestore())
@@ -141,7 +129,7 @@ testInRust("closing a connection ends a send that waits, and it asks no more", a
   expect(await sending).toEqual(refusal(Errno.BADF))
   expect(spy).toHaveBeenCalledTimes(asked)
 })
-testInRust("a message that was taken just before the close still brings its file", async () => {
+test("a message that was taken just before the close still brings its file", async () => {
   const { connection, handOver, outside } = await local()
   const isHeld = handOver()
   const [came] = await Promise.all([connection.receive(1, 1), connection.close()])
@@ -150,21 +138,18 @@ testInRust("a message that was taken just before the close still brings its file
   await outside.closeFiles(came.files)
   expect(isHeld()).toBe(false)
 })
-testInRust(
-  "a message that was taken just before the end arrives, and its file is closed",
-  async () => {
-    const { connection, handOver, outside, page } = await local()
-    const isHeld = handOver()
-    const [came] = await Promise.all([connection.receive(1, 1), outside.stop()])
-    expect([came.bytes, came.files.length]).toEqual([byte(1), 1])
-    expect(isHeld()).toBe(false)
-    const close = spyOn(page, "close")
-    ends.push(() => close.mockRestore())
-    await outside.closeFiles(came.files)
-    expect(close).not.toHaveBeenCalled()
-  },
-)
-testInRust("files are closed as soon as somebody else gives the lock back", async () => {
+test("a message that was taken just before the end arrives, and its file is closed", async () => {
+  const { connection, handOver, outside, page } = await local()
+  const isHeld = handOver()
+  const [came] = await Promise.all([connection.receive(1, 1), outside.stop()])
+  expect([came.bytes, came.files.length]).toEqual([byte(1), 1])
+  expect(isHeld()).toBe(false)
+  const close = spyOn(page, "close")
+  ends.push(() => close.mockRestore())
+  await outside.closeFiles(came.files)
+  expect(close).not.toHaveBeenCalled()
+})
+test("files are closed as soon as somebody else gives the lock back", async () => {
   const { hasWriter, outside, page, pipe } = await world()
   const pipes = [pipe(), pipe()]
   const memory = page.words.buffer as SharedArrayBuffer
@@ -176,7 +161,7 @@ testInRust("files are closed as soon as somebody else gives the lock back", asyn
   await closing
   expect(pipes.map(([from]) => hasWriter(from))).toEqual([false, false])
 })
-testInRust("files that nobody wants are closed, each once", async () => {
+test("files that nobody wants are closed, each once", async () => {
   const { hasWriter, outside, page, pipe } = await world()
   const pipes = [pipe(), pipe()]
   expect(pipes.map(([from]) => hasWriter(from))).toEqual([true, true])
@@ -191,7 +176,7 @@ testInRust("files that nobody wants are closed, each once", async () => {
   expect(close).not.toHaveBeenCalled()
 })
 
-testInRust("a send with a file waits for room, and the file goes once", async () => {
+test("a send with a file waits for room, and the file goes once", async () => {
   const { client, connection, hasWriter, line, outside, pipe } = await local()
   const [from, to] = pipe()
   await filled(connection)
@@ -206,7 +191,7 @@ testInRust("a send with a file waits for room, and the file goes once", async ()
   client.end()
   expect(hasWriter(from)).toBe(false)
 })
-testInRust("a file of a program wakes a receive, and belongs to the page", async () => {
+test("a file of a program wakes a receive, and belongs to the page", async () => {
   const { client, connection, hasWriter, line, outside, pipe } = await local()
   const [from, to] = pipe()
   const receive = async (): Promise<number> => (await connection.receive(ROOM, 1)).files[0]!

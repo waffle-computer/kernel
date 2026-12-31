@@ -4,10 +4,10 @@ import { LoadField, LoadState, Head } from "../../../kernel/tables/store.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { F, FILE_BASE, P } from "../../../kernel/tables/layout.ts"
-import { comparisonFiles } from "../in-typescript.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
+import { casesFor } from "./chosen-cases.ts"
 import { Asleep, type Program } from "./program.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
@@ -38,9 +38,9 @@ export class Findings {
   isTrue(what: string, holds: boolean): void {
     if (!holds) this.wrong.push(what)
   }
-  /** Nobody has the lock, the tables agree with each other, and in Rust no file waits to be freed: whoever has left one does that. `own` as in `broken`. */
+  /** Nobody has the lock, the tables agree with each other, and no file waits to be freed: whoever has left one does that. `own` as in `broken`. */
   isWhole(h: Hand, own: readonly number[] = []): void {
-    if (h.world.kernel.core) this.equal("files to be freed", h.world.store[Head.DYING]!, 0)
+    this.equal("files to be freed", h.world.store[Head.DYING]!, 0)
     this.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
     const wrong = broken(h.world, own).concat(auditAdded(h.world.kernel))
     this.equal("the tables", wrong.slice(0, 3).join("; "), "")
@@ -48,21 +48,6 @@ export class Findings {
 }
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
-/** The core in TypeScript keeps its faults. This shows that a case sees one, and that the fault is still there. */
-export const hasToFail =
-  (run: Case): Case =>
-  async (f) => {
-    const own = new Findings()
-    try {
-      await run(own)
-    } catch (error) {
-      own.isTrue(String(error), false)
-    }
-    f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
-  }
-/** The same cases, each of which has to fail. */
-export const turned = (all: Cases): Cases =>
-  Object.fromEntries(Object.entries(all).map(([name, run]) => [name, hasToFail(run)]))
 
 /** What the first process waits for the disk to bring: a page, or one of the numbers beside those. */
 export function askedFor({ world: { words, at }, task }: Hand): number | undefined {
@@ -71,18 +56,16 @@ export function askedFor({ world: { words, at }, task }: Hand): number | undefin
   return isAsked ? words[question + LoadField.FIRST] : undefined
 }
 /** Somebody wants to hear of `changes` from now on, and nobody listens. For calls that go other ways then. */
-export function hearOf({ world: { files, kernel, store } }: Hand, changes: number): void {
-  const tell = (): void => {}
-  if (!kernel.core)
-    comparisonFiles(files).witness = { tell, tellOpen: tell, tellGone: tell, spread: tell }
+export function hearOf({ world: { store } }: Hand, changes: number): void {
   store[Head.WATCHED] = changes
 }
 
-/** That no call of these names needed the TypeScript core. */
+/** That Rust made every call of these names and left none. */
 export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): void {
   const { core } = h.world.kernel
   if (!(core instanceof CheckedCore)) return
-  for (const name of names) f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
+  for (const name of names)
+    f.equal(`${name}, calls that Rust left`, core.tally.calls[name]!.missed, 0)
 }
 /** The slot currently occupied by this file. Its public inode number survives eviction. */
 export function fileRow({ world }: Hand, path: string): number {
@@ -159,27 +142,19 @@ export function answerAll({ world }: Hand, errno = 0): void {
   world.wakes.diskAnswered()
 }
 
-/** `2/6` is the second of six shares: every sixth case, so that the slow ones are not all in the same. */
-const SHARE = /^(\d+)\/(\d+)$/
-function askedOf(names: readonly string[], asked: readonly string[]): readonly string[] {
-  if (asked.length === 0) return names
-  const [share, of] = SHARE.exec(asked[0]!)?.slice(1).map(Number) ?? []
-  if (share && of) return names.filter((_, at) => at % of === share - 1)
-  return names.filter((name) => asked.some((part) => name.includes(part)))
-}
-
-/** Runs the cases whose name has one of the words on the command line, a share of them, or all, and ends the process. */
+/**
+ * Runs the cases whose name has one of the words on the command line, a share of them as `casesFor` says, or all, and ends the process.
+ * It fails when none is left.
+ */
 export async function runCases(cases: Cases, isLeftOut: (name: string) => boolean): Promise<never> {
+  const { runs, leftOut } = casesFor(cases, process.argv.slice(2), isLeftOut)
   await checkStores(process.env.LAB_CORE)
+  for (const name of leftOut) console.log(`left out: ${name}`)
   let failed = 0
-  for (const name of askedOf(Object.keys(cases), process.argv.slice(2))) {
-    if (isLeftOut(name)) {
-      console.log(`left out: ${name}`)
-      continue
-    }
+  for (const [name, run] of runs) {
     const findings = new Findings()
     try {
-      await cases[name]!(findings)
+      await run(findings)
     } catch (error) {
       findings.wrong.push(String((error as Error).stack))
     }

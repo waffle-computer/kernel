@@ -1,5 +1,6 @@
 import { Errno, type ErrnoCode, VfsErrnoError } from "../../../vfs/errno.ts"
-import { Answer, BrokenTable, type Kernel, type RustCore } from "../../core.ts"
+import { Answer, BrokenTable, type RustCore } from "../../core.ts"
+import type { TableOwner } from "../../core/host/table-owner.ts"
 import { G } from "../../tables/layout.ts"
 import { changeOrLook } from "../../events/page-waits.ts"
 import { type Homes, PartKeeper } from "./keeper.ts"
@@ -13,7 +14,7 @@ const LOOK_MS = 250
 const RETRY_MS = 5000
 
 interface PageSide {
-  readonly kernel: Pick<Kernel, "words" | "at">
+  readonly kernel: Pick<TableOwner, "words" | "at">
   /** Nothing for a moment, while the page itself has the lock. */
   readonly page: { readonly ready: RustCore | undefined }
   /** The page's own buffers. */

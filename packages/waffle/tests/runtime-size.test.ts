@@ -1,6 +1,9 @@
-import { resolve, relative } from "node:path"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve, relative } from "node:path"
 import { expect, test } from "bun:test"
 import { runtimeSize, splitGraph, type SplitGraph } from "../tooling/runtime-size"
+import { RETIRED_CORE } from "../tooling/tarball-smoke.ts"
 
 const FLOW_FIXTURE = resolve(import.meta.dir, "fixtures/size-flows")
 
@@ -47,17 +50,19 @@ const KERNEL_WORKERS = [
 ] as const
 
 /** The source modules `entry` can load, without the Workers it starts. */
-async function inputsOf(entry: string): Promise<readonly string[]> {
+async function inputsOf(entry: string, root = PACKAGE_ROOT): Promise<readonly string[]> {
   const build = await Bun.build({
-    entrypoints: [resolve(PACKAGE_ROOT, entry)],
+    entrypoints: [resolve(root, entry)],
     target: "browser",
     format: "esm",
     metafile: true,
   })
   expect(build.success).toBe(true)
   if (!build.metafile) throw new Error("missing bundle metadata")
-  return Object.keys(build.metafile.inputs).map((path) => relative(PACKAGE_ROOT, resolve(path)))
+  return Object.keys(build.metafile.inputs).map((path) => relative(root, resolve(path)))
 }
+const retiredIn = (inputs: readonly string[]): string[] =>
+  inputs.filter((path) => RETIRED_CORE.test(path))
 
 test("a page that loads the runtime loads no program Worker, sound, media or linker", async () => {
   const inputs = await inputsOf("index.ts")
@@ -72,6 +77,7 @@ test("pages and Workers use the packaged core without the test harness", async (
   for (const entry of ["index.ts"].concat(KERNEL_WORKERS)) {
     const inputs = await inputsOf(entry)
     expect(inputs, entry).toContain(binding)
+    expect(retiredIn(inputs), entry).toEqual([])
     expect(inputs, entry).not.toContain("kernel/worker/driver.ts")
     const fixtures = inputs.filter(
       (path) => path.startsWith("tests/") || path.startsWith("../../lab/"),
@@ -80,6 +86,21 @@ test("pages and Workers use the packaged core without the test harness", async (
   }
   const graph = await splitGraph(["index.ts"])
   for (const chunk of graph.flowChunks([])) expect(graph.inputs(chunk)).not.toContain(binding)
+})
+
+test("a bundle that reaches the retired core is found, also behind a later import", async () => {
+  const root = await mkdtemp(join(tmpdir(), "waffle-retired-core-"))
+  const retired = "kernel/core-ts/calls.ts"
+  try {
+    await mkdir(join(root, "kernel/core-ts"), { recursive: true })
+    await writeFile(join(root, retired), "export const answer = 1\n")
+    await writeFile(join(root, "now.ts"), `export { answer } from "./${retired}"\n`)
+    await writeFile(join(root, "later.ts"), `export const later = () => import("./${retired}")\n`)
+    for (const entry of ["now.ts", "later.ts"])
+      expect(retiredIn(await inputsOf(entry, root)), entry).toEqual([retired])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("the sizes measure every Worker of the kernel and both device entries", async () => {

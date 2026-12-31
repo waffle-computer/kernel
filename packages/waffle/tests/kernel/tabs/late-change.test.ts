@@ -2,15 +2,20 @@
 import { afterAll, afterEach, expect } from "bun:test"
 import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { OpenFlag } from "../../../kernel/tables/files.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { Domain } from "../../../kernel/tables/sockets.ts"
 import { FileState, Head, LOCK_NUMBER, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { Losses } from "../../../kernel/tabs/unsaved.ts"
-import { lastChange } from "../../../store/disk/unsaved.ts"
-import type { Programs } from "../../store/programs.ts"
+import { hasUnsaved, lastChange } from "../../../store/disk/unsaved.ts"
+import { Programs } from "../../store/programs.ts"
+import { unix } from "../core/socket-steps.ts"
+import { Sockets } from "../page/sockets.ts"
+import { programTask } from "../processes.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../scene.ts"
-import { newWorker, OTHER, WORKER } from "../world.ts"
+import { newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { type HeldVolume, letOn, newSigns, NOTHING_REFUSED, Sign } from "./held-disk.ts"
 import { PlayedBrowser } from "./played-browser.ts"
-import { newVolume, openNew, programsOf, writeFile } from "./two-threads.ts"
+import { memoryOf, newVolume, openNew, programsOf, writeFile } from "./two-threads.ts"
 
 await chooseForFile(afterAll)
 
@@ -45,6 +50,7 @@ class Hidden {
   private step = (): void => {}
   private readonly signs = newSigns()
   private readonly volume = newVolume()
+  private world!: World
   private programs!: Programs
   private handle = 0
   private browser = new PlayedBrowser()
@@ -55,10 +61,10 @@ class Hidden {
     const { volume } = this
     worker = new Worker(new URL("held-disk.ts", import.meta.url))
     const mounted = new Promise((resolve) => worker.addEventListener("message", resolve))
-    const memory = volume.tables.buffer as unknown as SharedArrayBuffer
-    worker.postMessage({ memory, at: volume.at, signs: this.signs } satisfies HeldVolume)
+    worker.postMessage({ volume, signs: this.signs } satisfies HeldVolume)
     await mounted
-    this.programs = programsOf(volume, WORKER, () => this.step())
+    this.world = newWorker(memoryOf(volume), volume.at, WORKER, [], () => this.step())
+    this.programs = new Programs(this.world)
     this.handle = openNew(this.programs, "/more")
   }
   private get w(): Int32Array {
@@ -134,17 +140,38 @@ class Hidden {
   private get lockHolder(): number {
     return Atomics.load(this.w, Head.LOCK) & LOCK_NUMBER
   }
-  /** The program writes, and at step `at` of that the disk Worker goes on. Answers how many steps there are. */
-  writeUntil(at: number): number {
+  /**
+   * The program makes a call, and at step `at` of that the disk Worker goes on. Answers how many steps there are, and whether a part of
+   * a change was there to see.
+   */
+  callUntil(at: number, call: () => void): { steps: number; sawPart: boolean } {
     let steps = 0
+    let sawPart = false
     this.step = () => {
-      if (++steps === at) this.letOn()
+      if (++steps !== at) return
+      sawPart = hasUnsaved(this.words)
+      this.letOn()
     }
-    expect(this.programs.write(this.handle, new Uint8Array([8]), 0)).toBe(1)
+    call()
     this.step = () => {}
     if (steps < at) this.letOn()
     this.settle()
-    return steps
+    return { steps, sawPart }
+  }
+  write(): void {
+    expect(this.programs.write(this.handle, new Uint8Array([8]), 0)).toBe(1)
+  }
+  /** The program writes, and the page hears what the disk Worker says of that. */
+  writeAfter(): void {
+    this.write()
+    this.settle()
+  }
+  /** A call that makes a file and is refused after that, which takes the file back. */
+  newRefused(): () => void {
+    const sockets = new Sockets(this.world, programTask(this.world.kernel))
+    const fd = sockets.open(Domain.UNIX)
+    expect(sockets.bind(fd, unix("/first"))).toBe(0)
+    return () => expect(sockets.bind(fd, unix("/second"))).toBe(-Errno.INVAL)
   }
   /**
    * The program makes its first change. The page looks only when the disk Worker's message arrives, and by then the program is in the
@@ -205,11 +232,35 @@ testSteps(
     // In the last round the disk Worker looks when the write is over.
     for (let at = 1; at <= steps + 1; at++) {
       hidden.hide()
-      steps = hidden.writeUntil(at)
+      steps = hidden.callUntil(at, () => hidden.write()).steps
       if (hidden.note === "") silent.push(at)
       hidden.show()
     }
     expect(steps).toBeGreaterThan(10)
+    expect(silent).toEqual([])
+  },
+  ALL_STEPS_HANG_MS,
+)
+
+testSteps(
+  "the page hears of the first change after a call that was refused, although the disk Worker has seen a part of that",
+  async () => {
+    const hidden = new Hidden()
+    await hidden.mount()
+    const refused = hidden.newRefused()
+    const silent: number[] = []
+    let steps = 0
+    let parts = 0
+    for (let at = 1; at <= steps + 1; at++) {
+      hidden.hide()
+      const seen = hidden.callUntil(at, refused)
+      steps = seen.steps
+      parts += Number(seen.sawPart)
+      hidden.writeAfter()
+      if (hidden.note === "") silent.push(at)
+      hidden.show()
+    }
+    expect(parts).toBeGreaterThan(10)
     expect(silent).toEqual([])
   },
   ALL_STEPS_HANG_MS,

@@ -1,4 +1,5 @@
 /** Verify a program handle in the store that the Worker is using. */
+import { selectedCore } from "./host-reply.ts"
 import type { ProgramFacts } from "../../kernel/worker/task/program-facts.ts"
 import type { WorkerCalls } from "../../kernel/worker/task/binding.ts"
 import { HandleField } from "./core.ts"
@@ -20,9 +21,7 @@ export function expectProgramClosed(calls: WorkerCalls, handle: number): void {
 
 /** A stepped replay starts in a new Worker instance. It has a table handle but no JavaScript start to retry. */
 export function closePreparedProgram(calls: WorkerCalls, slot: number, handle: number): void {
-  const { core } = calls.kernel
-  const result =
-    "fast" in calls && !core ? calls.files.close(handle) : core?.forgetProgram(slot, handle)
+  const result = selectedCore(calls.kernel).forgetProgram(slot, handle)
   if (result !== 0 || inodeOf(calls, handle) !== 0)
     throw new Error(`closing program ${handle}: ${result}`)
 }

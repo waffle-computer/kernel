@@ -30,7 +30,6 @@ let held: Held | undefined
 
 const coreHere = (): RustCore => {
   const { core } = running().host
-  if (!core) throw new Error("this Worker has no core in Rust")
   return core
 }
 function must(answer: number, what: string): number {

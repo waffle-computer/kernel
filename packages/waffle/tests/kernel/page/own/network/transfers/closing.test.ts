@@ -1,7 +1,6 @@
 /** What comes too late for a listener, and what is closed when the page's sockets are gone already. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { P, ProcState } from "../../../../../../kernel/tables/layout.ts"
-import { isInRust } from "../../../../core/files.ts"
 import { LockKeeper } from "../../../../lock-keeper.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { codeOf, encoder, endAfter, FOLDER, keptOf, patternOf, world } from "./world.ts"
@@ -9,13 +8,12 @@ import { codeOf, encoder, endAfter, FOLDER, keptOf, patternOf, world } from "./w
 await chooseForFile(afterAll)
 endAfter(afterEach)
 
-const testInRust = test.skipIf(!isInRust())
 const PATH = `${FOLDER}/keymap`
 const NO_NAME = new Uint8Array(0)
 const MANY_BYTES = 512 * 1024
 const KEEPER = 5
 
-testInRust("what is being made when the listener closes is closed too", async () => {
+test("what is being made when the listener closes is closed too", async () => {
   const { counts, listener, place, system } = await world()
   system.write(PATH, encoder.encode("keys"))
   const before = counts()
@@ -30,7 +28,7 @@ testInRust("what is being made when the listener closes is closed too", async ()
   expect(await Promise.all(making)).toEqual(["ECANCELED", "ECANCELED", "ECANCELED"])
 })
 
-testInRust("a message that comes after the end is closed, and every call says so", async () => {
+test("a message that comes after the end is closed, and every call says so", async () => {
   const { arrived, counts, listener, pipe, place, system } = await world()
   system.write(PATH, encoder.encode("keys"))
   const before = counts()
@@ -53,7 +51,7 @@ testInRust("a message that comes after the end is closed, and every call says so
   expect(counts()).toEqual(before)
 })
 
-testInRust("what has to be closed waits until nobody else has the lock", async () => {
+test("what has to be closed waits until nobody else has the lock", async () => {
   const { counts, kernel, listener } = await world()
   const before = counts()
   const transfers = listener()
@@ -76,7 +74,7 @@ testInRust("what has to be closed waits until nobody else has the lock", async (
   expect(counts()).toEqual(before)
 })
 
-testInRust("nothing is closed for the next process in the same row", async () => {
+test("nothing is closed for the next process in the same row", async () => {
   const { beside, kernel, listener, outside, slot, system } = await world()
   system.write(PATH, encoder.encode("keys"))
   const transfers = listener()

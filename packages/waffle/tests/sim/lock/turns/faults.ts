@@ -1,52 +1,47 @@
-import { ThreadProperty } from "../../engine.ts"
+import { join } from "node:path"
 import { fault, Source } from "../changes.ts"
 import { LockProperty } from "../properties.ts"
 import { TurnProperty } from "./properties.ts"
 
-const { LOCK, TURNS } = Source
+const { LOCK, WAIT } = Source
 const { ALONE, FREE, LIMITED, WOKEN } = LockProperty
-const { ANSWERED, ASKED, STOPPED } = TurnProperty
 
-export const faults = [
-  // The lock itself
-  fault(
-    "taken-in-two-steps",
-    ALONE,
-    LOCK,
-    "Atomics.compareExchange(w, Head.LOCK, NO_HOLDER, this.mine) === NO_HOLDER",
-    "Atomics.store(w, Head.LOCK, this.mine)",
-  ),
+/** Miss both wakes during recovery. Either the release after take_over or the wake after burial can wake the next waiter. */
+const silentRecovery = fault(
+  "undone-and-nobody-told",
+  WOKEN,
+  join(import.meta.dir, "page-in-rust.ts"),
+  "    this.kernel = pageInRust(memories[0]!, AT, wasm)\n",
+  `    const { core } = wasm.codes
+    let recovering = false
+    const sim = { ...core.sim, notify: (...args) => recovering ? 0 : core.sim.notify(...args) }
+    this.kernel = pageInRust(memories[0]!, AT, { ...wasm, codes: { ...wasm.codes, core: { ...core, sim } } })
+    const recover = this.recover.bind(this)
+    this.recover = async (who) => {
+      recovering = true
+      try {
+        return await recover(who)
+      } finally {
+        recovering = false
+      }
+    }
+`,
+)
+/** Beside the core: how everybody waits for the lock. */
+export const turnsHostFaults = [
   fault(
     "wait-noted-in-two-steps",
     ALONE,
-    Source.WAIT,
+    WAIT,
     "if (marked !== seen && Atomics.compareExchange(w, Head.LOCK, seen, marked) !== seen) return 0",
     "if (marked !== seen) Atomics.store(w, Head.LOCK, marked)",
   ),
   fault(
     "taken-from-one-at-work",
     ALONE,
-    Source.WAIT,
+    WAIT,
     "  if (seen !== 0 && (Atomics.load(w, Head.RETIRED + (seen & LOCK_NUMBER)) & IS_RETIRED) === 0)\n    return undefined\n",
     "",
-  ),
-  // As before the change "Make each change of the page in the step in which it gets the lock".
-  fault(
-    "changed-one-turn-later",
-    ThreadProperty.NO_ERROR,
-    LOCK,
-    "    return change()\n",
-    "    await Promise.resolve()\n    return change()\n",
-  ),
-  // Beside the exception for whoever has just freed the lock and has not said so yet.
-  fault("freed-and-nobody-told", WOKEN, LOCK, "    Atomics.notify(this.words, Head.LOCK, 1)\n", ""),
-  // Beside the exception for sleepers whose waker is gone. It ends once the page is done with that one.
-  fault(
-    "undone-and-nobody-told",
-    WOKEN,
-    TURNS,
-    "      this.lock.drop()\n      this.lock.wakeAll()\n      note(N.TOLD_ALL, who)\n",
-    "      this.lock.drop.call(Object.create(this.lock, { wakeOne: { value() {} } }))\n      note(N.TOLD_ALL, who)\n",
   ),
   fault(
     "told-to-stop-and-keeps-the-lock",
@@ -58,7 +53,7 @@ export const faults = [
   fault(
     "sleeps-and-the-lock-does-not-say-so",
     WOKEN,
-    Source.WAIT,
+    WAIT,
     "  const marked = seen | LOCK_WAITERS\n",
     "  const marked = seen\n",
   ),
@@ -66,43 +61,30 @@ export const faults = [
   fault(
     "wait-of-others-taken-back",
     ALONE,
-    Source.WAIT,
+    WAIT,
     "  const marked = seen | LOCK_WAITERS\n",
     "  const marked = seen ^ LOCK_WAITERS\n",
   ),
   fault(
-    "another-one-told-to-stop",
-    STOPPED,
-    LOCK,
-    "    Atomics.or(this.words, Head.RETIRED + number, IS_RETIRED)\n",
-    "    Atomics.or(this.words, Head.RETIRED + number + 1, IS_RETIRED)\n",
-  ),
-  fault(
     "wait-without-an-end",
     LIMITED,
-    Source.WAIT,
+    WAIT,
     "  sleep(w, Head.LOCK, marked, PARK_MS)\n",
     "  sleep(w, Head.LOCK, marked)\n",
   ),
   fault(
     "others-who-sleep-passed-over",
     WOKEN,
-    Source.WAIT,
+    WAIT,
     "if (Atomics.compareExchange(w, Head.LOCK, seen, worker.mine | LOCK_WAITERS) !== seen)",
     "if (Atomics.compareExchange(w, Head.LOCK, seen, worker.mine) !== seen)",
   ),
   fault(
     "page-asks-and-the-lock-does-not-say-so",
-    ASKED,
-    Source.WAIT,
+    TurnProperty.ASKED,
+    WAIT,
     "  noteWaiter(words)\n  if (performance.now() - begin < EAGER_MS)",
     "  if (performance.now() - begin < EAGER_MS)",
   ),
-  fault(
-    "page-gives-up-without-a-limit",
-    ANSWERED,
-    LOCK,
-    "      if (performance.now() - begin > limitMs || isPointless()) {\n",
-    "      if (performance.now() - begin > Math.min(limitMs, 1) || isPointless()) {\n",
-  ),
+  silentRecovery,
 ]

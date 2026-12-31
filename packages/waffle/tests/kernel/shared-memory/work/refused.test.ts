@@ -1,5 +1,4 @@
 /** An exchange inside a call that waits for a buffer which never comes. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { clearSeat } from "../../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
@@ -8,15 +7,13 @@ import { MemoryMap } from "../../../../kernel/tables/regions.ts"
 import { MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { locked, settled } from "../../../../kernel/shared-memory/work/waiting.ts"
 import { Errno, M, P, signaled } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { Operation, PAGE, PAGES } from "../../core/mapping-fixture.ts"
 import { giveMemory } from "../../given-memory.ts"
 import { endProcess, programTask } from "../../processes.ts"
 import { chooseForFile } from "../../scene.ts"
 import { type Program, System, turn, until } from "./system.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const PATH = "/open/mapped"
 const BASE = 2 * PAGE
 const TWIN = 9 * PAGE
@@ -74,29 +71,26 @@ function isUnchanged({ a, map }: Scene): void {
 
 for (const [name, touch] of Object.entries(TOUCHES)) {
   for (const errno of [Errno.IO, Errno.NOMEM]) {
-    inRust(
-      `${name} answers ${errno} when the buffer never comes, and can be tried again`,
-      async () => {
-        const scene = await begin()
-        const { a, map, requests } = scene
-        const part = a.field(map, MemoryMap.Part)
-        scene.answer = () => errno
-        expect(await a.request(touch)).toBe(errno)
-        expect(requests).toEqual([part])
-        expect(a.saved).toEqual([])
-        expect(a.sweeps).toBe(1)
-        isUnchanged(scene)
-        scene.answer = undefined
-        expect(await a.request(touch)).toBe(0)
-        expect(requests).toEqual([part])
-        expect(a.maps).toEqual(name === "unmap" ? [] : [map])
-        if (name === "sync") expect(await a.unmap(BASE)).toBe(0)
-        await system.isEmpty()
-      },
-    )
+    test(`${name} answers ${errno} when the buffer never comes, and can be tried again`, async () => {
+      const scene = await begin()
+      const { a, map, requests } = scene
+      const part = a.field(map, MemoryMap.Part)
+      scene.answer = () => errno
+      expect(await a.request(touch)).toBe(errno)
+      expect(requests).toEqual([part])
+      expect(a.saved).toEqual([])
+      expect(a.sweeps).toBe(1)
+      isUnchanged(scene)
+      scene.answer = undefined
+      expect(await a.request(touch)).toBe(0)
+      expect(requests).toEqual([part])
+      expect(a.maps).toEqual(name === "unmap" ? [] : [map])
+      if (name === "sync") expect(await a.unmap(BASE)).toBe(0)
+      await system.isEmpty()
+    })
   }
 
-  inRust(`${name} looks again when the page says so`, async () => {
+  test(`${name} looks again when the page says so`, async () => {
     const scene = await begin()
     const { a, requests } = scene
     scene.answer = () => {
@@ -115,7 +109,7 @@ const never = (): Promise<number> => new Promise(() => {})
 const torn = new Error("Its memory is torn")
 const TORN = 1
 
-inRust("a memory that is torn ends the wait for a page that never answers", async () => {
+test("a memory that is torn ends the wait for a page that never answers", async () => {
   const scene = await begin()
   const { a, map } = scene
   const { kernel, words } = a.world
@@ -137,7 +131,7 @@ inRust("a memory that is torn ends the wait for a page that never answers", asyn
   expect(kernel.proc(slot, P.Wake)).toBe(wakes)
 })
 
-inRust("the same for a new mapping, which is not made", async () => {
+test("the same for a new mapping, which is not made", async () => {
   const scene = await begin()
   const { a, map } = scene
   const { kernel, words } = a.world
@@ -160,37 +154,34 @@ inRust("the same for a new mapping, which is not made", async () => {
 })
 
 for (const isLost of [false, true])
-  inRust(
-    `a page is asked once in many looks, and the buffer comes ${isLost ? "without its answer" : "with its answer"}`,
-    async () => {
-      const scene = await begin()
-      const { a, map } = scene
-      const { kernel } = a.world
-      const { slot } = a.seat.proc
-      const answer = Promise.withResolvers<number>()
-      const requests: number[] = []
-      a.hooks.request = (part) => {
-        requests.push(part)
-        return answer.promise
-      }
-      scene.answer = () => undefined
-      const { sleeps } = a
-      const asked = a.request(TOUCHES.unmap)
-      await until(() => a.sleeps > sleeps + MANY_LOOKS)
-      const wakes = kernel.proc(slot, P.Wake)
-      const part = a.field(map, MemoryMap.Part)
-      scene.answer = undefined
-      if (!isLost) answer.resolve(0)
-      expect(await asked).toBe(0)
-      expect(requests).toEqual([part])
-      // However often it has looked.
-      expect(kernel.proc(slot, P.Wake) - wakes).toBe(isLost ? 0 : 1)
-      expect(a.maps).toEqual([])
-      await system.isEmpty()
-    },
-  )
+  test(`a page is asked once in many looks, and the buffer comes ${isLost ? "without its answer" : "with its answer"}`, async () => {
+    const scene = await begin()
+    const { a, map } = scene
+    const { kernel } = a.world
+    const { slot } = a.seat.proc
+    const answer = Promise.withResolvers<number>()
+    const requests: number[] = []
+    a.hooks.request = (part) => {
+      requests.push(part)
+      return answer.promise
+    }
+    scene.answer = () => undefined
+    const { sleeps } = a
+    const asked = a.request(TOUCHES.unmap)
+    await until(() => a.sleeps > sleeps + MANY_LOOKS)
+    const wakes = kernel.proc(slot, P.Wake)
+    const part = a.field(map, MemoryMap.Part)
+    scene.answer = undefined
+    if (!isLost) answer.resolve(0)
+    expect(await asked).toBe(0)
+    expect(requests).toEqual([part])
+    // However often it has looked.
+    expect(kernel.proc(slot, P.Wake) - wakes).toBe(isLost ? 0 : 1)
+    expect(a.maps).toEqual([])
+    await system.isEmpty()
+  })
 
-inRust("an answer that comes after its buffer does not end a later wait of the call", async () => {
+test("an answer that comes after its buffer does not end a later wait of the call", async () => {
   const scene = await begin()
   const { a, map } = scene
   const answer = Promise.withResolvers<number>()
@@ -215,7 +206,7 @@ inRust("an answer that comes after its buffer does not end a later wait of the c
   expect(a.maps).toEqual([])
 })
 
-inRust("the wait of a program that has left does not end the next one's call", async () => {
+test("the wait of a program that has left does not end the next one's call", async () => {
   const scene = await begin()
   const { a } = scene
   const { kernel } = a.world

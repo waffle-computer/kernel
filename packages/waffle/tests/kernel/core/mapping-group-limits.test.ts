@@ -1,7 +1,7 @@
 /** A memory group has whole processes with one thread each, and never a memory that somebody waits to get back. */
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { Errno, M, P, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
-import { inRust, LIVING, LOST, Scene } from "./mapping-group.ts"
+import { LIVING, LOST, Scene } from "./mapping-group.ts"
 import { HOST } from "./memory-groups/table.ts"
 import { FIRST, NOW } from "./memory-groups/workers.ts"
 
@@ -26,13 +26,13 @@ function lend(scene: Scene): number {
   return child
 }
 
-inRust("a borrowed memory can't become a group", () => {
+test("a borrowed memory can't become a group", () => {
   const scene = new Scene({ isGroup: false })
   const child = lend(scene)
   expectRefusal(scene, Errno.INVAL, () => openGroup(scene, child))
 })
 
-inRust("a memory that has come back can become a group", () => {
+test("a memory that has come back can become a group", () => {
   const scene = new Scene({ isGroup: false })
   const child = lend(scene)
   const [calls, caller] = scene.by(child)
@@ -43,7 +43,7 @@ inRust("a memory that has come back can become a group", () => {
   expect(scene.join(FIRST)).toBe(child)
 })
 
-inRust("a loan of a mapped memory comes back whole", () => {
+test("a loan of a mapped memory comes back whole", () => {
   const scene = new Scene({ isGroup: false })
   const map = scene.map()
   const child = lend(scene)
@@ -56,13 +56,13 @@ inRust("a loan of a mapped memory comes back whole", () => {
   expect(scene.its(M.Torn)).toBe(0)
 })
 
-inRust("a member can't lend the memory of its group", () => {
+test("a member can't lend the memory of its group", () => {
   const scene = new Scene()
   const [calls, caller] = scene.by(LIVING)
   expectRefusal(scene, Errno.NOSYS, () => calls.fork(caller, NOW))
 })
 
-inRust("a child with a memory of its own can open a group", () => {
+test("a child with a memory of its own can open a group", () => {
   const scene = new Scene({ isGroup: false })
   const [calls, caller] = scene.by(LIVING)
   const forked = calls.fork(caller, NOW)
@@ -87,7 +87,7 @@ function expectNothingLeft(scene: Scene): void {
   expect(scene.its(M.Maps)).toBe(0)
 }
 
-inRust("a program that has been told to end can't open a group", () => {
+test("a program that has been told to end can't open a group", () => {
   const scene = new Scene({ isGroup: false })
   scene.enter(LIVING)
   tellToEnd(scene)
@@ -95,7 +95,7 @@ inRust("a program that has been told to end can't open a group", () => {
   expectNothingLeft(scene)
 })
 
-inRust("a program that is told to end just after it has opened a group leaves nothing", () => {
+test("a program that is told to end just after it has opened a group leaves nothing", () => {
   const scene = new Scene({ isGroup: false })
   scene.enter(LIVING)
   expect(openGroup(scene, LIVING)).toBe(0)
@@ -103,7 +103,7 @@ inRust("a program that is told to end just after it has opened a group leaves no
   expectNothingLeft(scene)
 })
 
-inRust("a program with threads can't open a group, whichever thread asks", () => {
+test("a program with threads can't open a group, whichever thread asks", () => {
   const scene = new Scene({ isGroup: false })
   expect(scene.thread(LIVING)).toBeGreaterThan(1)
   const thread = scene.of(LIVING, P.NextThread) - 1
@@ -111,14 +111,14 @@ inRust("a program with threads can't open a group, whichever thread asks", () =>
   expectRefusal(scene, Errno.INVAL, () => openGroup(scene, thread, FIRST))
 })
 
-inRust("no member of a group can start a thread", () => {
+test("no member of a group can start a thread", () => {
   const scene = new Scene()
   const [first, other] = [scene.by(LIVING), scene.by(LOST)]
   for (const [calls, caller] of [first, other])
     expectRefusal(scene, Errno.NOSYS, () => calls.spawn_thread(caller, 0, 0, 0, 0, NOW))
 })
 
-inRust("a program outside a group has threads, also after it has left one", () => {
+test("a program outside a group has threads, also after it has left one", () => {
   const scene = new Scene({ isGroup: false })
   expect(scene.thread(LIVING)).toBe(2)
   const thread = scene.of(LIVING, P.NextThread) - 1

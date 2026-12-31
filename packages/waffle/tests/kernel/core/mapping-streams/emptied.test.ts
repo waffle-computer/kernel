@@ -1,5 +1,4 @@
 /** `O_TRUNC` of a file that is too long for one step. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EBADF, EFBIG, EIO } from "../../../../core/control/errno.ts"
@@ -13,7 +12,6 @@ import { chooseForFile } from "../../scene.ts"
 import type { RustCore } from "../../core.ts"
 import { broken, makeWorld } from "../../world.ts"
 import { Command } from "../added.ts"
-import { Core } from "../builds.ts"
 import { CREATE } from "../disk-volume.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
 import { coreOf, pageBeside, pageProcess } from "../page-world.ts"
@@ -22,8 +20,7 @@ import { childOf, secondThread } from "../relatives.ts"
 import { type HomeOfFile, Take } from "./homes.ts"
 import { BOTH, filled, mappedAt, OTHER_PATH, PART, sizeOf } from "./mapped-file.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const STORE_PAGE = 4096
 /** One step takes `STEP_PAGES` away, and this is left after it. */
 const REST = 128 * STORE_PAGE
@@ -52,7 +49,7 @@ function nextOf({ program, file: { h } }: HomeOfFile): number {
   return fd
 }
 
-inRust("an open empties a long file with a mapped part", () => {
+test("an open empties a long file with a mapped part", () => {
   const homes = mapped()
   expect(homes.program.open(PATH, BOTH, 0, Open.TRUNC)).toBe(0)
   expect(sizeOf(homes)).toBe(0)
@@ -60,7 +57,7 @@ inRust("an open empties a long file with a mapped part", () => {
   homes.over()
 })
 
-inRust("an open fails without a descriptor when a later step does", () => {
+test("an open fails without a descriptor when a later step does", () => {
   const ends = [
     (homes: HomeOfFile, errno: number) => {
       homes.refuses = () => errno
@@ -104,7 +101,7 @@ function failsAfterStep(homes: HomeOfFile, meanwhile: () => void, inTheEnd = () 
   // The file of the open is closed, and nobody counts it any more.
   expect(broken(homes.file.h.world)).toEqual(before)
 }
-inRust("an open that fails leaves what another thread has put at its number", () => {
+test("an open that fails leaves what another thread has put at its number", () => {
   const homes = mapped()
   const { h } = homes.file
   const { by } = h.world
@@ -115,7 +112,7 @@ inRust("an open that fails leaves what another thread has put at its number", ()
   expect(fileAt(homes, next)).toBe(fileAt(homes, other)!)
   homes.over()
 })
-inRust("an open that fails takes only its own number away", () => {
+test("an open that fails takes only its own number away", () => {
   for (const isCopied of [false, true]) {
     const homes = mapped()
     const { h, fd } = homes.file
@@ -138,7 +135,7 @@ inRust("an open that fails takes only its own number away", () => {
     homes.over()
   }
 })
-inRust("an open that fails leaves what a handler has put at its number", () => {
+test("an open that fails leaves what a handler has put at its number", () => {
   const homes = mapped()
   const { h } = homes.file
   const other = h.open(OTHER_PATH, CREATE)
@@ -152,7 +149,7 @@ inRust("an open that fails leaves what a handler has put at its number", () => {
   expect(fileAt(homes, next)).toBe(fileAt(homes, other)!)
   homes.over()
 })
-inRust("an open that fails leaves the process what it has locked in the file", () => {
+test("an open that fails leaves the process what it has locked in the file", () => {
   const { h, fd } = written()
   const { task } = h
   const child = childOf(h, task)
@@ -182,7 +179,7 @@ function page({ world }: Hand) {
   return { files, nextFd, empty: () => open(OpenFlag.WRITE | OpenFlag.TRUNC) }
 }
 
-inRust("an open of the page empties a long file in one go", () => {
+test("an open of the page empties a long file in one go", () => {
   const { h } = written()
   const { files, nextFd, empty } = page(h)
   const next = nextFd()
@@ -192,7 +189,7 @@ inRust("an open of the page empties a long file in one go", () => {
   expect(files.close(handle)).toBe(0)
 })
 
-inRust("on the page it is refused for a file in two mapped parts, and leaves no descriptor", () => {
+test("on the page it is refused for a file in two mapped parts, and leaves no descriptor", () => {
   const homes = mapped()
   const { h, fd } = homes.file
   const second = new File(h, fd, PART, PART, 3 * PART)

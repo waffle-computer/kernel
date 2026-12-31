@@ -1,4 +1,3 @@
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EBADF, EINTR, EIO } from "../../../../core/control/errno.ts"
@@ -9,7 +8,6 @@ import { Answer, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Busy, Pages, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { FileTransfer } from "../../../../kernel/shared-memory/transfer.ts"
 import { chooseForFile } from "../../scene.ts"
-import { Core } from "../builds.ts"
 import { CREATE } from "../disk-volume.ts"
 import { answerAll, fileRow } from "../findings.ts"
 import { partAt } from "../mapping-fixture.ts"
@@ -30,14 +28,13 @@ import {
   toWrite,
 } from "./mapped-file.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** Over the stage, and still in the part. */
 const LONG = 20_000
 
 const marksOf = ({ file }: HomeOfFile): string => file.marks.join()
 
-inRust("a read takes the part once, also at a boundary and at the end of the file", () => {
+test("a read takes the part once, also at a boundary and at the end of the file", () => {
   const homes = mapped(PART + 3)
   const { program, file } = homes
   toWrite(homes, 3)
@@ -54,7 +51,7 @@ inRust("a read takes the part once, also at a boundary and at the end of the fil
   homes.over()
 })
 
-inRust("a read at the position moves it by all that it brings", () => {
+test("a read at the position moves it by all that it brings", () => {
   const homes = mapped(PART + 3)
   const { program, file } = homes
   expect(program.seekTo(file.fd, PART - 2)).toBe(0)
@@ -69,7 +66,7 @@ inRust("a read at the position moves it by all that it brings", () => {
   homes.over()
 })
 
-inRust("a write waits for the part, puts its bytes on the stage again and commits once", () => {
+test("a write waits for the part, puts its bytes on the stage again and commits once", () => {
   const homes = mapped(PART)
   const { program, file } = homes
   const waits = homes.inUse()
@@ -83,7 +80,7 @@ inRust("a write waits for the part, puts its bytes on the stage again and commit
   homes.over()
 })
 
-inRust("a call that finds the lock taken gives the part back and commits only later", () => {
+test("a call that finds the lock taken gives the part back and commits only later", () => {
   const homes = mapped(PART)
   const { program, file } = homes
   const { mutex } = file.h.other.kernel
@@ -105,7 +102,7 @@ inRust("a call that finds the lock taken gives the part back and commits only la
   homes.over()
 })
 
-inRust("a part that is still not enough when it is held makes the call wait, and not spin", () => {
+test("a part that is still not enough when it is held makes the call wait, and not spin", () => {
   const homes = mapped(PART)
   const { program, file } = homes
   const state = partAt(file.part) + MemoryPart.State
@@ -129,7 +126,7 @@ inRust("a part that is still not enough when it is held makes the call wait, and
   homes.over()
 })
 
-inRust("the disk brings what a held call misses, after the part went back", () => {
+test("the disk brings what a held call misses, after the part went back", () => {
   const homes = mapped(PART)
   const { program, file } = homes
   // Behind the pages that the row of the file names, so the write needs a map of the others.
@@ -156,7 +153,7 @@ inRust("the disk brings what a held call misses, after the part went back", () =
   homes.over()
 })
 
-inRust("a write that has to be saved waits for the disk once, after the part went back", () => {
+test("a write that has to be saved waits for the disk once, after the part went back", () => {
   for (const [count, isLong] of [
     [4, false],
     [LONG, true],
@@ -189,30 +186,27 @@ inRust("a write that has to be saved waits for the disk once, after the part wen
     }
 })
 
-inRust(
-  "a call goes on in its file when another thread closes the descriptor while it waits",
-  () => {
-    const homes = mapped(PART)
-    const { program, file } = homes
-    const { h, fd } = file
-    const other = h.open(OTHER_PATH, CREATE)
-    const second = secondThread(h)
-    const waits = homes.inUse(() => {
-      expect(h.world.by.dup(second, other, fd, true, false)).toBe(fd)
-    })
-    toWrite(homes, 4)
-    expect(program.writeAt(fd, 10)).toBe(0)
-    expect(waits()).toBe(1)
-    expect(file.home.slice(10, 14)).toEqual(filled(4, NEW))
-    expect(h.look(OTHER_PATH).size).toBe(0)
-    toWrite(homes, 2)
-    expect(program.writeAt(fd, 0)).toBe(0)
-    expect(h.look(OTHER_PATH).size).toBe(2)
-    homes.over()
-  },
-)
+test("a call goes on in its file when another thread closes the descriptor while it waits", () => {
+  const homes = mapped(PART)
+  const { program, file } = homes
+  const { h, fd } = file
+  const other = h.open(OTHER_PATH, CREATE)
+  const second = secondThread(h)
+  const waits = homes.inUse(() => {
+    expect(h.world.by.dup(second, other, fd, true, false)).toBe(fd)
+  })
+  toWrite(homes, 4)
+  expect(program.writeAt(fd, 10)).toBe(0)
+  expect(waits()).toBe(1)
+  expect(file.home.slice(10, 14)).toEqual(filled(4, NEW))
+  expect(h.look(OTHER_PATH).size).toBe(0)
+  toWrite(homes, 2)
+  expect(program.writeAt(fd, 0)).toBe(0)
+  expect(h.look(OTHER_PATH).size).toBe(2)
+  homes.over()
+})
 
-inRust("a call goes on in its file when the descriptor changes just before the second try", () => {
+test("a call goes on in its file when the descriptor changes just before the second try", () => {
   const homes = mapped(PART)
   const { program, file } = homes
   const { h, fd } = file
@@ -240,7 +234,7 @@ inRust("a call goes on in its file when the descriptor changes just before the s
   homes.over()
 })
 
-inRust("an append goes to the end that the file has after the wait", () => {
+test("an append goes to the end that the file has after the wait", () => {
   const homes = mapped(100)
   const { program, file } = homes
   const { page } = file
@@ -264,7 +258,7 @@ inRust("an append goes to the end that the file has after the wait", () => {
   homes.over()
 })
 
-inRust("a long write keeps its pages for a free part", () => {
+test("a long write keeps its pages for a free part", () => {
   const homes = mapped(PART)
   const { program, file } = homes
   toWrite(homes, LONG)
@@ -278,7 +272,7 @@ inRust("a long write keeps its pages for a free part", () => {
   homes.over()
 })
 
-inRust("a long write gives its pages back before it waits, and goes on where it was", () => {
+test("a long write gives its pages back before it waits, and goes on where it was", () => {
   const homes = mapped(PART + 10)
   const { program, file } = homes
   expect(program.seekTo(file.fd, PART - LONG)).toBe(0)
@@ -302,7 +296,7 @@ inRust("a long write gives its pages back before it waits, and goes on where it 
   homes.over()
 })
 
-inRust("a file gets another size by its descriptor, its path and an open that empties it", () => {
+test("a file gets another size by its descriptor, its path and an open that empties it", () => {
   const homes = mapped(100)
   const { program, file } = homes
   const cuts = [
@@ -324,7 +318,7 @@ inRust("a file gets another size by its descriptor, its path and an open that em
   expect(homes.answers.length).toBe(3)
 })
 
-inRust("a call with a path takes a free part without a wait", () => {
+test("a call with a path takes a free part without a wait", () => {
   const homes = mapped(100)
   const { program, file } = homes
   expect(program.truncate(PATH, 20)).toBe(0)
@@ -333,7 +327,7 @@ inRust("a call with a path takes a free part without a wait", () => {
   homes.over()
 })
 
-inRust("a path starts where it did, also when another thread moves its directory", () => {
+test("a path starts where it did, also when another thread moves its directory", () => {
   const homes = mapped(100)
   const { program, file } = homes
   const { h } = file
@@ -349,7 +343,7 @@ inRust("a path starts where it did, also when another thread moves its directory
   homes.over()
 })
 
-inRust("an errno of the host ends the call and changes nothing", () => {
+test("an errno of the host ends the call and changes nothing", () => {
   const homes = mapped(PART)
   const { program, file } = homes
   const before = file.home.slice()
@@ -372,7 +366,7 @@ inRust("an errno of the host ends the call and changes nothing", () => {
   homes.over()
 })
 
-inRust("who may not sleep gets what is done, and waits only when that is nothing", () => {
+test("who may not sleep gets what is done, and waits only when that is nothing", () => {
   const homes = mapped(PART * 2)
   const { program, file } = homes
   // The first bytes are in pages, and the part comes behind them.
@@ -400,7 +394,7 @@ inRust("who may not sleep gets what is done, and waits only when that is nothing
   expect(program.resize(file.fd, 1)).toBe(0)
 })
 
-inRust("a file that nobody maps asks the host nothing", () => {
+test("a file that nobody maps asks the host nothing", () => {
   const homes = mapped(PART)
   const { program, file } = homes
   const fd = file.h.open(OTHER_PATH, CREATE)

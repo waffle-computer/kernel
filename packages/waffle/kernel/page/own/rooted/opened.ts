@@ -1,5 +1,4 @@
 /** An open file below a folder: bytes at a position that its duplicates share, as with `dup`. */
-import { inTypeScript } from "../files-in-typescript.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
 import { ActsAs } from "../../../core.ts"
@@ -12,14 +11,7 @@ import {
 import type { PageFiles } from "../../page-files.ts"
 import type { Saving } from "../files/saving.ts"
 import { failure, type Steps } from "../files/steps.ts"
-import {
-  type Change,
-  type ChangeInRust,
-  type Folder,
-  isDirectory,
-  type Look,
-  UMASK,
-} from "./folder.ts"
+import { type Change, type Folder, isDirectory, type Look, UMASK } from "./folder.ts"
 import type { Entry } from "./versions.ts"
 import { End } from "./walk.ts"
 import type { Walker } from "./walker.ts"
@@ -27,7 +19,6 @@ import { ownBytes } from "../../../../core/own-bytes.ts"
 
 /** So much is read or written in one go, so that others get the lock in between. */
 const STEP = 256 * 1024
-const Mode = { CREATED: 0o777, REST: 0o7000 } as const
 
 export interface OpenOrder {
   /** Of `OpenFlag`, for a file that is there. */
@@ -65,7 +56,7 @@ function admitted(order: OpenOrder): Look {
   }
 }
 
-/** Opens what a path names, or makes a file. Whoever calls closes the handle. With Rust, process `slot` has it, if one is said. */
+/** Opens what a path names, or makes a file. Whoever calls closes the handle. Process `slot` has it, if one is said. */
 export async function openIn(
   folder: Folder,
   path: string,
@@ -83,18 +74,13 @@ export async function openIn(
     entry = { directoryIno, name }
     return flags | OpenFlag.NOFOLLOW | (isNew ? OpenFlag.CREAT | OpenFlag.EXCL : 0)
   }
-  const open: Change = (walk) =>
-    inTypeScript(files).open(walk.directory, walk.step, plan(walk), bits & Mode.CREATED)
-  const inRust: ChangeInRust = (rust, walk) =>
+  const open: Change = (rust, walk) =>
     walk.again((name, asked) =>
       rust.open(name, plan(walk), bits, { acts: ActsAs.File, ...asked }, slot),
     )
   const end = follow && !mustBeNew ? End.FILE : End.ITSELF
-  const handle = await folder.at(path, end, admitted(order), open, inRust)
-  // Rust gives a new file all of them.
-  const isBare = isNew && has(bits, Mode.REST) && !files.inRust
+  const handle = await folder.at(path, end, admitted(order), open)
   try {
-    if (isBare) await steps.step(path, () => inTypeScript(files).chmodOpen(handle, bits))
     if (!isNew && empty) await steps.step(path, () => files.truncate(handle, 0))
   } catch (error) {
     await steps.attempt(() => files.close(handle))
@@ -126,7 +112,6 @@ export class OpenedFile {
   private readonly files: PageFiles
   private readonly steps: Steps
   private holders = 1
-  private finish = (): Promise<unknown> => this.step(() => this.files.close(this.handle))
   /** Calls that use the position come one after another. */
   private lastTurn: Promise<unknown> = Promise.resolve()
   /** The same for the steps of all calls. One that waits for a mapped part lets those of other files come first, but none of this. */
@@ -149,11 +134,7 @@ export class OpenedFile {
     return this
   }
   async close(): Promise<void> {
-    if (--this.holders === 0) await this.finish()
-  }
-  /** Somebody else has the handle now, and closes it this way. */
-  closeWith(finish: () => Promise<unknown>): void {
-    this.finish = finish
+    if (--this.holders === 0) await this.step(() => this.files.close(this.handle))
   }
   /** A call holds the file too. Otherwise its next step could work on another file, which has the handle by then. */
   async during<T>(work: () => Promise<T>): Promise<T> {
@@ -207,15 +188,13 @@ export class OpenedFile {
     if (typeof source === "number") return source
     // Nobody else has this open file, so its position moves only here.
     if (!source)
-      return place === undefined
-        ? files.readNext(handle, into, false)
-        : files.read(handle, into, place)
-    const from = place ?? files.seek(handle, 0, Whence.CUR, false)
+      return place === undefined ? files.readNext(handle, into) : files.read(handle, into, place)
+    const from = place ?? files.seek(handle, 0, Whence.CUR)
     if (from < 0) return from
     const bytes = this.parts.imageBytes(source).subarray(from, from + into.length)
     into.set(bytes)
     if (place === undefined) {
-      const moved = files.seek(handle, from + bytes.length, Whence.SET, false)
+      const moved = files.seek(handle, from + bytes.length, Whence.SET)
       if (moved < 0) return moved
     }
     return bytes.length
@@ -259,7 +238,7 @@ export class OpenedFile {
   seek(offset: bigint, whence: number): Promise<bigint> {
     if (offset < Number.MIN_SAFE_INTEGER || offset > Number.MAX_SAFE_INTEGER)
       throw new VfsErrnoError(Errno.EINVAL, `No place in a file: ${offset}`)
-    const move = (): number => this.files.seek(this.handle, Number(offset), whence, false)
+    const move = (): number => this.files.seek(this.handle, Number(offset), whence)
     return this.inTurn(async () => BigInt(await this.step(move)))
   }
   truncate(size: bigint): Promise<void> {

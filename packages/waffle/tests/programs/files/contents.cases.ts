@@ -221,7 +221,6 @@ const cases: readonly ScriptCase[] = [
       "allocate(dir, 0, 1): EBADF",
       "allocate(ends[1], 0, 1): ESPIPE",
     ),
-    fails: { typescript: "posix_fallocate is ENOSYS" },
   },
   // docs/host-abi.md: 2^53 - 1 bytes.
   {
@@ -281,7 +280,6 @@ print(os.write(fd, block), os.pread(fd, len(block) + 1, 0) == block)'`,
       'blocks_of("/dev/null"): 0',
       'blocks_of("/proc/self/stat"): 0',
     ),
-    fails: { typescript: "only the core in Rust knows that a hole takes no room" },
   },
   {
     name: "a byte after five gigabytes takes no room",

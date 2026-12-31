@@ -1,6 +1,5 @@
 /** Calls that change names. */
 import { PAGE } from "../../../kernel/tables/store.ts"
-import { telling } from "../core/eventful.ts"
 import { LONG } from "../world.ts"
 import {
   as,
@@ -103,7 +102,7 @@ export const NAME_CASES: Cases = {
   },
   "make a directory that somebody watches": {
     prepare: watched,
-    call: (p) => mkdir(telling(p), "/open/more"),
+    call: (p) => mkdir(p, "/open/more"),
   },
 
   // ---- symlink ----
@@ -139,7 +138,7 @@ export const NAME_CASES: Cases = {
   },
   "give a file that somebody watches another name": {
     prepare: watched,
-    call: (p) => link(telling(p), "/open/a", "/open/d/a"),
+    call: (p) => link(p, "/open/a", "/open/d/a"),
   },
   "give a link another name": { call: (p) => link(p, "/l1", "/open/l1") },
   "give a device another name": {
@@ -184,7 +183,7 @@ export const NAME_CASES: Cases = {
   },
   "rename a file that somebody watches onto another": {
     prepare: watched,
-    call: (p) => rename(telling(p), "/open/a", "/open/b"),
+    call: (p) => rename(p, "/open/a", "/open/b"),
   },
   "rename a file onto itself": { call: (p) => rename(p, "/open/a", "/open/./a") },
   "rename a file onto its other name": {
@@ -314,11 +313,11 @@ export const NAME_CASES: Cases = {
   "remove a file with a long path": { call: (p) => unlink(p, winding("/open/", LONG)) },
   "remove a file that somebody watches": {
     prepare: watched,
-    call: (p) => unlink(telling(p), "/open/a"),
+    call: (p) => unlink(p, "/open/a"),
   },
   "remove the only name of a file that somebody watches": {
     prepare: (p) => observe(p, "/open/a"),
-    call: (p) => unlink(telling(p), "/open/a"),
+    call: (p) => unlink(p, "/open/a"),
   },
   "remove a file and make it again": {
     prepare: (p) => unlink(p, "/open/a"),

@@ -23,7 +23,7 @@ const PAGE_MS = 2 * BETWEEN_MS
 const LAST_KEYS_MS = 500
 const PLAN: TerminalPlan = {
   isChecked: false,
-  writers: [{ calls: [1], piece: 1, polls: false }],
+  writers: [{ calls: [1], polls: false }],
   reads: false,
   groups: [0],
   mode: Mode.SILENT,

@@ -19,7 +19,6 @@ import { ProgramCalls } from "../../program-calls.ts"
 import { put, type SourcePage, sourcePage } from "./source-page.ts"
 
 const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 const never = new AbortController().signal
 const [FILE, LINK] = ["/tmp/image", "/tmp/link"] as const
 /** What comes in the place of the file, and a link to it. */
@@ -187,7 +186,7 @@ async function atEachStep(
   if (chosen === Core.CHECKED) expect(steps).toBeGreaterThan(FEW_STEPS)
 }
 
-inRust("a device that is there before is not even opened", async () => {
+test("a device that is there before is not even opened", async () => {
   const { source, rival, root } = await begin()
   root.device(NEXT, Device.NULL)
   const before = source.everythingOpen
@@ -197,7 +196,7 @@ inRust("a device that is there before is not even opened", async () => {
 })
 
 for (const [where, way] of Object.entries(WAYS)) {
-  inRust(`a pipe ${where} is refused, and whoever waits to write to it sleeps on`, async () => {
+  test(`a pipe ${where} is refused, and whoever waits to write to it sleeps on`, async () => {
     const { source, rival, root } = await begin()
     root.put(FILE, BYTES, 0o666)
     expect(root.mkfifo(NEXT, 0o666)).toBe(0)
@@ -213,7 +212,7 @@ for (const [where, way] of Object.entries(WAYS)) {
     expect(source.everythingOpen).toEqual(before)
   })
 
-  inRust(
+  test(
     `a pipe ${where} is never open, whoever has the lock meanwhile`,
     async () => {
       const make = (root: Root): void => expect(root.mkfifo(NEXT, 0o666)).toBe(0)
@@ -225,7 +224,7 @@ for (const [where, way] of Object.entries(WAYS)) {
     ALL_STEPS_HANG_MS,
   )
 
-  inRust(
+  test(
     `a pipe without a name ${where} is given back once, whoever has the lock meanwhile`,
     async () => {
       const scene = await begin()
@@ -241,7 +240,7 @@ for (const [where, way] of Object.entries(WAYS)) {
     ALL_STEPS_HANG_MS,
   )
 
-  inRust(
+  test(
     `a device ${where} is given back once, whoever has the lock meanwhile`,
     async () => {
       const make = (root: Root): void => root.device(NEXT, Device.NULL)
@@ -253,7 +252,7 @@ for (const [where, way] of Object.entries(WAYS)) {
     ALL_STEPS_HANG_MS,
   )
 
-  inRust(
+  test(
     `a terminal ${where} is given back once and is nobody's, whoever has the lock meanwhile`,
     async () => {
       const scene = await begin()
@@ -274,7 +273,7 @@ for (const [where, way] of Object.entries(WAYS)) {
     ALL_STEPS_HANG_MS,
   )
 
-  inRust(
+  test(
     `a file that stays ${where} opens, whoever has the lock meanwhile`,
     async () => {
       await atEachStep(await begin(), way, undefined, (answer, closes) => {

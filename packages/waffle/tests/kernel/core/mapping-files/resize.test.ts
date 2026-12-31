@@ -1,5 +1,4 @@
 /** Files that get another length where a program has mapped them. The kernel does that in steps, and the host has to make them all. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
@@ -15,7 +14,6 @@ import { P } from "../../../../kernel/tables/layout.ts"
 import { LockTaken } from "../../../../kernel/tables/lock.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
-import { Core } from "../builds.ts"
 import { CREATE, Volume } from "../disk-volume.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
 import { fillText, resize as resizeBy, writeAt } from "../programs.ts"
@@ -32,8 +30,7 @@ import {
   short,
 } from "./shared.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** The numbers of `mapping_resize`. */
 const Action = { Begin: 1, Continue: 2, Ready: 3, Abandon: 4 } as const
 const BYTES = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])
@@ -82,7 +79,7 @@ function rest(p: PageSide, from: number): number[] {
   return Array.from(into)
 }
 
-inRust("a longer file has zeros where a program had stored behind its end", () => {
+test("a longer file has zeros where a program had stored behind its end", () => {
   for (const size of [2 * PAGE + 5, PART, 3 * PART]) {
     const p = new PageSide(short())
     const made = watch(p.page.needed)
@@ -97,7 +94,7 @@ inRust("a longer file has zeros where a program had stored behind its end", () =
 })
 
 for (const place of [PAGE + 10, 3 * PAGE, PART - 4, PART, PART + PAGE + 1]) {
-  inRust(`a write of the page behind a gap that is mapped, at ${place}`, () => {
+  test(`a write of the page behind a gap that is mapped, at ${place}`, () => {
     const p = new PageSide(short())
     const made = watch(p.page.needed)
     const free = Math.min(PART - place, BYTES.length)
@@ -113,7 +110,7 @@ for (const place of [PAGE + 10, 3 * PAGE, PART - 4, PART, PART + PAGE + 1]) {
   })
 }
 
-inRust("a write of the page behind a gap moves the position once", () => {
+test("a write of the page behind a gap moves the position once", () => {
   const p = new PageSide(short())
   const seek = p.page.needed.kernel.seek as (...given: (number | bigint)[]) => bigint
   seek(p.page.needed.caller(p.slot), p.fd, BigInt(3 * PAGE), 0)
@@ -126,7 +123,7 @@ inRust("a write of the page behind a gap moves the position once", () => {
   p.file.free()
 })
 
-inRust("a long write of the page behind a gap gets there in parts", () => {
+test("a long write of the page behind a gap gets there in parts", () => {
   const p = new PageSide(short())
   const bytes = Uint8Array.from({ length: PART }, (_, i) => 1 + (i % 250))
   expect(p.page.writeLong(p.slot, p.fd, bytes, 3 * PAGE, AS_ITSELF)).toBeUndefined()
@@ -146,51 +143,45 @@ const changes: Record<string, (p: PageSide) => number | undefined> = {
   "a write behind a gap": (p) => p.page.write(p.slot, p.fd, BYTES, 3 * PAGE, AS_ITSELF),
 }
 for (const [what, change] of Object.entries(changes)) {
-  inRust(
-    `${what} that has to wait for the part keeps nothing, and is made as a whole`,
-    async () => {
-      const p = new PageSide(short())
-      const free = p.file.h.head(Head.PAGES_LEFT)
-      const made = watch(p.page.needed)
-      p.file.busy(Busy.Take)
-      expect(change(p)).toBe(BLOCK)
-      expect(made.at(-1)).toBe(Action.Abandon)
-      expect(p.file.h.head(Head.PAGES_LEFT)).toBe(free)
-      expect(sizeOf(p.file)).toBe(PAGE)
-      setTimeout(() => p.file.busy(Busy.Release), 5)
-      expect(await p.turn(() => change(p)!)).toBeGreaterThanOrEqual(0)
-      expect(sizeOf(p.file)).toBeGreaterThan(2 * PAGE)
-      p.file.free()
-    },
-  )
+  test(`${what} that has to wait for the part keeps nothing, and is made as a whole`, async () => {
+    const p = new PageSide(short())
+    const free = p.file.h.head(Head.PAGES_LEFT)
+    const made = watch(p.page.needed)
+    p.file.busy(Busy.Take)
+    expect(change(p)).toBe(BLOCK)
+    expect(made.at(-1)).toBe(Action.Abandon)
+    expect(p.file.h.head(Head.PAGES_LEFT)).toBe(free)
+    expect(sizeOf(p.file)).toBe(PAGE)
+    setTimeout(() => p.file.busy(Busy.Release), 5)
+    expect(await p.turn(() => change(p)!)).toBeGreaterThanOrEqual(0)
+    expect(sizeOf(p.file)).toBeGreaterThan(2 * PAGE)
+    p.file.free()
+  })
 
-  inRust(
-    `${what} that finds the lock taken between two steps is undone before anything else`,
-    () => {
-      const p = new PageSide(short())
-      const { h } = p.file
-      const free = h.head(Head.PAGES_LEFT)
-      const { mutex } = h.other.kernel
-      let isFirst = true
-      // The pages are there by then, and the step after them has no lock.
-      p.beforeGet = () => {
-        if (isFirst) expect(mutex.tryTake()).toBe(true)
-        isFirst = false
-      }
-      expect(() => change(p)).toThrow(LockTaken)
-      expect(h.head(Head.PAGES_LEFT)).toBeLessThan(free)
-      expect(() => p.page.read(p.slot, p.fd, new Uint8Array(1), 0)).toThrow(LockTaken)
-      mutex.drop()
-      expect(p.page.read(p.slot, p.fd, new Uint8Array(1), 0)).toBe(1)
-      expect(h.head(Head.PAGES_LEFT)).toBe(free)
-      expect(sizeOf(p.file)).toBe(PAGE)
-      expect(change(p)).toBeGreaterThanOrEqual(0)
-      p.file.free()
-    },
-  )
+  test(`${what} that finds the lock taken between two steps is undone before anything else`, () => {
+    const p = new PageSide(short())
+    const { h } = p.file
+    const free = h.head(Head.PAGES_LEFT)
+    const { mutex } = h.other.kernel
+    let isFirst = true
+    // The pages are there by then, and the step after them has no lock.
+    p.beforeGet = () => {
+      if (isFirst) expect(mutex.tryTake()).toBe(true)
+      isFirst = false
+    }
+    expect(() => change(p)).toThrow(LockTaken)
+    expect(h.head(Head.PAGES_LEFT)).toBeLessThan(free)
+    expect(() => p.page.read(p.slot, p.fd, new Uint8Array(1), 0)).toThrow(LockTaken)
+    mutex.drop()
+    expect(p.page.read(p.slot, p.fd, new Uint8Array(1), 0)).toBe(1)
+    expect(h.head(Head.PAGES_LEFT)).toBe(free)
+    expect(sizeOf(p.file)).toBe(PAGE)
+    expect(change(p)).toBeGreaterThanOrEqual(0)
+    p.file.free()
+  })
 }
 
-inRust("a write behind a gap that somebody changes meanwhile gets the new one ready", () => {
+test("a write behind a gap that somebody changes meanwhile gets the new one ready", () => {
   const p = new PageSide(short())
   const { core, caller, calls } = p.file.program
   const { truncate } = core.kernel as unknown as Record<string, (...given: unknown[]) => bigint>
@@ -214,7 +205,7 @@ inRust("a write behind a gap that somebody changes meanwhile gets the new one re
   p.file.free()
 })
 
-inRust("a write whose gap somebody fills meanwhile keeps nothing of it", () => {
+test("a write whose gap somebody fills meanwhile keeps nothing of it", () => {
   const p = new PageSide(short())
   const program = new Program(p.file)
   let isFirst = true
@@ -234,7 +225,7 @@ inRust("a write whose gap somebody fills meanwhile keeps nothing of it", () => {
   p.file.free()
 })
 
-inRust("a longer file that finds the lock taken is undone before another file gets longer", () => {
+test("a longer file that finds the lock taken is undone before another file gets longer", () => {
   const p = new PageSide(short())
   const { h } = p.file
   const path = "/open/other"
@@ -268,32 +259,29 @@ inRust("a longer file that finds the lock taken is undone before another file ge
   second.free()
 })
 
-inRust(
-  "a write that takes fewer bytes than its gap is ready for keeps no page of the others",
-  () => {
-    const taken = (ready: number): number => {
-      const p = new PageSide(short())
-      const { h } = p.file
-      const free = h.head(Head.PAGES_LEFT)
-      const core = p.page.needed
-      let isReady = false
-      watch(core, (action) => void (isReady = action === Action.Ready))
-      const { kernel } = core
-      const { write } = kernel as unknown as FileCalls
-      // As when the part has become shorter meanwhile.
-      const shorter: FileCalls["write"] = (caller, fd, from, bytes, step) =>
-        write(caller, fd, from, isReady ? BYTES.length : bytes, step)
-      Object.assign(core, { kernel: { ...kernel, write: shorter } })
-      expect(p.page.write(p.slot, p.fd, all(ready, 7), 3 * PAGE, AS_ITSELF)).toBe(BYTES.length)
-      expect(keepers(p)).toBe(0)
-      expect(sizeOf(p.file)).toBe(3 * PAGE + BYTES.length)
-      const used = free - h.head(Head.PAGES_LEFT)
-      p.file.free()
-      return used
-    }
-    expect(taken(2 * PAGE)).toBe(taken(BYTES.length))
-  },
-)
+test("a write that takes fewer bytes than its gap is ready for keeps no page of the others", () => {
+  const taken = (ready: number): number => {
+    const p = new PageSide(short())
+    const { h } = p.file
+    const free = h.head(Head.PAGES_LEFT)
+    const core = p.page.needed
+    let isReady = false
+    watch(core, (action) => void (isReady = action === Action.Ready))
+    const { kernel } = core
+    const { write } = kernel as unknown as FileCalls
+    // As when the part has become shorter meanwhile.
+    const shorter: FileCalls["write"] = (caller, fd, from, bytes, step) =>
+      write(caller, fd, from, isReady ? BYTES.length : bytes, step)
+    Object.assign(core, { kernel: { ...kernel, write: shorter } })
+    expect(p.page.write(p.slot, p.fd, all(ready, 7), 3 * PAGE, AS_ITSELF)).toBe(BYTES.length)
+    expect(keepers(p)).toBe(0)
+    expect(sizeOf(p.file)).toBe(3 * PAGE + BYTES.length)
+    const used = free - h.head(Head.PAGES_LEFT)
+    p.file.free()
+    return used
+  }
+  expect(taken(2 * PAGE)).toBe(taken(BYTES.length))
+})
 
 /** Its last page has a few bytes. The part has them too, but in the store that page is only on the disk. */
 function coldEnd(): { p: PageSide; end: number } {
@@ -316,36 +304,32 @@ for (const [what, gap, bytes] of [
   ["with many bytes at the end", 0, 2 * PAGE],
   ["behind a gap", PAGE, 8],
 ] as const) {
-  inRust(
-    `a write ${what} of a file whose last page is only on the disk waits for that`,
-    async () => {
-      const { p, end } = coldEnd()
-      const place = end + gap
-      const from = all(bytes, 7)
-      const write = (): number => {
-        const long =
-          bytes > PAGE ? p.page.writeLong(p.slot, p.fd, from, place, AS_ITSELF) : undefined
-        const count = long ?? p.page.write(p.slot, p.fd, from, place, AS_ITSELF)!
-        // Nobody has to wait for the part while the page waits for the disk.
-        if (count === BLOCK) p.file.free()
-        return count
-      }
-      expect(write()).toBe(BLOCK)
-      expect(sizeOf(p.file)).toBe(end)
-      expect(await p.turn(write)).toBe(bytes)
-      expect(p.turns).toBe(1)
-      expect(sizeOf(p.file)).toBe(place + bytes)
-      expect(keepers(p)).toBe(0)
-      const shown = rest(p, 2 * PAGE)
-      expect(shown.slice(0, 4)).toEqual(Array.from(new TextEncoder().encode("cold")))
-      expect(shown.slice(4, 4 + gap)).toEqual(Array.from(all(gap, 0)))
-      expect(shown.slice(4 + gap)).toEqual(Array.from(from))
-      p.file.free()
-    },
-  )
+  test(`a write ${what} of a file whose last page is only on the disk waits for that`, async () => {
+    const { p, end } = coldEnd()
+    const place = end + gap
+    const from = all(bytes, 7)
+    const write = (): number => {
+      const long = bytes > PAGE ? p.page.writeLong(p.slot, p.fd, from, place, AS_ITSELF) : undefined
+      const count = long ?? p.page.write(p.slot, p.fd, from, place, AS_ITSELF)!
+      // Nobody has to wait for the part while the page waits for the disk.
+      if (count === BLOCK) p.file.free()
+      return count
+    }
+    expect(write()).toBe(BLOCK)
+    expect(sizeOf(p.file)).toBe(end)
+    expect(await p.turn(write)).toBe(bytes)
+    expect(p.turns).toBe(1)
+    expect(sizeOf(p.file)).toBe(place + bytes)
+    expect(keepers(p)).toBe(0)
+    const shown = rest(p, 2 * PAGE)
+    expect(shown.slice(0, 4)).toEqual(Array.from(new TextEncoder().encode("cold")))
+    expect(shown.slice(4, 4 + gap)).toEqual(Array.from(all(gap, 0)))
+    expect(shown.slice(4 + gap)).toEqual(Array.from(from))
+    p.file.free()
+  })
 }
 
-inRust("the page makes a file of several parts shorter", () => {
+test("the page makes a file of several parts shorter", () => {
   const { file, second } = inTwoParts()
   const p = new PageSide(file)
   p.others.push(second)
@@ -358,34 +342,31 @@ inRust("the page makes a file of several parts shorter", () => {
   second.free()
 })
 
-inRust(
-  "an open that empties a file of several parts goes on with its steps after a wait",
-  async () => {
-    const { file, second } = inTwoParts()
-    const p = new Program(file)
-    p.others.push(second)
-    const { core, by } = p
-    const { h } = file
-    const { slot } = h.task
-    const made = watch(core)
-    second.busy(Busy.Take, second.page)
-    const open = (): number => core.open(slot, PATH, EMPTIES, by)!
-    expect(open()).toBe(BLOCK)
-    setTimeout(() => second.busy(Busy.Release, second.page), 5)
-    const fd = await p.until(open)
-    expect(fd).toBeGreaterThan(file.fd)
-    expect(sizeOf(file)).toBe(0)
-    for (const { home } of [file, second]) expect(home.every((byte) => byte === 0)).toBe(true)
-    expect(made.filter((action) => action === Action.Begin)).toHaveLength(1)
-    expect(made).not.toContain(Action.Abandon)
-    // Nothing is left of it for the next one.
-    expect(core.open(slot, PATH, { ...EMPTIES, flags: 0 }, new Unfinished(slot))).toBe(fd + 1)
-    file.free()
-    second.free()
-  },
-)
+test("an open that empties a file of several parts goes on with its steps after a wait", async () => {
+  const { file, second } = inTwoParts()
+  const p = new Program(file)
+  p.others.push(second)
+  const { core, by } = p
+  const { h } = file
+  const { slot } = h.task
+  const made = watch(core)
+  second.busy(Busy.Take, second.page)
+  const open = (): number => core.open(slot, PATH, EMPTIES, by)!
+  expect(open()).toBe(BLOCK)
+  setTimeout(() => second.busy(Busy.Release, second.page), 5)
+  const fd = await p.until(open)
+  expect(fd).toBeGreaterThan(file.fd)
+  expect(sizeOf(file)).toBe(0)
+  for (const { home } of [file, second]) expect(home.every((byte) => byte === 0)).toBe(true)
+  expect(made.filter((action) => action === Action.Begin)).toHaveLength(1)
+  expect(made).not.toContain(Action.Abandon)
+  // Nothing is left of it for the next one.
+  expect(core.open(slot, PATH, { ...EMPTIES, flags: 0 }, new Unfinished(slot))).toBe(fd + 1)
+  file.free()
+  second.free()
+})
 
-inRust("an open that the kernel doesn't let empty the file gives up its descriptor", () => {
+test("an open that the kernel doesn't let empty the file gives up its descriptor", () => {
   const { file, second } = inTwoParts()
   const p = new Program(file)
   p.others.push(second)
@@ -413,7 +394,7 @@ inRust("an open that the kernel doesn't let empty the file gives up its descript
   second.free()
 })
 
-inRust("an open whose file is empty by then is done when it can't get one of the parts", () => {
+test("an open whose file is empty by then is done when it can't get one of the parts", () => {
   const { file, second } = inTwoParts()
   const p = new Program(file)
   p.others.push(second)

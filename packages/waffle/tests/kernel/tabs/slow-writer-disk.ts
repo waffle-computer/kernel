@@ -9,8 +9,9 @@ import { chooseCore } from "../core/version.ts"
 import { DiskHold, Head } from "../../../kernel/tables/store.ts"
 import { isDirty } from "../../../kernel/tables/disk.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
+import { diskSide } from "../disk-side.ts"
 import { OTHER } from "../world.ts"
-import { DISK, openNew, programsOf, type Tables, writeFile } from "./two-threads.ts"
+import { DISK, memoryOf, openNew, programsOf, type Tables, writeFile } from "./two-threads.ts"
 
 /** What a program does during the last flush. One that never stops writes during every save. */
 export const Late = {
@@ -61,10 +62,12 @@ function lateWork(late: Late, program: Programs, nameless: number): (flush: numb
 }
 async function serve({ late, ...volume }: LastSave): Promise<void> {
   await chooseCore(process.env.LAB_CORE, coreFile)
-  const { tables, at } = volume
-  const w = new Int32Array(tables.buffer).subarray(at.base)
+  const { at } = volume
+  const memory = memoryOf(volume)
+  const w = new Int32Array(memory).subarray(at.base)
   const file = new LateFile(w)
-  const disk = openVolume(tables.buffer as unknown as SharedArrayBuffer, at, DISK, file)
+  const side = diskSide(memory, at)
+  const disk = side.wakes(openVolume(memory, at, file, undefined, undefined, side.make))
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
   const program = programsOf(volume, OTHER)

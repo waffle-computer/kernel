@@ -1,18 +1,15 @@
 /**
  * Pipes that a service of the page makes: who may use an end, and what ends a call that waits. `docs/unix-sockets.md` says
- * what is right. With the core in TypeScript there are none, so there each test is marked as failing. What goes
- * through them is in `../descriptors/local-services.test.ts`.
+ * what is right. What goes through them
+ * is in `../descriptors/local-services.test.ts`.
  */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RuntimeLocalListener } from "../../../index.ts"
 import type { Runtime } from "../../../runtime.ts"
-import { isInRust } from "../../kernel/core/files.ts"
 import { endWorlds, World } from "../../kernel/page/api/catalog/world.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 
 await chooseForFile(afterAll)
-
-const inRust = isInRust() ? test : test.failing
 
 afterEach(endWorlds)
 
@@ -63,7 +60,7 @@ async function fullPipe(listener: RuntimeLocalListener) {
   }
 }
 
-inRust("an end works in its own direction, for its own service, and for up to 64 KiB", async () => {
+test("an end works in its own direction, for its own service, and for up to 64 KiB", async () => {
   const { runtime } = new World()
   const listener = await listen(runtime, "service")
   const other = await listen(runtime, "other")
@@ -81,7 +78,7 @@ inRust("an end works in its own direction, for its own service, and for up to 64
   expect(await listener.writePipe(write, Uint8Array.of(2, 3))).toBe(2)
   expect(await reading).toEqual(Uint8Array.of(2, 3))
 })
-inRust("a call that is given up is ECANCELED, and its end works again", async () => {
+test("a call that is given up is ECANCELED, and its end works again", async () => {
   const listener = await listen(new World().runtime, "service")
   const { read, write } = await listener.createPipe()
   const stop = new AbortController()
@@ -104,7 +101,7 @@ inRust("a call that is given up is ECANCELED, and its end works again", async ()
   expect(await listener.writePipe(full.write, BYTE)).toBe(1)
   expect(await listener.readPipe(full.read, CHUNK)).toEqual(BYTE)
 })
-inRust.each(["release", "close", "dispose"])(
+test.each(["release", "close", "dispose"])(
   "%s ends a read of an empty pipe and a write to a full one",
   async (how) => {
     const { runtime } = new World()

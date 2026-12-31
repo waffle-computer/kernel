@@ -22,7 +22,6 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
-import { MORE } from "../../../kernel/calls/more-imports.ts"
 import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { Kind, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
@@ -32,8 +31,8 @@ import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Command } from "../core/added.ts"
-import { buildOf, Core } from "../core/builds.ts"
-import { coreFile, isInRust } from "../core/files.ts"
+import { buildOf } from "../core/builds.ts"
+import { coreFile } from "../core/files.ts"
 import { type Asked, putQuestions, toRead, toWrite } from "../core/polling.ts"
 import { inet } from "../core/socket-steps.ts"
 import { chooseForFile } from "../scene.ts"
@@ -54,8 +53,6 @@ import {
 } from "./guest-reads.ts"
 
 const core = await chooseForFile(afterAll)
-/** With the core in TypeScript nothing runs beside a program, so there is nothing to watch. */
-const inRust = test.skipIf(!isInRust())
 
 const WASI = "wasi_snapshot_preview1"
 const [FS, PROC, NET] = ["runtime_fs", "runtime_proc", "runtime_net"]
@@ -590,13 +587,28 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
 const WITHOUT_SHAPE = ["random_get", "args_sizes_get", "environ_sizes_get", "clock_time_get"].map(
   (name) => `${WASI}.${name}`,
 )
+/** Calls that hardly any program makes. */
+const SELDOM = [
+  `${WASI}.fd_renumber`,
+  `${WASI}.fd_advise`,
+  `${WASI}.path_filestat_set_times`,
+  `${WASI}.clock_res_get`,
+  `${FS}.fchdir`,
+  `${FS}.fd_filestat_set_mode`,
+  `${FS}.path_truncate`,
+  `${FS}.uname_release`,
+  `${FS}.sysinfo`,
+  `${PROC}.itimer_get`,
+  `${PROC}.itimer_set`,
+  `${PROC}.signal_pending`,
+]
 /** Only programs with threads have these, and none of them is behind a lane. */
 const FOR_WAITS = [`${PROC}.__waffle_wait32`, `${PROC}.__waffle_wait64`]
 const FOR_THREADS = [`${PROC}.thread_exit`, "wasi.thread-spawn"]
 /** Only programs with shared memory have this. `shared-memory/entry/crossings.test.ts` knows what it writes. */
 const FOR_MAPPINGS = [`${FS}.mmap_shared`]
 const NAMES = Array.from(
-  new Set(Array.from(SHAPES.keys()).concat(Array.from(MORE), WITHOUT_SHAPE, FOR_WAITS)),
+  new Set(Array.from(SHAPES.keys()).concat(SELDOM, WITHOUT_SHAPE, FOR_WAITS)),
 )
 
 interface Row {
@@ -612,7 +624,7 @@ const isList = (name: string): boolean => /\.fd_p?(read|write)$/.test(name)
 
 /** Who has done the work, as `Right.by` has it. */
 function doneBy({ reads }: Scene, { by }: Right, { name, reached }: Outcome): string {
-  if (reached.some((call) => call.startsWith("slow."))) return "the import that was there before"
+  if (reached.some((call) => call.startsWith("slow."))) return "the host, through `slow`"
   if (!reads.isInModule(name)) return By.HOST
   return reached.includes(by) ? by : reached.join(" ")
 }
@@ -653,10 +665,10 @@ function wrongWith({ name, right }: Row, changes: boolean): object | undefined {
   })
   return isRight ? undefined : { name, ...found }
 }
-inRust("a call reads all that it is given, once, and nothing where its answer goes", () => {
+test("a call reads all that it is given, once, and nothing where its answer goes", () => {
   expect(ROWS.flatMap((row) => wrongWith(row, false) ?? [])).toEqual([])
 })
-inRust("a call answers the same when all that it has read changes at once", () => {
+test("a call answers the same when all that it has read changes at once", () => {
   const rows = ROWS.filter(({ name }) => !isList(name))
   expect(rows.flatMap((row) => wrongWith(row, true) ?? [])).toEqual([])
 })
@@ -672,7 +684,7 @@ function lostBy(name: string, places: readonly Part[]): number {
   const bytes = pieces.reduce((sum, part) => sum + part.bytes, 0)
   return bytes > LONG ? 0 : bytes
 }
-inRust("a list that changes after the first look is refused, and no byte finds a place", () => {
+test("a list that changes after the first look is refused, and no byte finds a place", () => {
   for (const { name, right } of ROWS.filter((row) => isList(row.name))) {
     const scene = new Scene({ changes: true })
     const { args: own, reads, task, world } = scene
@@ -709,7 +721,7 @@ function siteOf({ reads }: Outcome, { at, fields }: Part): number | undefined {
   const read = reads.find((one) => one.at <= last && one.at + one.bytes > last)
   return read?.by === By.MODULE ? read.site : undefined
 }
-inRust("a second read of any argument is noticed", () => {
+test("a second read of any argument is noticed", () => {
   const missed: string[] = []
   let planted = 0
   for (const { name, right } of ROWS) {
@@ -732,7 +744,7 @@ inRust("a second read of any argument is noticed", () => {
   expect(planted).toBeGreaterThan(60)
 })
 
-inRust("one read passes, and a second one or none does not", () => {
+test("one read passes, and a second one or none does not", () => {
   const name = `${PROC}.signal_mask`
   const ask = ({ args }: Scene): Args => [MaskChange.Block, args.longs("mask", 1n), 0]
   const scene = new Scene()
@@ -747,7 +759,7 @@ inRust("one read passes, and a second one or none does not", () => {
     `${name} was not seen to read spare`,
   )
 })
-inRust("the module reads little by itself, and has much copied", () => {
+test("the module reads little by itself, and has much copied", () => {
   const readers = (bytes: number): readonly By[] => {
     const scene = new Scene({ changes: false })
     const [end] = scene.connection()
@@ -757,7 +769,7 @@ inRust("the module reads little by itself, and has much copied", () => {
   expect(readers(5)).toEqual([By.MODULE])
   expect(readers(LONG)).toEqual([By.COPY])
 })
-inRust("two arguments at one place are read once for each", () => {
+test("two arguments at one place are read once for each", () => {
   const name = `${WASI}.path_rename`
   const { reads, args } = new Scene({ changes: false })
   const [at, bytes] = args.text("from", "/open/a")
@@ -769,7 +781,7 @@ inRust("two arguments at one place are read once for each", () => {
 })
 /** Its first byte is a slash after the first look, or is none any more. */
 const TURNED = String.fromCharCode("/".charCodeAt(0) ^ 0xff)
-inRust("a path over 64 bytes starts where its only look says", () => {
+test("a path over 64 bytes starts where its only look says", () => {
   for (const [first, back] of [
     [`/open/${TURNED}`, "../../open"],
     [TURNED, ".."],
@@ -793,7 +805,7 @@ inRust("a path over 64 bytes starts where its only look says", () => {
     expect([long.slice(0, 7), answer, repeated, unread]).toEqual([long.slice(0, 7), 0, [], []])
   }
 })
-inRust("after a wait a call reads the rest of its list, and all of its questions again", () => {
+test("after a wait a call reads the rest of its list, and all of its questions again", () => {
   const scene = new Scene({ changes: false })
   const { args, reads, task, world } = scene
   const [end, other] = scene.pipe()
@@ -810,7 +822,7 @@ inRust("after a wait a call reads the rest of its list, and all of its questions
   const read = reads.call(`${WASI}.fd_read`, [end, list, 1, count])
   expect([read.answer, args.word(count), read.readAgain]).toEqual([0, 1, ["list"]])
 })
-inRust("a wait for a word looks at it before it is in the queue and behind that", () => {
+test("a wait for a word looks at it before it is in the queue and behind that", () => {
   const WORD = 4
   const [CHANGED, NO_END] = [1, -1n]
   const look = (changes: boolean): Outcome => {
@@ -827,7 +839,7 @@ inRust("a wait for a word looks at it before it is in the queue and behind that"
 
 const pointers = (name: string): number =>
   SHAPES.get(name)?.parts.filter(({ kind }) => kind !== Kind.I32 && kind !== Kind.I64).length ?? 0
-inRust("the core has no call that this file does not know", () => {
+test("the core has no call that this file does not know", () => {
   const { reads } = new Scene()
   const { module } = reads.watched
   const offered = WebAssembly.Module.exports(module).filter(({ name }) => name.includes("."))
@@ -853,7 +865,7 @@ const ENDS: ReadonlySet<string> = new Set([`${WASI}.proc_exit`, `${PROC}.__waffl
 const THREAD_KILL = `${PROC}.thread_kill`
 /** Signal 0 only asks whether the first thread is there. Any other one would end the program. */
 const PROBE: Args = [1, 0]
-inRust("no call reads its memory twice, whatever is in it", () => {
+test("no call reads its memory twice, whatever is in it", () => {
   const wrong: object[] = []
   for (const name of SHAPES.keys()) {
     if (ENDS.has(name)) continue
@@ -868,7 +880,7 @@ inRust("no call reads its memory twice, whatever is in it", () => {
   expect(wrong).toEqual([])
 })
 
-inRust("a signal for a thread reads nothing, and tells whether the thread is there", () => {
+test("a signal for a thread reads nothing, and tells whether the thread is there", () => {
   const { reads } = new Scene()
   const [there, missing] = [1, 2].map((thread) => reads.look(THREAD_KILL, [thread, 0]))
   expect([there!.answer, missing!.answer]).toEqual([0, -Errno.SRCH])
@@ -877,61 +889,55 @@ inRust("a signal for a thread reads nothing, and tells whether the thread is the
 
 // Programs behind lanes
 
-const forLanes =
-  core === Core.TYPESCRIPT
-    ? new Uint8Array(0)
-    : ((await buildOf(core, coreFile)(LANES_FILE)) as Uint8Array)
-inRust(
-  "behind a lane, a call reads each argument once in the window or once in the room",
-  async () => {
-    const wrong: object[] = []
-    let made = 0
-    for (const { name, right } of ROWS) {
-      const scene = new Scene({ changes: false }, (world) => new LaneReads(world, forLanes))
-      const lane = scene.lane!
-      if (!lane.isInModule(name)) continue
-      made++
-      const { args, through = [] } = right.given(scene)
-      const { window, room } = await lane.look(name, args, { through })
-      const unread = window.unread.filter((part) => room.unread.includes(part))
-      const both = lane.args
-        .leadTo(args, through)
-        .map((part) => part.name)
-        .filter((part) => window.readersOf(part).length > 0 && room.readersOf(part).length > 0)
-      const found = {
-        answer: window.answer,
-        isBy: room.reached.includes(right.by),
-        unread,
-        both,
-        window: window.repeated,
-        room: room.repeated.slice(0, 2),
-        readOutputs: window.readOutputs.concat(room.readOutputs),
-        faults: broken(scene.world),
-      }
-      const none: never[] = []
-      const isRight = Bun.deepEquals(found, {
-        answer: right.answer ?? 0,
-        isBy: true,
-        unread: none,
-        both: none,
-        window: none,
-        room: none,
-        readOutputs: none,
-        faults: none,
-      })
-      if (!isRight) wrong.push({ name, ...found, reached: room.reached.join(" ") })
+const forLanes = (await buildOf(core, coreFile)(LANES_FILE)) as Uint8Array
+test("behind a lane, a call reads each argument once in the window or once in the room", async () => {
+  const wrong: object[] = []
+  let made = 0
+  for (const { name, right } of ROWS) {
+    const scene = new Scene({ changes: false }, (world) => new LaneReads(world, forLanes))
+    const lane = scene.lane!
+    if (!lane.isInModule(name)) continue
+    made++
+    const { args, through = [] } = right.given(scene)
+    const { window, room } = await lane.look(name, args, { through })
+    const unread = window.unread.filter((part) => room.unread.includes(part))
+    const both = lane.args
+      .leadTo(args, through)
+      .map((part) => part.name)
+      .filter((part) => window.readersOf(part).length > 0 && room.readersOf(part).length > 0)
+    const found = {
+      answer: window.answer,
+      isBy: room.reached.includes(right.by),
+      unread,
+      both,
+      window: window.repeated,
+      room: room.repeated.slice(0, 2),
+      readOutputs: window.readOutputs.concat(room.readOutputs),
+      faults: broken(scene.world),
     }
-    expect(wrong).toEqual([])
-    expect(made).toBeGreaterThan(70)
-  },
-)
-inRust("what a lane copies into the room is not seen in the window", async () => {
+    const none: never[] = []
+    const isRight = Bun.deepEquals(found, {
+      answer: right.answer ?? 0,
+      isBy: true,
+      unread: none,
+      both: none,
+      window: none,
+      room: none,
+      readOutputs: none,
+      faults: none,
+    })
+    if (!isRight) wrong.push({ name, ...found, reached: room.reached.join(" ") })
+  }
+  expect(wrong).toEqual([])
+  expect(made).toBeGreaterThan(70)
+})
+test("what a lane copies into the room is not seen in the window", async () => {
   const scene = new Scene({ changes: false }, (world) => new LaneReads(world, forLanes))
   const { window, room } = await scene.lane!.look(`${FS}.chdir`, path(scene, "/home"))
   expect(window.unread).toEqual(["path"])
   expect(room.readersOf("path")).toEqual([By.MODULE])
 })
-inRust("a second read in the room of the lanes is noticed", async () => {
+test("a second read in the room of the lanes is noticed", async () => {
   const look = async (isTwice?: Options["isTwice"]): Promise<Outcome> => {
     const scene = new Scene({ changes: false }, (world) => new LaneReads(world, forLanes, isTwice))
     return (await scene.lane!.look(`${FS}.chdir`, path(scene, "/home"))).room

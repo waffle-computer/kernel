@@ -187,7 +187,7 @@ export function change(system: System): void {
 export async function mapFile(system: System): Promise<number> {
   const { world, system: program } = besideOf(system.kernel)
   const { core } = world.kernel
-  if (!(core instanceof RustCore)) throw new Error("only the core in Rust maps files")
+  if (!(core instanceof RustCore)) throw new Error("mapping needs the core in Rust")
   const { slot } = program.task
   core.setMemoryPages(giveMemory(world.kernel, slot, PAGES, PAGES), PAGES)
   const access = Access.Read | Access.Write

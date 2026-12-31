@@ -1,4 +1,3 @@
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EAGAIN, EBADF, EINTR, EIO, ENOMEM } from "../../../../core/control/errno.ts"
 import { BLOCK, FileActionKind } from "../../../../kernel/abi/calls.ts"
@@ -16,7 +15,6 @@ import { NEEDS_RESIZE } from "../../../../kernel/core/mapped-needs.ts"
 import { Head, PAGE_WORDS, STEP_LOOKS } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
 import { TOOL } from "../../world.ts"
-import { Core } from "../builds.ts"
 import { CREATE, Volume } from "../disk-volume.ts"
 import { File, heldOff, PATH, PIECE } from "../mapping-pages/file.ts"
 import { bytesOf, fillText, readAt, resize, setLimits, writeAt } from "../programs.ts"
@@ -35,13 +33,12 @@ import {
   tick,
 } from "./shared.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const RESIZE = -(2 ** 31) + 4
 const text = (value: string): number[] => Array.from(new TextEncoder().encode(value))
 const OPENS = { access: Access.READ | Access.WRITE, follow: true, fdFlags: 0, mode: 0o600 }
 
-inRust("a read takes the mapped bytes from home and the rest from the pages", () => {
+test("a read takes the mapped bytes from home and the rest from the pages", () => {
   const p = new Program()
   expect(p.readAt(PART - 3, 10)).toBe(Answer.DONE)
   expect(p.moved).toBe(3 | NEEDS_MORE)
@@ -52,24 +49,21 @@ inRust("a read takes the mapped bytes from home and the rest from the pages", ()
   p.file.free()
 })
 
-inRust(
-  "a write across the end changes home and the pages, and notes only the piece it has touched",
-  () => {
-    const p = new Program()
-    expect(p.writeAt(PART - 2, Uint8Array.of(1, 2, 3, 4))).toBe(Answer.DONE)
-    const count = p.moved
-    expect(count).toBe(2)
-    expect(p.writeAt(PART, Uint8Array.of(3, 4))).toBe(Answer.DONE)
-    expect(Array.from(p.file.home.subarray(PART - 3))).toEqual([HOME, 1, 2])
-    expect(Array.from(p.file.marks)).toEqual([0n, 0n, 0n, 1n])
-    expect(p.raised).toBe(1)
-    p.file.free()
-    expect(readAt(p.file.h, p.file.fd, PART, 3)).toBe(0)
-    expect(Array.from(bytesOf(p.file.h))).toEqual([3, 4, text(REST)[2]!])
-  },
-)
+test("a write across the end changes home and the pages, and notes only the piece it has touched", () => {
+  const p = new Program()
+  expect(p.writeAt(PART - 2, Uint8Array.of(1, 2, 3, 4))).toBe(Answer.DONE)
+  const count = p.moved
+  expect(count).toBe(2)
+  expect(p.writeAt(PART, Uint8Array.of(3, 4))).toBe(Answer.DONE)
+  expect(Array.from(p.file.home.subarray(PART - 3))).toEqual([HOME, 1, 2])
+  expect(Array.from(p.file.marks)).toEqual([0n, 0n, 0n, 1n])
+  expect(p.raised).toBe(1)
+  p.file.free()
+  expect(readAt(p.file.h, p.file.fd, PART, 3)).toBe(0)
+  expect(Array.from(bytesOf(p.file.h))).toEqual([3, 4, text(REST)[2]!])
+})
 
-inRust("taking a part changes no byte of the stage and no need, whatever it answers", () => {
+test("taking a part changes no byte of the stage and no need, whatever it answers", () => {
   const p = new Program()
   const { core, area, caller, imports, file } = p
   const input = Uint8Array.from({ length: core.stage.length }, (_, i) => (i * 7) % 251)
@@ -106,7 +100,7 @@ inRust("taking a part changes no byte of the stage and no need, whatever it answ
   file.free()
 })
 
-inRust("a visit asks at once for all the ordinary pages that it wants before a mapped part", () => {
+test("a visit asks at once for all the ordinary pages that it wants before a mapped part", () => {
   const pages = PART / PAGE
   const volume = new Volume()
   const { h } = volume
@@ -128,20 +122,20 @@ inRust("a visit asks at once for all the ordinary pages that it wants before a m
   p.file.free()
 })
 
-inRust("a part that is still being filled is not taken", () => {
+test("a part that is still being filled is not taken", () => {
   const { h, fd } = longFile()
   const p = new Program(new File(h, fd))
   expect(p.imports.take(p.caller, p.file.part)).toBe(Taken.HasToWait)
   p.file.free()
 })
 
-inRust("the kernel lock is awaited with nothing held", () => {
+test("the kernel lock is awaited with nothing held", () => {
   const p = new Program()
   expect(heldOff(p.file.h, () => p.parts.tryTake(p.caller, p.file.part))).toBe(Answer.BUSY)
   p.file.free()
 })
 
-inRust("a change of size over several parts is no part, and only a need asks for one", () => {
+test("a change of size over several parts is no part, and only a need asks for one", () => {
   const p = new Program()
   const { area, imports, caller, file } = p
   const before = file.home.slice()
@@ -168,32 +162,29 @@ inRust("a change of size over several parts is no part, and only a need asks for
   file.free()
 })
 
-inRust(
-  "the tag tells a change of size from a disk need, after a need and after a success of 1",
-  () => {
-    const p = new Program()
-    const { area, imports, caller, file } = p
-    const cut = (): bigint => p.calls.truncate(caller, file.fd, BigInt(PART - 1), Step.MORE)
-    const tagged = (tag: number): number => {
-      area.setInt32(AREA.NEED_FIRST, tag, true)
-      return imports.need(caller)
-    }
-    expect(answerOf(cut())).toBe(Answer.NEEDS)
-    expect(imports.need(caller)).toBe(file.part)
-    expect(tagged(RESIZE)).toBe(NEEDS_RESIZE)
-    // Under Busy the same call succeeds, and a step with more to do can leave the tag, too.
-    expect(imports.take(caller, file.part)).toBe(Taken.Held)
-    expect(tagged(RESIZE)).toBe(NEEDS_RESIZE)
-    imports.finish(caller, file.part, 1, 1)
-    expect(imports.need(caller)).toBe(NEEDS_RESIZE)
-    // The first page of a file, a later one, names, room, a save, the question before, and bytes that were moved.
-    for (const tag of [0, 5, -1, -2, -(2 ** 31), -(2 ** 31) + 1, RESIZE - 1])
-      expect(tagged(tag)).toBe(0)
-    file.free()
-  },
-)
+test("the tag tells a change of size from a disk need, after a need and after a success of 1", () => {
+  const p = new Program()
+  const { area, imports, caller, file } = p
+  const cut = (): bigint => p.calls.truncate(caller, file.fd, BigInt(PART - 1), Step.MORE)
+  const tagged = (tag: number): number => {
+    area.setInt32(AREA.NEED_FIRST, tag, true)
+    return imports.need(caller)
+  }
+  expect(answerOf(cut())).toBe(Answer.NEEDS)
+  expect(imports.need(caller)).toBe(file.part)
+  expect(tagged(RESIZE)).toBe(NEEDS_RESIZE)
+  // Under Busy the same call succeeds, and a step with more to do can leave the tag, too.
+  expect(imports.take(caller, file.part)).toBe(Taken.Held)
+  expect(tagged(RESIZE)).toBe(NEEDS_RESIZE)
+  imports.finish(caller, file.part, 1, 1)
+  expect(imports.need(caller)).toBe(NEEDS_RESIZE)
+  // The first page of a file, a later one, names, room, a save, the question before, and bytes that were moved.
+  for (const tag of [0, 5, -1, -2, -(2 ** 31), -(2 ** 31) + 1, RESIZE - 1])
+    expect(tagged(tag)).toBe(0)
+  file.free()
+})
 
-inRust("an ordinary page that is on the disk is no part", () => {
+test("an ordinary page that is on the disk is no part", () => {
   const { file } = coldFile()
   const p = new Program(file)
   // A read and a write ask the disk by themselves. This one leaves that to its caller.
@@ -205,30 +196,27 @@ inRust("an ordinary page that is on the disk is no part", () => {
   file.free()
 })
 
-inRust(
-  "contents that are still in the image are read from there, whatever the last call has noted",
-  () => {
-    const p = new Program()
-    const { file, calls, caller, area } = p
-    expect(p.readAt(0, 1)).toBe(Answer.DONE)
-    area.setInt32(AREA.NEED_FIRST, RESIZE - 1, true)
-    area.setUint32(AREA.NEED_COUNT, file.part, true)
-    const fd = file.h.open(LATER)
-    expect(fd).toBeGreaterThan(file.fd)
-    let made = 0
-    const attempt = (): number => {
-      made++
-      return answerOf(calls.read_at(caller, fd, 0, 8, Step.WHOLE))
-    }
-    expect(p.parts.through(p.by, attempt, false)).toBe(Answer.DONE)
-    expect(p.bytes(8)).toEqual(Array.from(TOOL.subarray(0, 8)))
-    expect(made).toBe(1)
-    expect(p.requests).toEqual([])
-    file.free()
-  },
-)
+test("contents that are still in the image are read from there, whatever the last call has noted", () => {
+  const p = new Program()
+  const { file, calls, caller, area } = p
+  expect(p.readAt(0, 1)).toBe(Answer.DONE)
+  area.setInt32(AREA.NEED_FIRST, RESIZE - 1, true)
+  area.setUint32(AREA.NEED_COUNT, file.part, true)
+  const fd = file.h.open(LATER)
+  expect(fd).toBeGreaterThan(file.fd)
+  let made = 0
+  const attempt = (): number => {
+    made++
+    return answerOf(calls.read_at(caller, fd, 0, 8, Step.WHOLE))
+  }
+  expect(p.parts.through(p.by, attempt, false)).toBe(Answer.DONE)
+  expect(p.bytes(8)).toEqual(Array.from(TOOL.subarray(0, 8)))
+  expect(made).toBe(1)
+  expect(p.requests).toEqual([])
+  file.free()
+})
 
-inRust("a prepared write keeps its state and bytes through a held turn", () => {
+test("a prepared write keeps its state and bytes through a held turn", () => {
   const p = new Program()
   const { imports, caller, file, core } = p
   const input = Uint8Array.from({ length: core.stage.length }, (_, i) => i % 13)
@@ -257,51 +245,48 @@ const failures = {
       core.whole(refused),
 }
 for (const [how, failure] of Object.entries(failures))
-  inRust(
-    `a publication that is ${how} tears the program before it gives the part back, once`,
-    () => {
-      const p = new Program()
-      const { core, caller, file, parts } = p
-      const before = file.home.slice()
-      const order: string[] = []
-      const { calls } = parts
-      const call = calls.call.bind(calls)
-      const { mapping_busy } = core.kernel as Record<string, (...words: number[]) => number>
-      const kernel = {
-        ...core.kernel,
-        mapping_busy: (...words: number[]) => {
-          order.push("release")
-          return mapping_busy!(...words)
-        },
-      }
-      const watched: typeof call = (name, ...given) => {
-        order.push(name)
-        // Until now nobody else can have had the part.
-        file.busy(Busy.Check)
-        return call(name, ...given)
-      }
-      let raises = 0
-      p.beforeRaise = () => {
-        raises++
-        Object.assign(core, { kernel })
-        Object.assign(calls, { call: watched })
-        failure(p)()
-      }
-      expect(() => p.writeAt(1, Uint8Array.of(9))).toThrow(CUT_OFF)
-      // `Torn` has given it back, and nobody makes the copy again.
-      expect(order).toEqual(["mapping_turn"])
-      expect(raises).toBe(1)
-      expect(file.home).toEqual(before)
-      expect(Array.from(file.marks)).toEqual([0n, 0n, 0n, 0n])
-      file.free()
-      expect(call("mapping_turn", caller, Turn.Start, 0)).toBe(-EINTR)
-      Object.assign(calls, { call })
-      expect(p.imports.take(caller, file.part)).toBe(EINTR)
-      file.free()
-    },
-  )
+  test(`a publication that is ${how} tears the program before it gives the part back, once`, () => {
+    const p = new Program()
+    const { core, caller, file, parts } = p
+    const before = file.home.slice()
+    const order: string[] = []
+    const { calls } = parts
+    const call = calls.call.bind(calls)
+    const { mapping_busy } = core.kernel as Record<string, (...words: number[]) => number>
+    const kernel = {
+      ...core.kernel,
+      mapping_busy: (...words: number[]) => {
+        order.push("release")
+        return mapping_busy!(...words)
+      },
+    }
+    const watched: typeof call = (name, ...given) => {
+      order.push(name)
+      // Until now nobody else can have had the part.
+      file.busy(Busy.Check)
+      return call(name, ...given)
+    }
+    let raises = 0
+    p.beforeRaise = () => {
+      raises++
+      Object.assign(core, { kernel })
+      Object.assign(calls, { call: watched })
+      failure(p)()
+    }
+    expect(() => p.writeAt(1, Uint8Array.of(9))).toThrow(CUT_OFF)
+    // `Torn` has given it back, and nobody makes the copy again.
+    expect(order).toEqual(["mapping_turn"])
+    expect(raises).toBe(1)
+    expect(file.home).toEqual(before)
+    expect(Array.from(file.marks)).toEqual([0n, 0n, 0n, 0n])
+    file.free()
+    expect(call("mapping_turn", caller, Turn.Start, 0)).toBe(-EINTR)
+    Object.assign(calls, { call })
+    expect(p.imports.take(caller, file.part)).toBe(EINTR)
+    file.free()
+  })
 
-inRust("a read that fails under Busy tears nothing", () => {
+test("a read that fails under Busy tears nothing", () => {
   const p = new Program()
   expect(p.imports.take(p.caller, p.file.part)).toBe(Taken.Held)
   p.area.setInt32(AREA.NEED_FIRST, RESIZE - 1, true)
@@ -311,7 +296,7 @@ inRust("a read that fails under Busy tears nothing", () => {
   expect(p.parts.calls.call("mapping_turn", p.caller, Turn.Start, 0)).toBe(Answer.DONE)
 })
 
-inRust("an exception in the middle of a call gives the part back", () => {
+test("an exception in the middle of a call gives the part back", () => {
   const p = new Program()
   expect(p.imports.take(p.caller, p.file.part)).toBe(Taken.Held)
   p.core.abandon()
@@ -326,7 +311,7 @@ inRust("an exception in the middle of a call gives the part back", () => {
   p.file.free()
 })
 
-inRust("a thread waits for the delivery and is woken when it has come", async () => {
+test("a thread waits for the delivery and is woken when it has come", async () => {
   const p = new Program()
   p.isHere = false
   const { imports, caller, file } = p
@@ -342,7 +327,7 @@ inRust("a thread waits for the delivery and is woken when it has come", async ()
   file.free()
 })
 
-inRust("a part that is gone, refused or late sends the call back to the file", async () => {
+test("a part that is gone, refused or late sends the call back to the file", async () => {
   for (const [errno, want] of [
     [EAGAIN, 0],
     [ENOMEM, 0],
@@ -359,7 +344,7 @@ inRust("a part that is gone, refused or late sends the call back to the file", a
   expect(p.requests).toEqual([])
 })
 
-inRust("a thread waits until somebody else is through with the part", async () => {
+test("a thread waits until somebody else is through with the part", async () => {
   const p = new Program()
   const { file, imports, caller } = p
   file.busy(Busy.Take, file.page)
@@ -369,7 +354,7 @@ inRust("a thread waits until somebody else is through with the part", async () =
   file.free()
 })
 
-inRust("a wait goes on where its last look was, and one that is given up leaves nothing", () => {
+test("a wait goes on where its last look was, and one that is given up leaves nothing", () => {
   const p = new Program()
   const { slot } = p.file.h.task
   p.isHere = false
@@ -381,7 +366,7 @@ inRust("a wait goes on where its last look was, and one that is given up leaves 
   expect(p.imports.callOf(slot)).not.toBe(mine)
 })
 
-inRust("the first file call fills the part from the disk, a page at a time", async () => {
+test("the first file call fills the part from the disk, a page at a time", async () => {
   const { file, volume } = coldFile()
   const p = new Program(file)
   let blocks = 0
@@ -399,7 +384,7 @@ inRust("the first file call fills the part from the disk, a page at a time", asy
   expect(volume.h.world.lockHolder).toBe(0)
 })
 
-inRust("a lost disk ends the wait with EIO and leaves the part free", async () => {
+test("a lost disk ends the wait with EIO and leaves the part free", async () => {
   const { file } = coldFile()
   const p = new Program(file)
   file.h.world.store[Head.DISK_GONE] = 1
@@ -409,7 +394,7 @@ inRust("a lost disk ends the wait with EIO and leaves the part free", async () =
   expect(file.snapshot(PartState.Ready).filled).toBe(1)
 })
 
-inRust("a program is read from home, over the end of the part and from the disk", async () => {
+test("a program is read from home, over the end of the part and from the disk", async () => {
   const { file, volume } = coldFile()
   const p = new Program(file)
   const by = p.by
@@ -439,7 +424,7 @@ inRust("a program is read from home, over the end of the part and from the disk"
   file.free()
 })
 
-inRust("a read ahead waits for the disk and for Busy", async () => {
+test("a read ahead waits for the disk and for Busy", async () => {
   const { file, volume } = coldFile()
   const p = new Program(file)
   const mine = p.by
@@ -468,7 +453,7 @@ inRust("a read ahead waits for the disk and for Busy", async () => {
   file.free()
 })
 
-inRust("a read ahead gives up when somebody has the kernel lock, and holds nothing then", () => {
+test("a read ahead gives up when somebody has the kernel lock, and holds nothing then", () => {
   const p = new Program()
   const { file, core } = p
   const facts = core.openProgram(file.h.task.slot, PATH, p.by)
@@ -483,29 +468,25 @@ inRust("a read ahead gives up when somebody has the kernel lock, and holds nothi
   file.free()
 })
 
-inRust(
-  "an open that empties the file clears home, and opens nothing before it has the part",
-  async () => {
-    const p = new Program()
-    const { file, core } = p
-    const { slot } = file.h.task
-    const by = p.by
-    const open = (): number | undefined =>
-      core.open(slot, PATH, { ...OPENS, flags: Open.TRUNC }, by)
-    const next = file.h.open(PATH)
-    expect(file.h.world.five.close(next)).toBe(0)
-    file.busy(Busy.Take, file.page)
-    expect(open()).toBe(BLOCK)
-    expect(file.home[0]).toBe(HOME)
-    setTimeout(() => file.busy(Busy.Release, file.page), 5)
-    expect(await p.until(() => open()!)).toBe(next)
-    expect(file.home.every((byte) => byte === 0)).toBe(true)
-    expect(file.h.look(PATH).size).toBe(0)
-    expect(Array.from(file.marks)).toEqual([1n, 1n, 1n, 1n])
-    file.free()
-    expect(file.h.open(PATH)).toBe(next + 1)
-  },
-)
+test("an open that empties the file clears home, and opens nothing before it has the part", async () => {
+  const p = new Program()
+  const { file, core } = p
+  const { slot } = file.h.task
+  const by = p.by
+  const open = (): number | undefined => core.open(slot, PATH, { ...OPENS, flags: Open.TRUNC }, by)
+  const next = file.h.open(PATH)
+  expect(file.h.world.five.close(next)).toBe(0)
+  file.busy(Busy.Take, file.page)
+  expect(open()).toBe(BLOCK)
+  expect(file.home[0]).toBe(HOME)
+  setTimeout(() => file.busy(Busy.Release, file.page), 5)
+  expect(await p.until(() => open()!)).toBe(next)
+  expect(file.home.every((byte) => byte === 0)).toBe(true)
+  expect(file.h.look(PATH).size).toBe(0)
+  expect(Array.from(file.marks)).toEqual([1n, 1n, 1n, 1n])
+  file.free()
+  expect(file.h.open(PATH)).toBe(next + 1)
+})
 
 /** Cut in several steps. Somebody else gets the part as soon as the first one has given it back. `next` is the lowest free descriptor. */
 function longToEmpty(): { p: Program; size: number; next: number } {
@@ -533,28 +514,24 @@ function longToEmpty(): { p: Program; size: number; next: number } {
   return { p, size, next }
 }
 
-inRust(
-  "an open that empties a long file in steps waits between them with its descriptor",
-  async () => {
-    const { p, size, next } = longToEmpty()
-    const { file, core, by } = p
-    const { h } = file
-    const { slot } = h.task
-    const open = (): number | undefined =>
-      core.open(slot, PATH, { ...OPENS, flags: Open.TRUNC }, by)
-    expect(open()).toBe(BLOCK)
-    const left = h.look(PATH).size
-    expect(left).toBeGreaterThan(PART)
-    expect(left).toBeLessThan(size)
-    expect(file.home[0]).toBe(HOME)
-    setTimeout(() => file.busy(Busy.Release, file.page), 5)
-    expect(await p.until(() => open()!)).toBe(next)
-    expect(h.look(PATH).size).toBe(0)
-    expect(file.home.every((byte) => byte === 0)).toBe(true)
-    file.free()
-    expect(h.open(PATH)).toBe(next + 1)
-  },
-)
+test("an open that empties a long file in steps waits between them with its descriptor", async () => {
+  const { p, size, next } = longToEmpty()
+  const { file, core, by } = p
+  const { h } = file
+  const { slot } = h.task
+  const open = (): number | undefined => core.open(slot, PATH, { ...OPENS, flags: Open.TRUNC }, by)
+  expect(open()).toBe(BLOCK)
+  const left = h.look(PATH).size
+  expect(left).toBeGreaterThan(PART)
+  expect(left).toBeLessThan(size)
+  expect(file.home[0]).toBe(HOME)
+  setTimeout(() => file.busy(Busy.Release, file.page), 5)
+  expect(await p.until(() => open()!)).toBe(next)
+  expect(h.look(PATH).size).toBe(0)
+  expect(file.home.every((byte) => byte === 0)).toBe(true)
+  file.free()
+  expect(h.open(PATH)).toBe(next + 1)
+})
 
 /** As `cmd > file` is made. */
 const EMPTIES = {
@@ -568,7 +545,7 @@ for (const [where, further] of [
   ["another number", 3],
   ["the number of another file, when no other one is left", -1],
 ] as const) {
-  inRust(`a child whose output empties a long mapped file waits for it, at ${where}`, async () => {
+  test(`a child whose output empties a long mapped file waits for it, at ${where}`, async () => {
     const { p, next } = longToEmpty()
     const { file, by } = p
     const { h } = file
@@ -595,7 +572,7 @@ for (const [where, further] of [
   })
 }
 
-inRust("a wait that nobody goes on with holds nothing and does nothing", async () => {
+test("a wait that nobody goes on with holds nothing and does nothing", async () => {
   const p = new Program()
   p.isHere = false
   expect(p.readAt(0, 1)).toBe(BLOCK)
@@ -606,7 +583,7 @@ inRust("a wait that nobody goes on with holds nothing and does nothing", async (
   expect(p.file.brings[0]).toBe(0n)
 })
 
-inRust("the size, the rights and the descriptor are looked at again after a wait", () => {
+test("the size, the rights and the descriptor are looked at again after a wait", () => {
   const p = new Program()
   const { file, calls, caller } = p
   p.isHere = false

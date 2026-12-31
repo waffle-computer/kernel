@@ -1,13 +1,11 @@
 /**
  * What a service of the page does with descriptors: files in memory, pipe ends, and the pixels of a file that it keeps.
- * `docs/unix-sockets.md` and `docs/guides/shared-memory-files.md` say what is right. With the core in TypeScript a listener
- * carries only bytes, so there each test is marked as failing, and the run says so once one passes.
+ * `docs/unix-sockets.md` and `docs/guides/shared-memory-files.md` say what is right.
  */
 import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import type { RuntimeLocalListener } from "../../../index.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
-import { isInRust } from "../../kernel/core/files.ts"
 import { type Reply, Service, type Wish } from "../../kernel/page/api/network/service.ts"
 import { ListenerFiles } from "../../../kernel/page/own/network/service/files.ts"
 import { LocalOp } from "../../../kernel/page/types/network.ts"
@@ -15,8 +13,6 @@ import { nextTurn } from "../../../kernel/tables/sleep.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 
 await chooseForFile(afterAll)
-
-const inRust = isInRust() ? test : test.failing
 
 const FOLDER = "/tmp"
 const NAME = "service"
@@ -89,7 +85,7 @@ function rowOf(y: number): number[] {
   return Array.from(image.subarray(from, from + 2 * IMAGE.bytesPerPixel))
 }
 
-inRust("a name for a file in memory is checked, and so are its bytes", async () => {
+test("a name for a file in memory is checked, and so are its bytes", async () => {
   const listener = await listen(start())
   const bytes = encoder.encode("keymap")
   const named = (name: string): Promise<string> => codeOf(listener.createMemfd(bytes, { name }))
@@ -106,14 +102,14 @@ inRust("a name for a file in memory is checked, and so are its bytes", async () 
   expect(await codeOf(listener.createMemfd(new Uint8Array(0)))).toBe("ok")
   await listener.close()
 })
-inRust("a file in memory that is being made ends with its listener", async () => {
+test("a file in memory that is being made ends with its listener", async () => {
   const listener = await listen(start())
   const making = codeOf(listener.createMemfd(new Uint8Array(MANY_BYTES)))
   await listener.close()
   expect(await making).toBe("ECANCELED")
   expect(await codeOf(listener.createMemfd(new Uint8Array(1)))).not.toBe("ok")
 })
-inRust("many bytes go through a pipe of the page, and its end is seen", async () => {
+test("many bytes go through a pipe of the page, and its end is seen", async () => {
   const listener = await listen(start())
   const { read, write } = await listener.createPipe()
   const all = patternOf(MANY_BYTES)
@@ -133,7 +129,7 @@ inRust("many bytes go through a pipe of the page, and its end is seen", async ()
   expect(Uint8Array.from(parts)).toEqual(all)
   await listener.close()
 })
-inRust("a write to a pipe that nobody reads is EPIPE, and a released end is gone", async () => {
+test("a write to a pipe that nobody reads is EPIPE, and a released end is gone", async () => {
   const listener = await listen(start())
   const { read, write } = await listener.createPipe()
   expect(await listener.writePipe(write, encoder.encode("x"))).toBe(1)
@@ -144,7 +140,7 @@ inRust("a write to a pipe that nobody reads is EPIPE, and a released end is gone
   expect(await codeOf(listener.writePipe(write, encoder.encode("x")))).toBe("EBADF")
   await listener.close()
 })
-inRust("the page reads pixels of a file that has no name any more, until it lets go", async () => {
+test("the page reads pixels of a file that has no name any more, until it lets go", async () => {
   const runtime = start()
   const { filesystem } = runtime
   const listener = await listen(runtime)
@@ -174,7 +170,7 @@ inRust("the page reads pixels of a file that has no name any more, until it lets
   expect(await codeOf(listener.retainReadFileHandle(read))).not.toBe("ok")
   await listener.close()
 })
-inRust("a name has one listener, and is free again when that one closes", async () => {
+test("a name has one listener, and is free again when that one closes", async () => {
   const runtime = start()
   const first = await listen(runtime)
   expect(await codeOf(listen(runtime))).toBe("EADDRINUSE")
@@ -210,24 +206,18 @@ function serviceOf({ port }: RuntimeLocalListener) {
   return { port: moved, ask: (wish: Wish): Promise<Reply> => service.ask(wish) }
 }
 
-inRust(
-  "a file that is retained before any other file call survives a release beside it",
-  async () => {
-    const runtime = start()
-    const listener = await listen(runtime)
-    const sent = await sentImage(runtime, listener)
-    // The page's reader isn't loaded yet, and the release doesn't wait for that.
-    const [handle] = await Promise.all([
-      listener.retainReadFileHandle(sent),
-      listener.release(sent),
-    ])
-    expect(await pixelsOf(runtime, handle)).toEqual(PIXELS)
-    await listener.close()
-    const request = { ...IMAGE, handle, rects: RECTS }
-    expect(await codeOf(runtime.filesystem.readRects(request))).toBe("EBADF")
-  },
-)
-inRust("no listener can use or close what another one has", async () => {
+test("a file that is retained before any other file call survives a release beside it", async () => {
+  const runtime = start()
+  const listener = await listen(runtime)
+  const sent = await sentImage(runtime, listener)
+  // The page's reader isn't loaded yet, and the release doesn't wait for that.
+  const [handle] = await Promise.all([listener.retainReadFileHandle(sent), listener.release(sent)])
+  expect(await pixelsOf(runtime, handle)).toEqual(PIXELS)
+  await listener.close()
+  const request = { ...IMAGE, handle, rects: RECTS }
+  expect(await codeOf(runtime.filesystem.readRects(request))).toBe("EBADF")
+})
+test("no listener can use or close what another one has", async () => {
   const runtime = start()
   const [own, other] = [await listen(runtime), await listen(runtime, "other")]
   const sent = await sentImage(runtime, own)
@@ -244,7 +234,7 @@ inRust("no listener can use or close what another one has", async () => {
   expect(await own.readPipe(read, 2)).toEqual(encoder.encode("x"))
   await own.close()
 })
-inRust("a service does the same over its port, and its numbers are the page's", async () => {
+test("a service does the same over its port, and its numbers are the page's", async () => {
   const runtime = start()
   const listener = await listen(runtime)
   const sent = await sentImage(runtime, listener)
@@ -272,7 +262,7 @@ inRust("a service does the same over its port, and its numbers are the page's", 
   expect(await ask(all)).toMatchObject({ errno: 0, data: new Uint8Array(0) })
   await listener.close()
 })
-inRust("the end of the page cancels a retain of a service", async () => {
+test("the end of the page cancels a retain of a service", async () => {
   const runtime = start()
   const listener = await listen(runtime)
   const sent = await sentImage(runtime, listener)
@@ -293,7 +283,7 @@ inRust("the end of the page cancels a retain of a service", async () => {
   await nextTurn()
   expect(errors).toEqual([])
 })
-inRust.each(["close", "dispose", "loss"])(
+test.each(["close", "dispose", "loss"])(
   "%s answers what waits, and leaves nothing of the listener",
   async (how) => {
     const runtime = start()

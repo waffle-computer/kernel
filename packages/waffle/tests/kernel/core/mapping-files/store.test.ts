@@ -1,5 +1,4 @@
 /** Whole files that the page writes while a program has them mapped, and what stays of the old ones when there is no room. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { serveFiles } from "../../../../kernel/shared-memory/files/page.ts"
 import { PageStore } from "../../../../kernel/page/own/store.ts"
@@ -7,14 +6,12 @@ import { Errno } from "../../../../vfs/errno.ts"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { chooseForFile } from "../../scene.ts"
 import { makeWorld } from "../../world.ts"
-import { Core } from "../builds.ts"
 import { type File, PATH } from "../mapping-pages/file.ts"
 import { OwnPage } from "../own-page.ts"
 import { bytesOf, readAt } from "../programs.ts"
 import { Crowd, inTwoParts, PAGE, PART, Shared, short, SIZE } from "./shared.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const LONG = 2 * PART
 /** The page's own files are those of a real page, with its turns. */
 class Written extends Shared {
@@ -65,7 +62,7 @@ const errnoOf = (work: Promise<unknown>): Promise<unknown> =>
     (error: { errno?: unknown }) => error.errno ?? error,
   )
 
-inRust("new contents over a mapped file, longer and shorter than the old ones", async () => {
+test("new contents over a mapped file, longer and shorter than the old ones", async () => {
   const w = new Written()
   for (const length of [SIZE, LONG + 5, SIZE - 1, PAGE + 1, 5, 0, LONG]) {
     const bytes = some(length)
@@ -76,7 +73,7 @@ inRust("new contents over a mapped file, longer and shorter than the old ones", 
   w.file.free()
 })
 
-inRust("a mapped file keeps its contents when there is no room for longer ones", async () => {
+test("a mapped file keeps its contents when there is no room for longer ones", async () => {
   const w = new Written(short())
   const old = w.now()
   w.crowdLater()
@@ -86,18 +83,15 @@ inRust("a mapped file keeps its contents when there is no room for longer ones",
   w.file.free()
 })
 
-inRust(
-  "new contents of a mapped file have all their room before the first byte changes",
-  async () => {
-    const w = new Written()
-    w.crowdLater()
-    await w.contents.write(PATH, some(SIZE))
-    expect(w.now()).toEqual(some(SIZE))
-    w.file.free()
-  },
-)
+test("new contents of a mapped file have all their room before the first byte changes", async () => {
+  const w = new Written()
+  w.crowdLater()
+  await w.contents.write(PATH, some(SIZE))
+  expect(w.now()).toEqual(some(SIZE))
+  w.file.free()
+})
 
-inRust("without room for its holes a mapped file stays as it is", async () => {
+test("without room for its holes a mapped file stays as it is", async () => {
   const w = new Written()
   const old = w.now()
   w.crowd.fill()
@@ -109,7 +103,7 @@ inRust("without room for its holes a mapped file stays as it is", async () => {
   w.file.free()
 })
 
-inRust("contents that have to be as expected change a mapped file as a whole, or not", async () => {
+test("contents that have to be as expected change a mapped file as a whole, or not", async () => {
   for (const length of [SIZE, PART - 1, LONG]) {
     const w = new Written()
     const old = w.now()
@@ -126,26 +120,23 @@ inRust("contents that have to be as expected change a mapped file as a whole, or
   }
 })
 
-inRust(
-  "a program that writes while the page takes the room makes the contents others",
-  async () => {
-    const w = new Written()
-    const old = w.now()
-    const { rust } = w.own
-    const reserve = rust.reserve.bind(rust)
-    rust.reserve = (...given) => {
-      const answer = reserve(...given)
-      w.file.home[7] = 1
-      return answer
-    }
-    expect(await errnoOf(w.contents.writeIf(PATH, old, some(SIZE)))).toBe(Errno.EAGAIN)
-    old[7] = 1
-    expect(w.now()).toEqual(old)
-    w.file.free()
-  },
-)
+test("a program that writes while the page takes the room makes the contents others", async () => {
+  const w = new Written()
+  const old = w.now()
+  const { rust } = w.own
+  const reserve = rust.reserve.bind(rust)
+  rust.reserve = (...given) => {
+    const answer = reserve(...given)
+    w.file.home[7] = 1
+    return answer
+  }
+  expect(await errnoOf(w.contents.writeIf(PATH, old, some(SIZE)))).toBe(Errno.EAGAIN)
+  old[7] = 1
+  expect(w.now()).toEqual(old)
+  w.file.free()
+})
 
-inRust("a file that somebody cuts while the page takes the room doesn't grow again", async () => {
+test("a file that somebody cuts while the page takes the room doesn't grow again", async () => {
   const w = new Written()
   await w.contents.write(PATH, some(LONG))
   const { rust } = w.own
@@ -169,7 +160,7 @@ function twice(size: number, from: number, h?: Hand): Written {
   w.others.push(second)
   return w
 }
-inRust("shorter contents of a file with two mapped parts are all that is left", async () => {
+test("shorter contents of a file with two mapped parts are all that is left", async () => {
   for (const length of [LONG - 1, PART + 5, PART, PAGE + 1, 5, 0]) {
     const w = twice(LONG, PART)
     await w.contents.write(PATH, some(length))
@@ -186,37 +177,31 @@ inRust("shorter contents of a file with two mapped parts are all that is left", 
   }
 })
 
-inRust(
-  "a file with more pages between its mapped parts than one change takes away gets shorter",
-  async () => {
-    const from = PART + 1024 * 1024
-    for (const isExpected of [false, true]) {
-      const large = new Hand(false).with(makeWorld(false, 1024)).as(0)
-      const w = twice(from + PART, from, large)
-      await w.contents.write(PATH, some(from + PART))
-      const change = (bytes: Uint8Array): Promise<void> =>
-        isExpected
-          ? w.contents.writeIf(PATH, some(from + PART), bytes)
-          : w.contents.write(PATH, bytes)
-      await change(some(5))
-      expect(w.now()).toEqual(some(5))
-      w.file.free()
-    }
-  },
-)
-
-inRust(
-  "a file gets its old length back when longer contents have no room in a second mapped part",
-  async () => {
-    const w = twice(PAGE, PART)
-    const old = w.now()
-    w.beforeRaise = () => {
-      if (w.file.h.look(PATH).size <= PART) return
-      w.beforeRaise = () => {}
-      w.crowd.fill()
-    }
-    expect(await errnoOf(w.contents.write(PATH, some(LONG + 5 * PART)))).toBe(Errno.ENOSPC)
-    expect(w.now()).toEqual(old)
+test("a file with more pages between its mapped parts than one change takes away gets shorter", async () => {
+  const from = PART + 1024 * 1024
+  for (const isExpected of [false, true]) {
+    const large = new Hand(false).with(makeWorld(false, 1024)).as(0)
+    const w = twice(from + PART, from, large)
+    await w.contents.write(PATH, some(from + PART))
+    const change = (bytes: Uint8Array): Promise<void> =>
+      isExpected
+        ? w.contents.writeIf(PATH, some(from + PART), bytes)
+        : w.contents.write(PATH, bytes)
+    await change(some(5))
+    expect(w.now()).toEqual(some(5))
     w.file.free()
-  },
-)
+  }
+})
+
+test("a file gets its old length back when longer contents have no room in a second mapped part", async () => {
+  const w = twice(PAGE, PART)
+  const old = w.now()
+  w.beforeRaise = () => {
+    if (w.file.h.look(PATH).size <= PART) return
+    w.beforeRaise = () => {}
+    w.crowd.fill()
+  }
+  expect(await errnoOf(w.contents.write(PATH, some(LONG + 5 * PART)))).toBe(Errno.ENOSPC)
+  expect(w.now()).toEqual(old)
+  w.file.free()
+})

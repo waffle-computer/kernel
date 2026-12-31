@@ -89,7 +89,6 @@ class Tab {
   private readonly disk = openVolume(
     this.memory,
     this.at,
-    DISK,
     this.file,
     undefined,
     undefined,

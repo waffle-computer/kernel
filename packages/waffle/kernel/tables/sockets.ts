@@ -51,34 +51,6 @@ export enum NetErrno {
   PROTOTYPE = 67,
 }
 
-/** Where a call wants to go. */
-export interface Address {
-  domain: Domain
-  port: number
-  /** Whether it is this computer, by name or as a wildcard. */
-  isLocal: boolean
-  /** Whether it stands for every address of this computer. */
-  isAny: boolean
-  /** Without the port, as it was given: 4 or 16 bytes. */
-  host: Uint8Array
-  /** Of a Unix socket. */
-  name: Uint8Array
-  /** For a name in the file system: the number of its file, and the socket plus one that the file names. */
-  inode: number
-  named: number
-}
-
-export const newAddress = (): Address => ({
-  domain: Domain.INET4,
-  port: 0,
-  isLocal: true,
-  isAny: false,
-  host: new Uint8Array(0),
-  name: new Uint8Array(0),
-  inode: 0,
-  named: 0,
-})
-
 /** What a socket remembers for its program. The first ones change nothing. */
 export enum Option {
   REUSEADDR = 1,
@@ -101,14 +73,3 @@ export enum Option {
   /** It talks to its peer by IPv4. */
   PEER_IPV4 = 1 << 14,
 }
-
-export interface Received {
-  /** Of the whole datagram. */
-  length: number
-  domain: Domain
-  port: number
-  /** Who sent it. A program is not told. */
-  pid: number
-}
-
-export const newReceived = (): Received => ({ length: 0, domain: Domain.INET4, port: 0, pid: 0 })

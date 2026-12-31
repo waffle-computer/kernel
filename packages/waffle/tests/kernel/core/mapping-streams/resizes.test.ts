@@ -1,10 +1,8 @@
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EINTR, EIO } from "../../../../core/control/errno.ts"
 import { Open } from "../../../../kernel/abi/wire.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
-import { Core } from "../builds.ts"
 import { PART } from "../mapping-resize/host.ts"
 import { Take } from "./homes.ts"
 import { BOTH, filled } from "./mapped-file.ts"
@@ -22,10 +20,9 @@ import {
   two,
 } from "./mapped-parts.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 
-inRust("a file grows over two parts, and what was behind its end is gone", () => {
+test("a file grows over two parts, and what was behind its end is gone", () => {
   const ways = [
     ({ program, fd }: Mappings, size: number) => program.resize(fd, size),
     ({ program }: Mappings, size: number) => program.truncate(PATH, size),
@@ -43,7 +40,7 @@ inRust("a file grows over two parts, and what was behind its end is gone", () =>
   }
 })
 
-inRust("a file grows inside its only part, and what was behind its end is gone", () => {
+test("a file grows inside its only part, and what was behind its end is gone", () => {
   const ways = [
     ({ program, fd }: Mappings, size: number) => program.resize(fd, size),
     ({ program }: Mappings, size: number) => program.truncate(PATH, size),
@@ -66,7 +63,7 @@ inRust("a file grows inside its only part, and what was behind its end is gone",
       }
 })
 
-inRust("a write with a gap inside the only part gets it ready, and writes once", () => {
+test("a write with a gap inside the only part gets it ready, and writes once", () => {
   for (const count of [4, LONG])
     for (const isInUse of [false, true]) {
       const file = one()
@@ -86,7 +83,7 @@ inRust("a write with a gap inside the only part gets it ready, and writes once",
     }
 })
 
-inRust("a write that waits for its part gets a gap ready that is new since then", () => {
+test("a write that waits for its part gets a gap ready that is new since then", () => {
   for (const count of [4, LONG]) {
     const file = one(10 * SIZE)
     const { homes, program, fd, bytesAt, resizeBeside } = file
@@ -110,7 +107,7 @@ inRust("a write that waits for its part gets a gap ready that is new since then"
   }
 })
 
-inRust("a file is cut over two parts by its size, its path and an open", () => {
+test("a file is cut over two parts by its size, its path and an open", () => {
   const ways = [
     ({ program, fd }: Mappings) => program.resize(fd, 0),
     ({ program }: Mappings) => program.truncate(PATH, 0),
@@ -125,7 +122,7 @@ inRust("a file is cut over two parts by its size, its path and an open", () => {
   }
 })
 
-inRust("a write with a gap over two parts gets it ready, and writes once", () => {
+test("a write with a gap over two parts gets it ready, and writes once", () => {
   for (const count of [4, 200, LONG]) {
     const { homes, program, fd, bytesAt, size } = two()
     const at = PART + 50
@@ -140,7 +137,7 @@ inRust("a write with a gap over two parts gets it ready, and writes once", () =>
   }
 })
 
-inRust("a long write at the position goes on behind its gap", () => {
+test("a long write at the position goes on behind its gap", () => {
   const { homes, program, fd, bytesAt } = two()
   const at = PART + 50
   expect(program.seekTo(fd, at)).toBe(0)
@@ -153,7 +150,7 @@ inRust("a long write at the position goes on behind its gap", () => {
   homes.over()
 })
 
-inRust("an allocation behind the end gets its gap ready, also when it has to wait", () => {
+test("an allocation behind the end gets its gap ready, also when it has to wait", () => {
   const file = two()
   const { homes, program, fd, bytesAt, parts, size } = file
   const [at, end] = [PART + 50, PART + 150]
@@ -166,7 +163,7 @@ inRust("an allocation behind the end gets its gap ready, also when it has to wai
   homes.over()
 })
 
-inRust("the steps wait for a part with nothing in their hands, and lose nothing", () => {
+test("the steps wait for a part with nothing in their hands, and lose nothing", () => {
   for (const count of [4, LONG]) {
     const file = two()
     const { homes, program, fd, bytesAt, parts, size } = file
@@ -182,7 +179,7 @@ inRust("the steps wait for a part with nothing in their hands, and lose nothing"
   }
 })
 
-inRust("who may not sleep begins anew after a wait that was over at once", () => {
+test("who may not sleep begins anew after a wait that was over at once", () => {
   const ways = [
     ({ program, fd }: Mappings) => program.resize(fd, PART + 54),
     ({ program }: Mappings) => program.truncate(PATH, PART + 54),
@@ -205,7 +202,7 @@ inRust("who may not sleep begins anew after a wait that was over at once", () =>
   }
 })
 
-inRust("a call that ends in the middle of its steps leaves the length as it was", () => {
+test("a call that ends in the middle of its steps leaves the length as it was", () => {
   const ways = [
     ({ program, fd }: Mappings) => program.resize(fd, 2 * PART),
     ({ program }: Mappings) => program.truncate(PATH, 2 * PART),

@@ -18,7 +18,6 @@ import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { handlesOf, orphansOf } from "../audit/handles.ts"
 import { copyInto, copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { ActsAs } from "../core.ts"
-import { Core } from "../core/builds.ts"
 import { TimedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
 import { OwnPage } from "../core/own-page.ts"
@@ -29,7 +28,6 @@ import { ALL_STEPS_HANG_MS, chooseForFile } from "../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, WORKER, type World } from "../world.ts"
 
 const core = await chooseForFile(afterAll)
-const testInRust = test.skipIf(core === Core.TYPESCRIPT)
 const steps = buildWithSteps(core)
 /** Everybody but the one that stops runs on the build that was asked for. Only the build with pauses can stop at each step. */
 const withSteps = test.skipIf(steps === undefined)
@@ -244,23 +242,20 @@ for (const [how, call] of Object.entries(HOW))
       ALL_STEPS_HANG_MS,
     )
 
-testInRust(
-  "a child has nothing open from the long files that its file actions have emptied",
-  () => {
-    const { world, long } = newScene()
-    const task = newProgram(world)
-    const count = openCount(world)
-    // A thread has room to keep two files. Each action puts the file at the same descriptor, and so closes the one before it.
-    for (let times = 0; times < 3; times++) {
-      if (times > 0) lengthen(world)
-      expect(world.root.look(LOG).size).toBe(long.size)
-      expect(HOW["a file action with O_TRUNC"]!(nextIn(world, task))).toBe(0)
-      expect(openCount(world)).toBe(count + 1)
-    }
-    world.processes.end(task.slot, 0)
-    expect([openCount(world), opensOf(world), broken(world)]).toEqual([count, 0, []])
-  },
-)
+test("a child has nothing open from the long files that its file actions have emptied", () => {
+  const { world, long } = newScene()
+  const task = newProgram(world)
+  const count = openCount(world)
+  // A thread has room to keep two files. Each action puts the file at the same descriptor, and so closes the one before it.
+  for (let times = 0; times < 3; times++) {
+    if (times > 0) lengthen(world)
+    expect(world.root.look(LOG).size).toBe(long.size)
+    expect(HOW["a file action with O_TRUNC"]!(nextIn(world, task))).toBe(0)
+    expect(openCount(world)).toBe(count + 1)
+  }
+  world.processes.end(task.slot, 0)
+  expect([openCount(world), opensOf(world), broken(world)]).toEqual([count, 0, []])
+})
 
 for (const fate of Object.values(Fate))
   withSteps(
@@ -326,26 +321,23 @@ function openWhileBusy(busy: number) {
   return { world, long, page, count, open, handle, isRefused, steps: step }
 }
 
-testInRust(
-  "the page finds the lock taken: its open cuts nothing, keeps nothing, and works later",
-  () => {
-    const { world, long, page, count, open, handle, isRefused } = openWhileBusy(1)
-    expect(isRefused).toBe(true)
-    expect([handle, openCount(world), opensOf(world)]).toEqual([undefined, count, 0])
-    expect(world.root.look(LOG)).toEqual(long)
-    expect(lastByte(world, long.size)).toBe(1)
-    expect(broken(world)).toEqual([])
+test("the page finds the lock taken: its open cuts nothing, keeps nothing, and works later", () => {
+  const { world, long, page, count, open, handle, isRefused } = openWhileBusy(1)
+  expect(isRefused).toBe(true)
+  expect([handle, openCount(world), opensOf(world)]).toEqual([undefined, count, 0])
+  expect(world.root.look(LOG)).toEqual(long)
+  expect(lastByte(world, long.size)).toBe(1)
+  expect(broken(world)).toEqual([])
 
-    const later = open()
-    expect(later).toBeGreaterThan(0)
-    expect(world.root.look(LOG)).toMatchObject({ ino: long.ino, size: 0 })
-    expect([openCount(world), opensOf(world)]).toEqual([count + 1, 1])
-    expect(page.rust.close(later!)).toBe(0)
-    expect([openCount(world), opensOf(world), broken(world)]).toEqual([count, 0, []])
-  },
-)
+  const later = open()
+  expect(later).toBeGreaterThan(0)
+  expect(world.root.look(LOG)).toMatchObject({ ino: long.ino, size: 0 })
+  expect([openCount(world), opensOf(world)]).toEqual([count + 1, 1])
+  expect(page.rust.close(later!)).toBe(0)
+  expect([openCount(world), opensOf(world), broken(world)]).toEqual([count, 0, []])
+})
 
-testInRust("an open of the page has emptied the file before anybody else gets the lock", () => {
+test("an open of the page has emptied the file before anybody else gets the lock", () => {
   const { world, page, count, handle, isRefused, steps } = openWhileBusy(2)
   // So the other Worker never came to take the lock.
   expect([steps, isRefused]).toEqual([1, false])

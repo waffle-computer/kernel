@@ -1,14 +1,11 @@
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { WaitFor } from "../../../../kernel/shared-memory/turns/steps.ts"
 import { M } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { OTHER } from "../../world.ts"
 import { AT, PAGE, piece, run, System, type Thread } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const PATH = "file"
 const [HERE] = AT
 const INITIAL = 2
@@ -27,7 +24,7 @@ function two(turn = INITIAL) {
   return { system, a, b, ours, theirs, part: ours.part }
 }
 
-inRust("a store reaches the other program at its next call, and a quiet call takes no part", () => {
+test("a store reaches the other program at its next call, and a quiet call takes no part", () => {
   const { system, a, b, ours, part } = two()
   expect(a.of.word(M.Notes)).toBe(a.program.store_notes.value)
   a.store(HERE + 5, 7)
@@ -47,7 +44,7 @@ inRust("a store reaches the other program at its next call, and a quiet call tak
   expect(system.bringsOf(part)).toBe(brings)
 })
 
-inRust("news that comes during a call is there when it returns", () => {
+test("news that comes during a call is there when it returns", () => {
   const { a, b } = two()
   a.call(() => {
     b.store(HERE, 3)
@@ -56,7 +53,7 @@ inRust("news that comes during a call is there when it returns", () => {
   expect(a.of.data[HERE]).toBe(3)
 })
 
-inRust("each In sets the program's turn, also past zero, and no store is lost there", () => {
+test("each In sets the program's turn, also past zero, and no store is lost there", () => {
   const { system, a, b, part } = two(-3)
   const turns: number[] = []
   for (let i = 1; i < 9; i++) {
@@ -73,7 +70,7 @@ inRust("each In sets the program's turn, also past zero, and no store is lost th
   expect(Array.from(b.of.data.subarray(HERE + 1, HERE + 9))).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
 })
 
-inRust("a sleeping thread is out, and takes the news before it may store", () => {
+test("a sleeping thread is out, and takes the news before it may store", () => {
   const { a, b } = two()
   run(a.turns.before())
   a.turns.leave()
@@ -93,7 +90,7 @@ inRust("a sleeping thread is out, and takes the news before it may store", () =>
   expect(a.turn).toBe(turn + 1)
 })
 
-inRust("Brought is what the kernel said before the notes were read, and stays at a return", () => {
+test("Brought is what the kernel said before the notes were read, and stays at a return", () => {
   const { system, a, b, ours, part } = two()
   a.call()
   a.store(HERE, 1)
@@ -119,7 +116,7 @@ inRust("Brought is what the kernel said before the notes were read, and stays at
   expect(a.of.row(ours).seen).toBe(system.bringsOf(part))
 })
 
-inRust("a second thread's note stays new for one turn more", () => {
+test("a second thread's note stays new for one turn more", () => {
   const { system, a, ours, part } = two()
   const sibling = a.of.sibling()
   run(sibling.turns.start())
@@ -137,7 +134,7 @@ inRust("a second thread's note stays new for one turn more", () => {
   expect(a.of.row(ours).brought).toBe(INITIAL - 1)
 })
 
-inRust("a sibling's store during an exchange stays in the copy and goes out later", () => {
+test("a sibling's store during an exchange stays in the copy and goes out later", () => {
   const { system, a, b, part } = two()
   const sibling = a.of.sibling()
   run(sibling.turns.start())
@@ -155,7 +152,7 @@ inRust("a sibling's store during an exchange stays in the copy and goes out late
   expect(system.file(part)[piece]).toBe(78)
 })
 
-inRust("a thread is alone only while no sibling is in, and that is asked with Busy", () => {
+test("a thread is alone only while no sibling is in, and that is asked with Busy", () => {
   const { system, a } = two()
   const sibling = a.of.sibling()
   const giveOne = (): boolean[] => {
@@ -176,7 +173,7 @@ inRust("a thread is alone only while no sibling is in, and that is asked with Bu
   expect(giveOne()).toEqual([false])
 })
 
-inRust("a vector across two pieces or two parts goes over whole with one note", () => {
+test("a vector across two pieces or two parts goes over whole with one note", () => {
   const { system, a, part } = two()
   const next = a.of.map(PATH, a, { at: AT[1], offset: PAGE })
   const bytes = Array.from({ length: 16 }, (_, i) => i + 1)
@@ -190,7 +187,7 @@ inRust("a vector across two pieces or two parts goes over whole with one note", 
   expect(Array.from(system.file(next.part).subarray(0, 9))).toEqual(bytes.slice(0, 9))
 })
 
-inRust("what the kernel writes is noted with the turn after a sleep, in each piece", () => {
+test("what the kernel writes is noted with the turn after a sleep, in each piece", () => {
   const { system, a, part } = two()
   run(a.turns.before())
   a.turns.leave()
@@ -219,7 +216,7 @@ inRust("what the kernel writes is noted with the turn after a sleep, in each pie
   expect(() => a.turns.note(a.of.data.length - 1, 2)).toThrow(RangeError)
 })
 
-inRust("a program without notes gives each changed byte", () => {
+test("a program without notes gives each changed byte", () => {
   const system = new System()
   const a = system.program().thread({ hasNotes: false })
   run(a.turns.start())
@@ -234,7 +231,7 @@ inRust("a program without notes gives each changed byte", () => {
   expect(system.bringsOf(part)).toBe(1n)
 })
 
-inRust("a mapping for reading takes news and gives nothing", () => {
+test("a mapping for reading takes news and gives nothing", () => {
   const { system, a, b, part } = two()
   const read = a.of.map(PATH, a, { at: AT[2], offset: PAGE, isWritten: false })
   a.store(AT[2] + 1, 5)
@@ -250,7 +247,7 @@ inRust("a mapping for reading takes news and gives nothing", () => {
   expect(system.bringsOf(part)).toBe(0n)
 })
 
-inRust("Brought follows a quiet program before its turns are half the numbers ahead", () => {
+test("Brought follows a quiet program before its turns are half the numbers ahead", () => {
   const { a, ours } = two()
   a.call()
   const { brought } = a.of.row(ours)
@@ -263,32 +260,29 @@ inRust("Brought follows a quiet program before its turns are half the numbers ah
   expect((a.of.word(M.Turn) - a.of.row(ours).brought) >>> 0).toBeLessThan(3)
 })
 
-inRust(
-  "Busy of another Worker and a late buffer are waited for outside, then all is looked at",
-  () => {
-    const { system, a, b, part } = two()
-    a.store(HERE, 1)
-    const steps = a.turns.before()
-    // The other program is in the middle of its own exchange while this one begins.
-    b.store(HERE + 1, 2)
-    system.held = () => {
-      system.held = undefined
-      expect(steps.next().value).toEqual({ kind: WaitFor.Busy, part, holder: OTHER + 1 })
-    }
-    run(b.turns.before())
-    expect(system.busyOf(part)).toBe(0)
-    system.late.add(part)
-    expect(steps.next().value).toEqual({ kind: WaitFor.Buffer, part })
-    expect(system.busyOf(part)).toBe(0)
-    expect(steps.next().value).toEqual({ kind: WaitFor.Buffer, part })
-    system.late.clear()
-    expect(steps.next()).toEqual({ done: true, value: undefined })
-    expect(Array.from(system.file(part).subarray(0, 2))).toEqual([1, 2])
-    expect(a.of.data[HERE + 1]).toBe(2)
-  },
-)
+test("Busy of another Worker and a late buffer are waited for outside, then all is looked at", () => {
+  const { system, a, b, part } = two()
+  a.store(HERE, 1)
+  const steps = a.turns.before()
+  // The other program is in the middle of its own exchange while this one begins.
+  b.store(HERE + 1, 2)
+  system.held = () => {
+    system.held = undefined
+    expect(steps.next().value).toEqual({ kind: WaitFor.Busy, part, holder: OTHER + 1 })
+  }
+  run(b.turns.before())
+  expect(system.busyOf(part)).toBe(0)
+  system.late.add(part)
+  expect(steps.next().value).toEqual({ kind: WaitFor.Buffer, part })
+  expect(system.busyOf(part)).toBe(0)
+  expect(steps.next().value).toEqual({ kind: WaitFor.Buffer, part })
+  system.late.clear()
+  expect(steps.next()).toEqual({ done: true, value: undefined })
+  expect(Array.from(system.file(part).subarray(0, 2))).toEqual([1, 2])
+  expect(a.of.data[HERE + 1]).toBe(2)
+})
 
-inRust("a mapping that goes during a wait is left out, and the walk goes on behind it", () => {
+test("a mapping that goes during a wait is left out, and the walk goes on behind it", () => {
   const { system, a, ours } = two()
   const second = a.of.map("second", a, { at: AT[1] })
   a.store(HERE, 1)
@@ -314,7 +308,7 @@ function dice(seed: number): (sides: number) => number {
   }
 }
 
-inRust("whatever order two threads and another program take, each last store arrives", () => {
+test("whatever order two threads and another program take, each last store arrives", () => {
   for (let seed = 1; seed <= 12; seed++) {
     const { system, a, b, part } = two()
     const sibling = a.of.sibling()

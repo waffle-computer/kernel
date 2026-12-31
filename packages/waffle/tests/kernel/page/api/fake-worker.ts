@@ -21,15 +21,16 @@ import { Durable } from "../../../../kernel/tables/store.ts"
 import { Errno, exited, NONE, P, signaled } from "../../../../kernel/tables/layout.ts"
 import { expectProgramClosed } from "../../program-files.ts"
 import { programsFor } from "../../../../kernel/worker/starting.ts"
-import { formatFiles, hasBegun, type Kernel } from "../../core.ts"
-import { comparisonKernel, completed } from "../../host-reply.ts"
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
+import { formatFiles } from "../../core.ts"
+import { completed, selectedCore } from "../../host-reply.ts"
 import { isBeginning } from "../../../../kernel/tables/apps.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { notStarted } from "../../../../kernel/abi/child-status.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
 import type { World } from "../../world.ts"
-import { askThrough, type Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
+import { type Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
 import { pageTables } from "../page-store.ts"
 import { memoryFor } from "./memory.ts"
 import { startLater } from "./start-later.ts"
@@ -75,7 +76,7 @@ class FakeWorker {
   forkAnswer: number | undefined
   /** Puts the contents into a file that waits for them. A real Worker asks the page for that. */
   bring: Machine["bring"] = () => Promise.resolve(-Errno.IO)
-  private readonly kernel: Kernel
+  private readonly kernel: WorkerInRust
   private readonly files: ReturnType<typeof programsFor>
   private constructor(
     private readonly world: World,
@@ -124,8 +125,7 @@ class FakeWorker {
   /** As a real Worker says it: only the first program of an app has something to tell. */
   private begins(slot: number): void {
     const { kernel } = this
-    const { core } = kernel
-    if (!core) return hasBegun(comparisonKernel(kernel), slot)
+    const core = selectedCore(kernel)
     if (!isBeginning(kernel, slot)) return
     completed(core.hasBegun(slot), "say that the app has begun")
     if (isBeginning(kernel, slot)) throw new Error(`the app in slot ${slot} has not begun`)
@@ -286,7 +286,7 @@ export interface Made {
   /** Other programs, and root. */
   readonly beside: Beside
   /** The tables as the programs see them. */
-  readonly worker: Kernel
+  readonly worker: WorkerInRust
   /** What the Workers would know about programs. */
   readonly image: SystemImage
   /** Paths of the programs that the page wanted compiled before anybody started them. */
@@ -363,25 +363,19 @@ export function makeRuntime(
   const { memory } = tables
   formatFiles(memory, at, Durable.NO)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
-  const { page, files, core, beside, tables: watches } = pageTables(at, tables, lastCalls)
-  if (core) serveFiles(core, NO_PARTS, () => neverPublished)
+  const { page, files, core, beside } = pageTables(at, tables, lastCalls)
+  serveFiles(core, NO_PARTS, () => neverPublished)
   const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, { ...programs, ...later })
   const sent: number[] = []
   const fill = fillOnPage(files)
-  const pending = new Pending(
-    page,
-    files,
-    supplies,
-    (ino, source, bytes) => {
-      sent.push(bytes.buffer.byteLength)
-      return fill(ino, source, bytes)
-    },
-    core?.questions,
-  )
-  askThrough(own, (question) => queueMicrotask(() => pending.ask(question)))
+  const pending = new Pending(page, files, supplies, (ino, source, bytes) => {
+    sent.push(bytes.buffer.byteLength)
+    return fill(ino, source, bytes)
+  })
+  own.files.questions.tell = (question) => queueMicrotask(() => pending.ask(question))
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const lanes = new FakeLanes(image)
@@ -393,7 +387,6 @@ export function makeRuntime(
     files,
     core,
     image,
-    watches: () => watches,
     bring,
     serveGraphics: () => {},
     dropGraphics: () => {},

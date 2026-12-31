@@ -15,7 +15,8 @@ import { PageProgress, PageTransfer } from "../../../../kernel/shared-memory/pag
 import { PageSweep } from "../../../../kernel/shared-memory/sweep/page.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../../memory/reservations.ts"
-import { Kernel, RustCore } from "../../core.ts"
+import { RustCore } from "../../core.ts"
+import { TableOwner } from "../../../../kernel/core/host/table-owner.ts"
 import { G, Job, P, PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
 import { WaitResult } from "../../../../kernel/tables/process.ts"
 import { InodeField } from "../../../../kernel/tables/store.ts"
@@ -100,7 +101,7 @@ export class Scene {
   readonly caller: number
   readonly page: PageBuffers
   /** The page's own tables, which can end a Worker. */
-  readonly kernel: Kernel
+  readonly kernel: TableOwner
   readonly agent: RustCore
   readonly ledger: SharedMemoryLedger
   readonly recipients = new Map<number, Recipient>()
@@ -126,7 +127,7 @@ export class Scene {
       giveMemory(world.kernel, world.seat.proc.slot, MEMORY_PAGES, MEMORY_PAGES),
       MEMORY_PAGES,
     )
-    this.kernel = new Kernel(world.kernel.memory, world.at, PAGE_OWNER)
+    this.kernel = new TableOwner(world.kernel.memory, world.at, PAGE_OWNER)
     this.kernel.mutex.mayPark = false
     this.agent = diskCore(this.kernel)
     this.kernel.core = this.agent
@@ -165,7 +166,7 @@ export class Scene {
   }
 
   forWorker(number: number): RustCore {
-    return diskCore(new Kernel(this.world.kernel.memory, this.world.at, number))
+    return diskCore(new TableOwner(this.world.kernel.memory, this.world.at, number))
   }
 
   /** `send` decides what becomes of the page's messages to it. */

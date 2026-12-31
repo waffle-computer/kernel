@@ -6,7 +6,7 @@ use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, finish, turns};
 use crate::{Here, errno_of, host, with_path};
 use abi::layout::{Errno, wire};
-use abi::{Answer, MAKE_FIFO, RefusalOf};
+use abi::{Answer, Failure, MAKE_FIFO, RefusalOf};
 
 mod kernel {
     use abi::Answer;
@@ -16,7 +16,7 @@ mod kernel {
         pub safe fn reap(caller: u32) -> Answer;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
+/// For names in a folder of the computer.
 mod slow {
     // SAFETY: the program was made for these types. The host looks at every address.
     #[link(wasm_import_module = "slow")]
@@ -76,7 +76,7 @@ fn with_both(
     call: impl Fn(i32, Path, i32, Path) -> Answer,
 ) -> Here<u32> {
     let Some(other) = other else {
-        return bad_address();
+        return Some(bad_address());
     };
     starts.find(|from, to| {
         let (path, other) = (led.first(path), led.second(other));
@@ -85,13 +85,12 @@ fn with_both(
 }
 /// Frees what the change has left. It is over by then, whatever happens here.
 #[inline(always)]
-pub fn and_reap(changed: Here<u32>) -> Here<u32> {
+pub fn and_reap(changed: Result<u32, Failure>) -> Result<u32, Failure> {
     const NOTHING: u32 = 0;
-    let changed = changed?;
     if changed.is_ok_and(|left| left != NOTHING) {
         reap();
     }
-    Some(changed)
+    changed
 }
 /// The same after a call that doesn't say whether it has left something. The kernel sees without the lock when there is nothing.
 #[inline(never)]
@@ -242,7 +241,7 @@ pub extern "C" fn path_rename(
         |led, path| {
             let starts = Starts::of_two(from, to);
             let moved = with_both(led, starts, path, other_there, registers::rename);
-            and_reap(moved).map(errno_of)
+            moved.map(and_reap).map(errno_of)
         },
         || slow::path_rename(from, path, bytes, to, other, other_bytes),
     )
@@ -258,7 +257,7 @@ pub extern "C" fn path_unlink_file(directory: i32, path: u32, bytes: u32) -> Don
             let removed = with_path(led, directory, path, |directory, path| {
                 registers::remove(directory, 0, path)
             });
-            and_reap(removed).map(errno_of)
+            removed.map(and_reap).map(errno_of)
         },
         || slow::path_unlink_file(directory, path, bytes),
     )
@@ -274,7 +273,7 @@ pub extern "C" fn path_remove_directory(directory: i32, path: u32, bytes: u32) -
             let removed = with_path(led, directory, path, |directory, path| {
                 registers::remove(directory, 1, path)
             });
-            and_reap(removed).map(errno_of)
+            removed.map(and_reap).map(errno_of)
         },
         || slow::path_remove_directory(directory, path, bytes),
     )

@@ -1,5 +1,5 @@
 /** Processes that share one memory, with real files, admission, turns and buffers on one set of Rust tables. */
-import { expect, test } from "bun:test"
+import { expect } from "bun:test"
 import type { KernelExports } from "../../../kernel/core/host-calls.ts"
 import {
   MAX_MEMORY_MAPS,
@@ -29,11 +29,7 @@ import { FIRST, type GroupCalls, halvesOf, NOW, SECOND, Workers } from "./memory
 
 export const core = coreNamed(process.env.LAB_CORE)
 export const isChecked = core === Core.CHECKED
-export const inRust = test.skipIf(core === Core.TYPESCRIPT)
-const code =
-  core === Core.TYPESCRIPT
-    ? undefined
-    : await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
+const code = await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
 
 /** The first member lives in the first Worker, and the one that is lost in the second. */
 export const [LIVING, LOST]: readonly [number, number] = [0, 1]
@@ -107,7 +103,6 @@ export class Scene {
   private readonly longs: BigUint64Array
 
   constructor({ turn = STARTING_TURN, members = 2, isGroup = true } = {}) {
-    if (!code) throw new Error("this needs the Rust core")
     this.workers = new Workers(code)
     this.words = this.workers.words
     this.longs = new BigUint64Array(this.words.buffer)

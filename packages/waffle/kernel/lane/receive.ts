@@ -28,7 +28,6 @@ async function start(
   const admission = admissionBy(setup.admission)
   const options: LaneOptions = {
     ...setup.options,
-    core: undefined,
     LaneCore,
     spare,
     awaitsFirst,
@@ -63,7 +62,7 @@ async function start(
 }
 function take(message: ToLaneWorker): void {
   if ("home" in message || "forgetPart" in message || "answeredPart" in message)
-    return host!.core && workerBuffers(host!.core).receive(message)
+    return workerBuffers(host!.core).receive(message)
   if ("compiled" in message) host!.learn(message.compiled)
   if ("compiledFile" in message) host!.learnFile(message.compiledFile)
   if ("lost" in message) host!.lose(message)

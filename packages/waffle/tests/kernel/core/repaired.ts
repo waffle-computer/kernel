@@ -1,6 +1,5 @@
 /**
- * Where Rust does as Linux does and the TypeScript core did not. That core is a copy that goes when the last call is in Rust, so it
- * keeps its faults. With `LAB_CORE=typescript` each case has to fail, and that shows that it sees the fault.
+ * Regression cases with answers checked against Linux.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
 // First, because it takes the place of the browser's clock.
@@ -10,6 +9,7 @@ import { expectProgramClosed, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { setProcessWord, endProcess, forkProcess } from "../processes.ts"
+import { childrenTime, processTime } from "../run-times.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/abi/process.ts"
@@ -36,11 +36,10 @@ import {
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { Core, coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
+import { coreNamed } from "./builds.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, runCases, turned } from "./findings.ts"
+import { type Cases, type Findings, runCases } from "./findings.ts"
 import {
   closeAtExec,
   closesAtExec,
@@ -106,7 +105,6 @@ function twoThreads(h: Hand, ...held: readonly number[]): Task {
 /** A process that watches files. */
 function watching(): readonly [h: Hand, program: WatchProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   return [h, new WatchProgram(h)]
 }
 /** Does something as another process. */
@@ -391,8 +389,8 @@ const cases: Cases = {
     // What follows until it has left is no longer its program's.
     kernel.ran(second, 101)
     for (const slot of [task.slot, second]) endProcess(kernel, slot, kernel.exitOf(slot))
-    f.equal("the time of the next program's thread", kernel.timeOf(task.slot, false), 100)
-    f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
+    f.equal("the time of the next program's thread", kernel.timeOf(task.slot), 100)
+    f.equal("the time of the process", processTime(kernel, task.slot), 701)
     f.isWhole(h)
   },
   "a program that has computed for days leaves all of its time to its parent"(f) {
@@ -404,20 +402,20 @@ const cases: Cases = {
     kernel.ran(below.slot, 50 * HOUR + 1)
     endProcess(kernel, below.slot, 0)
     f.equal("its own child", h.world.processes.collect(child.slot, below.pid), 0)
-    f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
+    f.equal("the time of that one", childrenTime(kernel, child.slot), 50 * HOUR + 1)
     const second = thread(h, child, true)
     kernel.ran(child.slot, 20 * HOUR + 2)
     kernel.ran(second, 30 * HOUR + 3)
     new ProgramStarts(kernel).replace(second, START, NEXT)
     for (const slot of [child.slot, second]) endProcess(kernel, slot, kernel.exitOf(slot))
-    f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
-    f.equal("the process", kernel.timeOf(child.slot, true), 50 * HOUR + 5)
+    f.equal("the thread that goes on", kernel.timeOf(child.slot), 30 * HOUR + 3)
+    f.equal("the process", processTime(kernel, child.slot), 50 * HOUR + 5)
     kill(h, child.pid, Signal.KILL)
     endProcess(kernel, child.slot, kernel.exitOf(child.slot))
     f.equal("the wait", program.waitid(WaitId.PID, child.pid, ENDED), 0)
     const nanoseconds = program.view.getBigUint64(OUT + TIME_IN_INFO, true)
     f.equal("what it tells", Number(nanoseconds / NS_PER_UNIT), 100 * HOUR + 6)
-    f.equal("what the parent has", kernel.childrenTime(h.task.slot), 100 * HOUR + 6)
+    f.equal("what the parent has", childrenTime(kernel, h.task.slot), 100 * HOUR + 6)
     f.isWhole(h)
   },
   "a wait takes a thread's own signal before one of the process, and tells who sent it"(f) {
@@ -441,7 +439,6 @@ const cases: Cases = {
   "a signalfd has a thread's own signal before one of the process, and tells who sent it"(f) {
     const h = new Hand(false)
     const { task, world } = h
-    eventsOf(world)
     const program = new EventProgram(h)
     const both = [Signal.INT, Signal.TERM]
     world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...both))
@@ -845,7 +842,6 @@ const cases: Cases = {
     n.has("a copy", dupTo(h, two, 20, 0), SECOND_NAME)
     f.isWhole(h)
   },
-  // TypeScript goes on with the program, so an updated file would never show its new bytes to somebody who has it open.
   "an open program of the image reads what somebody has written to its file since"(f) {
     const program = new Program(new Hand(false))
     f.equal("open", program.open("/bin/tool"), 0)
@@ -915,7 +911,6 @@ const cases: Cases = {
     for (const isWatched of [false, true]) {
       const n = new Named(f, false)
       const { h } = n
-      eventsOf(h.world)
       const program = new WatchProgram(h)
       const says = (what: string, fd: number, name: string): void =>
         f.equal(what, program.readlink(linkOf(fd)), name)
@@ -967,4 +962,4 @@ const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
 const all = { ...cases, ...smallCases, ...fileCases, ...socketCases, ...waitCases }
-await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
+await runCases(all, () => false)

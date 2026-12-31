@@ -7,11 +7,10 @@ import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import type { Programs } from "../../store/programs.ts"
 import { Core } from "../core/builds.ts"
-import { memories } from "../core/version.ts"
 import { diskSide } from "../disk-side.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile } from "../scene.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
-import { DISK, newVolume, openNew, programsOf, writeFile } from "./two-threads.ts"
+import { memoryOf, newVolume, openNew, programsOf, writeFile } from "./two-threads.ts"
 
 const core = await chooseForFile(afterAll)
 
@@ -50,17 +49,9 @@ const SYNC: Scene = {
 async function endAt(end: number, { prepare, isChanged, call, answer }: Scene) {
   const volume = newVolume()
   const { at } = volume
-  const memory = volume.tables.buffer as unknown as SharedArrayBuffer
-  memories.set(memory, volume)
-  const disk = openVolume(
-    memory,
-    at,
-    DISK,
-    new MemoryFile(),
-    undefined,
-    undefined,
-    diskSide(memory, at).make,
-  )
+  const memory = memoryOf(volume)
+  const { make } = diskSide(memory, at)
+  const disk = openVolume(memory, at, new MemoryFile(), undefined, undefined, make)
   disk.loader.names(ROOT_INO)
   let step = (): void => {}
   const programs = programsOf(volume, WORKER, () => step())
@@ -89,8 +80,7 @@ async function endAt(end: number, { prepare, isChanged, call, answer }: Scene) {
 }
 
 /**
- * Both only with the checked build in Rust. The plain one has no steps, and the core in TypeScript has none between the word that says that
- * the disk Worker is awake and the wake. By its code that one can lose the wake too. It stays so, because the core in Rust takes its place.
+ * Both only with the checked build. The plain one has no steps.
  */
 test.skipIf(core !== Core.CHECKED)(
   "the disk Worker is woken for a change whose Worker has ended, at whatever step of it that was",

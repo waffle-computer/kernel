@@ -183,10 +183,6 @@ export class Volume extends DiskSide {
   openEmptied(path: string, mode: number): number {
     return this.calls.open(path, FOR_CHANGES | OpenFlag.TRUNC, mode)
   }
-  /** See `Calls`. */
-  get renewsEmpty(): boolean {
-    return this.calls.renewsEmpty
-  }
   /** A program of the system image: `stamp` stands for its contents, which are not in the volume. */
   install(path: string, stamp: number, size: number): number {
     return this.calls.install(path, hashWords(stamp), size)

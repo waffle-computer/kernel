@@ -1,14 +1,11 @@
 /** Copying a program out of the image can need many more disk requests than a single step allows. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { chooseForFile } from "../scene.ts"
-import { Core } from "../core/builds.ts"
 import { Disk } from "./api/files/file-runtime.ts"
 import { endAll, start } from "./api/rooted/product.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 afterEach(endAll)
-
-const rustOnly = test.skipIf(core === Core.TYPESCRIPT)
 const MIB = 1024 * 1024
 const CACHE_PAGES = 256
 
@@ -21,7 +18,7 @@ async function image(size: number) {
   return { root, file, filesystem, rust: files.inRust! }
 }
 
-rustOnly("a one-byte overwrite can bring a 32 MiB program through a 1 MiB cache", async () => {
+test("a one-byte overwrite can bring a 32 MiB program through a 1 MiB cache", async () => {
   const size = 32 * MIB + 1
   const { file, root } = await image(size)
   try {
@@ -37,7 +34,7 @@ rustOnly("a one-byte overwrite can bring a 32 MiB program through a 1 MiB cache"
   }
 })
 
-rustOnly("another page read can finish between two parts of an image fill", async () => {
+test("another page read can finish between two parts of an image fill", async () => {
   const { file, root, filesystem, rust } = await image(4 * MIB)
   await filesystem.writeFile("/work/other", "other")
   const fill = rust.fill.bind(rust)

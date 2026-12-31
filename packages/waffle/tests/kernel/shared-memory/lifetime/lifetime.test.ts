@@ -24,15 +24,16 @@ import { Core, coreNamed } from "../../core/builds.ts"
 import { mapAt } from "../../core/mapping-fixture.ts"
 import { endProcess, setProcessWord } from "../../processes.ts"
 import { pause } from "../../../../kernel/shared-memory/delivery/table.ts"
-import { whenStepped } from "../../../../kernel/worker/stepped.ts"
+import { whenStepped } from "../../core/when-stepped.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
 import { ProgramStarts } from "../../program-start.ts"
 import { ALL_STEPS_HANG_MS } from "../../scene.ts"
 import { WorkerJobs } from "../../worker-jobs.ts"
 import { AT, begin, bytesOf, NEXT, ON_STACK, OWN, type Scene, seen } from "./staged.ts"
 
-const inRust = (name: string, work: () => Promise<void>): void =>
-  test.skipIf(coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT)(name, work, ALL_STEPS_HANG_MS)
+/** With the build that stops at each step they take longer. */
+const testAll = (name: string, work: () => Promise<void>): void =>
+  test(name, work, ALL_STEPS_HANG_MS)
 const X = 100
 const [FIRST, SECOND, THIRD] = [11, 22, 33] as const
 const KILLED = signaled(Signal.KILL)
@@ -70,7 +71,7 @@ function crowdTable({ host: { kernel }, part }: Scene, free: number): () => void
   }
 }
 
-inRust("a borrower changes the parent's mapping, and only that", async () => {
+testAll("a borrower changes the parent's mapping, and only that", async () => {
   scene = await begin()
   const { host, files, image, parent, part } = scene
   store(image, AT.copy + X, FIRST)
@@ -102,7 +103,7 @@ inRust("a borrower changes the parent's mapping, and only that", async () => {
   ])
 })
 
-inRust(
+testAll(
   "what the parent has stored since its last exchange is in the file before its child is there",
   async () => {
     scene = await begin()
@@ -119,7 +120,7 @@ inRust(
   },
 )
 
-inRust("a parent gets the file's bytes when its child was cut off in an exchange", async () => {
+testAll("a parent gets the file's bytes when its child was cut off in an exchange", async () => {
   scene = await begin()
   const { host, files, image, parent, part, number } = scene
   store(image, AT.copy + X, FIRST)
@@ -145,7 +146,7 @@ inRust("a parent gets the file's bytes when its child was cut off in an exchange
   expect(files.inside(number)).toBe(1)
 })
 
-inRust("one that fails as soon as it is in counts no more for its parent", async () => {
+testAll("one that fails as soon as it is in counts no more for its parent", async () => {
   scene = await begin()
   const { host, files, image, parent, number } = scene
   await host.goes(image)
@@ -163,7 +164,7 @@ inRust("one that fails as soon as it is in counts no more for its parent", async
   expect(files.inside(number)).toBe(1)
 })
 
-inRust("a thread that fails at its end is counted out once, and its sibling is not", async () => {
+testAll("a thread that fails at its end is counted out once, and its sibling is not", async () => {
   scene = await begin()
   const { host, files, image, number } = scene
   const thread = startThread(scene)
@@ -184,7 +185,7 @@ inRust("a thread that fails at its end is counted out once, and its sibling is n
   expect(files.inside(number)).toBe(0)
 })
 
-inRust(
+testAll(
   "turns stand still while a thread sleeps inside, and go on once it was ended there",
   async () => {
     scene = await begin()
@@ -213,7 +214,7 @@ inRust(
   },
 )
 
-inRust("in a torn memory nobody is counted out any more, and each thread ends", async () => {
+testAll("in a torn memory nobody is counted out any more, and each thread ends", async () => {
   scene = await begin()
   const { host, files, image, parent, number } = scene
   const thread = startThread(scene)
@@ -230,28 +231,31 @@ inRust("in a torn memory nobody is counted out any more, and each thread ends", 
   await host.ends(image, KILLED)
 })
 
-inRust("exec lets go of the turn once, and ends the program when its memory was torn", async () => {
-  scene = await begin()
-  const { host, files, image, parent, number } = scene
-  host.replaces(image)
-  expect(files.inside(number)).toBe(0)
-  await host.goes(image)
-  expect(files.log).toEqual([`out ${parent.pid}`])
-  await host.comes(image)
-  const { calls, core } = files
-  expect(calls.call("mapping_turn", core.caller(parent.slot), Turn.Torn, 0)).toBe(0)
-  let thrown: unknown
-  try {
+testAll(
+  "exec lets go of the turn once, and ends the program when its memory was torn",
+  async () => {
+    scene = await begin()
+    const { host, files, image, parent, number } = scene
     host.replaces(image)
-  } catch (error) {
-    thrown = error
-  }
-  expect(thrown).toBe(LEAVE)
-  expect(parent.over).toBe(KILLED)
-  await host.ends(image, KILLED)
-})
+    expect(files.inside(number)).toBe(0)
+    await host.goes(image)
+    expect(files.log).toEqual([`out ${parent.pid}`])
+    await host.comes(image)
+    const { calls, core } = files
+    expect(calls.call("mapping_turn", core.caller(parent.slot), Turn.Torn, 0)).toBe(0)
+    let thrown: unknown
+    try {
+      host.replaces(image)
+    } catch (error) {
+      thrown = error
+    }
+    expect(thrown).toBe(LEAVE)
+    expect(parent.over).toBe(KILLED)
+    await host.ends(image, KILLED)
+  },
+)
 
-inRust(
+testAll(
   "a Worker that was told to stop counts nobody out, and its programs are over once it has stopped",
   async () => {
     const { host, files, page, image, parent, number } = await begin()
@@ -268,7 +272,7 @@ inRust(
   },
 )
 
-inRust("a child that is sent away has rows of its own before it goes", async () => {
+testAll("a child that is sent away has rows of its own before it goes", async () => {
   scene = await begin()
   const { host, files, image, parent, part } = scene
   host.crowded = true
@@ -297,7 +301,7 @@ inRust("a child that is sent away has rows of its own before it goes", async () 
   expect(seen(image, X)).toMatchObject({ copy: FIRST, own: FIRST })
 })
 
-inRust("a child that could not be sent away borrows, and leaves no second list", async () => {
+testAll("a child that could not be sent away borrows, and leaves no second list", async () => {
   scene = await begin()
   const { host, files, image, parent, part } = scene
   host.crowded = true
@@ -317,7 +321,7 @@ inRust("a child that could not be sent away borrows, and leaves no second list",
   expect(seen(image, X)).toMatchObject({ copy: SECOND, twin: SECOND })
 })
 
-inRust("without room for a second list no child is sent away, and it borrows", async () => {
+testAll("without room for a second list no child is sent away, and it borrows", async () => {
   scene = await begin()
   const { host, files, image, parent, part } = scene
   host.crowded = true
@@ -333,7 +337,7 @@ inRust("without room for a second list no child is sent away, and it borrows", a
   expect(files.writers(part)).toBe(1)
 })
 
-inRust("a waiting parent moves, and has the file before it runs", async () => {
+testAll("a waiting parent moves, and has the file before it runs", async () => {
   scene = await begin()
   const { host, files, image, parent, part } = scene
   store(image, OWN, FIRST)
@@ -361,7 +365,7 @@ inRust("a waiting parent moves, and has the file before it runs", async () => {
   expect(files.home(part)[X]).toBe(THIRD)
 })
 
-inRust(
+testAll(
   "of nested loans the nearest parent moves, and the one behind it gets that memory",
   async () => {
     scene = await begin()
@@ -394,7 +398,7 @@ inRust(
   },
 )
 
-inRust("when the table is full only the parents that wait are over", async () => {
+testAll("when the table is full only the parents that wait are over", async () => {
   scene = await begin()
   const { host, files, image, parent, part } = scene
   const child = await lends(scene, image)
@@ -413,7 +417,7 @@ inRust("when the table is full only the parents that wait are over", async () =>
   expect(files.home(part)[X]).toBe(THIRD)
 })
 
-inRust("a parent that was killed moves nowhere, and the one behind it does", async () => {
+testAll("a parent that was killed moves nowhere, and the one behind it does", async () => {
   scene = await begin()
   const { host, files, image, parent, part } = scene
   store(image, OWN, FIRST)
@@ -430,7 +434,7 @@ inRust("a parent that was killed moves nowhere, and the one behind it does", asy
   expect(seen(home, X).own).toBe(FIRST)
 })
 
-inRust(
+testAll(
   "parents stay while a mapping of their child is half done, and move afterwards",
   async () => {
     scene = await begin()
@@ -453,7 +457,7 @@ inRust(
   },
 )
 
-inRust("a parent keeps waiting for a memory that was torn, and is not killed for it", async () => {
+testAll("a parent keeps waiting for a memory that was torn, and is not killed for it", async () => {
   scene = await begin()
   const { host, files, image, parent } = scene
   const child = await lends(scene, image)
@@ -466,7 +470,7 @@ inRust("a parent keeps waiting for a memory that was torn, and is not killed for
   expect(parent.over).toBeUndefined()
 })
 
-inRust(
+testAll(
   "a fork that gets a memory at once hears when there is no room for its mappings",
   async () => {
     scene = await begin()
@@ -485,7 +489,7 @@ inRust(
   },
 )
 
-inRust(
+testAll(
   "a fork that gets a memory at once fills it from the file, and not from its parent",
   async () => {
     scene = await begin()
@@ -504,7 +508,7 @@ inRust(
   },
 )
 
-inRust("the parent of a vfork moves before its child changes a mapping", async () => {
+testAll("the parent of a vfork moves before its child changes a mapping", async () => {
   scene = await begin()
   const { host, files, image, parent, part } = scene
   store(image, OWN, FIRST)
@@ -537,7 +541,7 @@ inRust("the parent of a vfork moves before its child changes a mapping", async (
   expect(files.parts()).not.toContain(second)
 })
 
-inRust("without room for the parent of a vfork its child changes no mapping", async () => {
+testAll("without room for the parent of a vfork its child changes no mapping", async () => {
   scene = await begin()
   const { host, files, image, parent, part } = scene
   parent.borrowed = true
@@ -550,14 +554,14 @@ inRust("without room for the parent of a vfork its child changes no mapping", as
   expect(await host.ends(image)).toBe(parent)
 })
 
-inRust("nobody moves for a program that is alone", async () => {
+testAll("nobody moves for a program that is alone", async () => {
   scene = await begin()
   const { host, files, parent, part } = scene
   expect(host.beforeMapping(parent)).toBe(0)
   expect(files.writers(part)).toBe(1)
 })
 
-inRust("a thread comes in while another one unmaps what it has just found", async () => {
+testAll("a thread comes in while another one unmaps what it has just found", async () => {
   scene = await begin()
   const { host, files, image, parent, part, number } = scene
   const other = await files.map(image, parent, NEXT)
@@ -587,7 +591,7 @@ inRust("a thread comes in while another one unmaps what it has just found", asyn
   expect(files.rows(parent.slot)).toEqual([kept!])
 })
 
-inRust(
+testAll(
   "others make calls while a program that broke down in the middle of one still waits",
   async () => {
     scene = await begin()
@@ -624,7 +628,7 @@ inRust(
   },
 )
 
-inRust("a second thread keeps the mappings until it is over too", async () => {
+testAll("a second thread keeps the mappings until it is over too", async () => {
   scene = await begin()
   const { host, files, image, parent, part, number } = scene
   const thread = startThread(scene)
@@ -648,7 +652,7 @@ inRust("a second thread keeps the mappings until it is over too", async () => {
   expect(files.parts()).toEqual([])
 })
 
-inRust("exec beside another thread keeps the mappings until that has left as well", async () => {
+testAll("exec beside another thread keeps the mappings until that has left as well", async () => {
   scene = await begin()
   const { host, files, image, parent, part, number } = scene
   const { kernel } = host
@@ -691,7 +695,7 @@ inRust("exec beside another thread keeps the mappings until that has left as wel
   endProcess(kernel, parent.home, exited(0))
 })
 
-inRust("of processes that share a memory the last one lets go of the mappings", async () => {
+testAll("of processes that share a memory the last one lets go of the mappings", async () => {
   scene = await begin()
   const { host, files, image, parent, part, number } = scene
   const { kernel, caller } = groupCalls(host.core!, parent)
@@ -713,7 +717,7 @@ inRust("of processes that share a memory the last one lets go of the mappings", 
   expect(files.parts()).toEqual([])
 })
 
-inRust("a program that waits for a part waits without having it", async () => {
+testAll("a program that waits for a part waits without having it", async () => {
   scene = await begin()
   const { host, files, page, image, parent, part } = scene
   await lends(scene, image)
@@ -734,7 +738,7 @@ inRust("a program that waits for a part waits without having it", async () => {
   expect(files.log).toEqual(["busy", "busy", "busy", `fill ${part}`, `in ${parent.pid}`])
 })
 
-inRust(
+testAll(
   "a buffer that comes late is asked for, and one that never comes ends the program",
   async () => {
     scene = await begin()
@@ -784,7 +788,7 @@ inRust(
   },
 )
 
-inRust("programs that map nothing are not asked", async () => {
+testAll("programs that map nothing are not asked", async () => {
   scene = await begin()
   const { host, files, image, parent } = scene
   files.selected = () => false

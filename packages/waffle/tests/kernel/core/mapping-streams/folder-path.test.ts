@@ -1,5 +1,4 @@
 /** A path goes through a folder of the computer, comes out of it and ends at a mapped file. */
-import "../../../../kernel/core-install.ts"
 import { strict as assert } from "node:assert"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
@@ -11,13 +10,11 @@ import { Left } from "../../../../kernel/node/folder/paths.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import type { RustCore } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
-import { Core } from "../builds.ts"
 import { FOLDER, mountOutside } from "../outside.ts"
 import type { Program } from "../program.ts"
 import { BOTH, filled, HOME, mapped, sizeOf } from "./mapped-file.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const THROUGH = `${FOLDER}/../mapped`
 /** From the directory above the folder. */
 const BACK = "./d/../mapped"
@@ -59,7 +56,7 @@ const CALLS: Readonly<Record<string, readonly [size: number, make: (p: Program) 
 }
 
 for (const [name, [size, make]] of Object.entries(CALLS)) {
-  inRust(`${name} through a folder of the computer changes a mapped file`, () => {
+  test(`${name} through a folder of the computer changes a mapped file`, () => {
     const { homes, visits } = scene(leaves)
     expect(make(homes.program)).toBe(0)
     expect(visits()).toBe(2)
@@ -69,7 +66,7 @@ for (const [name, [size, make]] of Object.entries(CALLS)) {
     )
     homes.over()
   })
-  inRust(`${name} through a folder of the computer waits for a part in use`, () => {
+  test(`${name} through a folder of the computer waits for a part in use`, () => {
     const { homes, visits } = scene(leaves)
     const waits = homes.inUse()
     expect(make(homes.program)).toBe(0)
@@ -78,14 +75,14 @@ for (const [name, [size, make]] of Object.entries(CALLS)) {
     expect(sizeOf(homes)).toBe(size)
     homes.over()
   })
-  inRust(`${name} finds a mapped file after two ways out of a folder`, () => {
+  test(`${name} finds a mapped file after two ways out of a folder`, () => {
     const { homes, visits } = scene(leavesTwice())
     expect(make(homes.program)).toBe(0)
     expect(visits()).toBe(4)
     expect(sizeOf(homes)).toBe(size)
     homes.over()
   })
-  inRust(`${name} through a folder waits again for a part that is in use again`, () => {
+  test(`${name} through a folder waits again for a part that is in use again`, () => {
     const { homes } = scene(leaves)
     const { file } = homes
     let waits = 0
@@ -98,7 +95,7 @@ for (const [name, [size, make]] of Object.entries(CALLS)) {
     expect(sizeOf(homes)).toBe(size)
     homes.over()
   })
-  inRust(`${name} ends when the folder sends its path back again and again`, () => {
+  test(`${name} ends when the folder sends its path back again and again`, () => {
     const { homes } = scene(() => GoesOn.ANEW)
     expect(make(homes.program)).toBe(ELOOP)
     expect(sizeOf(homes)).toBe(SIZE)

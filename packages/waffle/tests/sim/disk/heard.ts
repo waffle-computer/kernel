@@ -17,22 +17,15 @@ const interrupted: Partial<Record<CaseName, OpKind>> = {
 const isInterruption = (note: unknown): note is Interruption =>
   typeof note === "object" && note !== null && "interrupted" in note
 
-/**
- * Only these directed cases guarantee that shortening the file needs another step. `updatesAtOnce` when the first step of an update gives
- * the file its new length. Until its last step the file has some of the old length otherwise.
- */
-export function expectInterruption(
-  name: CaseName,
-  report: RunReport,
-  updatesAtOnce: boolean,
-): void {
+/** Only these directed cases guarantee that shortening the file needs another step. The first one of an update gives it the new length. */
+export function expectInterruption(name: CaseName, report: RunReport): void {
   const kind = interrupted[name]
   if (kind === undefined) return
   const stops = notesOf(report).filter(isInterruption)
   expect(stops).toHaveLength(1)
   const stop = stops[0]!
   expect(stop.interrupted).toBe(kind)
-  if (updatesAtOnce && kind === OpKind.INSTALL) expect(stop.left).toBe(stop.wanted)
+  if (kind === OpKind.INSTALL) expect(stop.left).toBe(stop.wanted)
   else expect(stop.left).toBeGreaterThan(stop.wanted)
   expect(stop.left).toBeLessThan(stop.before)
 }
@@ -124,9 +117,12 @@ const WAITS: Answered = [OpKind.ARRIVE, StoreErrno.AGAIN]
 const IS_READ: Answered = [OpKind.READ, 0]
 /**
  * What it has to be in `contents-wait-for-room-on-a-full-disk`, where a refused write explains any errno. The program that waits hears
- * that the disk is full only from the core in Rust. With both, later reads find the contents.
+ * that the disk is full, and later reads find the contents.
  */
-export const answersOnFullDisk = {
-  TYPESCRIPT: [WAITS, WAITS, IS_READ, IS_READ],
-  RUST: [WAITS, WAITS, [OpKind.ARRIVE, StoreErrno.NOSPC], IS_READ, IS_READ],
-} as const satisfies Record<string, readonly Answered[]>
+export const answersOnFullDisk: readonly Answered[] = [
+  WAITS,
+  WAITS,
+  [OpKind.ARRIVE, StoreErrno.NOSPC],
+  IS_READ,
+  IS_READ,
+]

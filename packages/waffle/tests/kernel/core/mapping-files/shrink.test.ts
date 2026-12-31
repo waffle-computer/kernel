@@ -1,5 +1,4 @@
 /** A file that gets shorter over several mapped parts. Others see its new length before the last step, so no call may begin again then. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
@@ -21,7 +20,6 @@ import { Head, STEP_PAGES } from "../../../../kernel/tables/store.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { chooseForFile } from "../../scene.ts"
 import { makeWorld } from "../../world.ts"
-import { Core } from "../builds.ts"
 import { CREATE, Volume } from "../disk-volume.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
 import { OwnPage } from "../own-page.ts"
@@ -40,8 +38,7 @@ import {
   tick,
 } from "./shared.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** `Resize` in `crates/kernel/abi/src/mappings.rs`. */
 const Action = { Begin: 1, Continue: 2, Ready: 3, Abandon: 4 } as const
 /** Of `Progress` in the same file: a shorter length is there, one in between or the last one. */
@@ -134,7 +131,7 @@ class News {
 }
 
 for (const [why, stop] of Object.entries(stops)) {
-  inRust(`a file has its expected new contents although ${why} after its new length`, async () => {
+  test(`a file has its expected new contents although ${why} after its new length`, async () => {
     for (const [length, answer] of [
       [10, Progress.Published],
       [0, Progress.Shorter],
@@ -164,7 +161,7 @@ for (const [why, stop] of Object.entries(stops)) {
     }
   })
 
-  inRust(`whoever watches a file hears once that it is shorter, although ${why}`, async () => {
+  test(`whoever watches a file hears once that it is shorter, although ${why}`, async () => {
     const two = new Two()
     const { files } = two.own
     const handle = await two.handle()
@@ -183,7 +180,7 @@ for (const [why, stop] of Object.entries(stops)) {
   })
 }
 
-inRust("the page cuts a very long mapped file with one call, over lengths in between", async () => {
+test("the page cuts a very long mapped file with one call, over lengths in between", async () => {
   // A mapping begins at a whole page of the program.
   const pages = 2 * STEP_PAGES + PART / PAGE
   const h = new Hand(false).with(makeWorld(false, 2048)).as(0)
@@ -224,7 +221,7 @@ inRust("the page cuts a very long mapped file with one call, over lengths in bet
   two.free()
 })
 
-inRust("what a program appends to the shorter file stays", async () => {
+test("what a program appends to the shorter file stays", async () => {
   const { file, second } = inTwoParts()
   const p = new PageSide(file)
   p.others.push(second)
@@ -249,7 +246,7 @@ inRust("what a program appends to the shorter file stays", async () => {
   second.free()
 })
 
-inRust("a page that has no bytes of mapped files doesn't say that one is shorter", () => {
+test("a page that has no bytes of mapped files doesn't say that one is shorter", () => {
   const { file, second } = inTwoParts()
   const p = new PageSide(file)
   const { page } = p
@@ -274,7 +271,7 @@ function cutWithoutPart(length: number, said: number) {
   isThere = true
   return { p, second, answer, made }
 }
-inRust("the page has cut a file that has its length, also when it gets no other part", () => {
+test("the page has cut a file that has its length, also when it gets no other part", () => {
   const { p, second, answer, made } = cutWithoutPart(10, Progress.Published)
   const { file } = p
   expect(answer).toBe(0)
@@ -287,7 +284,7 @@ inRust("the page has cut a file that has its length, also when it gets no other 
   file.free()
   second.free()
 })
-inRust("a cut of the page fails when it can't get a part at a length in between", () => {
+test("a cut of the page fails when it can't get a part at a length in between", () => {
   const { p, second, answer, made } = cutWithoutPart(10, Progress.Shorter)
   expect(answer).toBe(-EIO)
   expect(made.at(-1)).toBe(Action.Abandon)
@@ -308,7 +305,7 @@ const ends: Record<string, (p: PageSide) => void> = {
   },
 }
 for (const [why, end] of Object.entries(ends))
-  inRust(`a shorter length that waits for its last step is given up when ${why}`, () => {
+  test(`a shorter length that waits for its last step is given up when ${why}`, () => {
     const { file, second } = inTwoParts()
     const p = new PageSide(file)
     p.others.push(second)
@@ -330,7 +327,7 @@ for (const [why, end] of Object.entries(ends))
     second.free()
   })
 
-inRust("a gap that ends early is given up once the lock is free, a shorter length at once", () => {
+test("a gap that ends early is given up once the lock is free, a shorter length at once", () => {
   const { file, second } = inTwoParts()
   const p = new PageSide(file)
   p.others.push(second)
@@ -358,31 +355,28 @@ inRust("a gap that ends early is given up once the lock is free, a shorter lengt
   second.free()
 })
 
-inRust(
-  "another call makes the file longer while a shorter length waits for its last step",
-  async () => {
-    const two = new Two()
-    const { files } = two.own
-    const [one, other] = [await two.handle(), await two.handle()]
-    const made = watch(two.own.core.needed, () => two.second.busy(Busy.Take))
-    const cut = files.patient(() => files.truncate(one, 5))
-    while (sizeOf(two.file) !== 5) await Bun.sleep(1)
-    // This needs only the first part, and comes first.
-    const middle = PART - 3
-    expect(await files.patient(() => files.truncate(other, middle))).toBe(0)
-    expect(sizeOf(two.file)).toBe(middle)
-    const grown = files.patient(() => files.truncate(other, LONG))
-    await Bun.sleep(20)
-    two.second.busy(Busy.Release)
-    expect(await Promise.all([cut, grown])).toEqual([0, 0])
-    expect(two.now().subarray(0, 5)).toEqual(new Uint8Array(5).fill(HOME))
-    expect(sizeOf(two.file)).toBe(LONG)
-    expect(isZero(two.now().subarray(5))).toBe(true)
-    // Only the call that hadn't changed the file yet has begun again.
-    expect(made.filter((action) => action === Action.Begin).length).toBeGreaterThanOrEqual(3)
-    two.free()
-  },
-)
+test("another call makes the file longer while a shorter length waits for its last step", async () => {
+  const two = new Two()
+  const { files } = two.own
+  const [one, other] = [await two.handle(), await two.handle()]
+  const made = watch(two.own.core.needed, () => two.second.busy(Busy.Take))
+  const cut = files.patient(() => files.truncate(one, 5))
+  while (sizeOf(two.file) !== 5) await Bun.sleep(1)
+  // This needs only the first part, and comes first.
+  const middle = PART - 3
+  expect(await files.patient(() => files.truncate(other, middle))).toBe(0)
+  expect(sizeOf(two.file)).toBe(middle)
+  const grown = files.patient(() => files.truncate(other, LONG))
+  await Bun.sleep(20)
+  two.second.busy(Busy.Release)
+  expect(await Promise.all([cut, grown])).toEqual([0, 0])
+  expect(two.now().subarray(0, 5)).toEqual(new Uint8Array(5).fill(HOME))
+  expect(sizeOf(two.file)).toBe(LONG)
+  expect(isZero(two.now().subarray(5))).toBe(true)
+  // Only the call that hadn't changed the file yet has begun again.
+  expect(made.filter((action) => action === Action.Begin).length).toBeGreaterThanOrEqual(3)
+  two.free()
+})
 
 /** Two parts with a megabyte between them that nobody has mapped. */
 function large(): Two {
@@ -412,7 +406,7 @@ const meanwhile: Record<
   },
 }
 for (const [what, { change, left }] of Object.entries(meanwhile))
-  inRust(`shorter contents while a program ${what}`, async () => {
+  test(`shorter contents while a program ${what}`, async () => {
     const two = large()
     const program = new Program(two.file)
     program.others.push(two.second)
@@ -458,7 +452,7 @@ function appendAfterCuts(two: Two, length: number, most: number): () => number {
 }
 for (const most of [1, Infinity]) {
   const when = most === 1 ? "the last cut" : "every such cut"
-  inRust(`what a program appends after ${when} of shorter contents stays`, async () => {
+  test(`what a program appends after ${when} of shorter contents stays`, async () => {
     const two = new Two()
     const cuts = appendAfterCuts(two, 10, most)
     await two.contents.write(PATH, some(10))
@@ -469,7 +463,7 @@ for (const most of [1, Infinity]) {
     two.free()
   })
 
-  inRust(`what a program appends after ${when} that takes longer contents back stays`, async () => {
+  test(`what a program appends after ${when} that takes longer contents back stays`, async () => {
     const two = new Two(inTwoParts(PAGE, PART))
     const old = two.now()
     const crowd = new Crowd(two.file.h)
@@ -492,82 +486,76 @@ for (const most of [1, Infinity]) {
   })
 }
 
-inRust(
-  "a shorter length whose next part has to be loaded keeps its turn and its steps",
-  async () => {
-    const volume = new Volume()
-    const { h } = volume
-    const fd = h.open(PATH, CREATE)
-    const length = PART + 2 * PAGE + 4
-    expect(resize(h, fd, 3 * PART)).toBe(0)
-    for (const place of [PART, PART + 2 * PAGE])
-      expect(writeAt(h, fd, place, fillText(h, "cold"))).toBe(0)
-    expect(volume.disk.commit()).toBe(0)
-    const file = new File(h, fd, PART, PART)
-    const two = new Two({ file, second: new File(h, fd, PART, 2 * PART, 3 * PART) })
-    const { files, core } = two.own
-    const serve = async (isOver: () => boolean): Promise<void> => {
-      while (!isOver()) {
-        volume.disk.serveLoads()
-        await tick()
-      }
+test("a shorter length whose next part has to be loaded keeps its turn and its steps", async () => {
+  const volume = new Volume()
+  const { h } = volume
+  const fd = h.open(PATH, CREATE)
+  const length = PART + 2 * PAGE + 4
+  expect(resize(h, fd, 3 * PART)).toBe(0)
+  for (const place of [PART, PART + 2 * PAGE])
+    expect(writeAt(h, fd, place, fillText(h, "cold"))).toBe(0)
+  expect(volume.disk.commit()).toBe(0)
+  const file = new File(h, fd, PART, PART)
+  const two = new Two({ file, second: new File(h, fd, PART, 2 * PART, 3 * PART) })
+  const { files, core } = two.own
+  const serve = async (isOver: () => boolean): Promise<void> => {
+    while (!isOver()) {
+      volume.disk.serveLoads()
+      await tick()
     }
-    let handle = 0
-    void two.handle().then((opened) => (handle = opened))
-    await serve(() => handle !== 0)
-    evict(volume)
-    let atPublished = -1
-    const made = watch(core.needed, () => (atPublished = made.length))
-    const order: string[] = []
-    const cut = files.patient(() => {
-      const answer = files.truncate(handle, length)
-      if (answer !== BLOCK) order.push("cut")
-      return answer
-    })
-    await serve(() => atPublished >= 0)
-    const other = files.patient(() => order.push("other"))
-    await Bun.sleep(30)
-    // The page still waits for the disk.
-    expect(order).toEqual([])
-    expect(sizeOf(file)).toBe(length)
-    await serve(() => order.length === 2)
-    expect(await cut).toBe(0)
-    await other
-    expect(order).toEqual(["cut", "other"])
-    const after = made.slice(atPublished)
-    expect(after.length).toBeGreaterThan(0)
-    expect(after.every((action) => action === Action.Continue)).toBe(true)
-    const cold = new TextEncoder().encode("cold")
-    expect(file.home.subarray(0, 4)).toEqual(cold)
-    expect(file.home.subarray(2 * PAGE, 2 * PAGE + 4)).toEqual(cold)
-    expect(isZero(file.home.subarray(2 * PAGE + 4))).toBe(true)
-    two.free()
-  },
-)
+  }
+  let handle = 0
+  void two.handle().then((opened) => (handle = opened))
+  await serve(() => handle !== 0)
+  evict(volume)
+  let atPublished = -1
+  const made = watch(core.needed, () => (atPublished = made.length))
+  const order: string[] = []
+  const cut = files.patient(() => {
+    const answer = files.truncate(handle, length)
+    if (answer !== BLOCK) order.push("cut")
+    return answer
+  })
+  await serve(() => atPublished >= 0)
+  const other = files.patient(() => order.push("other"))
+  await Bun.sleep(30)
+  // The page still waits for the disk.
+  expect(order).toEqual([])
+  expect(sizeOf(file)).toBe(length)
+  await serve(() => order.length === 2)
+  expect(await cut).toBe(0)
+  await other
+  expect(order).toEqual(["cut", "other"])
+  const after = made.slice(atPublished)
+  expect(after.length).toBeGreaterThan(0)
+  expect(after.every((action) => action === Action.Continue)).toBe(true)
+  const cold = new TextEncoder().encode("cold")
+  expect(file.home.subarray(0, 4)).toEqual(cold)
+  expect(file.home.subarray(2 * PAGE, 2 * PAGE + 4)).toEqual(cold)
+  expect(isZero(file.home.subarray(2 * PAGE + 4))).toBe(true)
+  two.free()
+})
 
-inRust(
-  "a call that is cancelled while its shorter length is put aside gives up its steps",
-  async () => {
-    const two = new Two()
-    const { files, core } = two.own
-    const handle = await two.handle()
-    const start = new AbortController()
-    const steps = new Steps(files, start.signal)
-    const made = watch(core.needed, () => two.second.busy(Busy.Take))
-    const cut = steps.attempt(() => files.truncate(handle, 5)).catch((error: unknown) => error)
-    while (sizeOf(two.file) !== 5) await tick()
-    // Others come first, so the steps are put aside.
-    expect(await files.patient(() => 1)).toBe(1)
-    expect(made).not.toContain(Action.Abandon)
-    const reason = new Error("nobody wants it")
-    start.abort(reason)
-    expect(await cut).toBe(reason)
-    expect(made.at(-1)).toBe(Action.Abandon)
-    const { length } = made
-    expect(await files.patient(() => files.truncate(handle, 3))).toBe(0)
-    expect(made).toHaveLength(length)
-    expect(sizeOf(two.file)).toBe(3)
-    two.second.busy(Busy.Release)
-    two.free()
-  },
-)
+test("a call that is cancelled while its shorter length is put aside gives up its steps", async () => {
+  const two = new Two()
+  const { files, core } = two.own
+  const handle = await two.handle()
+  const start = new AbortController()
+  const steps = new Steps(files, start.signal)
+  const made = watch(core.needed, () => two.second.busy(Busy.Take))
+  const cut = steps.attempt(() => files.truncate(handle, 5)).catch((error: unknown) => error)
+  while (sizeOf(two.file) !== 5) await tick()
+  // Others come first, so the steps are put aside.
+  expect(await files.patient(() => 1)).toBe(1)
+  expect(made).not.toContain(Action.Abandon)
+  const reason = new Error("nobody wants it")
+  start.abort(reason)
+  expect(await cut).toBe(reason)
+  expect(made.at(-1)).toBe(Action.Abandon)
+  const { length } = made
+  expect(await files.patient(() => files.truncate(handle, 3))).toBe(0)
+  expect(made).toHaveLength(length)
+  expect(sizeOf(two.file)).toBe(3)
+  two.second.busy(Busy.Release)
+  two.free()
+})

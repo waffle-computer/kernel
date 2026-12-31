@@ -1,19 +1,14 @@
 /** A choice applies to new tables. Each subsequent Worker uses the choice that owns its memory. */
-import type { Seat } from "../../../kernel/abi/placement.ts"
-import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type Around, type CoreModules, RustCore } from "../../../kernel/core/core.ts"
 import { bindOn } from "../../../kernel/core/host/bind.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { wordsOf, type BytesOf } from "../../../kernel/core/source.ts"
-import type { Binding, WorkerCalls } from "../../../kernel/worker/task/binding.ts"
+import type { Binding } from "../../../kernel/worker/task/binding.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { MakeHelpers } from "../../../store/disk/helpers.ts"
-import { fiveCalls, newMemory } from "../core.ts"
-import type { FiveCalls } from "../../../kernel/abi/file-calls.ts"
 import { G, MAX_WORKERS, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
-import { makerInTypeScript, takeOverInTypeScript, workerInTypeScript } from "../in-typescript.ts"
-import { fiveInRust, type Stops, type WorkerSeat } from "../selected-world.ts"
+import type { Stops, WorkerSeat } from "../selected-world.ts"
 import type { World } from "../world.ts"
 import { diskStart } from "../../../kernel/core/disk/parts.ts"
 import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
@@ -26,31 +21,21 @@ import type { GroupTable } from "../../../kernel/core/memory-groups.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
-import type { Task } from "../../../kernel/worker/task/task.ts"
 import { AREAS, buildOf, Core, coreNamed, memories } from "./builds.ts"
 import { CheckedCore, type Tally, TimedCore } from "./checked.ts"
 import { type Sim, stoppable, transparent } from "./sim.ts"
 
 type Compiled = Awaited<ReturnType<typeof compileCore>>
 export interface Answering {
+  /** Undefined until a build is chosen. */
   modules: Compiled | undefined
   tables: (at: KernelLayout) => SharedArrayBuffer
-  five: (calls: WorkerCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
   isStepped: boolean
-  isRepaired: boolean
-  isChosen: boolean
   takeOver: (world: World, gone: number) => void
   disk: (kernel: TableOwner) => DiskSide
 }
-interface Evicting {
-  evict(page: number): void
-}
-const NO_ROW = 0
 /** More than any table has. A module takes no larger number, and the disk Worker adds some to it. */
 export const MOST_ROWS = 2 ** 30
-interface MakesRoom {
-  makeRoom(rows: number, slots: number, keep: number): boolean
-}
 /** Nobody but a test names a single page. */
 export const cacheOf = <Cache>(disk: SharedDisk): Cache =>
   (disk as unknown as { readonly cache: Cache }).cache
@@ -70,14 +55,13 @@ export const tallies: Tally[] = []
 export const answered = (): number => tallies.reduce((sum, { taken }) => sum + taken, 0)
 
 const choices = new WeakMap<SharedArrayBuffer, Answering>()
+const NOT_CHOSEN = "no core is chosen: see `chooseForFile` in scene.ts"
 const unchosen: Answering = {
   modules: undefined,
-  tables: newMemory,
-  five: (calls, seat, guest) =>
-    "fast" in calls ? fiveCalls(calls, seat, guest) : fiveInRust(calls, seat, guest),
-  isStepped: true,
-  isRepaired: false,
-  isChosen: false,
+  tables: () => {
+    throw new Error(NOT_CHOSEN)
+  },
+  isStepped: false,
   disk: ({ memory, at }) => diskWorker(memory, at).side,
   takeOver: recover,
 }
@@ -95,12 +79,12 @@ function registeredChoice(memory: SharedArrayBuffer): Answering | undefined {
   return supplied
 }
 
-/** Remember a snapshot, as comparison runs alternate the active build between two live worlds. New tables may get that of others. */
+/** Remember a snapshot, as some runs alternate the active build between two live worlds. New tables may get that of others. */
 export function choiceFor(memory: SharedArrayBuffer, given?: Answering): Answering {
   const known = registeredChoice(memory)
   if (known) return known
-  if (!given) requireChoice()
   const choice = { ...(given ?? answering) }
+  if (!choice.modules) throw new Error(NOT_CHOSEN)
   choices.set(memory, choice)
   return choice
 }
@@ -116,24 +100,15 @@ function hasModules(tables: Tables): tables is CoreModules {
   )
 }
 
-export function requireChoice(): void {
-  const named = globalThis.process?.env.LAB_CORE
-  if (!answering.isChosen && coreNamed(named) !== Core.TYPESCRIPT)
-    throw new Error(`This would try TypeScript and not ${named}: see \`chooseForFile\` in scene.ts`)
-}
-
 /** A host has already selected and compiled the modules for this memory. */
-export function besideCore(memory: SharedArrayBuffer, core: RustCore | undefined): void {
-  if (core && wordsOf(core.modules) !== memory) throw new Error("wrong tables for the host core")
+export function besideCore(memory: SharedArrayBuffer, core: RustCore): void {
+  if (wordsOf(core.modules) !== memory) throw new Error("wrong tables for the host core")
   const known = registeredChoice(memory)
-  if (known && known.modules?.kernel !== core?.modules.kernel)
+  if (known && known.modules?.kernel !== core.modules.kernel)
     throw new Error("another build owns these tables")
   if (known) return
-  if (core) memories.set(memory, core.modules)
-  const choice = core
-    ? rust(core.modules, core instanceof CheckedCore)
-    : { ...unchosen, isChosen: true }
-  choices.set(memory, choice)
+  memories.set(memory, core.modules)
+  choices.set(memory, rust(core.modules, core instanceof CheckedCore))
 }
 
 /** For the next one in this process, who has to choose again. */
@@ -153,19 +128,14 @@ export function settledWord({ words, at }: Pick<World, "words" | "at">, word: nu
 }
 /** From now on this core answers. */
 export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
-  const core = coreNamed(chosen)
-  if (core === Core.TYPESCRIPT) return void Object.assign(answering, unchosen, { isChosen: true })
-  const select = await prepareCore(core, bytesOf)
+  const select = await prepareCore(coreNamed(chosen), bytesOf)
   select()
 }
 
 /** A group can alternate builds without recompiling them. Select before making
  * each world, including its disk. Worlds never share tables or instances.
  */
-export async function prepareCore(
-  core: Exclude<Core, typeof Core.TYPESCRIPT>,
-  bytesOf: BytesOf,
-): Promise<() => void> {
+export async function prepareCore(core: Core, bytesOf: BytesOf): Promise<() => void> {
   const modules = await compileCore(modulesFrom(buildOf(core, bytesOf)))
   const choice = rust(modules, core !== Core.RUST)
   return () => void Object.assign(answering, choice)
@@ -179,13 +149,13 @@ function tablesFor(modules: Compiled, at: KernelLayout, groups?: GroupTable): Sh
 }
 /** New tables of the core that answers, also with rows for groups that share a memory. */
 export function tablesWith(at: KernelLayout, groups: GroupTable): SharedArrayBuffer {
-  if (!answering.modules) throw new Error("only the core in Rust has memory groups")
+  if (!answering.modules) throw new Error("no core has been chosen")
   return tablesFor(answering.modules, at, groups)
 }
 
 function rust(modules: Compiled, isStepped: boolean): Answering {
   const tables = (at: KernelLayout): SharedArrayBuffer => tablesFor(modules, at)
-  return { ...unchosen, modules, isStepped, tables, isRepaired: true, isChosen: true }
+  return { ...unchosen, modules, isStepped, tables }
 }
 
 function onTables(memory: SharedArrayBuffer, selected: Answering): CoreModules {
@@ -197,17 +167,11 @@ function onTables(memory: SharedArrayBuffer, selected: Answering): CoreModules {
 }
 
 function recover(world: World, gone: number): void {
-  const { kernel, words } = world
-  if (!kernel.core) return takeOverInTypeScript(world, gone)
+  const { binding, words } = world
   const said = stateOf(gone).concat(COUNTS)
   const before = said.map((word) => settledWord(world, word))
-  if (kernel.core.takeOver(gone) === undefined) return
+  if (binding.core.takeOver(gone) === undefined) return
   for (const [i, word] of said.entries()) words[word] = before[i]!
-}
-
-export function makeOrders(calls: WorkerCalls): (order: Order) => number {
-  if ("fast" in calls) return makerInTypeScript(calls)
-  return (order) => madeInRust(calls.core, order)
 }
 
 export function madeInRust(core: RustCore, order: Order): number {
@@ -243,7 +207,6 @@ function withLockPause(all: CoreModules, kernel: Around, stops: Stops, step: () 
 const nothing = (): void => {}
 
 export function workerFor(setup: WorkerSeat, selected: Answering): Binding {
-  if (!selected.modules) return workerInTypeScript(setup)
   const { memory, at, worker, bell, stops, step = nothing } = setup
   const modules = onTables(memory, selected)
   const owner = new WorkerInRust(memory, at, worker, bell)
@@ -273,14 +236,13 @@ export function diskWorker(
     if (makeDisk) throw new Error("the disk is already bound")
     return known
   }
-  const selected = choiceFor(memory)
-  const core = selected.modules && onTables(memory, selected)
+  const core = onTables(memory, choiceFor(memory))
   const start = diskStart({ memory, at, core }, (_, kernel) => () => {
     const disk = makeDisk ? makeDisk(kernel) : new DiskCore(diskCore(kernel))
-    return { make: inRust(disk), answered: () => disk.answered() }
+    return { core: disk.core, make: inRust(disk), answered: () => disk.answered() }
   })
   const { kernel } = start
-  const side = { ...start.begin(), ...eviction(at, core !== undefined) }
+  const side = { ...start.begin(), ...eviction(at) }
   const bound = { kernel, side }
   disks.set(memory, bound)
   return bound
@@ -290,23 +252,17 @@ interface RustNames {
   makeRoom(wanted: FreeRows, keep?: number): boolean
 }
 /** A test may ask one page or every possible name to leave. */
-function eviction(at: KernelLayout, inRust: boolean): Pick<DiskSide, "letGo" | "namesGo"> {
-  if (inRust)
-    return {
-      letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, at.pages),
-      namesGo: (disk) =>
-        void (disk.names as unknown as RustNames).makeRoom({
-          inodes: MOST_ROWS,
-          entries: MOST_ROWS,
-        }),
-    }
+function eviction(at: KernelLayout): Pick<DiskSide, "letGo" | "namesGo"> {
   return {
-    letGo: (disk, page) => disk.locked(() => cacheOf<Evicting>(disk).evict(page)),
+    letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, at.pages),
     namesGo: (disk) =>
-      void (disk.names as unknown as MakesRoom).makeRoom(MOST_ROWS, MOST_ROWS, NO_ROW),
+      void (disk.names as unknown as RustNames).makeRoom({
+        inodes: MOST_ROWS,
+        entries: MOST_ROWS,
+      }),
   }
 }
-/** The core of a disk Worker, where the core is in Rust. A test may look at its stores too. The checked build calls `step` at each. */
+/** The core of a disk Worker. A test may look at its stores too. The checked build calls `step` at each. */
 export function diskCore(kernel: TableOwner, step: () => void = nothing): RustCore {
   const selected = choiceFor(kernel.memory)
   const modules = onTables(kernel.memory, selected)

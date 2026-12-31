@@ -72,7 +72,7 @@ export const FOLDER_CASES: Cases = {
     prepare: mountMemory,
     call: (p) => [chdir(p, MEMORY), stat(p, "..")].join(),
   },
-  // The directory goes with the last one that works there, and TypeScript frees it.
+  // The directory goes with the last one that works there.
   "work no longer where nothing is": {
     prepare: (p) => {
       mkdir(p, GONE)

@@ -5,12 +5,10 @@ import type { FromPage } from "../../../../kernel/shared-memory/delivery/mail.ts
 import { workerBuffers } from "../../../../kernel/shared-memory/delivery/worker.ts"
 import { DISK_OWNER, Errno } from "../../../../kernel/tables/layout.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Scene, SIZE } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 
 function mount(inbox: DiskInbox, volume: string) {
   const scene = new Scene({ stored: true })
@@ -26,7 +24,7 @@ function mount(inbox: DiskInbox, volume: string) {
   return { scene, local, target, mapping, unmount }
 }
 
-inRust("a reused disk Worker ignores both directions of a previous mount's delivery", async () => {
+test("a reused disk Worker ignores both directions of a previous mount's delivery", async () => {
   const news: FromDisk[] = []
   const inbox = new DiskInbox((message) => news.push(message))
   const old = mount(inbox, "before")
@@ -68,7 +66,7 @@ inRust("a reused disk Worker ignores both directions of a previous mount's deliv
   }
 })
 
-inRust("disk loss clears its in-flight bit without a drop from the lost Worker", async () => {
+test("disk loss clears its in-flight bit without a drop from the lost Worker", async () => {
   const scene = new Scene({ stored: true })
   const target = scene.join(DISK_OWNER, () => {})
   const a = scene.begin()

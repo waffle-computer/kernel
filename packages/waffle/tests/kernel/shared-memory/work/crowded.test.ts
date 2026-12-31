@@ -2,18 +2,15 @@
  * Programs map more pages of a file than there is room for in memory. What the disk brings for a mapping stays in memory until the
  * call is over, and the call before it must not keep anything, or the last ones wait for ever.
  */
-import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Head } from "../../../../kernel/tables/store.ts"
-import { Core } from "../../core/builds.ts"
 import { crowded, FEW_LEFT, markOf, servesAndRests } from "../../core/crowded.ts"
 import { Findings } from "../../core/findings.ts"
 import { Operation, PAGE, READ } from "../../core/mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"
 import { type Program, SIZE, System, turn } from "./system.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const [BASE, TWIN] = [2 * PAGE, 9 * PAGE]
 const fresh = { copy: BASE, twin: TWIN, capacity: PAGE }
 /** Of the disk. A program maps so many at once. */
@@ -43,7 +40,7 @@ const calls: Readonly<Record<string, { readonly before?: Call; readonly call: Ca
 }
 
 for (const [name, { before, call }] of Object.entries(calls)) {
-  inRust(`more programs than free pages get theirs from the disk by ${name}`, async () => {
+  test(`more programs than free pages get theirs from the disk by ${name}`, async () => {
     const f = new Findings()
     const all = crowded(f, PROGRAMS * TOGETHER, FEW_LEFT)
     const { h, near } = all.cold

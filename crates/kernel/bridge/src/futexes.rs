@@ -1,9 +1,10 @@
 //! `memory.atomic.wait32`, `wait64` and `notify` of a program with threads. A prepared program calls these instead of the
 //! instructions, because a signal handler may have to run while it waits, and because a Worker may have other programs to run.
 use crate::program::{Span, take_long};
-use crate::turns::{Call, Done, caller, elsewhere, finish, returns_quietly, taken, turns};
-use crate::waits::{Handled, Tried, Tries, deadline};
-use crate::{host, once_free, or_negative};
+use crate::turns::{Call, Done, caller, finish, returns_quietly, taken, turns};
+use crate::waits::{Handled, Tries, deadline};
+use crate::{host, once_free};
+use abi::Failure;
 use abi::layout::{Errno, WaitResult};
 
 mod kernel {
@@ -23,17 +24,6 @@ mod kernel {
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
     safe fn mapping_futex(caller: u32, part: u32, offset: u32, bytes: u32) -> u64;
-}
-/// The imports as they were. Each has the name of the export that stands in for it.
-mod slow {
-    // SAFETY: the program was made for these types. The host looks at every address.
-    #[link(wasm_import_module = "slow")]
-    unsafe extern "C" {
-        #[link_name = "runtime_proc.__waffle_wait32"]
-        pub safe fn wait32(address: u32, expected: u32, timeout: i64, offset: u32) -> i32;
-        #[link_name = "runtime_proc.__waffle_wait64"]
-        pub safe fn wait64(address: u32, expected: u64, timeout: i64, offset: u32) -> i32;
-    }
 }
 
 #[unsafe(export_name = "runtime_proc.__waffle_wait32")]
@@ -73,7 +63,7 @@ impl Width {
         }
     }
 }
-/// The answer for which a prepared program traps, as the instruction would have done.
+/// The answer for which a prepared program traps, as the instruction would have done. It has no other way to say that it can't wait.
 const TRAP: i32 = -1;
 
 /// Not inlined, because two exports have it.
@@ -83,13 +73,8 @@ fn wait(width: Width, address: u32, expected: u64, timeout: i64, offset: u32) ->
     let Some((at, span)) = place(width, address, offset) else {
         return finish(width.call(), 0, TRAP);
     };
-    match wait_while(width, at, span, expected, timeout) {
-        Some(result) => finish(width.call(), 0, result),
-        None => elsewhere(width.call(), 0, 0, || match width {
-            Width::Word => slow::wait32(address, expected as u32, timeout, offset),
-            Width::Long => slow::wait64(address, expected, timeout, offset),
-        }),
-    }
+    let result = wait_while(width, at, span, expected, timeout);
+    finish(width.call(), 0, result.unwrap_or(TRAP))
 }
 /// Nothing for a place where the instruction would trap.
 #[inline(always)]
@@ -101,22 +86,26 @@ fn place(width: Width, address: u32, offset: u32) -> Option<(u32, Span)> {
 
 /// Waits until another thread wakes `at`, or answers at once when the program expects something else there.
 #[inline(always)]
-fn wait_while(width: Width, at: u32, span: Span, expected: u64, timeout: i64) -> Option<i32> {
+fn wait_while(
+    width: Width,
+    at: u32,
+    span: Span,
+    expected: u64,
+    timeout: i64,
+) -> Result<i32, Failure> {
     let mut tries = Tries::new(Handled::Ends).until(end_of(timeout));
     loop {
         // Only a private word can reject a wait without registering.
         // No resident memory also means there are no mapped words.
-        let private = match once_free(|| kernel::mapping_find(caller(), at, width.bytes()))? {
+        let private = match once_free(|| kernel::mapping_find(caller(), at, width.bytes())) {
             Ok(id) => id == 0,
             // Otherwise enter_wait rechecks the mapping and Torn under the lock.
             Err(error) => error.is(Errno::ENOTSUP),
         };
         if private && width.load(span) != expected {
-            return Some(WaitResult::Changed as i32);
+            return Ok(WaitResult::Changed as i32);
         }
-        let Ok(part) = once_free(|| kernel::enter_wait(caller(), at))? else {
-            return Some(TRAP);
-        };
+        let part = once_free(|| kernel::enter_wait(caller(), at))?;
         // Whoever changed the word before registration may have found
         // nobody to wake. Only this load can decide whether to sleep.
         let actual = if part == 0 {
@@ -129,7 +118,7 @@ fn wait_while(width: Width, at: u32, span: Span, expected: u64, timeout: i64) ->
         }
         let result = sleep(&mut tries)?;
         if result != WaitResult::Changed as i32 {
-            return Some(result);
+            return Ok(result);
         }
     }
 }
@@ -144,23 +133,22 @@ fn end_of(timeout: i64) -> f64 {
     deadline(host::now() + time, time)
 }
 #[inline(always)]
-fn sleep(tries: &mut Tries) -> Option<i32> {
-    loop {
-        match tries.after(kernel::waited(caller(), tries.how())) {
-            Tried::Done(result) => return Some(result as i32),
-            Tried::Again => {}
-            // A handler ends the wait as another thread would.
-            Tried::Failed(_) => {
-                leave()?;
-                return Some(WaitResult::Woken as i32);
-            }
-            Tried::NotHere => return None,
+fn sleep(tries: &mut Tries) -> Result<i32, Failure> {
+    let ended = loop {
+        if let Some(ended) = tries.ended_by(kernel::waited(caller(), tries.how())) {
+            break ended;
         }
+    };
+    if let Ok(result) = ended {
+        return Ok(result as i32);
     }
+    // A handler ends the wait as another thread would.
+    leave()?;
+    Ok(WaitResult::Woken as i32)
 }
 #[inline(always)]
-fn leave() -> Option<i32> {
-    once_free(|| kernel::leave_wait(caller())).map(or_negative)
+fn leave() -> Result<i32, Failure> {
+    once_free(|| kernel::leave_wait(caller())).map(|left| left as i32)
 }
 
 /// `memory.atomic.notify`. For the program it is an instruction and no call, so no handler runs here. It answers how many it has
@@ -172,5 +160,5 @@ pub extern "C" fn wake(address: u32, count: u32, offset: u32) -> Done {
     };
     let woken = once_free(|| kernel::wake_at(caller(), at, count));
     taken(Call::Wake);
-    returns_quietly(woken.map_or(0, or_negative))
+    returns_quietly(woken.map_or(0, |woken| woken as i32))
 }

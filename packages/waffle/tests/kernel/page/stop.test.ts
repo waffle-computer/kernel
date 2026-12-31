@@ -11,7 +11,7 @@ import type { PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { ActsAs } from "../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Errno, ROOT_INO } from "../../../kernel/tables/files.ts"
-import { HOME, DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { HOME } from "../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { flushedReader } from "../../store/disk/reopens.ts"
@@ -70,7 +70,7 @@ async function openSystem() {
   const { memory } = tables
   const file = new MemoryFile()
   const { make } = diskSide(memory, at)
-  const disk = openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, make)
+  const disk = openVolume(memory, at, file, undefined, undefined, make)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   const { page, files, beside } = pageOn(tables, at)
   const system = await systemWith(page, files)
@@ -78,12 +78,10 @@ async function openSystem() {
 }
 type Opened = Awaited<ReturnType<typeof openSystem>>
 function unlink(files: PageFiles, path: string): number {
-  const { inRust } = files
-  if (inRust) return inRust.sure(inRust.unlink(path, { acts: ActsAs.Itself }))
-  files.actFor(0, 0)
-  return files.unlink(ROOT_INO, path)
+  const inRust = files.inRust!
+  return inRust.sure(inRust.unlink(path, { acts: ActsAs.Itself }))
 }
-/** With the lock uncontended Rust finishes freeing the file in unlink. The TypeScript page defers the remaining steps. */
+/** While nobody else wants the lock, the call that deletes a file frees all of it. */
 function removeLarge({ files, beside }: Opened): () => void {
   const { w, at } = files
   const large = beside.root.look("/large")
@@ -97,9 +95,8 @@ function removeLarge({ files, beside }: Opened): () => void {
   }
   expect(Math.abs(unlink(files, "/large"))).toBe(0)
   expect(beside.root.stat("/large", false)).toBe(-Errno.NOENT)
-  expect(w[Head.DYING] !== 0).toBe(!files.inRust)
-  if (files.inRust) expect(w[mode]).toBe(0)
-  else expect(w[Head.DYING]).toBe(row)
+  expect(w[Head.DYING]).toBe(0)
+  expect(w[mode]).toBe(0)
   return checkFreed
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
@@ -219,7 +216,7 @@ test.each([
     // Only deferred cleanup or a later program change can dirty the tables again.
     opened.checkFreed()
     const changed = !isSaved && errno === 0
-    expect(isDirty(files.w)).toBe(!files.inRust || changed)
+    expect(isDirty(files.w)).toBe(changed)
   },
 )
 test("a large file that was just deleted is freed before the last save, not after it", async () => {
@@ -293,7 +290,7 @@ test(
     const at = kernelLayout()
     const tables = memoryFor(at)
     const { make } = diskSide(tables.memory, at)
-    openVolume(tables.memory, at, DISK_OWNER + 1, new MemoryFile(), undefined, undefined, make)
+    openVolume(tables.memory, at, new MemoryFile(), undefined, undefined, make)
     const { page, files } = pageOn(tables, at)
     const asked = Promise.withResolvers<void>()
     const freed = Promise.withResolvers<void>()
@@ -350,7 +347,7 @@ test(
       stopStuck(true, () => {}),
       // No Worker may change anything by then.
       stopStuck(false, (files) => {
-        const places = files.inRust ? files.inRust.placesOf(files) : files
+        const places = files.inRust!.placesOf(files)
         expect(places.makeDirs("/late")).toBe(0)
       }),
     ])

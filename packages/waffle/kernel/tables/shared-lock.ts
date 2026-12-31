@@ -299,9 +299,6 @@ export class SharedLock {
   private wakeOne(): void {
     Atomics.notify(this.words, Head.LOCK, 1)
   }
-  wakeAll(): void {
-    Atomics.notify(this.words, Head.LOCK)
-  }
 
   /** Worker `number` may change nothing from now on. Say so while holding the lock. */
   retire(number: number): void {
@@ -310,13 +307,5 @@ export class SharedLock {
       this.onMisused(`${this.owner} tells ${number} to stop, and ${this.holder} has the lock`)
     Atomics.or(this.words, Head.RETIRED + number, IS_RETIRED)
     if (isChecked) this.words[Head.STOP_AT] = clock()
-  }
-  /** Worker `number` is proven stopped, and its number can be used again. Only who has the lock says so. */
-  admit(number: number): void {
-    // It is read and then written, so of two at once one would lose a turn.
-    if (isChecked && !this.held())
-      this.onMisused(`${this.owner} lets ${number} begin again, and ${this.holder} has the lock`)
-    const at = Head.RETIRED + number
-    Atomics.store(this.words, at, (Atomics.load(this.words, at) | IS_RETIRED) + 1)
   }
 }

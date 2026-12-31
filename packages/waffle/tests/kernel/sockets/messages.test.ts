@@ -12,7 +12,6 @@ import { LockTaken, unlessTaken } from "../../../kernel/tables/lock.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
-import { isInRust } from "../core/files.ts"
 import { unix } from "../core/socket-steps.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import type { Someone } from "../page/beside.ts"
@@ -21,8 +20,6 @@ import { chooseForFile } from "../scene.ts"
 import { Client, newPage } from "./clients.ts"
 
 await chooseForFile(afterAll)
-
-const testInRust = test.skipIf(!isInRust())
 
 const at = kernelLayout({ pages: 64 })
 const NAME = unix("\0service")
@@ -155,7 +152,7 @@ const plain = (bytes: Uint8Array<ArrayBuffer>): Message => ({
 
 // Bytes alone
 
-testInRust("bytes come as far as there is room for them, and then the end", () => {
+test("bytes come as far as there is room for them, and then the end", () => {
   const meeting = new Meeting()
   const { fd, line, messages } = meeting
   expect(messages.receive(fd, ROOM, 1)).toBe(-Errno.AGAIN)
@@ -165,7 +162,7 @@ testInRust("bytes come as far as there is room for them, and then the end", () =
   expect(line.finish()).toBe(0)
   expect(meeting.received()).toEqual(plain(new Uint8Array(0)))
 })
-testInRust("all that a connection holds comes at once, and no more than was asked for", () => {
+test("all that a connection holds comes at once, and no more than was asked for", () => {
   const meeting = new Meeting()
   const all = patterned(ROOM)
   expect(meeting.line.write(all)).toBe(ROOM)
@@ -175,7 +172,7 @@ testInRust("all that a connection holds comes at once, and no more than was aske
   expect(meeting.received(most).bytes).toEqual(all.slice(0, most))
   expect(meeting.received().bytes).toEqual(all.slice(most))
 })
-testInRust("an error behind the bytes is there for the next call", () => {
+test("an error behind the bytes is there for the next call", () => {
   const meeting = new Meeting()
   const { fd, line, messages } = meeting
   // The first step is full, so the call makes another one, which finds only the error.
@@ -187,7 +184,7 @@ testInRust("an error behind the bytes is there for the next call", () => {
   expect(messages.receive(fd, ROOM, 0)).toBe(-NetErrno.CONNRESET)
   expect(meeting.received()).toEqual(plain(new Uint8Array(0)))
 })
-testInRust("what has come counts when somebody else has the lock at the next step", () => {
+test("what has come counts when somebody else has the lock at the next step", () => {
   const meeting = new Meeting()
   const all = patterned(ROOM)
   expect(meeting.line.write(all)).toBe(ROOM)
@@ -206,7 +203,7 @@ testInRust("what has come counts when somebody else has the lock at the next ste
   expect(bytes).toEqual(all.slice(0, BYTES_AT_ONCE))
   expect(meeting.received().bytes).toEqual(all.slice(BYTES_AT_ONCE))
 })
-testInRust("nothing is taken when somebody else has the lock at the first step", () => {
+test("nothing is taken when somebody else has the lock at the first step", () => {
   const meeting = new Meeting()
   const [from] = meeting.pipeOfProgram()
   expect(meeting.say(byte(1), [from])).toBe(1)
@@ -217,14 +214,14 @@ testInRust("nothing is taken when somebody else has the lock at the first step",
   const { bytes, files } = meeting.received(ROOM, 1)
   expect([bytes, files.length]).toEqual([byte(1), 1])
 })
-testInRust("a receive of no bytes is refused, because it would look like the end", () => {
+test("a receive of no bytes is refused, because it would look like the end", () => {
   const meeting = new Meeting()
   const [from] = meeting.pipeOfProgram()
   expect(meeting.say(byte(1), [from])).toBe(1)
   expect(meeting.messages.receive(meeting.fd, 0, 1)).toBe(-Errno.INVAL)
   expect(meeting.received(1, 1).files.length).toBe(1)
 })
-testInRust("a send says how much has found room, and a short one goes whole or waits", () => {
+test("a send says how much has found room, and a short one goes whole or waits", () => {
   const { fd, line, messages } = new Meeting()
   const long = patterned(BYTES_AT_ONCE)
   expect(messages.send(fd, patterned(ROOM), [])).toBe(BYTES_AT_ONCE)
@@ -235,7 +232,7 @@ testInRust("a send says how much has found room, and a short one goes whole or w
   expect(messages.send(fd, patterned(11), [])).toBe(WOULD_BLOCK)
   expect(messages.send(fd, long, [])).toBe(10)
 })
-testInRust("no bytes, or more files than any message has, are refused before anything goes", () => {
+test("no bytes, or more files than any message has, are refused before anything goes", () => {
   const { fd, line, messages } = new Meeting()
   expect(messages.send(fd, new Uint8Array(0), [fd])).toBe(-Errno.INVAL)
   const many = Array.from({ length: TOO_MANY }, () => fd)
@@ -245,7 +242,7 @@ testInRust("no bytes, or more files than any message has, are refused before any
 
 // Files. A pipe tells who still has its other end: whoever reads finds the end once nobody can write any more.
 
-testInRust("files of the page come in their order with the bytes, and outlive its own", () => {
+test("files of the page come in their order with the bytes, and outlive its own", () => {
   const meeting = new Meeting()
   const { fd, messages, program } = meeting
   const [first, second] = [meeting.pipe(), meeting.pipe()]
@@ -259,7 +256,7 @@ testInRust("files of the page come in their order with the bytes, and outlive it
   for (const file of files) expect(program.close(file)).toBe(0)
   expect([meeting.read(first[0]), meeting.read(second[0])]).toEqual([0, 0])
 })
-testInRust("the page's own descriptor stays open after a send", () => {
+test("the page's own descriptor stays open after a send", () => {
   const meeting = new Meeting()
   const { fd, messages, program } = meeting
   const [from, to] = meeting.pipe()
@@ -270,7 +267,7 @@ testInRust("the page's own descriptor stays open after a send", () => {
   meeting.close(to)
   expect(meeting.read(from)).toBe(0)
 })
-testInRust("files of a program come to the page message by message, also when it has ended", () => {
+test("files of a program come to the page message by message, also when it has ended", () => {
   const meeting = new Meeting()
   const [from, to] = meeting.pipeOfProgram()
   expect(meeting.program.writeTo(to, patterned(5))).toBe(5)
@@ -286,7 +283,7 @@ testInRust("files of a program come to the page message by message, also when it
   meeting.close(other.files[0]!)
   expect(meeting.read(one.files[0]!)).toBe(0)
 })
-testInRust("a file without a name comes with its contents", () => {
+test("a file without a name comes with its contents", () => {
   const meeting = new Meeting()
   const { core, program, slot } = meeting
   expect(program.write("/note", patterned(5))).toBe(5)
@@ -298,7 +295,7 @@ testInRust("a file without a name comes with its contents", () => {
   expect(core.read(slot, own!, contents, 0)).toBe(5)
   expect(contents.slice(0, 5)).toEqual(patterned(5))
 })
-testInRust("files that find no room are closed, and the page hears of it", () => {
+test("files that find no room are closed, and the page hears of it", () => {
   for (const room of [0, 1]) {
     const meeting = new Meeting()
     const pipes = [meeting.pipe(), meeting.pipe()]
@@ -315,20 +312,17 @@ testInRust("files that find no room are closed, and the page hears of it", () =>
     expect(left).toEqual([room === 0 ? 0 : WOULD_BLOCK, 0])
   }
 })
-testInRust(
-  "a receive ends behind the first message with files, and bytes before it come along",
-  () => {
-    const meeting = new Meeting()
-    const [from] = meeting.pipeOfProgram()
-    expect(meeting.say(byte(1), [])).toBe(1)
-    expect(meeting.say(byte(2), [from])).toBe(1)
-    expect(meeting.say(byte(3), [])).toBe(1)
-    const first = meeting.received(ROOM, 4)
-    expect([first.bytes, first.files.length]).toEqual([Uint8Array.of(1, 2), 1])
-    expect(meeting.received(ROOM, 4)).toEqual(plain(byte(3)))
-  },
-)
-testInRust("a short message with files comes whole, also across the edge of a step", () => {
+test("a receive ends behind the first message with files, and bytes before it come along", () => {
+  const meeting = new Meeting()
+  const [from] = meeting.pipeOfProgram()
+  expect(meeting.say(byte(1), [])).toBe(1)
+  expect(meeting.say(byte(2), [from])).toBe(1)
+  expect(meeting.say(byte(3), [])).toBe(1)
+  const first = meeting.received(ROOM, 4)
+  expect([first.bytes, first.files.length]).toEqual([Uint8Array.of(1, 2), 1])
+  expect(meeting.received(ROOM, 4)).toEqual(plain(byte(3)))
+})
+test("a short message with files comes whole, also across the edge of a step", () => {
   // The last one lies across the edge of the third step.
   for (const before of [8000, BYTES_AT_ONCE - 1, 2 * BYTES_AT_ONCE + 8000]) {
     const meeting = new Meeting()
@@ -347,7 +341,7 @@ testInRust("a short message with files comes whole, also across the edge of a st
     expect(meeting.received(ROOM, 4)).toEqual(plain(byte(1)))
   }
 })
-testInRust("files that come in a later step belong to the message, in their order", () => {
+test("files that come in a later step belong to the message, in their order", () => {
   const meeting = new Meeting()
   const [first, second] = [meeting.pipeOfProgram(), meeting.pipeOfProgram()]
   expect(meeting.line.write(patterned(BYTES_AT_ONCE))).toBe(BYTES_AT_ONCE)
@@ -359,7 +353,7 @@ testInRust("files that come in a later step belong to the message, in their orde
   expect([bytes.at(-1), files.length, isTruncated]).toEqual([9, 2, true])
   expect(files.map((file) => meeting.read(file))).toEqual([byte(1), byte(2)])
 })
-testInRust("of a message that no step can hold, the files come with the first part", () => {
+test("of a message that no step can hold, the files come with the first part", () => {
   const meeting = new Meeting()
   const [from] = meeting.pipeOfProgram()
   const all = patterned(1000 + LONG)
@@ -370,7 +364,7 @@ testInRust("of a message that no step can hold, the files come with the first pa
   const rest = meeting.received(ROOM, 1)
   expect(rest).toEqual(plain(all.slice(1000 + BYTES_AT_ONCE)))
 })
-testInRust("a receive that asks for less than the message still brings its files", () => {
+test("a receive that asks for less than the message still brings its files", () => {
   const meeting = new Meeting()
   const [from] = meeting.pipeOfProgram()
   expect(meeting.line.write(patterned(8000))).toBe(8000)
@@ -379,7 +373,7 @@ testInRust("a receive that asks for less than the message still brings its files
   expect([first.bytes.length, first.files.length]).toEqual([8500, 1])
   expect(meeting.received(ROOM, 1)).toEqual(plain(patterned(1000).slice(500)))
 })
-testInRust("a file without a name is gone at once when there is no room for it", () => {
+test("a file without a name is gone at once when there is no room for it", () => {
   const meeting = new Meeting()
   const { program } = meeting
   expect(program.write("/note", patterned(5))).toBe(5)
@@ -389,7 +383,7 @@ testInRust("a file without a name is gone at once when there is no room for it",
   expect(meeting.received(ROOM, 0)).toEqual({ bytes: byte(1), files: [], isTruncated: true })
   expect(meeting.isAnyDying).toBe(false)
 })
-testInRust("without memory for a copy nothing is lost, and no later call writes over it", () => {
+test("without memory for a copy nothing is lost, and no later call writes over it", () => {
   const meeting = new Meeting()
   const [from] = meeting.pipeOfProgram()
   expect(meeting.say(patterned(5), [from])).toBe(5)
@@ -403,7 +397,7 @@ testInRust("without memory for a copy nothing is lost, and no later call writes 
   expect(meeting.received()).toEqual(plain(byte(7)))
   expect(Array.from(bytes)).toEqual(Array.from(patterned(5)))
 })
-testInRust("the files of a long message come once, and all of its bytes come", () => {
+test("the files of a long message come once, and all of its bytes come", () => {
   const meeting = new Meeting()
   const [from] = meeting.pipeOfProgram()
   const all = patterned(LONG)
@@ -414,7 +408,7 @@ testInRust("the files of a long message come once, and all of its bytes come", (
   expect(Buffer.concat(parts.map(({ bytes }) => bytes)).equals(all)).toBe(true)
   expect(parts.map(({ files }) => files.length)).toEqual(parts.map((_, index) => (index ? 0 : 1)))
 })
-testInRust("without room nothing goes, and with a little the files go with the first bytes", () => {
+test("without room nothing goes, and with a little the files go with the first bytes", () => {
   const meeting = new Meeting()
   const { fd, line, messages } = meeting
   const [from, to] = meeting.pipe()
@@ -435,48 +429,45 @@ testInRust("without room nothing goes, and with a little the files go with the f
   expect(meeting.program.close(files[0]!)).toBe(0)
   expect(meeting.read(from)).toBe(0)
 })
-testInRust(
-  "a send that finds the lock taken behind its first part has sent that part, once",
-  () => {
-    const meeting = new Meeting()
-    const { core, fd, messages } = meeting
-    const [from, to] = meeting.pipe()
-    const [part, rest] = [5000, 1000]
-    const before = ROOM - part
-    const all = patterned(before + part + rest)
-    for (let sent = 0; sent < before;)
-      sent += messages.send(fd, all.subarray(sent, Math.min(before, sent + BYTES_AT_ONCE)), [])
+test("a send that finds the lock taken behind its first part has sent that part, once", () => {
+  const meeting = new Meeting()
+  const { core, fd, messages } = meeting
+  const [from, to] = meeting.pipe()
+  const [part, rest] = [5000, 1000]
+  const before = ROOM - part
+  const all = patterned(before + part + rest)
+  for (let sent = 0; sent < before;)
+    sent += messages.send(fd, all.subarray(sent, Math.min(before, sent + BYTES_AT_ONCE)), [])
 
-    const rust = core.needed
-    const { whole } = rust
-    const keeper = meeting.keeper()
-    const spy = spyOn(rust, "whole").mockImplementationOnce((work) => {
-      keeper.take()
-      return whole.call(rust, work) as ReturnType<typeof work>
-    })
-    meeting.leaveNote()
-    const first = unlessTaken(() => messages.send(fd, all.subarray(before), [to]))
-    expect(spy).toHaveBeenCalledTimes(1)
-    spy.mockRestore()
-    keeper.drop()
+  const rust = core.needed
+  const { whole } = rust
+  const keeper = meeting.keeper()
+  const spy = spyOn(rust, "whole").mockImplementationOnce((work) => {
+    keeper.take()
+    return whole.call(rust, work) as ReturnType<typeof work>
+  })
+  meeting.leaveNote()
+  const first = unlessTaken(() => messages.send(fd, all.subarray(before), [to]))
+  expect(spy).toHaveBeenCalledTimes(1)
+  spy.mockRestore()
+  keeper.drop()
 
-    const came: Message[] = [meeting.hear(BYTES_AT_ONCE, 4)]
-    // Whoever hears that the lock was taken makes the whole call again, as the connections of a page do.
-    const gone = first?.answer ?? 0
-    const files = gone === 0 ? [to] : []
-    expect(messages.send(fd, all.subarray(before + gone), files)).toBe(part + rest - gone)
-    meeting.close(to, fd)
-    do came.push(meeting.hear(BYTES_AT_ONCE, 4))
-    while (came.at(-1)!.bytes.length > 0)
-    expect(Buffer.concat(came.map(({ bytes }) => bytes)).equals(all)).toBe(true)
-    const received = came.flatMap((message) => message.files)
-    expect([gone, received.length]).toEqual([part, 1])
-    expect(meeting.read(from)).toBe(WOULD_BLOCK)
-    expect(meeting.program.close(received[0]!)).toBe(0)
-    expect(meeting.read(from)).toBe(0)
-  },
-)
-testInRust("with a descriptor that isn't open nothing goes, and the connection stays good", () => {
+  const came: Message[] = [meeting.hear(BYTES_AT_ONCE, 4)]
+  // Whoever hears that the lock was taken makes the whole call again, as the connections of a page do.
+  const gone = first?.answer ?? 0
+  const files = gone === 0 ? [to] : []
+  expect(messages.send(fd, all.subarray(before + gone), files)).toBe(part + rest - gone)
+  meeting.close(to, fd)
+  do came.push(meeting.hear(BYTES_AT_ONCE, 4))
+  while (came.at(-1)!.bytes.length > 0)
+  expect(Buffer.concat(came.map(({ bytes }) => bytes)).equals(all)).toBe(true)
+  const received = came.flatMap((message) => message.files)
+  expect([gone, received.length]).toEqual([part, 1])
+  expect(meeting.read(from)).toBe(WOULD_BLOCK)
+  expect(meeting.program.close(received[0]!)).toBe(0)
+  expect(meeting.read(from)).toBe(0)
+})
+test("with a descriptor that isn't open nothing goes, and the connection stays good", () => {
   const meeting = new Meeting()
   const { fd, line, messages } = meeting
   const [from, to] = meeting.pipe()
@@ -487,7 +478,7 @@ testInRust("with a descriptor that isn't open nothing goes, and the connection s
   expect(messages.send(fd, byte(2), [from])).toBe(1)
   expect(meeting.hear(1, 1).bytes).toEqual(byte(2))
 })
-testInRust("files that nobody has received are closed with either end", () => {
+test("files that nobody has received are closed with either end", () => {
   const meeting = new Meeting()
   const { fd, line, messages } = meeting
   const [from, to] = meeting.pipe()
@@ -504,7 +495,7 @@ testInRust("files that nobody has received are closed with either end", () => {
   next.close(next.fd)
   expect(next.program.readFrom(reads, new Uint8Array(1))).toBe(0)
 })
-testInRust("files for a program that has closed its end stay with the page alone", () => {
+test("files for a program that has closed its end stay with the page alone", () => {
   const meeting = new Meeting()
   const { fd, line, messages } = meeting
   const [from, to] = meeting.pipe()

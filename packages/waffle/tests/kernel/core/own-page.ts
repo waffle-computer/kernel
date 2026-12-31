@@ -3,10 +3,10 @@ import { RustCore } from "../../../kernel/core/core.ts"
 import { type Facts, factsAt } from "../../../kernel/core/facts-in-rust.ts"
 import { PAGE_ITSELF, PageCore } from "../../../kernel/core/page.ts"
 import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
-import type { PageOwner } from "../../../kernel/core/page-in-rust.ts"
+import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { ActsAs, PathHow } from "../../../kernel/core/shared-numbers.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { ROOT_INO, type Stat as StoreStat } from "../../../kernel/tables/files.ts"
@@ -17,7 +17,7 @@ const fail = (error: unknown): never => {
 }
 
 export class OwnPage {
-  readonly kernel: PageOwner
+  readonly kernel: WorkerInRust
   readonly files: PageFiles
   readonly core: PageCore
   readonly rust: PageFilesInRust
@@ -35,7 +35,7 @@ export class OwnPage {
     if (!(core instanceof RustCore)) throw new Error("the test page needs the Rust core")
     this.core = new PageCore(kernel, core.modules, fail, () => core)
     this.rust = new PageFilesInRust(this.core)
-    this.files = pageFiles(kernel.memory, world.at, lastCalls, this.rust)
+    this.files = new PageFiles(this.rust, lastCalls)
   }
   /** All that is known of a file, also when its contents changed last. `FilesInRust.stat` leaves that out. */
   factsOf(path: string): StoreStat {

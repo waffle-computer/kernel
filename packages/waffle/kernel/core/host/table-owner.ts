@@ -19,7 +19,7 @@ export class TableOwner extends Tables {
   parkedAt = 0
   /** A process of this Worker may go on. */
   onWake: ((slot: number) => void) | undefined
-  /** The core in Rust: it makes these changes, or answers `undefined` when TypeScript has to. The page has it only from call to call. */
+  /** Makes the changes. The page has it only from call to call, and none while it has the lock itself. */
   get core(): HostCalls | undefined {
     return this.ownCore ?? this.pageCore?.ready
   }
@@ -36,10 +36,6 @@ export class TableOwner extends Tables {
         afterDrop?(): void
       }
     | undefined
-  /** Whether Rust makes changes here too. It takes a signal that waits for a thread for one that another thread has sent. */
-  protected get isBesideRust(): boolean {
-    return (this.ownCore ?? this.pageCore) !== undefined
-  }
 
   constructor(
     memory: SharedArrayBuffer,
@@ -113,7 +109,7 @@ export class TableOwner extends Tables {
     return this.ownCore ?? this.pageCore?.forNotes
   }
 
-  /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. Rust makes it, if it can. */
+  /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. */
   whenFree<T>(change: UnderLock<T>): Promise<T>
   whenFree<T>(
     change: UnderLock<T>,
@@ -150,8 +146,7 @@ export class TableOwner extends Tables {
   }
 
   condemn(worker: number): void {
-    if (!this.recoveryCore().condemn(worker))
-      throw new KernelError(Errno.IO, "cannot stop a Worker")
+    this.recoveryCore().condemn(worker)
   }
 
   /** Once death is certain, the old lock must be taken over before anyone waits for it. */
@@ -179,36 +174,15 @@ export class TableOwner extends Tables {
   }
 
   async revive(worker: number, isPointless?: () => boolean): Promise<void> {
-    await this.whenFree(
-      () => {
-        if (!this.recoveryCore().revive(worker))
-          throw new KernelError(Errno.IO, "cannot reuse a Worker number")
-      },
-      Infinity,
-      isPointless,
-    )
+    await this.whenFree(() => this.recoveryCore().revive(worker), Infinity, isPointless)
   }
 
   /** The disk Worker has provably stopped. What it was bringing or taking away is nobody's, or is all there. */
   async loseDisk(isPointless?: () => boolean): Promise<void> {
-    await this.whenFree(
-      () => {
-        if (!this.recoveryCore().loseDisk())
-          throw new KernelError(Errno.IO, "cannot give up the disk Worker's work")
-      },
-      Infinity,
-      isPointless,
-    )
+    await this.whenFree(() => this.recoveryCore().loseDisk(), Infinity, isPointless)
   }
 
   async endDiskWaits(isPointless?: () => boolean): Promise<void> {
-    await this.whenFree(
-      () => {
-        if (!this.recoveryCore().endDiskWaits())
-          throw new KernelError(Errno.IO, "cannot wake disk waiters")
-      },
-      Infinity,
-      isPointless,
-    )
+    await this.whenFree(() => this.recoveryCore().endDiskWaits(), Infinity, isPointless)
   }
 }

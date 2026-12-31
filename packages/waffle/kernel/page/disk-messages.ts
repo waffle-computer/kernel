@@ -20,8 +20,7 @@ interface Setup {
   /** All files in memory may have so many pages together, in the cache and with this Worker. */
   readonly memoryPages: number
   readonly bell?: BellOf | undefined
-  /** The core in Rust, where the page has it. */
-  readonly core?: CoreModules | undefined
+  readonly core: CoreModules
 }
 /** The first disk Worker may link the core while the programs download. It has no volume or permission to write yet. */
 export interface PrepareDisk extends Pick<Setup, "at" | "bell"> {

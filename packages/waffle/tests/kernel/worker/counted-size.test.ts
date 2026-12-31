@@ -7,7 +7,7 @@ import { EFAULT } from "../../../kernel/abi/wire.ts"
 import { sh } from "./driver.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { testInRust, testReleased } from "../program-tests.ts"
+import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
 import { build, call, constant, DROP, global, type Shape } from "./module.ts"
 
@@ -127,7 +127,7 @@ async function boot(shapes: Readonly<Record<string, Shape>>, own = SEVEN) {
 }
 
 // Only that core hands memories on.
-testInRust("a program in the memory of a larger one ends where it says", async () => {
+testReleased("a program in the memory of a larger one ends where it says", async () => {
   const host = await boot({ large: LARGE, asks: asks() }, 0)
   await sh(host, "/work/large")
   const { passedOn } = host.slots.counts
@@ -141,7 +141,7 @@ const NEXT: Readonly<Record<string, readonly [string, number]>> = {
   "its process goes on as another one": ["/work/becomes", 1],
 }
 for (const [when, [script, handedOn]] of Object.entries(NEXT))
-  testInRust(`what a program wrote behind its end is gone when ${when}`, async () => {
+  testReleased(`what a program wrote behind its end is gone when ${when}`, async () => {
     const host = await boot({ large: LARGE, stray: STRAY, becomes: BECOMES, asks: asks() }, 0)
     await sh(host, "/work/large")
     const { passedOn } = host.slots.counts

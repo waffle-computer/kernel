@@ -4,16 +4,13 @@ import { VfsReadRectsClient } from "../../../../../index.ts"
 import type { ReadRectsRequest } from "../../../../../kernel/page/types/files.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { Access } from "../../../../../kernel/tables/layout.ts"
-import { Core } from "../../../core/builds.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { failureOf } from "../catalog/world.ts"
 import { type Made, makeRuntime } from "../fake-worker.ts"
 import { image, pattern, wanted } from "../pixels/files.ts"
 import { packed } from "./packed.ts"
 
-const core = await chooseForFile(afterAll)
-/** Only the core in Rust can look at one place of a file for the page. */
-const testInRust = test.skipIf(core === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 
 const made: Made[] = []
 afterEach(async () => {
@@ -55,21 +52,18 @@ test("a runtime has the four calls as its own, and closing needs no open file", 
   const { closeReadFileHandle } = filesystem
   await closeReadFileHandle(1)
 })
-testInRust(
-  "the page and a port read the same rows, with repeated, empty and no damage",
-  async () => {
-    const { handle, ways } = await reading()
-    const rects = image.rects.concat([
-      { x: 3, y: 3, width: 0, height: 0 },
-      { x: 0, y: 1, width: 2, height: 1 },
-      { x: 1, y: 0, width: 1, height: 1 },
-    ])
-    await expectFrom(ways, { ...image, handle }, wanted)
-    await expectFrom(ways, { ...image, handle, rects }, packed(pattern(), { ...image, rects }))
-    await expectFrom(ways, { ...image, handle, rects: [] }, new Uint8Array(0))
-  },
-)
-testInRust("cells of any size, and rows and cells that cross the blocks of the file", async () => {
+test("the page and a port read the same rows, with repeated, empty and no damage", async () => {
+  const { handle, ways } = await reading()
+  const rects = image.rects.concat([
+    { x: 3, y: 3, width: 0, height: 0 },
+    { x: 0, y: 1, width: 2, height: 1 },
+    { x: 1, y: 0, width: 1, height: 1 },
+  ])
+  await expectFrom(ways, { ...image, handle }, wanted)
+  await expectFrom(ways, { ...image, handle, rects }, packed(pattern(), { ...image, rects }))
+  await expectFrom(ways, { ...image, handle, rects: [] }, new Uint8Array(0))
+})
+test("cells of any size, and rows and cells that cross the blocks of the file", async () => {
   const bytes = Uint8Array.from({ length: 3 * BLOCK_BYTES }, (_, at) => (at * 31 + (at >> 8)) & 255)
   const { handle, ways } = await reading(bytes)
   for (const bytesPerPixel of [1, 2, 3, 4, 8]) {
@@ -91,7 +85,7 @@ testInRust("cells of any size, and rows and cells that cross the blocks of the f
     await expectFrom(ways, { ...whole, handle }, packed(bytes, whole))
   }
 })
-testInRust("a wrong image is EINVAL and an unknown number EBADF, on both ways", async () => {
+test("a wrong image is EINVAL and an unknown number EBADF, on both ways", async () => {
   const { handle, ways } = await reading()
   const rect = { x: 0, y: 0, width: 1, height: 1 }
   const wrong = [
@@ -114,60 +108,51 @@ testInRust("a wrong image is EINVAL and an unknown number EBADF, on both ways", 
     expect(await read({ ...image, handle })).toEqual(wanted)
   }
 })
-testInRust("only a file that is there and can be read opens", async () => {
+test("only a file that is there and can be read opens", async () => {
   const { filesystem } = start().runtime
   const missing = await failureOf(filesystem.openReadFileHandle("/tmp/none"))
   expect(missing).toMatchObject({ errno: Errno.ENOENT })
   const directory = await failureOf(filesystem.openReadFileHandle("/tmp"))
   expect(directory).toMatchObject({ errno: Errno.EISDIR })
 })
-testInRust(
-  "an open finds what the page has just written, also when nobody waited for that",
-  async () => {
-    const { filesystem } = start().runtime
-    const writing = filesystem.writeFile(PATH, pattern())
-    const handle = await filesystem.openReadFileHandle(PATH)
-    expect(new Uint8Array(await filesystem.readRects({ ...image, handle }))).toEqual(wanted)
-    await writing
-  },
-)
-testInRust(
-  "the file stays the same one when its name moves, goes away and comes back",
-  async () => {
-    const { filesystem, handle, ways } = await reading()
-    await filesystem.move(PATH, "/tmp/other")
-    await filesystem.writeFile(PATH, pattern().fill(1))
-    await expectFrom(ways, { ...image, handle }, wanted)
-    await filesystem.remove("/tmp/other")
-    await expectFrom(ways, { ...image, handle }, wanted)
-  },
-)
-testInRust(
-  "a program sees no change of its position, and the page sees what it writes",
-  async () => {
-    const { beside, handle, ways } = await reading()
-    const { system } = beside
-    const fd = system.open(PATH, { access: Access.Read | Access.Write })
-    const two = new Uint8Array(2)
-    for (const at of [0, 2]) {
-      expect(system.readFrom(fd, two)).toBe(2)
-      expect(two).toEqual(pattern().slice(at, at + 2))
-      await expectFrom(ways, { ...image, handle }, wanted)
-    }
-    // Bytes 4 and 5 are the program's next ones, and the last pixel of the first row that is wanted here is 5 and 6.
-    expect(system.writeTo(fd, Uint8Array.of(99, 98))).toBe(2)
-    const changed = pattern()
-    changed.set([99, 98], 4)
-    await expectFrom(ways, { ...image, handle }, packed(changed, image))
+test("an open finds what the page has just written, also when nobody waited for that", async () => {
+  const { filesystem } = start().runtime
+  const writing = filesystem.writeFile(PATH, pattern())
+  const handle = await filesystem.openReadFileHandle(PATH)
+  expect(new Uint8Array(await filesystem.readRects({ ...image, handle }))).toEqual(wanted)
+  await writing
+})
+test("the file stays the same one when its name moves, goes away and comes back", async () => {
+  const { filesystem, handle, ways } = await reading()
+  await filesystem.move(PATH, "/tmp/other")
+  await filesystem.writeFile(PATH, pattern().fill(1))
+  await expectFrom(ways, { ...image, handle }, wanted)
+  await filesystem.remove("/tmp/other")
+  await expectFrom(ways, { ...image, handle }, wanted)
+})
+test("a program sees no change of its position, and the page sees what it writes", async () => {
+  const { beside, handle, ways } = await reading()
+  const { system } = beside
+  const fd = system.open(PATH, { access: Access.Read | Access.Write })
+  const two = new Uint8Array(2)
+  for (const at of [0, 2]) {
     expect(system.readFrom(fd, two)).toBe(2)
-    expect(two).toEqual(pattern().slice(6, 8))
-    // The program ends its use, and the page's file stays open.
-    expect(system.close(fd)).toBe(0)
-    expect(system.unlink(PATH)).toBe(0)
-    await expectFrom(ways, { ...image, handle }, packed(changed, image))
-  },
-)
-testInRust("a file that became too short is EINVAL until it is long enough again", async () => {
+    expect(two).toEqual(pattern().slice(at, at + 2))
+    await expectFrom(ways, { ...image, handle }, wanted)
+  }
+  // Bytes 4 and 5 are the program's next ones, and the last pixel of the first row that is wanted here is 5 and 6.
+  expect(system.writeTo(fd, Uint8Array.of(99, 98))).toBe(2)
+  const changed = pattern()
+  changed.set([99, 98], 4)
+  await expectFrom(ways, { ...image, handle }, packed(changed, image))
+  expect(system.readFrom(fd, two)).toBe(2)
+  expect(two).toEqual(pattern().slice(6, 8))
+  // The program ends its use, and the page's file stays open.
+  expect(system.close(fd)).toBe(0)
+  expect(system.unlink(PATH)).toBe(0)
+  await expectFrom(ways, { ...image, handle }, packed(changed, image))
+})
+test("a file that became too short is EINVAL until it is long enough again", async () => {
   const { beside, handle, ways } = await reading()
   const { system } = beside
   const fd = system.open(PATH, { access: Access.Read | Access.Write })
@@ -181,21 +166,18 @@ testInRust("a file that became too short is EINVAL until it is long enough again
   await expectFrom(ways, { ...image, handle }, packed(last, image))
   expect(system.close(fd)).toBe(0)
 })
-testInRust(
-  "a closed number is gone for both ways, and a closed port leaves the number open",
-  async () => {
-    const { filesystem, handle, client, ways } = await reading()
-    await filesystem.closeReadFileHandle(handle)
-    await filesystem.closeReadFileHandle(handle)
-    for (const read of ways)
-      expect(await failureOf(read({ ...image, handle }))).toMatchObject({ errno: Errno.EBADF })
-    const next = await filesystem.openReadFileHandle(PATH)
-    expect(next).toBeGreaterThan(handle)
-    client.close()
-    expect(new Uint8Array(await filesystem.readRects({ ...image, handle: next }))).toEqual(wanted)
-  },
-)
-testInRust("the end of the runtime takes open files and ports with it", async () => {
+test("a closed number is gone for both ways, and a closed port leaves the number open", async () => {
+  const { filesystem, handle, client, ways } = await reading()
+  await filesystem.closeReadFileHandle(handle)
+  await filesystem.closeReadFileHandle(handle)
+  for (const read of ways)
+    expect(await failureOf(read({ ...image, handle }))).toMatchObject({ errno: Errno.EBADF })
+  const next = await filesystem.openReadFileHandle(PATH)
+  expect(next).toBeGreaterThan(handle)
+  client.close()
+  expect(new Uint8Array(await filesystem.readRects({ ...image, handle: next }))).toEqual(wanted)
+})
+test("the end of the runtime takes open files and ports with it", async () => {
   const { runtime, filesystem, handle, client } = await reading()
   await runtime.dispose()
   const late = await failureOf(client.readRects({ ...image, handle }))

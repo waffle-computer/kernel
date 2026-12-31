@@ -5,7 +5,8 @@ import {
   type WorkerBuffers,
 } from "../../../../kernel/shared-memory/delivery/worker.ts"
 import { mappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
-import { type CoreModules, Kernel, wordsOf } from "../../core.ts"
+import { type CoreModules, wordsOf } from "../../core.ts"
+import { TableOwner } from "../../../../kernel/core/host/table-owner.ts"
 import { type KernelLayout } from "../../../../kernel/tables/memory.ts"
 import { CheckedCore } from "../../core/checked.ts"
 
@@ -23,7 +24,7 @@ let local: WorkerBuffers
 let letGo: () => void
 
 async function start({ modules, at, owner, part }: Start): Promise<void> {
-  const core = new CheckedCore(modules, new Kernel(wordsOf(modules), at, owner))
+  const core = new CheckedCore(modules, new TableOwner(wordsOf(modules), at, owner))
   local = workerBuffers(core)
   const errno = await local.request(part)
   if (errno) throw new Error(`no buffer (${errno})`)

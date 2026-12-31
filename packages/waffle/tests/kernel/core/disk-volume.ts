@@ -7,7 +7,6 @@ import { openVolume } from "../../../store/disk/volume.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { DIRECT_PAGES, Head, InodeField, PAGE_WORDS } from "../../../kernel/tables/store.ts"
-import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { StillWaits } from "../still-waits.ts"
@@ -84,22 +83,13 @@ export class Volume {
     const made: { disk: SharedDisk; core: Interrupted }[] = []
     const open = (memory: SharedArrayBuffer, at: KernelLayout): void => {
       let core: Interrupted | undefined
-      const { kernel, side } = diskWorker(memory, at, (owner) => {
+      const { side } = diskWorker(memory, at, (owner) => {
         core = new Interrupted(diskCore(owner, () => this.onStep?.()))
         return core
       })
       if (!core) throw new Error("the interrupted volume needs a Rust disk")
-      const disk = openVolume(
-        memory,
-        at,
-        DISK_OWNER + 1,
-        this.file,
-        MEMORY_PAGES,
-        undefined,
-        side.make,
-      )
+      const disk = openVolume(memory, at, this.file, MEMORY_PAGES, undefined, side.make)
       disk.onAnswered = side.answered
-      disk.lock.onDropped = kernel.mutex.onDropped
       made.push({ disk, core })
     }
     const world = worldOn(open, { pages, rows })

@@ -39,7 +39,6 @@ import { FIRST, SECOND } from "./memory-groups/workers.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
-if (core === Core.TYPESCRIPT) throw new Error("mapping turns require a Rust core")
 const code = await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
 
 function overlap(): void {

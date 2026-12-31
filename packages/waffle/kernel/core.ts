@@ -1,62 +1,27 @@
 /**
- * The only way to the kernel's core: the tables that all Workers share, the file store in them, and the calls that work on
- * both under one lock. All other code imports it from here and never past this file.
+ * The only way to the kernel's core: the calls that work under one lock on the tables that all Workers share and on the file store
+ * in them. All other code imports it from here and never past this file.
  */
-export { movesAtPlace } from "./core-ts/combined/at-place.ts"
-export { CombinedCalls, type FileCalls } from "./core-ts/combined/calls.ts"
-export { fiveCalls } from "./core-ts/combined/core/five.ts"
-export { Files } from "./core-ts/combined/files.ts"
-export { readAlarm, setAlarm } from "./core-ts/combined/kernel/alarms.ts"
-export { appCount, endApp, hasBegun, startLocked } from "./core-ts/combined/kernel/apps.ts"
 export { BrokenTable, unlessTold } from "./core/broken-tables.ts"
-export { type FileType as KernelFileType, Kernel } from "./core-ts/combined/kernel/kernel.ts"
-export { newMemory } from "./core-ts/combined/kernel/memory.ts"
-export {
-  chmodOpen,
-  fchdir,
-  pendingSignals,
-  renumber,
-  setPathTimes,
-  truncatePath,
-} from "./core-ts/combined/more-calls.ts"
-export { ProgramFiles } from "./core-ts/combined/program-files.ts"
-export { Changes } from "./core-ts/files/src/shared/changes.ts"
 export { SharedLock } from "./tables/shared-lock.ts"
-export { FROM_ELSEWHERE, type Outside } from "./core-ts/files/src/shared/lookup.ts"
-export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"
-export { NameCache } from "./core-ts/files/src/shared/names.ts"
-export { PageCache } from "./core-ts/files/src/shared/page-cache.ts"
-export { putInode } from "./core-ts/files/src/shared/records.ts"
-export { type PageLoader, SharedStore } from "./core-ts/files/src/shared/shared-store.ts"
-export type { DirSink } from "./core-ts/files/src/store.ts"
-export type { Around, Beside, CoreModules, Joined, RustCore } from "./core/core.ts"
-export { workerInRust, coreFrom, LaneCore } from "./core/core-from.ts"
+export { type Around, type Beside, type CoreModules, type Joined, RustCore } from "./core/core.ts"
+export { bindWorker } from "./core/host/bind.ts"
+export { LaneCore } from "./core/lane-core.ts"
 export type { DiskParts } from "./core/disk/disk.ts"
 export { formatFiles, putRoot, ROOT_MODE } from "./core/new-files.ts"
 export { type BytesOf, type CoreSource, wordsOf } from "./core/source.ts"
 export type { ProcessInRust } from "./core/process-in-rust.ts"
 export type { PageInRust } from "./core/page-in-rust.ts"
 export type { LaneCore as LanesInRust } from "./core/lane-core.ts"
-export type { FileFacts, FilesInRust } from "./core/files-in-rust.ts"
+export type { DirSink, FileFacts, FilesInRust } from "./core/files-in-rust.ts"
 export type { PageFilesInRust } from "./core/page-files-in-rust.ts"
 export type { Patient, Refused } from "./core/lists-in-rust.ts"
 export type { WatchesInRust } from "./core/watches-in-rust.ts"
-export type { EventsInRust } from "./core/events-in-rust.ts"
-export type { QuestionsInRust } from "./core/questions-in-rust.ts"
 export { ActsAs, Answer, PathHow } from "./core/shared-numbers.ts"
 export type { Facts as FileDetails } from "./core/facts-in-rust.ts"
 export { FactsText } from "./core/facts.ts"
 export type { AskedPath, Beside as SaidBeside } from "./core/page.ts"
-export { LONGEST_PATH } from "./core/area.ts"
 export { TIME_UNITS } from "./core/long-times.ts"
-export type { PipesInRust } from "./core/pipes-in-rust.ts"
 export type { PipePair } from "./core/host-calls.ts"
 export type { RangeRequest } from "./core/locks-in-rust.ts"
 export type { TerminalsInRust } from "./core/terminals-in-rust.ts"
-export { Proc } from "./core-ts/late/proc.ts"
-export { Volumes } from "./core-ts/late/volumes.ts"
-export type { Epolls } from "./core-ts/terminals/kernel/epoll.ts"
-export type { Sockets } from "./core-ts/terminals/kernel/sockets.ts"
-export type { Terminals } from "./core-ts/terminals/kernel/tty.ts"
-export type { FileWatches } from "./core-ts/terminals/kernel/watches.ts"
-export { watchPath } from "./core-ts/terminals/watch-calls.ts"

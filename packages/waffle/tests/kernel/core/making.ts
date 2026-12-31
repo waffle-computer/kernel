@@ -19,7 +19,8 @@ import { MemoryFile } from "../../store/memory-file.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { Device } from "../../../kernel/abi/file-calls.ts"
-import { HandleField, MAX_FILES, type PageLoader, type RustCore, SIZE_MOST } from "../core.ts"
+import type { PageLoader } from "../../../store/disk/disk-loads.ts"
+import { HandleField, MAX_FILES, type RustCore, SIZE_MOST } from "../core.ts"
 import {
   Head,
   InodeField,
@@ -79,7 +80,7 @@ function separately(world: World, orders: readonly Order[]): Made {
 const sourceOf = (first: number): Int32Array => new Int32Array(SOURCE_WORDS).fill(first)
 const KINDS = Object.entries(Making)
 const nameOf = (order: Order): string => KINDS.find(([, kind]) => kind === order.kind)![0]
-/** Orders made as one change by both cores also have a written digest of their table changes. */
+/** Orders made as one change also have a written digest of their table changes. */
 function isOneChange(order: Order): boolean {
   switch (order.kind) {
     case Making.DIRECTORY:
@@ -241,7 +242,6 @@ class Scene {
       words: orders.every(isOneChange) ? changes(before, live) : undefined,
       tree: comparableTree(orders, treeOf(world, old)),
     })
-    answers.compare(live, (other) => observe(other.make(world, orders)), before)
     const individual =
       orders.length > 1 ? { made: separately(world, orders), state: copyOf(live) } : undefined
     if (individual) restore(live, before)
@@ -417,10 +417,6 @@ function starts(durable: boolean, answers: OrderAnswers): void {
       tree: treeOf(world, old).filter(
         (line) => what === "the first start" || !/^\/dev\/(tty|ptmx|pts\/ptmx): /.test(line),
       ),
-    })
-    answers.compare(tablesOf(world), (other) => {
-      other.install(world, programs)
-      return observe(0, orders.length)
     })
     const { answer, at } = makeAll(coreOf(world), orders)
     if (answer !== 0) wrong.push(`${what}: ${answer} at ${told(orders[at]!)}`)
@@ -662,7 +658,6 @@ function largeProgram(size: number, answers: OrderAnswers): void {
     result: `LARGE ${answer} ${at}`,
     tree: treeOf(world, old),
   })
-  answers.compare(tablesOf(world), (other) => observe(other.make(world, orders)))
   const made = makeAll(coreOf(world), orders)
   if (made.answer !== 0) wrong.push(`${what}: ${made.answer}`)
   answers.check(what, observe(made))

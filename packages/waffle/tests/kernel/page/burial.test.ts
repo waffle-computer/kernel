@@ -1,4 +1,5 @@
 /** How the page ends a Worker. One thread plays all Workers. */
+import { selectedCore } from "../host-reply.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { orphansOf } from "../audit/handles.ts"
 import { createHost } from "../processes.ts"
@@ -8,7 +9,6 @@ import { Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { isInRust } from "../core/files.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { opensProgram, OTHER, takesPages } from "../world.ts"
 import { workerOn } from "./beside.ts"
@@ -44,7 +44,7 @@ function burying(lastCalls?: LastCalls) {
 
 test("a Worker ends by itself in the middle of a change, just before the page wants to end it: the page doesn't wait for its lock", async () => {
   const { page, files, there, lock, undertaker } = burying()
-  const slot = createHost(there, OTHER)
+  const slot = createHost(there)
   const before = page.words[G.Blocks]!
   lock.take()
   lock.cutOff(G.Blocks, UNFINISHED)
@@ -71,22 +71,14 @@ function withOpenFile(lastCalls?: LastCalls) {
   const orphans = orphansOf(files, OTHER)
   expect(orphans).toHaveLength(1)
   const holder = new LockKeeper(page, OTHER + 1)
-  const { core } = page
-  if (core) {
-    // Rust closes the file in bury, right after takeOver has put the tables in order.
-    const takeOver = core.takeOver.bind(core)
-    spyOn(core, "takeOver").mockImplementationOnce((worker) => {
-      const undone = takeOver(worker)
-      holder.take()
-      return undone
-    })
-  } else {
-    if (files.inRust) throw new Error("missing Rust owner")
-    spyOn(files, "orphansOf").mockImplementationOnce(() => {
-      holder.take()
-      return orphans
-    })
-  }
+  const core = selectedCore(page)
+  // The file closes in bury, right after takeOver has put the tables in order.
+  const takeOver = core.takeOver.bind(core)
+  spyOn(core, "takeOver").mockImplementationOnce((worker) => {
+    const undone = takeOver(worker)
+    holder.take()
+    return undone
+  })
   return { page, files, undertaker, holder }
 }
 
@@ -248,56 +240,49 @@ test("the disk Worker ends in the middle of a change: that is undone, and whoeve
   expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
 })
 
-// In TypeScript the disk Worker keeps nothing for itself while it doesn't have the lock.
-test.skipIf(!isInRust())(
-  "pages that the disk Worker had taken when it ended are free again, also when another Worker has the lock just then",
-  async () => {
-    const TAKEN = 20
-    const { page, files, worker, undertaker } = burying()
-    const { w } = files
-    const left = w[Head.PAGES_LEFT]!
-    takesPages(worker, DISK_OWNER, TAKEN)
-    expect(w[Head.PAGES_LEFT]).toBe(left - TAKEN)
-    expect(w[Head.HELD + DISK_OWNER]).toBeGreaterThan(0)
-    const holder = new LockKeeper(page, OTHER + 1)
-    holder.take()
-    const wait = spyOn(page.mutex, "nextLook").mockImplementationOnce(async () => {
-      expect(w[Head.DISK_GONE]).toBe(1)
-      holder.drop()
-    })
-    try {
-      await undertaker.loseDisk(DISK_OWNER)
-      expect(wait).toHaveBeenCalledTimes(1)
-    } finally {
-      wait.mockRestore()
-    }
-    expect(w[Head.HELD + DISK_OWNER]).toBe(0)
-    expect(w[Head.PAGES_LEFT]).toBe(left)
-    expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
-  },
-)
-
-test.skipIf(!isInRust())(
-  "pages that the disk Worker had taken when it ended are free again, also when the page still has the lock from a call that was cut off",
-  async () => {
-    const TAKEN = 20
-    const { page, files, worker, undertaker } = burying()
-    const { w } = files
-    const [left, before] = [w[Head.PAGES_LEFT]!, page.words[G.Blocks]!]
-    takesPages(worker, DISK_OWNER, TAKEN)
-    const cut = new LockKeeper(page, PAGE_OWNER)
-    cut.take()
-    cut.cutOff(G.Blocks, UNFINISHED)
-    const losing = undertaker.loseDisk(DISK_OWNER)
+test("pages that the disk Worker had taken when it ended are free again, also when another Worker has the lock just then", async () => {
+  const TAKEN = 20
+  const { page, files, worker, undertaker } = burying()
+  const { w } = files
+  const left = w[Head.PAGES_LEFT]!
+  takesPages(worker, DISK_OWNER, TAKEN)
+  expect(w[Head.PAGES_LEFT]).toBe(left - TAKEN)
+  expect(w[Head.HELD + DISK_OWNER]).toBeGreaterThan(0)
+  const holder = new LockKeeper(page, OTHER + 1)
+  holder.take()
+  const wait = spyOn(page.mutex, "nextLook").mockImplementationOnce(async () => {
     expect(w[Head.DISK_GONE]).toBe(1)
-    await losing
-    expect(holderOf(page)).toBe(0)
-    expect(page.words[G.Blocks]).toBe(before)
-    expect(w[Head.HELD + DISK_OWNER]).toBe(0)
-    expect(w[Head.PAGES_LEFT]).toBe(left)
-    expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
-  },
-)
+    holder.drop()
+  })
+  try {
+    await undertaker.loseDisk(DISK_OWNER)
+    expect(wait).toHaveBeenCalledTimes(1)
+  } finally {
+    wait.mockRestore()
+  }
+  expect(w[Head.HELD + DISK_OWNER]).toBe(0)
+  expect(w[Head.PAGES_LEFT]).toBe(left)
+  expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
+})
+
+test("pages that the disk Worker had taken when it ended are free again, also when the page still has the lock from a call that was cut off", async () => {
+  const TAKEN = 20
+  const { page, files, worker, undertaker } = burying()
+  const { w } = files
+  const [left, before] = [w[Head.PAGES_LEFT]!, page.words[G.Blocks]!]
+  takesPages(worker, DISK_OWNER, TAKEN)
+  const cut = new LockKeeper(page, PAGE_OWNER)
+  cut.take()
+  cut.cutOff(G.Blocks, UNFINISHED)
+  const losing = undertaker.loseDisk(DISK_OWNER)
+  expect(w[Head.DISK_GONE]).toBe(1)
+  await losing
+  expect(holderOf(page)).toBe(0)
+  expect(page.words[G.Blocks]).toBe(before)
+  expect(w[Head.HELD + DISK_OWNER]).toBe(0)
+  expect(w[Head.PAGES_LEFT]).toBe(left)
+  expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
+})
 
 test("the page looks less and less often for the end of a Worker that never comes", async () => {
   const { undertaker } = burying()

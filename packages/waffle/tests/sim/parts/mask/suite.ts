@@ -1,9 +1,8 @@
 /** Signals that a thread holds back. */
 import { join } from "node:path"
-import { ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Recipe, ThreadProperty } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
-import { faults } from "./faults.ts"
 import { ACTORS, type MaskPlan } from "./plan.ts"
 import { MaskMoment, MaskProperty } from "./rules.ts"
 
@@ -17,7 +16,7 @@ function* smaller(plan: MaskPlan): Generator<MaskPlan> {
   if (looks > 1) yield { ...plan, looks: looks - 1 }
 }
 
-export const mask: ThreadSuite<MaskPlan> = {
+export const mask: Recipe<MaskPlan> = {
   name: "mask",
   program: join(import.meta.dir, "mask-program.ts"),
   always: Object.values<string>(MaskProperty).concat(
@@ -25,7 +24,6 @@ export const mask: ThreadSuite<MaskPlan> = {
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(MaskMoment),
-  mutants: faults,
   changes: CHANGES,
   globals: checks,
   actors: ACTORS,

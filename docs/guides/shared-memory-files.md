@@ -145,5 +145,5 @@ gives a port for another Worker. Wrap it there in `new VfsReadRectsClient(port)`
 which has the same `readRects`. A [local service](../unix-sockets.md#files-and-pipes)
 gets a handle for a file that a program has sent with `retainReadFileHandle`.
 
-These calls need the kernel's Rust core. If the page already has the pixels,
+If the page already has the pixels,
 [send a frame](display-and-gpu.md) with `presentShm`.

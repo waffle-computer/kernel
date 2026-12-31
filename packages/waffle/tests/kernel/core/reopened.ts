@@ -4,7 +4,7 @@ import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { MemoryFile } from "../../store/memory-file.ts"
-import { Kernel } from "../core.ts"
+import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
@@ -20,19 +20,10 @@ const SIZES = { pages: 256, processes: 64, rows: 1024 } as const
 export function reopened(file: MemoryFile): { readonly h: Hand; readonly disk: SharedDisk } {
   const layout = kernelLayout(SIZES)
   const memory = tablesFor(layout)
-  const kernel = new Kernel(memory, layout, DISK_OWNER)
+  const kernel = new TableOwner(memory, layout, DISK_OWNER)
   const core = new Interrupted(diskCore(kernel))
-  const disk = openVolume(
-    memory,
-    layout,
-    DISK_OWNER + 1,
-    file,
-    MEMORY_PAGES,
-    undefined,
-    inRust(core),
-  )
+  const disk = openVolume(memory, layout, file, MEMORY_PAGES, undefined, inRust(core))
   disk.onAnswered = () => core.answered()
-  disk.lock.onDropped = kernel.mutex.onDropped
   disk.loader.names(ROOT_INO)
   const tasks: Task[] = []
   const world = newWorker(memory, layout, WORKER, tasks)

@@ -2,7 +2,6 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { FdFlag } from "../../../../../../kernel/abi/wire.ts"
 import type { Transfers } from "../../../../../../kernel/page/own/network/transfers/transfers.ts"
-import { isInRust } from "../../../../core/files.ts"
 import { LockKeeper } from "../../../../lock-keeper.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import {
@@ -19,7 +18,6 @@ import {
 await chooseForFile(afterAll)
 endAfter(afterEach)
 
-const testInRust = test.skipIf(!isInRust())
 /** The most that one call takes, and what a pipe holds. */
 const CHUNK = 65_536
 const KEEPER = 5
@@ -31,7 +29,7 @@ async function fill(transfers: Transfers, write: string): Promise<number> {
   return first + (await transfers.writePipe(write, patternOf(CHUNK)))
 }
 
-testInRust("a program writes into the end that it got, and its exit is the end", async () => {
+test("a program writes into the end that it got, and its exit is the end", async () => {
   const { counts, listener, peer } = await world()
   const before = counts()
   const transfers = listener()
@@ -51,7 +49,7 @@ testInRust("a program writes into the end that it got, and its exit is the end",
   expect(counts()).toEqual(before)
 })
 
-testInRust("a program reads what the service writes, in parts, and then the end", async () => {
+test("a program reads what the service writes, in parts, and then the end", async () => {
   const { counts, listener, peer } = await world()
   const before = counts()
   const transfers = listener()
@@ -77,7 +75,7 @@ testInRust("a program reads what the service writes, in parts, and then the end"
   expect(counts()).toEqual(before)
 })
 
-testInRust("ends that arrive work in both directions", async () => {
+test("ends that arrive work in both directions", async () => {
   const { counts, listener, pipe } = await world()
   const before = counts()
   const transfers = listener()
@@ -94,7 +92,7 @@ testInRust("ends that arrive work in both directions", async () => {
   expect(counts()).toEqual(before)
 })
 
-testInRust("an end of a program that doesn't wait still lets the service wait", async () => {
+test("an end of a program that doesn't wait still lets the service wait", async () => {
   const { arrived, listener, peer, pipe } = await world()
   const transfers = listener()
   const ends = pipe()
@@ -115,7 +113,7 @@ testInRust("an end of a program that doesn't wait still lets the service wait", 
   end()
 })
 
-testInRust("a write that nobody can read any more fails, also one that waits", async () => {
+test("a write that nobody can read any more fails, also one that waits", async () => {
   const { listener, peer } = await world()
   const transfers = listener()
   const { read, write } = await transfers.createPipe()
@@ -129,7 +127,7 @@ testInRust("a write that nobody can read any more fails, also one that waits", a
   expect(await codeOf(() => transfers.writePipe(write, Uint8Array.of(1)))).toBe("EPIPE")
 })
 
-testInRust("each end is for one direction, and for one call at a time", async () => {
+test("each end is for one direction, and for one call at a time", async () => {
   const { listener } = await world()
   const transfers = listener()
   const { read, write } = await transfers.createPipe()
@@ -143,7 +141,7 @@ testInRust("each end is for one direction, and for one call at a time", async ()
   expect(await reading).toEqual(Uint8Array.of(7))
 })
 
-testInRust("a call that is cancelled takes nothing, and the next one goes on", async () => {
+test("a call that is cancelled takes nothing, and the next one goes on", async () => {
   const { listener } = await world()
   const transfers = listener()
   const { read, write } = await transfers.createPipe()
@@ -167,7 +165,7 @@ testInRust("a call that is cancelled takes nothing, and the next one goes on", a
   expect(await transfers.readPipe(read, CHUNK)).toHaveLength(CHUNK)
 })
 
-testInRust("a cancelled call is over at once, without a look at the tables", async () => {
+test("a cancelled call is over at once, without a look at the tables", async () => {
   const { listener, notices } = await world()
   const transfers = listener()
   const { read } = await transfers.createPipe()
@@ -180,7 +178,7 @@ testInRust("a cancelled call is over at once, without a look at the tables", asy
   expect(await reading).toBe("ECANCELED")
 })
 
-testInRust("a call that waits for the lock can be cancelled too", async () => {
+test("a call that waits for the lock can be cancelled too", async () => {
   const { kernel, listener } = await world()
   const transfers = listener()
   const { read, write } = await transfers.createPipe()
@@ -199,7 +197,7 @@ testInRust("a call that waits for the lock can be cancelled too", async () => {
   expect(textOf(await transfers.readPipe(read, CHUNK))).toBe("abc")
 })
 
-testInRust("a release ends the call that waits, and so does the end of the listener", async () => {
+test("a release ends the call that waits, and so does the end of the listener", async () => {
   const { counts, listener } = await world()
   const before = counts()
   const transfers = listener()

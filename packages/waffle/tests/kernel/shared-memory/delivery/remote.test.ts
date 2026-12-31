@@ -1,16 +1,14 @@
 import { afterAll, expect, test } from "bun:test"
 import type { ToPage } from "../../../../kernel/shared-memory/delivery/mail.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { OTHER } from "../../workers.ts"
 import { Scene, SIZE } from "./fixture.ts"
 import type { Start } from "./remote.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 type Report = ToPage | { failure: string } | { written: number } | { forgotten: boolean }
 
-inRust("a real Worker writes through the posted buffer and forgets it before reuse", async () => {
+test("a real Worker writes through the posted buffer and forgets it before reuse", async () => {
   const scene = new Scene()
   const a = scene.begin()
   const worker = new Worker(new URL("./remote.ts", import.meta.url))

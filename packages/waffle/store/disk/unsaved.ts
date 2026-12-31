@@ -47,7 +47,7 @@ function isUnsaved(store: StoreWords, countsBuffers: boolean): boolean {
     // Another one in front can be the directory of a file that has just lost its name.
     const isSameList = Atomics.load(w, Head.DIRTY_INODES) === first
     // A save that was refused still says that it goes on when the mount is over.
-    if (isOnItsWay(w) || isCommitInDoubt(w)) return true
+    if (isSaveOpen(w)) return true
     if (isSameList && Atomics.load(w, Head.COMMITS) === saves) return false
   }
 }
@@ -67,6 +67,11 @@ const isOnItsWay = (w: Int32Array): boolean => Atomics.load(w, Head.COMMITTING) 
 /** Asked after `isOnItsWay`: a save whose flush fails says this before it says that it is over. */
 const isCommitInDoubt = (w: Int32Array): boolean =>
   Atomics.load(w, Head.FAILED) === (Failed.IN_DOUBT as number)
+/** The disk may not have what a save has taken out of the list. Only the disk Worker changes the answer. */
+const isSaveOpen = (w: Int32Array): boolean => isOnItsWay(w) || isCommitInDoubt(w)
+/** What the list doesn't show: a save that isn't over, or bytes that only a buffer has. Whoever needs the list as well asks this first. */
+export const isUnsavedUnlisted = (store: StoreWords): boolean =>
+  isSaveOpen(store.w) || filesWithUnsavedParts(store).length > 0
 
 /** A mapped file has bytes that none of its pages has. `emptied` doesn't count, as in `lastChange`. No time of the file says this. */
 export function hasUnsavedInBuffers(store: StoreWords, emptied: string): boolean {

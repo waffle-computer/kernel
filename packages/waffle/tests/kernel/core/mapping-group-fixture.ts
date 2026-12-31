@@ -35,7 +35,6 @@ import { memoryWord } from "./memory-groups/table.ts"
 import { FIRST, halvesOf, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
-if (core === Core.TYPESCRIPT) throw new Error("mapped groups require a Rust core")
 const code = await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
 export const isChecked = core === Core.CHECKED
 

@@ -1,5 +1,5 @@
 /** The two threads of one process and the process at the other ends of the pipes, each in a Worker of its own. */
-import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { BLOCK_BYTES, P, THREAD_OVER } from "../../../../kernel/tables/layout.ts"
 import { KernelRows as K } from "../../../kernel/core.ts"
 import { rest } from "../../lock/rest.ts"
@@ -14,9 +14,9 @@ import {
   AT,
   formatTables,
   isEnding,
+  kernelFor,
   PAGES_WORKER,
   TABLES_BYTES,
-  tablesFor,
   usedRows,
   wordsOf,
 } from "../tables.ts"
@@ -69,7 +69,7 @@ function makeCalls(context: Context<KeptPlan>, calls: KeptCalls): void {
     count += answer
   }
 }
-function moveAway({ plan, note }: Context<KeptPlan>, kernel: WorkerKernel): void {
+function moveAway({ plan, note }: Context<KeptPlan>, kernel: WorkerInRust): void {
   const host = hostOf(kernel)
   const [fd, other] = [nearEnd(plan, Place.FIRST), nearEnd(plan, Place.SECOND)]
   for (const { to, afterMs } of plan.moves) {
@@ -151,7 +151,7 @@ export const subject: Subject<KeptPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], plan, alone) {
     formatTables(memory!)
-    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const scene = sceneOf(PAGES_WORKER, alone)
     const shell = scene.host()
     // So each pipe keeps its small ring, and is full or empty often.
     scene.reserve(shell, AT.blocks * BLOCK_BYTES)
@@ -163,11 +163,11 @@ export const subject: Subject<KeptPlan> = {
       for (let pipe = 0; pipe < PIPES; pipe++) scene.close(slot, other(plan, pipe))
     }
     for (let fd = 0; fd < PIPES * 2; fd++) scene.close(shell, fd)
-    startHelper(sceneOf(memory!, HELPER, alone))
+    startHelper(sceneOf(HELPER, alone))
   },
   act(context) {
     const { me } = context
-    const { kernel } = tablesFor(context)
+    const kernel = kernelFor(context)
     const host = hostOf(kernel)
     if (me === HELPER) {
       runThread(context, host, HELPER_SLOT, () => moveAway(context, kernel))

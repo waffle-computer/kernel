@@ -1,4 +1,4 @@
-/** The name of a socket of the page in the file tree. Only the page makes and removes it, and each core does that in its own way. */
+/** The name of a socket of the page in the file tree. Only the page makes and removes it. */
 import { EADDRINUSE, EBADF } from "../../../../core/control/errno.ts"
 import type { SocketName } from "../../../core/host-calls.ts"
 import { Errno as StoreErrno } from "../../../tables/files.ts"

@@ -17,13 +17,12 @@ import {
   Signal,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { buildOf, Core, coreNamed } from "./builds.ts"
+import { buildOf, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { HOST } from "./memory-groups/table.ts"
 import { FIRST, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
-if (core === Core.TYPESCRIPT) throw new Error("this is about the core in Rust")
 const code = await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
 
 /** The parent, its child, and a thread of that. All of them are in the first Worker. */

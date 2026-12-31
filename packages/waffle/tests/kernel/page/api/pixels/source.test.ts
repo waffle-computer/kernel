@@ -13,7 +13,6 @@ import { Errno } from "../../../../../vfs/errno.ts"
 import { VfsReadRectsClient } from "../../../../../vfs/worker/read-rects-port.ts"
 import { Access, F, FileKind } from "../../../../../kernel/tables/layout.ts"
 import { type Task } from "../../../../../kernel/worker/task/task.ts"
-import { Core } from "../../../core/builds.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { aroundSteps } from "../../after-look.ts"
 import { patiently } from "../../beside.ts"
@@ -28,8 +27,7 @@ import {
   type Wanted,
 } from "./source-page.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const never = new AbortController().signal
 const BOTH = Access.Read | Access.Write
 
@@ -150,27 +148,24 @@ function openFor({ beside, mapper }: SourcePage, path: string, access = BOTH, ho
   return fd
 }
 
-inRust(
-  "a temporary file gives its live bytes, and nothing of it stays in what was read",
-  async () => {
-    const source = await begin()
-    const bytes = pattern(13_000)
-    await put(source, "/tmp/image", bytes)
-    const before = source.handles
-    const handle = await source.pixels.openReadFileHandle("/tmp/image")
-    expect(source.handles).toBe(before + 1)
-    const first = await readAll(source, handle, bytes.length)
-    expect(first).toEqual(pixelsIn(bytes))
-    const next = pattern(bytes.length, 99)
-    await put(source, "/tmp/image", next)
-    expect(first).toEqual(pixelsIn(bytes))
-    expect(await readAll(source, handle, bytes.length)).toEqual(pixelsIn(next))
-    await source.pixels.closeReadFileHandle(handle)
-    expect(source.handles).toBe(before)
-  },
-)
+test("a temporary file gives its live bytes, and nothing of it stays in what was read", async () => {
+  const source = await begin()
+  const bytes = pattern(13_000)
+  await put(source, "/tmp/image", bytes)
+  const before = source.handles
+  const handle = await source.pixels.openReadFileHandle("/tmp/image")
+  expect(source.handles).toBe(before + 1)
+  const first = await readAll(source, handle, bytes.length)
+  expect(first).toEqual(pixelsIn(bytes))
+  const next = pattern(bytes.length, 99)
+  await put(source, "/tmp/image", next)
+  expect(first).toEqual(pixelsIn(bytes))
+  expect(await readAll(source, handle, bytes.length)).toEqual(pixelsIn(next))
+  await source.pixels.closeReadFileHandle(handle)
+  expect(source.handles).toBe(before)
+})
 
-inRust("a saved file comes from the disk, also after its name is gone", async () => {
+test("a saved file comes from the disk, also after its name is gone", async () => {
   const source = await begin({ hasDisk: true })
   const bytes = pattern(30_000)
   await put(source, `${SAVED}/image`, bytes)
@@ -185,7 +180,7 @@ inRust("a saved file comes from the disk, also after its name is gone", async ()
   expect(source.handles).toBe(before)
 })
 
-inRust("a mapped part gives what programs have published, between ordinary pages", async () => {
+test("a mapped part gives what programs have published, between ordinary pages", async () => {
   const source = await begin()
   const bytes = pattern(PAGE * 3)
   await put(source, "/tmp/image", bytes)
@@ -208,7 +203,7 @@ inRust("a mapped part gives what programs have published, between ordinary pages
   expect(source.mapper.errors).toEqual([])
 })
 
-inRust("each visit ends with its page or part and lends the bytes only once", async () => {
+test("each visit ends with its page or part and lends the bytes only once", async () => {
   const source = await begin()
   const bytes = pattern(PAGE * 2 + 10)
   await put(source, "/tmp/image", bytes)
@@ -238,35 +233,32 @@ inRust("each visit ends with its page or part and lends the bytes only once", as
   }
 })
 
-inRust(
-  "a transfer keeps its file without the name and the sender, and never moves the sender",
-  async () => {
-    const source = await begin()
-    const { beside, mapper, pixels } = source
-    const bytes = pattern(9000)
-    await put(source, "/tmp/sent", bytes)
-    const fd = openFor(source, "/tmp/sent", Access.Read)
-    const sender = beside.programIn(mapper.task.slot)
-    expect(beside.world.by.seek(mapper.task, fd, 100, Whence.SET)).toBe(100)
-    const { file, closes, isOpen } = received(source, mapper.task, fd)
-    const handle = await pixels.retain((signal) => retainPixelFile(source.page, file, signal))
-    expect(await readAll(source, handle, bytes.length)).toEqual(pixelsIn(bytes))
-    const next = new Uint8Array(20)
-    expect(sender.readFrom(fd, next)).toBe(next.length)
-    expect(next).toEqual(bytes.slice(100, 120))
-    expect(beside.root.rename("/tmp/sent", "/tmp/other")).toBe(0)
-    expect(beside.root.unlink("/tmp/other")).toBe(0)
-    expect(sender.close(fd)).toBe(0)
-    expect(await readAll(source, handle, bytes.length)).toEqual(pixelsIn(bytes))
-    expect(isOpen()).toBe(true)
-    await pixels.closeReadFileHandle(handle)
-    await pixels.closeReadFileHandle(handle)
-    expect(closes()).toBe(1)
-    expect(isOpen()).toBe(false)
-  },
-)
+test("a transfer keeps its file without the name and the sender, and never moves the sender", async () => {
+  const source = await begin()
+  const { beside, mapper, pixels } = source
+  const bytes = pattern(9000)
+  await put(source, "/tmp/sent", bytes)
+  const fd = openFor(source, "/tmp/sent", Access.Read)
+  const sender = beside.programIn(mapper.task.slot)
+  expect(beside.world.by.seek(mapper.task, fd, 100, Whence.SET)).toBe(100)
+  const { file, closes, isOpen } = received(source, mapper.task, fd)
+  const handle = await pixels.retain((signal) => retainPixelFile(source.page, file, signal))
+  expect(await readAll(source, handle, bytes.length)).toEqual(pixelsIn(bytes))
+  const next = new Uint8Array(20)
+  expect(sender.readFrom(fd, next)).toBe(next.length)
+  expect(next).toEqual(bytes.slice(100, 120))
+  expect(beside.root.rename("/tmp/sent", "/tmp/other")).toBe(0)
+  expect(beside.root.unlink("/tmp/other")).toBe(0)
+  expect(sender.close(fd)).toBe(0)
+  expect(await readAll(source, handle, bytes.length)).toEqual(pixelsIn(bytes))
+  expect(isOpen()).toBe(true)
+  await pixels.closeReadFileHandle(handle)
+  await pixels.closeReadFileHandle(handle)
+  expect(closes()).toBe(1)
+  expect(isOpen()).toBe(false)
+})
 
-inRust("an installed file that a program sends is read before its sender reads it", async () => {
+test("an installed file that a program sends is read before its sender reads it", async () => {
   const tool = pattern(9000)
   const source = await begin({ tool })
   const { beside, mapper, page, pixels } = source
@@ -297,7 +289,7 @@ inRust("an installed file that a program sends is read before its sender reads i
   expect([closes(), isOpen()]).toEqual([1, false])
 })
 
-inRust("a file that is cut during a read is too short for it", async () => {
+test("a file that is cut during a read is too short for it", async () => {
   const source = await begin()
   const { beside, mapper, pixels, page } = source
   const bytes = pattern(20_000)
@@ -325,7 +317,7 @@ inRust("a file that is cut during a read is too short for it", async () => {
   expect(source.handles).toBe(before)
 })
 
-inRust("what is cut while the disk brings it is not lent any more", async () => {
+test("what is cut while the disk brings it is not lent any more", async () => {
   const source = await begin({ hasDisk: true })
   const { beside, mapper, page } = source
   await put(source, `${SAVED}/image`, pattern(20_000))
@@ -348,7 +340,7 @@ inRust("what is cut while the disk brings it is not lent any more", async () => 
   }
 })
 
-inRust("a Worker that dies with a part in its hands lets the page go on", async () => {
+test("a Worker that dies with a part in its hands lets the page go on", async () => {
   const source = await begin()
   const bytes = pattern(PAGE * 2)
   await put(source, "/tmp/image", bytes)
@@ -368,27 +360,24 @@ inRust("a Worker that dies with a part in its hands lets the page go on", async 
   expect(source.handles).toBe(handles - 1)
 })
 
-inRust(
-  "a disk that is lost during a read is an I/O error, and the file is still given back",
-  async () => {
-    const source = await begin({ hasDisk: true })
-    const bytes = pattern(20_000)
-    await put(source, `${SAVED}/image`, bytes)
-    const before = source.handles
-    const begun = Promise.withResolvers<void>()
-    const handle = await openWatched(source, `${SAVED}/image`, () => begun.resolve())
-    source.forget()
-    source.stopDisk()
-    const reading = errorOf(readAll(source, handle, bytes.length))
-    await begun.promise
-    await source.loseDisk()
-    expect(await reading).toMatchObject({ errno: Errno.EIO })
-    await source.pixels.closeReadFileHandle(handle)
-    expect(source.handles).toBe(before)
-  },
-)
+test("a disk that is lost during a read is an I/O error, and the file is still given back", async () => {
+  const source = await begin({ hasDisk: true })
+  const bytes = pattern(20_000)
+  await put(source, `${SAVED}/image`, bytes)
+  const before = source.handles
+  const begun = Promise.withResolvers<void>()
+  const handle = await openWatched(source, `${SAVED}/image`, () => begun.resolve())
+  source.forget()
+  source.stopDisk()
+  const reading = errorOf(readAll(source, handle, bytes.length))
+  await begun.promise
+  await source.loseDisk()
+  expect(await reading).toMatchObject({ errno: Errno.EIO })
+  await source.pixels.closeReadFileHandle(handle)
+  expect(source.handles).toBe(before)
+})
 
-inRust("a port that closes stops its read while a program still has the part", async () => {
+test("a port that closes stops its read while a program still has the part", async () => {
   const source = await begin()
   const { mapper, pixels } = source
   const bytes = pattern(PAGE * 2)
@@ -422,7 +411,7 @@ inRust("a port that closes stops its read while a program still has the part", a
   await pixels.closeReadFileHandle(again)
 })
 
-inRust("cancellation keeps its reason and leaves nothing open", async () => {
+test("cancellation keeps its reason and leaves nothing open", async () => {
   const source = await begin()
   const { beside, mapper, page } = source
   await put(source, "/tmp/image", pattern(100))
@@ -447,7 +436,7 @@ inRust("cancellation keeps its reason and leaves nothing open", async () => {
   expect(beside.programIn(mapper.task.slot).close(fd)).toBe(0)
 })
 
-inRust("only regular files with read rights have pixels", async () => {
+test("only regular files with read rights have pixels", async () => {
   const source = await begin()
   const { beside, mapper, page } = source
   await put(source, "/tmp/image", pattern(100))
@@ -485,33 +474,30 @@ inRust("only regular files with read rights have pixels", async () => {
   }
 })
 
-inRust(
-  "an installed program and a file that comes later are brought before the first read",
-  async () => {
-    const tool = pattern(9000)
-    const source = await begin({ tool })
-    const { beside, page } = source
-    const opened = await openPixelFile(page, TOOL, never)
-    expect(await visited(opened, 8000, 5000)).toEqual(tool.slice(8000, 8192))
-    await opened.close()
+test("an installed program and a file that comes later are brought before the first read", async () => {
+  const tool = pattern(9000)
+  const source = await begin({ tool })
+  const { beside, page } = source
+  const opened = await openPixelFile(page, TOOL, never)
+  expect(await visited(opened, 8000, 5000)).toEqual(tool.slice(8000, 8192))
+  await opened.close()
 
-    const bytes = pattern(6000, 5)
-    const identity = new Int32Array(8).fill(1234)
-    let asked = 0
-    page.supplies.add(identity, async () => {
-      asked++
-      return bytes
-    })
-    beside.root.make({
-      kind: Making.LATER,
-      path: "/tmp/late",
-      mode: 0o644,
-      size: bytes.length,
-      source: identity,
-    })
-    const late = await openPixelFile(page, "/tmp/late", never)
-    expect(await visited(late, 4096, 5000)).toEqual(bytes.slice(4096))
-    expect(asked).toBe(1)
-    await late.close()
-  },
-)
+  const bytes = pattern(6000, 5)
+  const identity = new Int32Array(8).fill(1234)
+  let asked = 0
+  page.supplies.add(identity, async () => {
+    asked++
+    return bytes
+  })
+  beside.root.make({
+    kind: Making.LATER,
+    path: "/tmp/late",
+    mode: 0o644,
+    size: bytes.length,
+    source: identity,
+  })
+  const late = await openPixelFile(page, "/tmp/late", never)
+  expect(await visited(late, 4096, 5000)).toEqual(bytes.slice(4096))
+  expect(asked).toBe(1)
+  await late.close()
+})

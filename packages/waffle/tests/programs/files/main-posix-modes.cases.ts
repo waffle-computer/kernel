@@ -23,11 +23,6 @@ const TITLES: Readonly<Record<Part, string>> = {
   "device-numbers": "each device has the number that Linux gives it",
   "named-semaphore": "a semaphore with a name",
 }
-/** What is only wrong as long as the calls run in TypeScript. */
-const TYPESCRIPT_FAILS: Partial<Record<Part, string>> = {
-  chmod: "fchmodat changes the file behind a link that it should not follow",
-  "open-devname": "a link that is not followed is ELOOP where a folder is asked for",
-}
 const FAILS: Partial<Record<Part, string>> = {
   "open-slash":
     "link and symlink don't see the slash at the end, and a folder opens with O_CREAT by the name of its descriptor",
@@ -38,10 +33,7 @@ const caseOf = (part: Part): ScriptCase => ({
   name: `main: ${TITLES[part]}`,
   script: `umask 022; mkdir box; main-posix-modes ${part} /work/box`,
   out: lines(...PARTS[part]),
-  fails: {
-    ...(FAILS[part] !== undefined && { new: FAILS[part] }),
-    ...(TYPESCRIPT_FAILS[part] !== undefined && { typescript: TYPESCRIPT_FAILS[part] }),
-  },
+  fails: { ...(FAILS[part] !== undefined && { new: FAILS[part] }) },
 })
 
 const parts = Object.keys(PARTS) as Part[]

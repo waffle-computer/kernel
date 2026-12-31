@@ -1,5 +1,4 @@
 /** A resize over several parts that ends between two of its steps. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EINTR, EIO } from "../../../../core/control/errno.ts"
@@ -12,7 +11,6 @@ import { Head, STEP_PAGES } from "../../../../kernel/tables/store.ts"
 import type { RustCore } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { makeWorld, newWorker, OTHER } from "../../world.ts"
-import { Core } from "../builds.ts"
 import { ColdFile } from "../cold-file.ts"
 import { PAGE } from "../disk-volume.ts"
 import { PART } from "../mapping-resize/host.ts"
@@ -34,8 +32,7 @@ import {
   two,
 } from "./mapped-parts.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const GAP_END = PART + 50
 const GROWN = GAP_END + 4
 type Way = readonly [bytes: number, make: (file: Mappings) => number | undefined]
@@ -81,7 +78,7 @@ function stopAtLock(file: Mappings, call: Way[1]): void {
 }
 
 for (const [name, [bytes, call]] of Object.entries(WAYS)) {
-  inRust(`${name} that has stopped at a taken lock can be made again`, () => {
+  test(`${name} that has stopped at a taken lock can be made again`, () => {
     const undisturbed = two()
     toWrite(undisturbed.homes, 4)
     expect(call(undisturbed)).toBe(0)
@@ -94,7 +91,7 @@ for (const [name, [bytes, call]] of Object.entries(WAYS)) {
     expect(leftOf(file)).toBe(leftOf(undisturbed))
     file.homes.over()
   })
-  inRust(`${name} that has stopped at a taken lock leaves nothing behind the next call`, () => {
+  test(`${name} that has stopped at a taken lock leaves nothing behind the next call`, () => {
     const file = two()
     const before = leftOf(file)
     stopAtLock(file, call)
@@ -105,32 +102,29 @@ for (const [name, [bytes, call]] of Object.entries(WAYS)) {
   })
 }
 
-inRust(
-  "a write that comes with fewer bytes than its gap was made for leaves nothing charged",
-  () => {
-    for (const count of [2 * PAGE, LONG]) {
-      const undisturbed = two()
-      toWrite(undisturbed.homes, 4)
-      expect(undisturbed.program.writeAt(undisturbed.fd, GAP_END)).toBe(0)
-      const file = two()
-      const { homes, program, fd } = file
-      toWrite(homes, count)
-      const waited = allInUse(file)
-      const { onWait } = homes
-      homes.onWait = (part) => {
-        onWait(part)
-        // Another thread changes the list.
-        program.list([BUFFER, 4])
-      }
-      expect(program.writeAt(fd, GAP_END)).toBe(0)
-      expect(program.moved).toBe(4)
-      expect(waited.length).toBeGreaterThan(0)
-      hasGrown(file, NEW)
-      expect(leftOf(file)).toBe(leftOf(undisturbed))
-      homes.over()
+test("a write that comes with fewer bytes than its gap was made for leaves nothing charged", () => {
+  for (const count of [2 * PAGE, LONG]) {
+    const undisturbed = two()
+    toWrite(undisturbed.homes, 4)
+    expect(undisturbed.program.writeAt(undisturbed.fd, GAP_END)).toBe(0)
+    const file = two()
+    const { homes, program, fd } = file
+    toWrite(homes, count)
+    const waited = allInUse(file)
+    const { onWait } = homes
+    homes.onWait = (part) => {
+      onWait(part)
+      // Another thread changes the list.
+      program.list([BUFFER, 4])
     }
-  },
-)
+    expect(program.writeAt(fd, GAP_END)).toBe(0)
+    expect(program.moved).toBe(4)
+    expect(waited.length).toBeGreaterThan(0)
+    hasGrown(file, NEW)
+    expect(leftOf(file)).toBe(leftOf(undisturbed))
+    homes.over()
+  }
+})
 
 /** The call waits for the disk without a part, the lock or the pages of a write. Answers how often. */
 function waitsForDisk({ h, homes, program }: Mappings, page: number): () => number {
@@ -147,7 +141,7 @@ function waitsForDisk({ h, homes, program }: Mappings, page: number): () => numb
   return () => waits
 }
 for (const [name, [bytes, call]] of Object.entries(WAYS))
-  inRust(`${name} waits for the last page, which only the disk has`, () => {
+  test(`${name} waits for the last page, which only the disk has`, () => {
     const file = two()
     const waits = waitsForDisk(file, 0)
     toWrite(file.homes, 4)
@@ -156,7 +150,7 @@ for (const [name, [bytes, call]] of Object.entries(WAYS))
     hasGrown(file, bytes)
     file.homes.over()
   })
-inRust("an append waits for the last page, which only the disk has", () => {
+test("an append waits for the last page, which only the disk has", () => {
   const size = 2 * PAGE + 100
   for (const count of [4, 2 * PAGE, LONG]) {
     const file = one(size)
@@ -203,7 +197,7 @@ function growsClean(file: Mappings): void {
   file.homes.over()
 }
 for (const [name, cut] of Object.entries(CUTS)) {
-  inRust(`${name} that waits for a part keeps what came after its cut`, () => {
+  test(`${name} that waits for a part keeps what came after its cut`, () => {
     const file = two(PART + SIZE)
     const { homes, parts, busy, resizeBeside } = file
     const { part } = parts[1]!
@@ -220,7 +214,7 @@ for (const [name, cut] of Object.entries(CUTS)) {
     homes.over()
     growsClean(file)
   })
-  inRust(`${name} that gets no part after its cut is over, and keeps what came after that`, () => {
+  test(`${name} that gets no part after its cut is over, and keeps what came after that`, () => {
     const file = two(PART + SIZE)
     const { homes, resizeBeside } = file
     refuseSecond(file, EIO)
@@ -230,7 +224,7 @@ for (const [name, cut] of Object.entries(CUTS)) {
     homes.over()
     growsClean(file)
   })
-  inRust(`${name} that may not wait is over with its cut, and keeps what came after it`, () => {
+  test(`${name} that may not wait is over with its cut, and keeps what came after it`, () => {
     for (const refusal of [Take.IN_USE, EIO]) {
       const file = two(PART + SIZE)
       const { homes, parts, resizeBeside } = file
@@ -247,7 +241,7 @@ for (const [name, cut] of Object.entries(CUTS)) {
       growsClean(file)
     }
   })
-  inRust(`${name} that finds the lock taken after its cut keeps what came after that`, () => {
+  test(`${name} that finds the lock taken after its cut keeps what came after that`, () => {
     // Free again for the end of the call, or only after it. An open needs the lock at its end, to let go of its file. Only the page
     // can't wait for that, and it is refused before such an open has begun.
     for (const isShort of name === OPEN ? [true] : [true, false]) {
@@ -307,7 +301,7 @@ const GROWS = Object.entries(WAYS).map(([name, [, call]]): [string, Way[1]] => [
   call,
 ])
 for (const [name, call] of GROWS.concat(Object.entries(CUTS)))
-  inRust(`${name} keeps no file of a thread, however its steps end`, () => {
+  test(`${name} keeps no file of a thread, however its steps end`, () => {
     const isCut = Object.hasOwn(CUTS, name)
     for (const [grown, cut, prepare] of ENDS) {
       const file = two(isCut ? PART + SIZE : SIZE)
@@ -327,7 +321,7 @@ for (const [name, call] of GROWS.concat(Object.entries(CUTS)))
     }
   })
 
-inRust("the steps begin with what the page has said beside the truncate", () => {
+test("the steps begin with what the page has said beside the truncate", () => {
   const file = two()
   const { h, homes, program, fd } = file
   const { stage } = h.world.kernel.core as RustCore
@@ -389,7 +383,7 @@ const IN_THE_WAY: Readonly<Record<string, (file: Mappings) => () => void>> = {
   },
 }
 for (const [what, stop] of Object.entries(IN_THE_WAY))
-  inRust(`the page writes each byte once when its file gets shorter and ${what}`, () => {
+  test(`the page writes each byte once when its file gets shorter and ${what}`, () => {
     const file = two(2 * PART)
     const { h, homes, program, fd, resizeBeside } = file
     homes.maySleep = h.world.kernel.mutex.mayPark = false
@@ -419,7 +413,7 @@ for (const [what, stop] of Object.entries(IN_THE_WAY))
     homes.over()
   })
 
-inRust("an allocation counts anew when somebody has cut the file between its steps", () => {
+test("an allocation counts anew when somebody has cut the file between its steps", () => {
   const END = 2 * PART
   // This one has a page everywhere. A resize gives a mapped part all of its pages, so the second one isn't mapped.
   const written = mappedAt([0], END, { fill })
@@ -465,7 +459,7 @@ function long(): Mappings {
   return mappedAt([0, PART], LONG_SIZE, { h, fill })
 }
 for (const [name, cut] of Object.entries(CUTS))
-  inRust(`${name} empties a long file with two mapped parts`, () => {
+  test(`${name} empties a long file with two mapped parts`, () => {
     for (const isInUse of [false, true]) {
       const file = long()
       const waited = isInUse ? allInUse(file) : []
@@ -477,7 +471,7 @@ for (const [name, cut] of Object.entries(CUTS))
     }
   })
 for (const name of ["ftruncate", "truncate"])
-  inRust(`${name} that finds the lock taken at a length in between is not over`, () => {
+  test(`${name} that finds the lock taken at a length in between is not over`, () => {
     // Free again as soon as the call has seen it, or only after the call.
     for (const isShort of [true, false]) {
       const cut = CUTS[name]!

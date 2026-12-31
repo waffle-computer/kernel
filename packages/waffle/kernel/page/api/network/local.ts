@@ -6,7 +6,6 @@ import { LocalService } from "../../own/network/local-service.ts"
 import type { ListenerFiles } from "../../own/network/service/files.ts"
 import type { SocketFile, SocketPlace } from "../../own/network/socket-file.ts"
 import { SocketFileInRust } from "../../own/network/socket-file-in-rust.ts"
-import { SocketFileInTypeScript } from "../../own/network/socket-file-in-typescript.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { LocalBind, RuntimeLocalListener } from "../../types/network.ts"
 import type { GraphicsPrograms } from "../windows.ts"
@@ -88,9 +87,7 @@ export class LocalListeners {
   private async fileAt(place: SocketPlace): Promise<SocketFile> {
     const { files } = this
     const directories = await this.directories()
-    return files.inRust
-      ? SocketFileInRust.at(files, files.inRust, directories, place)
-      : SocketFileInTypeScript.at(files, directories, place)
+    return SocketFileInRust.at(files, files.inRust, directories, place)
   }
 }
 

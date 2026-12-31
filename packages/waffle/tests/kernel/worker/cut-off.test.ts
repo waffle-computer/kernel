@@ -1,32 +1,24 @@
-/**
- * A call of a program that is cut off in the middle of a change. The program ends by it, also one that catches all that can be
- * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
- */
-import { orphansOf } from "../audit/handles.ts"
 import { setProcessWord, endProcess, forkChild, ProcessCalls } from "../processes.ts"
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
 import { DASH, ENV, run, sh, type Terminal } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
-import { whenStepped } from "../../../kernel/worker/stepped.ts"
+import { whenStepped } from "../core/when-stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { afterSteps, CombinedCalls, Files, Mishap } from "../core.ts"
+import { afterSteps, Mishap } from "../core.ts"
 import { Job, NONE, P, ProcState, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
-import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
-import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased as test } from "../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost, sceneOf } from "../scene.ts"
-import { broken } from "../world.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { auditFiles } from "../audit/files.ts"
 import {
   catching,
   EMPTIES,
   FRESH,
-  MAKES,
   QUIET,
   quiet,
   type Round,
@@ -42,8 +34,6 @@ const { skip } = anyTest
 /** The build that a page gets has no place where it could be cut off. */
 const testSteps = core === Core.RUST ? skip : test
 const testInRust = core === Core.CHECKED ? test : skip
-/** For what breaks down in a function of the TypeScript core, which a program on another core doesn't come to. */
-const testInTypeScript = core === Core.TYPESCRIPT ? test : skip
 
 testSteps(
   "a program that traps with the lock has given it back before anything else happens",
@@ -51,7 +41,6 @@ testSteps(
     /** Who had the lock when the Worker said that a program had failed. */
     const holders: number[] = []
     const host = await bootReleased({
-      stepped: true,
       diagnostic: () => void holders.push(host.kernel.mutex.holder),
     })
     const { kernel } = host
@@ -143,7 +132,6 @@ async function cutOff(round: Round, { before, after }: Around = {}): Promise<voi
   /** Who had the lock when a program had just failed. Later the end of its process gives it back in any case. */
   const holders = new Set<number>()
   const host = await bootReleased({
-    stepped: true,
     diagnostic: () => void holders.add(host.kernel.mutex.holder),
   })
   const { files, kernel } = host
@@ -201,7 +189,7 @@ const WAKING = 96
 testInRust(
   "a program that waits goes on, also when the one that wakes it ends by an error in the middle of that",
   async () => {
-    const host = await bootReleased({ stepped: true, diagnostic: () => {} })
+    const host = await bootReleased({ diagnostic: () => {} })
     const { kernel } = host
     await put(host, WRITES)
     const count = processes(host)
@@ -229,7 +217,7 @@ const known = ({ kernel: { words, worker } }: SuspendHost): number =>
 testInRust(
   "a program that ends by an error before its child has begun takes that along",
   async () => {
-    const host = await bootReleased({ stepped: true, diagnostic: () => {} })
+    const host = await bootReleased({ diagnostic: () => {} })
     const { calls, kernel } = host
     await put(host, STARTS)
     const count = processes(host)
@@ -300,82 +288,6 @@ test("a program that breaks down while it starts another one leaves those alone 
   await untilLeft(host, count)
   expect(auditKernel(kernel)).toEqual([])
 })
-
-/** What only a call in TypeScript has: the store's transaction and the notes of its Worker. */
-function inTypeScript({ calls }: SuspendHost): CombinedCalls {
-  if (calls instanceof CombinedCalls) return calls
-  throw new Error("this Worker has no calls in TypeScript")
-}
-testInTypeScript(
-  "what a call that broke down has noted does not count for the next one",
-  async () => {
-    const host = await bootReleased()
-    const calls = inTypeScript(host)
-    const { files, kernel } = calls
-    await put(host, MAKES)
-    const SOMEBODY = 7
-    const { mkdir } = calls
-    calls.mkdir = () => {
-      calls.mkdir = mkdir
-      files.begin()
-      files.waiter = calls.halfOpen = SOMEBODY
-      return fault()
-    }
-    expect(await runIt(host, () => {})).toEqual(BROKEN)
-    expect([kernel.mutex.holder, files.waiter, calls.halfOpen]).toEqual([0, Waiter.NOBODY, 0])
-    expect(auditKernel(kernel)).toEqual([])
-  },
-)
-
-testInTypeScript("a call that breaks down between two steps no longer keeps the file", async () => {
-  const host = await bootReleased()
-  const { files, kernel } = inTypeScript(host)
-  await put(host, EMPTIES)
-  await fill(host)
-  const kept = (): number => orphansOf(files, kernel.worker).length
-  const before = kept()
-  let during = 0
-  const { emptyRest } = files
-  files.emptyRest = () => {
-    files.emptyRest = emptyRest
-    files.pauseStep()
-    during = kept()
-    files.begin()
-    return fault()
-  }
-  expect(await runIt(host, () => {})).toEqual(BROKEN)
-  expect([kernel.mutex.holder, during, kept()]).toEqual([0, before + 1, before])
-  expect(auditKernel(kernel)).toEqual([])
-})
-
-/** Files whose change breaks down before one of the words that it writes. */
-class Breaking extends Files {
-  /** So many words are written before that. */
-  left = Infinity
-  protected override set(address: number, value: number): void {
-    if (this.left-- === 0) return fault()
-    super.set(address, value)
-  }
-}
-/** So many words a program writes that makes a directory, removes it, and begins again. */
-const WORDS = 30
-testInTypeScript(
-  "a call that is cut off before any word of its change leaves no mark",
-  async () => {
-    const host = await bootReleased({ Files: Breaking })
-    await put(host, MAKES)
-    const calls = inTypeScript(host)
-    const files = calls.files as Breaking
-    for (let step = 0; step < WORDS; step++) {
-      const cutAt = (): void => void (files.left = step)
-      // Its end closes this file, and that is the next change of files here.
-      const ended = await runIt(host, cutAt, `exec ${PROGRAM} 5<${PROGRAM}`)
-      expect([step, ended, broken(calls)]).toEqual([step, BROKEN, []])
-    }
-    expect((await sh(host, "echo went on")).out).toBe("went on\n")
-  },
-)
-
 /** The one that has started the program, the program and its child. */
 const WITH_CHILD = 3
 /** Whether the child has its row, from now on. */
@@ -427,10 +339,9 @@ const BREAKS: Readonly<Record<string, (host: SuspendHost, fault: () => never) =>
   },
   "it goes to its directory": (host, fault) => whenItMoves(host, fault),
 }
-/** As a call has it in the middle of a change. In TypeScript the store has begun one too. Answers whether this Worker has the lock. */
-function takeLock({ calls, kernel }: SuspendHost): boolean {
-  if (calls instanceof CombinedCalls) calls.files.begin()
-  else kernel.take()
+/** As a call has it in the middle of a change. Answers whether this Worker has the lock. */
+function takeLock({ kernel }: SuspendHost): boolean {
+  kernel.take()
   return kernel.mutex.held()
 }
 for (const [name, breakIn] of Object.entries(BREAKS))
@@ -462,7 +373,7 @@ for (const [name, breakIn] of Object.entries(BREAKS))
   })
 
 /** Where the end of a child that can't start breaks down: before anything has happened, in the middle, and at the last step. */
-const UNFINISHED: Readonly<Record<string, (kernel: WorkerKernel, fault: () => never) => void>> = {
+const UNFINISHED: Readonly<Record<string, (kernel: WorkerInRust, fault: () => never) => void>> = {
   "it leaves its parent": ({ changes }, fault) => {
     const { forgetChild } = changes
     changes.forgetChild = () => {

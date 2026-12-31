@@ -2,7 +2,7 @@
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { System } from "../../../kernel/page/system.ts"
 import { adapterPathOf } from "../adapters/folder.ts"
-import { newStat, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { newStat } from "../../../kernel/tables/files.ts"
 
 /** Which programs these are, and the addresses of adapters for some of them. */
 export interface BehindLanes {
@@ -19,7 +19,7 @@ export async function putBehindLanes(
   const known = new Map<string, PageAdapter>()
   const { image } = system
   // The adapter needs the version of the contents as well as the inode.
-  const files = system.files.inRust ? system.files.inRust.placesOf(system.files) : system.files
+  const files = system.files.inRust.placesOf(system.files)
   for (const { name, paths } of image.entries) {
     if (!names.includes(name)) continue
     const { href: url } = new URL(adapters[name] ?? adapterPathOf(name), location.href)
@@ -27,7 +27,7 @@ export async function putBehindLanes(
     known.set(url, adapter)
     for (const path of paths) {
       const stat = newStat()
-      const errno = await files.patient(() => files.stat(ROOT_INO, path, true, stat))
+      const errno = await files.patient(() => files.stat(path, true, stat))
       if (errno !== 0) throw new Error(`${path}: ${errno}`)
       if (!lanes.adapt(stat, adapter)) throw new Error(`no room for ${path}`)
     }

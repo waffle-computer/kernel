@@ -17,7 +17,7 @@ import { bootReleased } from "../../check.ts"
 import { PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
 import { type Task } from "../../../../kernel/worker/task/task.ts"
 import { memoryCalls } from "../../given-memory.ts"
-import { testInRust } from "../../program-tests.ts"
+import { testReleased } from "../../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost } from "../../scene.ts"
 import { sh } from "../../worker/driver.ts"
 import { bind } from "../fixture.ts"
@@ -141,7 +141,7 @@ const broken: typeof bind = (...given) => ({
   },
 })
 const inRust = (name: string, work: () => Promise<void>): void =>
-  testInRust(name, work, ALL_STEPS_HANG_MS)
+  testReleased(name, work, ALL_STEPS_HANG_MS)
 
 inRust("git works as before while nothing is mapped, and nothing is loaded for it", async () => {
   const made = await boot(false)

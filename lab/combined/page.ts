@@ -12,11 +12,10 @@ import { whereabouts } from "../../packages/waffle/tests/kernel/who-waits.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
 import { auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
-import { Core } from "../../packages/waffle/tests/kernel/core/builds.ts"
 
 export * from "../../packages/waffle/kernel/page/system.ts"
 
-type BootOptions = Omit<SystemOptions, "host"> & { readonly host?: SystemOptions["host"] & BehindLanes }
+type BootOptions = Partial<Omit<SystemOptions, "host">> & { readonly host?: SystemOptions["host"] & BehindLanes }
 let system: System | undefined
 let locks: SuspendableLocks | undefined
 let printed = ""
@@ -26,11 +25,6 @@ const QUEUED_WITHIN_MS = 5000
 let kept = 0
 /** The system that runs now. */
 export const current = (): System => system!
-/** Every rule of its tables. The page knows which core it got. */
-export const auditCurrent = (): Promise<string[]> => {
-  const { kernel, files } = current()
-  return auditSystem({ kernel, files, madeBy: pageCore.core ? Core.RUST : Core.TYPESCRIPT })
-}
 export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async boot({ host: { lanes, adapters, ...host } = {}, ...options }: BootOptions = {}) {
     await system?.stop()
@@ -98,7 +92,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     return system!.sharedMemories()
   },
   async pageAudit() {
-    return auditCurrent()
+    return auditSystem(current())
   },
   /** How many pages of 64 KiB count for the programs of all Workers together. */
   async memoryHeld() {

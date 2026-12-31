@@ -15,14 +15,12 @@ import {
 import { hasUnsavedInFiles } from "../../../../store/disk/unsaved.ts"
 import { Answer } from "../../core.ts"
 import { FileState, Head } from "../../../../kernel/tables/store.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { PAGE, PartState, PIECE, STORE_PAGE } from "./fixture.ts"
 import { HOLD_MS, isWhole, LARGE, Loop } from "./loop.ts"
 import { OTHER } from "./stored.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const RETRY_MS = 5000
 /** What has failed is tried again after this long when somebody asks. */
 const ASKED_RETRY_MS = 250
@@ -35,22 +33,19 @@ const LAST_WAIT_MS = 100
 let loop: Loop
 afterEach(() => loop?.end())
 
-inRust(
-  "a sync waits for bytes that are only in a buffer, although no file has changed",
-  async () => {
-    loop = new Loop()
-    const { mapping } = await loop.mapped(PAGE)
-    expect(loop.ask()).toBe(0)
-    loop.scene.write(mapping.part, 8, 201)
-    const ticket = loop.ask()
-    loop.start()
-    expect(await loop.hears(ticket)).toBe(0)
-    expect(loop.savedFor(ticket)(8)).toBe(201)
-    expect(loop.scene.isDirty(mapping.part)).toBe(false)
-  },
-)
+test("a sync waits for bytes that are only in a buffer, although no file has changed", async () => {
+  loop = new Loop()
+  const { mapping } = await loop.mapped(PAGE)
+  expect(loop.ask()).toBe(0)
+  loop.scene.write(mapping.part, 8, 201)
+  const ticket = loop.ask()
+  loop.start()
+  expect(await loop.hears(ticket)).toBe(0)
+  expect(loop.savedFor(ticket)(8)).toBe(201)
+  expect(loop.scene.isDirty(mapping.part)).toBe(false)
+})
 
-inRust("the loop saves and frees a part once nobody maps it, without a sync", async () => {
+test("the loop saves and frees a part once nobody maps it, without a sync", async () => {
   loop = new Loop()
   const { scene } = loop
   const { fd, mapping } = await loop.mapped(PAGE)
@@ -77,7 +72,7 @@ async function failedOnce(): Promise<{ part: number; failedAt: number }> {
   return { part: mapping.part, failedAt: performance.now() }
 }
 
-inRust("what has failed isn't tried before its time when another file is saved", async () => {
+test("what has failed isn't tried before its time when another file is saved", async () => {
   await failedOnce()
   const { looks, scene, w } = loop
   scene.open(OTHER)
@@ -85,20 +80,17 @@ inRust("what has failed isn't tried before its time when another file is saved",
   expect(loop.looks).toBe(looks)
 })
 
-inRust(
-  "a sync hears why a mapped file was not saved, and the next one doesn't wait for the retry",
-  async () => {
-    const { part, failedAt } = await failedOnce()
-    const ticket = loop.ask()
-    expect(await loop.hears(ticket)).toBe(0)
-    expect(performance.now() - failedAt).toBeLessThan(RETRY_MS)
-    isWhole(loop.savedFor(ticket), 90)
-    expect(loop.stored.failures).toHaveLength(1)
-    expect(loop.scene.isDirty(part)).toBe(false)
-  },
-)
+test("a sync hears why a mapped file was not saved, and the next one doesn't wait for the retry", async () => {
+  const { part, failedAt } = await failedOnce()
+  const ticket = loop.ask()
+  expect(await loop.hears(ticket)).toBe(0)
+  expect(performance.now() - failedAt).toBeLessThan(RETRY_MS)
+  isWhole(loop.savedFor(ticket), 90)
+  expect(loop.stored.failures).toHaveLength(1)
+  expect(loop.scene.isDirty(part)).toBe(false)
+})
 
-inRust("a disk that stays full says so to each sync, until there is room", async () => {
+test("a disk that stays full says so to each sync, until there is room", async () => {
   await failedOnce()
   loop.isFull = true
   for (let i = 0; i < 3; i++) expect(await loop.hears(loop.ask())).toBe(ENOSPC)
@@ -108,7 +100,7 @@ inRust("a disk that stays full says so to each sync, until there is room", async
   isWhole(loop.savedFor(ticket), 90)
 })
 
-inRust("the last save doesn't wait for the retry either", async () => {
+test("the last save doesn't wait for the retry either", async () => {
   const { failedAt } = await failedOnce()
   letGoOnceSaved(loop.w)
   await loop.until("the file is closed", () => fileState(loop.w) === FileState.CLOSED)
@@ -116,32 +108,29 @@ inRust("the last save doesn't wait for the retry either", async () => {
   isWhole(loop.stored.saved, 90)
 })
 
-inRust(
-  "a sync ends although others have the buffer again and again, and so does one from meanwhile",
-  async () => {
-    loop = new Loop()
-    const { scene, stored } = loop
-    const { mapping } = await loop.mapped(LARGE)
-    stored.writeAll(mapping, 90)
-    const hold = await loop.contend(mapping.part)
-    let rooms = 0
-    let later = 0
-    loop.onRoom = () => {
-      // The save has the first piece already.
-      if (++rooms === 3) {
-        scene.write(mapping.part, 5, 99)
-        later = loop.ask()
-      }
-      hold()
+test("a sync ends although others have the buffer again and again, and so does one from meanwhile", async () => {
+  loop = new Loop()
+  const { scene, stored } = loop
+  const { mapping } = await loop.mapped(LARGE)
+  stored.writeAll(mapping, 90)
+  const hold = await loop.contend(mapping.part)
+  let rooms = 0
+  let later = 0
+  loop.onRoom = () => {
+    // The save has the first piece already.
+    if (++rooms === 3) {
+      scene.write(mapping.part, 5, 99)
+      later = loop.ask()
     }
-    const ticket = loop.ask()
-    loop.start()
-    expect(await loop.hears(ticket)).toBe(0)
-    isWhole(loop.savedFor(ticket), 90)
-    expect(await loop.hears(later)).toBe(0)
-    expect(loop.savedFor(later)(5)).toBe(99)
-  },
-)
+    hold()
+  }
+  const ticket = loop.ask()
+  loop.start()
+  expect(await loop.hears(ticket)).toBe(0)
+  isWhole(loop.savedFor(ticket), 90)
+  expect(await loop.hears(later)).toBe(0)
+  expect(loop.savedFor(later)(5)).toBe(99)
+})
 
 for (const { what, prepare } of [
   { what: "a small cache", prepare: async () => {} },
@@ -151,7 +140,7 @@ for (const { what, prepare } of [
   },
   { what: "a small cache and a buffer that comes late", prepare: async () => loop.delay() },
 ]) {
-  inRust(`the last save of a large mapping gets through with ${what}`, async () => {
+  test(`the last save of a large mapping gets through with ${what}`, async () => {
     loop = new Loop()
     const { stored, w, scene } = loop
     const { mapping } = await loop.mapped(LARGE)
@@ -167,7 +156,7 @@ for (const { what, prepare } of [
   })
 }
 
-inRust("a page that is left loses nothing of a large mapping once it comes back", async () => {
+test("a page that is left loses nothing of a large mapping once it comes back", async () => {
   loop = new Loop()
   const { stored, w, scene } = loop
   const { mapping } = await loop.mapped(LARGE)
@@ -217,7 +206,7 @@ async function closesWithoutAll(): Promise<void> {
   expect(stored.saved(8)).toBe(1)
 }
 
-inRust("the last save has every file except the one that is held for good", async () => {
+test("the last save has every file except the one that is held for good", async () => {
   const { isOtherSaved } = await oneIsHeld()
   letGoOnceSaved(loop.w)
   loop.start()
@@ -227,7 +216,7 @@ inRust("the last save has every file except the one that is held for good", asyn
   isWhole(loop.stored.savedIn(OTHER), 94)
 })
 
-inRust("a last save that goes on with one from before has what was stored since then", async () => {
+test("a last save that goes on with one from before has what was stored since then", async () => {
   const { second, isOtherSaved } = await oneIsHeld()
   const ticket = loop.ask()
   loop.start()
@@ -239,7 +228,7 @@ inRust("a last save that goes on with one from before has what was stored since 
   expect(loop.w[Head.SYNC_DONE]! - ticket).toBeLessThan(0)
 })
 
-inRust("a sync waits for the file that is held, and the others are saved meanwhile", async () => {
+test("a sync waits for the file that is held, and the others are saved meanwhile", async () => {
   const { release, isOtherSaved } = await oneIsHeld()
   const ticket = loop.ask()
   loop.start()
@@ -262,28 +251,25 @@ async function oneIsHeldAndOneFailed(size?: number, fill = (): void => void (loo
   await loop.until("the other file has failed", () => loop.stored.failures.length > 0)
   const failedAt = performance.now()
   // As the page ends all Workers before the last save.
-  loop.scene.kernel.dismissAll()
+  loop.scene.agent.dismissAll()
   expect(release()).toBe(Answer.BUSY)
   return { second, isOtherSaved, failedAt }
 }
 
-inRust(
-  "the last save writes a file that has failed once, while an ended Worker has another",
-  async () => {
-    const { second, isOtherSaved, failedAt } = await oneIsHeldAndOneFailed()
-    expect(loop.scene.isDirty(second.part)).toBe(true)
-    loop.isFull = false
-    letGoOnceSaved(loop.w)
-    await isOtherSaved()
-    expect(performance.now() - failedAt).toBeLessThan(RETRY_MS / 2)
-    expect(loop.stored.failures).toHaveLength(1)
-    expect(fileState(loop.w)).not.toBe(FileState.CLOSED)
-    await closesWithoutAll()
-    isWhole(loop.stored.savedIn(OTHER), 94)
-  },
-)
+test("the last save writes a file that has failed once, while an ended Worker has another", async () => {
+  const { second, isOtherSaved, failedAt } = await oneIsHeldAndOneFailed()
+  expect(loop.scene.isDirty(second.part)).toBe(true)
+  loop.isFull = false
+  letGoOnceSaved(loop.w)
+  await isOtherSaved()
+  expect(performance.now() - failedAt).toBeLessThan(RETRY_MS / 2)
+  expect(loop.stored.failures).toHaveLength(1)
+  expect(fileState(loop.w)).not.toBe(FileState.CLOSED)
+  await closesWithoutAll()
+  isWhole(loop.stored.savedIn(OTHER), 94)
+})
 
-inRust("a page that is left still saves what has failed while another file is held", async () => {
+test("a page that is left still saves what has failed while another file is held", async () => {
   const { second } = await oneIsHeldAndOneFailed(PAGE)
   loop.isFull = false
   await pause(SOON_MS)
@@ -319,7 +305,7 @@ function sweepTimers() {
   return { live, started: () => started, stop: () => spy.mockRestore() }
 }
 
-inRust("a disk that stays full gets no more tries once the last save is over", async () => {
+test("a disk that stays full gets no more tries once the last save is over", async () => {
   const { second } = await oneIsHeldAndOneFailed(LARGE, () => {
     loop.stored.volume.file.isDiskFull = true
   })
@@ -342,34 +328,31 @@ inRust("a disk that stays full gets no more tries once the last save is over", a
   }
 })
 
-inRust(
-  "files that a last save has no room for get a try now and then while one is held",
-  async () => {
-    // The file may not grow in a last save, so it has places for some of them only: three of four pages have none yet.
-    const more: number[] = []
-    await oneIsHeld(PAGE, async () => {
-      for (let i = 0; i < 5; i++) {
-        const { mapping } = await loop.mapped(LARGE / 2, `/open/more${i}`, PIECE)
-        loop.stored.writeAll(mapping, 95)
-        more.push(mapping.part)
-      }
-      loop.fillTo(FREE_FOR_SOME)
-    })
-    letGoOnceSaved(loop.w)
-    loop.start()
-    const { failures } = loop.stored
-    const left = (): number => more.filter((part) => loop.scene.isDirty(part)).length
-    await loop.until(
-      "all that are left have failed",
-      () => failures.length > 0 && failures.length === left(),
-    )
-    const began = performance.now()
-    loop.tries.clear()
-    await isTriedAgain()
-    await isTriedAgain()
-    const most = 1 + (performance.now() - began) / ASKED_RETRY_MS
-    // The disk is saved about every 10 ms meanwhile.
-    for (const saves of loop.tries.values()) expect(saves.size).toBeLessThanOrEqual(most)
-    await closesWithoutAll()
-  },
-)
+test("files that a last save has no room for get a try now and then while one is held", async () => {
+  // The file may not grow in a last save, so it has places for some of them only: three of four pages have none yet.
+  const more: number[] = []
+  await oneIsHeld(PAGE, async () => {
+    for (let i = 0; i < 5; i++) {
+      const { mapping } = await loop.mapped(LARGE / 2, `/open/more${i}`, PIECE)
+      loop.stored.writeAll(mapping, 95)
+      more.push(mapping.part)
+    }
+    loop.fillTo(FREE_FOR_SOME)
+  })
+  letGoOnceSaved(loop.w)
+  loop.start()
+  const { failures } = loop.stored
+  const left = (): number => more.filter((part) => loop.scene.isDirty(part)).length
+  await loop.until(
+    "all that are left have failed",
+    () => failures.length > 0 && failures.length === left(),
+  )
+  const began = performance.now()
+  loop.tries.clear()
+  await isTriedAgain()
+  await isTriedAgain()
+  const most = 1 + (performance.now() - began) / ASKED_RETRY_MS
+  // The disk is saved about every 10 ms meanwhile.
+  for (const saves of loop.tries.values()) expect(saves.size).toBeLessThanOrEqual(most)
+  await closesWithoutAll()
+})

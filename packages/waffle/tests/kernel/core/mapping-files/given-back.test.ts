@@ -1,9 +1,7 @@
 /** A page that comes from the disk for a call stays in memory until the call is over. Then it may leave, also after a wait for a mapped part. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import type { MappedPrograms } from "../../../../kernel/shared-memory/entry/contract.ts"
 import { chooseForFile } from "../../scene.ts"
-import { Core } from "../builds.ts"
 import { CREATE, pagesOf, Volume } from "../disk-volume.ts"
 import { Pages } from "../../../../kernel/shared-memory/calls.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
@@ -11,8 +9,7 @@ import { Program as Bridged } from "../program.ts"
 import { fillText, resize, writeAt } from "../programs.ts"
 import { evict, HOME, PAGE, PART, Program } from "./shared.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** The last page of the file, and the next one, have their places in a page of the map. All of that can be on the disk. */
 const END = 10 * PAGE + 2
 
@@ -31,7 +28,7 @@ function ending(): { file: File; volume: Volume } {
   return { file: new File(h, fd), volume }
 }
 
-inRust("what a file call has waited for leaves memory once the part is full", async () => {
+test("what a file call has waited for leaves memory once the part is full", async () => {
   const { file, volume } = ending()
   expect(volume.disk.commit()).toBe(0)
   allLeave(volume)
@@ -49,7 +46,7 @@ inRust("what a file call has waited for leaves memory once the part is full", as
   file.free()
 })
 
-inRust("what a resize by a path has waited for leaves memory once that is over", () => {
+test("what a resize by a path has waited for leaves memory once that is over", () => {
   const { file, volume } = ending()
   const { h } = volume
   file.run(Pages.Load)

@@ -28,7 +28,7 @@ export interface OpenVolume {
   readonly at: KernelLayout
   readonly kernel: TableOwner
   /** With it programs can map files. The page's messages for it have to be heard already. */
-  readonly core: RustCore | undefined
+  readonly core: RustCore
   readonly disk: SharedDisk
   readonly file: OpenFile
   /** Gives its lock back to other tabs, and gets it again. */
@@ -47,8 +47,8 @@ export async function keepSaving(open: OpenVolume): Promise<void> {
     disk,
     file,
     sleep: diskSleep(w, kernel),
-    mail: core && workerBuffers(core),
-    mapped: core && new DiskSweep(core, disk.loader),
+    mail: workerBuffers(core),
+    mapped: new DiskSweep(core, disk.loader),
     takeLock: async (signal) => void (giveBack = await take(signal)),
     giveLockBack: () => giveBack(),
   })

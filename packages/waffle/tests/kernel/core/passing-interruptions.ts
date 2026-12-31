@@ -4,7 +4,6 @@ import { Message, RING_BYTES } from "../../../kernel/abi/socket-wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
 import { Errno, F, P, Signal } from "../../../kernel/tables/layout.ts"
-import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { Channel } from "./file-channel.ts"
 import type { Cases, Findings } from "./findings.ts"
@@ -20,7 +19,6 @@ function watched(h: Hand, f: Findings, queued: boolean): void {
   const c = new Channel(f, h)
   const [send, receive] = c.pair()
   const target = queued ? c.pair()[0] : receive
-  eventsOf(h.world)
   const events = new EventProgram(h)
   const epoll = events.epoll()
   if (epoll === undefined || epoll < 0) throw new Error(`epoll: ${epoll}`)

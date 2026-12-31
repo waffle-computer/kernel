@@ -193,7 +193,7 @@ export class LaneCore {
       kernel: core.kernel,
       stage: this.stage(),
       host: this.host(),
-      // TypeScript makes such a call when the module is through with it.
+      // The host answers such a call when the module is through with it.
       slow: Object.fromEntries(offered.map(({ whole }) => [whole, as(() => Answer.NOT_HERE)])),
     })
     const { current, apart } = exports
@@ -356,7 +356,6 @@ export class LaneCore {
   }
   private host(): Imports[string] {
     const { core, calls, files } = this
-    const { kernel } = calls
     const suspend = as(new Jspi.Suspending(() => this.handed()))
     const wait = (restart: Restart): WebAssembly.ImportValue => {
       const first = (seen: number, until: number, isForChild: number): number => {
@@ -365,7 +364,6 @@ export class LaneCore {
       }
       return returning(WAIT_SIGNATURE, as(first), suspend, this.goOn)
     }
-    const slotOf = (): number => this.now.lane.seat.proc.slot
     return {
       wait: wait(Restart.SYS),
       wait_once: wait(Restart.NOHAND),
@@ -407,7 +405,6 @@ export class LaneCore {
       of_shared: as(ofShared),
       of_wall: as(ofWall),
       wait_for_lock: as(() => core.around.awaitLock()),
-      let_go: as(() => kernel.releaseFiles(slotOf())),
       alarm_is_set: as(() => seeToAlarm(calls, this.now.lane.seat.proc)),
       handles: as((signal: number) => handles(this.now.lane.seat.proc, signal)),
       // The signal waits by then, so `called` runs its handler.
@@ -416,15 +413,6 @@ export class LaneCore {
         if (result === GONE) throw LEAVE
         return -result
       }),
-      progress: as((bytes: number, fd: number) => {
-        const { seat } = this.now.lane
-        calls.goOnWith(seat.proc, fd)
-        // Last, so that an exception before it leaves no half of this.
-        seat.progress = bytes
-      }),
-      go_on_from: as((from: number, to: number) =>
-        calls.goOnFrom(this.now.lane.seat.proc, from, to),
-      ),
     }
   }
 

@@ -255,7 +255,6 @@ const cases: readonly Case[] = first.concat(ofEachKind, [
     name: "an open that fails to truncate a sealed file keeps the locks",
     script: "lock-ends sealed",
     out: lines("B write: EAGAIN", "open with O_TRUNC: EPERM", "B write: EAGAIN"),
-    fails: { typescript: "`memfd_create` is not there yet" },
   },
   {
     name: "a process that a signal ended has no locks any more when its parent hears of it",
@@ -472,7 +471,6 @@ const cases: readonly Case[] = first.concat(ofEachKind, [
       "flock of a pipe: ok",
       "flock of its other end: EAGAIN",
     ),
-    fails: { typescript: "it says EINVAL for a pipe and a socket" },
   },
   {
     name: "a range from the position or the end stays where it was when the wait began",
@@ -491,7 +489,6 @@ const cases: readonly Case[] = first.concat(ofEachKind, [
       "A looks at 0+0: write 25+10 of C",
       "C unlock: ok",
     ),
-    fails: { typescript: "it looks anew where the position and the end are" },
   },
   {
     name: "a process hears EDEADLK when the lock of an open file waits for it",
@@ -504,7 +501,6 @@ const cases: readonly Case[] = first.concat(ofEachKind, [
       "B unlock 0+1: ok",
       "C then: ok",
     ),
-    fails: { typescript: "only waits of processes count" },
   },
   {
     name: "two records of one process that touch are found as one",

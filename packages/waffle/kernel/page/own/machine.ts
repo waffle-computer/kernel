@@ -27,8 +27,7 @@ import { Zones } from "./zones.ts"
 export { furnished } from "./furnished.ts"
 
 /** What a system finds where it runs. */
-type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms"> &
-  Required<Pick<SystemOptions, "core">>
+type Surroundings = Pick<SystemOptions, "core" | "sources" | "locks" | "firstPrograms">
 
 export const startMachine: StartMachine = (_options, onError, life, supplies) =>
   startSystem(
@@ -72,7 +71,6 @@ export async function startSystem(
     files,
     core: system.core,
     image: new SystemImage(system.image),
-    watches: () => system.watches,
     bring: (...file) => system.pending.bringContents(...file),
     serveGraphics: (desk) => void (system.desk = desk),
     dropGraphics: (worker, gone) => system.dropGraphics(worker, gone),

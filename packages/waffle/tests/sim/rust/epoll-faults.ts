@@ -1,7 +1,4 @@
-/**
- * Faults in the epolls of the core in Rust. Those with the name of one in `parts/epoll/faults.ts` do the same. One of those can't be
- * written here: `row-of-a-watch-emptied-without-a-note`, because a watch that is set anew keeps its row, and nobody empties it.
- */
+/** Faults in the epolls of the core in Rust. */
 import { ThreadProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"
 import { EpollProperty } from "../parts/epoll/rules.ts"

@@ -71,15 +71,13 @@ export interface Place {
   readonly seat: Seat<Task>
   readonly guest: Guest
   readonly imports: WebAssembly.Imports
-  /** Wake threads of the program that wait for `address + offset`. */
-  readonly wake: (address: number, count: number, offset: number) => number
   /** Makes the function that asks whether this program's turn is over, see `long-work.ts`. */
   readonly pause: () => WebAssembly.ImportValue
-  /** The memory of the program, and with a core in Wasm the part of the core beside it. */
-  readonly memory: WebAssembly.Memory | undefined
-  readonly beside: Beside | undefined
-  /** With `beside`: what the program and the copies for its forks call instead of `memory.atomic.notify`. */
-  readonly wakes: WebAssembly.ImportValue | undefined
+  /** The memory of the program, and the part of the core beside it. */
+  readonly memory: WebAssembly.Memory
+  readonly beside: Beside
+  /** What the program and the copies for its forks call instead of `memory.atomic.notify`. */
+  readonly wakes: WebAssembly.ImportValue
   /** Only for a program that can map files. */
   readonly entry: ProgramEntry | undefined
 }
@@ -259,67 +257,54 @@ export function compiledOf(program: Program): Compiled {
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
 export const guests = { make: (): Guest => new Guest() }
-/**
- * A long read or write of a file that Rust has begun goes on with the second one in TypeScript, also in a program that never asks
- * for that.
- */
-const GOES_ON = [
-  ["fd_read", "fd_pread"],
-  ["fd_write", "fd_pwrite"],
-] as const
-function withPlaces(wanted: readonly GuestImport[]): readonly GuestImport[] {
-  const has = (which: string): boolean => wanted.some(({ name }) => name === which)
-  const missing = GOES_ON.filter(([first, second]) => has(first) && !has(second))
-  return wanted.concat(missing.map(([, name]) => ({ module: "wasi_snapshot_preview1", name })))
+/** What the host answers of `wanted`, for one program at a time. */
+export function answeredHere(
+  wanted: readonly GuestImport[],
+  calls: WorkerCalls,
+  placement: Placement<Task>,
+): Pick<Place, "seat" | "guest" | "imports"> {
+  const seat = newSeat(undefined as unknown as Task)
+  const guest = guests.make()
+  return { seat, guest, imports: makeGuestImports(wanted, seat, guest, calls, placement) }
 }
 /**
- * `given` is the memory of a program with threads, or one that another program has left. Without `core` TypeScript answers all calls,
- * and without `mapped` no program can use a file that somebody has mapped.
+ * `given` is the memory of a program with threads, or one that another program has left. Without `mapped` no program can use a file
+ * that somebody has mapped.
  */
 export function makePlace(
   program: Pick<Program, "wanted"> & Partial<Pick<Program, "outside">>,
   calls: WorkerCalls,
   placement: Placement<Task>,
-  core?: RustCore,
+  core: RustCore,
   given?: WebAssembly.Memory,
   mapped?: MappedPrograms,
 ): Place {
-  const seat = newSeat(undefined as unknown as Task)
-  const guest = guests.make()
-  // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
-  const wake = (address: number, count: number, offset: number): number =>
-    host.calling || !("wakeAt" in calls)
-      ? 0
-      : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
-  const wanted = core ? withPlaces(program.wanted) : program.wanted
-  const imports = makeGuestImports(wanted, seat, guest, calls, placement)
-  const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))
-  const { wanted: asked } = program
-  const entry = memory && mapped?.enter({ wanted: asked, memory }, seat, guest, placement)
-  const beside =
-    memory &&
-    core?.beside(
-      memory,
-      () => guest.pages(),
-      imports,
-      placement.budget,
-      core.waitsOf(
-        seat,
-        calls,
-        placement,
-        (fd, at, left, how, socket, until, before): number =>
-          beside!.resumeTransfer(fd, at, left, how, socket, until, before),
-        { files: mapped?.files(), work: entry && mapped?.work(seat, placement, entry) },
-      ),
-      seat.broken,
-    )
+  const { wanted } = program
+  const { seat, guest, imports } = answeredHere(wanted, calls, placement)
+  const memory = given ?? new WebAssembly.Memory(program.outside!)
+  const entry = mapped?.enter({ wanted, memory }, seat, guest, placement)
+  const beside = core.beside(
+    memory,
+    () => guest.pages(),
+    imports,
+    placement.budget,
+    core.waitsOf(
+      seat,
+      calls,
+      placement,
+      (fd, at, left, how, socket, until, before): number =>
+        beside.resumeTransfer(fd, at, left, how, socket, until, before),
+      { files: mapped?.files(), work: entry && mapped?.work(seat, placement, entry) },
+    ),
+    seat.broken,
+  )
   // Around what the bridge offers, which reaches the raw imports by itself. So each call has one exchange.
-  const wakes = beside && (entry?.surround(imports, program.wanted, beside.wake) ?? beside.wake)
+  const wakes = entry?.surround(imports, wanted, beside.wake) ?? beside.wake
   const pause = (): WebAssembly.ImportValue => {
     const own = placement.pause(seat)
     return entry?.aroundPause(own) ?? own
   }
-  return { seat, guest, wake, imports, pause, memory, beside, wakes, entry }
+  return { seat, guest, imports, pause, memory, beside, wakes, entry }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */
@@ -334,10 +319,7 @@ export function instantiate(
 ): Image {
   const shared = typeof given === "function" ? undefined : given
   engine.doing(Doing.NewInstance)
-  const fromOutside = shared?.memory ?? place.memory
-  const imports = fromOutside
-    ? { ...place.imports, env: { ...place.imports.env, memory: fromOutside } }
-    : place.imports
+  const imports = { ...place.imports, env: { ...place.imports.env, memory: place.memory } }
   const instance = new WebAssembly.Instance(program.module!, imports)
   engine.doing(Doing.Other)
   const exports = instance.exports as unknown as Exports
@@ -392,14 +374,13 @@ function connect(
     wrapped("", () => size.value, broken),
   )
   calls.set(SizeCall.GROW, wrapped("i", more as WebAssembly.ImportValue, broken))
-  const own = wrapped("iii", place.wake as WebAssembly.ImportValue, broken)
-  calls.set(SizeCall.WAKE, place.wakes ?? own)
+  calls.set(SizeCall.WAKE, place.wakes)
   if (long) calls.set(SizeCall.PAUSE, place.pause())
 }
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. The process is about to run it. */
 export function fillMemory({ exports, place }: Image, { slot }: Task): void {
   // The start function wakes whoever waits for it, and a kept instance still calls for the process that had it.
-  place.beside?.enter(slot)
+  place.beside.enter(slot)
   direct(() => exports.__waffle_start?.())
 }
 

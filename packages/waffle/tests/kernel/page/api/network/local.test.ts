@@ -10,7 +10,6 @@ import {
   ECONNRESET,
   EINVAL,
   ENOENT,
-  ENOTSUP,
 } from "../../../../../core/control/errno.ts"
 import { KernelError } from "../../../../../kernel/tables/kernel-error.ts"
 import {
@@ -21,7 +20,6 @@ import {
 } from "../../../../../kernel/page/types/network.ts"
 import { Outside } from "../../../../../kernel/sockets/outside.ts"
 import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
-import { isInRust } from "../../../core/files.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { socketsAtWork, socketsInUse } from "../../sockets.ts"
 import { fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
@@ -245,7 +243,7 @@ const wrong: Record<string, readonly [errno: number, wish: Wish]> = {
   "no bytes": [EINVAL, { op: LocalOp.Send, client: 1, data: new Uint8Array(0) }],
   "too many bytes": [EINVAL, { op: LocalOp.Send, client: 1, data: new Uint8Array(ROOM + 1) }],
   "a file that nobody has": [
-    isInRust() ? EBADF : ENOTSUP,
+    EBADF,
     { op: LocalOp.Send, client: 1, data: bytesOf("x"), handles: ["1"] },
   ],
   "more files than one message can have": [
@@ -258,10 +256,7 @@ const wrong: Record<string, readonly [errno: number, wish: Wish]> = {
     { op: LocalOp.Receive, client: 1, length: 1, capacity: -1 },
   ],
   "nobody's number": [EBADF, { op: LocalOp.Close, client: 2 }],
-  "a pipe that nobody has": [
-    isInRust() ? EBADF : ENOTSUP,
-    { op: LocalOp.ReadPipe, handle: "1", maxBytes: 1 },
-  ],
+  "a pipe that nobody has": [EBADF, { op: LocalOp.ReadPipe, handle: "1", maxBytes: 1 }],
 }
 test("a wrong request is refused, and the next one works", async () => {
   const { service, client, stream } = await pair()
@@ -395,7 +390,7 @@ test("a name of the longest length works, and so does one that isn't ASCII", asy
     const path = `${FOLDER}/${name}`
     expect(await filesystem.stat(path)).toMatchObject({ kind: "socket" })
     // A program finds a socket with another name than an ASCII one only with the core in Rust.
-    if (all.core || name === plain) program.connected(path).close()
+    program.connected(path).close()
     await listener.close()
   }
 })
@@ -420,7 +415,7 @@ test("the end of the runtime ends every listener, also one that is on its way", 
   // The program is told to end too, so it reads nothing any more. This thread plays it, and until it leaves it has its socket.
   expect(socketsAtWork(kernel)).toBe(0)
   // With the core in Rust, the one of the page that asks for files is left.
-  expect(processes(all)).toBe(all.core ? 1 : 0)
+  expect(processes(all)).toBe(1)
   program.end()
   expect(socketsInUse(kernel)).toBe(0)
   expect(await runtime.network().catch(String)).toBe("Error: Runtime is disposed")

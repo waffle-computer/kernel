@@ -30,11 +30,7 @@ import { HOST, memoryWord } from "./memory-groups/table.ts"
 import { FIRST, type GroupCalls, halvesOf, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
-const inRust = test.skipIf(core === Core.TYPESCRIPT)
-const code =
-  core === Core.TYPESCRIPT
-    ? undefined
-    : await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
+const code = await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
 const PARENT = 0
 const PAGE = 65536
 const PAGES = 40_000
@@ -94,7 +90,6 @@ function lifecycle(calls: GroupCalls): asserts calls is Calls {
 /** Start real processes and memory reservations. Supply just the settled mapping
  * list that admission would have published, before any of the calls under test. */
 function scene(count = PARTS) {
-  if (!code) throw new Error("lifecycle needs the Rust core")
   const workers = new Workers(code)
   const [page, host] = workers.by(HOST)
   expect(page.spawn_child(host, NOW, 0, 0, 0, 0)).toBe(PARENT)
@@ -192,7 +187,7 @@ function scene(count = PARTS) {
   }
 }
 
-inRust("a loan needs no free map row and returns the same memory at child exec", () => {
+test("a loan needs no free map row and returns the same memory at child exec", () => {
   const { calls, workers, parent, caller, fork, words, memory, original, file, reserve } =
     scene(MAX_MEMORY_MAPS)
   reserve(parent)
@@ -215,62 +210,59 @@ inRust("a loan needs no free map row and returns the same memory at child exec",
   expect(file[File.Writers]).toBe(0)
 })
 
-inRust(
-  "a moving lender pins the file before its child exits and keeps the original addresses for refill",
-  () => {
-    const { calls, parent, workers, words, memory, caller, fork, reserve, use, file, part, map } =
-      scene()
-    reserve(parent)
-    const child = fork()
-    expect(calls.pass_memory(parent, child)).toBe(0)
-    expect(calls.mapping_split(caller(child), PARENT)).toBe(0)
-    const first = -workers.of(PARENT, P.Memory)
-    expect(first).toBeGreaterThan(PARTS)
-    expect(file[File.Writers]).toBe(2 * PARTS)
-    expect(words[map(first) + MapField.Memory]).toBe(0)
-    expect(words[part(1) + Part.Maps]).toBe(first)
-    expect(words[map(first) + MapField.NextOfPart]).toBe(1)
-    const second = words[map(first) + MapField.NextOfMemory]!
-    expect(second).toBeGreaterThan(first)
-    expect(words[map(second) + MapField.NextOfMemory]).toBe(0)
-    expect(calls.end(caller(child), 0, NOW)).toBe(0)
-    expect(file[File.Writers]).toBe(PARTS)
-    expect(words[memory(M.Maps)]).toBe(0)
-    expect(words[map(first) + MapField.NextOfPart]).toBe(0)
-    use(parent)
-    const moved = workers.of(PARENT, P.Memory) - 1
-    expect(words[memoryWord(moved, M.Maps)]).toBe(first)
-    expect(words[memoryWord(moved, M.Turn)]).toBe(TURN)
-    expect(words[memoryWord(moved, M.Counts)]).toBe(PAGES)
-    expect(calls.mapping_copy(parent, 0)).toBe(first)
-    expect(calls.mapping_copy(parent, first)).toBe(second)
-    expect(calls.mapping_next(parent, 0)).toBe(0)
-    expect(calls.mapping_fill(parent, first)).toBe(-Errno.BUSY)
-    for (const [index, id] of [first, second].entries()) {
-      const at = map(id)
-      expect(words[at + MapField.Memory]).toBe(moved + 1)
-      expect(words[at + MapField.Count]).toBe(COUNT)
-      expect(words[at + MapField.Address]! >>> 0).toBe(COPY + index * PAGE)
-      expect(words[at + MapField.Twin]! >>> 0).toBe(TWIN + index * PAGE)
-      expect(words[at + MapField.Flags]).toBe(WRITER | (index === 0 ? 0 : Flag.LAST))
-      expect(words[at + MapField.Seen]).toBe(0)
-      const reference = index + 2
-      expect(calls.mapping_busy(parent, reference, Busy.TAKE)).toBe(0)
-      expect(calls.mapping_fill(parent, id)).toBe(0)
-      expect(calls.mapping_busy(parent, reference, Busy.RELEASE)).toBe(0)
-      expect(words[at + MapField.Seen]).toBe(5)
-      expect(words[at + MapField.Brought]).toBe(TURN - 1)
-      expect(words[at + MapField.Flags]! & (Flag.FILLED | WRITER)).toBe(Flag.FILLED | WRITER)
-    }
-    expect(calls.mapping_next(parent, 0)).toBe(first)
-    expect(calls.mapping_next(parent, first)).toBe(second)
-    expect(calls.end(parent, 0, NOW)).toBe(0)
-    expect(file[File.Writers]).toBe(0)
-    expect(words[part(1) + Part.Maps]).toBe(0)
-  },
-)
+test("a moving lender pins the file before its child exits and keeps the original addresses for refill", () => {
+  const { calls, parent, workers, words, memory, caller, fork, reserve, use, file, part, map } =
+    scene()
+  reserve(parent)
+  const child = fork()
+  expect(calls.pass_memory(parent, child)).toBe(0)
+  expect(calls.mapping_split(caller(child), PARENT)).toBe(0)
+  const first = -workers.of(PARENT, P.Memory)
+  expect(first).toBeGreaterThan(PARTS)
+  expect(file[File.Writers]).toBe(2 * PARTS)
+  expect(words[map(first) + MapField.Memory]).toBe(0)
+  expect(words[part(1) + Part.Maps]).toBe(first)
+  expect(words[map(first) + MapField.NextOfPart]).toBe(1)
+  const second = words[map(first) + MapField.NextOfMemory]!
+  expect(second).toBeGreaterThan(first)
+  expect(words[map(second) + MapField.NextOfMemory]).toBe(0)
+  expect(calls.end(caller(child), 0, NOW)).toBe(0)
+  expect(file[File.Writers]).toBe(PARTS)
+  expect(words[memory(M.Maps)]).toBe(0)
+  expect(words[map(first) + MapField.NextOfPart]).toBe(0)
+  use(parent)
+  const moved = workers.of(PARENT, P.Memory) - 1
+  expect(words[memoryWord(moved, M.Maps)]).toBe(first)
+  expect(words[memoryWord(moved, M.Turn)]).toBe(TURN)
+  expect(words[memoryWord(moved, M.Counts)]).toBe(PAGES)
+  expect(calls.mapping_copy(parent, 0)).toBe(first)
+  expect(calls.mapping_copy(parent, first)).toBe(second)
+  expect(calls.mapping_next(parent, 0)).toBe(0)
+  expect(calls.mapping_fill(parent, first)).toBe(-Errno.BUSY)
+  for (const [index, id] of [first, second].entries()) {
+    const at = map(id)
+    expect(words[at + MapField.Memory]).toBe(moved + 1)
+    expect(words[at + MapField.Count]).toBe(COUNT)
+    expect(words[at + MapField.Address]! >>> 0).toBe(COPY + index * PAGE)
+    expect(words[at + MapField.Twin]! >>> 0).toBe(TWIN + index * PAGE)
+    expect(words[at + MapField.Flags]).toBe(WRITER | (index === 0 ? 0 : Flag.LAST))
+    expect(words[at + MapField.Seen]).toBe(0)
+    const reference = index + 2
+    expect(calls.mapping_busy(parent, reference, Busy.TAKE)).toBe(0)
+    expect(calls.mapping_fill(parent, id)).toBe(0)
+    expect(calls.mapping_busy(parent, reference, Busy.RELEASE)).toBe(0)
+    expect(words[at + MapField.Seen]).toBe(5)
+    expect(words[at + MapField.Brought]).toBe(TURN - 1)
+    expect(words[at + MapField.Flags]! & (Flag.FILLED | WRITER)).toBe(Flag.FILLED | WRITER)
+  }
+  expect(calls.mapping_next(parent, 0)).toBe(first)
+  expect(calls.mapping_next(parent, first)).toBe(second)
+  expect(calls.end(parent, 0, NOW)).toBe(0)
+  expect(file[File.Writers]).toBe(0)
+  expect(words[part(1) + Part.Maps]).toBe(0)
+})
 
-inRust("a failed send reverts to a loan and a torn borrower leaves its lender unfilled", () => {
+test("a failed send reverts to a loan and a torn borrower leaves its lender unfilled", () => {
   const { calls, parent, caller, fork, file, words, memory, map } = scene()
   const child = fork()
   expect(calls.mapping_split(parent, child)).toBe(0)
@@ -289,7 +281,7 @@ inRust("a failed send reverts to a loan and a torn borrower leaves its lender un
   expect(file[File.Writers]).toBe(PARTS)
 })
 
-inRust("a pending child that never starts drops both writable and downgraded rows", () => {
+test("a pending child that never starts drops both writable and downgraded rows", () => {
   const { calls, parent, workers, caller, words, map, part, file, reserve, thread, fork } = scene()
   thread()
   reserve(parent)
@@ -309,7 +301,7 @@ inRust("a pending child that never starts drops both writable and downgraded row
   expect(workers.of(PARENT, P.Memory)).toBe(1)
 })
 
-inRust("a threaded fork rolls back the child and every link on exhaustion", () => {
+test("a threaded fork rolls back the child and every link on exhaustion", () => {
   const count = MOST_PARTS
   const { calls, parent, words, workers, thread, part, file, map } = scene(count)
   thread()
@@ -320,7 +312,7 @@ inRust("a threaded fork rolls back the child and every link on exhaustion", () =
   expect(words[map(MAX_MEMORY_MAPS) + MapField.Part]).toBe(0)
 })
 
-inRust("an exhausted deferred move kills only the waiting lender", () => {
+test("an exhausted deferred move kills only the waiting lender", () => {
   const { calls, parent, workers, caller, fork, file, memory, words } = scene(MAX_MEMORY_MAPS)
   const child = fork()
   expect(calls.pass_memory(parent, child)).toBe(0)
@@ -332,7 +324,7 @@ inRust("an exhausted deferred move kills only the waiting lender", () => {
   expect(words[memory(M.Maps)]).toBe(1)
 })
 
-inRust("fork refuses unfinished snapshots and a move rechecks before adding a writer", () => {
+test("fork refuses unfinished snapshots and a move rechecks before adding a writer", () => {
   const { calls, parent, words, map, file, fork } = scene()
   const flags = map(2) + MapField.Flags
   const settled = words[flags]!
@@ -345,7 +337,7 @@ inRust("fork refuses unfinished snapshots and a move rechecks before adding a wr
   expect(file[File.Writers]).toBe(PARTS)
 })
 
-inRust("a sibling exit leaves the fork reservation and all mappings until the last thread", () => {
+test("a sibling exit leaves the fork reservation and all mappings until the last thread", () => {
   const { calls, parent, workers, reserve, file, thread, words, memory, original } = scene()
   const other = thread()
   reserve(parent)
@@ -363,7 +355,7 @@ inRust("a sibling exit leaves the fork reservation and all mappings until the la
   expect(words[memoryWord(kept, M.Counts)]).toBe(0)
 })
 
-inRust("threaded exec detaches after the leader leaves and keeps the wrapped turn on reuse", () => {
+test("threaded exec detaches after the leader leaves and keeps the wrapped turn on reuse", () => {
   const { calls, workers, parent, words, memory, file, thread, reserve, original } = scene()
   const other = thread()
   expect(calls.replace(parent, FIRST, Job.Exec, NONE, 0, 0, 0, 0, 0, 0, 0)).toBe(1)
@@ -384,7 +376,7 @@ inRust("threaded exec detaches after the leader leaves and keeps the wrapped tur
     expect(words[memory(field)]).toBe(0)
 })
 
-inRust("a dead mover hands its pending list to the older lender exactly once", () => {
+test("a dead mover hands its pending list to the older lender exactly once", () => {
   const { calls, parent, workers, caller, fork, file, words, map, reserve, use } = scene()
   const child = fork()
   expect(calls.pass_memory(parent, child)).toBe(0)
@@ -409,7 +401,7 @@ inRust("a dead mover hands its pending list to the older lender exactly once", (
   expect(file[File.Writers]).toBe(0)
 })
 
-inRust("single-threaded exec releases its own copies before reuse and requests a sweep", () => {
+test("single-threaded exec releases its own copies before reuse and requests a sweep", () => {
   const { calls, parent, words, memory, file, reserve } = scene()
   const wake = words[G.OverWake]
   expect(calls.release_memory(parent)).toBe(0)
@@ -423,38 +415,35 @@ inRust("single-threaded exec releases its own copies before reuse and requests a
   expect(words[memory(M.Turn)]).toBe(TURN)
 })
 
-inRust(
-  "an interrupted split commits both links and writers together or rolls them all back",
-  () => {
-    const { calls, parent, fork, workers, words, file, part, map } = scene()
-    const child = fork()
-    const before = workers.save()
-    const rows = words.subarray(MEMORY_OBJECT_BASE, map(2 * PARTS + 1))
-    const saved = rows.slice()
-    let step = 0
-    for (; ; step++) {
-      workers.restore(before)
-      rows.set(saved)
-      const stopped = workers.stopAt(step, () => {
-        expect(calls.mapping_split(parent, child)).toBe(0)
-      })
-      workers.repair(FIRST)
-      const head = -workers.of(child, P.Memory)
-      const copied = head > 0
-      expect(file[File.Writers]).toBe(copied ? 2 * PARTS : PARTS)
-      for (let id = 1; id <= PARTS; id++) {
-        const copy = PARTS + id
-        expect(words[part(id) + Part.Maps]).toBe(copied ? copy : id)
-        expect(words[map(copy) + MapField.Part]).toBe(copied ? id + 1 : 0)
-      }
-      if (!stopped) break
+test("an interrupted split commits both links and writers together or rolls them all back", () => {
+  const { calls, parent, fork, workers, words, file, part, map } = scene()
+  const child = fork()
+  const before = workers.save()
+  const rows = words.subarray(MEMORY_OBJECT_BASE, map(2 * PARTS + 1))
+  const saved = rows.slice()
+  let step = 0
+  for (; ; step++) {
+    workers.restore(before)
+    rows.set(saved)
+    const stopped = workers.stopAt(step, () => {
+      expect(calls.mapping_split(parent, child)).toBe(0)
+    })
+    workers.repair(FIRST)
+    const head = -workers.of(child, P.Memory)
+    const copied = head > 0
+    expect(file[File.Writers]).toBe(copied ? 2 * PARTS : PARTS)
+    for (let id = 1; id <= PARTS; id++) {
+      const copy = PARTS + id
+      expect(words[part(id) + Part.Maps]).toBe(copied ? copy : id)
+      expect(words[map(copy) + MapField.Part]).toBe(copied ? id + 1 : 0)
     }
-    if (core === Core.CHECKED) expect(step).toBeGreaterThan(0)
-    expect(workers.of(child, P.Memory)).toBe(-(PARTS + 1))
-  },
-)
+    if (!stopped) break
+  }
+  if (core === Core.CHECKED) expect(step).toBeGreaterThan(0)
+  expect(workers.of(child, P.Memory)).toBe(-(PARTS + 1))
+})
 
-inRust("only the last group member releases a memory's mappings", () => {
+test("only the last group member releases a memory's mappings", () => {
   const { calls, parent, workers, words, memory, file, caller, original } = scene()
   expect(calls.open_group(parent)).toBe(0)
   const child = calls.spawn_child(parent, NOW, SpawnHow.SHARES_MEMORY, 0, 0, 0)
@@ -471,7 +460,7 @@ inRust("only the last group member releases a memory's mappings", () => {
   expect(workers.stateOf(original)).toBe(MemoryState.Free)
 })
 
-inRust("losing an unmapped group member leaves the surviving memory usable", () => {
+test("losing an unmapped group member leaves the surviving memory usable", () => {
   const { calls, parent, workers, words, memory, original } = scene(0)
   expect(calls.open_group(parent)).toBe(0)
   const child = calls.spawn_child(parent, NOW, SpawnHow.SHARES_MEMORY, 0, 0, 0)
@@ -490,7 +479,7 @@ inRust("losing an unmapped group member leaves the surviving memory usable", () 
   expect(workers.stateOf(original)).toBe(MemoryState.Free)
 })
 
-inRust("loss of a group member keeps the surviving member's maps torn until final exit", () => {
+test("loss of a group member keeps the surviving member's maps torn until final exit", () => {
   const { calls, parent, workers, words, memory, file, original } = scene()
   expect(calls.open_group(parent)).toBe(0)
   const child = calls.spawn_child(parent, NOW, SpawnHow.SHARES_MEMORY, 0, 0, 0)
@@ -515,7 +504,7 @@ inRust("loss of a group member keeps the surviving member's maps torn until fina
   expect(workers.stateOf(original)).toBe(MemoryState.Free)
 })
 
-inRust("the last group writer holds its maps until the runner is gone", () => {
+test("the last group writer holds its maps until the runner is gone", () => {
   const { calls, parent, workers, words, memory, file, original } = scene()
   expect(calls.open_group(parent)).toBe(0)
   const [answer, runner] = halvesOf(calls.new_runner(parent))

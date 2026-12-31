@@ -10,15 +10,13 @@ import { fileState, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { DISK_OWNER, Doing, G } from "../../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { FileState, Head } from "../../../../kernel/tables/store.ts"
-import { Core } from "../../core/builds.ts"
 import { memories } from "../../core/version.ts"
 import { chooseForFile } from "../../scene.ts"
 import { answering, AT_CWD, tablesFor, worldOn } from "../../world.ts"
 import { Scene } from "./fixture.ts"
 import { type IdleDisk, MOUNTED, Rush, Told, VOLUME } from "./idle-disk.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** Only for one that hangs. */
 setDefaultTimeout(60_000)
 /** Longer than two looks of a Worker that waits for messages. */
@@ -151,7 +149,7 @@ async function until(isSo: () => boolean): Promise<void> {
   while (!isSo()) await Bun.sleep(1)
 }
 
-inRust("without a mapping it sleeps until a program needs it", async () => {
+test("without a mapping it sleeps until a program needs it", async () => {
   const idle = await Idle.start()
   idle.join()
   await idle.quiet()
@@ -162,7 +160,7 @@ inRust("without a mapping it sleeps until a program needs it", async () => {
 
 for (const losesWakes of [false, true]) {
   const how = losesWakes ? ", also when asynchronous wake-ups are lost" : ""
-  inRust(`it hears a delivery and a recall, and sleeps while a file is mapped${how}`, async () => {
+  test(`it hears a delivery and a recall, and sleeps while a file is mapped${how}`, async () => {
     const idle = await Idle.start(losesWakes)
     const { scene } = idle
     idle.join()
@@ -185,7 +183,7 @@ for (const losesWakes of [false, true]) {
   })
 }
 
-inRust("a message between its last look and its sleep ends that sleep", async () => {
+test("a message between its last look and its sleep ends that sleep", async () => {
   const idle = await Idle.start()
   const { scene } = idle
   idle.join()
@@ -213,7 +211,7 @@ for (const [what, rush] of [
   ["sync", Rush.SYNCS],
   ["change more pages than there is room for", Rush.WRITES],
 ] as const) {
-  inRust(`it hears a delivery and a recall while programs ${what} without a pause`, async () => {
+  test(`it hears a delivery and a recall while programs ${what} without a pause`, async () => {
     const idle = await Idle.start()
     const { scene } = idle
     idle.join()
@@ -240,36 +238,33 @@ for (const [what, rush] of [
   })
 }
 
-inRust(
-  "it hears a recall while it waits for the lock and programs sync a failed store without a pause",
-  async () => {
-    const idle = await Idle.start()
-    const { scene, w } = idle
-    idle.join()
-    await idle.quiet()
-    const a = scene.begin()
-    expect(await scene.page.request(a.part)).toBe(0)
-    await until(() => idle.is(Told.HEARD, 1))
-    await idle.quiet()
-    // The page tells of it later.
-    scene.rollback(a)
-    await idle.failsAndWaitsInLine()
-    idle.rush(Rush.FAILED_SYNCS)
-    await idle.sync(StoreErrno.IO)
-    // From here on each answer is followed by the next question.
-    await idle.answered(Atomics.load(w, Head.SYNC_WANT) + MANY)
-    scene.page.leaving(a.part)
-    // Only the recall ends the rush. The row and the charge go while the other tab still has the lock.
-    await scene.freed(a.part)
-    expect(fileState(w)).toBe(FileState.RETURNING)
-    await idle.getsLock()
-    expect(idle.is(Told.HEARD, 2)).toBe(true)
-    await idle.quiet()
-    expect(scene.errors).toEqual([])
-  },
-)
+test("it hears a recall while it waits for the lock and programs sync a failed store without a pause", async () => {
+  const idle = await Idle.start()
+  const { scene, w } = idle
+  idle.join()
+  await idle.quiet()
+  const a = scene.begin()
+  expect(await scene.page.request(a.part)).toBe(0)
+  await until(() => idle.is(Told.HEARD, 1))
+  await idle.quiet()
+  // The page tells of it later.
+  scene.rollback(a)
+  await idle.failsAndWaitsInLine()
+  idle.rush(Rush.FAILED_SYNCS)
+  await idle.sync(StoreErrno.IO)
+  // From here on each answer is followed by the next question.
+  await idle.answered(Atomics.load(w, Head.SYNC_WANT) + MANY)
+  scene.page.leaving(a.part)
+  // Only the recall ends the rush. The row and the charge go while the other tab still has the lock.
+  await scene.freed(a.part)
+  expect(fileState(w)).toBe(FileState.RETURNING)
+  await idle.getsLock()
+  expect(idle.is(Told.HEARD, 2)).toBe(true)
+  await idle.quiet()
+  expect(scene.errors).toEqual([])
+})
 
-inRust("it sleeps again after a post that failed, and gets the buffer later", async () => {
+test("it sleeps again after a post that failed, and gets the buffer later", async () => {
   const idle = await Idle.start()
   const { scene } = idle
   idle.join()
@@ -295,7 +290,7 @@ inRust("it sleeps again after a post that failed, and gets the buffer later", as
   await scene.freed(a.part)
 })
 
-inRust("one that comes late gets the buffers that there are, and sleeps", async () => {
+test("one that comes late gets the buffers that there are, and sleeps", async () => {
   const idle = await Idle.start()
   const { scene } = idle
   await idle.quiet()

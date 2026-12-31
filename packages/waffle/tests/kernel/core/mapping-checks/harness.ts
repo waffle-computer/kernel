@@ -93,7 +93,6 @@ class Trial {
       worker: byPage ? PAGE_OWNER : WORKER,
       several: between === Between.STEPS,
       inPlace: between === Between.BYTES,
-      quiet: between === Between.READS,
     }
   }
   /** What may not be so after a stop, next to the tables from before the call. */

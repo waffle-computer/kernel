@@ -9,7 +9,6 @@ import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "../../../../store/disk/space.ts"
 import { lastChange } from "../../../../store/disk/unsaved.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
-import { Core } from "../../core/builds.ts"
 import { unlink } from "../../core/programs.ts"
 import { chooseForFile } from "../../scene.ts"
 import {
@@ -34,8 +33,7 @@ import {
 import { PAGE, PIECE, STORE_PAGE } from "./fixture.ts"
 import { LARGE, Loop, slowClock } from "./loop.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 /** A page that is left gets no second save after the first of these, and is gone before the end of the second. */
 const SLOW_FLUSHES = [130, 300]
 const NO_FLUSH = 0
@@ -92,7 +90,7 @@ function hasBoth(found: Found, all: readonly MappedOne[]): void {
 }
 
 for (const flushMs of SLOW_FLUSHES) {
-  inRust(`with flushes of ${flushMs} ms, a page that is left saves both in one save`, async () => {
+  test(`with flushes of ${flushMs} ms, a page that is left saves both in one save`, async () => {
     const all = await beside({ count: 1, size: PAGE })
     changePlainFiles(loop)
     const { saves } = loop
@@ -100,7 +98,7 @@ for (const flushMs of SLOW_FLUSHES) {
     hasBoth(found, all)
     expect(loop.saves).toBe(saves + 1)
   })
-  inRust(`the same with ${flushMs} ms for a page that has just come back`, async () => {
+  test(`the same with ${flushMs} ms for a page that has just come back`, async () => {
     const all = await beside({ count: 1, size: PAGE })
     letGo(loop.w)
     loop.start()
@@ -119,7 +117,7 @@ for (const flushMs of SLOW_FLUSHES) {
   })
 }
 
-inRust("a mapped file that is held keeps no other one out of that save", async () => {
+test("a mapped file that is held keeps no other one out of that save", async () => {
   const all = await beside({ count: 2, size: PAGE })
   const [held, other] = all as [MappedOne, MappedOne]
   const busy = await loop.other(held.part)
@@ -133,7 +131,7 @@ inRust("a mapped file that is held keeps no other one out of that save", async (
 })
 
 /** A longer save could be cut off, and the ordinary change with it. */
-inRust("an ordinary change shares its save with 1 MiB of mapped bytes at most", async () => {
+test("an ordinary change shares its save with 1 MiB of mapped bytes at most", async () => {
   const all = await beside({ count: 1, size: LARGE, pages: 1024 })
   changePlainFiles(loop)
   const { file } = loop.stored.volume
@@ -177,7 +175,7 @@ async function quietOnFullDevice(many: Beside, isAsideThere = true): Promise<Map
   return all
 }
 
-inRust("a full device takes both in one save where something was written before", async () => {
+test("a full device takes both in one save where something was written before", async () => {
   const all = await onFullDevice({ count: 1, size: PAGE })
   const commits = loop.w[Head.COMMITS]!
   hasBoth(await left(SLOW_FLUSHES[0]), all)
@@ -189,7 +187,7 @@ const onlyForLog = (): void => {
   const { log, space } = loop.stored.disk
   loop.setAsideUntil(() => log.isAheadWritten && space.isReserveWritten)
 }
-inRust("mapped files get no more places than the full device has beside the change", async () => {
+test("mapped files get no more places than the full device has beside the change", async () => {
   const [one] = await quietOnFullDevice({ count: 1, size: LARGE / 2, aside: onlyForLog })
   expect(unlink(loop.stored.volume.h, REMOVE)).toBe(0)
   const { space } = loop.stored.disk
@@ -204,7 +202,7 @@ inRust("mapped files get no more places than the full device has beside the chan
   expect(found.problems()).toEqual([])
 })
 
-inRust("without what a commit needs on a full device, ordinary changes go first", async () => {
+test("without what a commit needs on a full device, ordinary changes go first", async () => {
   await beside({ count: 1, size: PAGE, prepare: withRoom, aside: () => {} })
   freeRoom()
   const { disk } = loop.stored
@@ -227,27 +225,24 @@ inRust("without what a commit needs on a full device, ordinary changes go first"
   expect(loader.placesForMapped()).toBeGreaterThan(0)
 })
 
-inRust(
-  "a device that refuses mapped bytes has the ordinary change with the first flush",
-  async () => {
-    await onFullDevice({ count: 1, size: LARGE / 2 }, false)
-    const { file } = loop.stored.volume
-    const flush = file.flush.bind(file)
-    let first: MemoryFile | undefined
-    file.flush = () => {
-      flush()
-      first ??= file.crashed(() => false)
-    }
-    const { latest } = await left()
-    expect(plainFiles(reopened(first!))).toEqual(ALL_PLAIN)
-    // The mapped file has changed later, and nobody may take that for saved.
-    const change = lastChange({ w: loop.w, at: loop.scene.world.at }, "")
-    expect(change.saved).toBe(latest)
-    expect(change.time).toBeGreaterThan(latest)
-  },
-)
+test("a device that refuses mapped bytes has the ordinary change with the first flush", async () => {
+  await onFullDevice({ count: 1, size: LARGE / 2 }, false)
+  const { file } = loop.stored.volume
+  const flush = file.flush.bind(file)
+  let first: MemoryFile | undefined
+  file.flush = () => {
+    flush()
+    first ??= file.crashed(() => false)
+  }
+  const { latest } = await left()
+  expect(plainFiles(reopened(first!))).toEqual(ALL_PLAIN)
+  // The mapped file has changed later, and nobody may take that for saved.
+  const change = lastChange({ w: loop.w, at: loop.scene.world.at }, "")
+  expect(change.saved).toBe(latest)
+  expect(change.time).toBeGreaterThan(latest)
+})
 
-inRust("changes from after those that are saved alone are saved once there is room", async () => {
+test("changes from after those that are saved alone are saved once there is room", async () => {
   const disk = await sealedOnFullDevice()
   expect(disk.commit()).toBe(-ENOSPC)
   expect(plainFiles(reopenedNow(loop))).toEqual(ALL_PLAIN)
@@ -286,35 +281,32 @@ const told = ({ log }: SharedDisk): unknown => ({
   group: log.group,
 })
 
-inRust(
-  "a file that ends between the two parts of such a save has nothing told as saved",
-  async () => {
-    const all = await beside({ count: 1, size: PAGE })
-    changePlainFiles(loop)
-    const { disk } = loop.stored
-    const before = told(disk)
-    let isRefusing = false
-    refuse(([first]) => isRefusing && first === AFTER)
-    loop.onLoad = () => {
-      loop.onLoad = () => {}
-      isRefusing = true
-      loop.loseFile()
-    }
-    letGo(loop.w)
-    loop.start()
-    await isClosed()
-    expect(isRefusing && disk.isRefused).toBe(true)
-    expect(told(disk)).toEqual(before)
-    isRefusing = false
-    takeBack(loop.w)
-    await loop.until("the file is back", () => fileState(loop.w) === FileState.OPEN)
-    letGo(loop.w)
-    await isClosed()
-    hasBoth(reopenedNow(loop), all)
-  },
-)
+test("a file that ends between the two parts of such a save has nothing told as saved", async () => {
+  const all = await beside({ count: 1, size: PAGE })
+  changePlainFiles(loop)
+  const { disk } = loop.stored
+  const before = told(disk)
+  let isRefusing = false
+  refuse(([first]) => isRefusing && first === AFTER)
+  loop.onLoad = () => {
+    loop.onLoad = () => {}
+    isRefusing = true
+    loop.loseFile()
+  }
+  letGo(loop.w)
+  loop.start()
+  await isClosed()
+  expect(isRefusing && disk.isRefused).toBe(true)
+  expect(told(disk)).toEqual(before)
+  isRefusing = false
+  takeBack(loop.w)
+  await loop.until("the file is back", () => fileState(loop.w) === FileState.OPEN)
+  letGo(loop.w)
+  await isClosed()
+  hasBoth(reopenedNow(loop), all)
+})
 
-inRust("when the log refuses the ordinary changes too, all of them still wait", async () => {
+test("when the log refuses the ordinary changes too, all of them still wait", async () => {
   const disk = await sealedOnFullDevice()
   const before = told(disk)
   const { ahead } = disk.log
@@ -332,32 +324,29 @@ inRust("when the log refuses the ordinary changes too, all of them still wait", 
   expect(found.problems()).toEqual([])
 })
 
-inRust(
-  "when the flush of the ordinary changes alone fails, they aren't told as saved",
-  async () => {
-    spyOn(console, "error").mockImplementation(() => {})
-    const disk = await sealedOnFullDevice()
-    const { commits, latest, group } = told(disk) as {
-      commits: number
-      latest: bigint
-      group: number
-    }
-    const { file } = loop.stored.volume
-    let groupThen = 0
-    file.flush = () => {
-      groupThen ||= disk.log.group
-      throw new DOMException("the disk has gone", "InvalidStateError")
-    }
-    expect(disk.commit()).toBeLessThan(0)
-    expect(loop.w[Head.FAILED]).not.toBe(0)
-    // It was in the log already, and nothing came after it.
-    expect(groupThen).toBe(group + 1)
-    expect(told(disk)).toEqual({ commits, latest, group: group + 1 })
-    expect(saysAllSaved()).toBe(false)
-  },
-)
+test("when the flush of the ordinary changes alone fails, they aren't told as saved", async () => {
+  spyOn(console, "error").mockImplementation(() => {})
+  const disk = await sealedOnFullDevice()
+  const { commits, latest, group } = told(disk) as {
+    commits: number
+    latest: bigint
+    group: number
+  }
+  const { file } = loop.stored.volume
+  let groupThen = 0
+  file.flush = () => {
+    groupThen ||= disk.log.group
+    throw new DOMException("the disk has gone", "InvalidStateError")
+  }
+  expect(disk.commit()).toBeLessThan(0)
+  expect(loop.w[Head.FAILED]).not.toBe(0)
+  // It was in the log already, and nothing came after it.
+  expect(groupThen).toBe(group + 1)
+  expect(told(disk)).toEqual({ commits, latest, group: group + 1 })
+  expect(saysAllSaved()).toBe(false)
+})
 
-inRust("the ordinary changes alone wait for the log as every other commit", async () => {
+test("the ordinary changes alone wait for the log as every other commit", async () => {
   const disk = await sealedOnFullDevice()
   const { log } = disk
   const ready = disk.flushes + 2
@@ -379,7 +368,7 @@ inRust("the ordinary changes alone wait for the log as every other commit", asyn
   expect(plainFiles(reopenedNow(loop))).toEqual({ ...ALL_PLAIN, keep: undefined })
 })
 
-inRust("once the flush of such a save has failed, nothing more is written", async () => {
+test("once the flush of such a save has failed, nothing more is written", async () => {
   spyOn(console, "error").mockImplementation(() => {})
   await beside({ count: 1, size: PAGE })
   changePlainFiles(loop)
@@ -406,52 +395,46 @@ inRust("once the flush of such a save has failed, nothing more is written", asyn
 
 for (const leave of [letGo, letGoOnceSaved])
   for (const size of [PAGE, LARGE / 2])
-    inRust(
-      `a full device without what was set aside takes the ordinary change: ${leave.name}, ${size} bytes`,
-      async () => {
-        const all = await onFullDevice({ count: 2, size }, false)
-        loop.slowFlush(slowClock(), NO_FLUSH)
-        leave(loop.w)
-        loop.start()
-        const isTried = (): boolean =>
-          fileState(loop.w) === FileState.CLOSED || loop.stored.failures.length > 0
-        await loop.until("everything was tried", isTried)
-        letGo(loop.w)
-        await isClosed()
-        mock.restore()
-        const found = reopenedNow(loop)
-        expect(plainFiles(found)).toEqual(ALL_PLAIN)
-        const isAllThere = all.map((one) => isThere(found, one)).every(Boolean)
-        expect(saysAllSaved()).toBe(isAllThere)
-        expect(found.problems()).toEqual([])
-      },
-    )
+    test(`a full device without what was set aside takes the ordinary change: ${leave.name}, ${size} bytes`, async () => {
+      const all = await onFullDevice({ count: 2, size }, false)
+      loop.slowFlush(slowClock(), NO_FLUSH)
+      leave(loop.w)
+      loop.start()
+      const isTried = (): boolean =>
+        fileState(loop.w) === FileState.CLOSED || loop.stored.failures.length > 0
+      await loop.until("everything was tried", isTried)
+      letGo(loop.w)
+      await isClosed()
+      mock.restore()
+      const found = reopenedNow(loop)
+      expect(plainFiles(found)).toEqual(ALL_PLAIN)
+      const isAllThere = all.map((one) => isThere(found, one)).every(Boolean)
+      expect(saysAllSaved()).toBe(isAllThere)
+      expect(found.problems()).toEqual([])
+    })
 
 for (const isAsideThere of [true, false])
-  inRust(
-    `whenever the power goes in such a save, each file is old or new, on a full device ${isAsideThere ? "with" : "without"} what was set aside`,
-    async () => {
-      const all = await onFullDevice({ count: 1, size: 4 * PAGE }, isAsideThere)
-      const { file } = loop.stored.volume
-      const moments: MemoryFile[] = []
-      const flush = file.flush.bind(file)
-      file.flush = () => {
-        for (const keep of [() => false, () => true, (s: number) => s % 2 === 0])
-          moments.push(file.crashed(keep))
-        flush()
-      }
-      await left()
-      expect(moments.length).toBeGreaterThan(0)
-      for (const moment of moments) {
-        const found = reopened(moment)
-        for (const one of all) isThere(found, one)
-        expect(found.plain(KEEP)).toBe(BEFORE)
-        // One commit has both.
-        expect([
-          [BEFORE, BEFORE],
-          [AFTER, undefined],
-        ]).toContainEqual([found.plain(CHANGE), found.plain(REMOVE)])
-        expect(found.problems()).toEqual([])
-      }
-    },
-  )
+  test(`whenever the power goes in such a save, each file is old or new, on a full device ${isAsideThere ? "with" : "without"} what was set aside`, async () => {
+    const all = await onFullDevice({ count: 1, size: 4 * PAGE }, isAsideThere)
+    const { file } = loop.stored.volume
+    const moments: MemoryFile[] = []
+    const flush = file.flush.bind(file)
+    file.flush = () => {
+      for (const keep of [() => false, () => true, (s: number) => s % 2 === 0])
+        moments.push(file.crashed(keep))
+      flush()
+    }
+    await left()
+    expect(moments.length).toBeGreaterThan(0)
+    for (const moment of moments) {
+      const found = reopened(moment)
+      for (const one of all) isThere(found, one)
+      expect(found.plain(KEEP)).toBe(BEFORE)
+      // One commit has both.
+      expect([
+        [BEFORE, BEFORE],
+        [AFTER, undefined],
+      ]).toContainEqual([found.plain(CHANGE), found.plain(REMOVE)])
+      expect(found.problems()).toEqual([])
+    }
+  })

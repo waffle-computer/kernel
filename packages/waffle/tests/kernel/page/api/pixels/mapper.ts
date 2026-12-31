@@ -76,7 +76,7 @@ export class Mapper {
   }
   private get core(): RustCore {
     const { core } = this.beside.world.kernel
-    if (!(core instanceof RustCore)) throw new Error("no program can map a file without Rust")
+    if (!(core instanceof RustCore)) throw new Error("mapping needs the core in Rust")
     return core
   }
   private get begun() {

@@ -1,18 +1,15 @@
 /** Mappings of 2 GiB and more, which JavaScript gets as a negative i32 from the bridge. The kernel
  * admits them as it does in a program with so much memory. Neither the memory nor the buffers exist. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { MemoryMap, MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { StoreNotes } from "../../../../kernel/shared-memory/exchange/contract.ts"
 import { Errno } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { FREE, mapAt, Operation, PAGE, partAt, READ } from "../../core/mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"
 import { type Program, System } from "./system.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const PATH = "/open/large"
 /** The most that a program's memory can have. */
 const MOST_PAGES = 61_440
@@ -98,7 +95,7 @@ const isIdle = ({ world, maps }: Program): boolean =>
 
 for (const sizes of SIZES) {
   const bytes = sum(sizes)
-  inRust(`${bytes} bytes in ${sizes.length} parts are mapped, and saved`, async () => {
+  test(`${bytes} bytes in ${sizes.length} parts are mapped, and saved`, async () => {
     const scene = large()
     const { a, filled } = scene
     const at = await mapped(scene, sizes)
@@ -116,7 +113,7 @@ for (const sizes of SIZES) {
   })
 }
 
-inRust("a large mapping is taken back when one of its parts gets no buffer", async () => {
+test("a large mapping is taken back when one of its parts gets no buffer", async () => {
   const scene = large()
   const { a, fd, filled, settle } = scene
   await mapped(scene, [GIB])
@@ -130,7 +127,7 @@ inRust("a large mapping is taken back when one of its parts gets no buffer", asy
   expect(a.sweeps).toBe(1)
 })
 
-inRust("a large mapping stays when one of its parts can't be saved", async () => {
+test("a large mapping stays when one of its parts can't be saved", async () => {
   const scene = large()
   const { a } = scene
   const at = await mapped(scene, [GIB, GIB])
@@ -151,7 +148,7 @@ for (const [what, pieces] of [
   ["less", GIB / PIECE],
   ["more", (2 * GIB + PAGE) / PIECE],
 ] as const) {
-  inRust(`rows with ${what} than the whole size end the program`, async () => {
+  test(`rows with ${what} than the whole size end the program`, async () => {
     const scene = large()
     const { a, fd, filled, settle } = scene
     a.hooks.load = () => {

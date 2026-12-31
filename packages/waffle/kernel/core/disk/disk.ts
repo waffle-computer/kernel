@@ -1,9 +1,8 @@
 /**
- * What the disk Worker does in the tables, with the core in Rust. TypeScript says when and what, reads and writes the file, and has
+ * What the disk Worker does in the tables, with the core. TypeScript says when and what, reads and writes the file, and has
  * the tree and the log. Each call of the module here is one stretch for which it needs the lock.
  */
-import type { MakeHelpers } from "../../../store/disk/helpers.ts"
-import type { Changes } from "../../core.ts"
+import type { Changes, MakeHelpers } from "../../../store/disk/helpers.ts"
 import type { Copy } from "../../tables/disk.ts"
 import { AREA, FREE_ROWS, PAGES_EXPECTED, PAGES_GONE, TAKEN_PART } from "../area.ts"
 import { type CoreModules, type Imports, RustCore } from "../core.ts"
@@ -30,6 +29,7 @@ const SETTLED_AT_ONCE = 1024
 /** What the module offers to the disk Worker. It answers one number. The rest is on this Worker's stage. */
 interface DiskCalls {
   disk_answered(caller: number): number
+  listen_for_change(caller: number, isLate: number, looksAgain: number): number
   take_changed(caller: number, part: number): number
   frozen_pages(caller: number, first: number): number
   settle_pages(caller: number, count: number): number
@@ -106,7 +106,7 @@ export class DiskCore {
   private readonly said: Int32Array
   private readonly pages: number
   /** `core` is an instance with the number of the disk Worker. */
-  constructor(private readonly core: RustCore) {
+  constructor(readonly core: RustCore) {
     const { modules, around, worker, kernel } = core
     this.calls = kernel as unknown as DiskCalls
     this.caller = core.caller(0)
@@ -129,6 +129,11 @@ export class DiskCore {
   /** Wakes everybody who waits for the disk. */
   answered(): void {
     this.made(() => this.calls.disk_answered(this.caller))
+  }
+  /** See `Changes`. */
+  listen(isSaving: boolean, looksAgain: boolean): boolean {
+    const [saving, again] = [Number(isSaving), Number(looksAgain)]
+    return this.made(() => this.calls.listen_for_change(this.caller, saving, again)) !== 0
   }
 
   /**
@@ -275,8 +280,7 @@ export class DiskCore {
 }
 type PageWords = readonly [page: number, file: number, index: number]
 
-/** `Changes` with the core in Rust. */
-class ChangesInRust implements Pick<Changes, "take" | "thaw" | "putBack"> {
+class ChangesInRust implements Changes {
   constructor(
     private readonly core: DiskCore,
     private readonly names: Listed,
@@ -297,6 +301,9 @@ class ChangesInRust implements Pick<Changes, "take" | "thaw" | "putBack"> {
   putBack(copies: readonly Copy[]): void {
     this.core.settle(copies)
   }
+  listen(isSaving: boolean, looksAgain: boolean): boolean {
+    return this.core.listen(isSaving, looksAgain)
+  }
 }
 
 /** The helpers of a disk whose Worker has an instance of the module. */
@@ -315,8 +322,7 @@ export const inRust =
 
 /** What the disk Worker does in the tables that programs use too. */
 export interface DiskParts {
-  /** Nothing where the core is in TypeScript. */
-  readonly core?: RustCore
+  readonly core: RustCore
   readonly make: MakeHelpers
   /** Wakes everybody who waits for the disk. */
   readonly answered: () => void

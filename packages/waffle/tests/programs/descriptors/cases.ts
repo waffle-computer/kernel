@@ -3,8 +3,6 @@
  * prints, unless a note says otherwise.
  */
 import { type Case, lines, Shell } from "../case.ts"
-
-const OPENED_BY_ANY_NAME = "only the core in Rust notes by which name it opens a file"
 /** What a descriptor says that is open on a link itself. */
 const ON_LINK =
   "a link, the same 1, read ELOOP, as a folder ENOTDIR, only the name ok, which has it too 1, access ok"
@@ -160,7 +158,6 @@ const first: readonly Case[] = [
     name: "`FIONREAD` says how much of a file is behind the position",
     script: "flags unread",
     out: lines("at the start: ok, 6", "after a seek of the copy: ok, 4", "at the end: ok, 0"),
-    fails: { typescript: "it says ENOTTY for a file" },
   },
   {
     name: "`O_SYNC` stays with the descriptor",
@@ -299,7 +296,6 @@ const first: readonly Case[] = [
     ),
     fails: {
       linux: "the test's container makes it with another mode",
-      typescript: "there is no `/dev/shm` yet",
     },
   },
   {
@@ -376,7 +372,6 @@ const first: readonly Case[] = [
       "O_CREAT makes nothing: ENOENT, ENOENT",
       "O_DIRECTORY for a file: ENOTDIR",
     ),
-    fails: { typescript: "a link that was opened path-only can not be read" },
   },
   {
     name: "through a path-only descriptor nobody reads, writes or changes the file",
@@ -436,10 +431,8 @@ const first: readonly Case[] = [
       "exited with 0",
       "the parent still has it: ok",
     ),
-    fails: { typescript: "a link that was opened path-only can not be read" },
   },
 ]
-const AS_IT_IS_OPEN = "the name of a descriptor without a file is that very descriptor"
 const RANDOM =
   "100000 bytes, each of the 256 is there: 1, the last are like the first: 0, at a place: 64, the same again: 0, none: 0, written: 3"
 const OPENS = "r ok w ok trunc ok creat ok excl EEXIST dir ENOTDIR nofollow ELOOP path ok"
@@ -460,7 +453,6 @@ const without: readonly Case[] = [
         (what) => `${what}: ${every("EACCES")}`,
       ),
     ),
-    fails: { typescript: AS_IT_IS_OPEN },
   },
   {
     name: "a pipe opens for both ways by the name of a descriptor",
@@ -481,19 +473,16 @@ const without: readonly Case[] = [
       "and with a reader: ok",
       "which has: a byte",
     ),
-    fails: { typescript: AS_IT_IS_OPEN },
   },
   {
     name: "a process opens a pipe that only its parent has",
     script: "itself others",
     out: lines("a pipe of the parent: ok", "what comes: x", "the child exited with 0"),
-    fails: { typescript: AS_IT_IS_OPEN },
   },
   {
     name: "a terminal opens anew by the name of its descriptor, and its other side is a new terminal",
     script: "itself terminals",
     out: lines("nonblock: the new one 1, the old one 0", "what it wrote: x", "another number: 1"),
-    fails: { typescript: AS_IT_IS_OPEN },
   },
   {
     name: "both devices of random bytes fill as much as is asked for, and never say the same again",
@@ -504,14 +493,12 @@ const without: readonly Case[] = [
     name: "nobody listens at a name in /proc, and whoever may not write there hears that first",
     script: "itself connects",
     out: lines("EACCES", "ECONNREFUSED", "ECONNREFUSED", "ECONNREFUSED"),
-    fails: { typescript: "it asks for the rights of a link, and not of what that leads to" },
   },
   {
     name: "a terminal gets another mode by the name of its descriptor, and its other side doesn't",
     script: "itself modes",
     out: lines("a program's side: ok", "its mode: 600", "the other side: EPERM"),
     fails: {
-      typescript: "only a descriptor changes the mode of a terminal",
       linux:
         "the sandbox of the tests has a `/dev/pts` of its own, and the other side belongs to its user",
     },
@@ -529,7 +516,6 @@ const without: readonly Case[] = [
       "stop again: EINVAL",
       "which one ended: 1, 8000",
     ),
-    fails: { typescript: "only root can watch what is computed" },
   },
 ]
 const cases: readonly Case[] = first.concat(
@@ -590,9 +576,6 @@ const cases: readonly Case[] = first.concat(
         "signalfd: anon_inode:[signalfd]",
         "epoll: anon_inode:[eventpoll]",
       ),
-      fails: {
-        typescript: "they all say `pipe:[N]`, and the ends of a pipe have different inodes",
-      },
     },
     {
       name: "the link of a file has the name that the file has now",
@@ -618,7 +601,6 @@ const cases: readonly Case[] = first.concat(
         "by the link itself: /work/b/two",
         "after a third name: /work/b/two",
       ),
-      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "it has that name however the file was opened",
@@ -637,7 +619,6 @@ const cases: readonly Case[] = first.concat(
         "a new file: /work/b/new",
         "a long file with O_TRUNC: /work/b/two",
       ),
-      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "it follows that name when it is moved",
@@ -650,7 +631,6 @@ const cases: readonly Case[] = first.concat(
         "a move to another name of the same file: /work/c/new",
         "which moves nothing: /work/c/one",
       ),
-      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "it says when that name is gone, also while the file has another one",
@@ -664,7 +644,6 @@ const cases: readonly Case[] = first.concat(
         "and says so: /work/b/two",
         "no name is left: deleted",
       ),
-      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "a file that is opened again through its descriptor has that name too",
@@ -674,13 +653,11 @@ const cases: readonly Case[] = first.concat(
         "with O_CREAT: /work/b/two",
         "when the name is gone: deleted",
       ),
-      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "a name that a file got after it was opened is not the one it was opened by",
       script: "opened-names one-name",
       out: lines("only a later name is left: deleted", "none is left: deleted"),
-      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "a descriptor can give its file another name, and keeps its own",
@@ -695,7 +672,6 @@ const cases: readonly Case[] = first.concat(
         "it: deleted",
         "after all are gone: ENOENT",
       ),
-      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "whoever gets a descriptor sees the name that it was opened by",
@@ -708,26 +684,22 @@ const cases: readonly Case[] = first.concat(
         "exec: /work/b/new",
         "exited with 0",
       ),
-      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "a descriptor that is on its way through a socket keeps its name",
       script: "opened-names sent",
       out: lines("moved on its way: /work/b/new", "removed on its way: deleted"),
-      fails: { typescript: "files in messages aren't there yet" },
     },
     {
       name: "a program with two names is the one that was started",
       script:
         'cp "$(command -v opened-names)" one; ./one names; ./two program; ./one program; ./link program',
       out: lines("the program: /work/two", "the program: /work/one", "the program: /work/two"),
-      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "the link of a file in memory has its name",
       script: "fd-links in-memory",
       out: lines("memfd: /memfd:probe (deleted)", "a name that is no text stays as it is: 1"),
-      fails: { typescript: "`memfd_create` is not there yet" },
     },
     {
       name: "the link of a terminal has its name in `/dev`",
@@ -743,9 +715,6 @@ const cases: readonly Case[] = first.concat(
         "exited with 0",
         "the other side says ptmx: 1",
       ),
-      fails: {
-        typescript: "`stat` and `fstat` have different inodes, and `/dev/tty` says `/dev/pts/N`",
-      },
     },
     {
       name: "`cwd` and `root` of a process",
@@ -785,10 +754,6 @@ const cases: readonly Case[] = first.concat(
         "the current folder: chmod ENOTSUP, times ok, now ok, truncate EINVAL",
         "a pipe: chmod ENOTSUP, times ok, now ok, truncate EINVAL",
       ),
-      fails: {
-        typescript:
-          "nobody changes anything in `/proc`, also not the times of a link, and `truncate` says ELOOP",
-      },
     },
     {
       name: "a handler may jump out of a read, which then has taken nothing",
@@ -802,7 +767,6 @@ const cases: readonly Case[] = first.concat(
         "the end for reading, bytes 20, then the end: 1",
         "the end for writing, bytes 20, then the end: 1",
       ),
-      fails: { typescript: "a message can't carry pipe ends yet" },
     },
     {
       name: "an end that was sent on works when the processes before are gone",
@@ -812,13 +776,11 @@ const cases: readonly Case[] = first.concat(
         "it gives z, then the end: 1",
         "the last one exited with 0",
       ),
-      fails: { typescript: "a message can't carry pipe ends yet" },
     },
     {
       name: "how many descriptors are on their way is limited, for all sockets together",
       script: "rights quota",
       out: lines("sent more than 3 times: 1, then refused: 1", "after all were received: ok"),
-      fails: { typescript: "a message can't carry pipe ends yet" },
     },
     {
       name: "`recvmsg` for all bytes ends with EINTR",
@@ -878,7 +840,6 @@ const cases: readonly Case[] = first.concat(
         "the size is 6",
         "a smaller one is allowed: ok",
       ),
-      fails: { typescript: "`memfd_create` is not there yet" },
     },
   ],
 )

@@ -19,7 +19,6 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import { Head, LOCK_NUMBER } from "../../../kernel/tables/store.ts"
 import { MODULE_TAG } from "../../../kernel/tables/process.ts"
-import { Core } from "../core/builds.ts"
 import { auditFiles, auditOpenFiles, type PipeEnds } from "./files.ts"
 import { workersHandles } from "./handles.ts"
 import { auditPassedFiles } from "./passed-files.ts"
@@ -108,15 +107,9 @@ export function auditKernel(
   tables: KernelTables,
   {
     locked = false,
-    core = Core.RUST,
     afterKind,
   }: {
     readonly locked?: boolean
-    /**
-     * Which core has made these tables. The one in TypeScript doesn't count the peers of a socket. Whoever forgets to say that hears
-     * of each connection, and no check is left out without a word.
-     */
-    readonly core?: Core
     /** A test can release a closed folder row just after its kind was read. */
     readonly afterKind?: (file: number) => void
   } = {},
@@ -124,7 +117,7 @@ export function auditKernel(
   const { words, at } = tables
   const wrong: string[] = []
   const refs = fileReferences(tables, wrong)
-  auditPassedFiles(tables, refs, wrong, core)
+  auditPassedFiles(tables, refs, wrong)
   auditThreads(tables, wrong)
   auditApps(tables, wrong)
   const ends = auditOpenFiles(tables, refs, wrong, afterKind)
@@ -144,8 +137,8 @@ export function auditKernel(
 }
 
 /** The page must wait asynchronously for the lock. */
-export function auditLive(kernel: TableOwner, core?: Core): Promise<string[]> {
-  return kernel.mutex.whenTaken(() => auditNow(kernel, undefined, core))
+export function auditLive(kernel: TableOwner): Promise<string[]> {
+  return kernel.mutex.whenTaken(() => auditNow(kernel))
 }
 
 /** So long a Worker can be without the processor before it closes a file. The cases end later than this. */
@@ -161,21 +154,15 @@ function isClosing(kernel: KernelTables, files: Tables): boolean {
 /**
  * After the last command. A Worker that has started a program in another one closes the program's file only then, and the
  * program can be over by that time. So this looks again until no Worker has a handle of its own. One that stays is wrong.
- * `madeBy` is the core of these tables, which a running system has under another type as `core`.
  */
 export async function auditSystem(
-  {
-    kernel,
-    files,
-    madeBy,
-  }: { readonly kernel: TableOwner; readonly files: Tables; readonly madeBy?: Core },
+  { kernel, files }: { readonly kernel: TableOwner; readonly files: Tables },
   limitMs = CLOSED_WITHIN_MS,
 ): Promise<string[]> {
   const { mutex } = kernel
   const end = performance.now() + limitMs
   const look = (): string[] | undefined => {
-    if (performance.now() >= end || !isClosing(kernel, files))
-      return auditNow(kernel, files, madeBy)
+    if (performance.now() >= end || !isClosing(kernel, files)) return auditNow(kernel, files)
     mutex.drop()
     return undefined
   }
@@ -187,12 +174,12 @@ export async function auditSystem(
 }
 
 /** A Worker may sleep. Settle a previous interrupted update without committing a new one. `files` adds their handles. */
-export function auditNow(kernel: TableOwner, files?: Tables, core?: Core): string[] {
+export function auditNow(kernel: TableOwner, files?: Tables): string[] {
   const { mutex } = kernel
   kernel.take()
   let wrong: string[]
   try {
-    wrong = auditKernel(kernel, { locked: true, ...(core && { core }) })
+    wrong = auditKernel(kernel, { locked: true })
     if (files) wrong.push(...auditFiles(kernel, files))
     if (!mutex.held()) wrong.push(`the audit read without the lock, which ${mutex.holder} has`)
   } finally {

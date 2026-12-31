@@ -1,4 +1,4 @@
-/** Nobody gets the number of a process while a socket remembers it, also once the numbers have begun again. Only with the core in Rust. */
+/** Nobody gets the number of a process while a socket remembers it, also once the numbers have begun again. */
 import { afterAll, expect, test } from "bun:test"
 import { Socket } from "../../../kernel/tables/rows.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
@@ -10,12 +10,10 @@ import { SOCKET_BASE } from "../core.ts"
 import { endProcess, setProcessWord } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
 import { Client, here, type Line, newPage } from "../sockets/clients.ts"
-import { isInRust } from "./files.ts"
 import { unix } from "./socket-steps.ts"
 
 await chooseForFile(afterAll)
 
-const testInRust = test.skipIf(!isInRust())
 const at = kernelLayout({ pages: 64 })
 const PORT = 80
 const BACKLOG = 4
@@ -60,72 +58,60 @@ function world(address = here(PORT), domain: Domain = Domain.INET4) {
 const socketRow = (kernel: Scheduler, { slot }: Client, { fd }: Line): number =>
   SOCKET_BASE + kernel.fileWord(kernel.file(slot, fd), F.Target) * Socket.WORDS
 
-testInRust(
-  "the number of a program that has connected is kept until the connection is closed",
-  () => {
-    const { accepted, nextAt, visitor } = world()
-    const pid = visitor()
-    // Nobody has accepted it so far.
-    expect(nextAt(pid)).toBe(pid + 1)
-    const line = accepted()
-    expect(nextAt(pid)).toBe(pid + 1)
-    expect(line.close()).toBe(0)
-    expect(nextAt(pid)).toBe(pid)
-  },
-)
+test("the number of a program that has connected is kept until the connection is closed", () => {
+  const { accepted, nextAt, visitor } = world()
+  const pid = visitor()
+  // Nobody has accepted it so far.
+  expect(nextAt(pid)).toBe(pid + 1)
+  const line = accepted()
+  expect(nextAt(pid)).toBe(pid + 1)
+  expect(line.close()).toBe(0)
+  expect(nextAt(pid)).toBe(pid)
+})
 
-testInRust(
-  "the end of the listener gives back the numbers of those that nobody has accepted",
-  () => {
-    const { listener, nextAt, visitor } = world(unix("\0door"), Domain.UNIX)
-    const [one, two] = [visitor(), visitor()]
-    expect([one, two].map(nextAt)).toEqual([two + 1, two + 1])
-    expect(listener.close()).toBe(0)
-    expect([one, two].map(nextAt)).toEqual([one, two])
-  },
-)
+test("the end of the listener gives back the numbers of those that nobody has accepted", () => {
+  const { listener, nextAt, visitor } = world(unix("\0door"), Domain.UNIX)
+  const [one, two] = [visitor(), visitor()]
+  expect([one, two].map(nextAt)).toEqual([two + 1, two + 1])
+  expect(listener.close()).toBe(0)
+  expect([one, two].map(nextAt)).toEqual([one, two])
+})
 
-testInRust(
-  "after the last number the first ones come again, without the one that a socket remembers",
-  () => {
-    const { accepted, child, end, kernel, visitor } = world()
-    const pid = visitor()
-    const line = accepted()
-    const after = (from: number): number[] => {
-      kernel.words[G.NextPid] = from
-      const given: number[] = []
-      while (given.length < 2 || given.at(-1)! < pid) {
-        const task = child()
-        given.push(task.pid)
-        end(task)
-      }
-      return given
+test("after the last number the first ones come again, without the one that a socket remembers", () => {
+  const { accepted, child, end, kernel, visitor } = world()
+  const pid = visitor()
+  const line = accepted()
+  const after = (from: number): number[] => {
+    kernel.words[G.NextPid] = from
+    const given: number[] = []
+    while (given.length < 2 || given.at(-1)! < pid) {
+      const task = child()
+      given.push(task.pid)
+      end(task)
     }
-    expect(kernel.words[G.PidsAgain]).toBe(0)
-    const first = after(LAST_PID)
-    expect(kernel.words[G.PidsAgain]).toBe(1)
-    expect(first[0]).toBe(LAST_PID)
-    expect(first).not.toContain(pid)
-    expect(line.close()).toBe(0)
-    expect(after(LAST_PID)).toContain(pid)
-  },
-)
+    return given
+  }
+  expect(kernel.words[G.PidsAgain]).toBe(0)
+  const first = after(LAST_PID)
+  expect(kernel.words[G.PidsAgain]).toBe(1)
+  expect(first[0]).toBe(LAST_PID)
+  expect(first).not.toContain(pid)
+  expect(line.close()).toBe(0)
+  expect(after(LAST_PID)).toContain(pid)
+})
 
-testInRust(
-  "a closed socket that another one still has as its peer keeps the number, and a free row doesn't",
-  () => {
-    const { accepted, kernel, nextAt, server, visitor } = world()
-    const pid = visitor()
-    const line = accepted()
-    const row = socketRow(kernel, server, line)
-    expect(kernel.words[row + Socket.PeerPid]).toBe(pid)
-    expect(line.close()).toBe(0)
-    // The row still says it, but it is nobody's.
-    expect([kernel.words[row + Socket.State], kernel.words[row + Socket.PeerPid]]).toEqual([0, pid])
-    expect(nextAt(pid)).toBe(pid)
-    kernel.words[row + Socket.State] = SocketState.GONE
-    expect(nextAt(pid)).toBe(pid + 1)
-    kernel.words[row + Socket.State] = SocketState.FREE
-    expect(nextAt(pid)).toBe(pid)
-  },
-)
+test("a closed socket that another one still has as its peer keeps the number, and a free row doesn't", () => {
+  const { accepted, kernel, nextAt, server, visitor } = world()
+  const pid = visitor()
+  const line = accepted()
+  const row = socketRow(kernel, server, line)
+  expect(kernel.words[row + Socket.PeerPid]).toBe(pid)
+  expect(line.close()).toBe(0)
+  // The row still says it, but it is nobody's.
+  expect([kernel.words[row + Socket.State], kernel.words[row + Socket.PeerPid]]).toEqual([0, pid])
+  expect(nextAt(pid)).toBe(pid)
+  kernel.words[row + Socket.State] = SocketState.GONE
+  expect(nextAt(pid)).toBe(pid + 1)
+  kernel.words[row + Socket.State] = SocketState.FREE
+  expect(nextAt(pid)).toBe(pid)
+})

@@ -52,7 +52,6 @@ class Run {
     private readonly errors: readonly unknown[],
     private readonly ledger: SharedMemoryLedger,
   ) {
-    check(system.core !== undefined, "the page has no core in Rust")
     this.calls = new MappingCalls(system.core.needed)
   }
   static async open(home: Home, volume: string): Promise<Run> {

@@ -31,7 +31,7 @@ const EVENTFUL = [
 ] as const
 const WATCHING = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch"] as const
 const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
-/** Without those of `AT_PLACE`, which `makePlace` has to give to a program that reads and writes, when the core is Rust. */
+/** What such a program imports. */
 const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
@@ -48,6 +48,8 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "path_readlink"],
   [FS, "path_truncate"],
   [FS, "umask"],
+  [WASI, "fd_pread"],
+  [WASI, "fd_pwrite"],
   [WASI, "fd_close"],
   [WASI, "fd_sync"],
   [WASI, "fd_datasync"],
@@ -91,10 +93,6 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   ...EVENTFUL.map((name) => [PROC, name] as const),
   ...WATCHING.map((name) => [FS, name] as const),
   ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
-]
-const AT_PLACE: typeof WANTED = [
-  [WASI, "fd_pread"],
-  [WASI, "fd_pwrite"],
 ]
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
@@ -196,9 +194,8 @@ export class Program {
       : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
     const { core } = world.kernel
-    if (core && !(core instanceof RustCore)) throw new Error("missing program bridge")
-    const names = core ? WANTED : WANTED.concat(AT_PLACE)
-    const wanted = names.map(([module, name]) => ({ module, name }))
+    if (!(core instanceof RustCore)) throw new Error("missing program bridge")
+    const wanted = WANTED.map(([module, name]) => ({ module, name }))
     const outside = { initial: pages, maximum: most }
     this.place = makePlace({ wanted, outside }, world.calls, placement, core, given, mapped)
     this.place.guest.bind(this.place.memory!)
@@ -604,10 +601,10 @@ export class Program {
   }
   /** Wakes up to `count` threads that wait there, and answers how many. */
   wakeAt(address: number, count: number): number {
-    const { beside, seat, wake } = this.place
+    const { beside, seat } = this.place
     seat.proc = this.task
-    beside?.enter(this.task.slot)
-    return (beside?.wake ?? wake)(address, count, 0)
+    beside.enter(this.task.slot)
+    return beside.wake(address, count, 0)
   }
   /** Milliseconds that the last sleep did not get, or `undefined` when it did not say. */
   get left(): number | undefined {

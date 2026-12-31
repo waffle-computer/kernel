@@ -76,7 +76,6 @@ export async function world(wanted: Wanted = {}) {
   const { beside, page } = source
   const started = await page.started
   const { bring, core, files, image, kernel, notices } = started
-  if (!core) throw new Error("only the core in Rust passes files")
   // What is made there belongs to root too, so that the mode decides for everybody else.
   await patiently(() => beside.root.mkdir(FOLDER, 0o755, { uid: 0, gid: 0 }))
   const outside = await Outside.start(kernel, { core })

@@ -19,14 +19,16 @@ pub fn ask(locked: Locked, caller: u32, file: FileId, asked: u32) -> Packed<Resu
 fn answer(locked: Locked, me: Caller, row: &'static File, asked: u32) -> Result<u32, Refusal> {
     let kind = row.kind().get();
     let bytes = match Behind::of(kind) {
-        Behind::Elsewhere => row.broken(ground::Place::InvalidOpenFileKind),
+        // Whoever asks has answered for terminals already, and nobody has an open file of a kind that there isn't.
+        Behind::Tty | Behind::Master | Behind::Elsewhere => {
+            row.broken(ground::Place::InvalidOpenFileKind)
+        }
         Behind::Folder => return Err(Refusal::Outside),
         // It is only a name.
         _ if row.flags().get().is_path_only() => return Err(Errno::EBADF.into()),
         // As on Linux these don't say that they are no terminal, but that they don't know the question.
         Behind::Epoll => return Err(Errno::EINVAL.into()),
         Behind::Store if is_random(row) => return Err(Errno::EINVAL.into()),
-        Behind::Terminal | Behind::Tty | Behind::Master => return Err(Refusal::NotHere),
         _ if asked != request::FIONREAD => return Err(Errno::ENOTTY.into()),
         Behind::Store => left_in(locked.quiet(), row)?,
         Behind::Pipe(End::Read) => pipes::readable(locked, row.pipe().get()),

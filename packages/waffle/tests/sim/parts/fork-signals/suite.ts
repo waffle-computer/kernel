@@ -1,6 +1,6 @@
 /** Signals that come while a process forks. */
 import { join } from "node:path"
-import { ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Recipe, ThreadProperty } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
 import { ACTORS, type ForkPlan, Treats } from "./plan.ts"
@@ -13,7 +13,7 @@ function* smaller(plan: ForkPlan): Generator<ForkPlan> {
   if (rests > 0) yield { ...plan, rests: rests >> 1 }
 }
 
-export const forkSignals: ThreadSuite<ForkPlan> = {
+export const forkSignals: Recipe<ForkPlan> = {
   name: "fork-signals",
   program: join(import.meta.dir, "fork-program.ts"),
   always: Object.values<string>(ForkProperty).concat(
@@ -21,7 +21,6 @@ export const forkSignals: ThreadSuite<ForkPlan> = {
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(ForkMoment),
-  mutants: [],
   changes: CHANGES,
   globals: checks,
   actors: ACTORS,

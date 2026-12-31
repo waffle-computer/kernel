@@ -1,5 +1,4 @@
 /** What somebody may do with a file, without trying it: as the mode says for its owner, its group and all others. */
-import "../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EACCES, ENOENT } from "../../../kernel/abi/wire.ts"
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"

@@ -115,7 +115,7 @@ export enum Socket {
   SendLimit = 20,
   /** Which of its programs that process ran then, as its `P.Executed`. It stays, whatever the process does later. */
   PeerImage = 21,
-  /** The seconds of `SO_LINGER` plus one, or 0 when it is off. No close waits here, so it is only told. The core in TypeScript never sets it. */
+  /** The seconds of `SO_LINGER` plus one, or 0 when it is off. No close waits here, so it is only told. */
   Linger = 22,
   /** Who waits for a connection, or for room among those that wait. */
   Wait = 23,
@@ -282,7 +282,7 @@ export const MAX_WATCH_BLOCKS = Watching.WORDS - Watching.Blocks
 /** Lists of watches, by the number of the file. */
 export const WATCH_LISTS = 256
 
-/** A command or app that the page has started: its first process and all that came of it, see `combined/kernel/apps.ts`. */
+/** A command or app that the page has started: its first process and all that came of it, see `apps.rs`. */
 export enum App {
   /** The number of its first process, which is its own number too. */
   First = 0,
@@ -305,7 +305,7 @@ export enum Life {
   Ended = 2,
   Gone = 3,
 }
-/** An open file that stands for a process, see `process-files.ts`. */
+/** An open file that stands for a process, see `process_files.rs`. */
 export enum ProcessFile {
   /** A `Life`. */
   Life = 0,

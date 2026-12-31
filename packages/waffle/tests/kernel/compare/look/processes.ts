@@ -103,7 +103,6 @@ const PROCESS = fieldsOf(
     "TtyCall",
     // The list already reports its waiters. Its byte address is private to the Rust tables.
     "WaitList",
-    // Only the core in Rust has mapped files.
     "InTurn",
     "JobBlock",
     "JobArena",
@@ -135,7 +134,6 @@ const FLAGS = [
 const KINDS: Readonly<Record<number, string>> = {
   [FileKind.PipeRead]: "pipe",
   [FileKind.PipeWrite]: "pipe",
-  [FileKind.Terminal]: "terminal",
   [Kind.TERMINAL]: "terminal",
   [Kind.MASTER]: "the other side of terminal",
   [Kind.SOCKET]: "socket",

@@ -1,3 +1,5 @@
+import { casesFor } from "./chosen-cases.ts"
+
 /** Each group has its own build directory and changes one file of the kernel. */
 const CALLS = "core/src/calls.rs"
 const LOCK = "ground/src/lock.rs"
@@ -153,13 +155,12 @@ export function refusals(args: readonly string[]) {
   const [option, part] = args
   if (option === PART && (!part || !Object.hasOwn(groups, part)))
     throw new Error(`Unknown refusal group: ${part}`)
-  const selected = option === PART ? [part!] : refusalParts
-  return selected.flatMap((key) => {
+  const isPart = option === PART
+  const all = (isPart ? [part!] : refusalParts).flatMap((key) => {
     const { file, cases } = groups[key]!
-    return Object.entries(cases)
-      .filter(
-        ([name]) => option === PART || !args.length || args.some((word) => name.includes(word)),
-      )
-      .map(([name, planted]) => ({ name, file, ...planted }))
+    return Object.entries(cases).map(
+      ([name, planted]) => [name, { name, file, ...planted }] as const,
+    )
   })
+  return casesFor(Object.fromEntries(all), isPart ? [] : args).runs.map(([, one]) => one)
 }

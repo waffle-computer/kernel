@@ -59,8 +59,8 @@ export interface LaneSetup {
   readonly spins?: number
   /** Those that files have. */
   readonly adapters: readonly NumberedAdapter[]
-  /** What makes their calls in Rust, in a page that has its core in Rust. */
-  readonly module?: WebAssembly.Module | undefined
+  /** What makes their calls. */
+  readonly module: WebAssembly.Module
 }
 /** A program that a Worker was given, and that waits for a port. */
 export interface Starting {

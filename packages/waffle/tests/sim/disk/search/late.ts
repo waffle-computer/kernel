@@ -3,7 +3,7 @@ import { LateCheck, LateWitness } from "./checks.ts"
 import { CHANGING } from "./late-files.ts"
 import { ActKind, type FileChange, type LateAct, type LateInput } from "./late-input.ts"
 import { lateMutants } from "./mutants.ts"
-import { searchSuite } from "./suite.ts"
+import type { SearchOptions } from "./suite.ts"
 
 /** The log's length at which a new tree is due: always, sometimes, never. */
 const [ALWAYS, SOMETIMES, NEVER] = [1, 1 << 14, 1 << 30] as const
@@ -75,25 +75,27 @@ function lateInput({ cutOneIn, hasEnds, limits }: Dangers): fc.Arbitrary<LateInp
 const NEARLY_FULL = [6, 7, 8] as const
 const { TOLD, UNREADABLE, WENT_ON, KILLED, REFUSED } = LateWitness
 
-function lateSuite(name: string, dangers: Dangers, ...witnesses: readonly string[]) {
-  return searchSuite({
-    name,
-    program: "late-program.ts",
-    usesStore: true,
-    input: lateInput(dangers),
-    checks: Object.values(LateCheck),
-    witnesses: witnesses.concat(TOLD, UNREADABLE),
-    mutants: lateMutants,
-  })
-}
+const lateSearch = (
+  name: string,
+  dangers: Dangers,
+  ...witnesses: readonly string[]
+): SearchOptions<LateInput> => ({
+  name,
+  program: "late-program.ts",
+  usesStore: true,
+  input: lateInput(dangers),
+  checks: Object.values(LateCheck),
+  witnesses: witnesses.concat(TOLD, UNREADABLE),
+  mutants: lateMutants,
+})
 
 /** One volume on a disk that promises nothing about the order of its last flushes. */
-export const lateSuites = [
-  lateSuite("disk-late", { cutOneIn: 0, hasEnds: false, limits: [0] }),
-  lateSuite("disk-late-again", { cutOneIn: 25, hasEnds: false, limits: [0] }, WENT_ON),
-  lateSuite("disk-late-ends", { cutOneIn: 8, hasEnds: true, limits: [0] }, WENT_ON, KILLED),
-  lateSuite("disk-late-full", { cutOneIn: 0, hasEnds: false, limits: NEARLY_FULL }, REFUSED),
-  lateSuite(
+export const lateSearches = [
+  lateSearch("disk-late", { cutOneIn: 0, hasEnds: false, limits: [0] }),
+  lateSearch("disk-late-again", { cutOneIn: 25, hasEnds: false, limits: [0] }, WENT_ON),
+  lateSearch("disk-late-ends", { cutOneIn: 8, hasEnds: true, limits: [0] }, WENT_ON, KILLED),
+  lateSearch("disk-late-full", { cutOneIn: 0, hasEnds: false, limits: NEARLY_FULL }, REFUSED),
+  lateSearch(
     "disk-late-full-ends",
     { cutOneIn: 8, hasEnds: true, limits: NEARLY_FULL },
     REFUSED,

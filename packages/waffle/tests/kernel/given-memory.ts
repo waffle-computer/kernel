@@ -1,8 +1,7 @@
 /** Shared memories for tests that make no real ones. */
+import { selectedCore } from "./host-reply.ts"
 import { HostCalls } from "../../kernel/core/host-calls.ts"
 import type { Scheduler } from "../../kernel/core/host/scheduler.ts"
-import type { Kernel } from "./core.ts"
-import { comparisonKernel } from "./processes.ts"
 import type { MemoryLimits, MemoryNeeds, MemoryRoom } from "../../kernel/tables/process.ts"
 import { MemoryState, NONE, P, W, WORKER_BASE } from "../../kernel/tables/layout.ts"
 
@@ -29,13 +28,10 @@ function counter(kernel: Scheduler, word: W.Pages | W.Memories): number {
   return Atomics.load(kernel.words, WORKER_BASE + kernel.worker * W.WORDS + word)
 }
 function counted(kernel: Scheduler, word: W.Pages | W.Memories, change: number): number {
-  const host = kernel.core ?? comparisonKernel(kernel)
+  const host = selectedCore(kernel)
   const expected = counter(kernel, word) + change
-  const pages = word === W.Pages
-  const reply = pages ? host.countMemory(change) : host.countMemories(change)
+  const reply = word === W.Pages ? host.countMemory(change) : host.countMemories(change)
   const actual = counter(kernel, word)
-  if (reply === undefined)
-    throw new Error(`the host did not count the ${pages ? "pages" : "memories"}`)
   if (reply !== expected || actual !== expected)
     throw new Error(
       `Worker ${kernel.worker} expected ${expected}, received ${reply}, holds ${actual}`,
@@ -55,16 +51,15 @@ function decision(value: boolean, what: string): boolean {
 
 /** A simulator can pass a bare Rust instance. Worker fixtures can also inspect the affected rows. */
 class Reservations {
-  protected readonly host: Kernel | HostCalls
+  protected readonly host: HostCalls
   private readonly tables: Scheduler | undefined
 
   constructor(given: Scheduler | HostCalls) {
     this.tables = given instanceof HostCalls ? undefined : given
-    this.host = given instanceof HostCalls ? given : (given.core ?? comparisonKernel(given))
+    this.host = given instanceof HostCalls ? given : selectedCore(given)
   }
   protected completed(reply: true | void, what: string): void {
-    if (this.host instanceof HostCalls && reply !== true)
-      throw new Error(`the host did not ${what}`)
+    if (reply !== true) throw new Error(`the host did not ${what}`)
   }
 
   keepMemory(slot: number, wanted: MemoryNeeds, room: MemoryRoom): boolean {

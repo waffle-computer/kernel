@@ -2,7 +2,7 @@
 import type { Guest } from "../../abi/guest.ts"
 import type { GuestImport } from "../../abi/imports.ts"
 import type { Placement, Seat } from "../../abi/placement.ts"
-import type { Kernel } from "../../core.ts"
+import type { WorkerInRust } from "../../core/host/worker-in-rust.ts"
 import type { Task } from "../../worker/task/task.ts"
 import type { WorkerBuffers } from "../delivery/worker.ts"
 import type { HeldPart, loadExchange } from "../exchange/exchange.ts"
@@ -55,7 +55,7 @@ export interface TurnsOf {
 /** One for each Worker. */
 export interface EntryHost {
   readonly kernel: Pick<
-    Kernel,
+    WorkerInRust,
     "words" | "parkedAt" | "proc" | "wakeProcess" | "memoryOf" | "hasThreads"
   >
   readonly buffers: Pick<WorkerBuffers, "get" | "request">

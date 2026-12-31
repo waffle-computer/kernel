@@ -1,7 +1,6 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
 import { diskLost, handlesOf } from "../../../audit/handles.ts"
 import type { PageOwner } from "../../../../../kernel/core/page-in-rust.ts"
-import type { FileWatches } from "../../../../../kernel/core.ts"
 import { Pending } from "../../../../../kernel/late/pending.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
@@ -14,7 +13,6 @@ import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { DISK_OWNER } from "../../../../../kernel/tables/layout.ts"
 import { Head, PAGE } from "../../../../../kernel/tables/store.ts"
 import { isDirty } from "../../../../../kernel/tables/disk.ts"
 import type { PageInRust } from "../../../core.ts"
@@ -59,9 +57,7 @@ export interface FileRuntime {
   /** Other programs, and root. */
   readonly beside: Beside
   /** What the page asks for changes. */
-  readonly watches: FileWatches | undefined
-  /** Nothing when all of it is in TypeScript. */
-  readonly core: PageInRust | undefined
+  readonly core: PageInRust
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -79,7 +75,7 @@ function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number
   formatInMemory(memory, at, pages)
   const { make, wakes } = diskSide(memory, at)
   const file = new FileInMemory()
-  const disk = wakes(openInMemory(memory, at, DISK_OWNER + 1, file, pages, make))
+  const disk = wakes(openInMemory(memory, at, file, pages, make))
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   let hasEnded = false
   const turn = (): void => {
@@ -123,14 +119,8 @@ export async function fileRuntime({
   const { memory, core: modules } = memoryFor(at)
   const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const { runtime, life, lastCalls, supplies, resolve } = startLater(options)
-  const {
-    page: kernel,
-    files,
-    core,
-    beside,
-    tables: watches,
-  } = pageTables(at, { memory, core: modules }, lastCalls)
-  if (core) readWithoutMappings(core)
+  const { page: kernel, files, core, beside } = pageTables(at, { memory, core: modules }, lastCalls)
+  readWithoutMappings(core)
   const image = await toolImage(tool)
   await installImage(files, image)
   const pending = new Pending(kernel, files, supplies, fillOnPage(files))
@@ -139,7 +129,6 @@ export async function fileRuntime({
     files,
     core,
     image,
-    watches: () => watches,
     bring: (...file) => pending.bringContents(...file),
     serveGraphics: () => {},
     dropGraphics: () => {},
@@ -166,7 +155,6 @@ export async function fileRuntime({
     files,
     beside,
     core,
-    watches,
     image,
     memory,
     at,

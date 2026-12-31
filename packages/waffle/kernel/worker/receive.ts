@@ -2,7 +2,6 @@
 /** A Worker that runs programs. */
 import { workerBuffers } from "../shared-memory/delivery/worker.ts"
 import { admissionBy } from "./admission/office.ts"
-import type { WorkerCalls } from "./task/binding.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
@@ -15,7 +14,7 @@ import { type Admission, compile } from "./compile.ts"
 import { tellFailures } from "./failures.ts"
 import { takeForkFile } from "./fork-files.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
-import { ProgramHost } from "./suspend-host.ts"
+import { SuspendHost } from "./suspend-host.ts"
 import { mappedWorker } from "../mapped.ts"
 import { fillWaiting } from "../late/filled.ts"
 import { SystemImage } from "../late/system-image.ts"
@@ -29,11 +28,11 @@ import { unloadedOf } from "../shared-memory/exchange/unloaded.ts"
  */
 loadGraphicsWith(() => import("../graphics/calls.ts"))
 tellFailures()
-export function workerWith<C extends WorkerCalls>(build: Bind<C>) {
+export function workerWith(build: Bind) {
   const own: { compile: HostOptions["compile"]; elsewhere?: HostOptions["elsewhere"] } = {
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
   }
-  let host: ProgramHost<C>
+  let host: SuspendHost
   let admission: Admission
   const diagnostics = new KeptText()
   const post = (message: FromWorker): void => postMessage(message)
@@ -59,10 +58,9 @@ export function workerWith<C extends WorkerCalls>(build: Bind<C>) {
       })
     const all: HostOptions = {
       ...options,
-      core: undefined,
       ...own,
       companion,
-      mappings: (worker) => mappedWorker(worker.core!, worker, load),
+      mappings: (worker) => mappedWorker(worker.core, worker, load),
       share: (compiled) => post({ compiled }),
       shareFile: (compiledFile) => post({ compiledFile }),
       want: (asked) => post({ asked }),
@@ -73,7 +71,7 @@ export function workerWith<C extends WorkerCalls>(build: Bind<C>) {
       },
       complain: (problem) => post({ problem }),
     }
-    host = new ProgramHost(joined, new SystemImage(image), all)
+    host = new SuspendHost(joined, new SystemImage(image), all)
     for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
     for (const file of knownFiles.concat(earlyFiles.splice(0))) host.learnFile(file)
     for (const shared of memories.concat(earlyMemories.splice(0))) host.learnMemory(shared)
@@ -85,7 +83,7 @@ export function workerWith<C extends WorkerCalls>(build: Bind<C>) {
 
   const ops = {
     fillPending: (row: number, source: Int32Array, bytes: Uint8Array) =>
-      fillWaiting(host.kernel, host.files, row, source, bytes),
+      fillWaiting(host.core, host.files, row, source, bytes),
     compileAhead: (path: string) => host.compileAhead(path),
   }
 
@@ -109,7 +107,7 @@ export function workerWith<C extends WorkerCalls>(build: Bind<C>) {
       return
     }
     if ("home" in data || "forgetPart" in data || "answeredPart" in data)
-      return host.core && workerBuffers(host.core).receive(data)
+      return workerBuffers(host.core).receive(data)
     if ("id" in data) return serve(data.id, ops[data.op as keyof typeof ops], data.args)
     if ("graphics" in data) return page.hear(data)
     if ("forkFile" in data) return takeForkFile(data)

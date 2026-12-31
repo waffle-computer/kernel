@@ -1,17 +1,14 @@
 /** A thread that is lost, or whose exchange breaks off, while others need its parts or its memory. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EPERM } from "../../../../core/control/errno.ts"
 import { Busy, MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { Ending, ThreadEnded, WaitFor } from "../../../../kernel/shared-memory/turns/steps.ts"
 import { M, THREAD_OVER } from "../../../../kernel/tables/layout.ts"
-import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { OTHER } from "../../world.ts"
 import { AT, PAGE, run, System, type Thread } from "./fixture.ts"
 
-const chosen = await chooseForFile(afterAll)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const [HERE] = AT
 const PATH = "file"
 const ADD32 = 0x1e
@@ -47,7 +44,7 @@ function take(thread: Thread, part: number) {
   return system.hold(thread, part, system.buffers.get(part)!, calls.part().brings)
 }
 
-inRust("an exchange that throws tears its memory, frees Busy, and ends only this program", () => {
+test("an exchange that throws tears its memory, frees Busy, and ends only this program", () => {
   const { system, a, b, part } = two()
   const sibling = a.of.sibling()
   run(sibling.turns.start())
@@ -75,78 +72,69 @@ const GIVES: readonly (readonly [hasStored: boolean, (a: Thread) => unknown])[] 
   [false, (a) => run(a.turns.atomic(ADD32, HERE, 1n, 0n))],
 ]
 
-inRust(
-  "an exchange that can't publish what it has merged ends the program and isn't made again",
-  () => {
-    for (const [hasStored, give] of GIVES) {
-      const { system, a, b, part } = two()
-      if (hasStored) a.store(HERE, 1)
-      const fault = new Error("not published")
-      let raises = 0
-      // Only the first one fails, so a second try would seem to work.
-      system.raising = () => {
-        if (raises++ === 0) throw fault
-      }
-      const end = ended(() => give(a))
-      expect(end.reason).toBe(Ending.Broken)
-      expect(end.cause).toBe(fault)
-      // The twin says that the file has the store. It hasn't, and nobody would ever give it.
-      expect(a.of.data[HERE + PAGE]).toBe(hasStored ? 1 : 0)
-      expect(system.file(part)[0]).toBe(0)
-      expect(system.bringsOf(part)).toBe(0n)
-      expect(a.of.word(M.Torn)).toBe(1)
-      // Busy is free already, and another Worker's hold isn't given back by the one that broke off.
-      take(b, part)
-      expect(a.of.calls.call("mapping_busy", a.caller, part, Busy.Release)).toBe(-EPERM)
-      expect(b.of.calls.call("mapping_busy", b.caller, part, Busy.Release)).toBe(0)
-      expect(ended(() => run(a.turns.before())).reason).toBe(Ending.Torn)
-      expect(raises).toBe(1)
-      b.store(HERE + 1, 2)
-      b.call()
-      expect(Array.from(system.file(part).subarray(0, 2))).toEqual([0, 2])
-    }
-  },
-)
-
-inRust(
-  "a sibling's Worker is lost with the part, and this thread hears of it after its wait",
-  () => {
-    const { system, a, part } = two()
-    const sibling = a.of.sibling(system.other)
-    run(sibling.turns.start())
-    const { calls } = system.program(system.other)
-    expect(calls.call("mapping_busy", sibling.caller, part, Busy.Take)).toBe(0)
-    a.store(HERE, 1)
-    let waits = 0
-    const end = ended(() =>
-      run(a.turns.before(), (wait) => {
-        expect(wait).toEqual({ kind: WaitFor.Busy, part, holder: OTHER + 1 })
-        waits++
-        system.lose(OTHER)
-      }),
-    )
-    expect(waits).toBe(1)
-    expect(end.reason).toBe(Ending.Torn)
-    expect(system.busyOf(part)).toBe(0)
-    expect(system.file(part)[0]).toBe(0)
-  },
-)
-
-inRust(
-  "another program's Worker is lost with the part, and this one goes on with what is there",
-  () => {
+test("an exchange that can't publish what it has merged ends the program and isn't made again", () => {
+  for (const [hasStored, give] of GIVES) {
     const { system, a, b, part } = two()
-    expect(b.of.calls.call("mapping_busy", b.caller, part, Busy.Take)).toBe(0)
-    system.file(part)[9] = 5
-    a.store(HERE, 1)
-    run(a.turns.before(), () => system.lose(OTHER))
-    expect(a.of.word(M.Torn)).toBe(0)
-    expect(system.file(part)[0]).toBe(1)
-    expect(system.busyOf(part)).toBe(0)
-  },
-)
+    if (hasStored) a.store(HERE, 1)
+    const fault = new Error("not published")
+    let raises = 0
+    // Only the first one fails, so a second try would seem to work.
+    system.raising = () => {
+      if (raises++ === 0) throw fault
+    }
+    const end = ended(() => give(a))
+    expect(end.reason).toBe(Ending.Broken)
+    expect(end.cause).toBe(fault)
+    // The twin says that the file has the store. It hasn't, and nobody would ever give it.
+    expect(a.of.data[HERE + PAGE]).toBe(hasStored ? 1 : 0)
+    expect(system.file(part)[0]).toBe(0)
+    expect(system.bringsOf(part)).toBe(0n)
+    expect(a.of.word(M.Torn)).toBe(1)
+    // Busy is free already, and another Worker's hold isn't given back by the one that broke off.
+    take(b, part)
+    expect(a.of.calls.call("mapping_busy", a.caller, part, Busy.Release)).toBe(-EPERM)
+    expect(b.of.calls.call("mapping_busy", b.caller, part, Busy.Release)).toBe(0)
+    expect(ended(() => run(a.turns.before())).reason).toBe(Ending.Torn)
+    expect(raises).toBe(1)
+    b.store(HERE + 1, 2)
+    b.call()
+    expect(Array.from(system.file(part).subarray(0, 2))).toEqual([0, 2])
+  }
+})
 
-inRust("a borrower that breaks off leaves the lender a memory to fill anew", () => {
+test("a sibling's Worker is lost with the part, and this thread hears of it after its wait", () => {
+  const { system, a, part } = two()
+  const sibling = a.of.sibling(system.other)
+  run(sibling.turns.start())
+  const { calls } = system.program(system.other)
+  expect(calls.call("mapping_busy", sibling.caller, part, Busy.Take)).toBe(0)
+  a.store(HERE, 1)
+  let waits = 0
+  const end = ended(() =>
+    run(a.turns.before(), (wait) => {
+      expect(wait).toEqual({ kind: WaitFor.Busy, part, holder: OTHER + 1 })
+      waits++
+      system.lose(OTHER)
+    }),
+  )
+  expect(waits).toBe(1)
+  expect(end.reason).toBe(Ending.Torn)
+  expect(system.busyOf(part)).toBe(0)
+  expect(system.file(part)[0]).toBe(0)
+})
+
+test("another program's Worker is lost with the part, and this one goes on with what is there", () => {
+  const { system, a, b, part } = two()
+  expect(b.of.calls.call("mapping_busy", b.caller, part, Busy.Take)).toBe(0)
+  system.file(part)[9] = 5
+  a.store(HERE, 1)
+  run(a.turns.before(), () => system.lose(OTHER))
+  expect(a.of.word(M.Torn)).toBe(0)
+  expect(system.file(part)[0]).toBe(1)
+  expect(system.busyOf(part)).toBe(0)
+})
+
+test("a borrower that breaks off leaves the lender a memory to fill anew", () => {
   const { system, a, map, part } = two()
   const { core, task } = a.of
   a.store(HERE, 1)
@@ -179,7 +167,7 @@ inRust("a borrower that breaks off leaves the lender a memory to fill anew", () 
   expect(system.file(part)[2]).toBe(4)
 })
 
-inRust("a caller with Busy fills, and has it still after that", () => {
+test("a caller with Busy fills, and has it still after that", () => {
   const { system, a, map, part } = two()
   system.file(part)[3] = 7
   a.turns.fill({ copy: HERE, twin: HERE + PAGE, bytes: PAGE }, take(a, part))
@@ -190,7 +178,7 @@ inRust("a caller with Busy fills, and has it still after that", () => {
   expect(a.of.word(M.Torn)).toBe(0)
 })
 
-inRust("a fill that throws and a caller's own failure free Busy only after Torn", () => {
+test("a fill that throws and a caller's own failure free Busy only after Torn", () => {
   for (const fails of [
     (a: Thread, file: ReturnType<typeof take>) =>
       a.turns.fill({ copy: HERE + 1, twin: 0, bytes: PAGE }, file),
@@ -207,7 +195,7 @@ inRust("a fill that throws and a caller's own failure free Busy only after Torn"
   }
 })
 
-inRust("a full stack is noticed before the turn changes or the part is taken", () => {
+test("a full stack is noticed before the turn changes or the part is taken", () => {
   const { system, a, part } = two()
   a.store(HERE, 1)
   let taken = 0
@@ -243,7 +231,7 @@ const PASSAGES = [
 
 /** The kernel hears of other work when it gives its lock back. That can throw, and the change is made by then. */
 for (const { name, isIn, pass } of PASSAGES)
-  inRust(`a thread that doesn't hear its turn ${name} ends, and holds up nobody`, () => {
+  test(`a thread that doesn't hear its turn ${name} ends, and holds up nobody`, () => {
     const system = new System()
     const fault = new Error("no answer")
     let isLost = false
