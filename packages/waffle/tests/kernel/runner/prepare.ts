@@ -6,7 +6,8 @@ import { buildSide, type Side } from "../speed/sides.ts"
 import type { Job } from "./command.ts"
 import { buildForLinux, type Guest } from "./guests.ts"
 import { Engine, isBrowser, Kernel } from "./names.ts"
-import { newLibrary, PACKAGE } from "./places.ts"
+import { buildPackage, packageScriptFor } from "./package-files.ts"
+import { newLibrary } from "./places.ts"
 import { planned } from "./plan.ts"
 import { buildPrograms, eachOnce, type GuestsOfSuites } from "./programs.ts"
 import { buildSite, type Site } from "./sites.ts"
@@ -68,11 +69,9 @@ export async function prepare(
   folder: string,
   signal: AbortSignal,
 ): Promise<Comparisons> {
-  // The ones that are there may be from another commit. The C programs are built with a tool among them, so not beside this.
-  const isWhole = jobs.some(({ suite }) => SUITES[suite]!.usesPackage)
-  // Every site and every world takes the package's kernel.
-  const script = isWhole ? "prepare.ts" : "scripts/build-kernel-files.ts"
-  await Bun.$`bun ${script}`.cwd(PACKAGE).quiet()
+  const script = packageScriptFor(jobs, (suite) => SUITES[suite]!.usesPackage ?? false)
+  // The C programs are built with a tool among these files, so not beside this.
+  if (script) await buildPackage(script)
   const sides = await prepareSides(jobs, wanted, folder, signal)
   signal.throwIfAborted()
   const sites = sitesOf(jobs)
