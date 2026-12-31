@@ -8,7 +8,7 @@ import { prepareSubject, runSeed } from "../run.ts"
 import { JobKind } from "../shard.ts"
 import { shrinkFailure } from "../shrink.ts"
 import type { Suite } from "../suite.ts"
-import { differenceOf, parseTrace } from "../trace.ts"
+import { describeDifference, parseTrace } from "../trace.ts"
 import { runInWorker } from "../worker-process.ts"
 import type { World } from "../world.ts"
 import { refusals } from "./suites/refusals.ts"
@@ -62,26 +62,40 @@ test("a process sends the trace of a run that has another hash than expected, an
     seeds: ["0", "1"],
     out,
     maxShrinkRuns: 0,
-    expected: [first.hash, first.hash],
+    expected: [second.hash, second.hash],
   })
   expect(problem).toBeUndefined()
-  expect(runs.map(({ lines }) => lines)).toEqual([undefined, second.lines])
+  expect(runs.map(({ lines }) => lines)).toEqual([first.lines, undefined])
 })
 
-test("two traces part at the first line that is not the same", () => {
-  const here = Array.from({ length: 100 }, (_, line) => `line ${line + 1}`)
-  const elsewhere = here.with(59, "another").with(70, "one more")
-  expect(differenceOf(here, elsewhere)).toEqual({
-    line: 60,
-    before: here.slice(19, 59),
-    here: here.slice(59, 70),
-    elsewhere: elsewhere.slice(59, 70),
-  })
-  const [first, ...rest] = here.slice(0, 5)
-  const ended = { line: 2, before: [first!] }
-  expect(differenceOf([first!], here.slice(0, 5))).toEqual({ ...ended, here: [], elsewhere: rest })
-  expect(differenceOf(here.slice(0, 5), [first!])).toEqual({ ...ended, here: rest, elsewhere: [] })
-  expect(differenceOf(here, here)).toEqual({ line: 0, before: [], here: [], elsewhere: [] })
+test("the difference of two runs is told with what led to it and how both ended", () => {
+  const lines = Array.from({ length: 100 }, (_, line) => `line ${line + 1}`)
+  const here = { hash: "aa", lines }
+  const elsewhere = { hash: "bb", lines: lines.with(59, "another").with(70, "one more") }
+  const told = ["line 60 is the first that differs", "the same in both, before it:"].concat(
+    lines.slice(19, 59),
+    "here, hash aa, 100 lines:",
+    lines.slice(59, 70),
+    "how it ended here: line 100",
+    "elsewhere, hash bb, 100 lines:",
+    "another",
+    lines.slice(60, 70),
+    "how it ended elsewhere: line 100",
+  )
+  expect(describeDifference(here, elsewhere).split("\n")).toEqual(told)
+})
+
+test("a run that is the beginning of another one differs where it ends", () => {
+  const [short, long] = [
+    { hash: "aa", lines: ["one"] },
+    { hash: "bb", lines: ["one", "two"] },
+  ]
+  const missing = ["here, hash aa, 1 lines:", "how it ended here: one"]
+  expect(describeDifference(short, long)).toContain(missing.join("\n"))
+  const added = ["here, hash bb, 2 lines:", "two", "how it ended here: two"]
+  expect(describeDifference(long, short)).toContain(added.join("\n"))
+  expect(describeDifference(short, long)).toStartWith("line 2 is")
+  expect(describeDifference(long, short)).toStartWith("line 2 is")
 })
 
 test("a planted defect is found by name and shrunk to its smallest case", async () => {

@@ -109,30 +109,28 @@ export class TraceWriter {
 /** Enough lines around the first difference to find its cause without another run. */
 const [LINES_BEFORE, LINES_AFTER] = [40, 10] as const
 
-/** Where two traces of the same seed part, with what led to it and what came of it. */
-export interface TraceDifference {
-  /** The first line that isn't the same, counted from 1, or 0 when all are. */
-  readonly line: number
-  readonly before: readonly string[]
-  /** That line and those after it. None when this trace ended before. */
-  readonly here: readonly string[]
-  readonly elsewhere: readonly string[]
+export interface TracedRun {
+  readonly hash: string
+  readonly lines: readonly string[]
 }
 
-export function differenceOf(
-  here: readonly string[],
-  elsewhere: readonly string[],
-): TraceDifference {
-  const longer = here.length > elsewhere.length ? here : elsewhere
-  const at = longer.findIndex((_, line) => here[line] !== elsewhere[line])
-  if (at < 0) return { line: 0, before: [], here: [], elsewhere: [] }
+/** Where two runs of the same seed part, what led to it and what came of it, for a person to read. */
+export function describeDifference(here: TracedRun, elsewhere: TracedRun): string {
+  const longer = here.lines.length > elsewhere.lines.length ? here : elsewhere
+  const at = longer.lines.findIndex((_, line) => here.lines[line] !== elsewhere.lines[line])
+  if (at < 0) return `The traces are the same, with the hashes ${here.hash} and ${elsewhere.hash}`
   const end = at + 1 + LINES_AFTER
-  return {
-    line: at + 1,
-    before: here.slice(Math.max(0, at - LINES_BEFORE), at),
-    here: here.slice(at, end),
-    elsewhere: elsewhere.slice(at, end),
-  }
+  return [`line ${at + 1} is the first that differs`, "the same in both, before it:"]
+    .concat(
+      here.lines.slice(Math.max(0, at - LINES_BEFORE), at),
+      `here, hash ${here.hash}, ${here.lines.length} lines:`,
+      here.lines.slice(at, end),
+      `how it ended here: ${here.lines.at(-1)}`,
+      `elsewhere, hash ${elsewhere.hash}, ${elsewhere.lines.length} lines:`,
+      elsewhere.lines.slice(at, end),
+      `how it ended elsewhere: ${elsewhere.lines.at(-1)}`,
+    )
+    .join("\n")
 }
 
 /** A trace read back from its file. */
