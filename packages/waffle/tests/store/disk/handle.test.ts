@@ -909,6 +909,22 @@ function* isAnswered({ store, w }: System, change: () => void): Generator<void, 
 }
 const LARGE = 20
 
+/** So far the clock moves with each look at it. */
+const LOOK_MS = 0.01
+/**
+ * The disk Worker relies on an answer of the browser only for a second. With a clock that nothing else moves, that isn't over while the
+ * page is busy, however slow this computer is.
+ */
+async function withOwnClock<T>(work: () => Promise<T>): Promise<T> {
+  let now = performance.now()
+  const clock = spyOn(performance, "now").mockImplementation(() => (now += LOOK_MS))
+  try {
+    return await work()
+  } finally {
+    clock.mockRestore()
+  }
+}
+
 test("while the page has no time, only what surely fits into the file is saved, and nobody hears of a full disk", async () => {
   const file = new AskingFile(new MemoryFile())
   const how = await run(file, function* (system) {
@@ -961,7 +977,8 @@ test("while the page has no time, whoever may add nothing more waits for it, and
     expect(valueOf(afterCrash(file.memory), "/after", LARGE)).toBe(2)
   }
   // So many pages that programs are stopped before a save has no room.
-  const how = await run(file, program, 1 << 30, { sizes: { ...SIZES, pages: 1024 } })
+  const sizes = { ...SIZES, pages: 1024 }
+  const how = await withOwnClock(() => run(file, program, 1 << 30, { sizes }))
   expect(how).toBe(FINISHED)
   expect(file.stuck).toBe(0)
 })
