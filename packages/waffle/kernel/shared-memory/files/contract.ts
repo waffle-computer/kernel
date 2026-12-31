@@ -28,6 +28,8 @@ export interface Patience {
   ask(by: Unfinished, asked: number): number
   /** 0 when there is an answer, `BLOCK`, or a negative errno. */
   brought(by: Unfinished): number
+  /** The wait is over or goes no further. What the disk has brought for it may leave memory again. */
+  over(by: Unfinished): void
   /** The wake word, before a look that may find nothing. */
   seen(by: Unfinished): number
   /** The caller goes to sleep after this look, and has to look again after so many milliseconds. */

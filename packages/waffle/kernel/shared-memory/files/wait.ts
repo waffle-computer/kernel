@@ -12,7 +12,7 @@ const NOW = 0
 const STEPS = 16
 
 /** Until a part can be used by a file call, or has gone. Each look is over at once and holds nothing afterwards. Nothing goes on
- * between two looks, so whoever gives up just doesn't look again. */
+ * between two looks. Whoever gives up before the last one says so with `end`, because a page from the disk stays in memory until then. */
 export class PartWait {
   private isAsking = false
   /** What the delivery has said since the last look. */
@@ -46,7 +46,12 @@ export class PartWait {
     const answer = this.advance(mayLoad)
     // The kernel wakes whoever waits for the disk.
     if (answer === BLOCK && !this.isOnDisk) patience.rest(by, seen, this.delay)
+    if (answer !== BLOCK) this.end()
     return answer
+  }
+  /** Nobody looks again. */
+  end(): void {
+    this.patience.over(this.by)
   }
 
   private advance(mayLoad: boolean): number {

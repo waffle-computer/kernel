@@ -193,7 +193,9 @@ export class FileParts {
   /** One look, see `PartWait`. The next one of the same call goes on where this one was. */
   look(by: Unfinished, part: number): number {
     const known = this.waits.get(by)
-    const wait = known?.part === part ? known : this.waitFor(by, part)
+    const isSame = known?.part === part
+    if (!isSame) known?.end()
+    const wait = isSame ? known : this.waitFor(by, part)
     this.waits.set(by, wait)
     const answer = wait.look()
     this.waitsForOthers = answer === BLOCK && !wait.isOnDisk && !wait.loads

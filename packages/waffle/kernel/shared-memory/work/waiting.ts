@@ -34,6 +34,7 @@ export const busyAt = (part: number): number =>
 interface DiskCalls {
   ask_disk(caller: number, asked: number): bigint
   is_brought(caller: number, what: bigint): bigint
+  file_over(caller: number): void
 }
 const diskOf = (core: RustCore): DiskCalls => core.kernel as unknown as DiskCalls
 
@@ -62,6 +63,9 @@ export function* brought(core: RustCore, caller: number, ticket: bigint): Steps<
     else return Math.abs(answer)
   }
 }
+
+/** Whoever has asked needs what that has brought no more. Until then it stays in memory. */
+export const diskOver = (core: RustCore, caller: number): void => diskOf(core).file_over(caller)
 
 /** The result of a promise that never rejects. */
 export function* settled<T>(promise: Promise<T>): Steps<T> {

@@ -31,6 +31,9 @@ class WorkerPatience implements Patience {
   brought(by: Unfinished): number {
     return this.core.brought(by)
   }
+  over(by: Unfinished): void {
+    this.core.diskOver(by)
+  }
   // Nobody wakes a Worker that reads for itself. It looks now and then.
   seen({ waiter }: Unfinished): number {
     return waiter === NO_THREAD ? 0 : this.core.wakeWord(waiter)

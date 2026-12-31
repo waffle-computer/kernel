@@ -484,9 +484,13 @@ export abstract class HostCalls {
   private settled(by: Unfinished, answer: number): number | undefined {
     if (by.hasAskedPage) this.withoutLock("asked_over", this.caller(by.waiter))
     by.hasAskedPage = false
+    this.diskOver(by)
+    return isForTypescript(answer) ? undefined : answer
+  }
+  /** Whoever has asked with `by` needs what the disk has brought no more. */
+  diskOver(by: Unfinished): void {
     if (by.hasAskedDisk) this.fileOver(by.waiter)
     by.hasAskedDisk = false
-    return isForTypescript(answer) ? undefined : answer
   }
   /** Directly after a call that has answered `NEEDS`. `brought` tells how that went. */
   askDisk(by: Unfinished): void {

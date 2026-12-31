@@ -41,6 +41,8 @@ class PagePatience implements Patience {
     this.isAsked = false
     return isAsked ? BLOCK : 0
   }
+  /** The page says so itself, once for all calls of a step. */
+  over(): void {}
   seen(): number {
     return 0
   }

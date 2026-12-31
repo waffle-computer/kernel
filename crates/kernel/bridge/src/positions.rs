@@ -6,7 +6,7 @@ use crate::program::{Path, Span, bad_address};
 use crate::resizes::Cut;
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::waits::{Handled, Tried, Tries};
+use crate::waits::{Handled, Tried, Tries, let_go_of_files};
 use crate::{Here, descriptors, errno_of, homes, once_free_long, registers, resizes};
 use abi::MORE;
 use abi::layout::{Whence, step, wire};
@@ -132,7 +132,7 @@ pub extern "C" fn path_truncate(directory: i32, path: u32, bytes: u32, size: i64
 #[inline(always)]
 fn resize(mut led: Led, reached: &Reached, directory: i32, path: Path, size: i64) -> Here<()> {
     let mut starts = Starts::at(directory);
-    let mut is_later = false;
+    let (mut is_later, mut has_waited) = (false, false);
     let resized = loop {
         let left = starts.find_to_change(|directory, _| {
             homes::changing_at(&mut led, reached, path, |path| {
@@ -143,6 +143,7 @@ fn resize(mut led: Led, reached: &Reached, directory: i32, path: Path, size: i64
         match left {
             Ok(MORE) => {
                 let cut = resizes::cut(resizes::KEPT_BY_PATH);
+                has_waited |= !matches!(cut, Cut::Long);
                 is_later = !matches!(cut, Cut::Anew);
                 if let Cut::Over(cut) = cut {
                     break cut;
@@ -153,8 +154,11 @@ fn resize(mut led: Led, reached: &Reached, directory: i32, path: Path, size: i64
         }
         turns(0);
     };
-    // Whoever has deleted the file meanwhile has left it to this call.
-    if is_later {
+    if has_waited {
+        // A page that the disk has brought for the steps stays in memory until then.
+        let_go_of_files();
+    } else if is_later {
+        // Whoever has deleted the file meanwhile has left it to this call.
         reap();
     }
     Some(resized)

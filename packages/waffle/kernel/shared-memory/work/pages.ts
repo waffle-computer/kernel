@@ -3,7 +3,7 @@ import { Answer } from "../../core/shared-numbers.ts"
 import { type MappingCalls, Pages, PartState } from "../calls.ts"
 import { PageProgress, PageTransfer } from "../pages/transfer.ts"
 import type { Steps, WorkHost } from "./contract.ts"
-import { askDisk, brought, locked } from "./waiting.ts"
+import { askDisk, brought, diskOver, locked } from "./waiting.ts"
 
 const FROM_THE_FIRST = 0
 
@@ -65,6 +65,7 @@ export class PartPages {
     buffer: SharedArrayBuffer,
   ): Steps<number> {
     const { calls, host } = this
+    let hasAsked = false
     const pass = new PageTransfer({
       calls,
       caller,
@@ -72,8 +73,20 @@ export class PartPages {
       action,
       buffer,
       current: (id) => host.buffers.get(id),
-      capture: (by, asked) => askDisk(host.core, by, asked),
+      capture: (by, asked) => {
+        hasAsked = true
+        return askDisk(host.core, by, asked)
+      },
     })
+    try {
+      return yield* this.finish(caller, part, pass)
+    } finally {
+      // The buffer has the bytes by now, or nobody wants them.
+      if (hasAsked) diskOver(host.core, caller)
+    }
+  }
+  private *finish(caller: number, part: number, pass: PageTransfer<bigint>): Steps<number> {
+    const { host } = this
     for (;;) {
       host.tryStack()
       const result = pass.step()
