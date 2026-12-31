@@ -8,7 +8,7 @@ import { MAX_THREADS } from "../../packages/waffle/kernel/tables/layout.ts"
 import { ProcessExitKind, Signal } from "../../packages/waffle/proc/types.ts"
 import { RrType } from "../../packages/waffle/tests/dns-lab.ts"
 import { Names } from "../../packages/waffle/tests/kernel/page/api/network/names.ts"
-import { PROGRAM_MAX_MEMORY_BYTES } from "../program-build-tools.ts"
+import { functionNames, PROGRAM_MAX_MEMORY_BYTES } from "../program-build-tools.ts"
 import {
   DEFAULT_WASI_TARGET,
   WASI_TARGETS,
@@ -149,9 +149,11 @@ async function runNative(bin: string) {
   const env = {
     ...process.env,
     CARGO_TARGET_DIR: join(directory, "native"),
-    // The commands program reports these two, and only its own cases may set them.
+    // The programs report these, and only their own cases may set them.
     VALUE: undefined,
     EXECUTED_BY: undefined,
+    KEPT: undefined,
+    CHANGING: undefined,
   }
   const manifest = join(import.meta.dir, "process/Cargo.toml")
   const cargo = ["rustup", "run", RUST_NIGHTLY, "cargo", "run", "--locked"]
@@ -164,6 +166,7 @@ async function runNative(bin: string) {
 
 const timesOutput = "times ok\n"
 const commandsOutput = await readFile(join(import.meta.dir, "process/commands.expected"), "utf8")
+const closuresOutput = await readFile(join(import.meta.dir, "process/closures.expected"), "utf8")
 
 test.skipIf(process.platform !== "linux")(
   "Rust libc and std read exact file times on Linux",
@@ -209,7 +212,86 @@ async function testNames(build: Awaited<ReturnType<typeof stdFixture>>, profile:
   expect(names.about("listed.test")).toEqual([])
 }
 
+test.skipIf(process.platform !== "linux")(
+  "Command runs closures in a child on Linux",
+  async () => {
+    expect(await runNative("closures")).toBe(closuresOutput)
+    expect(await runNative("command-pre-exec")).toBe("")
+  },
+  TEST_CAP_MS,
+)
+
+workload(
+  "Command runs closures in a child of a program with threads",
+  WASI_THREADS_TARGET,
+  async (build, profile) => {
+    for (const [bin, output] of [
+      ["command-pre-exec", ""],
+      ["closures", closuresOutput],
+    ]) {
+      const bytes = await build({ project: "process", bin, profile })
+      const path = `/bin/${bin}`
+      const result = await withCommand(path, bytes, (runtime) => runtime.run(path, [], options))
+      expectSuccess(result, output)
+    }
+  },
+)
+
+workload(
+  "Command refuses closures in a program without threads",
+  DEFAULT_WASI_TARGET,
+  async (build, profile) => {
+    const bytes = await build({ project: "process", bin: "closures", profile })
+    const path = "/bin/closures"
+    const result = await withCommand(path, bytes, (runtime) =>
+      runtime.run(path, ["refused"], options),
+    )
+    expectSuccess(result, "refused: operation not supported on this platform\n")
+  },
+)
+
+workload(
+  "Command refuses another user, group or root beside a closure",
+  WASI_THREADS_TARGET,
+  async (build, profile) => {
+    const bytes = await build({ project: "process", bin: "closures", profile })
+    const path = "/bin/closures"
+    const result = await withCommand(path, bytes, (runtime) =>
+      runtime.run(path, ["identity"], options),
+    )
+    expectSuccess(result, "uid: refused\ngid: refused\ngroups: refused\nchroot: refused\n")
+  },
+)
+
+const FORK_CALL = "fork_call"
+// A weak name that nothing defines gets a stub, which the linker calls undefined_weak:<name>.
+const FORK_CODE = /^(?!undefined_weak:).*(__waffle_fork_|spawn_with_fork|run_child|do_exec)/
+
+/** What a linked program has of the way that runs closures: the kernel's call and functions. */
+function forkParts(bytes: Uint8Array<ArrayBuffer>) {
+  const module = new WebAssembly.Module(bytes)
+  const imports = WebAssembly.Module.imports(module).map(({ name }) => name)
+  const functions = Array.from(functionNames(module).keys())
+  expect(functions).not.toBeEmpty()
+  return {
+    call: imports.includes(FORK_CALL),
+    functions: functions.filter((name) => FORK_CODE.test(name)),
+  }
+}
+
 for (const target of WASI_TARGETS) {
+  workload("Only a program that names pre_exec links the fork", target, async (build, profile) => {
+    for (const bin of ["times", "spawns"]) {
+      const bytes = await build({ project: "process", bin, profile })
+      expect(forkParts(bytes)).toEqual({ call: false, functions: [] })
+    }
+    const threads = target === WASI_THREADS_TARGET
+    const { call, functions } = forkParts(
+      await build({ project: "process", bin: "closures", profile }),
+    )
+    expect(call).toBe(threads)
+    expect(functions.includes("__waffle_fork_call")).toBe(threads)
+  })
   workload("Rust libc and std read exact file times", target, async (build, profile) => {
     const bytes = await build({ project: "process", bin: "times", profile })
     const path = "/bin/times"

@@ -225,6 +225,43 @@ The SDK checks each link before Cargo caches it. Verification needs the
 Wasm `name` section, so `strip = true` and `strip = "symbols"` strip only
 debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
 
+## Start other programs
+
+`std::process::Command` starts most commands with one kernel call, which
+copies no memory. That covers arguments, the environment, the directory,
+redirected files, `process_group` and `setsid`.
+
+A command with a [`pre_exec`](https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html#tymethod.pre_exec)
+closure needs `wasm32-unknown-waffle-threads` and a program that isn't
+[merged with libraries](../guides/link-libraries.md). The linker refuses to
+merge one that uses `pre_exec`. The child gets a copy of the program's memory,
+runs the closures there and then starts the other program. The closures can
+call `libc::setsid`, take a terminal, change or close descriptors and return
+an error, which `spawn` then reports. What they write to memory stays in the
+child. The rules of Rust's documentation apply: another thread may hold a lock
+that the closure wants. The [test
+program](../../tools/rust-sdk/process/src/bin/closures.rs) has these cases and
+prints the same text on Linux.
+
+Two things differ from Linux:
+
+- **A thread that computes delays the start.** The copy begins when each
+  other thread has made its next kernel call or reached its next checkpoint
+  in a loop. Then all of them stand still until the copy is done.
+- **The copy costs time and memory.** Waffle copies the whole memory of the
+  program at once, where Linux copies only pages that somebody writes to.
+  Until the other program starts, the child needs as much memory as its
+  parent, and `spawn` fails if there is no room.
+
+Prefer commands without a closure if you start them often. `process_group`
+and `setsid` on the command replace the closures that people write most.
+
+`exec` runs closures in the calling process on both targets and copies
+nothing. These requests fail with `ErrorKind::Unsupported`:
+
+- `spawn` with a closure on `wasm32-unknown-waffle`
+- `uid`, `gid`, `groups` and `chroot` on either target
+
 ## Use the SDK's crate patches
 
 Some crates select their implementation by OS name or treat every Wasm
