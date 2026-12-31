@@ -166,5 +166,31 @@ for `fork` and for `fork_call`:
 - A thread that computes without calling the kernel delays the start until its
   next call or its next checkpoint in a loop.
 
-Start children early, before the heap grows, or use `posix_spawn`, which
-copies nothing.
+### Which programs pay for the copy
+
+The kernel copies the whole memory that a program has, also the part that it
+never used. So this matters for a program with all three of these:
+
+- several threads that must not stand still, such as an event loop
+- a large memory from the start, which it needs to get more than
+  [256 MiB](../shared-memory.md)
+- children that start with `fork` or `fork_call` instead of `posix_spawn`
+
+One Rust program started the same small command 40 times, once with
+`posix_spawn` and once with `fork_call`. It began with 272 MiB. These are
+milliseconds from single runs on a busy desktop computer.
+
+| Browser  | One start, spawn | One start, copy | 8 at once, longest pause of all threads, spawn | The same, copy |
+| -------- | ---------------: | --------------: | ---------------------------------------------: | -------------: |
+| Chromium |              0.2 |              48 |                                              8 |            415 |
+| Firefox  |              0.4 |              58 |                                              9 |            547 |
+| WebKit   |              0.3 |              17 |                                            0.4 |            303 |
+
+With 256 MiB more in use, one start by copy took 36 to 138 ms. In an earlier
+round the same program with a few MiB of memory needed 0.6 to 2.5 ms.
+The children's memories count too: with 8 at once, the browser held about
+0.6 GiB more than with `posix_spawn`.
+
+Use `posix_spawn` where you can. It also starts a child in a new session or
+process group, which is often the only reason to fork. Otherwise start children
+early, before the heap grows.
