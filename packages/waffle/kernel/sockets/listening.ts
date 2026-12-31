@@ -1,8 +1,16 @@
 /** The servers in here that have a port, for a page that shows them. It never takes the lock, because a page may ask at any time. */
 import { IpFamily } from "../../browser/net/net-constants.ts"
 import { Domain, Option, SocketState } from "../tables/sockets.ts"
-import { MAX_SOCKETS, Socket } from "../tables/rows.ts"
-import type { Sockets } from "../core.ts"
+import { MAX_SOCKETS, SOCKET_BASE, Socket } from "../tables/rows.ts"
+
+/** Observing a listener never needs the operations that change it. */
+export interface SocketRows {
+  get(socket: number, field: Socket): number
+}
+
+export function socketRows(words: Int32Array): SocketRows {
+  return { get: (socket, field) => words[SOCKET_BASE + socket * Socket.WORDS + field]! }
+}
 
 export interface Listening {
   readonly port: number
@@ -15,7 +23,7 @@ const OWN: Readonly<Record<IpFamily, string>> = { [IpFamily.V4]: "127.0.0.1", [I
 const ANY: Readonly<Record<IpFamily, string>> = { [IpFamily.V4]: "0.0.0.0", [IpFamily.V6]: "::" }
 
 /** In the order in which they began to listen. What changes during the look can be missing. */
-export function listeningIn(sockets: Sockets): Listening[] {
+export function listeningIn(sockets: SocketRows): Listening[] {
   const all: Listening[] = []
   for (let socket = 0; socket < MAX_SOCKETS; socket++) {
     const one = listeningAt(sockets, socket)
@@ -24,7 +32,7 @@ export function listeningIn(sockets: Sockets): Listening[] {
   all.sort((one, other) => one.number - other.number)
   return all
 }
-function listeningAt(sockets: Sockets, socket: number): Listening | undefined {
+function listeningAt(sockets: SocketRows, socket: number): Listening | undefined {
   const isListening = (): boolean =>
     (sockets.get(socket, Socket.State) as SocketState) === SocketState.LISTENING
   if (!isListening()) return undefined

@@ -1,16 +1,15 @@
 /** The new kernel in Bun: its tables, its files and all programs in one thread. It has no disk. */
+import { stopSystem } from "../processes.ts"
 import { countsOf } from "../audit/counts.ts"
-import { bootWith } from "../check.ts"
+import { bootWith, pageFor } from "../check.ts"
 import { type ExitStatus, sh } from "../worker/driver.ts"
-import { Kernel, PageInRust } from "../core.ts"
-import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { programsLeft } from "../../../kernel/tables/apps.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { AsRoot } from "../../../kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../../kernel/page/own/name-files.ts"
-import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
-import { addedTo, watchesFor } from "../../../kernel/core-install.ts"
+import { inTypeScript } from "../../../kernel/page/own/page-in-typescript.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import { addedTo } from "../../../kernel/core-install.ts"
 import { Screens } from "../../../../../lab/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
 import type { Terminal } from "../../programs/case.ts"
@@ -50,22 +49,8 @@ const LOOK_MS = 5
 
 const statusOf = ({ code, signal }: ExitStatus): number => (signal ? SIGNALLED + signal : code)
 
-const fail = (error: unknown): never => {
-  throw error
-}
-/** The page of this kernel as `System` makes it, but in the same thread. */
-function pageOf({ kernel: { memory, at }, core }: SuspendHost): {
-  readonly files: PageFiles
-  readonly screens: Screens
-} {
-  const kernel = new Kernel(memory, at, PAGE_OWNER)
-  kernel.mutex.mayPark = false
-  const inRust = core && new PageInRust(kernel, core.modules, fail)
-  kernel.pageCore = inRust
-  const files = new PageFiles(memory, at, new LastCalls(0), inRust?.files)
-  watchesFor(kernel, files)
-  return { files, screens: new Screens(inRust?.terminals ?? addedTo(kernel).terminals) }
-}
+/** Only the comparison keeps the tables of terminals beside its kernel. */
+const comparedTerminals = (kernel: WorkerKernel) => addedTo(inTypeScript(kernel)).terminals
 
 export class NewInBun implements Machine {
   private host!: SuspendHost
@@ -74,7 +59,7 @@ export class NewInBun implements Machine {
   private scene!: World
   private hasPython = false
   /** Kernels from before whose programs did not end. They still take time from this thread. */
-  private readonly unended: Kernel[] = []
+  private readonly unended: WorkerKernel[] = []
   /** So many processes are there before any program. With the core in Rust the page has one for its files, and keeps it. */
   private kept = 0
   constructor(
@@ -89,15 +74,15 @@ export class NewInBun implements Machine {
       pages: PAGES,
       fileRows: FILE_ROWS,
     })
-    const { files, screens } = pageOf(this.host)
+    const { page, files, core } = pageFor(this.host.files)
     await addNameFiles(new AsRoot(files))
-    this.screens = screens
+    this.screens = new Screens(core?.terminals ?? addedTo(inTypeScript(page)).terminals)
     this.kept = countsOf(this.host.kernel).processes
     this.scene = await besideHost(this.host)
     if (this.hasPython) await this.addPython()
   }
-  private async endPrograms(kernel: Kernel): Promise<void> {
-    await kernel.whenTaken(() => (kernel.forceStop(), true), ENDING_MS)
+  private async endPrograms(kernel: WorkerKernel): Promise<void> {
+    await kernel.mutex.whenFree(() => stopSystem(kernel), ENDING_MS)
     const until = performance.now() + ENDING_MS
     while (programsLeft(kernel) > 0 && performance.now() < until) await Bun.sleep(LOOK_MS)
     if (programsLeft(kernel) > 0) this.unended.push(kernel)
@@ -140,7 +125,8 @@ export class NewInBun implements Machine {
   ): Promise<Terminal> {
     const { host, screens } = this
     const plan = { argv, env: { ...ENV, ...env }, rows: ROWS, columns: COLUMNS }
-    const { terminal, ended } = await openSession(host, addedTo(host.kernel).terminals, plan)
+    const terminals = host.core ? undefined : comparedTerminals(host.kernel)
+    const { terminal, ended } = await openSession(host, terminals, plan)
     const talk = new Talk(limitMs)
     talk.screen = screens.attach(terminal, talk.onOutput)
     talk.exit = ended.then(statusOf, () => HUNG)

@@ -2,7 +2,8 @@
  * How a Worker makes its core of the modules that the page has sent. The Workers that ship have no JavaScript for the core in Rust,
  * because their pages don't ask for it yet. Those that a site builds for that core have another file in the place of this one.
  */
-import type { TableOwner } from "./table-owner.ts"
+import type { bindWorker } from "./host/bind.ts"
+import type { TableOwner } from "./host/table-owner.ts"
 import type { MakeHelpers } from "../../store/disk/helpers.ts"
 import type { Around, CoreModules, RustCore } from "./core.ts"
 import type { LaneCore as InRust } from "./lane-core.ts"
@@ -17,6 +18,7 @@ export interface DiskParts {
 function insistOnNone(modules: CoreModules | undefined): undefined {
   if (modules) throw new Error("this Worker was built without the core in Rust")
 }
+export const workerInRust: typeof bindWorker | undefined = undefined
 export const coreFrom = (
   modules: CoreModules | undefined,
 ): ((around: Around) => RustCore) | undefined => insistOnNone(modules)

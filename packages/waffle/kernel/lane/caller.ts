@@ -33,7 +33,7 @@ import {
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
 import { fillRandom } from "./realm.ts"
-import { failureOf, Kind, type Part, type Shape, SHAPES } from "./shapes.ts"
+import { failureOf, Kind, type Part, REQUEST_BYTES, type Shape, SHAPES } from "./shapes.ts"
 import { type Cut, inPieces } from "./transfers.ts"
 
 /** What code that a program brings along can do with the lane: put something into the window, and call. */
@@ -422,6 +422,15 @@ export class Caller implements LaneCalls, Cut {
           else this.pass(4, mask, MASK_BYTES, false)
           return fits ? this.pull(index) : -EINVAL
         },
+      "runtime_proc.tty_ioctl": (index) => (fd: number, request: number, argument: number) => {
+        this.begin()
+        this.put(0, fd)
+        this.put(1, request)
+        const bytes = REQUEST_BYTES.get(request >>> 0)
+        if (bytes === undefined || argument === 0) this.put(2, argument)
+        else this.pass(2, argument, bytes, true)
+        return this.pull(index)
+      },
       "runtime_proc.exec": (index) => (ptr: number, length: number) =>
         this.start(index, ptr >>> 0, length >>> 0),
       "runtime_proc.spawn": (index) => (ptr: number, length: number) =>

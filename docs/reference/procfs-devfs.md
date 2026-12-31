@@ -149,11 +149,10 @@ are estimates based on guest activity and reservations.
   including a page-hosted command root, counts once in the denominator only. The last pid,
   which `stat` also reports as `processes`, is the highest pid the kernel has run a process
   for. The kernel issues pids in order and never reuses them.
-- `/proc/meminfo` reports the runtime's declared shared-memory budget as `MemTotal`. Each render
-  subtracts the page's current reservations from that budget, with a minimum of zero, then
-  rounds down to whole KiB. `MemFree` and `MemAvailable` both report this amount because Waffle
-  has no estimate of reclaimable memory. Without a declared budget, all three fields report
-  4 GiB, the address space of one wasm32 process. Other memory fields report zero.
+- `/proc/meminfo` reports one size for `MemTotal`, `MemFree` and `MemAvailable`. With the
+  kernel's core in Rust it is 4 GiB, the same as `sysinfo`. The core in TypeScript reports the
+  size of the kernel's own memory. Neither can tell how much memory the browser has left.
+  Other memory fields report zero.
 - For `/proc/cpuinfo`, the filesystem kernel reads `navigator.hardwareConcurrency` once at startup in both
   browsers and Node. On Node 26 this equals `os.availableParallelism()`. The kernel reports one to sixteen
   processors, half the per-process limit of 32 secondary pthreads, even when threads are busy. `stat` lists one

@@ -230,7 +230,7 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
         waiter.h.world.signals.kill(waiter.h.task.pid, Signal.TERM)
       })
       send(waiter)
-      f.equal("how it ends", endOf(waiter, INT, LONG_MS), "left")
+      f.equal("how it ends", endOf(waiter, INT, LONG_MS), ENDED_BY_TERM)
       f.equal("handlers that ran before it slept", atWait, 1)
       isInRust(f, waiter.h, counted)
     },
@@ -238,7 +238,7 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       const waiter = make()
       waiter.program.mask(MaskChange.Block, TERM)
       waiter.h.world.signals.kill(waiter.h.task.pid, Signal.TERM)
-      f.equal("how it ends", endOf(waiter, 0n, LONG_MS), "left")
+      f.equal("how it ends", endOf(waiter, 0n, LONG_MS), ENDED_BY_TERM)
     },
     "a signal that only it held back ends the program before it has told anything"(f) {
       const waiter = make()
@@ -250,7 +250,7 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
         other.list([BUFFER, 1])
         f.equal("write", other.write(1), 0)
       })
-      f.equal("how it ends", endOf(waiter, TERM, LONG_MS), "left")
+      f.equal("how it ends", endOf(waiter, TERM, LONG_MS), ENDED_BY_TERM)
     },
     "without a mask it has the one of the thread"(f) {
       const waiter = make()
@@ -262,12 +262,15 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
     },
   }
 }
-/** What a wait answers, or `left` when the program ends in it. */
+const endedBy = (signal: number): string => `ended by signal ${signal}`
+const ENDED_BY_TERM = endedBy(Signal.TERM)
+/** What a wait answers, or the signal that ends the program in it. */
 function endOf(waiter: Waiter, mask: bigint, ms: number): number | string | undefined {
   try {
     return waiter.wait(mask, ms)
   } catch (error) {
-    if (error === LEAVE) return "left"
+    const { task, world } = waiter.h
+    if (error === LEAVE) return endedBy(world.kernel.proc(task.slot, P.Kill))
     throw error
   }
 }

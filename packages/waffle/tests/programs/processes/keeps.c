@@ -46,6 +46,12 @@ static void first(void) {
 static void watch(char **args) {
   (void)args;
   close_others();
+  /* Whoever leads a session can't move to another group, and a command that a page starts does. */
+  pid_t watcher = checked(fork());
+  if (watcher != 0) {
+    end_of(watcher);
+    return;
+  }
   /* The child is in this group and leads none, so that a group of its own would be seen. */
   must(setpgid(0, 0), "setpgid");
   int up[2], down[2];

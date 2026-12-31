@@ -81,13 +81,13 @@ async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
   const { plan, note, terminate, gone, beMainThread, wasm } = context
   const rest = () => new Promise((resolve) => void setTimeout(resolve, LONG_MS))
   beMainThread()
-  const { kernel, files } = tablesForPage(context)
+  const { kernel } = tablesForPage(context)
   if (!wasm) new Epolls(kernel)
   await rest()
   const { ends } = plan
   if (ends !== undefined) {
     terminate(ends)
-    await new Undertaker(kernel, files).find({ number: ends, gone: gone(ends) })
+    await new Undertaker(kernel).find({ number: ends, gone: gone(ends) })
     note(N.BURIED)
     await rest()
   }

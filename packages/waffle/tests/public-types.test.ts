@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import manifest from "../package.json" with { type: "json" }
-import { findUnnamedPublicTypes } from "../tooling/public-types.js"
+import type { PublicTypeEntry, UnnamedType } from "../tooling/public-types.js"
 
 const PACKAGE_ROOT = resolve(import.meta.dir, "..")
 const root = manifest.exports["."].types
@@ -15,11 +15,29 @@ const FILE_TYPES = ["files", "mounts", "pending", "rooted"].map(
 /** Compiling the package twice takes seconds; this only bounds a hang. */
 const HANG_CAP_MS = 120_000
 
+/**
+ * What `findUnnamedPublicTypes` finds, in a process of its own. The compiler makes millions of objects. A leftover word on the
+ * stack can keep them all after this file has ended, and then each heap snapshot of the next file in the same process takes seconds.
+ */
+async function unnamedTypes(
+  root: string,
+  entries: readonly PublicTypeEntry[],
+): Promise<readonly UnnamedType[]> {
+  const tool = join(PACKAGE_ROOT, "tooling/public-types.ts")
+  const child = Bun.spawn([process.execPath, tool, root, JSON.stringify(entries)], {
+    stdio: ["ignore", "pipe", "inherit"],
+    timeout: HANG_CAP_MS,
+  })
+  const found = await new Response(child.stdout).text()
+  expect(await child.exited).toBe(0)
+  return JSON.parse(found) as UnnamedType[]
+}
+
 describe("public type closure", () => {
   test(
     "the signatures of the main entry and of workspaces name only exported types",
-    () => {
-      const unnamed = findUnnamedPublicTypes(PACKAGE_ROOT, [
+    async () => {
+      const unnamed = await unnamedTypes(PACKAGE_ROOT, [
         { source: root, namedFrom: [root], declaredIn: FILE_TYPES },
         { source: workspaces, namedFrom: [workspaces, root] },
       ])
@@ -30,7 +48,7 @@ describe("public type closure", () => {
 
   test(
     "reports unexported types named by parameters, inferred returns and projected members",
-    () => {
+    async () => {
       const dir = mkdtempSync(join(tmpdir(), "waffle-public-types-"))
       try {
         writeFileSync(
@@ -111,9 +129,7 @@ export type View = Omit<Base, "dropped">;
 export interface Narrow extends Pick<Wide, "held"> {}
 `,
         )
-        const unnamed = findUnnamedPublicTypes(dir, [
-          { source: "index.ts", namedFrom: ["index.ts"] },
-        ])
+        const unnamed = await unnamedTypes(dir, [{ source: "index.ts", namedFrom: ["index.ts"] }])
         expect(unnamed.map((found) => found.type).toSorted()).toEqual([
           "BaseId",
           "DeclaredIndexId",

@@ -3,7 +3,7 @@
  * those of all other files in memory, which have a limit together. Each case looks at both rows itself, because the comparison
  * would say nothing about a mistake that both versions make.
  */
-import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { Open } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import {
   COLD_MAP,
@@ -16,10 +16,20 @@ import {
   SYSTEM_PAGES,
 } from "../../../kernel/tables/store.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
-import { mountRow } from "../../../kernel/tables/mounts.ts"
-import { ROOT_INO } from "../../../kernel/tables/files.ts"
+import { hasOwnRoom, mountRow, volumesOf } from "../../../kernel/tables/mounts.ts"
 import { keepInMemory } from "../world.ts"
-import { allSaved, type Case, type Cases, CREATE, open, READ_WRITE, unlink } from "./case.ts"
+import {
+  allSaved,
+  type Case,
+  type Cases,
+  CREATE,
+  cutTo,
+  fileRow,
+  goTo,
+  open,
+  READ_WRITE,
+  unlink,
+} from "./case.ts"
 import type { Program } from "./program.ts"
 
 const SYSTEM = "/open/d"
@@ -31,14 +41,16 @@ const FIRST_MAPPED = 7 * PAGE
 /** So many pages a write takes that begins on the last page before that one and ends on it: with the page of the map. */
 const PAGES_AT_THE_MAP = 3
 
-const inodeAt = ({ world: { files } }: Program, path: string): number =>
-  files.at.inode + files.find(ROOT_INO, path, true) * InodeField.WORDS
-const rowAt = (p: Program, path: string): number =>
-  mountRow(p.world.files.w[inodeAt(p, path) + InodeField.VOLUME]!)
+/** Where the row of the system's volume begins. The calls look at it too, so it asks the tables and not the kernel, which would stop there. */
+function systemRow({ world: { store } }: Program): number {
+  const own = volumesOf(store).filter((volume) => hasOwnRoom(store, volume))
+  if (own.length !== 1) throw new Error(`${own.length} volumes have room of their own`)
+  return mountRow(own[0]!)
+}
 /** How many pages count in the volume's own row, and how many in the first one. */
 function counted(p: Program): readonly [own: number, all: number] {
-  const { w } = p.world.files
-  return [w[rowAt(p, SYSTEM) + MountField.PAGES]!, w[mountRow(FIRST_VOLUME) + MountField.PAGES]!]
+  const { store: w } = p.world
+  return [w[systemRow(p) + MountField.PAGES]!, w[mountRow(FIRST_VOLUME) + MountField.PAGES]!]
 }
 /** What `act` answers. It fails when the volume doesn't have `more` pages afterwards, or when the first row has other ones. */
 function counting(p: Program, more: number, act: () => unknown): unknown {
@@ -52,7 +64,7 @@ function counting(p: Program, more: number, act: () => unknown): unknown {
 }
 /** All other files in memory together may get so many pages more. */
 function leave(p: Program, pages: number): void {
-  const { w } = p.world.files
+  const { store: w } = p.world
   allSaved(p)
   keepInMemory(p.world, pages)
   if (w[Head.DURABLE] !== Durable.NO) return
@@ -68,18 +80,18 @@ function systemFile(p: Program, pages = SYSTEM_PAGES): void {
 /** It has pages on both sides of the first one that a page of the map names. */
 function mappedFile(p: Program): void {
   systemFile(p)
-  p.world.calls.seek(p.task, 0, FIRST_MAPPED - 100, Whence.SET)
+  goTo(p, 0, FIRST_MAPPED - 100)
   p.write(0, 200)
   leave(p, 0)
 }
 /** It has two pages that only the disk has. */
 function coldFile(p: Program): void {
   systemFile(p)
-  p.world.calls.truncate(p.task, 0, 2 * PAGE)
-  const { w } = p.world.files
-  const first = inodeAt(p, FILE) + InodeField.DIRECT
+  cutTo(p, 0, 2 * PAGE)
+  const { store: w } = p.world
+  const first = fileRow(p, FILE) + InodeField.DIRECT
   w[first] = w[first + 1] = COLD_MAP
-  w[rowAt(p, SYSTEM) + MountField.PAGES]! += 2
+  w[systemRow(p) + MountField.PAGES]! += 2
   leave(p, 0)
 }
 const empty = (p: Program): unknown => open(p, FILE, { flags: Open.TRUNC, rights: READ_WRITE })
@@ -113,7 +125,7 @@ export const ROOM_CASES: Cases = {
   "write a system's file behind its first pages when all others have theirs": {
     prepare: (p) => {
       systemFile(p)
-      p.world.calls.seek(p.task, 0, FIRST_MAPPED - 100, Whence.SET)
+      goTo(p, 0, FIRST_MAPPED - 100)
       leave(p, 0)
     },
     call: succeeds(PAGES_AT_THE_MAP, (p) => p.write(0, 200)),

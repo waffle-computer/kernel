@@ -23,7 +23,7 @@ import {
   createInProcessDisplayWorker,
   mockDomEnvironment,
 } from "../../fixtures/display/mock-display.ts"
-import type { Kernel } from "../core.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { P, ProcState } from "../../../kernel/tables/layout.ts"
 import { makeWorld, newWorker, type OTHER, WORKER } from "../world.ts"
 
@@ -124,7 +124,7 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
 
   /** A Worker whose programs ask this page, and hear its answers at once. */
   function workerWith(number: typeof WORKER | typeof OTHER) {
-    const memory = kernel.words.buffer as SharedArrayBuffer
+    const { memory } = kernel
     const own = number === WORKER ? kernel : newWorker(memory, at, number, tasks).kernel
     const questions: Questions = new Questions((request: GraphicsRequest) => {
       if (!("number" in request)) return desk.hear(request.graphics)
@@ -152,7 +152,7 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
     workerWith,
   }
 }
-function callerFor(kernel: Kernel, page: Questions, slot: number, pid: number) {
+function callerFor(kernel: WorkerKernel, page: Questions, slot: number, pid: number) {
   const memory = new WebAssembly.Memory({ initial: 1 })
   const guest = new Guest()
   guest.bind(memory)

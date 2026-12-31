@@ -12,7 +12,7 @@ import {
   ENOENT,
   ENOTSUP,
 } from "../../../../../core/control/errno.ts"
-import { KernelError } from "../../../../../kernel/page/own/kernel-error.ts"
+import { KernelError } from "../../../../../kernel/tables/kernel-error.ts"
 import {
   type LocalBind,
   LocalOp,

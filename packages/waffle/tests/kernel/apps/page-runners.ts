@@ -6,6 +6,7 @@ import { Runners } from "../../../kernel/page/runners.ts"
 import type { RunnerSetup } from "../../../kernel/lane/messages.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { KeptLock } from "../../../store/disk/web-locks.ts"
+import { pageFor } from "../check.ts"
 import { PlayedLocks, PlayedWorker } from "../page/played.ts"
 import type { Plan } from "./lane-page.ts"
 
@@ -23,7 +24,8 @@ export class PageRunners {
   private readonly ended = new AbortController()
   private runners!: Runners
   /** The page has the tables from now on. */
-  readonly between = ({ kernel }: SuspendHost): void => {
+  readonly between = ({ files }: SuspendHost): void => {
+    const { page: kernel } = pageFor(files)
     this.runners = new Runners({
       kernel,
       bell: kernel.bell!,

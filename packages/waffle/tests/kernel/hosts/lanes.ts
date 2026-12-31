@@ -19,7 +19,7 @@ export async function putBehindLanes(
   const known = new Map<string, PageAdapter>()
   const { image } = system
   // The adapter needs the version of the contents as well as the inode.
-  const files = system.files.inRust?.placesOf(system.files) ?? system.files
+  const files = system.files.inRust ? system.files.inRust.placesOf(system.files) : system.files
   for (const { name, paths } of image.entries) {
     if (!names.includes(name)) continue
     const { href: url } = new URL(adapters[name] ?? adapterPathOf(name), location.href)
@@ -28,7 +28,7 @@ export async function putBehindLanes(
     for (const path of paths) {
       const stat = newStat()
       const errno = await files.patient(() => files.stat(ROOT_INO, path, true, stat))
-      if (errno < 0) throw new Error(`${path}: ${errno}`)
+      if (errno !== 0) throw new Error(`${path}: ${errno}`)
       if (!lanes.adapt(stat, adapter)) throw new Error(`no room for ${path}`)
     }
   }

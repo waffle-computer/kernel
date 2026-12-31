@@ -120,3 +120,15 @@ export interface BellOf {
   readonly worker: number
   readonly words: Int32Array
 }
+
+/** The descriptors of a new pipe in one word: the one to read from, and above it the one to write to. */
+export const PipeEnds = { READS: 0xffff, WRITES_SHIFT: 16 } as const
+
+/** How `wait` looks for a child. From `EVENTS_SHIFT` on are the bits of `WaitEvent` that it is about. */
+export const WaitHow = {
+  /** It does not wait when there is nothing to tell. */
+  RETURNS: 1,
+  /** The child stays as it is, to be told of again. */
+  KEEPS: 2,
+  EVENTS_SHIFT: 8,
+} as const

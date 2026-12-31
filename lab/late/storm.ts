@@ -4,7 +4,7 @@ import type { Result } from "../combined/driver.ts"
 import { HOME } from "../../packages/waffle/kernel/tables/layout.ts"
 import { Errno } from "../../packages/waffle/kernel/tables/files.ts"
 import type { System } from "../combined/page.ts"
-import { auditStore } from "./audit-store.ts"
+import { auditStore } from "../../packages/waffle/tests/kernel/page-locks.ts"
 import { pause, type Shelf } from "./cases.ts"
 import { auditLive, auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 

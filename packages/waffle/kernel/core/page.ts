@@ -16,10 +16,10 @@ import { BLOCK } from "../abi/calls.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
 import { LockTaken } from "../tables/lock.ts"
-import type { TableOwner } from "./table-owner.ts"
+import type { TableOwner } from "./host/table-owner.ts"
 import { Kind } from "../tables/kinds.ts"
 import { Errno, F, isStored, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
-import { KernelError } from "../page/own/kernel-error.ts"
+import { KernelError } from "../tables/kernel-error.ts"
 import { type Stat, Time, OUTSIDE } from "../tables/files.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
 import type { Filling } from "../worker/task/unfinished.ts"
@@ -554,7 +554,7 @@ export class PageCore {
   }
   /** A change has committed. Without an instance, the next holder or the next screen look with one serves the note. */
   afterDrop(): void {
-    if (!this.kernel.broken.found()) this.instance?.core.lookAfter()
+    this.instance?.core.lookAfter()
   }
   /** Terminal rings and notes need no lock. They can be used even while the page has it. */
   get forNotes(): RustCore | undefined {

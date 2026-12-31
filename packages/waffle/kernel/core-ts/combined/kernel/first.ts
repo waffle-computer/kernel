@@ -30,14 +30,6 @@ export function heirOf(kernel: Kernel, slot: number): number {
   return heir !== NONE && heir !== slot && kernel.words[G.Over] === Over.NO ? heir : NONE
 }
 
-/** As `getppid` says it. Without a process number 1, orphans believe that they have one. */
-export function parentPid(kernel: Kernel, home: number): number {
-  if (first(kernel) === home) return 0
-  const parent = kernel.proc(home, P.Parent)
-  return parent < 0 ? INIT_PID : kernel.proc(parent, P.Pid)
-}
-
-
 /** `kill(-1)`: everybody but the one who asks and process number 1. Only a system with a process number 1 has it. */
 export function signalEverybody(kernel: Kernel, signal: number, from: number): number {
   if (first(kernel) === NONE) return -Errno.NOSYS

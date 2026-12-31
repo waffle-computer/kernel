@@ -2,6 +2,9 @@
  * What `inotify` watches and tells, and what ends its wait. The masks and the order of the events are those of Linux.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/watched.ts [CASE...]`.
  */
+import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
+import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
+import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
 import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
@@ -22,7 +25,8 @@ import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { Flag } from "../../../kernel/tables/events.ts"
 import { INOTIFY_BASE, Inotify, MAX_INOTIFY } from "../../../kernel/tables/rows.ts"
 import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
-import { AT_CWD, LONG, USERS, type World } from "../world.ts"
+import { LockKeeper } from "../lock-keeper.ts"
+import { AT_CWD, LONG, OTHER, USERS, type World } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -69,6 +73,23 @@ function programOf(): readonly [h: Hand, program: WatchProgram] {
   const h = new Hand(false)
   eventsOf(h.world)
   return [h, new WatchProgram(h)]
+}
+/** The page owns a separate descriptor. Its first wake starts a batch of records. */
+function watchReads(world: World) {
+  const { kernel, files: names } = world
+  const into = new Uint8Array(BYTES_AT_ONCE)
+  if (kernel.core) {
+    const page = new WatchesInRust(coreOf(pageBeside(world)), pageProcess(world))
+    const inotify = page.open()
+    if (inotify < 0) throw new Error(`no page watcher: ${inotify}`)
+    return { inotify, into, added: page.add("/open", Change.READ), take: () => page.take(into) }
+  }
+  const files = eventsOf(world)?.files
+  if (!files) throw new Error("no comparison watches")
+  const inotify = kernel.update(() => files.open(InotifyState.PAGE))
+  const add = () => watchPath(names, files, inotify, ROOT_INO, "/open", Change.READ)
+  const added = names.withNames(() => kernel.update(add))
+  return { inotify, into, added, take: () => kernel.update(() => files.takeFor(inotify, into)) }
 }
 /** The tables hold together, and Rust has made these calls. */
 function isGood(f: Findings, h: Hand, ...names: readonly string[]): void {
@@ -668,27 +689,35 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "the page hears once that there is something for it"(f) {
     const [h, program] = programOf()
-    const { kernel, files: names } = h.world
-    const { files } = eventsOf(h.world)
-    const inotify = kernel.update(() => files.open(InotifyState.PAGE))
-    const add = (): number => watchPath(names, files, inotify, ROOT_INO, "/open", Change.READ)
-    f.equal(
-      "a watch",
-      names.withNames(() => kernel.update(add)),
-      1,
-    )
+    const { kernel } = h.world
+    const { inotify, into, added, take } = watchReads(h.world)
+    f.equal("a watch", added, 1)
     const wakes = (): number =>
       kernel.words[INOTIFY_BASE + inotify * Inotify.WORDS + Inotify.PageWake]!
     const before = wakes()
     const file = h.open("/open/a")
     readsFile(f, program, file)
     f.equal("the first change wakes it", wakes(), before + 1)
-    readsFile(f, program, file)
+    // Of another file, because the same news twice in a row are one record and would wake nobody anyway.
+    readsFile(f, program, h.open("/open/b"))
     f.equal("the next one doesn't", wakes(), before + 1)
-    const into = new Uint8Array(4096)
-    const bytes = (): number => kernel.update(() => files.takeFor(inotify, into))
-    f.isTrue("the records", bytes() > 0)
-    f.equal("then nothing is left", bytes(), 0)
+    // The page may not sleep. It asks again, and nothing is lost meanwhile. The comparison host would wait here for ever.
+    if (kernel.core) {
+      const lock = new LockKeeper(kernel, OTHER)
+      lock.take()
+      f.equal("another Worker has the lock", take(), undefined)
+      lock.drop()
+    }
+    const bytes = EVENT_BYTES + 16
+    f.equal("two records", take(), 2 * bytes)
+    for (const [index, name] of ["a", "b"].entries()) {
+      const at = index * bytes
+      const [watch, change] = new Int32Array(into.buffer, at)
+      f.equal(`whose the one of ${name} is`, watch, added)
+      f.equal(`what the one of ${name} says`, change, Change.READ)
+      f.equal("its name", String.fromCharCode(into[at + EVENT_BYTES]!), name)
+    }
+    f.equal("then nothing is left", take(), 0)
     readsFile(f, program, file)
     f.equal("a change after that wakes it again", wakes(), before + 2)
     isGood(f, h, "fd_read")

@@ -5,7 +5,6 @@
  *
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/lane-calls.ts [CASE...]`
  */
-import { GONE } from "../../../kernel/abi/calls.ts"
 import { endLeft, NO_RESTART } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
@@ -596,7 +595,7 @@ const cases: Cases = {
       [USR1, 0],
     ] as const) {
       const lanes = new Lanes()
-      const { files, kernel, root } = lanes.h.world
+      const { files, wakes, root } = lanes.h.world
       const questions: Question[] = []
       const what = `signal ${signal}`
       root.awaitNames(BROUGHT)
@@ -620,7 +619,7 @@ const cases: Cases = {
       await lanes.settle()
       f.equal(`${what}: handlers`, handled, 1)
       root.mkdir(`${BROUGHT}/new`)
-      if (files.questions.answer(questions[0]!, 0)) kernel.wakeProcess(program.seat.proc.slot)
+      if (files.questions.answer(questions[0]!, 0)) wakes.wakeProcess(program.seat.proc.slot)
       f.equal(`${what}: stat`, await lanes.through(looking), answer)
       f.equal(`${what}: questions`, questions.map((question) => question.name).join(), "new")
       f.equal(`${what}: calls in TypeScript`, lanes.missed.join(), "")
@@ -1205,7 +1204,7 @@ const cases: Cases = {
   // Made from the start again, it would add its bytes twice.
   async "a write that waits until the disk has it is made once"(f) {
     const { lanes, first, disturb } = two(new Lanes(true))
-    const { files, kernel } = lanes.h.world
+    const { files, wakes } = lanes.h.world
     const flags = FdFlag.APPEND | FdFlag.SYNC
     f.equal("open", await first.open(SAVED, RIGHT_WRITE, Open.CREAT, flags), 0)
     const fd = first.out
@@ -1232,7 +1231,7 @@ const cases: Cases = {
         disturb()
         files.w[Head.SYNC_ERRNO] = errno
         files.w[Head.SYNC_DONE] = wanted
-        kernel.wakeDiskWaiters()
+        wakes.diskAnswered()
         f.equal(what, await lanes.through(writing), errno)
         f.equal(`${what}: its count`, first.out, errno === 0 ? 10 : 0)
       }
@@ -1244,9 +1243,10 @@ const cases: Cases = {
     makeFarApart(lanes.h, LONG)
     f.equal("another open", await first.open("/open/b", RIGHT_READ), 0)
     const before = first.out
-    const waitEntries = busyAt(lanes, "truncate")
+    const waits = busyAt(lanes, "truncate")
     f.equal("open", await lanes.through(first.open(LONG, RIGHT_WRITE, Open.TRUNC)), 0)
-    f.isTrue("the open entered the lock wait", waitEntries() > 0)
+    // The open itself makes the first cut. One more is left.
+    f.equal("cuts after the open that waited for the lock", waits(), 1)
     f.equal("the descriptor", first.out, before + 1)
     f.equal("the size", lanes.h.look(LONG).size, 0)
     f.equal("calls in TypeScript", lanes.missed.join(), "")
@@ -1263,11 +1263,10 @@ const cases: Cases = {
     // Both cuts get the time before each try. JavaScript cannot wrap truncate_at, which takes vectors.
     const { core } = lanes.h.world.kernel
     if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
-    const { disturb, waitEntries } = busyEveryOtherTry(lanes)
     for (const [name, cut] of Object.entries(calls)) {
       makeFarApart(lanes.h, LONG)
       f.equal("open", await first.open(LONG, RIGHT_WRITE), 0)
-      const before = waitEntries()
+      const { disturb, waits } = busyEveryOtherTry(lanes)
       let tries = 0
       core.beforeTime = () => {
         tries++
@@ -1275,8 +1274,8 @@ const cases: Cases = {
       }
       f.equal(name, await lanes.through(cut()), 0)
       core.beforeTime = undefined
-      f.isTrue(`${name} entered the lock wait`, waitEntries() > before)
-      f.isTrue(`${name} did not retry both steps`, tries >= 4)
+      f.equal(`${name}: steps that waited for the lock`, waits(), 2)
+      f.equal(`${name}: each of them was tried again`, tries, 4)
       f.equal(`${name}: the size`, lanes.h.look(LONG).size, PAGE)
     }
     f.equal("calls in TypeScript", lanes.missed.join(), "")
@@ -1337,7 +1336,7 @@ const cases: Cases = {
       thrown = error
     }
     f.isTrue("the signal ends the program", thrown === LEAVE)
-    f.equal("a call after that", lanes.h.world.calls.tick(first.seat.proc) === GONE, false)
+    f.equal("a call of the other one after that", first.now(PROC, "getpid"), first.pid)
     f.isWhole(lanes.h)
   },
   async "a lock on a file is there when its holder lets go"(f) {

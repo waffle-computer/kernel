@@ -1,6 +1,7 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
+import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
 import type {
   FromLaneWorker,
@@ -12,14 +13,13 @@ import type { CoreModules, RustCore } from "../../../kernel/core.ts"
 import { LANES } from "../../../kernel/tables/layout.ts"
 import { LaneCore } from "../../../kernel/core/lane-core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
-import { addFeatures } from "../../../kernel/features.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { BellOf } from "../../../kernel/tables/process.ts"
-import { Files, Kernel } from "../core.ts"
+import { Files, type Kernel } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Hold } from "./lane-hold.ts"
-import { type AnyRustCore, ownCore } from "./own-core.ts"
+import { type AnyRustCore, BIRTH, fixtureBinding, ownCore } from "./own-core.ts"
 
 export interface LaneStart {
   readonly memory: SharedArrayBuffer
@@ -63,15 +63,14 @@ class StuckFiles extends Files {
   }
 }
 /** The same with the core in Rust, which reads a program's file by itself. */
-const stuck =
-  (kernel: Kernel) =>
-  (OfBuild: AnyRustCore): AnyRustCore =>
-    class extends OfBuild {
-      override readProgram(...given: Parameters<RustCore["readProgram"]>): number {
-        const [, , , , { waiter }] = given
-        return kernel.blockUntil(waiter)
-      }
+const stuck = (OfBuild: AnyRustCore): AnyRustCore =>
+  class extends OfBuild {
+    override readProgram(...given: Parameters<RustCore["readProgram"]>): number {
+      const [, , , , { waiter }] = given
+      if (!(this.around instanceof WorkerInRust)) throw new Error("no lane owner")
+      return this.around.blockUntil(waiter)
     }
+  }
 /** Holds a call that is woken, when the test wants it, until the test lets it go on. */
 const holdsWakes = (hold: Int32Array | undefined): typeof LaneHost =>
   class extends LaneHost {
@@ -96,36 +95,34 @@ const turnsWith =
 let host: LaneHost | undefined
 function start(given: LaneStart): void {
   const { memory, at, core, module, bell, image, adapters, spins, isStuck, hold } = given
-  addFeatures()
-  const kernel = new Kernel(memory, at, LANES, bell)
-  const { coreOf } = ownCore(isStuck ? stuck(kernel) : (Usual) => Usual)
-  host = new (holdsWakes(hold))(
-    kernel,
-    isStuck && !core ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
-    new SystemImage(image),
-    {
-      spare: 1,
-      awaitsFirst: adapters.length === 0,
-      spins,
-      core: core && coreOf && ((around) => coreOf(core, around)),
-      LaneCore,
-      module,
-      askTurn: turnsWith(hold),
-      compile: async (id, source, checked, signal) => {
-        await Bun.sleep(COMPILE_MS)
-        // As in a page, the tool that checks a stranger is loaded with the first one.
-        return compile(id, source, { admitter }, checked, signal)
-      },
-      companion: () => Promise.reject(new Error("no program forks here")),
-      share: (compiled) => post({ compiled }),
-      onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
-      onStarting: (starting) => post({ starting }),
-      onSpent: (spent) => post({ spent }),
-      onRefused: (refused) => post({ refused }),
-      onUnneeded: (unneeded) => post({ unneeded }),
-      diagnostic: (text) => console.error(text),
-    },
+  const { coreOf } = ownCore(isStuck ? stuck : (Usual) => Usual)
+  const binding = fixtureBinding(
+    { memory, at, number: LANES, bell, birth: BIRTH },
+    core,
+    coreOf,
+    (kernel) => (isStuck ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1)),
   )
+  host = new (holdsWakes(hold))(binding, new SystemImage(image), {
+    spare: 1,
+    awaitsFirst: adapters.length === 0,
+    spins,
+    LaneCore,
+    module,
+    askTurn: turnsWith(hold),
+    compile: async (id, source, checked, signal) => {
+      await Bun.sleep(COMPILE_MS)
+      // As in a page, the tool that checks a stranger is loaded with the first one.
+      return compile(id, source, { admitter }, checked, signal)
+    },
+    companion: () => Promise.reject(new Error("no program forks here")),
+    share: (compiled) => post({ compiled }),
+    onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
+    onStarting: (starting) => post({ starting }),
+    onSpent: (spent) => post({ spent }),
+    onRefused: (refused) => post({ refused }),
+    onUnneeded: (unneeded) => post({ unneeded }),
+    diagnostic: (text) => console.error(text),
+  })
   for (const adapter of adapters) host.hearOf(adapter)
   // Bun tells nobody of a rejection here, and the test would wait for ever.
   host.open().catch((error: unknown) => post({ failed: String(error) }))

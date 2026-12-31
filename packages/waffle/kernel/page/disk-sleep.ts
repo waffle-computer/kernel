@@ -4,7 +4,7 @@ import { type DiskSleep, type OpenFile, runDisk } from "../../store/disk/disk-lo
 import type { GiveBack } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Doing } from "../tables/layout.ts"
 import { Head } from "../tables/store.ts"
-import type { TableOwner } from "../core/table-owner.ts"
+import type { TableOwner } from "../core/host/table-owner.ts"
 import type { KernelLayout } from "../tables/memory.ts"
 import { sleep } from "../tables/sleep.ts"
 

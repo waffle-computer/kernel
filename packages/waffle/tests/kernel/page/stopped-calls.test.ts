@@ -1,4 +1,5 @@
 /** What a system without a volume does when it is stopped while somebody has the lock. Nobody has told this one of an end that begins before. */
+import { inTypeScript } from "../../../kernel/page/own/files-in-typescript.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
@@ -40,7 +41,7 @@ test("a call that waits for a lock that never comes ends a while after its syste
   const path = "/nothing"
   const call = new Steps(files)
     .attempt(
-      () => files.unlink(ROOT_INO, path),
+      () => inTypeScript(files).unlink(ROOT_INO, path),
       undefined,
       (rust, acts) => rust.unlink(path, { acts }),
     )

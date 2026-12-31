@@ -169,10 +169,10 @@ const grows: Case = (f) => {
     if (world.by.dup(helper, name, fd, true, false) !== fd) throw new Error("dup2")
   }
   const save = (): void => {
-    const { kernel, store: w } = h.world
+    const { store: w, wakes } = h.world
     w[Head.FULL] = 0
     w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
-    kernel.wakeDiskWaiters()
+    wakes.diskAnswered()
   }
   atEachStep("ftruncate", h, OWNER, replace, (step) => {
     const program = new Program(h)
