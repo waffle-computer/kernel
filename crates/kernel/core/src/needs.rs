@@ -5,7 +5,7 @@
 //! The note is in the Worker's area, so it is only good until another program of this Worker runs. By then the question is in the
 //! row that the thread has for it, or the disk Worker has been told to save everything.
 use crate::calls::{Caller, begin};
-use crate::loads::{is_disk_gone, put_question, refused};
+use crate::loads::{is_disk_gone, keep_answer, put_question, refused};
 use crate::saves::{ask_for_save, is_done, outcome};
 use crate::waits::wait_on;
 use abi::layout::{Errno, LoadState, store};
@@ -201,6 +201,10 @@ fn wait_for(outside: &mut Outside, me: Caller, what: u64) -> Result<u32, Stop> {
     let row = me.slot.load();
     if !is_answered(row, what) {
         let seen = lock::with(outside, me.worker, |locked| {
+            // Whoever needs pages lets go of its file when its call is over, and of this with it.
+            if is_for_pages(row, what) {
+                keep_answer(locked, me);
+            }
             Ok::<_, Refusal>(wait_on(locked, me.slot, global::disk_wait()))
         })?;
         // It may have been before anybody could see who waits, and then nobody is woken.
@@ -210,6 +214,11 @@ fn wait_for(outside: &mut Outside, me: Caller, what: u64) -> Result<u32, Stop> {
     }
     outcome_of(row, what)?;
     Ok(0)
+}
+/// Whether it is this call's own question, and one for pages of a file.
+#[inline(always)]
+fn is_for_pages(row: &Load, what: u64) -> bool {
+    what == OWN && row.first().get() as i32 >= 0
 }
 /// What the answer says to who has asked. It is for nobody else.
 #[inline(always)]

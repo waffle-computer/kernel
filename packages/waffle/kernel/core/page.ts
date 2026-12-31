@@ -655,7 +655,7 @@ export class PageCore {
         core.around.awaitLock()
         continue
       }
-      if (answer === Answer.FROM_DISK) {
+      if (answer === Answer.FROM_DISK || answer === Answer.STILL_ASKED) {
         this.waiting.add(process)
         return BLOCK
       }

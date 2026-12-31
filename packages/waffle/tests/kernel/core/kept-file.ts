@@ -4,7 +4,8 @@
  */
 import { Open, Signal, SignalMode, Whence } from "../../../kernel/abi/wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Errno, P } from "../../../kernel/tables/layout.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import { Errno, F, P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { stopClock } from "../world.ts"
@@ -184,6 +185,36 @@ function losesTheDisk(f: Findings): void {
   f.equal("a file that it keeps", cold.h.world.kernel.proc(writer.slot, P.Uses), 0)
 }
 
+/** The writer is one of two threads, so it holds the file while it waits. A signal ends both, and then nobody holds it. */
+function letsGoAtItsEnd(f: Findings): void {
+  const { cold, program, fd, writer } = waitsForNothing(f, ({ h }, { pid, slot }) => {
+    const { kernel } = h.world
+    f.equal("the file that the writer holds", kernel.proc(slot, P.Uses) - 1, kernel.file(slot, fd))
+    f.equal("who has it open", refs(), before + 1)
+    h.world.signals.kill(pid, Signal.KILL)
+  })
+  const { kernel } = cold.h.world
+  const sibling = secondThread(cold.h, writer)
+  const file = kernel.file(writer.slot, fd)
+  const refs = (): number => kernel.fileWord(file, F.Refs)
+  const before = refs()
+  let end: unknown
+  try {
+    program.write(fd)
+  } catch (error) {
+    end = error
+  }
+  f.isTrue(`the program goes on: ${String(end)}`, end === LEAVE)
+  const core = kernel.core as RustCore
+  core.end(writer.slot, THREAD_OVER)
+  f.equal("a file that the writer still holds", kernel.proc(writer.slot, P.Uses), 0)
+  f.equal("who has it open after the thread", refs(), before)
+  core.end(sibling.slot, THREAD_OVER)
+  // The program that the writer comes from has it open too.
+  f.equal("who has it open after the process", refs(), before - 1)
+  f.isWhole(cold.h)
+}
+
 /**
  * The disk is full from the third wait on and stays so. No handler can end that wait, so it has to end by itself: each one is for a single
  * save, and one that fails ends the call. `isBusy`: somebody else changes something all the time, so each time it is worth another look.
@@ -324,6 +355,7 @@ const cases: Cases = {
     ]),
   ),
   "a long write waits for a disk that is lost, and its handler runs": losesTheDisk,
+  "a writer of two threads that is ended while it waits lets go of its file": letsGoAtItsEnd,
   "a long write on a disk that gets full ends by itself, and its handler runs": (f) =>
     endsOnAFullDisk(f, false),
   "a long write on a disk that gets full ends by itself while others change files": (f) =>

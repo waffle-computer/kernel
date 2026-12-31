@@ -3,6 +3,7 @@
 //! nobody can see it before it has its bytes.
 use super::records::number_of;
 use super::{Done, WORD, begin};
+use crate::loads::Waiters;
 use crate::pages::{first_behind, missing_map, release_page, word_of, word_of_map};
 use abi::layout::{Errno, FileType, store};
 use abi::{Answer, Refusal};
@@ -19,8 +20,8 @@ const ASIDE_AT_ONCE: u32 = 64;
 pub const MOST_EXPECTED: u32 = 64;
 
 /// Looks at the pages behind `hand`, but at no more than `most` and only until `enough` are free. What is saved leaves memory, if
-/// nobody has used it since the last look. A page of a file in memory is frozen, and [`settle_aside`](super::aside) says what becomes
-/// of it. Answers at how many it has looked. The rest is in `PagesGone`.
+/// nobody has used it since the last look and nobody [waits for it](Waiters). A page of a file in memory is frozen, and
+/// [`settle_aside`](super::aside) says what becomes of it. Answers at how many it has looked. The rest is in `PagesGone`.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_pages_go(caller: u32, hand: u32, most: u32, enough: u32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -30,6 +31,7 @@ pub extern "C" fn let_pages_go(caller: u32, hand: u32, most: u32, enough: u32) -
     }
     edit(&mut outside, me, |edit| {
         let mut frozen = Aside::NONE;
+        let waiters = Waiters::now(edit.quiet());
         let (mut hand, mut seen, mut gone, mut aside) = (hand, 0, 0, 0);
         while seen < most
             && aside < ASIDE_AT_ONCE
@@ -44,7 +46,7 @@ pub extern "C" fn let_pages_go(caller: u32, hand: u32, most: u32, enough: u32) -
             let Some(page) = PageId::from_word(hand as i32) else {
                 continue;
             };
-            match let_go(edit, page) {
+            match let_go(edit, page, waiters) {
                 Fate::Stays => continue,
                 Fate::CouldLeave => {
                     frozen.add(*edit, page);
@@ -72,7 +74,7 @@ enum Fate {
     CouldLeave,
 }
 #[inline(always)]
-fn let_go(edit: Edit, page: PageId) -> Fate {
+fn let_go(edit: Edit, page: PageId, waiters: Waiters) -> Fate {
     let row = page.row();
     // A page that some Worker holds has none.
     let Some(inode) = row.inode().get() else {
@@ -89,6 +91,9 @@ fn let_go(edit: Edit, page: PageId) -> Fate {
     }
     if row.used().get() > 0 {
         row.used().put(0);
+        return Fate::Stays;
+    }
+    if waiters.need(inode, row.index().get() as u32) {
         return Fate::Stays;
     }
     let is_here = |word: &&'static Word<Place>| word.get() == Place::In(page);

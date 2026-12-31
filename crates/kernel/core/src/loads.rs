@@ -2,17 +2,21 @@
 //! Worker answers and wakes whoever waits. Then the call is made again, and looks at the file anew.
 use crate::calls::{Caller, changed};
 use crate::held::{Step, hold, opened};
+use crate::inodes::is_kept;
 use crate::needs::{Need, wake_disk, why};
-use crate::pages::Halt;
+use crate::pages::{Halt, small_step};
 use crate::reads::Reader;
+use crate::signals::rows_in_use;
 use crate::waits::wait_on;
 use abi::layout::{Errno, FileKind, LoadState, step};
 use abi::{Refusal, Seen, Stop};
 use core::cmp::Ordering;
-use ground::ids::{InodeId, Owner};
-use ground::lock::{self, Locked, Outside};
+use ground::ids::{InodeId, Owner, Slot};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
+use ground::tables::files::WaitSite;
 use ground::tables::global;
+use ground::tables::processes::Lives;
 use ground::tables::store::{Load, head};
 
 /// Why a step that changes a file has not been made, as the part beside the program hears it. When the disk has to bring something
@@ -64,17 +68,23 @@ fn ask_and_wait(
     let asked = lock::with(outside, me.worker, |locked| {
         ask(locked, me, fd, step, first, count)
     });
-    let seen = match asked {
-        Ok(Some(seen)) => seen,
+    let (seen, is_new) = match asked {
+        Ok(Some(asked)) => asked,
         Ok(None) => return Packed::new(Need::Previous.note(me.area()).into()),
         Err(refusal) => return Packed::new(refusal.into()),
     };
     wake_disk();
     // It may have answered before it could see who waits, and then it wakes nobody.
     let is_asked = me.slot.load().state().load() == Some(LoadState::Asked);
-    Packed::new(Stop::FromDisk(if is_asked { seen } else { seen.over() }))
+    let seen = if is_asked { seen } else { seen.over() };
+    Packed::new(if is_new {
+        Stop::FromDisk(seen)
+    } else {
+        Stop::StillAsked(seen)
+    })
 }
-/// Under the lock no other thread closes the file before this one keeps it.
+/// Answers how the call waits, and whether its question is a new one. Under the lock no other thread closes the file before this one
+/// keeps it.
 #[inline(always)]
 fn ask(
     locked: Locked,
@@ -83,7 +93,7 @@ fn ask(
     step: Step,
     first: u32,
     count: u32,
-) -> Result<Option<Seen>, Refusal> {
+) -> Result<Option<(Seen, bool)>, Refusal> {
     let file = opened(me, fd, step)?;
     // Before the hold, a different kind may have taken the descriptor. It may have no handle at all.
     if !file.row().kind().is(FileKind::Regular) {
@@ -102,7 +112,8 @@ fn ask(
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
-    if state != Some(LoadState::Asked) {
+    let is_new = state != Some(LoadState::Asked);
+    if is_new {
         let count = worth_asking(answered_for(me, step, reader.inode), first, count);
         put_question(row, Some(reader.inode), first, count);
         // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
@@ -114,8 +125,71 @@ fn ask(
     // Keeping the file and joining the wait list must commit together. For a previous user's request the bridge waits through
     // is_brought, which discards that answer even if it arrives before the next try.
     let seen = wait_on(locked, me.slot, global::disk_wait());
-    let previous = state == Some(LoadState::Asked) && !has_waited(me, step);
-    Ok((!previous).then_some(seen))
+    let previous = !is_new && !has_waited(me, step);
+    if !previous {
+        keep_answer(locked, me);
+    }
+    Ok((!previous).then_some((seen, is_new)))
+}
+/// What the disk brings for this call stays in memory until the call had its turn, see [`Waiters`]. The page doesn't need this, and
+/// couldn't wait for the lock to take it back.
+#[inline(always)]
+pub fn keep_answer(locked: Locked, me: Caller) {
+    if me.worker != Owner::PAGE {
+        locked.set(me.thread.wait_list(), WaitSite::of(global::disk_wait()));
+    }
+}
+/// The threads for which the disk Worker has brought a page that stays in memory until they had their turn. Without that it could be
+/// gone before they run, as often as they ask. For each it is only the first page that it has asked for: with that it gets on. The
+/// page is anybody's again with the next question of the thread, and when its call is over, also because a handler begins, the program
+/// stops or the thread ends.
+#[derive(Clone, Copy)]
+pub struct Waiters {
+    from: u32,
+    until: u32,
+}
+impl Waiters {
+    /// All that there are, for as long as the lock is taken.
+    #[inline(always)]
+    pub fn now(quiet: Quiet) -> Waiters {
+        let mut all = Waiters { from: 0, until: 0 };
+        for slot in rows_in_use(quiet).filter(|&slot| has_answer(slot)) {
+            if all.until == 0 {
+                all.from = slot.index();
+            }
+            all.until = slot.index() + 1;
+        }
+        all
+    }
+    #[inline(always)]
+    pub fn need(self, inode: InodeId, index: u32) -> bool {
+        (self.from..self.until).map(Slot::at).any(|slot| {
+            let row = slot.load();
+            let behind = index.wrapping_sub(row.first().get());
+            behind < kept_of(inode, row.count().get())
+                && row.inode().is(Some(inode))
+                && has_answer(slot)
+        })
+    }
+}
+/// How many of the `count` pages that a call has asked for stay. A short write to a volume in memory asks for both of its ends at once,
+/// and needs them together.
+#[inline(always)]
+fn kept_of(inode: InodeId, count: u32) -> u32 {
+    if count <= small_step() && !is_kept(inode.row().volume().get()) {
+        count.max(1)
+    } else {
+        1
+    }
+}
+/// The disk Worker has brought something for the call of this thread, and that is not over. The page's own calls say so themselves.
+#[inline(always)]
+fn has_answer(slot: Slot) -> bool {
+    let (load, row) = (slot.load(), slot.row());
+    let is_brought = load.state().load() == Some(LoadState::Done) && load.errno().is(0);
+    is_brought
+        && (row.wait_list().is(WaitSite::of(global::disk_wait()))
+            || matches!(row.worker().get(), Lives::Elsewhere(_)))
 }
 /// The count for a page that has left again before the call saw all of its pages. The disk Worker brings one page for it.
 const ALONE: u32 = 0;

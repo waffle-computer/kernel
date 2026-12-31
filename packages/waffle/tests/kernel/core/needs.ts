@@ -45,6 +45,7 @@ import { AT_CWD, newWorker, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { TimedCore } from "./checked.ts"
 import { Cold, MOST_PARKS } from "./cold.ts"
+import { crowded, FEW_LEFT, markOf, SMALL } from "./crowded.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, fileRow, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import {
@@ -339,63 +340,13 @@ function peerOf(h: Hand, fd: number): string {
     : `errno ${errno}`
 }
 
-/** In a small memory where this is not a quarter, the disk Worker lets everything go that can leave whenever it brings something. */
-const [SMALL, FEW_LEFT] = [128, 20]
 /** What the disk Worker brings for one question at most. */
 const PAGES_AT_ONCE = 64
-/** No case here waits as often. */
-const TOO_OFTEN = 400
 function positionOf({ task, world: { files, kernel } }: Hand, fd: number): number {
   const handle = handleOfRow(kernel.words, kernel.file(task.slot, fd))
   const at = files.at.handle + handle * HandleField.WORDS + HandleField.POSITION
   return new Float64Array(files.w.buffer, files.w.byteOffset)[at >> 1]!
 }
-/** Each page of a file has bytes of its own. */
-const markOf = (page: number): number => 1 + (page % 250)
-/**
- * A program with a file of which only the disk has the pages, each in a place of its own. The rest of memory is full of what a full
- * disk doesn't take, but for `left` pages. In memory the file is in a volume that is never saved.
- */
-function crowded(
-  f: Findings,
-  count: number,
-  left: number,
-  isInMemory = false,
-  source?: Uint8Array,
-) {
-  const cold = new Cold(f, { pages: SMALL })
-  const { h, near, words } = cold
-  if (isInMemory) h.world.root.mount("/open/d", SMALL)
-  const path = "/open/d/pieces"
-  const fd = cold.try(() => make(h, path))
-  if (source) cold.gives("allow execution", () => chmod(h, path, 0o755), 0)
-  const other = cold.try(() => make(h, "/open/other"))
-  const program = new Program(h, Math.ceil((BUFFER + (count + 1) * PAGE_BYTES) / WASM_PAGE))
-  const waits = { count: 0 }
-  program.onPark = () => {
-    if (++waits.count > TOO_OFTEN) throw new Error("it asks for ever")
-    cold.serve()
-  }
-  const writes = (to: number, page: number): number | undefined => {
-    const at = page * PAGE_BYTES
-    const part = to === fd ? source?.subarray(at, at + PAGE_BYTES) : undefined
-    if (part) program.bytes.set(part, BUFFER)
-    else program.bytes.fill(markOf(page), BUFFER, BUFFER + PAGE_BYTES)
-    program.list([BUFFER, part?.length ?? PAGE_BYTES])
-    return program.writeAt(to, page * PAGE_BYTES)
-  }
-  // From the end to the start, so that no page lies behind the one before it.
-  for (let page = count - 1; page >= 0; page--) {
-    f.equal(`page ${page}`, writes(fd, page), 0)
-    near.disk.commit()
-  }
-  near.forget()
-  cold.file.isDiskFull = true
-  for (let page = 0; words[Head.PAGES_LEFT]! > left && writes(other, page) === 0; page++);
-  waits.count = 0
-  return { cold, program, fd, waits, path }
-}
-
 /** What a read finds of a file with a few pages. */
 interface Damaged {
   /** So many pages are in memory, and the disk cannot bring the next one. */
