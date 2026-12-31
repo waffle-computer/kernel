@@ -779,11 +779,7 @@ const cases: Cases = {
     putQuestions(first.view, LIST, [toRead(reads), inTime(Clock.MONOTONIC, 0)])
     await second.kill(first.pid, Signal.HUP)
     const waits = busyAt(lanes, "poll")
-    f.equal(
-      "ppoll",
-      await lanes.through(first.call(PROC, "ppoll", LIST, BUFFER, 2, OUT, MASK)),
-      0,
-    )
+    f.equal("ppoll", await lanes.through(first.call(PROC, "ppoll", LIST, BUFFER, 2, OUT, MASK)), 0)
     f.equal("answers", first.out, 1)
     f.isTrue("the lock was taken only once", waits() > 1)
     f.equal("signal_pending", first.now(PROC, "signal_pending", INFO), 0)
