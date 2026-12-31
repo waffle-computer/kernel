@@ -47,7 +47,7 @@ class Run {
   private reason = ""
   /** The parts whose browser is there now. */
   private readonly active = new Set<Plan>()
-  /** Of the parts in which something was wrong or interrupted. */
+  /** Of the parts that somebody may have to look into. */
   private readonly logs: string[] = []
   constructor(
     private readonly command: Command,
@@ -107,9 +107,7 @@ class Run {
     printSummary(this.results, this.times)
     console.log(`All of it took ${seconds(performance.now() - started)}.`)
     if (this.keptLogs.length > 0)
-      console.log(
-        `The logs of parts with something wrong or interrupted stay until the next run:\n  ${this.keptLogs.join("\n  ")}`,
-      )
+      console.log(`These logs stay until the next run:\n  ${this.keptLogs.join("\n  ")}`)
     if (json) await Bun.write(json, `${JSON.stringify(this.results, null, 1)}\n`)
     if (this.reason) return EXIT.Wrong
     if (this.results.length === 0) console.log("No case has such a name")

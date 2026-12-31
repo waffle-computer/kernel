@@ -117,18 +117,20 @@ export function outcomeOf(plan: Plan, end: PartEnd): Outcome {
     ms: 0,
     problem,
   }))
-  const isStopped = end.stopped !== undefined
-  const isDone = isOver && (isStopped || end.problem === undefined)
+  const isClosing = isOver && end.stopped !== undefined
+  const isDone = isClosing || (isOver && end.problem === undefined)
   const all = results
     .concat(unnamed, isDone ? [] : openOne(plan, running, end))
     .map((result) => ({ ...result, job }))
   const isStuck = results.length === 0 && running === undefined
-  // Somebody may wonder why the run went on until it was stopped.
-  const closing = isDone && isStopped ? [`part ${part} was through and only closing`] : []
+  // Its cases say nothing of that. What went wrong there, or why it takes so long, is only in its log.
+  const closing = isClosing
+    ? [indented(`part ${part} was through and only closing\n${lastOf(log)}`)]
+    : []
   return {
     results: all,
     notes: notes.concat(closing).map((note) => `${titleOf(job)}: ${note}`),
-    logs: all.some(isSurprise) ? [rows, log, browserLog] : [],
+    logs: isClosing || all.some(isSurprise) ? [rows, log, browserLog] : [],
     isThrough: isDone || left.length === 0 || isStuck,
   }
 }
@@ -145,15 +147,15 @@ function openOne(plan: Plan, running: string | undefined, { problem, stopped }: 
     problem: `${stopped}, and its part had written nothing for ${silent}\n${last}`,
   }
 }
+/** The first line, and all others a little to the right of it. */
+const indented = (text: string): string => text.trimEnd().replaceAll("\n", "\n  ")
 export function printSurprise({ job, name, problem, known, isInterrupted }: JobResult): void {
   if (problem === undefined) {
     console.log(`RIGHT NOW  ${name} — ${titleOf(job)}\n  Remove its note: ${known}`)
     return
   }
   const verdict = isInterrupted ? Verdict.Interrupted : Verdict.Wrong
-  console.log(
-    `${verdict}  ${name} — ${titleOf(job)}\n  ${problem.trimEnd().replaceAll("\n", "\n  ")}`,
-  )
+  console.log(indented(`${verdict}  ${name} — ${titleOf(job)}\n${problem}`))
 }
 
 /** So many names are read, and more are only a number. */

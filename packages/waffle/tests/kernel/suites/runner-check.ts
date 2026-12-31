@@ -23,6 +23,8 @@ interface Check {
 export const LEFT_OPEN = "left-open"
 /** What the log has of a case that never ends by itself. */
 export const LAST_WORD = "it waits for nobody"
+/** What the log has of a part that fails while it closes. */
+export const CLOSE_FAILED = "it can't be closed"
 /** Nobody waits for it, and its arguments show whose it is. */
 function leaveProcess(run: TestRun): void {
   const file = join(run.plan.folder, LEFT_OPEN)
@@ -90,6 +92,13 @@ async function runnerCheck(run: TestRun): Promise<void> {
       async work() {
         run.closers.push(untilStopped)
         return "expected 7, got 8"
+      },
+    },
+    "is over, but one closer fails and the next one waits": {
+      async work() {
+        run.closers.push(async () => {
+          throw new Error(CLOSE_FAILED)
+        }, untilStopped)
       },
     },
     "two faults": {

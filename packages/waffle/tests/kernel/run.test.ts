@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { scratchTemplate, SUPERVISED_TMPDIR_LAYOUT } from "../../testing/browser-tmpdir.ts"
 import { processesOf } from "./runner/folder.ts"
 import type { JobResult } from "./runner/report.ts"
-import { LAST_WORD, LEFT_OPEN } from "./suites/runner-check.ts"
+import { CLOSE_FAILED, LAST_WORD, LEFT_OPEN } from "./suites/runner-check.ts"
 
 const HANG_MS = 60_000
 const LOOK_MS = 50
@@ -270,6 +270,18 @@ for (const { what, args, failed, interrupted, kept } of FAILURES)
     },
     HANG_MS,
   )
+
+test(
+  "when the time is over, a part that was only closing shows what failed there, and its logs stay",
+  async () => {
+    const { text, results, logs } = await untilTimeIsOver("one closer fails")
+    expect(results.map(({ problem }) => problem)).toEqual([undefined])
+    expect(text).toContain(` was through and only closing\n  Error: ${CLOSE_FAILED}\n`)
+    expect(text).toContain(`right  ${IN_BUN}: 1 of 1 right`)
+    expect(logs).toEqual(["part-0.jsonl"])
+  },
+  HANG_MS,
+)
 
 test(
   "after kill -9 the next run removes the folder, and none that is in use or somebody else's",
