@@ -375,7 +375,7 @@ inRust(
   },
 )
 
-/** From when `isRefused` says so, nobody gets the second part. */
+/** Whenever `isRefused` says so, nobody gets the second part. */
 function refuse({ core, parts }: Program, second: File, isRefused: () => boolean): void {
   const { kernel } = core
   const { mapping_busy } = kernel as unknown as Record<string, (...words: number[]) => number>
@@ -390,22 +390,52 @@ function refuse({ core, parts }: Program, second: File, isRefused: () => boolean
     )) as typeof parts.calls.call
 }
 
-inRust("an open that can't get one of the parts gives up its steps and its descriptor", () => {
+inRust("an open that the kernel doesn't let empty the file gives up its descriptor", () => {
   const { file, second } = inTwoParts()
   const p = new Program(file)
   p.others.push(second)
   const { core, by } = p
   const { slot } = file.h.task
-  const { files } = file.h.world
+  const { files, kernel: tables } = file.h.world
   const before = handlesOf(files).length
-  const made = watch(core)
+  const size = sizeOf(file)
   const { kernel } = core
-  refuse(p, second, () => true)
+  const { mapping_resize } = kernel as unknown as Record<string, (...words: number[]) => number>
+  // It gives up the steps itself before it says so.
+  const refuses = (caller: number, fd: number, action: number): number => {
+    if (action !== Action.Continue) return mapping_resize!(caller, fd, action)
+    mapping_resize!(caller, fd, Action.Abandon)
+    return -EIO
+  }
+  Object.assign(core, { kernel: { ...kernel, mapping_resize: refuses } })
   expect(core.open(slot, PATH, EMPTIES, by)).toBe(-EIO)
-  expect(made.at(-1)).toBe(Action.Abandon)
+  expect(sizeOf(file)).toBe(size)
   expect(handlesOf(files)).toHaveLength(before)
+  expect(tables.proc(slot, P.Uses)).toBe(0)
   Object.assign(core, { kernel })
   expect(core.open(slot, PATH, { ...EMPTIES, flags: 0 }, by)).toBe(file.fd + 1)
+  file.free()
+  second.free()
+})
+
+inRust("an open whose file is empty by then is done when it can't get one of the parts", () => {
+  const { file, second } = inTwoParts()
+  const p = new Program(file)
+  p.others.push(second)
+  const { core, by } = p
+  const { h } = file
+  const { slot } = h.task
+  const { files, kernel } = h.world
+  const before = handlesOf(files).length
+  const made = watch(core)
+  let refused = 0
+  refuse(p, second, () => sizeOf(file) === 0 && ++refused > 0)
+  expect(core.open(slot, PATH, EMPTIES, by)).toBe(file.fd + 1)
+  expect(refused).toBe(1)
+  expect(made.at(-1)).toBe(Action.Abandon)
+  expect(sizeOf(file)).toBe(0)
+  expect(handlesOf(files)).toHaveLength(before + 1)
+  expect(kernel.proc(slot, P.Uses)).toBe(0)
   file.free()
   second.free()
 })

@@ -971,12 +971,13 @@ export abstract class HostCalls {
         long.resize ??= this.mapped?.resizeOf(caller, fd)
         continue
       }
+      const isEmpty = answer === Answer.DONE || long.resize?.hasLength === true
       if (answer < 0) long.resize?.abandon()
       this.emptying.delete(by)
-      if (answer !== Answer.DONE) this.close(slot, fd)
+      if (!isEmpty) this.close(slot, fd)
       // The steps have kept the file, also for a child that isn't there yet and makes no call that would let go of it.
       this.releaseFiles(slot)
-      return answer === Answer.DONE ? fd : answer
+      return isEmpty ? fd : answer
     }
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */

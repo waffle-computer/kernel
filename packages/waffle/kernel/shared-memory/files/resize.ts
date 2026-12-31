@@ -9,7 +9,7 @@ const Action = { Begin: 1, Continue: 2, Ready: 3, Abandon: 4 } as const
  * `Progress` there. A step with others behind it answers `More`, and more than that once a shorter length of the file is there for all
  * to see: `Shorter` for one in between, and `Published` for the last one.
  */
-const Progress = { More: 1 } as const
+const Progress = { More: 1, Published: 3 } as const
 
 /**
  * A file gets another length where programs have mapped it. The kernel does that in steps, because each of them can have one part
@@ -26,6 +26,8 @@ export class SteppedResize {
    * however long that takes.
    */
   isPublished = false
+  /** The file has the length that the call wants. What is behind its end is left to clear, and every growth clears that too. */
+  private isWhole = false
 
   constructor(
     private readonly core: FileCore,
@@ -46,7 +48,15 @@ export class SteppedResize {
     this.action = Action.Continue
     this.isOpen = true
     this.isPublished ||= answer > Progress.More
+    this.isWhole ||= answer === Progress.Published
     return answer
+  }
+  /**
+   * Nothing but the clearing is left, and the kernel hasn't refused that. When a part or the disk fails now, the call has done what it was
+   * asked for.
+   */
+  get hasLength(): boolean {
+    return this.isWhole && this.isOpen
   }
   /** Directly before each attempt of the write whose gap is ready. That puts its bytes on the stage only after this. */
   ready(): number {
