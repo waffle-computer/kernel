@@ -302,6 +302,10 @@ const NEXT_OF_PAGE: Readonly<Record<string, NextOfPage>> = {
     const files = new PageFilesInRust(kernel.pageCore as PageCore)
     return kernel.whenFree(() => files.reapStep())
   },
+  async "it looks at a file"(kernel) {
+    const files = new PageFilesInRust(kernel.pageCore as PageCore)
+    return kernel.whenFree(() => files.sure(files.isThere("/")))
+  },
   async "it ends the program of a lane"(kernel, { pid }) {
     const { signal } = new AbortController()
     const processes = new Processes(kernel as unknown as PageOwner, signal)
