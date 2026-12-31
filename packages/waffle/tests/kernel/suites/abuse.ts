@@ -10,7 +10,7 @@ import type { TestRun } from "../runner/test-run.ts"
 import type { PassedOver } from "../worker/passed-over.ts"
 import { build, call, constant, memoryAt, padded } from "../worker/module.ts"
 import { afterwards } from "./afterwards.ts"
-import { saidByAll } from "./all-workers.ts"
+import { fromAll, saidByAll } from "./all-workers.ts"
 import { print } from "./script-cases.ts"
 
 const FOUR = { workers: 4, warm: 4 }
@@ -169,24 +169,36 @@ async function repeats(page: KernelPage, way: string, how: string): Promise<stri
 async function spreads(page: KernelPage, way: string): Promise<string | undefined> {
   await bootLittle(page, way)
   await page.sh(TOO_LARGE)
-  const jobs = page.sh("./x 2>/dev/null; for i in 1 2 3; do guest spin & echo $!; done >pids; wait")
-  const workers = await workersOf(page, JOBS)
-  await page.sh("kill -9 $(cat pids)")
-  await jobs
+  await page.sh("guest")
+  await hearOfPrograms(page)
+  const { out } = await page.sh(
+    "./x 2>/dev/null; for i in 1 2 3; do guest spin >/dev/null 2>&1 & echo $!; done",
+  )
+  const jobs = out.match(/\d+/g) ?? []
+  const wrong = jobs.length === JOBS ? await areApart(page, jobs) : `the shell said ${out}`
+  await page.sh(`kill -9 ${jobs.join(" ")}`)
   await page.boot(WAYS[way])
-  return workers.size === JOBS ? undefined : `they are in ${Array.from(workers).join(" and ")}`
+  return wrong
 }
-/** In which Workers the processes in the file `pids` are, once each of so many has one of its own or that takes too long. */
-async function workersOf(page: KernelPage, count: number): Promise<ReadonlySet<string>> {
+/**
+ * All Workers have the programs that one of them has compiled. A process leaves its Worker only for one that has its program already,
+ * and looks for that once. Each answer comes after what its Worker has told the page before, and the page has passed that on by then.
+ * So whoever answers the second time has it.
+ */
+async function hearOfPrograms(page: KernelPage): Promise<void> {
+  await fromAll(page, "diagnostics")
+  await fromAll(page, "diagnostics")
+}
+/** Waits until each of these processes is in a Worker of its own. Only the page looks, because a command would take one of the Workers. */
+async function areApart(page: KernelPage, pids: readonly string[]): Promise<string | undefined> {
   const end = performance.now() + MOST_WAIT_MS
   for (;;) {
-    const { out } = await page.sh("cat pids")
     const where = await page.call<string>("whereabouts")
-    const found = out.match(/\d+/g) ?? []
-    const workers = new Set(
-      found.map((pid) => new RegExp(`Pid ${pid},.*? Worker (-?\\d+)`).exec(where)?.[1] ?? "none"),
+    const workers = pids.map(
+      (pid) => new RegExp(`Pid ${pid},.*? Worker (\\d+)`).exec(where)?.[1] ?? NOWHERE,
     )
-    if (workers.size === count || performance.now() > end) return workers
+    if (!workers.includes(NOWHERE) && new Set(workers).size === pids.length) return undefined
+    if (performance.now() > end) return `they are in ${workers.join(", ")}\n${where}`
     await Bun.sleep(LOOK_MS)
   }
 }
@@ -219,6 +231,8 @@ async function follows(page: KernelPage, way: string): Promise<string | undefine
 const MOST_WAIT_MS = 15_000
 const LOOK_MS = 20
 const JOBS = 3
+/** A process that has ended, or that no Worker has taken yet. */
+const NOWHERE = "none"
 /** Ends at once. */
 const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] = []) =>
   build({
