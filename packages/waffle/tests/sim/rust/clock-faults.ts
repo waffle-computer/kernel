@@ -11,6 +11,12 @@ const clockFault = (
   replace: string,
 ): DiskDefect => ({ name, caughtBy: DiskCheck.GIVES, foundIn, file, find, replace })
 
+/** The running kernel shows the right times, and the disk has others. */
+const savedFault = (...fault: Parameters<typeof clockFault>): DiskDefect => ({
+  ...clockFault(...fault),
+  caughtBy: DiskCheck.STATE,
+})
+
 const {
   ATTRIBUTES,
   CREATE,
@@ -248,21 +254,21 @@ export const clockFaults: readonly DiskDefect[] = [
     "    forget_source(edit, inode);\n    dirty_inode(edit, inode);\n",
     "    forget_source(edit, inode);\n    edit.set(inode.row().modified(), ground::tables::store::head().latest().get() + 1);\n    dirty_inode(edit, inode);\n",
   ),
-  clockFault(
+  savedFault(
     "mount-takes-one-time-for-the-other",
     "times-of-every-change-on-an-old-clock",
     DISK_NAMES,
     "from.long(saved::MTIME) as i64",
     "from.long(saved::CTIME) as i64",
   ),
-  clockFault(
+  savedFault(
     "mount-forgets-the-time-of-the-last-read",
     "times-of-every-change-on-an-old-clock",
     DISK_NAMES,
     "from.long(saved::ATIME) as i64",
     "from.long(saved::MTIME) as i64",
   ),
-  clockFault(
+  savedFault(
     "disk-has-no-version-of-the-contents",
     "times-of-every-change-on-an-old-clock",
     DISK_RECORDS,
