@@ -18,12 +18,11 @@ use crate::writes::{is_size, size_of_file};
 use abi::layout::{Errno, FileType, Wants, may, open_flag, told};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
-use ground::edit::Edit;
+use ground::edit::{Edit, edit};
 use ground::host;
 use ground::ids::{InodeId, Node};
 use ground::lock::Locked;
 use ground::tables::processes::{Kept, Process};
-use ground::tables::store::PAGE_BYTES;
 
 /// Of a long file it takes only a part away, and answers 1. The same call goes on with `is_later`, until the answer is 0.
 #[unsafe(no_mangle)]
@@ -170,15 +169,13 @@ fn drop_step(edit: Edit, thread: &Process) {
     let Some(inode) = thread.cuts().get().charged() else {
         return;
     };
-    let row = inode.row();
-    let size = row.size().get();
+    let wanted = pages_of(inode.row().size().get());
     edit.open(inode);
     // Without a page of the map in memory, a cut looks only at pages before the old end. A growth can have stopped among the first ones,
     // which are in the row itself. An ordinary cut never finds any there, so only this looks.
-    let looked = size.max((DIRECT * PAGE_BYTES) as f64);
-    let left = cut_pages(edit, inode, looked, size);
+    let left = cut_pages(edit, inode, wanted.max(DIRECT), wanted);
     dirty_inode(edit, inode);
-    if left <= pages_of(size) {
+    if left <= wanted {
         end_charged(*edit, thread);
     }
 }
