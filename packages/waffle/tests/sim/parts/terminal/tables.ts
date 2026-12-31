@@ -43,6 +43,8 @@ export function tablesOfPage(context: Context<TerminalPlan>) {
   return { kernel, terminals }
 }
 
+/** Whoever looks at typed keys lets others have the lock after so many, see `WORK` in `line.rs` and `DRAIN_BUDGET` in `tty.ts`. */
+export const KEYS_AT_ONCE = 512
 /** With `TIMED`: so many keys, or those of a tenth of a second. */
 export const [LEAST_KEYS, TENTHS] = [5, 1] as const
 export function settingsOf(mode: Mode, holdsBack: boolean): Int32Array {
