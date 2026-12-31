@@ -2,20 +2,26 @@
 import { join } from "node:path"
 import { Core } from "../core/builds.ts"
 import { MAKING, makingParts } from "../core/making-parts.ts"
-import { caseStart, stopParts } from "../core/mapping-checks/parts.ts"
 import { PART, REFUSED, refusalParts } from "../core/refusal-cases.ts"
 import { Engine, When } from "../runner/names.ts"
-import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
+import { MINUTE_MS, ONLY_NEW, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 const checkedParts = (script: string, parts: readonly string[]) =>
   parts.map((part) => [script, Core.CHECKED, PART, part] as const)
+
+/** One script in so many processes, because all of its cases take longer than a part may. */
+const checkedShares = (script: string, count: number) =>
+  shares(count).map((share) => [script, Core.CHECKED, share] as const)
 
 /** Those that take longest come first, so that none of them is left at the end. */
 const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[]])[] = [
   ["second-module", Core.CHECKED],
   // Each part builds the core with its own faults and needs none of the other parts' builds.
   ...checkedParts(REFUSED, refusalParts).concat(checkedParts(MAKING, makingParts)),
+  // These two stop a Worker at every step.
+  ...checkedShares("mapping-resize", 6),
+  ...checkedShares("mapping-checks/stops", 4),
   // It builds the part for lanes, with and without its limit.
   ["lane-room", Core.RUST],
   ["lane-calls", Core.RUST],
@@ -41,9 +47,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["mapping-replacement", Core.RUST],
   ["mapping-turns", Core.CHECKED],
   ["mapping-turns", Core.RUST],
-  ...stopParts.map((part) => ["mapping-checks/stops", Core.CHECKED, caseStart(part)] as const),
   ["mapping-checks/stops", Core.RUST],
-  ["mapping-resize", Core.CHECKED],
   ["mapping-resize", Core.RUST],
   ["mapping-futex", Core.CHECKED],
   ["mapping-futex", Core.RUST],

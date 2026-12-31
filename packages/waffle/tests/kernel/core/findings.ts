@@ -153,20 +153,27 @@ export function answerAll({ world }: Hand, errno = 0): void {
   world.wakes.diskAnswered()
 }
 
-/** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */
+/** `2/6` is the second of six shares: every sixth case, so that the slow ones are not all in the same. */
+const SHARE = /^(\d+)\/(\d+)$/
+function askedOf(names: readonly string[], asked: readonly string[]): readonly string[] {
+  if (asked.length === 0) return names
+  const [share, of] = SHARE.exec(asked[0]!)?.slice(1).map(Number) ?? []
+  if (share && of) return names.filter((_, at) => at % of === share - 1)
+  return names.filter((name) => asked.some((part) => name.includes(part)))
+}
+
+/** Runs the cases whose name has one of the words on the command line, a share of them, or all, and ends the process. */
 export async function runCases(cases: Cases, isLeftOut: (name: string) => boolean): Promise<never> {
-  const asked = process.argv.slice(2)
   await checkStores(process.env.LAB_CORE)
   let failed = 0
-  for (const [name, run] of Object.entries(cases)) {
-    if (asked.length > 0 && !asked.some((part) => name.includes(part))) continue
+  for (const name of askedOf(Object.keys(cases), process.argv.slice(2))) {
     if (isLeftOut(name)) {
       console.log(`left out: ${name}`)
       continue
     }
     const findings = new Findings()
     try {
-      await run(findings)
+      await cases[name]!(findings)
     } catch (error) {
       findings.wrong.push(String((error as Error).stack))
     }
