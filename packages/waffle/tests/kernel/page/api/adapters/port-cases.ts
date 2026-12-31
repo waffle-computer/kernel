@@ -1,6 +1,7 @@
 /** Ports between a page and its programs, in a real browser. The other ends are in the hands of the programs' scripts. */
 import { startWith } from "../../../../../kernel/page/api/start.ts"
 import { coreIn } from "../../../../../kernel/page/system.ts"
+import { OtherLocks } from "../../../../../kernel/page/needs-reload.ts"
 import { startSystem } from "../../../../../kernel/page/own/machine.ts"
 import type { ConnectedProgram } from "../../../../../kernel/page/types/programs.ts"
 import type { Locks } from "../../../../../store/disk/web-locks.ts"
@@ -8,6 +9,7 @@ import { ADAPTERS } from "../../../adapters/folder.ts"
 import { STOPPED } from "../boot/tools.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { until, withOptions } from "../catalog/cases.ts"
+import { foreignWorker } from "../life/foreign-cases.ts"
 import { addScripts, bytesAt, CANNOT_START, endOf, moduleOf, REFUSED } from "./cases.ts"
 
 type Connect = (program: ConnectedProgram) => void
@@ -265,6 +267,19 @@ const startCases: readonly PageCase[] = [
         lock.giveBack()
         await own.runtime.dispose()
       }
+    },
+  },
+  {
+    name: "a program that runs JavaScript doesn't start when its Worker has other Web Locks than the page, and the app hears why",
+    right: ["126\n", [`Error: ${new OtherLocks().message}`]],
+    async got(place) {
+      const heard: string[] = []
+      const onError = (error: unknown): void => void heard.push(String(error))
+      const runner = (): Worker => foreignWorker("/runner.js")
+      return withOptions(place, { onError, workers: { runner } }, async (own) => {
+        await addScripts(own, JS)
+        return [(await own.sh("js -e 0 2> /dev/null; echo $?")).out, heard]
+      })
     },
   },
   {
