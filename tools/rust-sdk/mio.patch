@@ -1,0 +1,66 @@
+--- a/mio-1.2.4/Cargo.toml
++++ b/mio-1.2.4/Cargo.toml
+@@ -151,3 +151,4 @@
+     "cfg(mio_unsupported_force_poll_poll)",
+     "cfg(mio_unsupported_force_waker_pipe)",
++    'cfg(target_os, values("waffle"))',
+ ]
+--- a/mio-1.2.4/src/lib.rs
++++ b/mio-1.2.4/src/lib.rs
+@@ -41,5 +41,5 @@
+ //! The available features are described in the [`features`] module.
+
+-#[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++#[cfg(all(target_family = "wasm", not(any(target_os = "wasi", target_os = "waffle"))))]
+ compile_error!("This wasm target is unsupported by mio. If using Tokio, disable the net feature.");
+
+--- a/mio-1.2.4/src/sys/unix/mod.rs
++++ b/mio-1.2.4/src/sys/unix/mod.rs
+@@ -23,4 +23,5 @@
+             target_os = "linux",
+             target_os = "redox",
++            target_os = "waffle",
+         )
+     ), path = "selector/epoll.rs")]
+@@ -71,4 +72,5 @@
+             target_os = "illumos",
+             target_os = "linux",
++            target_os = "waffle",
+         )
+     ), path = "waker/eventfd.rs")]
+--- a/mio-1.2.4/src/sys/unix/net.rs
++++ b/mio-1.2.4/src/sys/unix/net.rs
+@@ -26,4 +26,5 @@
+         target_os = "hermit",
+         target_os = "cygwin",
++        target_os = "waffle",
+     ))]
+     let socket_type = socket_type | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+@@ -114,5 +115,10 @@
+                 sin_port: addr.port().to_be(),
+                 sin_addr,
+-                #[cfg(not(any(target_os = "haiku", target_os = "vita", target_os = "wasi")))]
++                #[cfg(not(any(
++                    target_os = "haiku",
++                    target_os = "vita",
++                    target_os = "waffle",
++                    target_os = "wasi"
++                )))]
+                 sin_zero: [0; 8],
+                 #[cfg(target_os = "haiku")]
+--- a/mio-1.2.4/src/sys/unix/pipe.rs
++++ b/mio-1.2.4/src/sys/unix/pipe.rs
+@@ -25,4 +25,5 @@
+         target_os = "cygwin",
+         target_os = "nuttx",
++        target_os = "waffle",
+     ))]
+     unsafe {
+--- a/mio-1.2.4/src/sys/unix/tcp.rs
++++ b/mio-1.2.4/src/sys/unix/tcp.rs
+@@ -76,4 +76,5 @@
+         target_os = "cygwin",
+         target_os = "nuttx",
++        target_os = "waffle",
+     ))]
+     let stream = {
