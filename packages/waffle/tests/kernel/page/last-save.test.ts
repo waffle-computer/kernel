@@ -78,7 +78,7 @@ function disk(): Worker {
   return worker as unknown as Worker
 }
 /** A system with a changed file. From now on the time stands still. */
-async function boot(options: SystemOptions = {}): Promise<void> {
+async function boot(options: Partial<SystemOptions> = {}): Promise<void> {
   system = await System.boot({
     ...chosenCore,
     name: NAME,

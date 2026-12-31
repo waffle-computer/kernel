@@ -280,7 +280,6 @@ class CallsInRust implements Calls {
     check: Check,
     owner: number,
   ) {
-    const { memory, at } = tables
     const page = pageFor(owner, tables, (kernel) => new PageAlone(kernel, modules, built, check))
     this.page = page
     this.kernel = page.kernel
