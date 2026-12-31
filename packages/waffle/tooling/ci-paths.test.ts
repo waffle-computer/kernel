@@ -1,4 +1,4 @@
-import { Glob, YAML } from "bun"
+import { Glob, TOML, YAML } from "bun"
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import {
@@ -21,23 +21,22 @@ import "./kernel-builds-ci.test.ts"
 import "./kernel-shares.test.ts"
 import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
 import { recordName } from "../../../tools/ci-same-tree.ts"
+import {
+  filters,
+  isMapping as isRecord,
+  isSelected,
+  mapping as record,
+  runSelect,
+  selectChanges,
+  selectedJobs,
+  workflow,
+} from "../../../tools/ci-selection.ts"
 import { RUST_SDK_SUITES } from "../../../tools/rust-sdk/install.ts"
+import { rustSdkInputs } from "../../../tools/rust-sdk/package.ts"
 import { readCommand } from "../tests/kernel/runner/command.ts"
 import { divided } from "../tests/kernel/runner/divided.ts"
 import { SECONDS_IN_CI } from "../tests/kernel/runner/suite-seconds.ts"
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-}
-
-function record(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) throw new Error("expected a workflow mapping")
-  return value
-}
-
-const workflow = record(
-  YAML.parse(readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8")),
-)
 const jobs = record(workflow.jobs)
 const classify = record(jobs.classify)
 const releaseSmoke = record(jobs["release-smoke"])
@@ -77,21 +76,10 @@ const gateSteps = gate.steps.map(record)
 const publishReportSteps = publishReport.steps.map(record)
 const paths = artifactSteps.find((step) => step.id === "paths")
 const select = artifactSteps.find((step) => step.id === "select")
-const filters = record(YAML.parse(String(record(paths?.with).filters)))
 
-/** A filter's patterns; paths-filter flattens the lists a filter includes by YAML alias. */
-function filterPatterns(name: string): string[] {
-  const patterns: unknown = filters[name]
-  if (!Array.isArray(patterns)) throw new Error(`expected ${name} path patterns`)
-  const flat: unknown[] = patterns.flat()
-  if (!flat.every((pattern) => typeof pattern === "string"))
-    throw new Error(`expected ${name} path patterns`)
-  return flat as string[]
-}
-
-function selected(name: string, path: string): boolean {
-  return filterPatterns(name).some((pattern) => new Glob(pattern).match(path))
-}
+const CHECK_WAFFLIFY = "crates/wafflify/check.sh"
+const repositoryText = (path: string): string =>
+  readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8")
 
 /** A workflow field's string value; an absent or non-string field reads as empty. */
 function stringField(value: unknown): string {
@@ -462,7 +450,7 @@ test("browser shards prepare Playwright and gate compiled fixtures on the select
   ] as const) {
     const named = (name: string) => steps.find((step) => step.name === name)
     const playwrightSteps = [record(named("Resolve the Playwright browser cache key"))].concat(
-      steps.filter((step) => isRecord(step.with) && step.with.path === "~/.cache/ms-playwright"),
+      steps.filter((step) => record(step.with ?? {}).path === "~/.cache/ms-playwright"),
       steps.filter((step) => step.uses === "./.github/actions/playwright-browsers"),
     )
     expect(playwrightSteps, label).toHaveLength(3)
@@ -493,56 +481,35 @@ test("browser shards prepare Playwright and gate compiled fixtures on the select
   }
 })
 
-function runCentralSelect(env: Record<string, string>): Record<string, string> {
-  const scratch = mkdtempSync(join(tmpdir(), "waffle-ci-select-"))
-  const out = join(scratch, "output")
-  try {
-    const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", String(select?.run)], {
-      env: {
-        ...process.env,
-        GITHUB_OUTPUT: out,
-        EVENT_NAME: "pull_request",
-        PATHS_OUTCOME: "success",
-        P_RELAY: "false",
-        P_RELAY_SERVER: "false",
-        P_WAFFLIFY: "false",
-        P_KERNEL_CORE: "false",
-        P_BROWSER: "false",
-        P_LIBC: "false",
-        P_PROGRAM_SDK: "false",
-        P_OUTSIDE_SDK_PROOF: "true",
-        P_PROGRAMS: "false",
-        P_COREUTILS: "false",
-        P_CHECKSUMS: "false",
-        P_SED: "false",
-        P_FINDUTILS: "false",
-        P_SEARCH: "false",
-        P_FAMILY_ACCEPTANCE: "false",
-        P_DIFFUTILS: "false",
-        P_JQ: "false",
-        P_AWK: "false",
-        P_TAR: "false",
-        P_GIT_WASI: "false",
-        P_PYTHON_BROWSER: "false",
-        P_SITE: "false",
-        P_SIMULATOR: "false",
-        ...env,
-      },
-    })
-    expect(result.exitCode, result.stderr.toString()).toBe(0)
-    return Object.fromEntries(
-      readFileSync(out, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => line.split("=")),
-    )
-  } finally {
-    rmSync(scratch, { recursive: true, force: true })
-  }
-}
+test("`mise.toml` has the tools of CI, and its lock file the same archives", () => {
+  const env = record(workflow.env)
+  const { tools } = record(TOML.parse(repositoryText("mise.toml")))
+  const node = String(env.NODE_RELEASE).split("-")[0]
+  expect(tools).toMatchObject({ bun: env.BUN_VERSION, node })
+  const locked = record(record(TOML.parse(repositoryText("mise.lock"))).tools)
+  for (const [tool, version] of Object.entries(record(tools)))
+    expect(locked[tool], tool).toMatchObject([{ version }])
+  const archiveOf = (checksum: unknown) => [
+    { "platforms.linux-x64": { checksum: `sha256:${String(checksum)}` } },
+  ]
+  expect(locked["wasi-sdk"]).toMatchObject(archiveOf(env.WASI_SDK_SHA256))
+  const optimizer = repositoryText(".github/actions/program-optimizer/action.yml")
+  const [, archive] = /printf '%s {2}%s\\n' ([0-9a-f]{64}) "\$scratch\/binaryen.tar.gz"/.exec(
+    optimizer,
+  )!
+  expect(locked.binaryen).toMatchObject(archiveOf(archive))
+})
+
+test("a change names the jobs that it starts", () => {
+  expect(selectedJobs(selectChanges("docs/network.md"))).toEqual([])
+  const jobs = selectedJobs(selectChanges("crates/kernel/core/src/sockets/options.rs"))
+  for (const name of ["Browser (Firefox)", "Kernel core in Rust (calls)", "Program SDK"])
+    expect(jobs).toContain(name)
+  expect(jobs).not.toContain("Native relay server")
+})
 
 test("browser shard selection runs browser-webkit for libc-only, and both for browser changes", () => {
-  const docsOnly = runCentralSelect({})
+  const docsOnly = runSelect({})
   expect({
     browser: docsOnly.browser,
     libc: docsOnly.libc,
@@ -555,7 +522,7 @@ test("browser shard selection runs browser-webkit for libc-only, and both for br
     need_browser_wasi_sdk: "false",
   })
   // The C toolchain is checked beside WebKit, so browser-webkit runs and browser-parallel skips.
-  const libcOnly = runCentralSelect({ P_LIBC: "true" })
+  const libcOnly = runSelect({ P_LIBC: "true" })
   expect({
     browser: libcOnly.browser,
     libc: libcOnly.libc,
@@ -567,7 +534,7 @@ test("browser shard selection runs browser-webkit for libc-only, and both for br
     libc_or_browser: "true",
     need_browser_wasi_sdk: "true",
   })
-  const browserOnly = runCentralSelect({ P_BROWSER: "true" })
+  const browserOnly = runSelect({ P_BROWSER: "true" })
   expect(browserOnly.browser).toBe("true")
   expect(browserOnly.libc_or_browser).toBe("true")
 })
@@ -587,8 +554,8 @@ test("main path filters and codequality share one checked-out push base", () => 
     expect(record(step?.env).PUSH_BASE_SHA).toBe("${{ needs.classify.outputs.push_base }}")
   expect(record(coreSteps[0]?.with)["fetch-depth"]).toBe(0)
   for (const name of Object.keys(filters))
-    expect(selected(name, `.github/workflows/${pushWorkflow}`), name).toBe(true)
-  const push = runCentralSelect({
+    expect(isSelected(name, `.github/workflows/${pushWorkflow}`), name).toBe(true)
+  const push = runSelect({
     EVENT_NAME: "push",
     PUSH_BASE_SHA: "a".repeat(40),
     P_LIBC: "true",
@@ -598,7 +565,7 @@ test("main path filters and codequality share one checked-out push base", () => 
 })
 
 test("selection step resolves path filters, workflow dispatch and filter-failure fallbacks", () => {
-  const docsOnly = runCentralSelect({})
+  const docsOnly = runSelect({})
   expect(docsOnly.selection_valid).toBe("true")
   expect(docsOnly.relay).toBe("false")
   expect(docsOnly.relay_server).toBe("false")
@@ -606,45 +573,45 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(docsOnly.browser).toBe("false")
   expect(docsOnly.libc_or_browser).toBe("false")
 
-  const sdkOnly = runCentralSelect({ P_PROGRAM_SDK: "true" })
+  const sdkOnly = runSelect({ P_PROGRAM_SDK: "true" })
   expect(sdkOnly.program_sdk).toBe("true")
   expect(sdkOnly.browser).toBe("false")
   expect(sdkOnly.relay_server).toBe("false")
 
-  const browserOnly = runCentralSelect({ P_BROWSER: "true" })
+  const browserOnly = runSelect({ P_BROWSER: "true" })
   expect(browserOnly.browser).toBe("true")
   expect(browserOnly.libc).toBe("false")
   expect(browserOnly.libc_or_browser).toBe("true")
   expect(browserOnly.need_browser_wasi_sdk).toBe("true")
 
-  const relayOnly = runCentralSelect({ P_RELAY: "true", P_RELAY_SERVER: "true" })
+  const relayOnly = runSelect({ P_RELAY: "true", P_RELAY_SERVER: "true" })
   expect(relayOnly.relay).toBe("true")
   expect(relayOnly.relay_server).toBe("true")
   expect(relayOnly.browser).toBe("false")
 
-  const wafflifyOnly = runCentralSelect({ P_WAFFLIFY: "true" })
+  const wafflifyOnly = runSelect({ P_WAFFLIFY: "true" })
   expect(wafflifyOnly.wafflify).toBe("true")
   expect(wafflifyOnly.relay_server).toBe("false")
   expect(docsOnly.wafflify).toBe("false")
 
-  const kernelCoreOnly = runCentralSelect({ P_KERNEL_CORE: "true" })
+  const kernelCoreOnly = runSelect({ P_KERNEL_CORE: "true" })
   expect(kernelCoreOnly.kernel_core).toBe("true")
   expect(kernelCoreOnly.wafflify).toBe("false")
   expect(docsOnly.kernel_core).toBe("false")
 
-  const siteOnly = runCentralSelect({ P_SITE: "true" })
+  const siteOnly = runSelect({ P_SITE: "true" })
   expect(siteOnly.site).toBe("true")
   expect(siteOnly.browser).toBe("false")
   expect(docsOnly.site).toBe("false")
   expect(browserOnly.site).toBe("false")
 
   // Missing or empty filter outputs fail closed instead of silently skipping checks.
-  expect(runCentralSelect({ P_PROGRAM_SDK: "" }).program_sdk).toBe("true")
-  expect(runCentralSelect({ P_RELAY_SERVER: "" }).relay_server).toBe("true")
-  expect(runCentralSelect({ P_WAFFLIFY: "" }).wafflify).toBe("true")
-  expect(runCentralSelect({ P_KERNEL_CORE: "" }).kernel_core).toBe("true")
-  expect(runCentralSelect({ P_BROWSER: "" }).browser).toBe("true")
-  expect(runCentralSelect({ P_SITE: "" }).site).toBe("true")
+  expect(runSelect({ P_PROGRAM_SDK: "" }).program_sdk).toBe("true")
+  expect(runSelect({ P_RELAY_SERVER: "" }).relay_server).toBe("true")
+  expect(runSelect({ P_WAFFLIFY: "" }).wafflify).toBe("true")
+  expect(runSelect({ P_KERNEL_CORE: "" }).kernel_core).toBe("true")
+  expect(runSelect({ P_BROWSER: "" }).browser).toBe("true")
+  expect(runSelect({ P_SITE: "" }).site).toBe("true")
 
   const fallbacks: readonly Record<string, string>[] = [
     { EVENT_NAME: "workflow_dispatch" },
@@ -652,7 +619,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
     { PATHS_OUTCOME: "failure" },
   ]
   for (const fallbackEnv of fallbacks) {
-    const all = runCentralSelect(fallbackEnv)
+    const all = runSelect(fallbackEnv)
     for (const key of [
       "selection_valid",
       "relay",
@@ -683,45 +650,45 @@ test("the packed CMake gate runs with libc and its sysroot cache inputs", () => 
     "packages/waffle/tooling/libc/test-cmake.ts",
     "packages/waffle/tooling/libc/cmake/simple.cpp",
   ])
-    expect(selected("libc", path), path).toBe(true)
+    expect(isSelected("libc", path), path).toBe(true)
 })
 
 test("the native WASI command harness and libc profile inputs select libc qualification", () => {
-  expect(selected("libc", "tools/rust-sdk/mixed/src/main.rs")).toBe(true)
-  expect(selected("libc", "tools/rust-sdk/target.ts")).toBe(true)
-  expect(selected("libc", "tools/program-wasi-command.ts")).toBe(true)
-  expect(selected("libc", "tools/program-build-tools.ts")).toBe(true)
-  expect(selected("libc", "tools/tar-gz.ts")).toBe(true)
-  expect(selected("libc", "tools/wasi-libc-install.ts")).toBe(true)
-  expect(selected("libc", "tools/program-fork-verifier.ts")).toBe(true)
-  expect(selected("libc", "tools/program-fork-wasm.ts")).toBe(true)
-  expect(selected("libc", "tools/program-optimize.ts")).toBe(true)
-  expect(selected("libc", ".github/actions/program-optimizer/action.yml")).toBe(true)
-  expect(selected("libc", "tools/linked-artifacts.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/libc-device.expected")).toBe(true)
-  expect(selected("libc", "packages/waffle/scripts/build-rust-sysroot-fixtures.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/scripts/fixture-sysroot.ts")).toBe(true)
+  expect(isSelected("libc", "tools/rust-sdk/mixed/src/main.rs")).toBe(true)
+  expect(isSelected("libc", "tools/rust-sdk/target.ts")).toBe(true)
+  expect(isSelected("libc", "tools/program-wasi-command.ts")).toBe(true)
+  expect(isSelected("libc", "tools/program-build-tools.ts")).toBe(true)
+  expect(isSelected("libc", "tools/tar-gz.ts")).toBe(true)
+  expect(isSelected("libc", "tools/wasi-libc-install.ts")).toBe(true)
+  expect(isSelected("libc", "tools/program-fork-verifier.ts")).toBe(true)
+  expect(isSelected("libc", "tools/program-fork-wasm.ts")).toBe(true)
+  expect(isSelected("libc", "tools/program-optimize.ts")).toBe(true)
+  expect(isSelected("libc", ".github/actions/program-optimizer/action.yml")).toBe(true)
+  expect(isSelected("libc", "tools/linked-artifacts.ts")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/libc-device.expected")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/scripts/build-rust-sysroot-fixtures.ts")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/scripts/fixture-sysroot.ts")).toBe(true)
   for (const path of ["packages/waffle/tests/fixtures/threads.rs", "rust-toolchain.toml"])
-    expect(selected("libc", path), path).toBe(true)
-  expect(selected("libc", "packages/waffle/scripts/wasi-libc.json")).toBe(true)
-  expect(selected("libc", "packages/waffle/scripts/build-wasi-libc.sh")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/signal-guest.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/wasi-command-guest.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/command-cwd-guest.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/command-cwd-rust.rs")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/libc-sjlj.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/libc-fork-s2q.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/libc-fork-wrapper.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/libc-fork-start-command.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/libc-sockets.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fixtures/libc-sockets-stock.c")).toBe(true)
+    expect(isSelected("libc", path), path).toBe(true)
+  expect(isSelected("libc", "packages/waffle/scripts/wasi-libc.json")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/scripts/build-wasi-libc.sh")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/signal-guest.c")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/wasi-command-guest.c")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/command-cwd-guest.c")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/command-cwd-rust.rs")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/libc-sjlj.c")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/libc-fork-s2q.c")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/libc-fork-wrapper.c")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/libc-fork-start-command.c")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/libc-sockets.c")).toBe(true)
+  expect(isSelected("libc", "packages/waffle/tests/fixtures/libc-sockets-stock.c")).toBe(true)
   for (const group of ["libc", "program_sdk"]) {
-    expect(selected(group, "packages/waffle/scripts/wasi-libc.json"), group).toBe(true)
-    expect(selected(group, "tools/tar-gz.ts"), group).toBe(true)
-    expect(selected(group, "tools/wasi-libc-install.ts"), group).toBe(true)
-    expect(selected(group, "tools/ci-release-download.ts"), group).toBe(true)
+    expect(isSelected(group, "packages/waffle/scripts/wasi-libc.json"), group).toBe(true)
+    expect(isSelected(group, "tools/tar-gz.ts"), group).toBe(true)
+    expect(isSelected(group, "tools/wasi-libc-install.ts"), group).toBe(true)
+    expect(isSelected(group, "tools/ci-release-download.ts"), group).toBe(true)
   }
-  expect(selected("relay_server", "packages/waffle/scripts/wasi-libc.json")).toBe(false)
+  expect(isSelected("relay_server", "packages/waffle/scripts/wasi-libc.json")).toBe(false)
   const sdkToolTests = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
   expect(record(sdkToolTests?.env).WASI_SDK_PATH).toBe(
     "${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux",
@@ -744,7 +711,7 @@ for (const name of ["browser", "libc"]) {
       "bun.lock",
       ".github/workflows/ci.yml",
     ])
-      expect(selected(name, path), path).toBe(true)
+      expect(isSelected(name, path), path).toBe(true)
   })
 
   test(`${name} does not run for docs, site or quality-only inputs`, () => {
@@ -758,13 +725,13 @@ for (const name of ["browser", "libc"]) {
       "tooling/ci-paths.test.ts",
       "standards.json",
     ])
-      expect(selected(name, path), path).toBe(false)
+      expect(isSelected(name, path), path).toBe(false)
   })
 }
 
 test("only the browser jobs start the kernel's older test pages", () => {
   const path = "lab/terminals/page.ts"
-  expect(["browser", "libc", "program_sdk"].filter((name) => selected(name, path))).toEqual([
+  expect(["browser", "libc", "program_sdk"].filter((name) => isSelected(name, path))).toEqual([
     "browser",
   ])
 })
@@ -790,12 +757,13 @@ test("relay image inputs stay out of unrelated consumer gates", () => {
     "packages/waffle-relay/server/Dockerfile",
     "packages/waffle-relay/scripts/stage-server.ts",
   ])
-    for (const name of consumerFilters) expect(selected(name, path), `${name}: ${path}`).toBe(false)
+    for (const name of consumerFilters)
+      expect(isSelected(name, path), `${name}: ${path}`).toBe(false)
 })
 
 test("shared workflow inputs select the gates that consume them", () => {
   for (const name of consumerFilters) {
-    expect(selected(name, ".github/workflows/ci.yml"), name).toBe(true)
+    expect(isSelected(name, ".github/workflows/ci.yml"), name).toBe(true)
     for (const path of [
       ".github/actions/release-downloads/action.yml",
       ".github/actions/save-release-downloads/action.yml",
@@ -803,19 +771,19 @@ test("shared workflow inputs select the gates that consume them", () => {
       "tools/ci-release-download.ts",
       "tools/ci-bootstrap-tools.ts",
     ])
-      expect(selected(name, path), `${name}: ${path}`).toBe(true)
+      expect(isSelected(name, path), `${name}: ${path}`).toBe(true)
   }
-  expect(selected("program_sdk", "tools/program-wasi-command.ts")).toBe(true)
+  expect(isSelected("program_sdk", "tools/program-wasi-command.ts")).toBe(true)
   for (const runner of [
     "tools/program-wasi-kernel.ts",
     "tools/program-wasi-kernel.test.ts",
     "tools/program-wasi-links.ts",
     "tools/program-wasi-paths.ts",
   ])
-    expect(selected("program_sdk", runner), runner).toBe(true)
+    expect(isSelected("program_sdk", runner), runner).toBe(true)
   const generator = "packages/waffle/tests/kernel/page/api/streams/threaded-generator.c"
   for (const job of ["program_sdk", "browser", "kernel_core"])
-    expect(selected(job, generator), job).toBe(true)
+    expect(isSelected(job, generator), job).toBe(true)
 })
 
 const release = record(
@@ -1099,7 +1067,7 @@ test("browser selects runners, shared controls and guest fixtures", () => {
     "packages/waffle/tests/fixtures/memory-group-member.c",
     "rust-toolchain.toml",
   ])
-    expect(selected("browser", path), path).toBe(true)
+    expect(isSelected("browser", path), path).toBe(true)
 })
 
 test("the WebKit job builds and checks the Rust sysroot bundle, cached by its inputs", () => {
@@ -1187,7 +1155,7 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
       ).toBe(true)
   }
   const runner = importClosure(["packages/waffle/tests/kernel/run.ts"], { dynamic: false })
-  expect(runner.filter((path) => !selected("browser", path))).toEqual([])
+  expect(runner.filter((path) => !isSelected("browser", path))).toEqual([])
 })
 
 test("the kernel's core is built again when anything has changed that its build reads", () => {
@@ -1196,10 +1164,10 @@ test("the kernel's core is built again when anything has changed that its build 
   expect(scripts.filter((path) => !inputs.includes(path))).toEqual([])
   expect(inputs).toContain("crates/kernel/core/src/lib.rs")
   expect(inputs.filter((path) => path.includes("/target/"))).toEqual([])
-  expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
+  expect(inputs.filter((path) => !isSelected("kernel_core", path))).toEqual([])
   for (const filter of consumerFilters)
     expect(
-      inputs.filter((path) => !selected(filter, path)),
+      inputs.filter((path) => !isSelected(filter, path)),
       filter,
     ).toEqual([])
 })
@@ -1244,9 +1212,13 @@ const archiveCommands = [
   "bun run pack:check",
   "scripts/test-installed.ts",
   "tooling/libc/program-sdk-smoke.ts",
+  "bun run test:rust-sdk",
 ]
 const usesArchive = (step: Record<string, unknown>) =>
   archiveCommands.some((command) => stringField(step.run).includes(command))
+
+/** The suite of the Rust SDK that installs the packed runtime. */
+const rustSdkPackageSuite = "tools/rust-sdk/package.test.ts"
 
 /** What decides the bytes of the packed runtime, besides the runtime's own source. */
 const packers = [
@@ -1278,6 +1250,7 @@ test("one job packs the published runtime and the jobs that check it share that 
     ["core", coreSteps, 1],
     ["program-smoke", programSmokeSteps, 1],
     ["browser-parallel", browserParallelSteps, 1],
+    ["rust-sdk", rustSdkSteps, 1],
   ] as const) {
     const [download, ...others] = steps.filter(isArchiveDownload)
     expect(others, label).toEqual([])
@@ -1300,6 +1273,7 @@ test("checks of the published package take the shared archive, and two others pa
     "scripts/test-installed.ts",
     "tooling/libc/program-sdk-smoke.ts",
     "tooling/tarball-smoke.ts",
+    `../../${rustSdkPackageSuite}`,
   ])
     expect(source(path), path).toContain("await runtimeArchive(")
   // These test the build tools and the relay, not the rewrite, so they pack Git source.
@@ -1312,7 +1286,20 @@ test("checks of the published package take the shared archive, and two others pa
 
 test("a change to the packer runs every job that installs the package", () => {
   for (const filter of ["browser", "libc", "program_sdk"])
-    for (const path of packers) expect(selected(filter, path), `${filter} ${path}`).toBe(true)
+    for (const path of packers) expect(isSelected(filter, path), `${filter} ${path}`).toBe(true)
+})
+
+test("a change to what the packaged Rust SDK holds or its suites import runs the job that tests it", () => {
+  expect(RUST_SDK_SUITES).toContain(rustSdkPackageSuite)
+  const inputs = importClosure(rustSdkInputs.concat(RUST_SDK_SUITES))
+  // The closure follows links, so the packaged paths are checked by their own names too.
+  const read = rustSdkInputs.concat(inputs, "docs/sdk/rust.md")
+  expect(read.filter((path) => !selected("libc", path))).toEqual([])
+  // Few of the kernel's tests reach the SDK, so the filter names each one and no others.
+  const isKernelTest = (path: string) => path.startsWith("packages/waffle/tests/kernel/")
+  expect(filterPatterns("libc").filter(isKernelTest).toSorted()).toEqual(
+    inputs.filter(isKernelTest),
+  )
 })
 
 test("the installed package runs the audio browser suite", () => {
@@ -1487,7 +1474,7 @@ test("site inputs select the Chromium smoke check against the build core already
     ".github/workflows/ci.yml",
     ".github/actions/playwright-browsers/action.yml",
   ])
-    expect(selected("site", path), path).toBe(true)
+    expect(isSelected("site", path), path).toBe(true)
   for (const path of [
     "README.md",
     "docs/concepts.md",
@@ -1497,7 +1484,7 @@ test("site inputs select the Chromium smoke check against the build core already
     "bun.lock",
     "standards.json",
   ])
-    expect(selected("site", path), path).toBe(false)
+    expect(isSelected("site", path), path).toBe(false)
 
   const id = (name: string) => coreSteps.findIndex((step) => step.id === name)
   const rootInstall = coreSteps.findIndex(
@@ -1615,16 +1602,6 @@ test("Bun cache, workspace install and package checks run once in order", () => 
   expect(allocSource).not.toMatch(/--unshallow|fetch.*--all/)
 })
 
-function selectChanges(...changes: string[]) {
-  const env = Object.fromEntries(
-    Object.keys(filters).map((key) => [
-      `P_${key.toUpperCase()}`,
-      String(changes.some((path) => selected(key, path))),
-    ]),
-  )
-  return runCentralSelect(env)
-}
-
 test("program-smoke runs for SDK and runtime inputs", () => {
   const smoke = "packages/waffle/tooling/libc/program-sdk-smoke.ts"
   for (const path of [
@@ -1659,7 +1636,7 @@ test("program-smoke runs for SDK and runtime inputs", () => {
     ".github/actions/wafflify-cli/action.yml",
     ".github/actions/program-optimizer/action.yml",
   ]) {
-    expect(selected("program_sdk", path), path).toBe(true)
+    expect(isSelected("program_sdk", path), path).toBe(true)
     expect(selectChanges(path).program_sdk, `${path} selectChanges`).toBe("true")
   }
   expect(selectChanges(".github/workflows/ci.yml").program_sdk).toBe("true")
@@ -1671,7 +1648,7 @@ test("program-smoke runs for SDK and runtime inputs", () => {
     .split(/\s+/)
     .filter((token) => token.endsWith(".test.ts"))
   const sdkClosure = importClosure(sdkSuites.concat([smoke, "tools/wafflify-companions.ts"]))
-  for (const path of sdkClosure) expect(selected("program_sdk", path), path).toBe(true)
+  for (const path of sdkClosure) expect(isSelected("program_sdk", path), path).toBe(true)
 
   const check = programSmokeSteps.find((step) => step.run === `bun ${smoke} --with-c-build`)
   expect(check).toBeDefined()
@@ -1795,9 +1772,9 @@ test("Wafflify verifies the musl archive when its build or license inputs change
     "packages/waffle-relay/server/about.toml",
     "packages/waffle-relay/server/licenses.hbs",
   ])
-    expect(selected("wafflify", path), path).toBe(true)
+    expect(isSelected("wafflify", path), path).toBe(true)
   for (const filter of ["relay", "relay_server"])
-    expect(selected(filter, "tools/cargo-about.ts")).toBe(true)
+    expect(isSelected(filter, "tools/cargo-about.ts")).toBe(true)
   const stage = wafflifySteps.find((step) =>
     stringField(step.run).includes("bun tools/stage-wafflify-release.ts"),
   )
@@ -1831,28 +1808,28 @@ test("wafflify checks both targets and compares the shared module with the nativ
     "packages/waffle/tests/fixtures/prepared-check.ts",
     "packages/waffle/memory/declarations.ts",
   ])
-    expect(selected("wafflify", path), path).toBe(true)
+    expect(isSelected("wafflify", path), path).toBe(true)
   const producer = importClosure(["packages/waffle/scripts/build-wafflify.ts"])
-  for (const path of producer) expect(selected("wafflify", path), path).toBe(true)
+  for (const path of producer) expect(isSelected("wafflify", path), path).toBe(true)
   const parity = importClosure(["tools/wafflify-wasm.test.ts"])
   for (const path of parity.filter((path) => path.startsWith("packages/waffle/tests/")))
-    expect(selected("wafflify", path), path).toBe(true)
+    expect(isSelected("wafflify", path), path).toBe(true)
   // The corresponding-source archive carries every member of the preparation workspace.
   for (const filter of Object.keys(filters)) {
-    if (!selected(filter, "crates/wafflify-cli/src/main.rs")) continue
-    expect(selected(filter, "crates/wafflify-wasm/src/lib.rs"), filter).toBe(true)
+    if (!isSelected(filter, "crates/wafflify-cli/src/main.rs")) continue
+    expect(isSelected(filter, "crates/wafflify-wasm/src/lib.rs"), filter).toBe(true)
   }
   // The differential test runs the TypeScript rewriter the interrupt pass ports: the oracle and
   // every module it imports, directly or not.
   const oracle = importClosure(["packages/waffle/tests/fixtures/interrupt-oracle.ts"])
   expect(oracle).toContain("packages/waffle/interrupt/rewriter-internal.ts")
-  for (const path of oracle) expect(selected("wafflify", path), path).toBe(true)
+  for (const path of oracle) expect(isSelected("wafflify", path), path).toBe(true)
   // The prepared check's loader, receipt, function map and symbol code. The memory ledger and
   // errno plumbing it also imports are covered by the runtime's own prepared tests.
   const prepared = importClosure(["packages/waffle/tests/fixtures/prepared-check.ts"])
   const interrupt = prepared.filter((path) => path.startsWith("packages/waffle/interrupt/"))
   expect(interrupt.length).toBeGreaterThan(4)
-  for (const path of interrupt) expect(selected("wafflify", path), path).toBe(true)
+  for (const path of interrupt) expect(isSelected("wafflify", path), path).toBe(true)
   // The tool is its own Cargo workspace, so the program workspace's manifests don't select it.
   for (const path of [
     "docs/concepts.md",
@@ -1860,33 +1837,35 @@ test("wafflify checks both targets and compares the shared module with the nativ
     "Cargo.toml",
     "Cargo.lock",
   ])
-    expect(selected("wafflify", path), path).toBe(false)
+    expect(isSelected("wafflify", path), path).toBe(false)
   const toolchain = wafflifySteps.find((step) => step.uses === "dtolnay/rust-toolchain@stable")
   expect(record(toolchain?.with).targets).toBe("wasm32-unknown-unknown,x86_64-unknown-linux-musl")
   const bun = wafflifySteps.find((step) => step.uses === "./.github/actions/setup-tools")
   expect(wafflifySteps.indexOf(record(bun))).toBeLessThan(
-    wafflifySteps.findIndex((step) => stringField(step.run).includes("cargo test")),
+    wafflifySteps.findIndex((step) => stringField(step.run).includes(CHECK_WAFFLIFY)),
   )
-  const cargoStep = wafflifySteps.find((step) => stringField(step.run).includes("cargo test"))
-  expect(cargoStep?.["working-directory"]).toBe("crates")
+  const cargoStep = wafflifySteps.find((step) => stringField(step.run).includes(CHECK_WAFFLIFY))
   const commands = wafflifySteps.map((step) => stringField(step.run)).join("\n")
+  const checks = repositoryText(CHECK_WAFFLIFY)
   for (const command of [
     "cargo fmt --all -- --check",
     "cargo clippy --locked -p wafflify -p wafflify-cli --all-targets -- -D warnings",
     "cargo test --locked -p wafflify -p wafflify-cli",
     "cargo test --locked -p wafflify --no-default-features --lib --test lazy",
     "cargo clippy --locked -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings",
+    "cargo clippy --locked -p wafflify-wasm --features prepare --target wasm32-unknown-unknown -- -D warnings",
   ])
-    expect(commands).toContain(command)
-  expect(commands).not.toMatch(/cargo (?:rustc|build)\b/)
+    expect(checks).toContain(command)
+  expect(checks).toContain('cd "$(dirname "$0")/.."')
+  expect(commands + checks).not.toMatch(/cargo (?:rustc|build)\b/)
   const tool = 'WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify"'
   const parityCommand = `${tool} bun test tools/wafflify-wasm.test.ts tools/wafflify-companions.test.ts`
-  expect(commands.indexOf(parityCommand)).toBeGreaterThan(commands.indexOf("cargo test"))
+  expect(commands.indexOf(parityCommand)).toBeGreaterThan(commands.indexOf(CHECK_WAFFLIFY))
   // The crate's tests record the programs, and the page's module builds their companions again.
   const inputs = "wafflify-companion-inputs"
   expect(record(cargoStep?.env).WAFFLIFY_COMPANION_INPUTS).toBe(`\${{ runner.temp }}/${inputs}`)
   const companions = `${tool} bun tools/wafflify-companions.ts tests "$RUNNER_TEMP/${inputs}"`
-  expect(commands.indexOf(companions)).toBeGreaterThan(commands.indexOf("cargo test"))
+  expect(commands.indexOf(companions)).toBeGreaterThan(commands.indexOf(CHECK_WAFFLIFY))
   // The runtime consumers do not build Wafflify Wasm.
   for (const [label, steps] of [
     ["core", coreSteps],
@@ -1985,11 +1964,19 @@ test("each check of the job for the kernel's core runs in one of its parts, afte
   expect(calls!.indexOf("core/listed.ts")).toBeGreaterThan(calls!.indexOf(tryCalls))
   for (const check of [
     "scripts/build-kernel.ts",
-    "cargo fmt",
-    "cargo clippy",
+    "crates/kernel/check.sh",
     "LAB_CORE=rust-checked ",
   ])
     expect(programs, check).toContain(check)
+  const formatAndLint = repositoryText("crates/kernel/check.sh")
+  for (const command of [
+    'cd "$(dirname "$0")"',
+    "cargo fmt --all -- --check",
+    "cargo clippy --locked --workspace -- -D warnings",
+    "cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check",
+    "cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings",
+  ])
+    expect(formatAndLint).toContain(command)
   // The simulator makes builds of its own. Saved by it, the cache would lack those of the other parts.
   expect(simulator).toContain("bun run test:sim:rust")
   expect(simulator).not.toContain("scripts/build-kernel.ts")
@@ -2105,8 +2092,8 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     ".github/actions/playwright-browsers/action.yml",
   )
   for (const path of inputs) expect(existsSync(join(repositoryRoot, path)), path).toBe(true)
-  expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
-  expect(selected("kernel_core", "docs/concepts.md")).toBe(false)
+  expect(inputs.filter((path) => !isSelected("kernel_core", path))).toEqual([])
+  expect(isSelected("kernel_core", "docs/concepts.md")).toBe(false)
   // The regular jobs run the programs in Bun and the browsers with the packaged core, so what only those need starts them alone.
   const ofPrograms = [
     ".github/actions/playwright-browsers/action.yml",
@@ -2122,9 +2109,9 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     ),
   )
   for (const path of ofPrograms) expect(existsSync(join(repositoryRoot, path)), path).toBe(true)
-  expect(ofPrograms.filter((path) => !selected("browser", path))).toEqual([])
+  expect(ofPrograms.filter((path) => !isSelected("browser", path))).toEqual([])
   // The Core job always runs the package tests and checks the archive.
-  expect(selected("browser", "crates/kernel/core/src/lib.rs")).toBe(true)
+  expect(isSelected("browser", "crates/kernel/core/src/lib.rs")).toBe(true)
   expect(record(coreSteps.find((step) => step.name === packageTestsStepName)).if).toBeUndefined()
   expect(
     record(coreSteps.find((step) => step.name === "Smoke test the packed archive")).if,
@@ -2135,7 +2122,7 @@ test("a change in any crate starts a job", () => {
   const crates = Array.from(new Bun.Glob("crates/*/Cargo.toml").scanSync(repositoryRoot))
   expect(crates).toContain("crates/kernel/Cargo.toml")
   const names = Object.keys(filters)
-  expect(crates.filter((path) => !names.some((name) => selected(name, path)))).toEqual([])
+  expect(crates.filter((path) => !names.some((name) => isSelected(name, path)))).toEqual([])
 })
 
 const packCheckCommand = 'bun run pack:check "$RUNTIME_ARCHIVE"'
@@ -2247,12 +2234,12 @@ test("the simulator's own tests run in the Core job when it changes", () => {
     "package.json",
     ".github/workflows/ci.yml",
   ])
-    expect(selected("simulator", path), path).toBe(true)
+    expect(isSelected("simulator", path), path).toBe(true)
   for (const path of ["README.md", "docs/storage.md", "site/package.json", "tools/tar-gz.ts"])
-    expect(selected("simulator", path), path).toBe(false)
-  expect(runCentralSelect({}).simulator).toBe("false")
-  expect(runCentralSelect({ P_SIMULATOR: "true" }).simulator).toBe("true")
-  expect(runCentralSelect({ P_SIMULATOR: "" }).simulator).toBe("true")
+    expect(isSelected("simulator", path), path).toBe(false)
+  expect(runSelect({}).simulator).toBe("false")
+  expect(runSelect({ P_SIMULATOR: "true" }).simulator).toBe("true")
+  expect(runSelect({ P_SIMULATOR: "" }).simulator).toBe("true")
   expect(record(sharedArtifacts.outputs).simulator).toBe("${{ steps.select.outputs.simulator }}")
 })
 
@@ -2278,6 +2265,7 @@ import "../../../tools/ci-release-coverage.test.ts"
 import "../../../tools/ci-release-download.test.ts"
 import "../../../tools/ci-cache-save.test.ts"
 import "../../../tools/ci-changeset-check.test.ts"
+import "../../../tools/check-change.test.ts"
 
 test("relay-server checks, builds the candidate image once and runs the rows on it, only when its inputs change", () => {
   expect(relayServer["runs-on"]).toBe("ubuntu-24.04")
@@ -2310,13 +2298,11 @@ test("relay-server checks, builds the candidate image once and runs the rows on 
   for (const path of ["packages/waffle-relay/docs/reference.md", "packages/waffle/core/wasi.ts"])
     expect(matches(path), path).toBe(false)
 
-  expect(runCentralSelect({ P_RELAY_SERVER: "false" }).relay_server).toBe("false")
-  expect(runCentralSelect({ P_RELAY_SERVER: "true" }).relay_server).toBe("true")
-  expect(runCentralSelect({ PATHS_OUTCOME: "failure", P_RELAY_SERVER: "" }).relay_server).toBe(
-    "true",
-  )
+  expect(runSelect({ P_RELAY_SERVER: "false" }).relay_server).toBe("false")
+  expect(runSelect({ P_RELAY_SERVER: "true" }).relay_server).toBe("true")
+  expect(runSelect({ PATHS_OUTCOME: "failure", P_RELAY_SERVER: "" }).relay_server).toBe("true")
   expect(
-    runCentralSelect({
+    runSelect({
       EVENT_NAME: "workflow_dispatch",
       PATHS_OUTCOME: "success",
       P_RELAY_SERVER: "false",
@@ -2324,8 +2310,15 @@ test("relay-server checks, builds the candidate image once and runs the rows on 
   ).toBe("true")
 
   const checks = serverSteps.find((step) => step.name === "Format, lint and test the relay server")
-  expect(checks?.["working-directory"]).toBe("packages/waffle-relay/server")
-  expect(String(checks?.run)).toContain("cargo clippy --all-targets --locked -- -D warnings")
+  expect(checks?.run).toBe("packages/waffle-relay/server/check.sh")
+  const script = repositoryText("packages/waffle-relay/server/check.sh")
+  for (const command of [
+    'cd "$(dirname "$0")"',
+    "cargo fmt --check",
+    "cargo clippy --all-targets --locked -- -D warnings",
+    "cargo test --locked",
+  ])
+    expect(script).toContain(command)
   const producer = serverSteps.find((step) =>
     stringField(step.run).includes("bun test ./packages/waffle-relay/scripts/build-server.test.ts"),
   )
@@ -2454,11 +2447,11 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
     expect(compiles(path), path).toBe(false)
     expect(selectsRelay(path), path).toBe(false)
   }
-  expect(runCentralSelect({ P_RELAY: "false" }).relay).toBe("false")
-  expect(runCentralSelect({ P_RELAY: "true" }).relay).toBe("true")
-  expect(runCentralSelect({ PATHS_OUTCOME: "failure", P_RELAY: "" }).relay).toBe("true")
+  expect(runSelect({ P_RELAY: "false" }).relay).toBe("false")
+  expect(runSelect({ P_RELAY: "true" }).relay).toBe("true")
+  expect(runSelect({ PATHS_OUTCOME: "failure", P_RELAY: "" }).relay).toBe("true")
   expect(
-    runCentralSelect({
+    runSelect({
       EVENT_NAME: "workflow_dispatch",
       PATHS_OUTCOME: "success",
       P_RELAY: "false",
@@ -2555,9 +2548,9 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
   // are skipped at the job level (0 runners started).
   for (const path of docs) {
     for (const filter of ["program_sdk", "browser", "libc", "relay_server"])
-      expect(selected(filter, path), `${filter}: ${path}`).toBe(false)
+      expect(isSelected(filter, path), `${filter}: ${path}`).toBe(false)
   }
-  const docsSelection = runCentralSelect({})
+  const docsSelection = runSelect({})
   expect(docsSelection.program_sdk).toBe("false")
   expect(docsSelection.browser).toBe("false")
   expect(docsSelection.libc_or_browser).toBe("false")
@@ -3023,7 +3016,7 @@ test("one composite action owns the patched libc cache for every job that restor
   expect(libcAction).toContain("key: wasi-libc-35.0-runner-temp-v1-")
   expect(libcAction).toContain("'packages/waffle/cmake/**'")
   expect(libcAction).toContain("'tools/wasi-cxx-sysroot-outputs.txt'")
-  expect(selected("program_sdk", ".github/actions/wasi-libc-cache/action.yml")).toBe(true)
+  expect(isSelected("program_sdk", ".github/actions/wasi-libc-cache/action.yml")).toBe(true)
 })
 
 test("the browser models that tests share with the simulator are checked and used on every change", () => {

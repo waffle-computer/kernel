@@ -27,15 +27,18 @@ index 7afa57a..653b7ce 100644
      } else if #[cfg(unix)] {
          mod primitives;
 diff --git a/src/new/common/mod.rs b/src/new/common/mod.rs
-index 34b0526..233cd03 100644
+index 34b0526..8e3c7d6 100644
 --- a/src/new/common/mod.rs
 +++ b/src/new/common/mod.rs
-@@ -35,5 +35,14 @@ pub(crate) mod netbsd_like;
+@@ -35,5 +35,17 @@ pub(crate) mod netbsd_like;
  #[cfg(any(target_os = "illumos", target_os = "solaris"))]
  pub(crate) mod solarish;
  
 +#[cfg(any(target_env = "wasi", target_os = "wasi", target_os = "waffle"))]
 +pub(crate) mod wasi_libc;
++
++#[cfg(any(target_env = "wasi", target_os = "wasi", target_os = "waffle"))]
++pub(crate) mod wasi_pthread;
 +
 +#[cfg(any(
 +    target_os = "waffle",
@@ -47,10 +50,10 @@ index 34b0526..233cd03 100644
  pub(crate) mod posix;
 diff --git a/src/new/common/wasi_libc.rs b/src/new/common/wasi_libc.rs
 new file mode 100644
-index 0000000..69777d4
+index 0000000..0a9f1f6
 --- /dev/null
 +++ b/src/new/common/wasi_libc.rs
-@@ -0,0 +1,646 @@
+@@ -0,0 +1,638 @@
 +//! Declarations shared by WASI and Waffle.
 +
 +use core::iter::Iterator;
@@ -124,24 +127,6 @@ index 0000000..69777d4
 +        pub fd: c_int,
 +        pub events: c_short,
 +        pub revents: c_short,
-+    }
-+
-+    pub struct stat {
-+        pub st_dev: dev_t,
-+        pub st_ino: ino_t,
-+        pub st_nlink: nlink_t,
-+        pub st_mode: mode_t,
-+        pub st_uid: uid_t,
-+        pub st_gid: gid_t,
-+        __pad0: Padding<c_uint>,
-+        pub st_rdev: dev_t,
-+        pub st_size: off_t,
-+        pub st_blksize: blksize_t,
-+        pub st_blocks: blkcnt_t,
-+        pub st_atim: timespec,
-+        pub st_mtim: timespec,
-+        pub st_ctim: timespec,
-+        __reserved: Padding<[c_longlong; 3]>,
 +    }
 +
 +    pub struct fd_set {
@@ -502,6 +487,7 @@ index 0000000..69777d4
 +    pub fn malloc(amt: size_t) -> *mut c_void;
 +    pub fn read(fd: c_int, ptr: *mut c_void, size: size_t) -> ssize_t;
 +    pub fn realloc(ptr: *mut c_void, amt: size_t) -> *mut c_void;
++    pub fn putenv(a: *mut c_char) -> c_int;
 +    pub fn setenv(k: *const c_char, v: *const c_char, a: c_int) -> c_int;
 +    pub fn unsetenv(k: *const c_char) -> c_int;
 +    pub fn clearenv() -> c_int;
@@ -512,6 +498,10 @@ index 0000000..69777d4
 +
 +    static _CLOCK_MONOTONIC: u8;
 +    static _CLOCK_REALTIME: u8;
++    pub fn mktime(a: *mut crate::tm) -> time_t;
++    pub fn timegm(tm: *mut crate::tm) -> time_t;
++    pub fn gmtime_r(a: *const time_t, b: *mut crate::tm) -> *mut crate::tm;
++    pub fn localtime_r(a: *const time_t, b: *mut crate::tm) -> *mut crate::tm;
 +    pub fn nanosleep(a: *const timespec, b: *mut timespec) -> c_int;
 +    pub fn clock_getres(a: clockid_t, b: *mut timespec) -> c_int;
 +    pub fn clock_gettime(a: clockid_t, b: *mut timespec) -> c_int;
@@ -527,9 +517,9 @@ index 0000000..69777d4
 +    pub fn memset(dest: *mut c_void, c: c_int, n: size_t) -> *mut c_void;
 +
 +    pub fn shutdown(socket: c_int, how: c_int) -> c_int;
-+    pub fn fstat(fildes: c_int, buf: *mut stat) -> c_int;
++    pub fn fstat(fildes: c_int, buf: *mut crate::stat) -> c_int;
 +    pub fn mkdir(path: *const c_char, mode: mode_t) -> c_int;
-+    pub fn stat(path: *const c_char, buf: *mut stat) -> c_int;
++    pub fn stat(path: *const c_char, buf: *mut crate::stat) -> c_int;
 +    pub fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
 +    pub fn creat(path: *const c_char, mode: mode_t) -> c_int;
 +    pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
@@ -543,7 +533,12 @@ index 0000000..69777d4
 +    pub fn telldir(dirp: *mut crate::DIR) -> c_long;
 +
 +    pub fn openat(dirfd: c_int, pathname: *const c_char, flags: c_int, ...) -> c_int;
-+    pub fn fstatat(dirfd: c_int, pathname: *const c_char, buf: *mut stat, flags: c_int) -> c_int;
++    pub fn fstatat(
++        dirfd: c_int,
++        pathname: *const c_char,
++        buf: *mut crate::stat,
++        flags: c_int,
++    ) -> c_int;
 +    pub fn linkat(
 +        olddirfd: c_int,
 +        oldpath: *const c_char,
@@ -577,7 +572,7 @@ index 0000000..69777d4
 +    pub fn pread(fd: c_int, buf: *mut c_void, count: size_t, offset: off_t) -> ssize_t;
 +    pub fn pwrite(fd: c_int, buf: *const c_void, count: size_t, offset: off_t) -> ssize_t;
 +
-+    pub fn lstat(path: *const c_char, buf: *mut stat) -> c_int;
++    pub fn lstat(path: *const c_char, buf: *mut crate::stat) -> c_int;
 +
 +    pub fn fsync(fd: c_int) -> c_int;
 +    pub fn fdatasync(fd: c_int) -> c_int;
@@ -696,6 +691,99 @@ index 0000000..69777d4
 +            fds[index] = fds[set.__nfds];
 +        }
 +    }
++}
+diff --git a/src/new/common/wasi_pthread.rs b/src/new/common/wasi_pthread.rs
+new file mode 100644
+index 0000000..bee88e7
+--- /dev/null
++++ b/src/new/common/wasi_pthread.rs
+@@ -0,0 +1,87 @@
++//! Mutexes and condition variables shared by WASI and Waffle.
++//!
++//! The lock and condition types are opaque. Their C definitions are unions whose first
++//! member is this array of `int`.
++
++use crate::prelude::*;
++use crate::{
++    clockid_t,
++    timespec,
++};
++
++s! {
++    pub struct pthread_mutexattr_t {
++        __attr: c_uint,
++    }
++
++    pub struct pthread_condattr_t {
++        __attr: c_uint,
++    }
++
++    pub struct pthread_mutex_t {
++        __i: [c_int; 6],
++    }
++
++    pub struct pthread_cond_t {
++        __i: [c_int; 12],
++    }
++}
++
++pub const PTHREAD_MUTEX_NORMAL: c_int = 0;
++pub const PTHREAD_MUTEX_DEFAULT: c_int = 0;
++pub const PTHREAD_MUTEX_RECURSIVE: c_int = 1;
++pub const PTHREAD_MUTEX_ERRORCHECK: c_int = 2;
++pub const PTHREAD_MUTEX_STALLED: c_int = 0;
++pub const PTHREAD_MUTEX_ROBUST: c_int = 1;
++pub const PTHREAD_PRIO_NONE: c_int = 0;
++pub const PTHREAD_PRIO_INHERIT: c_int = 1;
++pub const PTHREAD_PRIO_PROTECT: c_int = 2;
++pub const PTHREAD_PROCESS_PRIVATE: c_int = 0;
++pub const PTHREAD_PROCESS_SHARED: c_int = 1;
++pub const PTHREAD_MUTEX_INITIALIZER: pthread_mutex_t = pthread_mutex_t { __i: [0; 6] };
++pub const PTHREAD_COND_INITIALIZER: pthread_cond_t = pthread_cond_t { __i: [0; 12] };
++
++extern "C" {
++    pub fn pthread_mutex_init(
++        lock: *mut pthread_mutex_t,
++        attr: *const pthread_mutexattr_t,
++    ) -> c_int;
++    pub fn pthread_mutex_destroy(lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_mutex_lock(lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_mutex_trylock(lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_mutex_unlock(lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_mutex_timedlock(lock: *mut pthread_mutex_t, ts: *const timespec) -> c_int;
++    pub fn pthread_mutex_consistent(lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_mutex_getprioceiling(lock: *const pthread_mutex_t, b: *mut c_int) -> c_int;
++
++    pub fn pthread_mutexattr_init(attr: *mut pthread_mutexattr_t) -> c_int;
++    pub fn pthread_mutexattr_destroy(attr: *mut pthread_mutexattr_t) -> c_int;
++    pub fn pthread_mutexattr_settype(attr: *mut pthread_mutexattr_t, _type: c_int) -> c_int;
++    pub fn pthread_mutexattr_getprotocol(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
++    pub fn pthread_mutexattr_getpshared(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
++    pub fn pthread_mutexattr_getrobust(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
++    pub fn pthread_mutexattr_gettype(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
++    pub fn pthread_mutexattr_setprotocol(attr: *mut pthread_mutexattr_t, b: c_int) -> c_int;
++    pub fn pthread_mutexattr_setpshared(attr: *mut pthread_mutexattr_t, b: c_int) -> c_int;
++    pub fn pthread_mutexattr_setrobust(attr: *mut pthread_mutexattr_t, b: c_int) -> c_int;
++
++    pub fn pthread_cond_init(cond: *mut pthread_cond_t, attr: *const pthread_condattr_t) -> c_int;
++    pub fn pthread_cond_wait(cond: *mut pthread_cond_t, lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_cond_timedwait(
++        cond: *mut pthread_cond_t,
++        lock: *mut pthread_mutex_t,
++        abstime: *const timespec,
++    ) -> c_int;
++    pub fn pthread_cond_signal(cond: *mut pthread_cond_t) -> c_int;
++    pub fn pthread_cond_broadcast(cond: *mut pthread_cond_t) -> c_int;
++    pub fn pthread_cond_destroy(cond: *mut pthread_cond_t) -> c_int;
++    pub fn pthread_condattr_init(attr: *mut pthread_condattr_t) -> c_int;
++    pub fn pthread_condattr_destroy(attr: *mut pthread_condattr_t) -> c_int;
++    pub fn pthread_condattr_setclock(attr: *mut pthread_condattr_t, clock_id: clockid_t) -> c_int;
++    pub fn pthread_condattr_getclock(
++        attr: *const pthread_condattr_t,
++        clock_id: *mut clockid_t,
++    ) -> c_int;
++    pub fn pthread_condattr_setpshared(attr: *mut pthread_condattr_t, b: c_int) -> c_int;
++    pub fn pthread_condattr_getpshared(attr: *const pthread_condattr_t, b: *mut c_int) -> c_int;
 +}
 diff --git a/src/new/common/wasi_socket.rs b/src/new/common/wasi_socket.rs
 new file mode 100644
@@ -1039,17 +1127,42 @@ index 0000000..48af439
 +}
 diff --git a/src/new/waffle/fs.rs b/src/new/waffle/fs.rs
 new file mode 100644
-index 0000000..c32562d
+index 0000000..7d2cefd
 --- /dev/null
 +++ b/src/new/waffle/fs.rs
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,277 @@
 +use crate::prelude::*;
-+use crate::{dev_t, mode_t, off_t, size_t, ssize_t, timeval};
++use crate::{
++    blkcnt_t, blksize_t, dev_t, gid_t, ino_t, mode_t, nlink_t, off_t, size_t, ssize_t, time_t,
++    timeval, uid_t,
++};
 +
 +pub type fsblkcnt_t = u64;
 +pub type fsfilcnt_t = u64;
 +
 +s! {
++    // C nests each time in a timespec. The flat fields keep its offsets and padding.
++    pub struct stat {
++        pub st_dev: dev_t,
++        pub st_ino: ino_t,
++        pub st_nlink: nlink_t,
++        pub st_mode: mode_t,
++        pub st_uid: uid_t,
++        pub st_gid: gid_t,
++        __pad0: Padding<c_uint>,
++        pub st_rdev: dev_t,
++        pub st_size: off_t,
++        pub st_blksize: blksize_t,
++        pub st_blocks: blkcnt_t,
++        pub st_atime: time_t,
++        pub st_atime_nsec: c_long,
++        pub st_mtime: time_t,
++        pub st_mtime_nsec: c_long,
++        pub st_ctime: time_t,
++        pub st_ctime_nsec: c_long,
++        __reserved: Padding<[c_longlong; 3]>,
++    }
++
 +    pub struct statvfs {
 +        pub f_bsize: c_ulong,
 +        pub f_frsize: c_ulong,
@@ -1257,6 +1370,7 @@ index 0000000..c32562d
 +    pub fn fstatvfs(fd: c_int, buf: *mut statvfs) -> c_int;
 +    pub fn statfs(path: *const c_char, buf: *mut statfs) -> c_int;
 +    pub fn fstatfs(fd: c_int, buf: *mut statfs) -> c_int;
++    pub fn sync();
 +    pub fn sysinfo(info: *mut sysinfo) -> c_int;
 +    pub fn get_nprocs() -> c_int;
 +    pub fn get_nprocs_conf() -> c_int;
@@ -1296,10 +1410,10 @@ index 0000000..c32562d
 +}
 diff --git a/src/new/waffle/identity.rs b/src/new/waffle/identity.rs
 new file mode 100644
-index 0000000..7587ad1
+index 0000000..7b1765f
 --- /dev/null
 +++ b/src/new/waffle/identity.rs
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,75 @@
 +use crate::prelude::*;
 +use crate::{gid_t, size_t, uid_t};
 +
@@ -1327,6 +1441,10 @@ index 0000000..7587ad1
 +    pub fn geteuid() -> uid_t;
 +    pub fn getgid() -> gid_t;
 +    pub fn getegid() -> gid_t;
++    pub fn setuid(uid: uid_t) -> c_int;
++    pub fn seteuid(uid: uid_t) -> c_int;
++    pub fn setgid(gid: gid_t) -> c_int;
++    pub fn setegid(gid: gid_t) -> c_int;
 +    pub fn getpwuid(uid: uid_t) -> *mut passwd;
 +    pub fn getpwnam(name: *const c_char) -> *mut passwd;
 +    pub fn getgrgid(gid: gid_t) -> *mut group;
@@ -1373,10 +1491,10 @@ index 0000000..7587ad1
 +}
 diff --git a/src/new/waffle/mod.rs b/src/new/waffle/mod.rs
 new file mode 100644
-index 0000000..a72d2b4
+index 0000000..305b78c
 --- /dev/null
 +++ b/src/new/waffle/mod.rs
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,116 @@
 +//! The wasm32 Waffle command ABI.
 +
 +pub use crate::new::common::wasi_libc::*;
@@ -1387,21 +1505,25 @@ index 0000000..a72d2b4
 +mod identity;
 +mod net;
 +mod process;
++mod pthread;
 +mod resource;
 +mod sched;
 +mod spawn;
 +mod stdio;
 +mod terminal;
++mod time;
 +pub use events::*;
 +pub use fs::*;
 +pub use identity::*;
 +pub use net::*;
 +pub use process::*;
++pub use pthread::*;
 +pub use resource::*;
 +pub use sched::*;
 +pub use spawn::*;
 +pub use stdio::*;
 +pub use terminal::*;
++pub use time::*;
 +
 +s! {
 +    pub struct utsname {
@@ -1453,6 +1575,10 @@ index 0000000..a72d2b4
 +pub const F_RDLCK: c_int = 0;
 +pub const F_WRLCK: c_int = 1;
 +pub const F_UNLCK: c_int = 2;
++pub const F_ULOCK: c_int = 0;
++pub const F_LOCK: c_int = 1;
++pub const F_TLOCK: c_int = 2;
++pub const F_TEST: c_int = 3;
 +pub const LOCK_SH: c_int = 1;
 +pub const LOCK_EX: c_int = 2;
 +pub const LOCK_NB: c_int = 4;
@@ -1487,10 +1613,10 @@ index 0000000..a72d2b4
 +}
 diff --git a/src/new/waffle/net.rs b/src/new/waffle/net.rs
 new file mode 100644
-index 0000000..14bd32e
+index 0000000..eacb6f7
 --- /dev/null
 +++ b/src/new/waffle/net.rs
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,237 @@
 +pub use crate::new::common::wasi_socket::*;
 +use crate::prelude::*;
 +
@@ -1515,6 +1641,34 @@ index 0000000..14bd32e
 +        pub gid: crate::gid_t,
 +    }
 +
++    pub struct ip_mreqn {
++        pub imr_multiaddr: in_addr,
++        pub imr_address: in_addr,
++        pub imr_ifindex: c_int,
++    }
++
++    pub struct ip_mreq_source {
++        pub imr_multiaddr: in_addr,
++        pub imr_interface: in_addr,
++        pub imr_sourceaddr: in_addr,
++    }
++
++    pub struct in6_pktinfo {
++        pub ipi6_addr: in6_addr,
++        pub ipi6_ifindex: c_uint,
++    }
++
++    pub struct ifaddrs {
++        pub ifa_next: *mut ifaddrs,
++        pub ifa_name: *mut c_char,
++        pub ifa_flags: c_uint,
++        pub ifa_addr: *mut sockaddr,
++        pub ifa_netmask: *mut sockaddr,
++        // A union of two pointers in C. Rust libc has this one field on Linux too.
++        pub ifa_ifu: *mut sockaddr,
++        pub ifa_data: *mut c_void,
++    }
++
 +    pub struct cmsghdr {
 +        pub cmsg_len: socklen_t,
 +        pub cmsg_level: c_int,
@@ -1530,18 +1684,38 @@ index 0000000..14bd32e
 +        pub msg_controllen: socklen_t,
 +        pub msg_flags: c_int,
 +    }
++
++    pub struct mmsghdr {
++        pub msg_hdr: msghdr,
++        pub msg_len: c_uint,
++    }
 +}
 +
++pub const AI_PASSIVE: c_int = 0x01;
++pub const AI_CANONNAME: c_int = 0x02;
++pub const AI_NUMERICHOST: c_int = 0x04;
 +pub const AI_V4MAPPED: c_int = 0x08;
 +pub const AI_ALL: c_int = 0x10;
 +pub const AI_ADDRCONFIG: c_int = 0x20;
++pub const AI_NUMERICSERV: c_int = 0x400;
 +pub const EAI_BADFLAGS: c_int = -1;
 +pub const EAI_NONAME: c_int = -2;
 +pub const EAI_AGAIN: c_int = -3;
 +pub const EAI_FAIL: c_int = -4;
 +pub const EAI_NODATA: c_int = -5;
 +pub const EAI_FAMILY: c_int = -6;
++pub const EAI_SOCKTYPE: c_int = -7;
++pub const EAI_SERVICE: c_int = -8;
 +pub const EAI_MEMORY: c_int = -10;
++pub const EAI_OVERFLOW: c_int = -12;
++pub const NI_NUMERICHOST: c_int = 0x01;
++pub const NI_NUMERICSERV: c_int = 0x02;
++pub const NI_NOFQDN: c_int = 0x04;
++pub const NI_NAMEREQD: c_int = 0x08;
++pub const NI_DGRAM: c_int = 0x10;
++pub const NI_NUMERICSCOPE: c_int = 0x100;
++pub const NI_MAXHOST: socklen_t = 255;
++pub const NI_MAXSERV: socklen_t = 32;
 +
 +pub const AF_UNIX: c_int = 3;
 +pub const AF_LOCAL: c_int = AF_UNIX;
@@ -1556,6 +1730,38 @@ index 0000000..14bd32e
 +pub const SO_RCVTIMEO: c_int = 20;
 +pub const SO_SNDTIMEO: c_int = 21;
 +pub const SOMAXCONN: c_int = 128;
++
++pub const IPPROTO_ICMP: c_int = 1;
++pub const IPPROTO_RAW: c_int = 255;
++pub const IP_TOS: c_int = 1;
++pub const IP_HDRINCL: c_int = 3;
++pub const IP_RECVTOS: c_int = 13;
++pub const IP_MULTICAST_IF: c_int = 32;
++pub const IP_ADD_SOURCE_MEMBERSHIP: c_int = 39;
++pub const IP_DROP_SOURCE_MEMBERSHIP: c_int = 40;
++pub const IPV6_MULTICAST_IF: c_int = 17;
++pub const IPV6_MULTICAST_HOPS: c_int = 18;
++pub const IPV6_RECVPKTINFO: c_int = 49;
++pub const IPV6_PKTINFO: c_int = 50;
++pub const IPV6_RECVHOPLIMIT: c_int = 51;
++pub const IPV6_RECVTCLASS: c_int = 66;
++pub const IPV6_TCLASS: c_int = 67;
++pub const TCP_MAXSEG: c_int = 2;
++pub const TCP_CORK: c_int = 3;
++pub const TCP_USER_TIMEOUT: c_int = 18;
++
++pub const IF_NAMESIZE: size_t = 16;
++pub const IFF_UP: c_int = 0x1;
++pub const IFF_BROADCAST: c_int = 0x2;
++pub const IFF_DEBUG: c_int = 0x4;
++pub const IFF_LOOPBACK: c_int = 0x8;
++pub const IFF_POINTOPOINT: c_int = 0x10;
++pub const IFF_NOTRAILERS: c_int = 0x20;
++pub const IFF_RUNNING: c_int = 0x40;
++pub const IFF_NOARP: c_int = 0x80;
++pub const IFF_PROMISC: c_int = 0x100;
++pub const IFF_ALLMULTI: c_int = 0x200;
++pub const IFF_MULTICAST: c_int = 0x1000;
 +
 +f! {
 +    pub const unsafe fn CMSG_ALIGN(len: crate::size_t) -> crate::size_t {
@@ -1634,13 +1840,26 @@ index 0000000..14bd32e
 +        sigmask: *const crate::sigset_t,
 +    ) -> c_int;
 +    pub fn gethostname(name: *mut c_char, len: size_t) -> c_int;
++    pub fn getnameinfo(
++        sa: *const sockaddr,
++        salen: socklen_t,
++        host: *mut c_char,
++        hostlen: socklen_t,
++        serv: *mut c_char,
++        servlen: socklen_t,
++        flags: c_int,
++    ) -> c_int;
++    pub fn getifaddrs(ifap: *mut *mut ifaddrs) -> c_int;
++    pub fn freeifaddrs(ifa: *mut ifaddrs);
++    // Only waffle-sockets.o defines this one. libc.a has no fallback.
++    pub fn res_init() -> c_int;
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..500860c
+index 0000000..eebd87b
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,306 @@
 +use crate::prelude::*;
 +use crate::{pid_t, timespec, uid_t};
 +
@@ -1649,8 +1868,10 @@ index 0000000..500860c
 +pub type idtype_t = c_uint;
 +
 +s! {
++    // libc writes only the bits of its 64 signals. The rest can stay uninitialized.
 +    pub struct sigset_t {
-+        __bits: [c_ulong; 128 / size_of::<c_ulong>()],
++        __bits: [c_ulong; 2],
++        __unused: Padding<[c_ulong; 30]>,
 +    }
 +
 +    // A union of an int and a pointer, both 32 bits here.
@@ -1676,6 +1897,29 @@ index 0000000..500860c
 +        pub sa_mask: sigset_t,
 +        pub sa_flags: c_int,
 +        pub sa_restorer: Option<unsafe extern "C" fn()>,
++    }
++}
++
++// Neither the kernel nor libc uses sa_restorer, and callers such as nix leave it unwritten.
++// Comparing it would read those bytes.
++#[cfg(feature = "extra_traits")]
++impl PartialEq for sigaction {
++    fn eq(&self, other: &Self) -> bool {
++        self.sa_sigaction == other.sa_sigaction
++            && self.sa_mask == other.sa_mask
++            && self.sa_flags == other.sa_flags
++    }
++}
++
++#[cfg(feature = "extra_traits")]
++impl Eq for sigaction {}
++
++#[cfg(feature = "extra_traits")]
++impl hash::Hash for sigaction {
++    fn hash<H: hash::Hasher>(&self, state: &mut H) {
++        self.sa_sigaction.hash(state);
++        self.sa_mask.hash(state);
++        self.sa_flags.hash(state);
 +    }
 +}
 +
@@ -1886,6 +2130,7 @@ index 0000000..500860c
 +    pub fn waitid(idtype: idtype_t, id: id_t, infop: *mut siginfo_t, options: c_int) -> c_int;
 +    pub fn signal(sig: c_int, handler: sighandler_t) -> sighandler_t;
 +    pub fn raise(sig: c_int) -> c_int;
++    pub fn strsignal(sig: c_int) -> *mut c_char;
 +    // C passes `union sigval` by reference on wasm32. Rust would pass this one-field struct as a
 +    // scalar.
 +    #[link_name = "sigqueue"]
@@ -1921,14 +2166,35 @@ index 0000000..500860c
 +    pub fn sem_post(sem: *mut sem_t) -> c_int;
 +    pub fn sem_getvalue(sem: *mut sem_t, value: *mut c_int) -> c_int;
 +}
+diff --git a/src/new/waffle/pthread.rs b/src/new/waffle/pthread.rs
+new file mode 100644
+index 0000000..94b9f1a
+--- /dev/null
++++ b/src/new/waffle/pthread.rs
+@@ -0,0 +1,15 @@
++pub use crate::new::common::wasi_pthread::*;
++use crate::prelude::*;
++#[cfg(target_feature = "atomics")]
++use crate::pthread_t;
++
++extern "C" {
++    pub fn pthread_atfork(
++        prepare: Option<unsafe extern "C" fn()>,
++        parent: Option<unsafe extern "C" fn()>,
++        child: Option<unsafe extern "C" fn()>,
++    ) -> c_int;
++    // The single-threaded C library has no pthread_kill.
++    #[cfg(target_feature = "atomics")]
++    pub fn pthread_kill(thread: pthread_t, sig: c_int) -> c_int;
++}
 diff --git a/src/new/waffle/resource.rs b/src/new/waffle/resource.rs
 new file mode 100644
-index 0000000..02bf1aa
+index 0000000..fb2db2b
 --- /dev/null
 +++ b/src/new/waffle/resource.rs
-@@ -0,0 +1,44 @@
-+use crate::pid_t;
+@@ -0,0 +1,51 @@
 +use crate::prelude::*;
++use crate::{id_t, pid_t};
 +
 +pub type rlim_t = c_ulonglong;
 +
@@ -1960,6 +2226,11 @@ index 0000000..02bf1aa
 +pub const RLIMIT_RTTIME: c_int = 15;
 +pub const RLIMIT_NLIMITS: c_int = 16;
 +pub const RLIM_NLIMITS: c_int = RLIMIT_NLIMITS;
++pub const PRIO_MIN: c_int = -20;
++pub const PRIO_MAX: c_int = 20;
++pub const PRIO_PROCESS: c_int = 0;
++pub const PRIO_PGRP: c_int = 1;
++pub const PRIO_USER: c_int = 2;
 +
 +extern "C" {
 +    pub fn getrlimit(resource: c_int, rlim: *mut rlimit) -> c_int;
@@ -1970,6 +2241,8 @@ index 0000000..02bf1aa
 +        new_limit: *const rlimit,
 +        old_limit: *mut rlimit,
 +    ) -> c_int;
++    pub fn getpriority(which: c_int, who: id_t) -> c_int;
++    pub fn setpriority(which: c_int, who: id_t, prio: c_int) -> c_int;
 +}
 diff --git a/src/new/waffle/sched.rs b/src/new/waffle/sched.rs
 new file mode 100644
@@ -2379,17 +2652,100 @@ index 0000000..06acd88
 +    pub fn ptsname(fd: c_int) -> *mut c_char;
 +    pub fn ptsname_r(fd: c_int, buf: *mut c_char, len: size_t) -> c_int;
 +}
+diff --git a/src/new/waffle/time.rs b/src/new/waffle/time.rs
+new file mode 100644
+index 0000000..a7b555e
+--- /dev/null
++++ b/src/new/waffle/time.rs
+@@ -0,0 +1,76 @@
++use crate::prelude::*;
++use crate::timeval;
++
++s_no_extra_traits! {
++    pub struct tm {
++        pub tm_sec: c_int,
++        pub tm_min: c_int,
++        pub tm_hour: c_int,
++        pub tm_mday: c_int,
++        pub tm_mon: c_int,
++        pub tm_year: c_int,
++        pub tm_wday: c_int,
++        pub tm_yday: c_int,
++        pub tm_isdst: c_int,
++        // C names these two __tm_gmtoff and __tm_zone without _GNU_SOURCE or _BSD_SOURCE.
++        pub tm_gmtoff: c_int,
++        pub tm_zone: *const c_char,
++        pub __tm_nsec: c_int,
++    }
++}
++
++s! {
++    pub struct itimerval {
++        pub it_interval: timeval,
++        pub it_value: timeval,
++    }
++}
++
++// No C function gives __tm_nsec a value: timegm and mktime leave stack bytes in it, and the others
++// skip it.
++#[cfg(feature = "extra_traits")]
++impl PartialEq for tm {
++    fn eq(&self, other: &Self) -> bool {
++        self.tm_sec == other.tm_sec
++            && self.tm_min == other.tm_min
++            && self.tm_hour == other.tm_hour
++            && self.tm_mday == other.tm_mday
++            && self.tm_mon == other.tm_mon
++            && self.tm_year == other.tm_year
++            && self.tm_wday == other.tm_wday
++            && self.tm_yday == other.tm_yday
++            && self.tm_isdst == other.tm_isdst
++            && self.tm_gmtoff == other.tm_gmtoff
++            && self.tm_zone == other.tm_zone
++    }
++}
++
++#[cfg(feature = "extra_traits")]
++impl Eq for tm {}
++
++#[cfg(feature = "extra_traits")]
++impl hash::Hash for tm {
++    fn hash<H: hash::Hasher>(&self, state: &mut H) {
++        self.tm_sec.hash(state);
++        self.tm_min.hash(state);
++        self.tm_hour.hash(state);
++        self.tm_mday.hash(state);
++        self.tm_mon.hash(state);
++        self.tm_year.hash(state);
++        self.tm_wday.hash(state);
++        self.tm_yday.hash(state);
++        self.tm_isdst.hash(state);
++        self.tm_gmtoff.hash(state);
++        self.tm_zone.hash(state);
++    }
++}
++
++pub const ITIMER_REAL: c_int = 0;
++pub const ITIMER_VIRTUAL: c_int = 1;
++pub const ITIMER_PROF: c_int = 2;
++
++extern "C" {
++    pub fn tzset();
++    pub fn getitimer(which: c_int, value: *mut itimerval) -> c_int;
++    pub fn setitimer(which: c_int, value: *const itimerval, old: *mut itimerval) -> c_int;
++}
 diff --git a/src/wasi/mod.rs b/src/wasi/mod.rs
-index 32878dc..4406aba 100644
+index 32878dc..11136e3 100644
 --- a/src/wasi/mod.rs
 +++ b/src/wasi/mod.rs
-@@ -3,32 +3,11 @@
+@@ -3,32 +3,12 @@
  //! `wasi-libc` project provides multiple libraries including emulated features, but we list only
  //! basic features with `libc.a` here.
  
 -use core::iter::Iterator;
 -
 +pub use crate::new::common::wasi_libc::*;
++pub use crate::new::common::wasi_pthread::*;
  use crate::prelude::*;
  
 -pub type intmax_t = i64;
@@ -2417,7 +2773,7 @@ index 32878dc..4406aba 100644
  pub type wchar_t = i32;
  pub type nl_item = c_int;
  #[cfg_attr(
-@@ -37,9 +16,7 @@ pub type nl_item = c_int;
+@@ -37,9 +17,7 @@ pub type nl_item = c_int;
  )]
  pub type __wasi_rights_t = u64;
  pub type locale_t = *mut __locale_struct;
@@ -2427,7 +2783,7 @@ index 32878dc..4406aba 100644
  pub type pthread_spinlock_t = c_int;
  
  s_no_extra_traits! {
-@@ -51,7 +28,6 @@ s_no_extra_traits! {
+@@ -51,7 +29,6 @@ s_no_extra_traits! {
  
  extern_ty! {
      pub type FILE;
@@ -2435,7 +2791,7 @@ index 32878dc..4406aba 100644
      pub type __locale_struct;
  }
  
-@@ -59,17 +35,6 @@ extern_ty! {
+@@ -59,17 +36,6 @@ extern_ty! {
  unsafe impl Send for DIR {}
  unsafe impl Sync for DIR {}
  
@@ -2453,7 +2809,7 @@ index 32878dc..4406aba 100644
  s! {
      #[repr(align(8))]
      pub struct fpos_t {
-@@ -91,18 +56,6 @@ s! {
+@@ -91,18 +57,6 @@ s! {
          pub __tm_nsec: c_int,
      }
  
@@ -2472,7 +2828,7 @@ index 32878dc..4406aba 100644
      pub struct tms {
          pub tms_utime: clock_t,
          pub tms_stime: clock_t,
-@@ -115,11 +68,6 @@ s! {
+@@ -115,11 +69,6 @@ s! {
          pub it_value: timespec,
      }
  
@@ -2484,7 +2840,7 @@ index 32878dc..4406aba 100644
      pub struct lconv {
          pub decimal_point: *mut c_char,
          pub thousands_sep: *mut c_char,
-@@ -147,44 +95,11 @@ s! {
+@@ -147,12 +96,6 @@ s! {
          pub int_n_sign_posn: c_char,
      }
  
@@ -2497,26 +2853,10 @@ index 32878dc..4406aba 100644
      pub struct rusage {
          pub ru_utime: timeval,
          pub ru_stime: timeval,
+@@ -176,23 +119,6 @@ s! {
+         __reserved: Padding<[c_longlong; 3]>,
      }
  
--    pub struct stat {
--        pub st_dev: dev_t,
--        pub st_ino: ino_t,
--        pub st_nlink: nlink_t,
--        pub st_mode: mode_t,
--        pub st_uid: uid_t,
--        pub st_gid: gid_t,
--        __pad0: Padding<c_uint>,
--        pub st_rdev: dev_t,
--        pub st_size: off_t,
--        pub st_blksize: blksize_t,
--        pub st_blocks: blkcnt_t,
--        pub st_atim: timespec,
--        pub st_mtim: timespec,
--        pub st_ctim: timespec,
--        __reserved: Padding<[c_longlong; 3]>,
--    }
--
 -    pub struct fd_set {
 -        __nfds: usize,
 -        __fds: [c_int; FD_SETSIZE as usize],
@@ -2526,10 +2866,33 @@ index 32878dc..4406aba 100644
 -        size: [c_long; 9],
 -    }
 -
-     pub struct pthread_mutexattr_t {
+-    pub struct pthread_mutexattr_t {
+-        __attr: c_uint,
+-    }
+-
+-    pub struct pthread_condattr_t {
+-        __attr: c_uint,
+-    }
+-
+     pub struct pthread_barrierattr_t {
          __attr: c_uint,
      }
-@@ -218,343 +133,17 @@ s! {
+@@ -201,14 +127,6 @@ s! {
+         __attr: [c_uint; 2],
+     }
+ 
+-    pub struct pthread_cond_t {
+-        size: [*mut c_void; 12],
+-    }
+-
+-    pub struct pthread_mutex_t {
+-        size: [*mut c_void; 6],
+-    }
+-
+     pub struct pthread_rwlock_t {
+         size: [*mut c_void; 8],
+     }
+@@ -218,343 +136,17 @@ s! {
      }
  }
  
@@ -2873,16 +3236,40 @@ index 32878dc..4406aba 100644
  pub const LC_CTYPE: c_int = 0;
  pub const LC_NUMERIC: c_int = 1;
  pub const LC_TIME: c_int = 2;
-@@ -628,8 +217,6 @@ pub const NOEXPR: crate::nl_item = 0x50001;
+@@ -628,32 +220,13 @@ pub const NOEXPR: crate::nl_item = 0x50001;
  pub const YESSTR: crate::nl_item = 0x50002;
  pub const NOSTR: crate::nl_item = 0x50003;
  
 -pub const PTHREAD_CREATE_JOINABLE: c_int = 0;
 -pub const PTHREAD_CREATE_DETACHED: c_int = 1;
- pub const PTHREAD_MUTEX_NORMAL: c_int = 0;
- pub const PTHREAD_MUTEX_DEFAULT: c_int = 0;
- pub const PTHREAD_MUTEX_RECURSIVE: c_int = 1;
-@@ -662,44 +249,6 @@ pub const PTHREAD_CANCEL_DEFERRED: c_int = 0;
+-pub const PTHREAD_MUTEX_NORMAL: c_int = 0;
+-pub const PTHREAD_MUTEX_DEFAULT: c_int = 0;
+-pub const PTHREAD_MUTEX_RECURSIVE: c_int = 1;
+-pub const PTHREAD_MUTEX_ERRORCHECK: c_int = 2;
+-pub const PTHREAD_MUTEX_STALLED: c_int = 0;
+-pub const PTHREAD_MUTEX_ROBUST: c_int = 1;
+-pub const PTHREAD_PRIO_NONE: c_int = 0;
+-pub const PTHREAD_PRIO_INHERIT: c_int = 1;
+-pub const PTHREAD_PRIO_PROTECT: c_int = 2;
+ pub const PTHREAD_INHERIT_SCHED: c_int = 0;
+ pub const PTHREAD_EXPLICIT_SCHED: c_int = 1;
+ pub const PTHREAD_SCOPE_SYSTEM: c_int = 0;
+ pub const PTHREAD_SCOPE_PROCESS: c_int = 1;
+-pub const PTHREAD_PROCESS_PRIVATE: c_int = 0;
+-pub const PTHREAD_PROCESS_SHARED: c_int = 1;
+-pub const PTHREAD_MUTEX_INITIALIZER: pthread_mutex_t = pthread_mutex_t {
+-    size: [ptr::null_mut(); 6],
+-};
+ pub const PTHREAD_RWLOCK_INITIALIZER: pthread_rwlock_t = pthread_rwlock_t {
+     size: [ptr::null_mut(); 8],
+ };
+-pub const PTHREAD_COND_INITIALIZER: pthread_cond_t = pthread_cond_t {
+-    size: [ptr::null_mut(); 12],
+-};
+ pub const PTHREAD_ONCE_INIT: pthread_once_t = 0;
+ pub const PTHREAD_CANCEL_ENABLE: c_int = 0;
+ pub const PTHREAD_CANCEL_DISABLE: c_int = 1;
+@@ -662,44 +235,6 @@ pub const PTHREAD_CANCEL_DEFERRED: c_int = 0;
  pub const PTHREAD_CANCEL_ASYNCHRONOUS: c_int = 1;
  pub const PTHREAD_CANCELED: *mut c_void = usize::MAX as *mut c_void;
  pub const PTHREAD_BARRIER_SERIAL_THREAD: c_int = -1;
@@ -2927,7 +3314,7 @@ index 32878dc..4406aba 100644
  #[cfg_attr(
      feature = "rustc-dep-of-std",
      link(
-@@ -714,30 +263,13 @@ f! {
+@@ -714,30 +249,13 @@ f! {
      link(name = "c", cfg(not(target_feature = "crt-static")))
  )]
  extern "C" {
@@ -2958,7 +3345,7 @@ index 32878dc..4406aba 100644
      pub fn feof(f: *mut FILE) -> c_int;
      pub fn ferror(f: *mut FILE) -> c_int;
      pub fn fflush(f: *mut FILE) -> c_int;
-@@ -763,7 +295,6 @@ extern "C" {
+@@ -763,30 +281,18 @@ extern "C" {
      pub fn atexit(a: extern "C" fn()) -> c_int;
      pub fn at_quick_exit(a: extern "C" fn()) -> c_int;
      pub fn quick_exit(a: c_int) -> !;
@@ -2966,7 +3353,16 @@ index 32878dc..4406aba 100644
      pub fn rand_r(a: *mut c_uint) -> c_int;
      pub fn random() -> c_long;
      pub fn srandom(a: c_uint);
-@@ -780,13 +311,6 @@ extern "C" {
+-    pub fn putenv(a: *mut c_char) -> c_int;
+     pub fn clock() -> clock_t;
+     pub fn time(a: *mut time_t) -> time_t;
+     pub fn difftime(a: time_t, b: time_t) -> c_double;
+-    pub fn mktime(a: *mut tm) -> time_t;
+     pub fn strftime(a: *mut c_char, b: size_t, c: *const c_char, d: *const tm) -> size_t;
+     pub fn gmtime(a: *const time_t) -> *mut tm;
+-    pub fn gmtime_r(a: *const time_t, b: *mut tm) -> *mut tm;
+     pub fn localtime(a: *const time_t) -> *mut tm;
+-    pub fn localtime_r(a: *const time_t, b: *mut tm) -> *mut tm;
      pub fn asctime_r(a: *const tm, b: *mut c_char) -> *mut c_char;
      pub fn ctime_r(a: *const time_t, b: *mut c_char) -> *mut c_char;
  
@@ -2980,7 +3376,7 @@ index 32878dc..4406aba 100644
      pub fn isalnum(c: c_int) -> c_int;
      pub fn isalpha(c: c_int) -> c_int;
      pub fn iscntrl(c: c_int) -> c_int;
-@@ -832,18 +356,9 @@ extern "C" {
+@@ -832,18 +338,9 @@ extern "C" {
      pub fn strstr(cs: *const c_char, ct: *const c_char) -> *mut c_char;
      pub fn strcasecmp(s1: *const c_char, s2: *const c_char) -> c_int;
      pub fn strncasecmp(s1: *const c_char, s2: *const c_char, n: size_t) -> c_int;
@@ -2999,7 +3395,7 @@ index 32878dc..4406aba 100644
      pub fn fprintf(stream: *mut crate::FILE, format: *const c_char, ...) -> c_int;
      pub fn printf(format: *const c_char, ...) -> c_int;
      pub fn snprintf(s: *mut c_char, n: size_t, format: *const c_char, ...) -> c_int;
-@@ -854,126 +369,31 @@ extern "C" {
+@@ -854,126 +351,29 @@ extern "C" {
      pub fn getchar_unlocked() -> c_int;
      pub fn putchar_unlocked(c: c_int) -> c_int;
  
@@ -3086,8 +3482,8 @@ index 32878dc..4406aba 100644
  
 -    pub fn readlink(path: *const c_char, buf: *mut c_char, bufsz: size_t) -> ssize_t;
 -
-     pub fn timegm(tm: *mut crate::tm) -> time_t;
- 
+-    pub fn timegm(tm: *mut crate::tm) -> time_t;
+-
 -    pub fn sysconf(name: c_int) -> c_long;
 -
 -    pub fn ioctl(fd: c_int, request: c_int, ...) -> c_int;
@@ -3126,7 +3522,7 @@ index 32878dc..4406aba 100644
  
      pub fn nl_langinfo(item: crate::nl_item) -> *mut c_char;
      pub fn nl_langinfo_l(item: crate::nl_item, loc: crate::locale_t) -> *mut c_char;
-@@ -1081,48 +501,11 @@ extern "C" {
+@@ -1081,91 +481,11 @@ extern "C" {
      pub fn arc4random_buf(a: *mut c_void, b: size_t);
      pub fn arc4random_uniform(a: u32) -> u32;
  
@@ -3172,9 +3568,52 @@ index 32878dc..4406aba 100644
 -    pub fn pthread_key_delete(key: pthread_key_t) -> c_int;
 -    pub fn pthread_getspecific(key: pthread_key_t) -> *mut c_void;
 -    pub fn pthread_setspecific(key: pthread_key_t, value: *const c_void) -> c_int;
-     pub fn pthread_mutex_init(
-         lock: *mut pthread_mutex_t,
-         attr: *const pthread_mutexattr_t,
+-    pub fn pthread_mutex_init(
+-        lock: *mut pthread_mutex_t,
+-        attr: *const pthread_mutexattr_t,
+-    ) -> c_int;
+-    pub fn pthread_mutex_destroy(lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_mutex_lock(lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_mutex_trylock(lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_mutex_unlock(lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_mutex_timedlock(lock: *mut pthread_mutex_t, ts: *const timespec) -> c_int;
+-    pub fn pthread_mutex_consistent(lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_mutex_getprioceiling(lock: *mut pthread_mutex_t, b: *mut c_int) -> c_int;
+-
+-    pub fn pthread_mutexattr_init(attr: *mut pthread_mutexattr_t) -> c_int;
+-    pub fn pthread_mutexattr_destroy(attr: *mut pthread_mutexattr_t) -> c_int;
+-    pub fn pthread_mutexattr_settype(attr: *mut pthread_mutexattr_t, _type: c_int) -> c_int;
+-    pub fn pthread_mutexattr_getprotocol(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
+-    pub fn pthread_mutexattr_getpshared(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
+-    pub fn pthread_mutexattr_getrobust(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
+-    pub fn pthread_mutexattr_gettype(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
+-    pub fn pthread_mutexattr_setprotocol(attr: *const pthread_mutexattr_t, b: c_int) -> c_int;
+-    pub fn pthread_mutexattr_setpshared(attr: *const pthread_mutexattr_t, b: c_int) -> c_int;
+-    pub fn pthread_mutexattr_setrobust(attr: *const pthread_mutexattr_t, b: c_int) -> c_int;
+-
+-    pub fn pthread_cond_init(cond: *mut pthread_cond_t, attr: *const pthread_condattr_t) -> c_int;
+-    pub fn pthread_cond_wait(cond: *mut pthread_cond_t, lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_cond_timedwait(
+-        cond: *mut pthread_cond_t,
+-        lock: *mut pthread_mutex_t,
+-        abstime: *const timespec,
+-    ) -> c_int;
+-    pub fn pthread_cond_signal(cond: *mut pthread_cond_t) -> c_int;
+-    pub fn pthread_cond_broadcast(cond: *mut pthread_cond_t) -> c_int;
+-    pub fn pthread_cond_destroy(cond: *mut pthread_cond_t) -> c_int;
+-    pub fn pthread_condattr_init(attr: *mut pthread_condattr_t) -> c_int;
+-    pub fn pthread_condattr_destroy(attr: *mut pthread_condattr_t) -> c_int;
+-    pub fn pthread_condattr_setclock(attr: *mut pthread_condattr_t, clock_id: clockid_t) -> c_int;
+-    pub fn pthread_condattr_getclock(
+-        attr: *const pthread_condattr_t,
+-        clock_id: *mut clockid_t,
+-    ) -> c_int;
+-    pub fn pthread_condattr_setpshared(attr: *mut pthread_condattr_t, b: c_int) -> c_int;
+-    pub fn pthread_condattr_getpshared(attr: *const pthread_condattr_t, b: *mut c_int) -> c_int;
+-
+     pub fn pthread_rwlock_init(
+         lock: *mut pthread_rwlock_t,
+         attr: *const pthread_rwlockattr_t,
 diff --git a/src/wasi/p2.rs b/src/wasi/p2.rs
 index 2a724ac..a430cd9 100644
 --- a/src/wasi/p2.rs
