@@ -3,7 +3,7 @@
 use crate::calls::begin;
 use crate::commands::Name;
 use crate::ends::{dismiss, drop_from, end_process, finish_closing, put_descriptor};
-use crate::jobs::{Request, place_there, set_job};
+use crate::jobs::{Request, free_job_blocks, place_there, set_job};
 use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
 use crate::proc;
@@ -71,7 +71,8 @@ pub extern "C" fn close_program(caller: u32) -> Answer {
 
 /// The process goes on with another program as soon as all of its threads have left this one, in the Worker `only`, or in any that can
 /// start it: with -1, and when that one is gone by then. For `/proc` its path and its arguments are on the stage, see `name_program`.
-/// Answers false, with nothing changed, when it ends or when another thread was first.
+/// Answers false when it ends or when another thread was first. Then only the blocks of the request are free again: the thread leaves
+/// for a program that doesn't need them, and those of the first thread would stay with the process.
 #[unsafe(no_mangle)]
 pub extern "C" fn replace(
     caller: u32,
@@ -92,6 +93,7 @@ pub extern "C" fn replace(
         let (own, process) = (me.thread, me.process);
         let request = request?;
         if !own.kill().is(None) {
+            free_job_blocks(locked, request.block, request.bytes);
             return Ok(false);
         }
         let home = own.home().get();
