@@ -1,7 +1,7 @@
 /** What a simulated page and its disk Worker have in common, and what they tell the suite. */
 import type { WorkspacePresence } from "../../../kernel/page/types/tabs.ts"
 import { MEMORY_MAP_BASE } from "../../../kernel/tables/regions.ts"
-import { Head, InodeField } from "../../../kernel/tables/store.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 
 export const WORKSPACE = "shared"
