@@ -30,6 +30,17 @@ function leaveProcess(run: TestRun): void {
   const command = ["setsid", "timeout", "300", "tail", "-f", file]
   Bun.spawn(command, { stdio: ["ignore", "ignore", "ignore"] }).unref()
 }
+const untilStopped = (): Promise<void> =>
+  new Promise((resolve) => void process.once("SIGTERM", () => resolve()))
+/** Whether no other part of the run has asked this before. */
+function isFirst(run: TestRun): boolean {
+  try {
+    writeFileSync(join(run.plan.folder, "first"), "", { flag: "wx" })
+    return true
+  } catch {
+    return false
+  }
+}
 /** What the page says last hides what it said first. */
 function sayMisuse(run: TestRun): void {
   run.log(MISUSE)
@@ -65,9 +76,20 @@ async function runnerCheck(run: TestRun): Promise<void> {
     "fails when it is stopped": {
       async work() {
         run.log(LAST_WORD)
-        await new Promise((_, reject) =>
-          process.once("SIGTERM", () => reject(new Error("the browser was closed"))),
-        )
+        await untilStopped()
+        return "the browser was closed"
+      },
+    },
+    "fails in one part and hangs in another": {
+      async work() {
+        if (isFirst(run)) return "expected 5, got 6"
+        await new Promise(() => {})
+      },
+    },
+    "fails, and its part closes only once it is stopped": {
+      async work() {
+        run.closers.push(untilStopped)
+        return "expected 7, got 8"
       },
     },
     "two faults": {

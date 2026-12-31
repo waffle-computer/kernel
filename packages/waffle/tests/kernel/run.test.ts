@@ -157,13 +157,14 @@ const STOPS = [
 ] as const
 for (const { by, args, signal } of STOPS)
   test(
-    `a run that is stopped by ${by} shows every misuse of the lock until then`,
+    `a run that is stopped by ${by} shows every failure and every misuse of the lock until then`,
     async () => {
-      const cases = ["goes on", "two faults", "begins after a misuse", "hangs after a misuse"]
+      const cases = ["wrong", "two faults", "begins after a misuse", "hangs after a misuse"]
       const child = await hangingIn(cases, ...args)
       if (signal) child.kill(signal)
       const text = await new Response(child.stdout).text()
       expect(await child.exited).toBe(1)
+      expect(text).toContain("expected 1, got 2")
       expect(text).toContain("expected 3, got 4")
       expect(text).toContain(`after "two faults": page error: ${MISUSE}`)
       expect(text).toContain(`in "hangs after a misuse": page error: ${MISUSE}`)
@@ -187,43 +188,88 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     HANG_MS,
   )
 
+/** Runs these cases until the time is over. Only logs stay then, all of them are named, and the next run removes them. */
+async function untilTimeIsOver(...args: readonly string[]) {
+  const json = join(root, "out.json")
+  const child = start(...args, "--minutes", "0.1", "--json", json)
+  const text = await new Response(child.stdout).text()
+  expect(await child.exited).toBe(1)
+  expect(text).toContain("Stopping: the time is over")
+  const results = (await Bun.file(json).json()) as JobResult[]
+  await rm(json)
+  expect(await sleepers()).toEqual([])
+  const [left = "nothing", ...others] = await readdir(root)
+  expect(others).toEqual([])
+  const files = await readdir(join(root, left))
+  const logs = files.filter((file) => file.startsWith("part-"))
+  expect(files).toHaveLength(logs.length + 1)
+  for (const file of logs) expect(text).toContain(join(root, left, file))
+  expect(await start("right").exited).toBe(0)
+  await expectClean()
+  return { text, results, logs: logs.filter((file) => file.endsWith(".jsonl")).toSorted() }
+}
+const BOTH = ["--times", "2", "--side-by-side", "2"]
+const IN_BUN = "runner-check in bun, new kernel"
 test.each(["never ends", "fails when it is stopped"])(
-  "when the time is over, a case under way that %s is named as interrupted, and only its logs stay until the next run",
+  "when the time is over, a case under way that %s is named as interrupted, and what was right before counts",
   async (name) => {
-    const json = join(root, "out.json")
-    const both = ["--times", "2", "--side-by-side", "2"]
-    const child = start("goes on", name, ...both, "--minutes", "0.1", "--json", json)
-    const text = await new Response(child.stdout).text()
-    expect(await child.exited).toBe(1)
-    const results = (await Bun.file(json).json()) as JobResult[]
-    await rm(json)
+    const { text, results, logs } = await untilTimeIsOver("goes on", name, ...BOTH)
     expect(results.map((one) => [one.name, one.isInterrupted])).toEqual([
+      ["goes on after that", undefined],
+      ["goes on after that", undefined],
       [name, true],
       [name, true],
     ])
-    for (const { ms, problem } of results) {
+    for (const { problem } of results.slice(2)) {
       expect(problem).toStartWith("the time is over")
       expect(problem).toEndWith(LAST_WORD)
-      expect(ms).toBeGreaterThan(0)
     }
-    expect(text.split(`INTERRUPTED  ${name} — `)).toHaveLength(results.length + 1)
-    expect(text).toContain("0 of 0 right, 2 interrupted")
+    expect(text.split(`INTERRUPTED  ${name} — ${IN_BUN}`)).toHaveLength(3)
+    expect(text).toContain(`INTERRUPTED  ${IN_BUN}: 2 of 2 right, 2 interrupted`)
     expect(text).not.toContain("WRONG")
-    expect(await sleepers()).toEqual([])
-    const [left, ...others] = await readdir(root)
-    expect(others).toEqual([])
-    const files = await readdir(join(root, left!))
-    const logs = files.filter((file) => file.startsWith("part-"))
-    expect(files).toHaveLength(logs.length + 1)
-    expect(logs).toEqual(
-      expect.arrayContaining(["part-0.jsonl", "part-0.log", "part-1.jsonl", "part-1.log"]),
-    )
-    for (const file of logs) expect(text).toContain(join(root, left!, file))
-    expect(await start("right").exited).toBe(0)
-    await expectClean()
+    expect(logs).toEqual(["part-0.jsonl", "part-1.jsonl"])
   },
   HANG_MS,
 )
+
+const FAILURES = [
+  {
+    what: "a failure before that in the same part",
+    args: ["wrong", "never ends"],
+    failed: ["wrong", "expected 1, got 2"],
+    interrupted: ["never ends"],
+    kept: ["part-0.jsonl"],
+  },
+  {
+    what: "a failure in a part that has ended",
+    args: ["fails in one part", ...BOTH],
+    failed: ["fails in one part and hangs in another", "expected 5, got 6"],
+    interrupted: ["fails in one part and hangs in another"],
+    kept: ["part-0.jsonl", "part-1.jsonl"],
+  },
+  {
+    what: "a failure in a part that ends just then",
+    args: ["closes only once"],
+    failed: ["fails, and its part closes only once it is stopped", "expected 7, got 8"],
+    interrupted: [],
+    kept: ["part-0.jsonl"],
+  },
+]
+for (const { what, args, failed, interrupted, kept } of FAILURES)
+  test(
+    `when the time is over, ${what} is still shown as one, and its logs stay`,
+    async () => {
+      const { text, results, logs } = await untilTimeIsOver(...args)
+      const done = results.filter(({ isInterrupted }) => !isInterrupted)
+      expect(done.map(({ name, problem }) => [name, problem])).toEqual([failed])
+      expect(results.slice(done.length).map(({ name }) => name)).toEqual(interrupted)
+      expect(text).toContain(`WRONG  ${failed.join(` — ${IN_BUN}\n  `)}\n`)
+      expect(text.split("INTERRUPTED  ")).toHaveLength(interrupted.length + 1)
+      expect(text).toContain(`WRONG  ${IN_BUN}: 0 of 1 right`)
+      expect(logs).toEqual(kept)
+    },
+    HANG_MS,
+  )
 
 test(
   "after kill -9 the next run removes the folder, and none that is in use or somebody else's",

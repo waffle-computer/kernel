@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs"
 import type { Job } from "./command.ts"
 import { Engine } from "./names.ts"
-import { type Result, type Row, RowKind } from "./plan.ts"
+import { type Plan, type Result, type Row, RowKind } from "./plan.ts"
 
 const LOG_LINES = 30
 export interface PartReport {
@@ -62,14 +62,14 @@ function add(report: PartReport, row: Row): void {
       report.version = row.version
   }
 }
-export const lastOf = (log: string): string =>
+const lastOf = (log: string): string =>
   existsSync(log)
     ? readFileSync(log, "utf8").trimEnd().split("\n").slice(-LOG_LINES).join("\n")
     : ""
 
-/** How long ago a part wrote its last row, in milliseconds: when the case that runs began, or said something since. */
-export const sinceLastRow = (rows: string): number =>
-  existsSync(rows) ? Math.max(0, Math.round(Date.now() - statSync(rows).mtimeMs)) : 0
+/** How long ago a part wrote its last row, in milliseconds. That is when its case began, or said something since. */
+const sinceLastRow = (rows: string): number =>
+  existsSync(rows) ? Math.max(0, Date.now() - statSync(rows).mtimeMs) : 0
 
 const placeOf = ({ engine, kernel }: Job): string =>
   engine === Engine.Linux ? engine : `${engine}, ${kernel} kernel`
@@ -88,6 +88,62 @@ function verdictOf(all: readonly Result[]): string {
 
 export interface JobResult extends Result {
   readonly job: Job
+}
+/** How a part ended: by itself, perhaps with a `problem`, or because the whole run was `stopped` for this reason. */
+export interface PartEnd {
+  readonly problem?: string | undefined
+  readonly stopped?: string
+}
+/** What came of a part. */
+export interface Outcome {
+  /** In the order in which it came. What was under way at the end is the last one. */
+  readonly results: readonly JobResult[]
+  readonly notes: readonly string[]
+  /** What somebody can look at later, if there is a reason to. */
+  readonly logs: readonly string[]
+  /** Nothing is left for another browser. */
+  readonly isThrough: boolean
+}
+/**
+ * The one place that decides what the rows of a part mean. For a part that is `stopped` it has to look before the part hears of it.
+ * One that closes its browser writes down what ran there as if it had failed by itself.
+ */
+export function outcomeOf(plan: Plan, end: PartEnd): Outcome {
+  const { suite, engine, kernel, part, rows, log, browserLog } = plan
+  const job = { suite, engine, kernel, part }
+  const { results, notes, misuses, left, running, isOver } = readRows(rows)
+  const unnamed = misuses.map((problem) => ({
+    name: `part ${part}, the kernel's lock`,
+    ms: 0,
+    problem,
+  }))
+  const isStopped = end.stopped !== undefined
+  const isDone = isOver && (isStopped || end.problem === undefined)
+  const all = results
+    .concat(unnamed, isDone ? [] : openOne(plan, running, end))
+    .map((result) => ({ ...result, job }))
+  const isStuck = results.length === 0 && running === undefined
+  // Somebody may wonder why the run went on until it was stopped.
+  const closing = isDone && isStopped ? [`part ${part} was through and only closing`] : []
+  return {
+    results: all,
+    notes: notes.concat(closing).map((note) => `${titleOf(job)}: ${note}`),
+    logs: all.some(isSurprise) ? [rows, log, browserLog] : [],
+    isThrough: isDone || left.length === 0 || isStuck,
+  }
+}
+/** What had begun and never came to its end. When the run was stopped it may be what hangs, or only one that had no time left. */
+function openOne(plan: Plan, running: string | undefined, { problem, stopped }: PartEnd): Result {
+  const one = { name: running ?? `part ${plan.part}`, ms: 0 }
+  const last = lastOf(plan.log)
+  if (stopped === undefined)
+    return { ...one, problem: `${problem ?? "It ended too early"}\n${last}` }
+  const silent = seconds(sinceLastRow(plan.rows))
+  return {
+    ...one,
+    isInterrupted: true,
+    problem: `${stopped}, and its part had written nothing for ${silent}\n${last}`,
+  }
 }
 export function printSurprise({ job, name, problem, known, isInterrupted }: JobResult): void {
   if (problem === undefined) {

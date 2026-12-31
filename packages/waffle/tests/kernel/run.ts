@@ -14,17 +14,16 @@ import {
 import { makeRunFolder } from "./runner/folder.ts"
 import { Engine } from "./runner/names.ts"
 import { endLeftSession } from "./runner/safari.ts"
-import { namesMisuse, type Plan } from "./runner/plan.ts"
+import type { Plan } from "./runner/plan.ts"
 import { type Comparisons, prepare } from "./runner/prepare.ts"
 import {
   isSurprise,
   type JobResult,
-  lastOf,
+  type Outcome,
+  outcomeOf,
   printSummary,
   printSurprise,
-  readRows,
   seconds,
-  sinceLastRow,
   titleOf,
 } from "./runner/report.ts"
 import { isLargePart, MANY_MEMORIES } from "./runner/suite.ts"
@@ -48,8 +47,8 @@ class Run {
   private reason = ""
   /** The parts whose browser is there now. */
   private readonly active = new Set<Plan>()
-  /** What each part had under way that wasn't through when the run was stopped. */
-  private readonly interrupted = new Map<Plan, Omit<JobResult, "job">>()
+  /** Of the parts in which something was wrong or interrupted. */
+  private readonly logs: string[] = []
   constructor(
     private readonly command: Command,
     private readonly folder: string,
@@ -59,28 +58,22 @@ class Run {
     if (this.stopped.signal.aborted) return
     this.reason = reason
     console.log(`Stopping: ${reason}`)
-    // Before the parts hear of it: one that closes its browser writes down what ran there as if it had failed by itself.
-    for (const plan of this.active) this.interrupt(plan)
+    this.record(Array.from(this.active, (plan) => outcomeOf(plan, { stopped: reason })))
     this.stopped.abort()
   }
-  /** It may be what hangs, or only one that others have kept from its end. */
-  private interrupt(plan: Plan): void {
-    const { running, isOver } = readRows(plan.rows)
-    if (isOver) return
-    const ms = sinceLastRow(plan.rows)
-    this.interrupted.set(plan, {
-      name: running ?? `part ${plan.part}`,
-      ms,
-      isInterrupted: true,
-      problem: `${this.reason}, and it was under way for ${seconds(ms)}\n${lastOf(plan.log)}`,
-    })
+  /** Counts and prints what came of some parts, first what they have done. */
+  private record(outcomes: readonly Outcome[]): void {
+    for (const note of outcomes.flatMap(({ notes }) => notes)) console.log(note)
+    const all = outcomes.flatMap(({ results }) => results)
+    const done = all.filter(({ isInterrupted }) => !isInterrupted)
+    const sorted = done.concat(all.filter(({ isInterrupted }) => isInterrupted))
+    for (const result of sorted.filter(isSurprise)) printSurprise(result)
+    this.results.push(...sorted)
+    this.logs.push(...outcomes.flatMap(({ logs }) => logs))
   }
-  /** Nobody could look again why something was still under way when the time was over. */
+  /** Without time for another look, somebody may need them. */
   get keptLogs(): readonly string[] {
-    if (this.reason !== TIME_IS_OVER) return []
-    return Array.from(this.interrupted.keys())
-      .flatMap(({ rows, log, browserLog }) => [rows, log, browserLog])
-      .filter((file) => existsSync(file))
+    return this.reason === TIME_IS_OVER ? this.logs.filter((file) => existsSync(file)) : []
   }
   async everything(): Promise<number> {
     const { jobs, limitMs, sideBySide, json } = this.command
@@ -115,7 +108,7 @@ class Run {
     console.log(`All of it took ${seconds(performance.now() - started)}.`)
     if (this.keptLogs.length > 0)
       console.log(
-        `The logs of what was interrupted stay until the next run:\n  ${this.keptLogs.join("\n  ")}`,
+        `The logs of parts with something wrong or interrupted stay until the next run:\n  ${this.keptLogs.join("\n  ")}`,
       )
     if (json) await Bun.write(json, `${JSON.stringify(this.results, null, 1)}\n`)
     if (this.reason) return EXIT.Wrong
@@ -150,7 +143,7 @@ class Run {
       browserLog: `${at}.browser.log`,
     }
     this.active.add(plan)
-    const ended = await runBrowserSuite(
+    const problem = await runBrowserSuite(
       [process.execPath, join(import.meta.dir, "runner/part.ts"), JSON.stringify(plan)],
       {
         cwd: process.cwd(),
@@ -170,35 +163,13 @@ class Run {
       () => undefined,
       (error: Error) => error.message.split(":")[0]!,
     )
+    // What it had done until then is counted already.
+    if (this.stopped.signal.aborted) return true
     this.active.delete(plan)
-    const { results, notes, misuses, left, running, isOver } = readRows(plan.rows)
-    const add = (result: Omit<JobResult, "job">): void => {
-      const whole = { ...result, job }
-      this.results.push(whole)
-      done.push(result.name)
-      if (isSurprise(whole)) printSurprise(whole)
-    }
-    const unnamed = misuses.map((problem) => ({
-      name: `part ${job.part}, the kernel's lock`,
-      ms: 0,
-      problem,
-    }))
-    if (this.stopped.signal.aborted) {
-      // It is not through, so its cases say nothing. But a misuse may be why it had to be stopped.
-      const interrupted = this.interrupted.get(plan) ?? []
-      results
-        .filter(({ problem }) => namesMisuse(problem))
-        .concat(unnamed, interrupted)
-        .forEach(add)
-      return true
-    }
-    for (const note of notes) console.log(`${titleOf(job)}: ${note}`)
-    results.concat(unnamed).forEach(add)
-    if (isOver && !ended) return true
-    const problem = `${ended ?? "It ended too early"}\n${lastOf(plan.log)}`
-    add({ name: running ?? `part ${job.part}`, ms: 0, problem })
-    const isStuck = results.length === 0 && running === undefined
-    return left.length === 0 || isStuck
+    const outcome = outcomeOf(plan, { problem })
+    this.record([outcome])
+    done.push(...outcome.results.map(({ name }) => name))
+    return outcome.isThrough
   }
 }
 
