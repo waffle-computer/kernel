@@ -19,8 +19,6 @@ import { type Ahead, firstLine } from "./first-line.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { timeline } from "./timeline.ts"
-import { auditNow } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
-import { auditFiles } from "../../packages/waffle/tests/kernel/audit/files.ts"
 import { comparisonFiles } from "../../packages/waffle/tests/kernel/in-typescript.ts"
 import { BLOCK } from "../../packages/waffle/kernel/abi/calls.ts"
 import type { RustCore } from "../../packages/waffle/kernel/core.ts"
@@ -129,10 +127,6 @@ Object.assign(ops, {
   put,
   counters: () => ({ ...running().host.counters }),
   counts: () => countsOf(running().kernel),
-  audit() {
-    const { kernel, files } = running()
-    return auditNow(kernel).concat(auditFiles(kernel, files))
-  },
   diagnostics,
   memories: () => running().host.slots.counts,
   /** Run scripts and compare what they print. Without any, the usual ones. */
