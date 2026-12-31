@@ -2,7 +2,7 @@
 //! list of its directory, in the order in which the names came. Whoever changes either has let the readers of names wait.
 use crate::inodes::{dirty, is_kept, lacks_room, no_room};
 use crate::leaf::child_of;
-use crate::path::{Name, Who};
+use crate::path::{LONGEST_NAME, Name, Who};
 use crate::shares::{count_rows, may_have};
 use abi::Refusal;
 use abi::layout::{Errno, FileType, dentry_flag, may, store};
@@ -48,6 +48,9 @@ fn has_zero(name: &Bytes) -> bool {
 /// Such a part of the rows stays free then for the names of a directory that is only on the disk. Without them, nothing in it can be
 /// deleted, and only that gives the disk room.
 const SPARED: u32 = 16;
+/// The rows of the longest name. A name that comes without another one leaving stays away from the last ones. A change can't take a row
+/// that it frees itself, so without these a file couldn't get another name while all are in use.
+const FOR_A_MOVE: u32 = 1 + LONGEST_NAME.div_ceil(NamePiece::BYTES);
 
 /// A name that a directory does not have yet, and the row for it.
 #[derive(Clone, Copy)]
@@ -79,6 +82,8 @@ impl NewEntry {
         // Only a move comes here while the disk takes nothing more. Its old name keeps a row until the disk has heard of it.
         let spared = if lacks_room(volume) {
             EntryId::count() / SPARED
+        } else if leaving == 0 {
+            FOR_A_MOVE
         } else {
             0
         };
