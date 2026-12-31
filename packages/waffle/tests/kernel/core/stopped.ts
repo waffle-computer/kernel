@@ -314,6 +314,8 @@ interface Halves {
   give_pages_back(caller: number): number
   take_to_fill(caller: number, ...filling: Filling): number
   fill(caller: number, ...filling: Filling): number
+  written(caller: number, fd: number, how: number): bigint
+  leave_written(caller: number, opened: bigint, whole: number, end: number): number
 }
 /** A row and the number of its file, a program counted from 1, and a page of it. */
 type Filling = readonly [row: number, file: number, program: number, first: number]
@@ -1463,6 +1465,19 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => fill(h, 0, LONG_WRITE),
     several: true,
+  },
+  // Its first step has moved the position over all of it. By the end something else is at the descriptor.
+  "give back the position of a write that has ended early": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      seek(h, 0, LONG_WRITE)
+    },
+    call: (h) =>
+      inRust(h, ({ written, leave_written }, caller) => {
+        const opened = written(caller, 0, 0)
+        if (typeof opened !== "bigint" || opened < 0n) throw new Error(`no open file: ${opened}`)
+        return leave_written(caller, opened, LONG_WRITE, 5000)
+      }),
   },
   // TypeScript takes no pages before it has the bytes.
   [INTERRUPTED_WRITE]: {
@@ -2652,6 +2667,7 @@ const ONLY_IN_RUST = new Set([
   "open a program of several steps to change it",
   "read a program where it is",
   "read a program that somebody has changed",
+  "give back the position of a write that has ended early",
 ])
 
 /** What the kernel does after a Worker that is lost, and has no name for outside of it. */

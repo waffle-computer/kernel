@@ -351,24 +351,24 @@ look for a line again while the program is stopped
 read a line where nobody types any more
   fd_read → 0, 5, "last\n"
   terminal 0: to read "last\n" → none, lines end at 5 → none
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read where nobody ever types
   fd_read → 0, 0, nothing
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read where nobody ever types, without waiting
   fd_read → 0, 0, nothing
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read in raw mode where nobody ever types
   fd_read → 0, 0, nothing
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read less than a program wants, and nobody types any more
   fd_read → 0, 2, "ab"
   terminal 0: to read "ab" → none
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read in the background where nobody ever types
   fd_read → waits
@@ -376,7 +376,7 @@ read in the background where nobody ever types
   root: last child none → 6 was stopped by TTIN
   child 1: stopped none → TTIN, news none → stopped, news signal none → TTIN, stops none → 1
   the system: stopped none → 1
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read no bytes
   fd_read → 0, 0, nothing

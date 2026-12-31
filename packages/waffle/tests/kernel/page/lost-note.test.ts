@@ -1,4 +1,4 @@
-/** The page types while somebody else has the lock, and the Worker that does the rest of it then ends in the middle. */
+/** The page types while a Worker has the lock. That one does the rest when it gives the lock back, and ends in the middle. */
 import { afterAll, expect, test } from "bun:test"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { formatFiles, Kernel, Terminals } from "../core.ts"
@@ -17,7 +17,7 @@ await chooseForFile(afterAll, Core.TYPESCRIPT)
 /** `worker/interrupted-terminal.test.ts` tries it in Rust. */
 const inTypeScript = test.skipIf(isInRust())
 
-const [LOST, OTHER] = [1, 2]
+const LOST = 1
 const [ROWS, COLUMNS] = [24, 80]
 const at = kernelLayout({ pages: 256, processes: 64 })
 
@@ -34,13 +34,12 @@ inTypeScript(
     const lost = new EndingKernel(memory, at, LOST)
     lost.begin()
     lost.createHost(LOST)
-    const theirs = new Terminals(lost)
+    new Terminals(lost)
 
-    const other = new Kernel(memory, at, OTHER)
-    other.lock()
+    // `core-install.ts` adds terminals to every kernel, so whoever gives the lock back does it. That has to be the one that ends.
+    lost.lock()
     expect(screen.type(terminal, new TextEncoder().encode("a"))).toBe(1)
-    other.commit()
-    lost.endIn(() => theirs.serveNotes())
+    lost.endIn(() => lost.commit())
     await page.recover(LOST)
     screen.serveNotes()
     expect(screen.look(terminal, new Uint8Array(COLUMNS))).toBe(1)
