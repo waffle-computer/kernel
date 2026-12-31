@@ -162,7 +162,7 @@ if (errors.some((error) => error?.code === "OWNER_LOST"))
 ```
 
 After a [broken kernel table](troubleshooting.md#broken-kernel-table) `dispose()` rejects with
-that error alone, and changes since the last completed save may be lost then too. It has no `code`:
+that error alone, and changes since the last completed save are lost then too. It has no `code`:
 only its message, which begins with `Broken kernel table`, tells it apart. So an error without
 `OWNER_LOST` does not prove that everything was saved.
 
