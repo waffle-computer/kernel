@@ -7,6 +7,8 @@ import { type KernelLayout, kernelLayout, type Sizes } from "../tables/memory.ts
 import type { PageBuffers } from "../shared-memory/delivery/page.ts"
 import { systemBuffers } from "../shared-memory/delivery/system.ts"
 import type { ToPage } from "../shared-memory/delivery/mail.ts"
+import { serveFiles } from "../shared-memory/files/page.ts"
+import { publishFor } from "../shared-memory/files/publish.ts"
 import { PageSweep } from "../shared-memory/sweep/page.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
@@ -450,6 +452,7 @@ export class System {
     const { lastCalls = new LastCalls(saveLimitMs, this.ended.signal) } = options
     kernel.broken.onFound = (error) => this.endBroken(error)
     this.files = pageFiles(memory, at, lastCalls, core?.files)
+    if (core && this.buffers) serveFiles(core, this.buffers, publishFor)
     this.watches = attachHandles(kernel, this.files)
     this.undertaker = new Undertaker(this.kernel)
     this.pending = new Pending(
