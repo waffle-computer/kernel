@@ -8,7 +8,7 @@ import { prepareSubject, runSeed } from "../run.ts"
 import { JobKind } from "../shard.ts"
 import { shrinkFailure } from "../shrink.ts"
 import type { Suite } from "../suite.ts"
-import { parseTrace } from "../trace.ts"
+import { differenceOf, parseTrace } from "../trace.ts"
 import { runInWorker } from "../worker-process.ts"
 import type { World } from "../world.ts"
 import { refusals } from "./suites/refusals.ts"
@@ -50,6 +50,36 @@ test("a seed's trace does not depend on the seeds before it", async () => {
     campaign({ seeds: [3n, 7n, 19n] }),
   ])
   expect(last.runs.at(-1)).toEqual(alone.runs[0]!)
+})
+
+test("a process sends the trace of a run that has another hash than expected, and of no other", async () => {
+  const subject = await prepareSubject(tally as Suite)
+  const [first, second] = [await runSeed(subject, 0n), await runSeed(subject, 1n)]
+  const { runs, problem } = await runInWorker(MAIN, {
+    kind: JobKind.SEEDS,
+    suite: tally.name,
+    mutant: undefined,
+    seeds: ["0", "1"],
+    out,
+    maxShrinkRuns: 0,
+    expected: [first.hash, first.hash],
+  })
+  expect(problem).toBeUndefined()
+  expect(runs.map(({ lines }) => lines)).toEqual([undefined, second.lines])
+})
+
+test("two traces part at the first line that is not the same", () => {
+  const here = ["a", "b", "c", "d", "e", "f", "g", "h"]
+  const led = { before: ["b", "c", "d", "e", "f"], here: "g" }
+  expect(differenceOf(here, here.with(6, "x"))).toEqual({ line: 7, ...led, elsewhere: "x" })
+  expect(differenceOf(here, here.slice(0, 6))).toEqual({ line: 7, ...led, elsewhere: undefined })
+  expect(differenceOf(here.slice(0, 1), here)).toEqual({
+    line: 2,
+    before: ["a"],
+    here: undefined,
+    elsewhere: "b",
+  })
+  expect(differenceOf(here, here).line).toBe(0)
 })
 
 test("a planted defect is found by name and shrunk to its smallest case", async () => {

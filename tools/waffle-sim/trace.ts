@@ -106,6 +106,32 @@ export class TraceWriter {
   }
 }
 
+/** So many lines before the first difference say what led to it. */
+const LINES_BEFORE = 5
+
+/** Where two traces of the same seed part, with what led to it. */
+export interface TraceDifference {
+  /** The first line that isn't the same, counted from 1, or 0 when all are. */
+  readonly line: number
+  readonly before: readonly string[]
+  readonly here: string | undefined
+  readonly elsewhere: string | undefined
+}
+
+export function differenceOf(
+  here: readonly string[],
+  elsewhere: readonly string[],
+): TraceDifference {
+  const longer = here.length > elsewhere.length ? here : elsewhere
+  const at = longer.findIndex((_, line) => here[line] !== elsewhere[line])
+  return {
+    line: at + 1,
+    before: here.slice(Math.max(0, at - LINES_BEFORE), Math.max(0, at)),
+    here: here[at],
+    elsewhere: elsewhere[at],
+  }
+}
+
 /** A trace read back from its file. */
 export interface RecordedTrace {
   readonly subject: TraceSubject

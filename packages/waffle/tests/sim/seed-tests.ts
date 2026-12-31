@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { isKnown } from "./known.ts"
 import {
   type AnySuite,
+  differenceOf,
   JobKind,
   openRunner,
   type RunReport,
@@ -35,8 +36,8 @@ async function withRunner(
   }
 }
 
-/** The hash of each run in another process, where a command has started them and not a test. */
-async function hashesElsewhere(suite: AnySuite, count: number): Promise<readonly string[]> {
+/** The first seeds have these hashes in another process too, where a command has started them and not a test. */
+async function expectSameElsewhere(suite: AnySuite, hashes: readonly string[]): Promise<void> {
   // A run that fails there, and did not here, leaves its trace.
   const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
   try {
@@ -44,15 +45,29 @@ async function hashesElsewhere(suite: AnySuite, count: number): Promise<readonly
       kind: JobKind.SEEDS,
       suite: suite.name,
       mutant: undefined,
-      seeds: Array.from({ length: count }, (_, seed) => String(seed)),
+      seeds: Array.from(hashes, (_, seed) => String(seed)),
       out,
       maxShrinkRuns: 0,
+      expected: hashes,
     })
     expect(problem).toBeUndefined()
-    return runs.map(({ hash }) => hash)
+    for (const { seed, lines } of runs) if (lines) await showDifference(suite, Number(seed), lines)
+    expect(runs.map(({ hash }) => hash)).toEqual(hashes)
   } finally {
     await rm(out, { recursive: true, force: true })
   }
+}
+/** Nobody may ever see that difference again, so it has to be in the log of the test that fails. */
+async function showDifference(
+  suite: AnySuite,
+  seed: number,
+  elsewhere: readonly string[],
+): Promise<void> {
+  await withRunner(suite, undefined, async (runSeed) => {
+    const { lines } = await runSeed(seed)
+    const difference = JSON.stringify(differenceOf(lines, elsewhere), null, 2)
+    console.log(`${suite.name}: seed ${seed} is another run in another process\n${difference}`)
+  })
 }
 
 /**
@@ -89,7 +104,7 @@ export function testSeeds(suite: AnySuite, count: number): void {
       expect(suite.always.filter((name) => !checked.has(name))).toEqual([])
       expect(suite.sometimes.filter((name) => !reached.has(name))).toEqual([])
       const again = hashes.slice(0, Math.min(Math.ceil(count / ONE_AGAIN_IN), AGAIN_MOST))
-      expect(await hashesElsewhere(suite, again.length)).toEqual(again)
+      await expectSameElsewhere(suite, again)
     },
     HANG_MS,
   )
