@@ -6,7 +6,7 @@ const readme = "README.md"
 const index = join("docs", readme)
 const guides = [readme, "CONTRIBUTING.md", "AGENTS.md"]
 const internalText =
-  /(?<![\w./-])\/(?:Users|home)\/[\w.-]+|(?<![\w./-])\/work\/(?:projects|worktrees|reports|heavy-runner)\b|\b(?:heavy-job\s+queue|C4D2|on\s+the\s+Mac|the\s+owner\s+selected|owner-approved|managing\s+chat|reserved\s+Mac|heavy[- ]runner|machine-fleet|the\s+owner's\s+(?:PC|machine|Mac))\b/gi
+  /(?<![\w./-])\/(?:Users|home)\/[\w.-]+|(?<![\w./-])\/work\/(?:projects|worktrees|reports|heavy-runner)(?![\w-]|\.\w)|\(owner,|\b(?:heavy-job\s+queue|C4D2|on\s+the\s+Mac|the\s+owner\s+selected|owner's\s+choice|owner-approved|managing\s+chat|reserved\s+Mac|heavy[- ]runner|machine-fleet|the\s+owner's\s+(?:PC|machine|Mac))\b/gi
 const external = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i
 
 function parsePage(source: string) {
