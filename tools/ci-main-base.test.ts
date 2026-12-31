@@ -136,6 +136,8 @@ test("reversed routing preserves the tip and isolates releases and unknowns", ()
       "user.name=CI",
       "-c",
       "user.email=ci@example.org",
+      "-c",
+      "commit.gpgsign=false",
       "commit",
       "--allow-empty",
       "-m",
