@@ -4,10 +4,15 @@ import { join } from "node:path"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { runOwned, startOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import { ProcessExitKind } from "../../packages/waffle/proc/types.ts"
-import { WASI_TARGETS, WASI_THREADS_TARGET, type WasiTarget } from "../wasi-libc-install.ts"
+import {
+  DEFAULT_WASI_TARGET,
+  WASI_TARGETS,
+  WASI_THREADS_TARGET,
+  type WasiTarget,
+} from "../wasi-libc-install.ts"
 import { COMMAND_CAP_MS, MINUTE_MS, TEST_CAP_MS, testDeadline } from "./caps.ts"
 import { withCommand } from "./command.ts"
-import { profiles, stdFixture } from "./std.ts"
+import { profiles, stdFixture, withUnknownImport } from "./std.ts"
 
 const project = "locks"
 const crate = join(import.meta.dir, project)
@@ -80,6 +85,19 @@ async function check(build: Build, program: Case, profile: (typeof profiles)[num
     stdout: linux.get(program)!,
   })
 }
+
+test(
+  "a command that forks cannot run with an import nobody supplies",
+  async () => {
+    const [bin] = atfork
+    const command = `/bin/${bin}`
+    const build = await stdFixture(directory, DEFAULT_WASI_TARGET, testDeadline())
+    const bytes = withUnknownImport(await build({ project, bin, profile: "debug" }))
+    const run = withCommand(command, bytes, (runtime) => runtime.run(command, []))
+    await expect(run).rejects.toThrow(/unsupported import unknown_proc/)
+  },
+  TEST_CAP_MS,
+)
 
 for (const target of WASI_TARGETS) {
   for (const profile of profiles) {

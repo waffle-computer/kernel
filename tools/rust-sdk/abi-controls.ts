@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { ENOSYS } from "../../packages/waffle/core/control/errno.ts"
 import { ProcessExitKind } from "../../packages/waffle/proc/types.ts"
 import { MINUTE_MS } from "./caps.ts"
-import { commandBytes } from "./std.ts"
+import { commandBytes, withUnknownImport } from "./std.ts"
 import { privateLibrary, type Library } from "./library.ts"
 import { withCommand } from "./command.ts"
 
@@ -71,11 +71,7 @@ export async function checkNegativeControls(
 ) {
   const sdk = await privateLibrary(request.sdk, join(directory, "negative-sdk"))
   const probe = { ...request, sdk, targetDirectory: join(directory, "negative-target") }
-  const stray = Buffer.from(bytes)
-  const start = stray.indexOf("runtime_proc")
-  assert.ok(start >= 0)
-  stray.write("unknown_proc", start)
-  await assert.rejects(runAbi(stray), /unsupported import unknown_proc/)
+  await assert.rejects(runAbi(withUnknownImport(bytes)), /unsupported import unknown_proc/)
   await expectGuestFailure(
     await commandBytes({ ...probe, omitSockets: true }),
     new RegExp(String.raw`^src/sockets\.rs line \d+, errno ${ENOSYS}\n$`),

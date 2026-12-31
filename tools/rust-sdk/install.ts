@@ -18,6 +18,8 @@ export const RUST_SDK_SUITES = [
   "cpp",
   "abi",
   "standard",
+  "calls",
+  "locks",
   "external",
   "inspect",
   "linux-parity",

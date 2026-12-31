@@ -91,6 +91,13 @@ If your dependencies use crates.io `libc`, their active requirements must
 allow that version. A command-local Cargo paths override selects the same
 binding for the build and preserves the registry checksum in your lockfile.
 
+On Waffle, `libc::stat` has the flat time fields that programs read on Linux:
+`st_atime`, `st_mtime` and `st_ctime` in seconds, and `st_atime_nsec`,
+`st_mtime_nsec` and `st_ctime_nsec` for the rest. The crate's WASI targets
+nest them instead, as `st_mtim.tv_sec` and `st_mtim.tv_nsec`. With std,
+`std::os::unix::fs::MetadataExt` returns the same values from `mtime()` and
+`mtime_nsec()`.
+
 The [C sysroot](../wasi-libc.md) supplies the implementation. For mixed
 builds, [use cc-rs](../../tools/rust-sdk/mixed/build.rs). The SDK sets
 target-specific Clang, archiver and C flags and exposes `WAFFLE_C_SYSROOT`.
@@ -245,6 +252,10 @@ continues with the remaining ABI checks.
 The [lock test](../../tools/rust-sdk/locks.test.ts) runs one program on Linux
 and in both profiles. Mutexes, condition variables, fork handlers, thread
 signals and parking_lot_core must answer the same in each.
+
+The [call test](../../tools/rust-sdk/calls.test.ts) does the same for the
+environment, calendar times, user and group IDs, priorities and timers.
+It also checks the calls that Waffle refuses.
 
 On Linux, the [parity test](../../tools/rust-sdk/linux-parity.test.ts)
 runs the same eight cases natively and in Waffle. It prints known differences

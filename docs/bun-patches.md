@@ -117,6 +117,25 @@ Waffle libc 0.4.34 accepts the session flag in the attribute setter.
 [`posix_spawn`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-bottom-half/sources/waffle-process.c#L788-L799)
 returns `ENOSYS` when it sees that flag.
 
+Programs can use `struct tm` and the calendar calls `gmtime_r`, `localtime_r`, `mktime`,
+`timegm` and `tzset`. The bindings also declare `putenv`, `strsignal`, `sync`,
+`getpriority` and `setpriority`, the calls that set one user or group ID, and `getitimer`
+and `setitimer` with `struct itimerval`. They follow the headers in
+[Waffle libc 0.4.34](https://github.com/waffle-computer/wasi-libc/tree/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include).
+WASI and Waffle share the declarations of `putenv` and the four conversions. Their `tm`
+differs. Waffle uses the names `tm_gmtoff` and `tm_zone`, as on Linux. The offset is a C `int`
+and not a `long`, and the extra `__tm_nsec` field keeps its C name.
+
+The [test command](../tools/rust-sdk/process/src/bin/calls.rs) prints the same lines on Linux
+and Waffle. It also checks where Waffle refuses a call:
+
+- `setuid`, `seteuid`, `setgid` and `setegid` accept only the current ID. Any other fails with `EPERM`.
+- `setpriority` accepts only zero. A negative value fails with `EACCES`, a positive one with `EPERM`. `PRIO_PGRP` and `PRIO_USER` fail with `ENOTSUP`.
+- `ITIMER_VIRTUAL` and `ITIMER_PROF` fail with `ENOTSUP`.
+
+The `F_LOCK` family of constants comes from `fcntl.h`. The pinned C library has no `lockf`,
+so the bindings do not declare it. Use `fcntl` with `F_SETLK` or `flock`.
+
 ## Entropy for Unix Wasm
 
 The SDK patches the published `getrandom` sources from crates.io. Each

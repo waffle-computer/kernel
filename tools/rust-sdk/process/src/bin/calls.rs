@@ -65,12 +65,13 @@ fn environment() {
 type Convert = unsafe extern "C" fn(*const libc::time_t, *mut libc::tm) -> *mut libc::tm;
 
 fn convert(call: Convert, seconds: libc::time_t) -> libc::tm {
-    let mut time = MaybeUninit::uninit();
-    // SAFETY: both pointers are live, and success initializes the output.
-    unsafe {
-        assert_eq!(call(&seconds, time.as_mut_ptr()), time.as_mut_ptr());
-        time.assume_init()
-    }
+    // Waffle's C library never writes __tm_nsec, so the call alone does not initialize the output.
+    // SAFETY: zero is valid for every field, and a null tm_zone is a valid pointer value.
+    let mut time: libc::tm = unsafe { std::mem::zeroed() };
+    let output = &raw mut time;
+    // SAFETY: both pointers are live.
+    assert_eq!(unsafe { call(&seconds, output) }, output);
+    time
 }
 
 fn show(label: &str, time: &libc::tm) {
@@ -141,19 +142,26 @@ fn root_refusal(map: &str) -> libc::c_int {
 }
 
 fn identity() {
-    let user = root_refusal("/proc/self/uid_map");
-    let group = root_refusal("/proc/self/gid_map");
     // SAFETY: these calls take and return integers.
     unsafe {
         let (uid, gid) = (libc::getuid(), libc::getgid());
-        assert_ne!(uid, ROOT, "run this without privileges");
+        if WAFFLE {
+            assert!(uid != ROOT && gid != ROOT);
+        }
         assert_eq!((libc::geteuid(), libc::getegid()), (uid, gid));
         assert_eq!((libc::setuid(uid), libc::seteuid(uid)), (0, 0));
         assert_eq!((libc::setgid(gid), libc::setegid(gid)), (0, 0));
-        assert_eq!(refused(libc::setuid(ROOT)), user);
-        assert_eq!(refused(libc::seteuid(ROOT)), user);
-        assert_eq!(refused(libc::setgid(ROOT)), group);
-        assert_eq!(refused(libc::setegid(ROOT)), group);
+        // Linux lets root switch, and lets any process keep an ID it has.
+        if uid != ROOT {
+            let errno = root_refusal("/proc/self/uid_map");
+            assert_eq!(refused(libc::setuid(ROOT)), errno);
+            assert_eq!(refused(libc::seteuid(ROOT)), errno);
+        }
+        if uid != ROOT && gid != ROOT {
+            let errno = root_refusal("/proc/self/gid_map");
+            assert_eq!(refused(libc::setgid(ROOT)), errno);
+            assert_eq!(refused(libc::setegid(ROOT)), errno);
+        }
         assert_eq!((libc::getuid(), libc::geteuid()), (uid, uid));
         assert_eq!((libc::getgid(), libc::getegid()), (gid, gid));
     }
@@ -214,10 +222,12 @@ fn interval_timer() {
         it_interval: timeval(5, 250_000),
         it_value: timeval(MINUTE, 0),
     };
-    let mut set = MaybeUninit::uninit();
+    // sigemptyset writes only the words that hold signals, not the whole set.
+    let mut set = MaybeUninit::zeroed();
     let mut signal = 0;
     let mut left = once;
-    // SAFETY: every pointer is live. SIGALRM stays blocked, so sigwait takes it.
+    // SAFETY: every pointer is live, and zero is valid for every integer of the set.
+    // SIGALRM stays blocked, so sigwait takes it.
     unsafe {
         assert_eq!(libc::sigemptyset(set.as_mut_ptr()), 0);
         assert_eq!(libc::sigaddset(set.as_mut_ptr(), libc::SIGALRM), 0);

@@ -24,6 +24,9 @@ async function commandSource(raw: Uint8Array<ArrayBuffer>) {
   const prepare = await loadWafflify()
   const profile = shared ? InterruptProfile.Supervised : InterruptProfile.Ordinary
   const { bytes, receipt } = prepare(raw, profile)
+  // Wafflify replaces only its own import. Any other unknown one is still in its output.
+  if (forks)
+    assert.deepEqual(inspectDefaultLauncherAbi(bytes, { rewritten: true }), { valid: true })
   return { source: async () => bytes, prepared: receipt }
 }
 
