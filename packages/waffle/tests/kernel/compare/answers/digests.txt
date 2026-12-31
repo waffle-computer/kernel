@@ -999,8 +999,8 @@ what the program itself has opened is not the host's
   after: calls #fe5b9f6e, memory #d41df58a
 
 what the program was given before the root of the host
-  before: memory #fad0663c, files #d250be3f, processes #b7a52282, rest #8b489f37
-  after: calls #f6ca3164, memory #9314e893
+  before: memory #04432b5f, files #434a55c5, processes #80634eb1, rest #03ca4c1e
+  after: calls #767a44c9, memory #9314e893
 
 a program begins without the root of the host
   before: memory #ad874570, files #eac19295, processes #9dbecd5e, rest #8b489f37

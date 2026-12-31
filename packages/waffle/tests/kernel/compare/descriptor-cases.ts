@@ -331,8 +331,11 @@ const HOST: Cases = {
         .join(),
   },
   "what the program was given before the root of the host": {
-    prepare: (p) => [open(p, "/etc"), open(p, "/home/u/file"), openRoot(p, 2)],
-    call: (p) => [looksFrom(p, 0, 4), p.call("fd_prestat_dir_name", 0, NAME_BYTES)].join(),
+    prepare: (p) => [standard(p), open(p, "/home/u/file"), openRoot(p, 4)],
+    call: (p) =>
+      [0, 3]
+        .map((fd) => [looksFrom(p, fd, 3), p.call("fd_prestat_dir_name", fd, NAME_BYTES)])
+        .join(),
   },
   "a program begins without the root of the host": {
     prepare: standard,

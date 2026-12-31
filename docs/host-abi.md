@@ -805,16 +805,21 @@ the root preopen. That is what wasi-libc, Rust's `wasm32-wasip1` and Go build. S
 has the root preopen however it was started, also when its parent has closed every
 descriptor or has put another file at 3. The kernel looks right before the program begins. Unless
 the preopen is among the open descriptors from 3 up to the first closed one, it opens the root at that
-first closed number. Descriptors from the parent keep their numbers. With no free number below the soft
-`RLIMIT_NOFILE` limit the program begins without the preopen.
+first closed number. Descriptors from the parent keep their numbers. If the preopen is missing and
+there is no free number below the soft `RLIMIT_NOFILE` limit, or the kernel has no room for another
+open file, the program begins without it.
 
 These libraries ask `fd_prestat_get` for 3, 4 and so on, and stop at `EBADF`. So an open
-descriptor in front of a root preopen answers 0 with tag 1 and a name of length 0, which they
-pass over, and `fd_prestat_dir_name` writes nothing for it. Any other descriptor that is not
-the preopen gives `EBADF`.
+descriptor from 3 on in front of a root preopen answers 0 with tag 1 and a name of length 0, and
+`fd_prestat_dir_name` writes nothing for it. Any other descriptor that is not the preopen gives
+`EBADF`, also 0, 1 and 2.
 
-A program linked with Waffle libc leaves its paths to the kernel. It gets no descriptor beyond
-those of its parent.
+Tag 1 is Waffle's own extension: Preview 1 defines only tag 0, a directory. A library that looks for
+preopens has to check the tag and go on to the next number when it isn't 0, as wasi-libc and Go do.
+
+A program linked with Waffle libc and `waffle-process.o` leaves its paths to the kernel. It gets no
+descriptor beyond those of its parent. A plain link of the same library looks for preopens itself,
+so it gets the root preopen as well.
 
 ## Inherited descriptor list
 

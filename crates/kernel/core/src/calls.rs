@@ -26,6 +26,8 @@ use ground::word::{OrZero, Word};
 use ground::{Cut, Place};
 
 pub use abi::start::AT_CWD;
+/// The first descriptor behind the program's input, output and errors. Libraries look for what the host has opened from here on.
+pub const AFTER_THE_USUAL: u32 = 3;
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]

@@ -150,7 +150,8 @@ pub extern "C" fn fd_advise(fd: i32, _from: i64, length: i64, advice: u32) -> Do
 const ROOT: u8 = b'/';
 const ROOT_BYTES: u32 = size_of_val(&ROOT) as u32;
 /// What kind of thing the host has opened, which is always a directory, and how long its name is. A descriptor that the program was
-/// given has no name and is of another kind, which Preview 1 leaves open. Libraries go on to the next number then.
+/// given has no name and is of another kind. Preview 1 knows only directories, so that kind is our own, and a library has to look at
+/// it. Those that do go on to the next number then.
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_prestat_get")]
 pub extern "C" fn fd_prestat_get(fd: i32, out: u32) -> Done {
     const OF_DIRECTORY: u64 = 0;

@@ -1,5 +1,7 @@
 //! What a program asks about its descriptors, and what `fcntl` changes. Also `umask`, which only new files ask for.
-use crate::calls::{ANOTHER_BY_NOW, AT_CWD, Behind, Caller, begin, handle_of, kind_of, node_at};
+use crate::calls::{
+    AFTER_THE_USUAL, ANOTHER_BY_NOW, AT_CWD, Behind, Caller, begin, handle_of, kind_of, node_at,
+};
 use crate::ends::put_descriptor;
 use crate::proc;
 use abi::fdstat::FdStat;
@@ -22,17 +24,21 @@ pub extern "C" fn closes_with_exec(caller: u32, fd: i32) -> Answer {
         .into()
 }
 /// Whether the host has opened it. Libraries ask for one number after the other and stop at `EBADF`, so a descriptor of the program
-/// has that answer only when nothing of the host comes after it.
+/// has that answer only when nothing of the host comes after it. They begin after the usual three, which always have it.
 #[unsafe(no_mangle)]
 pub extern "C" fn is_of_host(caller: u32, fd: i32) -> Answer {
     // As for the one above.
     let me = Caller::of(caller);
     match me.descriptor(fd) {
         Some(descriptor) if descriptor.is_of_host() => Ok(true),
-        Some(_) if me.has_of_host(fd as u32 + 1..me.process.fd_high().get()) => Ok(false),
+        Some(_) if is_before_one_of_host(me, fd as u32) => Ok(false),
         _ => Err(Refusal::Errno(Errno::EBADF)),
     }
     .into()
+}
+#[inline(always)]
+fn is_before_one_of_host(me: Caller, fd: u32) -> bool {
+    fd >= AFTER_THE_USUAL && me.has_of_host(fd + 1..me.process.fd_high().get())
 }
 /// `posix_fadvise`, which only looks at what it is told. As on Linux a pipe has no places, and `O_PATH` opens nothing.
 #[unsafe(no_mangle)]

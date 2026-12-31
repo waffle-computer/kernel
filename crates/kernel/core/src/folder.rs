@@ -1,5 +1,7 @@
 //! Where a process works: `chdir` and `fchdir`. It has that directory open, so nobody gets the row while it works there.
-use crate::calls::{AT_CWD, Caller, Given, begin, node_of, staged_path, with_paths};
+use crate::calls::{
+    AFTER_THE_USUAL, AT_CWD, Caller, Given, begin, node_of, staged_path, with_paths,
+};
 use crate::ends::drop_file;
 use crate::files::{fill, find_goal, free_descriptor, free_file};
 use crate::path::{Ending, Who};
@@ -79,7 +81,6 @@ pub extern "C" fn open_root(caller: u32) -> Answer {
 /// it on that way, it comes to that number, and what the program was given stays where it is.
 #[inline(always)]
 fn have_root(edit: Edit, me: Caller) -> Result<(), Refusal> {
-    const AFTER_THE_USUAL: u32 = 3;
     let high = me.process.fd_high();
     let free = free_descriptor(edit.quiet(), me, AFTER_THE_USUAL);
     if me.has_of_host(AFTER_THE_USUAL..free.map_or(high.get(), Fd::index)) {
