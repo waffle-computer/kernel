@@ -13,8 +13,8 @@ import { join, resolve } from "node:path"
 /** Cargo writes the compiler's diagnosis straight to the terminal, unless Cargo itself is missing. */
 export function cargoHint(cause: unknown): string {
   if (cause instanceof Error && "code" in cause && cause.code === "ENOENT")
-    return "Cargo was not found. Install Rust with rustup and make sure cargo is on PATH."
-  return "See Cargo's error above. If it cannot find the linker `cc`, install a C compiler (build-essential on Ubuntu)."
+    return "Cargo was not found. Run bin/setup, or install Rust with rustup."
+  return "See Cargo's error above. If the linker `cc` or a target is missing, run bin/setup."
 }
 
 export interface BuiltWasm {

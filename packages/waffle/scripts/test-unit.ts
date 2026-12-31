@@ -241,7 +241,7 @@ export async function runUnitTests(
   const env = options.env ?? process.env
   const fullSuite = args.length === 0
   if (fullSuite && !hasNode(env)) {
-    console.error(`The full test suite needs Node.js ${NODE_MAJOR} on PATH as node.`)
+    console.error(`The full test suite needs Node.js ${NODE_MAJOR}. Run bin/setup, then bin/run bun run test.`)
     return 1
   }
   const { bunArgs, timingsDir } = buildUnitTestArgs(args, { ...options, packageRoot: root, env })
@@ -266,7 +266,7 @@ export async function runUnitTests(
     if (signal !== null) return 128 + signalNumber(signal)
     if (fullSuite && !env.WAFFLE_TEST_PROGRAMS)
       console.error(
-        "Skipped kernel tests that need real programs. From packages/waffle, run `export $(bun tests/kernel/fetch-programs.ts)` and then `bun test tests/kernel`.",
+        "The kernel tests that start released programs were skipped. With `bin/run bun run test` they run.",
       )
     return exitCode
   } finally {

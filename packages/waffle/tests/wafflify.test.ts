@@ -227,7 +227,7 @@ test(
       expect(failed.exitCode).not.toBe(0)
       const text = failed.stderr.toString()
       expect(text).toContain("error: linker `cc` not found")
-      expect(text).toContain("install a C compiler")
+      expect(text).toContain("run bin/setup")
       expect(text).not.toContain("rustup target add")
     } finally {
       rmSync(checkout, { recursive: true, force: true })

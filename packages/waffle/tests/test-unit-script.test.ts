@@ -274,7 +274,7 @@ test.each(["missing", "Bun", "older Node"])(
       writeFileSync(join(root, file), 'import { test } from "bun:test"; test("one", () => {})')
       const full = await run([], { env })
       expect(full.exitCode).toBe(1)
-      expect(full.stderr.trim()).toBe("The full test suite needs Node.js 26 on PATH as node.")
+      expect(full.stderr.trim()).toBe("The full test suite needs Node.js 26. Run bin/setup, then bin/run bun run test.")
       expect(existsSync(join(root, ".build"))).toBe(false)
       const focused = await run([file], { env })
       expect(focused.exitCode, focused.stderr).toBe(0)
@@ -323,7 +323,7 @@ test("launcher runs ./tests in parallel, writes timings on zero-arg, and scopes 
     })
     expect(zero.exitCode, zero.stdout + zero.stderr).toBe(0)
     expect(zero.stderr.trim().split("\n").at(-1)).toContain(
-      "export $(bun tests/kernel/fetch-programs.ts)",
+      "tests that start released programs were skipped",
     )
     expect(readLog()).toEqual(["inside"])
     const timingsPath = join(root, ".build", "unit-test-timings.json")
@@ -361,7 +361,7 @@ test("launcher runs ./tests in parallel, writes timings on zero-arg, and scopes 
     const focusedConfig = await run(["--config", "./tooling/outside.test.ts"], {
       env: cleanEnv({ WAFFLE_TEST_PROGRAMS: undefined }),
     })
-    expect(focusedConfig.stderr).not.toContain("fetch-programs.ts")
+    expect(focusedConfig.stderr).not.toContain("were skipped")
     expect(focusedConfig.exitCode, focusedConfig.stdout + focusedConfig.stderr).toBe(0)
     expect(readLog()).toEqual(["outside"])
 
@@ -451,7 +451,7 @@ test("parallel launcher preserves SubprocessBudget scratch cleanup on normal com
     const result = await run([], {
       env: cleanEnv({ WAFFLE_TEST_PARALLEL: "2", WAFFLE_TEST_PROGRAMS: root }),
     })
-    expect(result.stderr).not.toContain("fetch-programs.ts")
+    expect(result.stderr).not.toContain("were skipped")
     expect(result.exitCode, result.stdout + result.stderr).toBe(0)
     expect(existsSync(scratchPath)).toBe(false)
   })
