@@ -101,17 +101,21 @@ function work(context: Run, kernel: WorkerInRust): void {
   note(N.GONE)
   post(pageOf(plan), Tells.OVER)
 }
+/** It leaves in the same way when it was told to stop and when the system is over because its tables are broken. */
+function leave(context: Run, kernel: WorkerInRust, error: unknown): void {
+  const { note, post, plan } = context
+  const isWhole = Atomics.load(kernel.words, G.Broken) === BrokenWord.NONE
+  if (isWhole && error instanceof Condemned) return note(N.STOPPED)
+  tellBroken(context, kernel, error)
+  post(pageOf(plan), Tells.BROKEN)
+}
 function run(context: Run): void {
   const { note, wasEnded } = context
   const kernel = kernelFor(context)
   try {
     work(context, kernel)
   } catch (error) {
-    if (error instanceof Condemned) return note(N.STOPPED)
-    if (!wasEnded(error)) {
-      tellBroken(context, kernel, error)
-      return context.post(pageOf(context.plan), Tells.BROKEN)
-    }
+    if (!wasEnded(error)) return leave(context, kernel, error)
     // Its code goes on for a moment, as after a full stack. It puts its change back, and can end in the middle of that.
     kernel.changes.abandon()
     note(N.TIDIED)
