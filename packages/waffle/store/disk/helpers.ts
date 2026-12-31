@@ -25,7 +25,12 @@ export interface Helpers {
   /** Names that are saved can leave memory too, a directory at a time. */
   readonly names: Readonly<Pick<NameCache, "bring" | "tidy" | "loseName" | "brought" | "evicted">>
   /** Pages that are saved can leave memory, and come back when a program needs them. */
-  readonly cache: Readonly<Pick<PageCache, "makeRoom" | "hasRoom" | "load" | "evicted" | "loaded">>
+  readonly cache: Readonly<
+    Pick<PageCache, "makeRoom" | "hasRoom" | "load" | "evicted" | "loaded">
+  > & {
+    /** There would be more room, but some pages stay for programs that have asked for them and had no turn since. */
+    readonly keepsSome?: boolean
+  }
   /** The pages of volumes in memory that are not in the cache. */
   readonly memory: Readonly<Pick<MemoryPages, "step" | "places">>
 }

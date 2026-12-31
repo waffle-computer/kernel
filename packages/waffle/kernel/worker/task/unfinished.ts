@@ -18,6 +18,8 @@ export class Unfinished {
   asked = 0
   /** For what it waits, as `ask_disk` has told it. */
   what: bigint | undefined
+  /** Whether the disk has brought something for the waiting thread, which stays in memory until the call is over. */
+  hasAskedDisk = false
   /** Whether the descriptor closes with `exec` that it gets when somebody opens the other end of its FIFO. */
   half: number | undefined
   /** What has to be in a file before the call can be made. */
