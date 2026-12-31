@@ -38,8 +38,8 @@ describe("bounded completion and async ownership", () => {
     }
   })
   test("a long browser text is cut between characters and leaves the reply intact", () => {
-    // The first character shifts the others, so that the limit falls inside one of them.
-    const value = { status: 1, message: `x${"猫".repeat(100_000)}` }
+    // Three bytes each, and the limit isn't a multiple of that. So it falls inside a character.
+    const value = { status: 1, message: "猫".repeat(100_000) }
     const bytes = completionBytes("queue-work-result", 9, 0, value, 65536)
     const length = new DataView(bytes.buffer).getUint32(20, true)
     expect(length).toBeLessThanOrEqual(GPU_LIMITS.messageBytes)
