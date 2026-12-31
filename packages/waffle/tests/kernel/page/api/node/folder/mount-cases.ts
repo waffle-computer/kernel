@@ -7,8 +7,9 @@ import { sh } from "../../life/in-page.ts"
 import { endOf, Order, withBreakable } from "../../life/lost-cases.ts"
 import { until } from "../../life/tools.ts"
 import { inSecondThread } from "../cases.ts"
+import { running } from "../running.ts"
 import { asCase, folder, type FolderCase, type FolderOptions, HOST, hostMounts } from "./mounted.ts"
-import { INSIDE, inTree, openIn, type Tree } from "./tree.ts"
+import { filesIn, INSIDE, inTree, nameOf, openIn, type Tree } from "./tree.ts"
 
 const saysOf = (work: Promise<unknown>, { scratch }: Tree): Promise<string> =>
   work.then(
@@ -183,20 +184,26 @@ const LATE = "of the runtime still run"
 /** A write on a busy computer can take many seconds. Only a thread that never ends takes as long as this. */
 const LATE_MS = 60_000
 /**
- * Ends a runtime in which this runs twice, after so long. Answers what is still open then, and what else went wrong. Only when the
- * runtime has said that threads are late may they have files open, and not for long.
+ * Waits for threads that are late. The page never closes the folder itself while a thread is in it, so that can stay open when the
+ * runtime is over, see `Table.left`. Bun doesn't tell of threads, so there only their files show when they have ended.
  */
+async function afterLateThreads(tree: Tree): Promise<void> {
+  const isTop = (file: number): boolean => nameOf(String(file)) === tree.top
+  await until(() => running.size === 0 && filesIn(tree).every(isTop), LATE_MS)
+  for (const file of filesIn(tree).filter(isTop)) fs.closeSync(file)
+}
+/** Ends a runtime in which this runs twice, after so long. Answers what is still open then, and what else went wrong. */
 async function endAfter(ms: number, script: string, tree: Tree): Promise<readonly string[]> {
   const failures: string[] = []
   const own = new Place({ onError: (error) => void failures.push(String(error)) })
   const { runtime } = own
   await runtime.mounts.mount(folder(tree, { readOnly: false }))
-  const running = Promise.allSettled([own.sh(script), own.sh(script)])
+  const both = Promise.allSettled([own.sh(script), own.sh(script)])
   await sleep(ms)
   await runtime.dispose()
-  await running
+  await both
   const others = failures.filter((text) => !text.includes(LATE))
-  if (others.length < failures.length) await until(() => openIn(tree).length === 0, LATE_MS)
+  if (others.length < failures.length) await afterLateThreads(tree)
   return others.concat(openIn(tree))
 }
 /** Ends them at another moment each time. */
