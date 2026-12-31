@@ -589,6 +589,21 @@ fn copy_in(
     }
     Ok(replaced)
 }
+/// Fills page `index` of a file up to the end of the file, as a write within that page does.
+#[inline(always)]
+pub fn write_page(edit: Edit, inode: InodeId, index: u32, from: &Bytes) -> Result<(), Halt> {
+    let start = f64::from(index) * f64::from(PAGE_BYTES);
+    let size = inode.row().size().get();
+    match copy_in(edit, inode, from, start, size, Spared::by(edit, 1)) {
+        Ok(replaced) => {
+            replaced.end(edit);
+            Ok(())
+        }
+        Err(Stopped::Halt(halt)) => Err(halt),
+        // Only a write of several pages can be short of room after a part of it.
+        Err(Stopped::Room(_)) => ground::trap(),
+    }
+}
 /// The page that was at a place before, if `page` is there now instead.
 #[inline(always)]
 fn replaced_by(page: PageId, old: Place) -> Option<PageId> {

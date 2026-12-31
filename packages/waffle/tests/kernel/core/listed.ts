@@ -460,6 +460,12 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 }
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
+  mapping_buffer: "mapping-checks/stops.ts stops each change of a buffer's state and owners",
+  mapping_busy: "mapping-checks/stops.ts stops whoever takes a part or gives it back",
+  mapping_pages: "mapping-checks/stops.ts stops loads, saves and what keeps room",
+  mapping_turn: "mapping-checks/stops.ts stops each action",
+  mapping_exchange: "mapping-checks/stops.ts, and mapping-turns.ts between its two words",
+  mapping_split: "mapping-checks/stops.ts, and mapping-lifecycle.test.ts with several parts",
   mapping_begin: "mapping-stops.ts stops admission before each store",
   mapping_fill: "mapping-stops.ts stops publication under Busy",
   mapping_wait: "mapping-group-turns.ts waits for the last writer",
@@ -479,6 +485,11 @@ const STOPPED_BY: Readonly<Record<string, string>> = {
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
+  mapping_part: "it only looks, and mapping-checks/stops.ts asks again after each stop",
+  mapping_find: "it only looks, as `mapping_part`",
+  mapping_next: "it only looks, as `mapping_part`",
+  mapping_copy: "it only looks, as `mapping_part`",
+  mapping_visit: "as `mapping_part`, and it says that a page was used, a hint for the disk Worker",
   get_seals: "it only reads",
   getcwd: "it only looks",
   facts_of: "it only looks",

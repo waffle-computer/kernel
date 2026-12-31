@@ -36,6 +36,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["mapping-admission", Core.RUST],
   ["mapping-turns", Core.CHECKED],
   ["mapping-turns", Core.RUST],
+  ["mapping-checks/stops", Core.CHECKED],
+  ["mapping-checks/stops", Core.RUST],
   ["mapping-futex", Core.CHECKED],
   ["mapping-futex", Core.RUST],
   ["mapping-brought", Core.CHECKED],

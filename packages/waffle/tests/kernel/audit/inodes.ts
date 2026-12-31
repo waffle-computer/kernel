@@ -20,6 +20,7 @@ import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import { volumeIn, volumesOf, mountRow, hasOwnRoom } from "../../../kernel/tables/mounts.ts"
 import type { Say, Tables } from "./tables.ts"
 import type { Lists } from "./lists.ts"
+import { mappedInodes } from "./mapped-files.ts"
 import { countOfMemory, hasFormerPages, type Tree } from "./names.ts"
 
 function openCounts({ w, at }: Tables, { freeHandles }: Lists, say: Say) {
@@ -37,6 +38,7 @@ function openCounts({ w, at }: Tables, { freeHandles }: Lists, say: Say) {
         w[mountRow(volume) + MountField.ROOT]!,
         (opens.get(w[mountRow(volume) + MountField.ROOT]!) ?? 0) + 1,
       )
+  for (const ino of mappedInodes(store)) opens.set(ino, (opens.get(ino) ?? 0) + 1)
   return opens
 }
 

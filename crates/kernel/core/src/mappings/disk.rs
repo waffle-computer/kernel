@@ -7,10 +7,11 @@ use crate::inodes::{Times, dirty_inode, has_disk_worker, lacks_room, no_room, to
 use crate::loads::is_disk_gone;
 use crate::needs::Need;
 use crate::pages::{
-    Extent, Halt, Spared, give_back, missing_map, page_to_write, pages_of, place_of, small_step,
+    Extent, Halt, Spared, missing_map, page_to_write, pages_of, place_of, small_step,
 };
 use crate::reads::mark_used;
 use crate::room::with_room;
+use crate::writes::write_page;
 use abi::layout::{Errno, MemoryObjectKind};
 use abi::mappings::{MappingPages, PIECE, Pages, PartState};
 use abi::{Answer, Numbered, Refusal, Small};
@@ -221,24 +222,12 @@ impl Transfer {
             return Ok(self.count);
         }
         let from = edit.worker().area().stage().part(0, live);
-        let row = inode.row();
-        let old = place_of(row, index);
         edit.open(inode);
-        let extent = Extent {
-            is_alone: true,
-            keeps_some: false,
-        };
-        let page = page_to_write(edit, inode, index, extent, Spared::by(edit, 1)).unpack()?;
-        page.bytes().take(from);
-        if let Place::In(before) = old
-            && before != page
-        {
-            give_back(edit, before);
-        }
+        write_page(edit, inode, index, from)?;
         touch_file(
             edit,
             inode,
-            row.size().get(),
+            inode.row().size().get(),
             Times::take(edit.quiet(), ms),
             None,
         );
