@@ -33,12 +33,9 @@ export class TerminalsInRust {
   serveNotes(): void {
     if (this.canServe) this.instance("serve notes for").lookAfter()
   }
-  /**
-   * The holder sees the note when it releases the lock. Taking our own lock again would undo its change. With broken tables nobody
-   * serves notes any more.
-   */
+  /** The holder serves notes on release. Taking our own lock again would undo its change. */
   private get canServe(): boolean {
-    return !this.kernel.mutex.held() && !this.kernel.broken.found()
+    return !this.kernel.mutex.held()
   }
   private noting<R>(what: string, work: (rust: RustCore) => R): R {
     const rust = this.instance(what)

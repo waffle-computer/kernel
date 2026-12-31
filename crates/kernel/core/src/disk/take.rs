@@ -12,14 +12,16 @@
 //!
 //! When one of the parts is cut off, what was taken is in no list and on no disk. So that is the end of the volume.
 use super::records::{Sheet, number_of};
-use super::{WORD, begin};
+use super::{Done, WORD, begin};
 use crate::entries::free_entry;
 use crate::names::free_inode;
 use crate::pages::release_page;
-use abi::Answer;
+use crate::renewals;
 use abi::layout::{broken, dentry_flag, page_state, store};
+use abi::{Answer, Refusal};
 use ground::edit::{Edit, Part, edit_part};
-use ground::ids::{EntryId, InodeId, PageId};
+use ground::ids::{EntryId, InodeId, Owner, PageId};
+use ground::lock::{self, Outside};
 use ground::tables::global;
 use ground::tables::store::{Mode, head};
 use ground::word::Named;
@@ -83,7 +85,7 @@ fn next_changed() -> Option<Changed> {
 fn take_name(sheet: Sheet, edit: Edit, entry: EntryId) -> bool {
     let row = entry.row();
     let Some(parent) = row.parent().get() else {
-        ground::broken(ground::Place::DirtyEntryWithoutParent, entry.number());
+        ground::broken(ground::Place::EntryWithoutParent, entry.number());
     };
     let length = row.length().get();
     let is_gone = length & dentry_flag::GONE as u32 != 0;
@@ -109,6 +111,8 @@ fn take_name(sheet: Sheet, edit: Edit, entry: EntryId) -> bool {
 #[inline(always)]
 fn take_inode(sheet: Sheet, edit: Edit, inode: InodeId) -> bool {
     let row = inode.row();
+    // The disk has no place for the mark that says of old pages that they are none of the file any more.
+    renewals::finish(edit, inode);
     let is_gone = row.mode().is(Mode::FREE);
     let file = row.file().get();
     let has_room = match (is_gone, file & store::ON_DISK != 0) {
@@ -177,13 +181,22 @@ fn freeze(edit: Edit, page: PageId, last: Option<PageId>) -> Option<PageId> {
     Some(page)
 }
 
+/// Whoever stops everybody has the lock, so that nobody is in the middle of a change then.
+#[cold]
+#[inline(never)]
+fn without_inode(outside: &mut Outside, me: Owner, page: PageId) -> Answer {
+    lock::with(outside, me, |_| -> Result<Done, Refusal> {
+        ground::broken(ground::Place::PageWithoutInode, page.number())
+    })
+    .into()
+}
 /// A page that has to be written: the page, its file and its place there.
 const FROZEN_PAGE: u32 = 3 * WORD;
 /// Puts them onto the stage, from `first` on. Answers how many these are, and `TakenPart` says where to go on. It takes no lock,
 /// because nobody changes the rows of these pages but the disk Worker: others only note that they need one no longer.
 #[unsafe(no_mangle)]
 pub extern "C" fn frozen_pages(caller: u32, first: i32) -> Answer {
-    let (me, _) = begin(caller);
+    let (me, mut outside) = begin(caller);
     let stage = me.area().disk_stage();
     let most = stage.len() / FROZEN_PAGE;
     let mut next = PageId::from_word(first);
@@ -192,8 +205,9 @@ pub extern "C" fn frozen_pages(caller: u32, first: i32) -> Answer {
         && count < most
     {
         let row = page.row();
+        // The save that this Worker makes keeps the page.
         let Some(inode) = row.inode().get() else {
-            ground::trap();
+            return without_inode(&mut outside, me, page);
         };
         let words = stage.part(count * FROZEN_PAGE, FROZEN_PAGE);
         words.put_word(0, page.number());

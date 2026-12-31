@@ -259,6 +259,8 @@ export class RustCore extends HostCalls {
    * after giving it back.
    */
   protected notes(): void {
+    // Wasm can call back while abandoning a failed save, before the host has reported the broken row.
+    if (this.around.broken?.found()) return
     this.isNoted = true
     if (this.isServing) return
     this.isServing = true

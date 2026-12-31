@@ -7,20 +7,21 @@ import { Eyes } from "./api/life/tools.ts"
 import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import { isDirty } from "../../../kernel/tables/disk.ts"
 import { InodeField, fileAt, DiskHold, FileState, Head } from "../../../kernel/tables/store.ts"
-import { ActsAs, Kernel } from "../core.ts"
+import type { PageOwner } from "../../../kernel/core/page-in-rust.ts"
+import { ActsAs } from "../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Errno, ROOT_INO } from "../../../kernel/tables/files.ts"
-import { HOME, DISK_OWNER, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { HOME, DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { flushedReader } from "../../store/disk/reopens.ts"
 import { sizeOf, valueOf } from "../../store/one-value.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
+import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { System } from "../../../kernel/page/system.ts"
-import { memoryFor, pageCore, type TestMemory } from "./api/memory.ts"
-import { NO_END } from "./api/start-later.ts"
+import { memoryFor, type TestMemory } from "./api/memory.ts"
 import { Beside } from "./beside.ts"
+import { pageTables } from "./page-store.ts"
 import { mountedDisk, startMounted } from "./disk/quiet-worker.ts"
 import type { StuckDisk } from "./stuck-disk.ts"
 import { diskSide } from "../disk-side.ts"
@@ -39,14 +40,14 @@ const NOTHING = new Uint8Array()
 const ONE = new Uint8Array([1])
 
 /** What a page has of tables that have their files already, before it is a system. */
-function pageOn({ memory, core }: TestMemory, at: KernelLayout) {
-  const page = new Kernel(memory, at, PAGE_OWNER)
-  page.mutex.mayPark = false
-  const files = pageFiles(memory, at, NO_END, pageCore(page, core)?.files)
-  return { page, files }
-}
+const pageOn = (tables: TestMemory, at: KernelLayout): ReturnType<typeof pageTables> =>
+  pageTables(at, tables)
 /** One that has only a volume. Its disk Worker says nothing. */
-async function systemWith(kernel: Kernel, files: PageFiles, own = mountedDisk()): Promise<System> {
+async function systemWith(
+  kernel: PageOwner,
+  files: PageFiles,
+  own = mountedDisk(),
+): Promise<System> {
   return Object.assign(Object.create(System.prototype) as object, {
     kernel,
     files,
@@ -70,9 +71,9 @@ async function openSystem() {
   const { make } = diskSide(memory, at)
   const disk = openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, make)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
-  const { page, files } = pageOn(tables, at)
+  const { page, files, beside } = pageOn(tables, at)
   const system = await systemWith(page, files)
-  return { system, files, disk, file, page, beside: new Beside(memory, at) }
+  return { system, files, disk, file, page, beside }
 }
 type Opened = Awaited<ReturnType<typeof openSystem>>
 function unlink(files: PageFiles, path: string): number {
@@ -290,7 +291,8 @@ test(
   async () => {
     const at = kernelLayout()
     const tables = memoryFor(at)
-    openVolume(tables.memory, at, DISK_OWNER + 1, new MemoryFile())
+    const { make } = diskSide(tables.memory, at)
+    openVolume(tables.memory, at, DISK_OWNER + 1, new MemoryFile(), undefined, undefined, make)
     const { page, files } = pageOn(tables, at)
     const asked = Promise.withResolvers<void>()
     const freed = Promise.withResolvers<void>()
@@ -323,7 +325,7 @@ async function stopStuck(
     const mounted = Promise.withResolvers<unknown>()
     disk.onmessage = mounted.resolve
     disk.onerror = mounted.reject
-    disk.postMessage({ memory, at, isFull } satisfies StuckDisk)
+    disk.postMessage({ ...tables, at, isFull } satisfies StuckDisk)
     await mounted.promise
     const beside = new Beside(memory, at)
     beside.root.put("/last", ONE)
@@ -345,7 +347,7 @@ test(
       stopStuck(true, () => {}),
       // No Worker may change anything by then.
       stopStuck(false, (files) => {
-        const places = files.inRust?.placesOf(files) ?? files
+        const places = files.inRust ? files.inRust.placesOf(files) : files
         expect(places.makeDirs("/late")).toBe(0)
       }),
     ])

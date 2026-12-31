@@ -11,6 +11,7 @@ use crate::notices::{By, keep_last_name, tell, tell_gone};
 use crate::outside;
 use crate::path::{Ending, Everywhere, Name, Rule, Who, count_links_from};
 use crate::proc;
+use crate::room::{before_reuse, with_room};
 use crate::shares::count_rows;
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
@@ -188,6 +189,11 @@ impl Aside {
         self.area.path(Side::First).take(text);
         count_links_from(self.area, question.passed);
     }
+    /// Whether a try leaves less than it was given: `first` is where this one is laid out, or following this one uses it up.
+    #[inline(always)]
+    fn uses_up(self, first: Given, me: Caller) -> bool {
+        first.is_on_stage() || self.given.is_used_up(me)
+    }
 }
 /// The first path of a call leads into a folder of the computer. The second one is followed all the same, up to its last name.
 #[inline(never)]
@@ -265,7 +271,11 @@ fn make_node(outside: &mut Outside, me: Caller, given: Given, mode: u32) -> Resu
         (FileType::Fifo, OF_FIFO)
     };
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    let is_used_up = given.is_used_up(me);
+    with_room::<false, _, _>(outside, me.worker, |edit| {
+        if is_used_up {
+            before_reuse(edit)?;
+        }
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         let mode = mode & from_mode & !me.process.umask().get();
@@ -289,7 +299,11 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
     const EVERYTHING: u32 = 0o777;
     can_be_path(text.bytes)?;
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    let is_used_up = given.is_used_up(me);
+    with_room::<false, _, _>(outside, me.worker, |edit| {
+        if is_used_up {
+            before_reuse(edit)?;
+        }
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         make_named(
@@ -311,7 +325,11 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
 #[inline(always)]
 fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Result<(), Refusal> {
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    let is_used_up = other.uses_up(given, me);
+    with_room::<false, _, _>(outside, me.worker, |edit| {
+        if is_used_up {
+            before_reuse(edit)?;
+        }
         let quiet = edit.quiet();
         let found = given.by(quiet, me);
         let found = match found.and_then(|first| find_goal(quiet, first)) {
@@ -417,7 +435,11 @@ fn move_name(
     other: Aside,
 ) -> Result<bool, Refusal> {
     let ms = host::now(outside);
-    edit(outside, me.worker, move |edit| {
+    let is_used_up = other.uses_up(given, me);
+    with_room::<false, _, _>(outside, me.worker, move |edit| {
+        if is_used_up {
+            before_reuse(edit)?;
+        }
         let quiet = edit.quiet();
         let first = given.by(quiet, me).and_then(move |first| {
             first.lay_out();
@@ -455,10 +477,10 @@ fn move_name(
             None => None,
         };
         // What Linux asks, in its order. First whether one of them is somewhere in the other.
-        if is_directory(inode) && is_within(to, inode) {
+        if is_directory(inode) && is_within(edit.quiet(), to, inode) {
             return Err(Errno::EINVAL.into());
         }
-        if over.is_some_and(|(_, old)| is_directory(old) && is_within(from, old)) {
+        if over.is_some_and(|(_, old)| is_directory(old) && is_within(edit.quiet(), from, old)) {
             return Err(Errno::ENOTEMPTY.into());
         }
         if (source.has_slash || target.has_slash) && !is_directory(inode) {
@@ -518,7 +540,7 @@ fn move_name(
             None => false,
         };
         tell(*edit, told::MOVED, inode, By::Alone, 0);
-        Ok(is_gone && reap_step(edit, ms))
+        Ok(is_gone && reap_apart(edit, ms))
     })
 }
 /// While it has both names. Apart from `rename`, because hardly anybody watches.
@@ -531,14 +553,14 @@ fn tell_of_move(me: Locked, inode: InodeId, from: EntryId, to: EntryId) {
 }
 /// Whether a directory is another one, or somewhere below it.
 #[inline(never)]
-pub fn is_within(directory: InodeId, other: InodeId) -> bool {
+pub fn is_within(_: Quiet, directory: InodeId, other: InodeId) -> bool {
     let mut at = directory;
     while at != other {
         if at == InodeId::ROOT {
             return false;
         }
         let Some(parent) = at.row().parent().get() else {
-            ground::trap();
+            ground::broken(ground::Place::DirectoryWithoutParent, at.number());
         };
         at = parent;
     }

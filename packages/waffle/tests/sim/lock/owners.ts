@@ -16,6 +16,8 @@ export class Owners {
   word = 0
   /** Whether the holder was told to stop before it won. */
   isStopped = false
+  /** A call was cut off while holding this acquisition. Changes to the waiter bit leave it intact. */
+  wasCutOff = false
   /** Numbers whose Workers were told to stop. */
   private readonly told = new Set<number>()
   private readonly gone = new Set<number>()
@@ -28,6 +30,7 @@ export class Owners {
 
   add(note: Note): void {
     const { actor, kind, a, b } = note
+    if (kind === Happened.CUT_OFF && actor === this.holder) this.wasCutOff = true
     if (kind === Happened.DIED) this.gone.add(actor)
     if (kind === Seen.MARK) this.mark(a, b)
     if (kind === Seen.LOCK) this.change(note)
@@ -52,6 +55,7 @@ export class Owners {
     const detail = `actor ${actor} changed it from ${old} to ${now} at step ${step}, and ${holder} had it`
     rules.always(LockProperty.ALONE, wrong === undefined, wrong ?? "", detail)
     if ((old & LOCK_OWNER) === (now & LOCK_OWNER)) return
+    this.wasCutOff = false
     this.holder = now === 0 ? NOBODY : actor
     this.isStopped = this.told.has(now & LOCK_NUMBER)
     if (now !== 0) this.checkName(actor, now & LOCK_OWNER, step)

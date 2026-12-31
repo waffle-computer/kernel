@@ -1,16 +1,20 @@
 /** The scripts of `../core/`, side by side, each in a process of its own and with one build of the core. */
 import { join } from "node:path"
 import { Core } from "../core/builds.ts"
+import { MAKING, makingParts } from "../core/making-parts.ts"
 import { PART, REFUSED, refusalParts } from "../core/refusal-cases.ts"
 import { Engine, When } from "../runner/names.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
+const checkedParts = (script: string, parts: readonly string[]) =>
+  parts.map((part) => [script, Core.CHECKED, PART, part] as const)
+
 /** Those that take longest come first, so that none of them is left at the end. */
 const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[]])[] = [
   ["second-module", Core.CHECKED],
   // Each part builds the core with its own faults and needs none of the other parts' builds.
-  ...refusalParts.map((part) => [REFUSED, Core.CHECKED, PART, part] as const),
+  ...checkedParts(REFUSED, refusalParts).concat(checkedParts(MAKING, makingParts)),
   // It builds the part for lanes, with and without its limit.
   ["lane-room", Core.RUST],
   ["lane-calls", Core.RUST],
@@ -19,8 +23,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["borders", Core.RUST],
   // Only this build stops before a load. The other cases need no such stop.
   ["borders", Core.LOADS, "makes free meanwhile"],
-  ["making", Core.CHECKED],
-  ["making", Core.RUST],
+  [MAKING, Core.RUST],
   ["meeting", Core.CHECKED],
   ["waiting", Core.CHECKED],
   ["waiting", Core.RUST],
@@ -122,9 +125,18 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["times", Core.RUST],
   ["readers", Core.CHECKED],
   ["mid-look", Core.LOADS],
+  ["closed-in-a-look", Core.LOADS],
+  ["swapped", Core.CHECKED],
+  ["swapped", Core.RUST],
   ["unsettled", Core.CHECKED],
   // Only this build stops at each store.
   ["typed-over", Core.CHECKED],
+  ["broken-files", Core.CHECKED],
+  ["broken-files", Core.RUST],
+  ["broken-disk", Core.CHECKED],
+  ["broken-disk", Core.RUST],
+  ["broken-rows", Core.CHECKED],
+  ["broken-rows", Core.RUST],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
   ["proc-linux", Core.CHECKED],
@@ -137,6 +149,12 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["proc-links", Core.RUST],
   ["page-bytes", Core.CHECKED],
   ["page-bytes", Core.RUST],
+  ["long-renewals", Core.CHECKED],
+  ["long-renewals", Core.RUST],
+  // Only this build stops before the looks that take no lock.
+  ["found-late", Core.LOADS],
+  ["found-late", Core.CHECKED],
+  ["found-late", Core.RUST],
   ["page-brings", Core.CHECKED],
   ["page-brings", Core.RUST],
   ["page-names", Core.CHECKED],
@@ -171,7 +189,7 @@ async function runScript(run: TestRun): Promise<void> {
 }
 const suite: Suite = {
   about:
-    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules and long writes of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
+    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules, long writes and renewals of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Array.from(PARTS.keys()),

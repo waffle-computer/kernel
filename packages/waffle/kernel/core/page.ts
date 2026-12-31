@@ -458,7 +458,6 @@ export class PageCore {
     const { kernel } = this
     const file = kernel.file(this.processOf(slot), fd)
     const kind = kernel.fileWord(file, F.Kind)
-    if (kind === Kind.FIFO) return kernel.fileWord(file, F.Aux)
     // A folder close awaiting delivery to the host has already given its handle back.
     if (kind === Kind.FOLDER && kernel.fileWord(file, F.Own) < 0) return 0
     return kind === Kind.FOLDER || isStored(kind) ? kernel.fileWord(file, F.Target) : 0
@@ -555,7 +554,7 @@ export class PageCore {
   }
   /** A change has committed. Without an instance, the next holder or the next screen look with one serves the note. */
   afterDrop(): void {
-    if (!this.kernel.broken.found()) this.instance?.core.lookAfter()
+    this.instance?.core.lookAfter()
   }
   /** Terminal rings and notes need no lock. They can be used even while the page has it. */
   get forNotes(): RustCore | undefined {

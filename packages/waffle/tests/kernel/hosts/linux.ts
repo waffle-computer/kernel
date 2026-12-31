@@ -36,6 +36,8 @@ const links = (): string[] =>
 /** The folder for `programsOf` an area, and for a stand-in. */
 const MADE = "/tests"
 const STAND_IN = "bin"
+/** What a page starts leads a session of its own. */
+const LEADS = "/usr/bin/setsid"
 const DASH = "/usr/bin/dash"
 /** Not every Linux has `dash`. Then `bash` answers as a POSIX shell, which is the same for most scripts. */
 const LIKE_DASH = ["/bin/bash", "--posix", "--norc", "--noediting"]
@@ -73,12 +75,17 @@ export class LinuxMachine implements Machine {
       await chmod(at, modeOf(text))
     }
   }
-  private command([program, ...args]: readonly string[], cwd = WORK): string[] {
+  private command(
+    [program, ...args]: readonly string[],
+    cwd = WORK,
+    before: readonly string[] = [],
+  ): string[] {
     const folders = BOUND.flatMap((place) => ["--bind", join(this.folder, place), place])
     return SYSTEM.concat(
       links(),
       folders,
       ["--ro-bind", this.programs, MADE, "--chdir", cwd],
+      before,
       program === DASH && !this.hasDash ? LIKE_DASH : [program!],
       args,
     )
@@ -87,7 +94,7 @@ export class LinuxMachine implements Machine {
     return { ...ENV, PYTHONPATH: "", ...more, PATH: `${more.PATH ?? ENV.PATH}:${MADE}/${STAND_IN}` }
   }
   async run({ argv, env, input, cwd, limitMs }: Run): Promise<Ran> {
-    const child = Bun.spawn(this.command(argv, cwd), {
+    const child = Bun.spawn(this.command(argv, cwd, [LEADS]), {
       env: this.env(env),
       stdin: input === undefined ? "ignore" : new Blob([input]),
       stdout: "pipe",

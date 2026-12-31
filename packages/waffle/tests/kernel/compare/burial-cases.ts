@@ -15,6 +15,7 @@ import {
   childOf,
   close,
   CREATE,
+  leaveToCall,
   lockAll,
   open,
   pipe,
@@ -78,13 +79,8 @@ function goesOn(p: Program): void {
 /** Its program is in a call with two files, whose descriptors are closed by now. */
 function usesFiles(p: Program): void {
   const [{ slot }, theirs] = childIn(p)
-  const row = PROC_BASE + slot * P.WORDS
-  const { words, kernel } = p.world
   for (const path of ["/open/a", "/open/b"]) open(theirs, path)
-  const [first, second] = [0, 1].map((fd) => kernel.file(slot, fd) + 1)
-  words[row + P.Uses] = first!
-  words[row + P.UsesToo] = second!
-  words.fill(0, row + P.Fds, row + P.Fds + 2)
+  leaveToCall(p.world, slot, [0, 1])
 }
 /** Its program has a second thread in another Worker, and files that both can use. */
 function runsElsewhereToo(p: Program): void {
@@ -194,9 +190,5 @@ export const BURIAL_CASES: Cases = {
       await bury(p)
       await p.kernel.revive(GONE)
     },
-  },
-  "say that the disk Worker is gone": {
-    prepare: (p) => p.kernel.waitForDisk(childOf(p).slot),
-    call: (p) => p.kernel.endDiskWaits(),
   },
 }

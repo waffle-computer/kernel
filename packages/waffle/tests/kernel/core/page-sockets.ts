@@ -10,7 +10,14 @@ import { Socket } from "../../../kernel/tables/rows.ts"
 import type { Bound, SocketLook, SocketName } from "../../../kernel/core/host-calls.ts"
 import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
+import { Making } from "../../../kernel/core/making.ts"
+import { Head, PAGE } from "../../../kernel/tables/store.ts"
+import { makeWorld } from "../world.ts"
+import { standsFor } from "./image.ts"
+import { OwnPage } from "./own-page.ts"
+import { queueClose } from "./queued-close.ts"
 import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
+import { socketRows } from "../../../kernel/sockets/listening.ts"
 import type { Arrived } from "../../../kernel/sockets/tables.ts"
 import { Errno, NONE, P, USER } from "../../../kernel/tables/layout.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
@@ -21,8 +28,8 @@ import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
 import { BUFFER } from "./program.ts"
 import { net, netWith } from "./programs.ts"
 import { inet, putAddress, RESULT, unix, VALUE } from "./socket-steps.ts"
-import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker } from "./talker.ts"
+import type { World } from "../world.ts"
 import { secondThread } from "./relatives.ts"
 
 const PORT = 5000
@@ -51,7 +58,7 @@ const LONG = 40_000
 const MANY = 5
 
 export function here<T>(answer: T | undefined): T {
-  if (answer === undefined) throw new Error("not in Rust")
+  if (answer === undefined) throw new Error("no answer")
   return answer
 }
 /** Bytes that are different at each place of a step. */
@@ -66,6 +73,18 @@ const serverOf = (h: Hand, fd: number): { readonly number: number } => ({
 export const isSame = (one: unknown, other: Uint8Array): boolean =>
   one instanceof Uint8Array && Buffer.compare(one, other) === 0
 
+/** The processes that `act` wakes. */
+export function wokenBy({ kernel, at }: World, act: () => void): readonly number[] {
+  const wakes = (): readonly number[] =>
+    Array.from({ length: at.processes }, (_, slot) => kernel.proc(slot, P.Wake))
+  const before = wakes()
+  act()
+  return wakes().flatMap((count, slot) => (count === before[slot] ? [] : slot))
+}
+/** The signals that wait for a process without other threads. */
+export const signalsOf = ({ kernel }: World, slot: number): number =>
+  kernel.proc(slot, P.Pending) | kernel.proc(slot, P.Shared)
+
 export class Meeting {
   readonly h = new Hand(false)
   readonly slot = pageProcess(this.h.world)
@@ -77,7 +96,7 @@ export class Meeting {
     Page = SocketsInRust,
   ) {
     this.program = new Talker(f, this.h)
-    this.page = new Page(this.core, this.slot, socketsOf(this.h.world.kernel))
+    this.page = new Page(this.core, this.slot, socketRows(this.h.world.kernel.words))
   }
   /** A socket of the page. */
   open(kind: { domain: Domain; type: SocketType }, isListener: boolean): number {
@@ -139,12 +158,9 @@ export class Meeting {
     const { h, f } = this
     f.equal("the program's close", h.world.processes.close(h.task.slot, fd), 0)
   }
-  /** That `act` wakes the page. */
+  /** That `act` wakes the page, and nobody else. */
   wakes(what: string, act: () => void): void {
-    const { kernel } = this.h.world
-    const before = kernel.proc(this.slot, P.Wake)
-    act()
-    this.f.isTrue(`${what} woke nobody`, kernel.proc(this.slot, P.Wake) !== before)
+    this.f.equal(`woken by ${what}`, wokenBy(this.h.world, act).join(), String(this.slot))
   }
 }
 
@@ -431,6 +447,44 @@ export const PAGE_SOCKET_CASES: Cases = {
       f.equal("the program's connect", program.connect(fd, FAR), errno)
       f.isWhole(h)
     }
+  },
+  "a service can bind when a closed file holds the last free name row"(f) {
+    const world = makeWorld(true, 256, 32, 256)
+    const h = new Hand(true).with(world)
+    const { root, store, at, kernel } = world
+    const directory = "/open/d"
+    root.mount(directory)
+    const path = directory + "/gone"
+    const source = standsFor(0)
+    world.make([{ kind: Making.LATER, path, mode: 0o644, size: PAGE, source }])
+    const slot = pageProcess(world)
+    const page = new OwnPage(world)
+    const sockets = new SocketsInRust(page.core, slot, socketRows(kernel.words))
+    const fd = here(sockets.open(LOCAL, true))
+    f.isTrue("a socket", fd >= 0)
+    const handle = here(page.rust.hold(world.rowOf(path), source))
+    f.isTrue("a pending source", handle > 0)
+    f.equal("unlink", root.unlink(path), 0)
+    // Fill the shared table on the saved volume. The service itself is below
+    // the in-memory quota, but still needs a physical row for its name.
+    for (let i = 0; i < at.dentries; i++) {
+      if (store[Head.DENTRY_HIGH] === at.dentries && store[Head.DENTRY_FREE] === 0) break
+      f.equal("another name", root.link("/open/a", "/open/alias-" + i), 0)
+    }
+    f.equal("no unused row", store[Head.DENTRY_HIGH], at.dentries)
+    f.equal("no returned row", store[Head.DENTRY_FREE], 0)
+    const from = world.rowOf(directory)
+    queueClose(page, handle)
+    const { answer, inode } = page.rust.bindSocket({ slot, fd }, from, SERVICE)
+    f.equal("bind without waiting for the disk", answer, 0)
+    f.equal("released the source", store[Head.DYING], 0)
+    f.equal(
+      "the new name identifies the socket",
+      -root.look(directory + "/" + SERVICE.name).ino,
+      inode,
+    )
+    f.equal("the socket identifies its file", serverAt(h, slot, fd), inode)
+    f.isWhole(h)
   },
   "a service has the name of one file, and programs reach it there"(f) {
     const meeting = new Meeting(f)

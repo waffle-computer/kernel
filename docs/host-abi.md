@@ -93,6 +93,17 @@ or for one that was closed.
 | `control(id, op, 0)`                      | Request drain (1) or drop buffered frames (2).                                                                                                   |
 | `close(id)`                               | Release the stream.                                                                                                                              |
 
+Playback goes to two speakers. A stream with 1, 2, 4 or 6 channels is mixed as Web Audio does for
+[speakers](https://webaudio.github.io/web-audio-api/#ChannelLayouts): mono plays on both sides, and
+the center of a 5.1 stream (left, right, center, low frequencies, surround left, surround right) is
+in both. Any other stream plays its first two channels only. A mono microphone fills both channels of a stereo
+recording, and a stereo microphone is averaged into a mono one. Other recordings get silence in the
+channels that the microphone doesn't have.
+
+When the microphone is unplugged or its permission is withdrawn, `read` and `wait` on its streams return
+`-ENODEV`. Close such a stream and open another one to record from the microphone the browser offers
+then.
+
 ### Media connections
 
 `runtime_media.open(0, out)` writes the image's connection ID to `out`. Threads share
@@ -109,6 +120,72 @@ next `open` first waits for the cancellation to finish, and a signal interrupts 
 | `arena_write(id, handle, src, len)`              | Copy bytes to the upload arena and write four 32-bit words to `handle` for slot, generation, offset and length. |
 | `arena_read(id, handle, dst, len)`               | Claim and copy a download range using a handle from a reply.                                                    |
 | `close(id)`                                      | Close the shared connection.                                                                                    |
+
+A decoder refuses a chunk with `-EAGAIN` while the program holds 8 of its outputs (4 where shared
+memory has a budget, as on iPhone) or while that many chunks wait in the browser's queue. An output
+is held until it is released and its ranges are read. The limit applies to input only: every chunk that was
+accepted still delivers its outputs, so more than 8 can be held for a while, most of all during a
+flush. After `-EAGAIN`, release outputs or wait for replies, then send the same chunk again. When
+there is room for it, the reply `CODEC_READY` (5118) with the codec's ID comes, also if the decoder
+gave no output. Encoders do the same for `SUBMIT_FRAME`. All codecs, also decoders, refuse input while
+the 30 MiB below are full.
+
+A refused chunk is sent again as it is. A refused frame has lost its place, so its bytes have to be
+sent again too:
+
+- After a refused `SUBMIT_FRAME`, write the frame with `arena_write` again and submit the new range.
+- When the last `UPLOAD_FRAME_STRIP` is refused, the whole upload is dropped. Start with
+  `BEGIN_FRAME_UPLOAD` again and send every strip.
+
+`CODEC_READY` is a hint that some of the work refused with `-EAGAIN` fits now. It doesn't belong to a
+command, so its request ID is 0, and it doesn't say which work it means. When it comes, send all
+refused work of that codec again: what still doesn't fit gets `-EAGAIN` and a later notice. It can
+also come when there is nothing left to send again, and then ignore it.
+
+All programs of a page share 30 MiB for frames sent in parts and for encoded outputs that wait. When
+that is full, `BEGIN_FRAME_UPLOAD` returns `-EAGAIN`, and `CODEC_READY` comes once the smallest
+refused upload fits, also when another program made the room.
+
+A page can have 32 configurations waiting for the browser's answer, and one program 16. Past that,
+`PROBE`, `CODEC_OPEN` with a configuration and `CODEC_CONFIGURE` return `-EAGAIN`. `CODEC_READY`
+with codec ID 0, which no codec has, comes when the program can send them again.
+
+`READ_FRAME` returns `-EAGAIN` while its bytes don't fit in the download arena. `CODEC_READY` comes
+once the smallest refused read of the codec fits. `arena_read` makes room, and so does the end of a
+copy that `RESET` or `CODEC_CLOSE` cancelled. That end has no reply of its own.
+
+Only `arena_write` returns `-EAGAIN` without a `CODEC_READY`, when the upload arena is full. The reply
+to each command that used a range names the range, which is free by then. So try again after each
+`SUBMIT_ACK`, `STRIP_ACK` and `ABORT_ACK` for a range.
+
+One chunk of sound can give many outputs: WebKit on Apple systems cuts mono sound into pieces of
+2048 samples, so 256 KiB of 16-bit mono PCM becomes 64 outputs. All of them are delivered.
+
+A FLAC or Vorbis decoder uses the sample rate and channels in `description`, whatever the
+configuration says. A `description` that is missing, short or wrong gives `-ENOTSUP`. For FLAC it
+starts with the marker `fLaC` and the block's four-byte header (`80 00 00 22` if no other block
+follows), and then come the 34 bytes of STREAMINFO. FFmpeg's `extradata` has only those 34 bytes, so
+put the other eight in front.
+
+An AAC decoder keeps its configuration, because HE-AAC may double the rate and the channels. It
+gives `-ENOTSUP` if the configured rate times the channels is more than 128 times the rate in
+`description`.
+
+One video decoder can have at most 48 frames open, and one sound decoder about 34 MiB of decoded
+sound, where an output counts as at least 4 KiB. A program that stops at `-EAGAIN` and sends the
+chunks that its codec defines (for all codecs except PCM, A-law and mu-law that is one packet or
+frame) doesn't get there. Past the limit that decoder fails with `CODEC_ERROR` and `-ENOSPC`, its
+outputs are released, and the other codecs go on.
+
+Replies that don't fit in the completion queue wait and keep their order. Once 256 KiB of them wait,
+the program's next commands wait too, so `append` can block until `completions` has read some. A
+program with one thread has to read replies between batches of commands that fit in the command
+queue, or have another thread that reads. Otherwise it can wait in `append` for room that only its
+own reading makes, and a signal doesn't end that wait once part of the batch is written.
+
+`append` waits for room in the command queue. A signal ends that wait with `-EINTR` while nothing of
+the command is written, and the program can send it again. Once part of it is written, `append`
+finishes first.
 
 ## WebGPU presentation
 
@@ -1139,8 +1216,9 @@ stream alone, so a shell's `echo x > /dev/stderr` works and `O_WRONLY | O_TRUNC`
 permission on the file (`EACCES`, 2, otherwise) and empties it even in a read-only open, in
 `path_open` and spawn open actions alike. A file of more than 1 MiB is emptied in several steps, and
 others can use the files between two of them. The call stays with the file that its path led to
-first, also when that file is renamed, removed or replaced meanwhile. `fd_pread` of a devfs device
-reads what `fd_read` reads: zeros from `/dev/zero` and `/dev/full`.
+first, also when that file is renamed, removed or replaced meanwhile. With the kernel's core in Rust
+the page's own calls empty or shorten a file in one step, however long it is. `fd_pread` of a devfs
+device reads what `fd_read` reads: zeros from `/dev/zero` and `/dev/full`.
 
 Devfs installs Linux's symbolic links for these names: `/dev/fd` to `/proc/self/fd`, and
 `/dev/stdin`, `/dev/stdout` and `/dev/stderr` to `/proc/self/fd/0`, `1` and `2`. `path_readlink`

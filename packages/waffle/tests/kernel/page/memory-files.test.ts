@@ -9,12 +9,12 @@ import {
   type Starter,
   startWhenNeeded,
 } from "../../../kernel/page/memory-files.ts"
-import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
+import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { WorkerStarts } from "../../../kernel/worker-starts.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { Programs } from "../../store/programs.ts"
 import { check } from "../audit/store.ts"
-import { DISK_OWNER, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import {
   Durable,
   Head,
@@ -25,13 +25,12 @@ import {
   PAGE,
 } from "../../../kernel/tables/store.ts"
 import { FileType, newStat, OpenFlag, Errno } from "../../../kernel/tables/files.ts"
-import { Kernel } from "../core.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { diskSide } from "../disk-side.ts"
 import { AT_CWD, WORKER } from "../world.ts"
-import { memoryFor, pageCore } from "./api/memory.ts"
-import { NO_END } from "./api/start-later.ts"
+import { memoryFor } from "./api/memory.ts"
 import { Beside, workerOn } from "./beside.ts"
+import { pageTables } from "./page-store.ts"
 import { PlayedClock } from "./played.ts"
 import { ProgramCalls } from "./program-calls.ts"
 import { chooseForFile } from "../scene.ts"
@@ -443,9 +442,7 @@ test("nothing waits for a save, and nothing is called saved", () => {
 })
 /** What the page has of the same files. */
 function filesOf({ memory, at, core }: ReturnType<typeof world>): PageFiles {
-  const page = new Kernel(memory, at, PAGE_OWNER)
-  page.mutex.mayPark = false
-  return pageFiles(memory, at, NO_END, pageCore(page, core)?.files)
+  return pageTables(at, { memory, core }).files
 }
 
 /** Resolves when the page would start its Worker. */
@@ -462,7 +459,7 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
   let isNeeded = false
   const starting = needed(w, at).then(() => (isNeeded = true))
   const files = filesOf(all)
-  const places = files.inRust?.placesOf(files) ?? files
+  const places = files.inRust ? files.inRust.placesOf(files) : files
   expect(await places.patient(() => places.makeDirs("/made"))).toBe(0)
   const made = newStat()
   expect(all.store.stat("/made", false, made)).toBe(0)

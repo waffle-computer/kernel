@@ -77,6 +77,8 @@ class Narrow extends SuspendHost {
   compiles = (): void => {}
   /** Happens when a program has to stand still before it runs. */
   stands = (): void => {}
+  /** Happens when a program begins. */
+  begins = (): void => {}
   /** When each program had to look again as it began. */
   readonly deadlines: number[] = []
 
@@ -102,6 +104,7 @@ class Narrow extends SuspendHost {
   }
   protected override enter(first: Image): void {
     this.deadlines.push(first.place.seat.proc.deadline)
+    this.begins()
     super.enter(first)
   }
   protected override mayRun(p: Task): boolean {
@@ -153,15 +156,24 @@ async function withSender(arrives = (_slot: number): void => {}) {
     }
     return true
   }
+  /** The other Worker never begins what it gets, so it looks idle only once the command runs here. */
+  const command = (script: string): ReturnType<typeof sh> => {
+    jobs.setIdle(false)
+    host.begins = () => {
+      host.begins = () => {}
+      jobs.setIdle(true)
+    }
+    return sh(host, script)
+  }
   const waitFor = async (script: string, shells = 1): Promise<void> => {
-    const { status } = await sh(host, `dash -c '${script}' & wait "$!"`)
+    const { status } = await command(`dash -c '${script}' & wait "$!"`)
     expect(status).toBe(0)
     // The job arrived on the padded stack. Only shells already running may wait there.
     expect(host.onStack.splice(0)).toEqual([{ taken: 1, suspends: shells }])
     expect(kernel.isIdle(kernel.worker, dash, Job.Exec)).toBe(true)
     expect(auditKernel(kernel)).toEqual([])
   }
-  return { host, other, memory, waitFor }
+  return { host, other, memory, command, waitFor }
 }
 
 testReleased(
@@ -233,14 +245,18 @@ testReleased(
     const { workIn } = calls
     await sh(host, "sleep 0; cut --version")
     let count = 0
-    calls.workIn = (p, ...given) => {
+    const waits: typeof workIn = (p, ...given) => {
       if (count++ > 0) return workIn.call(calls, p, ...given)
       setTimeout(() => wakeProcess(kernel, p.slot), 1)
       // This Worker has something to look at when that begins to wait.
       other.starve(false)
       return kernel.blockUntil(p.slot)
     }
-    host.comes = () => void page.start("/usr/bin/cut", { argv: ["cut", "--version"] })
+    host.comes = () => {
+      // The shell that waits here has gone to its own folder by the same call before.
+      calls.workIn = waits
+      void page.start("/usr/bin/cut", { argv: ["cut", "--version"] })
+    }
     const { status } = await sh(host, "sleep 0.02")
     expect(status).toBe(0)
     expect((await page.ended())[1]).toBe(0)
@@ -271,7 +287,7 @@ testReleased("a program that gets its memory at once begins without a deadline",
 testReleased(
   "whatever room is left, a program without enough of it to wait takes no job",
   async () => {
-    const { host } = await withSender()
+    const { host, command } = await withSender()
     // The first round chooses the number of blocks for all. With another one the room would jump past what this looks for.
     host.descend = (wait) =>
       nearLimit((blocks) => {
@@ -282,7 +298,7 @@ testReleased(
     let began = true
     for (let length = 0; began; length += FILLING_STEP) {
       host.filling = Array.from({ length }, () => undefined)
-      const { out, status } = await sh(host, `dash -c "echo ran" & wait "$!"`)
+      const { out, status } = await command(`dash -c "echo ran" & wait "$!"`)
       // The job is not lost, even when the shell that was to wait for it is.
       expect(out).toBe("ran\n")
       const [wait] = host.onStack.splice(0)

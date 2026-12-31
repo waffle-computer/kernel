@@ -13,6 +13,7 @@ import {
   AudioSlotState,
   type OwnedAudioGrant,
 } from "../browser/audio/protocol.js"
+import type { AudioMediaStreamLike, AudioMediaTrackLike } from "../browser/audio/owner.js"
 import { AudioPcmRing } from "../browser/audio/ring.js"
 import { bytes, declareSharedMemoryPlatform } from "../memory/platform.js"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../memory/reservations.js"
@@ -104,7 +105,7 @@ describe("browser/audio page owner lifecycle, capabilities, and capture safety",
   })
 
   test("stops late getUserMedia tracks immediately after revoke without blocking teardown", async () => {
-    let resolveMedia!: (stream: { getAudioTracks(): readonly { stop(): void }[] }) => void
+    let resolveMedia!: (stream: AudioMediaStreamLike) => void
     let lateTrackStopped = 0
     const harness = createFakeAudioHarness({
       getUserMedia: () =>
@@ -446,7 +447,7 @@ describe("browser/audio shared-memory ledger and BufferCharge refund proofs", ()
     await harnessA.owner.dispose()
 
     // (b) CANCEL_OPEN during unanswered getUserMedia releases slot immediately and stops late tracks.
-    let resolveMedia!: (stream: { getAudioTracks(): readonly { stop(): void }[] }) => void
+    let resolveMedia!: (stream: AudioMediaStreamLike) => void
     let lateStops = 0
     const harnessB = createFakeAudioHarness({
       getUserMedia: () =>
@@ -601,7 +602,7 @@ describe("browser/audio shared-memory ledger and BufferCharge refund proofs", ()
   test("disposing capture grant one microtask after source connect prevents late ATTACH and freezes retired proof", async () => {
     const { ledger, platform } = withheldFinalization(4 * 1024 * 1024)
     const reservations = ledger.openRuntime(platform)
-    let resolveMedia!: (stream: { getAudioTracks(): readonly { stop(): void }[] }) => void
+    let resolveMedia!: (stream: AudioMediaStreamLike) => void
     let grant!: OwnedAudioGrant
     let sourceTrackStops = 0
     const harness = createFakeAudioHarness({
@@ -722,7 +723,7 @@ describe("browser/audio shared-memory ledger and BufferCharge refund proofs", ()
 
   test("late getUserMedia rejection or resolution after processorerror never overwrites -EIO OPEN_STATUS", async () => {
     for (const outcome of ["reject", "resolve"] as const) {
-      let resolveMedia!: (stream: { getAudioTracks(): readonly { stop(): void }[] }) => void
+      let resolveMedia!: (stream: AudioMediaStreamLike) => void
       let rejectMedia!: (error: unknown) => void
       let lateTrackStops = 0
       const harness = createFakeAudioHarness({
@@ -876,5 +877,156 @@ test("a closing slot is recycled however long a sibling's operation takes to fin
 
   ring.unpin()
   await waitUntil(() => stateOf() === AudioSlotState.FREE)
+  await harness.owner.dispose()
+})
+
+/** One microphone per `getUserMedia` call, which the test can unplug. */
+function unpluggableMicrophones() {
+  const tracks: AudioMediaTrackLike[] = []
+  let stopped = 0
+  const harness = createFakeAudioHarness({
+    getUserMedia: async () => {
+      const track = createFakeTrack(() => {
+        stopped++
+      })
+      tracks.push(track)
+      return { getAudioTracks: () => [track] }
+    },
+  })
+  return {
+    harness,
+    stopped: () => stopped,
+    unplug: (index: number) => tracks[index]!.onended?.(new Event("ended")),
+  }
+}
+
+/** One channel of a microphone that gives the same sample for a whole quantum. */
+const microphoneInput = (sample: number) => [new Float32Array(128).fill(sample)]
+
+/** All samples in the ring, also those that no counter covers. */
+const samplesOf = (ring: AudioPcmRing) =>
+  Array.from(new Float32Array(ring.pcmBytes.buffer, ring.pcmBytes.byteOffset, ring.slotBytes / 4))
+
+/** What a guest's read copies once it is past `pin`. */
+function readPinned(ring: AudioPcmRing, frames: number): { count: number; samples: number[] } {
+  const samples = new Float32Array(frames)
+  const count = ring.readCaptureBytes(new Uint8Array(samples.buffer), frames)
+  return { count, samples: Array.from(samples.subarray(0, Math.max(count, 0))) }
+}
+
+test("an unplugged microphone ends its recordings, and the next recording asks for a new one", async () => {
+  const { harness, stopped, unplug } = unpluggableMicrophones()
+  const grantA = harness.owner.grant({ capture: true })
+  const grantB = harness.owner.grant({ capture: true })
+  const grantC = harness.owner.grant({ capture: true })
+  const ringA = new AudioPcmRing(grantA.connection.slots[0]!.buffer)
+  const ringB = new AudioPcmRing(grantB.connection.slots[0]!.buffer)
+  expect(await openSlotThroughPort(grantA, 0, AudioDirection.CAPTURE, 1)).toBe(
+    AudioOpenStatus.READY,
+  )
+  expect(await openSlotThroughPort(grantB, 0, AudioDirection.CAPTURE, 1)).toBe(
+    AudioOpenStatus.READY,
+  )
+  expect(harness.stats.getUserMediaCalls).toBe(1)
+  expect(ringA.terminalErrno()).toBe(AUDIO_ERRNO.OK)
+
+  const wakeBefore = Atomics.load(ringA.header, AudioHeaderWord.WAKE)
+  unplug(0)
+  expect(ringA.terminalErrno()).toBe(AUDIO_ERRNO.NODEV)
+  expect(ringB.terminalErrno()).toBe(AUDIO_ERRNO.NODEV)
+  expect(Atomics.load(ringA.header, AudioHeaderWord.WAKE)).toBeGreaterThan(wakeBefore)
+  expect(harness.stats.sourceDisconnections).toBe(1)
+
+  // A and B are still open, and C doesn't get the microphone that is gone.
+  expect(await openSlotThroughPort(grantC, 0, AudioDirection.CAPTURE, 1)).toBe(
+    AudioOpenStatus.READY,
+  )
+  expect(harness.stats.getUserMediaCalls).toBe(2)
+  expect(harness.stats.sourceConnections).toBe(2)
+
+  const ringC = new AudioPcmRing(grantC.connection.slots[0]!.buffer)
+  harness.renderQuantum([microphoneInput(0.75)])
+  expect(ringC.availableFrames()).toBe(128)
+  expect(ringC.framesProcessed()).toBe(128n)
+  for (const ended of [ringA, ringB]) {
+    expect(ended.availableFrames()).toBe(0)
+    expect(ended.framesProcessed()).toBe(0n)
+    expect(samplesOf(ended)).not.toContain(0.75)
+  }
+  // Nobody reads an ended recording, so it has no overruns either, however long it stays open.
+  const quantaInRing = Atomics.load(ringC.header, AudioHeaderWord.CAPACITY_FRAMES) / 128
+  for (let quantum = 0; quantum < quantaInRing; quantum++) {
+    harness.renderQuantum([microphoneInput(0.75)])
+  }
+  expect(Atomics.load(ringC.header, AudioHeaderWord.XRUNS)).toBe(1)
+  expect(Atomics.load(ringA.header, AudioHeaderWord.XRUNS)).toBe(0)
+  expect(Atomics.load(ringB.header, AudioHeaderWord.XRUNS)).toBe(0)
+  expect(ringA.terminalErrno()).toBe(AUDIO_ERRNO.NODEV)
+
+  // Closing the old recordings leaves the new microphone on.
+  grantA.dispose()
+  grantB.dispose()
+  await Promise.all([grantA.retired(), grantB.retired()])
+  expect(stopped()).toBe(1)
+  expect(ringC.terminalErrno()).toBe(AUDIO_ERRNO.OK)
+  grantC.dispose()
+  await grantC.retired()
+  expect(stopped()).toBe(2)
+  await harness.owner.dispose()
+})
+
+test("a read that began before its microphone went away gets only that microphone's sound", async () => {
+  const { harness, unplug } = unpluggableMicrophones()
+  const grantA = harness.owner.grant({ capture: true })
+  const grantC = harness.owner.grant({ capture: true })
+  const ringA = new AudioPcmRing(grantA.connection.slots[0]!.buffer)
+  const stateOfA = () => Atomics.load(ringA.header, AudioHeaderWord.SLOT_STATE)
+  await openSlotThroughPort(grantA, 0, AudioDirection.CAPTURE, 1)
+  harness.renderQuantum([microphoneInput(0.25)])
+  expect(ringA.pin(1, () => {})).toEqual({ ok: true })
+
+  unplug(0)
+  await openSlotThroughPort(grantC, 0, AudioDirection.CAPTURE, 1)
+  harness.renderQuantum([microphoneInput(0.75)])
+  expect(ringA.pin(1, () => {})).toEqual({ ok: false, errno: AUDIO_ERRNO.NODEV })
+
+  // Another thread closes the stream. The slot is detached, but the read keeps it from being reused.
+  Atomics.store(ringA.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.CLOSING)
+  grantA.connection.port.postMessage({
+    type: AudioGuestMessageType.CLOSE,
+    slotIndex: 0,
+    generation: 1,
+  })
+  await waitUntil(() => harness.engine()!.attachedCaptureCount === 1)
+  // The page waits here only after it tried to reuse the slot and found the read.
+  await waitUntil(() => Atomics.notify(ringA.header, AudioHeaderWord.CLOSE_WAKE) === 1)
+  expect(stateOfA()).toBe(AudioSlotState.CLOSING)
+  expect(readPinned(ringA, 256)).toEqual({ count: 128, samples: Array(128).fill(0.25) })
+  expect(readPinned(ringA, 256).count).toBe(AUDIO_ERRNO.AGAIN)
+
+  ringA.unpin()
+  await waitUntil(() => stateOfA() === AudioSlotState.FREE)
+  expect(samplesOf(ringA)).not.toContain(0.25)
+  expect(await openSlotThroughPort(grantA, 0, AudioDirection.CAPTURE, 1)).toBe(
+    AudioOpenStatus.READY,
+  )
+  expect(ringA.pin(1, () => {})).toEqual({ ok: false, errno: AUDIO_ERRNO.BADF })
+  expect(ringA.pin(2, () => {})).toEqual({ ok: true })
+  harness.renderQuantum([microphoneInput(0.5)])
+  expect(readPinned(ringA, 256)).toEqual({ count: 128, samples: Array(128).fill(0.5) })
+  ringA.unpin()
+  await harness.owner.dispose()
+})
+
+test("a microphone unplugged while a recording is being opened fails that open", async () => {
+  const { harness, unplug } = unpluggableMicrophones()
+  const grant = harness.owner.grant({ capture: true })
+  harness.setHoldWorkletReplies(true)
+  const opening = openSlotThroughPort(grant, 0, AudioDirection.CAPTURE, 1)
+  await waitUntil(() => harness.pendingWorkletReplyCount() === 1)
+  unplug(0)
+  harness.setHoldWorkletReplies(false)
+  harness.flushNextWorkletReply()
+  expect(await opening).toBe(AUDIO_ERRNO.NODEV)
   await harness.owner.dispose()
 })

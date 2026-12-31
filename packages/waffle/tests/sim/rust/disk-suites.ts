@@ -3,6 +3,7 @@ import { join } from "node:path"
 import type { CaseName } from "../disk/cases.ts"
 import { chosenFrom, type DiskWith, nameOfCode } from "../disk/defects.ts"
 import { type DiskDefect, tornMutants } from "../disk/mutants.ts"
+import type { DiskInput } from "../disk/scenario.ts"
 import { coreFile, kernelFile, tableFile } from "../disk/sources.ts"
 import {
   buildVariants,
@@ -49,6 +50,14 @@ export const inRust = (suite: DiskSuite): DiskSuite => ({
   mutants: suite.mutants.filter(isForRust),
   prepare: (mutant) => prepare(suite, mutant),
 })
+/** Whether a tab is ended between two steps of a call. */
+const endsCalls = ({ turns }: DiskInput): boolean =>
+  turns.some(({ ops, beside, hidden }) =>
+    ops
+      .flat()
+      .concat(beside, hidden)
+      .some(({ isCutOff }) => isCutOff),
+  )
 async function prepare({ changes }: DiskSuite, mutant?: Mutant) {
   const isInCore = mutant !== undefined && isInRust(mutant)
   const [programs, core] = await Promise.all([
@@ -60,8 +69,8 @@ async function prepare({ changes }: DiskSuite, mutant?: Mutant) {
     ),
     coreOfPage(isInCore ? RUST_CHANGES.concat(mutant) : RUST_CHANGES),
   ])
-  const { fingerprint, run } = preparedWith(programs, ({ useRust }, world) =>
-    useRust(core, (...found) => world.always(...found)),
+  const { fingerprint, run } = preparedWith(programs, ({ useRust }, world, input) =>
+    useRust(core, (...found) => world.always(...found), endsCalls(input)),
   )
   return { fingerprint: `${fingerprint} ${core.fingerprint}`, run }
 }

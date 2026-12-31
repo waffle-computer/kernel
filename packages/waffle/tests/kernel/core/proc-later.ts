@@ -25,7 +25,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
 import { ARGUMENTS, LOOK, Look } from "./proc-look.ts"
-import { asText } from "./proc-scene.ts"
+import { asText, TEXT_BYTES } from "./proc-scene.ts"
 import { Program } from "./program.ts"
 import { chdir, fchdir, identityOf, link, mkdir, stat, symlink, unlink } from "./programs.ts"
 import { NEXT, START, thread } from "./relatives.ts"
@@ -35,8 +35,6 @@ const GONE = "/ (deleted)"
 /** A file for whoever has to be a program, and another one. Nobody reads what is in them. */
 const [PROGRAM, OTHER_PROGRAM] = ["/etc/passwd", "/open/a"]
 const [USER, GROUP] = [1000, 100]
-/** What a path and arguments have in the table together. */
-const TEXT_BYTES = (COMMAND_WORDS - C.Text) * Int32Array.BYTES_PER_ELEMENT
 /** A look at a link is over after fewer steps, when nobody writes. */
 const STEPS_OF_LOOK = 60
 

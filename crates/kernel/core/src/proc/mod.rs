@@ -21,7 +21,7 @@ use ground::lock::Quiet;
 use ground::tables::processes::Pid;
 use ground::text::Text;
 pub use links::{read_link, say_path, say_program};
-pub use listing::{list, listed};
+pub use listing::list;
 pub use names::{
     Lead, above, child, copy_exe, is_directory, is_link, is_own, kind, lead, may_change_names,
     may_give_times, may_open, may_search, may_use, opened_by, rename,

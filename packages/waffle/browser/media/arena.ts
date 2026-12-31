@@ -228,7 +228,7 @@ export class MediaArena {
 
   /**
    * Service-side synchronous claim of an `uploadArena` slot (`READY -> READING`).
-   * Returns a view over the SAB range; caller MUST call `serviceConsumeUpload` in `finally`.
+   * Returns a view over the SAB range; caller MUST call `serviceConsumeUpload` before it answers.
    */
   serviceClaimUpload(handle: MediaArenaHandle): Uint8Array | undefined {
     if (this.role !== MediaArenaRole.UPLOAD) return undefined
@@ -281,11 +281,9 @@ export class MediaArena {
     if (!numberIsInteger(length) || length < 0 || length > this.dataBytes) return undefined
     this.serviceReclaimReleasedDownloads()
 
-    const slotIndex = this.#findFreeDownloadSlot()
-    if (slotIndex < 0) return undefined
-    const alignedLength = length === 0 ? layout.rangeAlign : alignUp(length, layout.rangeAlign)
-    const offset = this.#findFreeRange(this.#ownedRanges, alignedLength)
-    if (offset < 0) return undefined
+    const place = this.#findDownloadPlace(length)
+    if (!place) return undefined
+    const { slotIndex, offset, alignedLength } = place
 
     const generation = (this.#ownedGenerations[slotIndex] ?? 0) + 1
     this.#ownedGenerations[slotIndex] = generation
@@ -305,6 +303,24 @@ export class MediaArena {
       handle: objectFreeze({ slotId: slotIndex + 1, generation, offset, length }),
       view: this.slotView(offset, length),
     }
+  }
+
+  /** Whether `serviceBeginDownloadWrite` would find a place for `length` bytes now. */
+  serviceHasDownloadRoom(length: number): boolean {
+    this.serviceReclaimReleasedDownloads()
+    return this.#findDownloadPlace(length) !== undefined
+  }
+
+  #findDownloadPlace(
+    length: number,
+  ):
+    | { readonly slotIndex: number; readonly offset: number; readonly alignedLength: number }
+    | undefined {
+    const slotIndex = this.#findFreeDownloadSlot()
+    if (slotIndex < 0) return undefined
+    const alignedLength = length === 0 ? layout.rangeAlign : alignUp(length, layout.rangeAlign)
+    const offset = this.#findFreeRange(this.#ownedRanges, alignedLength)
+    return offset < 0 ? undefined : { slotIndex, offset, alignedLength }
   }
 
   /** Service-side publication of a finished `downloadArena` write (`WRITING -> READY`). */

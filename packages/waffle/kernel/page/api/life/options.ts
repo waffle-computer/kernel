@@ -50,11 +50,37 @@ const SHUTDOWN_MS = 10_000
 /** Browsers end a longer timer at once. */
 const LONGEST_MS = 2 ** 31 - 1
 const MACHINE_ID = /^[0-9a-f]{32}$/
+const OPTIONS = {
+  sharedMemory: true,
+  programs: true,
+  preparedReceipts: true,
+  filesystem: true,
+  files: true,
+  workers: true,
+  onError: true,
+  onStartupStage: true,
+  memoryGroups: true,
+  mounts: true,
+  filesystemBudget: true,
+  workspaceOwnership: true,
+  timezone: true,
+} satisfies Record<keyof RuntimeOptions, true>
+const WORKERS = {
+  program: true,
+  disk: true,
+  lanes: true,
+  runner: true,
+  display: true,
+  media: true,
+  audioWorklet: true,
+} satisfies Record<keyof NonNullable<RuntimeOptions["workers"]>, true>
 
 export function readLife(
   options: RuntimeOptions,
   machine: Pick<RuntimeOptions, "files" | "workers"> = options,
 ): LifePlan {
+  mustKnow(options as Readonly<Record<string, unknown>>, OPTIONS)
+  mustKnow(machine.workers ?? {}, WORKERS, "workers.")
   const files = options.filesystem ?? {}
   const ownership = options.workspaceOwnership ?? files.workspaceOwnership ?? {}
   const volume = volumeOf(files)
@@ -76,6 +102,13 @@ export function readLife(
     onStateChange: files.onStateChange,
     onStartupStage: options.onStartupStage,
   }
+}
+/** An option that nobody reads would do nothing, and the app would never hear of it. The known ones are not read here. */
+function mustKnow(given: Readonly<Record<string, unknown>>, known: object, group = ""): void {
+  const isUnknown = (name: string): boolean =>
+    !Object.hasOwn(known, name) && given[name] !== undefined
+  const unknown = Object.keys(given).find(isUnknown)
+  if (unknown !== undefined) throw new TypeError(`createRuntime has no option ${group}${unknown}`)
 }
 function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): string | undefined {
   if (storage === Storage.Saved) return fileNameOf(name)

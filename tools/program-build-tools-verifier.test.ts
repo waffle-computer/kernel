@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { resolve } from "node:path"
 import { test } from "node:test"
 import { stageProgram, verifyStandaloneWasiModule, verifyWasiGuest } from "./program-build-tools.ts"
+import { verifyPrivateStack } from "./program-fork-wasm.ts"
 
 const integer = (value: number): number[] => {
   const bytes: number[] = []
@@ -109,6 +110,48 @@ test("verifier rejects final guest memory cap drift", () => {
   fixture((path, sdk) => {
     assert.throws(() => verifyWasiGuest(path, { sdk }), /guest memory cap changed/)
   }, 65536)
+})
+
+test("a private cap must match exactly and cannot select an imported memory", () => {
+  fixture((path, sdk) => {
+    const recipe = { sdk, privateMaximumPages: 16384 }
+    verifyWasiGuest(path, recipe)
+    assert.throws(() => verifyWasiGuest(path, { sdk }), /guest memory cap changed/)
+    for (const privateMaximumPages of [0, 1.5, 65537])
+      assert.throws(() => verifyWasiGuest(path, { sdk, privateMaximumPages }), /invalid private/)
+    assert.throws(
+      () => verifyWasiGuest(path, { ...recipe, sharedMemory: true }),
+      /requires private/,
+    )
+    assert.throws(
+      () => verifyWasiGuest(path, { ...recipe, target: "wasm32-wasip1-threads" }),
+      /requires private/,
+    )
+    writeFileSync(path, moduleBytes(4096))
+    assert.throws(() => verifyWasiGuest(path, recipe), /guest memory cap changed/)
+    writeFileSync(path, threadedModuleBytes({ maximum: 16384, limits: UNSHARED_CAPPED_LIMITS }))
+    assert.throws(() => verifyWasiGuest(path, recipe), /guest memory must not be imported/)
+  }, 16384)
+})
+
+test("private stack verification follows the named mutable i32 global and its initializer", () => {
+  function check(index: number, expected: number, mutable = 1, name = "__stack_pointer") {
+    const bytes = new Uint8Array(
+      [0, 97, 115, 109, 1, 0, 0, 0].concat(
+        section(2, [1].concat(text("env"), text("import"), [3, 0x7f, 0])),
+        section(6, [2, 0x7f, 0, 0x41, 16, 0x0b, 0x7f, mutable, 0x41, 0x70, 0x0b]),
+        section(0, text("name").concat(section(7, [1, index].concat(text(name))))),
+      ),
+    )
+    verifyPrivateStack("guest", bytes, new WebAssembly.Module(bytes), expected)
+  }
+  check(2, 0xfffffff0)
+  assert.throws(() => check(2, 16), /__stack_pointer/)
+  assert.throws(() => check(2, 0xfffffff0, 0), /mutable i32/)
+  assert.throws(() => check(1, 16), /mutable i32/)
+  assert.throws(() => check(0, 16), /defined/)
+  assert.throws(() => check(3, 16), /defined/)
+  assert.throws(() => check(2, 0xfffffff0, 1, "other"), /named __stack_pointer/)
 })
 
 for (const [description, limits] of [
@@ -236,6 +279,8 @@ function nonThreadedSharedModuleBytes(
     readonly limits?: number
     readonly withThreadSpawn?: boolean
     readonly withThreadStart?: boolean
+    /** One more import, before the memory. */
+    readonly beforeMemory?: readonly number[]
   } = {},
 ): Uint8Array {
   const functions = [
@@ -245,13 +290,14 @@ function nonThreadedSharedModuleBytes(
   const extraImports = options.withThreadSpawn
     ? [text("wasi").concat(text("thread-spawn"), [0, 0])]
     : []
+  const before = options.beforeMemory ? [text("env").concat(options.beforeMemory)] : []
   const memory = text("env").concat(
     text("memory"),
     [2, options.limits ?? SHARED_CAPPED_LIMITS],
     integer(options.initial ?? 1),
     integer(options.maximum ?? 4096),
   )
-  const allImports = [...functions, ...extraImports, memory]
+  const allImports = [...functions, ...extraImports, ...before, memory]
   const imports = [allImports.length].concat(...allImports)
   const definedIdx = functions.length + extraImports.length
   const names = [3].concat(
@@ -282,6 +328,17 @@ test("non-threaded shared-memory guest imports one capped shared env.memory with
     writeFileSync(path, nonThreadedSharedModuleBytes())
     verifyWasiGuest(path, { sdk, sharedMemory: true })
     assert.throws(() => verifyWasiGuest(path, { sdk }), /guest memory must not be imported/)
+
+    // Nullable references to type 0. The memory behind them is found, and then the table is what is wrong.
+    const global = text("callback").concat([3, 0x63, 0, 0])
+    writeFileSync(path, nonThreadedSharedModuleBytes({ beforeMemory: global }))
+    verifyWasiGuest(path, { sdk, sharedMemory: true })
+    const table = text("table").concat([1, 0x63, 0, 0, 1])
+    writeFileSync(path, nonThreadedSharedModuleBytes({ beforeMemory: table }))
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk, sharedMemory: true }),
+      /Static commands must define their own tables/,
+    )
 
     writeFileSync(path, nonThreadedSharedModuleBytes({ maximum: 1024 }))
     verifyWasiGuest(path, { sdk, sharedMemory: true, sharedMemoryMaximumPages: 1024 })

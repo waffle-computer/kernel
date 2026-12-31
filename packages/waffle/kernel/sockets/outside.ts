@@ -337,14 +337,8 @@ export class Outside {
     return connection
   }
   /** From now on it hears its news. */
-  private async heard(connection: Connection): Promise<Connection> {
-    try {
-      await this.watch(connection, Ctl.ADD, NEWS)
-      return connection
-    } catch (error) {
-      await connection.close()
-      throw error
-    }
+  private heard(connection: Connection): Promise<Connection> {
+    return this.kept(connection, this.watch(connection, Ctl.ADD, NEWS))
   }
   async close(connection: Connection): Promise<void> {
     const { fd } = connection
@@ -449,13 +443,13 @@ export class Outside {
     const binding = this.must(socket, (calls, fd) => calls.bind(fd, port))
     return this.kept(socket, binding)
   }
-  /** The socket after this step. One that is no use is given back. */
+  /** The socket after this step. One that is no use is given back, and whoever asked hears why it is none. */
   private async kept(socket: Connection, step: Promise<unknown>): Promise<Connection> {
     try {
       await step
       return socket
     } catch (error) {
-      await socket.close()
+      await socket.close().catch(ignore)
       throw error
     }
   }
@@ -518,7 +512,9 @@ export class Outside {
   async gateway(way: NetworkEgress): Promise<number> {
     if (way.resolve) this.names = await this.startNames()
     const listener = await this.socket()
-    const number = await this.must(listener, (calls, fd) => calls.openGateway(fd))
+    const opening = this.must(listener, (calls, fd) => calls.openGateway(fd))
+    await this.kept(listener, opening)
+    const number = await opening
     this.ways.set(number, { way, listener })
     const take = (inner: Connection): void =>
       void this.endable((abort) => this.carry(inner, way, abort)).catch(ignore)

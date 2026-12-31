@@ -20,9 +20,7 @@ export class WorkerInRust extends Scheduler {
   }
   attach(core: RustCore): void {
     this.core = core
-    this.mutex.onDropped = () => {
-      if (!this.broken.found()) core.lookAfter()
-    }
+    this.mutex.onDropped = () => core.lookAfter()
   }
   begin(): void {
     this.changes.beReady()
