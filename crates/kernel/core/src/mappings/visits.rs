@@ -51,10 +51,16 @@ pub extern "C" fn mapping_visit(
         if !allowed {
             return Err(Refusal::from(Errno::EBADF));
         }
-        if !file.row().kind().is(FileKind::Regular) {
+        let kind = file.row().kind().get();
+        let is_image = kind == Some(FileKind::Image);
+        if !is_image && kind != Some(FileKind::Regular) {
             return Err(Errno::EINVAL.into());
         }
         let reader = Reader::with_bytes(quiet, file);
+        // Who opened it in the system image keeps that kind until their next read. The file's own row says where its bytes are.
+        if is_image && !reader.inode.row().aux().is(0) {
+            return Err(Errno::EINVAL.into());
+        }
         if write {
             seals::allow_write(quiet, reader.inode, pos as f64 + f64::from(length))?;
         }

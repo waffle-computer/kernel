@@ -27,9 +27,10 @@ export function pageTables(
   { memory, core: modules }: TestMemory,
   lastCalls = NO_END,
   bell?: BellOf,
+  step?: () => void,
 ) {
   const page = modules
-    ? new PageInRust.Owner(memory, at, bell, (owner) => pageCore(owner, modules)!)
+    ? new PageInRust.Owner(memory, at, bell, (owner) => pageCore(owner, modules, step)!)
     : pageInTypeScript(memory, at, bell)
   page.broken.errorOf = brokenTable
   const core = page instanceof PageInRust.Owner ? page.page : undefined
