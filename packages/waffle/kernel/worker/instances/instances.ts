@@ -92,7 +92,10 @@ export class Instances {
   get(program: Program, p: Task, pages = 0): Image {
     program.runs++
     try {
-      return program.shared ? this.firstOnShared(program, p, pages) : this.own(program, pages)
+      if (program.shared) return this.firstOnShared(program, p, pages)
+      const image = this.own(program, pages)
+      this.slots.runs(image)
+      return image
     } catch (error) {
       // That run is still to come.
       program.runs--
