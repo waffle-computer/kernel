@@ -3,7 +3,14 @@ import { strict as assert } from "node:assert"
 import type { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../../kernel/abi/wire.ts"
 import { Errno, THREAD_OVER } from "../../../../kernel/tables/layout.ts"
-import { DIRECT_PAGES, InodeField, PAGE, PAGE_WORDS, STEP_LOOKS, STEP_PAGES } from "../../../../kernel/tables/store.ts"
+import {
+  DIRECT_PAGES,
+  InodeField,
+  PAGE,
+  PAGE_WORDS,
+  STEP_LOOKS,
+  STEP_PAGES,
+} from "../../../../kernel/tables/store.ts"
 import { endProcess } from "../../processes.ts"
 import { makeWorld } from "../../world.ts"
 import { Volume } from "../disk-volume.ts"

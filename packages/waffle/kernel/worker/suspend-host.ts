@@ -129,7 +129,11 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
   private sleeps(p: Task): Promise<void> {
     const entry = p.image?.place.entry
     if (!entry) return this.wait(p)
-    return entry.sleep(p, (sleeper) => this.wait(sleeper), (sleeper) => this.calls.gone(sleeper))
+    return entry.sleep(
+      p,
+      (sleeper) => this.wait(sleeper),
+      (sleeper) => this.calls.gone(sleeper),
+    )
   }
   /** Take part: other Workers may give this one programs from now on. */
   open(): void {

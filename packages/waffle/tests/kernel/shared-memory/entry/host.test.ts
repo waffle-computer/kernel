@@ -114,7 +114,10 @@ async function boot(doesMap: boolean, breaks = false): Promise<Mapping> {
   return (host = made)
 }
 /** Counts what the host lets the entry do. All of a handler is in Wasm, because it can sleep. */
-function counted(entry: ProgramEntry | undefined, { broken }: Seat<Task>): ProgramEntry | undefined {
+function counted(
+  entry: ProgramEntry | undefined,
+  { broken }: Seat<Task>,
+): ProgramEntry | undefined {
   if (!entry) return undefined
   const [sleep, around] = [entry.sleep.bind(entry), entry.aroundHandlers.bind(entry)]
   const counts = (): number => {
@@ -164,10 +167,13 @@ inRust("a mapped program sleeps and runs its handlers through its entry", async 
   expect(sleeps).toBeGreaterThan(0)
   expect(handlers).toBe(1)
 })
-inRust("an exchange that breaks ends the program as SIGKILL does, and nothing of it stays", async () => {
-  const made = await boot(true, true)
-  const { out, status } = await sh(made, `${GIT} 2> /dev/null; echo $?`)
-  expect(status).toBe(0)
-  expect(out).toEndWith(`${128 + Signal.KILL}\n`)
-  expect(loads).toBeGreaterThan(0)
-})
+inRust(
+  "an exchange that breaks ends the program as SIGKILL does, and nothing of it stays",
+  async () => {
+    const made = await boot(true, true)
+    const { out, status } = await sh(made, `${GIT} 2> /dev/null; echo $?`)
+    expect(status).toBe(0)
+    expect(out).toEndWith(`${128 + Signal.KILL}\n`)
+    expect(loads).toBeGreaterThan(0)
+  },
+)
