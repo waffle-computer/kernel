@@ -1,6 +1,6 @@
 /** A small memory that a full disk keeps full, so a page that comes for a call pushes others out. */
 import { Open } from "../../../kernel/abi/wire.ts"
-import { Head } from "../../../kernel/tables/store.ts"
+import { Head, InodeField } from "../../../kernel/tables/store.ts"
 import { Cold } from "./cold.ts"
 import type { Findings } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
@@ -56,4 +56,19 @@ export function crowded(
   for (let page = 0; words[Head.PAGES_LEFT]! > left && writes(other, page) === 0; page++);
   waits.count = 0
   return { cold, program, fd, waits, path }
+}
+export type Crowded = ReturnType<typeof crowded>
+
+/** The disk Worker answers, and has done what nobody waits for before the program runs again. */
+export function servesAndRests({ cold }: Crowded): void {
+  cold.serve()
+  cold.near.disk.step()
+}
+/** Whether this page of the file is in memory. It is one of those that the row of the file names. */
+export function isThere({ cold: { h }, path }: Crowded, page: number): boolean {
+  const { at, store } = h.world
+  return store[at.inode + h.world.rowOf(path) * InodeField.WORDS + InodeField.DIRECT + page]! > 0
+}
+export function firstWrong(program: Program, count: number, want: (at: number) => number): number {
+  return program.bytes.subarray(BUFFER, BUFFER + count).findIndex((byte, at) => byte !== want(at))
 }

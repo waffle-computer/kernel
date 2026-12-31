@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 1832431132;
+pub const VERSION: i32 = 2070356723;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -579,6 +579,7 @@ pub mod head {
     pub const LOSS: u32 = 1324;
     pub const LOSS_SINCE: u32 = 1328;
     pub const MARKED: u32 = 1336;
+    pub const ROOM_AWAITED: u32 = 1340;
     pub const DISK_BLOCKS: u32 = 1344;
     pub const DISK_FREE: u32 = 1348;
     pub const DISK_AVAILABLE: u32 = 1352;
@@ -2070,6 +2071,7 @@ pub mod pages_gone {
     pub const HAND: u32 = 0;
     pub const GONE: u32 = 4;
     pub const ASIDE: u32 = 8;
+    pub const KEPT: u32 = 12;
     pub const WORDS: u32 = 16;
 }
 pub mod pages_expected {

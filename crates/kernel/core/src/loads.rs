@@ -1,22 +1,20 @@
 //! Pages that are only on disk. A call asks for them as TypeScript does it, in the row that each thread has for that. The disk
 //! Worker answers and wakes whoever waits. Then the call is made again, and looks at the file anew.
 use crate::calls::{Caller, changed};
+use crate::disk::{answer_over, keep_pages};
 use crate::held::{Step, hold, opened};
-use crate::inodes::is_kept;
 use crate::needs::{Need, wake_disk, why};
-use crate::pages::{Halt, small_step};
+use crate::pages::Halt;
 use crate::reads::Reader;
-use crate::signals::rows_in_use;
 use crate::waits::wait_on;
 use abi::layout::{Errno, FileKind, LoadState, step};
 use abi::{Refusal, Seen, Stop};
 use core::cmp::Ordering;
-use ground::ids::{InodeId, Owner, Slot};
-use ground::lock::{self, Locked, Outside, Quiet};
+use ground::ids::{InodeId, Owner};
+use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::files::WaitSite;
 use ground::tables::global;
-use ground::tables::processes::Lives;
 use ground::tables::store::{Load, head};
 
 /// Why a step that changes a file has not been made, as the part beside the program hears it. When the disk has to bring something
@@ -127,69 +125,9 @@ fn ask(
     let seen = wait_on(locked, me.slot, global::disk_wait());
     let previous = !is_new && !has_waited(me, step);
     if !previous {
-        keep_answer(locked, me);
+        keep_pages(locked, me, WaitSite::of(global::disk_wait()));
     }
     Ok((!previous).then_some((seen, is_new)))
-}
-/// What the disk brings for this call stays in memory until the call had its turn, see [`Waiters`]. The page doesn't need this, and
-/// couldn't wait for the lock to take it back.
-#[inline(always)]
-pub fn keep_answer(locked: Locked, me: Caller) {
-    if me.worker != Owner::PAGE {
-        locked.set(me.thread.wait_list(), WaitSite::of(global::disk_wait()));
-    }
-}
-/// The threads for which the disk Worker has brought a page that stays in memory until they had their turn. Without that it could be
-/// gone before they run, as often as they ask. For each it is only the first page that it has asked for: with that it gets on. The
-/// page is anybody's again with the next question of the thread, and when its call is over, also because a handler begins, the program
-/// stops or the thread ends.
-#[derive(Clone, Copy)]
-pub struct Waiters {
-    from: u32,
-    until: u32,
-}
-impl Waiters {
-    /// All that there are, for as long as the lock is taken.
-    #[inline(always)]
-    pub fn now(quiet: Quiet) -> Waiters {
-        let mut all = Waiters { from: 0, until: 0 };
-        for slot in rows_in_use(quiet).filter(|&slot| has_answer(slot)) {
-            if all.until == 0 {
-                all.from = slot.index();
-            }
-            all.until = slot.index() + 1;
-        }
-        all
-    }
-    #[inline(always)]
-    pub fn need(self, inode: InodeId, index: u32) -> bool {
-        (self.from..self.until).map(Slot::at).any(|slot| {
-            let row = slot.load();
-            let behind = index.wrapping_sub(row.first().get());
-            behind < kept_of(inode, row.count().get())
-                && row.inode().is(Some(inode))
-                && has_answer(slot)
-        })
-    }
-}
-/// How many of the `count` pages that a call has asked for stay. A short write to a volume in memory asks for both of its ends at once,
-/// and needs them together.
-#[inline(always)]
-fn kept_of(inode: InodeId, count: u32) -> u32 {
-    if count <= small_step() && !is_kept(inode.row().volume().get()) {
-        count.max(1)
-    } else {
-        1
-    }
-}
-/// The disk Worker has brought something for the call of this thread, and that is not over. The page's own calls say so themselves.
-#[inline(always)]
-fn has_answer(slot: Slot) -> bool {
-    let (load, row) = (slot.load(), slot.row());
-    let is_brought = load.state().load() == Some(LoadState::Done) && load.errno().is(0);
-    is_brought
-        && (row.wait_list().is(WaitSite::of(global::disk_wait()))
-            || matches!(row.worker().get(), Lives::Elsewhere(_)))
 }
 /// The count for a page that has left again before the call saw all of its pages. The disk Worker brings one page for it.
 const ALONE: u32 = 0;
@@ -261,8 +199,5 @@ pub extern "C" fn file_over(caller: u32) {
     let area = me.area();
     area.asked_before().put(0);
     area.asked_save().put(0);
-    let state = me.slot.load().state();
-    state
-        .without_lock()
-        .replace(LoadState::Done, LoadState::None);
+    answer_over(me.slot);
 }

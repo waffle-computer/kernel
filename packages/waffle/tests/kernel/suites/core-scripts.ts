@@ -59,6 +59,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["full-disk", Core.RUST],
   ["idle-disk", Core.CHECKED],
   ["idle-disk", Core.RUST],
+  ["many-ask", Core.CHECKED],
+  ["many-ask", Core.RUST],
   ["kept-file", Core.CHECKED],
   ["kept-file", Core.RUST],
   ["needs", Core.CHECKED],

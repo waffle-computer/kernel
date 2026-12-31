@@ -7,12 +7,20 @@ import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Errno, P, PROC_BASE, THREAD_OVER } from "../../../kernel/tables/layout.ts"
-import { DIRECT_PAGES, Head, InodeField, LoadField } from "../../../kernel/tables/store.ts"
+import { DIRECT_PAGES, Head, LoadField } from "../../../kernel/tables/store.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
-import { crowded, FEW_LEFT, markOf } from "./crowded.ts"
+import {
+  type Crowded,
+  crowded,
+  FEW_LEFT,
+  firstWrong,
+  isThere,
+  markOf,
+  servesAndRests,
+} from "./crowded.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
@@ -34,7 +42,6 @@ const MOST_LOADS = 1024
 /** More answers for others than that. */
 const MANY = 3 * MOST_LOADS
 
-type Crowded = ReturnType<typeof crowded>
 type Move = (program: Program, fd: number) => number | undefined
 const reads: Readonly<Record<string, Move>> = {
   read: (program, fd) => program.read(fd),
@@ -42,11 +49,6 @@ const reads: Readonly<Record<string, Move>> = {
 }
 const coreOf = ({ world }: Hand): RustCore => world.kernel.core as RustCore
 
-/** The disk Worker answers, and has done what nobody waits for before the program runs again. */
-function servesAndRests({ cold }: Crowded): void {
-  cold.serve()
-  cold.near.disk.step()
-}
 /** From now on `program` has a handler for SIGINT. The answer tells how often it ran, and how much the call had moved by then. */
 function handles(f: Findings, { cold, program }: Crowded, wanted = UNTOUCHED): () => number {
   const { by, signals } = cold.h.world
@@ -67,15 +69,6 @@ function handles(f: Findings, { cold, program }: Crowded, wanted = UNTOUCHED): (
 }
 const interrupt = ({ cold: { h }, program }: Crowded): void =>
   void h.world.signals.kill((program.by ?? h.task).pid, Signal.INT)
-
-/** Whether this page of the file is in memory. It is one of those that the row of the file names. */
-function isThere({ cold: { h }, path }: Crowded, page: number): boolean {
-  const { at, store } = h.world
-  return store[at.inode + h.world.rowOf(path) * InodeField.WORDS + InodeField.DIRECT + page]! > 0
-}
-function firstWrong(program: Program, count: number, want: (at: number) => number): number {
-  return program.bytes.subarray(BUFFER, BUFFER + count).findIndex((byte, at) => byte !== want(at))
-}
 
 function readsOn(f: Findings, name: string, isInMemory: boolean, left: number): void {
   for (const isSignaled of [false, true]) {

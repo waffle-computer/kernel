@@ -362,7 +362,7 @@ pub fn wait_to_write(
 fn need_both_ends(inode: InodeId, first: u32, last: u32) -> Need {
     let count = last - first + 1;
     if !is_kept(inode.row().volume().get()) && count <= small_step() {
-        return Need::Pages(inode, first, count);
+        return Need::Together(inode, first, count);
     }
     let room = (page_count() >> 2) + MAPS_OF_A_STEP + 1;
     if head().pages_left().get() < room as i32 {

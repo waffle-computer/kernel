@@ -1559,7 +1559,7 @@ for the disk. An `open` of a FIFO that waits for the other end fails with `EINTR
 In the Rust core, the handler of a signal that comes while a call waits for the disk runs when that call is over, as on
 Linux. A `read`, `write`, `pread` or `pwrite` in several steps would otherwise go on in another file when the handler
 gives its descriptor to that one. A page that the disk has brought stays in memory until the call that waited for it has
-had its turn. Should the disk bring pages 1024 times in a row and the call still gets nowhere, it ends with what it has
+had its turn. When only such pages stand in the way of another call, that one waits until these calls had their turn. Should the disk bring pages 1024 times in a row and the call still gets nowhere, it ends with what it has
 moved, or with `ENOMEM` when that is nothing.
 
 No other signal makes the call fail, with or without `SA_RESTART`. A shell's `SIGCHLD` handler, for
