@@ -23,6 +23,13 @@ const ERROR_BYTES = 4
 /** So much finds room beside the other arguments of a call. */
 const PIECE_BYTES = 16_384
 
+export interface WithFiles {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  /** The descriptors that the program has got. */
+  readonly files: readonly number[]
+  /** `CTRUNC` when some found no room. */
+  readonly flags: number
+}
 export interface Datagram {
   readonly bytes: Uint8Array<ArrayBuffer>
   /** The address of whoever has sent it. */
@@ -79,6 +86,23 @@ export class Sockets {
       const count = this.calls.word()
       done += count
       if (done === bytes.length || count < piece.length) return done
+    }
+  }
+  /** One message with open files. How many bytes found room. */
+  sendFiles(fd: number, bytes: Uint8Array, files: readonly number[]): number {
+    const list = new Uint8Array(Uint32Array.from(files).buffer)
+    return this.made(this.calls.call("sendmsg", fd, bytes, FLAGS, null, list))
+  }
+  /** One message, and at most so many files. */
+  receiveFiles(fd: number, most: number, room: number): WithFiles | number {
+    const errno = this.calls.call("recvmsg", fd, most, FLAGS, null, room)
+    if (errno < 0) return errno
+    const [list, length, flags, count] = [1, 2, 3, 4]
+    const files = this.calls.result(this.calls.word(count) * Int32Array.BYTES_PER_ELEMENT, list)
+    return {
+      bytes: this.calls.result(this.calls.word(length)),
+      files: Array.from(new Int32Array(files.buffer)),
+      flags: this.calls.word(flags),
     }
   }
   /** One datagram. */

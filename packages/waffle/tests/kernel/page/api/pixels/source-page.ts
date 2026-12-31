@@ -12,7 +12,6 @@ import { Undertaker } from "../../../../../kernel/page/burial.ts"
 import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import type { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import { PageBuffers } from "../../../../../kernel/shared-memory/delivery/page.ts"
-import { serveFiles } from "../../../../../kernel/shared-memory/files/page.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../../../memory/reservations.ts"
 import { formatFiles, MAX_FILES } from "../../../core.ts"
@@ -24,6 +23,7 @@ import { LockKeeper } from "../../../lock-keeper.ts"
 import { whoWaits } from "../../../who-waits.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
 import { type Beside, patiently } from "../../beside.ts"
+import { readThrough } from "../../page-reads.ts"
 import { pageTables } from "../../page-store.ts"
 import { memoryFor } from "../memory.ts"
 import { Mapper } from "./mapper.ts"
@@ -114,13 +114,7 @@ function mapperFor(core: PageInRust, beside: Beside): Mapper {
     failed: (error) => mapper.errors.push(error),
   })
   mapper.serve(buffers)
-  serveFiles(core, buffers, () => (_caller, _part, buffer, brings) => ({
-    buffer,
-    brings,
-    raise() {
-      throw new Error("a read has published something")
-    },
-  }))
+  readThrough(core, buffers)
   return mapper
 }
 
