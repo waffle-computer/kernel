@@ -2,6 +2,7 @@
  * Directories that a caller holds open by a number. Each stays the one that it was, whatever its name becomes, until it is
  * released or the runtime ends.
  */
+import { inTypeScript } from "./files-in-typescript.ts"
 import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
 import { OpenFlag, ROOT_INO } from "../../tables/files.ts"
 import type { PageFiles } from "../page-files.ts"
@@ -34,7 +35,7 @@ export class Directories {
       const flags = OpenFlag.DIRECTORY | OpenFlag.PATH
       const handle = await steps.step(
         name,
-        () => files.open(ROOT_INO, name, flags, 0),
+        () => inTypeScript(files).open(ROOT_INO, name, flags, 0),
         ROOT,
         (rust, acts) => rust.open(name, OpenFlag.DIRECTORY | OpenFlag.READ, 0, { acts }),
       )

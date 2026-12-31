@@ -1,5 +1,6 @@
 /** The page of the prototype, with terminals. */
-import { addedTo, watchesFor } from "../../packages/waffle/kernel/core-install.ts"
+import { inTypeScript } from "../../packages/waffle/kernel/page/own/page-in-typescript.ts"
+import { addedTo } from "../../packages/waffle/kernel/core-install.ts"
 import { current, ops, type System } from "../combined/page.ts"
 import type { ExitStatus, Result } from "../combined/driver.ts"
 import { newStat, ROOT_INO } from "../../packages/waffle/kernel/tables/files.ts"
@@ -27,14 +28,13 @@ export function screens(): Screens {
   const system = current()
   let known = screensOf.get(system)
   if (known) return known
-  system.files.lock.onDropped = system.kernel.mutex.onDropped
   pageWatches = new PageWatches(
     system.kernel,
     system.files,
-    watchesFor(system.kernel, system.files),
+    system.watches,
     system.core?.watches,
   )
-  known = new Screens(system.core?.terminals ?? addedTo(system.kernel).terminals)
+  known = new Screens(system.core?.terminals ?? addedTo(inTypeScript(system.kernel)).terminals)
   named.set(known, addNameFiles(new AsRoot(system.files)))
   screensOf.set(system, known)
   return known
@@ -72,7 +72,7 @@ export const place: Place = {
     return out
   },
   watch: (path, options) => (screens(), pageWatches!).watch(path, options),
-  outside: () => Outside.start(current().kernel),
+  outside: () => Outside.start(current().kernel, { core: current().core }),
   async prepareLookups() {
     await place.sh("mkdir -p /tmp/asked/busy && echo data >/tmp/asked/file")
     const system = current()
@@ -97,7 +97,7 @@ async function through(
 ): Promise<Awaited<ReturnType<Place["open"]>>> {
   const { worker } = held
   const gateway = await (worker === undefined
-    ? gatewayThrough(current().kernel, held)
+    ? gatewayThrough(current().kernel, held, current().core)
     : current().call<number>("holdOutside", [held], undefined, worker))
   return place.open([GUEST, ...words], ENV, gateway)
 }

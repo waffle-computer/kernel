@@ -1,4 +1,5 @@
 /** Whole files: reading and writing them, and changes that ask for the contents first. */
+import { inTypeScript as comparison } from "../files-in-typescript.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../types/files.ts"
 import {
@@ -115,8 +116,7 @@ export class Contents {
     while (at < size) {
       const part = bytes.subarray(at, at + STEP)
       const read = (): number => files.read(handle, part, at)
-      const inRust: InRust = (rust) => rust.read(handle, part, at)
-      const count = await steps.step(name, read, ROOT, inRust)
+      const count = await steps.step(name, read)
       // Somebody has cut it off meanwhile.
       if (count === 0) return bytes.slice(0, at)
       at += count
@@ -129,9 +129,9 @@ export class Contents {
   }
   /** A file of `/proc` is made when somebody reads it, and says before that its size is 0. */
   private async readComputed(handle: number, name: string): Promise<Uint8Array<ArrayBuffer>> {
-    const { computed } = this.files
     let parts: Uint8Array[] = []
     const inTypeScript = (): number => {
+      const { computed } = comparison(this.files)
       if (!(computed instanceof Proc)) return -StoreErrno.NOSYS
       parts = []
       for (let all = 0; ;) {
@@ -283,9 +283,11 @@ export class Contents {
     let condition = seen
     for (let at = from; at < to; condition = undefined) {
       const part = bytes.subarray(at, Math.min(to, at + STEP))
-      const write = (): number => files.write(handle, part, at)
+      const write = (): number => comparison(files).write(handle, part, at)
       const inRust: InRust = (rust) => rust.write(handle, part, at, condition)
-      at += await this.change(handle, name, write, inRust, condition)
+      const count = await this.change(handle, name, write, inRust, condition)
+      if (count === 0) throw failure(StoreErrno.IO, name)
+      at += count
     }
   }
   private cut(handle: number, name: string, length: number, seen?: StoreStat): Promise<number> {

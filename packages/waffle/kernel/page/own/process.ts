@@ -9,7 +9,6 @@ import {
   appCount,
   CombinedCalls,
   endApp,
-  type Kernel,
   type PageInRust,
   type PipePair,
   type ProcessInRust,
@@ -30,13 +29,15 @@ import {
   USER,
   WOULD_BLOCK,
 } from "../../tables/layout.ts"
+import type { PageOwner } from "../../core/page-in-rust.ts"
+import { inTypeScript } from "./page-in-typescript.ts"
 import type { Lifecycle } from "../../worker/task/spawn.ts"
 import { ROOT_INO } from "../../tables/files.ts"
 import type { UnderLock } from "../../tables/lock.ts"
 import { WaitFor } from "../../tables/process.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { PageFiles } from "../page-files.ts"
-import { KernelError } from "./kernel-error.ts"
+import { KernelError } from "../../tables/kernel-error.ts"
 import { LOCK_LIMIT_MS } from "./lock-limit.ts"
 import type { Notices } from "./notices.ts"
 import type { PageTerminals } from "./terminals.ts"
@@ -115,7 +116,7 @@ export class PageProcess {
   readonly spoken = this.speaking.promise
 
   private constructor(
-    private readonly kernel: Kernel,
+    private readonly kernel: PageOwner,
     private readonly files: PageFiles,
     private readonly slot: number,
     private readonly rust: ProcessInRust | undefined,
@@ -129,7 +130,7 @@ export class PageProcess {
   }
 
   static async open(
-    kernel: Kernel,
+    kernel: PageOwner,
     files: PageFiles,
     image: SystemImage,
     notices: Notices,
@@ -138,7 +139,8 @@ export class PageProcess {
     core?: PageInRust,
   ): Promise<PageProcess> {
     const made = await kernel.whenFree(
-      () => (core ? core.openProcess() : kernel.createHost(kernel.worker, USER, USER)),
+      () =>
+        core ? core.openProcess() : inTypeScript(kernel).createHost(kernel.worker, USER, USER),
       undefined,
       () => signal.aborted,
     )
@@ -163,7 +165,8 @@ export class PageProcess {
   private async settleIn(image: SystemImage): Promise<void> {
     const { rust } = this
     if (rust) return void must(await this.call(() => rust.settleIn()), "/")
-    const calls = new CombinedCalls(this.kernel, this.files, image, NO_PROGRAM)
+    if (this.files.inRust) throw new Error("the Rust page needs its own process")
+    const calls = new CombinedCalls(inTypeScript(this.kernel), this.files, image, NO_PROGRAM)
     const act = (work: () => number): Promise<number> =>
       this.files.patient(() => {
         if (this.isStopped) throw isOver()
@@ -231,7 +234,7 @@ export class PageProcess {
     const begin = (): Program | undefined => {
       if (signal.aborted || ending.aborted) return undefined
       mustGoOn()
-      const pid = starting ? starting.begin() : kernel.update(() => start(kernel, slot, request))
+      const pid = starting ? starting.begin() : startInTypeScript(kernel, slot, request, start)
       if (must(pid, plan.path) === 0) return undefined
       programs.set(pid, child)
       const program = this.program(pid, child)
@@ -255,10 +258,12 @@ export class PageProcess {
           if (rust) return rust.signalGroup(pid, number)
           // The TypeScript core shifts the bit without checking the signal number.
           if (number > MAX_SIGNAL) return -Errno.INVAL
-          return kernel.killGroup(pid, number)
+          return inTypeScript(kernel).killGroup(pid, number)
         }),
       endTree: (number) =>
-        this.tell(pid, () => (rust ? rust.endApp(pid, number) : endApp(kernel, pid, number))),
+        this.tell(pid, () =>
+          rust ? rust.endApp(pid, number) : endApp(inTypeScript(kernel), pid, number),
+        ),
     }
   }
   /** Its number may belong to another program when nobody of its tree is left. */
@@ -294,7 +299,7 @@ export class PageProcess {
   async pipes(count: number, deferred = false): Promise<readonly PipePair[]> {
     const { kernel, slot, rust } = this
     const pairs = await this.call(() =>
-      rust ? rust.makePipes(count, deferred) : kernel.pipes(slot, count),
+      rust ? rust.makePipes(count, deferred) : inTypeScript(kernel).pipes(slot, count),
     )
     if (typeof pairs === "number") throw new KernelError(-pairs, "no pipe")
     if (!rust && deferred && pairs[0]) await this.deferInput(pairs[0][0])
@@ -312,7 +317,9 @@ export class PageProcess {
     const { kernel, rust } = this
     const taken = await this.until(() => {
       const isLast = isEnough()
-      const next = rust ? rust.read(fd, most) : kernel.update(() => this.takeHere(fd, most))
+      const next = rust
+        ? rust.read(fd, most)
+        : inTypeScript(kernel).update(() => this.takeHere(fd, most))
       return isLast && next === WOULD_BLOCK ? 0 : next
     })
     this.hasSpoken()
@@ -321,11 +328,11 @@ export class PageProcess {
     return undefined
   }
   private takeHere(fd: number, most: number): Uint8Array<ArrayBuffer> | number {
-    const { kernel, slot } = this
+    const kernel = inTypeScript(this.kernel)
     const pipe = this.pipeOf(fd)
     if (pipe === NONE) return -Errno.BADF
     const bytes = new Uint8Array(Math.min(most, kernel.held(pipe)))
-    const count = kernel.fromPipe(slot, pipe, false, bytes)
+    const count = kernel.fromPipe(this.slot, pipe, false, bytes)
     return count > 0 ? bytes : count
   }
   /** What programs print on a terminal comes another way. */
@@ -336,12 +343,14 @@ export class PageProcess {
   give(fd: number, bytes: Uint8Array): Promise<number> {
     const { kernel, rust } = this
     return this.until(() =>
-      rust ? rust.write(fd, bytes) : kernel.update(() => this.giveHere(fd, bytes)),
+      rust ? rust.write(fd, bytes) : inTypeScript(kernel).update(() => this.giveHere(fd, bytes)),
     )
   }
   private giveHere(fd: number, bytes: Uint8Array): number {
     const pipe = this.pipeOf(fd)
-    return pipe === NONE ? -Errno.BADF : this.kernel.intoPipe(this.slot, pipe, false, bytes)
+    return pipe === NONE
+      ? -Errno.BADF
+      : inTypeScript(this.kernel).intoPipe(this.slot, pipe, false, bytes)
   }
   /**
    * Settled once nobody can read from a pipe that the page writes to, or at the next wake when `isEnough`. It may wait while
@@ -352,12 +361,12 @@ export class PageProcess {
   }
   /** Arm the source before the program gets its end, so even its first poll can open it. */
   private async deferInput(fd: number): Promise<void> {
-    const { kernel, slot } = this
+    const kernel = inTypeScript(this.kernel)
     await this.call(() =>
       kernel.update(() => {
         const pipe = this.pipeOf(fd)
         if (pipe === NONE) throw new KernelError(Errno.BADF, "no input pipe")
-        kernel.set(PIPE_BASE + pipe * I.WORDS + I.Source, slot + 1)
+        kernel.set(PIPE_BASE + pipe * I.WORDS + I.Source, this.slot + 1)
       }),
     )
   }
@@ -367,7 +376,7 @@ export class PageProcess {
     const answer = await this.until(() => {
       // Check again on every retry. After close the descriptor may belong to another command.
       if (closed()) return false
-      return rust ? rust.inputWanted(fd) : kernel.update(() => this.inputWanted(fd))
+      return rust ? rust.inputWanted(fd) : inTypeScript(kernel).update(() => this.inputWanted(fd))
     })
     return answer === true
   }
@@ -386,7 +395,7 @@ export class PageProcess {
   /** 0 when there are some. Without `now` it waits instead. */
   private readersGone(fd: number, now: boolean): number {
     if (this.rust) return this.rust.readersGone(fd, now)
-    return this.kernel.poll(this.slot, [{ fd, want: 0, revents: 0 }], now)
+    return inTypeScript(this.kernel).poll(this.slot, [{ fd, want: 0, revents: 0 }], now)
   }
   async close(fd: number): Promise<void> {
     const { kernel, rust, slot } = this
@@ -500,18 +509,28 @@ export class PageProcess {
   private collectStatus(): boolean {
     const { kernel, slot, ended, rust } = this
     if (rust) return rust.collect(ended)
-    return kernel.wait(slot, WaitFor.Any, 0, true, ended) === 0 && ended[0] !== 0
+    return inTypeScript(kernel).wait(slot, WaitFor.Any, 0, true, ended) === 0 && ended[0] !== 0
   }
   private async askWhoIsLeft(app: number, { left }: Child): Promise<void> {
     const { kernel, rust } = this
     if (
       this.isStopped ||
-      (await this.call(() => (rust ? rust.appCount(app) : appCount(kernel, app)))) > 0
+      (await this.call(() => (rust ? rust.appCount(app) : appCount(inTypeScript(kernel), app)))) > 0
     )
       return
     this.remaining.delete(app)
     left.resolve()
   }
+}
+
+function startInTypeScript(
+  owner: PageOwner,
+  slot: number,
+  request: Uint8Array,
+  start: typeof startLocked,
+): number {
+  const kernel = inTypeScript(owner)
+  return kernel.update(() => start(kernel, slot, request))
 }
 
 const isOver = (): KernelError => new KernelError(Errno.SRCH, "the page's process is over")

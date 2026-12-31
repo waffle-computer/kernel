@@ -4,6 +4,7 @@
  * compiled before anybody starts it.
  */
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
+import type { WorkerFiles } from "../core/host/worker-files.ts"
 import type { Files, ProgramFiles, RustCore } from "../core.ts"
 import { FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../tables/files.ts"
 import { keyOf, type ProgramFacts, versionOf } from "./task/program-facts.ts"
@@ -215,7 +216,7 @@ function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
 /** What a Worker has to compile it. */
 export interface Compiler {
   readonly core: RustCore | undefined
-  readonly files: Files
+  readonly files: Files | WorkerFiles
   readonly budget: MemoryBudget
   readonly programs: KnownPrograms
   /** Begins to compile it. Whoever waits for it and finds that this has failed tries again. */
@@ -232,6 +233,7 @@ export async function compileAhead(
 ): Promise<CompiledFile | undefined> {
   const { files, core } = compiler
   if (core) return compileInRust(compiler, core, path)
+  if (!("open" in files)) throw new Error("missing program core")
   const handle = await files.patient(() => {
     files.actFor(0, 0)
     return files.open(ROOT_INO, path, OpenFlag.READ, 0)
@@ -251,7 +253,7 @@ export async function compileAhead(
     await files.patient(() => files.close(handle))
   }
 }
-type Ahead = Pick<Contents, "key" | "size" | "read" | "check">
+type Ahead = Pick<Contents, "key" | "size" | "read" | "check"> & { readonly by?: Unfinished }
 
 /** The Worker's disk row is shared with fills, so they take turns in the same queue. No process waits. */
 async function compileInRust(
@@ -267,7 +269,7 @@ async function compileInRust(
       if (typeof found !== "object") return found
       opened = found
       return 0
-    })
+    }, by)
     if (!opened) return undefined
     return await compileOpen(compiler, aheadOf(core, opened, by))
   } finally {
@@ -278,6 +280,7 @@ function aheadOf(core: RustCore, { handle, key, size }: ProgramFacts, by: Unfini
   return {
     key,
     size,
+    by,
     read: (into, at) => core.readProgram(NO_THREAD, handle, into, at, by),
     check: () => {
       const now = core.openedProgram(NO_THREAD, handle)
@@ -314,12 +317,15 @@ async function load(compiler: Compiler, file: Ahead): Promise<void> {
   }
 }
 /** Undefined when not all of them can be read. */
-async function readOpen(files: Files, file: Ahead): Promise<Uint8Array<ArrayBuffer> | undefined> {
-  const { size } = file
+async function readOpen(
+  files: Files | WorkerFiles,
+  file: Ahead,
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const { size, by } = file
   const bytes = new Uint8Array(size)
   let at = 0
   for (let n = 1; n > 0 && at < size; at += Math.max(0, n))
-    n = await files.patient(() => file.read(bytes.subarray(at, at + READ_BYTES), at))
+    n = await files.patient(() => file.read(bytes.subarray(at, at + READ_BYTES), at), by)
   return at === size ? bytes : undefined
 }
 function statOf(files: Files, handle: number): Stat {

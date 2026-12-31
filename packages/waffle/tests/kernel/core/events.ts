@@ -53,6 +53,9 @@ const block = (h: Hand, ...signals: Signal[]): void =>
     MaskChange.Block,
     signals.reduce((set, signal) => set | (1 << signal), 0),
   )
+/** The signals that wait for this thread, and those for its process. */
+const waitingFor = ({ world: { kernel }, task }: Hand): number =>
+  kernel.proc(task.slot, P.Pending) | kernel.proc(task.home, P.Shared)
 /** The flags of an open file that `fcntl` tells, and whether `exec` closes the descriptor. */
 function flagsOf(h: Hand, fd: number): string {
   const { kernel } = h.world
@@ -172,7 +175,6 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "too little room, and too much"(f) {
     const [h, program] = programOf()
-    const { kernel } = h.world
     const event = program.eventfd(3)!
     const timer = program.timerfd(Clock.MONOTONIC)!
     const signals = program.signalfd(-1, setOf(Signal.INT))!
@@ -184,7 +186,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("7 bytes for a number", program.write(event), Errno.INVAL)
     f.equal("127 bytes for a signal", program.takeSignals(signals, SIGNAL_RECORD - 1), Errno.INVAL)
     for (const fd of [timer, signals]) f.equal(`write to ${fd}`, program.add(fd, 1n), Errno.INVAL)
-    f.equal("the signal still waits", kernel.waitingSignals(h.task.slot), 1 << Signal.INT)
+    f.equal("the signal still waits", waitingFor(h), 1 << Signal.INT)
     f.isWhole(h)
   },
   "a number in two pieces"(f) {
@@ -344,7 +346,6 @@ const cases: Readonly<Record<string, Case>> = {
     const woken = new Set<number>()
     kernel.onWake = (slot) => void woken.add(slot)
     const wakes = (): string => {
-      kernel.update(() => {})
       const all = Array.from(woken).join()
       woken.clear()
       return all
@@ -552,7 +553,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const signal of [Signal.INT, Signal.HUP]) send(h, signal)
     f.equal("two at once", program.takeSignals(fd), "1 0 0 0, 2 0 0 0")
     f.equal("no more", program.takeSignals(fd), Errno.AGAIN)
-    f.equal("what waits", kernel.waitingSignals(h.task.slot), 1 << Signal.TSTP)
+    f.equal("what waits", waitingFor(h), 1 << Signal.TSTP)
     const others = setOf(Signal.TSTP, Signal.KILL, Signal.STOP)
     f.equal("ask for others", program.signalfd(fd, others), fd)
     f.equal("nor later", wanted(), 1 << Signal.TSTP)

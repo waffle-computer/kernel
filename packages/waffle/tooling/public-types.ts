@@ -330,11 +330,15 @@ function walkEntry(declarations: Declarations, entry: PublicTypeEntry): UnnamedT
   return Array.from(found.values())
 }
 
-export function findUnnamedPublicTypes(
-  root: string,
-  entries: readonly PublicTypeEntry[],
-): UnnamedType[] {
+function findUnnamedPublicTypes(root: string, entries: readonly PublicTypeEntry[]): UnnamedType[] {
   const sources = new Set(entries.flatMap((entry) => entry.namedFrom.concat(entry.source)))
   const declarations = emitDeclarations(root, Array.from(sources))
   return entries.flatMap((entry) => walkEntry(declarations, entry))
+}
+
+// `bun public-types.ts <root> <entries as JSON>` prints what it finds as JSON.
+if (import.meta.main) {
+  const [root, entries] = process.argv.slice(2)
+  const found = findUnnamedPublicTypes(root!, JSON.parse(entries!) as PublicTypeEntry[])
+  console.log(JSON.stringify(found))
 }

@@ -4,7 +4,7 @@ import { Source } from "../changes.ts"
 import { PartProperty } from "../rules.ts"
 import { PipeProperty } from "./rules.ts"
 
-const { KERNEL } = Source
+const { KERNEL, SCHEDULER } = Source
 const { ANSWERS, BLOCKS, END, LEFT, ORDER, ROOM, TRIES, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const faults = [
@@ -175,7 +175,7 @@ export const faults = [
   fault(
     "wait-noted-after-letting-others-in",
     ThreadProperty.PROGRESS,
-    KERNEL,
+    SCHEDULER,
     "this.parkedAt = Atomics.load(this.words, PROC_BASE + slot * P.WORDS + P.Wake)\n    return WOULD_BLOCK",
     "this.commit()\n    this.parkedAt = Atomics.load(this.words, PROC_BASE + slot * P.WORDS + P.Wake)\n    this.mutex.take()\n    return WOULD_BLOCK",
   ),

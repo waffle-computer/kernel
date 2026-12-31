@@ -1,6 +1,7 @@
 /** Making directories. A start needs that for what it mounts, and the other calls of the page come later. */
+import { inTypeScript } from "../files-in-typescript.ts"
 import { Errno } from "../../../../vfs/errno.ts"
-import type { Files } from "../../../core.ts"
+import type { PageFiles } from "../../page-files.ts"
 import { FileType, ROOT_INO, Errno as StoreErrno } from "../../../tables/files.ts"
 import { above, toStore } from "./paths.ts"
 import { ROOT } from "./rights.ts"
@@ -10,7 +11,7 @@ const NEW_DIRECTORY = 0o755
 
 export class Ways {
   constructor(
-    private readonly files: Files,
+    private readonly files: PageFiles,
     private readonly steps: Steps,
   ) {}
 
@@ -47,7 +48,7 @@ export class Ways {
     try {
       await steps.asOwner(
         name,
-        () => files.mkdir(ROOT_INO, name, NEW_DIRECTORY),
+        () => inTypeScript(files).mkdir(ROOT_INO, name, NEW_DIRECTORY),
         (rust, acts) => rust.mkdir(name, NEW_DIRECTORY, { acts }),
       )
     } catch (error) {

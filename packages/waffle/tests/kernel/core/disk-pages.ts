@@ -36,7 +36,6 @@ class Mapped {
   private act: (() => void) | undefined
   constructor(readonly f: Findings) {
     const { h, disk, file } = this.volume
-    h.world.files.loader = disk.loader
     parking.park = () => disk.serveLoads()
     this.fd = h.open(PATH, CREATE)
     fillAt(h, this.fd, placeOf(0), PAGES * PAGE)

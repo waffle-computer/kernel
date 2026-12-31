@@ -4,7 +4,10 @@
  */
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
-import { setProcessWord, endProcess, forkChild } from "../processes.ts"
+import { completed } from "../host-reply.ts"
+import { comparisonKernel, endProcess, forkChild, setProcessWord } from "../processes.ts"
+import { LockKeeper } from "../lock-keeper.ts"
+import { RustCore } from "../../../kernel/core/core.ts"
 import { Worker } from "node:worker_threads"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
@@ -74,6 +77,7 @@ import {
   stopClock,
   USERS,
   WORKER,
+  type World,
 } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { stopped } from "./broken.ts"
@@ -82,7 +86,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { eventsOf } from "./eventful.ts"
 import { ColdFile } from "./cold-file.ts"
-import { type Case, fileRow, type Findings, runCases } from "./findings.ts"
+import { type Case, type Findings, runCases } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { LAST_CLOSE_CASES } from "./last-close.ts"
 import { OUTSIDE_CASES } from "./outside-changes.ts"
@@ -126,12 +130,16 @@ const GIB = 2 ** 30
 const MOST_PROCESSES = 1024
 const CACHE_PAGES = 256
 const FIRST_COPY = 10
+/** `fd_cloexec` changes nothing then, and answers whether the descriptor goes at an exec. */
+const ASK_CLOEXEC = 2
 /** What a program's dispatcher answers after a handler with `SA_RESTART`. */
 const RAN_AND_RESTARTS = 1 | 2
 const chosen = coreNamed(process.env.LAB_CORE)
 const isRust = chosen !== Core.TYPESCRIPT
 const AFTER_THREADS =
   "descriptor lookups keep taking the lock after the last sibling leaves until exec"
+const LOCK_NOT_GIVEN_BACK = "an update is through, and the stack is too full to give the lock back"
+const WAIT_NOT_OVER = "a call has waited for the lock, and the stack is too full to give that back"
 const LOST_AT_END = "a Worker is lost while a program ends, and its parent hears how it ended"
 
 class Lost extends Error {}
@@ -158,6 +166,52 @@ async function endLost(files: number, stop: number): Promise<{ isLost: boolean; 
     await newWorker(kernel.memory, at, OTHER, tasks).kernel.recover(WORKER)
   }
   return { isLost: relic !== undefined, status: kernel.proc(child.slot, P.Status) }
+}
+/** The stack has no room for `work` the first `times`. */
+function cutShort(times: number, work: () => void): () => void {
+  let left = times
+  return () => {
+    if (left === 0) return work()
+    left--
+    throw new RangeError("the stack is full")
+  }
+}
+/** The same once, and with a name that tells which one it was: `cuts` has it then, and the error too. */
+function cutOnce(cuts: string[], name: string, work: () => void): () => void {
+  return () => {
+    if (cuts.includes(name)) return work()
+    cuts.push(name)
+    throw new RangeError(name)
+  }
+}
+/** What `work` throws when the stack has no room for it. */
+function cutIn(work: () => unknown): string | undefined {
+  try {
+    work()
+    return undefined
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error
+    return error.message
+  }
+}
+function isCutShort(work: () => unknown): boolean {
+  return cutIn(work) !== undefined
+}
+/** More than any case here has. A call that goes on waiting would never end. */
+const MOST_WAITS = 10
+/** `arrive` runs each time when a call of this Worker begins to wait for the lock. Answers how often that was. */
+function atLockWait(kernel: World["kernel"], arrive: () => void): () => number {
+  const awaitLock = kernel.awaitLock.bind(kernel)
+  // Whoever has it is played in this thread, so nobody would end a sleep.
+  kernel.mutex.mayPark = false
+  let waits = 0
+  kernel.awaitLock = () => {
+    if (waits === MOST_WAITS) throw new Error("the lock never comes free")
+    waits++
+    arrive()
+    awaitLock()
+  }
+  return () => waits
 }
 /** After how many of the steps its parent hears something else than without the loss. */
 async function stepsKilled(files: number): Promise<number> {
@@ -201,10 +255,14 @@ function blockAtOnce({ world: { five, guest } }: Hand, signal: number): number {
 }
 /** Long after the test. */
 const LATER: AlarmSetting = { left: 60_000, every: 0 }
-const alarm = ({ world: { kernel } }: Hand, slot: number): AlarmSetting => {
-  const now = { left: 0, every: 0 }
-  readAlarm(kernel, slot, now)
-  return now
+/** The alarm as it was, and `next` in its place if there is one. */
+function alarm({ world: { kernel } }: Hand, slot: number, next?: AlarmSetting): AlarmSetting {
+  const old = { left: Number.NaN, every: Number.NaN }
+  const { core } = kernel
+  if (core) completed(core.exchangeAlarm(slot, old, next), "exchange the alarm")
+  else if (next) setAlarm(comparisonKernel(kernel), slot, next, old)
+  else readAlarm(comparisonKernel(kernel), slot, old)
+  return old
 }
 /** The process has one thread that sees to its alarm and leaves, and then two others. One of them waits for a Worker again. */
 function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
@@ -228,8 +286,10 @@ function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
   f.equal(`${what}: who sees to it when no other runs`, keepers(), String(waiting))
   f.isWhole(h)
 }
-const setLater = ({ world: { kernel } }: Hand, slot: number): void =>
-  setAlarm(kernel, slot, LATER, { left: 0, every: 0 })
+function setLater(h: Hand, slot: number): void {
+  const { left, every } = alarm(h, slot, LATER)
+  if (left !== 0 || every !== 0) throw new Error(`an alarm was set before: ${left}, ${every}`)
+}
 /** All orders in which a process loses its first thread and two others. */
 const ORDERS = [
   [0, 1, 2],
@@ -532,7 +592,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const { slot } = childOf(h, h.task)
     const before = kernel.proc(slot, P.Wake)
-    kernel.dismissAll()
+    h.world.jobs.dismissAll()
     f.isTrue("a process that sleeps is woken", kernel.proc(slot, P.Wake) !== before)
     f.isTrue("another Worker doesn't get the lock", !h.other.kernel.mutex.tryTake())
   },
@@ -677,7 +737,6 @@ const cases: Readonly<Record<string, Case>> = {
       if (threw) cut++
       // The writer goes on as usual.
       write(1)
-      kernel.update(() => {})
       if (heard === 0) lost++
     }
     f.isTrue(
@@ -688,34 +747,82 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
   },
 
-  "an update is through, and the stack is too full to give the lock back"(f) {
+  [LOCK_NOT_GIVEN_BACK](f) {
     const h = new Hand(false)
-    const { kernel } = h.world
+    const kernel = comparisonKernel(h.world.kernel)
     const { slot } = h.task
     const { mutex } = kernel
     h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let heard = 0
     kernel.onWake = () => void heard++
     // Once at the end of the update, and once more when that is cleaned up.
-    let cuts = 2
     const drop = mutex.drop.bind(mutex)
-    mutex.drop = () => {
-      if (cuts === 0) return drop()
-      cuts--
-      throw new RangeError("the stack is full")
-    }
-    let threw = false
-    try {
-      // Exercise the JavaScript lock release directly. Host kill now takes the Rust lock.
-      kernel.update(() => kernel.sendLocked(slot, Signal.INT))
-    } catch {
-      threw = true
-    }
-    f.isTrue("the update did not throw", threw)
+    mutex.drop = cutShort(2, drop)
+    f.isTrue(
+      "the update did not throw",
+      isCutShort(() => kernel.update(() => kernel.sendLocked(slot, Signal.INT))),
+    )
     f.isTrue("the lock was given back", mutex.held())
     f.isTrue("the signal does not wait", kernel.deliverable(slot))
     kernel.update(() => {})
     f.equal("wakes after the next update", heard, 1)
+    f.isWhole(h)
+  },
+  [WAIT_NOT_OVER](f) {
+    const h = new Hand(false)
+    const { by, kernel, signals, words, at } = h.world
+    const { core, mutex } = kernel
+    if (!(core instanceof RustCore)) throw new Error("no core to clean up")
+    const { slot, pid } = h.task
+    by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+    let heard = 0
+    kernel.onWake = () => void heard++
+    const rival = new LockKeeper(kernel, OTHER)
+    rival.take()
+    const waits = atLockWait(kernel, () => {
+      if (waits() === 1) rival.drop()
+    })
+    // The wait has the lock by then. Its call is cleaned up, and that is cut short too.
+    const cuts: string[] = []
+    mutex.drop = cutOnce(cuts, "the end of the wait", mutex.drop.bind(mutex))
+    core.abandon = cutOnce(cuts, "what cleans up", core.abandon.bind(core))
+    f.equal(
+      "what the signal was cut short by",
+      cutIn(() => signals.kill(pid, Signal.INT)),
+      "what cleans up",
+    )
+    f.equal("all that was cut short", cuts.join(", "), "the end of the wait, what cleans up")
+    f.equal("waits for the lock", waits(), 1)
+    f.isTrue("the lock was given back", mutex.held())
+    f.equal("the signal waits already", kernel.deliverable(slot), false)
+    f.equal("the same signal once more", signals.kill(pid, Signal.INT), 0)
+    f.equal("its Worker takes back the lock that it still had", waits(), 2)
+    f.equal("the lock after that", words[at.base + Head.LOCK], 0)
+    f.isTrue("the signal does not wait", kernel.deliverable(slot))
+    f.equal("wakes", heard, 1)
+    f.isWhole(h)
+  },
+  "a signal is sent, and the stack is too full to wake whoever takes it"(f) {
+    const h = new Hand(false)
+    const { by, kernel, signals, tasks } = h.world
+    const { slot, pid } = h.task
+    const other = tasks[1]!
+    for (const task of [h.task, other]) by.setSignal(task, Signal.INT, SignalMode.HANDLE)
+    let heard = 0
+    // Once at the end of the change, and once more when that is cleaned up.
+    const hear = cutShort(2, () => void heard++)
+    kernel.onWake = (at) => {
+      if (at === slot) hear()
+    }
+    f.isTrue(
+      "the signal did not throw",
+      isCutShort(() => signals.kill(pid, Signal.INT)),
+    )
+    f.isTrue("the signal does not wait", kernel.deliverable(slot))
+    f.equal("wakes until then", heard, 0)
+    f.equal("the next change", signals.kill(other.pid, Signal.INT), 0)
+    f.isTrue("the signal of the other one does not wait", kernel.deliverable(other.slot))
+    f.equal("wakes after the next change", heard, 1)
     f.isWhole(h)
   },
   "a signal has told a program to end, and then nothing stops it"(f) {
@@ -743,6 +850,26 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.condemn(OTHER)
     f.equal("then", kernel.proc(process.slot, P.State), ProcState.Ready)
     f.isTrue("the page hears of that", words[G.Demand] !== demand)
+    f.isWhole(h)
+  },
+  async "a thread is lost while it holds the others, and another one has begun the next program"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const process = childOf(h, h.task)
+    const second = thread(h, process, true)
+    setProcessWord(kernel, second, P.Worker, GONE)
+    f.isTrue("the second one holds the others", h.world.processes.holdThreads(second))
+    h.world.programs.replace(process.slot, START, NEXT)
+    kernel.condemn(GONE)
+    endProcess(kernel, process.slot, kernel.exitOf(process.slot))
+    await kernel.recover(GONE)
+    f.equal("the process goes on", kernel.proc(process.slot, P.State), ProcState.Ready)
+    f.equal("with one thread", kernel.proc(process.slot, P.Threads), 0)
+    // Each thread of the next program looks at this before it runs, and a `fork` waits until it holds the others.
+    f.isTrue("its threads may run", !kernel.mustHold(process.slot))
+    f.isTrue("one can hold the others", h.world.processes.holdThreads(process.slot))
     f.isWhole(h)
   },
   [AFTER_THREADS](f) {
@@ -929,10 +1056,9 @@ const cases: Readonly<Record<string, Case>> = {
   "a spawned child that may not have its group is not there"(f) {
     const h = new Hand(false)
     h.open("/etc")
-    const { kernel } = h.world
     const before = processes(h)
     const spawn = (start: Partial<ChildStart>): number =>
-      kernel.spawnChild(h.task.slot, {
+      h.world.processes.trySpawn(h.task.slot, {
         beginsSession: false,
         group: 0,
         mask: 0,
@@ -987,7 +1113,7 @@ const cases: Readonly<Record<string, Case>> = {
     h.world.signals.kill(child.pid, Signal.STOP)
     f.equal("while two threads run", heardOf(), 0)
     h.world.programs.setRunning(child.slot, false)
-    kernel.stoodStill(child.slot)
+    h.world.processes.stoodStill(child.slot)
     f.equal("while one runs", heardOf(), 0)
     endProcess(kernel, second, THREAD_OVER)
     f.equal("when that has ended", heardOf(), child.pid)
@@ -1003,7 +1129,8 @@ const cases: Readonly<Record<string, Case>> = {
       setProcessWord(kernel, second, P.Worker, GONE)
       h.world.programs.setRunning(second, true)
       const isHolding = what !== "the program was told to stop"
-      if (isHolding) f.isTrue(`${what}: it is the only one`, kernel.holdThreads(child.slot))
+      if (isHolding)
+        f.isTrue(`${what}: it is the only one`, h.world.processes.holdThreads(child.slot))
       else h.world.signals.kill(child.pid, Signal.STOP)
       h.world.programs.setRunning(second, false)
       const before = kernel.proc(child.slot, P.Wake)
@@ -1036,10 +1163,11 @@ const cases: Readonly<Record<string, Case>> = {
       threw = true
     }
     f.isTrue("its end throws, and nobody looks for it for ever", threw)
-    f.isTrue(
-      "another Worker gets the lock at once",
-      h.other.kernel.tryUpdate(() => {}),
-    )
+    const waits = atLockWait(h.other.kernel, () => {})
+    const made = h.other.by.mkdir(h.task, AT_CWD, "/open/more", 0o755)
+    f.equal("a change of another Worker", made, 0)
+    f.isTrue("it is not there", h.world.root.isThere("/open/more"))
+    f.equal("how often that one waits for the lock", waits(), 0)
     f.equal("whether the thread still runs", kernel.proc(second, P.Active), 1)
     f.equal("CPU time of threads that are over", kernel.proc(child.slot, P.CpuPast), 0)
     f.equal("threads that are left", kernel.proc(child.slot, P.Threads), 1)
@@ -1070,7 +1198,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("what stops it", kernel.proc(parent.slot, P.Stopped), Signal.TSTP)
     f.equal("while it runs", heardOf(), 0)
     h.world.programs.setRunning(parent.slot, false)
-    kernel.stoodStill(parent.slot)
+    h.world.processes.stoodStill(parent.slot)
     f.equal("when it stands still", heardOf(), parent.pid)
     f.isWhole(h)
   },
@@ -1134,25 +1262,19 @@ const cases: Readonly<Record<string, Case>> = {
 
   "somebody has the lock when a read comes"(f) {
     const h = new Hand(false)
-    const { kernel, words, at } = h.world
+    const { kernel } = h.world
     const program = new Program(h)
     const fd = h.open("/home/u/file")
     // The position is shared from now on, so each read takes the lock.
     forkChild(kernel, h.task.slot)
     program.list([BUFFER, 100], [BUFFER + 100, 100])
-    const lock = at.base + Head.LOCK
-    words[lock] = OTHER + 1
-    // The simulated holder lets go as soon as the call enters the wait.
-    const awaitLock = kernel.awaitLock.bind(kernel)
-    let waitEntries = 0
-    kernel.awaitLock = () => {
-      words[lock] = 0
-      waitEntries++
-      awaitLock()
-    }
+    const rival = new LockKeeper(kernel, OTHER)
+    rival.take()
+    // It lets go as soon as the call begins to wait.
+    const waits = atLockWait(kernel, () => rival.drop())
     f.equal("read", program.read(fd), 0)
     f.equal("its count", program.moved, 200)
-    f.equal("entries into the lock wait", waitEntries, 1)
+    f.equal("waits for the lock", waits(), 1)
     f.isWhole(h)
   },
   "a call waits once for a retired lock holder and then makes progress"(f) {
@@ -1161,49 +1283,38 @@ const cases: Readonly<Record<string, Case>> = {
     const program = new Program(h)
     program.pipe()
     program.list([BUFFER, 5])
-    const lock = at.base + Head.LOCK
     const retired = at.base + Head.RETIRED + OTHER + 1
     // Who has the lock was told to stop. JavaScript finds that out only after it has tried to get the lock like any other.
-    words[lock] = OTHER + 1
+    new LockKeeper(kernel, OTHER).take()
     words[retired]! |= IS_RETIRED
-    const awaitLock = kernel.awaitLock.bind(kernel)
-    let waitEntries = 0
-    kernel.awaitLock = () => {
-      waitEntries++
-      awaitLock()
-    }
+    const waits = atLockWait(kernel, () => {})
     f.equal("write", program.write(1), 0)
-    f.equal("entries into the lock wait", waitEntries, 1)
+    f.equal("waits for the lock", waits(), 1)
     f.equal("read", program.read(0), 0)
-    f.equal("no second entry into the lock wait", waitEntries, 1)
+    f.equal("its count", program.moved, 5)
+    f.equal("no second wait for the lock", waits(), 1)
     words[retired]! &= ~IS_RETIRED
     f.isWhole(h)
   },
   "somebody has the lock when a long read goes on"(f) {
     const h = new Hand(false)
-    const { kernel, words, at } = h.world
+    const { kernel } = h.world
     const [writer, reader] = [new Program(h), new Program(h)]
     writer.pipe()
     writer.list([BUFFER, LONG])
     f.equal("write", writer.write(1), 0)
-    const lock = at.base + Head.LOCK
+    const rival = new LockKeeper(kernel, OTHER)
     let locks = 0
     const come = (): void => {
       h.world.meanwhile = ++locks < 2 ? come : undefined
-      if (locks === 2) words[lock] = OTHER + 1
+      if (locks === 2) rival.take()
     }
     h.world.meanwhile = come
-    const awaitLock = kernel.awaitLock.bind(kernel)
-    let waitEntries = 0
-    kernel.awaitLock = () => {
-      words[lock] = 0
-      waitEntries++
-      awaitLock()
-    }
+    const waits = atLockWait(kernel, () => rival.drop())
     reader.list([BUFFER, LONG])
     f.equal("read", reader.read(0), 0)
     f.equal("its count", reader.moved, LONG)
-    f.equal("entries into the lock wait", waitEntries, 1)
+    f.equal("waits for the lock", waits(), 1)
     f.isWhole(h)
   },
   "another thread changes the descriptor before each lock of a long write": (f) =>
@@ -1380,7 +1491,7 @@ const cases: Readonly<Record<string, Case>> = {
       const h = new Hand(false)
       const { five, kernel, files, at } = h.world
       five.close(longFile(f, h, own))
-      const row = at.inode + fileRow(h, own) * InodeField.WORDS
+      const row = at.inode + h.world.rowOf(own) * InodeField.WORDS
       if (!(kernel.core instanceof TimedCore)) throw new Error("no clock for the cut")
       kernel.core.afterFirstStep(() => {
         h.unlink(own)
@@ -1401,7 +1512,7 @@ const cases: Readonly<Record<string, Case>> = {
     const path = "/open/long"
     const free = store[Head.PAGES_LEFT]
     five.close(longFile(f, h, path, 2 * STEP_LOOKS))
-    const inode = fileRow(h, path)
+    const inode = h.world.rowOf(path)
     const row = at.inode + inode * InodeField.WORDS
     const holds: number[] = []
     core.afterFirstStep(() => {
@@ -1473,9 +1584,12 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "dup2 of the same descriptor in a spawn clears only the child flag"(f) {
     const h = new Hand(false)
-    const { calls, kernel } = h.world
+    const { by, calls, kernel } = h.world
     const fd = h.open("/open/a", { flags: Open.CLOEXEC })
     const child = childOf(h, h.task)
+    const closes = (task: Task): number => by.call(task, "fd_cloexec", fd, ASK_CLOEXEC)
+    f.equal("child before that", closes(child), 1)
+    f.equal("parent before that", closes(h.task), 1)
     const same = (fd: number): number =>
       applyAction(
         calls,
@@ -1486,8 +1600,8 @@ const cases: Readonly<Record<string, Case>> = {
     const file = kernel.file(h.task.slot, fd)
     f.equal("same number", same(fd), 0)
     f.equal("same file", kernel.file(child.slot, fd), file)
-    f.equal("child", calls.cloexec(child, fd, 2), 0)
-    f.equal("parent", calls.cloexec(h.task, fd, 2), 1)
+    f.equal("child", closes(child), 0)
+    f.equal("parent", closes(h.task), 1)
     f.equal("closed", same(fd + 1), -Errno.BADF)
     if (kernel.core instanceof CheckedCore)
       f.equal("both actions in Rust", kernel.core.tally.calls.close_with_exec?.taken, 2)
@@ -1653,7 +1767,7 @@ const cases: Readonly<Record<string, Case>> = {
     reader.onPark = () => {
       parks++
       f.isTrue("nobody has asked for the page", file.isAsked)
-      f.equal("the lock meanwhile", h.world.files.lock.holder, 0)
+      f.equal("the lock meanwhile", h.world.lockHolder, 0)
       file.answer()
     }
     reader.list([BUFFER, PIPE_BUF])
@@ -1721,17 +1835,26 @@ const cases: Readonly<Record<string, Case>> = {
     const copies = Array.from({ length: MAX_WATCHES / MAX_EPOLLS }, (_, i) =>
       by.dup(h.task, 0, FIRST_COPY + i, false, false),
     )
+    const lists: Int32Array[] = []
     for (let i = 0; i < MAX_EPOLLS; i++) {
       const epoll = watching.create()
       for (const fd of copies) watching.control(epoll, Ctl.ADD, fd, Ready.In)
       // Threads stay on a list when something else has woken them, so in the end each of its words has somebody.
       const list = EPOLL_BASE + i * Epoll.WORDS + Epoll.Wait
-      words.fill(1, list, list + MASK_WORDS)
+      lists.push(words.subarray(list, list + MASK_WORDS).fill(1))
     }
     program.fill(OWN)
     program.list([BUFFER, 1])
+    const before = kernel.proc(h.task.slot, P.Wake)
     f.equal("write", program.write(1), 0)
-    kernel.update(() => {})
+    f.equal("its count", program.moved, 1)
+    f.equal(
+      "epolls that still have somebody",
+      lists.filter((list) => list.some((word) => word !== 0)).length,
+      0,
+    )
+    f.isTrue("the first process is woken", kernel.proc(h.task.slot, P.Wake) !== before)
+    f.equal("the next write", program.write(1), 0)
     f.isWhole(h)
   },
   "a child reads on in the same open file while a long read waits for the disk"(f) {
@@ -1932,6 +2055,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "somebody has the lock when a long read goes on",
   "a long write that threw leaves a file, and the next one goes to another pipe",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
+  WAIT_NOT_OVER,
   "somebody has the lock when a read comes",
   "a call waits once for a retired lock holder and then makes progress",
   "another thread changes the descriptor between two steps",
@@ -1948,11 +2072,14 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   ...Object.keys(TOLD_CASES),
   ...Object.keys(OUTSIDE_CASES),
 ])
+/** It is about a change that TypeScript makes under the lock, and goes with that core. In Rust the two after it have its place. */
+const ONLY_IN_TYPESCRIPT: ReadonlySet<string> = new Set([LOCK_NOT_GIVEN_BACK])
 
 stopClock()
 await chooseCore(chosen, coreFile)
 const isLeftOut = (name: string): boolean =>
   (!isRust && (NOT_IN_TYPESCRIPT.has(name) || NEEDS_RUST.has(name))) ||
+  (isRust && ONLY_IN_TYPESCRIPT.has(name)) ||
   (NEEDS_STEPS.has(name) && !answering.isStepped) ||
   (name === IS_FREE_MEANWHILE && chosen !== Core.LOADS)
 await runCases(cases, isLeftOut)

@@ -1,5 +1,5 @@
 /** More commands at once than the tables have room for. */
-import { KernelError } from "../../../../../kernel/page/own/kernel-error.ts"
+import { KernelError } from "../../../../../kernel/tables/kernel-error.ts"
 import { Errno, MAX_FDS } from "../../../../../kernel/tables/layout.ts"
 import { countsOf } from "../../../audit/counts.ts"
 import type { KernelTables } from "../../../audit/processes.ts"

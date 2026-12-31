@@ -4,7 +4,8 @@
  */
 import { Errno } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
-import type { Kernel } from "../../../core.ts"
+import type { PageOwner } from "../../../core/page-in-rust.ts"
+import { inTypeScript } from "../page-in-typescript.ts"
 import { LockKind, LockMode, NO_END } from "../../../tables/file-locks.ts"
 import { OpenFlag } from "../../../tables/files.ts"
 import type { PageFiles } from "../../page-files.ts"
@@ -55,7 +56,7 @@ export class FileLocks {
   private isOver = false
 
   constructor(
-    private readonly kernel: Kernel,
+    private readonly kernel: PageOwner,
     private readonly files: PageFiles,
     private readonly notices: Watching,
   ) {}
@@ -133,10 +134,9 @@ export class FileLocks {
     if (this.holder) return this.holder
     const { files, kernel, notices } = this
     const { inRust } = files
-    const tables = { files, kernel }
     const start = inRust
-      ? HolderInRust.start(tables, inRust, notices)
-      : HolderInTypeScript.start(tables, notices)
+      ? HolderInRust.start({ files, kernel }, inRust, notices)
+      : HolderInTypeScript.start({ files, kernel: inTypeScript(kernel) }, notices)
     this.holder = start
     // The next lock may find room.
     start.catch(() => (this.holder = undefined))

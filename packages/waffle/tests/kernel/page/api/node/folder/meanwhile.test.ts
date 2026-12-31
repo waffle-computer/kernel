@@ -22,7 +22,11 @@ import { FOLDER } from "../../../../core/outside.ts"
 import { Core } from "../../../../core/builds.ts"
 import { Access, F, P } from "../../../../../../kernel/tables/layout.ts"
 import { FOLLOW } from "../../../../../../kernel/abi/file-calls.ts"
-import type { Kernel, RustCore } from "../../../../core.ts"
+import type { WorkerCalls } from "../../../../../../kernel/worker/task/binding.ts"
+import { RustCalls } from "../../../../../../kernel/core/host/rust-calls.ts"
+import type { Tables } from "../../../../../../kernel/tables/readers.ts"
+import { comparisonKernel } from "../../../../processes.ts"
+import type { Task } from "../../../../../../kernel/worker/task/task.ts"
 import { Kind } from "../../../../../../kernel/tables/kinds.ts"
 import { MountField } from "../../../../../../kernel/tables/store.ts"
 import { mountRow, volumesOf } from "../../../../../../kernel/tables/mounts.ts"
@@ -44,6 +48,7 @@ let world: World
 let other: World
 /** Done once, when the computer is asked the next time what a file is. */
 let meanwhile: (() => void) | undefined
+let pendingLookup = false
 /** The same when it opens the next one for a program. It can answer an errno instead. */
 let whileOpening: (() => number | undefined) | undefined
 
@@ -51,6 +56,7 @@ beforeEach(() => {
   tree = new Tree()
   world = makeWorld()
   other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
+  pendingLookup = false
   meanwhile = whileOpening = undefined
   table = mountIn([world, other], tree, {
     openData(file, flags) {
@@ -66,14 +72,17 @@ beforeEach(() => {
     },
   })
 })
-afterEach(() => tree.remove())
+afterEach(() => {
+  tree.remove()
+  expect(pendingLookup).toBe(false)
+})
 
 const enter = ({ by, seat }: World, path: string): number =>
   by.chdir(seat.proc, `${FOLDER}/${path}`)
 const openFile = ({ by, seat }: World, path: string, access = Access.Read): number =>
   by.open(seat.proc, AT_CWD, `${FOLDER}/${path}`, true, 0, access, 0, 0)
 /** All that the kernel knows of an open file. */
-const rowOf = (kernel: Kernel, file: number): readonly number[] =>
+const rowOf = (kernel: Tables, file: number): readonly number[] =>
   Array.from({ length: F.WORDS }, (_, word) => kernel.fileWord(file, word))
 /** Another thread closes the file at `fd` and opens `path`, which gets its descriptor and its row. Answers what the kernel knows of it. */
 function putsInPlace(fd: number, path: string): readonly number[] {
@@ -108,10 +117,10 @@ interface OnFile {
   name(): string
 }
 /** Calls on an open file, as the kernel goes on with them once it has seen of which kind that file is. */
-function callsOn({ calls, kernel, seat: { proc } }: World, fd: number): OnFile {
-  const core = kernel.core as RustCore | undefined
-  if (core) {
-    const inRust = new CoreInRust(core)
+function callsOn(calls: WorkerCalls, proc: Task, fd: number): OnFile {
+  const { kernel } = calls
+  if (calls instanceof RustCalls) {
+    const inRust = new CoreInRust(calls.core)
     const files = new HeldFiles(folderOf(kernel), inRust)
     const { held, where } = inRust.heldAt(proc.slot, fd)!
     return {
@@ -157,7 +166,7 @@ test("a call for a file is EBADF when its row has just become another file's", (
   const { proc } = seat
   const fd = openFile(world, "file")
   const row = kernel.file(proc.home, fd)
-  const { read, readAt, name } = callsOn(world, fd)
+  const { read, readAt, name } = callsOn(world.calls, proc, fd)
   expect(by.close(proc, fd)).toBe(0)
   const next = by.open(proc, AT_CWD, "/new", true, Open.CREAT, Access.Read, 0, 0o644)
   expect(kernel.file(proc.home, next)).toBe(row)
@@ -197,11 +206,12 @@ test.if(core === Core.TYPESCRIPT)(
     expect(by.close(proc, fd)).toBe(0)
     let next: readonly number[] = []
     whileOpening = () => {
-      const { lock } = kernel
-      kernel.lock = () => {
-        kernel.lock = lock
+      const owner = comparisonKernel(kernel)
+      const { lock } = owner
+      owner.lock = () => {
+        owner.lock = lock
         next = putsInPlace(fd, "/new")
-        kernel.lock()
+        owner.lock()
       }
       return -EIO
     }
@@ -254,7 +264,7 @@ for (const [what, call] of Object.entries(WITH_PATH))
     `${what} finds the file that is there by now when the folder is unmounted before it gets in`,
     () => {
       const path = `${FOLDER}/late`
-      const rust = world.kernel.core as RustCore
+      const rust = rustCalls().core
       const spend = rust.spend.bind(rust)
       let isUnmounted = false
       // The core has just said that the path leads into the folder.
@@ -293,30 +303,32 @@ test.if(core !== Core.TYPESCRIPT)(
 )
 /** Change the descriptor after Rust asked for the host, before the host looks it up. */
 function beforeLookup(what: "outside_open" | "outside_cwd", change: () => void): void {
-  const rust = world.kernel.core as RustCore
+  const rust = rustCalls().core
+  pendingLookup = true
   const locked = rust.locked.bind(rust)
   rust.locked = (name, ...args) => {
     if (name === what) {
       rust.locked = locked
+      pendingLookup = false
       change()
     }
     return locked(name, ...args)
   }
 }
-function unexpectedCall(): never {
-  throw new Error("the call went back to the TypeScript core")
+function rustCalls(): RustCalls {
+  const calls = world.calls
+  if (!(calls instanceof RustCalls)) throw new Error("expected the Rust folder binding")
+  return calls
 }
 test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a closed descriptor", () => {
   const fd = openFile(world, "file")
   const program = new Program(world, false)
-  world.calls.read = unexpectedCall
   beforeLookup("outside_open", () => expect(other.by.close(other.seat.proc, fd)).toBe(0))
   expect(program.read(fd, INSIDE.length)).toBe(EBADF)
 })
 test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a stored file", () => {
   const fd = openFile(world, "file")
   const program = new Program(world, false)
-  world.calls.read = unexpectedCall
   beforeLookup("outside_open", () => putsInPlace(fd, "/open/b"))
   expect(program.read(fd, INSIDE.length)).toBe(0)
   expect(Array.from(program.moved())).toEqual([1])
@@ -326,7 +338,6 @@ test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a different mounted
   writeFileSync(tree.at("a/file"), replacement)
   const fd = openFile(world, "file")
   const program = new Program(world, false)
-  world.calls.read = unexpectedCall
   beforeLookup("outside_open", () => {
     expect(other.by.close(other.seat.proc, fd)).toBe(0)
     expect(openFile(other, "a/file")).toBe(fd)
@@ -336,7 +347,6 @@ test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a different mounted
 })
 test.if(core !== Core.TYPESCRIPT)("getcwd after OUTSIDE sees a move to a stored directory", () => {
   expect(enter(world, "a/b")).toBe(0)
-  world.calls.getcwd = unexpectedCall
   beforeLookup("outside_cwd", () => expect(other.by.chdir(other.seat.proc, "/open")).toBe(0))
   expect(cwdOf(world)).toBe("/open")
 })

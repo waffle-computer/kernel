@@ -155,7 +155,7 @@ turn a system off twice
 
 turn off what is no system
   answers -52
-  no Linux has checked this: `world.kernel.reboot`
+  no Linux has checked this: `world.processes`
 
 do something with a system that there is not
   answers -28
@@ -236,7 +236,7 @@ stop programs without a system
   or also: owner: state runs → is killed by KILL
   or also: group: state runs → is killed by KILL
   or also: stranger: state runs → is killed by KILL
-  no Linux has checked this: `world.kernel.forceStop`
+  no Linux has checked this: `world.processes`
 
 stop a system that is over
   wakes root and owner and group and stranger and child 1 and child 2 and Worker 2

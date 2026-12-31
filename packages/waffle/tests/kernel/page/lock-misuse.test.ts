@@ -1,15 +1,29 @@
 /** The lock of the core in TypeScript can't be used wrongly without a word: whoever does is found, or refused. */
 import { afterAll, expect, test } from "bun:test"
 import { G } from "../../../kernel/tables/layout.ts"
-import { Kernel } from "../core.ts"
+import { Kernel, newMemory, formatFiles } from "../core.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
-import { pageStore } from "./page-store.ts"
+import { pageInTypeScript, attachHandles } from "../../../kernel/page/own/page-in-typescript.ts"
+import { pageFiles } from "../../../kernel/page/page-files.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
+import { NO_END } from "./api/start-later.ts"
 
 // This tries objects that only the core in TypeScript has. The file goes with that one.
 await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const EAGER = 2
+
+function pageStore() {
+  const at = kernelLayout({ pages: 512, processes: 64 })
+  const memory = newMemory(at)
+  formatFiles(memory, at, Durable.NO)
+  const page = pageInTypeScript(memory, at)
+  const files = pageFiles(memory, at, NO_END)
+  attachHandles(page, files)
+  return { page, files }
+}
 
 test("a change of the page that throws is undone, and the lock is free", async () => {
   const { page } = pageStore()

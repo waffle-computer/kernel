@@ -4,15 +4,18 @@ import { afterAll, expect, spyOn, test } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { bytesOf, EXIT, SPAWN, text, times, WAITID, WRITE } from "../foreign/code.ts"
 import { testReleased } from "../program-tests.ts"
+import { mountProc } from "../core/outside.ts"
 import { chooseForFile, sceneOf } from "../scene.ts"
 import { WaitOption } from "../../../kernel/abi/wire.ts"
 import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP } from "./module.ts"
-import { makeWorld, newWorker, OTHER } from "../world.ts"
+import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { Host } from "../../../kernel/worker/host.ts"
-import { Job, P, ProcState } from "../../../kernel/tables/layout.ts"
+import { Access, Job, P, ProcState } from "../../../kernel/tables/layout.ts"
+import { beganIn } from "../../../kernel/tables/memory.ts"
+import { sharedNow } from "../../../store/clock.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { Image } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -104,13 +107,44 @@ test("a time of days is told right, and also while its thread goes on counting",
   expect(told).toEqual(wanted)
 })
 
+const MS_PER_TICK = 10
+const UP_MS = 60_000
+const PROC_BYTES = 100
+const BUSY_MS = 10_000_000
+/** What a program of this Worker reads. The file says it in seconds with two digits, which are ticks. */
+function idleTicks({ by, tasks: [task] }: World): number {
+  const fd = by.open(task!, AT_CWD, "/proc/uptime", true, 0, Access.Read, 0, 0)
+  expect(fd).toBeGreaterThanOrEqual(0)
+  const bytes = new Uint8Array(PROC_BYTES)
+  const count = by.read(task!, fd, bytes)
+  expect(count).toBeGreaterThan(0)
+  expect(by.close(task!, fd)).toBe(0)
+  const [, idle] = new TextDecoder().decode(bytes.subarray(0, count)).trimEnd().split(" ")
+  expect(idle).toMatch(/^\d+\.\d\d$/)
+  return Number(idle!.replace(".", ""))
+}
 test("the machine's idle time never goes back, whichever Worker tells it", () => {
-  const { kernel, at, tasks } = makeWorld()
-  const there = newWorker(kernel.words.buffer as SharedArrayBuffer, at, OTHER, tasks).kernel
-  expect(kernel.idleTime(500)).toBe(500)
-  expect(there.idleTime(480)).toBe(500)
-  expect(there.idleTime(510)).toBe(510)
-  expect(kernel.idleTime(500)).toBe(510)
+  const { kernel, at, tasks, root } = makeWorld()
+  mountProc(root)
+  const { slot } = tasks[0]!
+  // A Worker may look only at its own start when the system began.
+  const startAfter = (upMs: number, worker: number): World => {
+    beganIn(kernel.memory)[0] = sharedNow() - upMs
+    return newWorker(kernel.memory, at, worker, tasks)
+  }
+  const here = startAfter(UP_MS, OTHER)
+  const there = startAfter(UP_MS, OTHER + 1)
+  const first = idleTicks(here)
+  expect(first).toBeGreaterThanOrEqual(UP_MS / MS_PER_TICK)
+  // With more Workers than processors, programs can run for longer than there was time.
+  there.kernel.ran(slot, 0, BUSY_MS)
+  expect(idleTicks(there)).toBe(first)
+  const last = startAfter(BUSY_MS + 2 * UP_MS, OTHER + 2)
+  const later = idleTicks(last)
+  expect(later).toBeGreaterThan(first)
+  kernel.ran(slot, 0, 2 * BUSY_MS)
+  expect(idleTicks(last)).toBe(later)
+  expect(idleTicks(here)).toBe(later)
 })
 
 /** Where the programs below have what they write, and where they are told how much that was. */

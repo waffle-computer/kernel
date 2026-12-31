@@ -24,7 +24,7 @@ class Order {
       p.yielding = false
       return new Promise((resolve) => void this.going.set(p, resolve))
     },
-    kernel: { fallsAsleep: () => {} },
+    kernel: { changes: { fallsAsleep: () => {} } },
   }
   readonly stop = this.watch.begin(this.host)
 
@@ -159,7 +159,7 @@ test("a program that has slept since its slice has waited", async () => {
     const [sleeps] = order.tasksOf(1) as [Task]
     await order.usesUp(sleeps)
     await order.goOn(sleeps)
-    order.host.kernel.fallsAsleep(sleeps.slot, 0)
+    order.host.kernel.changes.fallsAsleep(sleeps.slot, 0)
     await order.comes(sleeps)
     await order.goOn(sleeps)
   })
@@ -169,7 +169,8 @@ test("the Worker is as it was afterwards", () => {
   const order = new Order()
   order.stop()
   const { tick, wait, kernel } = order.host
-  const { fallsAsleep } = kernel
+  const { changes } = kernel
+  const { fallsAsleep } = changes
   new Watch(PER_TURN).begin(order.host)()
-  expect([order.host.tick, order.host.wait, kernel.fallsAsleep]).toEqual([tick, wait, fallsAsleep])
+  expect([order.host.tick, order.host.wait, changes.fallsAsleep]).toEqual([tick, wait, fallsAsleep])
 })

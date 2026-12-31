@@ -1,7 +1,9 @@
 /** A pipe or a connection and who is at its two ends, for the tests of long reads and writes. */
-import { setProcessWord } from "../processes.ts"
+import { comparisonKernel, setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
+import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
+import { coreOf as pageCore } from "./page-world.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { KernelRows } from "../core.ts"
 import { P } from "../../../kernel/tables/layout.ts"
@@ -103,7 +105,7 @@ const hasBegun = (h: Hand, { slot }: Task): void =>
 /** A system whose tables count the ends of connections too. */
 export function newHand(): Hand {
   const h = new Hand(false)
-  socketsOf(h.world.kernel)
+  if (!h.world.kernel.core) socketsOf(comparisonKernel(h.world.kernel))
   hasBegun(h, h.task)
   return h
 }
@@ -178,15 +180,14 @@ export class Pair {
     f.equal(`${kind}, ${what}: the count`, program.moved, bytes)
     this.holds(what, program, program.moved ?? 0, [[BUFFER, most]])
   }
-  /** The core in TypeScript reads the next so many bytes, as `worker/driver.ts` does. It changes the place and leaves the mark. */
-  readsInTypeScript(bytes: number): void {
-    const { h, f, kind } = this
-    const into = new Uint8Array(bytes)
-    const pipe = pipeAt(h, this.came, this.sent)
-    const count = h.other.kernel.readPipe(h.task.slot, pipe, true, into)
-    f.equal(`${kind}: a read of ${bytes} in TypeScript`, count, bytes)
-    const isRight = Buffer.compare(into, stream(this.came, bytes)) === 0
-    f.isTrue(`${kind}: TypeScript has the bytes from ${this.came} on`, isRight)
+  /** A host read uses the other Worker's own stage during the guest copy. */
+  readFromHost(bytes: number): void {
+    const { f, kind, there, two } = this
+    const reader = new PipesInRust(pageCore(there), two.by!.slot)
+    const got = reader.read(this.from, bytes)
+    if (!(got instanceof Uint8Array)) throw new Error(`no bytes for the host: ${got}`)
+    f.equal(`${kind}: bytes read by the host`, got.length, bytes)
+    f.equal(`${kind}: the stream at ${this.came}`, Buffer.compare(got, stream(this.came, bytes)), 0)
     this.came += bytes
   }
   /** It hears where the bytes are, and is lost while it copies them. */

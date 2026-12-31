@@ -2,7 +2,9 @@
 import { Domain, newAddress } from "../../../tables/sockets.ts"
 import { newStat, OpenFlag, Errno as StoreErrno } from "../../../tables/files.ts"
 import type { Connection, Outside } from "../../../sockets/outside.ts"
-import type { PageFiles } from "../../page-files.ts"
+import { addedTo } from "../../../core-install.ts"
+import { inTypeScript } from "../page-in-typescript.ts"
+import type { FilesInTypescript } from "../files-in-typescript.ts"
 import type { Directories } from "../directories.ts"
 import { ROOT } from "../files/rights.ts"
 import { Steps } from "../files/steps.ts"
@@ -19,7 +21,7 @@ export class SocketFileInTypeScript implements SocketFile {
   private inode = 0
 
   private constructor(
-    private readonly files: PageFiles,
+    private readonly files: FilesInTypescript,
     /** Keeps the directory, whatever its name becomes, so that the file is found there at the end. */
     private readonly directory: number,
     private readonly place: SocketPlace,
@@ -29,7 +31,7 @@ export class SocketFileInTypeScript implements SocketFile {
 
   /** Nothing is there yet but the way to its directory. */
   static async at(
-    files: PageFiles,
+    files: FilesInTypescript,
     directories: Directories,
     place: SocketPlace,
   ): Promise<SocketFile> {
@@ -43,7 +45,8 @@ export class SocketFileInTypeScript implements SocketFile {
   }
 
   async give(outside: Outside, socket: Connection): Promise<void> {
-    const { kernel, slot, sockets } = outside
+    const { kernel, slot } = outside
+    const { sockets } = addedTo(inTypeScript(kernel))
     const { number } = await outside.factsOf(socket)
     const inode = await this.make(number)
     const name = Uint8Array.from(this.place.name, (char) => char.charCodeAt(0))
