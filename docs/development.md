@@ -154,6 +154,12 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 
 - `mask` has a thread that holds a signal back and lets it in again, several times, while another process
   sends it that signal once. `mask/orders.ts` lets each of the two go on in the middle of the other one's calls.
+- `fork-signals` has a process that forks, while another one sends a signal to it or to its whole group. The
+  signal ends the process, stops it, has a handler or is held back. A child has to get what comes for the
+  group from the moment its parent began `fork`, and once. A parent that has to end makes no child. In
+  `fork-signals/orders.ts` the signal comes at each step of the change that makes the child. The child can also
+  come from `posix_spawn` with a group of its own. When its parent's group is stopped and goes on, that child
+  must not stay stopped. This suite is only for the core in Rust.
 - `families` has a parent with one to three children. It waits for one of them, for any of them or for a
   group, also with `WNOHANG`. Some children exit by themselves, others get a signal. One may leave a child
   of its own for process 1 to collect. The parent can ignore SIGCHLD, handle it or block it until later.

@@ -1874,8 +1874,9 @@ export class SharedStore implements Store {
     this.tell(Change.DELETED, ino, d)
     this.detach(d)
     this.takeTime()
-    this.unlinked(parent, ino)
+    // The directory first. A page looks without the lock whether anything is unsaved, and a file without a name doesn't count.
     this.touch(parent)
+    this.unlinked(parent, ino)
     return this.endAndDrop(ino)
   }
 

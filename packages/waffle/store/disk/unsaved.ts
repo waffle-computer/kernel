@@ -6,6 +6,8 @@ import { onlyBelow } from "./only-below.ts"
 
 /** In `InodeField.DIRTY`: the list of changed inodes doesn't have this one. */
 const NOT_LISTED = 0
+/** In `InodeField.NLINK`: a file that is gone with whoever has it open. */
+const NAMELESS = 0
 
 /** The memory of a store, and where its tables are. */
 export interface StoreWords {
@@ -19,18 +21,37 @@ export interface StoreWords {
  * files are freed in steps after the save that has the deletion, and each step is a change too. So a file without a name doesn't
  * count, because it is gone with its programs.
  *
- * It takes no lock. While programs or a save go on, the answer is that of one moment or of the next.
+ * It takes no lock. While programs or a save go on, the answer is that of one moment or of the next. What is unsaved stays so at each
+ * step of the changes that follow: a change that takes a file's last name puts the directory into the list first.
+ *
+ * A save takes everything out of the list, and what programs change meanwhile comes into it again. So "nothing" is only said of a list
+ * that no save has touched during the look. A save says that it goes on before it touches the list, and counts itself before it says
+ * that it is over. So the look sees one that ends in the middle of it, begins there or does both.
  */
-export function hasUnsaved({ w, at }: StoreWords): boolean {
-  let ino = Atomics.load(w, Head.DIRTY_INODES)
+export function hasUnsaved(store: StoreWords): boolean {
+  const { w } = store
+  for (;;) {
+    const saves = Atomics.load(w, Head.COMMITS)
+    if (isOnItsWay(w)) return true
+    const first = Atomics.load(w, Head.DIRTY_INODES)
+    if (isAnyNamed(store, first)) return true
+    // Another one in front can be the directory of a file that has just lost its name.
+    const isSameList = Atomics.load(w, Head.DIRTY_INODES) === first
+    // A save that was refused still says that it goes on when the mount is over.
+    if (isOnItsWay(w) || isCommitInDoubt(w)) return true
+    if (isSameList && Atomics.load(w, Head.COMMITS) === saves) return false
+  }
+}
+/** Whether any file in the list from `first` on has a name. */
+function isAnyNamed({ w, at }: StoreWords, first: number): boolean {
+  let ino = first
   for (let left = at.inodes; ino !== END; left--) {
     const inode = at.inode + ino * InodeField.WORDS
     // A list with more than there are is being changed just now.
-    if (left === 0 || w[inode + InodeField.NLINK] !== 0) return true
+    if (left === 0 || Atomics.load(w, inode + InodeField.NLINK) !== NAMELESS) return true
     ino = Atomics.load(w, inode + InodeField.DIRTY)
   }
-  // Last, because a save says that it goes on before it empties the list. One that was refused still says so when the mount is over.
-  return isOnItsWay(w) || isCommitInDoubt(w)
+  return false
 }
 /** A save goes on, or the disk has refused it. */
 const isOnItsWay = (w: Int32Array): boolean => Atomics.load(w, Head.COMMITTING) !== Flag.DOWN

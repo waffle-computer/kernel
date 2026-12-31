@@ -1,7 +1,7 @@
 //! What a thread lets through: its signal mask, the depth of parts that no signal may cut short, and the signal that it handles next.
 use crate::calls::{Caller, begin, due, uncovers};
 use crate::held::Step;
-use crate::signals::{UNCATCHABLE, drop, pass_on, settle};
+use crate::signals::{UNCATCHABLE, begin_meanwhile, change, drop, pass_on, settle};
 use crate::threads::{NO_THREAD, has_to_end};
 use crate::waits::wait_alone;
 use abi::layout::{Errno, Job, MaskChange, claimed};
@@ -181,9 +181,15 @@ pub extern "C" fn critical(caller: u32, begins: i32) -> Answer {
     lock::with(&mut outside, me.worker, |locked| {
         let depth = me.thread.critical();
         if begins != 0 {
+            if depth.is(0) {
+                begin_meanwhile(locked, me);
+            }
             locked.add(depth, 1);
         } else {
             locked.set(depth, (depth.get() - 1).max(0));
+            if depth.is(0) {
+                change(locked, me.thread.meanwhile(), SignalSet::NONE);
+            }
             settle(locked, me.thread);
         }
         let goes_on = !has_to_end(me.process, me.thread);

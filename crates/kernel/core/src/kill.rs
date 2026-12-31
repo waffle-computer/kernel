@@ -2,7 +2,7 @@
 use crate::calls::{Caller, begin};
 use crate::first::stop_from_page;
 use crate::groups::{INIT, OWN, find, missing, processes};
-use crate::signals::send;
+use crate::signals::{send, send_to_each};
 use abi::layout::{Errno, kernel};
 use abi::{Answer, Refusal};
 use ground::ids::Slot;
@@ -161,7 +161,7 @@ fn kill_each(
             }
             answer = Ok(());
             if let Sent::Signal(signal) = what {
-                send(locked, home, signal);
+                send_to_each(locked, home, signal);
                 locked.savepoint();
             }
         }

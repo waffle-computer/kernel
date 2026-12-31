@@ -80,8 +80,8 @@ the page stops a group
   answers 0
   wakes root and child 1 and child 2 and Worker 2
   root: last child none → 7 was stopped by TSTP
-  child 1: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1
-  child 2: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1
+  child 1: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1, meanwhile none → TSTP
+  child 2: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1, meanwhile none → TSTP
   the system: stopped none → 2
 
 be the first process

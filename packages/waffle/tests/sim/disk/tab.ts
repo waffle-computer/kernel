@@ -24,7 +24,7 @@ import type { Model, Op } from "./model.ts"
 import { liveOn } from "./order.ts"
 import { Reach } from "./reach.ts"
 import { plainFile } from "./plain-file.ts"
-import type { Span } from "./states.ts"
+import { dateOf, type Span } from "./states.ts"
 import type { TurnNote } from "./trace.ts"
 import { type World } from "../engine.ts"
 import type * as volumeProgram from "./volume-program.ts"
@@ -473,6 +473,7 @@ export class Tab {
     const { world, medium } = session
     return new Writer(volume, this.past, {
       isOver: () => device.isOver,
+      now: () => dateOf(session.clock),
       faults: () => device.faults,
       flushes: () => medium.flushes,
       note: (what) => world.note(what),

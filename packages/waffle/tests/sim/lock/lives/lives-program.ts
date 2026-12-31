@@ -4,6 +4,7 @@
  */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
+import { dismissAll, dismissLate, LAST_LOCK_MS } from "../../../../kernel/page/own/last-lock.ts"
 import { pageFiles, type PageFiles } from "../../../../kernel/page/page-files.ts"
 import { check as checkFiles } from "../../../kernel/audit/store.ts"
 import { Condemned } from "../../../../kernel/tables/process.ts"
@@ -36,7 +37,6 @@ import {
   type Cut,
   diskActor,
   End,
-  LAST_LOCK_MS,
   type Letter,
   type Life,
   type LivesPlan,
@@ -331,6 +331,14 @@ function diskInRust({ memories, atRisk }: Context<LivesPlan>, wasm: WasmContext)
   return () => pair.changeNames()
 }
 
+/** Says when every Worker is told to stop. Nobody else goes on between that and the note. */
+function noteDismissal(kernel: PageOwner, note: Context<LivesPlan>["note"]): void {
+  const dismissAll = kernel.dismissAll.bind(kernel)
+  kernel.dismissAll = () => {
+    dismissAll()
+    note(N.GIVEN_UP)
+  }
+}
 /** What `System` does with the lock. */
 class Page {
   private readonly kernel: PageOwner
@@ -339,8 +347,10 @@ class Page {
   /** With the core in Rust. */
   private readonly pair: PairInRust | undefined
   private births = NO_BIRTH
+  /** By its number the actor of each Worker that nobody has begun to end. */
+  private readonly remotes = new Map<number, number>()
   constructor(private readonly context: Context<LivesPlan>) {
-    const { memories, wasm, atRisk } = context
+    const { memories, wasm, atRisk, note } = context
     const memory = memories[0]!
     const lastCalls = new LastCalls(SAVE_LIMIT_MS)
     if (wasm) {
@@ -359,6 +369,7 @@ class Page {
       this.files = files
     }
     this.kernel.mutex.chaos = this.files.lock.chaos = atRisk
+    noteDismissal(this.kernel, note)
     this.undertaker = new Undertaker(this.kernel)
   }
   async run(): Promise<void> {
@@ -376,6 +387,7 @@ class Page {
       const actor = actorOf(plan, number, i)
       const letter: Letter = { number, birth: ++this.births }
       hostOf(this.kernel).allow(number, letter.birth)
+      this.remotes.set(number, actor)
       post(actor, letter)
       if (life.end !== End.NEVER) await this.end(number, actor, life)
     }
@@ -399,6 +411,7 @@ class Page {
       await Promise.race([target.gone, delay(LONGEST_MS)])
     } else await delay(life.afterMs)
     note(N.ENDS, actor, number)
+    this.remotes.delete(number)
     // Whoever finds it gone from here on knows that it changes nothing any more.
     hostOf(kernel).allow(number, NO_BIRTH)
     if (life.end !== End.MARKED && !isGone(actor)) this.terminate(actor)
@@ -441,21 +454,37 @@ class Page {
       note(N.TIDIED)
     }
   }
-  /** As `System.stop` does it. The change takes the lock by itself. */
+  /** As `System.stop` does it. */
   private async giveUp(afterMs: number): Promise<void> {
     const { plan, note, isGone } = this.context
-    const { kernel, undertaker } = this
+    const { kernel, undertaker, remotes } = this
     await delay(afterMs)
     note(N.GIVES_UP)
     undertaker.isOver = true
-    const dismiss = (): true => {
-      hostOf(kernel).dismissAll()
-      note(N.GIVEN_UP)
-      return true
-    }
-    const isWhole = await kernel.whenFree(dismiss, LAST_LOCK_MS)
+    let isWhole = await dismissAll(kernel)
+    if (!isWhole) for (const number of remotes.keys()) hostOf(kernel).allow(number, NO_BIRTH)
     for (let actor = 1; actor < diskActor(plan); actor++) if (!isGone(actor)) this.terminate(actor)
+    const inherited = isWhole ? undefined : this.inheritAll()
+    if (!isWhole) isWhole = await this.getLockBack()
     if (isWhole) await this.closeVolume()
+    await inherited
+  }
+  private getLockBack(): Promise<boolean> {
+    this.context.note(N.WAITS_AGAIN)
+    return dismissLate(this.kernel, SAVE_LIMIT_MS)
+  }
+  /** Each Worker that is gone gives back what it had. Those that `end` has begun with are buried there. */
+  private inheritAll(): Promise<unknown> {
+    const { context, undertaker, remotes } = this
+    const inherited = Promise.all(
+      Array.from(remotes, async ([number, actor]) => {
+        await context.gone(actor)
+        await undertaker.inherit(number)
+      }),
+    )
+    // `giveUp` waits for this only at its end, and hears of an error there.
+    inherited.catch(nothing)
+    return inherited
   }
   /** Deleted files are freed one after the other, each in a change. The Workers may still be there. */
   private async closeVolume(): Promise<void> {

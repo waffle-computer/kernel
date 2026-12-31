@@ -43,6 +43,8 @@ row! {
         ignored: Word<SignalSet> = IGNORED;
         /// It is in the middle of something that no signal may cut short.
         critical: Word<i32> = CRITICAL;
+        /// Signals to its whole group that a child of this thread may get as well, see `for_child`.
+        meanwhile: Word<SignalSet> = MEANWHILE;
         /// It waits in `sigsuspend`, which puts back another mask at its end.
         suspended: Word<bool> = SUSPENDED;
         saved_mask: Word<SignalSet> = SAVED_MASK;
