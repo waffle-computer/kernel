@@ -4,13 +4,13 @@
  */
 import { expect, spyOn } from "bun:test"
 import { Head } from "../../kernel/tables/store.ts"
-import type { PageLoader } from "../kernel/core.ts"
+import type { PageLoader } from "../../store/disk/disk-loads.ts"
 import { ROOT_INO } from "../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
 import type { StoreWords } from "../../store/disk/unsaved.ts"
 import { MemoryFile } from "./memory-file.ts"
-import { mounted, type Sizes } from "./mounted.ts"
+import { DISK, mounted, type Sizes } from "./mounted.ts"
 import type { Programs } from "./programs.ts"
 
 export const SIZES: Sizes = { inodes: 256, pages: 256 }
@@ -118,7 +118,7 @@ export async function liveDayOf<Store extends Changing>(
     await runDisk({
       w,
       at,
-      owner: disk.lock.owner,
+      owner: DISK,
       disk,
       file,
       sleep: clock.sleep,

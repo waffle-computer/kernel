@@ -8,7 +8,7 @@ import {
 } from "../../../kernel/abi/socket-wire.ts"
 import { socketField } from "../audit/sockets.ts"
 import { type Domain, Shut, SocketState, SocketType } from "../../../kernel/tables/sockets.ts"
-import type { Kernel } from "../core.ts"
+import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { MAX_SOCKETS, Socket } from "../../../kernel/tables/rows.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { World } from "../world.ts"
@@ -111,13 +111,13 @@ export class Sockets {
   }
 }
 /** All that aren't free, with those that no program has any more. */
-function inUse(kernel: Pick<Kernel, "words">): readonly number[] {
+function inUse(kernel: Pick<TableOwner, "words">): readonly number[] {
   const all = Array.from({ length: MAX_SOCKETS }, (_, at) => at)
   return all.filter((at) => socketField(kernel, at, Socket.State) !== SocketState.FREE)
 }
-export const socketsInUse = (kernel: Pick<Kernel, "words">): number => inUse(kernel).length
+export const socketsInUse = (kernel: Pick<TableOwner, "words">): number => inUse(kernel).length
 /** How many of them wait for connections, or have another end. */
-export function socketsAtWork(kernel: Pick<Kernel, "words">): number {
+export function socketsAtWork(kernel: Pick<TableOwner, "words">): number {
   const isAtWork = (at: number): boolean =>
     socketField(kernel, at, Socket.State) === SocketState.LISTENING ||
     socketField(kernel, at, Socket.Peer) !== 0

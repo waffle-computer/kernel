@@ -8,7 +8,7 @@ import { takePage } from "../../../kernel/page/api/life/page-owner.ts"
 import { pageView } from "../../../kernel/page/api/life/parking.ts"
 import { live } from "../../../kernel/page/api/life/run.ts"
 import { joinWorkspace } from "../../../kernel/page/api/tabs.ts"
-import { Busy } from "../../../kernel/page/disk-messages.ts"
+import { Busy, type OwnDiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { errorOf } from "../../../kernel/page/disk-errors.ts"
 import { lossOf, type mustHaveVolume } from "../../../kernel/page/loss.ts"
 import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
@@ -97,13 +97,16 @@ const NO_PROGRAMS = {
   notices: { stop: () => {} },
 }
 
+/** No disk Worker here makes calls. */
+const NO_CORE = {} as OwnDiskSetup["core"]
+
 /** What `System` does for the volume, and nothing else of it. */
 async function startMachine(
   { startDisk, installMs, hears, databases }: PageSetup,
   onError: (error: unknown) => void,
   { name: life, plan, ownership, tellStage, memory, signal }: Life,
 ): Promise<Machine> {
-  const shared = memory.makeTables(AT)
+  const shared = memory.make(AT.base * Int32Array.BYTES_PER_ELEMENT + AT.bytes)
   const w = new Int32Array(shared)
   format(w)
   const pageLock = new KeptLock(navigator.locks, life)
@@ -111,6 +114,7 @@ async function startMachine(
     version: TABLES_VERSION,
     memory: shared,
     at: AT,
+    core: NO_CORE,
     name: plan.volume!,
     life,
     pageLock: life,

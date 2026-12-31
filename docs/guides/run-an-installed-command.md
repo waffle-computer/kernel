@@ -3,7 +3,8 @@
 Call `runtime.run` to run an installed program and collect its output.
 Use `runtime.spawn` when you need a handle for sending signals while the command runs.
 
-The example uses `cat` from `@waffle-os/coreutils`. The version on npm [doesn't run on the current runtime](../status.md), so take `cat` from a program release as the [quickstart](../getting-started.md) does. Add Waffle's plugin to your Vite config.
+Install a compatible `cat` at `/usr/bin/cat` using
+[the package guide](install-program-packages.md). Add Waffle's plugin to your Vite config.
 It configures the worker build and sends the isolation headers in dev and preview.
 
 ```ts
@@ -14,13 +15,9 @@ export default defineConfig({ plugins: [waffle()] });
 ```
 
 ```ts
-import { createRuntime, type Runtime } from "@waffle-os/runtime";
-import { coreutils } from "@waffle-os/coreutils";
-
-const runtime = createRuntime();
+import type { Runtime } from "@waffle-os/runtime";
 
 async function copyLine(runtime: Runtime): Promise<string> {
-  await runtime.programs.onDemand(coreutils.pick("cat"));
   const { exit, stdout } = await runtime.run("/usr/bin/cat", [], {
     stdin: new TextEncoder().encode("hello from cat\n"),
     deadlineMs: 10_000,
@@ -38,37 +35,14 @@ const line = await copyLine(runtime);
 
 ## Inputs and authority
 
-Pass an absolute executable path. Waffle prepends it to `args` and applies any registered
-argument override. `cwd` defaults to `/`, and `env` defaults to an empty record. Waffle snapshots
+Pass an absolute executable path. Waffle prepends it to `args`. `cwd` defaults to `/`, and `env` defaults to an empty record. Waffle snapshots
 the arguments, environment, and input bytes at the call.
 
 The command gets a root preopen on the runtime filesystem and inherits the selected standard descriptors. Omitted stdin reads as
 EOF. To leave a descriptor unbound, pass `"closed"` for that descriptor.
 
-The command and its descendants can start and replace images only through registrations that
-provide Wasm bytes and a guest adapter. The same rule applies through filesystem aliases.
-The first command activates the process service and loads its Wasm bytes.
-
-### Compiled modules
-
-Pass `programs: "guest"` to also admit programs registered as a compiled `WebAssembly.Module`
-with `cooperative: true`, such as a language runtime that ships its own adapter. The rule covers
-the first process, its descendants and every `exec`. Host commands and registered scripts stay
-refused, so the tree still runs only guest code.
-
-```ts
-const command = runtime.spawn("/bin/interpreter", ["/srv/main.js"], {
-  programs: "guest",
-  stdin: input.readable,
-  stdout: { limitBytes: 0, onChunk: (bytes) => void received.push(bytes) },
-});
-```
-
-Waffle did not instrument a compiled module, so it cannot interrupt one. `kill()`, signal 9 and
-`deadlineMs` select the outcome, revoke the process's descriptors and end its Worker. A module
-that polls for signals or blocks in a host call stops at once. A module spinning in a loop that
-never calls the host keeps its thread until the browser ends the Worker, and Safari can let such
-a loop run on after `Worker.terminate()`. Admit only modules whose adapter polls.
+A command can run an [executable file](../programs.md#run-a-file) or an installed program.
+Use a [program adapter](program-adapters.md) for extra JavaScript imports.
 
 ### Find the first process
 
@@ -101,12 +75,11 @@ time and cancels the stream if stdin closes before it finishes. The stream stays
 command ends, so pass a new one to each command.
 
 The result preserves the leader's `exited`, `signaled`, or `start-failed` outcome.
-`command.signal(n)` dispatches to the initial job. `command.kill()` and signal 9 stop the
+`command.signal(n)` signals the initial process group. `command.kill()` and signal 9 stop the
 command's process tree. `deadlineMs` requests that same stop when the elapsed time expires.
 The first stop request is reported as `stopRequested`. If it wins before reserving the
 leader, `exit` is `null`.
 
-`kill()` returns the same promise as `result`. The promise settles after Waffle joins the
-command's descendants and their native and I/O cleanup, drains committed output, and retires
-the page root. Setup errors, user I/O errors, runtime disposal, and unconfirmed cleanup reject
-the promise.
+`kill()` returns the same promise as `result`. The promise waits for the command tree and drains output.
+Setup errors, stream failures and disposal during a command can reject it.
+A guest that fails to start normally reports [a result](../process-observation.md).

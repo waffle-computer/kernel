@@ -2,13 +2,13 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { DiskState, Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import { isDirty } from "../../../kernel/tables/disk.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
-import { stepPages } from "../../kernel/core.ts"
+import { pagesPerWrite } from "../disk/sizes.ts"
 import { Errno } from "../../../kernel/tables/files.ts"
 import { Ended, type Tables } from "../disk/calls.ts"
 
-/** What a core that answers beside the disk Worker has to do besides what the volume shows. */
+/** What the core has to do beside the disk Worker, besides what the volume shows. */
 export const RustCheck = {
-  /** It makes every call by itself. In a system TypeScript would make one that it leaves. */
+  /** It makes every call by itself. */
   MAKES: "disk.makes-its-calls",
   /** It wakes the disk Worker when there is something to do. Here that one is called, but in a page it would sleep on. */
   WAKES: "disk.is-woken",
@@ -30,7 +30,10 @@ const MAPS_AT_ONCE = 2
  * the same sum, but for the last part.
  */
 const pagesForLongWrite = (at: KernelLayout): number =>
-  Math.max(4, at.pages >> 6) + (at.pages >> 4) + 2 * (stepPages(at) + MAPS_OF_STEP) + MAPS_AT_ONCE
+  Math.max(4, at.pages >> 6) +
+  (at.pages >> 4) +
+  2 * (pagesPerWrite(at) + MAPS_OF_STEP) +
+  MAPS_AT_ONCE
 
 /** What the tables say that a call can change. */
 interface Seen {

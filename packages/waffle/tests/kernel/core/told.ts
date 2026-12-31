@@ -19,7 +19,8 @@ import {
   Signal,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { type Kernel, MAX_FILES, type RustCore } from "../core.ts"
+import { MAX_FILES, type RustCore } from "../core.ts"
+import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { GONE, newWorker, OTHER, USERS, type World, WORKER } from "../world.ts"
 import type { Case, Findings } from "./findings.ts"
@@ -72,9 +73,9 @@ const childIsInFolder =
 function childIsDoomed(h: Hand): void {
   childIsInFolder(OTHER)(h)
   thread(h, makeTask(child.slot, child.pid), false)
-  h.world.kernel.end(child.slot, THREAD_OVER)
+  h.world.processes.end(child.slot, THREAD_OVER)
 }
-/** `Kernel.recover` makes these steps, and between them somebody else may have the lock. */
+/** Taking over from a lost Worker makes these steps, and between them somebody else may have the lock. */
 function bury(core: HostCalls, gone: number): void {
   core.bury(gone)
   while (core.reapStep()) {}
@@ -129,7 +130,7 @@ const WAYS: Readonly<Record<string, Way>> = {
 }
 
 /** The rows of files in the folder, those that somebody has and those of which the host has not heard yet. */
-function rowsOf(kernel: Kernel): { readonly open: number; readonly untold: number } {
+function rowsOf(kernel: TableOwner): { readonly open: number; readonly untold: number } {
   let [open, untold] = [0, 0]
   for (let file = 0; file < MAX_FILES; file++) {
     if (kernel.fileWord(file, F.Kind) !== Kind.FOLDER) continue
@@ -140,7 +141,7 @@ function rowsOf(kernel: Kernel): { readonly open: number; readonly untold: numbe
 }
 const inOrder = (tickets: readonly number[]): string => tickets.toSorted((a, b) => a - b).join()
 /** Everything that is right while the host hears of a file. */
-function isRight(f: Findings, what: string, kernel: Kernel): void {
+function isRight(f: Findings, what: string, kernel: TableOwner): void {
   f.equal(`who has the lock ${what}`, kernel.mutex.holder, 0)
   f.equal(`the tables ${what}`, auditKernel(kernel).join("; "), "")
 }
@@ -223,7 +224,7 @@ function buriesBeside(f: Findings, nth: number): boolean {
   return true
 }
 /** The same for a look at the tables from TypeScript, after the `nth` time that it loads what kind of file the row has. */
-type Look = (kernel: Kernel, afterKind: (file: number) => void) => string
+type Look = (kernel: TableOwner, afterKind: (file: number) => void) => string
 function looksBeside(nth: number, look: Look): string | undefined {
   const { h, living, row } = bothClosed()
   const { kernel } = h.world
@@ -442,7 +443,6 @@ const heardAnew =
 function childHasClosed(h: Hand): void {
   childIsInFolder(GONE, FD_CLOEXEC)(h)
   const { kernel, at, tasks } = h.world
-  if (!kernel.core) return
   closesBoth(newWorker(kernel.memory, at, GONE, tasks), child.slot)
   if (rowsOf(kernel).untold !== 2) throw new Error("the files aren't closed")
 }
@@ -450,7 +450,7 @@ function childHasClosed(h: Hand): void {
 export const TOLD_ENDS = {
   "exit with files in a folder of the computer": {
     prepare: isInFolder,
-    call: heardAnew((h) => h.world.kernel.end(h.task.slot, STATUS)),
+    call: heardAnew((h) => h.world.processes.end(h.task.slot, STATUS)),
     status: STATUS,
     afterwards: allTold,
   },

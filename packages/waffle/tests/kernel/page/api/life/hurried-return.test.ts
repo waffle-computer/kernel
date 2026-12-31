@@ -84,7 +84,6 @@ class Tab {
   private readonly disk = openVolume(
     this.memory,
     this.at,
-    DISK,
     this.file,
     undefined,
     undefined,
@@ -156,6 +155,8 @@ class Tab {
       }
     },
     isTaken: () => isTaken(this.locks.manager(MINE), LOCK),
+    isLeft: () => Promise.resolve(false),
+    tellFile: () => Promise.resolve(),
     answered: () => isTaken(this.locks.manager(MINE), "asked"),
   }
   /** The disk Worker's life. Whenever it sleeps, the next step of `course` is taken. It ends with the last one. */

@@ -5,7 +5,7 @@
 import type { MemorySetup, OwnDiskSetup } from "../../../../kernel/page/disk-messages.ts"
 import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
 import { DiskHold, FileState, Head } from "../../../../kernel/tables/store.ts"
-import { Kernel } from "../../core.ts"
+import { Scheduler } from "../../../../kernel/core/host/scheduler.ts"
 
 type Setup = OwnDiskSetup | MemorySetup
 interface Told extends Pick<Setup, "at" | "name"> {
@@ -48,6 +48,6 @@ export function describeLastDisk(): readonly string[] {
   const file = FileState[Atomics.load(w, Head.FILE_STATE)]
   const hold = DiskHold[Atomics.load(w, Head.DISK_HOLD)]
   return [`volume ${name}: file ${file}, hold ${hold}, ${words.join(", ")}`].concat(
-    new Kernel(memory, at, DISK_OWNER).describe(),
+    new Scheduler(memory, at, DISK_OWNER).describe(),
   )
 }

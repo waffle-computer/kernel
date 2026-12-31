@@ -1,0 +1,93 @@
+/** Signals sent by a system or one of its programs to a process in the same tables. */
+import type { Scheduler } from "../../kernel/core/host/scheduler.ts"
+import type { MaskChange } from "../../kernel/tables/process.ts"
+import { NONE, P } from "../../kernel/tables/layout.ts"
+import { completed, selectedCore } from "./host-reply.ts"
+
+export class HostSignals {
+  constructor(private readonly kernel: Scheduler) {}
+  trySignal(pid: number, signal: number, from = NONE): number {
+    const { kernel } = this
+    const core = selectedCore(kernel)
+    return from === NONE ? core.signalProcess(pid, signal) : core.kill(from, pid, signal)
+  }
+
+  tryGroup(group: number, signal: number): number {
+    return selectedCore(this.kernel).signalGroup(group, signal)
+  }
+
+  /** Setup can continue only if the signal was accepted. Cases that try a refusal keep the errno. */
+  kill(pid: number, signal: number, from = NONE): number {
+    const result = this.trySignal(pid, signal, from)
+    if (result !== 0) throw new Error(`could not signal the process: ${result}`)
+    return result
+  }
+
+  killGroup(group: number, signal: number): number {
+    const result = this.tryGroup(group, signal)
+    if (result !== 0) throw new Error(`could not signal the group: ${result}`)
+    return result
+  }
+
+  /** The signal and whether it came from another thread belong to the same reply. */
+  takeClaim(slot: number) {
+    const { kernel } = this
+    const claim = selectedCore(kernel).claimSignal(slot)
+    if (claim === undefined) return undefined
+    if (!(claim.signal > 0) || typeof claim.isFromThread !== "boolean")
+      throw new Error("invalid signal claim")
+    return claim
+  }
+
+  claimSignal(slot: number): number {
+    return this.takeClaim(slot)?.signal ?? 0
+  }
+
+  changeMask(slot: number, how: MaskChange, bits: number): void {
+    const { kernel } = this
+    const core = selectedCore(kernel)
+    completed(core.changeMask(slot, how, bits), "change the signal mask")
+  }
+
+  critical(slot: number, entering: boolean): boolean {
+    const { kernel } = this
+    const core = selectedCore(kernel)
+    const before = kernel.proc(slot, P.Critical)
+    const result = core.critical(slot, entering)
+    if (typeof result !== "boolean") throw new Error("missing critical section reply")
+    if (entering && kernel.proc(slot, P.Critical) !== before + 1)
+      throw new Error("wrong critical section depth")
+    return result
+  }
+
+  tell(slot: number, thread: number, signal: number): number {
+    const { kernel } = this
+    const result = selectedCore(kernel).tell(slot, thread, signal)
+    if (result !== 0) throw new Error(`could not signal thread ${thread}: ${result}`)
+    return result
+  }
+
+  /** Set up a wait without parking the test runner. */
+  suspend(slot: number, mask: number | undefined): void {
+    const { kernel } = this
+    const core = selectedCore(kernel)
+    completed(core.suspend(slot, mask), "suspend the thread")
+    if (!kernel.proc(slot, P.Suspended)) throw new Error(`thread ${slot} did not suspend`)
+  }
+
+  endSuspend(slot: number): void {
+    const { kernel } = this
+    const core = selectedCore(kernel)
+    completed(core.endSuspend(slot), "end the wait")
+    if (kernel.proc(slot, P.Suspended)) throw new Error(`thread ${slot} is still suspended`)
+  }
+
+  setSuspended(slot: number, suspended: boolean, saved: number): void {
+    const { kernel } = this
+    const core = selectedCore(kernel)
+    const state = Number(suspended)
+    completed(core.setSuspended(slot, state, saved), "restore the saved wait")
+    if (kernel.proc(slot, P.Suspended) !== state || kernel.proc(slot, P.SavedMask) !== saved)
+      throw new Error(`wrong saved wait for thread ${slot}`)
+  }
+}

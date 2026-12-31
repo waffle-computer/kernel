@@ -1,6 +1,5 @@
 /** Run the real disk receiver through preparation and setup, and through a canceled download. */
 import type { PageCase } from "../case.ts"
-import { pageCore } from "../../../hosts/page-core.ts"
 import { holdPrograms } from "./held-programs.ts"
 import { inVolume, leftBy, until, withRuntime } from "./tools.ts"
 
@@ -26,7 +25,7 @@ function observedDisk(url: string, seen: string[]): Worker {
 
 const linkedDisk: PageCase = {
   name: "the first disk links once across preparation and opening",
-  right: pageCore.core ? [LINKED, PREPARED, SETUP, ASKED, ROOT, LOCK] : [SETUP, ASKED, ROOT, LOCK],
+  right: [LINKED, PREPARED, SETUP, ASKED, ROOT, LOCK],
   async got(place) {
     await place.runtime.dispose()
     // Register before the receiver. A Worker can run listeners in registration order even with capture.
@@ -110,4 +109,4 @@ const droppedDisk: PageCase = {
   },
 }
 
-export const diskCases = pageCore.core ? [linkedDisk, droppedDisk] : [linkedDisk]
+export const diskCases = [linkedDisk, droppedDisk]

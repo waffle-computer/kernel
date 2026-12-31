@@ -6,7 +6,6 @@ import { DISK_OWNER, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { Core } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
-import { coreFile } from "../core/files.ts"
 import { transparent } from "../core/sim.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { createHost } from "../processes.ts"
@@ -16,18 +15,13 @@ import { workerOn } from "./beside.ts"
 import { pageStore, type PageStore } from "./page-store.ts"
 
 const selected = await chooseForFile(afterAll)
-const inRust = test.skipIf(selected === Core.TYPESCRIPT)
-// CI runs page tests with the ordinary module. Use the instrumented copy on the
-// same tables for the two cases that need to interrupt a compare and exchange.
-const paused =
-  selected === Core.RUST
-    ? await WebAssembly.compile(await coreFile("checked/kernel.wasm"))
-    : undefined
+/** Only the builds with steps can be stopped in the middle of a compare and exchange. */
+const withSteps = test.skipIf(selected !== Core.CHECKED && selected !== Core.LOADS)
 const FREE = 0
 const RELEASE_LIMIT_MS = 3_000
 
 test("the page returns a lock won after condemnation before reusing the number", async () => {
-  const { page, files, core } = pageStore()
+  const { page, core } = pageStore()
   const retiring = new LockKeeper(page, GONE)
   const { promise: gone, resolve } = Promise.withResolvers<void>()
   const release = core && spyOn(core.needed, "releaseFor")
@@ -38,17 +32,17 @@ test("the page returns a lock won after condemnation before reusing the number",
       resolve()
     },
   } as unknown as Worker
-  const result = await new Undertaker(page, files).condemn({ worker, number: GONE, gone })
+  const result = await new Undertaker(page).condemn({ worker, number: GONE, gone })
   expect(result.held).toBe(false)
   expect(result.undone).toBe(0)
   if (release) expect(release).toHaveBeenCalledWith(GONE)
   const { kernel, jobs } = workerOn(page.memory, page.at, GONE, [])
   jobs.begin()
-  expect(createHost(kernel, GONE)).toBeGreaterThanOrEqual(0)
+  expect(createHost(kernel)).toBeGreaterThanOrEqual(0)
 })
 
 test("the page returns every lock the retired Worker wins before it exits", async () => {
-  const { page, files, words } = pageStore()
+  const { page, words } = pageStore()
   const retiring = new LockKeeper(page, GONE)
   const { promise: gone, resolve } = Promise.withResolvers<void>()
   let won = false
@@ -57,7 +51,7 @@ test("the page returns every lock the retired Worker wins before it exits", asyn
       won = retiring.winOnceMore()
     },
   } as unknown as Worker
-  const ending = new Undertaker(page, files).condemn({ worker, number: GONE, gone })
+  const ending = new Undertaker(page).condemn({ worker, number: GONE, gone })
   const released = () =>
     untilObserved(
       async () => won && Atomics.load(words, Head.LOCK) === FREE,
@@ -76,7 +70,7 @@ test("the page returns every lock the retired Worker wins before it exits", asyn
   }
 })
 
-inRust("only the page may return the retired generation's lock", async () => {
+test("only the page may return the retired generation's lock", async () => {
   const { page, core, words } = pageStore()
   const host = core!.needed
   const retiring = new LockKeeper(page, GONE)
@@ -118,7 +112,7 @@ function duringRelease({ page, core, words }: PageStore, meet: () => void) {
   const lock = (page.at.base + Head.LOCK) * Int32Array.BYTES_PER_ELEMENT
   let looks = 0
   const wakes: number[] = []
-  const host = new CheckedCore(paused ? { ...modules, kernel: paused } : modules, page, undefined, {
+  const host = new CheckedCore(modules, page, undefined, {
     ...sim,
     pause(_site, address) {
       if (address === lock && ++looks === 2) meet()
@@ -139,7 +133,7 @@ function duringRelease({ page, core, words }: PageStore, meet: () => void) {
   return { afterFirst, wakes }
 }
 
-inRust("a new waiter mark causes a retry and exactly one wake", () => {
+withSteps("a new waiter mark causes a retry and exactly one wake", () => {
   const store = pageStore()
   const { afterFirst, wakes } = duringRelease(store, () =>
     Atomics.or(store.words, Head.LOCK, LOCK_WAITERS),
@@ -149,7 +143,7 @@ inRust("a new waiter mark causes a retry and exactly one wake", () => {
   expect(store.words[Head.LOCK]).toBe(FREE)
 })
 
-inRust("a waiter who already won keeps the lock and gets no second wake", () => {
+withSteps("a waiter who already won keeps the lock and gets no second wake", () => {
   const store = pageStore()
   const next = new LockKeeper(store.page, OTHER)
   const { afterFirst, wakes } = duringRelease(store, () => {

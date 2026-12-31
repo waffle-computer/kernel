@@ -1,23 +1,38 @@
-/** A directory whose files are not in the tables: what the walk says of it, and what all calls do that nobody has told of it. */
-import { volumesFor } from "./volume-calls.ts"
-import "../../../kernel/core-install.ts"
+/** A directory whose files are not in the tables: where a path leaves them, and what the kernel does by itself with a file that is open there. */
+import { selectedCore } from "../host-reply.ts"
+import { requiredVolumes, volumesFor } from "./volume-calls.ts"
 import { afterAll, beforeEach, expect, test } from "bun:test"
-import { EAGAIN, EBADF, EINVAL, ESPIPE } from "../../../core/control/errno.ts"
-import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import {
+  EAGAIN,
+  EBADF,
+  EBUSY,
+  EEXIST,
+  EINVAL,
+  ENOENT,
+  ENOTDIR,
+  ENOTSUP,
+  ESPIPE,
+} from "../../../core/control/errno.ts"
+import { FT_DIR, FT_FILE, FT_SYMLINK, Open, Whence } from "../../../kernel/abi/wire.ts"
+import type { RustCore } from "../core.ts"
 import type { Arrived } from "../../../kernel/node/folder/core.ts"
+import { type Computer, computer } from "../../../kernel/node/folder/computer.ts"
+import { addCalls } from "../../../kernel/node/folder/in-rust/install.ts"
+import { OpenFiles } from "../../../kernel/node/folder/open-files.ts"
+import { Table, TABLE_BYTES } from "../../../kernel/node/folder/table.ts"
+import { Turn, TURN_WORDS } from "../../../kernel/node/folder/turn.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { pipe } from "../compare/case.ts"
 import { Ended, Program } from "../compare/program.ts"
-import { Access, P } from "../../../kernel/tables/layout.ts"
+import { Access, F, P } from "../../../kernel/tables/layout.ts"
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
-import { FROM_ELSEWHERE } from "../core.ts"
+import { NO_TICKET } from "../../../kernel/core/shared-numbers.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
-import { OUTSIDE, ROOT_INO, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
+import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 import { chooseForFile } from "../scene.ts"
-import { AT_CWD, makeWorld, type World } from "../world.ts"
-import { Core } from "./builds.ts"
+import { AT_CWD, makeWorld, USERS, type World } from "../world.ts"
 import {
   addKind,
   FOLDER,
@@ -30,11 +45,10 @@ import {
   PATHS,
   refuseThere,
   Start,
+  told,
 } from "./outside.ts"
 
-const core = await chooseForFile(afterAll)
-// Linux checks whether a pipe can seek before checking access. TypeScript checks access first.
-const WRONG_PIPE_END = core === Core.TYPESCRIPT ? EBADF : ESPIPE
+await chooseForFile(afterAll)
 const FD = 3
 /** By which locks know the file there. */
 const FILE = 9
@@ -44,106 +58,100 @@ const INSIDE = 10
 const Flock = { EXCLUSIVE: 2, NONBLOCK: 4, UNLOCK: 8 } as const
 /** What `fd_lock` can do: take a lock for the process, or for the open file. */
 const SetLock = { OF_PROCESS: 1, OF_FILE: 4 } as const
+/** Somebody who is neither the owner of anything there nor of its group. */
+const STRANGER = 3
 let world: World
 let folder: number
-let places: Readonly<Record<NonNullable<PathCase["from"]>, number>>
+/** Where the paths of calls have come into the folder since somebody has looked. */
+let came: Arrived[]
+
+/** By which whoever knows the folder has these open. */
+const TICKETS = { start: 77, cwd: 78, fd: 79 } as const
 
 beforeEach(() => {
   world = makeWorld()
-  const { files, kernel, root, seat } = world
+  const { kernel, root } = world
   addKind(kernel)
   for (const [path, target] of Object.entries(LINKS)) root.symlink(target, path)
   mountProc(root)
   folder = mountOutside(world)
-  places = {
-    start: TICKETS.start,
-    cwd: openInFolder(world, folder, { ticket: TICKETS.cwd }),
-    fd: openInFolder(world, folder, { fd: FD, ticket: TICKETS.fd, number: FILE }),
-  }
-  files.actFor(0, 0, seat.proc.slot)
+  openInFolder(world, folder, { ticket: TICKETS.cwd })
+  openInFolder(world, folder, { fd: FD, ticket: TICKETS.fd, number: FILE })
+  came = []
+  told.length = 0
 })
 
-/** By which whoever knows the folder has these open. */
-const TICKETS = { start: 77, cwd: 78, fd: 79 } as const
-type Look = "find" | "parentOf"
-/** What the walk answers, and what is left of the path. */
-function walked(look: Look, { path, start = Start.ROOT }: PathCase): string {
-  const { files } = world
-  const { outside } = files.paths
-  Object.assign(outside, { directory: 0, from: FROM_ELSEWHERE, rest: "nobody has said" })
-  let dir = ROOT_INO
-  if (start === Start.OPEN) dir = files.find(ROOT_INO, Start.OPEN, true)
-  // `base` in `fast.ts` does this for a call.
-  if (start === Start.IN_FOLDER) {
-    dir = folder
-    outside.from = places.start
-  }
-  const result = look === "find" ? files.find(dir, path, true) : files.parentOf(dir, path)
-  expect([path, result, outside.directory]).toEqual([path, OUTSIDE, folder])
-  const from = Object.entries(places).find(([, row]) => row === outside.from)?.[0]
-  return `${from ?? outside.from} ${outside.rest}`
+/** From now on every call there is refused, by whoever knows the folder. */
+function refuses(): void {
+  refuseThere(world, (at) => void came.push(at))
+  // Until then the programs have calls without anybody who knows the folder.
+  world.by.beginAnew()
 }
-const wanted = ({ from, rest }: PathCase): string => `${from ?? FROM_ELSEWHERE} ${rest}`
-
-test("the walk says where a path leaves the tables, and what is left of it", () => {
-  expect(PATHS.map((one) => walked("find", one))).toEqual(PATHS.map(wanted))
-})
-test("so it does for a call that is about the last name", () => {
-  expect(PARENTS.map((one) => walked("parentOf", one))).toEqual(PARENTS.map(wanted))
-})
-/** What whoever knows the folder hears from the core in Rust when `look` makes a call with each of these paths. */
+/** Makes a call that has to come into the folder and is refused there. Answers where it has come in. */
+function arrivedBy(call: () => unknown): readonly Arrived[] {
+  came.length = 0
+  expect(call()).toBe(-ENOTSUP)
+  return came.slice()
+}
+/** The open file in the folder where a path begins, and what is left of its text. */
+function said({ where, from, rest }: Arrived): string {
+  const opened = Object.entries(TICKETS).find(([, ticket]) => ticket === from)?.[0]
+  return `${where.directory === folder ? "" : "elsewhere "}${opened ?? from} ${rest}`
+}
+const wanted = ({ from, rest }: PathCase): string => `${from ?? NO_TICKET} ${rest}`
+/** What whoever knows the folder hears when `look` makes a call with each of these paths. */
 function heard(
   paths: readonly PathCase[],
   look: (by: Task, dirfd: number, path: string) => unknown,
 ): readonly string[] {
+  refuses()
   const { by, seat } = world
   const { proc } = seat
-  const came: Arrived[] = []
-  refuseThere(world, (at) => void came.push(at))
   openInFolder(world, folder, { fd: INSIDE, ticket: TICKETS.start })
-  const starts = {
-    [Start.ROOT]: AT_CWD,
-    [Start.OPEN]: by.open(proc, AT_CWD, Start.OPEN, true, 0, Access.Read, 0, 0),
-    [Start.IN_FOLDER]: INSIDE,
-  }
-  return paths.map(({ path, start = Start.ROOT }) => {
-    came.length = 0
-    look(proc, starts[start], path)
-    const said = came.map(({ where, from, rest }) => {
-      const opened = Object.entries(TICKETS).find(([, ticket]) => ticket === from)?.[0]
-      return `${where.directory === folder ? "" : "elsewhere "}${opened ?? from} ${rest}`
-    })
-    return said.join(" and ")
-  })
+  const open = by.open(proc, AT_CWD, Start.OPEN, true, 0, Access.Read, 0, 0)
+  expect(open).toBeGreaterThanOrEqual(0)
+  const starts = { [Start.ROOT]: AT_CWD, [Start.OPEN]: open, [Start.IN_FOLDER]: INSIDE }
+  return paths.map(({ path, start = Start.ROOT }) =>
+    arrivedBy(() => look(proc, starts[start], path))
+      .map(said)
+      .join(" and "),
+  )
 }
-const testInRust = test.skipIf(core === Core.TYPESCRIPT)
-testInRust("the core in Rust says the same to whoever knows the folder", () => {
+
+test("whoever knows the folder hears where a path leaves the tables, and what is left of it", () => {
   const { by } = world
   expect(heard(PATHS, (p, dirfd, path) => by.stat(p, dirfd, path, true))).toEqual(PATHS.map(wanted))
 })
-testInRust("so it does for a call that is about the last name", () => {
+test("so it does for a call that is about the last name", () => {
   const { by } = world
   expect(heard(PARENTS, (p, dirfd, path) => by.mkdir(p, dirfd, path, 0o700))).toEqual(
     PARENTS.map(wanted),
   )
 })
 test("nothing else is outside, and a link to it is still a link", () => {
-  const { files } = world
-  const inode = (path: string, follow = true): number => files.find(ROOT_INO, path, follow)
-  expect(inode("/to", false)).toBeGreaterThan(0)
-  expect(files.parentOf(ROOT_INO, FOLDER)).toBe(inode("/open"))
-  expect(inode("/open/e")).toBeGreaterThan(0)
-  expect(inode("/open/a/x")).toBe(-StoreErrno.NOTDIR)
+  refuses()
+  const { by, root, seat } = world
+  const { proc } = seat
+  expect(root.look("/to", false).type).toBe(FT_SYMLINK)
+  expect(by.readlink(proc, AT_CWD, "/to")).toBe(FOLDER)
+  // The name of the folder itself is in a directory of the tables.
+  expect(by.mkdir(proc, AT_CWD, FOLDER, 0o700)).toBe(-EEXIST)
+  expect(by.rmdir(proc, AT_CWD, FOLDER)).toBe(-EBUSY)
+  expect(root.look("/open/e").type).toBe(FT_DIR)
+  expect(root.stat("/open/a/x")).toBe(-ENOTDIR)
+  expect(came).toEqual([])
   // Nobody remembers this path for the next time.
-  expect(inode(`${FOLDER}/a`)).toBe(OUTSIDE)
-  files.paths.outside.directory = 0
-  expect(inode(`${FOLDER}/a`)).toBe(OUTSIDE)
-  expect(files.paths.outside.directory).toBe(folder)
+  const path = `${FOLDER}/a`
+  const twice = [path, path].map((each) => arrivedBy(() => root.stat(each)))
+  expect(twice.map((all) => all.map(said))).toEqual([[`${NO_TICKET} /a`], [`${NO_TICKET} /a`]])
 })
-test("whoever looks for a directory with another user's rights gets there too", () => {
-  const { files } = world
-  files.actFor(1002, 200)
-  expect(files.find(ROOT_INO, `${FOLDER}/a`, true)).toBe(OUTSIDE)
+test("whoever looks for a directory with another user's rights gets there too, as that user", () => {
+  refuses()
+  const { by, tasks } = world
+  const stranger = tasks[STRANGER]!
+  const at = arrivedBy(() => by.stat(stranger, AT_CWD, `${FOLDER}/a`, true))
+  expect(at.map(said)).toEqual([`${NO_TICKET} /a`])
+  expect(at.map(({ where }) => where.caller)).toEqual([USERS[STRANGER]!])
 })
 
 /** Each call with a path, in the folder and from an open file in it. */
@@ -168,84 +176,110 @@ function callsOn(path: string, dirfd: number): Readonly<Record<string, number>> 
     unlink: by.unlink(p, dirfd, path),
   }
 }
-test("a call that nobody has told of the folder refuses, and changes nothing", () => {
-  const { files } = world
+test("a call that is refused there changes nothing", () => {
+  refuses()
+  const { root } = world
   const before = copyOf(tablesOf(world))
-  for (const [path, dirfd] of [
-    [`${FOLDER}/a`, AT_CWD],
-    ["a", FD],
-    ["a", AT_CWD],
+  for (const [path, dirfd, from] of [
+    [`${FOLDER}/a`, AT_CWD, NO_TICKET],
+    ["a", FD, TICKETS.fd],
+    ["a", AT_CWD, TICKETS.cwd],
   ] as const) {
+    came.length = 0
     const answers = callsOn(path, dirfd)
-    const wrong = Object.entries(answers).filter(([, errno]) => errno !== -StoreErrno.NOTSUP)
+    const wrong = Object.entries(answers).filter(([, errno]) => errno !== -ENOTSUP)
     expect([path, wrong]).toEqual([path, []])
+    // The core in Rust has asked for each of them.
+    const asked = Object.keys(answers)
+    expect(came.map(({ from }) => from)).toEqual(asked.map(() => from))
   }
   expect(differences(before, tablesOf(world))).toEqual([])
-  files.actFor(0, 0)
-  expect(files.find(ROOT_INO, "/open/a", true)).toBeGreaterThan(0)
+  expect(["/open/a", "/open/hard", "/open/moved"].map((path) => root.isThere(path))).toEqual([
+    true,
+    false,
+    false,
+  ])
 })
-test("a read at a place asks the kind of the file, once nothing else is wrong", () => {
-  const { calls } = world
+
+/** Moves bytes from or to a place in the file, and answers how many. */
+type Move = (piece: Uint8Array, position: number) => number
+interface Moves {
+  readonly readAt?: Move
+  readonly writeAt?: Move
+}
+/** The descriptor of the computer. No call gets to that one. */
+const COMPUTERS = 1234
+const never = (): never => {
+  throw new Error("nobody asks for that")
+}
+/** Opens a file of the folder as `fd`. Whoever knows the folder does `moves` in it, once the core has found nothing wrong. */
+function opensMoving(calls: WorkerCalls, fd: number, access: number, moves: Moves): void {
+  const { readAt = never, writeAt = never } = moves
+  const isIt = (file: number): void => expect(file).toBe(COMPUTERS)
+  const own: Computer = {
+    ...computer,
+    look: never,
+    close: never,
+    read: (file, into, position) => (isIt(file), readAt(into, position)),
+    write: (file, from, position) => (isIt(file), writeAt(from, position ?? never())),
+  }
+  const table = new Table(new SharedArrayBuffer(TABLE_BYTES))
+  const [thread, turn] = [0, new Turn(new Int32Array(TURN_WORDS))]
+  const row = table.take(thread)
+  table.set(row, { file: COMPUTERS, seen: undefined as never, isShut: false })
+  addCalls(
+    selectedCore(calls.kernel) as RustCore,
+    new OpenFiles(() => ({ table, turn, thread }), own),
+  )
+  openInFolder(world, folder, { fd, access, type: FT_FILE, ticket: table.ticketOf(row) })
+}
+test("a read at a place asks whoever knows the file, once nothing else is wrong", () => {
+  const asked: number[][] = []
+  const [reads, writes, own, nobodyHas] = [0, 1, 4, 40]
+  opensMoving(world.calls, own, Access.Read, {
+    readAt: (into, position) => {
+      asked.push([into.length, position])
+      return into.fill(position).length
+    },
+  })
   const program = new Program(world, false)
-  // The lowest descriptors that are free.
-  const [reads, writes, nobodyHas] = [0, 1, 40]
   expect(pipe(program)).toBe(0)
   expect(program.write(writes, 10)).toBe(0)
   const answers = (position: number): unknown =>
-    [reads, writes, FD, nobodyHas].map((fd) => program.readAt(fd, position, 4))
-  expect(answers(0)).toEqual([ESPIPE, WRONG_PIPE_END, ESPIPE, EBADF])
-  expect(answers(-1)).toEqual([EINVAL, EINVAL, EINVAL, EINVAL])
-
-  const asked: number[][] = []
-  calls.added[Kind.FOLDER] = {
-    type: 0,
-    read: () => -ESPIPE,
-    write: () => -ESPIPE,
-    readAt: (_, file, into, position) => {
-      asked.push([file, into.length, position])
-      return into.fill(position).length
-    },
-  }
+    [reads, writes, own, nobodyHas].map((fd) => program.readAt(fd, position, 4))
   expect(answers(-1)).toEqual([EINVAL, EINVAL, EINVAL, EINVAL])
   expect(asked).toEqual([])
-  expect(answers(5)).toEqual([ESPIPE, WRONG_PIPE_END, 0, EBADF])
-  expect(asked).toEqual([[places.fd, 4, 5]])
-  expect(program.readAt(FD, 9, 2)).toBe(0)
+  expect(answers(5)).toEqual([ESPIPE, ESPIPE, 0, EBADF])
+  expect(asked).toEqual([[4, 5]])
+  expect(program.readAt(own, 9, 2)).toBe(0)
   expect(Array.from(program.moved())).toEqual([9, 9])
 })
 test("so does a write at a place", () => {
-  const { calls } = world
-  const program = new Program(world, false)
-  const [reads, writes, own, nobodyHas] = [0, 1, 4, 40]
-  expect(pipe(program)).toBe(0)
-  openInFolder(world, folder, { fd: own, access: Access.Read | Access.Write })
-  const answers = (position: number): unknown =>
-    [reads, writes, FD, own, nobodyHas].map((fd) => program.writeAt(fd, position, 4))
-  expect(answers(0)).toEqual([WRONG_PIPE_END, ESPIPE, EBADF, ESPIPE, EBADF])
   const asked: [bytes: number[], position: number][] = []
   let room = 7
-  calls.added[Kind.FOLDER] = {
-    type: 0,
-    read: () => -ESPIPE,
-    write: () => -ESPIPE,
-    writeAt(_, __, from, position) {
+  const [reads, writes, own, nobodyHas] = [0, 1, 4, 40]
+  opensMoving(world.calls, own, Access.Read | Access.Write, {
+    writeAt(from, position) {
       asked.push([Array.from(from), position])
       const taken = Math.min(from.length, room)
       room -= taken
       return taken
     },
-  }
+  })
+  const program = new Program(world, false)
+  expect(pipe(program)).toBe(0)
+  const answers = (position: number): unknown =>
+    [reads, writes, FD, own, nobodyHas].map((fd) => program.writeAt(fd, position, 4))
   expect(answers(-1)).toEqual([EINVAL, EINVAL, EINVAL, EINVAL, EINVAL])
   expect(asked).toEqual([])
-  expect(answers(5)).toEqual([WRONG_PIPE_END, ESPIPE, EBADF, 0, EBADF])
+  expect(answers(5)).toEqual([ESPIPE, ESPIPE, EBADF, 0, EBADF])
   expect(program.writeAt(own, 9, 4)).toBe(0)
-  // The second one gets no more in than there is room, and asks once more for the rest.
   const [bytes] = asked[0]!
-  expect(asked).toEqual([
+  const pieces: typeof asked = [
     [bytes, 5],
     [bytes, 9],
-    [bytes.slice(3), 12],
-  ])
+  ]
+  expect(asked).toEqual(pieces)
   expect(Array.from(program.moved())).toEqual(bytes.slice(0, 3))
 })
 test("locks know a file that is not in the store by the number that its row says", () => {
@@ -258,9 +292,8 @@ test("locks know a file that is not in the store by the number that its row says
   const flock = (fd: number, operation: number): unknown =>
     program.call("fd_flock", fd, operation | Flock.NONBLOCK)
   const answers = [one, same, other, none].map((fd) => flock(fd, Flock.EXCLUSIVE))
-  // Linux doesn't know such a descriptor either. The core in TypeScript says that the file can have no locks.
-  const notYet = core === Core.TYPESCRIPT ? EINVAL : EBADF
-  expect(answers).toEqual([0, EAGAIN, 0, notYet])
+  // Linux doesn't know such a descriptor either.
+  expect(answers).toEqual([0, EAGAIN, 0, EBADF])
   expect(flock(one, Flock.UNLOCK)).toBe(0)
   expect(flock(same, Flock.EXCLUSIVE)).toBe(0)
 })
@@ -287,19 +320,26 @@ test("whoever closes a file that is not in the store loses its locks there, and 
   expect(program.call("fd_flock", same, Flock.EXCLUSIVE)).toBe(0)
 })
 test("what is open in the folder keeps it, and without that it goes", () => {
-  const { files, kernel, seat, by } = world
+  const { kernel, root, seat, by } = world
+  const { proc } = seat
   const volumes = volumesFor(world)
-  files.actFor(0, 0)
-  expect(volumes.mount(FOLDER, { outside: true })).toBe(-StoreErrno.BUSY)
-  expect(volumes.mount(`${FOLDER}/a`)).toBe(-StoreErrno.NOTSUP)
-  expect(volumes.unmount(`${FOLDER}/a`)).toBe(-StoreErrno.NOTSUP)
-  expect(volumes.unmount(FOLDER)).toBe(-StoreErrno.BUSY)
-  expect(by.close(seat.proc, FD)).toBe(0)
-  expect(volumes.unmount(FOLDER)).toBe(-StoreErrno.BUSY)
-  expect(kernel.proc(seat.proc.home, P.Cwd)).toBe(places.cwd + 1)
-  expect(by.chdir(seat.proc, "/")).toBe(0)
-  files.actFor(0, 0)
-  expect(volumes.unmount(`${FOLDER}/`)).toBe(0)
-  expect(files.find(ROOT_INO, `${FOLDER}/a`, true)).toBe(-StoreErrno.NOENT)
-  expect(files.find(ROOT_INO, FOLDER, true)).toBeGreaterThan(0)
+  const cwd = kernel.proc(proc.home, P.Cwd) - 1
+  expect(volumes.mount(FOLDER, { outside: true })).toBe(-EBUSY)
+  expect(volumes.mount(`${FOLDER}/a`)).toBe(-ENOTSUP)
+  expect(volumes.unmount(`${FOLDER}/a`)).toBe(-ENOTSUP)
+  expect(volumes.unmount(FOLDER)).toBe(-EBUSY)
+  expect(told).toEqual([])
+  expect(by.close(proc, FD)).toBe(0)
+  expect(told).toEqual([TICKETS.fd])
+  // The directory of the process is still there.
+  expect(volumes.unmount(FOLDER)).toBe(-EBUSY)
+  expect([kernel.fileWord(cwd, F.Kind), kernel.fileWord(cwd, F.Aux)]).toEqual([
+    Kind.FOLDER,
+    TICKETS.cwd,
+  ])
+  expect(by.chdir(proc, "/")).toBe(0)
+  expect(told).toEqual([TICKETS.fd, TICKETS.cwd])
+  requiredVolumes(world).unmount(`${FOLDER}/`)
+  expect(root.stat(`${FOLDER}/a`)).toBe(-ENOENT)
+  expect(root.look(FOLDER).type).toBe(FT_DIR)
 })

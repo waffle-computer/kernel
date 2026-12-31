@@ -1,6 +1,6 @@
 import type { SuiteMutant } from "../../engine.ts"
 import { FREED_BLOCK_USED, OWN_RECORD_STRANGE, tornMutants } from "../mutants.ts"
-import { diskFile, tableFile } from "../sources.ts"
+import { diskFile, kernelFile } from "../sources.ts"
 import { FixedCheck, LateCheck, LeftOutCheck, RootCheck, TurnCheck } from "./checks.ts"
 import { FixedSearch } from "./fixed-input.ts"
 import type { SearchMutant } from "./suite.ts"
@@ -23,13 +23,11 @@ const IS_THERE = "    const isThere = isThereFrom(1)\n"
 /** Every page that is read loses its last word. */
 const LAST_WORD_LOST: SuiteMutant = {
   name: "last-word-of-a-page-is-lost",
-  file: tableFile("page-cache.ts"),
-  find: "    return true\n  }\n\n  private arrive(",
-  replace: `    for (let i = 1; i <= count; i++) this.incomingWords[i * PAGE_WORDS - 1] = 0
-    return true
-  }
-
-  private arrive(`,
+  file: kernelFile("core", "disk", "pages.ts"),
+  find: "      const count = this.readable(expected)\n",
+  replace: `      const count = this.readable(expected)
+      for (let i = 1; i <= count; i++) this.incomingWords[i * PAGE_WORDS - 1] = 0
+`,
   caughtBy: LateCheck.STAYS,
 }
 const ONE_FLUSH_LESS: SuiteMutant = {

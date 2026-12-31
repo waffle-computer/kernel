@@ -12,4 +12,7 @@ rustflags = [
   # Without this, LLVM makes a table of data out of a `match` that picks one of many numbers, and the module may have no data.
   # With it, the `match` becomes a jump. `-Cjump-tables=no` would do that too, but it forbids the jumps as well.
   "-Cllvm-args=-switch-to-lookup=false",
+  # Two exports with the same body become one function and a second name for it. The linker then makes an empty table of functions,
+  # and the module may have none. Without second names, one of the two calls the other.
+  "-Cllvm-args=-mergefunc-use-aliases=false",
 ]

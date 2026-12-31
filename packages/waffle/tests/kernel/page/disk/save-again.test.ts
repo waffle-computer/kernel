@@ -48,7 +48,7 @@ class Eyes implements PageView {
     return () => (this.see = () => {})
   }
 }
-type Played = Omit<RefusingDisk, "memory" | "at">
+type Played = Omit<RefusingDisk, "memory" | "core" | "at">
 /** Somebody who deletes a file at that moment. */
 const lateAt = (moment: Moment): LateFile => ({ moment, isSaved: oneWord(), isDone: oneWord() })
 const oneWord = (): Int32Array =>
@@ -67,7 +67,8 @@ interface Ending {
 }
 async function page(disk: Played, then: Then = {}): Promise<Ending> {
   const at = kernelLayout(SIZES)
-  const { memory } = memoryFor(at)
+  const tables = memoryFor(at)
+  const { memory } = tables
   const beside = new Beside(memory, at)
   const deleteLate = (): void => {
     expect(beside.system.unlink(GONE)).toBe(0)
@@ -92,7 +93,7 @@ async function page(disk: Played, then: Then = {}): Promise<Ending> {
       then[data]?.()
     }
   })
-  worker.postMessage({ memory, at, ...disk } satisfies RefusingDisk)
+  worker.postMessage({ ...tables, at, ...disk } satisfies RefusingDisk)
   await Promise.race([mounted, failed])
   expect([LAST, GONE].map((path) => beside.system.write(path, BYTES))).toEqual([PAGE, PAGE])
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)

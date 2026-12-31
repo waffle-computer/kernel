@@ -9,8 +9,7 @@ import { Head } from "../../../kernel/tables/store.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Flag } from "../../../kernel/tables/events.ts"
 import { MAX_INOTIFY, WATCH_LISTS } from "../../../kernel/tables/rows.ts"
-import { Core, coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
+import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { BUFFER } from "./program.ts"
@@ -24,7 +23,6 @@ const LONGEST_READ = 8192
 
 function programOf(): readonly [h: Hand, program: WatchProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   return [h, new WatchProgram(h)]
 }
 function isGood(f: Findings, h: Hand): void {
@@ -68,9 +66,8 @@ function crowd(f: Findings): readonly [h: Hand, program: WatchProgram, readers: 
   return [h, program, readers]
 }
 
-const VERY_MANY = "a change that very many hear of only once"
 const cases: Readonly<Record<string, Case>> = {
-  [VERY_MANY](f) {
+  "a change that very many hear of only once"(f) {
     const [READERS, DEPTH] = [32, 110]
     const [h, program] = programOf()
     const paths = Array.from({ length: DEPTH }, (_, index) => "/d".repeat(index + 1))
@@ -170,4 +167,4 @@ const cases: Readonly<Record<string, Case>> = {
 
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
-await runCases(cases, (name) => core === Core.TYPESCRIPT && name === VERY_MANY)
+await runCases(cases, () => false)

@@ -61,6 +61,8 @@ a command. Use `--message-format=json` for Cargo events on stdout.
 The private target defines memory with a 256 MiB maximum. The threaded
 target imports shared memory with a 32 MiB maximum. Both start with a
 1 MiB main stack and produce raw Wasm.
+To prepare the threaded output at build time, use [Wafflify](../contributor/wafflify.md)
+using `--profile supervised-thread` and install it with its receipt.
 See [running a program](../guides/run-a-wasi-program.md) and
 [preparing a command for fork](../guides/threads-and-fork.md#resume-both-sides-of-fork).
 
@@ -259,6 +261,8 @@ During preparation, Waffle selects a [shared memory pool](../shared-memory.md#si
 that allows a small command to grow to 256 MiB. The thread recovery test
 requests a stack as large as the pool and then checks that a smaller thread
 can still start and join.
+The kernel has
+[separate tests for unprepared threads](../../packages/waffle/tests/kernel/worker/threads.test.ts).
 
 The [ABI test](../../tools/rust-sdk/abi.test.ts) compiles C prototypes against
 each target's headers. It then runs debug and release commands that compare

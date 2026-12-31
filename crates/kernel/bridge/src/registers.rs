@@ -21,7 +21,7 @@ global_asm!(
     ".functype open (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module open, kernel",
     ".import_name open, open",
-    ".functype watch_file (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".functype watch_file (i32, i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module watch_file, kernel",
     ".import_name watch_file, watch_file",
     ".functype mknod (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
@@ -303,10 +303,27 @@ with_path! {
     readlink;
     /// The number says whether to follow a link at the end.
     statfs;
-    /// In place of the directory it takes a descriptor of `inotify`, and the number is the mask. Answers the number of the watch.
-    watch_file;
     /// Neither number means anything.
     chdir;
+}
+/// `fd` is a descriptor of `inotify`. Answers the number of the watch.
+#[inline(always)]
+pub fn watch_file(directory: i32, fd: i32, mask: i32, path: Path) -> Answer {
+    let answer: i32;
+    // SAFETY: as in `stat`.
+    unsafe {
+        asm!(
+            "local.get {caller}", "local.get {directory}", "local.get {fd}", "local.get {mask}",
+            "local.get {bytes}",
+            head_of!("path"),
+            "call watch_file",
+            "local.set {answer}",
+            caller = in(local) caller(), directory = in(local) directory, fd = in(local) fd, mask = in(local) mask,
+            bytes = in(local) path.bytes(), path = in(local) path.start(), answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    Answer::from_number(answer)
 }
 /// `is_later` says that a step before this one has left something to cut.
 #[inline(always)]

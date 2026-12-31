@@ -8,9 +8,8 @@ import { setProcessWord } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Signal } from "../../../kernel/abi/wire.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
-import { BLOCK_BYTES, G, KEPT_BLOCKS, NONE, P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { BLOCK_BYTES, G, KEPT_BLOCKS, P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { KernelRows } from "../core.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -152,9 +151,9 @@ const ONLOOKERS: Readonly<Record<string, Onlooker>> = {
 }
 /** Somebody else takes all blocks that are to be had, so the next pipe gets the one of an empty pipe. */
 function takeBlocks(h: Hand): void {
-  const { kernel, at, words } = h.world
+  const { jobs, at, words } = h.world
   const bytes = (at.blocks - KEPT_BLOCKS - words[G.Blocks]!) * BLOCK_BYTES
-  if (kernel.reserve(childOf(h, h.task).slot, bytes) === NONE) throw new Error("no blocks")
+  jobs.reserve(childOf(h, h.task).slot, bytes)
 }
 /** The empty pipe at one place of its stream is at another one now, as if others had used it for long. */
 function goesOn(h: Hand, from: number, to: number): void {
@@ -382,9 +381,9 @@ const cases: Cases = {
           LITTLE,
           2,
         ],
-        "a few in TypeScript, and as many come": [
+        "the host reads a few, and as many come": [
           (pair) => {
-            pair.readsInTypeScript(LITTLE)
+            pair.readFromHost(LITTLE)
             pair.sends(LITTLE)
           },
           LONG,
@@ -459,15 +458,14 @@ const cases: Cases = {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
       const { h, one } = pair
-      const { kernel } = h.world
-      const { slot, pid } = h.task
-      kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+      const { pid } = h.task
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
       pair.sends(LONG)
       let sent: number | undefined
       whileCopying(
         () => pair.reads("with a signal", LONG),
         () => {
-          sent = h.other.kernel.kill(pid, Signal.INT)
+          sent = h.other.signals.kill(pid, Signal.INT)
         },
       )
       f.equal(`${kind}: the signal is sent`, sent, 0)
@@ -591,7 +589,7 @@ const cases: Cases = {
           pairs.fillMine(other)
           f.equal(`${kind}: the end of the other thread`, other.endThread(), 0)
           // Its Worker is through with it, so it doesn't count any more.
-          h.world.kernel.end(other.by!.slot, THREAD_OVER)
+          h.world.processes.end(other.by!.slot, THREAD_OVER)
         }
         const fillsAgain = (): void => pairs.fillMine(child)
         const acts = isOvertaken ? [leavesAnotherFile, fillsAgain] : [leavesAnotherFile]

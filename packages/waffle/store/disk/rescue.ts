@@ -1,7 +1,8 @@
 import { FileType, ROOT_INO } from "../../kernel/tables/files.ts"
 import { checksum } from "../log/checksum.ts"
 import { Durable, type Layout, PAGE } from "../../kernel/tables/store.ts"
-import { failForGood, formatFiles } from "../../kernel/core.ts"
+import { failForGood } from "./answers.ts"
+import { formatFiles } from "../../kernel/core.ts"
 import { Saved, SavedName, TYPE_SHIFT, Words } from "../log/records.ts"
 import { Damaged } from "./damage.ts"
 import { SharedDisk } from "./disk.ts"
@@ -55,7 +56,6 @@ const readOnly = (): never => {
 export function rescueVolume(
   memory: SharedArrayBuffer,
   at: Layout,
-  owner: number,
   file: DiskFile,
   make: MakeHelpers,
 ): Rescued {
@@ -87,7 +87,7 @@ export function rescueVolume(
   )
   missing.isLogCut = hasGap
   markLost(index.tree, holes, words[R.NEXT_FILE]!)
-  return show(memory, at, owner, fixed, words, index, missing, make)
+  return show(memory, at, fixed, words, index, missing, make)
 }
 
 /**
@@ -98,7 +98,6 @@ export function rescueVolume(
 export function rescueLater(
   memory: SharedArrayBuffer,
   at: Layout,
-  owner: number,
   file: DiskFile,
   make: MakeHelpers,
 ): Rescued | undefined {
@@ -115,7 +114,6 @@ export function rescueLater(
   return show(
     memory,
     at,
-    owner,
     fixed,
     roots.whole[0]!,
     index,
@@ -162,7 +160,6 @@ const fixedFile = (file: DiskFile): DiskFile => ({
 function show(
   memory: SharedArrayBuffer,
   at: Layout,
-  owner: number,
   file: DiskFile,
   root: Int32Array,
   index: Index,
@@ -178,7 +175,6 @@ function show(
   const disk = new SharedDisk(
     memory,
     at,
-    owner,
     {
       space,
       index,

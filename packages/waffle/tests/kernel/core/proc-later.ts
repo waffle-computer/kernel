@@ -4,7 +4,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-later.ts [CASE...]`.
  */
 import { still } from "./still-clock.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess } from "../processes.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import {
   COMMAND_BASE,
@@ -21,11 +21,10 @@ import type { Task } from "../../../kernel/worker/task/task.ts"
 import { C, type Runs } from "../../../kernel/tables/commands.ts"
 import { answering, clock, newWorker, OTHER, stopClock } from "../world.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
 import { ARGUMENTS, LOOK, Look } from "./proc-look.ts"
-import { asText } from "./proc-scene.ts"
+import { asText, TEXT_BYTES } from "./proc-scene.ts"
 import { Program } from "./program.ts"
 import { chdir, fchdir, identityOf, link, mkdir, stat, symlink, unlink } from "./programs.ts"
 import { NEXT, START, thread } from "./relatives.ts"
@@ -35,8 +34,6 @@ const GONE = "/ (deleted)"
 /** A file for whoever has to be a program, and another one. Nobody reads what is in them. */
 const [PROGRAM, OTHER_PROGRAM] = ["/etc/passwd", "/open/a"]
 const [USER, GROUP] = [1000, 100]
-/** What a path and arguments have in the table together. */
-const TEXT_BYTES = (COMMAND_WORDS - C.Text) * Int32Array.BYTES_PER_ELEMENT
 /** A look at a link is over after fewer steps, when nobody writes. */
 const STEPS_OF_LOOK = 60
 
@@ -111,10 +108,10 @@ const cases: Readonly<Record<string, Case>> = {
     const [first, second] = [thread(look.h, child, true), thread(look.h, child, true)]
     const [one, other] = [first, second].map((row) => kernel.proc(row, P.Pid)) as [number, number]
     const under = look.open(`/proc/${one}/task/${other}`, { flags: Open.DIRECTORY })
-    kernel.end(first, THREAD_OVER)
+    endProcess(kernel, first, THREAD_OVER)
     givesBack(f, look, "the thread above it", one, () => look.program.close(under))
     const own = look.open(`/proc/${child.pid}/task/${other}/comm`)
-    kernel.end(second, THREAD_OVER)
+    endProcess(kernel, second, THREAD_OVER)
     givesBack(f, look, "its own", other, () => look.program.close(own))
     f.isWhole(look.h)
   },
@@ -165,7 +162,7 @@ const cases: Readonly<Record<string, Case>> = {
     h.world.programs.runs(child.slot, runs(OTHER_PROGRAM))
     h.world.programs.runs(child.slot, runs(`/proc/self/fd/${fd}`))
     isProgram("by a descriptor")
-    // TypeScript opens some files, and notes no name then.
+    // A handle may have no name noted.
     const { at, words } = h.world
     const handle = kernel.fileWord(kernel.file(child.slot, fd), F.Target)
     words[at.base + at.handle + handle * HandleField.WORDS + HandleField.DIR_AT] = 0
@@ -311,5 +308,4 @@ const cases: Readonly<Record<string, Case>> = {
 stopClock()
 still.now = () => clock.now
 await chooseCore(process.env.LAB_CORE, coreFile)
-const isOld = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
-await runCases(cases, () => isOld)
+await runCases(cases, () => false)

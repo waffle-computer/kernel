@@ -61,6 +61,43 @@ export async function abortAfter(ms: number) {
   return { before, at: performance.now(), reason: (signal.reason as DOMException).name }
 }
 
+/** Joins a signal whose own listener leads back to what could abort it. */
+export function joinInCircle(ran: () => void): void {
+  const controller = new AbortController()
+  const joined = AbortSignal.any([controller.signal])
+  const heard = () => {
+    ran()
+    return controller
+  }
+  joined.addEventListener("abort", heard)
+  joined.addEventListener("abort", heard, { capture: true })
+  joined.onabort = heard
+}
+
+/** Leaves a pipe that a joined signal could still stop. */
+export function pipeUntilJoined(ran: (what: string) => void): void {
+  const controller = new AbortController()
+  const joined = AbortSignal.any([controller.signal])
+  joined.onabort = () => ran("onabort")
+  new ReadableStream({ cancel: () => ran("cancel") })
+    .pipeTo(new DecompressionStream("gzip").writable, { signal: joined })
+    .catch(() => ran("caught"))
+}
+
+/** The engine looks at each signal before it asks for the next. */
+export function joinWrong(ran: () => void): string {
+  function* signals() {
+    yield 1
+    ran()
+  }
+  try {
+    AbortSignal.any(signals() as Iterable<unknown> as AbortSignal[])
+  } catch (error) {
+    return (error as Error).name
+  }
+  return "nothing"
+}
+
 /** Runs what the host hands in, such as one of its own timers, then uses the simulation. */
 export function resumeFrom(hostTask: (resume: () => void) => void): void {
   hostTask(() => {

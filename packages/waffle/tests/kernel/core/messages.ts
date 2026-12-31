@@ -3,9 +3,11 @@
  * answers. `LAB_CORE_MODULES=DIRECTORY bun packages/waffle/tests/kernel/core/messages.ts`.
  */
 import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import { casesFor } from "./chosen-cases.ts"
 import { bridgesAlone, withTheRest } from "./files.ts"
 
 const FD = 3
@@ -19,7 +21,6 @@ const [LIST, OUT, FLAGS, LENGTH, NAME, BUFFER] = [0, 256, 260, 264, 272, 4096] a
 const [PORT, OTHER_PORT] = [700, 800] as const
 const UNTOUCHED = 0xdead
 const BUDGET = 1000
-const SAID_ELSEWHERE = 77
 const REFUSED = 14
 
 /** One step: what the call says to the kernel, and what that answers. */
@@ -87,13 +88,13 @@ const scenes: Readonly<Record<string, Scene>> = {
     errno: REFUSED,
     count: UNTOUCHED,
   },
-  "a step that TypeScript has to make": {
+  "a step that the core does not make": {
     call: "recvfrom",
     steps: [
       parts(ONE)[0]!,
       { bytes: LARGE - STAGE_BYTES, from: STAGE_BYTES, answer: Answer.NOT_HERE },
     ],
-    errno: SAID_ELSEWHERE,
+    errno: Errno.IO,
     count: UNTOUCHED,
   },
   "a large one goes in three steps": {
@@ -188,7 +189,6 @@ function played({ call, steps, errno, count, byte, port }: Scene): readonly stri
       empty: (offset: number, to: number, count: number) =>
         void bytes.set(stage.subarray(offset, offset + count), to),
     },
-    slow: { "runtime_net.recvfrom": () => SAID_ELSEWHERE },
     turns: {
       budget: new WebAssembly.Global({ value: "i32", mutable: true }, BUDGET),
       broken: newBroken(),
@@ -216,7 +216,7 @@ function played({ call, steps, errno, count, byte, port }: Scene): readonly stri
 }
 
 let failed = 0
-for (const [name, scene] of Object.entries(scenes)) {
+for (const [name, scene] of casesFor(scenes, process.argv.slice(2)).runs) {
   const wrong = played(scene)
   if (wrong.length > 0) failed++
   console.log(wrong.length === 0 ? `ok: ${name}` : `WRONG: ${name}\n   ${wrong.join("\n   ")}`)

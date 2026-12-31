@@ -2,7 +2,7 @@
 use crate::calls::{Caller, begin};
 use crate::first::stop_from_page;
 use crate::groups::{INIT, OWN, find, missing, processes};
-use crate::signals::send;
+use crate::signals::{send, send_to_each};
 use abi::layout::{Errno, kernel};
 use abi::{Answer, Refusal};
 use ground::ids::Slot;
@@ -36,7 +36,7 @@ pub extern "C" fn kill_group(caller: u32, group: i32, signal: i32) -> Answer {
         .and_then(|what| kill_each(&mut outside, me, from, what, is_meant))
         .into()
 }
-/// A host has no sending process. A page port or a lost runner names both the PID and the row it belonged to.
+/// A host has no sending process. A page port names both the PID and the row it belonged to.
 #[unsafe(no_mangle)]
 pub extern "C" fn signal_process(
     caller: u32,
@@ -161,7 +161,7 @@ fn kill_each(
             }
             answer = Ok(());
             if let Sent::Signal(signal) = what {
-                send(locked, home, signal);
+                send_to_each(locked, home, signal);
                 locked.savepoint();
             }
         }

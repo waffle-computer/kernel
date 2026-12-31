@@ -10,7 +10,7 @@ import {
 import { Errno } from "../../tables/layout.ts"
 import { unlessTold } from "../../core.ts"
 import { exitOf, startFailure } from "../own/exits.ts"
-import { KernelError } from "../own/kernel-error.ts"
+import { KernelError } from "../../tables/kernel-error.ts"
 import type { PageProcess, Program } from "../own/process.ts"
 import { unless } from "../own/unless.ts"
 import type {

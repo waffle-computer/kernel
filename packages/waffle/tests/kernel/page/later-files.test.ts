@@ -1,4 +1,4 @@
-/** What the page makes and takes away beside running programs with the core in Rust. Each step changes only what it has seen, and TypeScript changes nothing. */
+/** What the page makes and takes away beside running programs. Each step changes only what it has seen. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
@@ -16,15 +16,12 @@ import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { Access, USER } from "../../../kernel/tables/layout.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
-import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { afterLook } from "./after-look.ts"
 import { machineOf } from "./api/life/machine.ts"
 import type { Beside, Someone } from "./beside.ts"
 
 await chooseForFile(afterAll)
-
-const testInRust = test.skipIf(!isInRust())
 const ID = "0123456789abcdef0123456789abcdef"
 const TOKYO = "Asia/Tokyo"
 const PATH = "/bin/tool"
@@ -33,25 +30,10 @@ const NO_PROGRAMS = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(
 const contents = (word: number, size: number) => ({ source: new Int32Array(8).fill(word), size })
 const FIRST = contents(1, 1)
 const SECOND = contents(2, 8)
-/** What of the page's files is not a call of the store: when a step is done again, whether files are saved, and the tables. */
-const ALLOWED: ReadonlySet<string> = new Set(["inRust", "isDurable", "patient", "w"])
-
 const ends: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const end of ends.splice(0)) await end()
 })
-/** The same files, and the names of all that somebody has used of them. */
-function watched(files: PageFiles): { files: PageFiles; used: Set<string> } {
-  const used = new Set<string>()
-  const seen = new Proxy(files, {
-    get(target, key) {
-      used.add(String(key))
-      const value: unknown = Reflect.get(target, key)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  })
-  return { files: seen, used }
-}
 function mountsOf(files: PageFiles): Mounts {
   const mounts = new Mounts(new Steps(files))
   ends.push(() => mounts.end())
@@ -76,15 +58,14 @@ function replace(program: Someone, path: string, bytes: Uint8Array): void {
   expect(program.close(fd)).toBe(0)
 }
 
-testInRust("nothing of the page's own files is made in TypeScript", async () => {
-  const { files: real, beside } = machineOf()
-  const { files, used } = watched(real)
+test("the page makes its own files, and programs find them with the right owner and mode", async () => {
+  const { files, beside } = machineOf()
   const root = new AsRoot(files)
   const zones = new Zones(TOKYO, new Supplies())
   await zones.open(root)
-  expect(real.inRust!.look(`${ZONES}/Asia`)).toMatchObject({ canComeLater: true })
+  expect(files.inRust!.look(`${ZONES}/Asia`)).toMatchObject({ canComeLater: true })
   await zones.name(`${ZONES}/Asia`)
-  expect(real.inRust!.look(`${ZONES}/${TOKYO}`)).toMatchObject({ canComeLater: true })
+  expect(files.inRust!.look(`${ZONES}/${TOKYO}`)).toMatchObject({ canComeLater: true })
   await zones.name(`${ZONES}/${TOKYO}`)
   await nameMachine(root, ID)
   await addNameFiles(root)
@@ -98,10 +79,9 @@ testInRust("nothing of the page's own files is made in TypeScript", async () => 
   for (const path of [`${ZONES}/${TOKYO}`, "/etc/machine-id", "/etc/hosts", "/dev/console"])
     expect(system.stat(path)).toMatchObject({ uid: path === "/dev/console" ? USER : 0 })
   expect(system.stat(PATH)).toBeLessThan(0)
-  expect(Array.from(used).filter((name) => !ALLOWED.has(name))).toEqual([])
 })
 
-testInRust("a mount covers no other directory than the one that was seen", async () => {
+test("a mount covers no other directory than the one that was seen", async () => {
   const { files, beside } = machineOf()
   const mounts = mountsOf(files)
   expect(await files.inRust!.system.openDirectory(files, "/home")).toBeUndefined()
@@ -117,7 +97,7 @@ testInRust("a mount covers no other directory than the one that was seen", async
   expect(mounts.list()).toHaveLength(1)
 })
 
-testInRust("a mount says where a link has led", async () => {
+test("a mount says where a link has led", async () => {
   const { files, beside } = machineOf()
   const { system } = beside
   expect(system.mkdir("/real")).toBe(0)
@@ -126,7 +106,7 @@ testInRust("a mount says where a link has led", async () => {
   expect(mounted).toMatchObject({ place: "/real" })
 })
 
-testInRust("a folder for programs is made where a link leads", async () => {
+test("a folder for programs is made where a link leads", async () => {
   const { files, beside } = machineOf()
   const { system } = beside
   expect(system.symlink("/gone/shared", "/shared")).toBe(0)
@@ -134,7 +114,7 @@ testInRust("a folder for programs is made where a link leads", async () => {
   expect(system.stat("/gone/shared")).toMatchObject({ type: FileType.DIR, uid: USER })
 })
 
-testInRust("a mount goes also when a directory above it gets another name meanwhile", async () => {
+test("a mount goes also when a directory above it gets another name meanwhile", async () => {
   const { files, beside } = machineOf()
   const mounts = mountsOf(files)
   const { system } = beside
@@ -149,7 +129,7 @@ testInRust("a mount goes also when a directory above it gets another name meanwh
   expect(mounts.list()).toHaveLength(1)
 })
 
-testInRust("a program that somebody writes to right after the look at it stays", async () => {
+test("a program that somebody writes to right after the look at it stays", async () => {
   const { files, beside } = machineOf()
   const places = new Places(files.inRust!.placesOf(files), NO_PROGRAMS)
   expect(await places.take(PATH, FIRST)).toBe(true)

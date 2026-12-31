@@ -41,7 +41,6 @@ import { coreFile } from "./files.ts"
 import { type Case, type Cases, type Findings, runCases } from "./findings.ts"
 import { answersAt, type Asked, inTime, putQuestions, toRead } from "./polling.ts"
 import { inet, type SocketName } from "./socket-steps.ts"
-import "./sockets.ts"
 import { chooseCore } from "./version.ts"
 import { raw } from "./with-terminals.ts"
 
@@ -349,17 +348,31 @@ const cases: Cases = {
     const both = two(f)
     const { lanes, first, second, isOver } = both
     const [here, there] = datagrams(both)
-    const all = counted(3 * STEP + LITTLE)
+    const STEPS = 4
+    // Behind a lane `send` and `receive` first try a step that may not wait, and then begin anew.
+    const FIRST_TRY = 1
+    const all = counted((STEPS - 1) * STEP + LITTLE)
     const ways = [
-      ["send", () => second.send(there, all), () => first.receive(here, all.length)],
-      ["write", () => second.behind.write(there, all), () => first.behind.read(here, all.length)],
+      [
+        "send",
+        STEPS + FIRST_TRY,
+        () => second.send(there, all),
+        () => first.receive(here, all.length),
+      ],
+      [
+        "write",
+        STEPS,
+        () => second.behind.write(there, all),
+        () => first.behind.read(here, all.length),
+      ],
     ] as const
     for (const call of ["send", "receive"])
-      for (const [name, send, receive] of ways) {
+      for (const [name, steps, send, receive] of ways) {
         const what = `${name} while others have the lock for ${call}`
-        busyAt(lanes, call)
+        const waits = busyAt(lanes, call)
         await second.mustEnd(what, send())
         await first.mustEnd(`${what}, and the receive`, receive())
+        f.equal(`${what}: steps that waited for the lock`, waits(), steps)
         f.isTrue(`${what}: the bytes`, isSame(first.came, all))
       }
     isOver()
@@ -550,14 +563,13 @@ const cases: Cases = {
   },
   async "a program in the background changes the terminal when its handler says so"(f) {
     const lanes = new Lanes()
-    const { kernel } = lanes.h.world
-    const { slot } = lanes.h.task
-    kernel.setsid(slot)
+    const { by } = lanes.h.world
+    by.expectSessionLeader(lanes.h.task)
     const shell = new Talker(f, lanes, lanes.program())
     const [, slave] = shell.terminal()
     const job = new Talker(f, lanes, lanes.child())
     const { pid } = job.behind
-    kernel.setpgid(slot, job.behind.seat.proc.slot, pid)
+    by.setGroup(lanes.h.task, pid, pid)
     let ran = 0
     const settings = raw(7, 0)
     job.behind.handle(Signal.TTOU, () => void ran++)

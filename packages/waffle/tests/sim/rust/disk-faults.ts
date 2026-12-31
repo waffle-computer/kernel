@@ -5,10 +5,7 @@ import { kernelFile } from "../disk/sources.ts"
 import { RustCheck } from "./call-watch.ts"
 import { Crate } from "./crates.ts"
 
-/**
- * What the disk Worker does in the tables. The faults of its own files are in `disk/mutants.ts`. One that is in the core in TypeScript
- * too has the same name here.
- */
+/** What the disk Worker does in the tables. The faults of its own files are in `disk/mutants.ts`. */
 const inDiskWorker: readonly DiskDefect[] = [
   {
     // A directory leaves memory although the disk still has a name that was taken away.
@@ -95,7 +92,7 @@ export const pageFaults: readonly DiskDefect[] = [
 ]
 /** In the calls of programs. */
 const inPrograms: readonly DiskDefect[] = [
-  // Of files whose contents are elsewhere. Each of these is in TypeScript too, by the same name.
+  // Of files whose contents are elsewhere.
   {
     // The next write tries to bring the old contents first, and they do not fit the empty file.
     name: "emptied-file-keeps-its-hash",
@@ -106,10 +103,10 @@ const inPrograms: readonly DiskDefect[] = [
     replace: "",
   },
   {
-    // In between, the size is not that of the contents any more. One step takes at most 256 pages away. This comes after the one
-    // before, because its text is a part of that one.
+    // In between, the size is not that of the contents any more, and nobody can read what is left. One step takes at most 256 pages
+    // away. This comes after the one before, because its text is a part of that one.
     name: "hash-stays-until-the-file-is-empty",
-    caughtBy: DiskCheck.STATE,
+    caughtBy: DiskCheck.REPLIES,
     foundIn: "emptying-ends-between-two-steps",
     file: Crate.WRITES,
     find: "source_of(inode).is_some()",
@@ -127,11 +124,20 @@ const inPrograms: readonly DiskDefect[] = [
   {
     // The new contents then have the old ones behind them.
     name: "update-keeps-old-pages",
-    caughtBy: DiskCheck.GIVES,
+    caughtBy: DiskCheck.CONTENTS,
     foundIn: "old-contents-had-begun-to-arrive",
     file: Crate.MAKING,
-    find: "        let left = clear_pages(edit, file, self.ms, None);\n",
+    find: "        let left = cut_pages(edit, file, most_named(row), 0);\n",
     replace: "        let left = 0;\n",
+  },
+  {
+    // An update was cut off, and the next start finds the new contents and doesn't know of what is left of the old ones.
+    name: "update-that-was-cut-off-is-saved-as-it-is",
+    caughtBy: DiskCheck.CONTENTS,
+    foundIn: "update-ends-between-two-steps",
+    file: Crate.DISK_TAKE,
+    find: "    renewals::finish(edit, inode);\n",
+    replace: "",
   },
   {
     // As if what somebody has said about a file of their own were the system image's.
@@ -170,7 +176,7 @@ const inPrograms: readonly DiskDefect[] = [
     replace: "true",
   },
   {
-    // Of a file that goes then, because it has no name any more or none in memory. TypeScript could make that call.
+    // Of a file that goes then, because it has no name any more or none in memory.
     name: "last-close-left-to-typescript",
     caughtBy: RustCheck.MAKES,
     foundIn: "file-without-a-name-is-closed",
@@ -269,10 +275,21 @@ const inPrograms: readonly DiskDefect[] = [
     name: "emptied-file-keeps-its-times",
     caughtBy: DiskCheck.GIVES,
     foundIn: "empty-file-is-emptied",
+    alsoIn: ["empty-file-is-emptied-on-an-old-clock"],
     file: Crate.FILES,
     find: "wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File)",
     replace:
       "wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) && !inode.row().size().is(0.0)",
+  },
+  {
+    // The time of the change is new, but not what programs see.
+    name: "old-clock-does-not-show",
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "empty-file-is-emptied-on-an-old-clock",
+    file: Crate.INODES,
+    find: "    marked.put(modified, times.now);\n    marked.put(changed, times.latest);\n    marked.put(contents, times.latest);\n",
+    replace:
+      "    if times.now == times.latest {\n        marked.put(modified, times.now);\n    } else {\n        marked.put(modified, row.modified().get());\n    }\n    marked.put(changed, times.latest);\n    marked.put(contents, times.latest);\n",
   },
 ]
 export const diskFaults = inPrograms.concat(inDiskWorker)
@@ -286,7 +303,7 @@ export const diskFaultsInCalls: readonly DiskDefect[] = [
     foundIn: "file-says-what-its-contents-are",
     file: join(import.meta.dir, "volume-calls.ts"),
     find: "() => completed(into, found, this.rows)",
-    replace: "() => this.kernel.update(() => completed(into, found, this.rows))",
+    replace: "() => { this.kernel.take(); return completed(into, found, this.rows) }",
   },
   {
     name: "program-hears-of-no-names",
@@ -301,8 +318,8 @@ export const diskFaultsInCalls: readonly DiskDefect[] = [
     caughtBy: RustCheck.TELLS,
     foundIn: "empty-file-is-emptied",
     file: kernelFile("core", "facts-in-rust.ts"),
-    find: "    stat.nlink = this.word(At.LINKS)\n",
-    replace: "    stat.nlink = stat.type === FileType.FILE ? 0 : this.word(At.LINKS)\n",
+    find: "    stat.nlink = this.word(FOUND.LINKS)\n",
+    replace: "    stat.nlink = stat.type === FileType.FILE ? 0 : this.word(FOUND.LINKS)\n",
   },
   {
     name: "page-hears-of-another-row",

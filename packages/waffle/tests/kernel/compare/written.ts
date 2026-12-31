@@ -265,7 +265,7 @@ async function stopped(scene: Scene, { isInPieces }: Case, whole: Whole): Promis
   const bad: string[] = []
   let room: Tables | undefined
   const steps = await stopEverywhere(side, (step) => {
-    bad.push(...side.broken().map((text) => `stopped at step ${step}: ${text}`))
+    bad.push(...side.brokenByStop().map((text) => `stopped at step ${step}: ${text}`))
     if (bad.length > 0) return false
     if (isInPieces) return true
     const left = side.left(room)
@@ -286,15 +286,17 @@ async function stopped(scene: Scene, { isInPieces }: Case, whole: Whole): Promis
 }
 /** What was there before and what the call has left should stay as it is, and all else is no longer as at first. */
 function momentsOf(known: readonly Known[], { before, after }: Whole): Moment[] {
-  const [first, last, ...between] = known.map(({ left }) => stateLeft(left))
+  const [first, last, ...between] = known.map(({ left }) => left)
+  const begin = stateLeft(first!)
+  const end = stateLeft(last!)
   const ends: Moment[] = [
-    { name: Name.STOPPED_BEFORE, unlike: unlikeIn(before.left, first!) },
-    { name: Name.STOPPED_AFTER, unlike: unlikeIn(after.left, last!) },
+    { name: Name.STOPPED_BEFORE, unlike: unlikeIn(before.left, begin) },
+    { name: Name.STOPPED_AFTER, unlike: unlikeIn(after.left, end) },
   ]
   return ends.concat(
-    between.map((state, i) => ({
+    between.map((left, i) => ({
       name: `${Name.STOPPED_BETWEEN} ${i + 1}`,
-      unlike: unlikeIn(first!, state),
+      unlike: unlikeIn(begin, stateLeft(left, end)),
     })),
   )
 }

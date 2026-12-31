@@ -1,5 +1,7 @@
 /** The page has a single row for disk requests. A blocked step keeps its turn until the disk answers. */
 import { BLOCK } from "../../abi/calls.ts"
+import { PAGE_OWNER } from "../../tables/layout.ts"
+import { Head } from "../../tables/store.ts"
 import { LockTaken } from "../../tables/lock.ts"
 import { NO_PROGRAM } from "../../worker/task/unfinished.ts"
 import type { PageFilesInRust } from "../../core.ts"
@@ -29,18 +31,20 @@ export class PageTurns {
     private readonly page: Pick<PageFiles, "lock" | "lastCalls" | "w">,
   ) {}
 
-  fill(row: number, source: Int32Array, bytes: Uint8Array): number {
+  /** Capture identity before the first wait. Rust checks it and the pending source on every part. */
+  parts(row: number, source: Int32Array, bytes: Uint8Array, signal?: AbortSignal): Step {
     const { files } = this
     const part = { row, file: files.rows.identityOf(row), program: NO_PROGRAM, first: 0 }
     const contents = { source, bytes }
     const copy = (): number => {
+      signal?.throwIfAborted()
       const next = files.sure(files.fill(part, contents))
       if (next <= 0) return next
       part.first = next
       this.nextPart = copy
       return 0
     }
-    return copy()
+    return copy
   }
 
   async run(work: Step): Promise<number> {
@@ -56,12 +60,26 @@ export class PageTurns {
         if (!this.nextPart) return result
         // Queue the next part behind calls that arrived during this one, with its own disk budget and deadline.
         work = this.nextPart
+      } catch (error) {
+        // The next turn can use the same copy area. Return any uncommitted pages before letting it start.
+        if (page.w[Head.HELD + PAGE_OWNER]) await this.releaseHeld()
+        throw error
       } finally {
         this.nextPart = undefined
         turn.resolve()
         this.files.over()
       }
     }
+  }
+
+  private async releaseHeld(): Promise<void> {
+    const { files, page } = this
+    const isTooLate = page.lastCalls.waiting(page.w)
+    await page.lock.whenFree(
+      () => files.givePagesBack(),
+      undefined,
+      () => isTooLate(false),
+    )
   }
 
   private async finish(step: Step): Promise<number> {

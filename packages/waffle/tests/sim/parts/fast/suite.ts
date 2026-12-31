@@ -1,10 +1,9 @@
 /** The calls that programs make most, by several Workers of which one is ended. */
 import { join } from "node:path"
-import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Dice, type Recipe, ThreadProperty } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { FROM_STOPPED, LockProperty } from "../../lock/properties.ts"
 import { PartProperty } from "../rules.ts"
-import { faults } from "./faults.ts"
 import type { Cut, FastPlan } from "./plan.ts"
 import { BY_ITSELF, FastProperty, HEARD } from "./rules.ts"
 
@@ -48,7 +47,7 @@ function* smaller(plan: FastPlan): Generator<FastPlan> {
   if (after > 1) yield { ...plan, after: after >> 1 }
 }
 
-export const fastCalls: ThreadSuite<FastPlan> = {
+export const fastCalls: Recipe<FastPlan> = {
   name: "fast-calls",
   program: join(import.meta.dir, "fast-program.ts"),
   always: Object.values<string>(FastProperty).concat(
@@ -56,7 +55,6 @@ export const fastCalls: ThreadSuite<FastPlan> = {
     Object.values(ThreadProperty),
   ),
   sometimes: [FROM_STOPPED, HEARD, ...Object.values(BY_ITSELF)],
-  mutants: faults,
   changes: CHANGES,
   globals: checks,
   actors: MOST + 1,

@@ -2,13 +2,14 @@
 import { cp, mkdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { runOwned } from "../../../scripts/owned-command.ts"
-import { Core, coreNamed } from "../core/builds.ts"
+import { existsSync } from "node:fs"
+import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { Kernel } from "../runner/names.ts"
 import { checkOut } from "../runner/commits.ts"
 import { REPOSITORY } from "../runner/places.ts"
 import { planned } from "../runner/plan.ts"
 import { ran } from "../runner/ran.ts"
-import { buildSite, mustAskForRust, siteOf, type Site } from "../runner/sites.ts"
+import { buildSite, siteOf, type Site } from "../runner/sites.ts"
 
 /** Instead of a commit: this checkout as it is, with what nobody has committed. */
 export const HERE = "here"
@@ -18,7 +19,7 @@ export interface Side {
   readonly name: string
   readonly kernel: Kernel
   readonly site: Site
-  /** `LAB_CORE=rust` gives both sides the core in Rust, each its own. */
+  /** Whether the built site serves its own module. */
   readonly isInRust: boolean
   /** Has its site, shared by the browsers of this run. */
   readonly folder: string
@@ -30,7 +31,7 @@ const WAFFLIFY = `${PACKAGE_IN}/interrupt/wafflify.wasm`
 
 function sideOf(name: string, folder: string): Side {
   const kernel = name === Kernel.Today ? Kernel.Today : Kernel.New
-  const isInRust = kernel === Kernel.New && coreNamed(process.env.LAB_CORE) === Core.RUST
+  const isInRust = existsSync(join(planned.site(folder, siteOf(kernel)), CORE_FILE))
   return { name, kernel, site: siteOf(kernel), isInRust, folder }
 }
 
@@ -43,30 +44,21 @@ export async function buildSide(name: string, at: string, signal: AbortSignal): 
 if (import.meta.main) await build(sideOf(process.argv[2]!, process.argv[3]!))
 
 async function build(side: Side): Promise<void> {
-  const { name, folder: at, isInRust } = side
+  const { name, folder: at } = side
   const out = planned.site(at, side.site)
   await mkdir(at, { recursive: true })
-  if (name === HERE || name === Kernel.Today) {
-    const modules = isInRust ? await buildCore(REPOSITORY, at) : undefined
-    return buildSite(side.site, out, { modules })
-  }
+  if (name === HERE || name === Kernel.Today) return buildSite(side.site, out)
   const theirs = join(at, "checkout")
   await checkOut(name, theirs)
   await install(theirs)
   const { buildSite: buildCheckout } = (await import(
     join(theirs, PACKAGE_IN, "tests/kernel/runner/sites.ts")
   )) as { buildSite: typeof buildSite }
-  if (!isInRust) return buildCheckout(side.site, out)
-  await buildCheckout(side.site, out, { modules: await buildCore(theirs, at) })
-  await mustAskForRust(out)
-}
-/** The core in Rust of a checkout. Answers the folder with it. */
-async function buildCore(checkout: string, at: string): Promise<string> {
-  const modules = join(at, "modules")
-  await ran([process.execPath, join(checkout, PACKAGE_IN, "scripts/build-kernel.ts"), modules], {
+  await ran([process.execPath, join(theirs, PACKAGE_IN, "scripts/build-kernel-files.ts")], {
+    WAFFLE_KERNEL_PREBUILT: "0",
     CARGO_TARGET_DIR: join(at, "crates"),
   })
-  return modules
+  await buildCheckout(side.site, out)
 }
 /** Kernels of one comparison are close, so what is installed here is right for them too. */
 async function install(to: string): Promise<void> {

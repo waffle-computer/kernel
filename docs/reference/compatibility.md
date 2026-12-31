@@ -35,14 +35,11 @@ family's required value must equal the runtime's value. The `"*"` peer
 dependency lets the installer share one runtime. It says nothing about
 guest imports.
 
-The published runtime and program release in the table pass this check.
-`@waffle-os/base@0.0.25` doesn't. The [quickstart](../getting-started.md)
-exercises one command from the release. It doesn't establish compatibility
-for the other commands. No release has programs for the interface 11 of the
-source yet: prepare them with its own Wafflify. For interface 10, choose a runtime
-and programs qualified together or rebuild from the matching sources. Rebuild C and [C++20](../cpp.md) guests with the
-corresponding sysroot. Check [Wafflify receipts](../contributor/wafflify.md)
-separately for prepared programs.
+The published pair in the table passed this check together. The
+[quickstart](../getting-started.md) uses a local WASI command without a
+receipt. For a prepared program, choose a runtime and program release
+qualified together or rebuild with the matching sysroot and
+[Wafflify revision](../contributor/wafflify.md).
 
 The program release pipeline in
 [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) distributes
@@ -54,37 +51,81 @@ See [program distribution](../adr/010-package-distribution.md) and
 
 ## Move an existing workspace
 
-1. Open the old workspace with the version that wrote it. Check which
-   backend it used if the app requested `auto`. Save pending edits.
-2. For an IndexedDB workspace, use the old app's export or read the files
-   through its filesystem API. Save the copy outside the workspace. The
-   OPFS catalog cannot discover or convert an IndexedDB database.
-3. For a compatible diskfs workspace, close its active session and export
-   a `WAFDA001` archive. The exporter takes an exclusive lease. Stream the
-   result into your backup destination.
-4. Import a compatible archive into a new workspace. For an ordinary file
-   backup, create a workspace and restore files through its filesystem
-   instead. Reopen the new workspace and compare paths and contents before
-   removing the old data.
+This version can't read a workspace that `@waffle-os/runtime` 0.0.169 to 0.0.212 saved with
+`storage: "opfs"`. A start under the same `filesystem.name` fails with code
+`UNSUPPORTED_FORMAT`, and so does `workspaces.eraseCorrupt(name)`. Both leave the old workspace as
+it is, so you can go back to the old version and copy the files out. Older workspaces, and those in
+IndexedDB, [are not found](#workspaces-that-are-not-found).
 
-For example, a catalog export can write to a `WritableStream<Uint8Array>`
-named `destination`. Run this on the version that can read the disk.
+A site has one origin, and only pages of that origin reach its workspaces. So the app with the old
+version has to run at the same address, for example as a second page that you keep for this.
 
-```ts
-import { workspaces } from "@waffle-os/runtime/workspaces"
+If 0.0.212 opens the workspace but shows none of its files, use 0.0.204. This happens on a site
+where 0.0.204 or an older version ran after a newer one, for example because the app went back to it.
+From 0.0.205 on, a new site has its workspaces in another folder, and 0.0.212 looks only there.
 
-await workspaces.export(id).pipeTo(destination)
-```
+1. In the app with the old version, back the folder up and let the person save the file. Stop the
+   programs that write into it first. [`move-workspace.ts`](../../packages/waffle/examples/move-workspace.ts)
+   has `backUp` and `restore`. Copy the file into both apps, and import the type `RootedFilesystem`
+   from `@waffle-os/runtime`.
 
-In the new app, import the saved archive from a browser `File`.
+   ```ts
+   const runtime = createRuntime({ filesystem: { storage: "opfs", name: "project" } })
+   await runtime.filesystem.ready()
+   const backup = await backUp(await runtime.filesystem.root("/work"))
+   const link = document.createElement("a")
+   link.href = URL.createObjectURL(backup)
+   link.download = "project.backup"
+   link.click()
+   ```
 
-```ts
-import { workspaces } from "@waffle-os/runtime/workspaces"
+2. In the app with the new version, choose another name and restore into the same folder, which has to be
+   empty. In another one, links with an absolute path would lead nowhere. `file` is the `File` from
+   an `<input type="file">`.
 
-const restored = await workspaces.import(file.stream(), { name: "Restored project" })
-console.log(restored.id)
-```
+   ```ts
+   const runtime = createRuntime({ filesystem: { storage: "opfs", name: "project-2" } })
+   await runtime.filesystem.ready()
+   await runtime.filesystem.mkdirp("/work")
+   await restore(await runtime.filesystem.root("/work"), file)
+   ```
 
-[Archive import](../storage.md#archives) checks the final digest and totals
-and syncs the new disk before publishing its catalog entry. Renaming a
-database dump cannot turn it into a `WAFDA001` archive.
+3. Load the page again and compare the files with the old ones before you delete anything. Keep the
+   backup until then.
+
+For a workspace that the old version made with `workspaces.create()`, open it there with
+`workspaces.open(id)` and pass `session.filesystem` to `backUp`.
+
+What comes along: names, contents, modes, access and modification times, empty folders, symbolic
+links, and several names of one file. What doesn't:
+
+- **Owners.** Everything belongs to root afterwards.
+- **The time of the last change of an entry** (`ctime`) is the time of the restore.
+- **Sockets, FIFOs and devices.** `backUp` rejects and names the first one. Remove it and try again.
+- **Names that aren't UTF-8.** `backUp` rejects.
+- **Files of more than 4,299,190,272 bytes,** a little over 4 GiB. This version can't store one, so
+  `backUp` rejects and names it.
+- **Metadata and ids** from `workspaces.create()`.
+- **Programs.** Install them again, with builds for the new version. Back up your own folders and
+  not `/`, which also has the runtime's files.
+
+The example copies files in parts, so they don't have to fit into memory. `restore` rejects a backup
+that is shorter or longer than its own list says, for example after an interrupted download, before
+it makes anything.
+
+The old workspace keeps using the site's storage. To delete it, use the old version, or clear the
+site's data once everything you need is in a place outside the site.
+
+No version imports the `WAFDA001` archives of `workspaces.export()` any more.
+
+### Workspaces that are not found
+
+This version doesn't look for two older kinds of workspace. A start under the name of one makes an
+empty workspace, and the old files stay where they are:
+
+- One in IndexedDB, from any version.
+- One that a version before 0.0.169 saved with `storage: "opfs"`, in a folder of the site's storage
+  whose name begins with `bun-wasm-`. From 0.0.169 to 0.0.212 the folder's name begins with
+  `waffle-disks`.
+
+Copy the files out with the version that wrote them.

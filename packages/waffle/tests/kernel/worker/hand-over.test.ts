@@ -1,16 +1,10 @@
 /** What goes with a process to another Worker. */
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { expect, test } from "bun:test"
-import { NO_LIMIT } from "../../../kernel/abi/calls.ts"
 import { packState, unpackState } from "../../../kernel/worker/hand-over.ts"
 
-const CORE = 4
-const STACK = 3
-
-test("a process has its limits in the next Worker as they were, with all of their bits", () => {
+test("a thread began in the next Worker as it did here, and what is sent behind that stays whole", () => {
   const here = makeTask(1, 2)
-  here.limits.set(CORE, [2n ** 53n + 1n, NO_LIMIT - 1n])
-  here.limits.set(STACK, [0n, NO_LIMIT])
   here.entry = { number: 7, argument: 1024 }
   const strings = new Uint8Array([1, 2, 3])
   const state = packState(here)
@@ -20,12 +14,10 @@ test("a process has its limits in the next Worker as they were, with all of thei
 
   const there = makeTask(1, 2)
   expect(unpackState(block, there)).toEqual(strings)
-  expect(there.limits).toEqual(here.limits)
   expect(there.entry).toEqual(here.entry)
 })
-test("a process without limits of its own has none in the next Worker either", () => {
+test("the first thread of a process has no such beginning in the next Worker either", () => {
   const there = makeTask(1, 2)
   expect(unpackState(packState(makeTask(1, 2)), there).length).toBe(0)
-  expect(there.limits.size).toBe(0)
   expect(there.entry).toBeUndefined()
 })

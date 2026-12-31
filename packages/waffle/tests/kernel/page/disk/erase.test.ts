@@ -1,11 +1,13 @@
 /** Erasing a volume: only one that no start can open, and never because of a device that fails. */
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { eraseVolume } from "../../../../kernel/page/disk-erase.ts"
-import { openThere } from "../../../../kernel/page/disk-open.ts"
+import { openOwn, openThere } from "../../../../kernel/page/disk-open.ts"
+import { Busy } from "../../../../kernel/page/disk-messages.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
 import { SiteSign } from "../../../../store/disk/site-sign.ts"
 import { Errno } from "../../../../vfs/errno.ts"
+import { FILE } from "../../../store/fake-storage.ts"
 import { PlayedDatabases } from "../../../store/disk/played-databases.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import {
@@ -29,6 +31,7 @@ await chooseForFile(afterAll)
 
 /** Only for a start that never ends. These tests start a volume a few hundred times, which takes seconds on a busy computer. */
 const HANG_MS = 120_000
+const OLDER = "UNSUPPORTED_FORMAT"
 setDefaultTimeout(HANG_MS)
 
 /** So many that their names and those of the files take several blocks. */
@@ -136,6 +139,23 @@ test("a volume that isn't there is not made", async () => {
   expect(site.calls).not.toContain("create")
 })
 
+test("a workspace of an older version is not erased, and a start and an erasure say the same of it", async () => {
+  const site = new Site()
+  site.folders = { "waffle-disks": { one: { meta: FILE, e0: FILE } } }
+  const lock = {
+    take: () => Promise.resolve(() => Promise.resolve()),
+    isTaken: () => Promise.resolve(false),
+    isLeft: () => Promise.resolve(false),
+    tellFile: () => Promise.resolve(),
+    answered: () => Bun.sleep(0),
+  }
+  const patience = { onBusy: Busy.Error, reloadGraceMs: 0, handoffTimeoutMs: HANDOFF_MS }
+  const starting = openOwn()("one", patience, () => {}, lock, site)
+  expect([await said(starting), await site.erase(IMAGE)]).toEqual([OLDER, OLDER])
+  expect(site.calls).not.toContain("remove")
+  expect(site.calls).not.toContain("create")
+})
+
 test("when the site is cleared before the volume is deleted, what the next tab has stays", async () => {
   const site = new Site(damagedAt(USED, VITAL[0]!))
   const handle = site.handle.bind(site)
@@ -179,6 +199,8 @@ test("a volume that somebody has is busy, and is not opened", async () => {
         signal.addEventListener("abort", () => reject(signal.reason)),
       ),
     isTaken: () => Promise.resolve(true),
+    isLeft: () => Promise.resolve(false),
+    tellFile: () => Promise.resolve(),
     answered: () => Bun.sleep(0),
   }
   const site = new Site(damagedAt(USED, VITAL[0]!))

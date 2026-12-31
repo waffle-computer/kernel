@@ -5,8 +5,6 @@ import type { Question } from "../worker/task/questions.ts"
 import type { PageCore } from "./page.ts"
 
 export class QuestionsInRust {
-  readonly wakesAsker = true
-
   constructor(private readonly core: Pick<PageCore, "ask" | "kernel">) {}
 
   /** The page can see that a question is still outstanding even when the instance cannot answer it yet. */

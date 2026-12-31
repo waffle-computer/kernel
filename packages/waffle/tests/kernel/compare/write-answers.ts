@@ -3,16 +3,16 @@
  *
  *   LAB_CORE_MODULES=/tmp/core bun tests/kernel/compare/write-answers.ts [--side-by-side N] [WORDS...]
  *
- * Only cases with one of the words in their name. An answer is not written when the two cores differ, or when this computer's Linux
- * does something else and the case doesn't say why. When the world with which all cases begin is another one, only a run without
- * words writes that.
+ * Only cases with one of the words in their name. An answer is not written when the core breaks a rule of the tables, or when this
+ * computer's Linux does something else and the case doesn't say why. When the world with which all cases begin is another one, only a
+ * run without words writes that.
  */
 // First, because it takes the place of the clock that the store keeps.
 import "../hosts/clocks.ts"
 import { coreFile } from "../core/files.ts"
-import { compareBoth } from "../hosts/compare.ts"
 import { tellInRust } from "../hosts/written.ts"
 import { makeRunFolder } from "../runner/folder.ts"
+import { buildPackage, PackageScript } from "../runner/package-files.ts"
 import { MANY_MEMORIES } from "../runner/suite.ts"
 import {
   answersFile,
@@ -45,8 +45,6 @@ async function tryCase(name: string, there: OnLinux): Promise<Tried> {
     linux: [],
     bad,
   })
-  const { bad: unequal } = await compareBoth(name, coreFile)
-  if (unequal.length > 0) return wrong(unequal)
   const { lines, ways, beginnings, bad: broken } = await tellInRust(name, coreFile)
   if (broken.length > 0) return wrong(broken)
   const { lines: linux, bad } = aboutLinux(CASES.get(name)!, lines, there)
@@ -56,7 +54,7 @@ async function tryCase(name: string, there: OnLinux): Promise<Tried> {
 async function runShare([which, of, folder, ...words]: readonly string[]): Promise<void> {
   const names = matching(words).filter((_, i) => i % Number(of) === Number(which))
   const onLinux = new Map<string, OnLinux>()
-  // Linux comes first, because the cores stop the clock of this process.
+  // Linux comes first, because the core stops the clock of this process.
   for (const name of names)
     onLinux.set(name, await runOnLinux(CASES.get(name)!, callerIn(folder!), folder!))
   for (const name of names) console.log(JSON.stringify(await tryCase(name, onLinux.get(name)!)))
@@ -104,6 +102,7 @@ function report(news: readonly News[]): void {
 async function writeAll(args: readonly string[]): Promise<void> {
   const isMany = args[0] === SIDE_BY_SIDE
   const [count, words] = isMany ? [Number(args[1]), args.slice(2)] : [1, args]
+  await buildPackage(PackageScript.KERNEL)
   const tried = inOneWorld(await inShares(count, words))
   const before = { answers: await readAnswers(), digests: await readDigests() }
   const { files, world, shown, silent, gone } = renew(before, tried, words.length === 0)

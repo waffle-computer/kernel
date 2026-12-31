@@ -1,5 +1,3 @@
-/** With the core in Rust, the page looks in one call and changes something in the next one. Here somebody comes between the two. */
-import type { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import type { PageFiles } from "../../../kernel/page/page-files.ts"
 
 /** `meanwhile` comes so many times, each right after the page has looked at this path and before it changes something. */
@@ -40,24 +38,24 @@ export function beforeUnlink(files: PageFiles, meanwhile: () => void): void {
 /** Comes in place of a step of the page or of one of its calls, and makes that itself. */
 export type Around = <T>(call: () => T) => T
 
-/** Around each step of the page. With the core in TypeScript nobody can come between two calls of one step. */
+/** Around each step of the page. */
 export function aroundSteps(files: PageFiles, around: (step: () => number) => number): void {
   const patient = files.patient.bind(files)
   files.patient = (step) => patient(() => around(step))
 }
 /** Around each time the page reads the names in a directory. */
 export function aroundListing(files: PageFiles, around: Around): void {
-  const reader: Pick<PageFilesInRust, "readdir"> = files.inRust ?? files
+  const reader = files.inRust!
   const readdir = reader.readdir.bind(reader)
   reader.readdir = (...given) => around(() => readdir(...given))
 }
-/** With the core in Rust, around each look. The changes come between two of them. */
+/** Around each look. The changes come between two of them. */
 export function aroundLooks(files: PageFiles, around: Around): void {
   const inRust = files.inRust!
   const look = inRust.look.bind(inRust)
   inRust.look = (...given) => around(() => look(...given))
 }
-/** With the core in Rust, around each call with which the page removes something. */
+/** Around each call with which the page removes something. */
 export function aroundRemoval(files: PageFiles, around: Around): void {
   const inRust = files.inRust!
   const open = inRust.open.bind(inRust)

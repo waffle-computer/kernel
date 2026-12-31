@@ -1,29 +1,25 @@
 /** A small kernel without programs, on which the five calls can be tried. */
+import { selectedCore } from "./host-reply.ts"
 import { expectProgramClosed, openedProgram } from "./program-files.ts"
 import { programsFor } from "../../kernel/worker/starting.ts"
+import { HostSignals } from "./host-signals.ts"
 import { ProgramStarts } from "./program-start.ts"
+import { Wakes } from "./wakes.ts"
 import { WorkerJobs } from "./worker-jobs.ts"
-import { endProcess, programTask, setProcessWord } from "./processes.ts"
+import { endProcess, ProcessCalls, programTask, setProcessWord } from "./processes.ts"
 import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
-import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
-import type { SharedDisk } from "../../store/disk/disk.ts"
-import { inTypeScript, type MakeHelpers } from "../../store/disk/helpers.ts"
+import type { Binding } from "../../kernel/worker/task/binding.ts"
+import type { RustCalls } from "../../kernel/core/host/rust-calls.ts"
+import type { WorkerFiles } from "../../kernel/core/host/worker-files.ts"
+import type { WorkerInRust } from "../../kernel/core/host/worker-in-rust.ts"
+import { type FiveCalls, fiveInRust, Stops } from "./selected-world.ts"
+import { answering, choiceFor, diskWorker, madeInRust, workerFor } from "./core/version.ts"
 import { check } from "./audit/store.ts"
 import { beganIn, type KernelLayout, type Sizes, kernelLayout } from "../../kernel/tables/memory.ts"
 import { bucketOf } from "../../kernel/tables/name-hash.ts"
-import {
-  freeSlot,
-  leftInMemory,
-  CombinedCalls,
-  Files,
-  Kernel,
-  Locks,
-  newMemory,
-  fiveCalls,
-  formatFiles,
-} from "./core.ts"
+import { formatFiles } from "./core.ts"
 import {
   DentryField as D,
   DentryFlag,
@@ -39,22 +35,28 @@ import {
   ON_DISK,
 } from "../../kernel/tables/store.ts"
 import { mountRow } from "../../kernel/tables/mounts.ts"
-import { ROOT_INO, SOURCE_WORDS, FileType, OpenFlag } from "../../kernel/tables/files.ts"
+import { SOURCE_WORDS, FileType } from "../../kernel/tables/files.ts"
 import type { BellOf } from "../../kernel/tables/process.ts"
 import type { Lifecycle } from "../../kernel/worker/task/spawn.ts"
-import { Device, FileSystem, type FiveCalls } from "../../kernel/abi/file-calls.ts"
+import { Device, FileSystem } from "../../kernel/abi/file-calls.ts"
 import { P } from "../../kernel/tables/layout.ts"
 import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
 import { NO_THREAD, Unfinished } from "../../kernel/worker/task/unfinished.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
 import { Callers, Root, type Seen } from "./callers.ts"
-import { makerInTypeScript, takeOverInTypeScript } from "./in-typescript.ts"
-import { Core, coreNamed } from "./core/builds.ts"
 import { WORKER } from "./workers.ts"
 import { auditKernel } from "./audit/kernel.ts"
 import { auditFiles } from "./audit/files.ts"
 
+export {
+  type Answering,
+  answering,
+  diskWorker,
+  type DiskSide,
+  cacheOf,
+  MOST_ROWS,
+} from "./core/version.ts"
 export { AT_CWD } from "./callers.ts"
 export { GONE, OTHER, WORKER } from "./workers.ts"
 export interface User {
@@ -62,7 +64,7 @@ export interface User {
   readonly gid: number
 }
 /** Root, the owner of `/home/u`, one of the same group, and a stranger. */
-export const USERS: readonly User[] = [
+export const USERS: readonly [User, User, User, User] = [
   { uid: 0, gid: 0 },
   { uid: 1000, gid: 100 },
   { uid: 1001, gid: 100 },
@@ -87,39 +89,53 @@ const FEW_PROCESSES = 64
 interface Parts {
   readonly seat: Seat<Task>
   readonly guest: Guest
-  readonly calls: CombinedCalls
-  readonly kernel: Kernel
-  readonly files: Files
+  readonly calls: RustCalls
+  readonly kernel: WorkerInRust
+  readonly files: WorkerFiles
   readonly tasks: Task[]
   readonly five: FiveCalls
   /** It makes one call and ends. */
   readonly isForOneCall: boolean
-  readonly stops: Stops
+  readonly stops: Pick<Stops, "meanwhile">
   /** Makes one thing of a list. Answers 0 or a negative errno. */
   readonly maker: Maker
 }
-/** What else happens while a call is on its way. */
-interface Stops {
-  meanwhile: (() => void) | undefined
+/** A host may take over this seat without relinking its core or opening a second disk queue. */
+interface BoundSeat {
+  readonly binding: Binding
+  readonly calls: RustCalls
+  readonly stops: Stops
 }
+const seats = new WeakMap<WorkerInRust, BoundSeat>()
+/** What a test adds to each Worker. */
+export const inWorkers: ((kernel: WorkerInRust) => void)[] = []
+function boundSeat(kernel: WorkerInRust): BoundSeat {
+  const found = seats.get(kernel)
+  if (!found) throw new Error("this Worker has no fixture seat")
+  return found
+}
+
 /** One Worker of a system, and a program in it that calls. */
 export class World implements Parts {
   readonly seat: Seat<Task>
   readonly guest: Guest
   /** Only for the host of a program. A test takes `by` or `root` to change something. */
-  readonly calls: CombinedCalls
-  readonly kernel: Kernel
-  readonly files: Files
+  readonly calls: RustCalls
+  readonly kernel: WorkerInRust
+  readonly files: WorkerFiles
   readonly tasks: Task[]
   readonly five: FiveCalls
   readonly isForOneCall: boolean
-  readonly stops: Stops
+  readonly stops: Pick<Stops, "meanwhile">
   readonly words: Int32Array
   readonly at: KernelLayout
   /** The words of the store, from its head on. */
   readonly store: Int32Array
   /** What any process does, by the name of the call. */
   readonly by = new Callers(this)
+  readonly processes: ProcessCalls
+  readonly signals: HostSignals
+  readonly wakes: Wakes
   readonly jobs: WorkerJobs
   readonly programs: ProgramStarts
   /** What root does, and what was there before a test begins. */
@@ -141,6 +157,9 @@ export class World implements Parts {
     this.guest = guest
     this.calls = calls
     this.kernel = kernel
+    this.processes = new ProcessCalls(kernel)
+    this.signals = new HostSignals(kernel)
+    this.wakes = new Wakes(kernel, () => diskWorker(kernel.memory, kernel.at).side.answered)
     this.jobs = new WorkerJobs(kernel)
     this.programs = new ProgramStarts(kernel)
     this.files = files
@@ -153,9 +172,24 @@ export class World implements Parts {
     this.store = this.words.subarray(this.at.base)
     this.maker = maker
   }
+  get binding(): Binding {
+    return boundSeat(this.kernel).binding
+  }
   /** The same Worker with something else in place of what it has. */
   with(more: Partial<Parts>): World {
-    return new World({ ...this, ...more })
+    const owner = more.kernel ?? more.calls?.kernel ?? this.kernel
+    const replacement = owner === this.kernel ? undefined : boundSeat(owner)
+    const parts = { ...this, ...replacement, ...more }
+    const { calls, guest } = parts
+    const { kernel, files } = calls
+    if ((more.kernel && more.kernel !== kernel) || (more.files && more.files !== files))
+      throw new Error("the replacement Worker needs its own calls")
+    if (calls === this.calls && parts.seat === this.seat && guest === this.guest)
+      return new World(parts)
+    // Guest imports register cleanup on their seat. Another binding must never run this one's notes.
+    const seat = more.seat ?? { ...newSeat(this.seat.proc), dispatch: this.seat.dispatch }
+    const five = more.five ?? fiveInRust(calls, seat, guest)
+    return new World({ ...parts, kernel, files, seat, five, maker: makerOf(calls) })
   }
   /** The row of the file at this path, or of one that `stat` has told about. Programs only see its number. */
   rowOf(file: string | Pick<Seen, "dev" | "ino">): number {
@@ -203,79 +237,28 @@ export function stopClock(): () => void {
   return () => void (Date.now = now)
 }
 
-/** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
-export function tablesFor(at: KernelLayout): SharedArrayBuffer {
-  // In a browser the suite says which core it is.
-  const named = globalThis.process?.env.LAB_CORE
-  if (coreNamed(named) !== Core.TYPESCRIPT && !answering.isChosen)
-    throw new Error(`This would try TypeScript and not ${named}: see \`chooseForFile\` in scene.ts`)
-  const memory = answering.tables(at)
+/**
+ * Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. The build of
+ * `like` answers there, or without it the one that is chosen now.
+ */
+export function tablesFor(at: KernelLayout, like?: SharedArrayBuffer): SharedArrayBuffer {
+  const choice = like ? choiceFor(like) : answering
+  const memory = choice.tables(at)
+  choiceFor(memory, choice)
   beganIn(memory)[0] = clock.now + clock.ahead
   return memory
 }
 
-/** Who answers the five calls, and which memory it needs for the tables. The core in Rust puts itself here, see `core/version.ts`. */
-export interface Answering {
-  tables: (at: KernelLayout) => SharedArrayBuffer
-  five: (calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
-  /** It can be stopped at every step, and `meanwhile` runs. Not so in a module as a page gets it. */
-  isStepped: boolean
-  /** It answers as Linux where the calls in TypeScript don't. */
-  isRepaired: boolean
-  /** Somebody has said which core this is. Otherwise it is the one in TypeScript, whatever was asked for. */
-  isChosen: boolean
-  /** Makes one thing of a list, see `kernel/core/making.ts`. Answers 0 or a negative errno. */
-  maker: (world: Pick<World, "kernel" | "files">) => Maker
-  /** Takes the lock from a lost Worker, when it had that, and takes its half change back. */
-  takeOver: (world: World, gone: number) => void
-  /** What a disk Worker with these tables does in them. */
-  disk: (kernel: Kernel) => DiskSide
-}
-interface Evicting {
-  evict(page: number): void
-}
-const NO_ROW = 0
-/** More than any table has. A module takes no larger number, and the disk Worker adds some to it. */
-export const MOST_ROWS = 2 ** 30
-interface MakesRoom {
-  makeRoom(rows: number, slots: number, keep: number): boolean
-}
-/** Nobody but a test names a single page. */
-export const cacheOf = <Cache>(disk: SharedDisk): Cache =>
-  (disk as unknown as { readonly cache: Cache }).cache
-export interface DiskSide {
-  readonly make: MakeHelpers
-  /** The disk has answered, and whoever waits for it looks again. */
-  readonly answered: () => void
-  /** This page leaves memory if it can. One that was used since the last time has another chance. */
-  readonly letGo: (disk: SharedDisk, page: number) => void
-  /** All names leave memory that can. */
-  readonly namesGo: (disk: SharedDisk) => void
-}
 type Maker = (order: Order) => number
-export const answering: Answering = {
-  tables: newMemory,
-  five: fiveCalls,
-  maker: makerInTypeScript,
-  takeOver: takeOverInTypeScript,
-  isStepped: true,
-  isRepaired: false,
-  isChosen: false,
-  disk: (kernel) => ({
-    make: inTypeScript,
-    answered: () => kernel.wakeDiskWaiters(),
-    letGo: (disk, page) => disk.locked(() => cacheOf<Evicting>(disk).evict(page)),
-    namesGo: (disk) =>
-      void (disk.names as unknown as MakesRoom).makeRoom(MOST_ROWS, MOST_ROWS, NO_ROW),
-  }),
-}
-
+const makerOf =
+  ({ core }: RustCalls): Maker =>
+  (order) =>
+    madeInRust(core, order)
 export const idle: Lifecycle = {
   exec: () => 0,
   spawn: () => 0,
   leaveSpawn: () => {},
   forkReserve: () => 0,
-  willFork: () => {},
   spawnThread: () => 0,
   cpuTime: () => 0,
   tick: () => 0,
@@ -289,42 +272,6 @@ function toolImage(): SystemImage {
 
 const image = toolImage()
 
-/** Its store runs `step` around every change of a word, and `meanwhile` once before it takes the lock. */
-export class SteppedFiles extends Files {
-  step: () => void = () => {}
-  readonly stops: Stops = { meanwhile: undefined }
-  beforeLock(): void {
-    const { meanwhile } = this.stops
-    this.stops.meanwhile = undefined
-    meanwhile?.()
-  }
-  override begin(): void {
-    this.beforeLock()
-    super.begin()
-  }
-  protected override set(address: number, value: number): void {
-    this.step()
-    super.set(address, value)
-    this.step()
-  }
-  protected override mark(count: number): void {
-    this.step()
-    super.mark(count)
-    this.step()
-  }
-  /** It moves the position in one go, without the list of what to undo. */
-  override readNext(handle: number, into: Uint8Array, shared: boolean): number {
-    this.step()
-    const count = super.readNext(handle, into, shared)
-    this.step()
-    return count
-  }
-  protected override letReadersInto(version: number): void {
-    this.step()
-    super.letReadersInto(version)
-    this.step()
-  }
-}
 /** Those that make one call share this. To make a memory takes longer than the call. */
 const forOneCall = newProgramMemory()
 /**
@@ -339,23 +286,19 @@ export function newWorker(
   step?: () => void,
   lifecycle: Lifecycle = idle,
   bell?: BellOf,
+  selected = choiceFor(memory),
 ): World {
   const own = step ? forOneCall : newProgramMemory()
-  return newWorkerWith(own, memory, at, worker, tasks, step, lifecycle, bell)
+  return newWorkerWith(own, memory, at, worker, tasks, step, lifecycle, bell, selected)
 }
 /** The Worker is about to start the program at `path`, so it has that file open itself. */
-export function opensProgram({ kernel, files, calls }: World, path: string, task?: Task): void {
+export function opensProgram({ kernel, calls }: World, path: string, task?: Task): void {
   if (task) {
     openedProgram(calls, programsFor(calls).open(task, path, new Unfinished(task.slot)))
     return
   }
-  if (kernel.core) {
-    openedProgram(calls, kernel.core.openProgram(NO_THREAD, path, new Unfinished(NO_THREAD)))
-    return
-  }
-  files.actFor(0, 0)
-  const handle = files.open(ROOT_INO, path, OpenFlag.PATH, 0)
-  if (!(handle > 0)) throw new Error(`no program: ${handle}`)
+  const core = selectedCore(kernel)
+  openedProgram(calls, core.openProgram(NO_THREAD, path, new Unfinished(NO_THREAD)))
 }
 /**
  * The Worker is in the middle of a long write, for which it has taken so many pages. Those come first that the disk still waits for,
@@ -394,16 +337,15 @@ export function newWorkerWith(
   step?: () => void,
   lifecycle: Lifecycle = idle,
   bell?: BellOf,
+  selected = choiceFor(memory),
 ): World {
-  const kernel = new Kernel(memory, at, worker, bell)
-  // Who closes a file asks it while anybody has a lock.
-  kernel.locks = new Locks(kernel)
-  const files = new SteppedFiles(memory, at, worker + 1)
-  if (step) {
-    files.step = step
-    kernel.chaos = step
-  }
-  const calls = new CombinedCalls(kernel, files, image, lifecycle, step)
+  const stops = new Stops()
+  const binding = workerFor({ memory, at, worker, bell, step, stops }, selected)
+  const calls = binding.calls(image, lifecycle)
+  binding.core.readFrom(image)
+  const { kernel, files } = calls
+  seats.set(kernel, { binding, calls, stops })
+  for (const add of inWorkers) add(kernel)
   const guest = new Guest()
   guest.bind(own)
   const seat = newSeat(tasks[0]!)
@@ -414,10 +356,10 @@ export function newWorkerWith(
     kernel,
     files,
     tasks,
-    five: answering.five(calls, seat, guest, step),
+    five: fiveInRust(calls, seat, guest),
     isForOneCall: step !== undefined,
-    stops: files.stops,
-    maker: answering.maker({ kernel, files }),
+    stops,
+    maker: makerOf(calls),
   })
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
@@ -451,8 +393,8 @@ export function worldOn(
 
 const NS_PER_MS = 1_000_000n
 /**
- * Everything that was made since the clock stands has one time from now on. Each change is a little later than the one before, and how
- * many changes a list takes is up to the core that makes it. So this comes before the tables of two cores are compared.
+ * Everything that was made since the clock stands has one time from now on. Each change is a little later than the one before. So this
+ * comes before the tables of two worlds are compared.
  */
 export function inOneMoment({ store, at }: World): void {
   const times = new BigInt64Array(store.buffer, store.byteOffset, store.length >> 1)
@@ -508,26 +450,19 @@ export function runsFile(world: World, slot: number): void {
   setProcessWord(kernel, slot, P.Program, kernel.proc(slot, P.Uses))
   setProcessWord(kernel, slot, P.Uses, 0)
 }
-/**
- * The mask as a program gets it: the quick way first. In TypeScript that one answers only when nothing is left to do. Rust makes the
- * whole change, and leaves what its host does at the end of every call.
- */
+/** The mask as a program gets it, with what the host does at the end of every call. */
 export function maskIn(
-  { five, calls, seat, kernel }: World,
+  { five, calls, seat }: World,
   how: number,
   set: number,
   old: number,
 ): number {
-  const first = five.quickMask(how, set, old)
-  if (first === SLOW) return five.mask(how, set, old)
+  const answer = five.mask(how, set, old)
   const isGone = calls.gone(seat.proc)
-  if (kernel.core) return isGone && first === 0 && set !== 0 ? HAS_LEFT : first
-  if (first === 0 && (isGone || kernel.deliverable(seat.proc.slot)))
-    throw new Error("the quick answer was not all there was to do")
-  return first
+  return isGone && answer === 0 && set !== 0 ? HAS_LEFT : answer
 }
 
-const [SYSTEM, U, V] = USERS as readonly [User, User, User]
+const [SYSTEM, U, V] = USERS
 const folder = (path: string, mode?: number, owner?: User): Order => ({
   kind: Making.DIRECTORY,
   path,
@@ -607,11 +542,11 @@ export const FURNITURE: readonly Order[] = [
 
 /** What there is to look at in a world or in the host of a Worker. */
 interface Audited {
-  readonly kernel: Kernel
-  readonly files: Files
+  readonly kernel: WorkerInRust
+  readonly files: WorkerFiles
 }
 /** After recovering the lock, the host ends the program that was interrupted between steps of a truncate. */
-export function endInterruptedCut(kernel: Kernel, slot: number): void {
+export function endInterruptedCut(kernel: WorkerInRust, slot: number): void {
   if (kernel.proc(slot, P.Cuts) !== 0) endProcess(kernel, slot, 0)
 }
 
@@ -633,7 +568,17 @@ export function keepInMemory({ files }: World, pages: number): void {
   if (w[Head.DURABLE] === Durable.NO) return
   w[Head.DURABLE] = Durable.WORKER
   w[Head.DISK_BLOCKS] = w[Head.DISK_FREE]! + KEPT
-  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += pages - leftInMemory(w)
+  const mount = mountRow(FIRST_VOLUME)
+  w[mount + MountField.LIMIT] =
+    pages + KEPT + w[Head.DIRTY_PAGE_COUNT]! + w[mount + MountField.PAGES]!
+}
+
+/** Stage a saved, detached directory entry on the free list while all Workers are idle. */
+function releaseName(w: Int32Array, at: KernelLayout, name: number): void {
+  const row = at.dentry + name * D.WORDS
+  w[row + D.PARENT] = 0
+  w[row + D.NEXT] = w[Head.DENTRY_FREE]!
+  w[Head.DENTRY_FREE] = name
 }
 /**
  * As right after a commit: nothing is on the lists of what the disk lacks, and the slot of a name that was removed is free. Only
@@ -660,7 +605,7 @@ export function allWritten({ words, at }: World): void {
   empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
   empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY, (name) => {
     const isGone = (w[at.dentry + name * D.WORDS + D.LENGTH]! & DentryFlag.GONE) !== 0
-    if (isGone) freeSlot(w, at, name)
+    if (isGone) releaseName(w, at, name)
   })
 }
 /** The only name in `directory` leaves memory, as when the disk Worker needs its place. */
@@ -676,5 +621,5 @@ export function forgetName(world: World, directory: string): void {
   w[at.inode + w[entry + D.CHILD]! * I.WORDS + I.NAMED]!--
   w[row + I.FIRST] = w[row + I.LAST] = 0
   w[row + I.ABSENT] = 1
-  freeSlot(w, at, name)
+  releaseName(w, at, name)
 }

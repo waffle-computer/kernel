@@ -14,7 +14,7 @@ const Told = { EVENTS: 0, NUMBER: 8 } as const
 const ENDLESS_NS = -1n
 
 /**
- * Each call answers `undefined` when TypeScript has to make it, with nothing changed. One that would have to wait answers `BLOCK`,
+ * Each call answers `undefined` while the page has no core, with nothing changed. One that would have to wait answers `BLOCK`,
  * and the process is woken when it can go on.
  */
 export class EventsInRust {

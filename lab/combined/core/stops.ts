@@ -5,17 +5,16 @@
  * call finds nothing that the one before has noted in it.
  */
 import { orphansOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
-import { Open, Signal } from "../../../packages/waffle/kernel/abi/wire.ts"
+import { NOBODY_GOES_ON } from "../../../packages/waffle/tests/kernel/audit/processes.ts"
+import { Open, Signal, SignalMode } from "../../../packages/waffle/kernel/abi/wire.ts"
 import { DiskState, Head } from "../../../packages/waffle/kernel/tables/store.ts"
-import { Disposition } from "../../../packages/waffle/kernel/tables/process.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/abi/file-calls.ts"
 import { DISK_OWNER, P, W } from "../../../packages/waffle/kernel/tables/layout.ts"
-import { loseDisk } from "../../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
+import { loseDisk } from "../../../packages/waffle/store/disk/answers.ts"
 import { Network } from "../../../packages/waffle/kernel/tables/rows.ts"
-import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
+import { completed, selectedCore } from "../../../packages/waffle/tests/kernel/host-reply.ts"
 import { copyInto, copyOf, differences, restore, type Tables, tablesOf } from "../../../packages/waffle/tests/kernel/compared-tables.ts"
-import { closeAlone, closeOrphans, openAlone, putDown } from "../../../packages/waffle/tests/kernel/in-typescript.ts"
 import { allWritten, answering, AT_CWD, broken, clock, LONG, newWorker, OTHER, WORKER, type World } from "./world.ts"
 
 class Stopped extends Error {}
@@ -36,8 +35,8 @@ export interface Stop {
   afterStop?(judge: World, before: Tables): readonly string[]
   /** It is several changes, each whole in itself. Then the tables only have to be right. */
   readonly several?: boolean
-  /** It changes nothing in the tables. */
-  readonly quiet?: boolean
+  /** Why there is nothing to stop at. Without it a call that is never stopped is wrong. */
+  readonly neverStops?: string
   /** Within one page a write changes the bytes in place, so of a write that was cut short some bytes may be there. */
   readonly inPlace?: boolean
   /** It wakes somebody when the change is done. Of a Worker that is lost before that, whoever buries it wakes everybody, and nobody buries it here. */
@@ -197,8 +196,8 @@ const stops: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.five.close(1),
     several: true,
   },
-  stat: { call: (h) => h.as(GROUP).stat("/homel/file"), quiet: true },
-  "stat in vain": { call: (h) => h.as(STRANGER).stat("/homel/file"), quiet: true },
+  stat: { call: (h) => h.as(GROUP).stat("/homel/file") },
+  "stat in vain": { call: (h) => h.as(STRANGER).stat("/homel/file") },
   "block a signal": { call: (h) => h.mask(0, 2n) },
   "let one signal in and block another": {
     prepare: (h) => void h.mask(0, 2n),
@@ -207,23 +206,23 @@ const stops: Readonly<Record<string, Stop>> = {
   "uncover one that is handled": {
     prepare: (h) => {
       h.mask(0, 2n)
-      h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
-      h.world.kernel.kill(h.task.pid, Signal.INT)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+      h.world.signals.kill(h.task.pid, Signal.INT)
     },
     call: (h) => h.mask(1, 2n),
   },
   "uncover one that is ignored": {
     prepare: (h) => {
       h.mask(0, 2n)
-      h.world.kernel.kill(h.task.pid, Signal.INT)
-      h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Ignore, false)
+      h.world.signals.kill(h.task.pid, Signal.INT)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.IGNORE)
     },
     call: (h) => h.mask(1, 2n),
   },
   "uncover one that is deadly": {
     prepare: (h) => {
       h.mask(0, 2n)
-      h.world.kernel.kill(h.task.pid, Signal.INT)
+      h.world.signals.kill(h.task.pid, Signal.INT)
     },
     call: (h) => h.mask(1, 2n),
     several: true,
@@ -274,11 +273,10 @@ export const repair = {
   with: (judge: World, gone: number): void => answering.takeOver(judge, gone),
 }
 /** As the page does when the disk Worker is gone. */
-export function endDisk({ files, kernel }: World): void {
+export function endDisk(world: World): void {
+  const { files } = world
   loseDisk(files.w, files.at, DISK_OWNER + 1)
-  const core = kernel.core as RustCore | undefined
-  if (core) return void core.loseDisk()
-  while (files.freeHeld(DISK_OWNER));
+  completed(selectedCore(world.kernel).loseDisk(), "free what the disk Worker had")
 }
 /** What the disk Worker has to save. */
 const isListed = (now: Tables, before: Tables): boolean =>
@@ -287,8 +285,7 @@ const isListed = (now: Tables, before: Tables): boolean =>
   )
 /** As the host of a Worker does when a program comes back with an error. */
 export function abandonCall(world: World): void {
-  ;(world.kernel.core as RustCore | undefined)?.abandon()
-  putDown(world)
+  selectedCore(world.kernel).abandon()
 }
 /** `look` answers what else is wrong with the tables. */
 export function tryAll(
@@ -299,7 +296,7 @@ export function tryAll(
     afterStop,
     several = false,
     halfway = false,
-    quiet = false,
+    neverStops,
     inPlace = false,
     wakes = false,
     worker = WORKER,
@@ -321,8 +318,6 @@ export function tryAll(
   // comes before `prepare`, which may leave a free row for the call.
   const next = goesOn ? hand.as(GROUP).open("/etc/passwd") : 0
   if (next < 0) throw new Error(`the file for the next call: ${next}`)
-  // And a handle that TypeScript lets go of. It is another Worker's, so nobody misses a row for it.
-  const handle = goesOn ? openAlone(newWorker(memory, at, OTHER, tasks), "/etc/passwd") : 0
   hand.as(ROOT)
   prepare?.(hand)
   hand.as(ROOT)
@@ -366,9 +361,7 @@ export function tryAll(
   /** What is wrong once the Worker that goes on has made one more call. */
   const nextCall = (): readonly string[] => {
     left = Infinity
-    doomed.kernel.close(tasks[GROUP]!.slot, next)
-    // The core in Rust makes that change by itself. What TypeScript has noted shows only when it closes something too.
-    closeAlone(doomed, handle)
+    doomed.processes.close(tasks[GROUP]!.slot, next)
     const wrong = broken(judge, orphansOf(judge.files, OTHER))
     // It follows no paths. What its calls are given is where others remember where one led.
     if (worker === DISK_OWNER) return wrong
@@ -387,10 +380,11 @@ export function tryAll(
     if (goesOn && judge.lockHolder !== 0) say("nobody else gets the lock")
     if (judge.lockHolder === worker + 1) repair.with(judge, worker)
     else finish?.(judge)
-    closeOrphans(judge, worker)
+    if (judge.lockHolder !== 0) throw new Error(`${name}, stopped at step ${steps}: ${judge.lockHolder} keeps the lock`)
     for (const text of afterStop?.(judge, before) ?? []) say(text)
     const theirs = orphansOf(judge.files, OTHER)
-    if (!halfway) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
+    const wrong = halfway ? [] : broken(judge, theirs).concat(look(judge))
+    for (const text of wrong) if (goesOn || !text.endsWith(NOBODY_GOES_ON)) say(text)
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
     const wakesInVain = goesOn && wakes
     const notOld = differences(live, before, true).filter(
@@ -428,7 +422,8 @@ export function tryAll(
     isListed(after, before)
   )
     bad.push(`${name}: the disk does not hear of it`)
-  if (steps === 0 && !quiet && bad.length === 0) bad.push(`${name}: changed nothing`)
+  if (steps === 0 && neverStops === undefined && bad.length === 0) bad.push(`${name}: there was nothing to stop at`)
+  if (steps > 0 && neverStops) bad.push(`${name}: there are steps now, although "${neverStops}"`)
   return { steps, ...count, bad }
 }
 

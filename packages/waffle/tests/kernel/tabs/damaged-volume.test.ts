@@ -1,5 +1,5 @@
 /** A tab's own disk Worker opens a volume in which something is damaged, and the tab's system starts on it. */
-import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { afterAll, afterEach, expect, setDefaultTimeout } from "bun:test"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { DiskNews, type FromDisk, type ToDisk } from "../../../kernel/tabs/news.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
@@ -18,7 +18,7 @@ import {
   programsWith,
   said,
 } from "../page/disk/used-volume.ts"
-import { chooseForFile } from "../scene.ts"
+import { chooseForFile, testShipped } from "../scene.ts"
 import { LINE, PAGE_LOCK, type PlayedVolume } from "./played-disk-worker.ts"
 
 await chooseForFile(afterAll)
@@ -66,6 +66,7 @@ async function start(volume: PlayedVolume) {
     pageLock: PAGE_LOCK,
     memoryPages: AT.pages,
     programs: programsOf(IMAGE),
+    core: tables.core,
   }
   const mounted = await answer(disk, { mount }, isNews(DiskNews.MOUNTED, DiskNews.FAILED))
   const started = mounted.news === DiskNews.MOUNTED ? await said(install(tables, IMAGE)) : undefined
@@ -73,7 +74,7 @@ async function start(volume: PlayedVolume) {
 }
 const STARTED = { mounted: DiskNews.MOUNTED, started: DONE }
 
-test.each(TREES_APART)(
+testShipped.each(TREES_APART)(
   "a tab goes by the tree that has the folders of its start: %s",
   async (_, make) => {
     const apart = make()
@@ -83,7 +84,7 @@ test.each(TREES_APART)(
     expect({ mounted, started }).toEqual(STARTED)
   },
 )
-test.each(TREES_APART)(
+testShipped.each(TREES_APART)(
   "a tab looks again when the device doesn't give what its start needs: %s",
   async (_, make) => {
     const apart = make()

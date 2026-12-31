@@ -14,7 +14,6 @@ import { USER } from "../tables/layout.ts"
 import { OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
 import type { DiskSetup, FoundVolume } from "./disk-messages.ts"
 import type { ToldFile } from "./disk-progress.ts"
-import { STORE_OWNER } from "./disk-sleep.ts"
 
 /** What a start gives away of a saved volume. */
 export const EMPTIED = { name: TEMPORARY.path.slice(1), mode: TEMPORARY.mode, owner: USER }
@@ -42,7 +41,7 @@ interface Ways {
   /** The folder that it gives away. */
   readonly emptied?: Emptied
   /** Who works on the tables. */
-  readonly make?: MakeHelpers | undefined
+  readonly make: MakeHelpers
 }
 /**
  * Rejects with a `VolumeError` when the volume is damaged where a start needs it. Damage elsewhere comes up only when somebody looks
@@ -51,11 +50,11 @@ interface Ways {
 export async function openForStart(
   { memory, at, programs, memoryPages }: Start,
   file: OpenFile,
-  { emptied, make }: Ways = {},
+  { emptied, make }: Ways,
 ): Promise<SharedDisk> {
   const disk = await readWithRetries(
     file,
-    (volume) => showVolume(memory, at, STORE_OWNER, volume, memoryPages, make),
+    (volume) => showVolume(memory, at, volume, memoryPages, make),
     emptied,
     needsOf(programs),
   )
@@ -69,8 +68,8 @@ export function mountVolume(
   at: KernelLayout,
   file: ToldFile,
   programs: readonly string[],
-  memoryPages?: number,
-  make?: MakeHelpers,
+  memoryPages: number | undefined,
+  make: MakeHelpers,
 ): Promise<SharedDisk> {
   const start = { memory, at, programs, memoryPages }
   return withOwnError(file, openForStart(start, file, { emptied: EMPTIED, make }))

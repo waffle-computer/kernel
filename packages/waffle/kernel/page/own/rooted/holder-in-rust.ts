@@ -1,5 +1,5 @@
 /**
- * With the core in Rust, the process itself opens every file that somebody opens below a folder, so each has a descriptor for its
+ * The process itself opens every file that somebody opens below a folder, so each has a descriptor for its
  * locks. What the page only reads for a moment is open in its other process. A process loses its locks on ranges of a file with
  * any descriptor of it that it closes, and those are not the ones that its caller means.
  */

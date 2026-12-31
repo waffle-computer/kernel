@@ -123,10 +123,11 @@ export class Module {
   }
 }
 function skipImport(cursor: Cursor, kind: Kind): void {
-  if (kind === Kind.TAG || kind === Kind.TABLE) cursor.byte()
-  if (kind === Kind.GLOBAL) cursor.pass(2)
-  else if (kind === Kind.MEMORY || kind === Kind.TABLE) limits(cursor)
-  else cursor.skip()
+  if (kind === Kind.TABLE || kind === Kind.GLOBAL) skipType(cursor)
+  if (kind === Kind.MEMORY || kind === Kind.TABLE) return void limits(cursor)
+  // Whether a program can change the global, or what kind of tag it is.
+  if (kind === Kind.GLOBAL || kind === Kind.TAG) cursor.byte()
+  if (kind !== Kind.GLOBAL) cursor.skip()
 }
 /** The memory that a program imports. `at` and `end` are where its limits are. */
 export interface Imported {

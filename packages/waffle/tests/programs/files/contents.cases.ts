@@ -281,7 +281,6 @@ print(os.write(fd, block), os.pread(fd, len(block) + 1, 0) == block)'`,
       'blocks_of("/dev/null"): 0',
       'blocks_of("/proc/self/stat"): 0',
     ),
-    fails: { typescript: "only the core in Rust knows that a hole takes no room" },
   },
   {
     name: "a byte after five gigabytes takes no room",

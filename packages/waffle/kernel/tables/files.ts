@@ -22,6 +22,7 @@ export const Errno = {
   NOTDIR: 54,
   NOTEMPTY: 55,
   NOTSUP: 58,
+  NXIO: 60,
   PERM: 63,
   XDEV: 75,
 } as const
@@ -103,7 +104,7 @@ export const newStat = (): Stat => ({
 
 export const ROOT_INO = 1
 
-/** The path has led to a directory that is no part of the tables, and goes on as `Lookup.outside` says. Never an errno. */
+/** The path has led to a directory that is no part of the tables, and goes on there. Never an errno. */
 export const OUTSIDE = -100_006
 
 /** Permission bits of one of owner, group and others. */

@@ -158,12 +158,6 @@ test("strings are added with their NUL, as long as they may be", () => {
   expect(guest.addString(into, 0, SIZE)).toBe(0)
   expect(textOf(into)).toBe(`one\0two\0${"a".repeat(10_000)}\0`)
 })
-test("a word that changes can be compared, and nothing else", () => {
-  const { guest, own } = memory()
-  new Int32Array(own.buffer)[2] = -5
-  expect([guest.isStill32(8, -5), guest.isStill32(8, 5)]).toEqual([true, false])
-  expect([guest.isStill64(8, 0xfffffffbn), guest.isStill64(8, -5n)]).toEqual([true, false])
-})
 /** Another thread makes the memory one page larger right before the look at its end that `left` counts down to. */
 class GrowingGuest extends Guest {
   private left: number

@@ -7,23 +7,11 @@ import {
   Lflag,
   TermiosWord,
 } from "../../../../kernel/tables/termios.ts"
-import { KernelRows, Terminals } from "../../../kernel/core.ts"
-import type { Context } from "../../threads.ts"
-import {
-  type HasWords,
-  type Tables as OfPart,
-  tablesFor,
-  tablesForPage,
-  type WithFiles,
-} from "../tables.ts"
+import { KernelRows } from "../../../kernel/core.ts"
+import type { HasWords } from "../tables.ts"
 import { Mode, SHELLS_GROUP, type TerminalPlan } from "./plan.ts"
 
 const { T, TERMINAL_BASE } = KernelRows
-/** With terminals in TypeScript, but only when the core is the one in that. */
-interface WithTerminals {
-  readonly terminals?: Terminals | undefined
-}
-export interface Tables extends OfPart, WithTerminals {}
 /** The only one. */
 export const TERMINAL = 0
 export const ROW = TERMINAL_BASE + TERMINAL * T.WORDS
@@ -35,15 +23,8 @@ export const [PAGES_OWN, LEADER] = [0, 1] as const
 export const slotOf = (program: number): number => LEADER + 1 + program
 export const programIn = (slot: number): number => slot - slotOf(0)
 
-const withTerminals = <T extends OfPart>(
-  tables: T,
-  { wasm }: Context<TerminalPlan>,
-): T & WithTerminals => (wasm ? tables : { ...tables, terminals: new Terminals(tables.kernel) })
-export const tablesOf = (context: Context<TerminalPlan>, number: number): Tables =>
-  withTerminals(tablesFor(context, number), context)
-export const tablesOfPage = (context: Context<TerminalPlan>): WithFiles & WithTerminals =>
-  withTerminals(tablesForPage(context), context)
-
+/** Whoever looks at typed keys lets others have the lock after so many, see `WORK` in `line.rs`. */
+export const KEYS_AT_ONCE = 512
 /** With `TIMED`: so many keys, or those of a tenth of a second. */
 export const [LEAST_KEYS, TENTHS] = [5, 1] as const
 export function settingsOf(mode: Mode, holdsBack: boolean): Int32Array {

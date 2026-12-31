@@ -17,6 +17,7 @@ import {
   type TabsCase,
   unlike,
 } from "./page-tabs-bench.ts"
+import { KEPT_CASES } from "./page-tabs-kept.ts"
 import { NOTE_CASES } from "./page-tabs-notes.ts"
 import { STOPPED_CASES } from "./page-tabs-stopped.ts"
 import { TERMINAL_CASES } from "./page-tabs-terminals.ts"
@@ -349,7 +350,7 @@ function canRun({ run }: { readonly run: TestRun }, { name, clearsShared }: Tabs
 }
 async function pageTabs(run: TestRun): Promise<void> {
   const { engine } = run.plan
-  const all = CASES.concat(TERMINAL_CASES, STOPPED_CASES, NOTE_CASES)
+  const all = CASES.concat(TERMINAL_CASES, STOPPED_CASES, KEPT_CASES, NOTE_CASES)
     .map((one, at) => ({ ...one, volume: `t${at}` }))
     .filter(({ only = engine }) => only === engine)
     .filter(({ needsThreads }) => !needsThreads || engine !== Engine.Firefox)

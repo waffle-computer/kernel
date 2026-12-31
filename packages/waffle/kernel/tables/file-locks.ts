@@ -20,11 +20,3 @@ export enum LockErrno {
 
 /** The last byte of a range without an end. */
 export const NO_END = Number.MAX_SAFE_INTEGER
-
-export interface LockRequest {
-  readonly kind: LockKind
-  readonly inode: number
-  readonly mode: LockMode
-  readonly start: number
-  readonly end: number
-}

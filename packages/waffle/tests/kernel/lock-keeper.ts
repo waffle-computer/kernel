@@ -78,6 +78,10 @@ export class LockKeeper {
   async isAskedFor(): Promise<boolean> {
     Atomics.and(this.words, Head.LOCK, ~LOCK_WAITERS)
     await Bun.sleep(LOOK_MS)
+    return this.isMarked
+  }
+  /** Somebody has asked for the lock since it was taken. */
+  get isMarked(): boolean {
     return (Atomics.load(this.words, Head.LOCK) & LOCK_WAITERS) !== 0
   }
 }

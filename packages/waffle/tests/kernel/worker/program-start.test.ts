@@ -1,8 +1,7 @@
-import { afterAll, expect, spyOn, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { INIT_PID } from "../../../kernel/tables/apps.ts"
 import { NEXT, START } from "../core/relatives.ts"
 import { Errno, Job, P } from "../../../kernel/tables/layout.ts"
-import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { keepProgram, makeWorld, OTHER, runsFile } from "../world.ts"
 
@@ -76,18 +75,6 @@ test("a new thread receives the program and argument in its own row", () => {
   expect(kernel.takeJob(thread)).toMatchObject({ kind: Job.Thread, module, value: argument })
 })
 
-function expectUnfinished(action: () => void, message: string): void {
-  try {
-    action()
-  } catch (error) {
-    if (!(error instanceof Error)) throw error
-    expect(error.constructor).toBe(Error)
-    expect(error.message).toBe(message)
-    return
-  }
-  throw new Error("the unfinished operation succeeded")
-}
-
 test("releasing a kept program frees the calling thread’s file", () => {
   const world = makeWorld()
   const { kernel, programs, tasks } = world
@@ -103,31 +90,4 @@ test("releasing a kept program frees the calling thread’s file", () => {
   expect(kernel.proc(other, P.Uses)).toBe(held)
   programs.releaseFiles(other)
   expect(kernel.proc(other, P.Uses)).toBe(0)
-})
-
-const inRust = test.skipIf(!isInRust())
-inRust("an unanswered exec cannot change the process on another host", () => {
-  const { programs, kernel, seat } = makeWorld()
-  const { slot } = seat.proc
-  const before = kernel.proc(slot, P.Executed)
-  const refused = spyOn(kernel.core!, "prepareExec").mockReturnValueOnce(undefined)
-  try {
-    expectUnfinished(() => programs.prepareExec(slot), "the host left exec unfinished")
-    expect(kernel.proc(slot, P.Executed)).toBe(before)
-  } finally {
-    refused.mockRestore()
-  }
-})
-
-inRust("a missing answer while closing the program fails the fixture", () => {
-  const { programs, kernel, seat } = makeWorld()
-  const refused = spyOn(kernel.core!, "closeProgram").mockReturnValueOnce(undefined)
-  try {
-    expectUnfinished(
-      () => programs.closeProgram(seat.proc.slot),
-      "the host did not close the program",
-    )
-  } finally {
-    refused.mockRestore()
-  }
 })

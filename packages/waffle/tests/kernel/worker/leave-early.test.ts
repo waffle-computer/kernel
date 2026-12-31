@@ -3,6 +3,7 @@ import { WorkerJobs } from "../worker-jobs.ts"
 import { expect } from "bun:test"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "./driver.ts"
+import { limitMemories } from "./fork-scene.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -63,7 +64,7 @@ async function run(script: string, { prepare, instead, hasRoomThen, isFull }: Gi
         ? instead(signal)
         : compile(id, source, admission, checked, signal),
   })
-  if (isFull) host.kernel.limitMemories(0)
+  if (isFull) limitMemories(host.kernel, 0)
   prepare?.(host)
   const { out, status } = await sh(host, script)
   expect(auditKernel(host.kernel)).toEqual([])

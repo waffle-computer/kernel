@@ -3,8 +3,6 @@
 //! A kind of file has two answers, each in a `match` here that names every kind: [`readiness`] says what it is ready for now, and
 //! [`lists_of`] which lists somebody has to be on to hear when that may have changed. Whoever changes such a file calls
 //! [`wake_waiters`](crate::waits::wake_waiters) for these lists. What the answers rest on is in the file of the feature.
-//!
-//! Rust knows every kind there is. For a file that is closed, [`Behind::Elsewhere`], TypeScript makes the whole call.
 use crate::calls::{Behind, Caller};
 use crate::pipes::{self, End};
 use crate::waits::look_again_at;
@@ -40,8 +38,6 @@ impl Now {
 /// Why a file has no answer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Unsaid {
-    /// It is of no kind that Rust knows, so TypeScript makes the call.
-    Elsewhere,
     /// It has to know what time it is.
     NeedsClock,
 }
@@ -55,7 +51,6 @@ impl From<Unsaid> for Halt {
     #[inline(always)]
     fn from(unsaid: Unsaid) -> Halt {
         match unsaid {
-            Unsaid::Elsewhere => Refusal::NotHere.into(),
             Unsaid::NeedsClock => Halt::NeedsClock,
         }
     }
@@ -168,10 +163,6 @@ fn readiness_of(
             writes.only_if(has_room).and(is_broken)
         }
         Behind::Fifo => fifos::readiness(locked, row, want),
-        Behind::Terminal => {
-            let input = row.terminal().get().row().input_pipe().get();
-            reads.only_if(pipes::has_bytes(input)).and(writes)
-        }
         Behind::Tty => {
             let terminal = row.terminal().get().row();
             if terminals::is_hung_up(terminal) {
@@ -205,7 +196,7 @@ fn readiness_of(
         Behind::Socket => sockets::readiness(locked, row.socket().get(), want),
         Behind::Watching => reads.only_if(notices::can_read(row.inotify().get())),
         Behind::Process => process_files::readiness(row.process().get(), reads),
-        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Elsewhere => row.broken(ground::Place::InvalidOpenFileKind),
     })
 }
 
@@ -214,18 +205,14 @@ pub type Lists = [Option<&'static WaitList>; 2];
 /// Which lists are woken when what `readiness` says about these wants may have changed. A pipe is told that somebody waits for
 /// room in it, which is a change of its own. What the caller knows is `known`: only something else is news.
 #[inline(always)]
-pub fn lists_of(locked: Locked, file: FileId, want: Want, known: Ready) -> Result<Lists, Unsaid> {
+pub fn lists_of(locked: Locked, file: FileId, want: Want, known: Ready) -> Lists {
     let row = file.row();
     let only = |list: &'static WaitList| [Some(list), None];
-    Ok(match Behind::of(row.kind().get()) {
+    match Behind::of(row.kind().get()) {
         Behind::Store | Behind::Folder => [None, None],
         Behind::Pipe(End::Read) => only(row.pipe().get().row().read_wait()),
         Behind::Pipe(End::Write) => only(pipes::wait_for_room(locked, row.pipe().get())),
         Behind::Fifo => fifos::lists_of(locked, row),
-        Behind::Terminal => {
-            let input = row.terminal().get().row().input_pipe().get();
-            only(input.row().read_wait())
-        }
         Behind::Tty => {
             let terminal = row.terminal().get();
             let is_known = known.within(Ready::WRITE).is_any();
@@ -248,6 +235,6 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want, known: Ready) -> Resul
         Behind::Socket => sockets::lists_of(locked, row.socket().get(), want),
         Behind::Watching => only(row.inotify().get().row().wait()),
         Behind::Process => only(row.process().get().row().wait()),
-        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
-    })
+        Behind::Elsewhere => row.broken(ground::Place::InvalidOpenFileKind),
+    }
 }

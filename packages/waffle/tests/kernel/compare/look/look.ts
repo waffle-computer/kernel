@@ -26,7 +26,7 @@ function changed(before: Said, after: Said): string {
 /** A part without a value is there or not. */
 function changedPart(part: string, before: string | undefined, after: string | undefined): string {
   if (after === "") return `now ${part}`
-  if (before === "") return `no longer ${part}`
+  if (before === "") return after === undefined ? `no longer ${part}` : `now ${part} ${after}`
   return `${part} ${before ?? NOTHING} → ${after ?? NOTHING}`
 }
 /** A line for each thing that is new, gone or different. */

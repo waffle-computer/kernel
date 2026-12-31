@@ -1,11 +1,24 @@
-/** Programs that fault, overflow, grow and never stop, and what their neighbours notice. After `lab/home/abuse.ts`. */
-import { FAULTS } from "../home/abuse.ts"
+/** Programs that fault, overflow, grow and never stop, and what their neighbours notice. */
+import { HostSignals } from "../../packages/waffle/tests/kernel/host-signals.ts"
 import { ENV, type ExitStatus, run, type Runner, sh, type Terminal } from "./driver.ts"
 import { P, ProcState, Signal } from "../../packages/waffle/kernel/tables/layout.ts"
 
 const TIMER_MS = 10
 const CTRL_C = new Uint8Array([3])
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Each script and what it must print. */
+const FAULTS: readonly (readonly [script: string, out: string])[] = [
+  ["guest fault; echo $?; clear >/dev/null; echo $?", "1\n0\n"],
+  ["guest wild; echo $?; clear >/dev/null; echo $?", "1\n0\n"],
+  ["guest deep 1000; guest deep 100000000; echo $?; clear >/dev/null; echo $?", "0\n139\n0\n"],
+  // Big frames. An engine with little stack of its own ends the program with 139, the others with 1.
+  ["guest framed 500 >/dev/null; echo $?; guest framed 100000; [ $? -ne 0 ]; echo $?; clear >/dev/null; echo $?", "0\n0\n0\n"],
+  ["guest spin & p=$!; clear >/dev/null; kill -9 $p; wait $p; echo $?", "137\n"],
+  ["guest spin & p=$!; clear >/dev/null; kill $p; wait $p; echo $?", "143\n"],
+  ["guest calls & p=$!; clear >/dev/null; kill -9 $p; wait $p; echo $?", "137\n"],
+  ["guest spawn 20 /usr/bin/clear; echo $?", "20\n0\n"],
+]
 
 export interface Interrupted {
   readonly exit: ExitStatus
@@ -72,7 +85,7 @@ export async function neighbour(runner: Runner, guest: string, runs: number) {
     runsMs.push(ms)
   }
   if (loud) {
-    kernel.kill(kernel.proc(slot, P.Pid), Signal.KILL)
+    new HostSignals(kernel).kill(kernel.proc(slot, P.Pid), Signal.KILL)
     await loud
   }
   return { guest, runsMs, timerLateMs }

@@ -87,8 +87,7 @@ function later(model: Model): readonly (readonly number[])[] {
 }
 /**
  * The same when the parent has ended before it could say what it heard. When the page has taken its call back, nobody has heard
- * anything. Otherwise it may also have heard of one event, which is lost with it. With more than one the two cores differ: in Rust
- * the whole call is one change, and in TypeScript each event is one.
+ * anything. Otherwise it may also have heard of one event, which is lost with it.
  */
 export function untold(
   plan: EpollPlan,

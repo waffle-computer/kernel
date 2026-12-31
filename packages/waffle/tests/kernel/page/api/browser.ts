@@ -48,6 +48,7 @@ import "../../../page/page-life/cleared-end.ts"
 import "../../../page/page-life/disk.ts"
 import "../../../page/page-life/kept.ts"
 import "../../../page/page-life/stopped.ts"
+import "../../../page/page-life/stuck.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   adapters: adapterCases.concat(portCases, aheadCases),
@@ -112,10 +113,9 @@ async function locksNow() {
 
 const pageCases = {
   list: () =>
-    Array.from(all, ([name, { fails, failsInTypeScript, isLarge = false, limitMs }]) => ({
+    Array.from(all, ([name, { fails, isLarge = false, limitMs }]) => ({
       name,
       fails,
-      failsInTypeScript,
       isLarge,
       limitMs,
     })),

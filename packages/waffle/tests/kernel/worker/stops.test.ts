@@ -1,26 +1,25 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
 import { ProgramStarts } from "../program-start.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
-import { Core } from "../core/builds.ts"
 import { childNews, condemn, signalFrom } from "./children.ts"
-import { createHost, endProcess, forkProcess } from "../processes.ts"
+import { createHost, endProcess, forkProcess, ProcessCalls } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import { CONTINUED, stoppedBy } from "../../../kernel/abi/child-status.ts"
-import { Errno, Job, P, Signal, THREAD_OVER, signaled } from "../../../kernel/tables/layout.ts"
-import type { Kernel } from "../core.ts"
+import { Job, P, Signal, THREAD_OVER, signaled } from "../../../kernel/tables/layout.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { WaitEvent } from "../../../kernel/tables/process.ts"
 import { testReleased } from "../program-tests.ts"
 import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
 import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
+import { learnMemory } from "./fork-scene.ts"
 import { SECOND, scene, send, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
-const selected = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 
 const PROGRAM = 3
 const SOME_PAGES = 10
@@ -30,26 +29,12 @@ const ANY_NEWS = WaitEvent.Ended | WaitEvent.Stopped | WaitEvent.Continued
 const STOPPED = stoppedBy(Signal.STOP)
 
 /** A child event names this process. A poll with no event returns two zeroes. */
-function newsFor(kernel: Kernel, parent: number, pid: number) {
+function newsFor(kernel: WorkerKernel, parent: number, pid: number) {
   expect(pid).toBeGreaterThan(0)
   const collect = childNews(kernel, parent, ANY_NEWS)
   return (...statuses: number[]): void => {
     for (const status of statuses) expect(collect()).toEqual([status === 0 ? 0 : pid, status])
   }
-}
-
-function missingReply(what: string, call: () => unknown): void {
-  try {
-    call()
-  } catch (error) {
-    expect(error).toBeInstanceOf(KernelError)
-    expect(error).toMatchObject({
-      errno: Errno.IO,
-      message: `Rust could not ${what}: errno ${Errno.IO}`,
-    })
-    return
-  }
-  throw new Error(`No error for a missing reply to ${what}`)
 }
 
 /** One thread plays all Workers, so everything has one order. No thread runs yet. */
@@ -64,25 +49,10 @@ function stopScene() {
     new ProgramStarts(thread.kernel).setRunning(thread.slot, true)
   const pauses = (thread: Thread): void => {
     new ProgramStarts(thread.kernel).setRunning(thread.slot, false)
-    thread.kernel.stoodStill(slot)
+    new ProcessCalls(thread.kernel).stoodStill(slot)
   }
   return { page, first, second, third, news, signal, runs, pauses }
 }
-
-test.skipIf(selected === Core.TYPESCRIPT)(
-  "an unfinished host operation cannot fall through to another core",
-  () => {
-    const { page, self, pid } = scene()
-    const { core } = page
-    if (!core) throw new Error("missing Rust host")
-    core.kill = () => undefined
-    core.wait = () => undefined
-    core.condemn = () => undefined
-    missingReply("signal a child", () => signalFrom(page, self, pid, Signal.STOP))
-    missingReply("wait for a child", childNews(page, self))
-    missingReply("stop a Worker", () => condemn(page, SECOND))
-  },
-)
 
 test("a program of which no thread runs has stopped at once", () => {
   const { news, signal } = stopScene()
@@ -136,7 +106,7 @@ interface Inside {
 async function bareHost() {
   const host = await bootWith([], () => "")
   const { kernel } = host
-  const parent = createHost(kernel, 0)
+  const parent = createHost(kernel)
   const slot = forkProcess(kernel, parent)
   expect(slot).toBeGreaterThanOrEqual(0)
   const p = makeTask(slot, kernel.proc(slot, P.Pid))
@@ -179,7 +149,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   const { kernel: other, jobs, programs } = await besideHost(host, 1)
   jobs.begin()
   jobs.addModule(PROGRAM, Job.Thread)
-  other.learnMemory(kernel.memoryOf(p.slot))
+  learnMemory(other, kernel.memoryOf(p.slot))
   expect(new ProgramStarts(kernel).spawnThread(p.slot, PROGRAM, 0)).toBeGreaterThan(0)
   const thread = jobs.nextJob()
   expect(thread).toBeGreaterThanOrEqual(0)
@@ -198,7 +168,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   await Promise.race([isHeld, Bun.sleep(1)])
   expect(looks).toBeGreaterThan(0)
   programs.setRunning(thread, false)
-  other.stoodStill(thread)
+  new ProcessCalls(other).stoodStill(thread)
   await isHeld
   expect(kernel.areHeld(p.slot)).toBe(true)
 })

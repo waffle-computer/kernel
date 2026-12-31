@@ -8,8 +8,8 @@ import {
   type Seat,
 } from "../abi/placement.ts"
 import { EBADF, EIO, ENODEV, type Guest } from "../abi/wire.ts"
-import type { AddedImport } from "../modules.ts"
-import type { CombinedCalls, Kernel } from "../core.ts"
+import type { AddedImport } from "../abi/imports.ts"
+import type { WorkerCalls, WorkerKernel as Kernel } from "../worker/task/binding.ts"
 import type { Task } from "../worker/task/task.ts"
 import type * as Calls from "./calls.ts"
 import { page } from "./questions.ts"
@@ -35,7 +35,7 @@ async function load(from: Load): Promise<void> {
   for (const [{ slot }, kernel] of woken) kernel.wakeProcess(slot)
 }
 /** That it waits, or why there is no hope. The next call tries again. */
-function awaited({ kernel }: CombinedCalls, task: Task, from: Load): number {
+function awaited({ kernel }: WorkerCalls, task: Task, from: Load): number {
   if (failed.delete(task)) return -EIO
   const asleep = kernel.blockUntil(task.slot)
   if (waiting.size === 0) void load(from)
@@ -68,7 +68,7 @@ export function noteOf(seat: Calls.Caller["seat"], noted: Calls.AllNoted): Note 
 export function gpuImports(
   seat: Seat<Task>,
   guest: Guest,
-  calls: CombinedCalls,
+  calls: WorkerCalls,
 ): Readonly<Record<string, AddedImport>> {
   const noted: Calls.AllNoted = new WeakMap()
   seat.notes.push(noteOf(seat, noted))

@@ -1,14 +1,11 @@
-/** An epoll in a run that hasn't begun, or that is over, whichever core the kernel has. */
+/** An epoll in a run that hasn't begun, or that is over. */
 import { Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Ctl } from "../../../../kernel/tables/events.ts"
-import { Epolls } from "../../../kernel/core.ts"
-import { F } from "../../../../kernel/tables/layout.ts"
 import { Kind } from "../../../../kernel/tables/kinds.ts"
 import { AT_POSITION, eventsOn, wholeOf } from "../../rust/program.ts"
 import { SceneInRust } from "../../rust/scene.ts"
-import type { WasmAlone } from "../../threads.ts"
-import { type Scene, SceneInTypeScript } from "../scene.ts"
-import { halfOf } from "./plan.ts"
+import { needed, type WasmAlone } from "../../threads.ts"
+import type { Scene } from "../scene.ts"
 
 /** One byte is all that anybody writes. */
 const byte = new Uint8Array(1)
@@ -28,34 +25,6 @@ export interface EpollScene extends Scene {
   write(slot: number, fd: number): void
   /** The numbers of at most so many watches that have news now. */
   heard(slot: number, epoll: number, most: number): readonly number[]
-}
-class InTypeScript extends SceneInTypeScript implements EpollScene {
-  private readonly epolls = new Epolls(this.kernel)
-  epoll(slot: number): void {
-    this.works(this.epolls.create(slot, false))
-  }
-  watch(
-    slot: number,
-    epoll: number,
-    fd: number,
-    events: number,
-    number: number,
-    upper: number,
-  ): void {
-    this.works(this.epolls.control(slot, epoll, Ctl.ADD, fd, events, number, upper))
-  }
-  write(slot: number, fd: number): void {
-    const { kernel } = this
-    const pipe = kernel.fileWord(kernel.file(slot, fd), F.Target)
-    this.works(kernel.writePipe(slot, pipe, false, byte))
-  }
-  heard(slot: number, epoll: number, most: number): readonly number[] {
-    const heard: number[] = []
-    this.epolls.wait(slot, epoll, most, true, (_index, _events, number) => {
-      heard.push(halfOf(number))
-    })
-    return heard
-  }
 }
 class InRust extends SceneInRust implements EpollScene {
   epoll(slot: number): void {
@@ -85,8 +54,5 @@ class InRust extends SceneInRust implements EpollScene {
     return eventsOn(core.stage, told).map(([, number]) => number)
   }
 }
-export const epollSceneOf = (
-  memory: SharedArrayBuffer,
-  worker: number,
-  alone: WasmAlone | undefined,
-): EpollScene => (alone ? new InRust(worker, alone) : new InTypeScript(memory, worker))
+export const epollSceneOf = (worker: number, alone: WasmAlone | undefined): EpollScene =>
+  new InRust(worker, needed(alone))

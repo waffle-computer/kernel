@@ -1,5 +1,5 @@
 /** Prints every call of the programs of a Worker, with its arguments and its result. */
-import type { CombinedCalls } from "../core.ts"
+import type { WorkerCalls } from "./task/binding.ts"
 import type { Task } from "./task/task.ts"
 
 function brief(value: unknown): string {
@@ -10,10 +10,10 @@ function brief(value: unknown): string {
 
 const QUIET = new Set(["gone", "deliverable", "spent", "isStopped", "stops"])
 export function traced(
-  calls: CombinedCalls,
+  calls: WorkerCalls,
   worker: number,
   trace: (line: string) => void,
-): CombinedCalls {
+): WorkerCalls {
   return new Proxy(calls, {
     get(target, name) {
       const value = Reflect.get(target, name, target) as unknown

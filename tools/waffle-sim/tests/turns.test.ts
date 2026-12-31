@@ -1,3 +1,4 @@
+import { heapStats } from "bun:jsc"
 import { expect, test } from "bun:test"
 import { ActorKilledError } from "../actor.ts"
 import { WorldProperty } from "../properties.ts"
@@ -84,6 +85,43 @@ test("virtual time jumps to the next timer, and a timer never fires early", asyn
   expect((await inPage((page) => page.sleep(hour))).result).toBe(hour)
   expect((await inPage((page) => page.intervals(250, 3))).result).toEqual([250, 500, 750])
   expect((await inPage((page) => page.intervals(0, 3))).result).toEqual([0.1, 0.2, 0.3])
+})
+
+async function graphsAlive(): Promise<number> {
+  await Bun.sleep(1)
+  Bun.gc(true)
+  return heapStats().objectTypeCounts.ModuleGraph ?? 0
+}
+
+test("a run that is over keeps no program for a joined signal, and calls none of its listeners", async () => {
+  const runs = 20
+  let ran = 0
+  // A host that keeps the functions of a run doesn't keep the run.
+  const kept: unknown[] = []
+  const before = await graphsAlive()
+  for (let run = 0; run < runs; run += 1)
+    await inPage((page) => {
+      kept.push(AbortSignal.abort, AbortSignal.any, EventTarget.prototype.addEventListener)
+      page.joinInCircle(() => (ran += 1))
+    })
+  expect(ran).toBe(0)
+  // The collector may still see the last few.
+  expect((await graphsAlive()) - before).toBeLessThan(runs / 2)
+  expect(kept).toHaveLength(3 * runs)
+})
+
+test("the end of a run calls nothing of a program that waits for a joined signal", async () => {
+  const ran: string[] = []
+  await inPage((page) => page.pipeUntilJoined((what) => ran.push(what)))
+  await Bun.sleep(1)
+  expect(ran).toEqual([])
+})
+
+test("AbortSignal.any refuses a wrong signal before it asks for the next", async () => {
+  let ran = 0
+  const { result } = await inPage((page) => page.joinWrong(() => (ran += 1)))
+  expect(result).toBe("TypeError")
+  expect(ran).toBe(0)
 })
 
 test("AbortSignal.timeout follows virtual time, also through AbortSignal.any", async () => {

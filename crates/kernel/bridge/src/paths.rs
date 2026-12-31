@@ -10,7 +10,7 @@ use crate::{Here, again, errno_of};
 use abi::layout::{Errno, FileType, access, open, open_how, stat_has, store, wire};
 use abi::makes_directory;
 
-/// The imports as they were. Each has the name of the export that stands in for it.
+/// For files in a folder of the computer.
 mod slow {
     // SAFETY: the program was made for these types. The host looks at every address.
     #[link(wasm_import_module = "slow")]

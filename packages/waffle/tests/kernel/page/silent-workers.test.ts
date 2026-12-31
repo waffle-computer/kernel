@@ -85,7 +85,7 @@ afterEach(() => {
   errors.mockRestore()
 })
 
-const boot = (options: SystemOptions = {}): Promise<System> =>
+const boot = (options: Partial<SystemOptions> = {}): Promise<System> =>
   System.boot({
     ...chosenCore,
     locks,
@@ -258,7 +258,7 @@ test("a disk Worker that stays silent is replaced, and never hears that it may t
   await system.stop()
 })
 /** A system without a volume whose files need the disk Worker. */
-async function needingDisk(options: SystemOptions = {}): Promise<System> {
+async function needingDisk(options: Partial<SystemOptions> = {}): Promise<System> {
   const booting = boot({ pages: PAGES, ...options })
   ;(await started(workers, 1)).says(READY)
   const system = await booting
@@ -513,7 +513,7 @@ test("a system with a volume that ends while somebody keeps the lock says that n
     eyes.see(Sight.Visible)
     expect(await stopped).toBe(false)
     expect(system.isCutShort).toBe(true)
-    expect(system.saveFailure).toContain("final kernel lock")
+    expect(system.saveFailure).toContain("Changes since the last completed save are lost.")
   } finally {
     parking.stop()
     end()

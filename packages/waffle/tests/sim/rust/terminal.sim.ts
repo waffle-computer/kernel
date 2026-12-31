@@ -4,15 +4,15 @@ import {
   testFaultsInOrders,
   testOrders,
 } from "../lock/order-tests.ts"
-import { ALSO_IN_ORDERS } from "../parts/searches.ts"
+import { TerminalProperty } from "../parts/terminal/properties.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
 import { partSearchesInRust, terminalInRust } from "./suites.ts"
 
 // A file of its own, because it takes about as long as the other parts together, and the files run side by side.
 
-/** As for the core in TypeScript. */
+/** So many that a change of the kernel, which gives every seed another run, still leaves some for each rare state. */
 const SEEDS = 500
-/** In TypeScript they need the same lists. The last three are only planted here. */
+/** Which list finds what hardly any seed comes to. */
 const ONLY_IN_ORDERS = {
   "page-asks-who-is-left-after-its-last-look": "every-stop-of-the-page-in-its-first-look-in-rust",
   "read-ends-as-soon-as-its-input-is-gone": "input-thrown-away-during-a-read-in-rust",
@@ -38,6 +38,15 @@ const ONLY_IN_ORDERS = {
   "line-ends-a-read-that-asks-for-more": "a-line-during-a-read-in-rust",
   "read-gives-up-after-its-wait-for-the-lock": "a-read-out-of-time-that-waits-for-the-lock-in-rust",
 } as const
+/**
+ * Seeds find this one with the check for the input. This list finds it with the check that lets a key pass which should have stopped the
+ * output and was left out. So it says when that check lets too much pass.
+ */
+const ALSO_IN_ORDERS = {
+  mutant: "keys-before-an-interrupt-always-left-out",
+  search: "keys-after-the-output-is-stopped-in-rust",
+  property: TerminalProperty.STOPS,
+} as const
 /** Those that take less than a minute. */
 const SHORT_LISTS = [
   "a-writer-that-sees-to-the-page-in-rust",
@@ -60,7 +69,7 @@ testSeeds(terminalInRust, SEEDS)
 testFaults(terminalInRust, faultsForSeeds(terminalInRust, ONLY_IN_ORDERS))
 testFaultsInOrders(ONLY_IN_ORDERS, partSearchesInRust, [terminalInRust])
 const { mutant, search, property } = ALSO_IN_ORDERS
-testFaultInOrders(mutant, `${search}-in-rust`, partSearchesInRust[`${search}-in-rust`], property)
+testFaultInOrders(mutant, search, partSearchesInRust[search], property)
 for (const name of SHORT_LISTS) testOrders(name, partSearchesInRust[name])
 // All of these orders take more than a minute.
 testOrders(LONG_LIST, partSearchesInRust[LONG_LIST], 7)

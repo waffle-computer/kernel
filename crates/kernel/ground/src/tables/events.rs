@@ -88,7 +88,7 @@ impl Link {
             return None;
         }
         if place >= at::areas() / WORD {
-            crate::trap();
+            crate::broken(crate::Place::WaitListOutsideTables, 0);
         }
         // SAFETY: the word is not at 0, and by the check it is before the areas of the Workers, so in the memory.
         Some(unsafe { row_at(place * WORD, 0) })
@@ -255,7 +255,7 @@ row! {
 pub struct Ticks(i32);
 crate::abi::stored_as! { Ticks: i32, Ticks, |ticks: Ticks| ticks.0; }
 impl Ticks {
-    /// This is more than 0, so TypeScript, which makes the `poll` behind a lane, takes such a timer for a due one.
+    /// This is more than 0, so whoever only looks at the word takes such a timer for a due one.
     const TOLD: i32 = Ticks::MOST + 1;
     /// There is room for so many.
     const MOST: i32 = feature::MOST_TICKS;

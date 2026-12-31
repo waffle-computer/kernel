@@ -1,6 +1,6 @@
 //! `signalfd`: signals that a program reads. They wait where they wait for a handler, so whoever takes one takes it from there, and
 //! no handler hears of it.
-use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
+use crate::calls::{Caller, begin, changed};
 use crate::held::{Step, opened};
 use crate::masks::{Claimed, take_next};
 use crate::signals::UNCATCHABLE;
@@ -105,7 +105,7 @@ pub fn read(
         let file = opened(me, fd, step)?;
         let row = file.row();
         if !row.kind().is(FileKind::Signal) {
-            return Err(ANOTHER_BY_NOW.into());
+            return Err(changed(locked.quiet(), row).into());
         }
         if bytes < BYTES {
             return Err(Errno::EINVAL.into());

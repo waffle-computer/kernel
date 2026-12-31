@@ -19,55 +19,24 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
-Waffle is a browser and Node.js kernel written directly for WebAssembly programs. A page creates one runtime with `createRuntime()`. Every guest process borrows its shared filesystem, process table, pipes, Unix sockets, terminal control, loopback network, and display bridge instead of carrying its own isolated sandbox.
+Create one runtime per page with `createRuntime()`. Programs share a filesystem, pipes, terminals and a loopback network. The browser runs their WebAssembly directly.
 
-Most "OS in the browser" runtimes take one of a few paths. Whole-machine emulators (v86, QEMU) emulate a full PC and execute guest x86 or ARM binaries on an emulated CPU. Linux-in-Wasm kernels compile Linux itself to WebAssembly, pairing it either with an emulated user CPU (as in unkernel) or with Wasm user binaries (as in WasmLinux). Waffle takes the native browser kernel path: POSIX services implemented in the host with a VFS kernel worker, lazy process, network, and display services, and zero CPU emulation, running compiled WebAssembly programs directly on the host engine.
-
-[Waffle OS](https://github.com/waffle-computer/os), shells ([Bash Web](https://github.com/waffle-computer/bash-web), unmodified `dash`), languages (CPython 3.15.2 with `os.fork()`, [Bun in the browser](https://bun.waffleos.dev/)), developer tools (unmodified Git 2.56.0, ripgrep, jq, bsdtar, coreutils), and C, C++20, Rust, and Wayland programs run as ordinary processes on the same kernel, hosted inside applications such as [Sprockt](https://sprockt.dev/).
+Several programs can share a Worker. When one blocks on a pipe, JavaScript Promise Integration (JSPI) lets the Worker run another. The kernel keeps process and file tables in shared memory. A disk Worker saves changes to the browser's Origin Private File System (OPFS).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/waffle-overview.dark.svg">
-  <img alt="The page owns one runtime with a VFS kernel worker (OPFS or memory), a process table worker, a lazy loopback network with optional relay egress, and a lazy WebGL2 and WebGPU display worker. Guest workers run WASI Preview 1 over a 68 KiB SharedArrayBuffer filesystem lane and communicate through pipes, AF_UNIX sockets, and PTYs." src="docs/assets/waffle-overview.light.svg">
+  <img alt="The page owns one runtime. Program Workers use shared kernel tables for files, processes, pipes, sockets and terminals. A disk Worker handles storage." src="docs/assets/waffle-overview.light.svg">
 </picture>
-
-## Why native WebAssembly
-
-| Approach | Kernel | User space | Execution | Trade-off |
-| --- | --- | --- | --- | --- |
-| Whole-machine emulators (v86, QEMU) | Guest OS, emulated | Unmodified x86/ARM binaries | Emulated kernel and user CPU | Emulates guest hardware, including memory and I/O devices |
-| Linux-in-Wasm + CPU emulator (such as unkernel) | Linux compiled to Wasm | Unmodified ARM64 binaries | Native Wasm kernel, emulated + JIT user CPU | Translates user-space CPU instructions |
-| Linux-in-Wasm with Wasm userland (such as WasmLinux) | Linux compiled to Wasm | Programs compiled for Wasm | Native Wasm kernel and user code | Ships a full Linux kernel inside Wasm |
-| Per-tool WASI shims | Host imports | Isolated Wasm modules | Host Wasm engine | No shared PIDs, pipes, signals, or VFS |
-| **Waffle** | **POSIX kernel in the host** | **Wasm / WASI processes** | **Host Wasm engine, zero CPU emulation** | **Compile programs for Wasm; continuation `fork()` requires a prepared single-threaded command with private memory** |
-
-Waffle skips hardware emulation completely. Guest code executes directly on V8, SpiderMonkey, or JavaScriptCore. Blocking POSIX and WASI calls stay synchronous inside guest workers via `Atomics.wait` on shared memory, so unmodified WASI Preview 1 binaries using supported imports run without Asyncify or JSPI today.
 
 ## Performance and footprint
 
-`createRuntime()` starts the filesystem worker immediately. Optional services (the process supervisor, the loopback network, and the display owner and service worker) load on first use, so a page that only opens the filesystem never downloads or parses them.
+A runtime loads the kernel, `kernel.wasm`, and starts its first program Worker right away. With OPFS it starts the disk Worker too. A memory-only runtime starts that Worker when files need more room. Programs installed on demand load on first use. A prepared program can load additional code the first time it forks. The first program with a [JavaScript adapter](docs/guides/program-adapters.md) loads `kernel-lanes.wasm`.
 
-Standalone minified bundles measured on 2026-12-14 (Bun 1.4.4 at [`1b6e7970d`](https://github.com/waffle-computer/kernel/commit/1b6e7970dca136f00bb14b9014547d52762d479a), `bun run size` and `bun run size:gpu`). Split paths count reachable chunks and overlap, so rows are not additive, and figures exclude guest programs.
-
-| Component | Gzip size | Notes |
-| --- | ---: | --- |
-| WASI core | 34,511 B | Isolated core |
-| Preview service worker | 1,541 B | Standalone service worker |
-| Workspace entry (before opening a volume) | 26,402 B | `@waffle-os/runtime/workspaces` |
-| VFS guest adapter | 24,670 B | Guest side of the shared-memory lane |
-| OPFS I/O worker | 7,764 B | Loaded for OPFS roots |
-| Filesystem kernel (single file) | 209,465 B | One worker owns every volume |
-| Process implementation alone | 157,580 B | Loaded when the process service starts |
-| Runtime entry through first spawn | 261,948 B | Split entry plus first process path |
-| Loopback network | 51,731 B | Loaded on `runtime.network()`; includes code the runtime entry already loaded (measured 2026-12-22) |
-| Display owner | 9,086 B | Loaded on `runtime.display()` |
-| Display service worker (split before replay / single-file with replay) | 12,467 B / 50,294 B | Alternative service builds, started when presenting a surface (such as `presentShm()`); guest bridge is 6,784 B |
-
-See [docs/benchmarks/README.md](docs/benchmarks/README.md) for the full component table and the measurement method.
+See [how to measure a build](docs/benchmarks/README.md) and [how to check Wasm compression](docs/guides/bundlers.md#without-vite).
 
 ## Quick start
 
-This page describes the release on npm. This checkout is moving to a new kernel, and
-[some of what it shows isn't built there yet](docs/status.md#this-checkout-is-between-two-kernels).
+Use a browser with module Workers, shared memory and JSPI. See [release status](docs/status.md) before combining programs and runtime versions.
 
 Install `@waffle-os/runtime`:
 
@@ -85,37 +54,31 @@ import { waffle } from "@waffle-os/runtime/vite";
 export default defineConfig({ plugins: [waffle()] });
 ```
 
-Create one runtime per page, write a file, and run `grep` from a published [program release](docs/program-release.md):
+[Compile the hello example](docs/guides/run-a-wasi-program.md#compile-a-guest) to `public/hello.wasm`. In the app's entry module, install the command and run it.
 
 ```ts
-// app.ts
-import { createRuntime } from "@waffle-os/runtime";
-import { defineProgramPackage } from "@waffle-os/runtime/programs";
+import { createRuntime } from "@waffle-os/runtime"
+import { defineProgramPackage } from "@waffle-os/runtime/programs"
 
-const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/";
-const catalog = await (await fetch(new URL("catalog.json", release))).json();
-const [grep] = catalog.families.find((family: { name: string }) => family.name === "grep").programs;
 const tools = defineProgramPackage({
-  name: "grep",
-  programs: [{ path: grep.path, wasm: new URL(grep.wasm, release), prepared: grep.prepared }],
-});
-
-const runtime = createRuntime({ programs: { onDemand: [tools] } });
-
+  name: "hello",
+  programs: [{ path: "/usr/bin/hello", wasm: new URL("/hello.wasm", location.href) }],
+})
+const runtime = createRuntime({ programs: { onDemand: [tools] } })
 try {
-  await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n");
-  const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"]);
-  console.log(new TextDecoder().decode(stdout.bytes).trim(), exit);
+  await runtime.programs.ready
+  const { stdout, exit } = await runtime.run("/usr/bin/hello")
+  console.log(new TextDecoder().decode(stdout.bytes).trimEnd(), exit)
 } finally {
-  await runtime.dispose();
+  await runtime.dispose()
 }
 ```
 
-The program installs as a lightweight marker, and Waffle downloads and compiles it on first run. Keep the `prepared` receipt: without it, Waffle rejects the released file with `ENOEXEC`.
+The example prints `hello from a guest`. The program deliberately exits with code 7.
 
 - **Without Vite:** `Bun.build` and `esbuild` don't make the runtime's Workers. Build them into a folder, name it with `createRuntime({ files: "./runtime/" })`, and send the isolation headers from your server. See [Bundlers and production headers](docs/guides/bundlers.md#without-vite).
 - **Persistent storage:** Pass `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS across reloads. See [Persist the filesystem](docs/guides/persist-the-filesystem.md).
-- **Node 26:** Pass `nodeWorkers()` with memory storage and optional Linux host directory mounts. See [Run Waffle on Node](docs/guides/node-host.md).
+- **Node 26:** Use `createRuntime()` with no options. On Linux, programs can also use a mounted host directory. See [Run Waffle on Node](docs/guides/node-host.md).
 
 [Getting started](docs/getting-started.md) walks through the setup step by step. Check [release status](docs/status.md) before mixing published npm packages with a source checkout.
 
@@ -123,32 +86,23 @@ The program installs as a lightweight marker, and Waffle downloads and compiles 
 
 ### Kernel-owned VFS and persistent workspaces
 
-One VFS kernel worker owns every mounted volume: a tmpfs or OPFS diskfs root, tmpfs at `/run`, `/tmp`, and `/dev/shm`, procfs at `/proc`, and devfs at `/dev`. Each guest connection reaches it through a fixed 68 KiB shared-memory lane (4 KiB control, 64 KiB payload) and blocks in `Atomics.wait` until the reply lands. Nothing about a lane grows, keeping Safari's up-front shared-memory reservations small.
+The default root lives in memory. Set `filesystem: { storage: "opfs", name: "project" }` to save it across visits. A workspace has one volume file and one writer. Other tabs can [follow its terminals](docs/guides/runtime-views.md).
 
-- **Storage:** `filesystem.storage` selects `"memory"` (default) or `"opfs"`. Persistent roots store extents in OPFS through an I/O worker pool and fail closed with `StorageUnavailableError` if OPFS or Web Locks are unavailable.
-- **One owner per workspace:** A runtime holds an exclusive lease on its workspace. `onBusy: "error"` rejects a second owner with `WORKSPACE_BUSY`; `onBusy: "wait"` queues it instead. Tabs never share a live workspace.
-- **Durability and shared memory files:** `flush()` syncs the root and `writeFileDurable()` writes and syncs one file. Guests also get `memfd_create` with seals, `shm_open`, and bounded writable `MAP_SHARED`.
-- **POSIX semantics:** Recursive watches (`runtime.filesystem.watch()`), POSIX mode bits, umask, hard links, symlinks, FIFOs, lossless raw-byte pathnames, and `flock` / `fcntl` advisory and open-file-description (OFD) byte-range locks.
-- **Scoped views and host mounts:** Confine a directory with `runtime.filesystem.root()`, share it with a Worker or iframe through a `RuntimeView`, or mount a Linux host directory when running on Node 26.
-- **Workspace administration:** `@waffle-os/runtime/workspaces` creates, lists, inspects, removes, exports, and imports workspaces (`WAFDA001` archive stream) without loading the runtime.
+`/tmp` is part of the root, including on a saved disk. Waffle empties it at every start. The default `/run` and `/dev/shm` mounts stay in memory. Use `await runtime.filesystem.sync()` to save changes or `writeFileDurable()` to write and sync a file.
 
-Read [Filesystem storage](docs/vfs.md), [Storage ownership](docs/storage.md), and [Runtime views](docs/guides/runtime-views.md).
+See [files and mounts](docs/vfs.md), [storage ownership](docs/storage.md) and [permissions](docs/permissions.md).
 
 ### Processes, fork, signals, IPC, and terminals
 
-A dedicated process-table worker tracks PIDs, process groups, sessions, waits, and signals while each guest runs in its own worker with inherited file descriptors.
+Start a command with `run()` for collected output or `spawn()` to signal it while it runs. Each command leads a process tree. Use `openTerminal()` to attach a PTY. To start a whole system with PID 1 and a console, call `boot()` on a fresh runtime.
 
-- **Supervisor, waits, and signals:** Real PIDs, jobs, sessions, Linux signal numbers 1 to 31 and 34 to 64, timers, `waitpid` and non-reaping `waitid`, job-wide signaling, and two-step kills that fence filesystem critical sections before terminating workers.
-- **Wafflify interruption and continuation `fork()`:** WebAssembly loops cannot be preempted by the host. `crates/wafflify` instruments signal checkpoints (including across Wasm SIMD instructions) so `SIGINT` and `SIGKILL` stop CPU-bound guests cleanly, and rewrites prepared single-threaded WASI commands with private memory so `fork()` resumes in both parent and child.
-- **Pipes and Unix sockets:** 64 KiB shared-memory pipe rings with per-producer ordering, plus pathname (`/tmp/app.sock`) and Linux abstract (`\0worker.sock`) `AF_UNIX` stream sockets with `SCM_RIGHTS` descriptor passing, `SO_PEERCRED`, and host listeners.
-- **PTY and terminal control:** Single-owner kernel PTY pairs with Linux `termios` line discipline, `/dev/ptmx`, `/dev/pts/N`, `/dev/tty`, and `runtime.openTerminal()` / `spawn(..., { terminal })` with backpressured streaming, `SIGWINCH` resize, and foreground job signals.
-- **Threads, memory groups, and dynamic linking:** WASI pthreads, shared-memory groups for multi-process PIE images, and position-independent shared libraries.
+Wafflify prepares programs for continuation `fork()`. In a pthread program, only the calling thread resumes in the child. Programs can also start children with `posix_spawn()`, connect through pipes or Unix sockets, and wait for events with `poll` and `epoll`.
 
-Read [Processes and IPC](docs/processes.md), [Threads and fork](docs/guides/threads-and-fork.md), [Unix sockets](docs/unix-sockets.md), and [Memory groups](docs/memory-groups.md).
+Read [Processes and IPC](docs/processes.md), [Threads and fork](docs/guides/threads-and-fork.md), [Unix sockets](docs/unix-sockets.md), and [limits on sharing](docs/memory-groups.md).
 
 ### Networking, previews, and display
 
-- **Virtual loopback TCP, UDP, and DNS:** `await runtime.network()` loads the network on first use. Guests bind and connect over virtual IPv4 and IPv6 TCP and UDP inside the tab with runtime-owned listener snapshots; external UDP and DNS forwarding require explicit host grants.
+- **Virtual loopback TCP, UDP, and DNS:** `await runtime.network()` loads the network on first use. Guests bind and connect over virtual IPv4 and IPv6 TCP and UDP inside the tab with runtime-owned listener snapshots; the page can grant outbound TCP and DNS to individual commands.
 - **Browser preview router:** `@waffle-os/runtime/preview` routes HTTP requests and raw TCP upgrades from separate preview origins to a dev server listening inside a guest process.
 - **Authenticated outbound relay:** `@waffle-os/relay` provides a host-injected connector for the native relay server (TCP over WebSocket and optionally WebTransport; UDP over WebSocket) while keeping credentials on the page.
 - **Display, WebGPU, and Wayland clients:** `await runtime.display()` loads the display owner and starts its service worker on first surface presentation (`presentShm()`), supporting WebGL2 shared-pixel surfaces and WebGPU command replay. The static Wayland C SDK builds Wayland clients (such as `weston-simple-shm`); a desktop compositor lives in the OS layer.
@@ -167,7 +121,7 @@ Compile upstream or custom guests targeting Waffle's sysroot and host ABI:
 
 Upstream Unix tools are built to `wasm32-wasip1` in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) and published as versioned `waffle-program-release/5` catalogs under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm ([Program releases](docs/program-release.md)). `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
 
-The table below reflects the **published program catalog** (38 base commands including threaded `dd`; see [Release status](docs/status.md) for the legacy npm snapshot):
+The table lists program families from the build recipes. The [version matrix](docs/reference/compatibility.md) explains how to match programs to a runtime.
 
 | Package | Commands / role | Upstream source | License |
 | --- | --- | --- | --- |
@@ -177,7 +131,7 @@ The table below reflects the **published program catalog** (38 base commands inc
 | `@waffle-os/grep` | `grep` | FreeBSD `grep` | `MIT AND BSD-2-Clause` |
 | `@waffle-os/ripgrep` | `rg`, `rg-threads` | ripgrep | `MIT` (plus upstream notices) |
 | `@waffle-os/sed` | `sed` | uutils sed | `MIT` |
-| `@waffle-os/git-wasi` | `git` (native WASI with fork-to-exec) | Upstream Git 2.56.0 (`NO_PTHREADS`) | `GPL-2.0-only` |
+| `@waffle-os/git-wasi` | `git` (WASI) | Upstream Git 2.56.0 (`NO_PTHREADS`) | `GPL-2.0-only` |
 | `@waffle-os/python` | `python` (single archive with stdlib and `os.fork()`) | CPython 3.15.2 | `MIT AND PSF-2.0` |
 | `@waffle-os/awk` | `awk` | The One True Awk | `LicenseRef-Lucent-One-True-Awk` |
 | `@waffle-os/jq` | `jq` | jq 1.8.2 + Oniguruma | `MIT` (plus upstream notices) |

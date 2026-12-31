@@ -1,4 +1,4 @@
-/** What the page asks for when it starts a program, as the bytes that `startLocked` takes. */
+/** What the page asks for when it starts a program, as the bytes that `start_for` in `apps.rs` takes. */
 import type { ExecRequest } from "../abi/calls.ts"
 import { byteString } from "../abi/wire.ts"
 import { NONE } from "../tables/layout.ts"

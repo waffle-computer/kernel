@@ -3,22 +3,30 @@
  * file has chosen, see `chooseForFile` of `scene.ts`.
  */
 import type { SharedDisk } from "../../store/disk/disk.ts"
-import { DISK_OWNER } from "../../kernel/tables/layout.ts"
-import { Kernel } from "./core.ts"
+import { wordsOf } from "../../kernel/core/source.ts"
 import type { KernelLayout } from "../../kernel/tables/memory.ts"
-import { answering, type DiskSide } from "./world.ts"
+import type { TestMemory } from "./page/api/memory.ts"
+import { memories } from "./core/version.ts"
+import { diskWorker, type DiskSide } from "./world.ts"
 
 interface Beside extends DiskSide {
   /** From now on this disk wakes whoever has waited for it. */
   readonly wakes: (disk: SharedDisk) => SharedDisk
 }
 export function diskSide(memory: SharedArrayBuffer, at: KernelLayout): Beside {
-  const kernel = new Kernel(memory, at, DISK_OWNER)
-  const side = answering.disk(kernel)
+  const { side } = diskWorker(memory, at)
   const wakes = (disk: SharedDisk): SharedDisk => {
     disk.onAnswered = side.answered
-    disk.lock.onDropped = kernel.mutex.onDropped
     return disk
   }
   return { ...side, wakes }
+}
+/**
+ * The tables in a Worker that plays the disk and has got them in a message. Their memory has another object there, which has to be the
+ * one of its core.
+ */
+export function receivedMemory({ core }: TestMemory): SharedArrayBuffer {
+  const words = wordsOf(core)
+  memories.set(words, core)
+  return words
 }

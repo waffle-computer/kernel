@@ -1,6 +1,6 @@
 /**
  * What the folder and the kernel's core say to each other. The core has descriptors, flags and locks, and knows where the folder is
- * mounted. What is in there, and how far a program has read, only the folder knows. Each of the kernel's two cores has its own `Core`.
+ * mounted. What is in there, and how far a program has read, only the folder knows.
  */
 import { FdFlag, Access, FT_DIR } from "../../abi/wire.ts"
 import { FILE_ACCESS, FILE_PATH_ONLY } from "../../tables/layout.ts"

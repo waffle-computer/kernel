@@ -2,7 +2,7 @@
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
 use crate::abi::layout::{
-    ActsAs, Errno, Wants, area, asked, facts, free_rows, kept, kernel, left, outside_facts,
+    ActsAs, Errno, Wants, area, asked, facts, found, free_rows, kept, kernel, left, outside_facts,
     pages_expected, pages_gone, program, taken_part, wanted,
 };
 use crate::abi::stored::Stored;
@@ -304,7 +304,8 @@ row! {
         text_bytes: Own<u32> = TEXT_BYTES;
     }
 }
-const _: () = assert!(facts::FOUND + found::BYTES <= facts::CONTENTS && facts::WORDS <= PATH_ROOM);
+const _: () =
+    assert!(facts::FOUND == 0 && found::WORDS == facts::CONTENTS && facts::WORDS <= PATH_ROOM);
 impl Facts {
     /// What stands for the bytes while they are elsewhere.
     #[inline(always)]
@@ -337,6 +338,8 @@ row! {
         gone: Own<u32> = GONE;
         /// So many of files in memory could leave. They are on the stage.
         aside: Own<u32> = ASIDE;
+        /// So many could leave, but somebody has asked for them and had no turn since.
+        kept: Own<u32> = KEPT;
     }
 }
 row! {
@@ -464,22 +467,9 @@ impl Stored for Led {
     }
 }
 
-mod found {
-    pub const FILE: u32 = 0;
-    pub const MODE: u32 = 4;
-    pub const UID: u32 = 8;
-    pub const GID: u32 = 12;
-    pub const LINKS: u32 = 16;
-    pub const DEVICE_OR_PAGES: u32 = 20;
-    pub const SIZE: u32 = 24;
-    pub const ACCESSED: u32 = 32;
-    pub const MODIFIED: u32 = 40;
-    pub const CHANGED: u32 = 48;
-    pub const BYTES: u32 = 56;
-}
 row! {
     /// What `stat` tells, in the order in which it is returned.
-    Found at found, found::BYTES, aligned 8 {
+    Found at found, found::WORDS, aligned 8 {
         file: Own<i32> = FILE;
         /// The volume, the type and the permissions, from the top.
         mode: Own<u32> = MODE;
@@ -494,7 +484,7 @@ row! {
         changed: Own<i64> = CHANGED;
     }
 }
-const _: () = assert!(found::BYTES <= area::FENCE && kept::FOUND + found::BYTES <= kept::NAME);
+const _: () = assert!(found::WORDS <= area::FENCE && kept::FOUND + found::WORDS <= kept::NAME);
 /// Something that a function in front of a call loads from the Worker's area and returns in registers, see `lib.rs` of the core. A
 /// negative one is an answer instead.
 #[derive(Clone, Copy)]

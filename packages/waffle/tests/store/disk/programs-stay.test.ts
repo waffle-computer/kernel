@@ -5,7 +5,7 @@ import { chooseForFile } from "../../kernel/scene.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { imageFile } from "../elsewhere.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { beside, type Mounted, mounted, type Sizes } from "../mounted.ts"
+import { beside, DISK, type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
@@ -47,8 +47,8 @@ function putMany(store: Programs, name: string): void {
 }
 const lookFor = (store: Programs, path: string): number => store.stat(path, true, newStat())
 /** What another Worker finds once the disk Worker is gone. */
-function afterLoss({ store, disk }: Mounted): Programs {
-  loseDisk(store.w, store.at, disk.lock.owner)
+function afterLoss({ store }: Mounted): Programs {
+  loseDisk(store.w, store.at, DISK)
   return beside(store)
 }
 

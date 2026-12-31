@@ -9,8 +9,6 @@ import { FIRST_OF_PART } from "../calls.ts"
 export interface Writer {
   /** Letters of each call of `write`. A new line ends them. */
   readonly calls: readonly number[]
-  /** A call hands over so many bytes at once, as `writev` does. */
-  readonly piece: number
   /** It never waits in `write`, but in `poll`. Then its calls may end anywhere. */
   readonly polls: boolean
 }
@@ -170,12 +168,13 @@ export enum N {
   LOOKED = 24,
   /** This program has waited for the lock, so it makes the same call once more. Nothing has come of it before. */
   AGAIN = 25,
-  /** The page says at first that the kernel has the core in Rust. */
-  IN_RUST = 26,
   /** A `read` that has kept some keys is over, and its last step has brought no more. */
   READ_ENDS = 27,
   /** Somebody types `a` keys on the page. */
   TYPES = 28,
+  /** The page is about to ask for another size, or to look after its terminals. Whatever it was doing before that is over. */
+  RESIZES = 29,
+  LOOKS = 30,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {
@@ -207,4 +206,6 @@ export enum Saw {
   MASTER = FIRST_OF_PART + 13,
   /** Who hears of new keys, a bit for each process: a reader that waits, and whoever polls the terminal for anything, such as room. */
   WAITING = FIRST_OF_PART + 14,
+  /** This actor has woken whoever sleeps for the word `a`. */
+  WOKEN = FIRST_OF_PART + 15,
 }

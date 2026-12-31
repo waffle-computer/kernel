@@ -194,7 +194,6 @@ export const outsideCases: readonly PageCase[] = [
   {
     name: "a socket of IPv6 gets its answer from the address of IPv4 that it asked",
     right: "mapped: answered from ::ffff:127.0.0.1:53\n",
-    failsInTypeScript: "both families share their ports, and nobody knows which one a caller used",
     got: (place) => printed(place, DNS, ["mapped"], new Elsewhere().way("A")),
   },
   {

@@ -2,8 +2,10 @@
 
 ## Status
 
-Accepted on 2026-12-10. The crate lands in later pull requests. This record fixes its language,
-its shape, and the gate for deleting the TypeScript rewriter.
+Accepted on 2026-12-10. This record describes the plan for the rewrite.
+See [where the passes run](../contributor/wafflify.md#where-the-passes-run)
+for the two Wasm builds and [program admission](../architecture.md#which-programs-the-kernel-trusts)
+for what the page does today.
 
 ## Context
 

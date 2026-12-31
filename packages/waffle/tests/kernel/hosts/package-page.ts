@@ -7,6 +7,9 @@ import {
   type RuntimeOptions,
   VfsError,
 } from "../../../index.ts"
+import { restore } from "../../../examples/move-workspace.ts"
+import { workspaces } from "../../../workspaces.ts"
+import { describeTree } from "../older-app/tree.ts"
 
 /** The two files of a program with JavaScript of its own, and what its build says, which one of the system's programs doesn't need. */
 interface Printing {
@@ -28,9 +31,12 @@ const decoder = new TextDecoder()
 let runtime: Runtime | undefined
 /** What the runtime has told the app outside of any call. */
 let heard: string[] = []
+/** What was behind each of them. */
+let causes: string[] = []
 function hear(error: unknown): void {
   console.error(error)
   heard.push(String(error))
+  causes.push(String(error instanceof Error ? error.cause : undefined))
 }
 const current = (): Runtime => runtime!
 let holdDisk: (() => void) | undefined
@@ -40,6 +46,7 @@ const ops = {
   async start(options: RuntimeOptions): Promise<string | undefined> {
     await runtime?.dispose()
     heard = []
+    causes = []
     runtime = createRuntime({ ...options, onError: hear })
     try {
       await runtime.filesystem.ready()
@@ -97,7 +104,18 @@ const ops = {
   },
   write: (path: string, text: string): Promise<void> => current().filesystem.writeFile(path, text),
   read: (path: string): Promise<string | undefined> => current().filesystem.readText(path),
+  /** Answers why nothing was erased. */
+  erase: (name: string): Promise<string | undefined> =>
+    workspaces.eraseCorrupt(name).then(() => undefined, String),
+  /** What an older version has backed up, into `/work`. */
+  async restore(backup: string): Promise<void> {
+    const files = await current().filesystem.root("/work")
+    await restore(files, await (await fetch(backup)).blob())
+  },
+  describe: async (): Promise<readonly string[]> =>
+    describeTree(await current().filesystem.root("/work")),
   heard: (): readonly string[] => heard,
+  causes: (): readonly string[] => causes,
   /** Answers what the app hears when not everything went well. */
   stop: (): Promise<string | undefined> =>
     current()

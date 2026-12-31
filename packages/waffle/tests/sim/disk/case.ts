@@ -1,8 +1,7 @@
 import { parseArgs } from "node:util"
-import { prepareSubject } from "../engine.ts"
+import { diskInRustWith } from "../rust/disk-suites.ts"
 import { caseNames, cases, EVERY_ONE, type CaseName } from "./cases.ts"
-import { chosenDefects } from "./defects.ts"
-import { diskSuiteWith } from "./suite.ts"
+import { nameOfCode } from "./defects.ts"
 import { runInput, showTrace } from "./trace.ts"
 
 /**
@@ -13,8 +12,8 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: { with: { type: "string" }, brief: { type: "boolean" }, harm: { type: "boolean" } },
 })
-const code = values.with ?? "as it is"
-const subject = await prepareSubject(diskSuiteWith(code, ...chosenDefects(values.with)))
+const code = nameOfCode(values.with)
+const subject = await diskInRustWith(values.with)
 
 for (const name of positionals.length > 0 ? positionals : caseNames) {
   const input = cases[name as CaseName]

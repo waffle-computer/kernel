@@ -8,12 +8,11 @@ import { Ended } from "../compare/program.ts"
 import { Access, F, FileKind, P, ProcState, USER } from "../../../kernel/tables/layout.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import type { Question } from "../../../kernel/worker/task/questions.ts"
-import type { RustCore } from "../core.ts"
 import { answering, newTask, newWorker, type User, type World } from "../world.ts"
 
 /** A Worker of the page's tables, with the core that the test file has chosen. */
 export function workerOn(...given: Parameters<typeof newWorker>): World {
-  if (!answering.isChosen) throw new Error("no core: call `chooseForFile` of scene.ts first")
+  if (!answering.modules) throw new Error("no core: call `chooseForFile` of scene.ts first")
   return newWorker(...given)
 }
 
@@ -134,13 +133,6 @@ export class Someone {
   }
 }
 
-/** The programs of a Worker ask `tell` for what is still to come. */
-export function askThrough({ kernel, files }: World, tell: (question: Question) => void): void {
-  files.questions.tell = tell
-  const core = kernel.core as RustCore | undefined
-  core?.askThrough(files.questions)
-}
-
 export class Beside {
   private made: World | undefined
   /** Root has the first one. */
@@ -169,7 +161,7 @@ export class Beside {
   }
   /** Whom its programs ask for what is still to come. */
   set onQuestion(tell: (question: Question) => void) {
-    askThrough(this.world, tell)
+    this.world.files.questions.tell = tell
   }
   /** One more process, of root. */
   newProcess(): Task {

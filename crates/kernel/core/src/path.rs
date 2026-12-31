@@ -10,6 +10,7 @@ use abi::stored::Stored;
 use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
 use core::ops::ControlFlow;
 use ground::Cut;
+use ground::Place;
 use ground::bytes::Bytes;
 use ground::host;
 use ground::ids::{EntryId, FileId, InodeId, Node, NodeWord, ProcId, Slot};
@@ -45,7 +46,9 @@ impl Miss {
     pub fn when_quiet(self) -> Refusal {
         match self {
             Miss::Refused(refusal) => refusal,
-            Miss::Torn | Miss::UnderLock => ground::trap(),
+            Miss::Torn => ground::broken(Place::TornPath, 0),
+            // Whoever comes here goes into `/proc` as well.
+            Miss::UnderLock => ground::trap(),
         }
     }
 }
@@ -279,7 +282,7 @@ pub trait Rule: Copy {
     /// Where the path begins, or a link in it, when there is a slash in front.
     fn top(self, is_link: bool) -> Result<InodeId, Errno>;
     /// What `..` means in this directory.
-    fn above(self, at: InodeId) -> Result<InodeId, Miss>;
+    fn above(self, quiet: Option<Quiet>, at: InodeId) -> Result<InodeId, Miss>;
     /// Whether the walk may come to this file.
     fn enter(self, child: InodeId) -> Result<(), Errno>;
     /// Who goes on behind a link in the directory `from`.
@@ -304,8 +307,8 @@ impl Rule for Everywhere {
         Ok(InodeId::ROOT)
     }
     #[inline(always)]
-    fn above(self, at: InodeId) -> Result<InodeId, Miss> {
-        above(at, at.row())
+    fn above(self, quiet: Option<Quiet>, at: InodeId) -> Result<InodeId, Miss> {
+        above(quiet, at)
     }
     #[inline(always)]
     fn enter(self, _: InodeId) -> Result<(), Errno> {
@@ -419,6 +422,8 @@ pub struct Walk<'held, R> {
     pub who: Who,
     rule: R,
     looks: Option<Looks<'held>>,
+    /// Whether nobody changes the names meanwhile. Then what doesn't hold together is broken.
+    quiet: Option<Quiet<'held>>,
     /// The link whose text is being read, or nothing for the path itself.
     text: Option<Node>,
     /// How much waits on the trail.
@@ -431,12 +436,18 @@ pub struct Walk<'held, R> {
 impl<'held, R: Rule> Walk<'held, R> {
     /// One that doesn't go into `/proc`.
     #[inline(always)]
-    pub fn new(area: &'static Area, who: Who, rule: R) -> Walk<'held, R> {
+    pub fn new(
+        area: &'static Area,
+        who: Who,
+        rule: R,
+        quiet: Option<Quiet<'held>>,
+    ) -> Walk<'held, R> {
         Walk {
             area,
             who,
             rule,
             looks: None,
+            quiet,
             text: None,
             waiting: 0,
             ends_in_link: false,
@@ -556,7 +567,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             match Dots::of(name) {
                 Dots::Here => continue,
                 Dots::Above => {
-                    at = self.rule.above(at)?;
+                    at = self.rule.above(self.quiet, at)?;
                     continue;
                 }
                 Dots::Neither => {}
@@ -575,7 +586,11 @@ impl<'held, R: Rule> Walk<'held, R> {
                     rest: Some(from),
                 }));
             };
-            let child = entry.row().child().get().ok_or(Miss::Torn)?;
+            let child = match entry.row().child().get() {
+                Some(child) => child,
+                None if self.quiet.is_none() => return Err(Miss::Torn),
+                None => ground::broken(Place::EntryWithoutChild, entry.number()),
+            };
             self.rule.enter(child)?;
             self.name = entry.into();
             if child.row().mode().get().is(FileType::Link) {
@@ -784,7 +799,7 @@ pub fn walk_by<R: Rule>(
     bytes: u32,
     follow: bool,
 ) -> Result<Goal, Refusal> {
-    let mut walk = Walk::new(area, who, rule);
+    let mut walk = Walk::new(area, who, rule, Some(quiet));
     walk.looks = Some(Looks {
         quiet,
         process: looks,
@@ -836,10 +851,15 @@ pub fn charge_links(outside: &Outside, area: &Area) {
 /// What `..` means in a directory. After somebody has removed that one, the directory above it may be gone too, or another file may
 /// have its row by now. Then `..` is the directory itself.
 #[inline(always)]
-pub fn above(at: InodeId, row: &Inode) -> Result<InodeId, Miss> {
+pub fn above(quiet: Option<Quiet>, at: InodeId) -> Result<InodeId, Miss> {
+    let row = at.row();
     let parent = row.parent().get();
     if !row.links().is(0) {
-        return parent.ok_or(Miss::Torn);
+        return match (parent, quiet) {
+            (Some(parent), _) => Ok(parent),
+            (None, None) => Err(Miss::Torn),
+            (None, Some(_)) => ground::broken(Place::DirectoryWithoutParent, at.number()),
+        };
     }
     Ok(parent
         .filter(|parent| is_still_above(parent.row(), row))

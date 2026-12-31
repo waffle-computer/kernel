@@ -1,9 +1,8 @@
 import { join } from "node:path"
 import { WaitFor } from "../../../../kernel/tables/process.ts"
-import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Dice, type Recipe, ThreadProperty } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
-import { faults } from "./faults.ts"
 import { actorsOf, CHILD, type Family, How, MOST, News, Orphan } from "./plan.ts"
 import { FamilyProperty, Moment } from "./properties.ts"
 
@@ -41,7 +40,7 @@ function* smaller(plan: Family): Generator<Family> {
   if (plan.how !== How.EXIT) yield { ...plan, how: How.EXIT }
 }
 
-export const families: ThreadSuite<Family> = {
+export const families: Recipe<Family> = {
   name: "families",
   program: join(import.meta.dir, "families-program.ts"),
   always: Object.values<string>(FamilyProperty).concat(
@@ -49,7 +48,6 @@ export const families: ThreadSuite<Family> = {
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(Moment),
-  mutants: faults,
   changes: CHANGES,
   globals: checks,
   actors: CHILD + MOST + 2,

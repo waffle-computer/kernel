@@ -2,7 +2,7 @@
 import { HandleLost } from "../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../store/disk/disk-loop.ts"
 import { isLetGo } from "../../store/disk/disk-hold.ts"
-import type { Kernel } from "../core.ts"
+import type { TableOwner } from "../core/host/table-owner.ts"
 import { Doing } from "../tables/layout.ts"
 import { TELL_EVERY_MS } from "./disk-messages.ts"
 
@@ -24,7 +24,7 @@ export class ToldFile implements OpenFile {
   constructor(
     protected readonly file: OpenFile,
     private readonly onMoved: () => void,
-    private readonly kernel?: Kernel,
+    private readonly kernel?: Pick<TableOwner, "doing">,
   ) {}
   get isLost(): boolean {
     return this.file.isLost

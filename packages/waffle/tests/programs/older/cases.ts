@@ -48,7 +48,6 @@ const FAILS: Readonly<Record<string, Case["fails"]>> = {
   "libc-sockets": {
     linux: "it checks the sizes of Waffle's own buffers",
     new: "it stops at line 241: it wants a receive of 0 bytes to end at once, and on Linux that waits too",
-    typescript: "it stops at line 150: SO_DOMAIN gives nothing when there is room for one byte",
   },
   "libc-udp": {
     linux: "it checks our C library's own numbers for flags",
@@ -68,8 +67,6 @@ const FAILS: Readonly<Record<string, Case["fails"]>> = {
   "named-semaphores contend": NO_NAMED_SEMAPHORES,
   "old-exec pending": {
     new: "two handlers that are due run one after the other, and on Linux the later one begins first",
-    typescript:
-      "what the only thread sends itself counts as sent to the process, so the next program gets it",
   },
 }
 

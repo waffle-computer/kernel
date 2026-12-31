@@ -4,7 +4,8 @@ import { isDirty } from "../../../kernel/tables/disk.ts"
 import { chooseForFile } from "../scene.ts"
 import { WORKER } from "../world.ts"
 import { PlayedBrowser } from "./played-browser.ts"
-import { type LastSave, Late, newVolume, programsOf, writeFile } from "./slow-writer-disk.ts"
+import { type LastSave, Late } from "./slow-writer-disk.ts"
+import { newVolume, programsOf, writeFile } from "./two-threads.ts"
 
 await chooseForFile(afterAll)
 

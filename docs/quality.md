@@ -64,11 +64,10 @@ bundle bytes with the merge base. See [measurement methods](benchmarks/).
   and exemptions may only shrink against the pull request merge base. A base commit without the map
   is the bootstrap; a missing base ref or a base map that fails to read or parse fails the check. A declaration outside the
   owner that matches a concept's state pattern is printed as advisory and never fails. The check
-  also matches each transport in the map's operation sets (VFS opcodes, owner control and page
-  messages, and the `runtime_proc`, `runtime_fs`, `runtime_shm` and `runtime_net` import tables against
+  also matches each transport in the map's operation sets (the `runtime_proc`, `runtime_fs`, `runtime_shm` and `runtime_net` imports of the Rust bridge and of the host's import tables against
   [the host ABI's import index](host-abi.md#import-index)): every declared operation needs a
   handler, every handler a sender that the package exports can load, every sender a handler, and
-  no import may have two handler tables. Its known findings may only shrink, and an operation set
+  no two of the host's tables may answer the same import. A bridge export takes the place of a host's import with the same name. Its known findings may only shrink, and an operation set
   may not leave the map while its declaring file exists.
 - `lint:structure` runs pinned `standards structure` (`structure-lint`) with its default rules
   and requires zero structural findings. Local `.unknot.allow` and `.unknot.json` files fail the

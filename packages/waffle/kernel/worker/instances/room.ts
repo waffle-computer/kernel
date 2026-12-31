@@ -5,7 +5,7 @@
 import { PROGRAM_MAX_MEMORY_PAGES } from "../../../memory/shared-memory-limits.ts"
 import { BLOCK } from "../../abi/calls.ts"
 import { ENOMEM } from "../../abi/wire.ts"
-import type { Kernel } from "../../core.ts"
+import type { WorkerKernel as Kernel } from "../task/binding.ts"
 import { NONE, THREAD_OVER } from "../../tables/layout.ts"
 import type { Task } from "../task/task.ts"
 import { type Image, pagesOf, type Program, sizeOf, type Snapshot, weightOf } from "../program.ts"
@@ -59,7 +59,7 @@ export class Room {
     }
     const image = this.reserved.get(p)
     this.reserved.delete(p)
-    if (program.shared) this.kernel.useMemory(p.slot)
+    if (program.shared) this.kernel.changes.useMemory(p.slot)
     return image
   }
   private hasFor(p: Task, program: Program, pages: number): boolean {
@@ -73,7 +73,7 @@ export class Room {
   drop(p: Task): void {
     this.leave(p)
     // A sibling may be waiting to fork. The kernel releases the reservation when the last thread leaves.
-    if (p.over !== THREAD_OVER) this.kernel.giveUpMemory(p.slot)
+    if (p.over !== THREAD_OVER) this.kernel.changes.giveUpMemory(p.slot)
   }
   /** `p` goes on in another Worker. What is kept for it goes along. */
   leave(p: Task): void {
@@ -91,7 +91,7 @@ export class Room {
       this.reserved.set(p, this.instances.get(program, p, pages))
       return undefined
     } catch (error) {
-      if (!hadKept) this.kernel.giveUpMemory(p.slot)
+      if (!hadKept) this.kernel.changes.giveUpMemory(p.slot)
       return error
     }
   }
@@ -144,10 +144,10 @@ export class Room {
     const kept = kernel.keptFor(proc.slot)
     if (kept === NONE || !shared.canChange(kept, wantedBy(program))) return this.reserve(p, program)
     const wasFor = wantedBy(p.image!.program, pages)
-    kernel.passKept(proc.home, p.home)
+    kernel.changes.passKept(proc.home, p.home)
     const why = shared.beside(wasFor, () => this.reserve(p, program))
     if (why === undefined) return undefined
-    kernel.passKept(p.home, proc.home)
+    kernel.changes.passKept(p.home, proc.home)
     shared.keep(proc.slot, wasFor)
     return why
   }
@@ -259,18 +259,18 @@ export class Room {
   }
   /** The memory of `from` goes to `to`: to its child, or to the parent that has lent it. */
   passMemory(from: Task, to: Task): void {
-    this.kernel.passMemory(from.home, to.home)
+    this.kernel.changes.passMemory(from.home, to.home)
   }
   /** `from` has ended while it waited for its child, and `to` waits behind it. */
   inherit(from: Task, to: Task): void {
     this.passMemory(from, to)
-    this.kernel.passKept(from.home, to.home)
+    this.kernel.changes.passKept(from.home, to.home)
   }
   /** Whether `send` brings the child `to` to another Worker. It needs the second memory then, and not its parent `from`. */
   sends(from: Task, to: Task, send: () => boolean): boolean {
-    this.kernel.passKept(from.home, to.home)
+    this.kernel.changes.passKept(from.home, to.home)
     if (send()) return true
-    this.kernel.passKept(to.home, from.home)
+    this.kernel.changes.passKept(to.home, from.home)
     return false
   }
   /**
@@ -298,7 +298,7 @@ export class Room {
   }
   /** One for a child whose `parent` can still hear that there is none, after it has waited for room. */
   toCopy(parent: Task, child: Task, program: Program, pages: number): Image | undefined {
-    this.kernel.passKept(parent.home, child.home)
+    this.kernel.changes.passKept(parent.home, child.home)
     const attempt = this.noted(() => this.reserve(child, program, pages))
     this.answered(program, attempt() === undefined ? 0 : -ENOMEM)
     return this.take(child, program)

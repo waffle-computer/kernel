@@ -1,4 +1,5 @@
 /** Random programs that work with terminals, for `together.ts`. */
+import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { TERMINALS as recorded } from "./answers/together.ts"
 import { Signal, F, MAX_TERMINALS, P, T } from "../../../kernel/tables/layout.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
@@ -13,7 +14,6 @@ import {
   TermiosWord,
 } from "../../../kernel/tables/termios.ts"
 import { Master, Y } from "../../../kernel/tables/terminal.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { isOpen, makeForPage, pageSide, terminalWord } from "./page-terminals.ts"
 import {
   BUFFER,
@@ -61,7 +61,7 @@ const TEXTS = [
   "x".repeat(300),
   "y".repeat(4100),
 ] as const
-/** No longer than the stage. What is longer the two cores move in other pieces. */
+/** No longer than the stage. */
 const LENGTHS = [1, 2, 10, 100, 1000, 4096, 5000, 8192] as const
 const INPUT_BITS = [
   Iflag.ISTRIP,
@@ -112,8 +112,8 @@ const ASKED = [
 const some = (dice: Dice, bits: readonly number[]): number =>
   bits.reduce((all, bit) => (dice.rarely(4) ? all ^ bit : all), 0)
 /**
- * The settings of a new terminal with a few changes. No time limits: the two cores would look at the clock one after the other. And no
- * least count above one: a `read` that has some of its bytes keeps them in Rust, as on Linux, and TypeScript leaves them to others.
+ * The settings of a new terminal with a few changes. No time limits: the two builds would look at the clock one after the
+ * other. The recorded histories have no least count above one either.
  */
 function settingsFrom(dice: Dice): Uint8Array {
   const words = defaultTermios()
@@ -248,7 +248,7 @@ const stepOf: Choose = (dice, side, slot, index) => {
   const all = masters.concat(slaves)
   if (all.length === 0) return openMaster()
   const fd = dice.of(all)
-  const { task, worker } = side.runners.get(slot)!
+  const { worker } = side.runners.get(slot)!
   const { kernel } = worker
   const anyPid = (): number => dice.of(Array.from(side.runners.values())).task.pid
   switch (dice.below(30)) {
@@ -272,7 +272,7 @@ const stepOf: Choose = (dice, side, slot, index) => {
     case 4:
       return {
         text: "setsid",
-        run: (at) => at.runners.get(slot)!.worker.kernel.setsid(at.runners.get(slot)!.task.slot),
+        run: (at) => at.call(slot, "setsid", []),
       }
     case 5:
     case 6:
@@ -326,14 +326,11 @@ const stepOf: Choose = (dice, side, slot, index) => {
       return ask(fd, dice.of(ASKED), dice.rarely(40) ? GUEST_PAGES * PAGE - 2 : OUT)
     default: {
       const signal = dice.of(SIGNALS)
-      const hears = side.habits.hasHandlers ? [Disposition.Handle] : []
-      const how = dice.of(
-        [Disposition.Ignore, Disposition.Ignore, Disposition.Default].concat(hears),
-      )
+      const hears = side.habits.hasHandlers ? [SignalMode.HANDLE] : []
+      const how = dice.of([SignalMode.IGNORE, SignalMode.IGNORE, SignalMode.DEFAULT].concat(hears))
       return {
-        text: `dispose ${signal} ${how}`,
-        run: (at) =>
-          at.runners.get(slot)!.worker.kernel.dispose(task.slot, signal, how, false, false),
+        text: `signal(${signal}, ${how})`,
+        run: (at) => at.call(slot, "signal", [signal, how]),
       }
     }
   }

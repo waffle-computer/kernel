@@ -10,4 +10,4 @@ Terminals behave more like those of Linux:
 - A call that a stop from the terminal has interrupted runs the program's handler for `SIGCONT` before it goes on.
 - A long paste goes on as soon as a program has made room for it.
 
-The kernel's core in Rust now also has terminals. Pages still run the core in TypeScript.
+The Rust kernel has the terminals now.

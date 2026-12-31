@@ -2,12 +2,14 @@ import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-te
 import { testFaults, testSeeds } from "../seed-tests.ts"
 import { lockLivesInRust, lockSearchesInRust, lockTurnsInRust } from "./suites.ts"
 
-/** As for the core in TypeScript. */
-const [TURNS, LIVES, FAULT_SEEDS] = [1_000, 500, 5_000] as const
+/** So many that a change of the kernel, which gives every seed another run, still leaves some for each rare state. */
+const [TURNS, LIVES] = [1_000, 500] as const
+/** About nine times as many as the rarest of these faults takes on average. */
+const FAULT_SEEDS = 5_000
 const suites = [lockTurnsInRust, lockLivesInRust]
 /**
- * Seeds seldom find the first fault. The middle faults need the same lists as in TypeScript.
- * Seeds also find the last two, but their list lets a Worker leave its lock to the page.
+ * Seeds seldom find any but the two before the last two. Those are here because their list lets a Worker leave its lock to the page.
+ * For the last two the page has to wait for the lock in vain at first.
  */
 const ONLY_IN_ORDERS = {
   "given-back-once": "owner-of-the-lock-dies-in-rust",
@@ -18,6 +20,8 @@ const ONLY_IN_ORDERS = {
   "told-to-stop-and-takes-the-lock-at-its-end": "last-win-in-rust",
   "told-to-stop-and-keeps-the-lock-it-waited-for": "ends-after-stop-in-rust",
   "told-to-stop-and-wins-the-lock-again": "ends-after-stop-in-rust",
+  "given-up-without-a-second-wait": "page-gets-the-lock-late-in-rust",
+  "given-up-and-nothing-inherited": "page-gets-the-lock-late-in-rust",
 } as const
 
 testSeeds(lockTurnsInRust, TURNS)
@@ -28,6 +32,7 @@ testFaultsInOrders(ONLY_IN_ORDERS, lockSearchesInRust, suites)
 /** One has a few thousand, the others a few hundred at most. The long run has the rest. */
 const SHORT_LISTS = [
   "last-win-in-rust",
+  "page-gets-the-lock-late-in-rust",
   "retired-writer-in-rust",
   "ends-after-stop-in-rust",
   "owner-of-the-lock-dies-in-rust",

@@ -1,12 +1,12 @@
 /** The calls on terminals of a program without code, and what stops in the middle of them. */
+import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, forkChild } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Signal, F, P } from "../../../kernel/tables/layout.ts"
 import { Flush, Ioctl, Lflag, PtyFlag, TermiosWord } from "../../../kernel/tables/termios.ts"
 import { Y } from "../../../kernel/tables/terminal.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { OTHER } from "../world.ts"
 import { StillWaits } from "../still-waits.ts"
 import {
@@ -51,7 +51,7 @@ function turn(h: Hand, bits: number, request: Ioctl): number {
 /** What a child of the caller does in a Worker that is not lost. */
 function inChild(h: Hand, act: () => void): Task {
   const { kernel, seat } = h.world
-  const slot = kernel.fork(h.task.slot)
+  const slot = forkChild(kernel, h.task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
   setProcessWord(kernel, slot, P.Worker, OTHER)
   const { task } = h
@@ -74,7 +74,7 @@ function printedForPage(h: Hand, text: string): void {
 }
 /** Takes one piece of what was printed. The last one comes with the end of the terminal. */
 const takesRest = ({ task, world: { kernel } }: Hand): void =>
-  takeRest(kernel, task.slot, FIRST, OUT_RING)
+  void takeRest(kernel, task.slot, FIRST)
 /** The page takes all that it can see, and then `writer` fills the whole ring. It has no reason to wait. */
 function hasAllRoom(h: Hand, writer: Task): readonly string[] {
   const { kernel, seat } = h.world
@@ -92,8 +92,12 @@ function hasAllRoom(h: Hand, writer: Task): readonly string[] {
     return ["the page saw all that it can, and the next one waits for room"]
   }
 }
+function closes(h: Hand, fd: number): void {
+  const errno = h.world.five.close(fd)
+  if (errno !== 0) throw new Error(`close ${fd}: ${errno}`)
+}
 const hears = (h: Hand, signal: Signal): void =>
-  void h.world.kernel.dispose(h.task.slot, signal, Disposition.Handle, false)
+  h.world.by.setSignal(h.task, signal, SignalMode.HANDLE)
 
 /** Each is one change, or several that are whole in themselves. */
 export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
@@ -222,22 +226,22 @@ export const TERMINAL_ENDS: Readonly<Record<string, TerminalEnd>> = {
         hears(h, Signal.HUP)
         setsid(h)
         ioctl(h, SLAVE, Ioctl.TIOCSCTTY, 0)
-        h.world.five.close(MASTER)
+        closes(h, MASTER)
         waits(() => read(h, SLAVE, 100))
       })
-      h.world.five.close(SLAVE)
+      closes(h, SLAVE)
     },
-    call: (h) => h.world.five.close(MASTER),
+    call: (h) => closes(h, MASTER),
   },
   "close the only side that somebody reads from, and be lost": {
     prepare: (h) => {
       terminal(h)
       inChild(h, () => {
-        h.world.five.close(SLAVE)
+        closes(h, SLAVE)
         waits(() => read(h, MASTER, 100))
       })
     },
-    call: (h) => h.world.five.close(SLAVE),
+    call: (h) => closes(h, SLAVE),
   },
   "print for the page, and be lost": {
     prepare: (h) => {

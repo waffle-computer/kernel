@@ -1,7 +1,6 @@
 import { Errno } from "../../kernel/tables/files.ts"
 import { type Copy, isDirty } from "../../kernel/tables/disk.ts"
 import { checksum } from "../log/checksum.ts"
-import { failForGood, SharedLock, type PageLoader } from "../../kernel/core.ts"
 import {
   Head,
   type Layout,
@@ -13,13 +12,13 @@ import {
 import { PlacedRun, Words } from "../log/records.ts"
 import { putNs } from "../time.ts"
 import { Aside } from "./aside.ts"
-import { Answers } from "./answers.ts"
+import { Answers, failForGood } from "./answers.ts"
 import { HandleLost, isMissing } from "./disk-file.ts"
-import { DiskLoads } from "./disk-loads.ts"
+import { DiskLoads, type PageLoader } from "./disk-loads.ts"
 import { APART, isThereFrom } from "./flushes.ts"
 import { Failed, Flag } from "./head-values.ts"
 import type { Held } from "./held.ts"
-import { type Helpers, inTypeScript } from "./helpers.ts"
+import type { Helpers, MakeHelpers } from "./helpers.ts"
 import { type BlockChanges, type Index, isAbout } from "./index.ts"
 import { Clear, type Kept, type Loss, type Recovery, writeLoss } from "./loss.ts"
 import { Retries } from "./retries.ts"
@@ -97,7 +96,6 @@ export class SharedDisk {
   /** The words of the store. */
   readonly w: Int32Array
   private readonly bytes: Uint8Array
-  readonly lock: SharedLock
   private readonly cache: Helpers["cache"]
   /** The pages of volumes in memory that are not in the cache. */
   readonly memory: Helpers["memory"]
@@ -111,9 +109,7 @@ export class SharedDisk {
   readonly index: Index
   readonly log: SegmentLog
   private readonly root: Root
-  /** For the report: time the lock was held, and time spent in the disk's own calls. */
-  lockMs = 0
-  private lockMostMs = 0
+  /** For the report: time spent in the disk's own calls. */
   private writeMs = 0
   private flushMs = 0
   private written = 0
@@ -122,15 +118,13 @@ export class SharedDisk {
   constructor(
     memory: SharedArrayBuffer,
     readonly at: Layout,
-    owner: number,
     readonly volume: Volume,
-    places = 0,
-    make = inTypeScript,
+    places: number,
+    make: MakeHelpers,
   ) {
     const base = at.base * Int32Array.BYTES_PER_ELEMENT
     this.w = new Int32Array(memory, base)
     this.bytes = new Uint8Array(memory, base)
-    this.lock = new SharedLock(this.w, owner)
     this.space = volume.space
     this.index = volume.index
     this.log = volume.log
@@ -144,10 +138,10 @@ export class SharedDisk {
     this.doubt = volume.doubt
     if (volume.hasGap) this.savedGroup = volume.highest
     this.leftovers = volume.leftovers
-    const { w, lock, locked, index } = this
+    const { w, index } = this
     const { file } = this.space
     const isTreeCurrent = (): boolean => this.isTreeCurrent
-    const helpers = make({ w, at, lock, locked, index, file, places, isTreeCurrent })
+    const helpers = make({ w, at, index, file, places, isTreeCurrent })
     this.names = helpers.names
     this.changes = helpers.changes
     this.memory = helpers.memory
@@ -255,6 +249,10 @@ export class SharedDisk {
 
   // ---- A commit ----
 
+  /** See `Changes`. */
+  listen(isSaving: boolean, looksAgain: boolean): boolean {
+    return this.changes.listen(isSaving, looksAgain)
+  }
   /** Called after waiting programs got their pages or names, also in the middle of a commit, and after syncs got their answer. */
   onAnswered: () => void = () => {}
   readonly retries: Retries
@@ -884,27 +882,11 @@ export class SharedDisk {
 
   private note(): void {
     const w = this.w
-    w[Head.LOCK_US] = this.lockMs * 1000
     w[Head.WRITE_US] = this.writeMs * 1000
     w[Head.FLUSH_US] = this.flushMs * 1000
     w[Head.LOG_BYTES] = this.written
     w[Head.PAGES_OUT] = this.evicted
     w[Head.PAGES_IN] = this.loaded
-  }
-
-  /** Every stretch in which programs cannot change anything because of the disk goes through here. */
-  readonly locked = <T>(work: () => T): T => {
-    this.lock.take()
-    const started = performance.now()
-    const result = work()
-    const held = performance.now() - started
-    this.lock.drop()
-    this.lockMs += held
-    if (held > this.lockMostMs) {
-      this.lockMostMs = held
-      this.w[Head.LOCK_MAX_US] = held * 1000
-    }
-    return result
   }
 
   // ---- Pages and names that are only on disk ----

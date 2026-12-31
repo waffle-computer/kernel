@@ -4,7 +4,6 @@ import { Making, type Order } from "../../../../../kernel/core/making.ts"
 import type { LazyPathMaterializer } from "../../../../../kernel/page/types/files.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
-import { isInRust } from "../../../core/files.ts"
 import { endAll, forever, looked, type Reader, soon, start } from "./reader.ts"
 import { chooseForFile } from "../../../scene.ts"
 
@@ -109,7 +108,7 @@ test("a loader isn't asked any more once its registration has ended", async () =
   expect(asked).toEqual(["first"])
 })
 
-test.skipIf(!isInRust())("a vanished directory does not block another lazy prefix", async () => {
+test("a vanished directory does not block another lazy prefix", async () => {
   const reader = await start()
   const { filesystem, program, pageFiles, beside } = reader
   reader.lookNoMore()
