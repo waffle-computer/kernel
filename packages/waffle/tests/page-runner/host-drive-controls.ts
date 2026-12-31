@@ -199,7 +199,10 @@ export function checkTeardownDeadline(result: DeadlineResult, evidence: unknown)
     failure.detail.includes("timed out")
   )
     return
-  throw new Error("Body timeout extension changed the independent teardown clock")
+  const { results, failures, runComplete } = result
+  throw new Error(
+    `Body timeout extension changed the independent teardown clock ${JSON.stringify({ results, failures, runComplete })}`,
+  )
 }
 function checkLateInit(result: Awaited<ReturnType<typeof runPageSuite>>): void {
   if (result.runComplete) throw new Error("Late module initialization resumed case work")
