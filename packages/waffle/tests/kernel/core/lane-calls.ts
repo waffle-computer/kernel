@@ -22,7 +22,7 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
-import { HandleField, LOAD_ROOM, Head, InodeField } from "../../../kernel/tables/store.ts"
+import { DentryField, HandleField, LOAD_ROOM, Head, InodeField } from "../../../kernel/tables/store.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
@@ -237,11 +237,11 @@ function takeKind({ task, world: { files, kernel } }: Hand, fd: number): number 
 function forgetName(h: Hand, path: string): () => void {
   const { store: w, at } = h.world
   const file = fileRow(h, path)
-  let child = at.dentry + D.CHILD
-  while (w[child] !== file) child += D.WORDS
+  let child = at.dentry + DentryField.CHILD
+  while (w[child] !== file) child += DentryField.WORDS
   const directory = fileRow(h, path.slice(0, path.lastIndexOf("/")))
   const absent = at.inode + directory * InodeField.WORDS + InodeField.ABSENT
-  const hash = child - D.CHILD + D.HASH
+  const hash = child - DentryField.CHILD + DentryField.HASH
   const kept = w[hash]!
   // Nobody finds the name by its text then.
   w[hash] = ~kept
