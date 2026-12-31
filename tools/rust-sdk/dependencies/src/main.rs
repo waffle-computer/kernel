@@ -4,6 +4,7 @@ use std::io;
 use std::os::unix::fs::symlink;
 
 mod sqlite;
+mod traces;
 
 fn timestamps() -> io::Result<()> {
     fs::write("original", b"data")?;
@@ -90,6 +91,7 @@ fn main() -> io::Result<()> {
         println!("mappings ok");
     }
     compress();
+    traces::check();
     sqlite::rollback();
     println!("unix dependencies ok");
     Ok(())
