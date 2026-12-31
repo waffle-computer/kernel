@@ -49,6 +49,8 @@ enum Tells {
   FAR = 1,
   /** Its process has ended. */
   OVER = 2,
+  /** It has found that the tables contradict each other. */
+  BROKEN = 3,
 }
 const BYTES = Uint8Array.of(1, 2, 3)
 /** Stands for the contents of the file that comes later. */
@@ -106,7 +108,10 @@ function run(context: Run): void {
     work(context, kernel)
   } catch (error) {
     if (error instanceof Condemned) return note(N.STOPPED)
-    if (!wasEnded(error)) return tellBroken(context, kernel, error)
+    if (!wasEnded(error)) {
+      tellBroken(context, kernel, error)
+      return context.post(pageOf(context.plan), Tells.BROKEN)
+    }
     // Its code goes on for a moment, as after a full stack. It puts its change back, and can end in the middle of that.
     kernel.changes.abandon()
     note(N.TIDIED)
@@ -118,6 +123,7 @@ class Page {
   private held = 0
   private readonly undertaker: Undertaker
   private readonly isFar: Promise<void>
+  readonly isBroken: Promise<void>
   /** By the program. Of one that is ended nobody hears this. */
   private readonly over: readonly Promise<void>[]
   constructor(
@@ -126,9 +132,15 @@ class Page {
   ) {
     this.undertaker = new Undertaker(kernel)
     const far = Promise.withResolvers<void>()
+    const broken = Promise.withResolvers<void>()
     const over = context.plan.programs.map(() => Promise.withResolvers<void>())
-    context.receive((from, what) => (what === Tells.FAR ? far : over[from]!).resolve())
+    context.receive((from, what) => {
+      if (what === Tells.FAR) return far.resolve()
+      if (what === Tells.BROKEN) return broken.resolve()
+      over[from]!.resolve()
+    })
     this.isFar = far.promise
+    this.isBroken = broken.promise
     this.over = over.map(({ promise }) => promise)
   }
   /** The page may not wait for the lock, so it comes again. */
@@ -230,27 +242,32 @@ class Page {
     while (await this.now(() => files.reapStep())) {}
   }
 }
-async function look(context: Run): Promise<void> {
-  const { plan, beMainThread } = context
-  beMainThread()
-  const kernel = pageFor(context)
-  const page = new Page(context, kernel)
+async function useFiles(page: Page, plan: OpenFilesPlan): Promise<void> {
   const keep = async (): Promise<void> => {
     if (plan.keeps > 0) await page.keep()
     if (plan.keeps > 1) await page.keepAgain()
   }
+  // The program may have ended with the lock, so the page can't keep a file before it has looked after that.
+  await Promise.all([keep(), page.bury()])
+  await page.look()
+  await page.bring()
+  await page.look()
+  if (plan.closes) await page.close()
+}
+async function look(context: Run): Promise<void> {
+  const { plan, beMainThread, terminate } = context
+  beMainThread()
+  const kernel = pageFor(context)
+  const page = new Page(context, kernel)
+  const files = useFiles(page, plan).then(() => true)
+  const isBroken = page.isBroken.then(() => false)
   try {
-    // The program may have ended with the lock, so the page can't wait for this before it has looked after that.
-    const keeping = keep()
-    await page.bury()
-    await keeping
-    await page.look()
-    await page.bring()
-    await page.look()
-    if (plan.closes) await page.close()
+    if (await Promise.race([files, isBroken])) return
   } catch (error) {
     tellBroken(context, kernel, error)
   }
+  // As in the system: whoever has found it can still have the lock, so nobody else goes on, and the page ends all Workers.
+  for (const program of plan.programs.keys()) terminate(program)
 }
 
 export const subject: Subject<OpenFilesPlan> = {
