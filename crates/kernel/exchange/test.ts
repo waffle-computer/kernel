@@ -1,6 +1,10 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { StoreNotes, type Exchange, type ExchangeImports } from "../../../packages/waffle/kernel/shared-memory/exchange/contract.ts"
+import {
+  StoreNotes,
+  type Exchange,
+  type ExchangeImports,
+} from "../../../packages/waffle/kernel/shared-memory/exchange/contract.ts"
 
 const wasm = new WebAssembly.Module(readFileSync(0))
 const { piece, batch, staged } = StoreNotes
@@ -27,7 +31,15 @@ function machine(file: File, own = copy) {
   const data = new Uint8Array(memory.buffer)
   const turns = new Uint32Array(memory.buffer, notes, StoreNotes.bytes / 4)
   const list = new Uint32Array(memory.buffer, room, batch)
-  const state = { seen: empty, brought: turn, ahead: 1, raised: false, marked: -1, forge: false, reads: 0 }
+  const state = {
+    seen: empty,
+    brought: turn,
+    ahead: 1,
+    raised: false,
+    marked: -1,
+    forge: false,
+    reads: 0,
+  }
   const home: ExchangeImports["home"] = {
     read(from, to, length) {
       if (from >>> 0 < file.length) state.reads++
@@ -142,10 +154,19 @@ function ends() {
       const newest = (brought + span) >>> 0
       const picked = () => loops.pick(own, twin, notes, room, count, brought, newest, empty, 0)
       for (let at = first - 1; at < first + count; at++)
-        for (const [after, expected] of [[-1, 0], [0, 1], [span, 1], [span + 1, 0]] as const) {
+        for (const [after, expected] of [
+          [-1, 0],
+          [0, 1],
+          [span, 1],
+          [span + 1, 0],
+        ] as const) {
           turns.fill(brought - 1, first - 1, first + count)
           turns[at] = brought + after
-          assert.equal(picked(), expected, `${at - first}: ${after} after ${brought}, up to ${span}`)
+          assert.equal(
+            picked(),
+            expected,
+            `${at - first}: ${after} after ${brought}, up to ${span}`,
+          )
         }
     }
 }

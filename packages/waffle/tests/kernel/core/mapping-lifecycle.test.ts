@@ -12,7 +12,18 @@ import {
 } from "../../../kernel/core/regions.ts"
 import { SpawnHow } from "../../../kernel/core/shared-numbers.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
-import { Errno, G, Job, M, MemoryState, NONE, P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import {
+  Errno,
+  G,
+  Job,
+  M,
+  MemoryState,
+  NONE,
+  P,
+  ProcState,
+  Signal,
+  THREAD_OVER,
+} from "../../../kernel/tables/layout.ts"
 import { buildOf, Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { HOST, memoryWord } from "./memory-groups/table.ts"

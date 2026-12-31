@@ -8,7 +8,27 @@ import {
 } from "../../../kernel/core/regions.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, M, P, PAGE_OWNER, ProcState, HOME } from "../../../kernel/tables/layout.ts"
-import { actor, BIG, busy, Busy, copy, COPY, fixture, Flags, INITIAL, known, makeProcess, OWNER, PAGE, PART, partBase, RECIPIENTS, rights, startSibling, Turn } from "./mapping-table.ts"
+import {
+  actor,
+  BIG,
+  busy,
+  Busy,
+  copy,
+  COPY,
+  fixture,
+  Flags,
+  INITIAL,
+  known,
+  makeProcess,
+  OWNER,
+  PAGE,
+  PART,
+  partBase,
+  RECIPIENTS,
+  rights,
+  startSibling,
+  Turn,
+} from "./mapping-table.ts"
 import { OTHER } from "../workers.ts"
 import { memoryWord } from "./memory-groups/table.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"

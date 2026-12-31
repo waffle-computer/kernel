@@ -9,7 +9,15 @@ import {
 } from "node:assert"
 import { GroupRow, MemberField } from "../../../kernel/core/memory-groups.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
-import { MemoryState, Errno, M, P, PAGE_OWNER, ProcState, HOME } from "../../../kernel/tables/layout.ts"
+import {
+  MemoryState,
+  Errno,
+  M,
+  P,
+  PAGE_OWNER,
+  ProcState,
+  HOME,
+} from "../../../kernel/tables/layout.ts"
 import { check, everyStop, group, runnerOf, said, Side } from "./mapping-group-fixture.ts"
 import { INITIAL, Turn } from "./mapping-table.ts"
 import { OTHER } from "../workers.ts"

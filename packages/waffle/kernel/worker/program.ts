@@ -292,8 +292,12 @@ export function makePlace(
       imports,
       placement.budget,
       {
-        ...core.waitsOf(seat, calls, placement, (fd, at, left, how, socket, until, before): number =>
-          beside!.resumeTransfer(fd, at, left, how, socket, until, before),
+        ...core.waitsOf(
+          seat,
+          calls,
+          placement,
+          (fd, at, left, how, socket, until, before): number =>
+            beside!.resumeTransfer(fd, at, left, how, socket, until, before),
         ),
         ...NO_MAPPINGS,
       },

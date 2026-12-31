@@ -9,7 +9,16 @@ import { Rows } from "../../../../kernel/shared-memory/lifetime/rows.ts"
 import type { Image } from "../../../../kernel/worker/program.ts"
 import { auditKernel } from "../../audit/kernel.ts"
 import { afterSteps, Mishap, type RustCore } from "../../core.ts"
-import { Errno, exited, Job, NONE, P, Signal, signaled, THREAD_OVER } from "../../../../kernel/tables/layout.ts"
+import {
+  Errno,
+  exited,
+  Job,
+  NONE,
+  P,
+  Signal,
+  signaled,
+  THREAD_OVER,
+} from "../../../../kernel/tables/layout.ts"
 import { type Task } from "../../../../kernel/worker/task/task.ts"
 import { Core, coreNamed } from "../../core/builds.ts"
 import { mapAt } from "../../core/mapping-fixture.ts"

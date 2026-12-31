@@ -7,7 +7,15 @@ import {
 } from "node:assert"
 import { MemoryMap } from "../../../kernel/core/regions.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
-import { Errno, M, P, PAGE_OWNER, ProcState, THREAD_OVER, HOME } from "../../../kernel/tables/layout.ts"
+import {
+  Errno,
+  M,
+  P,
+  PAGE_OWNER,
+  ProcState,
+  THREAD_OVER,
+  HOME,
+} from "../../../kernel/tables/layout.ts"
 import {
   asleep,
   check,
@@ -19,7 +27,18 @@ import {
   scene,
   Side,
 } from "./mapping-group-fixture.ts"
-import { actor, BIG, Busy, copy, COPY, INITIAL, makeProcess, PART, startSibling, Turn } from "./mapping-table.ts"
+import {
+  actor,
+  BIG,
+  Busy,
+  copy,
+  COPY,
+  INITIAL,
+  makeProcess,
+  PART,
+  startSibling,
+  Turn,
+} from "./mapping-table.ts"
 import { OTHER } from "../workers.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 
