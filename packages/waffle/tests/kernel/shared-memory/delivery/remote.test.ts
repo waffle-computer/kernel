@@ -41,6 +41,6 @@ inRust("a real Worker writes through the posted buffer and forgets it before reu
     expect(scene.errors).toEqual([])
   } finally {
     worker.terminate()
-    scene.page.end(true)
+    scene.page.leave()(true)
   }
 })

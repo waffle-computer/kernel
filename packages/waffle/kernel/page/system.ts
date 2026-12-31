@@ -1294,8 +1294,7 @@ export class System {
       this.watchEnd.abort()
       const isFree = this.own?.end()
       this.pageLock.release()
-      this.buffers?.stop()
-      void endMemory(this.options.counted, this.holders, this.buffers)
+      void endMemory(this.options.counted, this.holders, this.buffers?.leave())
       // Else a start right after this one hears that somebody has the volume.
       await isFree
     }
@@ -1382,12 +1381,12 @@ export class System {
 async function endMemory(
   counted: CountedMemory | undefined,
   holders: TableHolders,
-  buffers?: PageBuffers,
+  settleBuffers?: (proven: boolean) => void,
 ): Promise<void> {
   if (!counted) return
   counted.stopFollowing()
   const proven = await holders.allGone()
-  buffers?.end(proven)
+  settleBuffers?.(proven)
   counted.end(proven)
 }
 /** Those of a start that has no system yet: only a volume has a disk Worker by then. */

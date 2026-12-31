@@ -10,7 +10,7 @@ import { Scene, SIZE } from "./fixture.ts"
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 let scene: Scene
-afterEach(() => scene?.page.end(true))
+afterEach(() => scene?.page.leave()(true))
 
 inRust("a single charge and one wrapper per Worker through retirement and row reuse", async () => {
   scene = new Scene()
@@ -153,7 +153,7 @@ inRust("a blocked delivery cannot outlive termination or refund an unproven mapp
   scene.page.stop()
   expect(await scene.page.request(a.part)).toBe(Errno.IO)
   expect(scene.ledger.snapshot().reservedBytes).toBe(SIZE)
-  scene.page.end(false)
+  scene.page.leave()(false)
   expect(scene.ledger.snapshot().debtBytes).toBe(SIZE)
   expect(scene.page.get(a.part)).toBeUndefined()
 })
