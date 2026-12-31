@@ -30,6 +30,25 @@ test("independent teardown control accepts the host cutoff before the page repor
   expect(() => checkTeardownDeadline(hostTimeout(), clockEvidence())).not.toThrow()
 })
 
+const CUT_REPORT = {
+  group: "host",
+  category: "collector",
+  detail: "AbortError: The connection was closed.",
+}
+test("independent teardown control accepts a page report that the host cutoff cuts off", () => {
+  const result = hostTimeout()
+  result.failures = result.failures.concat(CUT_REPORT)
+  expect(() => checkTeardownDeadline(result, clockEvidence())).not.toThrow()
+})
+
+test("a page report that is cut off is no evidence of the host cutoff", () => {
+  const result = hostTimeout()
+  result.failures = [CUT_REPORT]
+  expect(() => checkTeardownDeadline(result, clockEvidence())).toThrow(
+    "Body timeout extension changed the independent teardown clock",
+  )
+})
+
 test("independent teardown control still accepts the original page timeout evidence", () => {
   const result = hostTimeout()
   result.results.host = {

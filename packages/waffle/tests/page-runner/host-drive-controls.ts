@@ -178,12 +178,16 @@ function observedTeardownClock(evidence: unknown): boolean {
     clock.deadline === clock.startedAt + 60
   )
 }
+/** The host closes the page at its cutoff, and a report of the page may be on its way then. */
+const isCutReport = ({ group, category, detail }: DeadlineResult["failures"][number]): boolean =>
+  group === "host" && category === "collector" && detail.includes("connection was closed")
 export function checkTeardownDeadline(result: DeadlineResult, evidence: unknown): void {
   if (!observedTeardownClock(evidence))
     throw new Error("Body timeout extension changed the independent teardown clock")
   if (JSON.stringify(result.results).includes('"status":"timeout"')) return
   const host = result.results.host
-  const failure = result.failures[0]
+  const others = result.failures.filter((failure) => !isCutReport(failure))
+  const failure = others[0]
   // Host waiting and the page hook share one cutoff. The host can stop before
   // the page's timeout report arrives, leaving the initial teardown snapshot.
   if (
@@ -193,7 +197,7 @@ export function checkTeardownDeadline(result: DeadlineResult, evidence: unknown)
     record(host.teardown) &&
     host.teardown.status === "not-entered" &&
     !result.runComplete &&
-    result.failures.length === 1 &&
+    others.length === 1 &&
     failure?.group === "host" &&
     failure.category === "host" &&
     failure.detail.includes("timed out")
