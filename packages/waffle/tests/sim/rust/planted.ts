@@ -257,7 +257,7 @@ const lives = [
   // The change was whole, and only readers were not let in yet.
   fault(
     "names-of-a-finished-change-stay-closed",
-    LivesProperty.CLEARED,
+    LockProperty.SETTLED,
     UNDO,
     "            word.store(word.get().wrapping_add(1));\n",
     "",
