@@ -412,6 +412,8 @@ row! {
         durable: Word<Durable> = DURABLE;
         disk_state: Word<DiskState> = DISK_IDLE;
         disk_wake: Word<i32> = DISK_WAKE;
+        /// Whether a question has no answer because pages stay for others, see `PagesKept` in the core.
+        is_room_awaited: Word<bool> = ROOM_AWAITED;
         is_disk_gone: Word<bool> = DISK_GONE;
         /// No further save can succeed, even if the disk Worker can still serve reads.
         has_failed: Word<bool> = FAILED;
