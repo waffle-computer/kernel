@@ -640,7 +640,7 @@ jobs:
             packages/waffle/kernel/core/kernel.wasm
             packages/waffle/kernel/core/kernel-lanes.wasm
             packages/waffle/kernel/core/kernel.sha256
-            packages/waffle/kernel/core/kernel.input-hash
+            packages/waffle/kernel/core/kernel-build.ts
           key: ${{ steps.kernel-key.outputs.key }}
       # The staged binary depends only on these inputs, so a change elsewhere restores it instead
       # of compiling, and a change with no relay consumers skips it even on a cache miss.
@@ -688,7 +688,7 @@ jobs:
             packages/waffle/kernel/core/kernel.wasm
             packages/waffle/kernel/core/kernel-lanes.wasm
             packages/waffle/kernel/core/kernel.sha256
-            packages/waffle/kernel/core/kernel.input-hash
+            packages/waffle/kernel/core/kernel-build.ts
           if-no-files-found: error
           retention-days: 7
       - uses: ./.github/actions/relay-cargo-cache

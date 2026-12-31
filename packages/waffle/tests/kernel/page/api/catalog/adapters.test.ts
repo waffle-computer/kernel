@@ -224,6 +224,22 @@ test("without the Worker that starts them, such a program can't be loaded, and t
   expect(await world.print(TOOL)).toBe(TOOL)
   expect(kinds).toEqual(["preparing", "error", "preparing", "loaded"])
 })
+test("when that Worker can't start, nobody waits for bytes that never come", async () => {
+  const world = open()
+  const failure = new Error("the server has no file for it")
+  const given: AbortSignal[] = []
+  world.lanes.failure = failure
+  const source = (signal: AbortSignal): Promise<Uint8Array> => {
+    given.push(signal)
+    return given.length > 1 ? Promise.resolve(WASM) : new Promise(() => {})
+  }
+  register(world, { source })
+  expect(await world.exit(TOOL)).toMatchObject({ kind: "start-failed" })
+  expect(given.map(({ reason }) => reason)).toEqual([failure])
+  world.lanes.failure = undefined
+  expect(await world.print(TOOL)).toBe(TOOL)
+  expect(given.map(({ aborted }) => aborted)).toEqual([true, false])
+})
 test("a program without an adapter asks for no such Worker", async () => {
   const world = open("/bin/plain")
   await installPrograms(world.runtime, [one("plain")])

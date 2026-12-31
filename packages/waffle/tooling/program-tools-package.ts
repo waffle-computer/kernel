@@ -184,7 +184,8 @@ const KERNEL_ASSETS = {
   /** `LANES_FILE` there. */
   lanes: "kernel-lanes.wasm",
   checksums: "kernel.sha256",
-  inputHash: "kernel.input-hash",
+  /** The page's code imports it, so that it knows a module of another build. */
+  inputHash: "kernel-build.ts",
 } as const
 export const KERNEL: BuiltWasm = {
   name: "Kernel",

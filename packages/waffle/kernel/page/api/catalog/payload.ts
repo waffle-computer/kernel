@@ -106,10 +106,7 @@ export class Payload {
     this.isLoaded = this.isRefused = false
     this.tell({ kind: ProgramLoadKind.PREPARING })
     try {
-      // Side by side with the download.
-      const opening = this.openLanes(signal)
-      const bytes = await this.plan.load(signal)
-      const lanes = await opening
+      const [lanes, bytes] = await this.gather(signal)
       signal.throwIfAborted()
       await this.put(bytes, lanes)
       signal.throwIfAborted()
@@ -122,16 +119,27 @@ export class Payload {
       this.bytes = undefined
     }
   }
+  /** Side by side. When one fails, nobody needs the other any more, and that may never come. */
+  private async gather(closing: AbortSignal): Promise<[Lanes | undefined, Uint8Array]> {
+    const over = new AbortController()
+    const stop = (): void => over.abort(closing.reason)
+    closing.addEventListener("abort", stop, { once: true })
+    try {
+      return await Promise.all([this.openLanes(over.signal), this.plan.load(over.signal)])
+    } catch (error) {
+      over.abort(error)
+      throw error
+    } finally {
+      closing.removeEventListener("abort", stop)
+    }
+  }
   /** Nothing for a program like any other. No file may have an adapter before there is a Worker that can start it. */
   private openLanes(signal: AbortSignal): Promise<Lanes | undefined> {
     const { adapter } = this.plan
     const opening = adapter
       ? this.parts.then(({ openLanes }) => openLanes())
       : Promise.resolve(undefined)
-    const waiting = unlessAborted(opening, signal)
-    // The download may fail first.
-    waiting.catch(() => {})
-    return waiting
+    return unlessAborted(opening, signal)
   }
   private async put(bytes: Uint8Array, lanes: Lanes | undefined): Promise<void> {
     const is = { source: await sourceOf(bytes), size: bytes.length }

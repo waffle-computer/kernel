@@ -30,7 +30,6 @@
     "tooling/program-tools-package.ts",
     "tooling/built-wasm.ts",
     "!**/*.test.ts",
-    "!kernel/core/kernel.input-hash",
     "!browser/gpu/upstream/webgpu.yml",
     "!browser/gpu/method-coverage.json",
     "index.ts",

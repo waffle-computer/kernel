@@ -7,7 +7,7 @@ import { type KernelLayout, kernelLayout, type Sizes } from "../tables/memory.ts
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import type { CoreModules } from "../core/core.ts"
-import { RuntimeFileError, RuntimeFileFailure } from "../../core/control/runtime-file-error.ts"
+import { RuntimeFileError } from "../../core/control/runtime-file-error.ts"
 import {
   CORE_FILE,
   type CoreSource,
@@ -17,7 +17,7 @@ import {
 } from "../core/source.ts"
 import type { Areas } from "../core/tables.ts"
 import { compileForLanes, type Gates, loadModules } from "../core/load.ts"
-import { fetchModule } from "./first-core.ts"
+import { fetchModule, unusable } from "./first-core.ts"
 import { PageInRust, PageOwner } from "../core/page-in-rust.ts"
 import { makeBell } from "../lane/layout.ts"
 import {
@@ -59,14 +59,7 @@ import { LastCalls } from "./own/last-calls.ts"
 import { dismissAll, dismissLate, LAST_LOCK_MS } from "./own/last-lock.ts"
 import { PageFiles } from "./page-files.ts"
 import { besides, programRows } from "./program-rows.ts"
-import {
-  fetchBytes,
-  type fetchJson,
-  type Load,
-  loading,
-  loadScript,
-  urlOf,
-} from "./runtime-files.ts"
+import { fetchBytes, type fetchJson, type Load, loading, loadScript } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
 import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
@@ -79,7 +72,13 @@ import { oneInEach, type ProgramRow } from "../late/start-names.ts"
 import type { Compiled, CompiledFile } from "../worker/program.ts"
 import type { ForkFileRequest } from "../worker/fork-files.ts"
 import { reasonOf } from "../worker/script/error.ts"
-import { type ImageData, installImage, loadImage, SystemImage } from "../late/system-image.ts"
+import {
+  type ImageData,
+  imageBytes,
+  installImage,
+  loadImage,
+  SystemImage,
+} from "../late/system-image.ts"
 import type { ToWorker } from "../worker/messages.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 import { createModuleWorker } from "../../browser/worker/source.ts"
@@ -246,8 +245,7 @@ export function coreIn(
 function loadFailure(source: CoreSource, cause: unknown, file = CORE_FILE): unknown {
   if (!(cause instanceof WebAssembly.LinkError || cause instanceof WebAssembly.CompileError))
     return cause
-  const url = urlOf(source.addressOf(file))
-  return new RuntimeFileError(url, RuntimeFileFailure.OTHER_VERSION, { cause })
+  return unusable(source.addressOf(file), cause)
 }
 function linkPage(core: PageInRust, source: CoreSource): void {
   try {
@@ -381,8 +379,6 @@ export class System {
   /** Only once a program with an adapter was loaded. */
   lanes: Lanes | undefined
   private opening: Promise<Lanes> | undefined
-  /** How the browser gets their module. Its own cache may still have one from another build. */
-  private laneCache: RequestCache | undefined
   readonly forkFiles: ForkFiles
   /** Only a page with a volume has them, because only a volume has copies from earlier pages. */
   remembered: Remembered | undefined
@@ -474,7 +470,9 @@ export class System {
     // The Workers get the bell before there is a program with an adapter: a later message could miss one that computes or sleeps.
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
     const [{ rows, image }, page] = await loadPage({ at, areas, bell, options })
-    const { memory } = page.kernel
+    const { memory, broken: tables } = page.kernel
+    // The disk Worker can find something wrong while it opens the volume. From its beginning on, the system does more than this.
+    tables.onFound = (error) => tellBroken(options, error)
     const { name = `page-${Math.random()}` } = options
     const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
@@ -496,9 +494,9 @@ export class System {
       for (const [program, { copies }] of rows.entries())
         if (copies) system.forkFiles.place(program, copies)
       await system.openWithDisk()
-      page.kernel.broken.mustBeWhole()
+      tables.mustBeWhole()
     } catch (error) {
-      const broken = page.kernel.broken.found()
+      const broken = tables.found()
       if (system) await system.stopFailedStart()
       else discardOpening(options, pageLock, opening, cancel)
       pageLock.release()
@@ -986,12 +984,11 @@ export class System {
     if (this.isEnding) throw this.givenUp
     return this.lanes
   }
-  /** A module from another build is of no use to the next start either, and only the server can have the right one. */
+  /** A module from another build is of no use to the next start either. */
   private withoutLanes(error: unknown): unknown {
     const { core } = this.options
     if (!(error instanceof WebAssembly.LinkError)) return error
     this.lanes = undefined
-    this.laneCache = "reload"
     return loadFailure(core, error, LANES_FILE)
   }
   /** No Worker has failed when a file is missing, so the others start without a pause. */
@@ -999,7 +996,6 @@ export class System {
     const { kernel, bell, options, startLimit, locks, pageLock } = this
     const { core, counted, runners: spare, laneSpins: spins, onError = console.error } = options
     const { adapted } = new SystemImage(this.image)
-    const cache = this.laneCache
     const { signal } = this.ended
     const how = { signal, startLimit }
     const own = {
@@ -1013,11 +1009,9 @@ export class System {
     }
     try {
       const get = () => import("./lanes.ts")
-      const getModule: GetModule = (address, over, onPiece) =>
-        core.getModule(address, over, onPiece, cache)
       const [{ Lanes }, module] = await Promise.all([
         loadScript(get, import.meta.url, how),
-        loading((load) => compileForLanes(modulesOf(core, load, getModule)), how),
+        loading((load) => compileForLanes(modulesOf(core, load)), how),
       ])
       return new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
     } catch (error) {
@@ -1359,8 +1353,10 @@ async function endMemory(
   const exits = await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
   counted.end(exits.every(({ status }) => status === "fulfilled"))
 }
-function imageBytes({ bytes, vouched, adapted }: ImageData): number {
-  return bytes.byteLength + (vouched?.byteLength ?? 0) + (adapted?.byteLength ?? 0)
+
+function tellBroken({ onBroken, onError = console.error }: SystemOptions, error: Error): void {
+  onBroken?.(error)
+  onError(error)
 }
 
 /** A failure before the System took ownership can race a disk that has already opened. */

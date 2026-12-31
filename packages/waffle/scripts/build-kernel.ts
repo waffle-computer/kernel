@@ -10,7 +10,7 @@
 import { execFileSync } from "node:child_process"
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { BRIDGE_SECTION } from "../kernel/abi/module-shape.ts"
+import { BRIDGE_SECTION, BUILD_SECTION } from "../kernel/abi/module-shape.ts"
 import { CORE_FILE, LANES_FILE } from "../kernel/core/source.ts"
 import {
   type Allowed,
@@ -155,25 +155,37 @@ function bridgeOf(
   const compiled = compile(repository, "bridge", features, target)
   return withMemoryPlace(withNet(finishModule(BRIDGE_SECTION, compiled, allowed)))
 }
+/** The page takes a module only with the `KERNEL_BUILD` that it knows. */
+const ofBuild = (module: Uint8Array, build: string): Uint8Array =>
+  withSection(module, BUILD_SECTION, new TextEncoder().encode(build))
 /** What is in `CORE_FILE`: the core, and the small module beside programs. */
-export function coreForPage(repository: string, target?: string): Uint8Array {
+export function coreForPage(repository: string, build: string, target?: string): Uint8Array {
   const core = finishModule(CORE_FILE, compile(repository, "core", [], target), KERNEL)
-  return withSection(core, BRIDGE_SECTION, bridgeOf(repository, [], BRIDGE, target))
+  const bridge = bridgeOf(repository, [], BRIDGE, target)
+  return ofBuild(withSection(core, BRIDGE_SECTION, bridge), build)
 }
 /** Makes what a page loads, in `out`. */
-export function buildForPage(repository: string, out: string): void {
+export function buildForPage(repository: string, out: string, build: string): void {
   mkdirSync(out, { recursive: true })
-  writeFileSync(join(out, CORE_FILE), coreForPage(repository))
+  writeFileSync(join(out, CORE_FILE), coreForPage(repository, build))
   // No program could catch what is thrown here, and the Worker of the lanes needs the exception itself. So it has no net.
   const lanes = finishModule(LANES_FILE, compile(repository, "bridge", FOR_LANES), LANES)
-  writeFileSync(join(out, LANES_FILE), lanes)
+  writeFileSync(join(out, LANES_FILE), ofBuild(lanes, build))
 }
-/** Makes the three builds in `out`. */
+/** Which build the package's own modules are. `bun run prepare` makes those. */
+function buildInPackage(root: string): string {
+  const module = new WebAssembly.Module(readFileSync(join(root, "kernel/core", CORE_FILE)))
+  const [section] = WebAssembly.Module.customSections(module, BUILD_SECTION)
+  if (!section) throw new Error(`the package's ${CORE_FILE} doesn't say of which build it is`)
+  return new TextDecoder().decode(section)
+}
+/** Makes the three builds in `out`. They take the place of the package's own, so they say that they are of the same build. */
 function buildKernel(root: string, out: string): void {
+  const build = buildInPackage(root)
   const repository = resolve(root, "../..")
   writeTables(root)
   const plain = join(out, "plain")
-  buildForPage(repository, plain)
+  buildForPage(repository, plain, build)
   // Never in a page: a second module on the same tables.
   const checks = finishModule(CHECKS_FILE, compile(repository, "checks", []), KERNEL)
   writeFileSync(join(plain, CHECKS_FILE), checks)
@@ -186,13 +198,14 @@ function buildKernel(root: string, out: string): void {
   }
   const [core, second] = [named("core"), named("checks")]
   const bridge = bridgeOf(repository, ["checked"], COUNTING)
-  for (const [build, options] of Object.entries(PAUSED)) {
-    const folder = join(out, build)
+  for (const [name, options] of Object.entries(PAUSED)) {
+    const folder = join(out, name)
     mkdirSync(folder, { recursive: true })
     pause(tool, core, join(folder, "kernel"), options)
     pause(tool, second, join(folder, "checks"), options)
     const paused = join(folder, CORE_FILE)
-    writeFileSync(paused, withSection(readFileSync(paused), BRIDGE_SECTION, bridge))
+    const whole = withSection(readFileSync(paused), BRIDGE_SECTION, bridge)
+    writeFileSync(paused, ofBuild(whole, build))
     copyFileSync(join(plain, LANES_FILE), join(folder, LANES_FILE))
   }
 }

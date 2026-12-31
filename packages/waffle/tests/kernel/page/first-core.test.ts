@@ -6,7 +6,10 @@ import {
 } from "../../../core/control/runtime-file-error.ts"
 import type { Life, StartMachine } from "../../../kernel/page/api/page.ts"
 import { startWith } from "../../../kernel/page/api/start.ts"
-import { BRIDGE_SECTION } from "../../../kernel/abi/module-shape.ts"
+import { BRIDGE_SECTION, BUILD_SECTION } from "../../../kernel/abi/module-shape.ts"
+import { KERNEL_BUILD } from "../../../kernel/core/kernel-build.ts"
+import { compileForLanes } from "../../../kernel/core/load.ts"
+import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { coreIn, System } from "../../../kernel/page/system.ts"
 import { withSection } from "../../../scripts/kernel-module.ts"
 import { fetchModule } from "../../../kernel/page/first-core.ts"
@@ -14,7 +17,7 @@ import { programRows } from "../../../kernel/page/program-rows.ts"
 import { FirstFiles, loading } from "../../../kernel/page/runtime-files.ts"
 import { sourcesOf } from "../../../kernel/page/sources.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
-import { oldKernel } from "./old-kernel.ts"
+import { kernelOfAnotherBuild, oldKernel } from "./old-kernel.ts"
 import { PlayedWorker } from "./played.ts"
 
 const MANIFEST = "https://example.test/programs/manifest.json"
@@ -29,6 +32,7 @@ const served = (): Response => new Response(MODULE)
 interface Asked {
   readonly address: string
   readonly signal: AbortSignal | undefined
+  readonly cache: RequestCache | undefined
   readonly answer: PromiseWithResolvers<Response>
 }
 const asked: Asked[] = []
@@ -47,9 +51,9 @@ beforeEach(() => {
   order.length = 0
   coreAsked = Promise.withResolvers<Asked>()
   swapGlobalWorker(PlayedWorker)
-  const played = (address: unknown, { signal }: RequestInit = {}): Promise<Response> => {
+  const played = (address: unknown, { signal, cache }: RequestInit = {}): Promise<Response> => {
     const answer = Promise.withResolvers<Response>()
-    const request = { address: String(address), signal: signal ?? undefined, answer }
+    const request = { address: String(address), signal: signal ?? undefined, cache, answer }
     order.push(request.address)
     asked.push(request)
     if (request.address === ADDRESS) coreAsked.resolve(request)
@@ -134,22 +138,78 @@ test("a page without a list still asks for the core before its scripts arrive", 
 const GIVEN_UP_MS = 5_000
 /** A bridge whose memory would begin far behind its end. */
 const FAR = Uint8Array.of(0xff, 0xff, ...MODULE)
+const OURS = withSection(MODULE, BUILD_SECTION, new TextEncoder().encode(KERNEL_BUILD))
 const withBridge = (bridge: Uint8Array<ArrayBuffer>): Response =>
-  new Response(new Uint8Array(withSection(MODULE, BRIDGE_SECTION, bridge)))
+  new Response(new Uint8Array(withSection(OURS, BRIDGE_SECTION, bridge)))
+/** What a page asks for once a file was of no use. */
+const FROM_SERVER: RequestCache = "reload"
+async function bootFrom(reply: Response): Promise<unknown> {
+  const sources = { ...sourcesOf(), core: () => ADDRESS }
+  const signal = AbortSignal.timeout(GIVEN_UP_MS)
+  const start = System.boot({ sources, core: coreIn(sources), signal })
+  asked.at(-1)!.answer.resolve(reply)
+  return start.catch((error: unknown) => error)
+}
 test.each([
   ["missing", () => new Response("", { status: 404 }), Failure.REFUSED],
   ["unrelated", served, Failure.OTHER_VERSION],
+  [
+    "of another build",
+    async () => new Response(await kernelOfAnotherBuild()),
+    Failure.OTHER_VERSION,
+  ],
   ["for other tables", async () => new Response(await oldKernel()), Failure.OTHER_VERSION],
   ["without the place in its bridge", () => withBridge(Uint8Array.of(0)), Failure.OTHER_VERSION],
   ["with a place outside its bridge", () => withBridge(FAR), Failure.OTHER_VERSION],
 ] as const)("a kernel that is %s ends the start with its address", async (_, reply, reason) => {
-  const sources = { ...sourcesOf(), core: () => ADDRESS }
-  const signal = AbortSignal.timeout(GIVEN_UP_MS)
-  const start = System.boot({ sources, core: coreIn(sources), signal })
+  const failure = await bootFrom(await reply())
+  expect(failure).toMatchObject({ name: "RuntimeFileError", url: ADDRESS, reason })
   expect(asked.map(({ address }) => address)).toEqual([ADDRESS])
-  asked[0]!.answer.resolve(await reply())
-  await expect(start).rejects.toMatchObject({ name: "RuntimeFileError", url: ADDRESS, reason })
-  expect(asked).toHaveLength(1)
+  // The one that is refused is in no cache.
+  void fetchModule(ADDRESS)
+  expect(asked[1]!.cache).toBe(reason === Failure.OTHER_VERSION ? FROM_SERVER : undefined)
+  asked[1]!.answer.resolve(served())
+  await settled()
+})
+test("a file that is no module comes from the server the next time, and from the cache after that", async () => {
+  const get = async (reply: Response): Promise<unknown> => {
+    const file = fetchModule(ADDRESS)
+    asked.at(-1)!.answer.resolve(reply)
+    return failureOf((await file).module)
+  }
+  expect(await get(new Response("<!doctype html>"))).toBe(Failure.OTHER_VERSION)
+  // Nothing came, so the cache may still have the old one.
+  const offline = fetchModule(ADDRESS)
+  asked.at(-1)!.answer.reject(new TypeError("offline"))
+  expect(await failureOf(offline)).toBe(Failure.UNREACHABLE)
+  expect(await get(served())).toBeUndefined()
+  expect(await get(served())).toBeUndefined()
+  expect(asked.map(({ cache }) => cache)).toEqual([undefined, FROM_SERVER, FROM_SERVER, undefined])
+})
+test("a page whose policy forbids WebAssembly says so, and asks no server for another file", async () => {
+  const refused = (): never => {
+    throw new WebAssembly.CompileError("Refused to compile, because of the policy")
+  }
+  const { Module } = WebAssembly
+  const compile = spyOn(WebAssembly, "compile").mockImplementation(async () => refused())
+  WebAssembly.Module = new Proxy(Module, { construct: refused })
+  try {
+    const failure = await bootFrom(served())
+    expect(failure).toMatchObject({ name: "RuntimeFileError", reason: Failure.FORBIDDEN })
+    expect(String(failure)).toContain("'wasm-unsafe-eval'")
+    expect(String(failure)).not.toContain("Load the page again")
+  } finally {
+    compile.mockRestore()
+    WebAssembly.Module = Module
+  }
+  void fetchModule(ADDRESS)
+  expect(asked[1]!.cache).toBeUndefined()
+  asked[1]!.answer.resolve(served())
+  await settled()
+})
+test("a module for lanes has to be of this build too", async () => {
+  const lanes = await WebAssembly.compile(await kernelOfAnotherBuild(LANES_FILE))
+  await expect(compileForLanes(async () => lanes)).rejects.toBeInstanceOf(WebAssembly.LinkError)
 })
 test("a start that fails, or that nobody waits for, stops the request", async () => {
   const failing = starting(
