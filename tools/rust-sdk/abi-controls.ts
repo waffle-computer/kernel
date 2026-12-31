@@ -92,6 +92,15 @@ export async function checkNegativeControls(
       )
     },
   )
+  const pthread = join(root, "common/wasi_pthread.rs")
+  await alterBinding(
+    pthread,
+    "pthread_cond_t { __i: [0; 12] }",
+    "pthread_cond_t { __i: [1; 12] }",
+    async () => {
+      await expectGuestFailure(await commandBytes(probe), /^PTHREAD_COND_INITIALIZER differs\n$/)
+    },
+  )
   await alterBinding(
     join(root, "common/wasi_libc.rs"),
     "request: c_int, ...",
@@ -102,6 +111,9 @@ export async function checkNegativeControls(
   const slots = await readdir(join(directory, "linkers"), { withFileTypes: true })
   assert.equal(slots.filter((entry) => entry.isDirectory()).length, 2)
   assert.equal(slots.filter((entry) => entry.name.endsWith(".lock")).length, 2)
+  await alterBinding(pthread, "clock_id: clockid_t)", "clock_id: *mut clockid_t)", () =>
+    rejectPrototype(probe, /&pthread_condattr_setclock differs from/),
+  )
   const identity = join(root, "waffle/identity.rs")
   await alterBinding(
     join(root, "waffle/fs.rs"),

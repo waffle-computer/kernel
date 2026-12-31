@@ -27,15 +27,18 @@ index 7afa57a..653b7ce 100644
      } else if #[cfg(unix)] {
          mod primitives;
 diff --git a/src/new/common/mod.rs b/src/new/common/mod.rs
-index 34b0526..233cd03 100644
+index 34b0526..8e3c7d6 100644
 --- a/src/new/common/mod.rs
 +++ b/src/new/common/mod.rs
-@@ -35,5 +35,14 @@ pub(crate) mod netbsd_like;
+@@ -35,5 +35,17 @@ pub(crate) mod netbsd_like;
  #[cfg(any(target_os = "illumos", target_os = "solaris"))]
  pub(crate) mod solarish;
  
 +#[cfg(any(target_env = "wasi", target_os = "wasi", target_os = "waffle"))]
 +pub(crate) mod wasi_libc;
++
++#[cfg(any(target_env = "wasi", target_os = "wasi", target_os = "waffle"))]
++pub(crate) mod wasi_pthread;
 +
 +#[cfg(any(
 +    target_os = "waffle",
@@ -688,6 +691,99 @@ index 0000000..0a9f1f6
 +            fds[index] = fds[set.__nfds];
 +        }
 +    }
++}
+diff --git a/src/new/common/wasi_pthread.rs b/src/new/common/wasi_pthread.rs
+new file mode 100644
+index 0000000..bee88e7
+--- /dev/null
++++ b/src/new/common/wasi_pthread.rs
+@@ -0,0 +1,87 @@
++//! Mutexes and condition variables shared by WASI and Waffle.
++//!
++//! The lock and condition types are opaque. Their C definitions are unions whose first
++//! member is this array of `int`.
++
++use crate::prelude::*;
++use crate::{
++    clockid_t,
++    timespec,
++};
++
++s! {
++    pub struct pthread_mutexattr_t {
++        __attr: c_uint,
++    }
++
++    pub struct pthread_condattr_t {
++        __attr: c_uint,
++    }
++
++    pub struct pthread_mutex_t {
++        __i: [c_int; 6],
++    }
++
++    pub struct pthread_cond_t {
++        __i: [c_int; 12],
++    }
++}
++
++pub const PTHREAD_MUTEX_NORMAL: c_int = 0;
++pub const PTHREAD_MUTEX_DEFAULT: c_int = 0;
++pub const PTHREAD_MUTEX_RECURSIVE: c_int = 1;
++pub const PTHREAD_MUTEX_ERRORCHECK: c_int = 2;
++pub const PTHREAD_MUTEX_STALLED: c_int = 0;
++pub const PTHREAD_MUTEX_ROBUST: c_int = 1;
++pub const PTHREAD_PRIO_NONE: c_int = 0;
++pub const PTHREAD_PRIO_INHERIT: c_int = 1;
++pub const PTHREAD_PRIO_PROTECT: c_int = 2;
++pub const PTHREAD_PROCESS_PRIVATE: c_int = 0;
++pub const PTHREAD_PROCESS_SHARED: c_int = 1;
++pub const PTHREAD_MUTEX_INITIALIZER: pthread_mutex_t = pthread_mutex_t { __i: [0; 6] };
++pub const PTHREAD_COND_INITIALIZER: pthread_cond_t = pthread_cond_t { __i: [0; 12] };
++
++extern "C" {
++    pub fn pthread_mutex_init(
++        lock: *mut pthread_mutex_t,
++        attr: *const pthread_mutexattr_t,
++    ) -> c_int;
++    pub fn pthread_mutex_destroy(lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_mutex_lock(lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_mutex_trylock(lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_mutex_unlock(lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_mutex_timedlock(lock: *mut pthread_mutex_t, ts: *const timespec) -> c_int;
++    pub fn pthread_mutex_consistent(lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_mutex_getprioceiling(lock: *const pthread_mutex_t, b: *mut c_int) -> c_int;
++
++    pub fn pthread_mutexattr_init(attr: *mut pthread_mutexattr_t) -> c_int;
++    pub fn pthread_mutexattr_destroy(attr: *mut pthread_mutexattr_t) -> c_int;
++    pub fn pthread_mutexattr_settype(attr: *mut pthread_mutexattr_t, _type: c_int) -> c_int;
++    pub fn pthread_mutexattr_getprotocol(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
++    pub fn pthread_mutexattr_getpshared(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
++    pub fn pthread_mutexattr_getrobust(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
++    pub fn pthread_mutexattr_gettype(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
++    pub fn pthread_mutexattr_setprotocol(attr: *mut pthread_mutexattr_t, b: c_int) -> c_int;
++    pub fn pthread_mutexattr_setpshared(attr: *mut pthread_mutexattr_t, b: c_int) -> c_int;
++    pub fn pthread_mutexattr_setrobust(attr: *mut pthread_mutexattr_t, b: c_int) -> c_int;
++
++    pub fn pthread_cond_init(cond: *mut pthread_cond_t, attr: *const pthread_condattr_t) -> c_int;
++    pub fn pthread_cond_wait(cond: *mut pthread_cond_t, lock: *mut pthread_mutex_t) -> c_int;
++    pub fn pthread_cond_timedwait(
++        cond: *mut pthread_cond_t,
++        lock: *mut pthread_mutex_t,
++        abstime: *const timespec,
++    ) -> c_int;
++    pub fn pthread_cond_signal(cond: *mut pthread_cond_t) -> c_int;
++    pub fn pthread_cond_broadcast(cond: *mut pthread_cond_t) -> c_int;
++    pub fn pthread_cond_destroy(cond: *mut pthread_cond_t) -> c_int;
++    pub fn pthread_condattr_init(attr: *mut pthread_condattr_t) -> c_int;
++    pub fn pthread_condattr_destroy(attr: *mut pthread_condattr_t) -> c_int;
++    pub fn pthread_condattr_setclock(attr: *mut pthread_condattr_t, clock_id: clockid_t) -> c_int;
++    pub fn pthread_condattr_getclock(
++        attr: *const pthread_condattr_t,
++        clock_id: *mut clockid_t,
++    ) -> c_int;
++    pub fn pthread_condattr_setpshared(attr: *mut pthread_condattr_t, b: c_int) -> c_int;
++    pub fn pthread_condattr_getpshared(attr: *const pthread_condattr_t, b: *mut c_int) -> c_int;
 +}
 diff --git a/src/new/common/wasi_socket.rs b/src/new/common/wasi_socket.rs
 new file mode 100644
@@ -1395,10 +1491,10 @@ index 0000000..7b1765f
 +}
 diff --git a/src/new/waffle/mod.rs b/src/new/waffle/mod.rs
 new file mode 100644
-index 0000000..9e61b81
+index 0000000..305b78c
 --- /dev/null
 +++ b/src/new/waffle/mod.rs
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,116 @@
 +//! The wasm32 Waffle command ABI.
 +
 +pub use crate::new::common::wasi_libc::*;
@@ -1409,6 +1505,7 @@ index 0000000..9e61b81
 +mod identity;
 +mod net;
 +mod process;
++mod pthread;
 +mod resource;
 +mod sched;
 +mod spawn;
@@ -1420,6 +1517,7 @@ index 0000000..9e61b81
 +pub use identity::*;
 +pub use net::*;
 +pub use process::*;
++pub use pthread::*;
 +pub use resource::*;
 +pub use sched::*;
 +pub use spawn::*;
@@ -1950,6 +2048,27 @@ index 0000000..b73d9ac
 +    pub fn sem_post(sem: *mut sem_t) -> c_int;
 +    pub fn sem_getvalue(sem: *mut sem_t, value: *mut c_int) -> c_int;
 +}
+diff --git a/src/new/waffle/pthread.rs b/src/new/waffle/pthread.rs
+new file mode 100644
+index 0000000..94b9f1a
+--- /dev/null
++++ b/src/new/waffle/pthread.rs
+@@ -0,0 +1,15 @@
++pub use crate::new::common::wasi_pthread::*;
++use crate::prelude::*;
++#[cfg(target_feature = "atomics")]
++use crate::pthread_t;
++
++extern "C" {
++    pub fn pthread_atfork(
++        prepare: Option<unsafe extern "C" fn()>,
++        parent: Option<unsafe extern "C" fn()>,
++        child: Option<unsafe extern "C" fn()>,
++    ) -> c_int;
++    // The single-threaded C library has no pthread_kill.
++    #[cfg(target_feature = "atomics")]
++    pub fn pthread_kill(thread: pthread_t, sig: c_int) -> c_int;
++}
 diff --git a/src/new/waffle/resource.rs b/src/new/waffle/resource.rs
 new file mode 100644
 index 0000000..fb2db2b
@@ -2457,16 +2576,17 @@ index 0000000..88b690d
 +    pub fn setitimer(which: c_int, value: *const itimerval, old: *mut itimerval) -> c_int;
 +}
 diff --git a/src/wasi/mod.rs b/src/wasi/mod.rs
-index 32878dc..15c4b0a 100644
+index 32878dc..11136e3 100644
 --- a/src/wasi/mod.rs
 +++ b/src/wasi/mod.rs
-@@ -3,32 +3,11 @@
+@@ -3,32 +3,12 @@
  //! `wasi-libc` project provides multiple libraries including emulated features, but we list only
  //! basic features with `libc.a` here.
  
 -use core::iter::Iterator;
 -
 +pub use crate::new::common::wasi_libc::*;
++pub use crate::new::common::wasi_pthread::*;
  use crate::prelude::*;
  
 -pub type intmax_t = i64;
@@ -2494,7 +2614,7 @@ index 32878dc..15c4b0a 100644
  pub type wchar_t = i32;
  pub type nl_item = c_int;
  #[cfg_attr(
-@@ -37,9 +16,7 @@ pub type nl_item = c_int;
+@@ -37,9 +17,7 @@ pub type nl_item = c_int;
  )]
  pub type __wasi_rights_t = u64;
  pub type locale_t = *mut __locale_struct;
@@ -2504,7 +2624,7 @@ index 32878dc..15c4b0a 100644
  pub type pthread_spinlock_t = c_int;
  
  s_no_extra_traits! {
-@@ -51,7 +28,6 @@ s_no_extra_traits! {
+@@ -51,7 +29,6 @@ s_no_extra_traits! {
  
  extern_ty! {
      pub type FILE;
@@ -2512,7 +2632,7 @@ index 32878dc..15c4b0a 100644
      pub type __locale_struct;
  }
  
-@@ -59,17 +35,6 @@ extern_ty! {
+@@ -59,17 +36,6 @@ extern_ty! {
  unsafe impl Send for DIR {}
  unsafe impl Sync for DIR {}
  
@@ -2530,7 +2650,7 @@ index 32878dc..15c4b0a 100644
  s! {
      #[repr(align(8))]
      pub struct fpos_t {
-@@ -91,18 +56,6 @@ s! {
+@@ -91,18 +57,6 @@ s! {
          pub __tm_nsec: c_int,
      }
  
@@ -2549,7 +2669,7 @@ index 32878dc..15c4b0a 100644
      pub struct tms {
          pub tms_utime: clock_t,
          pub tms_stime: clock_t,
-@@ -115,11 +68,6 @@ s! {
+@@ -115,11 +69,6 @@ s! {
          pub it_value: timespec,
      }
  
@@ -2561,7 +2681,7 @@ index 32878dc..15c4b0a 100644
      pub struct lconv {
          pub decimal_point: *mut c_char,
          pub thousands_sep: *mut c_char,
-@@ -147,12 +95,6 @@ s! {
+@@ -147,12 +96,6 @@ s! {
          pub int_n_sign_posn: c_char,
      }
  
@@ -2574,7 +2694,7 @@ index 32878dc..15c4b0a 100644
      pub struct rusage {
          pub ru_utime: timeval,
          pub ru_stime: timeval,
-@@ -176,15 +118,6 @@ s! {
+@@ -176,23 +119,6 @@ s! {
          __reserved: Padding<[c_longlong; 3]>,
      }
  
@@ -2587,10 +2707,33 @@ index 32878dc..15c4b0a 100644
 -        size: [c_long; 9],
 -    }
 -
-     pub struct pthread_mutexattr_t {
+-    pub struct pthread_mutexattr_t {
+-        __attr: c_uint,
+-    }
+-
+-    pub struct pthread_condattr_t {
+-        __attr: c_uint,
+-    }
+-
+     pub struct pthread_barrierattr_t {
          __attr: c_uint,
      }
-@@ -218,343 +151,17 @@ s! {
+@@ -201,14 +127,6 @@ s! {
+         __attr: [c_uint; 2],
+     }
+ 
+-    pub struct pthread_cond_t {
+-        size: [*mut c_void; 12],
+-    }
+-
+-    pub struct pthread_mutex_t {
+-        size: [*mut c_void; 6],
+-    }
+-
+     pub struct pthread_rwlock_t {
+         size: [*mut c_void; 8],
+     }
+@@ -218,343 +136,17 @@ s! {
      }
  }
  
@@ -2934,16 +3077,40 @@ index 32878dc..15c4b0a 100644
  pub const LC_CTYPE: c_int = 0;
  pub const LC_NUMERIC: c_int = 1;
  pub const LC_TIME: c_int = 2;
-@@ -628,8 +235,6 @@ pub const NOEXPR: crate::nl_item = 0x50001;
+@@ -628,32 +220,13 @@ pub const NOEXPR: crate::nl_item = 0x50001;
  pub const YESSTR: crate::nl_item = 0x50002;
  pub const NOSTR: crate::nl_item = 0x50003;
  
 -pub const PTHREAD_CREATE_JOINABLE: c_int = 0;
 -pub const PTHREAD_CREATE_DETACHED: c_int = 1;
- pub const PTHREAD_MUTEX_NORMAL: c_int = 0;
- pub const PTHREAD_MUTEX_DEFAULT: c_int = 0;
- pub const PTHREAD_MUTEX_RECURSIVE: c_int = 1;
-@@ -662,44 +267,6 @@ pub const PTHREAD_CANCEL_DEFERRED: c_int = 0;
+-pub const PTHREAD_MUTEX_NORMAL: c_int = 0;
+-pub const PTHREAD_MUTEX_DEFAULT: c_int = 0;
+-pub const PTHREAD_MUTEX_RECURSIVE: c_int = 1;
+-pub const PTHREAD_MUTEX_ERRORCHECK: c_int = 2;
+-pub const PTHREAD_MUTEX_STALLED: c_int = 0;
+-pub const PTHREAD_MUTEX_ROBUST: c_int = 1;
+-pub const PTHREAD_PRIO_NONE: c_int = 0;
+-pub const PTHREAD_PRIO_INHERIT: c_int = 1;
+-pub const PTHREAD_PRIO_PROTECT: c_int = 2;
+ pub const PTHREAD_INHERIT_SCHED: c_int = 0;
+ pub const PTHREAD_EXPLICIT_SCHED: c_int = 1;
+ pub const PTHREAD_SCOPE_SYSTEM: c_int = 0;
+ pub const PTHREAD_SCOPE_PROCESS: c_int = 1;
+-pub const PTHREAD_PROCESS_PRIVATE: c_int = 0;
+-pub const PTHREAD_PROCESS_SHARED: c_int = 1;
+-pub const PTHREAD_MUTEX_INITIALIZER: pthread_mutex_t = pthread_mutex_t {
+-    size: [ptr::null_mut(); 6],
+-};
+ pub const PTHREAD_RWLOCK_INITIALIZER: pthread_rwlock_t = pthread_rwlock_t {
+     size: [ptr::null_mut(); 8],
+ };
+-pub const PTHREAD_COND_INITIALIZER: pthread_cond_t = pthread_cond_t {
+-    size: [ptr::null_mut(); 12],
+-};
+ pub const PTHREAD_ONCE_INIT: pthread_once_t = 0;
+ pub const PTHREAD_CANCEL_ENABLE: c_int = 0;
+ pub const PTHREAD_CANCEL_DISABLE: c_int = 1;
+@@ -662,44 +235,6 @@ pub const PTHREAD_CANCEL_DEFERRED: c_int = 0;
  pub const PTHREAD_CANCEL_ASYNCHRONOUS: c_int = 1;
  pub const PTHREAD_CANCELED: *mut c_void = usize::MAX as *mut c_void;
  pub const PTHREAD_BARRIER_SERIAL_THREAD: c_int = -1;
@@ -2988,7 +3155,7 @@ index 32878dc..15c4b0a 100644
  #[cfg_attr(
      feature = "rustc-dep-of-std",
      link(
-@@ -714,30 +281,13 @@ f! {
+@@ -714,30 +249,13 @@ f! {
      link(name = "c", cfg(not(target_feature = "crt-static")))
  )]
  extern "C" {
@@ -3019,7 +3186,7 @@ index 32878dc..15c4b0a 100644
      pub fn feof(f: *mut FILE) -> c_int;
      pub fn ferror(f: *mut FILE) -> c_int;
      pub fn fflush(f: *mut FILE) -> c_int;
-@@ -763,30 +313,18 @@ extern "C" {
+@@ -763,30 +281,18 @@ extern "C" {
      pub fn atexit(a: extern "C" fn()) -> c_int;
      pub fn at_quick_exit(a: extern "C" fn()) -> c_int;
      pub fn quick_exit(a: c_int) -> !;
@@ -3050,7 +3217,7 @@ index 32878dc..15c4b0a 100644
      pub fn isalnum(c: c_int) -> c_int;
      pub fn isalpha(c: c_int) -> c_int;
      pub fn iscntrl(c: c_int) -> c_int;
-@@ -832,18 +370,9 @@ extern "C" {
+@@ -832,18 +338,9 @@ extern "C" {
      pub fn strstr(cs: *const c_char, ct: *const c_char) -> *mut c_char;
      pub fn strcasecmp(s1: *const c_char, s2: *const c_char) -> c_int;
      pub fn strncasecmp(s1: *const c_char, s2: *const c_char, n: size_t) -> c_int;
@@ -3069,7 +3236,7 @@ index 32878dc..15c4b0a 100644
      pub fn fprintf(stream: *mut crate::FILE, format: *const c_char, ...) -> c_int;
      pub fn printf(format: *const c_char, ...) -> c_int;
      pub fn snprintf(s: *mut c_char, n: size_t, format: *const c_char, ...) -> c_int;
-@@ -854,126 +383,29 @@ extern "C" {
+@@ -854,126 +351,29 @@ extern "C" {
      pub fn getchar_unlocked() -> c_int;
      pub fn putchar_unlocked(c: c_int) -> c_int;
  
@@ -3196,7 +3363,7 @@ index 32878dc..15c4b0a 100644
  
      pub fn nl_langinfo(item: crate::nl_item) -> *mut c_char;
      pub fn nl_langinfo_l(item: crate::nl_item, loc: crate::locale_t) -> *mut c_char;
-@@ -1081,48 +513,11 @@ extern "C" {
+@@ -1081,91 +481,11 @@ extern "C" {
      pub fn arc4random_buf(a: *mut c_void, b: size_t);
      pub fn arc4random_uniform(a: u32) -> u32;
  
@@ -3242,9 +3409,52 @@ index 32878dc..15c4b0a 100644
 -    pub fn pthread_key_delete(key: pthread_key_t) -> c_int;
 -    pub fn pthread_getspecific(key: pthread_key_t) -> *mut c_void;
 -    pub fn pthread_setspecific(key: pthread_key_t, value: *const c_void) -> c_int;
-     pub fn pthread_mutex_init(
-         lock: *mut pthread_mutex_t,
-         attr: *const pthread_mutexattr_t,
+-    pub fn pthread_mutex_init(
+-        lock: *mut pthread_mutex_t,
+-        attr: *const pthread_mutexattr_t,
+-    ) -> c_int;
+-    pub fn pthread_mutex_destroy(lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_mutex_lock(lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_mutex_trylock(lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_mutex_unlock(lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_mutex_timedlock(lock: *mut pthread_mutex_t, ts: *const timespec) -> c_int;
+-    pub fn pthread_mutex_consistent(lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_mutex_getprioceiling(lock: *mut pthread_mutex_t, b: *mut c_int) -> c_int;
+-
+-    pub fn pthread_mutexattr_init(attr: *mut pthread_mutexattr_t) -> c_int;
+-    pub fn pthread_mutexattr_destroy(attr: *mut pthread_mutexattr_t) -> c_int;
+-    pub fn pthread_mutexattr_settype(attr: *mut pthread_mutexattr_t, _type: c_int) -> c_int;
+-    pub fn pthread_mutexattr_getprotocol(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
+-    pub fn pthread_mutexattr_getpshared(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
+-    pub fn pthread_mutexattr_getrobust(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
+-    pub fn pthread_mutexattr_gettype(attr: *const pthread_mutexattr_t, b: *mut c_int) -> c_int;
+-    pub fn pthread_mutexattr_setprotocol(attr: *const pthread_mutexattr_t, b: c_int) -> c_int;
+-    pub fn pthread_mutexattr_setpshared(attr: *const pthread_mutexattr_t, b: c_int) -> c_int;
+-    pub fn pthread_mutexattr_setrobust(attr: *const pthread_mutexattr_t, b: c_int) -> c_int;
+-
+-    pub fn pthread_cond_init(cond: *mut pthread_cond_t, attr: *const pthread_condattr_t) -> c_int;
+-    pub fn pthread_cond_wait(cond: *mut pthread_cond_t, lock: *mut pthread_mutex_t) -> c_int;
+-    pub fn pthread_cond_timedwait(
+-        cond: *mut pthread_cond_t,
+-        lock: *mut pthread_mutex_t,
+-        abstime: *const timespec,
+-    ) -> c_int;
+-    pub fn pthread_cond_signal(cond: *mut pthread_cond_t) -> c_int;
+-    pub fn pthread_cond_broadcast(cond: *mut pthread_cond_t) -> c_int;
+-    pub fn pthread_cond_destroy(cond: *mut pthread_cond_t) -> c_int;
+-    pub fn pthread_condattr_init(attr: *mut pthread_condattr_t) -> c_int;
+-    pub fn pthread_condattr_destroy(attr: *mut pthread_condattr_t) -> c_int;
+-    pub fn pthread_condattr_setclock(attr: *mut pthread_condattr_t, clock_id: clockid_t) -> c_int;
+-    pub fn pthread_condattr_getclock(
+-        attr: *const pthread_condattr_t,
+-        clock_id: *mut clockid_t,
+-    ) -> c_int;
+-    pub fn pthread_condattr_setpshared(attr: *mut pthread_condattr_t, b: c_int) -> c_int;
+-    pub fn pthread_condattr_getpshared(attr: *const pthread_condattr_t, b: *mut c_int) -> c_int;
+-
+     pub fn pthread_rwlock_init(
+         lock: *mut pthread_rwlock_t,
+         attr: *const pthread_rwlockattr_t,
 diff --git a/src/wasi/p2.rs b/src/wasi/p2.rs
 index 2a724ac..a430cd9 100644
 --- a/src/wasi/p2.rs

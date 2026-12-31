@@ -73,6 +73,13 @@ void check_value(size_t i, uint32_t actual) {
   exit(EXIT_FAILURE);
 }
 
+void check_bytes(size_t i, const void *actual, size_t size) {
+  if (!memcmp((const void *)facts[i].value, actual, size))
+    return;
+  fprintf(stderr, "%s differs\n", facts[i].expression);
+  exit(EXIT_FAILURE);
+}
+
 _Static_assert((uintptr_t)SIG_DFL == 0, "default disposition");
 _Static_assert((uintptr_t)SIG_IGN == UINTPTR_MAX - 1, "ignored disposition");
 _Static_assert((uintptr_t)SIG_ERR == UINTPTR_MAX, "invalid disposition");

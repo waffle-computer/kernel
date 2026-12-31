@@ -1,10 +1,11 @@
 #![no_std]
 #![no_main]
 
-use libc::{c_char, c_int, clockid_t};
+use libc::{c_char, c_int, c_void, clockid_t};
 
 unsafe extern "C" {
     fn check_value(i: usize, actual: u32);
+    fn check_bytes(i: usize, actual: *const c_void, size: usize);
     fn check_startup(
         err: *mut c_int,
         env: *mut *mut c_char,
@@ -17,6 +18,11 @@ unsafe extern "C" {
 
 fn check(i: usize, actual: u32) {
     unsafe { check_value(i, actual) }
+}
+
+/// The build script passes only records without padding.
+fn check_object<T>(i: usize, actual: &T) {
+    unsafe { check_bytes(i, core::ptr::from_ref(actual).cast(), size_of::<T>()) }
 }
 
 #[unsafe(no_mangle)]

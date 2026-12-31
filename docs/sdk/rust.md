@@ -231,15 +231,20 @@ can still start and join.
 
 The [ABI test](../../tools/rust-sdk/abi.test.ts) compiles C prototypes against
 each target's headers. It then runs debug and release commands that compare
-constants, function addresses and record layouts. Each command must print
-`waffle-libc-abi ok`. Two deliberately broken builds check the diagnostics
-for a wrong signal mask size and a missing socket implementation.
+constants, function addresses, record layouts and lock initializers. Each
+command must print `waffle-libc-abi ok`. Three deliberately broken builds check
+the diagnostics for a wrong signal mask size, a wrong lock initializer and a
+missing socket implementation.
 
 The suite reports pending operations separately. The kernel returns
 `ENOSYS` for `posix_fallocate`, `memfd_create` and writable shared file
 mappings. Sending a file descriptor over a Unix socket with `SCM_RIGHTS`
 returns `ENOTSUP`. The test checks that the socket received no data and
 continues with the remaining ABI checks.
+
+The [lock test](../../tools/rust-sdk/locks.test.ts) runs one program on Linux
+and in both profiles. Mutexes, condition variables, fork handlers, thread
+signals and parking_lot_core must answer the same in each.
 
 On Linux, the [parity test](../../tools/rust-sdk/linux-parity.test.ts)
 runs the same eight cases natively and in Waffle. It prints known differences
