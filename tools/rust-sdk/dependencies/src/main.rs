@@ -4,11 +4,12 @@ use std::io;
 use std::os::unix::fs::symlink;
 
 mod sqlite;
+mod traces;
 
 fn timestamps() -> io::Result<()> {
     fs::write("original", b"data")?;
     symlink("original", "link")?;
-    let file_time = FileTime::from_unix_time(123456, 0);
+    let file_time = FileTime::from_unix_time(123456, 999_999_999);
     let link_time = FileTime::from_unix_time(789012, 123456789);
     filetime::set_file_mtime("original", file_time)?;
     filetime::set_symlink_file_times("link", link_time, link_time)?;
@@ -90,6 +91,7 @@ fn main() -> io::Result<()> {
         println!("mappings ok");
     }
     compress();
+    traces::check();
     sqlite::rollback();
     println!("unix dependencies ok");
     Ok(())

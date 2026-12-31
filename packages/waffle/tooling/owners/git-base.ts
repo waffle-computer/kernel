@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs"
 
 /** The remote CI fetches the pull request's base branch from. */
 const REMOTE = "origin"
+/** Names the commit to compare with, for whoever has looked for it already, such as `bin/check`. */
+export const BASE_VARIABLE = "WAFFLE_CHECK_BASE"
 /** A pull request's merge commit has the base, then the pull request's head, as its parents. */
 const MERGE_PARENTS = 2
 const BASE_PARENT = 0
@@ -65,7 +67,7 @@ function mergedIntoBase(cwd: string, env: NodeJS.ProcessEnv): string | undefined
  * which can move while the check runs. When HEAD is not that merge commit, they compare with its
  * merge base with the base branch CI fetches before quality runs. Other CI runs check an
  * already-pushed commit, which has no base to shrink from, so they compare with HEAD. Local runs
- * compare with the merge base with origin/main.
+ * compare with the merge base with origin/main, or with the commit in `BASE_VARIABLE`.
  */
 export function resolveBaseRef(cwd: string, env: NodeJS.ProcessEnv): string {
   if (env.GITHUB_BASE_REF) {
@@ -74,6 +76,7 @@ export function resolveBaseRef(cwd: string, env: NodeJS.ProcessEnv): string {
     return mergeBase(cwd, `${REMOTE}/${env.GITHUB_BASE_REF}`, env)
   }
   if (env.GITHUB_ACTIONS === "true") return "HEAD"
+  if (env[BASE_VARIABLE]) return env[BASE_VARIABLE]
   return mergeBase(cwd, `${REMOTE}/main`, env)
 }
 

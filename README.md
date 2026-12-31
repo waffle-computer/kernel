@@ -159,6 +159,10 @@ Read [Programs and userland](docs/programs.md) and [Runtime, program and sysroot
 - [Host ABI](docs/host-abi.md), [Private authority](docs/private-authority.md), and [Benchmarks](docs/benchmarks/README.md)
 - [Full docs index](docs/README.md) · [Development](docs/development.md) · [ADRs](docs/adr/)
 
+## Contributing
+
+`bin/setup` gets everything that you need, and `bin/check` runs the checks for your change. [CONTRIBUTING.md](CONTRIBUTING.md) explains both.
+
 ## License
 
 The runtime is [MIT](LICENSE). Program packages declare their own licenses. `@waffle-os/git-wasi` (`GPL-2.0-only`) and `@waffle-os/diffutils` (`MIT AND GPL-3.0-or-later`) are GPL programs that Waffle runs as processes. Copied or adapted upstream code is documented in [docs/bun-patches.md](docs/bun-patches.md) with third-party notices in [LICENSES/](LICENSES/). Report security issues through [SECURITY.md](SECURITY.md).

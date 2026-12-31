@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { WasiTarget } from "../wasi-libc-install.ts"
+import { WasmImportModule } from "../wasm-format.ts"
 import { build } from "./build.ts"
 import { install } from "./install.ts"
 import { stageLibrary } from "./library.ts"
@@ -35,6 +36,15 @@ export async function commandBytes(request: Parameters<typeof build>[0]) {
   const paths = await build(request)
   assert.equal(paths.length, 1)
   return new Uint8Array(await readFile(paths[0]))
+}
+
+/** Renames the module of the command's first `runtime_proc` import to one nobody supplies. */
+export function withUnknownImport(bytes: Uint8Array<ArrayBuffer>) {
+  const stray = Buffer.from(bytes)
+  const start = stray.indexOf(WasmImportModule.RuntimeProc)
+  assert.ok(start >= 0)
+  stray.write("unknown_proc", start)
+  return stray
 }
 
 export async function stdFixture(directory: string, target: WasiTarget, signal: AbortSignal) {
