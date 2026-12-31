@@ -1,6 +1,6 @@
 //! `eventfd`, `timerfd`, `signalfd` and `pidfd_open`.
 use crate::program::{Span, bad_address};
-use crate::sleeps::{TIMESPEC_BYTES, milliseconds};
+use crate::sleeps::{TIMESPEC_BYTES, milliseconds, seconds_and_rest};
 use crate::turns::{Call, Done, caller, finish, turns};
 use crate::{once_free, or_negative};
 use abi::layout::{FileKind, record, wire};
@@ -37,18 +37,11 @@ pub extern "C" fn pidfd_open(pid: i32, flags: i32) -> Done {
 
 // `timerfd`
 
-const NS_PER_MS: f64 = 1e6;
-const NS_PER_SECOND: f64 = 1e9;
-const MS_PER_SECOND: f64 = 1e3;
 #[inline(always)]
 fn put_milliseconds(out: Span, ms: f64) {
-    // A number below 0 becomes 0 here, and one that is too large the largest.
-    let seconds = (ms / MS_PER_SECOND) as u64;
-    let rest = ms - seconds as f64 * MS_PER_SECOND;
-    let ns = (rest * NS_PER_MS + 0.5) as u64;
-    let is_whole = ns == NS_PER_SECOND as u64;
-    out.put_long::<0>(seconds + is_whole as u64);
-    out.put_long::<8>(if is_whole { 0 } else { ns });
+    let (seconds, ns) = seconds_and_rest(ms);
+    out.put_long::<0>(seconds);
+    out.put_long::<8>(ns.into());
 }
 /// What the kernel has left on the stage: how long until the time of a timer comes, and its period.
 #[inline(never)]

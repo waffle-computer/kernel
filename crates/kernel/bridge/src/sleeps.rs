@@ -86,11 +86,22 @@ pub fn milliseconds(time: Span) -> Option<f64> {
     (seconds >= 0 && rest < NS_PER_SECOND)
         .then(|| seconds as f64 * MS_PER_SECOND + f64::from(rest) / NS_PER_MS)
 }
+/// Whole seconds, and the nanoseconds that are left. The second one is rounded, because a time that was counted from the clock is
+/// seldom exact.
 #[inline(always)]
-fn tell(out: Span, milliseconds: f64) {
-    // Both conversions cut a number below 0 to 0.
+pub fn seconds_and_rest(milliseconds: f64) -> (u64, u32) {
+    // A number below 0 becomes 0 here, and one that is too large the largest.
     let seconds = (milliseconds / MS_PER_SECOND) as u64;
     let rest = milliseconds - seconds as f64 * MS_PER_SECOND;
+    let ns = (rest * NS_PER_MS + 0.5) as u32;
+    if ns == NS_PER_SECOND {
+        return (seconds + 1, 0);
+    }
+    (seconds, ns)
+}
+#[inline(always)]
+fn tell(out: Span, milliseconds: f64) {
+    let (seconds, ns) = seconds_and_rest(milliseconds);
     out.put_long::<0>(seconds);
-    out.put_word::<8>((rest * NS_PER_MS) as u32);
+    out.put_word::<8>(ns);
 }
