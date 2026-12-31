@@ -22,8 +22,5 @@ export function packageScriptFor(
   return jobs.some(({ suite }) => usesPackage(suite)) ? PackageScript.ALL : PackageScript.KERNEL
 }
 export async function buildPackage(script: PackageScript): Promise<void> {
-  // `prepare.ts` does this itself. A new number in TypeScript has to reach Rust before the core is built.
-  if (script === PackageScript.KERNEL && process.env.WAFFLE_KERNEL_PREBUILT !== "1")
-    await Bun.$`bun tooling/kernel-tables.ts`.cwd(PACKAGE).quiet()
   await Bun.$`bun ${script}`.cwd(PACKAGE).quiet()
 }

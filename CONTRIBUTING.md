@@ -25,8 +25,8 @@ bin/setup
 ```
 
 `bin/setup` takes about three minutes. It downloads the tools in the versions that CI has, builds the
-kernel's core and gets the programs that tests start. It doesn't ask for root. When one of the packages
-above is missing, it names it and stops.
+kernel's core and gets the programs that tests start. It doesn't ask for root. When a command that
+it needs from your system is missing, it names the package and stops.
 
 Rust comes with rustup, which `bin/setup` installs when you have none. Nothing is added to your `PATH`.
 `bin/run COMMAND` runs a command with these tools.
