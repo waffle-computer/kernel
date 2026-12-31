@@ -6,7 +6,7 @@ import type { LosingPage, Times, Told } from "../page/api/life/losing.ts"
 import type { Over } from "../page/api/life/over.ts"
 import type { DiskChecks } from "../../page/page-life/disk.ts"
 import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
-import type { EndBesideStuck } from "../../page/page-life/stuck.ts"
+import type { EndAfterNote, EndBesideStuck } from "../../page/page-life/stuck.ts"
 import { guestOf } from "../runner/guests.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
@@ -54,6 +54,7 @@ interface InPage {
   readonly clearedEnd: ClearedEnd
   readonly endBesideStuck: EndBesideStuck
   readonly endBesideMapped: EndBesideStuck
+  readonly endAfterNote: EndAfterNote
   readonly diskChecks: DiskChecks
   kept?: string
 }
@@ -614,6 +615,19 @@ async function saveBesideMapped({ tab }: Bench): Promise<string | undefined> {
   return seen.isFound && seen.said === undefined ? undefined : JSON.stringify(seen)
 }
 
+const endAfterNote = (): ReturnType<EndAfterNote> =>
+  (globalThis as unknown as InPage).endAfterNote()
+async function endTakesNoteBack({ tab }: Bench): Promise<string | undefined> {
+  const { noted, isClosed, said, left, isFound, heard } = await tab.evaluate(
+    endAfterNote,
+    undefined,
+  )
+  return unlike(
+    [noted, isClosed, said, left, isFound, heard.join()],
+    [1, true, undefined, 0, true, ""],
+  )
+}
+
 const RELOAD = "Load the page again"
 /** EIO, as Linux counts. */
 const UNREADABLE = "start-failed 5"
@@ -841,6 +855,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a runtime that ends while a Worker computes for ever with a mapped file for itself saves that file too",
       work: saveBesideMapped,
+    },
+    {
+      name: "a hidden page that ends before it hears of its last save takes back what it has noted of a mapped file",
+      work: endTakesNoteBack,
     },
   )
   .concat(STOPPED_CASES, KEPT_CASES)

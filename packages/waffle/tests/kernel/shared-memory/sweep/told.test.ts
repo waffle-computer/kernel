@@ -6,13 +6,14 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
+import { stopSystem } from "../../../../kernel/page/own/machine.ts"
 import { LostChanges } from "../../../../kernel/page/own/lost-changes.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { FileState, Head } from "../../../../kernel/tables/store.ts"
 import { Losses } from "../../../../kernel/tabs/unsaved.ts"
 import { fileState, letGo, letGoOnceSaved, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { Flag } from "../../../../store/disk/head-values.ts"
-import type { StoreWords } from "../../../../store/disk/unsaved.ts"
+import { hasUnsaved, type StoreWords } from "../../../../store/disk/unsaved.ts"
 import { settledNsAt } from "../../../../store/time.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted } from "../../../store/mounted.ts"
@@ -22,6 +23,7 @@ import { mountedDisk } from "../../page/disk/quiet-worker.ts"
 import { PlayedStorage } from "../../page/own/played-pages.ts"
 import { chooseForFile } from "../../scene.ts"
 import { AT_CWD } from "../../world.ts"
+import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
 import { PAGE } from "./fixture.ts"
 import { Loop } from "./loop.ts"
 import { OTHER, PATH } from "./stored.ts"
@@ -153,6 +155,49 @@ inRust("a page takes its note back when the bytes still get through before the c
   expect(loop.stored.saved(AT)).toBe(WRITTEN)
   expect(await site.next()).toEqual([])
 })
+
+const NOT_SAVED = "not saved"
+/** A system of which only the disk is left to end. Its page is hidden, and doesn't get to look at the file again before that. */
+const systemOn = (words: StoreWords) => ({
+  async stop(): Promise<boolean> {
+    letGo(loop.w)
+    loop.start()
+    await isClosed()
+    return !hasUnsaved(words)
+  },
+  loss: undefined,
+  saveFailure: NOT_SAVED,
+})
+
+inRust("the end of a page takes its note back once everything is saved", async () => {
+  const { site, page, release } = await held()
+  page.leaveNote()
+  expect(site.storage.entries.size).toBe(1)
+  release()
+  expect(await stopSystem(systemOn(wordsOf(loop)), page)).toBe(true)
+  expect(site.storage.entries.size).toBe(0)
+  expect(loop.stored.saved(AT)).toBe(WRITTEN)
+  expect(await site.next()).toEqual([])
+})
+inRust("the end of a page leaves its note when the last save has left something out", async () => {
+  const { site, page } = await held()
+  page.leaveNote()
+  expect(await stopSystem(systemOn(wordsOf(loop)), page)).toBe(NOT_SAVED)
+  expect(site.storage.entries.size).toBe(1)
+  expect(loop.stored.saved(AT)).toBe(BEFORE)
+  expect(await site.next()).toHaveLength(1)
+})
+inRust(
+  "the end of a page that has lost its volume leaves the note to whoever told of that",
+  async () => {
+    const { site, page } = await held()
+    page.leaveNote()
+    const loss = { reason: OwnerLossReason.Superseded, message: "gone" }
+    const lost = { stop: async () => false, loss, saveFailure: NOT_SAVED }
+    expect(await stopSystem(lost, page)).toBe(true)
+    expect(site.storage.entries.size).toBe(1)
+  },
+)
 
 inRust("nobody hears of a mapped file without a name", async () => {
   const { page, site } = await held()
