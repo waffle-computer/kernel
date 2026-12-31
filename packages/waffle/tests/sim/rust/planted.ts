@@ -249,7 +249,7 @@ const lives = [
   // What the disk Worker leaves when it ends in the middle of a change.
   fault(
     "names-stay-closed",
-    LivesProperty.CLEARED,
+    LockProperty.SETTLED,
     UNDO,
     "entry.before.get().wrapping_add(2)",
     "entry.before.get().wrapping_add(1)",
