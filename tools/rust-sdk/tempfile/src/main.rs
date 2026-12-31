@@ -1,6 +1,7 @@
 use std::io;
 
 mod errors;
+mod settings;
 mod system;
 mod temporary;
 mod terminal;

@@ -1,12 +1,22 @@
+use crate::settings;
 use crate::system::failure;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::{Errno, ioctl_fionread, read, write};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{
-    OptionalActions, Winsize, isatty, tcgetattr, tcgetwinsize, tcsetattr, tcsetwinsize,
+    Action, OptionalActions, QueueSelector, Winsize, isatty, tcdrain, tcflow, tcflush, tcgetattr,
+    tcgetpgrp, tcgetsid, tcgetwinsize, tcsendbreak, tcsetattr, tcsetwinsize,
 };
 use std::io;
+use std::os::fd::OwnedFd;
+
+const SIZE: Winsize = Winsize {
+    ws_row: 40,
+    ws_col: 100,
+    ws_xpixel: 800,
+    ws_ypixel: 600,
+};
 
 fn pipes() -> io::Result<()> {
     let (reader, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)?;
@@ -24,23 +34,20 @@ fn pipes() -> io::Result<()> {
     Ok(())
 }
 
-fn pseudoterminal() -> io::Result<()> {
+fn open() -> io::Result<(OwnedFd, OwnedFd)> {
     let main = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
     grantpt(&main)?;
     unlockpt(&main)?;
     let name = ptsname(&main, Vec::new())?;
     let user = rustix::fs::open(&name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty())?;
     assert!(isatty(&user));
+    Ok((main, user))
+}
 
-    let size = Winsize {
-        ws_row: 40,
-        ws_col: 100,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    tcsetwinsize(&main, size)?;
-    let seen = tcgetwinsize(&user)?;
-    assert_eq!((seen.ws_row, seen.ws_col), (40, 100));
+fn size_and_output() -> io::Result<()> {
+    let (main, user) = open()?;
+    tcsetwinsize(&main, SIZE)?;
+    assert_eq!(tcgetwinsize(&user)?, SIZE);
 
     // Cooked output turns a newline into two bytes. Raw output leaves it alone.
     let mut buffer = [0; 8];
@@ -56,9 +63,48 @@ fn pseudoterminal() -> io::Result<()> {
     Ok(())
 }
 
+/// A new terminal belongs to no session, so it has no foreground group either.
+fn no_session() -> io::Result<()> {
+    let (main, user) = open()?;
+    failure(tcgetpgrp(&main), Errno::OPNOTSUPP);
+    failure(tcgetpgrp(&user), Errno::NOTTY);
+    failure(tcgetsid(&main), Errno::NOTTY);
+    failure(tcgetsid(&user), Errno::NOTTY);
+    Ok(())
+}
+
+fn queues() -> io::Result<()> {
+    let (main, user) = open()?;
+    write(&main, b"typed\n")?;
+    while ioctl_fionread(&user)? != 6 {
+        std::thread::yield_now();
+    }
+    tcflush(&user, QueueSelector::OFlush)?;
+    assert_eq!(ioctl_fionread(&user)?, 6);
+    tcflush(&user, QueueSelector::IFlush)?;
+    assert_eq!(ioctl_fionread(&user)?, 0);
+    tcflow(&user, Action::OOff)?;
+    tcflow(&user, Action::OOn)?;
+    tcdrain(&user)?;
+    tcsendbreak(&user)?;
+    Ok(())
+}
+
+fn standard_input() -> io::Result<()> {
+    let (_main, user) = open()?;
+    rustix::stdio::dup2_stdin(&user)?;
+    tcsetwinsize(&user, SIZE)?;
+    assert_eq!(tcgetwinsize(rustix::stdio::stdin())?, SIZE);
+    Ok(())
+}
+
 pub fn check() -> io::Result<()> {
     pipes()?;
-    pseudoterminal()?;
-    let _ = rustix::stdio::stdout();
-    Ok(())
+    size_and_output()?;
+    settings::layouts();
+    settings::control_characters(&open()?.1)?;
+    settings::speeds(&open()?.1)?;
+    no_session()?;
+    queues()?;
+    standard_input()
 }

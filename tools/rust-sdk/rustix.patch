@@ -498,6 +498,16 @@
 +        #[cfg(any(linux_like, target_os = "fuchsia", target_os = "illumos", target_os = "waffle"))]
          let r = unsafe { c::ptsname_r(borrowed_fd(fd), buffer.as_mut_ptr().cast(), buffer.len()) };
 
+--- a/rustix-1.1.4/src/backend/libc/termios/syscalls.rs
++++ b/rustix-1.1.4/src/backend/libc/termios/syscalls.rs
+@@ -171,5 +171,6 @@
+         // `tcsetpgrp` can succeed and set the pid to 0 if we pass it a
+         // pseudo-terminal device fd. For now, translate it into `OPNOTSUPP`.
+-        #[cfg(linux_kernel)]
++        // Waffle also reports 0 for a terminal without a foreground group.
++        #[cfg(any(linux_kernel, target_os = "waffle"))]
+         if pid == 0 {
+             return Err(io::Errno::OPNOTSUPP);
 --- a/rustix-1.1.4/src/ioctl/mod.rs
 +++ b/rustix-1.1.4/src/ioctl/mod.rs
 @@ -325,5 +325,5 @@
@@ -554,3 +564,66 @@
 +    target_os = "waffle",
      target_os = "wasi"
  )))]
+--- a/rustix-1.1.4/src/termios/types.rs
++++ b/rustix-1.1.4/src/termios/types.rs
+@@ -37,5 +37,6 @@
+         target_os = "fuchsia",
+         target_os = "haiku",
+-        target_os = "redox"
++        target_os = "redox",
++        target_os = "waffle"
+     ))]
+     pub line_discipline: u8,
+@@ -110,4 +111,13 @@
+         }
+
++        // On Waffle, `control_modes` has the encoded speed. The `input_speed`
++        // field is a plain number that `cfsetispeed` doesn't change. `B0`
++        // means the input speed is the same as the output speed.
++        #[cfg(target_os = "waffle")]
++        match unsafe { c::cfgetispeed(crate::utils::as_ptr(self).cast()) } {
++            c::B0 => self.output_speed(),
++            encoded_speed => speed::decode(encoded_speed).unwrap(),
++        }
++
+         // On other platforms, it's the encoded speed.
+         #[cfg(not(any(
+@@ -116,5 +126,6 @@
+             solarish,
+             all(libc, target_env = "newlib"),
+-            target_os = "aix"
++            target_os = "aix",
++            target_os = "waffle"
+         )))]
+         {
+@@ -137,6 +148,12 @@
+         }
+
+-        // On illumos, `output_speed` is not present.
+-        #[cfg(any(solarish, all(libc, target_env = "newlib"), target_os = "aix"))]
++        // On illumos, `output_speed` is not present. On Waffle, it is a plain
++        // number that `cfsetospeed` doesn't change.
++        #[cfg(any(
++            solarish,
++            all(libc, target_env = "newlib"),
++            target_os = "aix",
++            target_os = "waffle"
++        ))]
+         unsafe {
+             speed::decode(c::cfgetospeed(crate::utils::as_ptr(self).cast())).unwrap()
+@@ -149,5 +166,6 @@
+             solarish,
+             all(libc, target_env = "newlib"),
+-            target_os = "aix"
++            target_os = "aix",
++            target_os = "waffle"
+         )))]
+         {
+@@ -231,5 +249,6 @@
+             target_os = "fuchsia",
+             target_os = "haiku",
+-            target_os = "redox"
++            target_os = "redox",
++            target_os = "waffle"
+         ))]
+         {
