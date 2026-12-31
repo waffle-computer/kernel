@@ -5,9 +5,9 @@
 //! With the feature `lane` it is something else: one instance for all programs in Workers of their own, which the kernel's memory
 //! never reaches. What takes the place of a program's memory then is said in `program`.
 //!
-//! Every exported function has the signature of the import it stands in for. A call that is about a folder of the computer goes on to
-//! the import that was there before, as if this module did not exist: whoever has mounted the folder has put its calls there. Every
-//! other call is made here. Behind a lane JavaScript makes the first kind when this module is through with the call.
+//! Every exported function has the name and the signature of an import of the program. A call that is about a folder of the computer
+//! goes on to the host, which offers the same call in the module `slow`: whoever has mounted the folder answers it there. Every other
+//! call is made here. Behind a lane JavaScript makes the first kind when this module is through with the call.
 //!
 //! `program`, `registers`, `turns` and `host` have what is unsafe: they touch the program's memory, pass more to a call than Rust
 //! can, have this module's globals, and know what JavaScript offers. In the files of the features only the names and types of
@@ -76,8 +76,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
-/// What came of a call that can be about a folder of the computer. `None` when it is, and then the import that was there before makes
-/// it.
+/// What came of a call that can be about a folder of the computer. `None` when it is, and then the host makes it.
 type Here<T> = Option<Result<T, Failure>>;
 
 /// Makes a call of the kernel, and again for as long as it cannot get the lock, or until the disk has brought what it needs.

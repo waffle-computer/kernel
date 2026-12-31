@@ -336,8 +336,8 @@ pub extern "C" fn signal_pending(out: u32) -> Done {
     finish(Call::Pending, 0, wire::SUCCESS)
 }
 
-/// One call for all that a program does with signals besides its mask. What is about no signal in particular is for the import that
-/// was there before: when a program may not be disturbed, and `abort`.
+/// One call for all that a program does with signals besides its mask. What is about no signal in particular is for the host: when
+/// a program may not be disturbed, and `abort`.
 #[unsafe(export_name = "runtime_proc.signal")]
 pub extern "C" fn signal(signal: i32, mode: i32) -> Done {
     match handle(signal, mode) {

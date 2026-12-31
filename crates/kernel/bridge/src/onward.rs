@@ -1,6 +1,6 @@
-//! Calls with a path that leads into a folder of the computer. The kernel stops there, and the import that was there before makes the
-//! call. That one can find that the path leaves the folder again. Then it puts what is left of it where the kernel looks, and the call is
-//! made here once more, from there on.
+//! Calls with a path that leads into a folder of the computer. The kernel stops there, and the host makes the call. It can find that the
+//! path leaves the folder again. Then it puts what is left of it where the kernel looks, and the call is made here once more, from there
+//! on.
 use crate::program::Path;
 use crate::turns::{Call, Done, finish, missed, returns, turns};
 use abi::Refusal;
@@ -59,8 +59,8 @@ impl Led {
     }
 }
 
-/// Makes a call with a path: `here`, or else `there`, by the import that was there before. As often as the path leaves a folder of the
-/// computer, `here` makes it again. `bytes` are those of `path`, and `more_bytes` those of another text of the call.
+/// Makes a call with a path: `here`, or else `there`, by the host. As often as the path leaves a folder of the computer, `here` makes it
+/// again. `bytes` are those of `path`, and `more_bytes` those of another text of the call.
 ///
 /// The path is looked at once, before the first try. In the loop the compiler would get ready for each call what only a path at the end of
 /// the memory needs.

@@ -621,7 +621,7 @@ const isList = (name: string): boolean => /\.fd_p?(read|write)$/.test(name)
 
 /** Who has done the work, as `Right.by` has it. */
 function doneBy({ reads }: Scene, { by }: Right, { name, reached }: Outcome): string {
-  if (reached.some((call) => call.startsWith("slow."))) return "the import that was there before"
+  if (reached.some((call) => call.startsWith("slow."))) return "the host, for a folder of the computer"
   if (!reads.isInModule(name)) return By.HOST
   return reached.includes(by) ? by : reached.join(" ")
 }

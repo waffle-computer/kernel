@@ -118,8 +118,7 @@ impl Moved {
         matches!(self.end, Some(Err(failure)) if failure.is(Errno::EPIPE))
     }
 }
-/// Tells the program what came of its call. A call on a file in a folder of the computer has not begun here, and the import that was
-/// there before makes it.
+/// Tells the program what came of its call. A call on a file in a folder of the computer has not begun here, and the host makes it.
 #[inline(always)]
 fn settle(call: Call, out: Span, tries: Tries, moved: Moved, make: impl FnOnce() -> i32) -> Done {
     if !moved.has_begun() {
