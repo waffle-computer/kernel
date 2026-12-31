@@ -116,6 +116,8 @@ class Page {
   private readonly lock: SharedLock
   /** False once the Worker that may end by itself says that it is through. */
   private readonly survival: Promise<boolean>
+  /** The number of the call that looks at the lock. */
+  private looking = 0
   constructor(private readonly context: Context<TurnsPlan>) {
     if (context.wasm) {
       this.rust = new PageInRust(context, context.wasm)
@@ -134,7 +136,11 @@ class Page {
       const next = nextLook.call(this.lock, begin)
       context.note(N.ASKED)
       if (++asks === busy?.asks) context.busy(busy.ms)
-      return next
+      const call = this.looking
+      return next.then(() => {
+        this.looking = call
+        context.note(N.LOOKS, call)
+      })
     }
     this.survival = new Promise((resolve) => context.receive(() => resolve(false)))
   }
@@ -156,6 +162,7 @@ class Page {
   ): Promise<boolean> {
     const { note } = this.context
     note(N.CALLS, number, Number(mayGiveUp))
+    this.looking = number
     const hadLock = await make()
     note(N.OVER, number, Number(hadLock))
     return hadLock
