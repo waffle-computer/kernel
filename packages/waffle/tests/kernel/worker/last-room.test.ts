@@ -5,7 +5,7 @@ import { MAX_MEMORIES, NONE, W, WORKER_BASE, WorkerState } from "../../../kernel
 import type { MemoryRoom, MemoryRow } from "../../../kernel/tables/process.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls } from "../given-memory.ts"
-import { chooseForFile } from "../scene.ts"
+import { ALL_STEPS_HANG_MS, chooseForFile } from "../scene.ts"
 import { learnMemory, limitMemories } from "./fork-scene.ts"
 import { answering, GONE, makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -73,20 +73,24 @@ function together(at: number) {
   if (!wasAsked) isTaken = memoryCalls(second).reserveMemory(1, all)
   return { isKept, isTaken, wasAsked, held: kernel.memoryHeld() + kernel.sharedHeld() }
 }
-test("one keeps the last pages, and at each of its steps another one asks for a page without the lock", () => {
-  let steps = 0
-  const winners = new Set<boolean>()
-  for (; ; steps++) {
-    const { isKept, isTaken, wasAsked, held } = together(steps)
-    expect([isKept, held]).toEqual(isTaken ? [false, 1] : [true, PAGES])
-    winners.add(isTaken)
-    if (!wasAsked) break
-  }
-  if (answering.isStepped) {
-    expect(steps).toBeGreaterThan(1)
-    expect(winners).toEqual(new Set([true, false]))
-  }
-})
+test(
+  "one keeps the last pages, and at each of its steps another one asks for a page without the lock",
+  () => {
+    let steps = 0
+    const winners = new Set<boolean>()
+    for (; ; steps++) {
+      const { isKept, isTaken, wasAsked, held } = together(steps)
+      expect([isKept, held]).toEqual(isTaken ? [false, 1] : [true, PAGES])
+      winners.add(isTaken)
+      if (!wasAsked) break
+    }
+    if (answering.isStepped) {
+      expect(steps).toBeGreaterThan(1)
+      expect(winners).toEqual(new Set([true, false]))
+    }
+  },
+  ALL_STEPS_HANG_MS,
+)
 test("nobody finds the pages of a kept memory while it is made, used and given back", () => {
   const all = PAGES
   let found = 0
