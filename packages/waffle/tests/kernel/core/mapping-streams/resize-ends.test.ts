@@ -219,6 +219,16 @@ for (const [name, cut] of Object.entries(CUTS)) {
     homes.over()
     growsClean(file)
   })
+  inRust(`${name} that gets no part after its cut is over, and keeps what came after that`, () => {
+    const file = two(PART + SIZE)
+    const { homes, resizeBeside } = file
+    refuseSecond(file, EIO)
+    atStep(file, CUT_STEP, () => resizeBeside(ADDED))
+    expect(cut(file)).toBe(0)
+    expect(file.size()).toBe(ADDED)
+    homes.over()
+    growsClean(file)
+  })
   inRust(`${name} that may not wait is over with its cut, and keeps what came after it`, () => {
     for (const refusal of [Take.IN_USE, EIO]) {
       const file = two(PART + SIZE)
@@ -263,12 +273,21 @@ for (const [name, cut] of Object.entries(CUTS)) {
   })
 }
 
-/** How the steps of a call can end, beside at once. The answer is that of a file which grows, and of one that is cut. */
+/** How the steps of a call can end, beside at once. The answer is that of a file which grows, and of one that is cut: that has its length
+ * before it needs the first part, and nothing can fail any more. */
 const ENDS: readonly (readonly [grown: number, cut: number, prepare: (file: Mappings) => void])[] =
   [
     [0, 0, () => {}],
     [0, 0, (file) => void allInUse(file)],
-    [EIO, EIO, (file) => refuseSecond(file, EIO)],
+    [EIO, 0, (file) => refuseSecond(file, EIO)],
+    [
+      EIO,
+      0,
+      (file) => {
+        file.homes.onWait = () => EIO
+        refuseSecond(file, Take.IN_USE)
+      },
+    ],
     [
       EINTR,
       0,
@@ -300,6 +319,7 @@ for (const [name, call] of GROWS.concat(Object.entries(CUTS)))
       }
       toWrite(homes, 4)
       expect(call(file)).toBe(isCut ? cut : grown)
+      if (isCut) expect(file.size()).toBe(0)
       // A path has its file in another place.
       expect(hasKept).toBe(!name.startsWith("truncate"))
       homes.over()

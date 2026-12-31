@@ -258,7 +258,7 @@ impl Steps {
     }
     #[inline(always)]
     fn fail(&self, errno: i32) -> Ended {
-        if self.must_end() {
+        if self.is_cut {
             return self.end_cut();
         }
         self.state.abandon(self.fd);
