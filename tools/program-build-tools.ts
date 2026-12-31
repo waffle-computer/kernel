@@ -986,6 +986,7 @@ export function stageProgram(
         destination: candidate,
         producerReceipt,
         level: options.optimizationLevel,
+        memoryMaximumPages: verification.privateMaximumPages,
         ...(continuation || verification.profile === VerificationMode.Shared
           ? { verifyInput: verify }
           : {}),

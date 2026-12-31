@@ -20,6 +20,10 @@ Changing compiler policy requires a new producer build, not relabeling an accept
    imports, exports, memory limits and dynamic metadata. A function of more than 10,000 IR nodes,
    about 25 KB, stays out of its only caller, so that merged bodies do not outgrow Safari's
    optimizing tier once Wafflify adds its checks.
+   A table or memory without a maximum gets one in the snapshot, as wasm-ld writes them: the table its
+   minimum, so that it never reaches the numbers that stand for `SIG_IGN` and `SIG_ERR`, and the memory
+   `privateMaximumPages` or 256 MiB. A maximum that is there stays. An import that the linker lists
+   twice with one type may become one. The derivation's `input` is the compiler output before that.
 3. Run the patched-libc or direct-Rust filesystem verifier against the actual optimized code and
    function indices. Import names alone are not proof.
 4. Strip names from the verified candidate. When the build requests preparation, run Wafflify on the
