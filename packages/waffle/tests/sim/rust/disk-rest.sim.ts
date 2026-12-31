@@ -15,7 +15,7 @@ const IN_ORDERS = {
   "change-does-not-wake-the-disk": EVERY_STEP,
   "file-without-a-name-counts": "files-without-a-name-as-the-disk-looks-in-rust",
   "looks-again-left-out": "files-without-a-name-as-the-disk-looks-in-rust",
-  "disk-not-woken-after-a-lost-program": "every-end-of-a-change-as-the-disk-looks-in-rust",
+  "disk-not-woken-after-a-lost-program": "every-end-of-a-change-as-the-disk-rests-in-rust",
   "looks-at-the-files-without-the-lock": "every-end-of-a-change-as-the-disk-looks-in-rust",
   "said-to-be-awake-before-a-sync-wakes-it": "every-end-of-a-sync-in-rust",
 } as const

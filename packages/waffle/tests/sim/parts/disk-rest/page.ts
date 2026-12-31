@@ -2,7 +2,9 @@
 import { LostChanges } from "../../../../kernel/page/own/lost-changes.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { Losses } from "../../../../kernel/tabs/unsaved.ts"
-import { takeBack } from "../../../../store/disk/disk-hold.ts"
+import { fileState, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
+import { FileState } from "../../../../kernel/tables/store.ts"
 import { AT, storeWords } from "../../lock/tables.ts"
 import type { Context } from "../../threads.ts"
 import { pageFor } from "../tables.ts"
@@ -11,6 +13,7 @@ import { actorOf, diskOf, N, type RestPlan, writerOf } from "./plan.ts"
 
 /** Longer than everybody together needs, also with the longest pauses. */
 const LONG_MS = 1000
+const LOOK_MS = 0.05
 const VOLUME = "v"
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 function throws(error: unknown): never {
@@ -74,6 +77,12 @@ export async function restAsPage(context: Context<RestPlan>): Promise<void> {
     lost.leaveNote()
     note(N.LEFT, Number(!ofPage.isEmpty))
   }
+  /** Before that the disk Worker would just keep the file. */
+  const want = async (): Promise<void> => {
+    await delay(plan.wantsAfterMs!)
+    while (fileState(files.w) !== FileState.CLOSED) await delay(LOOK_MS)
+    takeBack(files.w)
+  }
   const bury = async (actor: number): Promise<void> => {
     await undertaker.find({ number: writerOf(actor), gone: gone(actor) })
     note(N.BURIED, actor)
@@ -82,7 +91,7 @@ export async function restAsPage(context: Context<RestPlan>): Promise<void> {
     actor: actorOf(writer),
     done: bury(actorOf(writer)),
   }))
-  if (plan.wantsAfterMs !== undefined) setTimeout(() => takeBack(files.w), plan.wantsAfterMs)
+  if (plan.wantsAfterMs !== undefined) void want()
   if (plan.leavesAfterMs !== undefined) setTimeout(leave, plan.leavesAfterMs)
   // The start is over, so whatever they change counts.
   for (const writer of plan.writers.keys()) post(actorOf(writer), null)
@@ -90,5 +99,9 @@ export async function restAsPage(context: Context<RestPlan>): Promise<void> {
   await Promise.all(mortals.filter(({ actor }) => isGone(actor)).map(({ done }) => done))
   note(N.OVER, Number(!ofTab.isEmpty))
   lost.end()
-  terminate(diskOf(plan))
+  const disk = diskOf(plan)
+  terminate(disk)
+  await gone(disk)
+  // It may have had the lock.
+  await undertaker.loseDisk(DISK_OWNER)
 }
