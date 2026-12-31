@@ -1,4 +1,5 @@
 import { compileDriver, DownloadTimeout } from "../../../interrupt/compile-driver.ts"
+import { EXCHANGE_VALUES } from "./contract.ts"
 import type { loadExchange } from "./exchange.ts"
 
 /** Includes the retry after a connection failure, as for a file of fork companions. */
@@ -26,7 +27,7 @@ export function exchangeLoader(folder?: string | URL) {
 
   return () => {
     pending ??= import("./exchange.ts")
-      .then(({ loadExchange }) => loadExchange(moduleOf))
+      .then(({ loadExchange }) => loadExchange(moduleOf, EXCHANGE_VALUES))
       .catch((error: unknown) => {
         pending = undefined
         bypassCache = true

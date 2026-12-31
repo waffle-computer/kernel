@@ -1,7 +1,6 @@
 /** What was saved of a program whose memory another one has used, and which now has mappings in it. */
 import { MapFlag } from "../calls.ts"
-import { type NotedProgram, StoreNotes } from "../exchange/contract.ts"
-import { ABSENT } from "../exchange/thread.ts"
+import { ABSENT, type NotedProgram, StoreNotes } from "../exchange/contract.ts"
 import type { MappedImage, SavedMemory } from "./contract.ts"
 import type { Row } from "./rows.ts"
 

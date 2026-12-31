@@ -16,6 +16,16 @@ export const StoreNotes = {
   staged: 16384,
 } as const
 
+/** Instead of the address of a twin or of notes. */
+export const ABSENT = 0
+
+/**
+ * What `exchange.ts` needs of this file, as an argument. It comes later than the rest of a Worker, and a module that does may not import
+ * values which the Worker has from the start: one script for all would then wrap those in functions.
+ */
+export const EXCHANGE_VALUES = { file: EXCHANGE_FILE, layout: StoreNotes, absent: ABSENT } as const
+export type ExchangeValues = typeof EXCHANGE_VALUES
+
 /** Recipe address + header = store_notes. Room i starts at store_notes + bytes + i * room.
  * Bounds are inclusive. A zero high means no mappings. Set note_turn to the thread's
  * current turn at each entry and also whenever a call returns to the program, because

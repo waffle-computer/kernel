@@ -1,14 +1,7 @@
-import { EXCHANGE_FILE, StoreNotes, type Exchange, type ExchangeImports } from "./contract.ts"
+import type { Exchange, ExchangeImports, ExchangeValues } from "./contract.ts"
 import type { Guest } from "../../abi/guest.ts"
 import type { ModuleOf } from "../../core/source.ts"
-import {
-  ABSENT,
-  threadOf,
-  VECTOR,
-  type Mapping,
-  type MappingRange,
-  type Workspace,
-} from "./thread.ts"
+import { threadOf, VECTOR, type Mapping, type MappingRange, type Workspace } from "./thread.ts"
 
 const bit = (yes: boolean): 0 | 1 => (yes ? 1 : 0)
 const FILE_NOTE = BigUint64Array.BYTES_PER_ELEMENT
@@ -33,11 +26,11 @@ export interface FileAtomic {
   apply(offset: number): bigint
 }
 
-function atomicOffset(op: FileAtomic, { copy, twin, bytes }: Mapping): number {
+function atomicOffset(op: FileAtomic, { copy, twin, bytes }: Mapping, absent: number): number {
   const offset = op.address - copy
   if (offset < 0 || offset + op.width > bytes || offset % op.width !== 0)
     throw new RangeError("Misaligned or out-of-range file atomic")
-  if (op.canStore && twin === ABSENT) throw new RangeError("Atomic write without a twin")
+  if (op.canStore && twin === absent) throw new RangeError("Atomic write without a twin")
   return offset
 }
 
@@ -50,7 +43,13 @@ function hasLoops(value: WebAssembly.Exports): value is WebAssembly.Exports & Ex
   )
 }
 
-function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
+function bind(
+  module: WebAssembly.Module,
+  guest: Guest,
+  workspace: Workspace,
+  values: ExchangeValues,
+) {
+  const { layout, absent } = values
   let held: HeldPart | undefined
   let length = 0
   let brings = 0n
@@ -81,7 +80,7 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
   const { exports } = new WebAssembly.Instance(module, imports)
   if (!hasLoops(exports)) throw new WebAssembly.LinkError("Missing exchange functions")
   const loops: Exchange = exports
-  const thread = threadOf(guest, workspace, loops)
+  const thread = threadOf(guest, workspace, loops, values)
   const { notes, room, piecesOf, setTurn, note, hasStores } = thread
 
   function publish(piece: number): void {
@@ -90,12 +89,12 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
   }
 
   function atomic(map: Mapping, op: FileAtomic, offset: number): bigint {
-    const piece = Math.floor(offset / StoreNotes.piece)
+    const piece = Math.floor(offset / layout.piece)
     if (op.canStore) publish(piece)
     const value = op.apply(offset)
-    if (map.twin === ABSENT) return value
+    if (map.twin === absent) return value
     const from = offset - (offset % VECTOR)
-    const stage = room + StoreNotes.staged
+    const stage = room + layout.staged
     home.read(from, stage, VECTOR)
     if (loops.merge(map.copy + from, map.twin + from, stage, VECTOR, HAS_COMPANY)) {
       // A load can still have picked up a store next to it from a sibling.
@@ -119,7 +118,7 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
     const data = new Uint8Array(buffer, 0, map.bytes)
     const destination = guest.bytes
     destination.set(data, map.copy)
-    if (map.twin !== ABSENT) destination.set(data, map.twin)
+    if (map.twin !== absent) destination.set(data, map.twin)
   }
 
   /** The caller commits Seen on success. Brought and the turn are always the kernel's. */
@@ -127,7 +126,7 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
   function exchange(map: Mapping, file: HeldPart, op: FileAtomic): { seen: bigint; value: bigint }
   function exchange(map: Mapping, file: HeldPart, op?: FileAtomic) {
     const pieces = check(map, file.buffer)
-    const offset = op ? atomicOffset(op, map) : 0
+    const offset = op ? atomicOffset(op, map, absent) : 0
     const { copy, twin, brought, seen, alone } = map
     length = map.bytes
     brings = file.brings
@@ -157,7 +156,7 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
 }
 
 /** Load once on first use, before taking Busy. Each thread gets its own private instance. */
-export async function loadExchange(moduleOf: ModuleOf) {
-  const module = await moduleOf(EXCHANGE_FILE)
-  return (guest: Guest, workspace: Workspace) => bind(module, guest, workspace)
+export async function loadExchange(moduleOf: ModuleOf, values: ExchangeValues) {
+  const module = await moduleOf(values.file)
+  return (guest: Guest, workspace: Workspace) => bind(module, guest, workspace, values)
 }

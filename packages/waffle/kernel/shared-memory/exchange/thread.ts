@@ -1,9 +1,8 @@
-import { StoreNotes, type Exchange, type NotedProgram } from "./contract.ts"
+import type { Exchange, ExchangeValues, NotedProgram } from "./contract.ts"
 import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
 import type { Guest } from "../../abi/guest.ts"
 
 export const VECTOR = 16
-export const ABSENT = 0
 const NO_NEWS = 0
 const UNSEEN = 0n
 
@@ -27,17 +26,17 @@ export type Workspace =
   | { readonly program: NotedProgram; readonly thread: number }
   | { readonly room: number }
 
-function workspace(space: Workspace) {
+function workspace(space: Workspace, { layout, absent }: ExchangeValues) {
   if ("room" in space)
-    return { notes: ABSENT, room: space.room, start: space.room, size: StoreNotes.room }
+    return { notes: absent, room: space.room, start: space.room, size: layout.room }
   const { program, thread } = space
-  if (!Number.isInteger(thread) || thread < 0 || thread >= StoreNotes.threads)
+  if (!Number.isInteger(thread) || thread < 0 || thread >= layout.threads)
     throw new RangeError("No exchange room for this thread")
   const notes = program.store_notes.value >>> 0
-  const start = notes - StoreNotes.header
+  const start = notes - layout.header
   if (start <= 0) throw new RangeError("Missing store note header")
-  const room = notes + StoreNotes.bytes + thread * StoreNotes.room
-  const size = StoreNotes.header + StoreNotes.bytes + StoreNotes.threads * StoreNotes.room
+  const room = notes + layout.bytes + thread * layout.room
+  const size = layout.header + layout.bytes + layout.threads * layout.room
   return { notes, room, start, size }
 }
 
@@ -45,9 +44,10 @@ function fits(at: number, bytes: number, limit: number, alignment: number): bool
   return Number.isInteger(at) && at >= 0 && at % alignment === 0 && at + bytes <= limit
 }
 
-export function threadOf(guest: Guest, space: Workspace, loops: Exchange) {
+export function threadOf(guest: Guest, space: Workspace, loops: Exchange, values: ExchangeValues) {
   const { memory } = guest
-  const { notes, room, start, size } = workspace(space)
+  const { layout, absent } = values
+  const { notes, room, start, size } = workspace(space, values)
   const turn = "program" in space ? space.program.note_turn : undefined
   // Kept here, because the program can write its own word.
   let entered = 0
@@ -70,9 +70,9 @@ export function threadOf(guest: Guest, space: Workspace, loops: Exchange) {
     if (bytes <= 0 || bytes % PAGE_BYTES !== 0)
       throw new RangeError("Expected a whole number of mapped pages")
     if (!mapped(copy, bytes, end)) throw new RangeError("Invalid mapping copy")
-    if (twin !== ABSENT && (!mapped(twin, bytes, end) || Math.abs(copy - twin) < bytes))
+    if (twin !== absent && (!mapped(twin, bytes, end) || Math.abs(copy - twin) < bytes))
       throw new RangeError("Invalid mapping twin")
-    return bytes / StoreNotes.piece
+    return bytes / layout.piece
   }
 
   /** On entry and again on return, after the kernel has put this thread back in. */
@@ -95,11 +95,11 @@ export function threadOf(guest: Guest, space: Workspace, loops: Exchange) {
   function hasStores(mapping: Selection): boolean {
     const pieces = piecesOf(mapping)
     const { copy, twin, brought } = mapping
-    if (twin === ABSENT) return false
+    if (twin === absent) return false
     const last = newest()
-    for (let first = 0; first < pieces; first += StoreNotes.batch) {
-      const offset = first * StoreNotes.piece
-      const count = Math.min(pieces - first, StoreNotes.batch)
+    for (let first = 0; first < pieces; first += layout.batch) {
+      const offset = first * layout.piece
+      const count = Math.min(pieces - first, layout.batch)
       const own = copy + offset
       const other = twin + offset
       if (loops.pick(own, other, notes, room, count, brought, last, UNSEEN, NO_NEWS)) return true

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { StoreNotes } from "../../../kernel/shared-memory/exchange/contract.ts"
+import { EXCHANGE_VALUES, StoreNotes } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { loadExchange } from "../../../kernel/shared-memory/exchange/exchange.ts"
 import { Guest } from "../../../kernel/abi/guest.ts"
 import { bind, copy, first, page, piece, programAt, scene, turn } from "./fixture.ts"
@@ -106,6 +106,6 @@ test("a forged list entry traps before a transfer can write over the file notes"
 test("a missing exchange export fails at binding before a part is held", async () => {
   const { guest } = scene()
   const empty = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))
-  const missing = await loadExchange(async () => empty)
+  const missing = await loadExchange(async () => empty, EXCHANGE_VALUES)
   expect(() => missing(guest, { room: page })).toThrow(WebAssembly.LinkError)
 })

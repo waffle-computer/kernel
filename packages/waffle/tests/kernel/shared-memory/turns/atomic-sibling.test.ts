@@ -2,6 +2,7 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import wabt from "wabt"
+import { EXCHANGE_VALUES } from "../../../../kernel/shared-memory/exchange/contract.ts"
 import { loadExchange } from "../../../../kernel/shared-memory/exchange/exchange.ts"
 import type { ThreadOptions } from "../../../../kernel/shared-memory/turns/part.ts"
 import { Core } from "../../core/builds.ts"
@@ -41,7 +42,7 @@ async function withLook(): Promise<WebAssembly.Module> {
   parsed.destroy()
   return new WebAssembly.Module(new Uint8Array(buffer))
 }
-const looking = await loadExchange(() => withLook())
+const looking = await loadExchange(() => withLook(), EXCHANGE_VALUES)
 
 /** Counts whatever a thread does from its look at who is in, and lets the sibling act there. */
 class Moments {

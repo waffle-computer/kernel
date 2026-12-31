@@ -3,7 +3,7 @@ import { Answer } from "../../core.ts"
 import { Busy, MapFlag } from "../calls.ts"
 import { pause } from "../delivery/table.ts"
 import type { WorkerBuffers } from "../delivery/worker.ts"
-import { ABSENT } from "../exchange/thread.ts"
+import { ABSENT } from "../exchange/contract.ts"
 import type { MappedThread, MappedThreads } from "./contract.ts"
 import type { Row, Rows } from "./rows.ts"
 
