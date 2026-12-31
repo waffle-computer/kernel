@@ -69,6 +69,8 @@ const WITHOUT_LOCK: Reasons = {
   "asks::ask": "the same, before it waits for the page",
   "asks::answer": "the page's answer to a question that is still the same",
   "needs::ask": "the same, and the word on which the disk Worker sleeps",
+  "disk::kept::pages_unneeded":
+    "the same, and that word, before the thread or its next try waits for a save",
   "needs::outcome_of": "the question for the disk Worker, once it is answered",
   "long_writes::move_left": "pages that no file has yet, and that only this Worker uses",
   "memories::count_memory": "only the Worker itself counts what its programs have",

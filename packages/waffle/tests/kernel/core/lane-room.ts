@@ -238,6 +238,8 @@ interface Right {
   readonly looks?: number
   /** How many of its waits end because somebody has woken it, and not by a signal. */
   readonly wakes?: number
+  /** It is made, and ends with this errno. */
+  readonly fails?: number
 }
 type Rights = Readonly<Record<string, Right | readonly Right[]>>
 /** Descriptors of what tells its reader something. The first one always does. */
@@ -953,7 +955,9 @@ class Room {
     if (right.other) this.make(call, right, right.other)
     const answer = this.make(call, right)
     this.copied = []
-    if (isNotMade(answer)) this.errors.push(`${call} is not made`)
+    const { fails } = right
+    const isMade = fails === undefined ? !isNotMade(answer) : Math.abs(answer ?? 0) === fails
+    if (!isMade) this.errors.push(`${call} is not made`)
     for (const part of SHAPES.get(call)!.parts.flatMap(withLength)) {
       if (part.kind === Kind.I32 || part.kind === Kind.I64) continue
       this.now = `${call}: argument ${part.at}`
@@ -1036,7 +1040,8 @@ class Room {
   }
   /**
    * A call that has to empty a file which is mapped. The module takes the path once more when it has the part. The kernel knows that
-   * nobody has it, so it says the same again. That passes for a need of the disk, which brings nothing: the file stays as it is.
+   * nobody has it, so it says the same again. That passes for a need of the disk, which brings nothing: the call ends with EIO, and the
+   * file stays as it is.
    */
   private withPart(call: string): void {
     const { parts } = SHAPES.get(call)!
@@ -1049,7 +1054,7 @@ class Room {
       .with(count + 1, empties)
     const before = (): void => void this.path(THIRD, SHARED)
     this.isMapped = true
-    for (const address of this.all(call, { args, before }))
+    for (const address of this.all(call, { args, before, fails: Errno.IO }))
       if (!this.hadPart) this.errors.push(`${address}: the call does not take the part`)
     this.isMapped = false
   }
