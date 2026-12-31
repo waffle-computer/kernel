@@ -1,7 +1,7 @@
 import { G, PAGE_OWNER, WORD_BYTES } from "../../../../kernel/tables/layout.ts"
 import { unlessTaken } from "../../../../kernel/tables/lock.ts"
-import { Kernel } from "../../../kernel/core.ts"
-import { leave, PairInRust, useRustInPage } from "../../rust/core.ts"
+import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
+import { leave, pageInRust, PairInRust } from "../../rust/core.ts"
 import type { Context, WasmContext } from "../../threads.ts"
 import { FIRST, seenBy } from "../pair.ts"
 import { AT } from "../tables.ts"
@@ -11,11 +11,10 @@ import { Call, type PageCall, type TurnsPlan } from "./plan.ts"
 class Refused extends Error {}
 
 export class PageInRust {
-  readonly kernel: Kernel
+  readonly kernel: PageOwner
   private readonly pair: PairInRust
   constructor({ memories }: Context<TurnsPlan>, wasm: WasmContext) {
-    this.kernel = new Kernel(memories[0]!, AT, PAGE_OWNER)
-    useRustInPage(this.kernel, wasm)
+    this.kernel = pageInRust(memories[0]!, AT, wasm)
     this.pair = new PairInRust(
       this.kernel,
       wasm,
@@ -53,24 +52,24 @@ export class PageInRust {
 
   mark(who: number, limit: number, gone: () => boolean): Promise<true | undefined> {
     return this.kernel.whenFree(
-      () => this.kernel.core!.condemn(who) ?? leave("condemn"),
+      () => this.kernel.page.needed.condemn(who) ?? leave("condemn"),
       limit,
       gone,
     )
   }
   release(who: number): void {
-    this.kernel.core!.releaseFor(who)
+    this.kernel.page.needed.releaseFor(who)
   }
   /** The observer sees the takeover while the page still owns the lock. Burial wakes the remaining sleepers. */
   recover(who: number): Promise<true> {
     const { kernel } = this
     const recovered = kernel.words[G.LocksRecovered]!
-    const undone = kernel.core!.takeOver(who)
+    const undone = kernel.page.needed.takeOver(who)
     if (kernel.words[G.LocksRecovered] !== recovered + Number(undone !== undefined))
       throw new Error("the page reported a different takeover than the tables")
     return kernel.whenFree(() => {
       const deaths = kernel.words[G.Deaths]!
-      const buried = kernel.core!.bury(who)
+      const buried = kernel.page.needed.bury(who)
       if (!buried || kernel.words[G.Deaths] !== deaths + 1)
         throw new Error("the page did not bury the Worker")
       return buried

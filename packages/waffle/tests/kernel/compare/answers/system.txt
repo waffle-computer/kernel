@@ -80,8 +80,8 @@ the page stops a group
   answers 0
   wakes root and child 1 and child 2 and Worker 2
   root: last child none → 7 was stopped by TSTP
-  child 1: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1
-  child 2: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1
+  child 1: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1, meanwhile none → TSTP
+  child 2: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1, meanwhile none → TSTP
   the system: stopped none → 2
 
 be the first process
@@ -155,7 +155,7 @@ turn a system off twice
 
 turn off what is no system
   answers -52
-  no Linux has checked this: `world.kernel.reboot`
+  no Linux has checked this: `world.processes`
 
 do something with a system that there is not
   answers -28
@@ -236,7 +236,7 @@ stop programs without a system
   or also: owner: state runs → is killed by KILL
   or also: group: state runs → is killed by KILL
   or also: stranger: state runs → is killed by KILL
-  no Linux has checked this: `world.kernel.forceStop`
+  no Linux has checked this: `world.processes`
 
 stop a system that is over
   wakes root and owner and group and stranger and child 1 and child 2 and Worker 2

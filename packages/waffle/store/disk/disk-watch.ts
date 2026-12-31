@@ -1,6 +1,8 @@
 import { type Databases, isThere } from "../database.ts"
 import { LIMIT_MS, patiently } from "../patience.ts"
 import { doubtFile } from "./disk-hold.ts"
+import { type FolderLook, SiteCleared } from "./disk-file.ts"
+import { isPageLife } from "../page-life.ts"
 import { openSign, readSign, type Sign, SITE_SIGN, youthLeft } from "./site-sign.ts"
 import { ASK_AGAIN_MS, askForStopped } from "./stopped-lock.ts"
 import {
@@ -32,6 +34,17 @@ export const holdLife = async (life: string): Promise<void> =>
 /** Whoever has a volume soon has this too. Pages look at it, and nobody waits for it before it does something. */
 const ownerLock = (volume: string): string => `owner:${volume}`
 const TURN = "turn:"
+/** Between the name of a file and a random text. No file here has it in its name. */
+const FILE_END = "/"
+const FILE = "file:"
+/**
+ * A disk Worker takes this once it has opened a volume's file, and has it as long as it lives. So whoever waits for the volume can look
+ * whether that file is still there. Another Worker can have opened the same file before, so each has a lock of its own.
+ */
+export const holdFile = async (
+  path: string,
+  locks: Pick<LockManager, "request"> = navigator.locks,
+): Promise<void> => void (await holdLock(locks, FILE + path + FILE_END + crypto.randomUUID()))
 /**
  * A page has this while it takes a volume's lock away. Nobody can tell the browser from whom, so it can hit whoever has got the volume
  * just then. That one waits for this lock, and then knows whether it still has the volume.
@@ -43,6 +56,8 @@ const LOOK_COUNTS_MS = 500
 const TAKING_MS = 1000
 /** A page gives back within milliseconds what it has taken, unless the browser has stopped it. */
 const STOPPED_MS = 500
+/** So long whoever waits lets the browser end the Worker itself. That is as long as a page gives one that it has ended. */
+const LEFT_MS = 1000
 type AllLocks = Pick<LockManager, "query" | "request">
 const eitherOf = (own: AbortSignal, given: AbortSignal | undefined): AbortSignal =>
   given ? AbortSignal.any([own, given]) : own
@@ -53,7 +68,8 @@ const eitherOf = (own: AbortSignal, given: AbortSignal | undefined): AbortSignal
  * So each time a disk Worker takes the volume, it has two locks beside it. Pages look at one, and wait for the other, whose name nobody
  * has had before.
  *
- * `unwanted` ends every wait. `late` ends only the one for somebody else who has the volume.
+ * `unwanted` ends every wait. `late` ends only the one for somebody else who has the volume. Without a `folder` this one never takes the
+ * volume from a disk Worker that was left, and doesn't look for one.
  */
 export async function holdVolume(
   volume: string,
@@ -61,11 +77,12 @@ export async function holdVolume(
   locks: AllLocks = navigator.locks,
   late?: AbortSignal,
   askAgainMs = ASK_AGAIN_MS,
+  folder?: FolderLook,
 ): Promise<GiveBack> {
   const stopAsking = askForStopped(volume, locks, askAgainMs)
   try {
     for (;;) {
-      const giveBack = await holdUnlessTaken(volume, unwanted, locks, late)
+      const giveBack = await holdUnlessTaken(volume, unwanted, locks, late, folder)
       if (giveBack) return giveBack
     }
   } finally {
@@ -78,6 +95,7 @@ async function holdUnlessTaken(
   unwanted: AbortSignal | undefined,
   locks: AllLocks,
   late = new AbortController().signal,
+  folder?: FolderLook,
 ): Promise<GiveBack | undefined> {
   // Asked for first, so they are there before anybody sees who has the volume. The turn goes last, because pages look when it is over.
   // The first request may end a page that Chromium keeps for going back. Whoever has waited longer gets that page's other locks then, but
@@ -99,6 +117,14 @@ async function holdUnlessTaken(
       (isGiven) => isGiven && freeFromStopped(volume, eitherOf(waiting.signal, unwanted), locks),
     )
     .catch(() => undefined)
+  const inVain = new AbortController()
+  if (folder)
+    void freeFromLeft({ volume, locks, folder }, eitherOf(waiting.signal, unwanted)).catch(
+      (error: unknown) => {
+        // This Worker is from before a clear, so it has no use for the volume. Nothing else ends its wait.
+        if (error instanceof SiteCleared) inVain.abort(error)
+      },
+    )
   let isMine = true
   const lose = (): void => void (isMine = false)
   let endVolume: GiveBack | undefined
@@ -107,9 +133,12 @@ async function holdUnlessTaken(
     await endBeside()
   }
   try {
-    endVolume = await holdLock(locks, volumeLock(volume), eitherOf(late, unwanted), lose).finally(
-      () => waiting.abort(),
-    )
+    endVolume = await holdLock(
+      locks,
+      volumeLock(volume),
+      eitherOf(eitherOf(late, unwanted), inVain.signal),
+      lose,
+    ).finally(() => waiting.abort())
     // Nobody else has the volume now, so it is never too late for this.
     await whenNobodyTakes(volume, unwanted, locks)
   } catch (error) {
@@ -217,6 +246,85 @@ async function freeFromStopped(volume: string, over: AbortSignal, locks: AllLock
   if (!isPage(await locksBeside(locks, volumeLock(volume))) || over.aborted) return
   // The stopped page has this one too.
   await locks.request(takingLock(volume), { steal: true }, () => takeFrom(volume, isPage, locks))
+}
+/** The volume that somebody waits for, and how that one asks. */
+interface Left {
+  readonly volume: string
+  readonly locks: AllLocks
+  readonly folder: FolderLook
+}
+/** What a disk Worker's locks say of it. */
+interface Owner {
+  /** Its page has a lock with this name. */
+  readonly page: string
+  readonly life: string
+  readonly turn: string
+  /** The volume's file that it has opened, and its lock for that. */
+  readonly path: string
+  readonly file: string
+}
+async function ownerOf({ volume, locks }: Omit<Left, "folder">): Promise<Owner | undefined> {
+  const names = await locksBeside(locks, volumeLock(volume))
+  const life = names.find((name) => name.startsWith(LIFE))
+  const turn = names.find((name) => name.startsWith(TURN))
+  const file = names.find((name) => name.startsWith(`${FILE + volume}.`))
+  const page = life?.slice(LIFE.length)
+  if (!life || !turn || !file || !page || !isPageLife(page)) return undefined
+  return { page, life, turn, file, path: file.slice(FILE.length, file.lastIndexOf(FILE_END)) }
+}
+/**
+ * For a disk Worker in line. A page takes the volume from its own disk Worker when the browser doesn't end that one, see `freeVolume`.
+ * One that was closed or loaded again can't, and after a clear its Worker can have all its locks for good. So whoever waits does it.
+ *
+ * It asks who has the volume only once the site has no file of this volume. That question ends every page that Chromium keeps for going
+ * back and that has a lock, see `hasVolumeOwner`, and it cuts off the last save of an owner that is just being left. As long as there is
+ * a file nobody was left over, and nobody has to be asked.
+ *
+ * An empty file counts as well, and hides no such Worker. Only whoever has the volume's lock makes a file (`VolumeFile.open`), and this
+ * Worker has had it since before the clear. So nobody who shares its locks can have made one since then. A tab that Chromium gives other
+ * locks after the clear can. Then this one waits until its page is loaded again, and gets those other locks too.
+ */
+async function freeFromLeft(left: Left, over: AbortSignal): Promise<void> {
+  await pause(STOPPED_MS)
+  while (!over.aborted) {
+    if (!(await left.folder.hasAny())) await takeFromLeft(left, over)
+    await pause(ASK_AGAIN_MS)
+  }
+}
+/**
+ * Only the owner's own file decides. When that is gone the site was cleared or the volume erased, and its name never comes back. So what
+ * the owner still writes was lost before, and never reaches the next file. While the file is there the owner may be in its last save, with
+ * or without a page.
+ *
+ * The page's lock only says when to look. As long as that page lives it frees the volume itself. It proves nothing: WebKit takes the locks
+ * of a page that it suspends.
+ */
+async function takeFromLeft(left: Left, over: AbortSignal): Promise<void> {
+  if (over.aborted) return
+  const { volume, locks, folder } = left
+  const owner = await insist(() => ownerOf(left), over)
+  // One that is starting has no file yet.
+  if (!owner) return
+  await whenOneReleased(locks, [owner.turn, owner.life, owner.page], over)
+  await pause(LEFT_MS)
+  if (over.aborted || (await folder.has(owner.path))) return
+  const isMeant = (names: readonly string[]): boolean =>
+    names.includes(owner.life) && names.includes(owner.file)
+  const take = (): Promise<void> => takeFrom(volume, isMeant, locks)
+  await insist(() => locks.request(takingLock(volume), { signal: over }, take), over)
+}
+/**
+ * Whether whoever has the volume has a file from before a clear. Then others get it in a moment, also when no person closes anything. Asks
+ * for the owner only once the site has no file of this volume, as `freeFromLeft` does.
+ */
+export async function isVolumeLeft(
+  volume: string,
+  locks: AllLocks = navigator.locks,
+  folder?: FolderLook,
+): Promise<boolean> {
+  if (!folder || (await folder.hasAny())) return false
+  const owner = await insist(() => ownerOf({ volume, locks }))
+  return owner !== undefined && !(await folder.has(owner.path))
 }
 /** `isMeant` hears which locks the volume's holder has. */
 async function takeFrom(

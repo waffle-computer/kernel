@@ -1,7 +1,7 @@
 /** The page's part of the end of a system that has a process number 1, with the answers of `BootOutcome`. */
+import type { PageOwner } from "../core/page-in-rust.ts"
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.ts"
 import { Over, programsLeft } from "../tables/apps.ts"
-import type { Kernel } from "../core.ts"
 import { G } from "../tables/layout.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 import { exitOf } from "./own/exits.ts"
@@ -27,7 +27,7 @@ interface Waiting {
   readonly signal: AbortSignal
 }
 
-function outcomeOf(kernel: Kernel): BootOutcome {
+function outcomeOf(kernel: PageOwner): BootOutcome {
   const { words, broken } = kernel
   // A change that was going on may have put another reason there.
   if (broken.found()) return { kind: BootOutcomeKind.STOPPED }
@@ -39,22 +39,22 @@ function outcomeOf(kernel: Kernel): BootOutcome {
     : { kind: BootOutcomeKind.STOPPED }
 }
 /** Ends a system whose process number 1 does not do it. */
-export async function stopByForce(kernel: Kernel): Promise<void> {
+export async function stopByForce(kernel: PageOwner): Promise<void> {
   const isStopped = await kernel.whenFree(() => (kernel.forceStop(), true), LOCK_LIMIT_MS)
   if (!isStopped) throw new Error("the lock stays taken")
 }
-async function change(kernel: Kernel, seen: number): Promise<void> {
+async function change(kernel: PageOwner, seen: number): Promise<void> {
   await changeOrLook(kernel.words, G.OverWake, seen, LOOK_MS)
 }
 /** Settled when the system is over and its processes have left, or have had `patienceMs` for it. The page then ends the Workers. */
 export async function whenOver(
-  kernel: Kernel,
+  kernel: PageOwner,
   { patienceMs = PATIENCE_MS, signal }: Waiting,
 ): Promise<End> {
   await isOver(kernel, signal)
   return { outcome: outcomeOf(kernel), left: await whenLeft(kernel, patienceMs) }
 }
-async function isOver(kernel: Kernel, signal: AbortSignal): Promise<void> {
+async function isOver(kernel: PageOwner, signal: AbortSignal): Promise<void> {
   const { words, broken } = kernel
   const wake = (): void => void Atomics.notify(words, G.OverWake)
   signal.addEventListener("abort", wake)
@@ -72,7 +72,7 @@ async function isOver(kernel: Kernel, signal: AbortSignal): Promise<void> {
   }
 }
 /** Answers how many processes are still there. With broken tables the page has ended all Workers, and nobody can count. */
-async function whenLeft(kernel: Kernel, patienceMs: number): Promise<number> {
+async function whenLeft(kernel: PageOwner, patienceMs: number): Promise<number> {
   const { words, broken } = kernel
   const limit = performance.now() + patienceMs
   for (;;) {

@@ -13,7 +13,7 @@ import {
   Lflag,
   PtyFlag,
 } from "../../../kernel/tables/termios.ts"
-import { L, Y, PTMX, PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
+import { L, Master, Y, PTMX, PTY_MAJOR, RINGS } from "../../../kernel/tables/terminal.ts"
 import { ENXIO, Open, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
 import {
   FD_CLOEXEC,
@@ -33,7 +33,7 @@ import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Findings, runCases } from "./findings.ts"
+import { type Case, type Findings, onWaits, runCases } from "./findings.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
@@ -43,11 +43,14 @@ import {
   isOpen,
   leaveNote,
   makeForPage,
-  pageAsks,
+  makeTerminal,
+  openSide,
   pageSide,
+  takeRest,
   terminalWord,
   typesUnseen,
 } from "./page-terminals.ts"
+import { pageBeside } from "./page-world.ts"
 import { raw } from "./with-terminals.ts"
 
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
@@ -65,22 +68,12 @@ const USR1 = 10
 /** Names of a new terminal, of the first one and of one that nobody has made. */
 const [NEW, SIDE, NO_SIDE] = ["/dev/ptmx", "/dev/first", "/dev/second"] as const
 
-/** That none of these calls needed the TypeScript core. */
+/** That the kernel's module made all of these calls. */
 function isInRust(f: Findings, { world: { kernel } }: Hand, ...others: readonly string[]): void {
   if (!(kernel.core instanceof CheckedCore)) return
   const { calls } = kernel.core.tally
   for (const name of ["fd_read", "fd_write", "tty_ioctl", "tty_openpt"].concat(others))
     f.equal(`${name}, calls in TypeScript`, calls[name]!.missed, 0)
-}
-/** The waits run `acts` one after the other, and the program is not there to wait for more. */
-function onWaits(program: Program, ...acts: readonly (() => void)[]): () => number {
-  let waits = 0
-  program.onPark = () => {
-    const act = acts[waits++]
-    if (!act) throw new Asleep("it waits again")
-    act()
-  }
-  return () => waits
 }
 /** From now on another process makes the program's calls. It has the same open files, and a thread has only one call at a time. */
 const byChild = (h: Hand, program: Program): Task => (program.by = childOf(h, h.task, WORKER))
@@ -138,6 +131,65 @@ function endsAtOnce(f: Findings, h: Hand): void {
   endProcess(kernel, task.slot, THREAD_OVER)
 }
 type Four = [Program, Program, Program, Program]
+/** Longer than what the page takes at once, and no two places in it look alike. */
+const LAST = Array.from({ length: 2000 }, (_, i) => String(i).padStart(5, "0")).join("")
+/** The page beside the program, which types and looks while another Worker has the lock. */
+function pageMeanwhile(h: Hand) {
+  const { kernel } = pageBeside(h.world)
+  kernel.mutex.mayPark = false
+  const terminals = pageSide(kernel)
+  const look = (most: number): string => {
+    const into = new Uint8Array(most)
+    return new TextDecoder().decode(into.subarray(0, terminals.look(FIRST, into)))
+  }
+  /** All that is left, piece by piece. The last piece comes with the end of the terminal. */
+  const drain = (): string => {
+    let text = ""
+    while (isHeld(h)) {
+      text += new TextDecoder().decode(takeRest(kernel, h.task.slot, FIRST))
+      if (text.length > OUT_RING)
+        throw new Error(
+          `nobody prints, and the page gets ${text.length} bytes from a ring of ${OUT_RING}`,
+        )
+    }
+    return text
+  }
+  const type = (keys: string): number => terminals.type(FIRST, new TextEncoder().encode(keys))
+  return { terminals, look, drain, type }
+}
+/** The page pastes until there is no room. Nobody reads, so the terminal takes no more than its rings hold. */
+function pasteAll(page: ReturnType<typeof pageSide>, keys: Uint8Array): void {
+  let typed = 0
+  for (let count = page.type(FIRST, keys); count > 0; count = page.type(FIRST, keys)) {
+    typed += count
+    if (typed > RINGS.raw + RINGS.read)
+      throw new Error(`nobody reads, and the terminal takes ${typed} keys`)
+  }
+  if (typed === 0) throw new Error("the terminal takes no keys")
+}
+/** Whether the page still has the terminal. */
+const isHeld = ({ world: { kernel } }: Hand): boolean =>
+  terminalWord(kernel, FIRST, Y.Master) === Master.PAGE
+/** A program has printed `LAST` on a terminal of the page, and its child is about to read there. */
+function printedAndRead(f: Findings) {
+  const h = new Hand(false)
+  const [program, reader] = [new Program(h), new Program(h)]
+  const fd = pageTerminal(h, false)
+  byChild(h, reader)
+  program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
+  f.equal("print", program.writeText(fd, LAST), 0)
+  /** The page does `act` while another Worker has the lock, who then finds the note. */
+  const whileLocked = (act: () => void): void => {
+    const { words, mutex, worker } = h.other.kernel
+    mutex.take()
+    act()
+    f.equal("who has the lock", mutex.holder, worker + 1)
+    f.equal("the note", words[G.Notes], 1 << FIRST)
+    mutex.drop()
+    f.equal("the note afterwards", words[G.Notes], 0)
+  }
+  return { h, program, reader, fd, page: pageMeanwhile(h), whileLocked }
+}
 /** What a new terminal has. */
 const settings = (): Uint8Array => new Uint8Array(defaultTermios().buffer)
 /** The descriptor of a terminal that the page shows. */
@@ -180,7 +232,7 @@ const cases: Readonly<Record<string, Case>> = {
     byChild(h, typist)
     const waits = onWaits(
       shell,
-      () => f.equal("type half a line", typist.writeText(master, "hal"), 0),
+      { unheard: () => f.equal("type half a line", typist.writeText(master, "hal"), 0) },
       () => f.equal("type the rest", typist.writeText(master, "f\rmore"), 0),
     )
     f.equal("read", shell.readText(slave), "half\n")
@@ -222,7 +274,7 @@ const cases: Readonly<Record<string, Case>> = {
       program,
       () => {
         until = h.task.deadline
-        h.world.kernel.wakeProcess(h.task.slot)
+        h.world.wakes.wakeProcess(h.task.slot)
       },
       () => {
         f.equal("until when it waits after a wake for nothing", h.task.deadline, until)
@@ -250,7 +302,7 @@ const cases: Readonly<Record<string, Case>> = {
       next(() => void typist.writeText(master, "a")),
       next(() => {
         until = h.task.deadline
-        h.world.kernel.wakeProcess(h.task.slot)
+        h.world.wakes.wakeProcess(h.task.slot)
       }),
       next(() => {
         f.equal("until when it waits after a wake for nothing", h.task.deadline, until)
@@ -658,10 +710,12 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("type on the other one", one.writeText(otherMaster, "keep this"), 0)
       const waits = onWaits(
         two,
-        () => {
-          // Its echo finds no room, so it waits for the next one who looks, and could send a signal.
-          f.equal("type a key", typist.writeText(master, "k"), 0)
-          f.equal("dup2", by.dup(h.task, other, slave, true, false), slave)
+        {
+          unheard: () => {
+            // Its echo finds no room, so it waits for the next one who looks, and could send a signal.
+            f.equal("type a key", typist.writeText(master, "k"), 0)
+            f.equal("dup2", by.dup(h.task, other, slave, true, false), slave)
+          },
         },
         () => jumpOut(writer.place.seat),
       )
@@ -710,7 +764,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [, slave] = program.terminal(PtyFlag.NOCTTY)
     const list = () => h.world.kernel.proc(h.task.slot, P.WaitList)
     f.equal("the read breaks off in a wait", program.readText(slave), "waits")
-    if (h.world.kernel.core) f.isTrue("the read left its wait", list() !== 0)
+    f.isTrue("the read left its wait", list() !== 0)
     // A short write doesn't need to keep a file or call let_go on return.
     f.equal("new write", program.writeText(slave, "x"), 0)
     f.equal("wait after the write", list(), 0)
@@ -961,15 +1015,65 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
-  "a poll finds the end of the input where nobody ever types"(f) {
+  "a poll finds the end of the input where nobody ever types, and the page gets what was printed"(
+    f,
+  ) {
     const h = new Hand(false)
     const { kernel } = h.world
     const program = new Program(h)
-    const [, slave] = program.terminal(PtyFlag.NOCTTY)
-    pageAsks(kernel, FIRST, Y.InputOver, 1)
-    f.equal("poll", program.poll(toRead(slave), toWrite(slave)), 0)
+    f.equal("the terminal", makeTerminal(kernel, true), FIRST)
+    const side = openSide(kernel, h.task.slot, FIRST, false)
+    f.equal("poll", program.poll(toRead(side), toWrite(side)), 0)
     f.equal("the answers", program.heard, "1 in, 2 out")
-    f.equal("read", program.readText(slave), "")
+    f.equal("read", program.readText(side), "")
+    f.equal("print", program.writeText(side, "last\n"), 0)
+    f.equal("read again", program.readText(side), "")
+    f.equal("the output", pageMeanwhile(h).drain(), "last\n")
+    f.equal("print after the end", program.writeText(side, "x"), Errno.IO)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "the last output comes once when a note about its terminal arrives while another Worker has the lock"(
+    f,
+  ) {
+    const { h, program, reader, fd, page, whileLocked } = printedAndRead(f)
+    let seen = ""
+    const waits = onWaits(reader, () => {
+      whileLocked(() => {
+        f.equal("keys", page.type("keys"), 4)
+        seen = page.look(100)
+      })
+      f.isTrue("the terminal is over too soon", isHeld(h))
+    })
+    f.equal("read", reader.readText(fd), "keys")
+    f.equal("waits", waits(), 1)
+    f.equal("the same keys again", reader.readText(fd), "waits")
+    f.equal("what came first", seen, LAST.slice(0, 100))
+    f.equal("the rest", page.drain(), LAST.slice(100))
+    f.equal("what comes after it", page.look(OUT_RING), "")
+    f.equal("read after the end", reader.readText(fd), "")
+    f.equal("print after the end", program.writeText(fd, "x"), Errno.IO)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "the page's end waits for the lock, and the keys and the output before it are not lost"(f) {
+    const { h, program, reader, fd, page, whileLocked } = printedAndRead(f)
+    let seen = ""
+    const waits = onWaits(reader, () => {
+      whileLocked(() => {
+        f.equal("keys", page.type("keys"), 4)
+        page.terminals.askEnd(FIRST)
+        f.isTrue("the terminal is over before anybody may change it", isHeld(h))
+        seen = page.look(100)
+      })
+      f.isTrue("the terminal is not over", !isHeld(h))
+    })
+    f.equal("read", reader.readText(fd), "keys")
+    f.equal("waits", waits(), 1)
+    f.equal("read after the end", reader.readText(fd), "")
+    f.equal("print after the end", program.writeText(fd, "x"), Errno.IO)
+    f.equal("all of the output", seen + page.look(OUT_RING), LAST)
+    f.equal("what comes after it", page.look(OUT_RING), "")
     f.isWhole(h)
     isInRust(f, h)
   },
@@ -1021,7 +1125,7 @@ const cases: Readonly<Record<string, Case>> = {
       const fd = pageTerminal(h, false)
       program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
       const keys = new Uint8Array(KEY_RING).fill(0x61)
-      while (page.type(FIRST, keys) > 0) continue
+      pasteAll(page, keys)
       words[G.Screens] = 0
       const wakes = words[G.ScreenWake]!
       program.list([BUFFER, KEY_RING])
@@ -1042,7 +1146,7 @@ const cases: Readonly<Record<string, Case>> = {
     const fd = pageTerminal(h, false)
     program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
     const keys = new Uint8Array(KEY_RING).fill(0x61)
-    while (page.type(FIRST, keys) > 0) continue
+    pasteAll(page, keys)
     const taken = TERMINAL_BASE + FIRST * T.WORDS + T.Rules + L.Taken
     const before = words[taken]!
     program.list([BUFFER, KEY_RING])

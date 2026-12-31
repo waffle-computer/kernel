@@ -172,7 +172,7 @@ export const WAFFLIFY: BuiltWasm = {
   inputHash: WAFFLIFY_ASSETS.inputHash,
 }
 
-/** The kernel's core. The archive has it when the runtime does, and until then only this repository builds it. */
+/** The kernel's core. Only a repository checkout builds it. */
 const KERNEL_ASSETS = {
   /** `CORE_FILE` in `kernel/core/source.ts`. */
   core: "kernel.wasm",
@@ -200,11 +200,10 @@ export function prepareWafflify(root: string): void {
   if (isRepository(root)) return run(root, "scripts/build-wafflify.ts")
   verifyBuilt(root, WAFFLIFY)
 }
-/** Answers what `dist` gets of it, which is nothing where the archive has no core. */
-export function prepareKernel(root: string): readonly string[] {
-  if (!isRepository(root)) return []
+/** An archive carries its core, even when prepare runs again after extraction. */
+export function prepareKernel(root: string): void {
+  if (!isRepository(root)) return verifyBuilt(root, KERNEL)
   // Without a compiler nothing may change what the files were made of.
   if (process.env.WAFFLE_KERNEL_PREBUILT !== "1") run(root, "tooling/kernel-tables.ts")
   run(root, "scripts/build-kernel-files.ts")
-  return KERNEL.modules
 }

@@ -1,14 +1,12 @@
 /** A volume whose disk Worker is in the same thread, with more in it than one part of that Worker's stage can take. */
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { DiskCore, inRust, type Listed } from "../../../kernel/core/disk/disk.ts"
+import { DiskCore, type Listed } from "../../../kernel/core/disk/disk.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { DIRECT_PAGES, Head, InodeField, PAGE_WORDS } from "../../../kernel/tables/store.ts"
-import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
-import { Kernel } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { StillWaits } from "../still-waits.ts"
@@ -18,7 +16,7 @@ import { foundIn, linesOf, MEMORY_PAGES } from "./beside-disk.ts"
 import { Core } from "./builds.ts"
 import type { Findings } from "./findings.ts"
 import { fillAt, link, mkdir, rename, resize, setTimes, symlink, unlink } from "./programs.ts"
-import { diskCore } from "./version.ts"
+import { diskCore, diskWorker } from "./version.ts"
 
 /** Together the texts of the links need three parts and more. */
 export const LINKS = 80
@@ -84,19 +82,14 @@ export class Volume {
   constructor(rows = ROWS) {
     const made: { disk: SharedDisk; core: Interrupted }[] = []
     const open = (memory: SharedArrayBuffer, at: KernelLayout): void => {
-      const kernel = new Kernel(memory, at, DISK_OWNER)
-      const core = new Interrupted(diskCore(kernel, () => this.onStep?.()))
-      const disk = openVolume(
-        memory,
-        at,
-        DISK_OWNER + 1,
-        this.file,
-        MEMORY_PAGES,
-        undefined,
-        inRust(core),
-      )
-      disk.onAnswered = () => core.answered()
-      disk.lock.onDropped = kernel.mutex.onDropped
+      let core: Interrupted | undefined
+      const { side } = diskWorker(memory, at, (owner) => {
+        core = new Interrupted(diskCore(owner, () => this.onStep?.()))
+        return core
+      })
+      if (!core) throw new Error("the interrupted volume needs a Rust disk")
+      const disk = openVolume(memory, at, this.file, MEMORY_PAGES, undefined, side.make)
+      disk.onAnswered = side.answered
       made.push({ disk, core })
     }
     const world = worldOn(open, { pages: PAGES, rows })
@@ -227,7 +220,8 @@ export const differ = (some: readonly string[], others: readonly string[]): stri
 /** Whoever opens the volume anew finds what is there now. */
 export function isSaved(f: Findings, { h, file, disk }: Volume): void {
   const live = linesOf(h.world.files, disk)
-  const saved = foundIn(file.crashed(() => false))
+  const crashed = file.crashed(() => false)
+  const saved = foundIn(crashed, h.world)
   f.equal("not saved", differ(live, saved), "")
   f.equal("only saved", differ(saved, live), "")
   f.equal("the tree", lines(disk.index.problems()), "")

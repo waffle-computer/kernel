@@ -1,9 +1,7 @@
 /**
- * Faults in the file locks of the core in Rust. Those with the name of one in `parts/file-locks/faults.ts` do the same.
- *
- * `row-used-again-without-a-note` is missing, because it does no harm here. An undo brings back the lock in such a row only when
- * the same call has given it up before, and then both locks have the same owner. The core in TypeScript clears all words of the row
- * first, so nobody may own what comes back. This one stores the same owner once more. It has ended, so it loses all its locks.
+ * Faults in the file locks of the core. That a row is used again without a note is not among them, because it does no harm. An undo
+ * brings back the lock in such a row only when the same call has given it up before, and then both locks have the same owner, which
+ * the core stores once more. It has ended, so it loses all its locks.
  */
 import { ThreadProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"

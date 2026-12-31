@@ -1,7 +1,8 @@
 //! `getitimer` and `setitimer`: the alarm of a process.
 use crate::program::{Span, take_long};
-use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::{Here, host, once_free, or_negative};
+use crate::turns::{Call, Done, caller, finish, turns};
+use crate::{host, once_free, or_negative};
+use abi::Failure;
 use abi::layout::Errno;
 
 mod kernel {
@@ -16,17 +17,6 @@ mod kernel {
             left: Milliseconds,
             every: Milliseconds,
         ) -> Answer;
-    }
-}
-/// The imports as they were. Each has the name of the export that stands in for it.
-mod slow {
-    // SAFETY: the program was made for these types. The host looks at every address.
-    #[link(wasm_import_module = "slow")]
-    unsafe extern "C" {
-        #[link_name = "runtime_proc.itimer_get"]
-        pub safe fn itimer_get(which: i32, out: u32) -> i32;
-        #[link_name = "runtime_proc.itimer_set"]
-        pub safe fn itimer_set(which: i32, next: u32, old: u32) -> i32;
     }
 }
 
@@ -94,36 +84,35 @@ fn look_at(which: i32) -> Result<(), Errno> {
 
 /// What is set, and what becomes of it when there is a `next`.
 #[inline(always)]
-fn exchange(next: Option<Setting>) -> Here<Setting> {
+fn exchange(next: Option<Setting>) -> Result<Setting, Failure> {
     use abi::times::Milliseconds;
     let Setting { left, every } = next.unwrap_or(Setting::NONE);
     let changes = i32::from(next.is_some());
-    let done = once_free(|| {
+    once_free(|| {
         kernel::exchange_alarm(caller(), changes, Milliseconds(left), Milliseconds(every))
     })?;
-    Some(done.map(|_| Setting {
+    Ok(Setting {
         left: f64::from_bits(take_long(0)),
         every: f64::from_bits(take_long(size_of::<f64>() as u32)),
-    }))
+    })
 }
 #[unsafe(export_name = "runtime_proc.itimer_get")]
 pub extern "C" fn itimer_get(which: i32, out: u32) -> Done {
     turns(0);
-    let told = match look_at(which).and_then(|()| Span::of(out, BYTES).ok_or(Errno::EFAULT)) {
-        Ok(out) => exchange(None).map(|now| now.map(|now| now.tell(out))),
-        Err(errno) => Some(Err(errno.into())),
-    };
-    end(Call::Alarm, told, || slow::itimer_get(which, out))
+    end(Call::Alarm, get(which, out))
+}
+#[inline(always)]
+fn get(which: i32, out: u32) -> Result<(), Failure> {
+    look_at(which)?;
+    let out = Span::of(out, BYTES).ok_or(Errno::EFAULT)?;
+    exchange(None)?.tell(out);
+    Ok(())
 }
 /// `next` is 0 for none, which stops the alarm as on Linux, and `old` when the program doesn't ask.
 #[unsafe(export_name = "runtime_proc.itimer_set")]
 pub extern "C" fn itimer_set(which: i32, next: u32, old: u32) -> Done {
     turns(0);
-    let told = match asked(which, next, old) {
-        Ok((next, old)) => set(next, old),
-        Err(errno) => Some(Err(errno.into())),
-    };
-    end(Call::SetAlarm, told, || slow::itimer_set(which, next, old))
+    end(Call::SetAlarm, set(which, next, old))
 }
 #[inline(always)]
 fn asked(which: i32, next: u32, old: u32) -> Result<(Setting, Option<Span>), Errno> {
@@ -137,22 +126,17 @@ fn asked(which: i32, next: u32, old: u32) -> Result<(Setting, Option<Span>), Err
     Ok((next, old.unless_at_zero()))
 }
 #[inline(always)]
-fn set(next: Setting, old: Option<Span>) -> Here<()> {
-    let was = match exchange(Some(next))? {
-        Ok(was) => was,
-        Err(failure) => return Some(Err(failure)),
-    };
+fn set(which: i32, next: u32, old: u32) -> Result<(), Failure> {
+    let (next, old) = asked(which, next, old)?;
+    let was = exchange(Some(next))?;
     // This thread sees to the alarm from now on, and its Worker has to know when to wake it.
     host::alarm_is_set();
     if let Some(old) = old {
         was.tell(old);
     }
-    Some(Ok(()))
+    Ok(())
 }
 #[inline(always)]
-fn end(call: Call, told: Here<()>, slow: impl FnOnce() -> i32) -> Done {
-    match told {
-        Some(told) => finish(call, 0, or_negative(told.map(|()| 0))),
-        None => elsewhere(call, 0, 0, slow),
-    }
+fn end(call: Call, told: Result<(), Failure>) -> Done {
+    finish(call, 0, or_negative(told.map(|()| 0)))
 }

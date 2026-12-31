@@ -29,9 +29,6 @@ const cases: readonly Case[] = [
       "with an epoll between: 0 0",
       "a signal: 1 0",
     ),
-    fails: {
-      typescript: "it tells a signal again, and takes one for the thread for one for the process",
-    },
   },
   {
     name: "a timer that nobody reads tells only the first time to whoever wants to hear only of changes",
@@ -50,7 +47,6 @@ const cases: readonly Case[] = [
       "an epoll around both: 1 0",
       "it is off again: 0 0",
     ),
-    fails: { typescript: "it tells each time" },
   },
   {
     name: "whoever sleeps hears of the next time of a timer that another one has read",
@@ -60,7 +56,6 @@ const cases: readonly Case[] = [
       "somebody looks: exited with 0",
       "it is read, with an epoll between: exited with 0",
     ),
-    fails: { typescript: "nobody wakes it when an epoll is between" },
   },
   {
     name: "a timer counts further than 32 bits",
@@ -79,19 +74,16 @@ const cases: readonly Case[] = [
       "it is taken: 1 0",
       "whoever wants to read: 0 0",
     ),
-    fails: { typescript: "it tells nothing of a 0" },
   },
   {
     name: "what timerfd_settime looks at first",
     script: "only-changes refusals",
     out: lines("not open: EBADF", "an unknown flag: EINVAL", "a time that is none: EINVAL"),
-    fails: { typescript: "it looks for the timer first" },
   },
   {
     name: "a pipe tells again what is left in it when there is a writer again",
     script: "only-changes writers",
     out: lines("a pipe", ...OF_WRITERS, "a FIFO", ...OF_WRITERS),
-    fails: { typescript: "it tells nothing of a new writer" },
   },
 ]
 export default cases

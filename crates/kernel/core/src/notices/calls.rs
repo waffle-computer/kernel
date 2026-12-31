@@ -3,7 +3,7 @@
 use super::telling::is_directory;
 use super::{add, remove};
 use crate::attributes::may_use;
-use crate::calls::{AT_CWD, Caller, Given, begin};
+use crate::calls::{Caller, Given, begin};
 use crate::files::find_goal;
 use crate::outside::not_there;
 use crate::path::Ending;
@@ -20,6 +20,7 @@ use ground::tables::notices::Heard;
 #[unsafe(no_mangle)]
 pub extern "C" fn watch_file(
     caller: u32,
+    directory: i32,
     fd: i32,
     mask: i32,
     bytes: u32,
@@ -30,7 +31,7 @@ pub extern "C" fn watch_file(
 ) -> Answer {
     let (me, mut outside) = begin(caller);
     let follows = mask & watch_bit::DONT_FOLLOW == 0;
-    let given = Given::new(AT_CWD, follows, bytes, Head64(a, b, c, d));
+    let given = Given::new(directory, follows, bytes, Head64(a, b, c, d));
     lock::with(&mut outside, me.worker, |locked| {
         let inotify = inotify_of(me, fd, mask)?;
         let quiet = locked.quiet();

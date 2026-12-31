@@ -16,10 +16,11 @@ import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import type { Kernel } from "../core.ts"
-import { NONE, Signal } from "../../../kernel/tables/layout.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import { NONE } from "../../../kernel/tables/layout.ts"
+import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { giveMemory, countPages } from "../given-memory.ts"
-import { testInRust, testReleased } from "../program-tests.ts"
+import { testReleased } from "../program-tests.ts"
 import { chooseForFile, resize, sceneOf } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 import {
@@ -173,7 +174,7 @@ const budget = (checked: boolean) => {
   return { kernel, budget: limited, share }
 }
 /** Answers how many pages the programs have, and how many memories. */
-const heldIn = (kernel: Kernel) => (): readonly number[] => [
+const heldIn = (kernel: WorkerKernel) => (): readonly number[] => [
   kernel.memoryHeld(),
   kernel.memoriesHeld(),
 ]
@@ -301,7 +302,19 @@ testReleased("a program gets its memory only when the page has counted it", asyn
   const host = await bootReleased({ memory, checked: true })
   const clear = () =>
     run(host, { argv: ["/usr/bin/clear"], env: ENV, cwd: "/work", stdout() {}, stderr() {} })
+  /** Whoever starts it hears that there is no memory. Nothing of it has run then. */
+  const isRefused = async (): Promise<void> => {
+    const why: unknown = await clear().catch((error: unknown) => error)
+    expect(why).toBeInstanceOf(KernelError)
+    expect(why).toMatchObject({ errno: ENOMEM })
+  }
   expect(await clear()).toEqual({ code: 0, signal: 0 })
+  const { slots } = host
+  // The checked build compares a kept instance with one that nobody runs, and makes that one only once. So it is there from here on,
+  // whether the Worker has already tidied by itself or not.
+  slots.tidy()
+  const compared = slots.counts.checked
+  expect(compared).toBeGreaterThan(0)
   const program = host.programs.of(host.image.entries.findIndex(({ name }) => name === "clear"))
   const { initial, maximum } = program.outside!
   let made = 0
@@ -313,20 +326,23 @@ testReleased("a program gets its memory only when the page has counted it", asyn
     },
     maximum,
   }
-  host.slots.makeRoom()
+  slots.makeRoom()
   // That can never be enough, so nobody is asked for room.
   memory.pages = initial - 1
-  expect((await clear()).signal).toBe(Signal.KILL)
+  await isRefused()
   expect(host.counters.starved).toBe(0)
   memory.pages = initial
   // Another program has one of these pages, and keeps it.
   countPages(host.kernel, 1)
-  expect((await clear()).signal).toBe(Signal.KILL)
+  await isRefused()
   expect(host.counters.starved).toBeGreaterThan(0)
   countPages(host.kernel, -1)
   expect(made).toBe(0)
   isRight(host)
   expect(await clear()).toEqual({ code: 0, signal: 0 })
+  expect(made).toBe(1)
+  slots.tidy()
+  expect(slots.counts.checked).toBeGreaterThan(compared)
   expect(made).toBe(1)
   isRight(host)
 })
@@ -388,7 +404,7 @@ testReleased(
   },
   60_000,
 )
-testInRust(
+testReleased(
   "a program that begins in the memory of another one has only its own tables",
   async () => {
     const table = MOST_ENTRIES - EMPTY_TABLE

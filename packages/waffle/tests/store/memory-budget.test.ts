@@ -4,7 +4,6 @@ import { afterAll, expect, test } from "bun:test"
 import { Making } from "../../kernel/core/making.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { check } from "../kernel/audit/store.ts"
-import { DISK_OWNER } from "../../kernel/tables/layout.ts"
 import { FIRST_VOLUME, MountField, MountState, PAGE } from "../../kernel/tables/store.ts"
 import { kernelLayout } from "../../kernel/tables/memory.ts"
 import { mountRow, volumeIn } from "../../kernel/tables/mounts.ts"
@@ -12,7 +11,7 @@ import { newStat, OpenFlag, Errno as StoreErrno } from "../../kernel/tables/file
 import { diskSide } from "../kernel/disk-side.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { newWorker, tablesFor, WORKER } from "../kernel/world.ts"
-import { expectDiskCore, expectPages } from "./disk/checked.ts"
+import { expectPages } from "./disk/checked.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { Programs } from "./programs.ts"
 
@@ -41,8 +40,7 @@ function inBudget(memoryPages: number, wanted: Readonly<Record<string, Wanted>>)
   const memory = tablesFor(at)
   const { make } = diskSide(memory, at)
   const file = new MemoryFile()
-  const disk = openVolume(memory, at, DISK_OWNER + 1, file, memoryPages, undefined, make)
-  expectDiskCore(disk)
+  const disk = openVolume(memory, at, file, memoryPages, undefined, make)
   const world = newWorker(memory, at, WORKER, [])
   const store = new Programs(world, disk)
   const mount = (path: string, how: Wanted): void =>

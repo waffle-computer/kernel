@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 586" width="1200" height="586" role="img" aria-labelledby="title desc">
   <title id="title">Waffle runtime ownership</title>
-  <desc id="desc">A page owns the filesystem, process owner and optional network and display services. Guest workers borrow their capabilities.</desc>
+  <desc id="desc">A page owns the filesystem, process owner and optional network and display services. Program Workers borrow their capabilities.</desc>
   <rect width="1200" height="586" fill="#10151c"/>
   <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
     <rect x="32" y="28" width="1136" height="100" rx="14" stroke="#ffca56" stroke-width="2" fill="#382c13"/>
@@ -8,20 +8,20 @@
     <text x="600" y="105" font-size="20" font-weight="400" fill="#b7c7da">createRuntime()    /    startup, grants and disposal</text>
     <path transform="translate(165 133)" d="M0 0 V48 m-6 -7 l6 7 6 -7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
     <rect x="32" y="188" width="266" height="149" rx="14" stroke="#93a5bb" stroke-width="2" fill="#182230"/>
-    <text x="165" y="233" font-size="25" font-weight="600" fill="#edf3fb">VFS kernel</text>
-    <text x="165" y="276" font-size="19" font-weight="400" fill="#b7c7da">Filesystem worker</text>
+    <text x="165" y="233" font-size="25" font-weight="600" fill="#edf3fb">File store</text>
+    <text x="165" y="276" font-size="19" font-weight="400" fill="#b7c7da">Disk Worker</text>
     <text x="165" y="308" font-size="19" font-weight="400" fill="#b7c7da">OPFS or memory</text>
     <path transform="translate(165 345)" d="M0 0 V55 m-6 -7 l6 7 6 -7 M-6 7 L0 0 L6 7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
     <path transform="translate(455 133)" d="M0 0 V48 m-6 -7 l6 7 6 -7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
     <rect x="322" y="188" width="266" height="149" rx="14" stroke="#93a5bb" stroke-width="2" fill="#182230"/>
-    <text x="455" y="233" font-size="25" font-weight="600" fill="#edf3fb">Process owner</text>
-    <text x="455" y="276" font-size="19" font-weight="400" fill="#b7c7da">Process table worker</text>
+    <text x="455" y="233" font-size="25" font-weight="600" fill="#edf3fb">Kernel tables</text>
+    <text x="455" y="276" font-size="19" font-weight="400" fill="#b7c7da">Shared memory</text>
     <text x="455" y="308" font-size="19" font-weight="400" fill="#b7c7da">PIDs, signals and waits</text>
     <path transform="translate(455 345)" d="M0 0 V55 m-6 -7 l6 7 6 -7 M-6 7 L0 0 L6 7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
     <path transform="translate(745 133)" d="M0 0 V48 m-6 -7 l6 7 6 -7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
     <rect x="612" y="188" width="266" height="149" rx="14" stroke="#72ddc4" stroke-width="2" fill="#103830"/>
     <text x="745" y="233" font-size="25" font-weight="600" fill="#edf3fb">Network</text>
-    <text x="745" y="276" font-size="19" font-weight="400" fill="#b7c7da">Lazy loopback</text>
+    <text x="745" y="276" font-size="19" font-weight="400" fill="#b7c7da">Virtual loopback</text>
     <text x="745" y="308" font-size="19" font-weight="400" fill="#b7c7da">Optional relay egress</text>
     <path transform="translate(745 345)" d="M0 0 V55 m-6 -7 l6 7 6 -7 M-6 7 L0 0 L6 7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
     <path transform="translate(1035 133)" d="M0 0 V48 m-6 -7 l6 7 6 -7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
@@ -31,8 +31,8 @@
     <text x="1035" y="308" font-size="19" font-weight="400" fill="#b7c7da">WebGL2 and WebGPU</text>
     <path transform="translate(1035 345)" d="M0 0 V55 m-6 -7 l6 7 6 -7 M-6 7 L0 0 L6 7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
     <rect x="32" y="408" width="1136" height="150" rx="14" stroke="#81bffa" stroke-width="2" fill="#132f49"/>
-    <text x="600" y="457" font-size="28" font-weight="600" fill="#edf3fb">Guest workers</text>
-    <text x="600" y="495" font-size="20" font-weight="400" fill="#b7c7da">WASI Preview 1    /    68 KiB SharedArrayBuffer per filesystem connection</text>
+    <text x="600" y="457" font-size="28" font-weight="600" fill="#edf3fb">Program Workers</text>
+    <text x="600" y="495" font-size="20" font-weight="400" fill="#b7c7da">WASI Preview 1    /    JSPI suspends a program while it waits</text>
     <text x="600" y="532" font-size="20" font-weight="400" fill="#81bffa">Pipes     •     AF_UNIX sockets     •     PTYs</text>
   </g>
 </svg>

@@ -49,13 +49,11 @@ import {
   OpenHow,
   PageErrno,
   PathHow,
-  PipeEnds,
   Shown,
   SocketFacts,
   SpawnHow,
   Step,
   TakenOver,
-  WaitHow,
   Wants,
 } from "../kernel/core/shared-numbers.ts"
 import {
@@ -85,6 +83,8 @@ import {
   WaitEvent,
   WaitFor,
   WaitResult,
+  PipeEnds,
+  WaitHow,
 } from "../kernel/tables/process.ts"
 import * as kernel from "../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../kernel/tables/memory.ts"
@@ -282,6 +282,7 @@ const processes: readonly Numbers[] = [
   states("ProcessState", kernel.ProcState),
   states("WorkerState", kernel.WorkerState),
   values("knows", kernel.Knows),
+  states("Left", kernel.Left),
   states("Futex", kernel.Futex),
   states("WaitResult", WaitResult),
   states("ChildNews", kernel.ChildNews),

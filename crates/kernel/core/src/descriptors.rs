@@ -138,7 +138,7 @@ fn unknown_type(quiet: Option<Quiet>, handle: HandleId) -> Refusal {
 #[inline(always)]
 fn type_of(kind: FileKind) -> i32 {
     match kind {
-        FileKind::Terminal | FileKind::Tty | FileKind::Master => wire::FT_CHAR,
+        FileKind::Tty | FileKind::Master => wire::FT_CHAR,
         FileKind::Socket => wire::FT_SOCKET,
         FileKind::Free
         | FileKind::Regular

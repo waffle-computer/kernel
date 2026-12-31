@@ -18,7 +18,7 @@ import {
 } from "../../../store/disk/disk-hold.ts"
 import { LOSSES_MOST, runDisk } from "../../../store/disk/disk-loop.ts"
 import { FakeStorage } from "../fake-storage.ts"
-import { mounted } from "../mounted.ts"
+import { DISK, mounted } from "../mounted.ts"
 import { put, valueOf } from "../one-value.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
@@ -113,7 +113,7 @@ class Scene {
       }
       const takeLock = async (): Promise<void> => void locks.push("taken")
       const giveLockBack = async (): Promise<void> => void locks.push("given")
-      const job = { w, at, owner: disk.lock.owner, disk, file, sleep, takeLock, giveLockBack }
+      const job = { w, at, owner: DISK, disk, file, sleep, takeLock, giveLockBack }
       return runDisk(job).catch((error: Error) => error.message)
     }
     return new Scene(storage, data, store, run)

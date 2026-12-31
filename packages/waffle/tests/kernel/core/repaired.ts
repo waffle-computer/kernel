@@ -1,6 +1,5 @@
 /**
- * Where Rust does as Linux does and the TypeScript core did not. That core is a copy that goes when the last call is in Rust, so it
- * keeps its faults. With `LAB_CORE=typescript` each case has to fail, and that shows that it sees the fault.
+ * Regression cases with answers checked against Linux.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
 // First, because it takes the place of the browser's clock.
@@ -10,6 +9,7 @@ import { expectProgramClosed, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { setProcessWord, endProcess, forkProcess } from "../processes.ts"
+import { childrenTime, processTime } from "../run-times.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/abi/process.ts"
@@ -22,8 +22,8 @@ import {
   P,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { MaskChange, WaitFor } from "../../../kernel/tables/process.ts"
-import { PAGE } from "../../../kernel/tables/store.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
+import { HandleField, PAGE } from "../../../kernel/tables/store.ts"
 import { Change, ALL_CHANGES, Bit } from "../../../kernel/tables/watches.ts"
 import { Flag, SIGNAL_RECORD } from "../../../kernel/tables/events.ts"
 import {
@@ -33,15 +33,13 @@ import {
   PtyFlag,
   TermiosWord,
 } from "../../../kernel/tables/termios.ts"
-import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { Core, coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
+import { coreNamed } from "./builds.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, Findings, runCases } from "./findings.ts"
+import { type Cases, type Findings, runCases } from "./findings.ts"
 import {
   closeAtExec,
   closesAtExec,
@@ -79,8 +77,9 @@ const FIRST_THREAD = 1
 /** Which of the first processes belong to somebody else than root, and the one that is number 1 where there is one. */
 const [FIRST, OWNER, STRANGER] = [0, 1, 3]
 const EVERYBODY = -1
-/** Two names of one file, and what is said of a name that is gone. */
-const [FIRST_NAME, SECOND_NAME, REMOVED] = ["/open/a", "/open/d/second", "removed"]
+/** Two names of one file, and what is said of a name that is gone. Linux says the name that it had before the last word. */
+const [FIRST_NAME, SECOND_NAME, REMOVED] = ["/open/a", "/open/d/second", "/ (deleted)"]
+const linkOf = (fd: number): string => `/proc/self/fd/${fd}`
 /** Where `waitid` writes the time of the child, in nanoseconds. */
 const TIME_IN_INFO = 24
 const NS_PER_UNIT = 10_000n
@@ -106,7 +105,6 @@ function twoThreads(h: Hand, ...held: readonly number[]): Task {
 /** A process that watches files. */
 function watching(): readonly [h: Hand, program: WatchProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   return [h, new WatchProgram(h)]
 }
 /** Does something as another process. */
@@ -133,11 +131,14 @@ function isAt(
 /** The file `/open/a` with a second name in another directory, and what `/proc/self/fd` says of the files that somebody opens. */
 class Named {
   readonly h: Hand
+  private readonly program: Program
   constructor(
     readonly f: Findings,
     isDurable: boolean,
   ) {
     this.h = new Hand(isDurable)
+    this.h.addProc()
+    this.program = new Program(this.h)
     this.does("link", link(this.h, FIRST_NAME, SECOND_NAME))
   }
   does(what: string, errno: number): void {
@@ -149,12 +150,20 @@ class Named {
     return fd
   }
   has(what: string, fd: number, name: string): void {
-    this.isOf(what, this.h.row(fd, F.Target), name)
+    this.f.equal(what, this.program.readlink(linkOf(fd)), name)
   }
-  isOf(what: string, handle: number, name: string): void {
-    const { files } = this.h.world
-    const said = files.pathOfOpen(files.inoOf(handle), handle)
-    this.f.equal(what, said === -StoreErrno.NOENT ? REMOVED : said, name)
+  /** A start has no descriptor for its file. So its name has to be noted as for a descriptor that was opened by it. */
+  isAs(what: string, handle: number, fd: number): void {
+    const [seen, right] = [this.noteOf(handle), this.noteOf(this.h.row(fd, F.Target))]
+    this.f.equal(`${what}: its file`, seen.inode, right.inode)
+    this.f.equal(`${what}: its name`, seen.name, right.name)
+  }
+  private noteOf(handle: number): { readonly inode: number; readonly name: number } {
+    const { store, at } = this.h.world
+    const row = at.handle + handle * HandleField.WORDS
+    const inode = store[row + HandleField.INODE]!
+    if (inode === 0) throw new Error(`handle ${handle} is not open`)
+    return { inode, name: store[row + HandleField.DIR_AT]! }
   }
 }
 /** A file in a volume in memory that has room for `pages` pages. */
@@ -380,8 +389,8 @@ const cases: Cases = {
     // What follows until it has left is no longer its program's.
     kernel.ran(second, 101)
     for (const slot of [task.slot, second]) endProcess(kernel, slot, kernel.exitOf(slot))
-    f.equal("the time of the next program's thread", kernel.timeOf(task.slot, false), 100)
-    f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
+    f.equal("the time of the next program's thread", kernel.timeOf(task.slot), 100)
+    f.equal("the time of the process", processTime(kernel, task.slot), 701)
     f.isWhole(h)
   },
   "a program that has computed for days leaves all of its time to its parent"(f) {
@@ -392,21 +401,21 @@ const cases: Cases = {
     const below = childOf(h, child)
     kernel.ran(below.slot, 50 * HOUR + 1)
     endProcess(kernel, below.slot, 0)
-    f.equal("its own child", kernel.wait(child.slot, WaitFor.Any, 0, false, new Int32Array(2)), 0)
-    f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
+    f.equal("its own child", h.world.processes.collect(child.slot, below.pid), 0)
+    f.equal("the time of that one", childrenTime(kernel, child.slot), 50 * HOUR + 1)
     const second = thread(h, child, true)
     kernel.ran(child.slot, 20 * HOUR + 2)
     kernel.ran(second, 30 * HOUR + 3)
     new ProgramStarts(kernel).replace(second, START, NEXT)
     for (const slot of [child.slot, second]) endProcess(kernel, slot, kernel.exitOf(slot))
-    f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
-    f.equal("the process", kernel.timeOf(child.slot, true), 50 * HOUR + 5)
+    f.equal("the thread that goes on", kernel.timeOf(child.slot), 30 * HOUR + 3)
+    f.equal("the process", processTime(kernel, child.slot), 50 * HOUR + 5)
     kill(h, child.pid, Signal.KILL)
     endProcess(kernel, child.slot, kernel.exitOf(child.slot))
     f.equal("the wait", program.waitid(WaitId.PID, child.pid, ENDED), 0)
     const nanoseconds = program.view.getBigUint64(OUT + TIME_IN_INFO, true)
     f.equal("what it tells", Number(nanoseconds / NS_PER_UNIT), 100 * HOUR + 6)
-    f.equal("what the parent has", kernel.childrenTime(h.task.slot), 100 * HOUR + 6)
+    f.equal("what the parent has", childrenTime(kernel, h.task.slot), 100 * HOUR + 6)
     f.isWhole(h)
   },
   "a wait takes a thread's own signal before one of the process, and tells who sent it"(f) {
@@ -430,7 +439,6 @@ const cases: Cases = {
   "a signalfd has a thread's own signal before one of the process, and tells who sent it"(f) {
     const h = new Hand(false)
     const { task, world } = h
-    eventsOf(world)
     const program = new EventProgram(h)
     const both = [Signal.INT, Signal.TERM]
     world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...both))
@@ -834,7 +842,6 @@ const cases: Cases = {
     n.has("a copy", dupTo(h, two, 20, 0), SECOND_NAME)
     f.isWhole(h)
   },
-  // TypeScript goes on with the program, so an updated file would never show its new bytes to somebody who has it open.
   "an open program of the image reads what somebody has written to its file since"(f) {
     const program = new Program(new Hand(false))
     f.equal("open", program.open("/bin/tool"), 0)
@@ -850,17 +857,28 @@ const cases: Cases = {
     const { calls, kernel } = h.world
     const programs = programsFor(calls)
     h.chmod(FIRST_NAME, 0o755)
+    const [one, two] = [n.open(FIRST_NAME), n.open(SECOND_NAME)]
     const by = new Unfinished(h.task.slot)
     const found = openedProgram(calls, programs.open(h.task, SECOND_NAME, by))
-    n.isOf("the open one", found.handle, SECOND_NAME)
+    n.has("the first name", one, FIRST_NAME)
+    n.has("the second name", two, SECOND_NAME)
+    n.isAs("the open one", found.handle, two)
     n.does("keep", programs.keep(h.task.slot, found.handle))
     const kept = kernel.fileWord(kernel.proc(h.task.slot, P.Uses) - 1, F.Target)
-    n.isOf("the one that is kept", kept, SECOND_NAME)
+    f.isTrue("a handle of its own is kept", kept !== found.handle)
+    n.isAs("the one that is kept", kept, two)
     programs.close(h.task.slot, found.handle, by)
     expectProgramClosed(calls, found.handle)
     n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
-    n.isOf("after a rename", kept, "/open/moved")
+    n.has("after a rename", two, "/open/moved")
+    n.has("the first name still", one, FIRST_NAME)
+    n.isAs("the one that is kept, after a rename", kept, two)
+    n.does("unlink", unlink(h, "/open/moved"))
+    n.has("after unlink", two, REMOVED)
+    n.isAs("the one that is kept, after unlink", kept, two)
     h.world.programs.releaseFiles(h.task.slot)
+    f.equal("what the process keeps after that", kernel.proc(h.task.slot, P.Uses), 0)
+    expectProgramClosed(calls, kept)
     f.isWhole(h)
   },
   "a move passes the name of an open file on, and a removal or another file takes it away"(f) {
@@ -890,12 +908,9 @@ const cases: Cases = {
   "the links of `/proc` say the name of an open file and pass it on, also while somebody watches"(
     f,
   ) {
-    const linkOf = (fd: number): string => `/proc/self/fd/${fd}`
     for (const isWatched of [false, true]) {
       const n = new Named(f, false)
       const { h } = n
-      h.addProc()
-      eventsOf(h.world)
       const program = new WatchProgram(h)
       const says = (what: string, fd: number, name: string): void =>
         f.equal(what, program.readlink(linkOf(fd)), name)
@@ -947,22 +962,4 @@ const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
 const all = { ...cases, ...smallCases, ...fileCases, ...socketCases, ...waitCases }
-await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
-
-/** The same cases, each of which has to fail. */
-function turned(all: Cases): Cases {
-  return Object.fromEntries(
-    Object.entries(all).map(([name, run]) => [
-      name,
-      async (f: Findings) => {
-        const own = new Findings()
-        try {
-          await run(own)
-        } catch (error) {
-          own.isTrue(String(error), false)
-        }
-        f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
-      },
-    ]),
-  )
-}
+await runCases(all, () => false)

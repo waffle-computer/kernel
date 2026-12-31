@@ -158,6 +158,8 @@ export const PAGES_GONE = {
   GONE: 1,
   /** So many of files in memory could leave. They are on the stage. */
   ASIDE: 2,
+  /** So many could leave, but stay for somebody who has asked for them and had no turn since. */
+  KEPT: 3,
   WORDS: 4,
 } as const
 /** What `expect_pages` says, from `OUT` on, in words. */

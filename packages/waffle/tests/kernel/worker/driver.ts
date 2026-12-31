@@ -1,21 +1,23 @@
-/** Start programs from outside, feed them and collect what they print. It is a process like any other. */
-import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { createHost, endProcess, forkProcess, setProcessWord } from "../processes.ts"
+/** The driver owns a page process on the same Worker as the programs it starts. */
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import { ROOT_INO } from "../../../kernel/tables/files.ts"
-import type { CombinedCalls, Kernel } from "../core.ts"
-import { WaitFor } from "../../../kernel/tables/process.ts"
-import {
-  Access,
-  FD_PREOPEN,
-  F,
-  FD_CLOEXEC,
-  FILE_ACCESS,
-  P,
-  T,
-  USER,
-} from "../../../kernel/tables/layout.ts"
-import { block, environment } from "../../../kernel/worker/hand-over.ts"
+import { codeOf, startErrnoOf, valueOf } from "../../../kernel/abi/child-status.ts"
+import { ChildCode } from "../../../kernel/abi/wire.ts"
+import type { PipePair, RustCore } from "../../../kernel/core.ts"
+import { selectedCore } from "../host-reply.ts"
+import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
+import { Notices } from "../../../kernel/page/own/notices.ts"
+import { KernelError } from "../../../kernel/tables/kernel-error.ts"
+import { Access, Errno, P, USER } from "../../../kernel/tables/layout.ts"
+import { WaitEvent, WaitFor, WaitHow } from "../../../kernel/tables/process.ts"
+import { type Screen, Screens } from "../../../kernel/terminals/screen.ts"
+import { Typed } from "../../../kernel/terminals/typed.ts"
+import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
+import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
+import { createHost, endProcess, ProcessCalls, startFor } from "../processes.ts"
 
 export type Sink = (bytes: Uint8Array) => void
 export interface Launch {
@@ -53,16 +55,9 @@ export interface Result {
 }
 /** What the driver needs from the Worker it runs in. */
 export interface Runner {
-  readonly calls: CombinedCalls
-  /** Resolves when something the process waits for may have happened. */
+  readonly calls: WorkerCalls
+  readonly core: RustCore | undefined
   wait(p: Task): Promise<void>
-  /** Start the program of a new process. */
-  startFirst(
-    slot: number,
-    path: string,
-    argv: ReturnType<typeof block>,
-    environ: ReturnType<typeof block>,
-  ): Promise<void>
 }
 export const ENV = {
   PATH: "/usr/bin:/bin",
@@ -74,203 +69,262 @@ export const ENV = {
 export const DASH = "/usr/bin/dash"
 const SIGNALLED = 128
 const CHUNK = 65536
-/** Descriptors above those that the program gets. */
-const KEPT = 8
-const CTRL_C = 3
-const INTERRUPT = 2
-const GIVEN = 4
+const WAIT_FOR_EXIT = WaitEvent.Ended << WaitHow.EVENTS_SHIFT
+const READ_ONLY = { flags: 0, access: Access.Read, follow: true, fdFlags: 0, mode: 0 }
+
+type Command = Pick<Launch, "argv" | "env" | "cwd" | "user" | "isFirst"> & {
+  readonly gateway?: number
+}
+type Descriptors = StartRequest["descriptors"]
+
+function checked(n: number, what: string): number {
+  if (n < 0) throw new KernelError(-n, what)
+  return n
+}
+
+/** One parent per command, including concurrent shells. Ending it also closes gifts left by an interrupted start. */
+export class Driver {
+  private readonly task: Task
+  private readonly kernel
+  private readonly slot
+  private readonly pipes
+  private readonly processes
+
+  constructor(
+    private readonly runner: Runner,
+    user = USER,
+  ) {
+    const { kernel } = runner.calls
+    this.kernel = kernel
+    this.processes = new ProcessCalls(kernel)
+    const slot = createHost(kernel, user, user)
+    this.slot = slot
+    this.task = makeTask(slot, kernel.proc(slot, P.Pid))
+    this.task.outside = true
+    this.pipes = new PipesInRust(
+      {
+        ready: selectedCore(runner),
+        view: new DataView(kernel.memory),
+        bytes: kernel.bytes,
+      },
+      slot,
+    )
+  }
+
+  async settle(): Promise<void> {
+    checked(selectedCore(this.runner).settleIn(this.slot), "/")
+  }
+
+  start(
+    { argv, env, cwd = "/", user = USER, gateway = 0, isFirst = false }: Command,
+    descriptors: Descriptors,
+    terminal?: number,
+  ): number {
+    const request = packStart({
+      path: argv[0]!,
+      argv,
+      env,
+      cwd,
+      uid: user,
+      gid: user,
+      descriptors,
+      gateway,
+      ...(terminal !== undefined && { terminal }),
+    })
+    const pid = checked(startFor(this.kernel, this.slot, request, isFirst), argv[0]!)
+    if (!pid) throw new KernelError(Errno.SRCH, "lost program start")
+    // A terminal supplies the same descriptor three times.
+    for (const fd of new Set(descriptors)) this.close(fd)
+    return pid
+  }
+
+  terminal(rows: number, columns: number) {
+    const { kernel, slot } = this
+    const tables = new TerminalsInRust({ kernel, forNotes: selectedCore(this.runner) })
+    const terminal = checked(tables.make(rows, columns, 0, false), "no terminal")
+    try {
+      const fd = checked(tables.open(slot, terminal), "no terminal descriptor")
+      return { tables, terminal, fd }
+    } catch (error) {
+      tables.askEnd(terminal)
+      throw error
+    }
+  }
+
+  private close(fd: number): void {
+    this.processes.close(this.slot, fd)
+  }
+  end(): void {
+    this.runner.calls.atOnce.delete(this.slot)
+    endProcess(this.kernel, this.slot, 0)
+  }
+
+  private status(pid: number): ExitStatus | undefined {
+    const core = selectedCore(this.runner)
+    const { answer, value, status } = core.wait(this.slot, WaitFor.Pid, pid, WAIT_FOR_EXIT)
+    if (answer === Answer.NOT_YET) return
+    checked(answer, "wait")
+    return exit(pid, value, status)
+  }
+
+  async collect(pid: number, transfer?: () => boolean): Promise<ExitStatus> {
+    let status: ExitStatus | undefined
+    for (;;) {
+      // Keep the first observation across input, both drains and wait. Any one of them can wake the parent.
+      const seen = this.kernel.proc(this.slot, P.Wake)
+      const drained = transfer?.() ?? true
+      status ??= this.status(pid)
+      if (status && drained) return status
+      this.kernel.parkedAt = seen
+      await this.runner.wait(this.task)
+    }
+  }
+
+  private pairs(count: number): readonly PipePair[] {
+    const pairs = this.processes.pipes(this.slot, count)
+    if (typeof pairs === "number") throw new KernelError(-pairs, "no pipes")
+    return pairs
+  }
+
+  async command(launch: Launch): Promise<ExitStatus> {
+    const { stdin, stdout, stderr, atOnce } = launch
+    const [output, errors, input] = this.pairs(stdin ? 3 : 2)
+    const from = input ? input[0] : await this.nullInput()
+    const streams = [this.stream(output![0], stdout), this.stream(errors![0], stderr)]
+    const take = this.taker(streams)
+    if (atOnce) {
+      this.runner.calls.atOnce.set(this.slot, take)
+      take()
+    }
+    const pid = this.start(launch, [from, output![1], errors![1]])
+    let feed = input && stdin ? this.feeder(input[1], stdin) : undefined
+    return this.collect(pid, () => {
+      if (feed?.()) feed = undefined
+      take()
+      return streams.every((stream) => !stream.open)
+    })
+  }
+
+  private async nullInput(): Promise<number> {
+    const { calls } = this.runner
+    const by = new Unfinished(this.slot)
+    const open = () => calls.openForChild(this.task, "/dev/null", READ_ONLY, by)
+    return checked(await calls.files.patient(open, by), "/dev/null")
+  }
+
+  private writer(fd: number): (bytes: Uint8Array) => number {
+    const { pipes } = this
+    return (bytes) => pipes.write(fd, bytes)!
+  }
+
+  private feeder(fd: number, bytes: Uint8Array): () => boolean {
+    const write = this.writer(fd)
+    let fed = 0
+    return () => {
+      const n = fed === bytes.length ? 0 : write(bytes.subarray(fed))
+      if (n === BLOCK) return false
+      if (n !== -Errno.PIPE) {
+        fed += checked(n, "write")
+        if (fed < bytes.length) return false
+      }
+      this.close(fd)
+      return true
+    }
+  }
+
+  private stream(fd: number, sink: Sink): Stream {
+    const { pipes } = this
+    return { open: true, sink, read: () => pipes.read(fd, CHUNK)! }
+  }
+
+  private taker(streams: readonly Stream[]): () => void {
+    let taking = false
+    return () => {
+      if (taking) return
+      taking = true
+      // A synchronous wake can run this on a program's stack, in the middle of its own wait.
+      const { parkedAt } = this.kernel
+      try {
+        for (const stream of streams) drain(stream)
+      } finally {
+        this.kernel.parkedAt = parkedAt
+        taking = false
+      }
+    }
+  }
+}
 
 interface Stream {
-  readonly pipe: number
+  readonly read: () => Uint8Array | number
   readonly sink: Sink
   open: boolean
+}
+function drain(stream: Stream): void {
+  while (stream.open) {
+    const next = stream.read()
+    if (next === BLOCK) return
+    if (typeof next !== "number") stream.sink(next)
+    else {
+      checked(next, "read")
+      stream.open = false
+    }
+  }
+}
+
+function exit(wanted: number, pid: number, status: number): ExitStatus {
+  if (pid !== wanted) throw new Error(`wait for ${wanted} returned ${pid}`)
+  const errno = startErrnoOf(status)
+  if (errno) throw new KernelError(errno, "program could not start")
+  const value = valueOf(status)
+  return codeOf(status) === ChildCode.KILLED
+    ? { code: 0, signal: value }
+    : { code: value, signal: 0 }
 }
 
 export class Terminal {
   constructor(
-    private readonly calls: CombinedCalls,
-    private readonly slot: number,
-    readonly terminal: number,
+    private readonly screen: Screen,
+    private readonly input: Typed,
   ) {}
-  /** Bytes typed at it. */
+  get terminal(): number {
+    return this.screen.terminal
+  }
   type(bytes: Uint8Array): void {
-    const { kernel } = this.calls
-    for (const byte of bytes) {
-      if (byte === CTRL_C)
-        kernel.killGroup(kernel.terminalWord(this.terminal, T.Foreground), INTERRUPT)
-      else
-        kernel.writePipe(
-          this.slot,
-          kernel.terminalWord(this.terminal, T.Input),
-          true,
-          new Uint8Array([byte]),
-        )
-    }
+    if (this.screen.isClosed) return
+    this.input.add(bytes)
+    this.screen.typed()
+  }
+}
+
+async function show(screen: Screen, sink: Sink): Promise<void> {
+  for (let bytes = await screen.read(); bytes; bytes = await screen.read()) sink(bytes)
+}
+
+async function interactive(driver: Driver, launch: Launch, plan: NonNullable<Launch["terminal"]>) {
+  const { tables, terminal, fd } = driver.terminal(plan.rows, plan.columns)
+  const notices = new Notices(tables.kernel.words)
+  const input = new Typed()
+  const screen = new Screens(tables, notices).attach(terminal, input)
+  try {
+    plan.onReady(new Terminal(screen, input))
+    const pid = driver.start(launch, [fd, fd, fd], terminal)
+    const ended = driver.collect(pid).finally(() => screen.last())
+    const [status] = await Promise.all([ended, show(screen, launch.stdout)])
+    return status
+  } finally {
+    screen.close()
+    notices.stop()
   }
 }
 
 export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
-  const { calls } = runner
-  const { kernel, files } = calls
-  const {
-    argv,
-    env,
-    cwd = "/",
-    stdin,
-    stdout,
-    stderr,
-    terminal,
-    atOnce,
-    isFirst = false,
-    user = USER,
-  } = launch
-  const slot = createHost(kernel, kernel.worker, user, user)
-  const me = makeTask(slot, kernel.proc(slot, P.Pid))
-  me.outside = true
+  const driver = new Driver(runner, launch.user)
   try {
-    const failed = await files.patient(() => calls.enter(slot, ROOT_INO, cwd))
-    if (failed < 0) throw new Error(`${cwd}: ${failed}`)
-    /** A pipe whose end for the program is `target`. Answers its number; our own end stays open until we exec or end. */
-    const pipe = (target: number, ours: 0 | 1): { pipe: number; end: number } => {
-      // Use the page's constructor so the selected core owns the pipe and its attributes.
-      const pairs = kernel.pipes(slot, 1)
-      if (typeof pairs === "number") throw new Error(`no pipe: ${pairs}`)
-      const pair = pairs[0]!
-      const end = kernel.dup(slot, pair[ours], KEPT, false, true)
-      const given = kernel.dup(slot, pair[1 - ours]!, KEPT, false, true)
-      kernel.close(slot, pair[0])
-      kernel.close(slot, pair[1])
-      if (target >= 0) gifts.push([given, target])
-      return { pipe: kernel.fileWord(kernel.file(slot, end), F.Target), end }
-    }
-    const gifts: [from: number, target: number][] = []
-    const streams: Stream[] = []
-    let input: { bytes: Uint8Array; pipe: number; end: number } | undefined
-    let terminalAt = -1
-    if (terminal) {
-      const typed = pipe(-1, 1)
-      const shown = pipe(-1, 0)
-      terminalAt = kernel.createTerminal(typed.pipe, shown.pipe, terminal.rows, terminal.columns)
-      if (terminalAt < 0) throw new Error("no room for another terminal")
-      const fd = kernel.dup(
-        slot,
-        kernel.openTerminal(
-          slot,
-          terminalAt,
-          FD_CLOEXEC,
-          (Access.Read | Access.Write) << FILE_ACCESS,
-        ),
-        KEPT,
-        false,
-        true,
-      )
-      kernel.close(slot, 0)
-      for (const target of [0, 1, 2]) gifts.push([fd, target])
-      streams.push({ pipe: shown.pipe, sink: stdout, open: false })
-    } else {
-      if (stdin) input = { bytes: stdin, ...pipe(0, 1) }
-      streams.push(
-        { pipe: pipe(1, 0).pipe, sink: stdout, open: true },
-        { pipe: pipe(2, 0).pipe, sink: stderr, open: true },
-      )
-    }
-    const take = taker(kernel, slot, streams)
-    if (atOnce) {
-      calls.atOnce.set(slot, take)
-      // From here on every write wakes this process, because each look ends with waiting for more.
-      take()
-    }
-    for (const [from, target] of gifts) kernel.dup(slot, from, target, true, false)
-    if (!terminal && !stdin) calls.openIn(me, ROOT_INO, "/dev/null", true, 0, Access.Read, 0, 0)
-    calls.openIn(me, ROOT_INO, "/", true, 0, Access.Read, 0, 0, FD_PREOPEN)
-    const child = forkProcess(kernel, slot)
-    if (child < 0) throw new Error("no room for another process")
-    if (isFirst && kernel.beFirst(child) < 0)
-      throw new Error("this system has a process number 1 already")
-    const pid = kernel.proc(child, P.Pid)
-    setProcessWord(kernel, child, P.Group, pid)
-    if (terminal) {
-      setProcessWord(kernel, child, P.Terminal, terminalAt + 1)
-      kernel.setTerminalWord(terminalAt, T.Foreground, pid)
-      terminal.onReady(new Terminal(calls, slot, terminalAt))
-    }
-    // Our copies of what the program got. While one is open, a pipe never ends.
-    for (let fd = 0; fd < GIVEN; fd++) if (kernel.fdWord(slot, fd)) kernel.close(slot, fd)
-    for (const [from] of gifts) if (kernel.fdWord(slot, from)) kernel.close(slot, from)
-    await runner.startFirst(child, argv[0]!, block(argv), block(environment(env)))
-    const status = await collect(runner, me, pid, streams, take, input)
-    if (terminalAt >= 0) kernel.freeTerminal(terminalAt)
-    return { code: (status >> 8) & 0xff, signal: status & 0x7f }
+    await driver.settle()
+    if (launch.terminal) return await interactive(driver, launch, launch.terminal)
+    return await driver.command(launch)
   } finally {
-    calls.atOnce.delete(slot)
-    endProcess(kernel, slot, 0)
-  }
-}
-/**
- * Hands over all that is in the pipes. It may do so within the call of a program, and leaves the word that this one waits for. Its
- * own reads may wake it once more, and the first one goes on then.
- */
-function taker(kernel: Kernel, slot: number, streams: readonly Stream[]): () => void {
-  const buffer = new Uint8Array(CHUNK)
-  let takes = false
-  return () => {
-    if (takes) return
-    takes = true
-    const { parkedAt } = kernel
-    try {
-      for (const stream of streams)
-        drain(stream, () => kernel.readPipe(slot, stream.pipe, false, buffer), buffer)
-    } finally {
-      kernel.parkedAt = parkedAt
-      takes = false
-    }
-  }
-}
-
-async function collect(
-  runner: Runner,
-  me: Task,
-  pid: number,
-  streams: readonly Stream[],
-  take: () => void,
-  input: { bytes: Uint8Array; pipe: number; end: number } | undefined,
-): Promise<number> {
-  const { kernel } = runner.calls
-  const { slot } = me
-  const buffer = new Uint8Array(CHUNK)
-  const out = new Int32Array(2)
-  let status = -1
-  let fed = 0
-  for (;;) {
-    // The first look decides what counts as seen: a wake-up between two of the calls below must not get lost.
-    const seen = kernel.proc(slot, P.Wake)
-    if (input && fed < input.bytes.length) {
-      const n = kernel.writePipe(slot, input.pipe, false, input.bytes.subarray(fed))
-      if (n !== BLOCK) fed = n < 0 ? input.bytes.length : fed + n
-    }
-    if (input && fed >= input.bytes.length) {
-      kernel.close(slot, input.end)
-      input = undefined
-    }
-    take()
-    if (status < 0 && kernel.wait(slot, WaitFor.Pid, pid, true, out) === 0) status = out[1]!
-    if (status >= 0 && !streams.some(({ open }) => open)) {
-      for (const stream of streams)
-        drain(stream, () => kernel.readPipe(slot, stream.pipe, true, buffer), buffer)
-      return status
-    }
-    kernel.parkedAt = seen
-    await runner.wait(me)
-  }
-}
-function drain(stream: Stream, read: () => number, buffer: Uint8Array): void {
-  for (let n = read(); n !== BLOCK; n = read()) {
-    if (n > 0) {
-      stream.sink(buffer.slice(0, n))
-      continue
-    }
-    stream.open = false
-    return
+    driver.end()
   }
 }
 

@@ -63,12 +63,22 @@ function set(target: Elements, index: number, value: number): number {
   realm.saw(Op.WRITE, id, address, wordOf(value))
   return value
 }
+/** For a?.b[i], neither the field nor the index is evaluated when the base is absent. */
+function maybe(read: typeof get) {
+  return (
+    target: Elements | null | undefined,
+    index: () => number,
+    field?: (base: Elements) => Elements,
+  ) => {
+    if (target === null || target === undefined) return undefined
+    return read(field ? field(target) : target, index())
+  }
+}
 export const accesses = {
   $get: get,
   $set: set,
   /** `a?.[i]`. */
-  $maybe: (target: Elements | null | undefined, index: () => number) =>
-    target === null || target === undefined ? undefined : get(target, index()),
+  $maybe: maybe(get),
   /** `a[i] ??= b`. */
   $default: (target: Elements, index: number, make: () => number) =>
     get(target, index) ?? set(target, index, make()),
@@ -87,7 +97,7 @@ export const ACCESS_NAMES: readonly string[] = Object.keys(accesses)
 export const plainAccesses: Readonly<Record<string, unknown>> = {
   $get: (target: Elements, index: number) => target[index],
   $set: (target: Elements, index: number, value: number) => (target[index] = value),
-  $maybe: (target: Elements | null | undefined, index: () => number) => target?.[index()],
+  $maybe: maybe((target, index) => target[index]!),
   $default: (target: Elements, index: number, make: () => number) => (target[index] ??= make()),
   $change: (target: Elements, index: number, change: (old: number) => number) =>
     (target[index] = change(target[index]!)),
@@ -249,6 +259,29 @@ export function watchCopies(): void {
     copyInto(this as Whole, source, offset)
   }
 }
+/** Only aligned, little-endian word reads have the same steps as a typed array. A proxy
+ * keeps native DataView methods from reaching the shared bytes behind the scheduler.
+ */
+function sharedView(view: DataView, id: number): DataView {
+  const read = (offset: number, littleEndian = false): number => {
+    const byte = view.byteOffset + offset
+    if (!littleEndian || !Number.isSafeInteger(offset) || byte % WORD !== 0)
+      return refuse("unaligned or big-endian DataView read")
+    const address = byte / WORD
+    if (realm.isQuiet(id, address)) return view.getUint32(offset, true)
+    realm.baton.step(C.PLAIN_ODDS)
+    const value = view.getUint32(offset, true)
+    realm.saw(Op.READ, id, address, wordOf(value))
+    return value
+  }
+  return new Proxy(view, {
+    get(target, key) {
+      if (key === "getUint32") return read
+      if (key === "buffer" || key === "byteLength" || key === "byteOffset") return target[key]
+      return refuse("DataView." + String(key))
+    },
+  })
+}
 export const views: Readonly<Record<string, unknown>> = Object.assign(
   Object.fromEntries(
     [
@@ -265,8 +298,9 @@ export const views: Readonly<Record<string, unknown>> = Object.assign(
   {
     DataView: new Proxy(DataView, {
       construct(target, args: readonly unknown[], self) {
-        if (realm.idOf(args[0]) !== undefined) refuse("DataView")
-        return Reflect.construct(target, args, self) as DataView
+        const view = Reflect.construct(target, args, self) as DataView
+        const id = realm.idOf(view.buffer)
+        return id === undefined ? view : sharedView(view, id)
       },
     }),
   },

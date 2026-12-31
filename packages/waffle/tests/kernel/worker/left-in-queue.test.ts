@@ -4,7 +4,6 @@
  */
 // Without it the calls for named pipes would not be there, unless another test had loaded it.
 import { WorkerJobs } from "../worker-jobs.ts"
-import "../../../kernel/core-install.ts"
 import { expect } from "bun:test"
 import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
@@ -15,12 +14,12 @@ import type { Program } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { auditKernel } from "../audit/kernel.ts"
-import { bootReleased } from "../check.ts"
-import { Files, Kernel } from "../core.ts"
-import { Job, P, PAGE_OWNER, USER } from "../../../kernel/tables/layout.ts"
+import { BIRTH, fixtureBinding } from "../apps/own-core.ts"
+import { bootReleased, pageFor, usualCore } from "../check.ts"
+import { Job, P, USER } from "../../../kernel/tables/layout.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { testReleased } from "../program-tests.ts"
-import { besideHost, sceneOf } from "../scene.ts"
+import { sceneOf } from "../scene.ts"
 import { sh } from "./driver.ts"
 import { build, call, constant, DROP } from "./module.ts"
 import { goesOnBeside, joins } from "./threaded.ts"
@@ -79,16 +78,22 @@ class Staying extends SuspendHost {
   /** Another one with the same programs, which tells nobody what it has compiled. */
   another(Host: typeof SuspendHost, more: Partial<HostOptions>, worker = ENDING): SuspendHost {
     const { memory, at } = this.kernel
-    const files = new Files(memory, at, worker + 1)
-    const options = { ...this.options, share: () => {}, ...more }
-    const host = new Host(new Kernel(memory, at, worker), files, this.image, options)
+    pageFor(this.files).page.allow(worker, BIRTH)
+    const binding = fixtureBinding(
+      { memory, at, number: worker, bell: undefined, birth: BIRTH },
+      this.core.modules,
+      usualCore,
+    )
+    const host = new Host(binding, this.image, { ...this.options, share: () => {}, ...more })
     host.open()
     return host
   }
 }
-/** Only shells begin here. All else that they start or fork leaves for the queue, and this one takes nothing from there. */
+/** Only the shell that it is given begins here. All else that this one starts or forks leaves for the queue, and nothing comes from there. */
 class Leaving extends SuspendHost {
-  protected override takeJob(): undefined {}
+  protected override takeJob(mayQueue?: boolean): ReturnType<SuspendHost["takeJob"]> {
+    return this.counters.taken === 0 ? super.takeJob(mayQueue) : undefined
+  }
   protected override mustLeave(_: unknown, program: Program): boolean {
     return program.name !== SHELL || !program.module
   }
@@ -117,13 +122,26 @@ async function install(
   root.put(path, bytes, 0o755)
   return number
 }
+/** The page cleans up after a Worker that has stopped. Before that, it would still give it commands. */
+async function bury({ files }: Staying, number: number): Promise<void> {
+  await new Undertaker(pageFor(files).page).find({ number, gone: Promise.resolve() })
+}
+/**
+ * A command goes to any other Worker that is idle, and to the one that asks only when there is none. So this comes before the
+ * others are there. Answers once it has begun here.
+ */
+async function readPipe(host: Staying): Promise<{ readonly reading: ReturnType<typeof sh> }> {
+  const { taken } = host.counters
+  const reading = sh(host, "exec cat pipe")
+  await until(() => host.counters.taken > taken)
+  return { reading }
+}
 /** A Worker that has a turn only until it ends. Then the page cleans up after it. */
 function mortal(
   host: Staying,
   Host: typeof SuspendHost,
   more: Partial<HostOptions>,
 ): {
-  readonly other: SuspendHost
   readonly end: () => void
   readonly cleanUp: () => Promise<void>
 } {
@@ -134,12 +152,7 @@ function mortal(
     hasEnded = true
     other.stop()
   }
-  const cleanUp = async (): Promise<void> => {
-    const page = await besideHost(host, PAGE_OWNER)
-    const gone = Promise.resolve()
-    await new Undertaker(page.kernel, page.files).find({ number: ENDING, gone })
-  }
-  return { other, end, cleanUp }
+  return { end, cleanUp: () => bury(host, ENDING) }
 }
 /**
  * What `cat` reads in the Worker that stays until nobody has the other end of its pipe any more. `script` runs in the other
@@ -152,20 +165,18 @@ async function readFrom(
   meanwhile: () => void = () => {},
   afterwards: () => void = () => {},
 ): Promise<string> {
-  const { kernel } = host
-  const { other, end, cleanUp } = mortal(host, Leaving, { spread: Spread.CROWDED })
+  const { reading } = await readPipe(host)
+  const { end, cleanUp } = mortal(host, Leaving, { spread: Spread.CROWDED })
   // A forked process waits in the queue only when the page could add a Worker for it.
-  const jobs = new WorkerJobs(kernel)
+  const jobs = new WorkerJobs(host.kernel)
   jobs.setRoom(1)
-  const reading = sh(host, "exec cat pipe")
-  // Its caller ends with it.
-  void sh(other, script)
+  const written = sh(host, script)
   await until(() => jobs.queued === 1)
   end()
   meanwhile()
   await cleanUp()
   afterwards()
-  const { out } = await reading
+  const [{ out }] = await Promise.all([reading, written])
   expect(jobs.queued).toBe(0)
   return out
 }
@@ -214,21 +225,24 @@ test("a Worker that has taken over the queue also gets a program for its threads
   const other = host.another(SuspendHost, { shareMemory: (known) => host.learnMemory(known) })
   // As it does for all that it finds in the queue after the end of a Worker.
   new WorkerJobs(host.kernel).addModule(host.image.entries.length, Job.Exec)
-  expect((await sh(other, TOOL)).status).toBe(JOINED)
+  expect((await sh(host, TOOL)).status).toBe(JOINED)
+  expect(other.counters.taken).toBeGreaterThan(0)
   expect(host.counters.threads).toBeGreaterThan(0)
   other.stop()
+  await bury(host, ENDING)
   await goesOn(host)
 })
 test("a Worker that starts only after the page has cleaned up takes it too", async () => {
   const host = await bootStaying()
-  host.takes = false
   const late: SuspendHost[] = []
   const start = (): void => {
     expect(new WorkerJobs(host.kernel).queued).toBe(1)
     late.push(host.another(SuspendHost, {}, LATE))
   }
-  expect(await readFrom(host, "exec seq 3 >pipe", undefined, start)).toBe("1\n2\n3\n")
+  const takesNothing = (): void => void (host.takes = false)
+  expect(await readFrom(host, "exec seq 3 >pipe", takesNothing, start)).toBe("1\n2\n3\n")
   for (const each of late) each.stop()
+  await bury(host, LATE)
   host.takes = true
   await goesOn(host)
 })
@@ -240,13 +254,13 @@ test("a program whose last thread leaves only after that goes on as the next one
   const { promise, resolve } = Promise.withResolvers<void>()
   host.gate = promise
   const { kernel } = host
+  const { reading } = await readPipe(host)
   // The one that stays gets the second thread, but never hears of the next program.
-  const { other, end, cleanUp } = mortal(host, SuspendHost, {
+  const { end, cleanUp } = mortal(host, SuspendHost, {
     share: (compiled) => void (compiled.id === starter && host.learn(compiled)),
     shareMemory: (known) => host.learnMemory(known),
   })
-  const reading = sh(host, "exec cat pipe")
-  void sh(other, `exec ${STARTER} >pipe`)
+  const written = sh(host, `exec ${STARTER} >pipe`)
   const waitsForThread = (_: unknown, slot: number): boolean =>
     kernel.proc(slot, P.After) !== Job.None && kernel.proc(slot, P.FirstLeft) !== 0
   const isWaiting = (): boolean =>
@@ -257,6 +271,7 @@ test("a program whose last thread leaves only after that goes on as the next one
   await until(() => host.looks > 0)
   expect(isWaiting()).toBe(true)
   resolve()
-  expect((await reading).out).toBe("installed\n")
+  const [{ out }] = await Promise.all([reading, written])
+  expect(out).toBe("installed\n")
   await goesOn(host)
 })

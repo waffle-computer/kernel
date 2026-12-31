@@ -1,4 +1,4 @@
-/** The page in which the suites `contract` and `compare` try the kernel's core. */
+/** The page in which the suites `contract`, `written` and `costs` try the kernel's core. */
 import type { CoreAnswer, CoreRequest } from "../hosts/core-worker.ts"
 import { TestPage } from "./page.ts"
 import { Site } from "./sites.ts"

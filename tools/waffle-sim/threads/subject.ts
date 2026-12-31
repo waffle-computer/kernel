@@ -15,6 +15,8 @@ export enum Happened {
   HELD = -3,
   /** The code of `actor` was cut off by an error, see `Context.cutOff`. The actor goes on, but only to tidy up when `a` is 1: it was ended. */
   CUT_OFF = -4,
+  /** `actor` goes on after a `HELD`. It could have done so since the end of that time, and nobody has slept since then without a reason. */
+  RESUMED = -5,
 }
 /** Something that the scheduler, a program or a `Watch` has written down. */
 export interface Note {

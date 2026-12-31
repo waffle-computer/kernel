@@ -1,4 +1,4 @@
-// Gzip response bodies for the Vite filesystem app. Bun's separate component
+// Historical build of the previous kernel. Gzip response bodies for the Vite filesystem app. Bun's separate component
 // builds overlap each other and use a different bundler.
 const core = 34511
 export const measurement = {
@@ -6,7 +6,6 @@ export const measurement = {
   date: "2026-12-14",
   bun: "1.4.4",
   vite: "8.3.4",
-  core,
   initial: 313137,
   wafflify: 428312,
   components: [

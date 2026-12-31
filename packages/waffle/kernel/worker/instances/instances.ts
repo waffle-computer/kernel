@@ -2,7 +2,7 @@
  * The instances in which programs run: makes them, and keeps those of programs that have ended. Who gets one, and who waits for
  * that, is for `room.ts`. Who runs in one, and who gets it back, is the business of `host.ts`.
  */
-import type { Kernel } from "../../core.ts"
+import type { WorkerKernel as Kernel } from "../task/binding.ts"
 import { NONE } from "../../tables/layout.ts"
 import type { Task } from "../task/task.ts"
 import { MemoryBudget } from "./memory-budget.ts"
@@ -136,9 +136,7 @@ export class Instances {
     if (kept) return this.forSaved(kept, pages)
     const asked = this.askEngine(program, pages)
     if (asked) return asked
-    // Nobody has measured yet whether this is faster with the core in TypeScript too.
-    const memory = this.kernel.core && this.slots.takeMemory(program)
-    return this.newFor(program, pages, memory)
+    return this.newFor(program, pages, this.slots.takeMemory(program))
   }
   private newFor(program: Program, pages: number, memory?: WebAssembly.Memory): Image {
     if (pages > 0) this.checkRoomFor(program, pages, memory)

@@ -6,7 +6,6 @@ import { auditEpolls } from "../audit/epolls.ts"
 import { Errno, Signal } from "../../../kernel/tables/layout.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
 import { NetErrno, Shut } from "../../../kernel/tables/sockets.ts"
-import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram } from "./eventful-program.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { secondThread } from "./relatives.ts"
@@ -88,7 +87,6 @@ async function run(
 /** Add the watches after reservation, then reuse the socket with one epoll left. */
 function watched(f: Findings, copies: number): void {
   const [h, client, server] = two(f)
-  eventsOf(h.world)
   const listener = full(server)
   const fd = client.socket()
   const fds = Array.from({ length: copies }, () => h.world.five.dup(fd, 0, 0))

@@ -1,8 +1,8 @@
 /**
- * What Linux says in `/proc` and TypeScript did not. In a process of its own:
+ * What Linux says in `/proc`. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-linux.ts [CASE...]`.
  */
-import { makeTask } from "../../../kernel/worker/task/task.ts"
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { still } from "./still-clock.ts"
 import { createHost, setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -17,21 +17,19 @@ import {
   P,
   Signal,
   THREAD_OVER,
-  W,
-  WORKER_BASE,
 } from "../../../kernel/tables/layout.ts"
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { AREA } from "../../../kernel/core/area.ts"
+import { TIME_UNITS } from "../../../kernel/core/long-times.ts"
 import { C } from "../../../kernel/tables/commands.ts"
 import { LONGEST_PATH } from "../../../kernel/tables/store.ts"
-import { answering, AT_CWD, clock, newWorker, OTHER, stopClock } from "../world.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { answering, AT_CWD, clock, newWorker, OTHER, stopClock, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
 import { ARGUMENTS, LOOK, Look, ROOM } from "./proc-look.ts"
-import { asText } from "./proc-scene.ts"
+import { asText, begins, fallsAsleep, wakesUp } from "./proc-scene.ts"
 import { pathCases } from "./proc-paths.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import {
@@ -69,6 +67,8 @@ const [RAN_IN_STAT, CHILDREN_IN_STAT] = [11, 13]
 const [HOUR, HOUR_OF_TICKS] = [360_000_000, 360_000]
 const DAY_MS = 86_400_000
 const MS_PER_TICK = 10
+/** So little that every text about a process needs several reads. */
+const PIECE = 3
 /** A look at a name is over after fewer steps, when nobody writes. */
 const STEPS_OF_LOOK = 40
 /** What a call wants to do with a file. */
@@ -85,6 +85,23 @@ function beforeEachPart(h: Hand, act: () => void): void {
   stage.set = (from, at) => {
     act()
     set.call(stage, from, at)
+  }
+}
+/** The values that a word of 32 bits has. */
+const WORD = 2 ** 32
+/**
+ * The program of a thread runs in its Worker for so many milliseconds more, and the Worker counts them as its host does. The row of
+ * the thread has the same time, as far as its word has room.
+ */
+function worker({ kernel }: World, { slot }: Task): (ms: number) => void {
+  let all = 0
+  return (ms) => {
+    all += ms
+    const units = all * TIME_UNITS
+    kernel.ran(slot, units, ms)
+    const counted = kernel.proc(slot, P.Cpu) >>> 0
+    if (counted !== units % WORD)
+      throw new Error(`thread ${slot} ran ${units}, and its row has ${counted}`)
   }
 }
 const cases: Readonly<Record<string, Case>> = {
@@ -337,7 +354,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (let links = 1; links <= 40; links++)
       f.equal("symlink", symlink(h, links === 1 ? file : name(links - 1), name(links)), 0)
     for (const links of [1, 19, 20, 39, 40]) {
-      h.world.kernel.commands.runs(h.task.slot, { ...LOOK, path: name(links) })
+      begins(h.world, h.task.slot, { ...LOOK, path: name(links) }, file)
       f.equal(`behind ${links}`, program.readlink("/proc/self/exe"), file)
     }
     f.isWhole(h)
@@ -662,7 +679,7 @@ const cases: Readonly<Record<string, Case>> = {
     const look = new Look(f)
     const { kernel } = look.h.world
     const [names, load] = [look.names("/proc").join(), look.text("/proc/loadavg")]
-    const slot = createHost(kernel, OTHER)
+    const slot = createHost(kernel)
     f.isTrue(`a process of the page: ${slot}`, slot >= 0)
     const pid = kernel.proc(slot, P.Pid)
     for (const path of [`/proc/${pid}`, `/proc/${pid}/status`, `/proc/${pid}/fd`])
@@ -682,12 +699,13 @@ const cases: Readonly<Record<string, Case>> = {
       paths.map((path) => /\) (\w) /.exec(look.text(`/proc/${path}`))![1]).join("")
     const rows = [child.slot, row] as const
     f.equal("they run", states(), "RR")
+    const own = look.h.other.kernel
     for (const [index, slot] of rows.entries()) {
-      kernel.fallsAsleep(slot, kernel.proc(slot, P.Wake))
+      fallsAsleep(own, slot, kernel.proc(slot, P.Wake))
       f.equal("one sleeps", states(), ["SR", "RS"][index])
-      kernel.wakeProcess(slot)
+      look.h.world.wakes.wakeProcess(slot)
       f.equal("somebody has woken it", states(), "RR")
-      kernel.wakesUp(slot)
+      wakesUp(own, slot)
       f.equal("it goes on", states(), "RR")
     }
     const status = look.text(`/proc/${child.pid}/status`)
@@ -707,9 +725,10 @@ const cases: Readonly<Record<string, Case>> = {
       const columns = fields.split(" ")
       return [columns[RAN_IN_STAT], columns[CHILDREN_IN_STAT]].join()
     }
-    kernel.ran(child.slot, 20 * HOUR)
-    kernel.ran(row, 30 * HOUR)
-    kernel.ran(other, 13 * HOUR)
+    const own = look.h.other.kernel
+    own.ran(child.slot, 20 * HOUR)
+    own.ran(row, 30 * HOUR)
+    own.ran(other, 13 * HOUR)
     f.equal("a process", ran(`${child.pid}/stat`), `${63 * HOUR_OF_TICKS},0`)
     const task = `${child.pid}/task/${kernel.proc(row, P.Pid)}/stat`
     f.equal("a thread", ran(task), `${30 * HOUR_OF_TICKS},0`)
@@ -723,9 +742,11 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "whole CPU ticks at millisecond boundaries"(f) {
     const look = new Look(f)
-    const { words } = look.h.world
+    const works = worker(look.h.other, look.child())
+    let before = 0
     for (const ms of [2029, 2030, 4020, 4_000_000_000]) {
-      words[WORKER_BASE + OTHER * W.WORDS + W.Ran] = ms
+      works(ms - before)
+      before = ms
       const busy = Number(/^cpu {2}(\d+)/.exec(look.text("/proc/stat"))![1])
       f.equal(`${ms} ms`, busy, Math.floor(ms / MS_PER_TICK))
     }
@@ -733,15 +754,15 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "the processors and the load go on after 49 days of all Workers together"(f) {
     const look = new Look(f)
-    const { words } = look.h.world
-    const rans = [0, OTHER].map((worker) => WORKER_BASE + worker * W.WORDS + W.Ran)
+    const { h } = look
+    const workers = [worker(h.world, h.task), worker(h.other, look.child())]
     const load = (): number => Number(look.text("/proc/loadavg").split(" ")[0])
     const busy = (): number => Number(/^cpu {2}(\d+)/.exec(look.text("/proc/stat"))![1])
-    for (const ran of rans) words[ran] = 24 * DAY_MS
+    for (const works of workers) works(24 * DAY_MS)
     clock.now += 100 * DAY_MS
     load()
     for (const days of [49, 50, 51]) {
-      for (const ran of rans) words[ran]! += DAY_MS / 2
+      for (const works of workers) works(DAY_MS / 2)
       clock.now += DAY_MS / 2
       const now = load()
       f.isTrue(`a load of ${now} instead of about 2 after ${days} days`, Math.abs(now - 2) <= 0.02)
@@ -751,8 +772,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "the load is that of Linux"(f) {
     const look = new Look(f)
-    const { words } = look.h.world
-    const ran = WORKER_BASE + OTHER * W.WORDS + W.Ran
+    const works = worker(look.h.other, look.child())
     const loads = (): readonly number[] =>
       look.text("/proc/loadavg").split(" ").slice(0, 3).map(Number)
     /** What `calc_load` makes of it, period by period. */
@@ -766,7 +786,7 @@ const cases: Readonly<Record<string, Case>> = {
     const goOn = (seconds: number, programs: number, every: number): void => {
       for (let second = 1; second <= seconds; second++) {
         clock.now += 1000
-        words[ran]! += 1000 * programs
+        works(1000 * programs)
         if (second % 5 === 0)
           for (const index of wanted.keys())
             wanted[index] =
@@ -792,25 +812,52 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a read goes on in the text that it began, and from any other place it begins a new one"(f) {
     const look = new Look(f)
-    const { commands } = look.h.world.kernel
-    const call = (name: string): void => commands.rename(look.h.task.slot, name)
-    call("before")
+    look.rename("before")
     const fd = look.open("/proc/self/comm")
     f.equal("the first piece", look.read(fd, 2), "be")
-    call("after")
+    look.rename("after")
     f.equal("the next one", look.read(fd, 2), "fo")
     f.equal("seek", look.program.seekTo(fd, 1), 0)
     f.equal("from another place", look.read(fd, 2), "ft")
-    call("later")
+    look.rename("later")
     f.equal("the next one there", look.read(fd), "er\n")
     f.equal("the end", look.read(fd), "")
     f.equal("close", look.program.close(fd), 0)
     f.isWhole(look.h)
   },
+  "a text read in pieces is the one from before another name, and the next text has that"(f) {
+    const look = new Look(f)
+    const { program } = look
+    const [before, after] = ["first-name", "another"]
+    begins(look.h.world, look.h.task.slot, LOOK)
+    look.rename(before)
+    for (const [file, of] of [
+      ["comm", (name: string) => `${name}\n`],
+      ["stat", (name: string) => ` (${name}) `],
+      ["status", (name: string) => `Name:\t${name}\n`],
+      // These are the arguments, which stay.
+      ["cmdline", () => "around"],
+    ] as const) {
+      const path = `/proc/self/${file}`
+      const whole = look.text(path)
+      f.isTrue(`the name in ${file}: ${whole}`, whole.includes(of(before)))
+      const fd = look.open(path)
+      f.isTrue(`${file} has more than one piece`, whole.length > PIECE)
+      f.equal(`the first piece of ${file}`, look.read(fd, PIECE), whole.slice(0, PIECE))
+      look.rename(after)
+      for (let at = PIECE; at < whole.length; at += PIECE)
+        f.equal(`${file} from ${at}`, look.read(fd, PIECE), whole.slice(at, at + PIECE))
+      f.equal(`the end of ${file}`, look.read(fd, PIECE), "")
+      f.equal(`close ${file}`, program.close(fd), 0)
+      f.equal(`${file} afterwards`, look.text(path), whole.replace(of(before), of(after)))
+      look.rename(before)
+    }
+    f.isWhole(look.h)
+  },
   "a read from a place moves nothing"(f) {
     const look = new Look(f)
     const { h, program } = look
-    h.world.kernel.commands.rename(h.task.slot, "look")
+    look.rename("look")
     const fd = look.open("/proc/self/comm")
     const whole = look.text("/proc/self/comm")
     program.list([BUFFER, 2])
@@ -869,17 +916,17 @@ const cases: Readonly<Record<string, Case>> = {
     const look = new Look(f)
     const { h } = look
     const { at, tasks, kernel } = h.world
-    const { words, commands, memory } = kernel
+    const { words, memory } = kernel
     const { slot } = h.task
     const fd = look.open("/proc/self/comm")
     const row = COMMAND_BASE + slot * COMMAND_WORDS
     const [before, after] = ["before-before-b", "after-after-aft"]
-    commands.rename(slot, after)
+    look.rename(after)
     const name = words.slice(row + C.Name, row + C.PathBytes)
     const half = name.length / 2
     const reader = new Hand(false)
     for (let step = 1; step <= STEPS_OF_LOOK; step++) {
-      commands.rename(slot, before)
+      look.rename(before)
       words[row + C.Seq]! |= 1
       words.set(name.subarray(0, half), row + C.Name)
       let steps = 0
@@ -916,5 +963,4 @@ const cases: Readonly<Record<string, Case>> = {
 stopClock()
 still.now = () => clock.now
 await chooseCore(process.env.LAB_CORE, coreFile)
-const isOld = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
-await runCases(cases, () => isOld)
+await runCases(cases, () => false)

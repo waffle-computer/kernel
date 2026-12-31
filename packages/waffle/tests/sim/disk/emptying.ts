@@ -1,4 +1,4 @@
-/** The same partial fills, interruptions and competing truncates on either core. */
+/** Partial fills, interruptions and competing truncates. */
 import { expect, test } from "bun:test"
 import { SOURCE_WORDS } from "../../../kernel/tables/files.ts"
 import { PAGE, STEP_PAGES, WRITE_PAGES } from "../../../kernel/tables/store.ts"

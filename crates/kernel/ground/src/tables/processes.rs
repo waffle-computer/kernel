@@ -5,8 +5,8 @@ use super::memory_groups::{Loss, RunnerId};
 use super::terminals::AtTerminal;
 use crate::abi::Small;
 use crate::abi::layout::{
-    ChildNews, Futex, Job, MemoryState, ProcessState, WorkerState, child_status, command, kernel,
-    knows, memory, proc, signal, worker,
+    ChildNews, Futex, Job, Left, MemoryState, ProcessState, WorkerState, child_status, command,
+    kernel, knows, memory, proc, signal, worker,
 };
 use crate::abi::stored::Stored;
 use crate::abi::stored_as;
@@ -43,6 +43,8 @@ row! {
         ignored: Word<SignalSet> = IGNORED;
         /// It is in the middle of something that no signal may cut short.
         critical: Word<i32> = CRITICAL;
+        /// Signals to its whole group that a child of this thread may get as well, see `for_child`.
+        meanwhile: Word<SignalSet> = MEANWHILE;
         /// It waits in `sigsuspend`, which puts back another mask at its end.
         suspended: Word<bool> = SUSPENDED;
         saved_mask: Word<SignalSet> = SAVED_MASK;
@@ -95,7 +97,8 @@ row! {
         last_thread: Word<i32> = LAST_THREAD;
         /// How the process ends once all threads have left.
         exit: Word<OneMore<Status>> = EXIT;
-        first_left: Word<bool> = FIRST_LEFT;
+        /// Which threads have left. While others run, only the first can say so.
+        first_left: Word<Left> = FIRST_LEFT;
         /// How many programs it has begun. A copy of its parent has 0 until it begins one.
         executed: Word<u32> = EXECUTED;
         active: Word<bool> = ACTIVE;
@@ -123,7 +126,8 @@ row! {
         /// The open file of a call that has several steps, and a second one.
         uses: Word<OrZero<FileId>> = USES;
         uses_too: Word<OrZero<FileId>> = USES_TOO;
-        /// The file of a `truncate` by name that has several steps.
+        /// The file of a `truncate` by name that has several steps. One is enough, because no signal handler runs between two of them,
+        /// which could begin another cut. `kept-file.ts` fails when one does.
         cuts: Word<OrZero<InodeId>> = CUTS;
         wait_list: Word<WaitSite> = WAIT_LIST;
         /// What a call of the thread at a terminal has begun, and when a `read` there gives up.

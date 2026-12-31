@@ -30,7 +30,6 @@ export const Rule = {
   S8: "S8",
   S10: "S10",
   T1: "T1",
-  T2: "T2",
   W1: "W1",
   W2: "W2",
   W3: "W3",

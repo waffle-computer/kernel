@@ -257,7 +257,6 @@ fn say_nameless(text: Text, file: FileId) -> Result<(), Errno> {
         Some(FileKind::Epoll) => say!(text, "anon_inode:[eventpoll]"),
         Some(FileKind::Inotify) => say!(text, "anon_inode:inotify"),
         Some(FileKind::Process) => say!(text, "anon_inode:[pidfd]"),
-        Some(FileKind::Terminal) => say!(text, "/dev/tty"),
         Some(FileKind::Tty | FileKind::Master) => terminals::say_name(text, row),
         // It has just been closed, or it has a name.
         Some(

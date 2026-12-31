@@ -1,10 +1,11 @@
 //! Pages that are saved leave memory, and come back when a program needs them. So do the pages of the maps that name them.
 //! TypeScript says which ones, and reads and checks what comes from the disk. A page that is on its way back belongs to no file, so
 //! nobody can see it before it has its bytes.
+use super::kept::PagesKept;
 use super::records::number_of;
 use super::{Done, WORD, begin};
 use crate::pages::{first_behind, missing_map, release_page, word_of, word_of_map};
-use abi::layout::{Errno, FileType, store};
+use abi::layout::{Errno, FileType, area, store};
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::edit::{Edit, edit};
@@ -15,12 +16,14 @@ use ground::word::{Named, Word};
 
 /// So many pages of files in memory are named in one call. Somebody has to copy each.
 const ASIDE_AT_ONCE: u32 = 64;
+/// Behind their numbers on the stage is a bit for each page.
+const BITS: u32 = ASIDE_AT_ONCE * WORD;
 /// So many pages can come at once.
 pub const MOST_EXPECTED: u32 = 64;
 
 /// Looks at the pages behind `hand`, but at no more than `most` and only until `enough` are free. What is saved leaves memory, if
-/// nobody has used it since the last look. A page of a file in memory is frozen, and [`settle_aside`](super::aside) says what becomes
-/// of it. Answers at how many it has looked. The rest is in `PagesGone`.
+/// nobody has used it since the last look and it doesn't stay [for somebody](PagesKept). A page of a file in memory is frozen, and
+/// [`settle_aside`](super::aside) says what becomes of it. Answers at how many it has looked. The rest is in `PagesGone`.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_pages_go(caller: u32, hand: u32, most: u32, enough: u32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -30,7 +33,9 @@ pub extern "C" fn let_pages_go(caller: u32, hand: u32, most: u32, enough: u32) -
     }
     edit(&mut outside, me, |edit| {
         let mut frozen = Aside::NONE;
-        let (mut hand, mut seen, mut gone, mut aside) = (hand, 0, 0, 0);
+        let spare = area.disk_stage().part(BITS, area::DISK_STAGE_BYTES - BITS);
+        let stay = PagesKept::now(edit.quiet(), spare);
+        let (mut hand, mut seen, mut gone, mut aside, mut kept) = (hand, 0, 0, 0, 0);
         while seen < most
             && aside < ASIDE_AT_ONCE
             && head().pages_left().get() + (aside as i32) < enough as i32
@@ -44,8 +49,12 @@ pub extern "C" fn let_pages_go(caller: u32, hand: u32, most: u32, enough: u32) -
             let Some(page) = PageId::from_word(hand as i32) else {
                 continue;
             };
-            match let_go(edit, page) {
+            match let_go(edit, page, stay) {
                 Fate::Stays => continue,
+                Fate::IsKept => {
+                    kept += 1;
+                    continue;
+                }
                 Fate::CouldLeave => {
                     frozen.add(*edit, page);
                     area.disk_stage().put_word(aside * WORD, hand);
@@ -60,19 +69,22 @@ pub extern "C" fn let_pages_go(caller: u32, hand: u32, most: u32, enough: u32) -
         said.hand().put(hand);
         said.gone().put(gone);
         said.aside().put(aside);
+        said.kept().put(kept);
         Ok::<_, Refusal>(Done(seen))
     })
     .into()
 }
 enum Fate {
     Stays,
+    /// It could leave, but for whoever has asked for it.
+    IsKept,
     Gone,
     MapGone,
     /// It is of a file in memory, so somebody has to keep its bytes first.
     CouldLeave,
 }
 #[inline(always)]
-fn let_go(edit: Edit, page: PageId) -> Fate {
+fn let_go(edit: Edit, page: PageId, stay: PagesKept) -> Fate {
     let row = page.row();
     // A page that some Worker holds has none.
     let Some(inode) = row.inode().get() else {
@@ -98,15 +110,18 @@ fn let_go(edit: Edit, page: PageId) -> Fate {
             && word_of(file, row.index().get() as u32)
                 .filter(is_here)
                 .is_some();
-        return if is_in_file {
-            Fate::CouldLeave
-        } else {
-            Fate::Stays
+        return match is_in_file {
+            true if stay.has(page) => Fate::IsKept,
+            true => Fate::CouldLeave,
+            false => Fate::Stays,
         };
     }
     let Some(word) = word_of(file, row.index().get() as u32).filter(is_here) else {
         ground::broken(ground::Place::PageOutsideItsFile, page.number());
     };
+    if stay.has(page) {
+        return Fate::IsKept;
+    }
     edit.open(inode);
     edit.set(word.raw(), -place);
     release_page(edit, page);

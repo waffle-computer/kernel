@@ -57,7 +57,7 @@ test("what loads later imports nothing of the kernel that is there from the star
     .flatMap(({ imports }) => imports)
     .filter(({ kind }) => kind === Kind.Later)
     .map(({ path }) => path)
-  expect(later).toContain("packages/waffle/kernel/sockets/names.ts")
+  expect(later).toContain("packages/waffle/kernel/graphics/calls.ts")
   const both = Array.from(reached(inputs, later)).filter((path) => atOnce.has(path))
   expect(both.filter((path) => KERNEL.test(path))).toEqual([])
 })

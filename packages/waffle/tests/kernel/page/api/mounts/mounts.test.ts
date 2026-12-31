@@ -11,12 +11,11 @@ import { Errno } from "../../../../../vfs/errno.ts"
 import { OwnerLossReason, VfsError, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Access } from "../../../../../kernel/tables/layout.ts"
-import type { Files } from "../../../core.ts"
+import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { FIRST_VOLUME, MountField } from "../../../../../kernel/tables/store.ts"
 import { LockTaken } from "../../../../../kernel/tables/lock.ts"
 import { mountRow } from "../../../../../kernel/tables/mounts.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
-import { isInRust } from "../../../core/files.ts"
 import { patiently } from "../../beside.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { machineOf } from "../life/machine.ts"
@@ -37,7 +36,8 @@ const saved = (more: RuntimeOptions = {}): RuntimeOptions => ({
   filesystem: { storage: "opfs" },
 })
 /** Of all that is in memory. */
-const pagesIn = ({ w }: Files): number => w[mountRow(FIRST_VOLUME) + MountField.PAGES]!
+const pagesIn = ({ w }: Pick<PageFiles, "w">): number =>
+  w[mountRow(FIRST_VOLUME) + MountField.PAGES]!
 const placeOf = ({ at }: MountInfo): string => String.fromCharCode(...at)
 const inShort = (mounts: readonly MountInfo[]): string[] =>
   mounts.map((mount) => `${placeOf(mount)} ${mount.type}`)
@@ -153,7 +153,7 @@ test("a folder of the computer goes again, and nothing can be mounted on it", as
   })
   expect(inShort(mounts.list()).at(-1)).toBe("/work/host host")
   const second = { ...at, type: MountKind.Memory, mode: 0o755, maxBytes: undefined }
-  expect(await errnoOf(mounts.mount(second))).toBe(isInRust() ? Errno.EBUSY : Errno.ENOTSUP)
+  expect(await errnoOf(mounts.mount(second))).toBe(Errno.EBUSY)
   await mounts.unmount(id, false)
   expect(calls).toEqual(["open /there", "close"])
   expect(mounts.list()).toEqual(before)
@@ -180,7 +180,7 @@ test("a mount hides what is there, until it is gone with all that is in it", asy
   expect((await mounts.mount({ at: "/work/dir", type: "tmpfs" })).id).not.toBe(info.id)
   expect(await errnoOf(mounts.unmount(info.id))).toBe(Errno.ENOENT)
 })
-test("a mount below a hidden directory goes with Rust, and with TypeScript once it is seen again", async () => {
+test("a mount below a hidden directory can go, and what it hid is there again", async () => {
   const { runtime, filesystem, files } = await start()
   const { mounts } = runtime
   const before = mounts.list()
@@ -190,11 +190,10 @@ test("a mount below a hidden directory goes with Rust, and with TypeScript once 
   await filesystem.writeFile("/a/b/file", "inner")
   const outer = await mounts.mount({ at: "/a", type: "tmpfs" })
   const first = await errnoOf(mounts.unmount(inner.id))
-  expect(first).toEqual(isInRust() ? { answer: undefined } : Errno.ENOENT)
+  expect(first).toEqual({ answer: undefined })
   // The calls after it are not held up.
   await filesystem.writeFile("/a/file", "outer")
   await mounts.unmount(outer.id)
-  if (!isInRust()) await mounts.unmount(inner.id)
   expect(mounts.list()).toEqual(before)
   expect(await filesystem.readText("/a/b/file")).toBe("below")
   expect(pagesIn(files)).toBe(used)
@@ -255,11 +254,7 @@ test("a mount says where it is also when others have the lock just then", async 
     busy++
     throw new LockTaken()
   }
-  if (files.inRust) files.inRust.mounts.pathOf = blocked
-  else {
-    const pathOf = files.pathOf.bind(files)
-    files.pathOf = (row) => (files.lock.held() ? pathOf(row) : blocked())
-  }
+  files.inRust!.mounts.pathOf = blocked
   expect(placeOf(await mounts.mount({ at: "/link", type: "tmpfs" }))).toBe("/real")
   expect(busy).toBeGreaterThan(0)
   const before = busy
@@ -278,7 +273,7 @@ test("the system's own come back as they were", async () => {
   expect(await filesystem.stat("/dev/null")).toBeDefined()
   expect(await filesystem.stat("/dev/ptmx")).toBeDefined()
   // With the core in Rust the page finds what a program does: the name of a terminal goes with its master.
-  expect((await filesystem.stat("/dev/pts/0")) === undefined).toBe(isInRust())
+  expect((await filesystem.stat("/dev/pts/0")) === undefined).toBe(true)
   expect(
     beside.user.open("/dev/ptmx", { access: Access.Read | Access.Write }),
   ).toBeGreaterThanOrEqual(0)

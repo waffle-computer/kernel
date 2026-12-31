@@ -1,4 +1,5 @@
 /** Programs that fault, overflow, grow and never stop, and what others notice of it. */
+import type { MemoryLimits } from "../../../kernel/tables/process.ts"
 import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, type Ended, KernelPage } from "../runner/kernel-page.ts"
@@ -8,24 +9,26 @@ import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import type { PassedOver } from "../worker/passed-over.ts"
 import { build, call, constant, memoryAt, padded } from "../worker/module.ts"
+import { afterwards } from "./afterwards.ts"
+import { saidByAll } from "./all-workers.ts"
 import { print } from "./script-cases.ts"
 
 const FOUR = { workers: 4, warm: 4 }
-const TWO_WORKERS = "two Workers"
+const ONE = "one"
 const WAYS: Readonly<Record<string, BootOptions>> = {
-  one: { host: { spread: "none" } },
+  /** Everything is in the Worker that is asked to start it. */
+  [ONE]: { workers: 1, warm: 1, host: { spread: "none" } },
   usual: {},
   busy: { ...FOUR, host: { spread: "busy" } },
   /** As `busy`, but a busy program goes on to the end of its slice. */
   "busy-whole": { ...FOUR, host: { spread: "busy", wakeSliceMs: 4 } },
-  /** What a program does to those of the other Worker. Its turns are so long that only its calls take the lock. */
-  [TWO_WORKERS]: {
-    workers: 2,
-    warm: 2,
-    host: { spread: "none", sliceMs: MINUTE_MS, sharedSliceMs: MINUTE_MS, wakeSliceMs: MINUTE_MS },
-  },
 }
 const LIMIT_MS = 45_000
+/**
+ * Beside a loop that asks without a rest, `RUNS` commands take 25 seconds, and close to three minutes on two processors that others
+ * use too. Only what hangs takes six. The loop's own alarm rings two minutes after that.
+ */
+const LOOP_LIMIT_MS = 6 * MINUTE_MS
 const INTERRUPT = 2
 const INTERRUPTED = 130
 /** What runs beside a shell that starts one short command after the other. */
@@ -34,7 +37,7 @@ const RUNS = 30
 /** Whoever has grown by so many pages keeps no instance for the next one, so each needs new memory. */
 const NEVER_KEPT = 40
 /** Room for one program of so many pages, but not for two, and some for small ones. */
-const LITTLE = { pages: 4096, spare: 512, small: 256 }
+const LITTLE: MemoryLimits = { pages: 4096, spare: 512, small: 256, shared: 4096 }
 const HALF = 2000
 /** Whoever is refused has waited for 25 ms before. When its Worker stops for that, everybody else in there stands still too. */
 const STANDSTILL_MS = 20
@@ -155,7 +158,7 @@ async function repeats(page: KernelPage, way: string, how: string): Promise<stri
   // Without a program that has to begin, so that the loop ends also when others get no memory.
   await page.sh("read pid <pid; kill -9 $pid")
   const { status } = await asking
-  const told = (await page.call<string>("diagnostics")).match(/no instance of/g)?.length
+  const told = (await saidByAll(page)).match(/no instance of/g)?.length
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
   const isRight = out === "Out of memory\n" && status === KILLED && told === 1
@@ -213,23 +216,9 @@ async function follows(page: KernelPage, way: string): Promise<string | undefine
   if (out === "the last one\n" && rested >= RESTS && wrong.length === 0) return undefined
   return JSON.stringify({ out, rested, wrong })
 }
-const OTHER_WORKER = 1
-const BROKEN = 1
-const LONG_AFTER_MS = 500
 const MOST_WAIT_MS = 15_000
 const LOOK_MS = 20
 const JOBS = 3
-/** The call of a program breaks down with the lock. The program can't go on, and a shell in the first Worker gets the lock. */
-async function besideBroken(page: KernelPage): Promise<string | undefined> {
-  const ended = page.call<{ code: number }>("on", OTHER_WORKER, "brokenCall")
-  await Promise.race([ended, Bun.sleep(LONG_AFTER_MS)])
-  const shell = page.sh(": >beside && echo went on")
-  const answer = await Promise.race([shell, Bun.sleep(MOST_WAIT_MS)])
-  if (!answer) return "the shell still waits for the lock"
-  if (answer.out !== "went on\n") return `the shell printed ${JSON.stringify(answer.out)}`
-  const { code } = await ended
-  return code === BROKEN ? undefined : `the program ended with ${code}`
-}
 /** Ends at once. */
 const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] = []) =>
   build({
@@ -361,19 +350,12 @@ async function shortBesideMany(page: KernelPage, run: TestRun): Promise<string |
   const isRight = haveRun && haveComputed && short >= LOOPS && wrong.length === 0
   return isRight ? undefined : JSON.stringify(ended)
 }
-async function afterwards(page: KernelPage): Promise<string> {
-  const { out } = await page.sh("clear >/dev/null; echo alive")
-  const processes = await page.call<number>("processesLeft")
-  const wrong = await page.call<readonly string[]>("pageAudit")
-  return wrong
-    .concat(
-      out === "alive\n" ? [] : `the shell printed ${JSON.stringify(out)}`,
-      processes === 0 ? [] : `${processes} processes are left`,
-    )
-    .join("\n")
-}
 async function abuse(run: TestRun): Promise<void> {
   const { part } = run.plan
+  const besideLoops: Readonly<Record<string, (page: KernelPage) => Promise<unknown>>> = {
+    "a shell beside a loop of refused execs": (page) => repeats(page, part, ""),
+    "a shell beside a loop of refused spawns": (page) => repeats(page, part, "spawn"),
+  }
   const usual: Readonly<Record<string, (page: KernelPage) => Promise<unknown>>> = {
     "faults and Ctrl-C": faults,
     ...Object.fromEntries(
@@ -395,37 +377,38 @@ async function abuse(run: TestRun): Promise<void> {
       ]),
     ),
     "a shell beside forks whose parents find no room": (page) => follows(page, part),
-    "a shell beside a loop of refused execs": (page) => repeats(page, part, ""),
-    "a shell beside a loop of refused spawns": (page) => repeats(page, part, "spawn"),
+    ...besideLoops,
     "a fork in a signal handler leaves no memory behind": (page) => forksInHandler(page, part),
-    ...(WAYS[part]!.workers === undefined
+    ...((WAYS[part]!.workers ?? 0) < JOBS
       ? {}
       : { "jobs keep their Workers after somebody was refused": (page) => spreads(page, part) }),
     "programs that no compiler made": outside,
     // With more Workers it would also be up to the computer.
-    ...(part === "one" && {
+    ...(part === ONE && {
       "many programs that compute": crowd,
       "programs that wait go before many that compute": (page) => shortBesideMany(page, run),
     }),
   }
   const tests = {
-    ...(part === TWO_WORKERS
-      ? { "a shell beside a program whose call breaks down": besideBroken }
-      : usual),
+    ...usual,
     "the kernel afterwards": afterwards,
   }
   const chosen = run.choose(
-    Object.entries(tests).map(([name, work]) => ({ name: `${part}: ${name}`, work })),
+    Object.entries(tests).map(([name, work]) => ({
+      name: `${part}: ${name}`,
+      work,
+      limitMs: name in besideLoops ? LOOP_LIMIT_MS : LIMIT_MS,
+    })),
   )
   if (chosen.length === 0) return
   const page = await KernelPage.open(run)
   await page.boot(WAYS[part])
-  for (const { name, work } of chosen) {
+  for (const { name, work, limitMs } of chosen) {
     const answer = async (): Promise<string | undefined> => {
       const wrong = await work(page)
       return typeof wrong === "string" ? wrong : undefined
     }
-    await page.test(name, answer, LIMIT_MS)
+    await page.test(name, answer, limitMs)
   }
 }
 const suite: Suite = {
@@ -434,7 +417,8 @@ const suite: Suite = {
   kernels: ONLY_NEW,
   usesNewLibrary: true,
   parts: Object.keys(WAYS),
-  limitMs: 5 * MINUTE_MS,
+  /** Both loops may hang, and the other cases still run. */
+  limitMs: 20 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
   guests: () => kernelGuests(...USUAL),

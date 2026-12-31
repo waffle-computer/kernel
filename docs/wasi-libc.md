@@ -11,24 +11,25 @@ with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 | `waffle-process.o`                      | Kernel working directory, [file modes](permissions.md), descriptor inheritance, jobs, terminals, signals and timers                                                                                                                       |
 | `waffle-main-envp.o`                    | Add at the final command link only for a three-argument `main(argc, argv, envp)`                                                                                                                                                          |
 | `waffle-locks.o`                        | Advisory byte-range locks                                                                                                                                                                                                                 |
-| `waffle-sockets.o`                      | TCP, UDP and [Unix sockets](unix-sockets.md) with descriptor passing                                                                                                                                                                      |
-| `waffle-idle-sleep.o`                   | Lets a shell, or another program that calls `fork`, give up its Worker and memory while it waits for terminal input. Link it with `idleSleep: true` and the continuation fork profile on `wasm32-wasip1`; the default link leaves it out. |
-| `libwasi-emulated-mman.a`               | Mapping operations including bounded [shared files](vfs.md#shared-memory-files)                                                                                                                                                           |
+| `waffle-sockets.o`                      | TCP, loopback UDP and [Unix byte streams](unix-sockets.md)                                                                                                                                                                                |
+| `libwasi-emulated-mman.a`               | Private mappings. See [file sharing limits](vfs.md#shared-memory-files)                                                                                                                                                           |
 
 Start with [build and link](#build-and-link). See [process calls](#process-calls)
 for search paths, waits and descriptor flags.
 
+The socket library handles bytes. Passing file descriptors in socket
+messages is unavailable. A send with descriptors fails with `ENOTSUP`.
+
 ## Inherited descriptors
 
-Waffle preserves child binding numbers exactly. Before worker instantiation it reserves every incoming target, then places each filesystem preopen in the lowest free descriptor starting at 3. Root is fd 3 normally, fd 4 with an inherited fd 3, and fd 10 with inherited fds 3 through 9. A sparse target such as 1,000,000 does not move root above that target. Multiple preopens fill the remaining lowest gaps in declaration order.
-
-`fd_prestat_get` reports only actual preopens. Open inherited descriptors return `BADF`, not a fabricated preopen or `NOTSUP`. Rights and filesystem ownership remain attached to the moved preopen. Binding placement and installation finish before WebAssembly instantiation, including its start section. Direct `Wasi` callers that install inherited descriptors supply the same targets through `reservedFds` before calling `descriptors.inherit`.
-
-A program with `waffle-process.o` sends both absolute and relative paths through `AT_FDCWD` and keeps no
-list of preopens. Closing or reusing the preopen number leaves the working directory and root grant
-intact. Dropping rights on the preopen narrows the shared grant for all threads.
-A plain link uses libc’s preopen table. Libc updates that table on close, duplication over a preopen
-and renumber. Raw Preview 1 descriptor changes bypass these updates.
+Use `fd_prestat_get` to identify preopened directories. The standard streams
+may be closed, and a child can inherit descriptors beyond them. Never
+assume descriptor 3 is the root. With `waffle-process.o`, libc asks the kernel
+through `runtime_fs.cwd_route` and then sends absolute and relative paths with
+`AT_FDCWD`. Closing the preopen leaves the root and working directory in place.
+A plain link resolves names against its own list of preopens. It updates that
+list on close, duplication over a preopen and renumber. Direct WASI calls bypass
+those updates. See [the host ABI](host-abi.md#libc-profile-imports).
 
 ## Why libc must be rebuilt
 
@@ -36,7 +37,7 @@ Unchanged wasi-libc stops preopen discovery at the first `BADF` from `fd_prestat
 
 ## Choose a fork profile
 
-Choose one profile at compile time. Only continuation fork supports pthreads.
+Choose continuation fork for single-threaded programs and pthreads.
 With `@waffle-os/runtime/tooling`, pass `forkProfile: "continuation"` to
 `wasiBuildConfiguration`, `verifyWasiGuest` and `stageProgram`. Verify the linked module
 before preparation and supply a Wafflify preparation step when staging. Use the same
@@ -80,12 +81,6 @@ declare these calls, so a program that defines its own static versions must remo
   `pthread_atfork` runs prepare handlers newest first, then parent or child
   handlers oldest first. For a threaded command, use the threads sysroot
   with `-pthread` and follow the [child restrictions](host-abi.md#continuation-fork).
-- For the constrained [fork-to-exec path](host-abi.md#fork-phase-1), define
-  `_WAFFLE_FORK_PROFILE`, enable `-mllvm -wasm-enable-sjlj` and link
-  `waffle-fork.o` alongside `waffle-process.o`. The child can exec or exit
-  under the restrictions of that profile. Use `forkProfile: true` in the
-  build configuration and `forkProfile: "required"` in the linked verifier.
-
 ## Process calls
 
 For a bare executable name, `posix_spawnp` searches the caller's `PATH`, even when `envp`
@@ -102,45 +97,31 @@ remaining candidates are missing, the call returns `EACCES`.
 
 `execvp` searches the caller's `PATH` in libc and calls `execve` for each candidate.
 
-A runtime that needs all three standard streams before `main` can link `waffle-process.o` and call
-`__waffle_fill_stdio(fd)` from `<unistd.h>` for descriptors 0, 1 and 2. Each call leaves an existing
-stream alone or installs a read-write null handle in the vacant slot. The call needs no filesystem
-preopen. It returns zero on success or -1 with `errno` set on failure. A reserved slot gives
-`EBUSY` and any other descriptor number gives `EINVAL`. Standard startup leaves vacant slots alone.
+`getpid` and `getppid` report the process and parent IDs. Use
+[process groups](host-abi.md#process-groups-and-sessions) to manage a
+pipeline. A call to `kill` with signal 0 tests the target without delivering a signal.
 
-`getpid` and `getppid` return the logical PIDs from `runtime_proc.process_id` and `parent_process_id`, not the execution handle. `getpgrp`, `getpgid`, `setpgid`, `setsid` and `getsid` call the matching `runtime_proc` imports (see [Process groups and sessions](host-abi.md#process-groups-and-sessions)). `kill` routes positive PIDs to `probe_process` (signal 0) or `runtime_proc.kill`, routes `pid == 0` and `pid < -1` (plus `killpg`) to `runtime_proc.kill_group`, returns `ESRCH` for `INT_MIN`, and returns `ENOSYS` for broadcast `kill(-1, sig)`. A fatal or deliverable handled signal reaching the caller through a single-process or group kill takes effect before `kill`/`killpg` returns (fatal signals unwind via `RP_SIGNAL_CHECK_FATAL`, and handled signals run through libc's `__waffle_signal_dispatch`). `<sys/wait.h>` includes `<signal.h>` under the standard POSIX/XOPEN/GNU/BSD feature-test guard without requiring `_WASI_EMULATED_SIGNAL`, while keeping `waitid` guarded.
+`wait`, `waitpid` and `waitid` use [the same wait operation](host-abi.md#typed-wait-results).
+Inspect the status with `WIFEXITED` before `WEXITSTATUS`, or `WIFSIGNALED`
+before `WTERMSIG`. With `WNOHANG`, `waitpid` returns 0 if a matching child
+exists but has no report. `waitid` clears `si_pid` in that case.
+Use `WNOWAIT` with `waitid` to inspect the status without consuming it.
 
-`wait`, `waitpid` (including `pid > 0`, `-1`, `0`, `<-1`, and `INT_MIN -> ECHILD`), and `waitid` (`P_ALL`, `P_PID`, `P_PGID`, `WNOHANG`, `WEXITED`, `WSTOPPED`/`WUNTRACED`, `WCONTINUED`, `WNOWAIT`) call `runtime_proc.waitid`. GNU and BSD builds also expose `wait3` and `wait4`. With the Rust core they report the CPU time of the child and the children it waited for. With the TypeScript core they report zero for that time. `waitpid` and `wait` report statuses in Linux layout, so `WIFEXITED`, `WEXITSTATUS`, `WIFSIGNALED`, `WTERMSIG`, `WIFSTOPPED`, `WSTOPSIG` and `WIFCONTINUED` work; a child that never started reports exit status 127 (`ENOENT`) or 126 (other start failure). The status pointer may be null. With `WNOHANG`, a running matching child returns `0` (`waitpid`) or `0` with `si_pid == 0` and `si_signo == 0` (`waitid`). Blocking calls run under `RestartClass.SYS` inside `runtime_proc.waitid`: handlers with `SA_RESTART` restart automatically, while handlers without `SA_RESTART` return `EINTR` and leave the child waitable. When `SIGCHLD` is `SIG_IGN` or `SA_NOCLDWAIT` is set, exiting children auto-reap without zombies and a blocking wait returns `ECHILD` once no matching children remain. `posix_spawn` returns the error of a start that fails and leaves no child to wait for.
-
-`POSIX_SPAWN_SETSID` and `POSIX_SPAWN_SETPGROUP` give the child a session or a process group before its file actions run. A group outside the child's session is `EPERM`, a negative one `EINVAL`, and both flags together `EPERM`, as on Linux.
-
-`clock_gettime` reads the CPU time of the caller's own process and thread through
-`CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID`. No call can sleep on these clocks or set a
-timer on them. With `-lwasi-emulated-process-clocks`, `clock`, `times` and `getrusage` tell the CPU time
-of the process. With the Rust core, `times` and `getrusage(RUSAGE_CHILDREN)` also report the CPU time
-of children the process waited for. The TypeScript core reports zero for children. All CPU time counts
-as user time because a browser does not report system time separately.
-
-`system` runs `/bin/sh -c` the same way as `popen`. Without `waffle-process.o` it fails with `ENOSYS`, and `system(NULL)` returns 0.
-
-`<sys/inotify.h>` declares `inotify_init`, `inotify_init1`, `inotify_add_watch` and `inotify_rm_watch`. A program that calls none of them imports nothing for them.
-
-`isatty` asks for the settings of the terminal, so it returns 0 with `EIO` after a hang-up. Without `waffle-process.o` it looks at the file type.
+GNU and BSD builds also expose `wait3` and `wait4`. Both clear the resource
+usage record, so they report no CPU time. A failed `posix_spawn` leaves no
+child to reap. `POSIX_SPAWN_SETSID` and `POSIX_SPAWN_SETPGROUP` fail with
+`ENOSYS`. Call `setsid` or `setpgid` in the child instead.
 
 `popen` and `pclose` are musl's. `popen` runs `/bin/sh -c` through `posix_spawn`, and `pclose` returns
 the child's wait status. Without `waffle-process.o` both fail with `ENOSYS`.
 
-`sem_open`, `sem_close` and `sem_unlink` give named semaphores between processes. The semaphore is the
-file `/dev/shm/sem.NAME`, as in glibc, and the kernel counts on it (see
-[named semaphores](host-abi.md#named-semaphores)), because two processes share no memory to wait on.
-Opening a semaphore again returns the same address until its last `sem_close`. A process can hold 4,096
-(`SEM_NSEMS_MAX`). Without `waffle-process.o`, `sem_open` fails with `ENOSYS`.
+Named semaphores are unavailable. Check [the import index](host-abi.md#import-index)
+before depending on an interface declared in the sysroot.
 
 `pipe2` accepts `O_CLOEXEC` and `O_NONBLOCK`, alone or together. Any other flag returns `EINVAL` before a pipe is created, including `O_DIRECT` and `O_EXCL`, which Linux uses for packet and notification pipes. `dup2(fd, fd)` checks `fd` and changes nothing, so close-on-exec stays as it was. `dup` and `dup2` clear close-on-exec on the new descriptor, and `dup3` sets it when asked. `fcntl(F_DUPFD)` returns `EMFILE` when no descriptor at or above the minimum is free.
 
-The `waffle-v0.4.16` sysroot sets `FD_CLOEXEC` with a separate `runtime_proc.fd_cloexec` call after opening the file. A sibling can spawn between the calls. Updating the runtime alone cannot change that sequence in an existing binary.
-
-Rebuild with [Waffle libc 0.4.17](https://github.com/waffle-computer/wasi-libc/pull/30) to pass `O_CLOEXEC` at open time. `waffle-process.o` supplies the open hook. The public C value stays `0x20000000`. The hook sets the `0x40` flag in `runtime_fs.path_open_mode`, including for read-only opens. The runtime installs the descriptor and its flag together, so a sibling that spawns sees either no descriptor or a marked one.
+Use `O_CLOEXEC` to set close-on-exec during the open.
+`waffle-process.o` supplies the open hook. The public C value stays `0x20000000`. The hook sets the `0x40` flag in `runtime_fs.path_open_mode`, including for read-only opens. The runtime installs the descriptor and its flag together, so a sibling that spawns sees either no descriptor or a marked one.
 
 ## Signals
 
@@ -148,22 +129,63 @@ On wasm32, `SIG_DFL`, `SIG_IGN` and `SIG_ERR` have the handler values 0, 0xfffff
 0xffffffff. Language bindings can use these constants directly. A real handler can occupy
 function table slot 1. Rebuild commands that referenced the old `__SIG_IGN` or `__SIG_ERR` symbols.
 
-The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sigmask`, `sigpending`, `raise`, `sigqueue`, `sigsuspend`, `sigtimedwait`, `sigwaitinfo`, `sigwait`, `pause`, `abort`, the `sigset_t` helpers (`sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember`), `psignal` and `strsignal`, and on the threads target `pthread_kill` and `pthread_cancel`. `<signal.h>` declares `sigsuspend` and the other signal calls without `_WASI_EMULATED_SIGNAL`, `<unistd.h>` declares `pause`, and `sigset_t` has musl's 128-byte layout. There is one implementation: wasi-libc's emulation of `signal` and `raise` is gone.
+The kernel delivers signals 1 through 31. Libc reserves 32 through 34
+for threads. The headers also declare real-time signals and `sigqueue`.
+**`sigqueue` is unavailable.** Its wrapper returns `-1` with `errno` set to
+`ENOSYS`, even for a standard signal such as `SIGINT`.
 
-`SIGRTMIN` is 35 and `SIGRTMAX` is 64, as in musl. Signals 32 to 34 belong to libc's thread code (`SIGCANCEL` is 34): `sigaddset`, `sigdelset`, `sigaction`, `raise` and `pthread_kill` refuse them with `EINVAL`, `sigfillset` leaves them out, and libc clears them from every application signal set it passes to the kernel or returns. glibc's `SIGRTMIN` is 34, so print `SIGRTMIN` rather than compare it with a Linux value. `syscall` is declared for `_GNU_SOURCE` and `_BSD_SOURCE` and fails every number with `ENOSYS`; `<sys/syscall.h>` defines no `SYS_*` numbers.
+Include `<signal.h>` for the signal calls and `<unistd.h>` for `pause`.
+You do not need `_WASI_EMULATED_SIGNAL`. The `sigset_t` type uses musl's
+128-byte layout. The patched `libc.a` supplies the following calls.
 
-- The kernel keeps each signal's disposition, pending delivery and blocked bit (see [the host ABI](host-abi.md#signal-mask)), while `waffle-signal.c` keeps the linearizable `actions[]` table protected by `sigaction_lock` and host critical-section deferral (`RP_SIGNAL_CRITICAL_ENTER`/`EXIT`). Linking `sigaction()` or `signal()` pulls `waffle-signal-dispatch.o`, which exports `__waffle_signal_dispatch() -> i32`; stock WASI, `raise()`-only, and `abort()`-only binaries never pull that export or `runtime_proc.claim_signal`.
-- The host invokes `__waffle_signal_dispatch()` at [five delivery points](host-abi.md#host-driven-signal-dispatch-and-syscall-restart), including the final check as a system call returns. If libc defers an attempt while updating preopens, the local working directory, thread state or the default allocator, it retries after the outermost unlock. A signal arriving after the check may wait until the next delivery point. A threaded continuation `fork` in a handler returns `ENOSYS` before prepare callbacks run.
-- `SA_RESTART` handlers restart `SYS`-class blocking calls (`read`, `write`, `flock`, `F_SETLKW`, `accept4`, `recv`, `send`, `tty_ioctl`, `wait_job`), while `poll_oneoff`, `connect`, and timed sockets return `EINTR`.
-- Handlers run with `sa_mask` and, unless `SA_NODEFER`, the signal itself blocked, after `sigaction_lock` and `criticalDepth` are released so `longjmp`/`siglongjmp` unwinds cleanly. `SA_RESETHAND` restores the default under `sigaction_lock` (preserving `SA_NOCLDSTOP`/`SA_NOCLDWAIT` on `SIGCHLD`) before calling the handler. `SA_SIGINFO` handlers receive `si_signo`, `si_code` (`SI_USER`, `CLD_*` for `SIGCHLD`, `SI_QUEUE` with the sender's `si_pid`, `si_uid` and `si_value` for `sigqueue`, `SI_TKILL` with the sender's `si_pid` and `si_uid` for `pthread_kill`, or `SI_TIMER` with `si_timerid`, `si_overrun`, and `si_value.sival_int` for POSIX timers), with no `ucontext`. `sigtimedwait` and `sigwaitinfo` report the same fields.
-- Each thread has its own mask, and the main thread's mask is the process mask. A spawned thread starts with the mask of the thread that called `pthread_create`, and its `pthread_sigmask` changes only its own mask. `pthread_create` blocks nothing around `thread-spawn`, so the new thread starts with its creator's application mask. A thread of an own-memory member keeps the member's fixed mask instead. `pthread_kill` sends to one thread, which takes the signal at its next delivery point unless its mask blocks it (see [Signal mask](host-abi.md#signal-mask)).
-- `ppoll` and `pselect` wait under their signal mask, which the kernel swaps in and out as one step with
-  the wait (see [masked poll](host-abi.md#masked-poll)). A signal that only the temporary mask allows ends the wait
-  with `EINTR`, unless a descriptor is already ready. Without `waffle-process.o` the mask is ignored.
-- On the threads target, a handler that runs while `sem_wait` or `sem_timedwait` waits ends the wait with `EINTR`, as on Linux: always for `sem_timedwait`, and for `sem_wait` unless the action has `SA_RESTART`. The first handler decides, and the ended wait takes no unit. Mutexes, condition variables, read-write locks, barriers and `pthread_join` go on waiting.
-- `SIGKILL` and `SIGSTOP` reject a new action with `EINVAL`, and masking them does nothing. Querying their action reports the default. `SIGTSTP`, `SIGTTIN`, `SIGTTOU` and `SIGCONT` route their disposition, mask and delivery through the kernel so job control (`^Z`, background TTY reads/writes, `waitpid(..., WUNTRACED | WCONTINUED)`) works end to end.
+| Use | Functions |
+| --- | --- |
+| Set actions and masks | `sigaction`, `signal`, `sigprocmask`, `pthread_sigmask` |
+| Send or wait | `raise`, `abort`, `sigpending`, `sigsuspend`, `sigtimedwait`, `sigwaitinfo`, `sigwait`, `pause` |
+| Manage a set | `sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember` |
+| Describe a signal | `psignal`, `strsignal` |
+| Threads target | `pthread_kill`, `pthread_cancel` |
 
-`abort()` ends a Waffle command with `SIGABRT`. `abort.c` calls a weak `__waffle_abort` hook defined in `waffle-abort.o` (kept separate from `waffle-signal.o` and `waffle-signal-dispatch.o` so linking `waffle-process.o` or `waffle-fork.o` without `sigaction()` emits no `__waffle_signal_dispatch` export or `claim_signal` import). The hook raises `SIGABRT`, which runs an installed handler only when `SIGABRT` is deliverable (not blocked or ignored), then calls `runtime_proc.signal(SIGABRT, RP_SIGNAL_ABORT)` (see [the host ABI](host-abi.md#signal-mask)), which ends the process by `SIGABRT` whatever the handler, disposition or mask, as Linux guarantees. `abort()` never blocks signals or writes the `actions[]` table, so it cannot race another thread's `sigaction`. A program linked without `waffle-process.o`, `waffle-fork.o`, or signal calls leaves the hook unresolved: its `abort()` stays a trap and it imports nothing from `runtime_proc`. In Phase 1 fork child mode, every terminal-capable `runtime_proc.signal` and `runtime_proc.signal_mask` call checks for a `+1` fork landing, and `write`/`writev`/`send`/`sendmsg` check `__waffle_fork_check_pipe_landing(EPIPE)` (before freeing multi-iovec buffers) via `runtime_proc.signal(0, 4)` to invoke `__waffle_fork_longjmp()`; both pipe and socket `SIGPIPE` (including buffered `sendmsg`) latch the landing and unwind cleanly.
+### Delivery and restart
+
+Each thread inherits its creator's [mask](host-abi.md#signal-mask).
+`pthread_sigmask` changes only the caller's mask. `pthread_kill` targets
+one thread. A handler blocks the signals in `sa_mask` and, unless it sets
+`SA_NODEFER`, its own signal.
+
+The kernel tracks dispositions, pending signals and masks. Libc protects
+its handler table with `sigaction_lock` and defers dispatch while changing
+it. Linking `sigaction` or `signal` pulls in `waffle-signal-dispatch.o`,
+which exports `__waffle_signal_dispatch() -> i32`. A stock WASI link or
+a program using only `raise` or `abort` needs neither this export nor
+`runtime_proc.claim_signal`.
+
+The kernel checks for [due handlers](host-abi.md#host-driven-signal-dispatch-and-syscall-restart)
+as a system call returns. If libc deferred dispatch while updating preopens,
+the working directory, thread state or the allocator, it retries after
+the outermost unlock. A signal arriving later can wait until the next
+delivery point. In a threaded program, `fork` in a handler fails with
+`ENOSYS` before the prepare callbacks run.
+
+- Before any bytes move, `SA_RESTART` can restart a blocked `read` or
+  `write`. After a partial transfer, use the byte count to resume.
+- `SA_RESTART` can also restart `flock`, `F_SETLKW`, child waits,
+  terminal ioctls and untimed `connect`, `accept4`, `recv` and `send`.
+  A socket wait with a timeout can return `EINTR` even with `SA_RESTART`.
+- `poll_oneoff`, `ppoll` and `pselect` can return `EINTR` regardless of
+  `SA_RESTART`. With `waffle-process.o`, `ppoll` and `pselect` install a
+  [temporary mask](host-abi.md#masked-poll) for the wait. Without that
+  object they ignore the mask.
+- On the threads target, a handler interrupts `sem_timedwait` even with
+  `SA_RESTART`. For `sem_wait`, the first handler decides whether to
+  restart. An interrupted wait takes no unit. Mutexes, condition variables,
+  read-write locks, barriers and `pthread_join` keep waiting.
+- Changing the action of `SIGKILL` or `SIGSTOP` fails with `EINVAL`.
+  Masking either signal has no effect. Querying it gives the default action.
+  The kernel handles `SIGTSTP`, `SIGTTIN`, `SIGTTOU` and `SIGCONT` for
+  [terminal job control](guides/terminals.md#guest-job-control).
+
+`abort()` ends a Waffle command with `SIGABRT`. `abort.c` calls a weak `__waffle_abort` hook defined in `waffle-abort.o` (kept separate from `waffle-signal.o` and `waffle-signal-dispatch.o` so linking `waffle-process.o` or `waffle-fork.o` without `sigaction()` emits no `__waffle_signal_dispatch` export or `claim_signal` import). The hook raises `SIGABRT`, which runs an installed handler only when `SIGABRT` is deliverable (not blocked or ignored), then calls `runtime_proc.signal(SIGABRT, RP_SIGNAL_ABORT)` (see [the host ABI](host-abi.md#signal-mask)), which ends the process by `SIGABRT` whatever the handler, disposition or mask, as Linux guarantees. `abort()` never blocks signals or writes the `actions[]` table, so it cannot race another thread's `sigaction`. A program linked without `waffle-process.o`, `waffle-fork.o`, or signal calls leaves the hook unresolved: its `abort()` stays a trap and it imports nothing from `runtime_proc`.
 
 `-D_WASI_EMULATED_SIGNAL` changes nothing, and `libwasi-emulated-signal.a` stays as an empty archive. Programs and build systems that still pass `-lwasi-emulated-signal` link unchanged and get the `libc.a` implementations.
 
@@ -222,6 +244,10 @@ Set `WASI_SDK_PATH` to the wasi-sdk 35.0 directory and run:
 
 ```sh
 WAFFLE_PACKAGE="$PWD/packages/waffle" # or "$PWD/node_modules/@waffle-os/runtime"
+build=$(mktemp -d "$PWD/waffle-sysroots.XXXXXX")
+PATCHED_SYSROOT="$build/plain"
+THREADS_SYSROOT="$build/threads"
+CPP_SYSROOT="$build/cpp"
 bash "$WAFFLE_PACKAGE/scripts/build-wasi-libc.sh" "$PATCHED_SYSROOT"
 # The threads sysroot (lib/wasm32-wasip1-threads, same output list):
 bash "$WAFFLE_PACKAGE/scripts/build-wasi-libc.sh" --target wasm32-wasip1-threads "$THREADS_SYSROOT"

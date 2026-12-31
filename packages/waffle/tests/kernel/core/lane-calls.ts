@@ -5,10 +5,10 @@
  *
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/lane-calls.ts [CASE...]`
  */
-import { GONE } from "../../../kernel/abi/calls.ts"
 import { endLeft, NO_RESTART } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
+  Clock,
   EAGAIN,
   EINTR,
   ENOSYS,
@@ -58,11 +58,10 @@ import {
   hearOf,
   runCases,
 } from "./findings.ts"
-import { putQuestions, toRead } from "./polling.ts"
+import { inTime, putQuestions, toRead } from "./polling.ts"
 import { Program } from "./program.ts"
 import { makeFarApart, moved, socketPair } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
-import "./sockets.ts"
 import { chooseCore } from "./version.ts"
 import { raw } from "./with-terminals.ts"
 import {
@@ -596,7 +595,7 @@ const cases: Cases = {
       [USR1, 0],
     ] as const) {
       const lanes = new Lanes()
-      const { files, kernel, root } = lanes.h.world
+      const { files, wakes, root } = lanes.h.world
       const questions: Question[] = []
       const what = `signal ${signal}`
       root.awaitNames(BROUGHT)
@@ -620,7 +619,7 @@ const cases: Cases = {
       await lanes.settle()
       f.equal(`${what}: handlers`, handled, 1)
       root.mkdir(`${BROUGHT}/new`)
-      if (files.questions.answer(questions[0]!, 0)) kernel.wakeProcess(program.seat.proc.slot)
+      if (files.questions.answer(questions[0]!, 0)) wakes.wakeProcess(program.seat.proc.slot)
       f.equal(`${what}: stat`, await lanes.through(looking), answer)
       f.equal(`${what}: questions`, questions.map((question) => question.name).join(), "new")
       f.equal(`${what}: calls in TypeScript`, lanes.missed.join(), "")
@@ -742,6 +741,49 @@ const cases: Cases = {
       const blocked = lanes.h.world.kernel.proc(first.seat.proc.slot, P.Blocked)
       f.equal("mask after cancellation", blocked, changes ? 1 << Signal.HUP : 0)
     }
+  },
+  async "a masked wait of a lane sees a signal that has come, also when the lock is taken"(f) {
+    for (const isBusy of [false, true]) {
+      const { lanes, first, second, reads } = two()
+      const epoll = first.now(PROC, "epoll_create1", 0)
+      let ran = 0
+      first.handle(Signal.HUP, () => void ran++)
+      await first.mask(MaskChange.Block, bit(Signal.HUP))
+      const waits = {
+        poll: () => first.call(PROC, "ppoll", LIST, BUFFER, 2, OUT, MASK),
+        epoll_wait: () => first.call(PROC, "epoll_pwait", epoll, BUFFER, 1, 1n, MASK, OUT),
+      }
+      for (const [name, wait] of Object.entries(waits)) {
+        const before = ran
+        first.view.setBigUint64(MASK, 0n, true)
+        putQuestions(first.view, LIST, [toRead(reads), inTime(Clock.MONOTONIC, 0)])
+        await second.kill(first.pid, Signal.HUP)
+        const busy = isBusy ? busyAt(lanes, name) : undefined
+        f.equal(name, await lanes.through(wait()), -EINTR)
+        lanes.onCall = () => {}
+        f.equal(`${name}: handlers`, ran, before + 1)
+        if (busy) f.isTrue(`${name}: the lock was taken only once`, busy() > 1)
+        await first.mask(MaskChange.Block, 0n, OUT)
+        f.equal(`${name}: the mask`, first.view.getBigUint64(OUT, true), bit(Signal.HUP))
+      }
+      f.equal("calls in TypeScript", lanes.missed.join(), "")
+    }
+  },
+  async "a lane's wait for no time ends when its program leaves the signal for later"(f) {
+    const { lanes, first, second, reads } = two()
+    first.handle(Signal.HUP, () => {})
+    first.seat.dispatch = () => 0
+    await first.mask(MaskChange.Block, bit(Signal.HUP))
+    first.view.setBigUint64(MASK, 0n, true)
+    putQuestions(first.view, LIST, [toRead(reads), inTime(Clock.MONOTONIC, 0)])
+    await second.kill(first.pid, Signal.HUP)
+    const waits = busyAt(lanes, "poll")
+    f.equal("ppoll", await lanes.through(first.call(PROC, "ppoll", LIST, BUFFER, 2, OUT, MASK)), 0)
+    f.equal("answers", first.out, 1)
+    f.isTrue("the lock was taken only once", waits() > 1)
+    f.equal("signal_pending", first.now(PROC, "signal_pending", INFO), 0)
+    f.equal("what still waits", first.view.getBigUint64(INFO, true), bit(Signal.HUP))
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
   async "sigsuspend lets a signal in and puts the mask back"(f) {
     const { lanes, first, second, disturb } = two()
@@ -1144,7 +1186,6 @@ const cases: Cases = {
     answerAll(h)
     f.equal("what it answers", await lanes.through(opening), 0)
     f.equal("calls in TypeScript", lanes.missed.join(), "")
-    world.calls.letGo(task, 0)
     f.equal("a kept file", world.kernel.proc(task.slot, P.Uses), 0)
     f.equal("the file", h.stat("/open/cold/new"), 0)
     f.isWhole(h)
@@ -1205,7 +1246,7 @@ const cases: Cases = {
   // Made from the start again, it would add its bytes twice.
   async "a write that waits until the disk has it is made once"(f) {
     const { lanes, first, disturb } = two(new Lanes(true))
-    const { files, kernel } = lanes.h.world
+    const { files, wakes } = lanes.h.world
     const flags = FdFlag.APPEND | FdFlag.SYNC
     f.equal("open", await first.open(SAVED, RIGHT_WRITE, Open.CREAT, flags), 0)
     const fd = first.out
@@ -1232,7 +1273,7 @@ const cases: Cases = {
         disturb()
         files.w[Head.SYNC_ERRNO] = errno
         files.w[Head.SYNC_DONE] = wanted
-        kernel.wakeDiskWaiters()
+        wakes.diskAnswered()
         f.equal(what, await lanes.through(writing), errno)
         f.equal(`${what}: its count`, first.out, errno === 0 ? 10 : 0)
       }
@@ -1244,9 +1285,10 @@ const cases: Cases = {
     makeFarApart(lanes.h, LONG)
     f.equal("another open", await first.open("/open/b", RIGHT_READ), 0)
     const before = first.out
-    const waitEntries = busyAt(lanes, "truncate")
+    const waits = busyAt(lanes, "truncate")
     f.equal("open", await lanes.through(first.open(LONG, RIGHT_WRITE, Open.TRUNC)), 0)
-    f.isTrue("the open entered the lock wait", waitEntries() > 0)
+    // The open itself makes the first cut. One more is left.
+    f.equal("cuts after the open that waited for the lock", waits(), 1)
     f.equal("the descriptor", first.out, before + 1)
     f.equal("the size", lanes.h.look(LONG).size, 0)
     f.equal("calls in TypeScript", lanes.missed.join(), "")
@@ -1263,11 +1305,10 @@ const cases: Cases = {
     // Both cuts get the time before each try. JavaScript cannot wrap truncate_at, which takes vectors.
     const { core } = lanes.h.world.kernel
     if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
-    const { disturb, waitEntries } = busyEveryOtherTry(lanes)
     for (const [name, cut] of Object.entries(calls)) {
       makeFarApart(lanes.h, LONG)
       f.equal("open", await first.open(LONG, RIGHT_WRITE), 0)
-      const before = waitEntries()
+      const { disturb, waits } = busyEveryOtherTry(lanes)
       let tries = 0
       core.beforeTime = () => {
         tries++
@@ -1275,8 +1316,8 @@ const cases: Cases = {
       }
       f.equal(name, await lanes.through(cut()), 0)
       core.beforeTime = undefined
-      f.isTrue(`${name} entered the lock wait`, waitEntries() > before)
-      f.isTrue(`${name} did not retry both steps`, tries >= 4)
+      f.equal(`${name}: steps that waited for the lock`, waits(), 2)
+      f.equal(`${name}: each of them was tried again`, tries, 4)
       f.equal(`${name}: the size`, lanes.h.look(LONG).size, PAGE)
     }
     f.equal("calls in TypeScript", lanes.missed.join(), "")
@@ -1337,7 +1378,7 @@ const cases: Cases = {
       thrown = error
     }
     f.isTrue("the signal ends the program", thrown === LEAVE)
-    f.equal("a call after that", lanes.h.world.calls.tick(first.seat.proc) === GONE, false)
+    f.equal("a call of the other one after that", first.now(PROC, "getpid"), first.pid)
     f.isWhole(lanes.h)
   },
   async "a lock on a file is there when its holder lets go"(f) {

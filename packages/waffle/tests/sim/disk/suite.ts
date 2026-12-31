@@ -1,4 +1,3 @@
-import { join } from "node:path"
 import { DiskCheck, DiskWitness, OrderCheck, OrderWitness, TornWitness } from "./checks.ts"
 import type { VolumeProgram } from "./tab.ts"
 import { mutants, orderMutants, tornMutants } from "./mutants.ts"
@@ -12,9 +11,7 @@ import {
   type Suite,
   type World,
 } from "../engine.ts"
-import { diskFile, kernelFile, tableFile } from "./sources.ts"
-
-const PROGRAM = join(import.meta.dir, "typescript-program.ts")
+import { diskFile, kernelFile } from "./sources.ts"
 
 /**
  * Another way to choose among free blocks. Nothing may depend on which one a write gets, and this one uses blocks again
@@ -30,9 +27,9 @@ const FIRST_FIT: Mutant = {
 /** Every directory leaves memory after a commit if it can. */
 const FORGETS_NAMES: Mutant = {
   name: "forgets-names",
-  file: tableFile("names.ts"),
-  find: "    this.makeRoom(this.at.inodes >> 3, this.at.dentries >> 3, 0)\n",
-  replace: "    this.makeRoom(this.at.inodes, this.at.dentries, 0)\n",
+  file: kernelFile("core", "disk", "names.ts"),
+  find: "inodes: Math.floor(inodes / FEW), entries: Math.floor(dentries / FEW) })",
+  replace: "inodes, entries: dentries })",
 }
 /** So does every node of the tree, and there are many commits. Only time may depend on what is there. */
 const FORGETS_NODES: readonly Mutant[] = [
@@ -59,29 +56,28 @@ export const LOCK_CHECKS: Mutant = {
   replace: "const isChecked = true\n",
 }
 
-function variants(forgetsNames: Mutant): readonly (readonly Mutant[])[] {
-  const forgetful = [forgetsNames].concat(FORGETS_NODES)
-  return [[], [FIRST_FIT], forgetful, [FIRST_FIT].concat(forgetful)]
-}
-/**
- * The program in `entry` with these changes, in each of the variants that an input can ask for. `forgetsNames` is `FORGETS_NAMES` for
- * the disk Worker that the program has.
- */
+const forgetful = [FORGETS_NAMES].concat(FORGETS_NODES)
+const VARIANTS: readonly (readonly Mutant[])[] = [
+  [],
+  [FIRST_FIT],
+  forgetful,
+  [FIRST_FIT].concat(forgetful),
+]
+/** The program in `entry` with these changes, in each of the variants that an input can ask for. */
 export const buildVariants = <Exports extends VolumeProgram>(
   entry: string,
   changes: readonly Mutant[],
   mutant?: Mutant,
-  forgetsNames = FORGETS_NAMES,
 ): Promise<readonly Program<Exports>[]> =>
   Promise.all(
-    variants(forgetsNames).map((variant) =>
+    VARIANTS.map((variant) =>
       buildProgram<Exports>(entry, LOCK_CHECKS, ...changes, ...variant, mutant),
     ),
   )
-/** `begin` comes before each task of a program. */
+/** `begin` comes before each task of a program, with what this run does. */
 export const preparedWith = <Exports extends VolumeProgram>(
   programs: readonly Program<Exports>[],
-  begin: (program: Exports, world: World) => void = () => {},
+  begin: (program: Exports, world: World, input: DiskInput) => void = () => {},
 ): PreparedSuite<DiskInput> => ({
   fingerprint: programs.map(({ fingerprint }) => fingerprint).join(" "),
   run: (world, input) =>
@@ -93,7 +89,7 @@ export const preparedWith = <Exports extends VolumeProgram>(
         return {
           call: (label, task) =>
             world.call(worker, label, (exports) => {
-              begin(exports, world)
+              begin(exports, world, input)
               return task(exports)
             }),
           end: () => world.kill(worker),
@@ -107,8 +103,10 @@ export interface DiskSuite extends Suite<DiskInput> {
   /** What is different in the code of all its programs. */
   readonly changes: readonly Mutant[]
 }
+/** All of a suite but how its programs get the kernel's core. */
+export type DiskRecipe = Omit<DiskSuite, "prepare">
 /** The volume of the shared storage under one writer, with crashes and a failing disk. */
-export const diskSuiteWith = (name: string, ...changes: readonly Mutant[]): DiskSuite => ({
+export const diskSuiteWith = (name: string, ...changes: readonly Mutant[]): DiskRecipe => ({
   name,
   input: diskInput,
   always: Object.values(DiskCheck),
@@ -116,8 +114,6 @@ export const diskSuiteWith = (name: string, ...changes: readonly Mutant[]): Disk
   delays: [0],
   mutants,
   changes,
-  prepare: async (mutant) =>
-    preparedWith(await buildVariants<VolumeProgram>(PROGRAM, changes, mutant)),
 })
 export const diskSuite = diskSuiteWith("disk")
 /** The same with every step of a new root record in the next commit. Few seeds live long enough for more than the first one otherwise. */
@@ -133,7 +129,7 @@ const orderSuiteWith = (
   name: string,
   looseMost?: number,
   ...changes: readonly Mutant[]
-): DiskSuite => ({
+): DiskRecipe => ({
   ...diskSuiteWith(name, ...changes),
   input: orderInput(looseMost),
   always: Object.values(OrderCheck),
@@ -155,12 +151,12 @@ export const shortSuite = orderSuiteWith(
   { name: "cuts-soon", file: SPACE, find: "Math.max(8, this.segments >> 1)", replace: "1" },
 )
 /** With more flushes at risk than the format is made for. What it finds is known, see `rates.ts`. */
-export const looseSuites: readonly DiskSuite[] = [8, 16].map((most) =>
+export const looseSuites: readonly DiskRecipe[] = [8, 16].map((most) =>
   orderSuiteWith(`disk-order-${most}`, most),
 )
 
 /** Root records arrive in part, while two or three tabs hand the volume over. */
-const tornSuiteWith = (name: string, looseMost: number): DiskSuite => ({
+const tornSuiteWith = (name: string, looseMost: number): DiskRecipe => ({
   ...diskSuiteWith(name),
   input: tornInput(looseMost),
   sometimes: Object.values(TornWitness),

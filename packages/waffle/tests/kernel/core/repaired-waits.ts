@@ -4,7 +4,6 @@ import { MaskChange } from "../../../kernel/tables/process.ts"
 import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Errno, P, Signal } from "../../../kernel/tables/layout.ts"
 import { WORKER } from "../world.ts"
-import { eventsOf } from "./eventful.ts"
 import { setOf } from "./eventful-program.ts"
 import { type Cases, type Findings, isInRust, onWaits } from "./findings.ts"
 import { BUFFER } from "./program.ts"
@@ -28,7 +27,6 @@ const HANDLED = 1
 function whileReading(f: Findings, open: (p: WatchProgram) => number): void {
   const h = newHand()
   const { kernel, by } = h.world
-  eventsOf(h.world)
   const reader = new WatchProgram(h)
   const fd = open(reader)
   const other = childOf(h, h.task, WORKER)
@@ -62,7 +60,6 @@ export const waitCases: Cases = {
   ...readCases,
   "a late flag never ends an eventfd read that another reader beat"(f) {
     const h = newHand()
-    eventsOf(h.world)
     const reader = new WatchProgram(h)
     const other = new WatchProgram(h)
     const fd = reader.eventfd(0)!
@@ -83,7 +80,6 @@ export const waitCases: Cases = {
   },
   "a late flag never ends a timerfd read that another reader beat"(f) {
     const h = newHand()
-    eventsOf(h.world)
     const reader = new WatchProgram(h)
     const other = new WatchProgram(h)
     const fd = reader.timerfd(Clock.MONOTONIC)!
@@ -106,7 +102,6 @@ export const waitCases: Cases = {
   },
   "a late flag never ends a signalfd read when another thread takes the signal"(f) {
     const h = newHand()
-    eventsOf(h.world)
     const reader = new WatchProgram(h)
     const other = new WatchProgram(h)
     const { by } = h.world
@@ -148,7 +143,6 @@ export const waitCases: Cases = {
   },
   "a late flag leaves the same eventfd number waiting if another writer refills the counter"(f) {
     const h = newHand()
-    eventsOf(h.world)
     const writer = new WatchProgram(h)
     const other = new WatchProgram(h)
     other.by = secondThread(h)
@@ -170,7 +164,6 @@ export const waitCases: Cases = {
   },
   "a late O_NONBLOCK leaves a write waiting for room in an eventfd"(f) {
     const h = newHand()
-    eventsOf(h.world)
     const writer = new WatchProgram(h)
     const reader = new WatchProgram(h)
     const fd = writer.eventfd(0)!
@@ -214,12 +207,9 @@ export const waitCases: Cases = {
     const child = childOf(h, h.task)
     const list = () => h.world.kernel.proc(child.slot, P.WaitList)
     reader.program.by = child
-    parks(reader)
-    try {
-      reader.receive(one)
-    } catch {
-      // The test's own end of a wait that nobody ends.
-    }
+    const waits = parks(reader)
+    f.equal("nobody ends the wait", reader.receive(one), undefined)
+    f.equal("waits", waits(), 1)
     f.isTrue("the call notes its list", list() !== 0)
     h.world.processes.end(child.slot, 0)
     f.equal("the list after the end", list(), 0)

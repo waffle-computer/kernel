@@ -1,17 +1,23 @@
 /** Starts the system for a runtime under Node or Bun. Its Workers are threads, and what a page gets from its server is on the disk here. */
-import { readFile } from "node:fs/promises"
-import { fileURLToPath } from "node:url"
 import type { RuntimeOptions } from "../../runtime.ts"
 import { StorageUnavailableError } from "../../vfs/runtime-error.ts"
-import { addFeatures } from "../features.ts"
+import type { GetModule } from "../core/source.ts"
 import { loadImage } from "../late/system-image.ts"
 import type { Life, StartMachine } from "../page/api/page.ts"
 import { startSystem } from "../page/own/machine.ts"
-import type { Programs } from "../page/system.ts"
+import { coreIn, type Programs } from "../page/system.ts"
 import { Folders } from "./folder/folders.ts"
-import { folderOnPage } from "./folder/install.ts"
 import { LockTable, locksFrom } from "./locks.ts"
-import { ADMISSION, DISK, FORK_TOOL, PROGRAM } from "./places.ts"
+import {
+  ADMISSION,
+  CORE,
+  DISK,
+  FORK_TOOL,
+  LANE_CORE,
+  PROGRAM,
+  readBytes,
+  readKernel,
+} from "./places.ts"
 import { Threads } from "./threads.ts"
 
 /** Whoever makes a runtime installs what it is to run. */
@@ -20,6 +26,15 @@ const noPrograms = async (): Promise<Programs> => ({
   image: await loadImage([], nothing),
 })
 const nothing = (): Promise<never> => Promise.reject(new Error("there is no program"))
+
+const readModule: GetModule = async (address) => {
+  const module = WebAssembly.compile(await readKernel(address))
+  // Whoever takes it hears of a failure. A start that was given up takes nothing.
+  module.catch(() => {})
+  return { module }
+}
+/** Only the first program behind a lane needs the second file. */
+const OWN_CORE = coreIn({ core: () => CORE, laneCore: () => LANE_CORE }, readModule)
 
 const stillThere = (threads: number): string =>
   `${threads} threads of the runtime still run. If the process doesn't end by itself, call process.exit()`
@@ -38,7 +53,6 @@ export const startWithPrograms =
   (firstPrograms: () => Promise<Programs>, modules = OWN_MODULES): StartMachine =>
   async (options, onError, life, supplies) => {
     mustBePossible(options, life)
-    addFeatures([folderOnPage])
     const { ask } = new LockTable()
     const threads = new Threads(ask)
     const whenEnded = async (): Promise<void> => {
@@ -46,6 +60,7 @@ export const startWithPrograms =
       if (left > 0) onError(new Error(stillThere(left)))
     }
     const around = {
+      core: OWN_CORE,
       sources: {
         program: () => threads.start(modules.program()),
         disk: () => threads.start(modules.disk()),
@@ -91,4 +106,4 @@ function mustBePossible({ files, workers }: RuntimeOptions, { plan }: Life): voi
  * open that it gives out in pieces as a `Blob`, until its garbage is collected.
  */
 export const fetchFile = async (href: string): Promise<Response> =>
-  new Response(await readFile(fileURLToPath(href)))
+  new Response(await readBytes(href))

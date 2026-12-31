@@ -6,20 +6,22 @@ import { Head } from "../../../../kernel/tables/store.ts"
 import {
   type Case,
   Op,
+  type Outcome,
   Policy,
   type Switch,
   type ThreadRunner,
   type ThreadSuite,
 } from "../../engine.ts"
+import type { Note } from "../../threads.ts"
 import { namePair } from "../pair.ts"
 import { LockOrders, type Script } from "../lock-orders.ts"
 import { FROM_STOPPED } from "../properties.ts"
 import { type Reaches, Scripted, type Search, searchOf } from "../scripted.ts"
 import { AT } from "../tables.ts"
 import { For, Seen } from "../watch.ts"
+import { Looks } from "./looks.ts"
 import { Call, pageOf, type TurnsPlan } from "./plan.ts"
 import { Moment } from "./properties.ts"
-import { lockTurns } from "./suite.ts"
 
 const WRITER = 0
 /** What becomes of somebody at one of their steps: an end, or so many milliseconds in which it stands still. */
@@ -109,6 +111,7 @@ class Orders extends Scripted<TurnsPlan> {
   private readonly page: number
   private readonly actors: readonly number[]
   private start: readonly Switch[] = []
+  private notes: readonly Note[] = []
   /** Until then nothing is tried. */
   private begins = 0
   constructor(
@@ -120,11 +123,19 @@ class Orders extends Scripted<TurnsPlan> {
     this.page = pageOf(search.plan)
     this.actors = Array.from({ length: this.page + 1 }, (_, actor) => actor)
   }
+  protected override run(one: Turns): Outcome<TurnsPlan> {
+    const outcome = super.run(one)
+    this.notes = outcome.notes
+    return outcome
+  }
   /** The accesses of the last run that others can notice, or that can notice others, without those of a loop that sees nothing new. */
   private points(): readonly Point[] {
     const points: Point[] = []
     const last = new Map<number, string>()
-    for (const { actor, op, memory, address, value, step, own } of this.accesses()) {
+    const looks = new Looks(this.page, this.notes)
+    for (const access of this.accesses()) {
+      const { actor, op, memory, address, value, step, own } = access
+      const isRepeated = looks.advance(access)
       const word = address - AT.base
       const isSeen =
         namePair(address) !== undefined ||
@@ -134,7 +145,7 @@ class Orders extends Scripted<TurnsPlan> {
       const what = `${op} ${memory} ${address} ${value}`
       const isNew = last.get(actor) !== what
       last.set(actor, what)
-      if (step > this.begins && isNew) points.push({ actor, own })
+      if (step > this.begins && isNew && !isRepeated) points.push({ actor, own })
     }
     return points
   }
@@ -193,15 +204,21 @@ class Orders extends Scripted<TurnsPlan> {
   private *whenPageAsks(): Generator<Turns> {
     this.run(this.caseWith(this.start))
     for (const { actor, own } of this.points().filter((point) => point.actor !== this.page)) {
+      // It decides which call of the page looks next, so all orders made from a run have the seed of that run.
+      this.seed++
       const one = this.caseWith(this.start.concat([[actor, own, this.page]]))
       yield* this.andPageHeld(one)
       yield* this.andSomebodyElse(one)
     }
   }
   *all(): Generator<Turns> {
-    const { isPage = false, who, fates } = this.search
     this.open()
-    if (isPage) return yield* this.whenPageAsks()
+    if (this.search.isPage) return yield* this.whenPageAsks()
+    yield* numbered(this.whenOneStops())
+  }
+  /** `who` ends or stands still at each step of its own. */
+  private *whenOneStops(): Generator<Turns> {
+    const { who, fates } = this.search
     this.run(this.caseWith(this.start))
     const steps = this.pointsOf(who)
     for (const fate of fates)
@@ -236,7 +253,7 @@ const competing = (suite: ThreadSuite<TurnsPlan>) =>
   Object.fromEntries(
     Object.entries<Asked>(asked).map(([name, one]) => [
       name,
-      searchOf(suite, one.reaches, (runner) => numbered(new Orders(runner, suite, one).all())),
+      searchOf(suite, one.reaches, (runner) => new Orders(runner, suite, one).all()),
     ]),
   ) as Readonly<Record<keyof typeof asked, Search>>
 export const turnSearchesOf = (suite: ThreadSuite<TurnsPlan>) => ({
@@ -245,4 +262,3 @@ export const turnSearchesOf = (suite: ThreadSuite<TurnsPlan>) => ({
     new LastTake(runner, suite, retire, WRITER).handoff(),
   ),
 })
-export const turnSearches = turnSearchesOf(lockTurns)

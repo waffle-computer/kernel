@@ -525,8 +525,6 @@ const cases: readonly ScriptCase[] = [
     name: "a relative path is in the old folder or the new one while another thread changes it",
     script: "shared-by-threads relative",
     out: lines("40 of 40 saw both folders, wrong: 0"),
-    onlyInRust:
-      "in TypeScript the path meets a change of the folder between two reads that follow each other, and on two busy cores one run in ten never does",
   },
 ]
 export default cases

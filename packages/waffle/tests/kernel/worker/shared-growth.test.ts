@@ -1,7 +1,7 @@
 /** Two Workers with the same tables. Only a Worker that has heard of a memory can use it. */
 import { afterAll, expect, test } from "bun:test"
 import { Job } from "../../../kernel/tables/layout.ts"
-import type { Kernel } from "../../../kernel/core.ts"
+import type { WorkerKernel as Kernel } from "../../../kernel/worker/task/binding.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { PAGE, Program } from "../../../kernel/worker/program.ts"

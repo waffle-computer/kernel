@@ -31,9 +31,12 @@ const decoder = new TextDecoder()
 let runtime: Runtime | undefined
 /** What the runtime has told the app outside of any call. */
 let heard: string[] = []
+/** What was behind each of them. */
+let causes: string[] = []
 function hear(error: unknown): void {
   console.error(error)
   heard.push(String(error))
+  causes.push(String(error instanceof Error ? error.cause : undefined))
 }
 const current = (): Runtime => runtime!
 let holdDisk: (() => void) | undefined
@@ -43,6 +46,7 @@ const ops = {
   async start(options: RuntimeOptions): Promise<string | undefined> {
     await runtime?.dispose()
     heard = []
+    causes = []
     runtime = createRuntime({ ...options, onError: hear })
     try {
       await runtime.filesystem.ready()
@@ -111,6 +115,7 @@ const ops = {
   describe: async (): Promise<readonly string[]> =>
     describeTree(await current().filesystem.root("/work")),
   heard: (): readonly string[] => heard,
+  causes: (): readonly string[] => causes,
   /** Answers what the app hears when not everything went well. */
   stop: (): Promise<string | undefined> =>
     current()

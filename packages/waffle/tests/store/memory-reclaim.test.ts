@@ -4,7 +4,6 @@ import { Making, partsOf } from "../../kernel/core/making.ts"
 import { ActsAs } from "../../kernel/core/shared-numbers.ts"
 import { Errno, OpenFlag, SOURCE_WORDS } from "../../kernel/tables/files.ts"
 import { Head, PAGE } from "../../kernel/tables/store.ts"
-import { Core } from "../kernel/core/builds.ts"
 import { TimedCore } from "../kernel/core/checked.ts"
 import { OwnPage } from "../kernel/core/own-page.ts"
 import { queueClose } from "../kernel/core/queued-close.ts"
@@ -12,8 +11,7 @@ import { chooseForFile } from "../kernel/scene.ts"
 import { broken, makeWorld } from "../kernel/world.ts"
 import { sourceOf } from "./elsewhere.ts"
 
-const core = await chooseForFile(afterAll)
-const inRust = test.skipIf(core === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const ROWS = 256
 const HALF = ROWS / 2
 const DIR = "/open"
@@ -28,7 +26,7 @@ function mounted(): OwnPage {
   return new OwnPage(world)
 }
 
-inRust("creation follows a long link again after a queued close returns the last inode", () => {
+test("creation follows a long link again after a queued close returns the last inode", () => {
   const page = mounted()
   const { world, rust } = page
   const link = DIR + "/" + "a".repeat(90)
@@ -49,7 +47,7 @@ inRust("creation follows a long link again after a queued close returns the last
   expect(broken(world)).toEqual([])
 })
 
-inRust("a list retries only the order that needed the last inode", () => {
+test("a list retries only the order that needed the last inode", () => {
   const page = mounted()
   const { world, rust } = page
   const { core } = world.kernel
@@ -76,7 +74,7 @@ inRust("a list retries only the order that needed the last inode", () => {
   expect(broken(world)).toEqual([])
 })
 
-inRust.each([false, true])(
+test.each([false, true])(
   "reuse a queued source row for a link or image (replacement %p)",
   (replace) => {
     const page = mounted()

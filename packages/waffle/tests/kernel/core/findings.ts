@@ -3,11 +3,11 @@ import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { LoadField, LoadState, Head } from "../../../kernel/tables/store.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { newStat, ROOT_INO } from "../../../kernel/tables/files.ts"
-import { P } from "../../../kernel/tables/layout.ts"
+import { F, FILE_BASE, P } from "../../../kernel/tables/layout.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
+import { casesFor } from "./chosen-cases.ts"
 import { Asleep, type Program } from "./program.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
@@ -38,9 +38,9 @@ export class Findings {
   isTrue(what: string, holds: boolean): void {
     if (!holds) this.wrong.push(what)
   }
-  /** Nobody has the lock, the tables agree with each other, and in Rust no file waits to be freed: whoever has left one does that. */
+  /** Nobody has the lock, the tables agree with each other, and no file waits to be freed: whoever has left one does that. */
   isWhole(h: Hand): void {
-    if (h.world.kernel.core) this.equal("files to be freed", h.world.store[Head.DYING]!, 0)
+    this.equal("files to be freed", h.world.store[Head.DYING]!, 0)
     this.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
     const wrong = broken(h.world).concat(auditAdded(h.world.kernel))
     this.equal("the tables", wrong.slice(0, 3).join("; "), "")
@@ -56,24 +56,24 @@ export function askedFor({ world: { words, at }, task }: Hand): number | undefin
   return isAsked ? words[question + LoadField.FIRST] : undefined
 }
 /** Somebody wants to hear of `changes` from now on, and nobody listens. For calls that go other ways then. */
-export function hearOf({ world: { files } }: Hand, changes: number): void {
-  const tell = (): void => {}
-  files.witness = { tell, tellOpen: tell, tellGone: tell, spread: tell }
-  files.w[Head.WATCHED] = changes
+export function hearOf({ world: { store } }: Hand, changes: number): void {
+  store[Head.WATCHED] = changes
 }
 
-/** That no call of these names needed the TypeScript core. */
+/** That Rust made every call of these names and left none. */
 export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): void {
   const { core } = h.world.kernel
   if (!(core instanceof CheckedCore)) return
-  for (const name of names) f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
+  for (const name of names)
+    f.equal(`${name}, calls that Rust left`, core.tally.calls[name]!.missed, 0)
 }
 /** The slot currently occupied by this file. Its public inode number survives eviction. */
-export function fileRow({ world: { files } }: Hand, path: string): number {
-  const stat = newStat()
-  const errno = files.stat(ROOT_INO, path, true, stat)
-  if (errno !== 0) throw new Error(`stat ${path}: ${errno}`)
-  return stat.row
+export function fileRow({ world }: Hand, path: string): number {
+  return world.rowOf(path)
+}
+/** Only for staging the row of an open file while nobody calls. */
+export function setFileWord({ world }: Hand, file: number, field: F, value: number): void {
+  world.words[FILE_BASE + file * F.WORDS + field] = value
 }
 
 /** Something that whoever waits may sleep through: it isn't for them, or their time is over by then. */
@@ -102,10 +102,13 @@ export function onWaits(
   return () => waits
 }
 
-/** Time stands still here but for what `act` adds to it, so it doesn't matter how busy the computer is. */
+/**
+ * Time stands still here but for what `act` adds to it, so it doesn't matter how busy the computer is. It stands at a whole
+ * millisecond: with a fraction, a time that is added and taken away again can lose a nanosecond.
+ */
 export function holdsTime(act: (time: { at: number }) => void): void {
   const now = performance.now.bind(performance)
-  const time = { at: now() }
+  const time = { at: Math.ceil(now()) }
   performance.now = () => time.at
   try {
     act(time)
@@ -136,20 +139,16 @@ export function answerAll({ world }: Hand, errno = 0): void {
     w[row + LoadField.ERRNO] = errno
     w[row + LoadField.STATE] = LoadState.DONE
   }
-  world.kernel.wakeDiskWaiters()
+  world.wakes.diskAnswered()
 }
 
-/** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */
+/** Runs the cases whose name has one of the words on the command line, or all, and ends the process. It fails when none is left. */
 export async function runCases(cases: Cases, isLeftOut: (name: string) => boolean): Promise<never> {
-  const asked = process.argv.slice(2)
+  const { runs, leftOut } = casesFor(cases, process.argv.slice(2), isLeftOut)
   await checkStores(process.env.LAB_CORE)
+  for (const name of leftOut) console.log(`left out: ${name}`)
   let failed = 0
-  for (const [name, run] of Object.entries(cases)) {
-    if (asked.length > 0 && !asked.some((part) => name.includes(part))) continue
-    if (isLeftOut(name)) {
-      console.log(`left out: ${name}`)
-      continue
-    }
+  for (const [name, run] of runs) {
     const findings = new Findings()
     try {
       await run(findings)

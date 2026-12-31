@@ -134,12 +134,11 @@ fn end_of(quiet: Quiet, row: &File, end: FileKind, is_open: bool) -> Result<Pipe
     if row.kind().is(FileKind::Fifo) {
         return Ok(fifos::pipe_behind(row));
     }
-    // TypeScript reads and writes a terminal. A different kind means the descriptor changed before we took the lock.
-    match row.kind().get() {
-        Some(FileKind::Folder) => Err(Refusal::Outside),
-        Some(FileKind::Terminal) => Err(Refusal::NotHere),
-        _ => Err(changed(quiet, row)),
+    if row.kind().is(FileKind::Folder) {
+        return Err(Refusal::Outside);
     }
+    // The descriptor changed before we took the lock.
+    Err(changed(quiet, row))
 }
 #[inline(always)]
 pub fn end_to_write(quiet: Quiet, row: &File) -> Result<PipeId, Refusal> {
@@ -282,7 +281,7 @@ pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32, how: 
         };
         let row = pipe.row();
         let there = held(row);
-        // What TypeScript reads changes the place alone.
+        // When this Worker has looked again since then, for another program, only the place says so.
         let is_untouched = row.shown().is(Some(me.worker)) && row.tail().is(tail);
         let is_theirs = is_untouched && count <= there;
         if is_theirs {

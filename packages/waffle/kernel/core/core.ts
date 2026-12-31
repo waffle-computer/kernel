@@ -11,7 +11,7 @@ import { TABLES_VERSION } from "../tables-version.ts"
 import { NO_PROGRAM } from "../worker/task/unfinished.ts"
 import { AREA, WANTED_NAME } from "./area.ts"
 import type { BrokenTables } from "./broken-tables.ts"
-import { type Contents, HostCalls, isOutOfStack } from "./host-calls.ts"
+import { HostCalls, InvalidCaller, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Part } from "./part.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
@@ -42,6 +42,21 @@ interface BridgeExports {
   readonly resume_transfer: ResumeTransfer
 }
 export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
+/**
+ * An instance of one of the core's modules. Its failure is a `LinkError` whenever the module is from another build. The engine throws
+ * a `TypeError` for one that wants something from a whole module of imports that nobody offers.
+ */
+export function linked(
+  module: WebAssembly.Module,
+  imports: WebAssembly.Imports,
+): WebAssembly.Exports {
+  try {
+    return new WebAssembly.Instance(module, imports).exports
+  } catch (cause) {
+    if (!(cause instanceof TypeError)) throw cause
+    throw Object.assign(new WebAssembly.LinkError(cause.message), { cause })
+  }
+}
 
 /** The part beside one instance of a program. */
 export class Beside {
@@ -128,11 +143,13 @@ interface AtOnce {
 export interface Programs {
   /** The number of the program for whose bytes this stands, or -1. */
   find(source: Int32Array): number
+  sizeOf(program: number): number
   bytesOf(program: number): Uint8Array
   sourceOf(program: number): Int32Array
 }
 const NO_PROGRAMS: Programs = {
   find: () => -1,
+  sizeOf: () => 0,
   bytesOf: () => new Uint8Array(),
   sourceOf: () => new Int32Array(SOURCE_WORDS),
 }
@@ -174,7 +191,7 @@ export class RustCore extends HostCalls {
     const { at, worker } = around
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
-    this.questions = new Questions(this.words.subarray(at.base))
+    this.pending = new Questions(this.words.subarray(at.base))
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.staged = new Part(this.stage)
     this.tables = new Uint8Array(modules.tables.buffer)
@@ -182,6 +199,9 @@ export class RustCore extends HostCalls {
     this.held = new HeldPages(area, at)
     this.wanted = new Int32Array(area.buffer, area.byteOffset + AREA.WANTED, WANTED_NAME.WORDS)
     const host = {
+      bad_caller: (caller: number) => {
+        throw new InvalidCaller(`no process ${caller}`)
+      },
       now: () => this.now(),
       moment: () => this.moment(),
       of_wall: (ms: number) => toShared(ofWall(ms)),
@@ -199,26 +219,33 @@ export class RustCore extends HostCalls {
         this.stage.set(all.subarray(from, from + bytes))
         return all.length
       },
-      pour: (program: number, from: number, bytes: number, source: number) => {
-        const { bytes: all, source: is } = this.contentsOf(program - 1)
-        this.held.add(all.subarray(from, from + bytes))
-        this.sourceAt(source).set(is)
-        return all.length
+      fill_source: (program: number, source: number) => {
+        const target = this.sourceAt(source)
+        if (program === NO_PROGRAM) {
+          target.set(this.given!.source)
+          return this.given!.bytes.length
+        }
+        target.set(this.contents.sourceOf(program - 1))
+        return this.contents.sizeOf(program - 1)
       },
-      asked_over: (slot: number) => this.questions.withdraw(slot),
+      pour: (program: number, from: number, bytes: number) => {
+        const all = program === NO_PROGRAM ? this.given!.bytes : this.contents.bytesOf(program - 1)
+        this.held.add(all.subarray(from, from + bytes))
+      },
+      asked_over: (slot: number) => this.pending.withdraw(slot),
       closed: (ticket: number) => this.around.onClosedInFolder?.(ticket) ?? 0,
       spend: (calls: number) => this.spend(calls),
       random: (bytes: number) => this.random(bytes),
     }
-    this.kernel = new WebAssembly.Instance(modules.kernel, {
+    this.kernel = linked(modules.kernel, {
       kernel: { memory: modules.tables },
       at: addressesOf(modules, at, worker),
       host,
       ...sim,
-    }).exports
+    })
     // One from another build, such as an old one in a cache, would write into the wrong words.
-    if (this.atOnce.version() !== TABLES_VERSION)
-      throw new Error("the kernel's module was built for other tables")
+    if (this.atOnce.version?.() !== TABLES_VERSION)
+      throw new WebAssembly.LinkError("the kernel's module was built for other tables")
   }
   /** The page and programs use the bridge. The disk Worker only calls the kernel. */
   get offered(): readonly Offered[] {
@@ -247,6 +274,8 @@ export class RustCore extends HostCalls {
    * after giving it back.
    */
   protected notes(): void {
+    // Wasm can call back while abandoning a failed save, before the host has reported the broken row.
+    if (this.around.broken?.found()) return
     this.isNoted = true
     if (this.isServing) return
     this.isServing = true
@@ -270,12 +299,8 @@ export class RustCore extends HostCalls {
   protected measure(slot: number): void {
     this.onMeasure?.(slot)
   }
-  /** What the processes of this Worker want from the page. */
-  private questions: Questions
-  /** The host has one that also tells the page. This uses it from now on. */
-  askThrough(questions: Questions): void {
-    this.questions = questions
-  }
+  /** What the processes of this Worker want from the page. The host tells the page of them. */
+  pending: Questions
   /** 1 when the process has to wait for the answer. */
   protected request(
     slot: number,
@@ -284,18 +309,17 @@ export class RustCore extends HostCalls {
     hash: number,
     more: Pick<Question, "name" | "source">,
   ): number {
-    return this.questions.request(slot, ino, what, hash, more) ? 1 : 0
+    return this.pending.request(slot, ino, what, hash, more) ? 1 : 0
   }
   /** The programs of the system. Files of them have their bytes only once somebody changes them. */
   private contents: Programs = NO_PROGRAMS
   readFrom(programs: Programs): void {
     this.contents = programs
   }
-  private contentsOf(program: number): Contents {
-    if (program < 0) return this.given!
-    return { bytes: this.contents.bytesOf(program), source: this.contents.sourceOf(program) }
-  }
-  /** As `Files.hold`, with a descriptor of this process and one more in the place of the handle. */
+  /**
+   * Keeps a pending file while its contents are on the way. Answers a descriptor of this process and one more, or 0 when the row has
+   * something else by now or the file has its contents.
+   */
   keepWaiting(slot: number, row: number, source: Int32Array): number {
     // What an earlier call has found out was about other contents.
     this.wanted[WANTED_NAME.PROGRAM] = NO_PROGRAM
@@ -322,8 +346,7 @@ export class RustCore extends HostCalls {
   private get atOnce(): AtOnce {
     return this.kernel as unknown as AtOnce
   }
-  /** A call of this process that has waited for the disk is over, so what the disk has answered is of no use any more. */
-  fileOver(slot: number): void {
+  override fileOver(slot: number): void {
     this.atOnce.file_over(this.caller(slot))
   }
   /**

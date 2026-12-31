@@ -2,7 +2,7 @@
 
 Waffle is a POSIX and WASI kernel for WebAssembly programs in the browser.
 
-The source tree is between two kernels. The quick start needs program catalogs, which the new one doesn't have yet. [Release status](https://github.com/waffle-computer/kernel/blob/main/docs/status.md) lists what works now.
+Use one runtime per page. Check [release compatibility](https://github.com/waffle-computer/kernel/blob/main/docs/reference/compatibility.md) before using a prepared program.
 
 ## Install
 
@@ -21,32 +21,27 @@ import { waffle } from "@waffle-os/runtime/vite";
 export default defineConfig({ plugins: [waffle()] });
 ```
 
-Create one runtime and run `grep` from a published [program release](https://github.com/waffle-computer/kernel/blob/main/docs/program-release.md) in `app.ts`:
+[Compile the hello example](https://github.com/waffle-computer/kernel/blob/main/docs/guides/run-a-wasi-program.md#compile-a-guest) to `public/hello.wasm`. Run it from your app's entry module in a browser with JSPI.
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
-import { defineProgramPackage } from "@waffle-os/runtime/programs";
+import { createRuntime } from "@waffle-os/runtime"
+import { defineProgramPackage } from "@waffle-os/runtime/programs"
 
-const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/";
-const catalog = await (await fetch(new URL("catalog.json", release))).json();
-const [grep] = catalog.families.find((family: { name: string }) => family.name === "grep").programs;
 const tools = defineProgramPackage({
-  name: "grep",
-  programs: [{ path: grep.path, wasm: new URL(grep.wasm, release), prepared: grep.prepared }],
-});
-
-const runtime = createRuntime({ programs: { onDemand: [tools] } });
-
+  name: "hello",
+  programs: [{ path: "/usr/bin/hello", wasm: new URL("/hello.wasm", location.href) }],
+})
+const runtime = createRuntime({ programs: { onDemand: [tools] } })
 try {
-  await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n");
-  const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"]);
-  console.log(new TextDecoder().decode(stdout.bytes).trim(), exit);
+  await runtime.programs.ready
+  const { stdout, exit } = await runtime.run("/usr/bin/hello")
+  console.log(new TextDecoder().decode(stdout.bytes).trimEnd(), exit)
 } finally {
-  await runtime.dispose();
+  await runtime.dispose()
 }
 ```
 
-Keep the `prepared` receipt: without it, Waffle rejects the released file with `ENOEXEC`.
+The example prints `hello from a guest`. The program deliberately exits with code 7.
 
 Without Vite, [build the runtime's Workers into a folder](https://github.com/waffle-computer/kernel/blob/main/docs/guides/bundlers.md#without-vite) and name it with `createRuntime({ files: "./runtime/" })`.
 

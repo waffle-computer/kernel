@@ -24,6 +24,24 @@ The start fails, and every call rejects with a message such as `Worker 0: cannot
 3. If the address ends in `.ts`, your bundler hasn't made the runtime's Workers. `Bun.build` and `esbuild` don't. [Build them into a folder](guides/bundlers.md#without-vite) and name it with the option `files`.
 4. With `files`, the folder needs all files of the table there, from the same version of `@waffle-os/runtime` as the page. If `programs/manifest.json` is missing, the start rejects with a `RuntimeFileError` that has its address.
 
+## `Could not load`, and the address of `kernel.wasm`
+
+The start fails with a `RuntimeFileError`. Its `url` is the address and its `reason` says what went wrong.
+
+1. `REFUSED` comes with the HTTP status. For 404, publish `kernel.wasm` where the error says. With `files`, [copy it into that folder](guides/bundlers.md#without-vite).
+2. `OTHER_VERSION` means that the server sent something else, often the app's page or the kernel of a version that doesn't fit. The kernel and the Workers have to come from the same version of `@waffle-os/runtime` as the page. After an update, reload the page.
+3. `UNREACHABLE` means that nothing came. Check the connection.
+
+Once the file is right, the same page can start again. Call `await runtime.dispose()` on the runtime that failed, and then `createRuntime()`. Without the first call, the second one throws [`A live page runtime already owns this page`](#a-live-page-runtime-already-owns-this-page).
+
+The error for `kernel-lanes.wasm` comes later, when a [program with an adapter](guides/program-adapters.md) starts, and [`onError`](runtime-startup.md#a-file-for-programs-with-an-adapter) receives it. The runtime goes on, so don't dispose it. Once the file is right, run the program again.
+
+## `Broken kernel table`
+
+The kernel found that its own tables contradict each other, which is a fault in Waffle. The message names the table and the row, such as `Broken kernel table: entry without child at row 12`. `onError` hears it once. Every waiting and every later call fails with the same error, `dispose()` too.
+
+The runtime writes nothing more to the volume, so the next page opens it as the last save left it. Load the page again, and report the message as a bug.
+
 ## Node cannot load the runtime or start a worker
 
 In a source checkout, run `bun run prepare:package` at the root to generate
@@ -35,7 +53,7 @@ version and its Node exports. Leave out the option `workers`, which is for pages
 
 A page may own only one live runtime at a time. You called `createRuntime()` again before `await runtime.dispose()` settled (common during Hot Module Replacement). Await disposal before constructing the replacement runtime.
 
-## `Program name must be an absolute canonical file path`
+## `Program path must be absolute`
 
 `registerProgram("tool", ...)` rejects bare names and relative paths. Pass an absolute canonical path such as `/usr/bin/tool`. Don't write a file there first: `registerProgram`, `runtime.programs.onDemand(...)` and `installPrograms(...)` make the executable file themselves, and one that is already there is a `ProgramConflictError`.
 
@@ -43,17 +61,17 @@ A page may own only one live runtime at a time. You called `createRuntime()` aga
 
 Inspect `exit.error`:
 
-| `error`   | Meaning                                                                                                                                                                        |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ENOENT`  | No file exists at the executable path (shell status 127).                                                                                                                      |
-| `EACCES`  | The path is a directory, a non-executable regular file (missing execute mode such as `0o755`), or a target refused by launchability or command-root policy (shell status 126). |
-| `ENOTDIR` | A path component is a file. Check the executable and interpreter paths.                                                                                                        |
-| `ELOOP`   | Resolve the symlink loop before retrying.                                                                                                                                      |
-| `EAGAIN`  | Check process and launch capacity. Reap children before retrying.                                                                                                              |
-| `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                    |
-| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` gets the reason.                                                                 |
-| `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                                                             |
-| `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage).                                           |
+| `error`   | Meaning                                                                                                                              |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `ENOENT`  | No file exists at the executable path.                                                                            |
+| `EACCES`  | The path is a directory, a non-executable regular file (missing execute mode such as `0o755`) or a path the program cannot access. |
+| `ENOTDIR` | A path component is a file. Check the executable and interpreter paths. |
+| `ELOOP` | Resolve the symlink loop before retrying. |
+| `EAGAIN` | Check process and launch capacity. Reap children before retrying. |
+| `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                         |
+| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` gets the reason.                       |
+| `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                   |
+| `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage). |
 
 See [Host ABI](host-abi.md) for all startup error codes and [Shared-memory reservations](shared-memory.md) for Safari sizing guidance.
 
@@ -77,11 +95,19 @@ A `CompanionRefusedError` is not a download problem. The runtime built rewind co
 
 ## A spawn hangs during startup
 
-Call `(await runtime.processes()).startStates()` while it waits. Each row reports the `step` where startup paused and its timestamp. See [Process observation](process-observation.md#start-states).
+Check the [startup stage and program state](process-observation.md#start-states).
+If the browser has downloaded the program, check that the app is reading its
+output and supplying the input it expects.
+
+## A Wasm download is unexpectedly large
+
+Some servers compress JavaScript but send `.wasm` files uncompressed.
+[Check the response headers](guides/bundlers.md#without-vite)
+on the deployed site.
 
 ## Files disappear after a page reload
 
-The default filesystem is in memory. Set `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS, and call `flush()` or `writeFileDurable()` before closing the runtime. See [Persist the filesystem](guides/persist-the-filesystem.md).
+The default filesystem is in memory. Set `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS, and call `sync()` or `writeFileDurable()` before closing the runtime. See [Persist the filesystem](guides/persist-the-filesystem.md).
 
 ## `VfsError` with code `WORKSPACE_BUSY`
 
@@ -104,7 +130,9 @@ other data for the site. See [Storage cleared under a live runtime](storage.md#s
 
 ## `VfsError` with code `CORRUPT_DISK`
 
-The workspace's own bytes are damaged, or its extent files remain with no `meta` file, which a partially cleared site can leave behind. Retrying does not help. For a named root, dispose the runtime, call `workspaces.eraseCorrupt(name)` and boot again to start from an empty volume. See [Erase a corrupt named root](storage.md#erase-a-corrupt-named-root).
+Waffle could not recover a usable volume. Keep the original if its contents matter.
+To start over, [erase a corrupt named root](storage.md#erase-a-corrupt-named-root).
+Erasing it destroys every file in it.
 
 ## `VfsError` with code `UNSUPPORTED_FORMAT`
 
@@ -114,9 +142,8 @@ Another version of Waffle saved the workspace, and this one can't read it. The d
 
 The program and runtime may come from different releases. Check the
 [host interface](host-abi.md#compatibility) of each package. Rebuild the
-command with the matching sysroot. With the new libc, programs linked with
-`waffle-process.o` use `runtime_fs.getcwd` and `runtime_fs.chdir` for the working
-directory. Only older programs use `runtime_fs.cwd_route`.
+command with the matching sysroot. With `waffle-process.o`, libc uses `runtime_fs.cwd_route`,
+`runtime_fs.getcwd` and `runtime_fs.chdir`.
 
 ## OPFS fails to open
 
@@ -124,7 +151,7 @@ directory. Only older programs use `runtime_fs.cwd_route`.
 could not provide OPFS or Web Locks. Check access in the current origin and
 browser context. Select memory explicitly only for disposable data.
 For `CORRUPT_DISK`, preserve the original volume, stop writing and restore a
-known good [archive](storage.md#archives) into a separate workspace.
+[backup of the files](reference/compatibility.md#move-an-existing-workspace) into a separate workspace.
 
 ## A host directory mount fails
 

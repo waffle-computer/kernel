@@ -1,6 +1,6 @@
 /** Mounts folders of the computer for a runtime in Node or Bun, one at a time. */
 import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
-import type { Kernel } from "../../core.ts"
+import type { Scheduler } from "../../core/host/scheduler.ts"
 import type { FolderOrder } from "../../page/api/mounts/options.ts"
 import type { HostFolders } from "../../page/api/page.ts"
 import type { CountedMemory } from "../../page/memory/counted-memory.ts"
@@ -9,7 +9,7 @@ import { failure, must } from "../../page/own/files/steps.ts"
 import type { Threads } from "../threads.ts"
 import { type Computer, computer as ownComputer, isSame, type Seen } from "./computer.ts"
 import { ForThreads, PAGE_TURN } from "./for-threads.ts"
-import { folderOf } from "./install.ts"
+import { pageFolder } from "./install.ts"
 import { isStorage, nameOf, System } from "./systems.ts"
 import { Table, TABLE_BYTES, TOP } from "./table.ts"
 import { Turn, TURN_WORDS } from "./turn.ts"
@@ -21,12 +21,15 @@ const refused = (why: string): VfsErrnoError => new VfsErrnoError(Errno.ENOTSUP,
 export class Folders implements HostFolders {
   /** There once a folder was mounted. */
   private shared: ForThreads | undefined
+  private readonly files
   constructor(
-    private readonly kernel: Kernel,
+    kernel: Scheduler,
     private readonly memory: Pick<CountedMemory, "make">,
     private readonly threads: Pick<Threads, "share">,
     private readonly computer: Computer = ownComputer,
-  ) {}
+  ) {
+    this.files = pageFolder(kernel, computer)
+  }
 
   open(order: FolderOrder): void {
     if (process.platform !== LINUX)
@@ -74,7 +77,7 @@ export class Folders implements HostFolders {
     const table = new Table(this.memory.make(TABLE_BYTES))
     // Nobody ends the page, so nobody else has to see its turn.
     const turn = new Turn(new Int32Array(TURN_WORDS))
-    folderOf(this.kernel).share({ table, turn, thread: PAGE_TURN })
+    this.files.share({ table, turn, thread: PAGE_TURN })
     const shared = new ForThreads(table, this.computer)
     this.threads.share(shared)
     return shared

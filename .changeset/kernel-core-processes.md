@@ -2,9 +2,7 @@
 "@waffle-os/runtime": patch
 ---
 
-The kernel's core in Rust now also has processes, threads, signals, pipes, descriptors and all calls for files. Pages still run the core in TypeScript.
-
-Some repairs hold with that one too:
+The Rust kernel has processes, threads, signals, pipes, descriptors and all calls for files. Some repairs come with it:
 
 - A read or write of nothing fails with `EBADF` or `EISDIR` where a longer one would, as on Linux.
 - `stat` counts the room that a file takes in whole pages of 4 KiB.

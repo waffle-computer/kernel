@@ -11,7 +11,7 @@ use crate::abi::layout::{
 };
 use crate::abi::stored::Stored;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, PipeId, Slot, TerminalId};
+use crate::ids::{BlockId, Slot, TerminalId};
 use crate::lock::Locked;
 use crate::rows::{piece, row, row_at};
 use crate::tables::global;
@@ -24,8 +24,6 @@ const WORD: u32 = 4;
 row! {
     Terminal at terminal, terminal::WORDS, aligned 4 {
         is_used: Word<bool> = STATE;
-        /// Of the simple kind: the pipe with what was typed.
-        input_pipe: Word<PipeId> = INPUT;
         /// The group that may read, or 0.
         foreground: Word<Pid> = FOREGROUND;
         /// The session that it controls, or 0.
@@ -66,7 +64,6 @@ row! {
         /// The thread whose `read` has waited longest. Others get nothing until that is over, whoever wakes first. On Linux a `read`
         /// has `atomic_read_lock` for that.
         reader: Word<OrZero<Slot>> = READER;
-        /// The core in TypeScript, which makes some terminals before this one can, leaves it empty.
         mode: Word<Mode> = MODE;
     }
 }

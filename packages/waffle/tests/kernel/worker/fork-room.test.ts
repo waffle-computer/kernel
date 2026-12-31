@@ -16,7 +16,16 @@ import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
 import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
-import { begin, type Given, LARGE, ONE, PAGES, Refuses, TABLES } from "./fork-scene.ts"
+import {
+  begin,
+  type Given,
+  LARGE,
+  limitMemories,
+  ONE,
+  PAGES,
+  Refuses,
+  TABLES,
+} from "./fork-scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
 
 await chooseForFile(afterAll)
@@ -112,6 +121,16 @@ test("the competing Worker takes the last shared page and the remaining ordinary
   greedy.isAwake = true
   greedy.takeAll()
   expect([kernel.sharedHeld(), kernel.memoryHeld()]).toEqual([PAGES + 1, 2])
+})
+
+test("what is given up goes to the competing Worker before the call that gave it up returns", () => {
+  const { kernel, room, parent, image, greedy, others } = begin({ rows: 1 })
+  expect(room.toFork(parent, image, false)).toBe(FORKED)
+  greedy.isAwake = true
+  greedy.takeAll()
+  expect(others.map(({ slot }) => kernel.keptFor(slot))).toEqual(others.map(() => NONE))
+  room.drop(parent)
+  expect(kernel.keptFor(others[0]!.slot)).not.toBe(NONE)
 })
 
 test("a thread that exits leaves the memory kept for another thread's fork", () => {
@@ -242,7 +261,7 @@ test("a page that lets them have less by now takes nothing back that is kept", (
   const scene = begin({ room: ONE })
   const { kernel, parent, child, lend } = scene
   expect(lend(parent, child)).toBe(true)
-  kernel.limitMemories(0)
+  limitMemories(kernel, 0)
   goesOn(scene, parent)
   expect(lend(parent, child)).toBe(false)
   expect(kernel.memoryOf(parent.slot)).not.toBe(NONE)

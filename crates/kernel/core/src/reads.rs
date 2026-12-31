@@ -1,4 +1,4 @@
-//! `read`, and the reading of files. As in TypeScript, a reader takes no lock: it looks at the file's sequence word, copies to
+//! `read`, and the reading of files. A reader takes no lock: it looks at the file's sequence word, copies to
 //! the stage, and looks again. So what comes to the program is of this file, and one step shows one state of it. A file that
 //! somebody changes all the time may be another one after each look, so after some of them a reader takes the lock. A long read
 //! has several steps, and another process may write between two of them, as on Linux, which copies page by page.
@@ -787,6 +787,11 @@ impl Reader {
         } else {
             most
         };
+        // The page has replaced the file since it was opened. The old bytes are gone, and nobody has asked for the new ones. A page that
+        // is there is of those before, or of a copy that isn't whole.
+        if !self.row.aux().is(0) {
+            return Err(Errno::EIO.into());
+        }
         let can_leave = has_disk_worker();
         let mut index = page_index(from);
         let mut offset = page_offset(from, index);
@@ -796,9 +801,7 @@ impl Reader {
             let to = stage.part(done, part);
             match place_of(self.row, index) {
                 Place::OnDisk => return Err(Halt::Cold(index)),
-                Place::Hole if self.row.aux().is(0) => to.clear(),
-                // The page has replaced the file since it was opened. The old bytes are gone, and nobody has asked for the new ones.
-                Place::Hole => return Err(Errno::EIO.into()),
+                Place::Hole => to.clear(),
                 Place::In(page) => {
                     to.take(page.bytes().part(offset, part));
                     if can_leave {

@@ -14,30 +14,23 @@ import type {
   RunnerSetup,
   ToLaneWorker,
 } from "../../../kernel/lane/messages.ts"
+import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
-import {
-  LANES,
-  G,
-  HOME,
-  NONE,
-  P,
-  PAGE_OWNER,
-  ProcState,
-  Signal,
-} from "../../../kernel/tables/layout.ts"
+import { LANES, G, HOME, NONE, P, ProcState, Signal } from "../../../kernel/tables/layout.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { urlOf } from "../../../kernel/page/runtime-files.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { holdLock, isTaken, type Locks } from "../../../store/disk/web-locks.ts"
-import { Kernel } from "../core.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { newStat } from "../../../kernel/tables/files.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
 import { versionOf } from "../../../kernel/worker/task/program-facts.ts"
 import { buildOf, Core } from "../core/builds.ts"
-import { coreFile, isInRust } from "../core/files.ts"
+import { coreFile } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
 import { chooseForFile } from "../scene.ts"
 import { chosenCore, workerOf } from "./systems.ts"
@@ -60,6 +53,8 @@ const BASH: PageAdapter = { name: "bash", url: "https://site.example/bash.js" }
 /** Each is ready at once, unless a test wants that the next one for lanes fails. */
 const workers: SiteWorker[] = []
 let failure: string | undefined
+/** The module for lanes is from another build, as the next Worker for them says. */
+let notLinked: string | undefined
 /** From now on Workers have other Web Locks than the page. */
 let isCleared = false
 /** From now on Workers for lanes don't say that they are ready. */
@@ -84,6 +79,7 @@ class SiteWorker extends PlayedWorker {
     if (this.url !== LANE_WORKER) return this.say({ ready: true })
     if (isSlow) return
     if (failure !== undefined) return this.onerror!({ message: failure })
+    if (notLinked !== undefined) return this.say({ notLinked })
     this.say(isCleared ? { otherLocks: true } : { ready: true })
   }
   say(data: FromLaneWorker | RunnerLives): void {
@@ -107,7 +103,7 @@ let restore = (): void => {}
 let system: System | undefined
 beforeEach(() => {
   workers.length = 0
-  failure = undefined
+  failure = notLinked = undefined
   isCleared = isSlow = isMute = false
   restore = playNoPrograms()
   swapGlobalWorker(SiteWorker)
@@ -116,7 +112,7 @@ afterEach(async () => {
   await system?.stop()
   restore()
 })
-async function boot(options: Pick<SystemOptions, "core"> = {}) {
+async function boot(options: Partial<Pick<SystemOptions, "core" | "onError">> = {}) {
   const platform = declareSharedMemoryPlatform({ kind: "unbounded" })
   const ledger = new SharedMemoryLedger(platform)
   const errors: string[] = []
@@ -149,7 +145,7 @@ function file(ino: number) {
 
 test("a page starts the Worker that answers with the first program that needs it, and only one", async () => {
   const { system } = await boot()
-  expect(Boolean(system.core)).toBe(isInRust())
+  expect(Boolean(system.core)).toBe(true)
   expect(those(LANE_WORKER)).toEqual([])
   const [one, other] = await Promise.all([system.openLanes(), system.openLanes()])
   expect(one).toBe(other)
@@ -236,77 +232,102 @@ test("when it can't start, whoever needs it and `onError` hear why, and the next
   await system.openLanes()
   expect(those(LANE_WORKER).length).toBe(2)
 })
-test.skipIf(!isInRust())(
-  "a page with the core in Rust loads what makes their calls with the first program that needs it, and gives it to that Worker",
-  async () => {
-    const asked: string[] = []
-    let isThere = false
-    const bytesOf = buildOf(Core.RUST, coreFile)
-    const { system, errors } = await boot({
-      core: sourceOf(async (file) => {
-        asked.push(file)
-        if (file === LANES_FILE && !isThere) throw new Error("the server has it not")
-        return bytesOf(file)
-      }),
-    })
-    expect(asked).toEqual([CORE_FILE])
+test("a module for lanes from another build is dropped, and the next program asks past the browser's cache", async () => {
+  const caches: (RequestCache | undefined)[] = []
+  const errors: unknown[] = []
+  const source = sourceOf(buildOf(Core.RUST, coreFile))
+  const { system } = await boot({
+    core: {
+      ...source,
+      getModule(address, signal, onPiece, cache) {
+        if (address === LANES_FILE) caches.push(cache)
+        return source.getModule(address, signal, onPiece, cache)
+      },
+    },
+    onError: (error) => void errors.push(error),
+  })
+  notLinked = "room.start is not there"
+  const tries = [system.openLanes(), system.openLanes()]
+  const failures = await Promise.all(tries.map((each) => each.catch((error: unknown) => error)))
+  // Both waited for the same try.
+  expect(caches).toEqual([undefined])
+  expect(failures[0]).toBeInstanceOf(RuntimeFileError)
+  expect(failures[0]).toMatchObject({
+    url: urlOf(LANES_FILE).href,
+    reason: RuntimeFileFailure.OTHER_VERSION,
+    cause: { message: notLinked },
+  })
+  expect(failures[1]).toBe(failures[0])
+  expect(errors).toEqual([failures[0]])
+  notLinked = undefined
+  const [one, other] = await Promise.all([system.openLanes(), system.openLanes()])
+  expect(other).toBe(one)
+  expect(caches).toEqual([undefined, "reload"])
+  expect(those(LANE_WORKER).length).toBe(2)
+  expect(errors.length).toBe(1)
+})
+test("a page with the core in Rust loads what makes their calls with the first program that needs it, and gives it to that Worker", async () => {
+  const asked: string[] = []
+  let isThere = false
+  const bytesOf = buildOf(Core.RUST, coreFile)
+  const { system, errors } = await boot({
+    core: sourceOf(async (file) => {
+      asked.push(file)
+      if (file === LANES_FILE && !isThere) throw new Error("the server has it not")
+      return bytesOf(file)
+    }),
+  })
+  expect(asked).toEqual([CORE_FILE])
+  await expect(system.openLanes()).rejects.toThrow("the server has it not")
+  expect(errors.length).toBe(1)
+  expect(those(LANE_WORKER)).toEqual([])
+  isThere = true
+  await system.openLanes()
+  expect(asked).toEqual([CORE_FILE, LANES_FILE, LANES_FILE])
+  const { lanes } = lastOf(LANE_WORKER).heard[0] as Extract<ToLaneWorker, { setup: object }>
+  expect(lanes.module).toBeInstanceOf(WebAssembly.Module)
+})
+test("when the server doesn't have that file, each program that needs it is told, and other Workers start without a pause", async () => {
+  const bytesOf = buildOf(Core.RUST, coreFile)
+  const { system, errors } = await boot({
+    core: sourceOf(async (file) => {
+      if (file === LANES_FILE) throw new Error("the server has it not")
+      return bytesOf(file)
+    }),
+  })
+  const page = new WorkerJobs(system.kernel)
+  const room = page.room
+  expect(room).toBeGreaterThan(0)
+  for (let program = 1; program <= 3; program++) {
     await expect(system.openLanes()).rejects.toThrow("the server has it not")
-    expect(errors.length).toBe(1)
-    expect(those(LANE_WORKER)).toEqual([])
-    isThere = true
-    await system.openLanes()
-    expect(asked).toEqual([CORE_FILE, LANES_FILE, LANES_FILE])
-    const { lanes } = lastOf(LANE_WORKER).heard[0] as Extract<ToLaneWorker, { setup: object }>
-    expect(lanes.module).toBeInstanceOf(WebAssembly.Module)
-  },
-)
-test.skipIf(!isInRust())(
-  "when the server doesn't have that file, each program that needs it is told, and other Workers start without a pause",
-  async () => {
-    const bytesOf = buildOf(Core.RUST, coreFile)
-    const { system, errors } = await boot({
-      core: sourceOf(async (file) => {
-        if (file === LANES_FILE) throw new Error("the server has it not")
-        return bytesOf(file)
-      }),
-    })
-    const page = new WorkerJobs(system.kernel)
-    const room = page.room
-    expect(room).toBeGreaterThan(0)
-    for (let program = 1; program <= 3; program++) {
-      await expect(system.openLanes()).rejects.toThrow("the server has it not")
-      expect(errors).toEqual(Array<string>(program).fill("Error: the server has it not"))
-      expect(page.room).toBe(room)
-    }
-  },
-)
-test.skipIf(!isInRust())(
-  "a page that ends before that file is compiled doesn't wait for it, and leaves no clock behind",
-  async () => {
-    const bytesOf = buildOf(Core.RUST, coreFile)
-    const [asked, held] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
-    const { system, errors } = await boot({
-      core: sourceOf(async (file) => {
-        if (file !== LANES_FILE) return bytesOf(file)
-        asked.resolve()
-        await held.promise
-        return bytesOf(file)
-      }),
-    })
-    const clocks = new NotedClocks()
-    const opening = system.openLanes().catch(String)
-    await asked.promise
-    await system.stop()
-    await settle()
-    const { made, left } = clocks
-    clocks.end()
-    expect(made).toBeGreaterThan(0)
-    expect(left).toBe(0)
-    expect(await opening).toContain("given up")
-    held.resolve()
-    expect(errors).toEqual([])
-  },
-)
+    expect(errors).toEqual(Array<string>(program).fill("Error: the server has it not"))
+    expect(page.room).toBe(room)
+  }
+})
+test("a page that ends before that file is compiled doesn't wait for it, and leaves no clock behind", async () => {
+  const bytesOf = buildOf(Core.RUST, coreFile)
+  const [asked, held] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const { system, errors } = await boot({
+    core: sourceOf(async (file) => {
+      if (file !== LANES_FILE) return bytesOf(file)
+      asked.resolve()
+      await held.promise
+      return bytesOf(file)
+    }),
+  })
+  const clocks = new NotedClocks()
+  const opening = system.openLanes().catch(String)
+  await asked.promise
+  await system.stop()
+  await settle()
+  const { made, left } = clocks
+  clocks.end()
+  expect(made).toBeGreaterThan(0)
+  expect(left).toBe(0)
+  expect(await opening).toContain("given up")
+  held.resolve()
+  expect(errors).toEqual([])
+})
 /** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it has to. */
 function giveAndKill({ kernel, memory, at }: System): boolean {
   const first = workerOf({ memory, at }, HOME)
@@ -321,7 +342,7 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
     gid: 0,
     descriptors: [NONE, NONE, NONE],
   })
-  const pid = startFor(kernel, createHost(kernel, PAGE_OWNER), start)
+  const pid = startFor(kernel, createHost(kernel), start)
   expect(pid).toBeGreaterThan(0)
   const slot = jobs.nextJob()
   expect(slot).toBeGreaterThanOrEqual(0)
@@ -438,7 +459,7 @@ async function connecting(more: (program: ConnectedProgram) => void = () => {}) 
   lanes.adapt(file(2), { ...BUN, connect })
 
   const { kernel } = booted.system
-  const host = createHost(kernel, PAGE_OWNER)
+  const host = createHost(kernel)
   // Its children leave no zombies.
   setProcessWord(kernel, host, P.NoChildWait, 1)
   /** A process goes on until somebody ends it. Which Worker has its program is all the same here. */
@@ -628,14 +649,35 @@ test("a process that goes on with a program without an adapter can still be ende
 test("a page ends a process as soon as it has the kernel's lock, which another Worker can have now", async () => {
   const { system, programs, kernel, slot, begin } = await connecting()
   await begin(0)
-  const other = new Kernel(system.memory, system.at, HOME)
-  other.lock()
+  const other = new LockKeeper(system, HOME)
+  other.take()
   programs[0]!.kill()
   await settle()
   expect(kernel.proc(slot, P.Kill)).toBe(0)
-  other.commit()
+  other.drop()
   while (kernel.proc(slot, P.Kill) === 0) await Bun.sleep(1)
   expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
+})
+test("a lane kill waits for the page's own change to finish", async () => {
+  const { system, programs, kernel, slot, pid, begin } = await connecting()
+  await begin(0)
+  const signal = spyOn(system.core!.needed, "signalProcess")
+  try {
+    expect(kernel.mutex.tryTake()).toBe(true)
+    try {
+      programs[0]!.kill()
+      expect(signal).not.toHaveBeenCalled()
+      expect(kernel.proc(slot, P.Kill)).toBe(0)
+      expect(kernel.mutex.held()).toBe(true)
+    } finally {
+      kernel.mutex.drop()
+    }
+    while (kernel.proc(slot, P.Kill) === 0) await Bun.sleep(1)
+    expect(signal.mock.calls).toEqual([[pid, Signal.KILL, slot, true]])
+    expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
+  } finally {
+    signal.mockRestore()
+  }
 })
 test("a later process with the same number is another one, for `kill` and for whoever compares", async () => {
   const { system, programs, kernel, pid, slot, spawn, begin, spend } = await connecting()

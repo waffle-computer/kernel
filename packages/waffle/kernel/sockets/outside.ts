@@ -8,7 +8,7 @@ import {
   type NetOutboundStream,
   type NetworkEgress,
 } from "../../browser/net/outbound.ts"
-import { type Kernel, type Sockets, unlessTold } from "../core.ts"
+import { unlessTold } from "../core.ts"
 import { Ready } from "../tables/process.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE, WOULD_BLOCK } from "../tables/layout.ts"
 import type { Settled, UnderLock } from "../tables/lock.ts"
@@ -18,12 +18,11 @@ import { ECANCELED } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
 import { IpFamily, IPV4_BYTES } from "../../browser/net/net-constants.ts"
 import { unmapped } from "../../browser/net/own-address.ts"
-import type { PageInRust } from "../core/page-in-rust.ts"
+import type { PageInRust, PageOwner } from "../core/page-in-rust.ts"
 import type { SocketLook } from "../core/host-calls.ts"
-import { addedTo } from "../core-install.ts"
+import { type SocketRows, socketRows } from "./listening.ts"
 import { Lookout } from "../events/lookout.ts"
 import { letGo, MOST_STALL_MS, opened, relay } from "./far-side.ts"
-import { SocketsInTypeScript } from "./in-typescript.ts"
 import { type Arrived, type Here, MOST_NEWS, type PageSockets, type Server } from "./tables.ts"
 
 const CHUNK = 65536
@@ -164,8 +163,7 @@ export interface OutsideOptions {
   readonly patience?: Patience
   /** See `MOST_STALL_MS`. */
   readonly mostStall?: number
-  /** For a page whose system has its core in Rust. Then nothing here is made in TypeScript. */
-  readonly core?: PageInRust | undefined
+  readonly core: PageInRust
 }
 
 export class Outside {
@@ -185,9 +183,9 @@ export class Outside {
   /** Its row may belong to another process from then on, so it leaves the tables alone. */
   private isStopped = false
   private constructor(
-    readonly kernel: Kernel,
+    readonly kernel: PageOwner,
     /** For a look at the tables without their lock. */
-    readonly sockets: Sockets,
+    readonly sockets: SocketRows,
     private readonly calls: PageSockets,
     readonly slot: number,
     load: NamesLoader,
@@ -206,15 +204,13 @@ export class Outside {
         woken === slot && !this.isStopped ? queueMicrotask(() => this.look()) : others?.(woken)
   }
   static async start(
-    kernel: Kernel,
-    { load = loadNames, patience = endless, mostStall = MOST_STALL_MS, core }: OutsideOptions = {},
+    kernel: PageOwner,
+    { load = loadNames, patience = endless, mostStall = MOST_STALL_MS, core }: OutsideOptions,
   ): Promise<Outside> {
-    const { sockets } = addedTo(kernel)
-    const make = core ? () => core.newProcess() : () => kernel.createHost(kernel.worker)
-    const slot = await answered(whenFree(kernel, patience, make))
+    const sockets = socketRows(kernel.words)
+    const slot = await answered(whenFree(kernel, patience, () => core.newProcess()))
     if (slot < 0) throw new SocketError(-slot)
-    const calls =
-      core?.socketsOf(slot, sockets) ?? new SocketsInTypeScript(kernel, slot, new Uint8Array(CHUNK))
+    const calls = core.socketsOf(slot, sockets)
     try {
       const news = await answered(whenFree(kernel, patience, () => calls.openNews()))
       if (news < 0) throw new SocketError(-news)
@@ -245,16 +241,12 @@ export class Outside {
 
   /** Makes a call as soon as nobody else has the lock. */
   private async call<T>(work: UnderLock<T>): Promise<T> {
-    const { calls, kernel, patience } = this
+    const { kernel, patience } = this
     const whole = (): { readonly answer: Settled<T> } => {
       if (this.isStopped) throw new SocketError(Errno.BADF)
       return { answer: work() }
     }
-    const isPointless = patience()
-    const change = calls.takesLock
-      ? kernel.whenFree(whole, undefined, isPointless)
-      : kernel.whenTaken(whole, undefined, isPointless)
-    return (await answered(change)) as T
+    return (await answered(kernel.whenFree(whole, undefined, patience()))) as T
   }
   /** The same for a connection, as long as it is open. */
   private on<T>(connection: Connection, work: Call<T>): Promise<T> {
@@ -599,7 +591,7 @@ function endsWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
 }
 /** Makes a call that takes the lock by itself, as soon as nobody else has that. Nothing when it took too long. */
 function whenFree<T>(
-  kernel: Kernel,
+  kernel: PageOwner,
   patience: Patience,
   work: UnderLock<T>,
 ): Promise<{ readonly answer: T } | undefined> {

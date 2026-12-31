@@ -1,5 +1,4 @@
-import type { InRust, Steps } from "./steps.ts"
-import { ROOT } from "./rights.ts"
+import type { Steps } from "./steps.ts"
 
 export interface Listed {
   readonly name: string
@@ -13,14 +12,9 @@ export async function namesIn(steps: Steps, handle: number, name: string): Promi
     if (each !== "." && each !== "..") all.push({ name: each, ino, type })
     return true
   }
-  const inTypeScript = (): number => {
+  await steps.step(name, () => {
     all = []
     return steps.files.readdir(handle, 0, add)
-  }
-  const inRust: InRust = (rust) => {
-    all = []
-    return rust.readdir(handle, 0, add)
-  }
-  await steps.step(name, inTypeScript, ROOT, inRust)
+  })
   return all
 }

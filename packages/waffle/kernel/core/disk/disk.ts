@@ -1,12 +1,12 @@
 /**
- * What the disk Worker does in the tables, with the core in Rust. TypeScript says when and what, reads and writes the file, and has
+ * What the disk Worker does in the tables, with the core. TypeScript says when and what, reads and writes the file, and has
  * the tree and the log. Each call of the module here is one stretch for which it needs the lock.
  */
-import type { MakeHelpers } from "../../../store/disk/helpers.ts"
-import type { Changes } from "../../core.ts"
+import type { Changes, MakeHelpers } from "../../../store/disk/helpers.ts"
 import type { Copy } from "../../tables/disk.ts"
 import { AREA, FREE_ROWS, PAGES_EXPECTED, PAGES_GONE, TAKEN_PART } from "../area.ts"
-import type { RustCore } from "../core.ts"
+import { type CoreModules, type Imports, RustCore } from "../core.ts"
+import type { TableOwner } from "../host/table-owner.ts"
 import { type FreeRows, NamesInRust } from "./names.ts"
 import { MemoryInRust } from "./memory.ts"
 import { PagesInRust } from "./pages.ts"
@@ -29,6 +29,7 @@ const SETTLED_AT_ONCE = 1024
 /** What the module offers to the disk Worker. It answers one number. The rest is on this Worker's stage. */
 interface DiskCalls {
   disk_answered(caller: number): number
+  listen_for_change(caller: number, isLate: number, looksAgain: number): number
   take_changed(caller: number, part: number): number
   frozen_pages(caller: number, first: number): number
   settle_pages(caller: number, count: number): number
@@ -58,7 +59,7 @@ interface DiskCalls {
 /** Whoever has to know on which lists the disk Worker has a file. */
 export type Listed = Pick<NamesInRust, "list">
 /** Pages that have left memory. */
-interface PagesGone {
+export interface PagesGone {
   /** The page at which the call has looked last, and at how many. */
   readonly hand: number
   readonly seen: number
@@ -66,6 +67,8 @@ interface PagesGone {
   readonly gone: number
   /** These are of files in memory, so somebody has to keep their bytes first. They are frozen until `settleAside`. */
   readonly aside: Int32Array
+  /** So many could leave, but stay for somebody who has asked for them. */
+  readonly kept: number
 }
 /** A page in the cache for one whose bytes are at this place. */
 interface PlaceExpected {
@@ -127,6 +130,11 @@ export class DiskCore {
   answered(): void {
     this.made(() => this.calls.disk_answered(this.caller))
   }
+  /** See `Changes`. */
+  listen(isSaving: boolean, looksAgain: boolean): boolean {
+    const [saving, again] = [Number(isSaving), Number(looksAgain)]
+    return this.made(() => this.calls.listen_for_change(this.caller, saving, again)) !== 0
+  }
 
   /**
    * Takes the next part of what programs have changed, after `before` others. Between two parts the tree doesn't have all that was
@@ -173,6 +181,7 @@ export class DiskCore {
       hand: this.said[PAGES_GONE.HAND]!,
       gone: this.said[PAGES_GONE.GONE]!,
       aside: this.stage.slice(0, this.said[PAGES_GONE.ASIDE]),
+      kept: this.said[PAGES_GONE.KEPT]!,
     }
   }
   /** For each page that `letPagesGo` has named, where its bytes are now, or 0 when it has to stay. Answers the places that nobody needs. */
@@ -271,8 +280,7 @@ export class DiskCore {
 }
 type PageWords = readonly [page: number, file: number, index: number]
 
-/** `Changes` with the core in Rust. */
-class ChangesInRust implements Pick<Changes, "take" | "thaw" | "putBack"> {
+class ChangesInRust implements Changes {
   constructor(
     private readonly core: DiskCore,
     private readonly names: Listed,
@@ -293,6 +301,9 @@ class ChangesInRust implements Pick<Changes, "take" | "thaw" | "putBack"> {
   putBack(copies: readonly Copy[]): void {
     this.core.settle(copies)
   }
+  listen(isSaving: boolean, looksAgain: boolean): boolean {
+    return this.core.listen(isSaving, looksAgain)
+  }
 }
 
 /** The helpers of a disk whose Worker has an instance of the module. */
@@ -308,3 +319,28 @@ export const inRust =
       memory,
     }
   }
+
+/** What the disk Worker does in the tables that programs use too. */
+export interface DiskParts {
+  readonly make: MakeHelpers
+  /** Wakes everybody who waits for the disk. */
+  readonly answered: () => void
+}
+
+/** Linking a disk instance does not touch the tables. Call the result only once the Worker may use its area. */
+export function diskFrom(
+  modules: CoreModules,
+  around: TableOwner,
+  sim: Imports = {},
+): () => DiskParts {
+  const area = areaOf(modules, around.at, around.worker)
+  const instance = new RustCore(modules, around, sim, area)
+  return () => {
+    // The previous Worker may have ended halfway through a call.
+    area.fill(0)
+    // A host-side unlock must serve the same terminal notes as an unlock inside Rust.
+    around.mutex.onDropped = () => instance.lookAfter()
+    const core = new DiskCore(instance)
+    return { make: inRust(core), answered: () => core.answered() }
+  }
+}

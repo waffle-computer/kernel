@@ -163,10 +163,6 @@ fn readiness_of(
             writes.only_if(has_room).and(is_broken)
         }
         Behind::Fifo => fifos::readiness(locked, row, want),
-        Behind::Terminal => {
-            let input = row.terminal().get().row().input_pipe().get();
-            reads.only_if(pipes::has_bytes(input)).and(writes)
-        }
         Behind::Tty => {
             let terminal = row.terminal().get().row();
             if terminals::is_hung_up(terminal) {
@@ -217,10 +213,6 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want, known: Ready) -> Lists
         Behind::Pipe(End::Read) => only(row.pipe().get().row().read_wait()),
         Behind::Pipe(End::Write) => only(pipes::wait_for_room(locked, row.pipe().get())),
         Behind::Fifo => fifos::lists_of(locked, row),
-        Behind::Terminal => {
-            let input = row.terminal().get().row().input_pipe().get();
-            only(input.row().read_wait())
-        }
         Behind::Tty => {
             let terminal = row.terminal().get();
             let is_known = known.within(Ready::WRITE).is_any();

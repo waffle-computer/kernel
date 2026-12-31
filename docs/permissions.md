@@ -9,13 +9,11 @@ The [extended stat calls](host-abi.md#libc-profile-imports) return the inode's I
 Waffle libc reports UID and GID 1000 for the guest, including effective IDs.
 `getpwuid(1000)` and `getpwnam("user")` return the user entry with an absolute
 `HOME` or `/` as its home directory. Guests cannot switch identities.
-[Host identity](processes.md#process-identity) supplies adapter metadata and
-does not change filesystem access.
+The page can write system files. See [how links affect access](vfs.md#programs-that-change-the-tree-meanwhile).
 
 ## How the kernel checks access
 
-1. A read-only mount or inode rejects writes with `EROFS`. A `noexec` mount
-   rejects execution of non-directories. A `nodev` mount blocks device access.
+1. A read-only host mount rejects writes. On a host mount, `noexec` prevents program execution.
 2. The kernel selects owner bits for a matching UID, group bits for a matching
    primary or supplementary GID and other bits otherwise. The selected bits
    must allow every requested operation or access fails with `EACCES`.

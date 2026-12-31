@@ -20,6 +20,8 @@ export interface Interruption {
 export interface WriterReport {
   /** Nothing that happens now reaches a program any more. */
   isOver(): boolean
+  /** What the clock says, in ms since 1970. No call takes any of its time. */
+  now(): number
   /** So many faults the disk has had. */
   faults(): number
   /** So many flushes have returned. */
@@ -315,9 +317,10 @@ export class Writer {
     }
     const result = this.mayEnd(
       op,
-      0,
+      length,
       () => volume.install(path, stamp, length),
-      (next, left) => next.halfInstalled(path, left, hash),
+      // The first change makes the file the new one. Only its old pages are not all gone.
+      (next) => next.installed(path, bytes, hash),
     )
     if (result === undefined) return
     if (model.installs(path)) this.changed(op, result, (next) => next.installed(path, bytes, hash))
@@ -338,7 +341,8 @@ export class Writer {
     if (result !== undefined) return result
     const left = volume.sizeOf(op.path)
     this.report.note({ interrupted: op.kind, before: old, wanted: op.length, left })
-    if (left < wanted || left > old)
+    const most = op.kind === OpKind.INSTALL ? wanted : old
+    if (left < wanted || left > most)
       this.report.misread(`${describe(op)}: ${left} bytes are left of ${old}`)
     // What is left of an emptied file is there, even when its contents have not all arrived.
     this.add((model) => leave(model, left), op.path)
@@ -358,13 +362,13 @@ export class Writer {
     volume.close(handle)
   }
   private emptied(path: string): void {
-    const { past, volume } = this
+    const { past } = this
     const model = past.stateAt(past.latest)
     if (!model.has(path)) this.add((next) => next.created(path), path)
     else if (model.bytesOf(path).length > 0 || model.isElsewhere(path))
       this.add((next) => next.resized(path, 0), path)
-    // The other core leaves an empty one as it was.
-    else if (volume.renewsEmpty) this.add((next) => next.renewed(path), path)
+    // As on Linux.
+    else this.add((next) => next.renewed(path), path)
   }
 
   private keep(path: string): void {
@@ -407,7 +411,7 @@ export class Writer {
     const model = past.stateAt(past.latest).copy()
     change(model)
     const facts = changed === KEPT ? undefined : this.volume.factsOf(changed)
-    const wrong = facts && model.learn(changed, facts)
+    const wrong = facts && model.learn(changed, facts, this.report.now())
     if (wrong) this.report.misgiven(wrong)
     const time = this.timeBeside(changed)
     if (time !== undefined) model.learnTime(time)

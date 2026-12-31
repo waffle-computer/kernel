@@ -1,9 +1,8 @@
 import { join } from "node:path"
 import { Access } from "../../../../kernel/tables/layout.ts"
-import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Dice, type Recipe, ThreadProperty } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
-import { faults } from "./faults.ts"
 import { actorsOf, BOTH, type FifoPlan, FIRST, MOST, type Visit } from "./plan.ts"
 import { FifoMoment, FifoProperty } from "./properties.ts"
 
@@ -51,7 +50,7 @@ function* smaller(plan: FifoPlan): Generator<FifoPlan> {
   }
 }
 
-export const fifo: ThreadSuite<FifoPlan> = {
+export const fifo: Recipe<FifoPlan> = {
   name: "fifo",
   program: join(import.meta.dir, "fifo-program.ts"),
   always: Object.values<string>(FifoProperty).concat(
@@ -59,7 +58,6 @@ export const fifo: ThreadSuite<FifoPlan> = {
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(FifoMoment).filter((moment) => moment !== FifoMoment.REPLACED),
-  mutants: faults,
   changes: CHANGES,
   globals: checks,
   actors: MOST + 1,

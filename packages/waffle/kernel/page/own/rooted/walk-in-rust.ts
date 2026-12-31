@@ -71,9 +71,6 @@ export class WalkInRust implements Walker {
   get isThere(): boolean {
     return this.seen?.facts.stat !== undefined
   }
-  get directory(): number {
-    return this.seen?.facts.directory ?? 0
-  }
   get directoryIno(): number {
     return this.seen?.facts.directoryIno ?? 0
   }
@@ -92,9 +89,6 @@ export class WalkInRust implements Walker {
   get goesUp(): boolean {
     const { seen } = this
     return seen !== undefined && stepsOf(seen.path.slice(endOfName(seen))).includes(UP)
-  }
-  get step(): string {
-    return this.name || HERE
   }
   owner(): number {
     return this.seen?.facts.owner ?? ROOT

@@ -55,6 +55,7 @@ const WITHOUT_LOCK: Reasons = {
   "saves::ask_for_save": "words that only tell the disk Worker that somebody asks",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
+  "asks::ask": "the same, before it waits for the page",
   "asks::answer": "the page's answer to a question that is still the same",
   "needs::ask": "the same, and the word on which the disk Worker sleeps",
   "needs::outcome_of": "the question for the disk Worker, once it is answered",
@@ -111,6 +112,9 @@ const NOT_WRITTEN_DOWN: Reasons = {
   "edit::let_readers_in": "sequence words, once the change is done",
   "edit::wake_disk": "the word on which the disk Worker sleeps, once the change is done",
   "edit::count_change": "one change too many for the disk does no harm",
+  "disk::kept::give_up_answer": "a page that leaves memory too early only has to come once more",
+  "disk::kept::wake_for_room":
+    "the word on which the disk Worker sleeps, which looks once too often",
   "tables::terminals::note": "whoever has the lock next looks at a terminal once more than it must",
   "tables::terminals::noted":
     "whoever takes the lock from somebody who is gone looks at every terminal",
@@ -135,6 +139,8 @@ const FILLS: Reasons = {
     "the same about a program, and a sequence word is odd until all of it is there",
   "reads::mark_used": "a hint for the disk Worker",
   "loads::put_question": "the question for the disk Worker, which is the thread's own",
+  "disk::unsaved::listen_for_change":
+    "whether the disk Worker sleeps, which it says itself, and whoever takes its lock wakes it",
   "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
   "disk::cache::let_go": "the same hint",
   "disk::cache::pages_arrived": "the same",

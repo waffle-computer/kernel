@@ -63,11 +63,11 @@ export const approaches: readonly Comparison[] = [
   ],
   [
     "Waffle",
-    "POSIX in the host",
+    "Rust core in Wasm",
     "Wasm processes",
     "Host Wasm engine",
     "One runtime per page",
-    "Core plus services and programs on demand",
+    "Shared kernel tables and reusable Workers",
   ],
 ]
 
@@ -75,28 +75,28 @@ export const systems = [
   {
     diagram: "A",
     title: "Processes and terminals",
-    text: "Wafflify saves the continuation at fork() so a prepared single-threaded program resumes in both parent and child. Waffle also runs pthreads and delivers signals to foreground jobs on PTYs.",
+    text: "A prepared program can fork. Only the calling thread resumes in the child. Waffle also runs pthreads and delivers signals to foreground jobs on PTYs.",
     label: "fork() · signals · PTYs",
     href: `${DOCS}/processes.md`,
   },
   {
     diagram: "B",
     title: "Files and shared memory",
-    text: "The kernel serves memory and OPFS volumes over 68 KiB shared buffers. Web Locks give one tab an exclusive OPFS lease. Guests lock files with flock or fcntl and share data with memfd_create and MAP_SHARED.",
+    text: "Programs share a file cache. A disk Worker saves one volume per workspace. Web Locks give one tab an exclusive OPFS lease. Guests lock files with flock or fcntl.",
     label: "VFS · OPFS · locks",
     href: `${DOCS}/vfs.md`,
   },
   {
     diagram: "C",
     title: "Pipes and Unix sockets",
-    text: "Each pipe uses a 64 KiB shared-memory ring. Writers wait when it fills. AF_UNIX streams pass file descriptors with SCM_RIGHTS and report peer credentials through SO_PEERCRED.",
+    text: "A pipe carries one stream. A blocking writer waits for room. Unix sockets carry bytes. This release does not support shared memory between programs, file descriptors in socket messages or readRects.",
     label: "Pipes · AF_UNIX",
     href: `${DOCS}/unix-sockets.md`,
   },
   {
     diagram: "D",
     title: "Network and display",
-    text: "Previews reach guest servers through a service worker. The network loads on demand for TCP, UDP and DNS. Add @waffle-os/relay for outbound connections.",
+    text: "Previews reach guest servers through a service worker. Programs share loopback TCP and UDP. The page can grant outbound TCP and DNS.",
     label: "TCP · WebGL2 · WebGPU",
     href: `${DOCS}/network.md`,
     display:
@@ -108,14 +108,13 @@ export const hosts = [
   ["Chromium", "OPFS persistence, process recycling and network previews"],
   ["Firefox", "Filesystem, process and loopback socket suites"],
   ["WebKit", "Storage, processes and single-file workers in Playwright"],
-  ["macOS Safari", "Native Safari runs of the WASI thread suite"],
-  ["iPhone Simulator Safari", "Thread tests with iOS shared memory limits"],
+  ["Safari", "Requires JSPI and shared memory. Check the WebKit storage warning."],
   ["Node 26", "Worker threads, PTYs and host directory mounts on Linux"],
 ] as const
 
 export const next = [
-  "Fork from multithreaded programs",
-  "Upstream Git by default",
-  "Waffle OS compositor and waffle-wgpu",
-  "Optional JSPI suspension",
+  "Use a program build that matches the runtime",
+  "Serve Wasm files with compression",
+  "Check JSPI before starting a runtime",
+  "Sync important changes before leaving the page",
 ] as const

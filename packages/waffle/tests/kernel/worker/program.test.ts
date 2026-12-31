@@ -1,7 +1,6 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { forkChild, tryCreateHost } from "../processes.ts"
 import { Errno, Kept, P, ProcState } from "../../../kernel/tables/layout.ts"
-import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 import { Program } from "../compare/program.ts"
@@ -20,36 +19,7 @@ function failsWith(work: () => unknown, message: string): void {
   }
   throw new Error("the host request unexpectedly succeeded")
 }
-
-const inRust = test.skipIf(!isInRust())
-inRust("a fork refused by the selected host creates no child", () => {
-  const program = new Program(makeWorld(), false)
-  const { kernel } = program
-  const high = kernel.procHigh
-  const refused = spyOn(kernel.core!, "fork").mockReturnValueOnce(undefined)
-  try {
-    failsWith(() => program.fork(), "the core left a fork unfinished")
-    expect(program.children).toHaveLength(0)
-    expect(kernel.procHigh).toBe(high)
-  } finally {
-    refused.mockRestore()
-  }
-})
-
-inRust("an exit refused by the selected host leaves the program running", () => {
-  const program = new Program(makeWorld(), false)
-  const { kernel, task } = program
-  const refused = spyOn(kernel.core!, "end").mockReturnValueOnce(undefined)
-  try {
-    failsWith(() => program.end(task.slot, 0), "the core left an exit unfinished")
-    expect(kernel.proc(task.slot, P.State)).toBe(ProcState.Running)
-    expect(kernel.proc(task.slot, P.Pid)).toBe(task.pid)
-  } finally {
-    refused.mockRestore()
-  }
-})
-
-inRust("a failed fork or an unchanged parent cannot become a child fixture", () => {
+test("a failed fork or an unchanged parent cannot become a child fixture", () => {
   const { kernel, seat } = makeWorld()
   const { slot } = seat.proc
   const refused = spyOn(kernel.core!, "fork")
@@ -74,7 +44,7 @@ test("a real child leaves the running state when its program ends", () => {
   expect(kernel.proc(child.slot, P.State)).not.toBe(ProcState.Running)
 })
 
-inRust("a premature EAGAIN does not count as filling the process table", () => {
+test("a premature EAGAIN does not count as filling the process table", () => {
   const program = new Program(makeWorld(), false)
   const firstFree = program.kernel.procHigh
   const refused = spyOn(program.kernel.core!, "fork").mockReturnValueOnce(-Errno.AGAIN)

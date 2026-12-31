@@ -16,6 +16,7 @@ use super::{Done, WORD, begin};
 use crate::entries::free_entry;
 use crate::names::free_inode;
 use crate::pages::release_page;
+use crate::renewals;
 use abi::layout::{broken, dentry_flag, page_state, store};
 use abi::{Answer, Refusal};
 use ground::edit::{Edit, Part, edit_part};
@@ -46,6 +47,10 @@ pub extern "C" fn take_changed(caller: u32, part: u32) -> Answer {
             return Part::Last;
         }
         edit.set(head().is_committing(), true);
+        // Whoever looks without the lock and finds less in the lists also sees that a save goes on. On ARM only with the atomic load, as
+        // in `lose_name`.
+        edit.confirm(head().is_committing());
+        head().is_committing().load();
         while let Some(next) = next_changed() {
             let has_room = match next {
                 Changed::Name(entry) => take_name(sheet, edit, entry),
@@ -110,6 +115,8 @@ fn take_name(sheet: Sheet, edit: Edit, entry: EntryId) -> bool {
 #[inline(always)]
 fn take_inode(sheet: Sheet, edit: Edit, inode: InodeId) -> bool {
     let row = inode.row();
+    // The disk has no place for the mark that says of old pages that they are none of the file any more.
+    renewals::finish(edit, inode);
     let is_gone = row.mode().is(Mode::FREE);
     let file = row.file().get();
     let has_room = match (is_gone, file & store::ON_DISK != 0) {

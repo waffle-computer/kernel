@@ -1,19 +1,14 @@
 /** What is different here from the code that ships, and the files in which faults are planted. */
 import { join } from "node:path"
 import type { Mutant, SuiteMutant, ThreadSuite } from "../engine.ts"
-import { coreFile, diskFile, kernelFile, tableFile } from "../disk/sources.ts"
+import { kernelFile } from "../disk/sources.ts"
 
 const PACKAGE = join(import.meta.dir, "..", "..", "..")
 export const Source = {
   LOCK: kernelFile("tables", "shared-lock.ts"),
-  LAYOUT: kernelFile("tables", "store.ts"),
-  OWNER: kernelFile("core", "table-owner.ts"),
+  OWNER: kernelFile("core", "host", "table-owner.ts"),
   WAIT: kernelFile("tables", "lock.ts"),
-  DISK_STATE: diskFile("answers.ts"),
-  STORE: tableFile("shared-store.ts"),
-  KERNEL: coreFile("combined", "kernel", "kernel.ts"),
   BURIAL: kernelFile("page", "burial.ts"),
-  /** The page's side there is written after `BURIAL`, and here after `System`. */
   TURNS: join(import.meta.dir, "turns", "turns-program.ts"),
   LIVES: join(import.meta.dir, "lives", "lives-program.ts"),
   INTRINSICS: join(PACKAGE, "proc", "intrinsics", "core.ts"),

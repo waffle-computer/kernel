@@ -3,6 +3,8 @@ export const GPU_LIMITS = Object.freeze({
   logicalBytes: 16 * 1024 * 1024,
   serviceBytes: 64 * 1024 * 1024,
   copyBytes: 64 * 1024,
+  /** Text in one reply. Several such replies fit in the ring together. */
+  messageBytes: 16 * 1024,
   pending: 64,
   handles: 16_384,
   decodeValues: 65536,

@@ -40,6 +40,14 @@ export const tally: Suite<TallyInput> = {
   total = before + amount`,
       caughtBy: SUM,
     },
+    // Only few seeds come to this sum.
+    {
+      name: "rare-loss",
+      file: PROGRAM,
+      find: "total += amount",
+      replace: "if (total !== 40) total += amount",
+      caughtBy: SUM,
+    },
     // As the kernel's lock does when somebody misuses it.
     {
       name: "stack-in-error",

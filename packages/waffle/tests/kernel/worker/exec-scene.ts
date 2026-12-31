@@ -10,8 +10,11 @@ import { createHost, endProcess, forkProcess } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { expect } from "bun:test"
 import {
+  G,
   Job,
   LEAVING,
+  M,
+  MEMORY_BASE,
   P,
   PAGE_OWNER,
   ProcState,
@@ -19,13 +22,13 @@ import {
   signaled,
 } from "../../../kernel/tables/layout.ts"
 import { type JobRequest, MaskChange } from "../../../kernel/tables/process.ts"
-import { type Kernel, formatFiles } from "../core.ts"
+import { formatFiles } from "../core.ts"
+import { completed, selectedCore } from "../host-reply.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { begin as beginSystem, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { valueOf } from "../../../kernel/abi/child-status.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { newWorker, tablesFor, type World } from "../world.ts"
-import "../../../kernel/core-install.ts"
-import { SLOW } from "../../../kernel/abi/gate.ts"
 import type { SignalMode } from "../../../kernel/abi/wire.ts"
 import { type Answer, type Given, Program } from "../compare/program.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -43,7 +46,7 @@ export const bits = (...signals: readonly number[]): number =>
 
 export interface Thread {
   readonly slot: number
-  readonly kernel: Kernel
+  readonly kernel: WorkerKernel
 }
 
 const at = kernelLayout({ pages: 256, processes: 64 })
@@ -71,6 +74,16 @@ const steps = new Map<number, () => void>()
 const forWorker = (worker: number): World =>
   newWorker(systemHere().memory, at, worker, [], () => steps.get(worker)?.())
 
+const WORD_BITS = 32
+/** A Worker hears of a shared memory from the one that made it. Until then it gets no thread that runs in it. */
+function learnMemory(kernel: WorkerKernel, memory: number): void {
+  const { worker, words } = kernel
+  completed(selectedCore(kernel).learnMemory(memory), "learn of the memory")
+  const known = MEMORY_BASE + memory * M.WORDS + M.Known + Math.floor(worker / WORD_BITS)
+  if ((Atomics.load(words, known) & (1 << (worker % WORD_BITS))) === 0)
+    throw new Error(`Worker ${worker} does not know memory ${memory}`)
+}
+
 /** A process with three threads, each in a Worker of its own. The scene before it can't be used any more. */
 export function scene() {
   const { memory, words } = systemHere()
@@ -87,7 +100,7 @@ export function scene() {
   }
   const { kernel: starter, jobs: starterJobs } = begin(STARTER, Job.Exec)
   starterJobs.setIdle(false)
-  const parent = createHost(starter, STARTER)
+  const parent = createHost(starter)
   const slot = forkProcess(starter, parent)
   expect(slot).toBeGreaterThanOrEqual(0)
   const { kernel: home, jobs: homeJobs, programs } = begin(FIRST, Job.Exec)
@@ -101,7 +114,7 @@ export function scene() {
   const shared = giveMemory(home, slot, SOME_PAGES)
   const addThread = (worker: number): Thread => {
     const { kernel, jobs } = begin(worker, Job.Thread)
-    kernel.learnMemory(shared)
+    learnMemory(kernel, shared)
     const tid = programs.spawnThread(slot, PROGRAM, 0)
     expect(tid).toBeGreaterThan(0)
     const thread = { slot: jobs.nextJob(), kernel }
@@ -113,7 +126,7 @@ export function scene() {
   const second = addThread(SECOND)
   const third = addThread(THIRD)
   const { kernel: next, jobs: nextJobs } = begin(NEXT, Job.Exec)
-  const self = createHost(page, PAGE_OWNER)
+  const self = createHost(page)
   const pid = page.proc(slot, P.Pid)
   expect(pid).toBeGreaterThan(0)
   return { page, self, starter, parent, next, nextJobs, slot, pid, first, second, third }
@@ -172,21 +185,19 @@ export function leave({ slot, kernel }: Thread): void {
 /** Where the program has a mask. */
 const SET_AT = 8
 export interface Changed {
-  /** `SLOW` when it needs the lock for it. */
   readonly result: number
   /** False when the change has fewer steps. */
   readonly isInside: boolean
 }
 /**
- * A thread changes its mask as programs do: without the lock where that goes, and else `withLock`. `happens` comes at the given
- * step of that at which nobody has the lock.
+ * A thread changes its mask as programs do. `happens` comes at the given step of that at which nobody has the lock.
  */
 export function changeMask(
   { page: { memory, at, mutex }, slot: home, pid }: Scene,
   { slot, kernel: { worker } }: Thread,
   how: MaskChange,
   signals: number,
-  { step, happens, withLock = false, waits }: Interruption,
+  { step, happens, waits }: Interruption,
 ): Changed {
   let left = step
   const interrupt = (): void => {
@@ -201,15 +212,13 @@ export function changeMask(
   }
   // A program's masks begin with signal 1.
   guest.view.setBigUint64(SET_AT, BigInt(signals >>> 1), true)
-  const result = five.quickMask(how, SET_AT, 0)
-  if (result === SLOW && withLock) five.mask(how, SET_AT, 0)
+  const result = five.mask(how, SET_AT, 0)
   return { result, isInside: left <= 0 }
 }
 interface Interruption {
   readonly step: number
   readonly happens: () => void
-  readonly withLock?: boolean
-  /** Comes before the change waits for somebody who has the lock. Only Rust does that in the quick way. */
+  /** Comes before the change waits for somebody who has the lock. */
   readonly waits?: () => void
 }
 
@@ -241,7 +250,7 @@ export function outcome({ page, next, nextJobs, slot, parent }: Scene): string {
 }
 
 /** At these checkpoints the program is running. Inspect both queues, including signals that it blocks. */
-export function pending(kernel: Kernel, slot: number): number {
+export function pending(kernel: WorkerKernel, slot: number): number {
   const home = kernel.homeOf(slot)
   expect(kernel.proc(home, P.After)).toBe(Job.None)
   return kernel.proc(slot, P.Pending) | kernel.proc(home, P.Shared)
@@ -249,8 +258,7 @@ export function pending(kernel: Kernel, slot: number): number {
 
 /** A stopped process never runs a handler. A mask blocking everything would defer every due handler. */
 export function deliverable({ kernel, slot }: Thread): boolean {
-  if (!kernel.core) return kernel.deliverable(slot)
-  return !kernel.isStopped(slot) && kernel.core.holdsBack(slot, -1)
+  return !kernel.isStopped(slot) && selectedCore(kernel).holdsBack(slot, -1)
 }
 
 export const Who = { First: "first", Second: "second", Third: "third" } as const
@@ -325,8 +333,8 @@ export const dispose = (all: Scene, signal: number, how: Disposed): void =>
 
 /** A Worker is ended at one step of what it does. False when it was through before. */
 export function endedAt(
-  { words }: Kernel,
-  { worker }: Kernel,
+  { words }: WorkerKernel,
+  { worker }: WorkerKernel,
   step: number,
   act: () => void,
 ): boolean {
@@ -352,3 +360,50 @@ export function endedAt(
   return isEnded
 }
 export const WORKERS = { [Who.First]: FIRST, [Who.Second]: SECOND, [Who.Third]: THIRD } as const
+
+/** The page cleans up after a Worker that has ended, which is counted once nothing of it is left. */
+export async function recover({ page }: Scene, worker: number): Promise<void> {
+  const deaths = page.words[G.Deaths]!
+  await page.recover(worker)
+  expect(page.words[G.Deaths]).toBe(deaths + 1)
+}
+
+type Leaves = (all: Scene, who: Who) => void
+const leaves: Leaves = (all, who) => leave(all[who])
+/** The threads leave in `order`, each as `go` does it, and the Worker of `gone` is ended at one step. */
+async function endedLeaving(
+  all: Scene,
+  order: readonly Who[],
+  gone: Who,
+  step: number,
+  go: Leaves,
+): Promise<boolean> {
+  let isInside = true
+  for (const who of order) {
+    if (who !== gone) {
+      go(all, who)
+      continue
+    }
+    isInside = endedAt(all.page, all[who].kernel, step, () => go(all, who))
+    if (isInside) await recover(all, WORKERS[who])
+  }
+  return isInside
+}
+/** What comes of it when that Worker is ended at each of its steps, one after the other, and when it is through before. */
+export async function atAnyStep<T>(
+  begin: () => Scene,
+  look: (all: Scene) => T,
+  order: readonly Who[],
+  gone: Who,
+  go = leaves,
+): Promise<T[]> {
+  const seen = new Set<T>()
+  let step = 1
+  for (let isInside = true; isInside; step++) {
+    const all = begin()
+    isInside = await endedLeaving(all, order, gone, step, go)
+    seen.add(look(all))
+  }
+  expect(step).toBeGreaterThan(5)
+  return Array.from(seen)
+}

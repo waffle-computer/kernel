@@ -15,7 +15,7 @@ use crate::reopen::reopen;
 use crate::room::{before_reuse, with_room};
 use crate::stat::Question;
 use crate::terminals::{self, TerminalName};
-use crate::writes::empty;
+use crate::writes::{empty, empty_far};
 use abi::layout::{
     Device, Errno, FileKind, FileType, Wants, access, fd_flag, kept_rows, may, open,
     open_flag as flag, store,
@@ -243,7 +243,11 @@ impl Opening {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     is_emptied = true;
-                    left = empty(edit, inode, ms, Some(me.process));
+                    if me.worker == Owner::PAGE {
+                        empty_far(edit, inode, ms, Some(me.process));
+                    } else {
+                        left = empty(edit, inode, ms, Some(me.process));
+                    }
                 }
                 (inode, name)
             }
@@ -607,7 +611,7 @@ fn is_no_directory(known: &Result<Goal, Errno>) -> bool {
 }
 // Rows and descriptors
 
-/// A free row for an open file. The last ones are for the page, and TypeScript gives those out.
+/// A free row for an open file. The last ones are for the page.
 #[inline(always)]
 pub fn free_file(quiet: Quiet, me: Caller) -> Option<Fresh<FileId>> {
     let kept = if me.process.is_page().get() {

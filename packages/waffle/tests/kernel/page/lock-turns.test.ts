@@ -1,7 +1,7 @@
 /** Page calls retry a busy lock and stop waiting when they finish or fail. */
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { ActsAs } from "../core.ts"
-import { newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
@@ -13,12 +13,12 @@ import { closePageFile } from "./close-page-file.ts"
 await chooseForFile(afterAll)
 
 const NOTHING = new Uint8Array()
-/** Once the page fails to take its file events, with whichever core. The answer ends that. */
-function failToTake({ tables, inRust }: PageStore): () => void {
+/** Once the page fails to take its file events. The answer ends that. */
+function failToTake({ inRust }: PageStore): () => void {
   const fail = (): never => {
     throw new Error("the tables' own")
   }
-  const take = inRust ? spyOn(inRust, "take") : spyOn(tables, "takeFor")
+  const take = spyOn(inRust, "take")
   take.mockImplementationOnce(fail)
   return () => take.mockRestore()
 }
@@ -26,8 +26,7 @@ const errnoIn = (error: unknown): unknown => (isVfsErrnoError(error) ? error.err
 const pageWaits = (words: Int32Array): boolean =>
   (Atomics.load(words, Head.LOCK) & LOCK_WAITERS) !== 0
 function createFile(files: PageStore["files"]): number {
-  const { inRust } = files
-  if (!inRust) return files.open(ROOT_INO, "/new", OpenFlag.CREAT, 0o600)
+  const inRust = files.inRust!
   return inRust.sure(inRust.open("/new", OpenFlag.CREAT, 0o600, { acts: ActsAs.Itself }))
 }
 test("the page opens the file once a competing writer gives the lock back", async () => {

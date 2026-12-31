@@ -288,8 +288,8 @@ fn stream(locked: Locked, me: Caller, file: FileId) -> Result<&'static Socket, R
     if socket.kind().is(SocketType::Stream) {
         Ok(socket)
     } else {
-        // Move a datagram as a whole. Keep the socket until that step, even when
-        // another thread replaces the descriptor before the bridge comes back.
+        // A datagram moves as a whole, so its call begins anew. One that is over in one step still finds this socket then. A longer
+        // one lets go of it before and looks at the descriptor again, as if it had begun after whatever another thread did there.
         hold(locked, me, file);
         locked.savepoint();
         Err(Errno::EPROTOTYPE.into())

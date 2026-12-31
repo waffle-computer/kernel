@@ -5,7 +5,7 @@ import { fileState, isLetGo, letGo, takeBack } from "../../../store/disk/disk-ho
 import { runDisk } from "../../../store/disk/disk-loop.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { expectPages, expectRemoved, expectSync } from "./checked.ts"
-import { mounted } from "../mounted.ts"
+import { DISK, mounted } from "../mounted.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs } from "../programs.ts"
 
@@ -137,7 +137,7 @@ async function deletedAfter({
   const loop = runDisk({
     w,
     at,
-    owner: disk.lock.owner,
+    owner: DISK,
     disk,
     file,
     sleep,

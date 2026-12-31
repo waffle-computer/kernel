@@ -35,14 +35,11 @@ family's required value must equal the runtime's value. The `"*"` peer
 dependency lets the installer share one runtime. It says nothing about
 guest imports.
 
-The published runtime and program release in the table pass this check.
-`@waffle-os/base@0.0.25` doesn't. The [quickstart](../getting-started.md)
-exercises one command from the release. It doesn't establish compatibility
-for the other commands. No release has programs for the interface 11 of the
-source yet: prepare them with its own Wafflify. For interface 10, choose a runtime
-and programs qualified together or rebuild from the matching sources. Rebuild C and [C++20](../cpp.md) guests with the
-corresponding sysroot. Check [Wafflify receipts](../contributor/wafflify.md)
-separately for prepared programs.
+The published pair in the table passed this check together. The
+[quickstart](../getting-started.md) uses a local WASI command without a
+receipt. For a prepared program, choose a runtime and program release
+qualified together or rebuild with the matching sysroot and
+[Wafflify revision](../contributor/wafflify.md).
 
 The program release pipeline in
 [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) distributes

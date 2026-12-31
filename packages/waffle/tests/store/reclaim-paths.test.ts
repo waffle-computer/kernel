@@ -10,14 +10,12 @@ import { WalkInRust } from "../../kernel/page/own/rooted/walk-in-rust.ts"
 import { End, Links, type Start } from "../../kernel/page/own/rooted/walk.ts"
 import { OpenFlag, SOURCE_WORDS } from "../../kernel/tables/files.ts"
 import { Head, PAGE } from "../../kernel/tables/store.ts"
-import { Core } from "../kernel/core/builds.ts"
 import { OwnPage } from "../kernel/core/own-page.ts"
 import { queueClose } from "../kernel/core/queued-close.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { broken, makeWorld } from "../kernel/world.ts"
 
-const core = await chooseForFile(afterAll)
-const inRust = describe.skipIf(core === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const ROWS = 256
 /** A volume in memory gets half of the rows for its files. */
 const FILES = ROWS / 2
@@ -164,14 +162,14 @@ function tryCase(
   return page
 }
 
-inRust.each(Object.entries(WAYS))("two paths %s, while a deleted file waits", (_, changing) => {
+describe.each(Object.entries(WAYS))("two paths %s, while a deleted file waits", (_, changing) => {
   for (const one of CASES)
     for (const lengths of LENGTHS)
       test(`${one.what}, ${lengthsOf(lengths)}`, () => {
         tryCase(one, changing(one.call), lengths, leaveOne)
       })
 })
-inRust.each(Object.entries(WAYS))(
+describe.each(Object.entries(WAYS))(
   "two paths %s, while a deleted file has the last rows for names",
   (_, changing) => {
     const cases: readonly Case[] = [
@@ -203,7 +201,7 @@ const ASKS: Readonly<Record<string, Asks>> = {
   "inside a folder": (page, path, make) =>
     seen(page, path).again((name, asked) => make(name, { acts: ActsAs.Name, ...asked })),
 }
-inRust.each(Object.entries(ASKS))(
+describe.each(Object.entries(ASKS))(
   "one path %s, while a deleted file has the last row of all",
   (_, asks) => {
     for (const directory of [SHORT, LONG]) {

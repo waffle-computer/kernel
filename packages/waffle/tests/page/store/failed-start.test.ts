@@ -3,7 +3,6 @@ import { tryCreateHost } from "../../kernel/processes.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { Machine, StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
-import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
 import { machineOf } from "../../kernel/page/api/life/machine.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
@@ -19,7 +18,7 @@ const crowded =
   (stop: Machine["stop"]): StartMachine =>
   async () => {
     const machine = machineOf(stop)
-    while (tryCreateHost(machine.kernel, PAGE_OWNER) >= 0);
+    while (tryCreateHost(machine.kernel) >= 0);
     return machine
   }
 const made: Made[] = []

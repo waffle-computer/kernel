@@ -32,7 +32,7 @@ await surface.presentShm({
 next frame. Both `xrgb8888` and `argb8888` use four bytes per pixel.
 `stride` defaults to `width * 4` bytes. Supply `damage` for rectangles in
 a full buffer or `packedRects` with a byte offset and stride per rectangle
-for [packed reads](shared-memory-files.md#read-changed-rectangles).
+for pixels already in the buffer. [Reading rectangles from a file](shared-memory-files.md#read-changed-rectangles) is unavailable.
 If the presenter reports `full-refresh-required`, resend the whole image.
 
 ## Publish several surfaces together
@@ -57,7 +57,8 @@ clears visible pixels and releases retained texture storage. Call
 
 ## Give a command GPU access
 
-Pass a graphics session to the command. In this example, the application
+Pass a graphics session to `run`, `spawn` or `boot`. A session given to `boot` is for process 1 and
+what it starts. In this example, the application
 supplies `windows.register` to track clients by PID and image generation.
 
 ```ts

@@ -55,7 +55,7 @@ export function judge<Plan>(
 
 const isRust = (file: string): boolean => file.endsWith(".rs")
 /** Builds the suite, with or without a defect. `added` are the names that its program may use besides those of a browser. */
-export async function buildSuite<Plan>(suite: ThreadSuite<Plan>, mutant?: string) {
+async function buildSuite<Plan>(suite: ThreadSuite<Plan>, mutant?: string) {
   const { program, globals } = suite
   const added = globals?.names ?? []
   const changes = suite.changes.concat(mutantNamed(suite, mutant) ?? [])

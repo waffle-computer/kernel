@@ -10,7 +10,6 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Head, InodeField, ON_DISK, PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
-import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {
   allSaved,
@@ -169,7 +168,6 @@ export const ATTRIBUTE_CASES: Cases = {
   // What the call before has told must not shine through.
   "look at an open pipe after a file": {
     unlikeLinux: "Preview 1 reports an unknown type and the extended flags identify a FIFO",
-    unlikeTypeScript: "it reports zero for all three pipe times",
     prepare: (p) => {
       open(p, "/home/u/file")
       pipe(p)
@@ -237,7 +235,7 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "change a mode that somebody watches": {
     prepare: (p) => observe(p, "/open/a"),
-    call: (p) => chmod(telling(p), "/open/a", 0o600),
+    call: (p) => chmod(p, "/open/a", 0o600),
   },
   "change the mode of an open file": {
     prepare: (p) => open(p.as(OWNER), "/home/u/file"),
@@ -256,12 +254,10 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => fchmod(p, 0, 0o600),
   },
   "change the mode of a named FIFO": {
-    unlikeTypeScript: "it treats the FIFO as a pipe and refuses fchmod with ESPIPE",
     prepare: fifo,
     call: (p) => fchmod(p, 0, 0o640),
   },
   "change the mode of a pipe": {
-    unlikeTypeScript: "it refuses fchmod on a pipe with ESPIPE",
     prepare: (p) => pipe(p),
     call: (p) => fchmod(p, 0, 0o600),
   },
@@ -291,7 +287,7 @@ export const ATTRIBUTE_CASES: Cases = {
   "set the times of nothing": { call: (p) => times(p, "/open/none", BOTH) },
   "set the times of a file that somebody watches": {
     prepare: (p) => observe(p, "/open/a"),
-    call: (p) => times(telling(p), "/open/a", BOTH),
+    call: (p) => times(p, "/open/a", BOTH),
   },
   "set the times of an open file": {
     prepare: (p) => open(p, "/home/u/file"),
@@ -311,12 +307,10 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => [times(p, "/open/none", EITHER_READ), ftimes(p, ANY_FD, EITHER_READ)],
   },
   "set the times of a named FIFO": {
-    unlikeTypeScript: "it treats the FIFO as a pipe and refuses futimens with EBADF",
     prepare: fifo,
     call: (p) => ftimes(p, 0, BOTH),
   },
   "set the times of a pipe": {
-    unlikeTypeScript: "it refuses futimens on a pipe with EBADF",
     prepare: (p) => pipe(p),
     call: (p) => ftimes(p, 0, BOTH),
   },
@@ -437,7 +431,6 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => open(p, "/open/a", { rights: READ_WRITE & ~READ }),
     call: (p) => p.readAt(0, 0, 10),
   },
-  // In one piece, because TypeScript makes a change of each.
   "write at a place": {
     prepare: (p) => file(p, 9000),
     call: (p) => p.writeAt(0, 3900, 800),
@@ -487,8 +480,8 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => resize(p, 1),
   },
   "cut a file by its name in several steps": {
-    // The thread keeps the file in its own row meanwhile. TypeScript has a handle for that, which belongs to the Worker. Whoever
-    // clears up after a thread or a process lets go of what it keeps, see "open that empties a file" in `core/stopped.ts`.
+    // The thread keeps the file in its own row meanwhile. Whoever clears up after a thread or a process lets go of what it keeps, see
+    // "open that empties a file" in `core/stopped.ts`.
     isInPieces: true,
     prepare: (p) => fillFarApart(p, "/open/file"),
     call: (p) => truncate(p, "/open/file", 1),
@@ -515,7 +508,7 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "cut a file by its name that somebody watches": {
     prepare: (p) => observe(p, "/open/a"),
-    call: (p) => truncate(telling(p), "/open/a", 7),
+    call: (p) => truncate(p, "/open/a", 7),
   },
   "cut a file by its name": { call: (p) => truncate(p.as(OWNER), "/homel/file", 4097) },
   "make a file longer by its name": { call: (p) => truncate(p, "/open/b", 100_000) },
@@ -615,10 +608,7 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => readlink(p, "/open/link"),
   },
   "read the start of a link": { call: (p) => readlink(p, "/l1", 5) },
-  "read nothing of a link": {
-    unlikeTypeScript: "it answers that nothing was read",
-    call: (p) => readlink(p, "/l1", 0),
-  },
+  "read nothing of a link": { call: (p) => readlink(p, "/l1", 0) },
   "read a file as a link": { call: (p) => readlink(p, "/open/a") },
   "read no link": { call: (p) => readlink(p, "/open/none") },
   // ---- Saving ----

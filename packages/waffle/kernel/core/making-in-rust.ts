@@ -2,6 +2,7 @@
 import { HOME } from "../tables/layout.ts"
 import { AREA } from "./area.ts"
 import type { RustCore } from "./core.ts"
+import { notDone } from "./host-calls.ts"
 import type { Part } from "./making.ts"
 import { answerOf, valueOf } from "./reply.ts"
 import { Answer } from "./shared-numbers.ts"
@@ -37,6 +38,7 @@ export function makePart(core: RustCore, { bytes }: Part, from = 0): Made {
       const reply = maker.make_all(core.caller(HOME), at, bytes.length)
       const answer = answerOf(reply)
       at = valueOf(reply)
+      if (answer === Answer.NOT_HERE) throw notDone("make_all")
       if (answer === Answer.BUSY) around.awaitLock()
       else if (answer !== Answer.DONE || at >= bytes.length) return { answer, at }
     }

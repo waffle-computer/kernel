@@ -338,6 +338,8 @@ row! {
         gone: Own<u32> = GONE;
         /// So many of files in memory could leave. They are on the stage.
         aside: Own<u32> = ASIDE;
+        /// So many could leave, but somebody has asked for them and had no turn since.
+        kept: Own<u32> = KEPT;
     }
 }
 row! {

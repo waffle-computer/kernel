@@ -2,6 +2,9 @@
 
 ## Before you upgrade
 
+A runtime has one root. By default it keeps files in memory until you dispose it.
+To save files across visits, choose `opfs` and give the workspace a stable name.
+
 This version can't read workspaces that 0.0.169 to 0.0.212 saved in OPFS. A start under the name of
 one fails with `UNSUPPORTED_FORMAT` and leaves it as it is. OPFS workspaces of versions before
 0.0.169, and all IndexedDB workspaces, are
@@ -11,98 +14,32 @@ and keep the original until you have compared the restored files.
 
 ## A runtime's own workspace
 
-The runtime owns its filesystem worker and, for a persistent root, the workspace lease. Pick the
-root with `filesystem.storage`, `filesystem.name` and `filesystem.onBusy` (see
-[Filesystem storage](vfs.md)).
-
 ```ts
+import { createRuntime } from "@waffle-os/runtime"
+
 const runtime = createRuntime({
   filesystem: { storage: "opfs", name: "project", onBusy: "wait" },
 })
 await runtime.filesystem.ready()
 ```
 
-`ready()` resolves once the kernel worker has mounted the root, and rejects with the startup error,
-such as `VfsError` code `WORKSPACE_BUSY` or `UNSUPPORTED_FORMAT`. `@waffle-os/runtime` exports the
-codes as `VfsErrorCode`, so `error.code === VfsErrorCode.WorkspaceBusy` needs no string copy.
-`runtime.filesystem.state.status` moves through `"opening"`, `"ready"`, `"failed"` and `"disposed"`.
+The first start creates the volume. Later starts open the same file on this origin.
+Keep your own list of names and any project metadata your app needs.
+One tab at a time holds the workspace lock. With `onBusy: "wait"`, show that the
+app is waiting and let the user cancel with `workspaceOwnership.signal`.
+Use [workspace presence](#workspace-presence) if other tabs should follow the one that owns the files.
 
-| Error                                             | Meaning                                                                                                                                                                                                                                            |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                                                                                    |
-| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                |
-| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The initial OPFS root listing failed with `InvalidStateError` and the root matched a newly acquired one. `detail` carries the path and browser error. Reopen the workspace and restart the browser if needed. Never clear site data automatically. |
-| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or was in use and has lost both its root records. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh. [A first start that stops](#a-first-start-that-stops) does not cause it.           |
-| `VfsError` code `IO_ERROR`                        | A page-side operation such as `workspaces.list()` encountered an invalid OPFS handle and could not confirm a failure of the current root. Retry the operation to acquire fresh handles.                                                            |
-| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                   |
-| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                              |
+`ready()` rejects if startup fails. Look at `error.code` and the
+[startup stage](runtime-startup.md). Dispose the runtime even after a failed start.
 
-If the kernel worker stops by an uncaught error or a silent `self.close()`, pending and later calls
-reject, the status becomes `"failed"`, and `dispose()` still completes. The page learns of a silent
-exit from a Web Lock the worker holds for its whole life. The watch starts when the worker's answer
-that it holds the lock reaches the page: an answer the worker sent before it stopped still counts,
-so only a worker whose answer never arrives goes undetected, and a script that fails to load still
-reports an error. Other code on the origin can steal that lock, which fails the filesystem the same
-way; it cannot let a second kernel write to the workspace while the first one runs. Code that
-steals the lock can also hide a later silent exit, since the worker reports the theft only while it
-runs; the workspace lease, which the worker holds until it really ends, keeps the data safe.
-
-`flush()` syncs the root. `writeFileDurable()` writes and syncs one file. `runtime.dispose()` stops
-the processes, retires the guest lanes, closes the volumes and releases the lease, so the next
-owner can open the workspace.
-
-## Workspaces without a runtime
-
-Use the browser API to list saved projects without starting the runtime.
-
-```ts
-import { workspaces } from "@waffle-os/runtime/workspaces"
-
-const listing = await workspaces.list()
-```
-
-Use `createBrowserWorkspacesApi()` to create a separate browser API.
-For `createWorkspacesApi(deps)` the caller supplies
-the catalog store and the volume lease provider, plus an optional removal backend.
-
-| Method                     | What it does                                                                                      |
-| -------------------------- | ------------------------------------------------------------------------------------------------- |
-| `create({ name })`         | Records a new workspace in the catalog.                                                           |
-| `list()`, `inspect(id)`    | Read the catalog only.                                                                            |
-| `setMetadata(id, data)`    | Replaces the app's metadata on the catalog row, without opening the workspace.                    |
-| `open(id, options)`        | Takes the exclusive lease and returns a session with a `RootedFilesystem`. Honors `onBusy`.       |
-| `remove(id)`               | Takes exclusive authority, marks the volume deleting, removes its data, then updates the catalog. |
-| `eraseCorrupt(name)`       | Erases a named root whose mount fails `CORRUPT_DISK`, so the next boot formats it fresh.          |
-| `export(id)`               | Returns a `ReadableStream` of a `WAFDA001` archive.                                               |
-| `import(stream, { name })` | Builds a new workspace from a `WAFDA001` archive and adds it to the catalog only once it is done. |
-
-`remove` needs the optional removal backend and fails with `ENOTSUP` without one. An interrupted
-removal finishes on the next attempt.
-
-A removal can stop before it finishes, for example when the page closes mid-removal. The two-slot
-OPFS workspace catalog (see [Where the files are](#where-the-files-are)) keeps the removed id hidden from
-`list()` and `open`, and its `listRecords()` read reports it as `pendingRemovals` beside the
-records. The next `list()` or `create()` finishes those removals and any abandoned drafts in the
-background, without delaying the call, under the same exclusive lock `remove` takes. A workspace
-another owner holds is left alone until a later sweep. Once the sweep holds `id`'s lock, the first
-`remove(id)` joins that in-flight removal and returns its result or failure, and any other caller
-fails `EBUSY` until it settles. A sweep refused the lock leaves `remove(id)` to try the removal
-itself, unless its `signal` aborted meanwhile.
-
-`remove` and the sweep never delete a volume that a newer Waffle wrote. Under the workspace lock,
-`remove` opens the OPFS `meta` synchronous access handle exclusively and inspects its superblock
-slots before modifying the catalog: a newer schema fails with `UNSUPPORTED_FORMAT` before anything
-changes. For an active or deleting workspace, empty or malformed `meta` bytes fail closed with
-`CORRUPT_DISK` without modifying the catalog or deleting storage; only abandoned `draft` cleanup
-permits missing, zero, or torn `meta`. A workspace whose OPFS directory does not exist at all has
-nothing to protect, so `remove` only records its removal. If that is interrupted and a directory of
-that name appears, the next attempt deletes it only after the same check of its `meta`. A `meta`
-handle that a closed page's worker still holds fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after
-the 20-second handoff budget, again before anything changes. Once authorized across both catalog
-slots, `remove` closes `meta`, deletes the volume's OPFS directory recursively, and records the
-terminal `deleted` tombstone in both slots. Once the first of them is written, the directory is never
-deleted again: if one of that name comes back, it stays and takes up space, and no later call or sweep
-removes it.
+| Code | What to do |
+| --- | --- |
+| `WORKSPACE_BUSY` | Close the other tab or choose `onBusy: "wait"`. The default is `"error"`. |
+| `STORAGE_HANDOFF_TIMEOUT` | The previous owner still has the file open. [Retry after it closes](vfs.md#workspace-leases). |
+| `STORAGE_RESTART_REQUIRED` | [Reopen the workspace or restart the browser](troubleshooting.md#vfserror-with-code-storage_restart_required). |
+| `CORRUPT_DISK` | Keep the damaged volume if you need its contents. [Erasing it](#erase-a-corrupt-named-root) loses every file. |
+| `UNSUPPORTED_FORMAT` | Open the volume with a runtime that understands its format. |
+| `STORAGE_UNAVAILABLE` | Check whether the browser allows OPFS and Web Locks. Waffle won't switch to memory on its own. |
 
 ## A first start that stops
 
@@ -169,12 +106,12 @@ The message begins with "the disk has lost" or "the disk may have lost". In a
 
 ## Erase a corrupt named root
 
-A named root (`filesystem: { storage: "opfs", name }`) lives outside the catalog, so `remove` cannot
-reach it. When its `ready()` fails with `VfsError` code `CORRUPT_DISK`, dispose the runtime and call
-`workspaces.eraseCorrupt(name)`, then boot again: the next boot formats an empty volume. Everything
-in the volume is lost, so export what still matters first if you can.
+If startup fails with `CORRUPT_DISK`, you can erase the volume and start again.
+Ask for confirmation first. This permanently deletes the workspace.
 
 ```ts
+import { workspaces } from "@waffle-os/runtime/workspaces"
+
 await runtime.dispose()
 await workspaces.eraseCorrupt("project")
 const fresh = createRuntime({ filesystem: { storage: "opfs", name: "project" } })
@@ -206,67 +143,58 @@ to `createRuntime()`, pass the same here: `workspaces.eraseCorrupt(name, { files
 
 ## Dispose a runtime
 
-When a runtime's disposal begins, it first asks its filesystem kernel to end every wait that only
-another owner, a change or the page could end. Waits for another owner's workspace lock, a startup's
-included, fail `ECANCELED`. The kernel interrupts every blocking file lock wait, and any later one
-that would block: a lock on a page file handle fails `EINTR`. A guest's `flock` or `fcntl` wait is
-interrupted the same way, but the guest sees `EINTR` only while its lane can still answer; disposal
-retires a runtime's guest lanes, so those guests see `OWNER_LOST`. Watch reads end, a later read of
-an ended watch included, and a watch opened later ends at once. Once the page's own work is done,
-the kernel also interrupts any guest still waiting on a pipe, terminal or socket, so a filesystem
-used without a runtime ends those waits too. From then on `filesystem.shutdownTimeoutMs` (default
-10,000 ms) limits how long the page may see no answer and no finished storage call while any request
-waits on the kernel. Each answer restarts that time. So does each finished storage call the page
-sees, such as opening, writing, flushing or closing a file, whether it succeeded or failed, so a
-slow disk can take longer in all. The page hears of finished calls at most every 100 ms, and allows for
-that. So a stuck kernel can be stopped somewhat later than the limit, and later still if the page itself
-was paused. Waits on guest code, such as an open filesystem section, never count. A kernel the page
-hears nothing from for that long, or one that cannot be sent that first request, is stopped, which
-releases its workspace locks, and `dispose()` rejects saying writes it had not synced may be lost. A
-single storage call that takes longer than the limit can cause that too: the page cannot tell a slow
-call from a stuck one. Raise the limit for such a disk. It takes a number of milliseconds from 0 to
-2,147,483,647, the longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
+Await `runtime.dispose()` even if a command failed. It stops the programs, runs cleanup
+functions, saves the volume and releases the page. Repeated calls return the same promise.
+If one step fails, the rest still run. Several failures give an `AggregateError`.
 
-Storage calls that disposal does not wait for must not hide a stuck volume for ever. So once disposal
-begins, the filesystem of every runtime view is revoked, and a volume whose background save failed
-retries it once more. A volume with unsaved writes starts saving at once, without the usual short
-delay. Neither waits for other volumes. Then every volume's final sync runs at once and saves what is
-left, or `dispose()` reports it. So a stuck disk does not keep a file that was just written to
-another volume from being saved.
+If the runtime cannot confirm the final save, disposal rejects with an error whose `code` is
+`OWNER_LOST`, except after a broken kernel table. If several steps fail, it rejects with an `AggregateError` instead,
+which has no `code` itself and lists the error of each step in `errors`. Look in both places:
 
-After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
-and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing
-the handles a moment later, so the next owner's opens and removals wait for them within the handoff
-budget. Closing the handles one by one would cost Firefox a storage round trip for each.
+```ts
+const failure = await runtime.dispose().then(
+  () => undefined,
+  (error) => error,
+);
+const errors = failure instanceof AggregateError ? failure.errors : [failure];
+if (errors.some((error) => error?.code === "OWNER_LOST"))
+  console.error("Changes since the last save may be lost.");
+```
 
-If `dispose()` cannot confirm the final save, it rejects with `OWNER_LOST`. The message names
-the workspace and says where shutdown stopped. A write can reach disk even if the page never
-gets confirmation. To learn of a failure sooner, call `sync()` on a root or file, or
-`filesystem.sync()`. Once the workspace is lost,
-`dispose()` resolves, although changes that weren't saved are gone: the loss has told the page of that.
+After a [broken kernel table](troubleshooting.md#broken-kernel-table) `dispose()` rejects with
+that error alone, and changes since the last completed save are lost then too. It has no `code`:
+only its message, which begins with `Broken kernel table`, tells it apart. So an error without
+`OWNER_LOST` does not prove that everything was saved.
+
+The message of an `OWNER_LOST` error names the workspace and says where shutdown stopped. A write can reach the disk
+even if the page never gets the confirmation. After the workspace is already lost,
+disposal resolves, because `onOwnershipLost` has reported that loss.
+To find out while you can still retry, call `await runtime.filesystem.sync()`
+before closing. See [When storage is full](#when-storage-is-full).
+
+A Worker can stop in the middle of a change to the shared files, for example when a program
+that computes without end is stopped at the wrong moment. `dispose()` gives such a Worker about
+three seconds. Then it ends all Workers and waits until the browser confirms that this one is
+gone, which can take Chromium two seconds. After that the page undoes the unfinished change and
+saves. This wait ends after about five seconds, or sooner if `filesystem.shutdownTimeoutMs` is
+shorter than four. Without the browser's word nothing is saved. Changes since the last completed
+save are lost then, and the page has to be reloaded before it opens the workspace again.
+
+`dispose()` rejects after such a stop even if everything was saved, because it could not end the
+programs in the usual way. So a rejection alone does not mean that changes are lost.
 
 ### Start another runtime on the same page
 
-A call to `dispose()` can reject while a Worker is still stopping. A final sync error can also
-reject the call after the Worker has stopped. Keep the error for reporting whether the save
-succeeded. To decide whether to start again, read `runtimeAvailability()` from
-`@waffle-os/runtime`. It also works when `createRuntime()` threw before returning a runtime.
-
-- `RuntimeAvailabilityState.Free` means the page has no owner. Only `createRuntime()` claims it.
-- `RuntimeAvailabilityState.Held` covers a running runtime, startup and unfinished cleanup.
-  Start disposal before waiting for your own runtime. Await `snapshot.changed(signal)` and read
-  `runtimeAvailability()` again. Another owner may have claimed the page.
-- `RuntimeAvailabilityState.Unavailable` means cleanup failed and the page remains occupied.
-  `snapshot.error` holds the failure. End the start attempt.
-
-Both occupied states offer `snapshot.released(signal?)`. Capture the snapshot before disposal
-to release a resource when that particular owner leaves, even if a later stop attempt succeeds.
-Aborting either wait rejects it with the signal's reason and leaves shutdown running.
+Only one runtime can own a page. `runtimeAvailability()` from `@waffle-os/runtime`
+returns a snapshot. While its state is `RuntimeAvailabilityState.Held`, wait for
+`snapshot.released(signal)`. Aborting the wait leaves disposal running.
+Read the state again after the wait. Another caller may have taken the page.
+Only `createRuntime()` claims a free page.
 
 ### Cleanup functions
 
-An app can add its own cleanup with `runtime.onDispose(cleanup)`, and a program package has a `dispose`
-hook. They run after all programs have ended: the packages' hooks first, side by side, then the
+An app can add its own cleanup with `runtime.onDispose(cleanup)`, and a package in `runtime.programs` can have a `dispose`
+hook. For a [separate installation](guides/install-program-packages.md#uninstall), call `installation.dispose()` first. They run after all programs have ended: the packages' hooks first, side by side, then the
 `onDispose` functions one after the other, the last registered first. They may use files, and what
 they write is saved.
 
@@ -440,6 +368,22 @@ Nobody is told:
 
 To be sure that something is saved, wait for `runtime.filesystem.sync()`.
 
+## When a page freezes in WebKit
+
+A known WebKit fault can freeze a tab while the browser closes or extends a saved
+volume. The page stops responding and cannot recover on its own. Close the frozen
+tab and reopen the site. This fault has been reproduced in WebKit tests on Linux.
+How often it happens in Safari is unknown.
+
+An app can reduce the risk of losing work by calling `await runtime.filesystem.sync()`
+after important changes. A completed sync covers those changes. A sync still waiting
+when the page freezes never answers. Later edits can be lost.
+
+The frozen tab keeps the workspace lock. Another tab waits or reports
+`WORKSPACE_BUSY`, depending on `onBusy`. If presence reports
+`wait: "suspended-leader"`, suggest closing the unresponsive tab. The waiting tab
+can then start. A runtime with only in-memory storage has no volume file to close or extend.
+
 ## Without storage
 
 With `storage: "memory"`, all files of a runtime are in the page's memory and end with it.
@@ -476,24 +420,13 @@ processes stay in memory. `workspaceOwnership.park` picks when:
 | ------------------ | ------------------------------------------------------------------- |
 | `"auto"` (default) | Parks on engines that freeze hidden pages (iOS, touch-only Android) |
 | `"hidden"`         | Parks on every hidden page                                          |
-| `"never"`          | Syncs and keeps the workspace                                       |
+| `"never"`          | Keeps the lock without requesting a sync                                       |
 
-Every policy also tries to park when the page enters the back/forward cache. A park commits what the
-kernel has acknowledged, closes each volume's OPFS handles (`meta` last) and releases the workspace
-locks. Filesystem requests that arrive while parked wait, and no background collection starts.
-`runtime.filesystem.state.parked` is `true` while the status stays `"ready"`. A parked runtime holds
-no lock, so another owner can open the workspace.
-
-A runtime with several workspaces parks all of them or none. A busy workspace parks later: the
-kernel keeps trying while the page stays hidden, and programs keep running meanwhile. One attempt
-holds filesystem requests for at most 1.5 seconds before it lets them through again. A park waits for
-a workspace mount under way, even one waiting for another owner's lock, and a workspace mount
-requested while parked waits until storage is back. Unmounting a workspace during a park or a return
-does not affect the others. The kernel stops trying when the page becomes visible, when the runtime
-is disposed or loses its workspaces, or when there is nothing it can park. One workspace whose
-storage failed stops the park for all of them, including a detached one still in use. Closing the
-handles takes tens of milliseconds each in Firefox, so a workspace with many open files parks more
-slowly there.
+Every policy tries to park when the page enters the back/forward cache.
+The disk Worker tries to save the volume, closes its file and releases the
+workspace lock. The runtime keeps its processes in memory. Calls that need
+the disk wait. While parked, `runtime.filesystem.state.parked` is `true`
+and the status stays `"ready"`.
 
 What a program changes during the park's last save goes into a second one, if the first succeeded and
 took less than 125 ms. That time only decides whether the second save starts. The second has no limit of
@@ -545,35 +478,36 @@ it the page that was opened next. One late write could also reach the file after
 A page that becomes visible while the park still saves keeps its storage. One that hides again before
 it has its storage back stops asking for it, so another tab can have it.
 
-When the page becomes visible again, the kernel takes each lock back without waiting and reopens
-the volume. It resumes in place, waiting requests included, only when nobody has written the
-workspace since the park. Otherwise the runtime has lost its workspaces: pending and later calls
-reject with `OWNER_LOST`, the status becomes `"failed"`, and `filesystem.onOwnershipLost` receives
-an `OwnerLoss` with one of these reasons:
+On return, the page has one second to regain the workspace lock. Even a
+reader can keep it locked that long. If the page regains the lock, it
+reopens the volume and checks the mark in its root record. A writer
+changes that mark before its first change. A reader that released the
+lock in time leaves the mark alone.
+
+If the volume is unchanged, waiting calls resume. If the lock stays busy
+or the volume changed, the runtime loses ownership. Pending and later
+filesystem calls reject with `OWNER_LOST`, the status becomes `"failed"`
+and `filesystem.onOwnershipLost` receives an `OwnerLoss`.
 
 | `reason`         | Meaning                                                                                                                   |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `"superseded"`   | Another owner holds the lock, removed the workspace, or wrote it while this page was parked.                              |
 | `"storage-lost"` | The volume's storage is gone or was replaced, such as after the site's data was cleared.                                  |
-| `"fault"`        | The kernel Worker failed, a storage I/O Worker failed after startup, or a volume could not let go of its storage cleanly. |
+| `"fault"`        | The disk Worker failed after startup or could not release the volume cleanly. |
 
 Programs go on. They can read what is still in memory, and whatever needs the storage fails with `EIO`.
 Name lookups with `runtime.network()` go on too.
 
 Storage lost while the runtime is still starting is reported the same way: `ownershipLost` is `true`
 and `onOwnershipLost` has run with `"storage-lost"` before `ready()` rejects with the same error. A
-kernel Worker that fails during startup reports `"fault"`. A damaged volume, a busy workspace, a
-storage handoff that runs out or a storage I/O Worker that fails during startup only rejects
-`ready()`. Set `onOwnershipLost` right after `createRuntime()`: it runs once, and a listener set
+damaged volume, a busy workspace, a storage handoff that times out or
+a disk Worker that fails during startup rejects `ready()`. Set `onOwnershipLost` right after `createRuntime()`: it runs once, and a listener set
 after the loss is not called.
 
 After `"superseded"` or `"fault"`, dispose the runtime and create a new one to boot from what is
 stored. After `"storage-lost"`, reload the page first: once the site's data was cleared, Chromium
 gives new Workers other Web Locks than the page has, so a runtime created in the same page can fail
-to start. A reader that only looked
-does not count as a writer, so a parked page whose workspace another tab only read resumes. Each
-owner writes a random 16-byte open-intent token into `meta` before its first change, and a parked
-page compares that token on return.
+to start.
 
 ```ts
 const runtime = createRuntime({
@@ -682,7 +616,7 @@ A follower can watch and type into the leader's terminals. The leader shares eac
 with `shareTerminal` and attaches its own UI to `local`. On each new lease it serves its followers:
 
 ```ts
-import { joinWorkspace, shareTerminal } from "@waffle-os/runtime/workspaces"
+import { shareTerminal } from "@waffle-os/runtime/workspaces"
 
 const shell = shareTerminal(boot.console, { title: "console" })
 terminalUi.attach(shell.local)
@@ -705,190 +639,44 @@ resumes from a park. See [runtime views](guides/runtime-views.md) for slow tabs 
 
 ## Where the files are
 
-A site's volumes are in the OPFS directory `waffle-disks-<suffix>`, one directory per workspace, and
-the two catalog slots are in `waffle-workspace-catalog-<suffix>`. The suffix is random. The first
-page that needs storage chooses it, and every page finds it by listing the OPFS root. Storage made
-by an earlier Waffle has no suffix and stays where it is, until a clear. Error details name the full
-path, such as `waffle-disks-<suffix>/<workspace>/meta`.
-
-Once the site's data is cleared there is nothing to find, so the next page chooses a new suffix and
-opens no path that was used before the clear. In Chromium, a sync access handle that was open during
-a clear of the site's files can leave its path locked until the browser restarts, even after every
-page has closed. No later file has that path.
-
-Once there is storage with a suffix, every page of this version uses only that. If the site goes back
-to an earlier Waffle, or a page still runs one, that page saves under the names without a suffix, and
-its work is hidden once the site updates again. The files stay until the site's data is cleared. So
-does a directory with a suffix that a page left behind with files in it. See
-[ADR 011](adr/011-opfs-workspaces.md#storage-root).
+Each workspace occupies one file in the site's Origin Private File System.
+Waffle escapes the name with `encodeURIComponent`, escapes dots as `%2E` too,
+then appends a dot and a random identifier. The escaped name must have 1 to 200
+characters. Keep using the original name in `filesystem.name`.
 
 ## Storage cleared under a live runtime
 
-Clearing the site's data deletes a workspace's OPFS files while its runtime still holds them open.
-So that a checkpoint never reports success for writes that went to deleted files, the OPFS I/O
-worker checks at each checkpoint (every `sync()`, durable write and background commit) that
-`meta` is still the file it holds open. It runs the same check before it opens, creates or removes
-a file in the volume directory, and when a request fails.
+Clearing site data can delete a volume while a tab still has it open.
+Waffle checks for changes to the site's storage and reports a loss through
+`filesystem.onOwnershipLost` with reason `"storage-lost"`.
+Pending and later filesystem calls can fail with `OWNER_LOST`.
+Changes that have only reached memory can be lost.
 
-The check reads `meta` through the handle the volume opened it with. Chromium, Firefox and WebKit
-locate a file handle by its path, so that read fails with `NotFoundError` once nothing is at the
-path, and otherwise reads whatever file is there now. Firefox and WebKit also close the volume's
-sync handles when they clear the site's data, and a `meta` handle the browser closed counts as gone
-storage at once. The worker keeps every byte `meta` holds in
-memory, as it read it at open and wrote it since, and the file is the volume's own only while it
-holds exactly those bytes. A `meta` removed and created again, restored from a backup, or left
-empty therefore counts as another file, even though `isSameEntry` compares paths and calls it the
-same entry.
+Waffle recognizes a clear by a small IndexedDB database named `waffle-site-sign`.
+Keep it if your app deletes databases of its own. A storage restart that leaves the
+database intact doesn't count as a clear. Without `indexedDB`, an idle page notices
+the clear at its next save or when its window gets the focus.
 
-When `meta` is gone or is another file, the checkpoint fails before it writes, and nothing is
-written, created or removed under the path. Pending and later calls reject with `OWNER_LOST`, the
-status becomes `"failed"`, and `filesystem.onOwnershipLost` receives `{ reason: "storage-lost" }`.
-A volume opened through `workspaces.open()` rejects every later call with the same `OWNER_LOST`
-error. The volume stops its OPFS I/O Worker, whose exit frees its handles, and releases the workspace
-lock. Writes since the last
-checkpoint are lost. Reload the page and create a new runtime, which formats a fresh workspace.
+When the page detects a clear, it ends the disk Worker and `dispose()` rejects with
+`OWNER_LOST`. If the page misses the clear and the Worker stops responding,
+`shutdownTimeoutMs` limits the wait. `OWNER_LOST` then means the page could not
+confirm the last save. `eraseCorrupt` rejects with `OWNER_LOST` after a clear too.
+If its Worker stops reporting progress, it fails with `EIO` and doesn't repeat the deletion.
 
-A page that writes nothing reaches no checkpoint, so a runtime with a persistent root also checks its
-storage each time the window gets the focus, as it does when the user comes back from the browser's
-settings, its site information or the developer tools. The page and its disk Worker also keep a small
-IndexedDB database named `waffle-site-sign` open, because browsers close its connections within milliseconds
-of a clear. The Worker looks there once when the page has started, and at least once a second while
-something is saved, so it finds out also while the page is busy. A page without `indexedDB` has no such
-early sign. While idle, it notices the clear only with its next save or when its window is used again,
-and Firefox does not finish the clear before that.
+Reload all old tabs before starting again. In Chromium an old page and a new
+Worker can see different Web Locks after a clear. Creating another runtime
+in the old page may fail. Never clear site data automatically on a retry.
+Another tab may already have saved new files.
 
-Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory
-while a sync handle is open below it, with `NoModificationAllowedError`. Clear site data can. A
-Chromium profile on disk keeps the deleted files open, and writes and flushes through the old
-handles still succeed. The check at the next checkpoint, or at the next file the volume opens,
-reports `storage-lost`. In an off-the-record Chromium profile, writes through the old handles fail
-with `InvalidStateError`, and the failed write reports `storage-lost`. The check runs on every
-engine. Tests clear the site under open pages in all three engines with a `Clear-Site-Data` response
-header, and in Chromium also the way the developer tools do. Nothing automates the clearing dialogs
-of Firefox and Safari, so those are untested.
+Chromium 161 also has a fault when the site is cleared while a file is open. The call that closes the file may never
+return, and its Worker can keep its Web Locks even after its page was closed or reloaded. The next page takes the
+workspace's lock from it after about two seconds, once the site has no file of that workspace, the old page is gone and
+the Worker's own file is gone too.
 
-After Chromium clears every storage type, a create, sync handle open or removal through an old
-handle can leave OPFS unusable across tabs. Later calls can fail with `InvalidStateError` even
-after a reload. A volume checks its storage before these calls and before each retry while waiting
-for another handle. The open stops if `meta` disappears. Before retrying a removal, `workspaces.remove`
-and `eraseCorrupt` look up the directory from a fresh OPFS root. A missing volume counts as removed.
-Pages from before and after such a clear do not see each other's Web Locks, so a new page can make a
-volume while an old one erases a damaged volume of the same name. `eraseCorrupt` therefore notes the
-OPFS root before it takes the workspace lock, and compares it at every catalog read and before every
-attempt to delete. If the site has another root by then, it deletes nothing and fails with
-`OWNER_LOST`. If a catalog slot disappears while a writer waits for it, the write fails with
-`OWNER_LOST`.
+### Several files with one name
 
-In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
-sync handle can delete files saved **after** the clear, and so can the end of the Worker that has the
-handle. A clear can overtake an operation already in progress. Close the site's tabs before clearing
-data. When the page detects a clear, it ends the disk Worker and `dispose()` rejects with
-`OWNER_LOST`. If the page misses the clear and the Worker stops responding, `shutdownTimeoutMs`
-limits the wait. In that case `OWNER_LOST` means the page could not confirm the last save.
-
-The disk Worker therefore looks at `waffle-site-sign`. At its start it does so while it asks for the site's
-folder, before its first lock. With the workspace's lock it compares that folder with the site's, looks
-at `waffle-site-sign` again, lists the folder, and looks once more before it asks for the volume's file. A start
-that has waited for the workspace, with `onBusy: "wait"` or a reload grace, also looks before it compares
-the folder. When another tab still has the file open, a start and `eraseCorrupt` look right before each
-new try. `eraseCorrupt` also looks before it closes the damaged file, and again before it removes it. Later
-checks look there before they compare the folder again. If `waffle-site-sign` shows a clear, they ask for nothing
-more and fail with `OWNER_LOST`. Without IndexedDB, or while that database gives no answer, they go on as if
-nothing was cleared. In two short moments a clear can still delete what a new tab has saved, or leave the
-site without any working file call, in every tab:
-
-- **Between two file calls of a page that is starting or runs `eraseCorrupt`.** The next call is on its way
-  by then, with a handle from before the clear. If that call is the one with which `eraseCorrupt` removes the
-  damaged file, it deletes the new tab's files and still reports success.
-- **While the Worker compares the folder because `waffle-site-sign` can't tell yet.** That is so in the first 20
-  seconds of a new site, because a clear can delete the databases before the files. It is also so while
-  the browser hasn't answered the first look at that database, which mostly takes milliseconds. A start
-  waits half a second for this answer and then goes on without it. If it had to wait for the workspace or
-  for the file, or if an error came, it waits up to a second longer. If the database gives its first answer
-  and is silent after that, a start waits for it once, for up to 20 seconds, and then goes on.
-
-A restart of the browser or a second clear brings the file calls back, but no deleted file. Chromium 161
-no longer has this fault.
-
-In Chromium 161 a start whose folder is from before a clear can still make a file, and that file stands beside
-the new tab's. A start that has opened an empty file therefore looks for a clear once more before it uses the file,
-and compares the folder too while `waffle-site-sign` can't tell. After a clear it ends with `OWNER_LOST`. Its
-empty file stays, because a new tab may have started to use it. A start that finds several files of a workspace opens
-the one that isn't empty. When more than one has data it can't know which is right, so the open and
-`eraseCorrupt` fail with `EIO`, name the files and change none of them.
-Close the site's tabs, back up the named files outside the site, then move the unwanted ones out of the
-OPFS root before reopening the workspace.
-
-Chromium has another fault that 161 still shows. When the site is cleared while a sync handle is open, the
-call that closes that handle may never return, and its Worker hears nothing any more. `eraseCorrupt` looks at
-`waffle-site-sign` before it closes the file, which leaves only a clear between the two. A Worker that gives its file
-up, because its page is hidden or left, closes it right after the last save and doesn't look. WebKit stops the
-Workers of a page that is left within milliseconds and can keep that page for half an hour. If the file is
-still open by then, no other page can open the workspace for that long.
-
-The page and the disk Worker each read `waffle-site-sign`. If a clear interrupts the page's first
-read, its next read can find a new sign. The Worker sends its own sign to the page so the page can
-detect the change even then. If the signs differ, the page gives the Worker one second to report
-the clear before ending it. If the page's connection closes, the page checks that the sign is
-missing or changed and checks again a second later. A storage restart that leaves the sign intact
-doesn't count as a clear.
-
-A detected clear triggers `onOwnershipLost` with reason `"storage-lost"` or makes `eraseCorrupt`
-reject with `OWNER_LOST`. Silence alone doesn't prove a clear. If the erasing Worker stops reporting
-progress after the page lets it start, the page ends it after the disk Worker's usual startup limit
-and reports `EIO`. It doesn't repeat the deletion.
-
-When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
-listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the
-workspace catalog. If the root changed or Waffle cannot compare the handles, retry the open from
-a fresh page. A second clear can repair the browser's storage but erases new work too.
-See [troubleshooting](troubleshooting.md#vfserror-with-code-storage_restart_required).
-
-Firefox does not finish a clear while a Worker of the site waits for a file to open, and that open
-never returns. Until the Worker stops, pages cannot reach the site's OPFS. A check that finds the
-`meta` handle closed does not wait for the volume's other requests, so the page that blocks the
-clear lets go once its window gets the focus or another tab asks who leads. A page that is parking
-checks every second while it waits for a commit. Reloading or closing the page also ends it.
-
-Chromium also splits Web Locks when it clears every storage type: code that ran before the clear
-and Workers started after it see different locks. A runtime the same page creates after such a
-clear cannot see its own Workers' lifetime locks and fails at startup as if its kernel Worker had
-exited. Reload the page instead; a reloaded page sees one set of locks.
-
-## App metadata
-
-Each catalog row carries `metadata`, a JSON object the app defines, and `metadataVersion`, which
-starts at 1 and grows with every write. A landing page reads both from `list()` without mounting
-any disk. `create({ name, metadata })` sets the first value and `setMetadata(id, data)` replaces it.
-The last write wins; pass `{ ifVersion }` to write only over the version you read, which otherwise
-fails `ESTALE`. Waffle stores a copy of values JSON carries exactly, read once from plain objects'
-and arrays' own data properties, including JSON parsed in an iframe or worker. `undefined`,
-functions, non-finite numbers, `-0`, sparse arrays, getters, symbol keys, class instances and
-revoked proxies fail `EINVAL`. More than `MAX_WORKSPACE_METADATA_BYTES`
-(4 KiB) of UTF-8 JSON, or nesting deeper than 64 levels, fails `EFBIG`. A write fails `ENOSPC`
-when storage is full and `EIO` on other storage failures. Removing the workspace removes its
-metadata too. A workspace created before metadata existed reads as `{}` at version 1. Archives
-carry the disk, not the catalog row: `import` starts the new workspace at `{}`, so keep any app
-data you need separately.
-
-```ts
-const info = await workspaces.create({ name: "notes", metadata: { title: "Notes" } })
-await workspaces.setMetadata(info.id, { title: "Notes", starred: true }, { ifVersion: 1 })
-```
-
-## One workspace for each runtime
-
-A runtime has one saved workspace. It is the root, and `filesystem.name` says which one. Another workspace can't be mounted
-beside it: a `diskfs` mount anywhere but at `/` fails with `ENOTSUP`. File systems in memory can be mounted at any
-directory, see [Mounts](vfs.md#mounts).
-
-## Archives
-
-The `WAFDA001` archive streams one frame at a time, each frame carrying at most 64 KiB. The exporter
-produces the next frame only when the reader pulls, so a slow consumer applies backpressure. The
-last frame records entry counts, byte totals and a SHA-256 digest, which import checks. Import checks frames
-as they arrive, writes into a draft workspace, syncs it, and publishes the catalog record only
-after that sync. A failed or cancelled import deletes the draft.
-
-Both directions take `limits` (`maxEntries`, `maxLogicalBytes`, `maxStoredBytes`). The defaults
-are 1,000,000 entries and 1 TiB each for logical and stored bytes. Both take an `AbortSignal`.
+In Chromium 161 a page that started before a clear can still make a file beside the
+one of a new tab. A start opens the file that isn't empty. If more than one has data,
+the start and `eraseCorrupt` fail with `EIO`, name the files and change none of them.
+Close the site's tabs, back up the named files outside the site, then move the
+unwanted ones out of the OPFS root before you reopen the workspace.

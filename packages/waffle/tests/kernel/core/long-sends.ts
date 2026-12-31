@@ -85,11 +85,10 @@ function readsTheirs({ one, from, f, kind }: Pair, bytes: number): void {
 }
 /** Somebody else takes all blocks but those that are kept and so many more. What comes back gives them back. */
 function takeSpareBlocks(h: Hand, more: number): () => void {
-  const { kernel, at } = h.world
+  const { jobs, at } = h.world
   const bytes = (at.blocks - KEPT_BLOCKS - more - blocksOf({ h })) * BLOCK_BYTES
-  const first = kernel.reserve(childOf(h, h.task).slot, bytes)
-  if (first === NONE) throw new Error("the blocks are not free")
-  return () => kernel.releaseBlocks(first, bytes)
+  const first = jobs.reserve(childOf(h, h.task).slot, bytes)
+  return () => jobs.releaseBlocks(first, bytes)
 }
 const wordOnStage = ({ stage }: RustCore, at: number): number =>
   new DataView(stage.buffer, stage.byteOffset).getUint32(at * WORD_BYTES, true)
@@ -441,9 +440,9 @@ const cases: Cases = {
             SPARE,
           )
           const bytes = (KEPT_BLOCKS - PAGES_BLOCKS) * BLOCK_BYTES
-          const first = kernel.reserve(h.task.slot, bytes)
+          const first = world.jobs.reserve(h.task.slot, bytes)
           f.isTrue(`${kind}: a program that starts gets blocks for its arguments`, first !== NONE)
-          return kernel.releaseBlocks(first, bytes)
+          return world.jobs.releaseBlocks(first, bytes)
         }
         const { program, ends } = all[index]!
         answers[index] = program.write(ends[1])
