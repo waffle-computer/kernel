@@ -136,6 +136,19 @@ const FOR_EVER = -1n
 /** The memory of a program with threads. */
 export const threadsMemory = (pages = 1): WebAssembly.Memory =>
   new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
+/** So many pages has a program when nobody says more. */
+export const PROGRAM_PAGES = 4
+const emptied = new Map<number, WebAssembly.Memory>()
+/**
+ * A memory of so many pages with nothing in it, for tests that make a program at each step. Those run one after the other, so all
+ * of them have the same one. To make a new one takes WebKit longer than the step.
+ */
+export function emptyMemory(pages: number): WebAssembly.Memory {
+  const memory = emptied.get(pages) ?? new WebAssembly.Memory({ initial: pages, maximum: pages })
+  emptied.set(pages, memory)
+  new Uint8Array(memory.buffer).fill(0)
+  return memory
+}
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 
@@ -164,8 +177,8 @@ export class Program {
   }
   constructor(
     readonly h: Hand,
-    pages = 4,
-    shared?: WebAssembly.Memory,
+    pages = PROGRAM_PAGES,
+    given?: WebAssembly.Memory,
     /** A JSPI call can resume on the next turn or wait for an explicit wake. */
     promised: boolean | (() => Promise<void>) = false,
     /** To so many pages its memory can grow. */
@@ -183,7 +196,7 @@ export class Program {
     const names = core ? WANTED : WANTED.concat(AT_PLACE)
     const wanted = names.map(([module, name]) => ({ module, name }))
     const outside = { initial: pages, maximum: most }
-    this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
+    this.place = makePlace({ wanted, outside }, world.calls, placement, core, given)
     this.place.guest.bind(this.place.memory!)
   }
   /** Where its paths begin: a descriptor, or the working directory. */
