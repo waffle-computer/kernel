@@ -141,6 +141,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["thrown", Core.RUST],
   // Only this build stops at each step.
   ["half-ended", Core.CHECKED],
+  ["repaired-twice", Core.CHECKED],
   ["proc-linux", Core.CHECKED],
   ["proc-linux", Core.RUST],
   ["proc-later", Core.CHECKED],
