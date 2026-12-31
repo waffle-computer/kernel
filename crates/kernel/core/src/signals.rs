@@ -12,7 +12,7 @@ use ground::tables::global;
 use ground::tables::processes::{Process, Reason, Signal, SignalSet, Status};
 use ground::word::Word;
 
-const STOPS: SignalSet =
+pub const STOPS: SignalSet =
     SignalSet::all_of(&[Signal::STOP, Signal::TSTP, Signal::TTIN, Signal::TTOU]);
 /// No program can handle, ignore or hold back these.
 pub const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
@@ -202,7 +202,7 @@ pub fn forget(me: Locked, home: Slot, signals: SignalSet) {
     }
 }
 #[inline(always)]
-fn change(me: Locked, signals: &Word<SignalSet>, next: SignalSet) {
+pub fn change(me: Locked, signals: &Word<SignalSet>, next: SignalSet) {
     if signals.get() != next {
         me.set(signals, next);
     }

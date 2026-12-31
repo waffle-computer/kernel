@@ -1,4 +1,4 @@
-/** A process that forks, and somebody who sends it or its whole group a signal once meanwhile. Only for the core in Rust. */
+/** A process that makes a child, and somebody who sends it or its whole group a signal once meanwhile. Only for the core in Rust. */
 import type { Checked } from "../../lock/changes.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 
@@ -15,6 +15,10 @@ export interface ForkPlan extends Checked {
   readonly treats: Treats
   /** The signal is for the process alone, and not for its group. */
   readonly isAlone: boolean
+  /** The child comes from `posix_spawn`, in a group of its own. No part comes before it that nothing cuts short. */
+  readonly isApart: boolean
+  /** After SIGSTOP comes SIGCONT, to the same ones. */
+  readonly goesOn: boolean
   /** Steps before the process forks, and before the signal is sent. */
   readonly rests: number
   readonly after: number

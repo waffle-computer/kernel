@@ -1,21 +1,28 @@
 /*
  * group-forks SCENE: a signal for a whole group comes while a member of it forks, once in each round. Whoever is in the group in the
  * end has to have got it once: before its `fork` with its parent, or by itself.
+ * In two of the scenes each child begins a group or a session of its own. The group stops and goes on, and no child may stay stopped.
  */
 #include "common.h"
 #include <limits.h>
 #include <spawn.h>
 #ifdef __linux__
 #include <sys/syscall.h>
+#else
+#include <stdint.h>
+__attribute__((import_module("runtime_proc"), import_name("spawn"))) int spawn_in_kernel(const void *request, size_t bytes);
 #endif
 
 extern char **environ;
 
 enum { ROUNDS = 100, CHILDREN = 4, NS_PER_US = 1000, EVERYBODY = CHILDREN + 1, SETTLED_MS = 20, ENDS = 5, LOOK_US = 5 };
+/* In those two scenes: how long the group is stopped, what the leader computes before each child, and how long a child may take. */
+enum { STOPPED_MS = 1, COMPUTES = 20000, CHILD_MS = 1000 };
 /* The first ones take longer, because something is loaded or made for them. Meanwhile the page starts a second Worker. */
 enum { SLOW_ROUNDS = 5, WARM_MS = 50 };
 static const char *scene;
 static int is(const char *name) { return strcmp(scene, name) == 0; }
+static int is_apart(void) { return is("own-group") || is("own-session"); }
 
 /*
  * The C library of Linux holds all signals back around its call. A signal that comes in between waits then, so the child hears nothing
@@ -37,13 +44,36 @@ static void count(int signal) {
   handled++;
   if (getpid() != first) handled_by_child++;
 }
-static void report(void) {
+static void say(void) {
   close(gate[1]);
   hear(gate[0]);
   int seen = is("alone") && getpid() != first ? handled_by_child : handled;
   tell(says[1], (char)('0' + seen));
+}
+static void report(void) {
+  say();
   _exit(0);
 }
+#ifndef __linux__
+/*
+ * `posix_spawn` with a group or a session of its own. The C library of these programs has no such flags yet, and the kernel does. The
+ * record is `struct waffle_spawn` of newer ones.
+ */
+static pid_t start_apart(char *path, char **args) {
+  struct {
+    const char *path;
+    char **args, **environment;
+    const char *search;
+    const void *actions, *mask, *defaults;
+    uint32_t flags;
+    int32_t group;
+  } request = {.path = path, .args = args, .environment = environ};
+  request.flags = is("own-group") ? POSIX_SPAWN_SETPGROUP : POSIX_SPAWN_SETSID;
+  int child = spawn_in_kernel(&request, sizeof request);
+  started(child < 0 ? -child : 0);
+  return child;
+}
+#endif
 /* This program once more, as `role`. It has the same pipes. */
 static pid_t start_self(char *program, char *role) {
   int ends[] = {ready[1], go[0], gate[0], gate[1], says[1]};
@@ -54,16 +84,21 @@ static pid_t start_self(char *program, char *role) {
     args[at + 3] = texts[at];
   }
   char *path = path_of(program);
+  int is_child = strcmp(role, "report") == 0;
   pid_t child = 0;
 #ifdef __linux__
   // Here too: `posix_spawn` holds signals back, and `vfork` doesn't.
-  child = vfork();
+  // With `vfork` a child that is stopped before its program begins would hold its parent too.
+  child = is_child && is_apart() ? fork_here() : vfork();
   if (child == 0) {
+    if (is_child && is("own-group")) setpgid(0, 0);
+    if (is_child && is("own-session")) setsid();
     execve(path, args, environ);
     _exit(127);
   }
   return checked(child);
 #else
+  if (is_child && is_apart()) return start_apart(path, args);
   started(posix_spawn(&child, path, NULL, NULL, args, environ));
   return child;
 #endif
@@ -80,12 +115,27 @@ static void see(int fd) {
     for (long long until = now_us() + LOOK_US; now_us() < until;) continue;
   hear(fd);
 }
+static pid_t children[CHILDREN];
+static int made;
 static void make_one(char *program) {
-  if (is("spawn")) start_self(program, "report");
+  // A stop may come here, before the leader notices.
+  for (volatile int left = is_apart() ? COMPUTES : 0; left > 0; left--) continue;
+  if (is("spawn") || is_apart()) children[made++] = start_self(program, "report");
   else if (checked(fork_here()) == 0) report();
+}
+/* Waits for all of them. Those that are stopped for good don't end by themselves. */
+static void end_children(void) {
+  int waited = 0;
+  for (int at = 0; at < made; at++) {
+    for (; waitpid(children[at], NULL, WNOHANG) == 0 && waited < CHILD_MS; waited++) rest(1);
+    if (waited == CHILD_MS) kill(children[at], SIGKILL);
+  }
 }
 /* The first child comes before the word: in a browser it takes 50 times as long as the others, and hardly any of that is the call. */
 static void lead(char *program) {
+  // Or a child that is stopped for good would keep the gate shut for all.
+  close(gate[1]);
+  gate[1] = -1;
   setpgid(0, 0);
   first = getpid();
   if (is("handler") || is("alone")) handle(SIGTERM, count, 0, 0);
@@ -97,7 +147,9 @@ static void lead(char *program) {
   for (int at = 1; at < CHILDREN; at++) make_one(program);
   long long done = now_us();
   write(ready[1], &done, sizeof done);
-  report();
+  say();
+  if (is_apart()) end_children();
+  _exit(0);
 }
 
 static void send_all(pid_t leader) {
@@ -106,6 +158,10 @@ static void send_all(pid_t leader) {
   else if (is("stop")) send_to_group(leader, SIGSTOP);
   else if (is("continues")) {
     send_to_group(leader, SIGSTOP);
+    send_to_group(leader, SIGCONT);
+  } else if (is_apart()) {
+    send_to_group(leader, SIGSTOP);
+    rest(STOPPED_MS);
     send_to_group(leader, SIGCONT);
   } else send_to_group(leader, SIGTERM);
 }
@@ -140,6 +196,13 @@ static pid_t start_leader(char *program) {
   signal(SIGINT, SIG_DFL);
   return leader;
 }
+static int is_right(const char *said, const char *wanted) {
+#ifdef __linux__
+  // On Linux the child leaves the group itself, and now and then the stop reaches it only after that. So one may be missing there.
+  if (is_apart()) return strncmp(said, wanted, strlen(said)) == 0;
+#endif
+  return strcmp(said, wanted) == 0;
+}
 /* The signal comes `delay_us` after the word for the second fork. Without one this answers how long it takes until all are made. */
 static long long play(char *program, long long delay_us, const char *wanted) {
   pipe(ready);
@@ -162,7 +225,7 @@ static long long play(char *program, long long delay_us, const char *wanted) {
   if (wanted && is("stop")) moved = stay(leader);
   else close(gate[1]);
   const char *said = all_said();
-  if (wanted && (strcmp(said, wanted) != 0 || *moved)) {
+  if (wanted && (!is_right(said, wanted) || *moved)) {
     printf("after %lld us they say \"%s\" in place of \"%s\" %s\n", delay_us, said, wanted, moved);
     fflush(stdout);
     _exit(97);
@@ -185,7 +248,7 @@ int main(int count_of, char **args) {
     if (strcmp(args[2], "lead") == 0) lead(args[0]);
     report();
   }
-  const char *wanted = is("handler") || is("continues") ? "11111" : is("alone") ? "00001" : is("ignored") || is("stop") ? "00000" : "";
+  const char *wanted = is("handler") || is("continues") ? "11111" : is("alone") ? "00001" : is("ignored") || is("stop") || is_apart() ? "00000" : "";
   long long whole = LLONG_MAX;
   for (int round = 0; round < SLOW_ROUNDS; round++) {
     long long took = play(args[0], 0, NULL);

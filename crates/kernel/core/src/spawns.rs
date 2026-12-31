@@ -4,7 +4,7 @@ use crate::calls::begin;
 use crate::groups::{begin_session, group_from, join};
 use crate::memory_groups::join_group;
 use crate::processes::{be_born, make_child};
-use crate::signals::{UNCATCHABLE, settle};
+use crate::signals::{STOPS, UNCATCHABLE, drop, settle};
 use abi::layout::spawn_how;
 use abi::{Answer, Refusal};
 use ground::ids::Slot;
@@ -43,6 +43,10 @@ pub extern "C" fn spawn_child(
         }
         if asks(spawn_how::SHARES_MEMORY) {
             join_group(locked, me, slot)?;
+        }
+        // SIGCONT comes only to the group that it has left. So it is not stopped with that one, as if the stop had come a moment later.
+        if child.group().get() != me.process.group().get() {
+            drop(locked, child.shared(), STOPS);
         }
         be_born(Some(me.thread.home().get()), slot, now);
         settle(locked, child);

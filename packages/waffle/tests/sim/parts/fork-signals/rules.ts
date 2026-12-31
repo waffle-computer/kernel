@@ -11,6 +11,8 @@ export const ForkProperty = {
   CHILD: "fork-signals.child",
   /** The parent gets it once. */
   PARENT: "fork-signals.parent",
+  /** Once the parent has been told to go on, neither it nor its child is stopped. */
+  GOES_ON: "fork-signals.goes-on",
 } as const
 /** When the signal came. */
 export const ForkMoment = {
@@ -23,6 +25,8 @@ type Moment = (typeof ForkMoment)[keyof typeof ForkMoment]
 const TERM = 15
 export const signalOf = ({ treats }: ForkPlan): number =>
   treats === Treats.STOPS ? Signal.STOP : TERM
+export const isContinued = ({ treats, goesOn }: ForkPlan): boolean =>
+  goesOn && treats === Treats.STOPS
 export interface Rows {
   readonly memory: SharedArrayBuffer
   readonly parent: number
@@ -76,6 +80,7 @@ export function check(
   if (came) rules.sometimes(came)
   const tables = wordsOf(memory)
   const signal = signalOf(plan)
+  const goesOn = isContinued(plan)
   /** How often the signal has reached this process. */
   const timesIn = (slot: number): number => {
     const word = (field: P): number => processWord(tables, slot, field)
@@ -84,12 +89,17 @@ export function check(
     const seen = [word(P.Kill) === signal, word(P.Stopped) === signal, waits]
     return seen.filter(Boolean).length + handled.filter((row) => row === slot).length
   }
-  const about = `${Treats[plan.treats]}${plan.isAlone ? " alone" : ""}: came ${came ?? "never"}, fork answered ${child}, kill ${answers.join()}`
-  const isSent = answers.length === 1 && answers[0] === 0
+  const about = `${Treats[plan.treats]}${plan.isAlone ? " alone" : ""}${plan.isApart ? " apart" : ""}: came ${came ?? "never"}, fork answered ${child}, kill ${answers.join()}`
+  const isSent = answers.length === 1 + Number(goesOn) && answers.every((answer) => answer === 0)
   rules.always(ForkProperty.PARENT, isSent && came !== undefined, "it was not sent", about)
-  rules.always(ForkProperty.PARENT, timesIn(parent) === 1, "the parent did not get it once", about)
   const mayFork = plan.treats !== Treats.ENDS || came === ForkMoment.AFTER
   rules.always(ForkProperty.CHILD, child > 0 === mayFork, "a child too many or none", about)
+  if (goesOn) {
+    const isStopped = [parent, child].some((slot) => slot > 0 && timesIn(slot) > 0)
+    rules.always(ForkProperty.GOES_ON, !isStopped, "one of them stays stopped", about)
+    return parts.end(memory)
+  }
+  rules.always(ForkProperty.PARENT, timesIn(parent) === 1, "the parent did not get it once", about)
   if (child > 0) {
     const [got, wanted] = [timesIn(child), Number(isForChild(plan, story))]
     rules.always(
@@ -101,8 +111,8 @@ export function check(
   }
   parts.end(memory)
 }
-function isForChild({ isAlone, treats }: ForkPlan, { came, wasEarly }: Story): boolean {
-  if (isAlone) return false
+function isForChild({ isAlone, isApart, treats }: ForkPlan, { came, wasEarly }: Story): boolean {
+  if (isAlone || isApart) return false
   if (treats === Treats.HOLDS_BACK) return came !== ForkMoment.BEFORE
   return !wasEarly
 }

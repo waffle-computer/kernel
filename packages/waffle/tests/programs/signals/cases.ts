@@ -76,6 +76,8 @@ const groupForks = [
     about: "SIGTERM ends every process that posix_spawn starts",
     onlyInRust: missesSome,
   },
+  { scene: "own-group", about: "no child in a group of its own stays stopped" },
+  { scene: "own-session", about: "no child in a session of its own stays stopped" },
 ].map(({ scene, about, onlyInRust }): Case => ({
   name: `${about}, while one of them makes children`,
   script: `group-forks ${scene}`,

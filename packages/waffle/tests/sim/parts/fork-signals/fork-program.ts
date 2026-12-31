@@ -1,6 +1,6 @@
 /** One Worker does what `fork` of the C library does around its call, for the parent and for the child. The other one sends the signal. */
 import type { Kernel } from "../../../kernel/core.ts"
-import { P, ProcState } from "../../../../kernel/tables/layout.ts"
+import { P, ProcState, Signal } from "../../../../kernel/tables/layout.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import { SceneInRust } from "../../rust/scene.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -19,11 +19,13 @@ import {
   tablesFor,
 } from "../tables.ts"
 import { type ForkPlan, N, Role, Saw, Treats } from "./plan.ts"
-import { check, signalOf } from "./rules.ts"
+import { check, isContinued, signalOf } from "./rules.ts"
 
 /** The first row belongs to the page's own process. */
 const [PARENT, OTHER] = [1, 2] as const
 const [BEGINS, ENDS] = [true, false] as const
+/** A child that leads a group. */
+const APART = { beginsSession: false, group: 0, mask: undefined, defaults: 0 } as const
 
 class Household extends SceneInRust {
   leadsGroup(slot: number): void {
@@ -40,15 +42,11 @@ class Forker {
   }
   run(): void {
     const { calls, context, kernel } = this
-    const { note, pause, plan } = context
+    const { pause, plan } = context
     for (let step = 0; step < plan.rests; step++) pause()
     // The import does both. The signal may come between them.
     let isHandled = this.handles(PARENT, calls)
-    kernel.core!.critical(PARENT, BEGINS)
-    const child = kernel.core!.fork(PARENT)!
-    note(N.FORKED, child)
-    kernel.core!.critical(PARENT, ENDS)
-    if (child > 0) kernel.core!.critical(child, ENDS)
+    const child = plan.isApart ? this.spawns() : this.forks()
     if (plan.treats !== Treats.HANDLES) return
     while (!isHandled) {
       isHandled = this.handles(PARENT, calls)
@@ -58,6 +56,20 @@ class Forker {
     const inChild = signalCallsFor({ kernel }, child, child)
     while (this.handles(child, inChild)) continue
     this.handles(PARENT, calls)
+  }
+  private spawns(): number {
+    const child = this.kernel.core!.spawnChild(PARENT, APART)
+    this.context.note(N.FORKED, child)
+    return child
+  }
+  private forks(): number {
+    const { context, kernel } = this
+    kernel.core!.critical(PARENT, BEGINS)
+    const child = kernel.core!.fork(PARENT)!
+    context.note(N.FORKED, child)
+    kernel.core!.critical(PARENT, ENDS)
+    if (child > 0) kernel.core!.critical(child, ENDS)
+    return child
   }
   private handles(slot: number, calls: SignalCalls): boolean {
     if (this.context.plan.treats !== Treats.HANDLES || calls.claim() === 0) return false
@@ -71,8 +83,8 @@ function send(context: Context<ForkPlan>): void {
   const sender = new ProgramInRust(kernel, OTHER)
   for (let step = 0; step < plan.after; step++) pause()
   const pid = processWord(kernel, PARENT, P.Pid)
-  const signal = signalOf(plan)
-  note(N.SENT, plan.isAlone ? sender.kill(pid, signal) : sender.killGroup(pid, signal))
+  for (const signal of isContinued(plan) ? [Signal.STOP, Signal.CONT] : [signalOf(plan)])
+    note(N.SENT, plan.isAlone ? sender.kill(pid, signal) : sender.killGroup(pid, signal))
 }
 
 const COMES: ReadonlySet<P> = new Set([P.Kill, P.Stopped, P.Shared])

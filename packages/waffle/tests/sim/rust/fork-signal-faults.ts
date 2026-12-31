@@ -3,8 +3,8 @@ import { fault } from "../lock/changes.ts"
 import { ForkProperty } from "../parts/fork-signals/rules.ts"
 import { Crate } from "./crates.ts"
 
-const { PROCESSES, SIGNALS } = Crate
-const { CHILD } = ForkProperty
+const { PROCESSES, SIGNALS, SPAWNS } = Crate
+const { CHILD, GOES_ON } = ForkProperty
 const forks = `        let slot = make_child(locked, me)?;
         be_born(Some(me.slot), slot, now);
         Ok::<Slot, Refusal>(slot)
@@ -60,5 +60,12 @@ ${call}        let since = (shared.get(), meanwhile.get());
     SIGNALS,
     "word.get().within(counts)",
     "SignalSet::NONE",
+  ),
+  fault(
+    "stopped-with-a-group-that-it-has-left",
+    GOES_ON,
+    SPAWNS,
+    "drop(locked, child.shared(), STOPS);",
+    "",
   ),
 ]

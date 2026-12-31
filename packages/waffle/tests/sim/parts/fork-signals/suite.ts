@@ -32,13 +32,26 @@ export const forkSignals: ThreadSuite<ForkPlan> = {
     isChecked: dice.chance(0.5),
     treats: dice.pick(TREATS),
     isAlone: dice.chance(0.25),
+    isApart: dice.chance(0.25),
+    goesOn: dice.chance(0.5),
     rests: dice.pick([0, 0, 10, 40]),
     after: dice.below(150),
   }),
   actorsOf: () => ACTORS,
   smaller: (plan) => Array.from(smaller(plan)),
 }
+const PLAN = {
+  isChecked: false,
+  treats: Treats.ENDS,
+  isAlone: false,
+  isApart: false,
+  goesOn: false,
+  rests: 0,
+  after: 0,
+} as const
 export const PLANS: readonly [ForkPlan, ...ForkPlan[]] = [
-  { isChecked: false, treats: Treats.ENDS, isAlone: true, rests: 0, after: 0 },
-  ...TREATS.map((treats) => ({ isChecked: false, treats, isAlone: false, rests: 0, after: 0 })),
+  { ...PLAN, isAlone: true },
+  ...TREATS.map((treats) => ({ ...PLAN, treats })),
+  ...TREATS.map((treats) => ({ ...PLAN, treats, isApart: true })),
+  ...[false, true].map((isApart) => ({ ...PLAN, treats: Treats.STOPS, isApart, goesOn: true })),
 ]

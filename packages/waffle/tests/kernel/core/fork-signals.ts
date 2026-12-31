@@ -18,6 +18,9 @@ import { childOf, NEXT, secondThread, START } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const EVERYBODY = -1
+/** The child leads it. */
+const OWN_GROUP = 0
+const STOPS = [Signal.STOP, Signal.TSTP] as const
 /** Signals that the kernel has no rule for. */
 const Other = { USR1: 10, USR2: 12, TERM: 15 } as const
 const OVER = 0
@@ -211,6 +214,15 @@ const missed: Cases = {
     p.has("child of a parent that was stopped alone", p.forksUnder(), {})
     p.isWhole()
   },
+  "a child of posix_spawn stays in the stopped group that it is told to be in"(f) {
+    const p = new Forking(f)
+    p.tells(Signal.STOP)
+    const child = p.spawns({ group: p.parent.pid })
+    p.has("child", child, { stoppedBy: Signal.STOP })
+    p.tells(Signal.CONT)
+    p.has("child afterwards", child, {})
+    p.isWhole()
+  },
   "a signal for everybody reaches the child"(f) {
     const p = new Forking(f).handles(Other.TERM)
     p.h.world.programs.beFirst(p.h.world.tasks[0]!.slot)
@@ -363,6 +375,28 @@ const same: Cases = {
     p.runs("parent", p.parent, Other.USR1)
     p.isWhole()
   },
+  // SIGCONT comes only to the group that was stopped.
+  "a child of posix_spawn that begins a group is not stopped with the old one"(f) {
+    for (const stop of STOPS) isApart(f, stop, () => ({ group: OWN_GROUP }))
+  },
+  "a child of posix_spawn that begins a session is not stopped with the old group"(f) {
+    for (const stop of STOPS) isApart(f, stop, () => ({ beginsSession: true }))
+  },
+  "a child of posix_spawn that joins another group is not stopped with the old one"(f) {
+    for (const stop of STOPS) isApart(f, stop, (p) => ({ group: p.leader().pid }))
+  },
+  "a stop in the part that nothing cuts short is not for a child in another group"(f) {
+    for (const start of [{ group: OWN_GROUP }, { beginsSession: true }]) {
+      const p = new Forking(f)
+      p.begins()
+      p.tells(Signal.STOP)
+      const child = p.spawns(start)
+      p.leaves(p.parent)
+      p.has("child", child, {})
+      p.has("parent", p.parent, { stoppedBy: Signal.STOP })
+      p.isWhole()
+    }
+  },
   "the next program of a process begins with nothing for a child"(f) {
     const p = new Forking(f).holdsBack(Other.USR1)
     p.begins()
@@ -393,6 +427,19 @@ const same: Cases = {
     processes.collect(p.h.task.slot, p.parent.pid)
     followsIn(p)
   },
+}
+/** The parent has been stopped with its group and starts a child elsewhere before it notices. */
+function isApart(f: Findings, stop: number, start: (p: Forking) => Partial<ChildStart>): void {
+  const p = new Forking(f)
+  const how = start(p)
+  p.tells(stop)
+  const child = p.spawns(how)
+  p.has("child", child, {})
+  p.has("parent", p.parent, { stoppedBy: stop })
+  p.tells(Signal.CONT)
+  p.has("parent afterwards", p.parent, {})
+  p.has("child afterwards", child, {})
+  p.isWhole()
 }
 /** Another process gets the row of the one that is gone. */
 function followsIn(p: Forking): void {
