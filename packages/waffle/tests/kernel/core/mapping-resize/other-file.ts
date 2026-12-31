@@ -2,7 +2,6 @@
  * for its own one. Nothing of that file may change, and what was charged for the first one is given back. */
 import { DupFlag } from "../../../../kernel/abi/file-calls.ts"
 import { Open } from "../../../../kernel/abi/wire.ts"
-import { newStat, ROOT_INO } from "../../../../kernel/tables/files.ts"
 import { Errno } from "../../../../kernel/tables/layout.ts"
 import { InodeField, PAGE, STEP_PAGES } from "../../../../kernel/tables/store.ts"
 import { makeWorld } from "../../world.ts"
@@ -47,9 +46,7 @@ const changes: Readonly<Record<string, Change>> = {
 
 /** Where a file is in the tables. For a link that is not its target. */
 function rowOf({ h }: Scene, path: string): number {
-  const stat = newStat()
-  if (h.world.files.stat(ROOT_INO, path, false, stat) !== 0) throw new Error(`no ${path}`)
-  return stat.row
+  return h.world.rowOf(h.world.root.look(path, false))
 }
 /** All that the tables say about a file itself: its length, its times and its pages. */
 function wordsOf(s: Scene, row: number): string {
@@ -75,7 +72,7 @@ const others: Readonly<Record<string, (s: Scene, bytes: number) => Other>> = {
     const row = rowOf(s, LINK)
     return {
       fd,
-      look: () => `${String(h.world.files.readlink(ROOT_INO, LINK))} ${wordsOf(s, row)}`,
+      look: () => `${String(h.world.root.readlink(LINK))} ${wordsOf(s, row)}`,
       close: () => f.equal("close the link", close(h, fd), 0),
     }
   },
