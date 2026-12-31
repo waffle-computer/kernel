@@ -150,14 +150,14 @@ function borrow(context: Context<PipePlan>, host: Host): void {
 
 /** The page may not sleep. So it comes back after a while when the lock is taken or the pipe is empty, whether it was called or not. */
 async function readInPage(context: Context<PipePlan>): Promise<void> {
-  const { me, plan, note, beMainThread, wasm } = context
+  const { me, plan, note, beMainThread } = context
   beMainThread()
   const { kernel } = tablesForPage(context)
   const host = hostOf(kernel)
   const slot = slotOf(me)
   note(N.CLOSES)
   await kernel.whenFree(() => host.close(slot, WRITE_FD))
-  const take = pageReadFor(kernel, slot, wasm)
+  const take = pageReadFor(kernel, slot)
   await takeAll(context, () => kernel.whenFree(() => take(plan.reads.at(-1)!)))
   note(N.LEAVES)
   await kernel.whenFree(() => host.close(slot, READ_FD))

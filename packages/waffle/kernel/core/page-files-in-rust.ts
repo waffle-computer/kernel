@@ -3,7 +3,6 @@ import { Errno } from "../tables/layout.ts"
 import type { SharedLock } from "../tables/shared-lock.ts"
 import { ROOT_INO } from "../tables/files.ts"
 import { type Descriptor, FilesInRust } from "./files-in-rust.ts"
-import { retryIfHeld } from "./host/held.ts"
 import type { Bound, SocketName } from "./host-calls.ts"
 import { QuestionsInRust } from "./questions-in-rust.ts"
 import { PageFileRows } from "./page-file-rows.ts"
@@ -49,7 +48,6 @@ export class PageFilesInRust extends FilesInRust {
     if (answer !== Answer.DONE) throw new Error(`Cannot release the page's file buffers: ${answer}`)
   }
   reapStep(): boolean {
-    retryIfHeld(this.core, "free files")
     return this.core.needed.reapStep()
   }
   /** One more process of the page for `open`, or a negative errno. */

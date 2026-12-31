@@ -305,6 +305,8 @@ impl WaitSite {
     const CONNECT: u32 = 1;
     const STARTED: u32 = 3;
     pub const DISCONNECTED: Self = Self(2);
+    /// Waits for the disk like the others there, but needs all pages that it has asked for at the same time.
+    pub const PAGES_TOGETHER: Self = Self(6);
 
     #[inline(always)]
     pub fn connect(socket: SocketId, started: bool) -> Self {

@@ -160,6 +160,73 @@ test("a lost lock holder is recovered once before the same Worker number starts 
   expect(run.errors).toEqual([])
 })
 
+/** A change of the page was cut off, and so was its undo. Nothing has given the lock back yet. */
+function leavesLock(kernel: System["kernel"]): () => void {
+  const before = kernel.words[G.Blocks]!
+  const cut = new LockKeeper(kernel, PAGE_OWNER)
+  cut.take()
+  cut.cutOff(G.Blocks, before + 1)
+  expect(kernel.mutex.held()).toBe(true)
+  return () => {
+    expect(kernel.mutex.holder).toBe(0)
+    expect(kernel.words[G.Blocks]).toBe(before)
+  }
+}
+// In TypeScript the page's next change takes its own lock again and puts back what was cut off.
+test.skipIf(selected === Core.TYPESCRIPT).each([
+  ["ends one that lives", true],
+  ["buries one that has ended by itself", false],
+])(
+  "a page that still has the lock from a call that was cut off %s, and its programs with it",
+  async (_, mark) => {
+    const run = await start()
+    const { system, workers } = run
+    const { kernel, core, memory, at } = system
+    try {
+      const { modules } = core!.needed
+      const Implementation = selected === Core.RUST ? RustCore : CheckedCore
+      const host = new Implementation(modules, new TableOwner(memory, at, HOME))
+      host.beReady()
+      const slot = host.createHost()
+      expect(kernel.proc(slot, P.State)).toBe(ProcState.Running)
+      const isWhole = leavesLock(kernel)
+      if (!mark) workers[0]!.vanish()
+      await system.kill(HOME, mark)
+      isWhole()
+      expect(kernel.proc(slot, P.State)).not.toBe(ProcState.Running)
+      // Its number is free again too.
+      await system.start(HOME)
+      expect(workers).toHaveLength(2)
+    } finally {
+      await system.stop()
+      await released(run)
+    }
+    expect(run.errors).toEqual([])
+  },
+)
+test.skipIf(selected === Core.TYPESCRIPT)(
+  "a page that still has the lock from a call that was cut off starts a Worker and wakes a process",
+  async () => {
+    const run = await start()
+    const { system } = run
+    const { kernel } = system
+    try {
+      const slot = kernel.pageCore instanceof PageInRust ? kernel.pageCore.newProcess() : NONE
+      expect(slot).toBeGreaterThanOrEqual(0)
+      const wakes = kernel.proc(slot, P.Wake)
+      leavesLock(kernel)
+      kernel.wakeProcess(slot)
+      expect(kernel.proc(slot, P.Wake)).not.toBe(wakes)
+      await system.start(HOME + 1)
+      expect(run.workers).toHaveLength(2)
+    } finally {
+      await system.stop()
+      await released(run)
+    }
+    expect(run.errors).toEqual([])
+  },
+)
+
 test("a broken table with no wake ends the page and reports the same error once", async () => {
   const run = await start()
   const { system, broken, errors } = run
