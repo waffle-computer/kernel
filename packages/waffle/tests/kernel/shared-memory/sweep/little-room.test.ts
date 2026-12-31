@@ -1,7 +1,9 @@
 /** Mapped files that are saved while the volume's file has few free blocks, or none for programs any more. */
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, mock, test } from "bun:test"
 import { ENOSPC } from "../../../../core/control/errno.ts"
-import { Head } from "../../../../kernel/tables/store.ts"
+import { FileState, Head } from "../../../../kernel/tables/store.ts"
+import { pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
+import { fileState, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { Core } from "../../core/builds.ts"
 import { unlink } from "../../core/programs.ts"
 import { chooseForFile } from "../../scene.ts"
@@ -17,13 +19,14 @@ import {
   writePlainFiles,
 } from "./beside.ts"
 import { PAGE, PIECE } from "./fixture.ts"
-import { FILLER, LARGE, LAST_WRITABLE, Loop } from "./loop.ts"
+import { FILLER, LARGE, LAST_WRITABLE, Loop, slowClock } from "./loop.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 
 let loop: Loop
 afterEach(async () => {
+  mock.restore()
   await loop?.end()
 })
 const isDirty = ({ part }: MappedOne): boolean => loop.scene.isDirty(part)
@@ -82,6 +85,65 @@ inRust("a sync saves a mapped file with far fewer free blocks than it has pages"
   expect(isThere(found, one!)).toBe(true)
   expect(found.problems()).toEqual([])
 })
+
+/** With such flushes, a turn of the disk Worker is over after a single save. */
+const SLOW_FLUSH_MS = 130
+inRust(
+  "on a nearly full disk, a page that is left doesn't wait until a large file is through",
+  async () => {
+    loop = new Loop()
+    writePlainFiles(loop)
+    const [one] = await filled(FEW_FREE[0]!, { count: 1, size: LARGE })
+    const { sweep } = loop.stored
+    loop.slowFlush(slowClock(), SLOW_FLUSH_MS)
+    const first = loop.saves + 1
+    loop.afterSave = () => void (loop.saves === first && letGo(loop.w))
+    let savesBefore: number | undefined
+    let isWaiting = false
+    const saveNow = sweep.saveNow.bind(sweep)
+    sweep.saveNow = (want, isLast) => {
+      if (isLast && savesBefore === undefined) {
+        savesBefore = loop.saves - first
+        isWaiting = isDirty(one!)
+      }
+      return saveNow(want, isLast)
+    }
+    loop.start()
+    while (fileState(loop.w) !== FileState.CLOSED) await pause(0)
+    mock.restore()
+    expect(isWaiting).toBe(true)
+    // The one that ends the turn of the loop.
+    expect(savesBefore).toBeLessThanOrEqual(1)
+    takeBack(loop.w)
+    await loop.until("the file is back", () => fileState(loop.w) === FileState.OPEN)
+    expect(await loop.hears(loop.ask())).toBe(0)
+    expect(isThere(reopenedNow(loop), one!)).toBe(true)
+    expect(loop.stored.failures).toEqual([])
+  },
+)
+
+/** Several times as many as two such files take. */
+const SAVES_MOST = 100
+inRust(
+  "on a nearly full disk, a file that a program stores to without end keeps no other from a sync",
+  async () => {
+    loop = new Loop()
+    writePlainFiles(loop)
+    const [one, busy] = await filled(FEW_FREE[0]!, { count: 2, size: LARGE })
+    loop.slowFlush(slowClock(), SLOW_FLUSH_MS)
+    loop.afterSave = () =>
+      loop.stored.writeAll({ part: busy!.part, length: busy!.size }, busy!.value)
+    const { saves } = loop
+    loop.start()
+    const ticket = loop.ask()
+    const isAnswered = (): boolean => loop.w[Head.SYNC_DONE]! - ticket >= 0
+    while (!isAnswered() && loop.saves - saves < SAVES_MOST) await pause(0)
+    mock.restore()
+    expect(isAnswered()).toBe(true)
+    expect(loop.w[Head.SYNC_ERRNO]).toBe(0)
+    expect(isThere(reopenedNow(loop), one!)).toBe(true)
+  },
+)
 
 inRust("on a nearly full disk, files that nobody maps any more leave room for others", async () => {
   loop = new Loop()

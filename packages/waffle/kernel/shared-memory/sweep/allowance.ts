@@ -10,6 +10,8 @@ export class Allowance {
   private places = 0
   /** The disk has none, and its next save doesn't help. */
   isFull = false
+  /** It has given some since `begin`. */
+  wasGiven = false
 
   /** While `work` runs nothing is written, and only so many pages change. `undefined`: none yet, but perhaps after the next save. */
   during(places: number | undefined, work: () => void): void {
@@ -26,10 +28,12 @@ export class Allowance {
   begin(): void {
     this.places = 0
     this.isFull = false
+    this.wasGiven = false
   }
   give(places: number | undefined): void {
     this.places = places ?? 0
     this.isFull = places === 0
+    this.wasGiven ||= this.places > 0
   }
   get isUsedUp(): boolean {
     return this.places === 0

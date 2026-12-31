@@ -118,6 +118,10 @@ export function bringFromDisk(
 }
 
 function* morePlaces(loader: DiskLoader, allowed: Allowance): Steps<number, PartWait> {
+  // Each question can be a save with several flushes, so the disk's loop looks in between whether the page is left. Only once what was
+  // given is used up: with a turn before its use others could take it each time, and this file would never come further. And not in the
+  // loop below, so it is one turn for each question.
+  if (allowed.mayWrite && allowed.wasGiven) yield { turn: true }
   while (allowed.isUsedUp) {
     if (allowed.isFull) return -ENOSPC
     if (allowed.mayWrite) allowed.give(loader.placesInSave())

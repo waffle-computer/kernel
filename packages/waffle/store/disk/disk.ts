@@ -840,6 +840,11 @@ export class SharedDisk {
     if (places > 0) return places
     // A file that is gone gives room, and so does what was replaced.
     this.save()
+    // With nothing to save it doesn't wait for blocks that only some more flushes set free.
+    if (this.isProven)
+      this.guarded(() =>
+        this.flushForRoom(() => this.placesUnlessRefused > 0 || !this.isWaitingForRoom),
+      )
     return this.placesUnlessRefused
   }
   private get placesUnlessRefused(): number {
