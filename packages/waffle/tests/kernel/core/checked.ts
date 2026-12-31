@@ -287,7 +287,7 @@ export class CheckedCore extends TimedCore {
     this.tally.count(name, answer !== Answer.NOT_HERE)
     return answer
   }
-  protected override lockedWithParts(
+  override lockedWithParts(
     name: keyof KernelExports | keyof InSteps,
     ...given: [by: Unfinished, attempt: () => number, write: boolean]
   ): number {

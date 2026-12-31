@@ -77,14 +77,16 @@ for (const step of ["find_program", "open_program", "read_program"] as const)
     const before = openFiles(scene)
     const core = host.core!
     const locked = core.locked.bind(core)
-    core.locked = (name, ...given) => {
-      if (name !== step) return locked(name, ...given)
-      core.locked = locked
-      return Answer.NOT_HERE
-    }
+    const lockedWithParts = core.lockedWithParts.bind(core)
+    let isMissing = false
+    const isNext = (name: string): boolean => !isMissing && name === step && (isMissing = true)
+    core.locked = (name, ...given) => (isNext(name) ? Answer.NOT_HERE : locked(name, ...given))
+    // A program can be in a file that others have mapped.
+    core.lockedWithParts = (name, ...given) =>
+      isNext(name) ? Answer.NOT_HERE : lockedWithParts(name, ...given)
     const first = page.start(PATH)
     const [pid, status] = await page.ended()
-    expect([pid, startErrnoOf(status)]).toEqual([first, EIO])
+    expect([pid, startErrnoOf(status), isMissing]).toEqual([first, EIO, true])
     expect(openFiles(scene)).toBe(before)
     const next = page.start(PATH)
     expect(await page.ended()).toEqual([next, exited(0)])
