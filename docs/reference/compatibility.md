@@ -127,8 +127,7 @@ import { workspaces } from "@waffle-os/runtime/workspaces"
 
 const { id } = await workspaces.import(archive.stream(), { name: "Restored" })
 const session = await workspaces.open(id)
-const backup = await backUp(session.filesystem)
-await session.close()
+const backup = await backUp(session.filesystem).finally(() => session.close())
 ```
 
 ### Workspaces that are not found
