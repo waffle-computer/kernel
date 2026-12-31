@@ -24,6 +24,11 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
   "busy-whole": { ...FOUR, host: { spread: "busy", wakeSliceMs: 4 } },
 }
 const LIMIT_MS = 45_000
+/**
+ * Beside a loop that asks without a rest, `RUNS` commands take half a minute on a full computer. Only what hangs takes three. The
+ * loop's own alarm rings a minute after that.
+ */
+const LOOP_LIMIT_MS = 3 * MINUTE_MS
 const INTERRUPT = 2
 const INTERRUPTED = 130
 /** What runs beside a shell that starts one short command after the other. */
@@ -347,6 +352,10 @@ async function shortBesideMany(page: KernelPage, run: TestRun): Promise<string |
 }
 async function abuse(run: TestRun): Promise<void> {
   const { part } = run.plan
+  const besideLoops: Readonly<Record<string, (page: KernelPage) => Promise<unknown>>> = {
+    "a shell beside a loop of refused execs": (page) => repeats(page, part, ""),
+    "a shell beside a loop of refused spawns": (page) => repeats(page, part, "spawn"),
+  }
   const usual: Readonly<Record<string, (page: KernelPage) => Promise<unknown>>> = {
     "faults and Ctrl-C": faults,
     ...Object.fromEntries(
@@ -368,8 +377,7 @@ async function abuse(run: TestRun): Promise<void> {
       ]),
     ),
     "a shell beside forks whose parents find no room": (page) => follows(page, part),
-    "a shell beside a loop of refused execs": (page) => repeats(page, part, ""),
-    "a shell beside a loop of refused spawns": (page) => repeats(page, part, "spawn"),
+    ...besideLoops,
     "a fork in a signal handler leaves no memory behind": (page) => forksInHandler(page, part),
     ...((WAYS[part]!.workers ?? 0) < JOBS
       ? {}
@@ -386,17 +394,21 @@ async function abuse(run: TestRun): Promise<void> {
     "the kernel afterwards": afterwards,
   }
   const chosen = run.choose(
-    Object.entries(tests).map(([name, work]) => ({ name: `${part}: ${name}`, work })),
+    Object.entries(tests).map(([name, work]) => ({
+      name: `${part}: ${name}`,
+      work,
+      limitMs: name in besideLoops ? LOOP_LIMIT_MS : LIMIT_MS,
+    })),
   )
   if (chosen.length === 0) return
   const page = await KernelPage.open(run)
   await page.boot(WAYS[part])
-  for (const { name, work } of chosen) {
+  for (const { name, work, limitMs } of chosen) {
     const answer = async (): Promise<string | undefined> => {
       const wrong = await work(page)
       return typeof wrong === "string" ? wrong : undefined
     }
-    await page.test(name, answer, LIMIT_MS)
+    await page.test(name, answer, limitMs)
   }
 }
 const suite: Suite = {
@@ -405,7 +417,8 @@ const suite: Suite = {
   kernels: ONLY_NEW,
   usesNewLibrary: true,
   parts: Object.keys(WAYS),
-  limitMs: 5 * MINUTE_MS,
+  /** Both loops may hang, and the other cases still run. */
+  limitMs: 12 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
   guests: () => kernelGuests(...USUAL),
