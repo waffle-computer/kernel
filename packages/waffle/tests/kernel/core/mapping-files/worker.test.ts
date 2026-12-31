@@ -6,9 +6,9 @@ import { Access, Open, Resource } from "../../../../kernel/abi/wire.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
 import { answerOf } from "../../../../kernel/core/reply.ts"
 import { Answer, NEEDS_MORE, Step } from "../../../../kernel/core/shared-numbers.ts"
-import { LibcOpen } from "../../../../kernel/worker/task/spawn.ts"
+import { act as actIn, LibcOpen } from "../../../../kernel/worker/task/spawn.ts"
 import { P } from "../../../../kernel/tables/layout.ts"
-import { Task } from "../../../../kernel/worker/task/task.ts"
+import { makeTask } from "../../../../kernel/worker/task/task.ts"
 import { NO_THREAD, Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { Busy, Pages, PartState, Turn } from "../../../../kernel/shared-memory/calls.ts"
 import { Taken } from "../../../../kernel/shared-memory/files/parts.ts"
@@ -577,13 +577,13 @@ for (const [where, further] of [
     const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
     const slot = kernel.core!.spawnChild(h.task.slot, same)
     expect(slot).toBeGreaterThan(0)
-    const child = new Task(slot, kernel.proc(slot, P.Pid))
+    const child = makeTask(slot, kernel.proc(slot, P.Pid))
     const fd = next + further
     if (further < 0) {
       const all = BigInt(next)
       expect(calls.setLimit(child, Resource.DESCRIPTORS, all, all)).toBe(0)
     }
-    const act = (): number => calls.act(child, { ...EMPTIES, fd }, by)
+    const act = (): number => actIn(calls, child, { ...EMPTIES, fd }, by)
     expect(act()).toBe(BLOCK)
     expect(h.look(PATH).size).toBeGreaterThan(PART)
     setTimeout(() => file.busy(Busy.Release, file.page), 5)

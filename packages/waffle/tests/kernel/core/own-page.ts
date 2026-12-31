@@ -3,6 +3,7 @@ import { RustCore } from "../../../kernel/core/core.ts"
 import { type Facts, factsAt } from "../../../kernel/core/facts-in-rust.ts"
 import { PAGE_ITSELF, PageCore } from "../../../kernel/core/page.ts"
 import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
+import type { PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { ActsAs, PathHow } from "../../../kernel/core/shared-numbers.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
@@ -16,6 +17,7 @@ const fail = (error: unknown): never => {
 }
 
 export class OwnPage {
+  readonly kernel: PageOwner
   readonly files: PageFiles
   readonly core: PageCore
   readonly rust: PageFilesInRust
@@ -27,6 +29,7 @@ export class OwnPage {
   ) {
     const own = newWorker(world.kernel.memory, world.at, PAGE_OWNER, world.tasks, step)
     const { kernel } = own
+    this.kernel = kernel
     kernel.mutex.mayPark = own.files.lock.mayPark = false
     const { core } = kernel
     if (!(core instanceof RustCore)) throw new Error("the test page needs the Rust core")

@@ -26,6 +26,10 @@ export class FilesInTypescript extends Files {
     return this.paths.isComputed(row)
   }
 
+  mayBeMapped(): boolean {
+    return false
+  }
+
   sourceOfOpen(handle: number): Int32Array | undefined {
     return this.sourceOf(this.inoOf(handle))
   }

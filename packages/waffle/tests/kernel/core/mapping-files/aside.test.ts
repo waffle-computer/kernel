@@ -323,8 +323,8 @@ inRust("calls on one opened file stay in their order", async () => {
 
 inRust("a lock from the end on counts from where earlier calls have put that", async () => {
   const a = await Aside.withOther()
-  const { files, core } = a.own
-  const locks = new FileLocks(core.kernel, files, { watch: () => () => {} })
+  const { files, kernel } = a.own
+  const locks = new FileLocks(kernel, files, { watch: () => () => {} })
   const file = await a.open()
   a.file.busy(Busy.Take)
   const cut = file.truncate(BigInt(PAGE))
