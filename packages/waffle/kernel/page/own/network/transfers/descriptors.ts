@@ -11,7 +11,17 @@ import type { PageInRust } from "../../../../core.ts"
 import type { PageOwner } from "../../../../core/page-in-rust.ts"
 import { OUTSIDE, Errno as StoreErrno, type Stat as StoreStat } from "../../../../tables/files.ts"
 import { Kind } from "../../../../tables/kinds.ts"
-import { Access, Errno, F, FILE_ACCESS, FILE_PATH_ONLY, FileKind, P, PROC_BASE, ProcState } from "../../../../tables/layout.ts"
+import {
+  Access,
+  Errno,
+  F,
+  FILE_ACCESS,
+  FILE_PATH_ONLY,
+  FileKind,
+  P,
+  PROC_BASE,
+  ProcState,
+} from "../../../../tables/layout.ts"
 import { FilesInRust } from "../../../../core/files-in-rust.ts"
 import type { PipesInRust } from "../../../../core/pipes-in-rust.ts"
 import { required } from "../../../../core/starting-in-rust.ts"

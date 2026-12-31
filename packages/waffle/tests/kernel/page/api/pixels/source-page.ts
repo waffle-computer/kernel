@@ -62,7 +62,11 @@ function tablesOf(hasDisk: boolean) {
 }
 type Tables = ReturnType<typeof tablesOf>
 
-function machineOf({ page: kernel, core, files, tables, disk }: Tables, image: SystemImage, supplies: Supplies) {
+function machineOf(
+  { page: kernel, core, files, tables, disk }: Tables,
+  image: SystemImage,
+  supplies: Supplies,
+) {
   const pending = new Pending(kernel, files, supplies, fillOnPage(files))
   const machine: Machine = {
     kernel,

@@ -3,10 +3,10 @@ import { expect, test } from "bun:test"
 import { EBADF, ECANCELED, EPIPE } from "../../../../../core/control/errno.ts"
 import {
   type Carrier,
-  type Message,
   receiveInto,
   sendWith,
 } from "../../../../../kernel/page/own/network/service/messages.ts"
+import type { Message } from "../../../../../kernel/sockets/messages.ts"
 import { SocketError } from "../../../../../kernel/sockets/outside.ts"
 import { codeOf, listener } from "./listener-world.ts"
 
