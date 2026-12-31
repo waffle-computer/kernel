@@ -112,7 +112,9 @@ const NOT_WRITTEN_DOWN: Reasons = {
   "edit::let_readers_in": "sequence words, once the change is done",
   "edit::wake_disk": "the word on which the disk Worker sleeps, once the change is done",
   "edit::count_change": "one change too many for the disk does no harm",
-  "disk::kept::answer_over": "a page that leaves memory too early only has to come once more",
+  "disk::kept::give_up_answer": "a page that leaves memory too early only has to come once more",
+  "disk::kept::wake_for_room":
+    "the word on which the disk Worker sleeps, which looks once too often",
   "tables::terminals::note": "whoever has the lock next looks at a terminal once more than it must",
   "tables::terminals::noted":
     "whoever takes the lock from somebody who is gone looks at every terminal",

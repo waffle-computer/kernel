@@ -11,15 +11,22 @@ export interface PageChange {
   readonly forNotes: Pick<HostCalls, "abandon"> | undefined
 }
 
-/** A live page change ends before the next microtask. If it still owns the lock then, its undo was cut short too. */
-export function retryIfHeld(page: PageChange, what: string): void {
-  const { mutex } = page.kernel
+/**
+ * Gives back a lock that the page has left over from a change that was cut short, and its undo too. A live change of the page ends before
+ * the next microtask, so only such a one still has the lock then.
+ */
+export function freeIfLeft({ kernel, forNotes }: PageChange): void {
+  const { mutex, broken } = kernel
   if (!mutex.held()) return
-  const rust = page.forNotes
-  if (!rust) throw new KernelError(Errno.NOMEM, `no instance to ${what}`)
   queueMicrotask(() => {
     // With broken tables nobody needs the lock any more.
-    if (mutex.held() && !page.kernel.broken.found()) rust.abandon()
+    if (mutex.held() && !broken.found()) forNotes?.abandon()
   })
-  throw new LockTaken(what)
+}
+/** Throws `LockTaken` when the page has the lock itself. The next try finds it free, see `freeIfLeft`. */
+export function retryIfHeld(page: PageChange, what: string): void {
+  if (!page.kernel.mutex.held()) return
+  if (!page.forNotes) throw new KernelError(Errno.NOMEM, `no instance to ${what}`)
+  freeIfLeft(page)
+  throw new LockTaken(`the page has the lock already, so it can't ${what}`)
 }

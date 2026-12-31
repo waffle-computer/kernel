@@ -45,6 +45,12 @@ interface Ready {
   retire: ((reason: number) => void) | undefined
 }
 
+/**
+ * The handle of an empty result, which the wire carries as a null handle. An empty result takes
+ * neither a slot nor room in the arena, so every occupied range has bytes and none overlap.
+ */
+const NO_PAYLOAD: Handle = Object.freeze({ id: 0, generation: 0 })
+
 /** Service realm owner. Retiring replaces the entire ring/arena-bearing state. */
 export class CompletionOwner {
   #state: Ready | { readonly kind: "terminal"; readonly reason: number }
@@ -341,6 +347,7 @@ export class CompletionOwner {
   #allocatePayload(state: Ready, length: number, fill: (destination: Uint8Array) => void): Handle {
     if (!Number.isSafeInteger(length) || length < 0)
       throw new GpuResourceError("Invalid payload length")
+    if (length === 0) return NO_PAYLOAD
     for (let index = 0; index < state.payloads.length; index++) {
       const slot = state.payloads[index]
       if (slot && state.directory?.consumed(index, slot.generation))

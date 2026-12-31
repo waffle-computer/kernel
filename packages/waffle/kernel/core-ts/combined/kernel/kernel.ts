@@ -494,6 +494,11 @@ export class Kernel extends Scheduler {
     this.wakeEveryone()
   }
 
+  /** Here that Worker keeps nothing for itself while it doesn't have the lock, and whoever takes the lock from it has put that back. */
+  override async loseDisk(isPointless?: () => boolean): Promise<void> {
+    if (this.isBesideRust) await super.loseDisk(isPointless)
+  }
+
   /**
    * The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it, and everybody
    * else: it may have taken some from the list and ended before it woke them.
