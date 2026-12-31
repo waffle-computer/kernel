@@ -268,7 +268,7 @@ export async function runUnitTests(
     if (signal !== null) return 128 + signalNumber(signal)
     if (fullSuite && !env.WAFFLE_TEST_PROGRAMS)
       console.error(
-        "The kernel tests that start released programs were skipped. With `bin/run bun run test` they run.",
+        "The kernel tests that start released programs were skipped. `bin/run bun run test` downloads the programs and runs them. If the download failed, its error is above.",
       )
     return exitCode
   } finally {

@@ -325,7 +325,7 @@ test("launcher runs ./tests in parallel, writes timings on zero-arg, and scopes 
     })
     expect(zero.exitCode, zero.stdout + zero.stderr).toBe(0)
     expect(zero.stderr.trim().split("\n").at(-1)).toContain(
-      "tests that start released programs were skipped",
+      "`bin/run bun run test` downloads the programs and runs them. If the download failed, its error is above.",
     )
     expect(readLog()).toEqual(["inside"])
     const timingsPath = join(root, ".build", "unit-test-timings.json")
