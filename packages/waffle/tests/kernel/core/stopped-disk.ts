@@ -492,7 +492,11 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
       fillAt(h, fd, 0, PAGE)
       h.world.files.w[Head.DISK_IDLE] = DiskState.AWAKE
     },
-    call: (h) => expect("whether anything is unsaved", coreOf(h.world).listen(false, false), false),
+    call(h) {
+      expect("whether anything is unsaved", coreOf(h.world).listen(false, false), false)
+      // Else the next change would wake nobody.
+      expect("the disk Worker's state", h.world.files.w[Head.DISK_IDLE], DiskState.IDLE)
+    },
     worker,
   },
   "the disk has answered": {

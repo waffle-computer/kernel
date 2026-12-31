@@ -24,7 +24,7 @@ import {
   setFileState,
 } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
-import { hasUnsaved, isAllKept } from "./unsaved.ts"
+import { hasUnsaved, isAllKept, isSaveOpen } from "./unsaved.ts"
 import { within } from "../patience.ts"
 
 /** Commit once programs have been quiet this long, as today. */
@@ -495,14 +495,15 @@ class DiskLoop {
   }
   /**
    * The first change that would be lost with this memory wakes this Worker, because somebody has to hear of it. No later one does.
-   * A yes stays one. A no can come from the middle of that first change, so `listen` asks once more when nobody is changing anything.
+   * What programs have changed is for `listen` to look at, when none of them is in the middle of a change. What this Worker says here
+   * stays so while the file is away.
    *
    * Whoever hears of it asks the same question once, but later and without the lock. By then programs may be in the middle of other
    * changes. The answer stays yes at each step of those, see `hasUnsaved`.
    */
   private listenForChange(looksAgain = false): void {
     if (this.isLate) return
-    this.isLate = this.job.disk.listen(hasUnsaved(this.job), looksAgain)
+    this.isLate = this.job.disk.listen(isSaveOpen(this.job.w), looksAgain)
   }
   /**
    * False if the file is given up once more before it is open. Then this Worker leaves the line, or gives the lock back. The browser

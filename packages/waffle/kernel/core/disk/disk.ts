@@ -131,9 +131,9 @@ export class DiskCore {
     this.made(() => this.calls.disk_answered(this.caller))
   }
   /** See `Changes`. */
-  listen(isLate: boolean, looksAgain: boolean): boolean {
-    const [late, again] = [Number(isLate), Number(looksAgain)]
-    return this.made(() => this.calls.listen_for_change(this.caller, late, again)) !== 0
+  listen(isSaving: boolean, looksAgain: boolean): boolean {
+    const [saving, again] = [Number(isSaving), Number(looksAgain)]
+    return this.made(() => this.calls.listen_for_change(this.caller, saving, again)) !== 0
   }
 
   /**
@@ -301,8 +301,8 @@ class ChangesInRust implements Changes {
   putBack(copies: readonly Copy[]): void {
     this.core.settle(copies)
   }
-  listen(isLate: boolean, looksAgain: boolean): boolean {
-    return this.core.listen(isLate, looksAgain)
+  listen(isSaving: boolean, looksAgain: boolean): boolean {
+    return this.core.listen(isSaving, looksAgain)
   }
 }
 

@@ -9,17 +9,18 @@ use ground::tables::store::head;
 use ground::word::Named;
 
 /// From now on the first change that would be lost with this memory wakes the disk Worker. Answers 1 when there is one already, and
-/// then nothing wakes it. Nobody is changing anything meanwhile, because in the middle of that first change the answer can still be no.
+/// then nothing wakes it. Nobody is changing anything meanwhile. In the middle of that first change the answer can still be no. And it
+/// must not be yes before the change is over: when its Worker ends there, the change is taken back, and the next one would wake nobody.
 ///
-/// With `is_late` the disk Worker knows of one. It alone saves, so only the files are left to look at.
+/// With `is_saving` a save of the disk Worker is not over. What that has taken would be lost, and is in no list any more.
 ///
 /// With `looks_again` it looks soon, and without being woken. Then a file without a name, which a program may change all the time, wakes
 /// it only once.
 #[unsafe(no_mangle)]
-pub extern "C" fn listen_for_change(caller: u32, is_late: u32, looks_again: u32) -> Answer {
+pub extern "C" fn listen_for_change(caller: u32, is_saving: u32, looks_again: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me, |locked| {
-        let is_late = is_late != 0 || is_any_unsaved(locked.quiet());
+        let is_late = is_saving != 0 || is_any_unsaved(locked.quiet());
         let is_awake = is_late || (looks_again != 0 && has_changes());
         let state = if is_awake {
             DiskState::Awake

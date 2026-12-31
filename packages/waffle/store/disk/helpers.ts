@@ -27,10 +27,11 @@ export interface Changes {
   putBack(copies: readonly Copy[]): void
   /**
    * From now on the first change that would be lost with this memory wakes the disk Worker. True when there is one already, and then
-   * nothing wakes it. `isLate` says that the caller knows of one. `looksAgain`: soon, and without being woken. Then a file without a
-   * name, which a program may change all the time, wakes this Worker only once.
+   * nothing wakes it. It looks at the files when no program is changing anything. `isSaving`: a save is not over, see `isSaveOpen`.
+   * `looksAgain`: soon, and without being woken. Then a file without a name, which a program may change all the time, wakes this Worker
+   * only once.
    */
-  listen(isLate: boolean, looksAgain: boolean): boolean
+  listen(isSaving: boolean, looksAgain: boolean): boolean
 }
 /** Names that are saved can leave memory too, a directory at a time. */
 export interface NameCache extends NamesInMemory {
