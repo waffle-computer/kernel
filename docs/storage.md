@@ -179,15 +179,14 @@ gone, which can take Chromium two seconds. After that the page undoes the unfini
 saves. This wait ends after about five seconds, or sooner if `filesystem.shutdownTimeoutMs` is
 shorter than four. Without the browser's word nothing is saved. Changes since the last completed
 save are lost then, and the page has to be reloaded before it opens the workspace again.
+After such a stop `dispose()` rejects even if everything was saved, because it could not end the
+programs in the usual way. So a rejection alone does not mean that changes are lost.
 
-A Worker can also stop while it writes to a file that it has mapped. The last save then waits
-only for the bytes of that file, until the browser confirms that this Worker is gone. This has to
-happen in the time that `filesystem.shutdownTimeoutMs` gives the save. If it doesn't, those bytes
-are lost and `dispose()` rejects with `OWNER_LOST`.
-
-`dispose()` rejects after a stop in the middle of a change even if everything was saved, because
-it could not end the programs in the usual way. So a rejection alone does not mean that changes
-are lost.
+A Worker that stops while it writes to a file that it has mapped holds up only the bytes of that
+file. The programs end in the usual way, and the last save waits for those bytes until the browser
+confirms that this Worker is gone. If that happens in the time that `filesystem.shutdownTimeoutMs`
+gives the save, `dispose()` resolves and everything is saved. If it doesn't, those bytes are lost
+and `dispose()` rejects with `OWNER_LOST`.
 
 ### Start another runtime on the same page
 
@@ -344,17 +343,22 @@ A page with unsaved changes leaves a note in `localStorage` when it is closed, a
 [gives its storage up](#park-a-hidden-page). The key begins with `waffle-unsaved:`. The page writes the note right
 after it has asked for its last save, because the browser can end it in the middle of that. If the save ends while
 the page is still there, the page takes the note away. Otherwise the note stays until the next page looks. A page
-that loses its workspace during that save leaves its note too, unless its app has heard of that loss already. The
-next page compares the note with what was on the disk when it opened the workspace, so a save that ended after the
-old page is no loss. Neither is what was only in `/tmp`, which every start empties. The next page usually looks for
+that loses its workspace during that save leaves its note too, unless its app has heard of that loss already.
+What was only in `/tmp` is no loss, because every start empties that. The next page usually looks for
 notes about a second after its start, so that nothing else waits for `localStorage`. It looks earlier when it gives
 its storage up, is left or ends before that.
+
+For ordinary writes the next page compares the time in the note with what was on the disk when it opened the
+workspace. So a save that ended after the old page is no loss. For the bytes of a
+[mapped file](guides/shared-memory-files.md) no time on the disk says whether they were saved, so there the note alone
+decides. If their save ends only after the old page has looked for the last time, the next page can warn although
+nothing is missing.
 
 If a page closes during `dispose()`, the browser can end it before the app hears that the disk failed.
 The note stays in that case. If the app does receive the error from `dispose()`, the next page may report
 the same loss again.
 
-In one rare case the error names changes that are there after all. A page is left while the browser is still opening
+In one rare case the error names ordinary writes that are there after all. A page is left while the browser is still opening
 its storage again, and a program changes something after the note. The save comes through all the same, and the
 browser ends the page before it can take the note away.
 
