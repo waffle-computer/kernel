@@ -243,9 +243,9 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   page keeps a note. The disk Worker's loop, its sleep and the page's notes are the kernel's own. At the end the
   rules look through the files: when one with a name was changed, there has to be a note, and else there may be
   none. In `disk-rest/orders.ts` a program ends or stands still before each access of a change while the disk
-  Worker looks or sleeps, or in a `sync`, and another program changes something after that. In one list the page
-  is left, and a file loses its name while the page looks what to note. It can miss the change then, which is a known
-  fault.
+  Worker looks or sleeps, or in a `sync`. Another program changes something after that. In two lists
+  the page is left, and a file loses its name while the page looks what to note. It can miss the change when it has
+  read the directory before that and the file after it, which is a known fault.
 
 Some things do not happen in these suites yet:
 

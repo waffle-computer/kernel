@@ -4,6 +4,7 @@ import { nsAt } from "../../../../store/time.ts"
 import { AT, storeWords } from "../../lock/tables.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { PartRules } from "../rules.ts"
+import { LeftLook } from "./look.ts"
 import { Act, diskOf, isLasting, N, PAGE, type RestPlan, Saw } from "./plan.ts"
 import {
   NOTE_DROPPED,
@@ -71,6 +72,7 @@ class RestRules {
   /** How often programs have woken the disk Worker in line, and at all. */
   private readonly wakes = { inLine: 0, all: 0 }
   private leftFrom = 0
+  private readonly look = new LeftLook()
   private hasNote = false
   constructor(
     private readonly rules: Rules,
@@ -83,6 +85,7 @@ class RestRules {
     const { actor, kind, a } = note
     this.part.add(note)
     this.deeds.add(note)
+    this.look.add(note)
     if (kind === N.BURIED) this.part.buried(a)
     if (kind === Saw.FILE) this.isInLine = a === FileState.RETURNING
     if (kind === Saw.WAKES) this.wakesDisk(actor)
@@ -114,8 +117,8 @@ class RestRules {
     )
   }
   /**
-   * What goes on meanwhile may count or not. But a change that was over before counts, also when another one follows. The look through
-   * all files can miss both when a name goes away in the middle of it: it has seen the directory before that, and the file after it.
+   * What goes on meanwhile may count or not. But a change that was over before counts, also when another one follows. `LeftLook` has the
+   * only way in which the kernel misses both.
    */
   private left({ a, step }: Note): void {
     const { rules, deeds, leftFrom } = this
@@ -132,7 +135,7 @@ class RestRules {
         "a page that is left notes a loss, and nothing was changed",
       )
     if (!deeds.some(({ isDone, until }) => isDone && until <= leftFrom)) return
-    if (isRemoved && !hasNote) return rules.sometimes(NOTE_DROPPED)
+    if (this.look.hasMissedBoth && !hasNote) return rules.sometimes(NOTE_DROPPED)
     rules.always(Extra.LEFT, hasNote, "a page that is left notes nothing of what isn't saved")
   }
   end(memory: SharedArrayBuffer): void {

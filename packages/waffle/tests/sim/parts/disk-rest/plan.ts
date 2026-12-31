@@ -65,4 +65,11 @@ export enum Saw {
   WAKES = FIRST_OF_PART,
   /** The file is `a` now, a `FileState`. */
   FILE = FIRST_OF_PART + 1,
+  /** Somebody has read or changed when the file in the row `a` was last changed. */
+  TIME_READ = FIRST_OF_PART + 2,
+  TIME_CHANGED = FIRST_OF_PART + 3,
+  /** Somebody has read that the file in the row `a` has `b` names. */
+  LINKS_READ = FIRST_OF_PART + 4,
+  /** The file in the row `a` has lost its last name. */
+  NAME_LOST = FIRST_OF_PART + 5,
 }

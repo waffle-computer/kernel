@@ -45,6 +45,35 @@ export const looksWithoutTheLock = fault(
   "listen(isSaveOpen(this.job.w), looksAgain)",
   "listen(hasUnsaved(this.job), looksAgain)",
 )
+const UNSAVED = kernelFile("..", "store", "disk", "unsaved.ts")
+const LOST_CHANGES = kernelFile("page", "own", "lost-changes.ts")
+/** What a page that is left can overlook while a file loses its name. None of them is the known one, see `parts/disk-rest/look.ts`. */
+export const leftWithoutANote = [
+  // The name went before the page read when the directory was last changed.
+  fault(
+    "directory-overlooked-by-a-page-that-is-left",
+    RestExtra.LEFT,
+    UNSAVED,
+    "changed <= time || w[inode + InodeField.NLINK] === 0 ||",
+    "changed <= time || ino === 1 || w[inode + InodeField.NLINK] === 0 ||",
+  ),
+  // The name went after the page had seen it.
+  fault(
+    "page-that-is-left-wants-two-equal-looks",
+    RestExtra.LEFT,
+    LOST_CHANGES,
+    "if (time <= saved ||",
+    "if (time <= saved || lastChange(files, EMPTIED).time !== time ||",
+  ),
+  // The program ends before it has taken the name away.
+  fault(
+    "page-that-is-left-waits-for-no-change",
+    RestExtra.LEFT,
+    LOST_CHANGES,
+    "if (!hasUnsaved(files)) return undefined",
+    "if (Atomics.load(w, Head.LOCK) !== 0 || !hasUnsaved(files)) return undefined",
+  ),
+]
 
 /**
  * The disk Worker is woken before a program has the lock, and with the fault not when the change is over. While the program has the lock

@@ -21,6 +21,9 @@ const IN_ORDERS = {
   "file-without-a-name-counts": "files-without-a-name-as-the-disk-looks-in-rust",
   "looks-again-left-out": "files-without-a-name-as-the-disk-looks-in-rust",
   "disk-not-woken-after-a-lost-program": "every-end-of-a-change-as-the-disk-rests-in-rust",
+  "directory-overlooked-by-a-page-that-is-left": "every-step-of-a-page-that-is-left-in-rust",
+  "page-that-is-left-wants-two-equal-looks": "every-step-of-a-page-that-is-left-in-rust",
+  "page-that-is-left-waits-for-no-change": "every-end-of-a-program-as-a-page-is-left-in-rust",
   ...HARDLY_BY_SEEDS,
 } as const
 

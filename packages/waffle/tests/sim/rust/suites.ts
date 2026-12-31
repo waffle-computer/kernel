@@ -38,7 +38,12 @@ import { terminalHostFaults } from "../parts/terminal/faults.ts"
 import { terminalSearchesOf } from "../parts/terminal/orders.ts"
 import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
-import { looksWithoutTheLock, onlyWokenEarly, wokenEarly } from "./disk-rest-faults.ts"
+import {
+  leftWithoutANote,
+  looksWithoutTheLock,
+  onlyWokenEarly,
+  wokenEarly,
+} from "./disk-rest-faults.ts"
 import { diskSuitesInRust } from "./disk-suites.ts"
 import {
   faultsInTypeScript,
@@ -105,6 +110,7 @@ export const diskRestInRust = inRust(
   RustFaults.DISK_REST.concat(
     wakesNobody.map((fault) => ({ ...fault, caughtBy: RestProperty.HEARD })),
     looksWithoutTheLock,
+    leftWithoutANote,
   ),
 )
 /** Has a build of its own, so only the test of its fault uses it. */

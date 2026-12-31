@@ -13,6 +13,8 @@ const LATER_MS = 40
 const FIRST_MS = 10
 /** The page hears only when what a lost program has left is put right. */
 const LATE_MS = 5
+/** Its removal takes less than half of one, and it begins at once. */
+const STANDS_MS = 2
 const MICROSECONDS = 1000
 const at = (afterMs: number, ...acts: Act[]): Writer => ({ acts, afterMs })
 const planOf = (more: Partial<RestPlan>, ...writers: Writer[]): RestPlan => ({
@@ -27,6 +29,12 @@ const IN_LINE = { wantsAfterMs: 0 } as const
 /** The second program writes when the first one is gone. */
 const lost = (act: Act, more: Partial<RestPlan> = {}): RestPlan =>
   planOf({ ends: [0], ...more }, at(FIRST_MS, act), at(LATER_MS, Act.WRITE))
+/** Something is unsaved when the page is left, and the file with it loses its name then. */
+const LEFT_WITH_A_REMOVAL = planOf(
+  { leavesAfterMs: LATER_MS },
+  at(FIRST_MS, Act.CHMOD),
+  at(LATER_MS, Act.REMOVE),
+)
 
 /** In the file's states, what comes just before the look that the disk Worker rests after. */
 const looksAt = ({ wantsAfterMs }: RestPlan): FileState =>
@@ -75,11 +83,23 @@ class RestOrders extends LockOrders<RestPlan> {
     const script: Switch[] = [[FIRST, accesses[0]!.own, diskOf(this.plan)]]
     for (const { own } of accesses) yield this.caseWith(script, { deaths: [[FIRST, own]] })
   }
-  /** The second program goes on before each access of a page that is left and looks. */
+  /** The page that is left stands still before this access. That is long enough for all that the second program does. */
+  private stands({ own }: Access): Partial<Case<RestPlan>> {
+    return { pauses: [[PAGE, own, STANDS_MS]] }
+  }
+  /** The second program makes its change while a page that is left stands still before each of its accesses. */
   *leaves(): Generator<Case<RestPlan>> {
     this.look([])
-    for (const { own } of this.during(PAGE, N.LEAVES, N.LEFT))
-      yield this.caseWith([[PAGE, own, SECOND]])
+    for (const access of this.during(PAGE, N.LEAVES, N.LEFT))
+      yield this.caseWith([], this.stands(access))
+  }
+  /** The same before the first of them, and the second program ends before each access of its change. */
+  *leavesToALostOne(): Generator<Case<RestPlan>> {
+    this.look([])
+    const stands = this.stands(this.during(PAGE, N.LEAVES, N.LEFT)[0]!)
+    this.look([], stands)
+    for (const { own } of this.during(SECOND))
+      yield this.caseWith([], { ...stands, deaths: [[SECOND, own]] })
   }
 }
 type Make = (orders: RestOrders) => Iterable<Case<RestPlan>>
@@ -155,10 +175,12 @@ export function restSearchesOf(suite: ThreadSuite<RestPlan>) {
       suite,
       // The last one is a fault of the kernel. When it is repaired, the rule has to refuse what it lets pass now.
       [Moment.LEFT, Moment.REMOVED, NOTE_DROPPED],
-      ...parts(
-        [planOf({ leavesAfterMs: LATER_MS }, at(FIRST_MS, Act.CHMOD), at(LATER_MS, Act.REMOVE))],
-        (orders) => orders.leaves(),
-      ),
+      ...parts([LEFT_WITH_A_REMOVAL], (orders) => orders.leaves()),
+    ),
+    "every-end-of-a-program-as-a-page-is-left": searchOf(
+      suite,
+      [Moment.LEFT, Moment.REMOVED],
+      ...parts([{ ...LEFT_WITH_A_REMOVAL, ends: [1] }], (orders) => orders.leavesToALostOne()),
     ),
   } satisfies Record<string, Search>
 }
