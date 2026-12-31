@@ -1,5 +1,4 @@
 import { expect } from "bun:test"
-import { ENOSPC } from "../../../../core/control/errno.ts"
 import { DiskSweep } from "../../../../kernel/shared-memory/sweep/disk.ts"
 import type { Homes } from "../../../../kernel/shared-memory/sweep/keeper.ts"
 import type { DiskLoader } from "../../../../kernel/shared-memory/sweep/needs.ts"
@@ -52,13 +51,7 @@ export class Stored {
     this.sweep = new DiskSweep(core, loader(this.loader), own, failed)
   }
   get loader(): DiskLoader {
-    const { loader } = this.disk
-    const savedRoom = (pages: number): number => {
-      this.evict()
-      return Atomics.load(this.words, Head.PAGES_LEFT) >= pages ? 0 : -ENOSPC
-    }
-    const room = (pages: number): number => loader.room!(pages)
-    return Object.assign({ room, savedRoom, placesForMapped: () => Infinity }, loader)
+    return this.disk.loader
   }
   get want(): number {
     return Atomics.load(this.words, Head.SYNC_WANT)
