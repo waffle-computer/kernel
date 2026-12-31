@@ -11,12 +11,12 @@ import {
   hasVolumeOwner,
   holdFile,
   holdVolume,
-  type IsFileThere,
   isVolumeLeft,
   isVolumeTaken,
   lifeLock,
   VolumeLine,
 } from "../../../store/disk/disk-watch.ts"
+import { type FolderLook, SiteCleared } from "../../../store/disk/disk-file.ts"
 import { newPageLife } from "../../../store/page-life.ts"
 import { holdStopped } from "../../../store/disk/stopped-lock.ts"
 import { type GiveBack, holdLock, whenReleased } from "../../../store/disk/web-locks.ts"
@@ -342,7 +342,7 @@ test("a disk Worker in line takes the volume from no other disk Worker, although
   const next = holdVolume(VOLUME, over.signal, locks.manager("next"))
   next.catch(() => {})
   await Bun.sleep(LOOKED_MS)
-  expect([locks.queries, locks.holder(LOCK), locks.holder(OWNER)]).toEqual([2, "disk", "next"])
+  expect([locks.queries, locks.holder(LOCK), locks.holder(OWNER)]).toEqual([1, "disk", "next"])
   over.abort(new Error("no longer wanted"))
   await expect(next).rejects.toThrow("no longer wanted")
   expect(locks.entries("next")).toBe(0)
@@ -583,14 +583,18 @@ async function siteWithPage(): Promise<{ locks: FakeLocks; page: string }> {
   await holdFile(FILE_NAME, locks.manager("disk"))
   return { locks, page }
 }
-const GONE: IsFileThere = () => Promise.resolve(false)
+const folderWith = (hasFile: () => Promise<boolean>): FolderLook => ({
+  hasAny: hasFile,
+  has: hasFile,
+})
+const GONE = folderWith(() => Promise.resolve(false))
 const waitAs = (
   locks: FakeLocks,
   name: string,
-  isThere: IsFileThere,
+  folder: FolderLook | undefined,
   unwanted?: AbortSignal,
 ): Promise<GiveBack> =>
-  holdVolume(VOLUME, unwanted, locks.manager(name), undefined, ASK_AGAIN_MS, isThere)
+  holdVolume(VOLUME, unwanted, locks.manager(name), undefined, ASK_AGAIN_MS, folder)
 /** Longer than a disk Worker waits before it takes a volume that nobody needs. */
 const FREED_MS = 2000
 test("a disk Worker in line gets the volume of one that the browser never ends once that one's page and file are gone", async () => {
@@ -598,12 +602,15 @@ test("a disk Worker in line gets the volume of one that the browser never ends o
   // The page was loaded again before the next one asks.
   locks.exit("owner")
   const asked: string[] = []
-  const isThere: IsFileThere = async (path) => {
-    asked.push(path)
-    return false
+  const folder: FolderLook = {
+    ...GONE,
+    has: async (path) => {
+      asked.push(path)
+      return false
+    },
   }
-  expect(await isVolumeLeft(VOLUME, locks.manager("next"), isThere)).toBe(true)
-  const giveBack = await waitAs(locks, "next", isThere)
+  expect(await isVolumeLeft(VOLUME, locks.manager("next"), folder)).toBe(true)
+  const giveBack = await waitAs(locks, "next", folder)
   expect([locks.holder(LOCK), asked]).toEqual(["next", [FILE_NAME, FILE_NAME]])
   // The old one keeps the others. Only its turn is over, so pages hear that it has the volume no more.
   expect([locks.holder(OWNER), locks.holder(lifeLock(page))]).toEqual(["disk", "disk"])
@@ -623,10 +630,14 @@ test("a disk Worker without a page keeps its volume as long as the site has its 
   const { locks } = await siteWithPage()
   locks.exit("owner")
   let looks = 0
-  const next = waitAs(locks, "next", async () => ++looks > 0)
+  const next = waitAs(
+    locks,
+    "next",
+    folderWith(async () => ++looks > 0),
+  )
   await Bun.sleep(FREED_MS)
-  // It looks again only after a pause.
-  expect([locks.holder(LOCK), looks]).toEqual(["disk", 1])
+  // It looks again only after a pause, and asks nobody who has the volume.
+  expect([locks.holder(LOCK), looks, locks.queries]).toEqual(["disk", 1, 0])
   // It has done its last save.
   locks.exit("disk")
   await next
@@ -646,7 +657,12 @@ test("one that is no longer wanted looks no more", async () => {
   locks.exit("owner")
   const over = new AbortController()
   let looks = 0
-  const next = waitAs(locks, "next", async () => ++looks > 0, over.signal)
+  const next = waitAs(
+    locks,
+    "next",
+    folderWith(async () => ++looks > 0),
+    over.signal,
+  )
   await Bun.sleep(LOOKED_MS)
   over.abort(new Error("no longer wanted"))
   await expect(next).rejects.toThrow("no longer wanted")
@@ -656,8 +672,12 @@ test("one that is no longer wanted looks no more", async () => {
 test("a disk Worker in line whose own site was cleared waits no longer, and leaves nothing behind", async () => {
   const { locks } = await siteWithPage()
   locks.exit("owner")
-  const next = waitAs(locks, "next", () => Promise.reject(new Error("cleared")))
-  await expect(next).rejects.toThrow("cleared")
+  const next = waitAs(
+    locks,
+    "next",
+    folderWith(() => Promise.reject(new SiteCleared())),
+  )
+  await expect(next).rejects.toThrow(SiteCleared)
   await settled()
   expect([locks.holder(LOCK), locks.entries("next")]).toEqual(["disk", 0])
 })
@@ -673,4 +693,44 @@ test("of two disk Workers in line behind one that nobody needs, the first gets t
   await giveBack()
   await second
   expect(locks.holder(LOCK)).toBe("second")
+})
+/** Chromium ends every page that it keeps for going back at the question who has which lock. */
+test("nobody asks who has the volume while the site has a file of it, and one that can't look never asks", async () => {
+  const { locks } = await siteWithPage()
+  const there = folderWith(() => Promise.resolve(true))
+  const over = new AbortController()
+  const waiting = [there, undefined].map((folder, i) =>
+    waitAs(locks, `next${i}`, folder, over.signal).catch(() => "over"),
+  )
+  for (const folder of [there, undefined])
+    expect(await isVolumeLeft(VOLUME, locks.manager("refused"), folder)).toBe(false)
+  await Bun.sleep(FREED_MS)
+  expect(locks.queries).toBe(0)
+  over.abort()
+  expect(await Promise.all(waiting)).toEqual(["over", "over"])
+})
+test("a disk Worker in line takes nothing when the site has the owner's file after all", async () => {
+  const { locks } = await siteWithPage()
+  locks.exit("owner")
+  const next = waitAs(locks, "next", { ...GONE, has: () => Promise.resolve(true) })
+  await Bun.sleep(FREED_MS)
+  expect(locks.holder(LOCK)).toBe("disk")
+  locks.exit("disk")
+  await next
+})
+/** WebKit does so to a page that it suspends. */
+test("a request that the browser refuses once is made again, and ends no wait", async () => {
+  const { locks } = await siteWithPage()
+  locks.exit("owner")
+  const refused = new Set<string>()
+  locks.refuse = (name) => {
+    const [kind = ""] = name.split(":")
+    if (!["page-", "taking", "disk"].some((start) => kind.startsWith(start)) || refused.has(kind))
+      return false
+    refused.add(kind)
+    return true
+  }
+  locks.queryFailures = 1
+  await waitAs(locks, "next", GONE)
+  expect([locks.holder(LOCK), refused.has("taking"), locks.queryFailures]).toEqual(["next", true, 0])
 })

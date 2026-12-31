@@ -441,28 +441,44 @@ export class VolumeFile implements DiskFile {
 export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
   namesOf(volume, await listed(await storage.getDirectory())).own.length > 0
 
-/** So long whoever asks for a file waits for the browser. */
-const FILE_LOOK_MS = 2000
+/** So long whoever looks into the site's folder waits for the browser. */
+const FOLDER_LOOK_MS = 2000
 /**
- * Whether the site still has the file with this name, for whoever waits for the one that has it open. Only a clear of the site's data
- * takes a volume's file from its owner. As long as the browser doesn't answer, or not in time, the file counts as there. Rejects when
- * that clear was the asker's too.
+ * The site's folder, for whoever waits for a volume that somebody else has open. As long as the browser doesn't answer, or not in time, a
+ * file counts as there. Both reject with `SiteCleared` when the site of the one who looks was cleared, and with nothing else.
  */
-export async function isFileThere(
-  path: string,
-  { root, sign }: FirstLook,
+export interface FolderLook {
+  /** Whether the site has any file of this volume. */
+  hasAny(): Promise<boolean>
+  /** Whether it has the one with this name. Only a clear of the site's data or an erasure takes a volume's file from its owner. */
+  has(path: string): Promise<boolean>
+}
+export function folderLook(
+  volume: string,
+  first: FirstLook,
   storage = siteStorage(),
-): Promise<boolean> {
-  const looking = Promise.all([root, sign])
-    .then(([root, sign]) => namesNow(root, storage, sign))
-    .then(({ names }) => names.includes(path))
-    .catch((error: unknown) => {
-      if (error instanceof SiteCleared) throw error
-      return true
-    })
-  const over = new AbortController()
-  const late = pause(FILE_LOOK_MS, over.signal).then(() => true)
-  return Promise.race([looking, late]).finally(() => over.abort())
+): FolderLook {
+  const look = (isMeant: (names: readonly string[]) => boolean): Promise<boolean> => {
+    const looking = namesFirst(first, storage)
+      .then(isMeant)
+      .catch((error: unknown) => {
+        if (error instanceof SiteCleared) throw error
+        return true
+      })
+    const over = new AbortController()
+    const late = pause(FOLDER_LOOK_MS, over.signal).then(() => true)
+    return Promise.race([looking, late]).finally(() => over.abort())
+  }
+  return {
+    hasAny: () => look((names) => namesOf(volume, names).own.length > 0),
+    has: (path) => look((names) => names.includes(path)),
+  }
+}
+/** Asks the sign before the folder: somebody else can have a file from before a clear open, see `stopIfCleared`. */
+async function namesFirst(first: FirstLook, storage: SiteStorage): Promise<readonly string[]> {
+  const [root, sign] = await Promise.all([first.root, first.sign])
+  await stopIfCleared(sign?.isFound ? sign : undefined)
+  return (await namesNow(root, storage, sign)).names
 }
 
 /** Before an empty file counts. No start waits here for a sign that is late. The folder tells then, and beside a sign that is young. */

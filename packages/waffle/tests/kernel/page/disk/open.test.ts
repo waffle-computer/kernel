@@ -94,23 +94,27 @@ async function takenFrom(goneNames: readonly string[], isThere: () => Promise<bo
   await holdLock(locks.manager("owner"), page)
   await holdLock(locks.manager("disk"), lifeLock(page))
   const patience = { onBusy: Busy.Error, reloadGraceMs: 0 }
-  const lock = (name: string): VolumeLock => lockOf(VOLUME, locks.manager(name), isThere)
+  const lock = (name: string): VolumeLock =>
+    lockOf(VOLUME, locks.manager(name), { hasAny: isThere, has: isThere })
   await takeVolume(lock("disk"), patience, () => {})
   await lock("disk").tellFile(`${VOLUME}.1234`)
   for (const name of goneNames) locks.exit(name)
   const code = await codeOf(takeVolume(lock("next"), patience, () => {}))
-  return { code, holder: locks.holder(LOCK) }
+  return { code, holder: locks.holder(LOCK), hasAsked: locks.queries > 0 }
 }
 const FREE = { code: undefined, holder: "next" }
 const BUSY = { code: "WORKSPACE_BUSY", holder: "disk" }
+/** Chromium ends the pages that it keeps for going back when somebody asks who has which lock. */
+const ASKED = { hasAsked: true }
+const NOT_ASKED = { hasAsked: false }
 test.each([
-  { gone: ["owner"], isThere: false, is: FREE },
-  { gone: ["disk", "owner"], isThere: true, is: FREE },
+  { gone: ["owner"], isThere: false, is: { ...FREE, ...ASKED } },
+  { gone: ["disk", "owner"], isThere: true, is: { ...FREE, ...NOT_ASKED } },
   // It may still be saving.
-  { gone: ["owner"], isThere: true, is: BUSY },
-  { gone: [], isThere: false, is: BUSY },
+  { gone: ["owner"], isThere: true, is: { ...BUSY, ...NOT_ASKED } },
+  { gone: [], isThere: false, is: { ...BUSY, ...ASKED } },
 ])(
-  "a volume is not busy once the page and the file of its disk Worker are gone, or that Worker: %p",
+  "a volume is not busy once the page and the file of its disk Worker are gone, or that Worker, and who has it is asked only without a file: %p",
   async ({ gone, isThere, is }) => {
     expect(await takenFrom(gone, () => Promise.resolve(isThere))).toEqual(is)
   },

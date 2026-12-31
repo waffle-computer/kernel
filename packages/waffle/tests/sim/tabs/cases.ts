@@ -17,8 +17,9 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 
 /** What was wrong once. */
 export const repairedCases: Readonly<Record<string, TabsInput>> = {
-  // Chromium never ends the disk Worker of the first tab, whose page is closed after the clear. Two new tabs wait for the volume.
-  "new visitors after a clear that a disk Worker never comes back from": {
+  // Chromium never ends the disk Worker of the first tab, whose page is closed after the clear. Both new tabs come after that, and so close
+  // together that each has a disk Worker in line. A tab that has followed the first one since before is another matter: it has none.
+  "two new tabs after a clear that both start a disk Worker behind one that never ends": {
     engine: Engine.StuckChromium,
     tabs: [DESKTOP],
     steps: [
@@ -29,6 +30,18 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
       step(Act.CRASH, 0, 30),
       step(Act.OPEN, 0, 60, 1),
       step(Act.OPEN, 0, 2 * REST_MS, 1),
+    ],
+  },
+  // The browser keeps the second tab for the way back, and stops the first one with the volume. The third one gets in line for that.
+  "a new tab in line behind a stopped one, beside a page that is kept": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.KEEP, 1, 1500),
+      step(Act.SUSPEND, 0, 1500),
+      step(Act.OPEN, 0, 2 * REST_MS, 1),
+      step(Act.SHOW, 0, REST_MS),
     ],
   },
   // The browser suspends the first tab in the middle of a save. Its page has no locks then, and its disk Worker still has all of them.
@@ -537,15 +550,17 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
   "hidden-tab-goes-on-opening-its-file":
     repairedCases["a tab that is hidden again and stopped with the lock and without its file"]!,
   "leaves-the-volume-with-a-worker-without-a-page":
-    repairedCases["new visitors after a clear that a disk Worker never comes back from"]!,
+    repairedCases["two new tabs after a clear that both start a disk Worker behind one that never ends"]!,
   "takes-the-volume-from-whoever-came-first":
-    repairedCases["new visitors after a clear that a disk Worker never comes back from"]!,
+    repairedCases["two new tabs after a clear that both start a disk Worker behind one that never ends"]!,
   "takes-the-volume-of-a-worker-that-still-saves":
     repairedCases["a new tab beside a page that WebKit has suspended during a save"]!,
   "gives-each-volume-the-same-file-name":
     repairedCases[
       "a new visitor after a clear beside a page that WebKit has suspended during a save"
     ]!,
+  "asks-for-the-owner-although-the-site-has-its-file":
+    repairedCases["a new tab in line behind a stopped one, beside a page that is kept"]!,
   "reports-a-loss-that-is-none":
     repairedCases["a tab that is refused its volume and leaves just then"]!,
 }

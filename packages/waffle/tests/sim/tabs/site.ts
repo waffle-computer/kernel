@@ -53,8 +53,10 @@ export class Site {
       deletes: (client, isInTime) => this.rules.deletes(this.ownerOf(client), isInTime),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       asksForAll: (client) => {
+        if (!isChromium(engine)) return
         const asker = this.pageNamed(client)
-        if (asker && isChromium(engine)) this.rules.asksForAll(asker)
+        if (asker) return this.rules.asksForAll(asker)
+        this.rules.diskAsksForAll(this.ownerOf(client), this.hasVolume)
       },
       steals: (client, lock) => this.pageNamed(client)?.takes(lock),
     })
@@ -98,6 +100,10 @@ export class Site {
 
   // What the pages do
 
+  /** The site has a file of the workspace. */
+  private get hasVolume(): boolean {
+    return this.browser.origin.opfs.names().some((name) => name.startsWith(`${WORKSPACE}.`))
+  }
   private pageNamed(client: string): Tab | undefined {
     return this.tabs.find(({ name }) => name === client)
   }

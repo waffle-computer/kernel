@@ -3,20 +3,15 @@ import {
   type Directory,
   type DiskFile,
   type FirstLook,
+  type FolderLook,
   type SiteStorage,
   VolumeFile,
+  folderLook,
   openUnlessCleared,
-  isFileThere,
   stopIfCleared,
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
-import {
-  holdFile,
-  holdVolume,
-  type IsFileThere,
-  isVolumeLeft,
-  isVolumeTaken,
-} from "../../store/disk/disk-watch.ts"
+import { holdFile, holdVolume, isVolumeLeft, isVolumeTaken } from "../../store/disk/disk-watch.ts"
 import type { Folder } from "../../store/older-workspace.ts"
 import { SiteSign } from "../../store/disk/site-sign.ts"
 import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
@@ -65,11 +60,11 @@ export interface VolumeLock {
 export const lockOf = (
   name: string,
   locks: Pick<LockManager, "query" | "request"> = navigator.locks,
-  isThere?: IsFileThere,
+  folder?: FolderLook,
 ): VolumeLock => ({
-  take: (late, unwanted) => holdVolume(name, unwanted, locks, late, undefined, isThere),
+  take: (late, unwanted) => holdVolume(name, unwanted, locks, late, undefined, folder),
   isTaken: () => isVolumeTaken(name, locks),
-  isLeft: () => isVolumeLeft(name, locks, isThere),
+  isLeft: () => isVolumeLeft(name, locks, folder),
   tellFile: (path) => holdFile(path, locks),
   answered: () => answered(locks).then(() => answered(locks)),
 })
@@ -303,7 +298,7 @@ async function openWith<File extends VolumeFile | undefined>(
     root: Promise.resolve(before),
     sign: look.sign ?? Promise.resolve(undefined),
   }
-  const lock = given ?? lockOf(name, navigator.locks, (path) => isFileThere(path, first, site))
+  const lock = given ?? lockOf(name, navigator.locks, folderLook(name, first, site))
   let hasWaited = false
   const giveBack = await takeVolume(lock, patience, (stage, detail) => {
     hasWaited ||= stage === Stage.LockWaiting

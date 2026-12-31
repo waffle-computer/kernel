@@ -10,6 +10,9 @@ const DISK_OPEN = pageFile("disk-open.ts")
 const DISK_WATCH = storeFile("disk-watch.ts")
 const OWN_DISK = pageFile("own-disk.ts")
 
+/** Where a disk Worker in line asks for the owner, and only without a file. */
+const FILE_GATES = "    if (!(await left.folder.hasAny())) await takeFromLeft(left, over)\n"
+
 /** One for each rule and for each exception from one. */
 export const mutants: readonly SuiteMutant[] = [
   {
@@ -278,8 +281,8 @@ export const mutants: readonly SuiteMutant[] = [
     // WebKit takes the locks of a page that it suspends, and that one's disk Worker is in the middle of a save.
     name: "takes-the-volume-of-a-worker-that-still-saves",
     file: DISK_WATCH,
-    find: "    if (owner && !(await left.isFileThere(owner.path))) {\n",
-    replace: "    if (owner) {\n",
+    find: FILE_GATES,
+    replace: "    await takeFromLeft({ ...left, folder: { ...left.folder, has: async () => false } }, over)\n",
     caughtBy: Rule.ONE_WRITER,
   },
   {
@@ -294,9 +297,17 @@ export const mutants: readonly SuiteMutant[] = [
     // Two tabs wait for the same dead disk Worker. The second one takes the volume from the first.
     name: "takes-the-volume-from-whoever-came-first",
     file: DISK_WATCH,
-    find: "        names.includes(life) && names.includes(file)\n",
-    replace: "        names.length > 0 || names.includes(life + file)\n",
+    find: "    names.includes(owner.life) && names.includes(owner.file)\n",
+    replace: "    names.length > 0 || names.includes(owner.life)\n",
     caughtBy: Rule.LEADS_WITH_VOLUME,
+  },
+  {
+    // As it was once: a disk Worker in line asks who has the volume although the owner is well.
+    name: "asks-for-the-owner-although-the-site-has-its-file",
+    file: DISK_WATCH,
+    find: FILE_GATES,
+    replace: "    await takeFromLeft(left, over)\n",
+    caughtBy: Rule.LEAVES_KEPT,
   },
   {
     // As it was once: a page asks for all locks also when its disk Worker is gone.
