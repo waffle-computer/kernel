@@ -453,11 +453,7 @@ export interface FolderLook {
   /** Whether it has the one with this name. Only a clear of the site's data or an erasure takes a volume's file from its owner. */
   has(path: string): Promise<boolean>
 }
-export function folderLook(
-  volume: string,
-  first: FirstLook,
-  storage = siteStorage(),
-): FolderLook {
+export function folderLook(volume: string, first: FirstLook, storage = siteStorage()): FolderLook {
   const look = (isMeant: (names: readonly string[]) => boolean): Promise<boolean> => {
     const looking = namesFirst(first, storage)
       .then(isMeant)

@@ -38,11 +38,11 @@ export function aloneIn(onReady: (runtime: Runtime) => void) {
     /** Another page of the site can ask then whether this one came back as it was left, which it tells under this key. */
     tellsReturn(key: string): void {
       localStorage.removeItem(key)
-      addEventListener("pageshow", ({ persisted }) => localStorage.setItem(key, String(persisted)))
+      globalThis.addEventListener("pageshow", (event) => {
+        const { persisted } = event as PageTransitionEvent
+        localStorage.setItem(key, String(persisted))
+      })
     },
-    hasReturned: (key: string): boolean | undefined => {
-      const told = localStorage.getItem(key)
-      return told === null ? undefined : told === String(true)
-    },
+    hasReturned: (key: string): boolean => localStorage.getItem(key) === String(true),
   }
 }

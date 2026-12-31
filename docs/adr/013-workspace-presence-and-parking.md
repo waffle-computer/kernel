@@ -150,11 +150,17 @@ browser refuses one. These rules replace those below about the liveness lock, th
 - A page can be closed or reloaded before it has taken the lock from its own disk Worker. After a clear Chromium can leave
   that Worker in the call that closes its file, with all its locks. So a disk Worker also holds `file:` and the name of the
   file that it has opened. Whoever waits takes the workspace lock, under `taking:` like a page, only when that file is gone from
-  the site's folder. A file goes only with a clear and its name never comes back, so what the old Worker still writes was lost
-  before and reaches no later file. While the file is there the Worker may be in its last save. When the browser doesn't answer
-  within two seconds the file counts as there, and the next look comes three seconds later. The page's own lock only says when to
-  look: as long as that page lives it frees the workspace itself. That lock proves nothing, because WebKit drops the locks of a
-  page that it suspends.
+  the site's folder. A file goes only with a clear or with `eraseCorrupt` and its name never comes back, so what the old Worker
+  still writes was lost before and reaches no later file. While the file is there the Worker may be in its last save. When the
+  browser doesn't answer within two seconds the file counts as there. The page's own lock only says when to look: as long as that
+  page lives it frees the workspace itself. That lock proves nothing, because WebKit drops the locks of a page that it suspends.
+- To learn the owner's file, a disk Worker in line has to ask `query()`, which costs the site its kept pages and an owner that is
+  just being left its last save. So it first looks into the site's folder, after half a second and then every three seconds, and
+  asks only when the workspace has no file there. The same goes for a start that is about to fail with `WORKSPACE_BUSY`.
+- Two such waits have no end yet. A tab that already follows waits for the `turn:` and the life lock of its leader. If the leader's
+  page is closed after a clear, its Worker never ends and no new page starts, that tab waits until it is loaded again. And
+  a start that a clear meets between two steps can leave its own empty file and its Worker behind. Its file is there, so nobody takes
+  the workspace from it.
 - Chromium can also stop a page that it keeps for its back/forward cache in the middle of one long write. Then the
   disk Worker keeps the workspace lock. Chromium ends such a page once somebody asks for a lock that it has, but
   not for those who asked before. So a page that couldn't give the workspace back in time takes `stopped:` and the

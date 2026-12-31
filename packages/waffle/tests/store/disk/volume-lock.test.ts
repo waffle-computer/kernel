@@ -652,22 +652,23 @@ test("one that has no file yet keeps its volume too", async () => {
   await holdFile(`other.${FILE_NAME}`, locks.manager("disk"))
   expect(await isVolumeLeft(VOLUME, locks.manager("next"), GONE)).toBe(false)
 })
-test("one that is no longer wanted looks no more", async () => {
+test("one that is no longer wanted asks nobody, whatever its look says by then", async () => {
   const { locks } = await siteWithPage()
   locks.exit("owner")
   const over = new AbortController()
-  let looks = 0
+  const looked = Promise.withResolvers<boolean>()
   const next = waitAs(
     locks,
     "next",
-    folderWith(async () => ++looks > 0),
+    folderWith(() => looked.promise),
     over.signal,
   )
   await Bun.sleep(LOOKED_MS)
   over.abort(new Error("no longer wanted"))
   await expect(next).rejects.toThrow("no longer wanted")
+  looked.resolve(false)
   await Bun.sleep(FREED_MS)
-  expect([looks, locks.entries("next")]).toEqual([0, 0])
+  expect([locks.queries, locks.holder(LOCK), locks.entries("next")]).toEqual([0, "disk", 0])
 })
 test("a disk Worker in line whose own site was cleared waits no longer, and leaves nothing behind", async () => {
   const { locks } = await siteWithPage()
@@ -732,5 +733,9 @@ test("a request that the browser refuses once is made again, and ends no wait", 
   }
   locks.queryFailures = 1
   await waitAs(locks, "next", GONE)
-  expect([locks.holder(LOCK), refused.has("taking"), locks.queryFailures]).toEqual(["next", true, 0])
+  expect([locks.holder(LOCK), refused.has("taking"), locks.queryFailures]).toEqual([
+    "next",
+    true,
+    0,
+  ])
 })

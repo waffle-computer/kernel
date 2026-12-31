@@ -550,9 +550,13 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
   "hidden-tab-goes-on-opening-its-file":
     repairedCases["a tab that is hidden again and stopped with the lock and without its file"]!,
   "leaves-the-volume-with-a-worker-without-a-page":
-    repairedCases["two new tabs after a clear that both start a disk Worker behind one that never ends"]!,
+    repairedCases[
+      "two new tabs after a clear that both start a disk Worker behind one that never ends"
+    ]!,
   "takes-the-volume-from-whoever-came-first":
-    repairedCases["two new tabs after a clear that both start a disk Worker behind one that never ends"]!,
+    repairedCases[
+      "two new tabs after a clear that both start a disk Worker behind one that never ends"
+    ]!,
   "takes-the-volume-of-a-worker-that-still-saves":
     repairedCases["a new tab beside a page that WebKit has suspended during a save"]!,
   "gives-each-volume-the-same-file-name":

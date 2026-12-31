@@ -282,7 +282,8 @@ export const mutants: readonly SuiteMutant[] = [
     name: "takes-the-volume-of-a-worker-that-still-saves",
     file: DISK_WATCH,
     find: FILE_GATES,
-    replace: "    await takeFromLeft({ ...left, folder: { ...left.folder, has: async () => false } }, over)\n",
+    replace:
+      "    await takeFromLeft({ ...left, folder: { ...left.folder, has: async () => false } }, over)\n",
     caughtBy: Rule.ONE_WRITER,
   },
   {

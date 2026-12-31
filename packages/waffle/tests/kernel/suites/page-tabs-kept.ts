@@ -14,13 +14,16 @@ import {
   type TabsCase,
   unlike,
 } from "./page-tabs-bench.ts"
+import { whyNotKept } from "./page-tabs-stopped.ts"
 
-/** The last save takes about a second with this, so it is under way when the other start looks who has the workspace. */
-const LEAVING_REST_MS = 150
-/** A little less than a start waits before that look. */
-const BEFORE_LOOK_MS = 400
+/** The last save of the tab that is left takes longer than this, so it is still under way when the other start has its look. */
+const LEAVING_REST_MS = 500
+/** Half of what a start waits before that look. The tab is left within the other half. */
+const BEFORE_LOOK_MS = 250
 /** Longer than it waits. */
 const LOOKED_MS = 1500
+/** A page that was kept is back within milliseconds. */
+const RETURN_MS = 5000
 const WAITS = "lock-waiting"
 
 const alone = (tab: Tab, what: string, isThere: (seen: Alone) => boolean): Promise<void> =>
@@ -62,9 +65,12 @@ const keptBeside = (
     await Bun.sleep(LOOKED_MS)
     // Playwright waits in vain for a page that comes back without being loaded.
     void kept.page.goBack().catch(() => undefined)
-    const hasReturned = (): Promise<boolean | undefined> => owner.call("hasReturned", key)
-    await untilObserved(async () => (await hasReturned()) !== undefined, "a return", STATE_MS)
-    return unlike(await hasReturned(), true)
+    const hasReturned = (): Promise<boolean> => owner.call("hasReturned", key)
+    const isBack = await untilObserved(hasReturned, "a return", RETURN_MS).then(
+      () => true,
+      () => false,
+    )
+    return isBack ? undefined : `it was not kept: ${JSON.stringify(await whyNotKept(kept))}`
   },
 })
 export const KEPT_CASES: readonly TabsCase[] = [
