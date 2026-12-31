@@ -437,18 +437,23 @@ inRust(
   },
 )
 
-/** `happens` once during a look, right before or after that reads where the list of changed files begins. */
-function lookWhile(when: "before" | "after", happens: () => void): boolean {
+/** A look reads where the list of changed files begins, and once more at its end, so that it hears of what has come into the list. */
+const When = {
+  BEFORE_THE_LIST: "before the first time",
+  AFTER_THE_LIST: "after the second time",
+} as const
+/** `happens` once during a look, beside one of these two times. */
+function lookWhile(when: (typeof When)[keyof typeof When], happens: () => void): boolean {
   const words = wordsOf(loop)
   const load = Atomics.load.bind(Atomics)
-  let isOver = false
+  let times = 0
   const loadThen = (from: Int32Array, index: number): number => {
-    const isList = from.buffer === words.w.buffer && index === Head.DIRTY_INODES
-    if (isOver || !isList) return load(from, index)
-    isOver = true
+    if (from.buffer !== words.w.buffer || index !== Head.DIRTY_INODES) return load(from, index)
+    times++
+    if (times === 1 && when === When.BEFORE_THE_LIST) happens()
     const seen = load(from, index)
-    happens()
-    return when === "after" ? seen : load(from, index)
+    if (times === 2 && when === When.AFTER_THE_LIST) happens()
+    return seen
   }
   const spy = spyOn(Atomics, "load").mockImplementation(loadThen as typeof Atomics.load)
   try {
@@ -463,7 +468,7 @@ inRust(
     loop = new Loop()
     const { mapping } = await loop.mapped(PAGE)
     loop.writePages(OTHER, WRITTEN, 1)
-    const isFound = lookWhile("before", () => {
+    const isFound = lookWhile(When.BEFORE_THE_LIST, () => {
       loop.scene.write(mapping.part, AT, WRITTEN)
       expect(loop.stored.disk.commit()).toBe(0)
     })
@@ -476,7 +481,7 @@ inRust(
     loop = new Loop()
     const { mapping } = await loop.mapped(PAGE)
     loop.scene.write(mapping.part, AT, WRITTEN)
-    const isFound = lookWhile("after", () => {
+    const isFound = lookWhile(When.AFTER_THE_LIST, () => {
       expect(loop.stored.sweep.saveNow(loop.stored.want)?.errno).toBe(0)
     })
     expect(isFound).toBe(true)
