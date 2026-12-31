@@ -4,8 +4,7 @@ import { strictEqual as equal } from "node:assert"
 import { MemoryMap } from "../../../kernel/core/regions.ts"
 import { M } from "../../../kernel/tables/layout.ts"
 import { check, group, scene } from "./mapping-group-fixture.ts"
-import { BIG, Busy, copy, COPY, startSibling } from "./mapping-table.ts"
-import { PART } from "./refusal-cases.ts"
+import { BIG, Busy, copy, COPY, PART, startSibling } from "./mapping-table.ts"
 
 const HALF = 2 ** 31
 /** The turn, Brought before, and the turn that is brought. */

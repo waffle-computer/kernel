@@ -39,9 +39,10 @@ import type {
 import { mappingWork } from "../../../../kernel/shared-memory/work/work.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../../memory/reservations.ts"
-import { Kernel, RustCore } from "../../core.ts"
+import { RustCore } from "../../core.ts"
+import { Scheduler } from "../../../../kernel/core/host/scheduler.ts"
 import { Job, M, MEMORY_BASE, P, PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
-import { Task } from "../../../../kernel/worker/task/task.ts"
+import { makeTask, type Task } from "../../../../kernel/worker/task/task.ts"
 import { withTheRest } from "../../core/files.ts"
 import {
   FREE,
@@ -56,6 +57,8 @@ import {
 import { diskCore } from "../../core/version.ts"
 import { giveMemory } from "../../given-memory.ts"
 import { programTask } from "../../processes.ts"
+import { ProgramStarts } from "../../program-start.ts"
+import { WorkerJobs } from "../../worker-jobs.ts"
 import {
   AT_CWD,
   idle,
@@ -93,7 +96,7 @@ interface Request {
   twin?: number
   capacity?: number
 }
-function rustOf({ core }: Kernel): RustCore {
+function rustOf({ core }: Scheduler): RustCore {
   if (!(core instanceof RustCore)) throw new Error("A mapping needs the core in Rust")
   return core
 }
@@ -128,7 +131,7 @@ export class System {
       ...idle,
       tick,
     })
-    const forPage = new Kernel(kernel.memory, at, PAGE_OWNER)
+    const forPage = new Scheduler(kernel.memory, at, PAGE_OWNER)
     forPage.mutex.mayPark = false
     const agent = diskCore(forPage)
     this.reader = new MappingCalls(agent)
@@ -186,13 +189,14 @@ export class System {
     other.kernel.begin()
     rustOf(other.kernel).learnMemory(kernel.memoryOf(slot))
     other.kernel.addModule(PROGRAM, Job.Thread)
-    const number = kernel.spawnThread(slot, 0, 0)
+    const number = new ProgramStarts(kernel).spawnThread(slot, 0, 0)
     expect(number).toBeGreaterThan(1)
-    const row = other.kernel.nextJob()
+    const jobs = new WorkerJobs(other.kernel)
+    const row = jobs.nextJob()
     expect(row).toBeGreaterThanOrEqual(0)
     other.kernel.takeJob(row)
-    other.kernel.finishJob(row)
-    return new Program(this, other, new Task(row, pid, slot, number), memory)
+    jobs.finishJob(row)
+    return new Program(this, other, makeTask(row, pid, slot, number), memory)
   }
 
   state(part: number): number {
@@ -360,7 +364,7 @@ export class Program {
       tryStack: () => hooks.stack?.(),
     }
   }
-  private watched(kernel: Kernel): WaitingKernel {
+  private watched(kernel: WaitingKernel): WaitingKernel {
     const { hooks } = this
     return {
       get words() {

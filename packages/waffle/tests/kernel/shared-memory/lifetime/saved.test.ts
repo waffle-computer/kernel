@@ -5,13 +5,13 @@ import { StoreNotes } from "../../../../kernel/shared-memory/exchange/contract.t
 import { keepLive, sharedStretches } from "../../../../kernel/shared-memory/lifetime/saved.ts"
 import type { SavedMemory } from "../../../../kernel/shared-memory/lifetime/contract.ts"
 import { PAGE } from "../../../../kernel/worker/program.ts"
-import { Task } from "../../../../kernel/worker/task/task.ts"
+import { makeTask } from "../../../../kernel/worker/task/task.ts"
 
 const [SAVED, LIVE] = [1, 2] as const
 const COPY = 4 * PAGE
 const TWIN = 6 * PAGE
 const NOTES = 32 * PAGE + StoreNotes.header
-const proc = new Task(1, 1, 1, 0)
+const proc = makeTask(1, 1, 1, 0)
 const row = (flags: number, twin = TWIN) => ({
   id: 1,
   map: { part: 1, copy: COPY, twin, bytes: PAGE, flags, seen: 0n, brought: 0, brings: 0n },

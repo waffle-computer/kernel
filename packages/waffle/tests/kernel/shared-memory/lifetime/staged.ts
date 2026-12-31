@@ -19,8 +19,8 @@ import {
 import { makeMemory, wantedBy } from "../../../../kernel/worker/shared-images.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../../memory/shared-memory-limits.ts"
-import { usualCore } from "../../check.ts"
-import { Files, formatFiles, Kernel, wordsOf } from "../../core.ts"
+import { joinHost } from "../../check.ts"
+import { formatFiles, wordsOf } from "../../core.ts"
 import { exited, PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { Durable } from "../../../../kernel/tables/store.ts"
@@ -136,7 +136,7 @@ export class Staged extends SuspendHost {
   moved(proc: Task): Image {
     assert.ok(this.kernel.keptFor(proc.slot) >= 0, `nothing is kept for process ${proc.pid}`)
     const { memory } = this.shared.memoryFor(this.program, proc.slot, PAGES)
-    this.kernel.useMemory(proc.slot)
+    memoryCalls(this.kernel).useMemory(proc.slot)
     return this.on(memory, proc)
   }
 
@@ -151,7 +151,7 @@ export class Staged extends SuspendHost {
     const { proc } = image.place.seat
     assert.equal(this.shared.keep(proc.slot, wantedBy(this.program, PAGES)), undefined)
     this.room.toCopy = (parent, child) => {
-      this.kernel.passKept(parent.home, child.home)
+      memoryCalls(this.kernel).passKept(parent.home, child.home)
       return this.moved(child)
     }
     return this.copyApart(image, proc, () => {})
@@ -201,18 +201,12 @@ export async function begin() {
   const nothing = { entries: [], bytes: new SharedArrayBuffer(0) }
   const said: string[] = []
   let files!: MappedFiles
-  const host = new Staged(
-    new Kernel(memory, at, 1),
-    new Files(memory, at, 2),
-    new SystemImage(nothing),
-    {
-      compile: notHere,
-      companion: notHere,
-      core: (around) => usualCore(core, around),
-      mappings: (host) => (files = new MappedFiles(host)),
-      diagnostic: (text) => void said.push(text),
-    },
-  )
+  const host = new Staged(joinHost(at, { memory, core }, 1), new SystemImage(nothing), {
+    compile: notHere,
+    companion: notHere,
+    mappings: (host) => (files = new MappedFiles(host)),
+    diagnostic: (text) => void said.push(text),
+  })
   const page = await besideHost(host, PAGE_OWNER)
   page.kernel.mutex.mayPark = false
   files.joinPage(page.kernel.core)

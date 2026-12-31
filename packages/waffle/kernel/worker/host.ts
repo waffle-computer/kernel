@@ -697,7 +697,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     const before = heldBy(parent)
     const all = wholeBeside(image, parent)
     if (!all) {
-      this.kernel.giveUpMemory(parent.proc.slot)
+      this.kernel.changes.giveUpMemory(parent.proc.slot)
       return false
     }
     this.budget.count(heldBy(all) - before)

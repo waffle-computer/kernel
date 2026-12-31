@@ -11,14 +11,15 @@ import { auditKernel } from "../../audit/kernel.ts"
 import { afterSteps, Mishap, type RustCore } from "../../core.ts"
 import { Errno, exited, Job, NONE, P, Signal, signaled, THREAD_OVER } from "../../../../kernel/tables/layout.ts"
 import { type Task } from "../../../../kernel/worker/task/task.ts"
-import { Waiter } from "../../../../kernel/worker/task/unfinished.ts"
 import { Core, coreNamed } from "../../core/builds.ts"
 import { mapAt } from "../../core/mapping-fixture.ts"
 import { endProcess, setProcessWord } from "../../processes.ts"
 import { pause } from "../../../../kernel/shared-memory/delivery/table.ts"
 import { whenStepped } from "../../../../kernel/worker/stepped.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
+import { ProgramStarts } from "../../program-start.ts"
 import { ALL_STEPS_HANG_MS } from "../../scene.ts"
+import { WorkerJobs } from "../../worker-jobs.ts"
 import { AT, begin, bytesOf, NEXT, ON_STACK, OWN, type Scene, seen } from "./staged.ts"
 
 const inRust = (name: string, work: () => Promise<void>): void =>
@@ -26,8 +27,6 @@ const inRust = (name: string, work: () => Promise<void>): void =>
 const X = 100
 const [FIRST, SECOND, THIRD] = [11, 22, 33] as const
 const KILLED = signaled(Signal.KILL)
-/** What a call that was cut off has noted. Not 0, which `halfOpen` says when there is nothing. */
-const SOMEBODY = 7
 
 let scene: Scene | undefined
 /** Nothing that a test has begun is left: no row, no writer, no buffer and no memory. */
@@ -534,9 +533,9 @@ inRust("without room for the parent of a vfork its child changes no mapping", as
   const { host, files, image, parent, part } = scene
   parent.borrowed = true
   const child = await lends(scene, image)
-  host.kernel.limitMemories(1)
+  host.kernel.changes.limitMemories(1)
   expect(host.beforeMapping(child)).toBe(ENOMEM)
-  host.kernel.limitMemories(0)
+  host.kernel.changes.limitMemories(0)
   expect(image.lenders.map(({ proc, shared }) => [proc, shared])).toEqual([[parent, true]])
   expect(files.writers(part)).toBe(1)
   expect(await host.ends(image)).toBe(parent)
@@ -584,7 +583,7 @@ inRust(
   async () => {
     scene = await begin()
     const { host, files, image, parent, part } = scene
-    const { kernel, calls } = host
+    const { kernel } = host
     const other = host.task()
     store(image, AT.copy + X, FIRST)
     let wasHeld = false
@@ -592,7 +591,7 @@ inRust(
     const during: unknown[] = []
     files.onBefore = async () => {
       await pause()
-      during.push(kernel.mutex.holder, host.files.waiter, calls.halfOpen, parent.over)
+      during.push(kernel.mutex.holder, parent.over)
       during.push(files.opens(other) >= 0, kernel.mutex.holder)
     }
     const { end } = kernel
@@ -601,7 +600,6 @@ inRust(
       end.call(kernel, slot, over)
     }
     host.runs(image, async () => {
-      host.files.waiter = calls.halfOpen = SOMEBODY
       try {
         breaksDown(scene!)
       } finally {
@@ -610,7 +608,7 @@ inRust(
     })
     while (parent.image) await pause()
     expect(wasHeld).toBe(true)
-    expect(during).toEqual([0, Waiter.NOBODY, 0, undefined, true, 0])
+    expect(during).toEqual([0, undefined, true, 0])
     expect(had).toBe(FIRST)
     expect(parent.over).toBe(exited(1))
     endProcess(kernel, other.slot, exited(0))
@@ -680,7 +678,7 @@ inRust("exec beside another thread keeps the mappings until that has left as wel
   expect(kernel.memoryOf(parent.home)).toBe(NONE)
   expect(files.parts()).toEqual([])
   expect(kernel.proc(parent.home, P.Job)).toBe(Job.Exec)
-  kernel.finishJob(parent.home)
+  new WorkerJobs(kernel).finishJob(parent.home)
   endProcess(kernel, parent.home, exited(0))
 })
 
@@ -826,9 +824,10 @@ function startThread({ host, parent }: Scene): Task {
   // One that has not begun gets none.
   kernel.begin()
   kernel.addModule(program.id, Job.Thread)
-  expect(kernel.spawnThread(parent.slot, program.id, 0)).toBeGreaterThan(1)
-  const slot = kernel.nextJob(true)
+  expect(new ProgramStarts(kernel).spawnThread(parent.slot, program.id, 0)).toBeGreaterThan(1)
+  const jobs = new WorkerJobs(kernel)
+  const slot = jobs.nextJob()
   expect(slot).toBe(kernel.proc(parent.slot, P.NextThread) - 1)
-  kernel.finishJob(slot)
+  jobs.finishJob(slot)
   return host.adopts(slot)
 }

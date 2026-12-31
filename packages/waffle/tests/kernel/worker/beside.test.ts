@@ -2,10 +2,10 @@
 import { expect, spyOn, test } from "bun:test"
 import { wholeBeside } from "../../../kernel/worker/instances/beside.ts"
 import { type Image, PAGE, type Snapshot } from "../../../kernel/worker/program.ts"
-import { Task } from "../../../kernel/worker/task/task.ts"
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 
 const [SAVED, LIVE] = [1, 2] as const
-const proc = new Task(1, 1, 1, 0)
+const proc = makeTask(1, 1, 1, 0)
 
 function borrowed() {
   const all = new Uint8Array(3 * PAGE).fill(LIVE)

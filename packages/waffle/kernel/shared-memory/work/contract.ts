@@ -22,7 +22,9 @@ export type Wait =
 /** An operation that goes on after each wait. One that is left at a wait leaves nothing behind. */
 export type Steps<T> = Generator<Wait, T, void>
 
-export type WaitingKernel = Pick<Scheduler, "words" | "parkedAt" | "proc" | "wakeProcess">
+export interface WaitingKernel extends Pick<Scheduler, "words" | "parkedAt" | "proc"> {
+  wakeProcess(slot: number): void
+}
 
 export interface WaitHost {
   readonly core: RustCore

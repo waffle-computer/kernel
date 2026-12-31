@@ -19,8 +19,7 @@ import {
   scene,
   Side,
 } from "./mapping-group-fixture.ts"
-import { actor, BIG, Busy, copy, COPY, INITIAL, makeProcess, startSibling, Turn } from "./mapping-table.ts"
-import { PART } from "./refusal-cases.ts"
+import { actor, BIG, Busy, copy, COPY, INITIAL, makeProcess, PART, startSibling, Turn } from "./mapping-table.ts"
 import { OTHER } from "../workers.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 
