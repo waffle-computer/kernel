@@ -239,11 +239,35 @@ and releases the workspace lock only once the Worker's exit is proven. Firefox c
 the handles a moment later, so the next owner's opens and removals wait for them within the handoff
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
-If `dispose()` cannot confirm the final save, it rejects with `OWNER_LOST`. The message names
-the workspace and says where shutdown stopped. A write can reach disk even if the page never
-gets confirmation. To learn of a failure sooner, call `sync()` on a root or file, or
-`filesystem.sync()`. Once the workspace is lost,
+If `dispose()` cannot confirm the final save, it rejects with an error whose `code` is
+`OWNER_LOST`. If several steps fail, it rejects with an `AggregateError` instead, which has no
+`code` itself and lists the error of each step in `errors`. Look in both places:
+
+```ts
+const failure = await runtime.dispose().then(
+  () => undefined,
+  (error) => error,
+);
+const errors = failure instanceof AggregateError ? failure.errors : [failure];
+if (errors.some((error) => error?.code === "OWNER_LOST"))
+  console.error("Changes since the last save may be lost.");
+```
+
+The message of an `OWNER_LOST` error names the workspace and says where shutdown stopped. A write
+can reach disk even if the page never gets confirmation. To learn of a failure sooner, call
+`sync()` on a root or file, or `filesystem.sync()`. Once the workspace is lost,
 `dispose()` resolves, although changes that weren't saved are gone: the loss has told the page of that.
+
+A Worker can stop in the middle of a change to the shared files, for example when a program
+that computes without end is stopped at the wrong moment. `dispose()` gives such a Worker about
+three seconds. Then it ends all Workers and waits until the browser confirms that this one is
+gone, which can take Chromium two seconds. After that the page undoes the unfinished change and
+saves. This wait ends after about five seconds, or sooner if `filesystem.shutdownTimeoutMs` is
+shorter than four. Without the browser's word nothing is saved. Changes since the last completed
+save are lost then, and the page has to be reloaded before it opens the workspace again.
+
+`dispose()` rejects after such a stop even if everything was saved, because it could not end the
+programs in the usual way. So a rejection alone does not mean that changes are lost.
 
 ### Start another runtime on the same page
 
@@ -820,7 +844,9 @@ Close the site's tabs, back up the named files outside the site, then move the u
 OPFS root before reopening the workspace.
 
 Chromium has another fault that 161 still shows. When the site is cleared while a sync handle is open, the
-call that closes that handle may never return, and its Worker hears nothing any more. `eraseCorrupt` looks at
+call that closes that handle may never return, and its Worker hears nothing any more. That Worker can keep its
+Web Locks even after its page was closed or reloaded. The next page takes the workspace's lock from it after about two
+seconds, once the site has no file of that workspace, the old page is gone and the Worker's own file is gone too. `eraseCorrupt` looks at
 `waffle-site-sign` before it closes the file, which leaves only a clear between the two. A Worker that gives its file
 up, because its page is hidden or left, closes it right after the last save and doesn't look. WebKit stops the
 Workers of a page that is left within milliseconds and can keep that page for half an hour. If the file is

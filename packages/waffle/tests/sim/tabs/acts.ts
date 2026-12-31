@@ -83,8 +83,20 @@ const step: fc.Arbitrary<Step> = fc.record({
   detail: fc.nat(5),
   waitMs: fc.constantFrom(0, 0, 3, 30, 150, 600, 1500, 6000, 6000),
 })
+/** A Worker that is stuck needs a page that ends at one moment, and what the others do is rare enough as it is. */
+const ENGINES: Readonly<Record<Engine, number>> = {
+  [Engine.Chromium]: 3,
+  [Engine.StuckChromium]: 1,
+  [Engine.WebKit]: 3,
+}
+const engine: fc.Arbitrary<Engine> = fc.oneof(
+  ...Object.values(Engine).map((engine) => ({
+    weight: ENGINES[engine],
+    arbitrary: fc.constant(engine),
+  })),
+)
 export const tabsInput: fc.Arbitrary<TabsInput> = fc.record({
-  engine: fc.constantFrom(...Object.values(Engine)),
+  engine,
   tabs: fc.array(
     fc.record({
       parks: often(true, false, 2),

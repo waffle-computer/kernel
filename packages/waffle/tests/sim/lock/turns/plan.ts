@@ -65,6 +65,8 @@ export enum N {
   /** The page has the lock of the ended actor `a`, and has undone half a change if `b` is 1. Then it has told everybody. */
   RECOVERED = 5,
   TOLD_ALL = 6,
+  /** Call `a` of the page looks at the lock once more. */
+  LOOKS = 7,
   /** Call `a` of the page begins, and whether it may give up. Then it is over, and whether it had the lock. */
   CALLS = 9,
   OVER = 10,

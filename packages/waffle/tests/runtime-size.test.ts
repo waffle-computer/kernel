@@ -89,6 +89,8 @@ const WITHOUT_RUST = new Set(
     "source.ts",
     // Both cores use the same host lock, table readers and retirement checks.
     "host/table-owner.ts",
+    // That lock's owner asks here whether the page has it already. It only needs what is in `tables/`.
+    "host/held.ts",
   ].map((file) => `${CORE}${file}`),
 )
 

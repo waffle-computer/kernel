@@ -170,21 +170,21 @@ leave with a signal whose handler has not begun
   wakes root
   root: state has to leave → is killed by INT, worker 1 → -1, caught INT → none, last thread 2 → none, exit status 0 → none, after exec → none, taken INT → none, job none → exec, executed none → 1
   the system: queued none → 1
-  may stop with: root: taken INT → none, shared none → INT
+  may stop with: root: worker 1 → -1, taken INT → none, shared none → INT, first left none → and all others
   no Linux has checked this: `world.signals`
 
 the same when the next program holds that signal back
   wakes root
   root: state has to leave → is ready, worker 1 → -1, caught INT → none, last thread 2 → none, exit status 0 → none, after exec → none, taken INT → none, job none → exec, shared none → INT, executed none → 1
   the system: queued none → 1
-  may stop with: root: taken INT → none, shared none → INT
+  may stop with: root: worker 1 → -1, taken INT → none, shared none → INT, first left none → and all others
   no Linux has checked this: `world.signals`
 
 the same with the end of a thread that was to be handled
   wakes root
   root: state has to leave → is ready, worker 1 → -1, caught CANCEL → none, last thread 2 → none, exit status 0 → none, after exec → none, taken CANCEL → none, job none → exec, executed none → 1
   the system: queued none → 1
-  may stop with: root: taken CANCEL → none, shared none → CANCEL
+  may stop with: root: worker 1 → -1, taken CANCEL → none, shared none → CANCEL, first left none → and all others
   no Linux has checked this: `world.signals`
 
 the same when no program comes
@@ -375,4 +375,5 @@ the alarm goes to the next program
   wakes root
   root: state has to leave → is ready, worker 1 → -1, last thread 2 → none, exit status 0 → none, after exec → none, job none → exec, executed none → 1
   the system: queued none → 1
+  may stop with: root: worker 1 → -1, first left none → and all others
   no Linux has checked this: `world.kernel.core`

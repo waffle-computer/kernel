@@ -3,7 +3,8 @@ import { Errno as Vfs, VfsErrnoError } from "../../vfs/errno.ts"
 import { Errno } from "../tables/layout.ts"
 import { Flag } from "../tables/events.ts"
 import { LockTaken } from "../tables/lock.ts"
-import { BYTES_AT_ONCE, PAGE_ITSELF, type PageCall, type PageCore, retryIfHeld } from "./page.ts"
+import { retryIfHeld } from "./host/held.ts"
+import { BYTES_AT_ONCE, PAGE_ITSELF, type PageCall, type PageCore } from "./page.ts"
 
 /** Where the list of a `read` is, behind the count that it answers: one piece, with its place and its length. */
 const [LIST, WORD_BYTES] = [16, 4]

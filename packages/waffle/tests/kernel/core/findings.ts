@@ -48,6 +48,21 @@ export class Findings {
 }
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
+/** The core in TypeScript keeps its faults. This shows that a case sees one, and that the fault is still there. */
+export const hasToFail =
+  (run: Case): Case =>
+  async (f) => {
+    const own = new Findings()
+    try {
+      await run(own)
+    } catch (error) {
+      own.isTrue(String(error), false)
+    }
+    f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
+  }
+/** The same cases, each of which has to fail. */
+export const turned = (all: Cases): Cases =>
+  Object.fromEntries(Object.entries(all).map(([name, run]) => [name, hasToFail(run)]))
 
 /** What the first process waits for the disk to bring: a page, or one of the numbers beside those. */
 export function askedFor({ world: { words, at }, task }: Hand): number | undefined {
@@ -104,10 +119,13 @@ export function onWaits(
   return () => waits
 }
 
-/** Time stands still here but for what `act` adds to it, so it doesn't matter how busy the computer is. */
+/**
+ * Time stands still here but for what `act` adds to it, so it doesn't matter how busy the computer is. It stands at a whole
+ * millisecond: with a fraction, a time that is added and taken away again can lose a nanosecond.
+ */
 export function holdsTime(act: (time: { at: number }) => void): void {
   const now = performance.now.bind(performance)
-  const time = { at: now() }
+  const time = { at: Math.ceil(now()) }
   performance.now = () => time.at
   try {
     act(time)
@@ -141,23 +159,6 @@ export function answerAll({ world }: Hand, errno = 0): void {
   world.wakes.diskAnswered()
 }
 
-/** The same cases, each of which has to fail, for a core that has their faults. */
-export function turned(all: Cases): Cases {
-  return Object.fromEntries(
-    Object.entries(all).map(([name, run]) => [
-      name,
-      async (f: Findings) => {
-        const own = new Findings()
-        try {
-          await run(own)
-        } catch (error) {
-          own.isTrue(String(error), false)
-        }
-        f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
-      },
-    ]),
-  )
-}
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */
 export async function runCases(cases: Cases, isLeftOut: (name: string) => boolean): Promise<never> {
   const asked = process.argv.slice(2)

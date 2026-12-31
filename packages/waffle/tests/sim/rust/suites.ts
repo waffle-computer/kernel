@@ -131,7 +131,12 @@ export const terminalInRust = inRust(
     InTypeScript.TERMINAL,
     InTypeScript.TRY_UPDATE,
     terminalFaultsInCalls,
-    sharedFaults(terminal, "page-asks-who-is-left-after-its-last-look"),
+    sharedFaults(
+      terminal,
+      "page-asks-who-is-left-after-its-last-look",
+      "sleeps-for-another-word-until-its-time-is-over",
+      "sleeps-for-another-word-without-an-end",
+    ),
   ),
 )
 export const partSuitesInRust: readonly AnySuite[] = [

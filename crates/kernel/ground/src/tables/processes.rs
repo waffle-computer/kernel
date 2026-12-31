@@ -5,8 +5,8 @@ use super::memory_groups::{Loss, RunnerId};
 use super::terminals::AtTerminal;
 use crate::abi::Small;
 use crate::abi::layout::{
-    ChildNews, Futex, Job, MemoryState, ProcessState, WorkerState, child_status, command, kernel,
-    knows, memory, proc, signal, worker,
+    ChildNews, Futex, Job, Left, MemoryState, ProcessState, WorkerState, child_status, command,
+    kernel, knows, memory, proc, signal, worker,
 };
 use crate::abi::stored::Stored;
 use crate::abi::stored_as;
@@ -97,7 +97,8 @@ row! {
         last_thread: Word<i32> = LAST_THREAD;
         /// How the process ends once all threads have left.
         exit: Word<OneMore<Status>> = EXIT;
-        first_left: Word<bool> = FIRST_LEFT;
+        /// Which threads have left. While others run, only the first can say so.
+        first_left: Word<Left> = FIRST_LEFT;
         /// How many programs it has begun. A copy of its parent has 0 until it begins one.
         executed: Word<u32> = EXECUTED;
         active: Word<bool> = ACTIVE;

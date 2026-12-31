@@ -118,6 +118,12 @@ pub extern "C" fn take_woken(caller: u32, behind: u32) -> i32 {
 pub extern "C" fn demand_worker() {
     global::demand().without_lock().wake();
 }
+/// After a change that may have taken a process to its next program, which waits for a Worker with nothing to do.
+pub fn demand_if_queued() {
+    if !global::queued().is(0) {
+        demand_worker();
+    }
+}
 
 // What the page says
 
