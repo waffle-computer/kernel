@@ -5,6 +5,7 @@
  * Each request has an operation, a name that its caller has made up. Who does not know whether a request got through can
  * make it again: it is done once, and answered the same way each time, for as long as its volume remembers the operation.
  */
+import { inTypeScript } from "../files-in-typescript.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { ActsAs, type PageFilesInRust } from "../../../core.ts"
 import { FileType, Errno as StoreErrno, type Stat as StoreStat } from "../../../tables/files.ts"
@@ -225,7 +226,9 @@ export class Replacing {
       return ROOT
     }
     const change = (): number =>
-      receipt ? area.write(id, receipt) : files.chown(area.row, file, walk.user, walk.user)
+      receipt
+        ? area.write(id, receipt)
+        : inTypeScript(files).chown(area.row, file, walk.user, walk.user)
     const inRust = (rust: PageFilesInRust): number =>
       receipt
         ? area.write(id, receipt)
@@ -251,7 +254,7 @@ export class Replacing {
       return errno
     }
     const change = (): number =>
-      same ? counted(files.rename(area.row, file, walk.directory, walk.name))! : 0
+      same ? counted(inTypeScript(files).rename(area.row, file, walk.directory, walk.name))! : 0
     const inRust = (rust: PageFilesInRust): number | undefined => {
       if (!same) return 0
       const own = { from: area.row, expected: same, unchanged: same, changed: same }

@@ -29,7 +29,7 @@ import {
 } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EINTR, MOST_PIECES } from "../abi/wire.ts"
-import type { CombinedCalls } from "../core-ts/combined/calls.ts"
+import type { WorkerCalls } from "../worker/task/binding.ts"
 import { PIPE_BUF } from "../tables/layout.ts"
 import type { Task } from "../worker/task/task.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
@@ -169,7 +169,7 @@ export class LaneCore {
   constructor(
     private readonly core: RustCore,
     module: WebAssembly.Module,
-    private readonly calls: CombinedCalls,
+    private readonly calls: WorkerCalls,
     private readonly waits: Waits<Task>,
     private readonly later: Later,
   ) {

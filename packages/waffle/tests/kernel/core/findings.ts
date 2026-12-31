@@ -3,8 +3,8 @@ import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { LoadField, LoadState, Head } from "../../../kernel/tables/store.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { newStat, ROOT_INO } from "../../../kernel/tables/files.ts"
-import { P } from "../../../kernel/tables/layout.ts"
+import { F, FILE_BASE, P } from "../../../kernel/tables/layout.ts"
+import { comparisonFiles } from "../in-typescript.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
@@ -48,6 +48,18 @@ export class Findings {
 }
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
+/** The core in TypeScript keeps its faults. This shows that a case sees one, and that the fault is still there. */
+export const hasToFail =
+  (run: Case): Case =>
+  async (f) => {
+    const own = new Findings()
+    try {
+      await run(own)
+    } catch (error) {
+      own.isTrue(String(error), false)
+    }
+    f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
+  }
 
 /** What the first process waits for the disk to bring: a page, or one of the numbers beside those. */
 export function askedFor({ world: { words, at }, task }: Hand): number | undefined {
@@ -56,10 +68,11 @@ export function askedFor({ world: { words, at }, task }: Hand): number | undefin
   return isAsked ? words[question + LoadField.FIRST] : undefined
 }
 /** Somebody wants to hear of `changes` from now on, and nobody listens. For calls that go other ways then. */
-export function hearOf({ world: { files } }: Hand, changes: number): void {
+export function hearOf({ world: { files, kernel, store } }: Hand, changes: number): void {
   const tell = (): void => {}
-  files.witness = { tell, tellOpen: tell, tellGone: tell, spread: tell }
-  files.w[Head.WATCHED] = changes
+  if (!kernel.core)
+    comparisonFiles(files).witness = { tell, tellOpen: tell, tellGone: tell, spread: tell }
+  store[Head.WATCHED] = changes
 }
 
 /** That no call of these names needed the TypeScript core. */
@@ -69,11 +82,12 @@ export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): voi
   for (const name of names) f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
 }
 /** The slot currently occupied by this file. Its public inode number survives eviction. */
-export function fileRow({ world: { files } }: Hand, path: string): number {
-  const stat = newStat()
-  const errno = files.stat(ROOT_INO, path, true, stat)
-  if (errno !== 0) throw new Error(`stat ${path}: ${errno}`)
-  return stat.row
+export function fileRow({ world }: Hand, path: string): number {
+  return world.rowOf(path)
+}
+/** Only for staging the row of an open file while nobody calls. */
+export function setFileWord({ world }: Hand, file: number, field: F, value: number): void {
+  world.words[FILE_BASE + file * F.WORDS + field] = value
 }
 
 /** Something that whoever waits may sleep through: it isn't for them, or their time is over by then. */
@@ -136,7 +150,7 @@ export function answerAll({ world }: Hand, errno = 0): void {
     w[row + LoadField.ERRNO] = errno
     w[row + LoadField.STATE] = LoadState.DONE
   }
-  world.kernel.wakeDiskWaiters()
+  world.wakes.diskAnswered()
 }
 
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */

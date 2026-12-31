@@ -1,6 +1,5 @@
 /** The Workers that begin before the page can speak to them. The tables are real, and all Workers, locks and answers of the server are played. */
 import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
-import { addedTo } from "../../../kernel/core-install.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { type PageView, Sight } from "../../../kernel/page/api/life/parking.ts"
 import type { StartMachine } from "../../../kernel/page/api/page.ts"
@@ -149,12 +148,13 @@ const startMachine: StartMachine = async (_options, onError, life) => {
     onError,
     locks,
   })
-  const { kernel, files } = system
+  const { kernel, files, core } = system
   return {
     kernel,
     files,
+    core,
     image: new SystemImage(system.image),
-    watches: () => addedTo(kernel).watches,
+    watches: () => system.watches,
     bring: (...file) => system.pending.bringContents(...file),
     placeCopies: (...given) => system.forkFiles.place(...given),
     serveGraphics: () => {},

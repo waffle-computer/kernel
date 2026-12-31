@@ -9,7 +9,6 @@ import { FdFlag, Open, Whence, SignalMode } from "../../../kernel/abi/wire.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { Unfinished, NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { Errno, Signal } from "../../../kernel/tables/layout.ts"
 import { FIRST_VOLUME, Head, InodeField, MountField } from "../../../kernel/tables/store.ts"
@@ -19,8 +18,7 @@ import { AT_CWD, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { Image, programOf, standsFor } from "./image.ts"
-import { CONTENTS, Page, PATH, RAN } from "./late-page.ts"
-import { OwnPage } from "./own-page.ts"
+import { CONTENTS, filledBy, Page, PATH, RAN } from "./late-page.ts"
 import { BUFFER } from "./program.ts"
 import { Rights } from "./programs.ts"
 import { chooseCore } from "./version.ts"
@@ -52,7 +50,7 @@ class System extends Page {
   }
   /** Another Worker empties this file. */
   empty(path: string): void {
-    const errno = truncatePath(this.own.calls, this.h.task, AT_CWD, path, 0)
+    const errno = this.own.by.call(this.h.task, "path_truncate", AT_CWD, path, 0)
     if (errno !== 0) throw new Error(`it is not empty: ${errno}`)
   }
   get isElsewhere(): boolean {
@@ -216,7 +214,7 @@ const cases: Record<string, Case> = {
       },
       // The contents are other ones here, so that it shows whose bytes these are.
       "given the file contents of its own": ({ own, row, image }) => {
-        own.files.fillContents(row, standsFor(0), image.programs[1]!)
+        filledBy(own, row, standsFor(0), image.programs[1]!)
         return ["these", image.programs[1]!.slice(0, 10)]
       },
       "put another file there": ({ own, h }, fd) => {
@@ -282,7 +280,6 @@ const cases: Record<string, Case> = {
     page.fill(question!)
     page.answer(question!)
     f.equal("open of what is there", core.open(slot, PATH, order, by), 1)
-    page.state = 0
     page.hasAsked(f, "")
   },
   "an open file of the image stays that program when the page brings another one"(f) {
@@ -314,7 +311,7 @@ const cases: Record<string, Case> = {
       const page = new System()
       page.promise()
       page.act = (question) => {
-        f.equal(`${what}: the lock meanwhile`, page.h.world.files.lock.holder, 0)
+        f.equal(`${what}: the lock meanwhile`, page.h.world.lockHolder, 0)
         f.equal(`${what}: which file`, question.ino, page.look(PATH).row)
         f.equal(
           `${what}: what stands for it`,
@@ -327,7 +324,6 @@ const cases: Record<string, Case> = {
       f.equal(what, call(page), 0)
       f.equal(`${what}: waits`, page.waits, 1)
       isSame(f, what, page.readFile(PATH), CONTENTS)
-      page.state = 0
       page.hasAsked(f, "")
     }
   },
@@ -355,7 +351,6 @@ const cases: Record<string, Case> = {
     }
     f.equal("open", page.program.open(PATH), 0)
     f.equal("size", page.look(PATH).size, 0)
-    page.state = 0
     page.hasAsked(f, "")
   },
   "SIGINT ends the wait for contents, and another signal does not"(f) {
@@ -376,7 +371,6 @@ const cases: Record<string, Case> = {
         RAN,
       )
       f.equal(`open with signal ${signal}`, page.program.open(PATH), answer)
-      page.state = 0
       page.hasAsked(f, "")
     }
   },
@@ -404,18 +398,20 @@ const cases: Record<string, Case> = {
       [1, PAGE],
     ] as const) {
       const page = new System(LONG, sizeOfOther)
-      const own = new OwnPage(page.h.world)
       const { row, file } = page
       let first = page.beginCopy()
       page.install(1)
       if (latest === 0) page.install(0)
       const bytes = page.image.programs[latest]!
       const source = standsFor(latest)
+      let steps = 0
       while (first > 0) {
+        steps++
         const filling = { row, file, first, program: NO_PROGRAM }
-        first = own.rust.fill(filling, { bytes, source })!
+        first = page.page.rust.fill(filling, { bytes, source })!
       }
       f.equal("the last step", first, 0)
+      f.equal("steps, all from the start", steps, Math.ceil(bytes.length / (STEP_PAGES * PAGE)))
       f.equal("it still waits", page.isElsewhere, false)
       isSame(f, "all bytes", page.readFile(), bytes)
       f.isWhole(page.h)
@@ -424,6 +420,7 @@ const cases: Record<string, Case> = {
   "a program starts over when its source comes back during a copy"(f) {
     const page = new System()
     const { image, program } = page
+    const steps = Math.ceil(LONG / (STEP_PAGES * PAGE))
     image.meanwhile = () => {
       image.meanwhile = () => {
         page.install(1)
@@ -431,6 +428,7 @@ const cases: Record<string, Case> = {
       }
     }
     f.equal("open", program.open(TOOL, Rights.BOTH), 0)
+    f.equal("copies, two of them for nothing", image.shown, 2 + steps)
     f.equal("it still waits", page.isElsewhere, false)
     isSame(f, "all bytes", page.readFile(), image.programs[0]!)
     f.isWhole(page.h)
@@ -448,8 +446,7 @@ const cases: Record<string, Case> = {
   "two copy the same program, and the second one gives its pages back"(f) {
     const page = new System(PAGE + 1)
     page.stageCopy(PAGE + 1)
-    const { files } = page.own
-    f.equal("the other", files.fillContents(page.row, standsFor(0), page.image.programs[0]!), 0)
+    filledBy(page.own, page.row, standsFor(0), page.image.programs[0]!)
     const before = page.pagesLeft
     f.equal("fill", page.step("fill", 0), 0)
     f.equal("held after the second copy", page.held, 0)
@@ -536,7 +533,16 @@ const cases: Record<string, Case> = {
   },
   "a file that is not as long as its program stays as it was"(f) {
     const page = new System()
-    page.own.files.imageFile(TOOL, standsFor(0), LONG - PAGE)
+    const [size, source] = [LONG - PAGE, standsFor(0)]
+    page.own.root.make({
+      kind: Making.LATER,
+      path: TOOL,
+      mode: 0o755,
+      size,
+      source,
+      isOfImage: true,
+    })
+    f.equal("the size that it says", page.look(TOOL).size, size)
     const before = page.pagesLeft
     f.equal("open to write", page.program.open(TOOL, Rights.BOTH), IO)
     f.equal("pages taken", before - page.pagesLeft, 0)
@@ -583,7 +589,6 @@ const cases: Record<string, Case> = {
     )
     files.close(task.slot, late.handle, by)
     expectProgramClosed(world.calls, late.handle)
-    page.state = 0
     page.hasAsked(f, "")
   },
 }

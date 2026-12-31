@@ -9,14 +9,20 @@ import {
   MemberField,
 } from "../../../../kernel/core/memory-groups.ts"
 import {
+  F,
+  FILE_BASE,
   FIRST_UMASK,
-  MemoryState,
-  PAGE_OWNER,
+  FileKind,
   G,
+  I,
   M,
+  MAX_FILES,
   MAX_MEMORIES,
   MEMORY_BASE,
+  MemoryState,
   P,
+  PAGE_OWNER,
+  PIPE_BASE,
   PROC_BASE,
   ProcState,
   Signal,
@@ -94,13 +100,14 @@ export const workerOf = (slot: number): number => (slot < PROCESSES / 2 ? FIRST 
 /** Few, so that they run out. The first `MAX_MEMORIES` are for the memories. */
 export const ROWS = 64
 export const MEMBERS = 4
+const PIPES = 16
 /** Nothing here looks at the time. */
 export const NOW = 0
 
 export class Workers {
   readonly at: KernelLayout = kernelLayout({
     processes: PROCESS_ROWS,
-    pipes: 16,
+    pipes: PIPES,
     blocks: 32,
     pages: 64,
     rows: 64,
@@ -131,6 +138,8 @@ export class Workers {
       part(PROC_BASE, (HOST + 1) * P.WORDS),
       part(WORKER_BASE, (SECOND + 1) * W.WORDS),
       part(rowWord(this.words, 0, 0), groups.rows * GroupRow.WORDS),
+      part(FILE_BASE, MAX_FILES * F.WORDS),
+      part(PIPE_BASE, PIPES * I.WORDS),
     ]
   }
   private start(module: WebAssembly.Module, tables: Tables, worker: number): GroupCalls {
@@ -148,6 +157,7 @@ export class Workers {
       kernel: { memory: tables.tables },
       at: addressesOf(tables, at, worker),
       host: {
+        bad_caller: nothing,
         now: () => 0,
         moment: () => 0,
         woken: nothing,
@@ -160,7 +170,8 @@ export class Workers {
         ask_contents: nothing,
         program_of: () => 0,
         show: () => 0,
-        pour: () => 0,
+        fill_source: () => 0,
+        pour: nothing,
         asked_over: nothing,
         random: nothing,
         of_wall: () => 0,
@@ -192,6 +203,12 @@ export class Workers {
   }
   put(slot: number, field: Parameters<typeof processWord>[1], value: number): void {
     this.words[processWord(slot, field)] = value
+  }
+  /** This Worker begins a process that waits for one. */
+  take(slot: number, worker: number): void {
+    this.words[G.Queued]!--
+    this.put(slot, P.State, ProcState.Running)
+    this.put(slot, P.Worker, worker)
   }
   /** A new process gets the first free row. During `act` that is `slot`, or one behind it if that isn't free. */
   into(slot: number, act: () => number): number {
@@ -265,8 +282,8 @@ const IN_HEAD: ReadonlySet<number> = new Set([
   G.WordsUndone,
 ])
 const IN_FREE_PROCESS: ReadonlySet<number> = new Set([P.State, P.HeldBy, MemberField.Runner])
-/** Whoever is woken once too often looks and sleeps again. */
-const WAKES: ReadonlySet<number> = new Set([W.Wake, W.Woken, W.Woken + 1])
+/** Whoever is woken once too often looks and sleeps again. And whoever takes over a lock says that the Worker which had it is gone. */
+const IN_WORKER: ReadonlySet<number> = new Set([W.Wake, W.Woken, W.Woken + 1, W.State])
 const IN_FREE_ROW: ReadonlySet<number> = new Set([GroupRow.UsedFor, GroupRow.Times])
 /** For each of the parts that `save` keeps, in the same order. */
 const MAY_DIFFER: readonly (undefined | ((part: Int32Array, at: number) => boolean))[] = [
@@ -277,11 +294,13 @@ const MAY_DIFFER: readonly (undefined | ((part: Int32Array, at: number) => boole
     if (field === P.Wake) return true
     return !IN_FREE_PROCESS.has(field) && rows[at - field + P.State] === ProcState.Free
   },
-  (_, at) => WAKES.has(at % W.WORDS),
+  (_, at) => IN_WORKER.has(at % W.WORDS),
   (rows, at) => {
     const field = at % GroupRow.WORDS
     return !IN_FREE_ROW.has(field) && rows[at - field + GroupRow.UsedFor] === 0
   },
+  (rows, at) => at % F.WORDS !== F.Kind && rows[at - (at % F.WORDS) + F.Kind] === FileKind.Free,
+  (rows, at) => at % I.WORDS !== I.State && rows[at - (at % I.WORDS) + I.State] === 0,
 ]
 const VALUE_BITS = 32n
 /** The two halves of an answer: what the call says, and one more number. */

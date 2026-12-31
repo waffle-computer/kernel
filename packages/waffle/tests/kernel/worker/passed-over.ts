@@ -47,7 +47,7 @@ export interface PassedOver {
 export interface Watched {
   tick(p: Task): number
   wait(p: Task): Promise<void>
-  readonly kernel: { fallsAsleep(slot: number, seen: number): void }
+  readonly kernel: { readonly changes: { fallsAsleep(slot: number, seen: number): unknown } }
 }
 
 /**
@@ -75,9 +75,9 @@ export class Watch {
 
   /** Answers how to stop. */
   begin(host: Watched): () => void {
-    const { kernel } = host
+    const { changes } = host.kernel
     const { tick, wait } = host
-    const { fallsAsleep } = kernel
+    const { fallsAsleep } = changes
     host.tick = (p) => {
       const answer = tick.call(host, p)
       if (answer === 0 && !outside.calling) this.running = p
@@ -91,15 +91,15 @@ export class Watch {
       return goesOn
     }
     // Also for those that the kernel lets wait by itself.
-    kernel.fallsAsleep = (slot, seen) => {
+    changes.fallsAsleep = (slot, seen) => {
       this.running = undefined
       this.expired.delete(slot)
-      fallsAsleep.call(kernel, slot, seen)
+      return fallsAsleep.call(changes, slot, seen)
     }
     return () => {
       host.tick = tick
       host.wait = wait
-      kernel.fallsAsleep = fallsAsleep
+      changes.fallsAsleep = fallsAsleep
     }
   }
   private lineOf(p: Task): Line {

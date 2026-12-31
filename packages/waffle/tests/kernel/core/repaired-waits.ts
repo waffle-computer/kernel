@@ -214,12 +214,9 @@ export const waitCases: Cases = {
     const child = childOf(h, h.task)
     const list = () => h.world.kernel.proc(child.slot, P.WaitList)
     reader.program.by = child
-    parks(reader)
-    try {
-      reader.receive(one)
-    } catch {
-      // The test's own end of a wait that nobody ends.
-    }
+    const waits = parks(reader)
+    f.equal("nobody ends the wait", reader.receive(one), undefined)
+    f.equal("waits", waits(), 1)
     f.isTrue("the call notes its list", list() !== 0)
     h.world.processes.end(child.slot, 0)
     f.equal("the list after the end", list(), 0)

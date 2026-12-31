@@ -3,13 +3,15 @@
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
 use crate::calls::begin;
-use crate::ends::{close_orphan, give_up_blocks, hand_over, leave, let_go, release_handle};
-use crate::jobs::running_in;
+use crate::ends::{
+    close_orphan, give_up_blocks, go_on_after_cut, hand_over, leave, let_go, release_handle,
+};
+use crate::jobs::{forget_wish, running_in};
 use crate::long_writes::free_held;
 use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
 use crate::waits::wake_waiters;
-use crate::workers::demand_worker;
+use crate::workers::demand_if_queued;
 use abi::layout::{FileKind, WorkerState, caller, taken_over};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
@@ -30,6 +32,7 @@ pub extern "C" fn condemn(caller: u32, gone: u32, now: Moment) -> Answer {
         locked.retire(gone);
         locked.set(gone.row().state(), WorkerState::Dead);
         end_programs(locked, gone, true, now);
+        go_on_after_cut(locked, now);
         Ok(())
     })
 }
@@ -64,6 +67,8 @@ pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
         terminals::recover_page(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
         end_programs(locked, gone, false, now);
+        // What this Worker was ending when it was lost, or the page in a burial before.
+        go_on_after_cut(locked, now);
         release_rows(locked, gone, now);
         hand_over(locked, BlockOwner::from(gone), None, 0, 0);
         free_own(locked, gone);
@@ -84,6 +89,7 @@ pub extern "C" fn revive(caller: u32, gone: u32) -> Answer {
         for programs in [known.start(), known.forks(), known.all_forks()] {
             forget(locked, programs);
         }
+        forget_wish(locked, gone);
         locked.admit(gone);
         Ok::<_, Refusal>(())
     })
@@ -142,10 +148,7 @@ fn for_everybody(caller: u32, change: impl FnOnce(Locked) -> Result<(), Refusal>
     let changed = lock::with(&mut outside, me.worker, change);
     if changed.is_ok() {
         lock::wake_everybody(&mut outside, me.worker);
-        // Where a program has ended, its process may go on with another one, and that waits for a Worker with nothing to do.
-        if !global::queued().is(0) {
-            demand_worker();
-        }
+        demand_if_queued();
     }
     changed.into()
 }

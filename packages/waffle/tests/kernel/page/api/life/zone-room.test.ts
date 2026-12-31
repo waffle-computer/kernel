@@ -39,7 +39,7 @@ async function wrongWith(
     await zones.name(`${ZONES}/${folders.slice(0, depth).join("/")}`)
   await zones.name(path)
   const stat = newStat()
-  const places = files.inRust?.placesOf(files) ?? files
+  const places = files.inRust ? files.inRust.placesOf(files) : files
   const errno = await places.patient(() => places.stat(ROOT_INO, path, true, stat))
   if (errno !== 0) return `${id}: stat ${errno}`
   const source = stat.source.slice()

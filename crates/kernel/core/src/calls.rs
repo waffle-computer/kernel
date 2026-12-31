@@ -1,5 +1,6 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
+use crate::ends::go_on_after_cut;
 use crate::files::{self, Wanted};
 use crate::outside::{self, Onward};
 use crate::path::{SLASH, Who, charge_links};
@@ -8,8 +9,9 @@ use crate::rights::settled;
 use crate::rooted::is_rooted;
 use crate::stat::{Head64, Question, stat};
 use crate::threads::NO_THREAD;
-use abi::layout::{Errno, FileKind, FileType, Job, VERSION, area, caller, open_how};
-use abi::times::Milliseconds;
+use crate::workers::demand_if_queued;
+use abi::layout::{Errno, FileKind, FileType, Job, VERSION, area, broken, caller, open_how};
+use abi::times::{Milliseconds, Moment};
 use abi::{Answer, LED, ON_STAGE, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::ids::{Fd, FileId, HandleId, InodeId, Node, Owner, Slot, WorkerId};
@@ -17,6 +19,7 @@ use ground::lock::{self, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Area, LONGEST_PATH, Loaded, Side};
 use ground::tables::files::{Descriptor, File};
+use ground::tables::global;
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 use ground::{Cut, Place};
@@ -36,11 +39,18 @@ pub fn begin(caller: u32) -> (Caller, Outside) {
     (Caller::of(caller), Outside::at_the_start())
 }
 
-/// A call of this Worker was cut off, whoever made it. See [`lock::abandon`].
+/// A call of this Worker was cut off, whoever made it. See [`lock::abandon`]. It may have been ending a process of which no thread is
+/// left, or taking it to its next program. Nobody else would go on with that, so this Worker does it before others get the lock.
 #[unsafe(no_mangle)]
-pub extern "C" fn abandon(caller: u32) {
+pub extern "C" fn abandon(caller: u32, now: Moment) {
     let (me, mut outside) = begin(caller);
-    lock::abandon(&mut outside, me.worker);
+    lock::abandon(&mut outside, me.worker, |locked| {
+        // After a broken table nobody knows what else is wrong, and nothing goes on.
+        if global::broken().is(broken::NONE) {
+            go_on_after_cut(locked, now);
+        }
+    });
+    demand_if_queued();
 }
 
 /// Who makes a call.
@@ -57,13 +67,14 @@ pub struct Caller {
 impl Caller {
     #[inline(always)]
     pub fn of(caller: u32) -> Caller {
+        let worker = owner_of(caller);
         let slot = Slot::at(caller & caller::SLOT);
         let thread = slot.row();
         Caller {
             slot,
             process: thread.home().get().row(),
             thread,
-            worker: owner_of(caller),
+            worker,
         }
     }
     /// The number that says all of this, for a function that isn't inlined.
@@ -189,7 +200,12 @@ pub fn bytes_at(quiet: Option<Quiet>, handle: HandleId) -> Result<InodeId, Refus
 }
 #[inline(always)]
 fn owner_of(caller: u32) -> Owner {
-    Owner::at(caller >> caller::SLOT_BITS)
+    // An errno packed as a slot must not alias another process or become the page.
+    let owner = caller >> caller::SLOT_BITS;
+    if owner >= Owner::MOST || caller & caller::SLOT >= Slot::count() {
+        ground::host::bad_caller(caller);
+    }
+    Owner::at(owner)
 }
 /// For what only Workers do. The page has no business there.
 #[inline(always)]

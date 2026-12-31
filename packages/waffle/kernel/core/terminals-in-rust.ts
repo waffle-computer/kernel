@@ -1,9 +1,10 @@
 /** The page can use the rings and leave notes even while somebody holds the lock. */
-import type { TableOwner } from "./table-owner.ts"
+import type { TableOwner } from "./host/table-owner.ts"
 import { Errno } from "../tables/layout.ts"
 import { PtyFlag } from "../tables/termios.ts"
-import { KernelError } from "../page/own/kernel-error.ts"
-import { BYTES_AT_ONCE, type PageCore, retryIfHeld } from "./page.ts"
+import { KernelError } from "../tables/kernel-error.ts"
+import { retryIfHeld } from "./host/held.ts"
+import { BYTES_AT_ONCE, type PageCore } from "./page.ts"
 import type { RustCore } from "./core.ts"
 import { Answer } from "./shared-numbers.ts"
 
@@ -33,12 +34,9 @@ export class TerminalsInRust {
   serveNotes(): void {
     if (this.canServe) this.instance("serve notes for").lookAfter()
   }
-  /**
-   * The holder sees the note when it releases the lock. Taking our own lock again would undo its change. With broken tables nobody
-   * serves notes any more.
-   */
+  /** The holder serves notes on release. Taking our own lock again would undo its change. */
   private get canServe(): boolean {
-    return !this.kernel.mutex.held() && !this.kernel.broken.found()
+    return !this.kernel.mutex.held()
   }
   private noting<R>(what: string, work: (rust: RustCore) => R): R {
     const rust = this.instance(what)

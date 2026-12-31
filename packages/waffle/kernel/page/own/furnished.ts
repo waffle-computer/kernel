@@ -45,7 +45,7 @@ export async function furnished(
     }
     let opened: PageWatches | undefined
     const openWatches = (): PageWatches =>
-      (opened ??= new PageWatches(kernel, files, watches()!, core?.watches))
+      (opened ??= new PageWatches(kernel, files, watches(), core?.watches))
     const tellWatchers = async (): Promise<void> => opened?.flush()
     return { ...machine, mounts, notices, process, steps, saving, openWatches, tellWatchers }
   } catch (error) {

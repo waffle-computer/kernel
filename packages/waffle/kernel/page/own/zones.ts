@@ -5,11 +5,11 @@
  * prompt has not loaded them, and zones that nobody uses take no room in the tables. A listing shows only those that somebody has
  * asked for.
  */
+import type { FilesInTypescript } from "./files-in-typescript.ts"
 import { readZoneEntryTzif } from "../../../core/tz/loader.ts"
 import { isZoneDirectory, lookupZoneEntry, type ZoneEntry } from "../../../core/tz/lookup.ts"
 import { FileType, OpenFlag, ROOT_INO, type Stat, Time } from "../../tables/files.ts"
 import { SYSTEM_PAGES } from "../../tables/store.ts"
-import { Volumes } from "../../core.ts"
 import type { PageFiles } from "../page-files.ts"
 import type { AsRoot } from "./as-root.ts"
 import type { Supplies } from "./supplies.ts"
@@ -48,12 +48,11 @@ export class Zones {
       return root.made(inRust.system.zones(files, ZONES, { path: LOCALTIME, target: this.target }))
     await root.act(ZONES, () => files.makeDirs(ZONES))
     // Zones that somebody has put into the volume are used instead of these.
-    if (await this.isEmpty()) await this.mount()
-    await this.link()
+    if (await this.isEmpty(files)) await this.mount(files)
+    await this.link(files)
   }
-  private isEmpty(): Promise<boolean> {
+  private isEmpty(files: FilesInTypescript): Promise<boolean> {
     const { root } = this
-    const { files } = root
     const open = (): number => files.open(ROOT_INO, ZONES, OpenFlag.DIRECTORY, 0)
     return root.using(ZONES, open, async (handle) => {
       let isEmpty = true
@@ -62,22 +61,19 @@ export class Zones {
       return isEmpty
     })
   }
-  private async mount(): Promise<void> {
+  private async mount(files: FilesInTypescript): Promise<void> {
     const { root } = this
-    const { files } = root
-    const volumes = new Volumes(files)
     const options = { pages: SYSTEM_PAGES, hasOwnRoom: true }
-    await root.act(ZONES, () => volumes.mount(ZONES, options))
+    await root.act(ZONES, () => files.volumes.mount(ZONES, options))
     await root.act(ZONES, () => files.awaitNames(ZONES))
   }
   private get target(): string {
     return `${ZONES}/${this.zone}`
   }
-  private async link(): Promise<void> {
+  private async link(files: FilesInTypescript): Promise<void> {
     const { root, target } = this
-    const { files } = root
     const old = await root.statOf(LOCALTIME)
-    if (old && (!isOurs(old) || (await this.targetOf(LOCALTIME)) === target)) return
+    if (old && (!isOurs(old) || (await this.targetOf(files, LOCALTIME)) === target)) return
     if (old) await root.act(LOCALTIME, () => files.unlink(ROOT_INO, LOCALTIME))
     else await root.act(FOLDER, () => files.makeDirs(FOLDER))
     await root.act(LOCALTIME, () => files.symlink(target, ROOT_INO, LOCALTIME))
@@ -86,9 +82,8 @@ export class Zones {
       root.act(LOCALTIME, () => files.utimes(handle, OURS, OURS)),
     )
   }
-  private async targetOf(path: string): Promise<string> {
+  private async targetOf(files: FilesInTypescript, path: string): Promise<string> {
     const { root } = this
-    const { files } = root
     let target = ""
     await root.act(path, () => {
       const found = files.readlink(ROOT_INO, path)

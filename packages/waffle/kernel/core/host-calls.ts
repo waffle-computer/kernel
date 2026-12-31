@@ -7,6 +7,7 @@ import {
   type MemoryNeeds,
   type MemoryRoom,
   WaitResult,
+  PipeEnds,
 } from "../tables/process.ts"
 import type { SharedLock } from "../tables/shared-lock.ts"
 import { Errno, FIRST_UMASK, HOME, type Job, NONE, PAGE_OWNER } from "../tables/layout.ts"
@@ -24,7 +25,6 @@ import {
   Claimed,
   OpenHas,
   OpenHow,
-  PipeEnds,
   SocketFacts,
   SpawnHow,
   Step,
@@ -177,6 +177,7 @@ export interface KernelExports {
   close(caller: number, fd: number): number
   close_with_exec(caller: number, fd: number, closes: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
+  pipe(caller: number, flags: number): number
   pipes(caller: number, count: number, deferred: number): number
   input_demand(caller: number, fd: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
@@ -296,7 +297,7 @@ export interface KernelExports {
 export interface WithoutLock {
   holds_back(caller: number, bits: number): number
   is_brought_alone(caller: number, what: bigint): number
-  abandon(caller: number): undefined
+  abandon(caller: number, now: number): undefined
   release_retired(caller: number, gone: number): undefined
   count_memory(caller: number, pages: number): number
   count_memories(caller: number, change: number): number
@@ -358,10 +359,15 @@ const isForTypescript = (answer: number): boolean =>
 const orThere = (answer: number): number | undefined =>
   isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
 
+/** Rust rejected the packed caller before starting a change. There is nothing to abandon. */
+export class InvalidCaller extends RangeError {}
+
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
   abstract readonly kernel: WebAssembly.Exports
   abstract readonly worker: number
+  /** Serve pending terminal notes after a host-side unlock. */
+  abstract lookAfter(): void
   /** The memory with the tables. */
   protected abstract readonly words: Int32Array
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
@@ -593,13 +599,15 @@ export abstract class HostCalls {
     try {
       return work()
     } catch (error) {
+      if (error instanceof InvalidCaller) throw error
       this.abandon()
       throw error
     }
   }
   /**
-   * Comes after each call that was cut off, as by a full stack: takes back what it left half done, and gives the lock back, for
-   * which others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
+   * Comes after each call that was cut off, as by a full stack: takes back what it left half done, goes on with a process that it was
+   * ending, and gives the lock back, for which others may wait. It may run out of stack too. Then the lock stays with this Worker,
+   * whose next call repairs it.
    *
    * It throws when the call has found a broken table: this Worker makes no more calls then.
    */
@@ -607,7 +615,7 @@ export abstract class HostCalls {
     // Before the lock is given back, because then this Worker does what the page has left for it, and that is a change of its own.
     this.around.handles?.forgetChange()
     // Whose call it was makes no difference.
-    this.withoutLock("abandon", this.caller(0))
+    this.withoutLock("abandon", this.caller(0), sharedNow())
     this.around.broken?.mustBeWhole()
   }
   /** Makes a call that takes no lock. */

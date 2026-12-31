@@ -23,6 +23,10 @@ export function handlesOf({ w, at }: Tables): Handle[] {
   return open
 }
 
+/** Those that Workers have for themselves, such as the file of a program that they start. */
+export const workersHandles = (files: Tables): number[] =>
+  handlesOf(files).flatMap(({ handle, worker }) => (worker === undefined ? [] : [handle]))
+
 /** A handle without an open file row names the Worker after all possible rows. */
 export function orphansOf(files: Tables, worker: number): number[] {
   return handlesOf(files).flatMap((open) => (open.worker === worker ? [open.handle] : []))

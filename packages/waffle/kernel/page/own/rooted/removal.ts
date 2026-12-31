@@ -2,6 +2,7 @@
  * What goes from a folder: a file, a link, or a directory with all that is in it. No link is followed, neither in the path nor in the
  * tree. What is below the name is emptied as by `filesystem.remove()`.
  */
+import { inTypeScript } from "../files-in-typescript.ts"
 import type { PageFilesInRust } from "../../../core.ts"
 import { Errno as StoreErrno } from "../../../tables/files.ts"
 import type { PageFiles } from "../../page-files.ts"
@@ -44,7 +45,7 @@ export class Removal {
     const open = (): Promise<number> =>
       steps.lookAndChange(
         look,
-        () => files.open(walk.directory, walk.name, TO_EMPTY, 0),
+        () => inTypeScript(files).open(walk.directory, walk.name, TO_EMPTY, 0),
         (rust) => walk.again((name, asked) => rust.open(name, TO_EMPTY, 0, byName(asked))),
       )
     const top = {
@@ -70,7 +71,9 @@ export class Removal {
   private removeNow(): number {
     const { files, walk } = this
     const { directory, name } = walk
-    return isDirectory(walk) ? files.rmdir(directory, name) : files.unlink(directory, name)
+    return isDirectory(walk)
+      ? inTypeScript(files).rmdir(directory, name)
+      : inTypeScript(files).unlink(directory, name)
   }
 
   private removeInRust(rust: PageFilesInRust): number | undefined {

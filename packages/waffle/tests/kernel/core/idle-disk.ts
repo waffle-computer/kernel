@@ -347,7 +347,7 @@ const cases: Cases = {
     const { cold, program, fd } = all
     let waits = 0
     program.onPark = () => {
-      if (++waits <= MANY) cold.h.world.kernel.wakeDiskWaiters()
+      if (++waits <= MANY) cold.h.world.wakes.diskAnswered()
       else servesAndRests(all)
     }
     program.list([BUFFER, BYTES])

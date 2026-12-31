@@ -2,7 +2,7 @@
 //!
 //! [`with`] takes it for the time of a closure, [`crate::edit::edit`] for one that changes files, and [`crate::change::commit`]
 //! for a change that is made as a whole. Nobody else gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
-use crate::abi::layout::FileKind;
+use crate::abi::layout::{FileKind, WorkerState};
 use crate::abi::stored::{Bits, Stored};
 use crate::abi::{Numbered, Refusal, Stop};
 use crate::edit::tell_disk;
@@ -122,6 +122,10 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     held.savepoint();
     count_recovered(held.changes(), settled);
     note_terminals(held.changes());
+    // Somebody else may get the lock before it is buried, and must not give it a program.
+    if let Lives::In(gone) = Lives::from(gone) {
+        held.changes().set(gone.row().state(), WorkerState::Dead);
+    }
     held.finish();
     Some(settled)
 }
@@ -151,8 +155,11 @@ fn count_recovered(me: Locked, settled: i32) {
 /// its readers, gives the lock back, and wakes whoever the change was going to wake. Without this nobody else gets the lock until
 /// this Worker makes its next change, and it may have nothing to do for long. A call that left nothing needs nothing, so this may
 /// follow any error.
+///
+/// A call can make several changes with the lock. `go_on` does what the ones before have left to do, with the tables whole and before
+/// anybody else gets the lock.
 #[inline(always)]
-pub fn abandon(_: &mut Outside, worker: Owner) {
+pub fn abandon(_: &mut Outside, worker: Owner, go_on: impl FnOnce(Locked<'_>)) {
     let mine = owner_word(worker, life(worker));
     // Nobody works under it any more: that call is over, and `Outside` says that no other has begun.
     if is_owned_as(mine) && may_keep(worker, mine) {
@@ -160,7 +167,10 @@ pub fn abandon(_: &mut Outside, worker: Owner) {
         head().at_work().put(0);
         settle();
         // `unlock` gives it back.
-        note_terminals(ManuallyDrop::new(Held { worker }).changes());
+        let held = ManuallyDrop::new(Held { worker });
+        note_terminals(held.changes());
+        go_on(held.changes());
+        held.savepoint();
         // The change may have been over, and only the disk not told yet.
         tell_disk();
         unlock();
@@ -194,6 +204,9 @@ impl Held {
     }
     /// The lock that this Worker has kept with [`Held::keep`], or else as [`Held::take_rarely`]. A call that was cut off leaves it
     /// behind too, and then the change of that is still on the list.
+    ///
+    /// Only the disk Worker keeps it. That runs no program and buries nobody, so no call of it that was cut off leaves a process half
+    /// ended behind, which somebody would have to go on with here.
     #[inline(always)]
     pub(crate) fn take_kept(outside: &mut Outside, worker: Owner) -> Option<Held> {
         if is_owned_as(owner_word(worker, life(worker))) && head().undo().is(0) {

@@ -4,6 +4,7 @@
  */
 import { Signal } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { Making } from "../../../kernel/core/making.ts"
 import { P, PROC_BASE, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
@@ -171,9 +172,10 @@ function waitsForPage(f: Findings): void {
   const cold = new Cold(f)
   const { h, words, question } = cold
   const { kernel, at, tasks } = h.world
-  const { files } = newWorker(kernel.memory, at, OTHER, tasks)
-  files.actFor(0, 0)
-  f.equal("a file of the page", files.pend("/open/late", standsFor(0), PAGE_BYTES, 0o666), 0)
+  const path = "/open/late"
+  newWorker(kernel.memory, at, OTHER, tasks).make([
+    { kind: Making.LATER, path, mode: 0o666, size: PAGE_BYTES, source: standsFor(0) },
+  ])
   // The page hears the question, and has no answer yet.
   h.world.files.questions.tell = () => {}
   let waits = 0
@@ -184,7 +186,7 @@ function waitsForPage(f: Findings): void {
   }
   words[question + LoadField.STATE] = LoadState.DONE
   try {
-    open(h, "/open/late", 0)
+    open(h, path, 0)
   } catch (error) {
     if (!(error instanceof Stopped)) throw error
   } finally {

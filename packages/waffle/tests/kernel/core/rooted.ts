@@ -368,7 +368,6 @@ async function disturbed(
   const others = newWorker(h.world.kernel.memory, h.world.at, OTHER, h.world.tasks)
   const rival = new Rival(f, others)
   rival.become(before)
-  files.beforeHold = come
   const steps = new Steps(files)
   const folder = await Folder.open(steps, "/", { links: Links.FOLLOWED, keepsName: false })
   const system = rival.system()

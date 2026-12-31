@@ -5,10 +5,12 @@ import { P } from "../../../kernel/tables/layout.ts"
 import { answering, stopClock } from "../world.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
+import { type Case, childOf } from "./case.ts"
 import { CASES } from "./cases.ts"
 import { compareCase } from "./compare.ts"
-import type { Case } from "./case.ts"
+import { linesOfWays } from "./digests.ts"
 import type { Version } from "./side.ts"
+import { tell } from "./written.ts"
 
 await chooseForFile(afterAll, Core.TYPESCRIPT)
 
@@ -21,6 +23,7 @@ const planted = (plant: (calls: CombinedCalls) => void): Version => ({
   core: {
     ...measure.core,
     five: (calls, ...rest) => {
+      if (!("fast" in calls)) throw new Error("these faults need comparison calls")
       plant(calls)
       return measure.core.five(calls, ...rest)
     },
@@ -183,6 +186,29 @@ test(
       }
     }
     expect(await compare(breaks)).toMatch(/^planted: /)
+  },
+  HANG_MS,
+)
+
+// Rust has no call that only joins this list, so it isn't among the cases. There `needs.ts` and `stopped.ts` in `core/` have a real
+// read that waits.
+test(
+  "everybody looks again when the disk Worker is gone",
+  async () => {
+    const gone: Case = {
+      prepare: (p) => p.kernel.waitForDisk(childOf(p).slot),
+      call: (p) => p.kernel.endDiskWaits(),
+    }
+    const { lines, ways, bad } = await tell(gone, measure)
+    expect(bad).toEqual([])
+    expect(lines).toEqual([
+      "wakes root and owner and group and stranger and child 1 and 43 rows that nobody has and every Worker",
+      "the system: waits for the disk child 1 → none",
+    ])
+    expect(linesOfWays(ways)).toEqual([
+      "before: files #a0feb631, processes #86ce9fd6, rest #02301a0c",
+      "after: calls #74df5a58, woken #e8e84046, rest #4310783b",
+    ])
   },
   HANG_MS,
 )

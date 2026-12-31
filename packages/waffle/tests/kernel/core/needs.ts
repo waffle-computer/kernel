@@ -6,7 +6,7 @@
 import { expectProgramClosed } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
-import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { handleOf as handleOfRow } from "../audit/files.ts"
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { HEAD_BYTES } from "../../../kernel/abi/exec-request.ts"
@@ -23,19 +23,23 @@ import {
   WRITE_PAGES,
   END,
   FileState,
+  FIRST_VOLUME,
+  HandleField,
   Head,
   InodeField as Inode,
   LoadField,
   LoadState,
+  MountField,
   STEP_PAGES,
 } from "../../../kernel/tables/store.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Flag } from "../../../kernel/tables/events.ts"
 import { WatchProgram } from "./watching-program.ts"
 import { Bit, Change } from "../../../kernel/tables/watches.ts"
 import { Errno, P, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
-import { failForGood, HandleField, leftInMemory } from "../core.ts"
+import { failForGood } from "../core.ts"
 import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { OpenFlag } from "../../../kernel/tables/files.ts"
@@ -46,6 +50,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { TimedCore } from "./checked.ts"
 import { Cold, MOST_PARKS } from "./cold.ts"
 import { crowded, FEW_LEFT, markOf, SMALL } from "./crowded.ts"
+import { positionAt } from "./file-lookups.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, fileRow, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import {
@@ -56,6 +61,8 @@ import {
   fchdir,
   fill,
   fillAt,
+  fstat,
+  identityOf,
   link,
   list,
   makeFarApart,
@@ -86,7 +93,8 @@ import {
   unlink,
 } from "./programs.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, secondThread } from "./relatives.ts"
+import { askDisk, DiskLoss, readsFromDisk } from "./disk-loss.ts"
 import { ADDRESS, inet, LENGTH, putAddress, unix } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
@@ -99,6 +107,16 @@ const FEW_BYTES = 100
 const MANY_WAITS = 65
 /** For all files of a system that saves nothing. */
 const FEW_PAGES = 100
+/**
+ * How many pages may still come where nothing is saved. What the disk Worker has kept and what it has not taken yet have their room
+ * already.
+ */
+function pagesWithRoom(words: Int32Array): number {
+  const row = mountRow(FIRST_VOLUME)
+  const kept = words[Head.DISK_BLOCKS]! - words[Head.DISK_FREE]!
+  const left = words[row + MountField.LIMIT]! - words[row + MountField.PAGES]!
+  return left - kept - words[Head.DIRTY_PAGE_COUNT]!
+}
 /** What a program's dispatcher answers after a handler. */
 const RAN = 1
 /** A descriptor that no other has in these cases. */
@@ -217,6 +235,12 @@ function callWith(
 
 /** The calls of a host, with a core that needs the disk for each of them. */
 class Needy extends HostCalls {
+  lookAfter(): never {
+    throw new Error("unexpected terminal work in a disk request")
+  }
+  fileOver(): never {
+    throw new Error("a call that has not asked can't be over")
+  }
   readonly kernel = {
     create_host: () => Answer.NEEDS,
     wait_into: () => 0,
@@ -249,6 +273,23 @@ const forChild =
       calls.caller = undefined
     }
   }
+/** Which file `look` finds for `task`: its volume and its number. It has to find one, because two that find nothing are alike too. */
+function whereIs(cold: Cold, task: Task, look: (h: Hand) => number): string {
+  const { seat } = cold.h.world
+  const { proc } = seat
+  seat.proc = task
+  try {
+    cold.gives("look which file it is", look, 0)
+    return identityOf(cold.h)
+  } finally {
+    seat.proc = proc
+  }
+}
+/** Which file such a step has given to the child: the one at its descriptor, or the directory where it works. */
+const given = (cold: Cold, child: Task, action: FileAction): string =>
+  whereIs(cold, child, (h) =>
+    action.kind === FileActionKind.OPEN ? fstat(h, action.fd) : stat(h, "."),
+  )
 /** Makes a call of the host for the first process until it doesn't have to wait any more. */
 function untilDone<T>(f: Findings, { task, world: { kernel } }: Hand, call: () => T): T {
   const wakes = (): number => kernel.proc(task.slot, P.Wake)
@@ -260,15 +301,6 @@ function untilDone<T>(f: Findings, { task, world: { kernel } }: Hand, call: () =
     f.isTrue("nobody has woken the caller", kernel.parkedAt !== wakes())
   }
 }
-/** With a core in Rust, the files of a child are not for TypeScript. */
-function inRustAlone({ world: { calls } }: Hand): void {
-  if (chosen === Core.TYPESCRIPT) return
-  const never = (): never => {
-    throw new Error("this goes on in TypeScript")
-  }
-  calls.open = never
-  calls.chdir = never
-}
 function thrownBy(act: () => unknown): string {
   try {
     act()
@@ -279,23 +311,46 @@ function thrownBy(act: () => unknown): string {
 }
 
 /**
+ * While a call waits, another thread puts what is open as `from` at the number `to` too. A call that says so and does nothing would
+ * leave the file that was there.
+ */
+function putsAt(f: Findings, h: Hand, other: Task, from: number, to: number): void {
+  const { by, kernel } = h.world
+  const [before, source] = [to, from].map((fd) => kernel.file(other.home, fd))
+  f.isTrue(`${from} and ${to} are open`, source! >= 0 && before! >= 0)
+  f.isTrue(`${from} and ${to} are two files`, source !== before)
+  f.equal("dup by another thread", by.dup(other, from, to, true, false), to)
+  f.equal(`the open file at ${to}`, kernel.file(other.home, to), source)
+  f.equal(`the open file at ${from}`, kernel.file(other.home, from), source)
+}
+/**
  * Another thread of the program. What it answers takes that one to the directory behind descriptor `fd`, with the whole program. It
  * may end after that.
  */
-function anotherThread(f: Findings, h: Hand): (fd: number, ends?: boolean) => void {
-  const { calls } = h.world
-  const other = makeTask(thread(h, h.task, true), h.task.pid, h.task.slot)
-  other.threaded = h.task.threaded = true
+function anotherThread(
+  f: Findings,
+  h: Hand,
+  other = secondThread(h),
+): (fd: number, ends?: boolean) => void {
+  const { by, kernel } = h.world
   return (fd, ends = false) => {
-    const goes: FileAction = { kind: FileActionKind.FCHDIR, fd }
-    f.equal(
-      "fchdir by another thread",
-      applyAction(calls, other, goes, new Unfinished(other.slot)),
-      0,
-    )
-    calls.letGo(other, 0)
+    const before = kernel.proc(h.task.slot, P.Cwd) - 1
+    f.equal("fchdir by another thread", by.call(other, "fchdir", fd), 0)
+    const [now, wanted] = [kernel.proc(h.task.slot, P.Cwd) - 1, kernel.file(h.task.slot, fd)]
+    f.isTrue("the program still works at the same open file", now !== before)
+    f.equal("the inode where the program works", inodeBehind(h, now), inodeBehind(h, wanted))
     if (ends) h.world.processes.end(other.slot, THREAD_OVER)
   }
+}
+/** The row of the file at `path`, which the program has open as `fd`. */
+function openRow(f: Findings, h: Hand, path: string, fd: number): number {
+  const row = fileRow(h, path)
+  f.equal(`the row of ${path}`, row, inodeBehind(h, h.world.kernel.file(h.task.slot, fd)))
+  return row
+}
+function inodeBehind({ world: { kernel, store, at } }: Hand, file: number): number {
+  const handle = at.handle + handleOfRow(kernel.words, file) * HandleField.WORDS
+  return store[handle + HandleField.INODE]!
 }
 /** Makes two directories in the one at `path`, which the program has open as 0 and 1 then. It works in the first. */
 function makeTwo(
@@ -342,10 +397,9 @@ function peerOf(h: Hand, fd: number): string {
 
 /** What the disk Worker brings for one question at most. */
 const PAGES_AT_ONCE = 64
-function positionOf({ task, world: { files, kernel } }: Hand, fd: number): number {
-  const handle = handleOfRow(kernel.words, kernel.file(task.slot, fd))
-  const at = files.at.handle + handle * HandleField.WORDS + HandleField.POSITION
-  return new Float64Array(files.w.buffer, files.w.byteOffset)[at >> 1]!
+function positionOf({ task, world }: Hand, fd: number): number {
+  const { kernel } = world
+  return positionAt(world, handleOfRow(kernel.words, kernel.file(task.slot, fd)))
 }
 /** What a read finds of a file with a few pages. */
 interface Damaged {
@@ -570,7 +624,7 @@ const cases: Cases = {
     const LONG = 5 * PAGE_BYTES
     const forPage = (cold: Cold): void => cold.near.forget()
     const forOldPage = (cold: Cold): void => {
-      const inode = fileRow(cold.h, first)
+      const inode = openRow(f, cold.h, first, 1)
       cold.near.forget()
       cold.leaveAsked(inode)
     }
@@ -604,18 +658,22 @@ const cases: Cases = {
         f.equal("back to the start", seek(h, fd, 0), 0)
       }
       cold.gives("cut", () => resize(h, 1, BEFORE), 0)
-      thread(h, h.task, true)
-      h.task.threaded = true
+      const other = secondThread(h)
       prepare(cold)
+      let hasCome = false
       cold.gives(what, call, want, () => {
         cold.serve()
         if (cold.parks > 1) return
-        f.equal("dup by the other thread", h.world.by.dup(h.task, 0, 1, true, false), 1)
+        putsAt(f, h, other, 0, 1)
+        hasCome = true
         if (isWatched) hearOf(h, Change.READ | Change.WRITTEN)
       })
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
+      f.isTrue(`${what}: no other thread came`, hasCome)
       f.equal(`${what}: the first file`, cold.look(first).size, size)
       f.equal(`${what}: the second file`, cold.look(second).size, 2 * PAGE_BYTES)
+      const wanted = isWatched ? Change.READ | Change.WRITTEN : 0
+      f.equal(`${what}: what the page wants to hear`, h.world.store[Head.WATCHED], wanted)
       f.isWhole(h)
     }
   },
@@ -670,7 +728,7 @@ const cases: Cases = {
       away: Away,
     ): string => {
       const { h } = cold
-      const { calls: host, kernel } = h.world
+      const { by, kernel } = h.world
       cold.gives("mkdir", () => mkdir(h, path), 0)
       makeTwo(f, cold, path, (path, index) => {
         cold.gives("mkdir", () => mkdir(h, `${path}/in`), 0)
@@ -679,11 +737,14 @@ const cases: Cases = {
         makeFile(cold, `${path}/long`, LONG + index)
         cold.gives("a listener", () => listenAt(h, unix(`${path}/door`), DOORS + index), 0)
       })
-      f.equal("the number to start at", host.dup(h.task, 0, NUMBER, true, false), NUMBER)
+      f.equal("the number to start at", by.dup(h.task, 0, NUMBER, true, false), NUMBER)
       told = ""
+      let hasGone = false
       const park = (): void => {
         cold.serve()
-        if (cold.parks === away.at) away.goes()
+        if (cold.parks !== away.at) return
+        away.goes()
+        hasGone = true
       }
       const call = calls[what]!
       Object.assign(startsAt, { from: start, to: start })
@@ -691,23 +752,26 @@ const cases: Cases = {
       Object.assign(startsAt, { from: AT_CWD, to: AT_CWD })
       hearOf(h, 0)
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
-      if (cold.parks > 1) twice.add(what)
+      const wait = `${what} ${start}`
+      if (away.at === 0) waited.set(wait, cold.parks)
+      else f.equal(`${what}: another thread came`, hasGone, waited.get(wait)! >= away.at)
       const second = kernel.proc(h.task.slot, P.UsesToo)
       f.equal(`${what}: the second file that it still keeps`, second, 0)
       if (what === "chdir") cold.gives("stat", () => tells(stat(h, "."), () => toldOf(h)), 0)
       cold.gives("chdir", () => chdir(h, "/"), 0)
-      for (const fd of [0, 1, NUMBER, DOORS, DOORS + 1]) f.equal("close", host.close(h.task, fd), 0)
+      for (const fd of [0, 1, NUMBER, DOORS, DOORS + 1]) f.equal("close", by.close(h.task, fd), 0)
       return told
     }
-    /** Those that wait a second time. */
-    const twice = new Set<string>()
+    /** How often each call waits when nobody else does anything. */
+    const waited = new Map<string, number>()
     /** What each call tells, and what is there afterwards. */
     const afterAll = (start: number, at: number, isWatched: boolean): Map<string, string> => {
       const cold = new Cold(f)
       const { h } = cold
-      const goesTo = anotherThread(f, h)
+      const other = secondThread(h)
+      const goesTo = anotherThread(f, h, other)
       const goes = (): void => {
-        f.equal("dup", h.world.by.dup(h.task, 1, NUMBER, true, false), NUMBER)
+        putsAt(f, h, other, 1, NUMBER)
         goesTo(1)
         if (isWatched) hearOf(h, ALL_CHANGES)
       }
@@ -740,7 +804,7 @@ const cases: Cases = {
             alone.get(what),
           )
     }
-    f.isTrue(`${LONGER}: it waited only once`, twice.has(LONGER))
+    f.isTrue(`${LONGER}: it waited only once`, waited.get(`${LONGER} ${AT_CWD}`)! > 1)
   },
   "a watch is on what the path led to where the call began, wherever another thread goes while it waits"(
     f,
@@ -979,6 +1043,18 @@ const cases: Cases = {
     }
     f.isWhole(cold.h)
   },
+  async "everybody looks again when the disk Worker is gone, also one that it has taken off the list"(
+    f,
+  ) {
+    const h = new Hand(false)
+    askDisk(h)
+    const [listed, taken] = [secondThread(h), secondThread(h)]
+    for (const task of [listed, taken]) readsFromDisk(h, task)
+    const loss = new DiskLoss(h, listed, taken)
+    await h.world.kernel.endDiskWaits()
+    f.equal("what is not done", loss.notDone(h).join("; "), "")
+    f.isWhole(h)
+  },
   "a thread gets no answer that was for the one that had its number before"(f) {
     const PAGES = 4
     const cold = new Cold(f)
@@ -1030,7 +1106,7 @@ const cases: Cases = {
     const path = "/open/long"
     const fd = cold.try(() => make(h, path))
     f.equal("write", fill(h, fd, PAGE_BYTES), 0)
-    const inode = fileRow(h, path)
+    const inode = openRow(f, h, path, fd)
     cold.near.forget()
     cold.fillUp(true)
     cold.leaveAsked(inode)
@@ -1348,11 +1424,11 @@ const cases: Cases = {
       (h: Hand) => number,
       (h: Hand) => number,
     ]
-    while (leftInMemory(words) > 1) cold.gives("a page", one, 0)
-    f.equal("so many pages have room", leftInMemory(words), 1)
+    while (pagesWithRoom(words) > 1) cold.gives("a page", one, 0)
+    f.equal("so many pages have room", pagesWithRoom(words), 1)
     cold.gives("two pages", two, 0)
     f.equal("what fits of them", moved(h), PAGE_BYTES)
-    f.equal("so many pages have room then", leftInMemory(words), 0)
+    f.equal("so many pages have room then", pagesWithRoom(words), 0)
     for (const write of [one, two]) {
       cold.gives("a page too much", write, Errno.NOSPC)
       f.isTrue(`it waits for one save: ${cold.parks}`, cold.parks <= 1)
@@ -1678,30 +1754,39 @@ const cases: Cases = {
     const cold = new Cold(f)
     const { h } = cold
     const child = childOf(h, h.task)
-    inRustAlone(h)
-    const does = (what: string, action: FileAction, want = 0, park?: () => void): void => {
+    /** `there` is what the child has got then, or where it works. */
+    const does = (
+      what: string,
+      action: FileAction,
+      want: number,
+      there?: string,
+      park?: () => void,
+    ): void => {
       cold.near.forget()
       cold.gives(what, forChild(f, child, action), want, park)
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
       const left = cold.words[cold.question + LoadField.STATE]
       if (chosen !== Core.TYPESCRIPT) f.equal(`${what}: the question that is left`, left, 0)
+      if (there !== undefined) f.equal(`${what}: which one`, given(cold, child, action), at(there))
     }
+    const at = (path: string): string => whereIs(cold, h.task, (h) => stat(h, path))
     const opens = (path: string, fd: number, oflags: number = LibcOpen.READ): FileAction => {
       return { kind: FileActionKind.OPEN, fd, path, oflags, mode: 0o600 }
     }
     const MAKES = LibcOpen.WRITE | (Open.CREAT << LibcOpen.OFLAGS_SHIFT)
     const goesTo = (path: string): FileAction => ({ kind: FileActionKind.CHDIR, path })
     // The names of a directory stay in memory while something in it is in use, so each of these is of another directory.
-    does("a file", opens("/home/u/file", 5), 5)
-    does("a file in the place of that", opens("/home/v/secret", 5), 5)
-    does("a new file", opens("/home/u/pub/made", 6, MAKES), 6)
+    does("a file", opens("/home/u/file", 5), 5, "/home/u/file")
+    does("a file in the place of that", opens("/home/v/secret", 5), 5, "/home/v/secret")
+    does("a new file", opens("/home/u/pub/made", 6, MAKES), 6, "/home/u/pub/made")
     does("a file that isn't there", opens("/open/nothing", 7), -Errno.NOENT)
-    does("a directory", goesTo("/open/d"))
+    does("a directory", goesTo("/open/d"), 0, "/open/d")
     does("a directory from there that isn't there", goesTo("../../etc/no"), -Errno.NOENT)
-    does("a file from there", opens("../../etc/passwd", 7), 7)
-    const gone = goesTo("/home/u/pub/deep/er")
-    does("a directory that the disk can't bring", gone, -Errno.IO, () => cold.answer(-Errno.IO))
-    does("the same once it can", gone)
+    does("a file from there", opens("../../etc/passwd", 7), 7, "/etc/passwd")
+    const far = "/home/u/pub/deep/er"
+    const refuses = (): void => cold.answer(-Errno.IO)
+    does("a directory that the disk can't bring", goesTo(far), -Errno.IO, "/open/d", refuses)
+    does("the same once it can", goesTo(far), 0, far)
     f.isWhole(h)
   },
   "a start that has waited for a save goes on, also when a later save fails"(f) {
@@ -1709,7 +1794,6 @@ const cases: Cases = {
     const { h, words } = cold
     const child = childOf(h, h.task)
     const by = new Unfinished(h.task.slot)
-    inRustAlone(h)
     const makes: FileAction = {
       kind: FileActionKind.OPEN,
       fd: 5,
@@ -1724,6 +1808,13 @@ const cases: Cases = {
     const goes: FileAction = { kind: FileActionKind.CHDIR, path: "/open/d" }
     cold.gives("its directory", forChild(f, child, goes, by), 0)
     f.equal("it waited for that", cold.parks, 0)
+    for (const [action, path] of [
+      [makes, "/open/made"],
+      [goes, "/open/d"],
+    ] as const) {
+      const wanted = whereIs(cold, h.task, (h) => stat(h, path))
+      f.equal(`the child has ${path}`, given(cold, child, action), wanted)
+    }
     f.isWhole(h)
   },
 }

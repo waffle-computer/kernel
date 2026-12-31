@@ -11,12 +11,6 @@ import { addPathCalls, seldomWithPaths } from "./path-calls.ts"
 
 export function addTables(kernel: Kernel, open: OpenFiles): void {
   kernel.types[Kind.FOLDER] = kindFor(kernel, open)
-  const { mutex } = kernel
-  const before = mutex.onDropped
-  mutex.onDropped = () => {
-    before?.()
-    open.closeNow()
-  }
 }
 export function addCalls(calls: CombinedCalls, open: OpenFiles): void {
   const core = new CoreInTypeScript(calls)

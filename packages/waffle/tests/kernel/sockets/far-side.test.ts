@@ -261,7 +261,11 @@ test("hundreds of connections that one program has left behind give everything b
 })
 test("a thread leaves through the way of its process", async () => {
   const { beside, program } = await world()
-  const { client } = await program(() => new Promise(() => {}))
+  let asked = 0
+  const { client } = await program(() => {
+    asked++
+    return new Promise(() => {})
+  })
   const { kernel } = beside.world
   const { slot, pid } = client.task
   const tid = beside.world.programs.spawnThread(slot, 0, 0)
@@ -270,4 +274,5 @@ test("a thread leaves through the way of its process", async () => {
   const dial = (who: Client): number => who.open().connect(FAR)
   const second = new Client(beside, 0, thread)
   expect([client, second].map(dial)).toEqual([-NetErrno.INPROGRESS, -NetErrno.INPROGRESS])
+  await until(() => asked === 2)
 })
