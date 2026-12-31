@@ -181,7 +181,7 @@ export class Volume {
 }
 
 /** The pages of a file that are in memory, in their order in the file. Those of its map are not among them. */
-export function pagesOf({ h }: Volume, path: string): number[] {
+export function pagesOf({ h }: Pick<Volume, "h">, path: string): number[] {
   const { store, at } = h.world
   const row = at.inode + h.world.rowOf(path) * InodeField.WORDS
   const direct = store.subarray(row + InodeField.DIRECT, row + InodeField.DIRECT + DIRECT_PAGES)

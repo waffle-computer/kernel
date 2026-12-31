@@ -5,7 +5,11 @@
 //! that it has asked for. They are anybody's again with the next question of the thread, also one for a save, and when its call is over or
 //! waits for the page of the browser, also because a handler begins, the program stops or the thread ends. When there is no room but for
 //! them, a question of somebody else stays open, and whoever ends this wakes the disk Worker again. The save of a mapped file looks for room
-//! again and again meanwhile. So no thread may keep pages while it waits for what somebody else has asked, or for a save.
+//! again and again meanwhile. So no thread may keep pages while it waits for what somebody else has asked, or for a save, also when they
+//! come only during that wait.
+//!
+//! A step of the page can end while its question is still open. What the disk brings then stays until the page asks for something else. So the
+//! save doesn't rely on others alone: after a while without any room it ends, and says that there is none.
 use super::WORD;
 use crate::calls::Caller;
 use crate::inodes::is_kept;

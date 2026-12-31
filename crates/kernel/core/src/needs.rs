@@ -245,6 +245,11 @@ fn wait_for(outside: &mut Outside, me: Caller, what: u64) -> Result<u32, Stop> {
                 wait_on(locked, me.slot, global::disk_wait())
             })
         })?;
+        // The page that this thread has asked for before may come only now, and the save would wait for its room. Not in front of
+        // `wait_on`: in between the page could come and wake nobody. From here on this finds it, or the thread wakes and comes here again.
+        if what & SAVED != 0 {
+            pages_unneeded(me.slot);
+        }
         // It may have been before anybody could see who waits, and then nobody is woken.
         if !is_answered(row, what) {
             return Err(Stop::NotYet(seen));

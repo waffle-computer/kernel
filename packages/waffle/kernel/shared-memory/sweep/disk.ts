@@ -4,6 +4,7 @@ import { Allowance } from "./allowance.ts"
 import { type Homes, PartKeeper } from "./keeper.ts"
 import { bringFromDisk, type DiskLoader } from "./needs.ts"
 import { PartRows } from "../../tables/part-rows.ts"
+import { RoomWait } from "./room-wait.ts"
 import { PartRuns, type PartWait, pause, Run, type Steps } from "./steps.ts"
 
 /** A part that could not be saved is tried again after this long, unless a program asks for a save before. */
@@ -60,6 +61,7 @@ export class DiskSweep {
   /** When a part could not be saved the last time. */
   private readonly failedAt = new Map<number, number>()
   private readonly allowed = new Allowance()
+  private readonly waited = new RoomWait()
   /** One that isn't through goes on with the next call. From the start again, one of a file larger than the cache would never end. */
   private saving: Save | undefined
   /** The same for each part that nobody maps any more. */
@@ -80,7 +82,7 @@ export class DiskSweep {
       core: () => limited,
       rows: this.rows,
       homes,
-      needs: () => bringFromDisk(core, loader, this.allowed),
+      needs: () => bringFromDisk(core, loader, this.allowed, this.waited),
       isDisk: true,
     })
   }
@@ -160,6 +162,7 @@ export class DiskSweep {
     return save
   }
   private begin(want: number): Save {
+    this.waited.begin()
     return new Save(
       want,
       this.rows.unsaved(),
