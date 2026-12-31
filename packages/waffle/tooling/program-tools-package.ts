@@ -81,6 +81,7 @@ export const rustSdkSources = [
   "packages/waffle/scripts/owned-command.ts",
   "packages/waffle/scripts/wasi-libc.json",
   "tools/rust-sdk/artifacts.ts",
+  "tools/rust-sdk/backtrace.patch",
   "tools/rust-sdk/build.ts",
   "tools/rust-sdk/caps.ts",
   "tools/rust-sdk/cargo-waffle/Cargo.lock",
