@@ -772,7 +772,8 @@ const cases: Cases = {
   },
   async "a lane's wait for no time ends when its program leaves the signal for later"(f) {
     const { lanes, first, second, reads } = two()
-    first.handle(Signal.HUP, () => {}, 0)
+    first.handle(Signal.HUP, () => {})
+    first.seat.dispatch = () => 0
     await first.mask(MaskChange.Block, bit(Signal.HUP))
     first.view.setBigUint64(MASK, 0n, true)
     putQuestions(first.view, LIST, [toRead(reads), inTime(Clock.MONOTONIC, 0)])
@@ -785,6 +786,8 @@ const cases: Cases = {
     )
     f.equal("answers", first.out, 1)
     f.isTrue("the lock was taken only once", waits() > 1)
+    f.equal("signal_pending", first.now(PROC, "signal_pending", INFO), 0)
+    f.equal("what still waits", first.view.getBigUint64(INFO, true), bit(Signal.HUP))
     f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
   async "sigsuspend lets a signal in and puts the mask back"(f) {
