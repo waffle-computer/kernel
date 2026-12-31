@@ -22,6 +22,7 @@ import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
 import { Locks } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { lockImports } from "../../../kernel/core-ts/terminals/lock-calls.ts"
 import { auditFifos, auditLocks } from "../audit/features.ts"
+import { keptIn, Owner } from "./kept-file.ts"
 
 type World = Hand["world"]
 interface Added {
@@ -72,11 +73,14 @@ function auditConnects({ words, at }: World["kernel"]): readonly string[] {
   }
   return wrong
 }
+function addKept(wrong: string[], slot: number, { owner, row }: ReturnType<typeof keptIn>): void {
+  if (owner !== Owner.Nothing)
+    wrong.push(`process ${slot} keeps file ${row} after its call, for ${owner}`)
+}
 function auditCuts({ words, at }: World["kernel"]): readonly string[] {
   const wrong: string[] = []
   for (let slot = 0; slot < at.processes; slot++)
-    if (words[PROC_BASE + slot * P.WORDS + P.Cuts] !== 0)
-      wrong.push(`process ${slot} keeps a file that no call cuts`)
+    addKept(wrong, slot, keptIn(words[PROC_BASE + slot * P.WORDS + P.Cuts]!))
   return wrong
 }
 function auditSignalFiles(words: Int32Array): readonly string[] {

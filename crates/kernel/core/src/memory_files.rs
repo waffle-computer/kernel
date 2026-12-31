@@ -27,6 +27,9 @@ mod rollback;
 pub mod seals;
 mod space;
 
+/// A file that grows under a mapping charges pages by the same rules.
+pub(crate) use space::Space;
+
 /// No mount point or per-mount limit. Pages count against the shared tmpfs limit.
 pub const ANONYMOUS: i32 = store::MAX_VOLUMES;
 const KNOWN: u32 = CLOEXEC | ALLOW_SEALING | HUGETLB | NOEXEC_SEAL | EXEC;

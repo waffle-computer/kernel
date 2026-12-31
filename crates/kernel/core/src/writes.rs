@@ -328,7 +328,10 @@ fn write_file(
         // The page puts a file in place of another one with a single write, and what was there has to stay when that fails.
         Err(Stopped::Room(_)) if me.worker == Owner::PAGE => Errno::ENOSPC.into(),
         // The prefix needs no more pages than the first attempt found.
-        Err(Stopped::Room(fewer)) => return write(me.number(), fd, spot.0, fewer, step.0),
+        Err(Stopped::Room(fewer)) => {
+            access::once_more(me.area());
+            return write(me.number(), fd, spot.0, fewer, step.0);
+        }
         Err(Stopped::Halt(halt)) => halt,
     };
     Err::<u32, Stop>(wait_to_write(halt, outside, me, fd, spot, step)).into()
@@ -613,8 +616,9 @@ fn replaced_by(page: PageId, old: Place) -> Option<PageId> {
     }
 }
 /// Bytes past the end of a file mean nothing: a write that was cut short may have left some there. So a file that grows past
-/// `size` without writing right behind it clears the rest of its last page first, up to `until`. Answers the page that a new
-/// one has replaced.
+/// `size` without writing right behind it clears the rest of its last page first, up to `until`. If a part covers that place,
+/// what a write has goes into the home later, and nothing covers the page until then. So all the rest of it is cleared. Answers
+/// the page that a new one has replaced.
 #[inline(always)]
 pub fn clear_past_end(
     edit: Edit,
@@ -629,7 +633,7 @@ pub fn clear_past_end(
     };
     let index = page_index(size);
     let offset = page_offset(size, index);
-    if offset == 0 || access::mapped(edit.quiet(), inode, size as u64)? {
+    if offset == 0 {
         return Ok(None);
     }
     let old = place_of(inode.row(), index);
@@ -637,7 +641,13 @@ pub fn clear_past_end(
         return Ok(None);
     }
     let page = page_to_write(edit, inode, index, EXTENT, spared).unpack()?;
-    let count = ((until - size) as u32).min(PAGE_BYTES - offset);
+    let rest = PAGE_BYTES - offset;
+    let is_mapped = access::mapped(edit.quiet(), inode, size as u64)?;
+    let count = if is_mapped {
+        rest
+    } else {
+        rest.min((until - size) as u32)
+    };
     page.bytes().part(offset, count).clear();
     Ok(replaced_by(page, old))
 }

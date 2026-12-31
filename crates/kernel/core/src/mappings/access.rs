@@ -1,25 +1,25 @@
 //! Choose a source under the lock that protects the page operation. A mapping
 //! need rolls back the step. The same call after taking Busy repeats the file
 //! lookup and recomputes the position, the size and the range.
-use super::turns;
+use super::backing::back;
+use super::resize;
+use super::{CREATING, UPGRADING, turns};
 use crate::calls::Caller;
-use crate::memory_files;
+use crate::cuts::end_charged;
+use crate::memory_files::{self, seals};
 use crate::needs::{Need, TRANSFER};
-use crate::pages::{
-    Extent, Halt, Spared, missing_map, page_index, page_to_write, pages_of, place_of, small_step,
-};
+use crate::pages::{Halt, Spared, give_back, page_index, pages_of};
 use crate::writes;
 use abi::Refusal;
 use abi::layout::{Errno, MemoryObjectKind, mode_flag};
-use abi::mappings::{PIECE, PartState};
+use abi::mappings::{Goal, PIECE, PartState, flags};
 use ground::Cut;
 use ground::edit::Edit;
 use ground::free::Table;
-use ground::ids::{InodeId, MemoryObjectId};
+use ground::ids::{InodeId, MemoryMapId, MemoryObjectId};
 use ground::lock::Quiet;
 use ground::packed::Packed;
 use ground::tables::area::{Area, STAGE_BYTES};
-use ground::tables::store::Place;
 use ground::word::Named;
 
 /// A file can extend past 4 GiB. Only part-relative offsets fit a buffer index.
@@ -48,17 +48,34 @@ impl Part {
     }
 
     #[inline(always)]
-    fn require(self, quiet: Quiet, me: Caller) -> Result<(), Refusal> {
+    pub(super) fn require(self, quiet: Quiet, me: Caller) -> Result<(), Refusal> {
         if !self.held(quiet, me)? {
             return Err(Need::Mapping(self.id).note(me.area()));
         }
         Ok(())
     }
 
+    /// Whether somebody can store there without a call, or can once a change
+    /// that has begun is done. That one may have charged its pages already.
+    #[inline(always)]
+    pub(super) fn is_writable(self, _: Quiet) -> bool {
+        const COMING: u32 = CREATING | UPGRADING;
+        let mut next = self.id.part().maps().get();
+        for _ in 0..MemoryMapId::MOST {
+            let Some(id) = next else { return false };
+            let bits = id.row().flags().load();
+            if bits & flags::WRITABLE != 0 || bits & flags::MAY_WRITE != 0 && bits & COMING != 0 {
+                return true;
+            }
+            next = id.row().next_of_part().get();
+        }
+        false
+    }
+
     /// OUT[0] is the page's order cursor. The host consumes this tag and the
     /// other three words only on success, before it releases Busy or yields.
     #[inline(always)]
-    fn transfer(self, area: &Area, from: u64, zeros: u32, bytes: u32) {
+    pub(super) fn transfer(self, area: &Area, from: u64, zeros: u32, bytes: u32) {
         let out = area.reply();
         out.at(1).put((from - self.start) as i32);
         out.at(2).put(zeros as i32);
@@ -121,8 +138,7 @@ fn find(
     Packed::new(Err(Errno::EIO.into()))
 }
 
-/// The ordinary tail clear must never overwrite bytes already copied by
-/// a Ready fill. The enclosing change schedules the zero range in home.
+/// Whether a home has this byte, and not only the page.
 #[inline(always)]
 pub(crate) fn mapped(quiet: Quiet, inode: InodeId, byte: u64) -> Result<bool, Refusal> {
     Ok(first(quiet, inode, byte, byte + 1)?.is_some())
@@ -158,46 +174,31 @@ pub(crate) fn read(
     Ok(Source::Home(count))
 }
 
-/// Changes of size may expose a gap. Never publish an intermediate length
-/// if clearing the gap would require a second home.
-#[inline(always)]
-fn one(quiet: Quiet, inode: InodeId, from: u64, end: u64) -> Result<Option<Part>, Refusal> {
-    let Some(part) = first(quiet, inode, from, end)? else {
-        return Ok(None);
-    };
-    if first(quiet, inode, part.end, end)?.is_some() {
-        return Err(Errno::EAGAIN.into());
-    }
-    Ok(Some(part))
-}
-
-/// Charge holes in the same edit as the new length. Already charged pages
-/// need no copy and may still be on disk. A cold map must be brought first.
+/// Bytes of a write need their pages, whoever maps them.
 #[inline(never)]
-fn back(edit: Edit, inode: InodeId, from: u64, end: u64) -> Packed<Result<(), Halt>> {
-    let first = page_index(from as f64);
-    let until = pages_of(end as f64);
-    if until - first > small_step() {
-        return Packed::new(Err(Errno::EAGAIN.into()));
-    }
+fn back_bytes(edit: Edit, inode: InodeId, from: u64, end: u64) -> Packed<Result<(), Halt>> {
+    let (first, until) = (page_index(from as f64), pages_of(end as f64));
     edit.open(inode);
     let spared = Spared::by(edit, until - first);
-    const ZERO: Extent = Extent {
-        is_alone: false,
-        keeps_some: true,
-    };
     for index in first..until {
-        if missing_map(inode.row(), index).is_some() {
-            return Packed::new(Err(Halt::Cold(index)));
-        }
-        if place_of(inode.row(), index) != Place::Hole {
-            continue;
-        }
-        if let Err(halt) = page_to_write(edit, inode, index, ZERO, spared).unpack() {
+        if let Err(halt) = back(edit, inode, index, spared) {
             return Packed::new(Err(halt));
         }
     }
     Packed::new(Ok(()))
+}
+
+/// The last page can have bytes of another file behind the end. They would
+/// show if the Worker is gone before the bytes of the write are in the home.
+#[inline(never)]
+fn clear_tail(edit: Edit, inode: InodeId) -> Packed<Result<(), Halt>> {
+    let size = inode.row().size().get();
+    let cleared = writes::clear_past_end(edit, inode, size, size, Spared::by(edit, 1));
+    Packed::new(cleared.map(|replaced| {
+        if let Some(page) = replaced {
+            give_back(edit, page);
+        }
+    }))
 }
 
 /// Return the contiguous prefix that can be committed by this write. A
@@ -212,35 +213,36 @@ pub(crate) fn write(
 ) -> Result<Source, Halt> {
     let old = inode.row().size().get() as u64;
     let pos = start as u64;
-    let end = pos + u64::from(bytes);
     let quiet = edit.quiet();
-    let Some(part) = first(quiet, inode, old.min(pos), end)? else {
-        return Ok(Source::Pages(bytes));
+    let next = first(quiet, inode, pos, pos + u64::from(bytes))?;
+    let home = next.filter(|part| part.start <= pos);
+    let end = home.map_or(pos, |part| {
+        part.end.min(pos + u64::from(bytes.min(STAGE_BYTES)))
+    });
+    // Behind a gap every home is clear before the file is longer, and that of
+    // the bytes too: they come into it after this edit.
+    if pos > old && first(quiet, inode, old, end)?.is_some() {
+        if !resize::is_prepared(quiet, me.area(), inode, end)? {
+            resize::ask(me.area(), inode, Goal::Gap, end as f64);
+            return Err(Refusal::Needs.into());
+        }
+        // With this edit the pages that were charged for it are in the file. A
+        // write that has got shorter leaves some to the end of its call.
+        if pages_of(end as f64) >= me.area().need_count().get() {
+            end_charged(*edit, me.thread);
+        }
+    }
+    let Some(part) = home else {
+        let count = next.map_or(bytes, |part| (part.start - pos) as u32);
+        return Ok(Source::Pages(count));
     };
-    if pos < part.start {
-        return Ok(Source::Pages((part.start - pos) as u32));
-    }
-    let from = old.min(pos).max(part.start);
-    if pos >= part.end {
-        // The gap alone crosses this part. The payload may end at the next.
-        if first(quiet, inode, part.end, pos)?.is_some() {
-            return Err(Errno::EAGAIN.into());
-        }
-        let next = first(quiet, inode, pos, end)?;
-        if next.is_some_and(|next| next.start <= pos) {
-            return Err(Errno::EAGAIN.into());
-        }
-        part.require(quiet, me)?;
-        back(edit, inode, from, part.end).unpack()?;
-        part.transfer(me.area(), from, (part.end - from) as u32, 0);
-        return Ok(Source::Pages(
-            next.map_or(bytes, |next| (next.start - pos) as u32),
-        ));
-    }
     part.require(quiet, me)?;
-    let count = (part.end - pos).min(u64::from(bytes.min(STAGE_BYTES))) as u32;
-    back(edit, inode, from, pos + u64::from(count)).unpack()?;
-    part.transfer(me.area(), from, (pos - from) as u32, count);
+    back_bytes(edit, inode, pos, end).unpack()?;
+    if pos <= old && end > old {
+        clear_tail(edit, inode).unpack()?;
+    }
+    let count = (end - pos) as u32;
+    part.transfer(me.area(), pos, 0, count);
     Ok(Source::Home(count))
 }
 
@@ -260,39 +262,33 @@ pub(crate) fn resize(
 #[inline(always)]
 fn change_size(edit: Edit, me: Caller, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
     let old = inode.row().size().get();
-    memory_files::seals::allow_size(edit.quiet(), inode, size)?;
-    let part = one(
-        edit.quiet(),
-        inode,
-        old.min(size) as u64,
-        old.max(size) as u64,
-    )?;
-    if let Some(part) = part {
-        part.require(edit.quiet(), me)?;
-    }
-    // A page cuts in this hold of the lock, with savepoints. Growing over a part can still be refused below, so it has none.
-    let more = if part.is_some() && size > old {
-        writes::resize(edit, me.process, inode, size, ms)?
-    } else {
-        writes::resize_far(edit, me.process, inode, size, ms)?
+    let quiet = edit.quiet();
+    seals::allow_size(quiet, inode, size)?;
+    let (low, high) = (old.min(size) as u64, old.max(size) as u64);
+    let Some(part) = first(quiet, inode, low, high)? else {
+        return writes::resize_far(edit, me.process, inode, size, ms);
     };
-    let Some(part) = part else { return Ok(more) };
-    let now = inode.row().size().get();
-    let from = (old.min(now) as u64).max(part.start);
-    let end = (old.max(now) as u64).min(part.end);
-    if end <= from {
-        return Ok(more);
+    // A longer file shows a home only after that is clear, and a Worker can be
+    // gone between the edit and the transfer.
+    if size > old || first(quiet, inode, part.end, high)?.is_some() {
+        resize::ask(me.area(), inode, Goal::Size, size);
+        return Ok(true);
     }
-    if now > old {
-        back(edit, inode, from, end).unpack()?;
+    part.require(quiet, me)?;
+    // A page cuts in this hold of the lock, with savepoints. Nothing can be refused after it.
+    let more = writes::resize_far(edit, me.process, inode, size, ms)?;
+    let from = (inode.row().size().get() as u64).max(part.start);
+    let end = high.min(part.end);
+    if from < end {
+        part.transfer(me.area(), from, (end - from) as u32, 0);
     }
-    part.transfer(me.area(), from, (end - from) as u32, 0);
     Ok(more)
 }
 
 /// A different operation may have reused OUT since the last file step.
 #[inline(always)]
 pub(crate) fn begin_step(area: &Area) {
+    resize::next_call(area);
     if matches!(area.need_first().get(), crate::needs::MAPPING | TRANSFER) {
         area.need_first().put(0);
     }
@@ -300,10 +296,25 @@ pub(crate) fn begin_step(area: &Area) {
 
 #[inline(always)]
 pub(crate) fn empty(edit: Edit, me: Caller, inode: InodeId, ms: f64) -> Result<bool, Refusal> {
-    resize(edit, me.number(), inode, 0.0, ms)
+    let more = resize(edit, me.number(), inode, 0.0, ms)
         .unpack()
         .map_err(|halt| match halt {
             Halt::Refused(refusal) => refusal,
             Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
-        })
+        })?;
+    // The `truncate` that goes on with the open file asks for it again.
+    resize::forget(me.area());
+    Ok(more)
+}
+
+pub(crate) use resize::{RESIZE, once_more};
+
+/// The host settles this need without the disk. It is no lack of space, and a
+/// loan of pages stays until the host has to wait.
+#[inline(always)]
+pub(crate) fn is_for_host(area: &Area) -> bool {
+    matches!(
+        area.need_first().get(),
+        crate::needs::MAPPING | resize::RESIZE
+    )
 }

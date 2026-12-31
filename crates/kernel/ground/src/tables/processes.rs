@@ -55,6 +55,63 @@ impl Stored for PendingMaps {
     }
 }
 
+/// The one file whose length a call of the thread changes in several steps, and what owns it. Only this reads and writes the sign.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kept {
+    Nothing,
+    /// Above 0: a `truncate` by its name, from its first step to its own end. It has cut a part already, so nothing else ends that.
+    ToCut(InodeId),
+    /// Below 0: a resize that has charged pages behind the end. They go when it stops before its time.
+    Charged(InodeId),
+}
+impl Stored for Kept {
+    type Bits = i32;
+    type Read = Kept;
+    type Written = Kept;
+    #[inline(always)]
+    fn read(bits: i32) -> Kept {
+        let Some(inode) = InodeId::from_word(bits.saturating_abs()) else {
+            return Kept::Nothing;
+        };
+        if bits > 0 {
+            Kept::ToCut(inode)
+        } else {
+            Kept::Charged(inode)
+        }
+    }
+    #[inline(always)]
+    fn bits(value: Kept) -> i32 {
+        match value {
+            Kept::Nothing => 0,
+            Kept::ToCut(inode) => inode.word(),
+            Kept::Charged(inode) => -inode.word(),
+        }
+    }
+}
+impl Kept {
+    #[inline(always)]
+    pub fn inode(self) -> Option<InodeId> {
+        match self {
+            Kept::Nothing => None,
+            Kept::ToCut(inode) | Kept::Charged(inode) => Some(inode),
+        }
+    }
+    #[inline(always)]
+    pub fn to_cut(self) -> Option<InodeId> {
+        match self {
+            Kept::ToCut(inode) => Some(inode),
+            Kept::Nothing | Kept::Charged(_) => None,
+        }
+    }
+    #[inline(always)]
+    pub fn charged(self) -> Option<InodeId> {
+        match self {
+            Kept::Charged(inode) => Some(inode),
+            Kept::Nothing | Kept::ToCut(_) => None,
+        }
+    }
+}
+
 row! {
     /// A process, or a thread of one. It fills whole cache lines, because its neighbours belong to other Workers.
     Process at proc, proc::WORDS, aligned 64 {
@@ -161,8 +218,8 @@ row! {
         /// The open file of a call that has several steps, and a second one.
         uses: Word<OrZero<FileId>> = USES;
         uses_too: Word<OrZero<FileId>> = USES_TOO;
-        /// The file of a `truncate` by name that has several steps.
-        cuts: Word<OrZero<InodeId>> = CUTS;
+        /// The file of a call that changes its length in several steps.
+        cuts: Word<Kept> = CUTS;
         wait_list: Word<WaitSite> = WAIT_LIST;
         /// What a call of the thread at a terminal has begun, and when a `read` there gives up.
         at_terminal: Word<AtTerminal> = TTY_CALL;

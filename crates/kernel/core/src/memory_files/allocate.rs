@@ -7,6 +7,7 @@ use crate::calls::{Caller, begin};
 use crate::held::{Step, hold, opened};
 use crate::inodes::{Times, dirty_inode, lacks_room, no_room, touch_file};
 use crate::loads::stop_of;
+use crate::mappings::access;
 use crate::names::next_to_free;
 use crate::notices::tell_open;
 use crate::pages::{
@@ -46,6 +47,7 @@ pub extern "C" fn allocate(
     available: u64,
 ) -> Reply {
     let (me, mut outside) = begin(caller);
+    access::begin_step(me.area());
     let ms = host::now(&outside);
     let step = Step(how);
     let result = with_room::<false, _, _>(&mut outside, me.worker, |edit| {
@@ -263,6 +265,10 @@ impl Request {
             }
             page_to_write(edit, inode, index, ZERO, spared).unpack()?;
             added |= 1 << (index - from);
+        }
+        if from == self.first && size > old {
+            // The gap is all of what this shows. It has no bytes of its own.
+            access::write(edit, me, inode, size, 0)?;
         }
         if size > old
             && let Some(page) = clear_past_end(edit, inode, old, size, spared)?

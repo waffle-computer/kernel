@@ -4,11 +4,12 @@
 use crate::asks;
 use crate::calls::{Caller, Given, begin};
 use crate::files::find_goal;
+use crate::inodes::dirty_inode;
 use crate::mappings::access;
 use crate::names::use_less;
 use crate::needs::Need;
 use crate::notices::{By, tell, tell_found};
-use crate::pages::Halt;
+use crate::pages::{DIRECT, Halt, cut_pages, pages_of};
 use crate::path::{Ending, charge_links};
 use crate::proc;
 use crate::room::with_room;
@@ -21,7 +22,8 @@ use ground::edit::Edit;
 use ground::host;
 use ground::ids::{InodeId, Node};
 use ground::lock::Locked;
-use ground::tables::processes::Process;
+use ground::tables::processes::{Kept, Process};
+use ground::tables::store::PAGE_BYTES;
 
 /// Of a long file it takes only a part away, and answers 1. The same call goes on with `is_later`, until the answer is 0.
 #[unsafe(no_mangle)]
@@ -38,6 +40,13 @@ pub extern "C" fn truncate_at(
 ) -> Answer {
     let (me, mut outside) = begin(caller);
     access::begin_step(me.area());
+    // Pages that a resize of this thread has charged and left. It has stopped without a word.
+    if !is_later
+        && me.thread.cuts().get().charged().is_some()
+        && let Err(refusal) = drop_charged(caller)
+    {
+        return Err::<bool, _>(refusal).into();
+    }
     // Read the path left by the host once, before looking it up or reporting the change.
     let given = Given::new(directory, true, bytes, Head64(a, b, c, d)).loaded(me);
     let ms = host::now(&outside);
@@ -45,7 +54,7 @@ pub extern "C" fn truncate_at(
         // Whether there is such a file counts only after this.
         is_size(size)?;
         let found = if is_later {
-            me.thread.cuts().get()
+            me.thread.cuts().get().to_cut()
         } else {
             begin_cut(edit, me, given, size)?
         };
@@ -62,7 +71,9 @@ pub extern "C" fn truncate_at(
             tell_cut(edit, me, given, inode);
             end_cut(*edit, me.thread);
         } else if !is_later {
-            edit.set(me.thread.cuts(), Some(inode));
+            // One of a call that a handler has jumped out of.
+            end_cut(*edit, me.thread);
+            edit.set(me.thread.cuts(), Kept::ToCut(inode));
             edit.add(row.opens(), 1);
         }
         Ok::<_, Refusal>(is_more_left)
@@ -115,12 +126,75 @@ fn cut(edit: Edit, me: Caller, inode: InodeId, size: f64, ms: f64) -> Result<boo
             Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
         })
 }
+/// A resize of this thread has charged pages behind the end. Whoever ends it before its time finds them by that. `by_path` says that the
+/// thread keeps the file for this same call. If it keeps one for another, that call goes on after this handler and needs it. Then nobody
+/// knows of the pages, and they stay until the file gets another length, like those of a stopped allocation.
+#[inline(always)]
+pub fn note_charged(edit: Edit, thread: &Process, inode: InodeId, by_path: bool) {
+    match thread.cuts().get() {
+        Kept::Charged(_) => {}
+        Kept::ToCut(_) if by_path => edit.set(thread.cuts(), Kept::Charged(inode)),
+        Kept::ToCut(_) => {}
+        Kept::Nothing => {
+            edit.set(thread.cuts(), Kept::Charged(inode));
+            edit.add(inode.row().opens(), 1);
+        }
+    }
+}
+/// The resize is over, or a handler runs in the middle of it and may jump out. The host knows how far it was, and nobody hears of that
+/// again. So the pages go, and a resize that goes on after all charges them anew. The file of a `truncate` that cuts stays.
+#[inline(never)]
+pub fn drop_charged(caller: u32) -> Result<(), Refusal> {
+    let (me, mut outside) = begin(caller);
+    while me.thread.cuts().get().charged().is_some() {
+        edit(&mut outside, me.worker, |edit| {
+            drop_step(edit, me.thread);
+            Ok::<_, Refusal>(())
+        })?;
+    }
+    Ok(())
+}
+/// [`drop_charged`] for a thread whose Worker is gone, all under one lock.
+#[inline(always)]
+pub fn drop_charged_of(edit: Edit, thread: &Process) {
+    while thread.cuts().get().charged().is_some() {
+        drop_step(edit, thread);
+        edit.savepoint();
+    }
+}
+/// Frees as many pages behind the end as one change can, and lets go of the file with the last ones. Others may count on such pages for
+/// a length of their own. They see that some are lost, and look again. The contents stay the same, and so does their time: whoever undoes
+/// an allocation by that finds none of its pages here.
+#[inline(never)]
+fn drop_step(edit: Edit, thread: &Process) {
+    let Some(inode) = thread.cuts().get().charged() else {
+        return;
+    };
+    let row = inode.row();
+    let size = row.size().get();
+    edit.open(inode);
+    // Without a page of the map in memory, a cut looks only at pages before the old end. A growth can have stopped among the first ones,
+    // which are in the row itself. An ordinary cut never finds any there, so only this looks.
+    let looked = size.max((DIRECT * PAGE_BYTES) as f64);
+    let left = cut_pages(edit, inode, looked, size);
+    dirty_inode(edit, inode);
+    if left <= pages_of(size) {
+        end_charged(*edit, thread);
+    }
+}
+/// The pages are in the file, or gone.
+#[inline(always)]
+pub fn end_charged(me: Locked, thread: &Process) {
+    if thread.cuts().get().charged().is_some() {
+        end_cut(me, thread);
+    }
+}
 /// The thread keeps no file for its `truncate` any more. That call is over, or the thread has left in the middle of it. What is cut
 /// stays cut.
 #[inline(always)]
 pub fn end_cut(me: Locked, thread: &Process) {
-    if let Some(inode) = thread.cuts().get() {
-        me.set(thread.cuts(), None);
+    if let Some(inode) = thread.cuts().get().inode() {
+        me.set(thread.cuts(), Kept::Nothing);
         use_less(me, inode);
     }
 }

@@ -6,6 +6,7 @@
 //! row that the thread has for it, or the disk Worker has been told to save everything.
 use crate::calls::{Caller, begin};
 use crate::loads::{is_disk_gone, put_question, refused};
+use crate::mappings::access::RESIZE;
 use crate::saves::{ask_for_save, is_done, outcome};
 use crate::waits::wait_on;
 use abi::layout::{Errno, LoadState, store};
@@ -95,7 +96,7 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
     let area = me.area();
     // The caller must resolve mapping needs locally. A stale delivery must
     // never be interpreted as a request for a page or consume a disk retry.
-    if matches!(area.need_first().get(), MAPPING | TRANSFER) {
+    if matches!(area.need_first().get(), MAPPING | TRANSFER | RESIZE) {
         return Err(Errno::EINVAL.into());
     }
     // It may wait now, and what the page has told it is not for others.
