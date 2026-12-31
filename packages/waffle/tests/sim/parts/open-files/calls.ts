@@ -43,6 +43,8 @@ export class FileCalls extends ProgramInRust {
 
   make({ does, path = "", to = "" }: Step): void {
     switch (does) {
+      case Does.REAP:
+        return this.reap()
       case Does.OPEN:
         this.fd = worked(this.open(path))
         return
@@ -97,9 +99,11 @@ export class FileCalls extends ProgramInRust {
     const { calls, caller, fd } = this
     this.over(worked(this.step(CallStep.WHOLE, (how) => calls.truncate(caller, fd, size, how))))
   }
-  /** What the change leaves to be freed goes in changes of its own. */
   private freeing(change: () => number): void {
     worked(onceFree(this.owner, change))
+    this.reap()
+  }
+  private reap(): void {
     while (this.core.reapStep()) {}
   }
 }

@@ -1,7 +1,9 @@
 /** The program ends before each of its accesses, or puts its change back and ends before each access of that. */
-import type { Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
+import type { Access, Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { LockOrders, type Script } from "../../lock/lock-orders.ts"
 import { Scripted, searchOf } from "../../lock/scripted.ts"
+import { Seen } from "../../lock/watch.ts"
+import { LOCK_OWNER } from "../../../../kernel/tables/store.ts"
 import { everyEndOf } from "../every-end.ts"
 import { everyTurnOf } from "../every-turn.ts"
 import {
@@ -12,7 +14,7 @@ import {
   NEW,
   type OpenFilesPlan,
   OTHER,
-  PAGE,
+  pageOf,
   type Step,
   VICTIM,
 } from "./plan.ts"
@@ -30,7 +32,7 @@ const [WRITE, CUT, EMPTY, CLOSE, TELL] = [
 ].map((does): Step => ({ does })) as [Step, Step, Step, Step, Step]
 const planOf = (...steps: Step[]): OpenFilesPlan => ({
   isChecked: false,
-  steps,
+  programs: [steps],
   keeps: 0,
   ends: true,
   closes: false,
@@ -53,8 +55,11 @@ const bringing = [planOf(unlink(LATE)), planOf(open(NEW), rename(NEW, LATE))].ma
 /** Once the page has heard that the file has no name, the program changes others, and frees what somebody has left. */
 const keepingTwice: OpenFilesPlan = {
   ...planOf(unlink(LATE), TELL, open(NEW), WRITE, unlink(NEW), CLOSE),
+  ends: false,
   keeps: 2,
 }
+
+const PAGE = pageOf(keepingTwice)
 
 /** More accesses than it takes to put a change back and give the lock back. */
 const TIDIES = 1000
@@ -74,15 +79,23 @@ class Tidying extends Scripted<OpenFilesPlan> {
     }
   }
 }
+abstract class Hears extends LockOrders<OpenFilesPlan> {
+  /** The page goes on as soon as the first program has told it that the file has no name. */
+  protected told(plan = this.plan): Script {
+    this.look([], { plan })
+    const tells = plan.programs[VICTIM]!.findIndex(({ does }) => does === Does.TELL)
+    const done = this.notes.find(({ kind, a }) => kind === (N.DONE as number) && a === tells)!
+    return [[VICTIM, this.accessesOf(VICTIM, done.step)[0]!.own, pageOf(plan)]]
+  }
+}
 /**
  * The page closes the file and keeps it again. The program goes on before one of its accesses there, and stands still wherever it has
  * the lock.
  */
-class KeepsTwice extends LockOrders<OpenFilesPlan> {
+class KeepsTwice extends Hears {
   *all(): Generator<Case<OpenFilesPlan>> {
-    this.look([])
-    const told = this.told()
-    const heard: Script = [[VICTIM, told, PAGE]]
+    const heard = this.told()
+    const [[, told]] = heard as [Script[number]]
     this.look(heard)
     const closes = this.noted(PAGE, N.CLOSES)!.step
     const page = this.accessesOf(PAGE, closes)
@@ -100,13 +113,83 @@ class KeepsTwice extends LockOrders<OpenFilesPlan> {
       if (gives) yield this.caseWith(taken.concat([[VICTIM, gives.own + 1, PAGE]]))
     }
   }
-  /** The first access of the program after it has told the page. */
-  private told(): number {
-    const tells = this.plan.steps.findIndex(({ does }) => does === Does.TELL)
-    const done = this.notes.find(({ kind, a }) => kind === (N.DONE as number) && a === tells)!
-    return this.accessesOf(VICTIM, done.step)[0]!.own
+}
+const REST: Step = { does: Does.REST }
+/** So many turns that nobody takes by themselves, once the page has heard of the name. */
+const MOST_TURNS = 3
+/** The page and two programs. One takes the name away, and the other one frees what somebody has left. */
+const three = [
+  {
+    ...keepingTwice,
+    programs: [
+      [unlink(LATE), TELL, REST],
+      [open(NEW), { does: Does.REAP }],
+    ],
+  },
+  {
+    ...keepingTwice,
+    programs: [
+      [unlink(LATE), TELL, REST],
+      [open(NEW), unlink(NEW), CLOSE],
+    ],
+  },
+  { ...keepingTwice, programs: [[open(NEW), rename(NEW, LATE), TELL, REST], [unlink(OTHER)]] },
+  { ...keepingTwice, keeps: 1 as const, programs: [[unlink(LATE)], [unlink(KEPT)]] },
+] as const
+/**
+ * Everybody goes on in the middle of the others' calls: wherever somebody has just taken the kernel's lock or given it back, each of
+ * the others in turn. Between two of these places it makes no difference to the tables who goes first.
+ */
+class TurnsAtLock extends Hears {
+  *all(plan: OpenFilesPlan): Generator<Case<OpenFilesPlan>> {
+    yield* this.after(plan, plan.keeps > 1 ? this.told(plan) : [], MOST_TURNS)
+  }
+  private *after(
+    plan: OpenFilesPlan,
+    script: Script,
+    left: number,
+  ): Generator<Case<OpenFilesPlan>> {
+    yield this.caseWith(script, { plan })
+    if (left === 0) return
+    for (const next of this.nextTurns(plan, script)) yield* this.after(plan, next, left - 1)
+  }
+  private nextTurns(plan: OpenFilesPlan, script: Script): readonly Script[] {
+    this.look(script, { plan })
+    const page = pageOf(plan)
+    const actors = Array.from({ length: page + 1 }, (_, actor) => actor)
+    const last = script.at(-1)
+    const all = Array.from(this.accesses())
+    // Its actor stands still before that access, so the turn begins right after the one before it.
+    const from = last ? this.stepOf(all, last[0], last[1] - 1) : 0
+    // The page only looks from then on.
+    const until = this.notes.findLast(({ kind }) => kind === (N.GONE as number))?.step ?? Infinity
+    const places = this.afterLockChanges(all).filter(({ step }) => step > from && step <= until)
+    return places.flatMap(({ actor, own }) =>
+      actors
+        .filter((other) => other !== actor)
+        .map((other): Script => script.concat([[actor, own, other]])),
+    )
+  }
+  private stepOf(all: readonly Access[], who: number, which: number): number {
+    return all.find(({ actor, own }) => actor === who && own === which)?.step ?? 0
+  }
+  /** What each actor does next once it has taken the lock or given it back. */
+  private afterLockChanges(all: readonly Access[]): readonly Access[] {
+    const changes = new Set(this.lockChanges())
+    const before = new Map<number, number>()
+    return all.filter(({ actor, step }) => {
+      const last = before.get(actor)
+      before.set(actor, step)
+      return last !== undefined && changes.has(last)
+    })
+  }
+  private lockChanges(): readonly number[] {
+    return this.notes
+      .filter(({ kind, a, b }) => kind === (Seen.LOCK as number) && ((a ^ b) & LOCK_OWNER) !== 0)
+      .map(({ step }) => step)
   }
 }
+
 /** No multiple of what a loop of the core takes, so it comes to each place in one. */
 const SOME = 7
 
@@ -133,6 +216,15 @@ export const openFileSearchesOf = (suite: ThreadSuite<OpenFilesPlan>) => ({
   }),
   "every-turn-at-a-file-that-is-kept-again": searchOf(suite, [Moment.KEEPS_NAMELESS], (runner) =>
     new KeepsTwice(runner, suite, keepingTwice, PAGE).all(),
+  ),
+  "three-at-a-file-that-is-kept": searchOf(
+    suite,
+    [Moment.KEEPS],
+    // The page goes first. Otherwise the name is gone before it has kept the file.
+    ...three.map(
+      (plan) => (runner: ThreadRunner<OpenFilesPlan>) =>
+        new TurnsAtLock(runner, suite, plan, pageOf(plan)).all(plan),
+    ),
   ),
   "every-turn-at-a-file-that-is-kept": everyTurnOf(suite, {
     plans: [bringing[0]!, ...bringing.slice(1)],

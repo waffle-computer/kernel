@@ -1,4 +1,4 @@
-/** A program that changes files which the page has open, and ends somewhere in the middle. Then the page looks at them. */
+/** Programs that change files which the page has open, and end somewhere in the middle. Then the page looks at them. */
 import type { Checked } from "../../lock/changes.ts"
 
 export enum Does {
@@ -16,6 +16,10 @@ export enum Does {
   RENAME = 7,
   /** The page hears that the program has come so far. */
   TELL = 8,
+  /** Frees what others have left, as after every call that may leave something. */
+  REAP = 9,
+  /** Does nothing for a while, in which the others go on. */
+  REST = 10,
 }
 export interface Step {
   readonly does: Does
@@ -23,20 +27,21 @@ export interface Step {
   readonly to?: string
 }
 export interface OpenFilesPlan extends Checked {
-  readonly steps: readonly Step[]
+  /** What each program does. Each has a Worker of its own. */
+  readonly programs: readonly (readonly Step[])[]
   /**
    * How often the page keeps `LATE` to bring its contents, as `Pending.bringContents` does for a program that has asked for them. Some
    * programs may have asked before the file lost its name. Before the second time the page hears that nobody can find the file any
    * more and closes it, as after `Pending.look`.
    */
   readonly keeps: 0 | 1 | 2
-  /** The program may end anywhere. Otherwise it ends by itself. */
+  /** The programs may end anywhere. Otherwise they end by themselves. */
   readonly ends: boolean
   /** The page closes all that it has open after its look. Otherwise that is still there when the run is over. */
   readonly closes: boolean
 }
 
-/** The page's process has these open all the time, under the descriptors 0 and 1. The program inherits both. */
+/** The page's process has these open all the time, under the descriptors 0 and 1. The programs inherit both. */
 export const [KEPT, OTHER] = ["/kept", "/other"] as const
 export const OPEN_FILES = [KEPT, OTHER] as const
 /** Not there at first. */
@@ -45,9 +50,12 @@ export const NEW = "/new"
 export const LATE = "/late"
 export const PATHS = [KEPT, OTHER, NEW, LATE] as const
 
-export const [VICTIM, PAGE] = [0, 1] as const
+/** The first program. */
+export const VICTIM = 0
+export const pageOf = ({ programs }: OpenFilesPlan): number => programs.length
 /** The page's process has the first row. */
-export const [SHELL_SLOT, SLOT] = [0, 1] as const
+export const SHELL_SLOT = 0
+export const slotOf = (program: number): number => program + 1
 
 export enum N {
   /** The program begins with step `a`, and is through with it. */
@@ -58,7 +66,7 @@ export enum N {
   GONE = 4,
   /** What it was cut off in is put back by itself. */
   TIDIED = 5,
-  /** The page has undone or finished what the program left, `a` words, and has buried it. */
+  /** The page has undone or finished what program `b` left, `a` words, and has buried it. */
   BURIED = 6,
   /** It has looked at an open file: at descriptor `a`, or at the one that it keeps when that is `KEEPS`. */
   SAW_OPEN = 7,

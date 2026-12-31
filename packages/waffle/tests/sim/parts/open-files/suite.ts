@@ -11,14 +11,15 @@ import {
   NEW,
   type OpenFilesPlan,
   OTHER,
+  pageOf,
   PATHS,
   type Step,
-  VICTIM,
 } from "./plan.ts"
 import { OpenFilesMoment, OpenFilesProperty } from "./rules.ts"
 
-const ACTORS = 2
+const MOST_PROGRAMS = 2
 const [MOST_CHANGES, DEATH, CLOSES] = [3, 0.6, 0.5] as const
+const REAPS = 0.15
 const KEEPS = [0, 1, 2, 2] as const
 const NAMES = [KEPT, OTHER, NEW, LATE] as const
 const AT_OPEN = [Does.WRITE, Does.CUT, Does.EMPTY, Does.CLOSE] as const
@@ -34,6 +35,7 @@ const copiesText = change(
 function changeOf(dice: Dice): readonly Step[] {
   const path = dice.pick(NAMES)
   // Nobody can open this one before it has its contents, and here nobody waits for them.
+  if (dice.chance(REAPS)) return [{ does: Does.REAP }]
   const open: readonly Step[] = path === LATE ? [] : [{ does: Does.OPEN, path }]
   if (path !== LATE && dice.chance(0.5)) return open.concat({ does: dice.pick(AT_OPEN) })
   if (dice.chance(0.5)) return open.concat({ does: Does.UNLINK, path })
@@ -46,14 +48,17 @@ function stepsOf(dice: Dice): readonly Step[] {
 }
 const planOf = (dice: Dice): OpenFilesPlan => ({
   isChecked: dice.chance(0.5),
-  steps: stepsOf(dice),
+  programs: Array.from({ length: dice.between(1, MOST_PROGRAMS) }, () => stepsOf(dice)),
   keeps: dice.pick(KEEPS),
   ends: dice.chance(DEATH),
   closes: dice.chance(CLOSES),
 })
 /** Only the last steps can go, because each needs what those before it have opened. */
 function* smaller(plan: OpenFilesPlan): Generator<OpenFilesPlan> {
-  if (plan.steps.length > 1) yield { ...plan, steps: plan.steps.slice(0, -1) }
+  const { programs } = plan
+  if (programs.length > 1) yield { ...plan, programs: programs.slice(0, -1) }
+  for (const [program, steps] of programs.entries())
+    if (steps.length > 0) yield { ...plan, programs: programs.with(program, steps.slice(0, -1)) }
   if (plan.closes) yield { ...plan, closes: false }
   if (plan.keeps > 0) yield { ...plan, keeps: 0 }
 }
@@ -68,12 +73,12 @@ export const openFiles: Recipe<OpenFilesPlan> = {
   sometimes: Object.values(OpenFilesMoment).filter((one) => one !== OpenFilesMoment.TIDIED),
   changes: CHANGES.concat(copiesText),
   globals: checks,
-  actors: ACTORS,
+  actors: MOST_PROGRAMS + 1,
   length: 3000,
   limit: 200_000,
   holdups: { seeds: 0, actors: 0, odds: [0], oddsAtRisk: [0], ms: [1] },
   plan: planOf,
-  actorsOf: () => ACTORS,
-  mortals: ({ ends }) => (ends ? [VICTIM] : []),
+  actorsOf: (plan) => pageOf(plan) + 1,
+  mortals: ({ ends, programs }) => (ends ? Array.from(programs.keys()) : []),
   smaller: (plan) => Array.from(smaller(plan)),
 }

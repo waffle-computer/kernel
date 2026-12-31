@@ -1,4 +1,4 @@
-/** A program that changes files, and the page, which has some of them open and looks at them once that one is gone. */
+/** Programs that change files, and the page, which has some of them open and looks at them once the programs are gone. */
 import { BrokenWord } from "../../../../kernel/core/shared-numbers.ts"
 import { type LaterOrder, Making, partsOf } from "../../../../kernel/core/making.ts"
 import { makePart } from "../../../../kernel/core/making-in-rust.ts"
@@ -10,6 +10,7 @@ import { G } from "../../../../kernel/tables/layout.ts"
 import type { UnderLock } from "../../../../kernel/tables/lock.ts"
 import { InodeField as I } from "../../../../kernel/tables/store.ts"
 import { NO_PROGRAM } from "../../../../kernel/worker/task/unfinished.ts"
+import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
 import { type Context, needed, type Subject, type WasmAlone } from "../../threads.ts"
 import { SceneInRust } from "../../rust/scene.ts"
@@ -18,7 +19,7 @@ import { fileSceneOf } from "../file-scene.ts"
 import { hostOf } from "../host.ts"
 import { nameOf } from "../names.ts"
 import { setWorkerOf } from "../scene.ts"
-import { formatTables, kernelFor, PAGES_WORKER, pageFor, TABLES_BYTES } from "../tables.ts"
+import { AT, formatTables, kernelFor, PAGES_WORKER, pageFor, TABLES_BYTES } from "../tables.ts"
 import { FileCalls } from "./calls.ts"
 import {
   Does,
@@ -27,24 +28,30 @@ import {
   N,
   OPEN_FILES,
   type OpenFilesPlan,
-  PAGE,
+  pageOf,
   PATHS,
   SHELL_SLOT,
-  SLOT,
-  VICTIM,
+  slotOf,
 } from "./plan.ts"
 import { check } from "./rules.ts"
-import { inodeWord } from "./rows.ts"
 
 type Run = Context<OpenFilesPlan>
-/** Longer than the program takes. */
-const LONG_MS = 1000
+/** Longer than the others take for what they do. */
+const REST_MS = 20
+/** What a program tells the page. */
+enum Tells {
+  /** It has come to its step `TELL`. */
+  FAR = 1,
+  /** Its process has ended. */
+  OVER = 2,
+}
 const BYTES = Uint8Array.of(1, 2, 3)
 /** Stands for the contents of the file that comes later. */
 const SOURCE = Int32Array.from({ length: SOURCE_WORDS }, (_, i) => i + 1)
 const CONTENTS = new Uint8Array(5000).fill(7)
 /** Checked when it is made, because the page names a file by its row. */
 const LATE_ROW = 4
+const NAMES_LEFT = AT.base + AT.inode + LATE_ROW * I.WORDS + I.NLINK
 const later: LaterOrder = {
   kind: Making.LATER,
   path: LATE,
@@ -73,18 +80,21 @@ function tellBroken({ note }: Run, { words }: PageOwner | WorkerInRust, error: u
 }
 
 function work(context: Run, kernel: WorkerInRust): void {
-  const { plan, note, wasm, atRisk, post } = context
+  const { me, plan, note, wasm, atRisk, post } = context
+  const slot = slotOf(me)
   kernel.mutex.chaos = atRisk
-  const calls = new FileCalls(kernel, SLOT, needed(wasm).memory)
-  for (const [number, step] of plan.steps.entries()) {
+  const calls = new FileCalls(kernel, slot, needed(wasm).memory)
+  for (const [number, step] of plan.programs[me]!.entries()) {
     note(N.DOES, number)
-    if (step.does === Does.TELL) post(PAGE, true)
+    if (step.does === Does.TELL) post(pageOf(plan), Tells.FAR)
+    else if (step.does === Does.REST) rest(REST_MS)
     else calls.make(step)
     note(N.DONE, number)
   }
   note(N.ENDS)
-  hostOf(kernel).end(SLOT, 0)
+  hostOf(kernel).end(slot, 0)
   note(N.GONE)
+  post(pageOf(plan), Tells.OVER)
 }
 function run(context: Run): void {
   const { note, wasEnded } = context
@@ -102,10 +112,21 @@ function run(context: Run): void {
 class Page {
   /** The descriptor of the file that waits for its contents, and one, or 0. */
   private held = 0
+  private readonly undertaker: Undertaker
+  private readonly isFar: Promise<void>
+  /** By the program. Of one that is ended nobody hears this. */
+  private readonly over: readonly Promise<void>[]
   constructor(
     private readonly context: Run,
     private readonly kernel: PageOwner,
-  ) {}
+  ) {
+    this.undertaker = new Undertaker(kernel)
+    const far = Promise.withResolvers<void>()
+    const over = context.plan.programs.map(() => Promise.withResolvers<void>())
+    context.receive((from, what) => (what === Tells.FAR ? far : over[from]!).resolve())
+    this.isFar = far.promise
+    this.over = over.map(({ promise }) => promise)
+  }
   /** The page may not wait for the lock, so it comes again. */
   private now<T>(work: UnderLock<T>): Promise<T> {
     return this.kernel.whenFree(work)
@@ -117,11 +138,17 @@ class Page {
     const { note } = this.context
     this.held = (await this.now(() => this.kernel.page.keep(SHELL_SLOT, LATE_ROW, SOURCE))) ?? 0
     if (this.held <= 0) return note(N.KEEPS_NOTHING, this.held)
-    note(N.KEEPS, this.kernel.words[inodeWord(LATE_ROW, I.NLINK)]!, LATE_ROW)
+    note(N.KEEPS, this.kernel.words[NAMES_LEFT]!, LATE_ROW)
   }
-  async keepAgain(isTold: Promise<void>): Promise<void> {
-    const { note, gone } = this.context
-    await Promise.race([isTold, gone(VICTIM)])
+  async keepAgain(): Promise<void> {
+    const { note, gone, plan } = this.context
+    const ends = Array.from(plan.programs.keys(), gone)
+    await Promise.race(
+      [this.isFar].concat(
+        ends,
+        Promise.all(this.over).then(() => {}),
+      ),
+    )
     note(N.CLOSES)
     await this.drop()
     note(N.CLOSED)
@@ -132,13 +159,19 @@ class Page {
     this.held = 0
     if (held > 0) await this.now(() => kernel.close(SHELL_SLOT, held - 1))
   }
+  /** Each as soon as it is gone. One that ends by itself leaves nothing. */
   async bury(): Promise<void> {
-    const { note, gone, isGone, terminate } = this.context
-    const proof = gone(VICTIM)
-    await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
-    if (!isGone(VICTIM)) terminate(VICTIM)
-    const { undone } = await new Undertaker(this.kernel).find({ number: VICTIM, gone: proof })
-    note(N.BURIED, undone)
+    const { programs } = this.context.plan
+    await Promise.all(Array.from(programs.keys(), (program) => this.buryOne(program)))
+  }
+  private async buryOne(program: number): Promise<void> {
+    const { note, gone, isGone, terminate, plan } = this.context
+    const proof = gone(program)
+    await Promise.race([proof, this.over[program]!])
+    if (!plan.ends) return
+    if (!isGone(program)) terminate(program)
+    const { undone } = await this.undertaker.find({ number: program, gone: proof })
+    note(N.BURIED, undone, program)
   }
   /** At all that it has open, and at all paths. */
   async look(): Promise<void> {
@@ -179,14 +212,13 @@ class Page {
   }
 }
 async function look(context: Run): Promise<void> {
-  const { plan, beMainThread, receive } = context
+  const { plan, beMainThread } = context
   beMainThread()
   const kernel = pageFor(context)
   const page = new Page(context, kernel)
-  const isTold = new Promise<void>((resolve) => receive(() => resolve()))
   const keep = async (): Promise<void> => {
     if (plan.keeps > 0) await page.keep()
-    if (plan.keeps > 1) await page.keepAgain(isTold)
+    if (plan.keeps > 1) await page.keepAgain()
   }
   try {
     // The program may have ended with the lock, so the page can't wait for this before it has looked after that.
@@ -204,15 +236,15 @@ async function look(context: Run): Promise<void> {
 
 export const subject: Subject<OpenFilesPlan> = {
   sizes: [TABLES_BYTES],
-  setUp([memory], _plan, alone) {
+  setUp([memory], { programs }, alone) {
     formatTables(memory!)
     const scene = fileSceneOf(PAGES_WORKER, alone)
     const shell = scene.host()
     for (const path of OPEN_FILES) scene.write(shell, scene.open(shell, path), BYTES)
     new LateScene(needed(alone)).make()
-    setWorkerOf(memory!, scene.fork(shell), VICTIM)
+    for (const program of programs.keys()) setWorkerOf(memory!, scene.fork(shell), program)
   },
-  act: (context) => (context.me === PAGE ? look(context) : run(context)),
+  act: (context) => (context.me === pageOf(context.plan) ? look(context) : run(context)),
   watch: (watching) => new CallWatch(watching),
   check: (rules, { plan, memories: [memory], notes }) => check(rules, notes, plan, memory!),
   nameOf: (_memory, address) => nameOf(address),

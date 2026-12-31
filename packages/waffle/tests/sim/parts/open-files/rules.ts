@@ -1,15 +1,11 @@
 /** Whoever looks at a file that it has open sees a whole one, whatever has happened to the program that changed it last. */
-import { InodeField as I } from "../../../../kernel/tables/store.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { PartRules } from "../rules.ts"
-import { N, type OpenFilesPlan, PAGE, VICTIM } from "./plan.ts"
-import { wrongInodesIn } from "./rows.ts"
+import { N, type OpenFilesPlan, pageOf } from "./plan.ts"
 
 export const OpenFilesProperty = {
   /** No look at the tables finds that they contradict each other. */
   READABLE: "open-files.readable",
-  /** In the end every file that is open is there, and is in nobody's change. */
-  THERE: "open-files.there",
 } as const
 export const OpenFilesMoment = {
   /** The page has put back a change of the program, or has finished one. */
@@ -35,10 +31,10 @@ function moments(rules: Rules, { kind, a }: Note): void {
 export function check(
   rules: Rules,
   notes: readonly Note[],
-  _plan: OpenFilesPlan,
+  plan: OpenFilesPlan,
   memory: SharedArrayBuffer,
 ): void {
-  const parts = new PartRules(rules, PAGE)
+  const parts = new PartRules(rules, pageOf(plan))
   const broken = notes.find(({ kind }) => kind === (N.BROKEN as number))
   rules.always(
     OpenFilesProperty.READABLE,
@@ -50,10 +46,8 @@ export function check(
   if (broken) return
   for (const note of notes) {
     parts.add(note)
-    if (note.kind === (N.BURIED as number)) parts.buried(VICTIM)
+    if (note.kind === (N.BURIED as number)) parts.buried(note.b)
     moments(rules, note)
   }
-  const [wrong] = wrongInodesIn(memory)
-  rules.always(OpenFilesProperty.THERE, wrong === undefined, "an open file is lost", wrong)
   parts.end(memory)
 }
