@@ -119,9 +119,17 @@ The old workspace keeps using the site's storage. To delete it, use the old vers
 site's data once everything you need is in a place outside the site.
 
 This version can't import the archives of `workspaces.export()`, whose first bytes are `WAFDA001`.
-Keep them. An archive may be your only copy. Import it with the version that made it:
-`const { id } = await workspaces.import(file.stream(), { name: "Restored" })`. Then open that workspace
-with `workspaces.open(id)` and back its files up as above.
+Keep them. An archive may be your only copy. In the app with the version that made it, import it into a
+new workspace and back the files up as above. `archive` is the archive as a `File`.
+
+```ts
+import { workspaces } from "@waffle-os/runtime/workspaces"
+
+const { id } = await workspaces.import(archive.stream(), { name: "Restored" })
+const session = await workspaces.open(id)
+const backup = await backUp(session.filesystem)
+await session.close()
+```
 
 ### Workspaces that are not found
 
