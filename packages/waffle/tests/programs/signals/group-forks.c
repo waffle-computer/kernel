@@ -16,8 +16,8 @@ __attribute__((import_module("runtime_proc"), import_name("spawn"))) int spawn_i
 extern char **environ;
 
 enum { ROUNDS = 100, CHILDREN = 4, NS_PER_US = 1000, EVERYBODY = CHILDREN + 1, SETTLED_MS = 20, ENDS = 5, LOOK_US = 5 };
-/* In those two scenes: how long the group is stopped, what the leader computes before each child, and how long a child may take. */
-enum { STOPPED_MS = 1, COMPUTES = 20000, CHILD_MS = 1000 };
+/* In those two scenes: how long the group is stopped, and what the leader computes before each child. */
+enum { STOPPED_MS = 1, COMPUTES = 20000 };
 /* The first ones take longer, because something is loaded or made for them. Meanwhile the page starts a second Worker. */
 enum { SLOW_ROUNDS = 5, WARM_MS = 50 };
 static const char *scene;
@@ -123,12 +123,11 @@ static void make_one(char *program) {
   if (is("spawn") || is_apart()) children[made++] = start_self(program, "report");
   else if (checked(fork_here()) == 0) report();
 }
-/* Waits for all of them. Those that are stopped for good don't end by themselves. */
+/* The group has gone on by now, so a child that is still stopped would stay so for good. It ends here without having said anything. */
 static void end_children(void) {
-  int waited = 0;
   for (int at = 0; at < made; at++) {
-    for (; waitpid(children[at], NULL, WNOHANG) == 0 && waited < CHILD_MS; waited++) rest(1);
-    if (waited == CHILD_MS) kill(children[at], SIGKILL);
+    int status = 0;
+    while (waitpid(children[at], &status, WUNTRACED) == children[at] && WIFSTOPPED(status)) kill(children[at], SIGKILL);
   }
 }
 /* The first child comes before the word: in a browser it takes 50 times as long as the others, and hardly any of that is the call. */
