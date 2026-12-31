@@ -3,7 +3,6 @@ import type { KernelLayout } from "../tables/memory.ts"
 import { bindWorker, RustCore } from "../core.ts"
 import type { Binding } from "./task/binding.ts"
 import type { BellOf } from "../tables/process.ts"
-import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { SentOptions } from "./options.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
@@ -11,6 +10,7 @@ import type { ImageData } from "../late/system-image.ts"
 import { page } from "../graphics/questions.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { takePageClock } from "./page-clock.ts"
+import { isSeen, showLife } from "./seen.ts"
 
 export interface WorkerSetup {
   /** The page's `TABLES_VERSION`. */
@@ -22,8 +22,6 @@ export interface WorkerSetup {
   readonly lockName: string
   /** Which start of this number it is. The page takes it back when it ends the Worker. */
   readonly birth: number
-  /** A Web Lock that the page has. */
-  readonly pageLock: string
   /** Where the Worker comes from that checks large programs. */
   readonly admission: string | undefined
   readonly options: SentOptions
@@ -46,16 +44,13 @@ export enum Refusal {
   Ended = "ended",
 }
 export async function join(setup: WorkerSetup, build: Bind): Promise<Binding | Refusal> {
-  const { version, lockName, pageLock } = setup
+  const { version, lockName } = setup
   if (version !== TABLES_VERSION) return Refusal.OtherBuild
-  // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
-  const locks = Promise.all([
-    isTaken(navigator.locks, pageLock),
-    holdLock(navigator.locks, lockName),
-  ])
-  takePageClock((question) => postMessage(question))
-  page.postWith((message) => postMessage(message))
-  const [seesPage] = await locks
-  if (!seesPage) return Refusal.OtherLocks
+  const post = (message: unknown): void => postMessage(message)
+  await showLife(lockName, post)
+  // The page can look for the lock meanwhile.
+  takePageClock(post)
+  page.postWith(post)
+  if (!(await isSeen(post))) return Refusal.OtherLocks
   return build(setup) ?? Refusal.Ended
 }

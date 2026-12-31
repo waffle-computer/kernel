@@ -1,19 +1,19 @@
 /// <reference lib="webworker" />
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
-import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { newBroken, wrapped } from "../abi/gate.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
-import { takePageClock } from "../worker/page-clock.ts"
+import { type ClockQuestion, takePageClock } from "../worker/page-clock.ts"
+import { hearAnswer, isSeen, showLife } from "../worker/seen.ts"
 import { wantedBy } from "../abi/wanted.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { type Adapter, type MakeAdapter, makerAt, textOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart, ToWaiting } from "./lane-host.ts"
 import { FAULT, Handled } from "./layout.ts"
-import type { Connection, RunnerLives, RunnerSetup, ToRunner } from "./messages.ts"
+import type { Connection, RunnerSetup, RunnerWord, ToRunner } from "./messages.ts"
 import { closeRealm, report } from "./realm.ts"
 import { ALWAYS } from "./shapes.ts"
 
@@ -142,39 +142,26 @@ function leave(end: () => never): void {
     if (error !== LEAVE) throw error
   }
 }
-let lookAgain = (): void => {}
-/** Settled when the page has its lock again. When it never lost it, it ends this Worker. */
-function askPage(): Promise<void> {
-  postMessage({ otherLocks: true } satisfies RunnerLives)
-  return new Promise((resolve) => (lookAgain = resolve))
-}
-/** No program begins before the page can see that this Worker lives, for the program could end it. */
-async function live({ lockName, pageLock }: RunnerSetup): Promise<void> {
-  const { locks } = navigator
-  let [seesPage] = await Promise.all([isTaken(locks, pageLock), holdLock(locks, lockName)])
-  while (!seesPage) {
-    await askPage()
-    seesPage = await isTaken(locks, pageLock)
-  }
-  postMessage({ lives: true } satisfies RunnerLives)
-}
-function begin(setup: RunnerSetup): void {
-  const { version, lane, port, spins } = setup
+const tellPage = (message: RunnerWord | ClockQuestion): void => postMessage(message)
+async function begin({ version, lockName, lane, port, spins }: RunnerSetup): Promise<void> {
   // It would take the words of its lane for others.
-  if (version !== TABLES_VERSION) return postMessage({ otherBuild: true } satisfies RunnerLives)
-  const lives = live(setup)
-  takePageClock((question) => postMessage(question))
+  if (version !== TABLES_VERSION) return tellPage({ otherBuild: true })
+  await showLife(lockName, tellPage)
+  // The page can look for the lock meanwhile.
+  takePageClock(tellPage)
+  const seen = isSeen(tellPage)
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
   port.onmessage = async ({ data }: MessageEvent<ToWaiting>) => {
-    await lives
+    // No program begins before the page can see that this Worker lives, for the program could end it.
+    if (!(await seen)) return
     if (!("ahead" in data)) return run(caller, guest, data)
     // The start tells when it fails again.
     ahead = makerAt(data.ahead).catch(() => undefined)
   }
 }
 onmessage = ({ data }: MessageEvent<ToRunner>) => {
-  if ("lane" in data) begin(data)
-  else if ("again" in data) lookAgain()
+  if ("lane" in data) begin(data).catch(reportError)
+  else if ("goAhead" in data) hearAnswer(data)
   else connection.resolve(data)
 }

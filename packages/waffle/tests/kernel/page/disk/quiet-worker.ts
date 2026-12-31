@@ -1,15 +1,16 @@
 /** A disk Worker that says what a test has it say, and runs nothing. */
 import type { EraseSetup, FromDisk, OwnDiskSetup } from "../../../../kernel/page/disk-messages.ts"
+import type { GoAhead } from "../../../../kernel/worker/seen.ts"
 import { type DiskHooks, OwnDisk } from "../../../../kernel/page/own-disk.ts"
 
 export class QuietWorker {
   onmessage: ((event: { readonly data: FromDisk }) => void) | null = null
   onerror: ((event: { readonly message: string }) => void) | null = null
-  readonly told: OwnDiskSetup[] = []
+  readonly told: (OwnDiskSetup | GoAhead)[] = []
   isEnded = false
 
-  postMessage(setup: OwnDiskSetup): void {
-    this.told.push(setup)
+  postMessage(message: OwnDiskSetup | GoAhead): void {
+    this.told.push(message)
   }
   terminate(): void {
     this.isEnded = true
@@ -34,6 +35,7 @@ export function startQuiet(
       throw error
     },
     signal: undefined,
+    isSeen: async () => true,
     whenGone: () => new Promise(() => {}),
     stuck: { isThere: async () => true, free: async () => {} },
     ...hooks,

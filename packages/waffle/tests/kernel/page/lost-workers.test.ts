@@ -30,6 +30,7 @@ const QUIET_MS = 20
 /** So long the page waits for the first word of a Worker. */
 const SILENT_MS = 100
 const READY = { data: { ready: true } }
+const HERE = { data: { here: true } }
 
 let restore = (): void => {}
 let system: System
@@ -84,6 +85,12 @@ async function boot({
   await ready(warm + 1)
   await opening
 }
+/** Only the first Worker for programs, and beside it perhaps the one that answers lanes. */
+const FEWEST: Partial<SystemOptions> = { warm: 1, workers: 1 }
+const KINDS: readonly [string, number, Start][] = [
+  ["only Worker for programs", HOME, FEWEST],
+  ["Worker that answers lanes", LANES, { ...FEWEST, withLanes: true }],
+]
 const numbers = (): number[] => Array.from(system.remotes.keys()).toSorted((a, b) => a - b)
 const lost = (number: number): string =>
   `Error: Worker ${number} has ended by itself, and its programs with it`
@@ -278,6 +285,42 @@ test.each([
     expect(failures).toEqual([])
   },
 )
+test.each(KINDS)(
+  "the %s whose lock the page can't see asks for a reload once it has said that it lives",
+  async (_kind, number, options) => {
+    const reloads: string[] = []
+    await boot({ ...options, onNeedsReload: ({ message }) => reloads.push(message) })
+    const { length } = workers
+    workers.at(-1)!.vanish()
+    await until(() => workers.length > length)
+    const next = workers.at(-1)!
+    const answers = spyOn(next, "postMessage")
+    // It has its lock among others that have the same names.
+    next.vanish()
+    next.onmessage!(HERE)
+    await until(() => answers.mock.calls.length > 0)
+    expect(answers.mock.calls).toEqual([[{ goAhead: false }]])
+    expect(reloads).toEqual([])
+    next.onmessage!({ data: { otherLocks: true } })
+    await until(() => reloads.length > 0)
+    await Bun.sleep(QUIET_MS)
+    expect(reloads).toEqual([new OtherLocks().message])
+    expect([workers.length, next.isEnded, failures]).toEqual([length + 1, true, [lost(number)]])
+  },
+)
+test("a Worker goes ahead once the page has found its lock", async () => {
+  await boot(FEWEST)
+  workers[HOME]!.vanish()
+  await until(() => workers.length === 2)
+  const next = workers[1]!
+  const answers = spyOn(next, "postMessage")
+  next.onmessage!(HERE)
+  await until(() => answers.mock.calls.length > 0)
+  expect(answers.mock.calls).toEqual([[{ goAhead: true }]])
+  expect(system.remotes.get(HOME)?.works).toBe(false)
+  next.onmessage!(READY)
+  await until(() => system.remotes.get(HOME)?.works === true)
+})
 test("a Worker of another build asks for a reload, and then the page starts none", async () => {
   const reloads: string[] = []
   await boot({ onNeedsReload: ({ message }) => reloads.push(message) })
@@ -297,24 +340,39 @@ test("a Worker of another build asks for a reload, and then the page starts none
   })
   expect(failures).toEqual([lost(SECOND)])
 })
-test("a program's Worker that ends before it says a word is given up, and the next one may take longer", async () => {
-  await boot({ withLanes: true, startLimit: { limitMs: SILENT_MS } })
-  const [lanes, others] = [workers[2]!, workers.length]
-  const answers = spyOn(lanes, "postMessage")
-  const lane = makeLane(system.bell!.words.buffer as SharedArrayBuffer)
-  const tookMs: number[] = []
-  for (const wanted of [0, 1]) {
-    const from = performance.now()
-    lanes.onmessage!({ data: { wanted, init: { lane, port: new MessageChannel().port2 } } })
-    workers[others + wanted]!.vanish()
-    await until(() => answers.mock.calls.length > wanted)
-    tookMs.push(performance.now() - from)
-  }
-  expect(answers.mock.calls).toEqual([0, 1].map((lost) => [{ lost, hasLived: false }]))
-  expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
-  // A timer may be a little early.
-  expect(tookMs.map((ms, i) => ms >= SILENT_MS * 2 ** i * 0.8)).toEqual([true, true])
-})
+test.each([
+  ["it says a word", () => {}],
+  ["the page looks for its lock", (worker: PlayedWorker) => worker.onmessage!(HERE)],
+])(
+  "a program's Worker that ends before %s is given up, and the next one may take longer",
+  async (_when, say) => {
+    const reloads: string[] = []
+    await boot({
+      withLanes: true,
+      startLimit: { limitMs: SILENT_MS },
+      onNeedsReload: ({ message }) => reloads.push(message),
+    })
+    const [lanes, others] = [workers[2]!, workers.length]
+    const answers = spyOn(lanes, "postMessage")
+    const lane = makeLane(system.bell!.words.buffer as SharedArrayBuffer)
+    const tookMs: number[] = []
+    for (const wanted of [0, 1]) {
+      const from = performance.now()
+      lanes.onmessage!({ data: { wanted, init: { lane, port: new MessageChannel().port2 } } })
+      const runner = workers[others + wanted]!
+      runner.vanish()
+      say(runner)
+      await until(() => answers.mock.calls.length > wanted)
+      tookMs.push(performance.now() - from)
+    }
+    expect(answers.mock.calls).toEqual([0, 1].map((lost) => [{ lost, hasLived: false }]))
+    expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
+    // A timer may be a little early.
+    expect(tookMs.map((ms, i) => ms >= SILENT_MS * 2 ** i * 0.8)).toEqual([true, true])
+    // Nobody has said that it has other locks.
+    expect([failures, reloads]).toEqual([[], []])
+  },
+)
 test("a Worker that the page ends is not reported, nor are those of a system that ends", async () => {
   await boot()
   await system.kill(SECOND)
@@ -363,12 +421,6 @@ test("an error in a Worker that goes on is reported", async () => {
   expect(numbers()).toEqual([HOME, SECOND])
 })
 
-/** Only the first Worker for programs, and beside it perhaps the one that answers lanes. */
-const FEWEST: Partial<SystemOptions> = { warm: 1, workers: 1 }
-const KINDS: readonly [string, number, Start][] = [
-  ["only Worker for programs", HOME, FEWEST],
-  ["Worker that answers lanes", LANES, { ...FEWEST, withLanes: true }],
-]
 const SHORT_MS = 250
 const LONGEST_MS = 10_000
 
@@ -454,6 +506,13 @@ const LIMIT_MS = 200
 const FAILURES: readonly [string, (worker: PlayedWorker) => void][] = [
   ["breaks down", (worker) => worker.onerror!({ message: "RangeError: Out of memory" })],
   ["stays silent", () => {}],
+  [
+    "ends before the page looks for its lock",
+    (worker) => {
+      worker.vanish()
+      worker.onmessage!(HERE)
+    },
+  ],
 ]
 const FAILED_KINDS = KINDS.flatMap(([kind, number, options]) =>
   FAILURES.map(([what, say]) => [kind, what, { number, options, say }] as const),

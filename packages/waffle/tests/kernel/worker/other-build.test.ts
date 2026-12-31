@@ -34,9 +34,7 @@ test.each([
   const said = await new Promise((resolve, reject) => {
     made.onmessage = ({ data }) => resolve(data)
     made.onerror = ({ message }) => reject(new Error(message))
-    made.postMessage(
-      ask({ version, memory, at, number: 0, life: "life", pageLock: "page" } as never),
-    )
+    made.postMessage(ask({ version, memory, at, number: 0, life: "life" } as never))
   })
   expect(said).toEqual(answer)
   expect(Buffer.compare(before, new Uint8Array(memory))).toBe(0)

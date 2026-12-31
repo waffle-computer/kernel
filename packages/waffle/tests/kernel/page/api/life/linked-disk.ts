@@ -31,7 +31,7 @@ const linkedDisk: PageCase = {
     // Register before the receiver. A Worker can run listeners in registration order even with capture.
     const setup = scriptURL(`
       addEventListener("message", ({data}) => {
-        if ("pageLock" in data) postMessage(${JSON.stringify(SETUP)})
+        if ("life" in data) postMessage(${JSON.stringify(SETUP)})
       })
     `)
     const script = `

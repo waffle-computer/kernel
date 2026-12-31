@@ -7,6 +7,7 @@ import { LaneCore } from "../core.ts"
 import { tellFailures } from "../worker/failures.ts"
 import { takeForkFile } from "../worker/fork-files.ts"
 import { bind, join, Refusal, type WorkerSetup } from "../worker/join.ts"
+import { hearAnswer } from "../worker/seen.ts"
 import { SystemImage } from "../late/system-image.ts"
 import { LaneHost, type LaneOptions } from "./lane-host.ts"
 import type { FromLaneWorker, LaneSetup, ToLaneWorker } from "./messages.ts"
@@ -22,8 +23,7 @@ async function start(
 ): Promise<void> {
   const joined = await join(setup, bind)
   if (joined === Refusal.OtherBuild) return post({ otherBuild: true })
-  if (joined === Refusal.OtherLocks) return post({ otherLocks: true })
-  if (joined === Refusal.Ended) return
+  if (typeof joined === "string") return
   const admission = admissionBy(setup.admission)
   const options: LaneOptions = {
     ...setup.options,
@@ -68,6 +68,7 @@ function take(message: ToLaneWorker): void {
 }
 export const receive = ({ data }: MessageEvent<ToLaneWorker>) => {
   if ("setup" in data) return void start(data.setup, data.lanes)
+  if ("goAhead" in data) return hearAnswer(data)
   if ("forkFile" in data) return takeForkFile(data)
   if (host) take(data)
   else early.push(data)
