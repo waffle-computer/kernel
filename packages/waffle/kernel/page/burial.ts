@@ -73,6 +73,13 @@ export class Undertaker {
     await gone
     return this.bury(number, started, undefined)
   }
+  /**
+   * After a Worker that is proven gone and was ended without a mark, because the whole system is over. Its number isn't used again, so all
+   * that counts is the lock: the change that it was in the middle of is undone, and others get the lock.
+   */
+  async inherit(number: number): Promise<void> {
+    if (this.hasLock(number)) await this.kernel.recover(number, this.isPointless)
+  }
 
   private async bury(number: number, started: number, overMs: number | undefined): Promise<Burial> {
     const { kernel } = this

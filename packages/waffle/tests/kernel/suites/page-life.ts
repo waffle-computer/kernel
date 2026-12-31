@@ -6,6 +6,7 @@ import type { LosingPage, Times, Told } from "../page/api/life/losing.ts"
 import type { Over } from "../page/api/life/over.ts"
 import type { DiskChecks } from "../../page/page-life/disk.ts"
 import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
+import type { EndBesideStuck } from "../../page/page-life/stuck.ts"
 import { guestOf } from "../runner/guests.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
@@ -51,6 +52,7 @@ interface InPage {
   readonly life: LifeOfPage
   readonly losing: LosingPage
   readonly clearedEnd: ClearedEnd
+  readonly endBesideStuck: EndBesideStuck
   readonly diskChecks: DiskChecks
   kept?: string
 }
@@ -590,6 +592,19 @@ async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
   )
 }
 
+const endBesideStuck = (): ReturnType<EndBesideStuck> =>
+  (globalThis as unknown as InPage).endBesideStuck()
+/**
+ * Ending the programs needed the lock, and the stuck Worker had it. EAGAIN, as Linux counts. An end that also loses changes has a second
+ * error, and says more than this.
+ */
+const KEPT = "somebody keeps the lock: errno 6"
+/** The browser needs a while to end a script that computes for ever. Only then can the page save. */
+async function saveBesideStuck({ tab }: Bench): Promise<string | undefined> {
+  const seen = await tab.evaluate(endBesideStuck, undefined)
+  return seen.isFound && seen.said === KEPT ? undefined : JSON.stringify(seen)
+}
+
 const RELOAD = "Load the page again"
 /** EIO, as Linux counts. */
 const UNREADABLE = "start-failed 5"
@@ -809,6 +824,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a clear while the end of a runtime asks a full disk again",
       work: clearWhileEnding,
+    },
+    {
+      name: "a runtime that ends while a Worker computes for ever in the middle of a change saves what was written before",
+      work: saveBesideStuck,
     },
   )
   .concat(STOPPED_CASES, KEPT_CASES)
