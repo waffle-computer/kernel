@@ -28,6 +28,7 @@ import {
   type Kill,
   KEPT_ONE,
   LATE,
+  LATE_ROW,
   N,
   OPEN_FILES,
   type OpenFilesPlan,
@@ -53,8 +54,6 @@ const BYTES = Uint8Array.of(1, 2, 3)
 /** Stands for the contents of the file that comes later. */
 const SOURCE = Int32Array.from({ length: SOURCE_WORDS }, (_, i) => i + 1)
 const CONTENTS = new Uint8Array(5000).fill(7)
-/** Checked when it is made, because the page names a file by its row. */
-const LATE_ROW = 4
 const NAMES_LEFT = AT.base + AT.inode + LATE_ROW * I.WORDS + I.NLINK
 const later: LaterOrder = {
   kind: Making.LATER,

@@ -70,6 +70,8 @@ const LATE_FILE = FIRST_FILE + OPEN_FILES.length
 export const NEW = "/new"
 /** A file whose contents are elsewhere. Nobody has it open at first. */
 export const LATE = "/late"
+/** The page names a file by its row. This one is checked when the file is made. */
+export const LATE_ROW = 4
 export const PATHS = [KEPT, OTHER, NEW, LATE] as const
 
 /** A second name for a file, and a folder. Neither is there at first. */

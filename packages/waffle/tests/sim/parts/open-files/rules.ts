@@ -1,7 +1,7 @@
 /** Whoever looks at a file that it has open sees a whole one, whatever has happened to the program that changed it last. */
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { PartRules } from "../rules.ts"
-import { fileOf, N, type OpenFilesPlan, pageOf } from "./plan.ts"
+import { fileOf, LATE_ROW, N, type OpenFilesPlan, pageOf } from "./plan.ts"
 
 export const OpenFilesProperty = {
   /** No look at the tables finds that they contradict each other. */
@@ -33,7 +33,7 @@ function moments(rules: Rules, { kind, a }: Note): void {
   if (kind === N.BURIED && a < 0) rules.sometimes(OpenFilesMoment.FINISHED)
   if (kind === N.SAW_OPEN) rules.sometimes(OpenFilesMoment.SEEN)
   if (kind === N.KEEPS) rules.sometimes(OpenFilesMoment.KEEPS)
-  if (kind === N.CLOSED && a !== 0) rules.sometimes(OpenFilesMoment.LEFT)
+  if (kind === N.CLOSED && a === LATE_ROW) rules.sometimes(OpenFilesMoment.LEFT)
 }
 /**
  * Before all other rules: what a Worker still does after its burial can break any of them, and then one of those would say what is

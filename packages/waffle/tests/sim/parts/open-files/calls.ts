@@ -5,7 +5,7 @@ import { OpenHas, OpenHow, Step as CallStep } from "../../../../kernel/core/shar
 import { Access, Errno } from "../../../../kernel/tables/layout.ts"
 import { PAGE } from "../../../../kernel/tables/store.ts"
 import { offeredBy, onceFree } from "../../rust/core.ts"
-import { AT_POSITION, ProgramInRust } from "../../rust/program.ts"
+import { AT_POSITION, ProgramInRust, stagePath } from "../../rust/program.ts"
 import {
   linksOf,
   makesOf,
@@ -135,11 +135,7 @@ export class FileCalls extends ProgramInRust {
     return this.core.stage.byteOffset + which * PATH_ROOM
   }
   private put(path: string, which: number): number {
-    const { stage } = this.core
-    const from = which * PATH_ROOM
-    stage.fill(0, from, from + PATH_ROOM)
-    for (let i = 0; i < path.length; i++) stage[from + i] = path.charCodeAt(i)
-    return path.length
+    return stagePath(this.core, path, which * PATH_ROOM)
   }
   private open(path: string): number {
     const make = () => this.plain.open_staged(this.caller, Open.CREAT, HOW, MODE, this.put(path, 0))

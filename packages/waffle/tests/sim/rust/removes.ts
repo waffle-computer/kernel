@@ -1,7 +1,7 @@
 /**
  * JavaScript has no vectors to hand over, and the kernel's module takes the path of a name that goes in four of them. In the system the
- * part beside a program calls it, and here these small modules do. One calls remove or mknod with the 64 bytes at `path`, and the
- * other one calls rename with those at two paths.
+ * part beside a program calls it, and here these small modules do. One calls remove or mknod with the 64 bytes at `path`. The other two
+ * call rename and link with those at two paths.
  */
 import { AT_CWD } from "../../../kernel/abi/calls.ts"
 
