@@ -28,6 +28,7 @@ const WATCHED = [
   "write_pages",
   "give_pages_back",
   "truncate",
+  "allocate",
   "keep_starts",
   "let_go",
   "ask_disk",

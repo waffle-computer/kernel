@@ -453,6 +453,39 @@ for (const [what, stop] of Object.entries(IN_THE_WAY))
     homes.over()
   })
 
+inRust("an allocation counts anew when somebody has cut the file between its steps", () => {
+  const END = 2 * PART
+  // This one has a page everywhere. A resize gives a mapped part all of its pages, so the second one isn't mapped.
+  const written = mappedAt([0], END, { fill })
+  for (const size of [0, SIZE]) {
+    let hasCut = true
+    let at = 1
+    for (; hasCut; at++) {
+      const file = one(PART)
+      const { homes, program, fd, resizeBeside } = file
+      let made = 0
+      hasCut = false
+      homes.after = (name) => {
+        const isHeld = homes.log.lastIndexOf("take") > homes.log.lastIndexOf("finish")
+        if (name !== "allocate" || isHeld || ++made !== at) return
+        // The last step of all is no step between two.
+        hasCut = file.size() < END
+        if (hasCut) resizeBeside(size)
+      }
+      expect(program.allocate(fd, 0, END)).toBe(0)
+      expect(file.size()).toBe(END)
+      // The last time nobody has cut it.
+      const kept = hasCut ? size : PART
+      expect(file.bytesAt(0, kept)).toEqual(filled(kept, OLD))
+      expect(file.bytesAt(kept, END)).toEqual(filled(END - kept, 0))
+      expect(leftOf(file)).toBe(leftOf(written))
+      homes.over()
+    }
+    // At least the first time somebody has.
+    expect(at).toBeGreaterThan(2)
+  }
+})
+
 /** So many pages that one step can't free them. */
 const LONG_SIZE = (STEP_PAGES + 128) * PAGE
 function fill(h: Hand, fd: number, size: number): void {
