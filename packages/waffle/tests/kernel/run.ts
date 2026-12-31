@@ -46,8 +46,10 @@ class Run {
   private sides: Comparisons = new Map()
   private parts = 0
   private reason = ""
-  /** Of the parts that were under way when the run was stopped. */
-  private readonly openLogs: string[] = []
+  /** The parts whose browser is there now. */
+  private readonly active = new Set<Plan>()
+  /** What each part had under way that wasn't through when the run was stopped. */
+  private readonly interrupted = new Map<Plan, Omit<JobResult, "job">>()
   constructor(
     private readonly command: Command,
     private readonly folder: string,
@@ -57,11 +59,28 @@ class Run {
     if (this.stopped.signal.aborted) return
     this.reason = reason
     console.log(`Stopping: ${reason}`)
+    // Before the parts hear of it: one that closes its browser writes down what ran there as if it had failed by itself.
+    for (const plan of this.active) this.interrupt(plan)
     this.stopped.abort()
   }
-  /** What nobody could look at again: why something was still under way when the time was over. */
+  /** It may be what hangs, or only one that others have kept from its end. */
+  private interrupt(plan: Plan): void {
+    const { running, isOver } = readRows(plan.rows)
+    if (isOver) return
+    const ms = sinceLastRow(plan.rows)
+    this.interrupted.set(plan, {
+      name: running ?? `part ${plan.part}`,
+      ms,
+      isInterrupted: true,
+      problem: `${this.reason}, and it was under way for ${seconds(ms)}\n${lastOf(plan.log)}`,
+    })
+  }
+  /** Nobody could look again why something was still under way when the time was over. */
   get keptLogs(): readonly string[] {
-    return this.reason === TIME_IS_OVER ? this.openLogs : []
+    if (this.reason !== TIME_IS_OVER) return []
+    return Array.from(this.interrupted.keys())
+      .flatMap(({ rows, log, browserLog }) => [rows, log, browserLog])
+      .filter((file) => existsSync(file))
   }
   async everything(): Promise<number> {
     const { jobs, limitMs, sideBySide, json } = this.command
@@ -130,6 +149,7 @@ class Run {
       log: `${at}.log`,
       browserLog: `${at}.browser.log`,
     }
+    this.active.add(plan)
     const ended = await runBrowserSuite(
       [process.execPath, join(import.meta.dir, "runner/part.ts"), JSON.stringify(plan)],
       {
@@ -150,6 +170,7 @@ class Run {
       () => undefined,
       (error: Error) => error.message.split(":")[0]!,
     )
+    this.active.delete(plan)
     const { results, notes, misuses, left, running, isOver } = readRows(plan.rows)
     const add = (result: Omit<JobResult, "job">): void => {
       const whole = { ...result, job }
@@ -164,11 +185,11 @@ class Run {
     }))
     if (this.stopped.signal.aborted) {
       // It is not through, so its cases say nothing. But a misuse may be why it had to be stopped.
+      const interrupted = this.interrupted.get(plan) ?? []
       results
         .filter(({ problem }) => namesMisuse(problem))
-        .concat(unnamed)
+        .concat(unnamed, interrupted)
         .forEach(add)
-      if (!isOver) add(this.interrupted(plan, running))
       return true
     }
     for (const note of notes) console.log(`${titleOf(job)}: ${note}`)
@@ -178,18 +199,6 @@ class Run {
     add({ name: running ?? `part ${job.part}`, ms: 0, problem })
     const isStuck = results.length === 0 && running === undefined
     return left.length === 0 || isStuck
-  }
-  /** What was under way. It may be what hangs, or only one that others have kept from its end. */
-  private interrupted(plan: Plan, running: string | undefined): Omit<JobResult, "job"> {
-    const { rows, log, browserLog, part } = plan
-    const ms = sinceLastRow(rows)
-    this.openLogs.push(...[rows, log, browserLog].filter((file) => existsSync(file)))
-    return {
-      name: running ?? `part ${part}`,
-      ms,
-      isInterrupted: true,
-      problem: `${this.reason}, and it was under way for ${seconds(ms)}\n${lastOf(log)}`,
-    }
   }
 }
 

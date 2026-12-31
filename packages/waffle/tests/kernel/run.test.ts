@@ -187,36 +187,38 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     HANG_MS,
   )
 
-test(
-  "when the time is over, each case under way is named as interrupted, and only its logs stay until the next run",
-  async () => {
+test.each(["never ends", "fails when it is stopped"])(
+  "when the time is over, a case under way that %s is named as interrupted, and only its logs stay until the next run",
+  async (name) => {
     const json = join(root, "out.json")
     const both = ["--times", "2", "--side-by-side", "2"]
-    const child = start("goes on", "never ends", ...both, "--minutes", "0.1", "--json", json)
+    const child = start("goes on", name, ...both, "--minutes", "0.1", "--json", json)
     const text = await new Response(child.stdout).text()
     expect(await child.exited).toBe(1)
     const results = (await Bun.file(json).json()) as JobResult[]
     await rm(json)
-    expect(results.map(({ name, isInterrupted }) => [name, isInterrupted])).toEqual([
-      ["never ends", true],
-      ["never ends", true],
+    expect(results.map((one) => [one.name, one.isInterrupted])).toEqual([
+      [name, true],
+      [name, true],
     ])
     for (const { ms, problem } of results) {
       expect(problem).toStartWith("the time is over")
       expect(problem).toEndWith(LAST_WORD)
       expect(ms).toBeGreaterThan(0)
     }
-    expect(text.match(/^INTERRUPTED {2}never ends/gm)).toHaveLength(2)
+    expect(text.split(`INTERRUPTED  ${name} — `)).toHaveLength(results.length + 1)
     expect(text).toContain("0 of 0 right, 2 interrupted")
     expect(text).not.toContain("WRONG")
     expect(await sleepers()).toEqual([])
     const [left, ...others] = await readdir(root)
     expect(others).toEqual([])
-    const logs = (await readdir(join(root, left!))).filter((name) => name.startsWith("part-"))
-    const kept = [0, 1].flatMap((part) => [`part-${part}.jsonl`, `part-${part}.log`])
-    expect(logs.toSorted()).toEqual(kept)
-    expect(await readdir(join(root, left!))).toHaveLength(kept.length + 1)
-    for (const name of kept) expect(text).toContain(join(root, left!, name))
+    const files = await readdir(join(root, left!))
+    const logs = files.filter((file) => file.startsWith("part-"))
+    expect(files).toHaveLength(logs.length + 1)
+    expect(logs).toEqual(
+      expect.arrayContaining(["part-0.jsonl", "part-0.log", "part-1.jsonl", "part-1.log"]),
+    )
+    for (const file of logs) expect(text).toContain(join(root, left!, file))
     expect(await start("right").exited).toBe(0)
     await expectClean()
   },

@@ -28,8 +28,10 @@ export function readRows(path: string): PartReport {
     isOver: false,
     version: "",
   }
-  const rows = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : []
-  for (const row of rows) add(report, JSON.parse(row) as Row)
+  const text = existsSync(path) ? readFileSync(path, "utf8") : ""
+  // A part that still runs, or was killed, may be in the middle of its last row.
+  const rows = text.slice(0, text.lastIndexOf("\n") + 1).split("\n")
+  for (const row of rows.filter(Boolean)) add(report, JSON.parse(row) as Row)
   if (report.runningMisuse) report.misuses.push(report.runningMisuse)
   const ended = new Set(report.results.map(({ name }) => name))
   report.left = report.left.filter((name) => !ended.has(name) && name !== report.running)

@@ -21,7 +21,7 @@ interface Check {
 }
 /** A file of the run. The process that a case leaves when it never ends has its path as an argument. */
 export const LEFT_OPEN = "left-open"
-/** What the log of a case has that never ends. */
+/** What the log has of a case that never ends by itself. */
 export const LAST_WORD = "it waits for nobody"
 /** Nobody waits for it, and its arguments show whose it is. */
 function leaveProcess(run: TestRun): void {
@@ -59,6 +59,15 @@ async function runnerCheck(run: TestRun): Promise<void> {
         run.log(LAST_WORD)
         leaveProcess(run)
         await new Promise(() => {})
+      },
+    },
+    // As in a browser: that is closed first, and the case hears of it as an error.
+    "fails when it is stopped": {
+      async work() {
+        run.log(LAST_WORD)
+        await new Promise((_, reject) =>
+          process.once("SIGTERM", () => reject(new Error("the browser was closed"))),
+        )
       },
     },
     "two faults": {
