@@ -6,7 +6,7 @@ import { EINTR } from "../../../../kernel/abi/wire.ts"
 import { waitsOf } from "../../../../kernel/core/waits.ts"
 import type { FileParts, MappedImports } from "../../../../kernel/shared-memory/entry/contract.ts"
 import { P, Signal } from "../../../../kernel/tables/layout.ts"
-import { Task } from "../../../../kernel/worker/task/task.ts"
+import { makeTask } from "../../../../kernel/worker/task/task.ts"
 import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Rig } from "./fixture.ts"
@@ -116,7 +116,7 @@ inRust("a kill ends a wait for a file, and the next one in its place begins anew
   expect(said.splice(0)).toEqual(["forget", `wait ${PART}`])
   expect(world.kernel.proc(task.slot, P.Kill)).toBe(Signal.KILL)
   // As one that has got the slot of the first.
-  place.seat.proc = new Task(task.slot, task.pid)
+  place.seat.proc = makeTask(task.slot, task.pid)
   await expect(rig.run("ii", file_wait, [0, PART])).rejects.toBe(LEAVE)
   expect(said).toEqual(["forget", `wait ${PART}`])
 })

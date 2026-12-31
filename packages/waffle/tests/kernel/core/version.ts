@@ -191,7 +191,10 @@ function onTables(memory: SharedArrayBuffer, selected: Answering): CoreModules {
 /** What the word says when the change that was cut off has been taken back. The first note about it is the oldest. */
 function takenBack({ at, words }: World, word: number): number {
   const log = at.base + at.undo
-  const notes = Array.from({ length: Math.max(0, words[at.base + Head.UNDO]!) }, (_, i) => log + 2 * i)
+  const notes = Array.from(
+    { length: Math.max(0, words[at.base + Head.UNDO]!) },
+    (_, i) => log + 2 * i,
+  )
   const noted = notes.find((note) => words[note] === word)
   return words[noted === undefined ? word : noted + 1]!
 }

@@ -293,7 +293,9 @@ const cases: Cases = {
     // The first row of the table, which is free.
     words[NETWORK_BASE + Network.FirstDropped] = 1
     words[NETWORK_BASE + Network.LastDropped] = 1
-    breaks(c, BROKEN.DroppedRowWithoutFile, () => c.net("socket", Domain.UNIX, SocketType.STREAM, 0, VALUE))
+    breaks(c, BROKEN.DroppedRowWithoutFile, () =>
+      c.net("socket", Domain.UNIX, SocketType.STREAM, 0, VALUE),
+    )
   },
   "a search finds no files in what is left of a closed listener's connection"(f) {
     const c = channel(f)
