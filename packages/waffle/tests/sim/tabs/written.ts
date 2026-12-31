@@ -31,6 +31,18 @@ export const written: Readonly<Record<string, Written>> = {
     times: { work: 120, install: 700 },
     waits: { 1: [130, 170] },
   },
+  "takes-the-volume-from-whoever-came-first": {
+    times: { delay: 2, stop: 2000 },
+    waits: { 4: [0, 160, 4] },
+  },
+  "takes-the-volume-of-a-worker-that-still-saves": {
+    times: { work: 400, suspend: 100 },
+    waits: { 2: [2000, 4000, 100] },
+  },
+  "gives-each-volume-the-same-file-name": {
+    times: { work: 400, suspend: 100 },
+    waits: { 3: [2000, 4000, 100] },
+  },
   "asks-for-a-lock-before-the-folder": { times: { delay: 15 }, waits: { 0: [60, 130] } },
   "tries-on-after-a-clear": { times: { delay: 15 }, waits: { 0: [215, 280] } },
   "begins-to-watch-without-a-look": { times: { work: 120 }, waits: { 0: [10, 50] } },

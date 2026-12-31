@@ -22,10 +22,16 @@ export const Engine = {
    * a lock that is taken back doesn't let those behind it through.
    */
   Chromium: "chromium",
+  /**
+   * As Chromium can clear, too: the locks are the same for everybody, and a disk Worker that is ended with a file from before open never
+   * comes back from closing it. So it is never gone, whatever becomes of its page. Seen in 159 and 161.
+   */
+  StuckChromium: "stuck-chromium",
   /** A clear closes all files and leaves the locks alone. A page that is stopped loses its locks, and its Workers keep theirs. */
   WebKit: "webkit",
 } as const
 export type Engine = (typeof Engine)[keyof typeof Engine]
+export const isChromium = (engine: Engine): boolean => engine !== Engine.WebKit
 
 /** So often a page that stands still looks whether it can go on. */
 const STAND_LOOK_MS = 1
@@ -73,6 +79,10 @@ export interface Page<Exports = unknown> extends Client {
 export interface Worker extends Client {
   /** The page has ended it, or has itself ended. */
   isEnding: boolean
+  /** The site's data was cleared while it had a file open. */
+  hasOldFile: boolean
+  /** It never does anything any more, and has all its locks for good. See `Engine.StuckChromium`. */
+  isStuck: boolean
   /** When that was, and when the browser was done with it, in ms. */
   endingAt: number
   goneAt: number
@@ -102,6 +112,7 @@ export class Browser {
     this.post(client, run, "database"),
   )
   private readonly clients = new Map<string, Client>()
+  private readonly workers: Worker[] = []
   /**
    * Chromium refuses the site's files to everybody until it is started again or the site is cleared once more, and no page can help
    * it: the question that broke them was asked before the site's data went.
@@ -119,7 +130,7 @@ export class Browser {
     this.setUpLocks()
   }
   private setUpLocks(): void {
-    this.origin.locks.looksAfterWithdrawal = this.engine !== Engine.Chromium
+    this.origin.locks.looksAfterWithdrawal = !isChromium(this.engine)
   }
   private pause(name: TimeOf): number {
     const values = TIMES_MS[name]
@@ -276,10 +287,13 @@ export class Browser {
     const worker = Object.assign(client ?? this.never(actor.name), {
       actor,
       isEnding: false,
+      hasOldFile: false,
+      isStuck: false,
       endingAt: Infinity,
       goneAt: Infinity,
     })
     page.workers.push(worker)
+    this.workers.push(worker)
     return worker
   }
   /** It goes on for a moment. */
@@ -287,7 +301,12 @@ export class Browser {
     if (worker.isEnding) return
     worker.isEnding = true
     worker.endingAt = this.world.now / TICKS_PER_MS
-    this.later("worker ends", worker, this.pause("stop"), () => this.killWorker(worker))
+    this.later("worker ends", worker, this.pause("stop"), () => {
+      const isStuck =
+        this.engine === Engine.StuckChromium && worker.hasOldFile && worker.files.holding
+      if (isStuck) return this.stick(worker)
+      this.killWorker(worker)
+    })
   }
   /** The browser ends it at once, as when it needs its memory. */
   killWorker(worker: Worker): void {
@@ -337,7 +356,8 @@ export class Browser {
     if (!page.isStopped || !page.actor.alive) return
     page.isStopped = false
     if (!page.isBusy) this.world.thaw(page.actor)
-    for (const { actor } of page.workers) if (actor.alive) this.world.thaw(actor)
+    for (const { actor, isStuck } of page.workers)
+      if (actor.alive && !isStuck) this.world.thaw(actor)
     const { tellDropped } = page
     page.tellDropped = undefined
     if (tellDropped) this.post(page.actor.name, tellDropped, OriginTaskKind.Grant)
@@ -362,12 +382,21 @@ export class Browser {
       this.databases.endClear()
     })
   }
+  private stick(worker: Worker): void {
+    if (!worker.actor.alive) return
+    worker.isStuck = true
+    this.world.freeze(worker.actor)
+  }
   private clearFiles(): void {
     // With the old files goes whatever was wrong with them.
     this.isBrokenByChance = false
     if (this.engine === Engine.Chromium) {
       this.origin.clearSiteData()
       return this.setUpLocks()
+    }
+    if (this.engine === Engine.StuckChromium) {
+      for (const worker of this.workers) worker.hasOldFile ||= worker.files.holding
+      return this.origin.clearKeepingLocks()
     }
     this.origin.opfs.clearAndSever()
     this.origin.filesVersion++
