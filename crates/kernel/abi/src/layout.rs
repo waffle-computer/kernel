@@ -1708,6 +1708,8 @@ crate::numbered! { Place
     InodeStillInUse = 27,
     InodeNotFree = 28,
     HandleNotFree = 29,
+    FreeInode = 30,
+    UnfinishedInode = 31,
 }
 pub mod broken {
     pub const NONE: u32 = 0;

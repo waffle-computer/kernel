@@ -6,18 +6,20 @@ import { bucketOf, hashOf } from "../../../kernel/tables/name-hash.ts"
 import { COMPUTED, DentryField as D, InodeField as I } from "../../../kernel/tables/store.ts"
 import { Ioctl } from "../../../kernel/tables/termios.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
-import { stopClock } from "../world.ts"
+import { factsOfOpen } from "../../../kernel/core/facts-in-rust.ts"
+import { newWorker, OTHER, stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { opened, stopped } from "./broken.ts"
 import { coreNamed } from "./builds.ts"
 import { FileRows } from "./file-rows.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, fileRow, type Findings, runCases } from "./findings.ts"
+import { OwnPage } from "./own-page.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER, Program } from "./program.ts"
 import { chmod, list, rename, setFlags, unlink } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
-import { chooseCore } from "./version.ts"
+import { answering, chooseCore } from "./version.ts"
 import { PLACES } from "../../../tooling/kernel-numbers.ts"
 
 const FILE = "/open/a"
@@ -72,14 +74,43 @@ const handles: Record<string, Call> = {
   close: kinds.close!,
 }
 
+const CHANGED_WITHOUT_LOCK = "a file changes under a reader that has the lock"
+/** All that tell what a file says. Each comes to it in its own way, and takes the lock when it can't read it otherwise. */
+const looks: Readonly<Record<string, (h: Hand) => () => unknown>> = {
+  stat: (h) => () => h.stat(FILE),
+  fstat: (h) => {
+    const [fd, program] = [h.open(FILE), new Program(h)]
+    return () => program.fstat(fd)
+  },
+  "the page": (h) => {
+    const [fd, { core: page }] = [h.open(FILE), new OwnPage(h.world)]
+    return () =>
+      page.make(h.task.slot, (_, core, process) => {
+        const told = factsOfOpen(core, core.caller(process), fd)
+        return typeof told === "number" ? told : 0
+      })
+  },
+}
+/** What nobody can read, and what the kernel says of it. */
+const unreadable = {
+  "is free": { field: I.MODE, place: PLACES.FreeInode, changed: () => 0 },
+  "somebody has not finished": {
+    field: I.SEQ,
+    place: PLACES.UnfinishedInode,
+    changed: (seq: number) => seq | 1,
+  },
+} as const
+
 const cases: Cases = {
-  "stat after a complete walk still finds an inode being changed"(f) {
+  [CHANGED_WITHOUT_LOCK](f) {
     const h = new Hand(false)
-    const { at, store } = h.world
+    const { kernel, at, tasks, store } = h.world
     const inode = fileRow(h, FILE)
     const seq = at.inode + inode * I.WORDS + I.SEQ
-    store[seq] = store[seq]! | 1
-    stopped(f, h, PLACES.UnreadableInode, inode, () => h.stat(FILE))
+    // Two more than before: a change that is over.
+    const changes = (): void => void (store[seq] = store[seq]! + 2)
+    const reader = newWorker(kernel.memory, at, OTHER, tasks, changes).with({ isForOneCall: false })
+    stopped(f, h, PLACES.UnreadableInode, inode, () => new Hand(false).with(reader).stat(FILE))
   },
   "a parent is missing even on the locked walk"(f) {
     const h = new Hand(false)
@@ -226,6 +257,17 @@ for (const [name, call] of Object.entries(kinds)) {
     stopped(f, h, PLACES.InvalidProcSubject, row.handle, () => call(h, fd, new Program(h)))
   }
 }
+for (const [who, prepare] of Object.entries(looks))
+  for (const [what, { field, place, changed }] of Object.entries(unreadable))
+    all[`${who} finds a file that ${what}`] = (f) => {
+      const h = new Hand(false)
+      const { at, store } = h.world
+      const inode = fileRow(h, FILE)
+      const look = prepare(h)
+      const word = at.inode + inode * I.WORDS + field
+      store[word] = changed(store[word]!)
+      stopped(f, h, place, inode, look)
+    }
 all["a read of a file of /proc whose handle is for a stored file"] = (f) => {
   const h = new Hand(false)
   h.addProc()
@@ -236,4 +278,5 @@ all["a read of a file of /proc whose handle is for a stored file"] = (f) => {
 }
 stopClock()
 await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
-await runCases(all, () => false)
+// The other build never stops in the middle of a look.
+await runCases(all, (name) => name === CHANGED_WITHOUT_LOCK && !answering.isStepped)

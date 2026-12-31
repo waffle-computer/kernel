@@ -30,4 +30,6 @@ export const BROKEN_PLACES: Readonly<Record<number, string>> = {
   27: "inode still in use",
   28: "inode not free",
   29: "handle not free",
+  30: "free inode",
+  31: "unfinished inode",
 }
