@@ -587,7 +587,10 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
-const NOT_REACHED: Readonly<Record<string, string>> = {}
+const NOT_REACHED: Readonly<Record<string, string>> = {
+  "attributes::tell_by_row":
+    "a terminal that no program can open in Rust. Only the core in TypeScript makes such a file, and the kind goes with it",
+}
 /** The compiler gives line 0 to code that it has joined from several places, and no line of the source can be looked for then. */
 const HAS_NO_LINE = /:0$/
 
