@@ -20,6 +20,15 @@ export enum Does {
   REAP = 9,
   /** Does nothing for a while, in which the others go on. */
   REST = 10,
+  /** Makes it longer without writing there. */
+  EXTEND = 11,
+  CHMOD = 12,
+  /** Sets both of its times. */
+  TIMES = 13,
+  /** The file at `path` is also at `to` from then on. */
+  LINK = 14,
+  MKDIR = 15,
+  RMDIR = 16,
 }
 export interface Step {
   readonly does: Does
@@ -58,6 +67,9 @@ export const NEW = "/new"
 /** A file whose contents are elsewhere. Nobody has it open at first. */
 export const LATE = "/late"
 export const PATHS = [KEPT, OTHER, NEW, LATE] as const
+
+/** A second name for a file, and a folder. Neither is there at first. */
+export const [ALSO, FOLDER] = ["/also", "/folder"] as const
 
 /** The first program. */
 export const VICTIM = 0

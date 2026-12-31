@@ -75,16 +75,31 @@ const AT_TWO_PATHS = passesOn(
   ),
 )
 
+/** It takes the first path as it is, also when a link is at its end. */
+const LINKS_AT_TWO_PATHS = passesOn(
+  5,
+  numbers(6).concat(PATH_TYPES, PATH_TYPES),
+  local(CALLER).concat(
+    constant(0),
+    constant(AT_CWD),
+    local(FROM_BYTES),
+    constant(AT_CWD),
+    local(TO_BYTES),
+    vectorsAt(FROM),
+    vectorsAt(TO),
+  ),
+)
+
 type Changes = (caller: number, bytes: number, path: number, mode: number) => number
 export function makesOf(offered: WebAssembly.Exports, memory: WebAssembly.Memory): Changes {
   return changeOf(AT_ONE_PATH, offered.mknod!, memory) as Changes
 }
 
-export type Removes = (caller: number, bytes: number, path: number) => number
-/** Takes away the name of a file. It is for the module that offers these functions. */
+export type Removes = (caller: number, bytes: number, path: number, isDirectory?: number) => number
+/** Takes away the name of a file, or of a directory. It is for the module that offers these functions. */
 export function removesOf(offered: WebAssembly.Exports, memory: WebAssembly.Memory): Removes {
   const remove = changeOf(AT_ONE_PATH, offered.remove!, memory) as Changes
-  return (caller, bytes, path) => remove(caller, bytes, path, 0)
+  return (caller, bytes, path, isDirectory = 0) => remove(caller, bytes, path, isDirectory)
 }
 
 export type Renames = (
@@ -97,4 +112,8 @@ export type Renames = (
 /** Gives a file another name. Somebody else's file can have that one, and loses it. */
 export function renamesOf(offered: WebAssembly.Exports, memory: WebAssembly.Memory): Renames {
   return changeOf(AT_TWO_PATHS, offered.rename!, memory) as Renames
+}
+/** Gives a file one more name. Nobody may have that yet. */
+export function linksOf(offered: WebAssembly.Exports, memory: WebAssembly.Memory): Renames {
+  return changeOf(LINKS_AT_TWO_PATHS, offered.link!, memory) as Renames
 }

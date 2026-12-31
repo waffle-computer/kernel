@@ -5,6 +5,7 @@ import { kernelFile } from "../../disk/sources.ts"
 import { change, CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
 import {
+  ALSO,
   Does,
   KEPT,
   LATE,
@@ -22,7 +23,16 @@ const [MOST_CHANGES, DEATH, CLOSES] = [3, 0.6, 0.5] as const
 const REAPS = 0.15
 const KEEPS = [0, 1, 2, 2] as const
 const NAMES = [KEPT, OTHER, NEW, LATE] as const
-const AT_OPEN = [Does.WRITE, Does.CUT, Does.EMPTY, Does.CLOSE] as const
+const AT_OPEN = [
+  Does.WRITE,
+  Does.CUT,
+  Does.EMPTY,
+  Does.CLOSE,
+  Does.EXTEND,
+  Does.CHMOD,
+  Does.TIMES,
+] as const
+const LINKS = 0.15
 
 /** The simulator has no iterator for shared memory. This copies the same bytes first. */
 const copiesText = change(
@@ -36,6 +46,7 @@ function changeOf(dice: Dice): readonly Step[] {
   const path = dice.pick(NAMES)
   // Nobody can open this one before it has its contents, and here nobody waits for them.
   if (dice.chance(REAPS)) return [{ does: Does.REAP }]
+  if (dice.chance(LINKS)) return [{ does: Does.LINK, path, to: ALSO }]
   const open: readonly Step[] = path === LATE ? [] : [{ does: Does.OPEN, path }]
   if (path !== LATE && dice.chance(0.5)) return open.concat({ does: dice.pick(AT_OPEN) })
   if (path === LATE || dice.chance(0.5)) return open.concat({ does: Does.UNLINK, path })

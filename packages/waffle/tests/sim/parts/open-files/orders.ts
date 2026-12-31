@@ -7,7 +7,9 @@ import { LOCK_OWNER } from "../../../../kernel/tables/store.ts"
 import { everyEndOf } from "../every-end.ts"
 import { everyTurnOf } from "../every-turn.ts"
 import {
+  ALSO,
   Does,
+  FOLDER,
   KEPT,
   type Kill,
   LATE,
@@ -24,6 +26,11 @@ import { OpenFilesMoment as Moment } from "./rules.ts"
 const open = (path: string): Step => ({ does: Does.OPEN, path })
 const unlink = (path: string): Step => ({ does: Does.UNLINK, path })
 const rename = (path: string, to: string): Step => ({ does: Does.RENAME, path, to })
+const link = (path: string, to: string): Step => ({ does: Does.LINK, path, to })
+const folder = (does: Does.MKDIR | Does.RMDIR): Step => ({ does, path: FOLDER })
+const [EXTEND, CHMOD, TIMES] = [Does.EXTEND, Does.CHMOD, Does.TIMES].map((does): Step => ({
+  does,
+})) as [Step, Step, Step]
 const [WRITE, CUT, EMPTY, CLOSE, TELL] = [
   Does.WRITE,
   Does.CUT,
@@ -46,6 +53,10 @@ const changes = [
   planOf(open(KEPT), unlink(KEPT)),
   planOf(open(NEW), WRITE, rename(NEW, KEPT)),
   planOf(rename(OTHER, KEPT)),
+  planOf(open(KEPT), EXTEND, CHMOD, TIMES, link(KEPT, ALSO), unlink(KEPT)),
+  planOf(folder(Does.MKDIR), rename(OTHER, `${FOLDER}/moved`), unlink(KEPT)),
+  planOf(open(NEW), link(NEW, ALSO), rename(ALSO, OTHER), TIMES, CLOSE),
+  planOf(folder(Does.MKDIR), folder(Does.RMDIR), link(OTHER, NEW), rename(NEW, KEPT)),
 ] as const
 const closing = changes.map((plan) => ({ ...plan, closes: true }))
 const bringing = [planOf(unlink(LATE)), planOf(open(NEW), rename(NEW, LATE))].map((plan) => ({
@@ -127,8 +138,21 @@ const both: readonly OpenFilesPlan[] = [
     [open(NEW), unlink(NEW), CLOSE],
     [open(NEW), WRITE, EMPTY],
   ],
+  [
+    [open(KEPT), EXTEND, link(KEPT, ALSO), CLOSE],
+    [link(OTHER, NEW), rename(NEW, KEPT), unlink(ALSO)],
+  ],
+  [
+    [folder(Does.MKDIR), rename(OTHER, `${FOLDER}/moved`)],
+    [rename(KEPT, OTHER), unlink(OTHER)],
+  ],
   [[unlink(LATE)], [open(NEW), rename(NEW, LATE)]],
-].map((programs, i) => ({ ...planOf(), programs, keeps: i === 3 ? 1 : 0 }))
+  [[link(LATE, NEW), unlink(LATE)], [unlink(NEW)]],
+].map((programs) => ({
+  ...planOf(),
+  programs,
+  keeps: programs.flat().some(({ path, to }) => path === LATE || to === LATE) ? 1 : 0,
+}))
 /** Neither is a multiple of what a loop of the core takes, or of the other, so they come to each pair of places in one. */
 const [STEP_OF_FIRST, STEP_OF_SECOND] = [5, 11] as const
 /**
