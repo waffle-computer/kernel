@@ -838,16 +838,6 @@ const READING: Cases = {
     },
     call: (p) => p.read(MASTER, 8000),
   },
-  "read the master, and let keys show": {
-    unlikeLinux: OTHER_ROOM,
-    prepare: (p) => {
-      strange(p)
-      p.write(SLAVE, OUT_RING)
-      neverWaits(p, MASTER)
-      type(p, "ab\r")
-    },
-    call: (p) => p.read(MASTER, 8000),
-  },
   "read the master after the other side has gone": {
     prepare: (p) => {
       strange(p)

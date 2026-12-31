@@ -173,7 +173,7 @@ type the key for the line again
 
 type the key for the line again when there is no room
   fd_write → 0, 1
-  terminal 0: typed none → 1 × 18
+  terminal 0: taken 10 → 11
 
 type an end of file
   fd_write → 0, 4
@@ -438,13 +438,6 @@ read the master, and let somebody print
     here:  fd_read → 0, 8000, 8000 bytes #3db767a1
     Linux: fd_read → 0, 4095, 4095 bytes #81e8bef9
 
-read the master, and let keys show
-  fd_read → 0, 8000, 8000 bytes #3db767a1
-  terminal 0: wanted 256 → none, column 95 → none, typed "ab\r" → none, printed 32768 bytes #3acf0fc5 → 24772 bytes #de248a89, arrived none → 1, taken none → 3, to read none → "ab\n", lines end at none → 3
-  otherwise on Linux: its terminals have room for other numbers of bytes
-    here:  fd_read → 0, 8000, 8000 bytes #3db767a1
-    Linux: fd_read → 0, 4095, 4095 bytes #81e8bef9
-
 read the master after the other side has gone
   fd_read → EIO
 
@@ -626,7 +619,7 @@ type an interrupt behind keys whose echo has no room
   fd_write → 0, 6
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, taken none → 6, unfinished line none → "c"
+  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, arrived none → 1, taken none → 6, unfinished line none → "c"
 
 type an interrupt behind a quote, when nobody has read what is printed
   fd_write → 0, 4
@@ -638,23 +631,23 @@ type an interrupt behind a quoted key whose echo has no room
   fd_write → 0, 4
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: column 32766 → 32768, printed 32766 × 120 → 32768 bytes #65c2b58e, taken none → 3, typed none → "c"
+  terminal 0: column 32766 → 32768, printed 32766 × 120 → 32768 bytes #65c2b58e, taken none → 4, unfinished line none → "c"
 
 type a quoted interrupt when nobody has read what is printed
   fd_write → 0, 4
-  terminal 0: typed none → [97 22 3 99]
+  terminal 0: taken none → 4, unfinished line none → [97 3 99]
 
 type an interrupt that keeps what is there, when nobody has read it
   fd_write → 0, 3
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: taken none → 1, typed none → [97 3]
+  terminal 0: taken none → 3, unfinished line none → "a"
 
 type an interrupt in raw mode, when nobody has read what is printed
   fd_write → 0, 4
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", arrived none → 1, taken none → 4, to read none → "c"
+  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", arrived none → 3, taken none → 4, to read none → "c"
 
 type an interrupt behind more than a program has room for
   fd_write → 0, 1

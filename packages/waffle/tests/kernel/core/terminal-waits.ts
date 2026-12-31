@@ -206,6 +206,8 @@ const left = (h: Hand, { slot }: Task): string =>
     .map((field) => h.world.kernel.proc(slot, field))
     .join()
 const NOTHING_LEFT = "0,0,0,0"
+/** A raw terminal has room for three of these before somebody reads them. */
+const PIECE = 4096
 /** What a call answers, or that its program ends there. */
 async function answerOf(call: Promise<number>): Promise<number | string> {
   try {
@@ -603,15 +605,18 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "the line is shown again at once, and not a part of it before there is room for all"(f) {
     const h = new Hand(false)
-    const [shell, looker] = [new Program(h), new Program(h)]
-    const [master, slave] = shell.terminal(PtyFlag.NOCTTY)
-    byChild(h, looker)
-    f.equal("type", shell.writeText(master, "some words"), 0)
+    const program = new Program(h)
+    const page = pageSide(h.world.kernel)
+    const fd = pageTerminal(h, false)
+    const type = (keys: string): number => page.type(FIRST, new TextEncoder().encode(keys))
+    f.equal("type", type("some words"), 10)
     const text = "x".repeat(OUT_RING - "some words^R\r\nsome".length)
-    f.equal("print", shell.writeText(slave, text), 0)
-    f.equal("type the key", shell.writeText(master, "\x12"), 0)
+    f.equal("print", program.writeText(fd, text), 0)
+    f.equal("type the key", type("\x12"), 1)
     let seen = ""
-    for (let more = ""; more !== "waits"; more = looker.readText(master, 20_000)) seen += more
+    const part = new Uint8Array(20_000)
+    for (let count = page.look(FIRST, part); count > 0; count = page.look(FIRST, part))
+      seen += new TextDecoder().decode(part.subarray(0, count))
     f.isTrue("what can be read", seen === `some words${text}^R\r\nsome words`)
     f.isWhole(h)
     isInRust(f, h)
@@ -712,8 +717,9 @@ const cases: Readonly<Record<string, Case>> = {
         two,
         {
           unheard: () => {
-            // Its echo finds no room, so it waits for the next one who looks, and could send a signal.
-            f.equal("type a key", typist.writeText(master, "k"), 0)
+            // The last key finds no room for a program to read it, so it waits for the next one who looks, and could send a signal.
+            for (const keys of ["k".repeat(PIECE), "k".repeat(PIECE), "k".repeat(PIECE), "k"])
+              f.equal("type keys", typist.writeText(master, keys), 0)
             f.equal("dup2", by.dup(h.task, other, slave, true, false), slave)
           },
         },

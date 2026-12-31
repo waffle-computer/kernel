@@ -4429,7 +4429,7 @@ type the key for the line again
 
 type the key for the line again when there is no room
   before: memory #863ebfe8, files #1314e244, processes #57e7f363, pipes #8c0a3423, terminals #1b8b9a1c, rest #cf002b2f
-  after: calls #2ce02c6a, memory #3d8773a7, pipes #e1ba0162, terminals #9d6606c4
+  after: calls #2ce02c6a, memory #3d8773a7, pipes #e1ba0162, terminals #9d6bf915
 
 type an end of file
   before: memory #651c98a8, files #1314e244, processes #57e7f363, pipes #9563e5cf, terminals #a7c7f317, rest #cf002b2f
@@ -4661,10 +4661,6 @@ read the master, and let somebody print
   before: memory #53c488ce, files #66a2ae5a, processes #93d727e0, pipes #1c48a2ea, terminals #fb6856bc, rest #53356e98
   after: calls #558b4f08, memory #27d5edb8, terminals #14269468
 
-read the master, and let keys show
-  before: memory #32db7586, files #561d3818, processes #f7f42de5, pipes #e108e7ad, terminals #110969b3, rest #cf002b2f
-  after: calls #558b4f08, memory #c688d5a0, pipes #8a9b4eff, terminals #42dcd6f4
-
 read the master after the other side has gone
   before: memory #651c98a8, files #1fcf7226, processes #4f6157f3, pipes #9563e5cf, terminals #1081462f, rest #f6fee204
   after: calls #2994a9df, memory #a60e1507
@@ -4840,27 +4836,27 @@ type an interrupt when nobody has read what is printed
 
 type an interrupt behind keys whose echo has no room
   before: memory #e0ce04ab, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #55df0add, rest #cf002b2f
-  after: calls #438eccf7, memory #4e65392a, processes #ddb5477e, pipes #9c20643e, terminals #30f25145, woken #faebc92d
+  after: calls #438eccf7, memory #4e65392a, processes #ddb5477e, pipes #effb6cde, terminals #7c3cbfb8, woken #faebc92d
 
 type an interrupt behind a quote, when nobody has read what is printed
   before: memory #e0ce04ab, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #55df0add, rest #cf002b2f
-  after: calls #24d56966, memory #c6c4f23a, processes #ddb5477e, pipes #aad23f78, terminals #74a030e7, woken #faebc92d
+  after: calls #24d56966, memory #c6c4f23a, processes #ddb5477e, pipes #d4768b1d, terminals #efa572b3, woken #faebc92d
 
 type an interrupt behind a quoted key whose echo has no room
   before: memory #26777f23, files #1314e244, processes #feace49b, pipes #a416962a, terminals #7045deb4, rest #cf002b2f
-  after: calls #f495e471, memory #d855607d, processes #ddb5477e, pipes #9d1a24d8, terminals #a3ad022c, woken #faebc92d
+  after: calls #f495e471, memory #d855607d, processes #ddb5477e, pipes #e51df9c8, terminals #3932d3b0, woken #faebc92d
 
 type a quoted interrupt when nobody has read what is printed
   before: memory #e0ce04ab, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #55df0add, rest #cf002b2f
-  after: calls #9142263c, memory #afc49929, pipes #c3f43af1, terminals #6d72b8ae
+  after: calls #9142263c, memory #afc49929, pipes #6a5aaafd, terminals #49630ae9
 
 type an interrupt that keeps what is there, when nobody has read it
   before: memory #dfa81dd1, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #de271192, rest #cf002b2f
-  after: calls #aff62dc6, memory #af614610, processes #ddb5477e, pipes #464bd03c, terminals #1b98adda, woken #faebc92d
+  after: calls #aff62dc6, memory #af614610, processes #ddb5477e, pipes #b5e5b244, terminals #da0c0ef3, woken #faebc92d
 
 type an interrupt in raw mode, when nobody has read what is printed
   before: memory #edca206b, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #112c6148, rest #cf002b2f
-  after: calls #fecbb030, memory #afc49929, processes #ddb5477e, pipes #5cf1cdb6, terminals #5c525c78, woken #faebc92d
+  after: calls #fecbb030, memory #afc49929, processes #ddb5477e, pipes #836456ce, terminals #0090a177, woken #faebc92d
 
 type an interrupt behind more than a program has room for
   before: memory #48969565, files #1314e244, processes #feace49b, pipes #5068fd3d, terminals #9f41a6b8, rest #cf002b2f

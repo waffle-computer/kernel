@@ -344,5 +344,10 @@ const cases: readonly Case[] = [
     script: "typing in-parts; echo status $?",
     out: lines('"abcd" "e\\n" "f\\n" ', "status 0"),
   },
+  {
+    name: "what is typed arrives although nobody looks at its echo",
+    script: "typed-ahead unseen; echo status $?",
+    out: lines("it reads 100000 bytes", "exited with 0", "status 0"),
+  },
 ]
 export default cases
