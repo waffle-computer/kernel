@@ -4,12 +4,12 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Clock, Signal } from "../../../kernel/abi/wire.ts"
-import { MaskChange, Disposition } from "../../../kernel/tables/process.ts"
+import { Clock, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
-import { stopClock } from "../world.ts"
+import { LockKeeper } from "../lock-keeper.ts"
+import { OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import {
@@ -50,7 +50,6 @@ function polls(): Waiter {
 }
 function epolls(): Waiter {
   const h = new Hand(false)
-  eventsOf(h.world)
   const program = new EventProgram(h)
   program.pipe()
   const epoll = program.epoll()!
@@ -87,14 +86,13 @@ const WAITS: Readonly<Record<string, Kind>> = {
 }
 
 const maskOf = ({ h }: Waiter): number => h.world.kernel.proc(h.task.slot, P.Blocked)
-const send = ({ h }: Waiter): void => void h.world.kernel.kill(h.task.pid, Signal.INT)
+const send = ({ h }: Waiter): void => void h.world.signals.kill(h.task.pid, Signal.INT)
 /** Has a handler for SIGINT, which runs `act`. Tells how often it ran. */
 function handles({ h, program }: Waiter, act = (): void => {}): () => number {
-  const { kernel } = h.world
-  kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+  h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
   let handled = 0
   program.place.seat.dispatch = () => {
-    if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+    if (h.world.signals.claimSignal(h.task.slot) !== Signal.INT) return 0
     handled++
     act()
     return RAN_AND_RESTARTS
@@ -104,7 +102,7 @@ function handles({ h, program }: Waiter, act = (): void => {}): () => number {
 /** One has come that it would handle, and its dispatcher takes none. */
 function leaves(waiter: Waiter): void {
   const { h, program } = waiter
-  h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+  h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
   program.place.seat.dispatch = () => 0
   program.mask(MaskChange.Block, INT)
   send(waiter)
@@ -115,6 +113,60 @@ function holdsOne(waiter: Waiter): () => number {
   waiter.program.mask(MaskChange.Block, INT)
   send(waiter)
   return handled
+}
+
+/**
+ * Another Worker takes the lock when `call` asks for the time and has asked `before` times by then, and has it until somebody waits
+ * for it. False when the call was over first.
+ */
+function meetsLock({ h }: Waiter, before: number, call: () => void): boolean {
+  const { kernel } = h.world
+  const keeper = new LockKeeper(kernel, OTHER)
+  const awaitLock = kernel.awaitLock.bind(kernel)
+  const now = performance.now.bind(performance)
+  let left = before
+  let waits = 0
+  // The other one is played in this thread, so nobody would end a sleep.
+  kernel.mutex.mayPark = false
+  kernel.awaitLock = () => {
+    waits++
+    keeper.drop()
+    awaitLock()
+  }
+  performance.now = () => {
+    if (left-- === 0) keeper.take()
+    return now()
+  }
+  try {
+    call()
+  } finally {
+    performance.now = now
+    kernel.awaitLock = awaitLock
+  }
+  if (left >= 0) return false
+  if (waits !== 1) throw new Error(`${waits} waits for a lock that was taken once`)
+  return true
+}
+/** Makes a new wait for each time that it asks what time it is, and the lock is taken then. Answers how many those are. */
+function atEachTime(make: () => Waiter, run: (waiter: Waiter, call: Meets) => void): number {
+  for (let before = 0; ; before++) {
+    let isMet = false
+    const waiter = make()
+    run(waiter, (call) => void (isMet = meetsLock(waiter, before, call)))
+    if (!isMet) return before
+  }
+}
+type Meets = (call: () => void) => void
+/** Each look at the clock finds that so many milliseconds have gone by since the last one. */
+function whileTimeFlies(ms: number, act: () => void): void {
+  holdsTime((time) => {
+    const { now } = performance
+    performance.now = () => {
+      time.at += ms
+      return now()
+    }
+    act()
+  })
 }
 
 function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
@@ -157,6 +209,36 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       f.equal("handlers that ran by then", handled(), alwaysLooks ? 2 : 1)
       isRight(f, waiter)
     },
+    "such a signal, a wait for no time, and a lock that is taken"(f) {
+      const times = atEachTime(make, (waiter, meets) => {
+        const handled = holdsOne(waiter)
+        onWaits(waiter.program)
+        meets(() => f.equal("the wait", waiter.wait(0n, 0), alwaysLooks ? -Errno.INTR : 0))
+        f.equal("handlers that ran", handled(), alwaysLooks ? 1 : 0)
+        f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+        isRight(f, waiter)
+      })
+      // `epoll_pwait` is over after its first look.
+      f.equal("whether the lock was taken", times > 0, alwaysLooks)
+    },
+    "such a signal, a wait with a limit, and a lock that is taken"(f) {
+      const times = atEachTime(make, (waiter, meets) => {
+        const handled = holdsOne(waiter)
+        meets(() => f.equal("the wait", waiter.wait(0n, LONG_MS), -Errno.INTR))
+        f.equal("handlers that ran", handled(), 1)
+        f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+        isRight(f, waiter)
+      })
+      f.isTrue("the lock was never taken", times > 0)
+    },
+    "such a signal, and a limit that is over before the call can wait"(f) {
+      const waiter = make()
+      const handled = holdsOne(waiter)
+      whileTimeFlies(2, () => f.equal("the wait", waiter.wait(0n, 1), -Errno.INTR))
+      f.equal("handlers that ran", handled(), 1)
+      f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+      isRight(f, waiter)
+    },
     "what is ready comes before the signal"(f) {
       const waiter = make()
       const handled = holdsOne(waiter)
@@ -184,6 +266,16 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       f.equal("the wait", waiter.wait(0n, 0), 0)
       f.equal("what it found", waiter.found(), late)
       isRight(f, waiter)
+    },
+    "a signal that the program leaves for later, a wait for no time, and a lock that is taken"(f) {
+      const times = atEachTime(make, (waiter, meets) => {
+        leaves(waiter)
+        onWaits(waiter.program)
+        meets(() => f.equal("the wait", waiter.wait(0n, 0), 0))
+        f.equal("what it found", waiter.found(), late)
+        isRight(f, waiter)
+      })
+      f.equal("whether the lock was taken", times > 0, alwaysLooks)
     },
     "a signal that the program leaves for later, and a wait with a limit"(f) {
       const waiter = make()
@@ -227,19 +319,19 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       let atWait: number | undefined
       onWaits(waiter.program, () => {
         atWait = handled()
-        waiter.h.world.kernel.dispose(waiter.h.task.slot, Signal.TERM, Disposition.Default, false)
-        waiter.h.world.kernel.kill(waiter.h.task.pid, Signal.TERM)
+        waiter.h.world.by.setSignal(waiter.h.task, Signal.TERM, SignalMode.DEFAULT)
+        waiter.h.world.signals.kill(waiter.h.task.pid, Signal.TERM)
       })
       send(waiter)
-      f.equal("how it ends", endOf(waiter, INT, LONG_MS), "left")
+      f.equal("how it ends", endOf(waiter, INT, LONG_MS), ENDED_BY_TERM)
       f.equal("handlers that ran before it slept", atWait, 1)
       isInRust(f, waiter.h, counted)
     },
     "a signal that it lets in ends the program"(f) {
       const waiter = make()
       waiter.program.mask(MaskChange.Block, TERM)
-      waiter.h.world.kernel.kill(waiter.h.task.pid, Signal.TERM)
-      f.equal("how it ends", endOf(waiter, 0n, LONG_MS), "left")
+      waiter.h.world.signals.kill(waiter.h.task.pid, Signal.TERM)
+      f.equal("how it ends", endOf(waiter, 0n, LONG_MS), ENDED_BY_TERM)
     },
     "a signal that only it held back ends the program before it has told anything"(f) {
       const waiter = make()
@@ -247,11 +339,11 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       const other = new Program(h)
       other.by = childOf(h, h.task)
       onWaits(waiter.program, () => {
-        h.world.kernel.kill(h.task.pid, Signal.TERM)
+        h.world.signals.kill(h.task.pid, Signal.TERM)
         other.list([BUFFER, 1])
         f.equal("write", other.write(1), 0)
       })
-      f.equal("how it ends", endOf(waiter, TERM, LONG_MS), "left")
+      f.equal("how it ends", endOf(waiter, TERM, LONG_MS), ENDED_BY_TERM)
     },
     "without a mask it has the one of the thread"(f) {
       const waiter = make()
@@ -263,12 +355,15 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
     },
   }
 }
-/** What a wait answers, or `left` when the program ends in it. */
+const endedBy = (signal: number): string => `ended by signal ${signal}`
+const ENDED_BY_TERM = endedBy(Signal.TERM)
+/** What a wait answers, or the signal that ends the program in it. */
 function endOf(waiter: Waiter, mask: bigint, ms: number): number | string | undefined {
   try {
     return waiter.wait(mask, ms)
   } catch (error) {
-    if (error === LEAVE) return "left"
+    const { task, world } = waiter.h
+    if (error === LEAVE) return endedBy(world.kernel.proc(task.slot, P.Kill))
     throw error
   }
 }

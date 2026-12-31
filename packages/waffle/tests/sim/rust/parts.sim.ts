@@ -4,10 +4,10 @@ import { testFaults, testSeeds } from "../seed-tests.ts"
 import { SUFFIX } from "./suffix.ts"
 import { partSearchesInRust, partSuitesInRust, terminalInRust } from "./suites.ts"
 
-/** As for the core in TypeScript. */
+/** So many that a change of the kernel, which gives every seed another run, still leaves some for each rare state. */
 const SEEDS = 500
 const family = familyLists(SUFFIX)
-/** Most of these need the same list there, and the others are only planted here. */
+/** Which list finds what hardly any seed comes to. */
 const ONLY_IN_ORDERS = {
   ...family.faults,
   "slept-without-a-second-look": "every-turn-of-a-mask-change-in-rust",
@@ -15,6 +15,8 @@ const ONLY_IN_ORDERS = {
   "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change-in-rust",
   "called-before-the-word-changes": "every-turn-of-a-mask-change-in-rust",
   "looked-for-a-sender-before-the-mask-changed": "sent-while-it-is-held-back-in-rust",
+  "looked-for-signals-before-the-lock": "every-turn-of-a-signal-in-fork-in-rust",
+  "what-comes-before-that-part-forgotten": "every-turn-of-a-signal-in-fork-in-rust",
   "gives-back-a-lock-that-was-taken-over": "taken-over-in-a-fast-call-in-rust",
   "told-to-stop-and-takes-the-lock": "taken-over-in-a-fast-call-in-rust",
   "counts-one-more-before-it-is-noted": "every-end-of-a-fast-call-in-rust",
@@ -59,6 +61,7 @@ const SHORT_LISTS = [
   ...family.short,
   "every-turn-of-a-mask-change-in-rust",
   "sent-while-it-is-held-back-in-rust",
+  "every-turn-of-a-signal-in-fork-in-rust",
   "taken-over-in-a-fast-call-in-rust",
   "every-end-of-a-fast-call-in-rust",
   "every-turn-of-a-pipe-in-rust",

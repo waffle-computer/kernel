@@ -1,10 +1,14 @@
-import { mutants, tornMutants } from "./mutants.ts"
-import { type Mutant } from "../engine.ts"
+import type { Mutant, Subject } from "../engine.ts"
 
-const all = (mutants as readonly Mutant[]).concat(tornMutants)
+/** The disk suite with the planted defects that have these names, separated by commas. */
+export type DiskWith = (names?: string) => Promise<Subject>
+export const nameOfCode = (names: string | undefined): string => names ?? "as it is"
 
-/** The planted defects with these names, separated by commas. */
-export function chosenDefects(names: string | undefined): readonly Mutant[] {
+/** Those of `all` with these names. */
+export function chosenFrom<Defect extends Mutant>(
+  all: readonly Defect[],
+  names: string | undefined,
+): readonly Defect[] {
   if (names === undefined) return []
   return names.split(",").map((name) => {
     const defect = all.find((mutant) => mutant.name === name)

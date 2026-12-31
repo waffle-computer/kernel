@@ -30,6 +30,8 @@ import {
 } from "./protocol.js"
 import { MediaSlotTable, rangeKeyOf, type MediaCodecSlot } from "./slots.js"
 import {
+  announceRoom,
+  announceProbeRoom,
   handleCodecClose,
   handleCodecConfigure,
   handleCodecOpen,
@@ -122,13 +124,20 @@ export interface MediaServiceOptions {
   readonly credit?: PartitionedMediaCredit
 }
 
+/** Wakes the service when the program has moved one of the rings. */
+interface RingWatch {
+  readonly cells: Int32Array
+  waiting: boolean
+}
+
 interface MediaConnectionOwner {
   readonly key: string
   readonly grant: number
   readonly id: number
   readonly access: ConnectionAccess
   readonly control: Int32Array
-  readonly commandCells: Int32Array
+  readonly commandWatch: RingWatch
+  readonly replyWatch: RingWatch
   readonly commands: RecordRing
   readonly replies: RecordRing
   readonly reader: LogicalReader
@@ -137,8 +146,15 @@ interface MediaConnectionOwner {
   readonly uploads: Map<number, StagedFrameUpload>
   phase: "live" | "retiring" | "retired"
   inFlightNativeCopies: number
-  waiting: boolean
+  /** Replies that found no room in the ring, oldest first. The program gets them before any other. */
+  readonly unsent: Uint8Array[]
+  unsentBytes: number
   readonly retiredWaiters: (() => void)[]
+}
+
+function watchOf(ring: SharedArrayBuffer): RingWatch {
+  const cells = new Int32Array(ring, 0, RECORD_RING_HEADER_BYTES / Int32Array.BYTES_PER_ELEMENT)
+  return { cells, waiting: false }
 }
 
 function connKey(grant: number, id: number): string {
@@ -241,11 +257,6 @@ export class MediaService {
       0,
       shared.control.byteLength / Int32Array.BYTES_PER_ELEMENT,
     )
-    const commandCells = new Int32Array(
-      shared.commands,
-      0,
-      RECORD_RING_HEADER_BYTES / Int32Array.BYTES_PER_ELEMENT,
-    )
     let commands: RecordRing
     let replies: RecordRing
     let uploadArena: MediaArena
@@ -283,7 +294,8 @@ export class MediaService {
       id: shared.id,
       access,
       control,
-      commandCells,
+      commandWatch: watchOf(shared.commands),
+      replyWatch: watchOf(shared.replies),
       commands,
       replies,
       reader,
@@ -292,7 +304,8 @@ export class MediaService {
       uploads: new Map(),
       phase: "live",
       inFlightNativeCopies: 0,
-      waiting: false,
+      unsent: [],
+      unsentBytes: 0,
       retiredWaiters: [],
     }
     this.#connections.set(key, owner)
@@ -323,12 +336,14 @@ export class MediaService {
   #drainConnection(conn: MediaConnectionOwner): void {
     const ran = conn.access.run(() => {
       if (conn.phase !== "live") return undefined
+      this.#sendUnsent(conn)
       this.#reclaimAndPumpOutputs(conn)
       for (let step = 0; step < 64; step++) {
         if (conn.phase !== "live") return undefined
+        if (this.#waitsForReader(conn)) return undefined
         const read = conn.reader.read()
         if (read.kind === RingResultKind.empty || read.kind === RingResultKind.readerClosed) {
-          this.#watchCommandRing(conn)
+          this.#watchRing(conn, conn.commandWatch)
           return undefined
         }
         if (read.kind === RingResultKind.progress) continue
@@ -354,25 +369,27 @@ export class MediaService {
     }
   }
 
-  #watchCommandRing(conn: MediaConnectionOwner): void {
-    if (conn.waiting || conn.phase !== "live") return
-    const seen = atomicsLoad(conn.commandCells, RING_WAKE_CELL)
-    const waited = atomicsWaitAsyncFor(conn.commandCells, RING_WAKE_CELL, seen, WAIT_POLL_MS)
+  #watchRing(conn: MediaConnectionOwner, watch: RingWatch): void {
+    if (watch.waiting || conn.phase !== "live") return
+    const seen = atomicsLoad(watch.cells, RING_WAKE_CELL)
+    const waited = atomicsWaitAsyncFor(watch.cells, RING_WAKE_CELL, seen, WAIT_POLL_MS)
     if (!waited.async) {
       this.#scheduleTurn()
       return
     }
-    conn.waiting = true
+    watch.waiting = true
     void waited.value.then(() => {
-      conn.waiting = false
+      watch.waiting = false
       if (conn.phase === "live") this.#scheduleTurn()
     })
   }
 
   #reclaimAndPumpOutputs(conn: MediaConnectionOwner): void {
     const opsCtx = this.#codecOpsContext(conn)
+    announceProbeRoom(opsCtx)
     for (const slot of this.#slots.connectionSlots(conn.key)) {
       pumpSlotEncodedOutputs(opsCtx, slot)
+      announceRoom(opsCtx, slot)
     }
   }
 
@@ -411,6 +428,16 @@ export class MediaService {
       void this.#beginRetireConnection(conn.key, reason, false)
       return false
     }
+    if (conn.unsent.length === 0 && this.#writeReply(conn, bytes)) return true
+    if (conn.phase !== "live") return false
+    conn.unsent.push(bytes)
+    conn.unsentBytes += bytes.byteLength
+    this.#watchRing(conn, conn.replyWatch)
+    return true
+  }
+
+  /** False when the ring is full, and also when it has ended, which retires the connection. */
+  #writeReply(conn: MediaConnectionOwner, bytes: Uint8Array): boolean {
     const acquired = conn.replies.tryAcquireWriter()
     if (acquired.kind !== RingResultKind.acquired) {
       const reason =
@@ -420,16 +447,32 @@ export class MediaService {
     }
     try {
       const written = acquired.writer.tryWrite(bytes)
-      if (written.kind === RingResultKind.written) return true
-      // Reply-ring exhaustion: never block the Worker; terminate with GPU_TERMINAL.resource.
-      const reason =
-        written.kind === RingResultKind.terminal ? written.reason : GPU_TERMINAL.resource
-      acquired.writer.release()
-      void this.#beginRetireConnection(conn.key, reason, false)
-      return false
+      if (written.kind === RingResultKind.terminal) {
+        void this.#beginRetireConnection(conn.key, written.reason, false)
+      }
+      return written.kind === RingResultKind.written
     } finally {
       acquired.writer.release()
     }
+  }
+
+  #sendUnsent(conn: MediaConnectionOwner): void {
+    let sent = 0
+    while (sent < conn.unsent.length && this.#writeReply(conn, conn.unsent[sent]!)) {
+      conn.unsentBytes -= conn.unsent[sent]!.byteLength
+      sent++
+    }
+    conn.unsent.splice(0, sent)
+    if (conn.unsent.length > 0) this.#watchRing(conn, conn.replyWatch)
+  }
+
+  /**
+   * A program that sends commands and never reads replies would fill the service's memory. Its next
+   * commands stay in the ring until it reads. A command that is partly read is finished first,
+   * because it holds memory that other connections share.
+   */
+  #waitsForReader(conn: MediaConnectionOwner): boolean {
+    return conn.unsentBytes >= MEDIA_LIMITS.maxUnsentReplyBytes && !conn.reader.assembling
   }
 
   #codecOpsContext(conn: MediaConnectionOwner): CodecOpsContext {
@@ -564,6 +607,8 @@ export class MediaService {
     }
     conn.phase = "retiring"
     conn.access.seal()
+    conn.unsent.length = 0
+    conn.unsentBytes = 0
     abortAllUploads(conn.uploads)
     this.#slots.retireConnection(conn.key, (s, g) =>
       conn.downloadArena.serviceInvalidateReadyDownload(s, g),

@@ -17,5 +17,3 @@ export enum Kind {
   /** In a folder of the computer, see `kernel/node/folder`. */
   FOLDER = 26,
 }
-/** `fdflags` of an open file. */
-export const NONBLOCK = 4

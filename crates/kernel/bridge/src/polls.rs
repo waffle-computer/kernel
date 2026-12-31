@@ -3,13 +3,13 @@
 use crate::program::Span;
 use crate::signals::{Masked, has_come};
 use crate::sleeps::moment_of;
-use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::waits::{Handled, Tried, Tries, deadline};
-use crate::{Here, host, or_negative};
+use crate::turns::{Call, Done, caller, finish, turns};
+use crate::waits::{Handled, Tries, deadline};
+use crate::{host, or_negative};
 use abi::layout;
-use abi::layout::{Clock, Errno, Subscription, answer, step, wire};
+use abi::layout::{Clock, Errno, Subscription, step, wire};
 use abi::questions::{Question, Ready, Want};
-use abi::{Answer, Numbered, RefusalOf, Reply, StopOf};
+use abi::{Answer, Failure, Numbered, Reply, StopOf};
 
 mod kernel {
     use abi::Reply;
@@ -21,17 +21,6 @@ mod kernel {
         pub safe fn take_long(caller: u32, offset: u32) -> u64;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
-mod slow {
-    // SAFETY: the program was made for these types. The host looks at every address.
-    #[link(wasm_import_module = "slow")]
-    unsafe extern "C" {
-        #[link_name = "wasi_snapshot_preview1.poll_oneoff"]
-        pub safe fn poll_oneoff(asked: u32, told: u32, count: u32, out: u32) -> i32;
-        #[link_name = "runtime_proc.ppoll"]
-        pub safe fn ppoll(asked: u32, told: u32, count: u32, out: u32, mask: u32) -> i32;
-    }
-}
 
 const ASKED_BYTES: u32 = layout::poll::SUBSCRIPTION_BYTES as u32;
 const TOLD_BYTES: u32 = layout::poll::EVENT_BYTES as u32;
@@ -40,49 +29,24 @@ const COST: u32 = 16;
 
 #[unsafe(export_name = "wasi_snapshot_preview1.poll_oneoff")]
 pub extern "C" fn poll_oneoff(asked: u32, told: u32, count: u32, out: u32) -> Done {
-    match poll(asked, told, count, out, 0).result() {
-        Ok(_) => finish(Call::Poll, count * COST, wire::SUCCESS),
-        Err(RefusalOf::Errno(failure)) => finish(Call::Poll, count * COST, failure.number()),
-        Err(
-            RefusalOf::NotHere
-            | RefusalOf::Outside
-            | RefusalOf::Busy
-            | RefusalOf::FromPage
-            | RefusalOf::Needs,
-        ) => elsewhere(Call::Poll, 0, 0, || {
-            slow::poll_oneoff(asked, told, count, out)
-        }),
-    }
+    // Preview 1 has the errno above zero.
+    let errno = -poll(asked, told, count, out, 0);
+    finish(Call::Poll, count * COST, errno)
 }
 /// With another signal mask while it waits, unless `mask` is 0.
 #[unsafe(export_name = "runtime_proc.ppoll")]
 pub extern "C" fn ppoll(asked: u32, told: u32, count: u32, out: u32, mask: u32) -> Done {
     let made = poll(asked, told, count, out, mask);
-    match made.result() {
-        Ok(_) | Err(RefusalOf::Errno(_)) => finish(Call::Poll, count * COST, made.number()),
-        Err(
-            RefusalOf::NotHere
-            | RefusalOf::Outside
-            | RefusalOf::Busy
-            | RefusalOf::FromPage
-            | RefusalOf::Needs,
-        ) => elsewhere(Call::Poll, 0, 0, || {
-            slow::ppoll(asked, told, count, out, mask)
-        }),
-    }
+    finish(Call::Poll, count * COST, made)
 }
 
-/// Not inlined, because both calls have it.
+/// 0, or the errno below zero. Not inlined, because both calls have it.
 #[inline(never)]
-fn poll(asked: u32, told: u32, count: u32, out: u32, mask: u32) -> Answer {
-    let made = match Poll::of(asked, told, count, out) {
+fn poll(asked: u32, told: u32, count: u32, out: u32, mask: u32) -> i32 {
+    or_negative(match Poll::of(asked, told, count, out) {
         Ok(poll) => poll.make(mask),
-        Err(errno) => Some(Err(errno.into())),
-    };
-    match made {
-        Some(made) => Answer::from_number(or_negative(made)),
-        None => Answer::from_number(answer::NOT_HERE),
-    }
+        Err(errno) => Err(errno.into()),
+    })
 }
 /// The lists of a call. Both are in the memory of the program, and what goes into the second one is not read from the first
 /// afterwards.
@@ -120,30 +84,24 @@ impl Poll {
     /// The computer's clock may be set while the call waits, so it asks anew when a time on that clock is due, each time that
     /// something wakes it.
     #[inline(always)]
-    fn make(self, mask: u32) -> Here<u32> {
-        let _masked = match Masked::at(mask)? {
-            Ok(masked) => masked,
-            Err(failure) => return Some(Err(failure)),
-        };
+    fn make(self, mask: u32) -> Result<u32, Failure> {
+        let _masked = Masked::at(mask)?;
         let mut tries = Tries::new(Handled::Ends).saying(step::LATE);
-        let (mut began, mut woken) = (None, None);
-        let mut has_looked = false;
+        let mut began = None;
         let told = loop {
             // Others use the stage while this one waits, so the questions go there each time, and nothing looks at them before.
             let timed = self.ask();
-            if let Some(since) = woken.take() {
+            if let Some(since) = began.filter(|_| tries.has_begun()) {
                 tries = tries.until(self.first_due(since));
             }
-            match tries.after(self.look(tries.how())) {
-                Tried::Done(0) => {}
-                Tried::Done(_) => break self.tell(0.0, f64::NEG_INFINITY),
-                Tried::Again => {
-                    woken = began;
-                    continue;
-                }
-                Tried::Failed(failure) => return Some(Err(failure)),
-                Tried::NotHere => return None,
+            let Some(ready) = tries.ended_by(self.look(tries.how())) else {
+                continue;
+            };
+            if ready? > 0 {
+                break self.tell(0.0, f64::NEG_INFINITY);
             }
+            // Not when it has only waited for the lock: nobody looks for signals then.
+            let has_waited = tries.has_begun();
             tries = Tries::new(Handled::Ends);
             if timed == 0 {
                 continue;
@@ -151,20 +109,15 @@ impl Poll {
             let now = host::now();
             let since = *began.get_or_insert(now);
             let first = self.first_due(since);
-            if first > now {
-                tries = tries.until(first);
-                continue;
-            }
-            if mask == 0 || has_looked || !has_come() {
-                break self.tell(since, now);
-            }
             // A signal that only this mask lets in ends the call also when it has no time. The wait sees it. When the program leaves
             // that signal for later, the call ends in time.
-            has_looked = true;
+            if first <= now && (mask == 0 || has_waited || !has_come()) {
+                break self.tell(since, now);
+            }
             tries = tries.until_after_a_look(first);
         };
         self.out.put_word::<0>(told);
-        Some(Ok(0))
+        Ok(0)
     }
     /// How many files are ready. A look that is late waits for nothing.
     ///

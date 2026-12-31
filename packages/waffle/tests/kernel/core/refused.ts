@@ -14,7 +14,6 @@ import { PART, refusals } from "./refusal-cases.ts"
 
 const asked = process.argv.slice(2)
 const cases = refusals(asked)
-if (cases.length === 0) throw new Error(`No refusal case matches ${asked.join(" ")}`)
 const scratch = copyCrates("waffle-refused-")
 // Concurrent parts must never read another part's kernel.wasm, even with a shared target directory in the environment.
 if (asked[0] === PART) process.env.CARGO_TARGET_DIR = join(scratch, "target")

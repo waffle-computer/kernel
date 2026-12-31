@@ -1,11 +1,10 @@
 /** A program without code: a test makes its calls and looks into its memory. */
-import type { Calls } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, Jspi, jspiPlacement, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, RIGHT_READ, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Ioctl } from "../../../kernel/tables/termios.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
+import { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -31,7 +30,7 @@ const EVENTFUL = [
 ] as const
 const WATCHING = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch"] as const
 const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
-/** Without those of `AT_PLACE`, which `makePlace` has to give to a program that reads and writes, when the core is Rust. */
+/** What such a program imports. */
 const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
@@ -47,6 +46,8 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "path_readlink"],
   [FS, "path_truncate"],
   [FS, "umask"],
+  [WASI, "fd_pread"],
+  [WASI, "fd_pwrite"],
   [WASI, "fd_close"],
   [WASI, "fd_sync"],
   [WASI, "fd_datasync"],
@@ -91,10 +92,6 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   ...WATCHING.map((name) => [FS, name] as const),
   ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
 ]
-const AT_PLACE: typeof WANTED = [
-  [WASI, "fd_pread"],
-  [WASI, "fd_pwrite"],
-]
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
 const LIST = 0
@@ -137,6 +134,19 @@ const FOR_EVER = -1n
 /** The memory of a program with threads. */
 export const threadsMemory = (pages = 1): WebAssembly.Memory =>
   new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
+/** So many pages has a program when nobody says more. */
+export const PROGRAM_PAGES = 4
+const emptied = new Map<number, WebAssembly.Memory>()
+/**
+ * A memory of so many pages with nothing in it, for tests that make a program at each step. Those run one after the other, so all
+ * of them have the same one. To make a new one takes WebKit longer than the step.
+ */
+export function emptyMemory(pages: number): WebAssembly.Memory {
+  const memory = emptied.get(pages) ?? new WebAssembly.Memory({ initial: pages, maximum: pages })
+  emptied.set(pages, memory)
+  new Uint8Array(memory.buffer).fill(0)
+  return memory
+}
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 
@@ -165,25 +175,25 @@ export class Program {
   }
   constructor(
     readonly h: Hand,
-    pages = 4,
-    shared?: WebAssembly.Memory,
+    pages = PROGRAM_PAGES,
+    given?: WebAssembly.Memory,
     /** A JSPI call can resume on the next turn or wait for an explicit wake. */
     promised: boolean | (() => Promise<void>) = false,
     /** To so many pages its memory can grow. */
     most = pages,
   ) {
     const { world } = h
-    const calls = world.calls as Calls<Task>
+    const { calls } = world
     const suspend = typeof promised === "function" ? promised : async () => this.onPark()
     const placement = promised
       ? jspiPlacement(calls, suspend)
       : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
-    const core = world.kernel.core as RustCore | undefined
-    const names = core ? WANTED : WANTED.concat(AT_PLACE)
-    const wanted = names.map(([module, name]) => ({ module, name }))
+    const { core } = world.kernel
+    if (!(core instanceof RustCore)) throw new Error("missing program bridge")
+    const wanted = WANTED.map(([module, name]) => ({ module, name }))
     const outside = { initial: pages, maximum: most }
-    this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
+    this.place = makePlace({ wanted, outside }, world.calls, placement, core, given)
     this.place.guest.bind(this.place.memory!)
   }
   /** Where its paths begin: a descriptor, or the working directory. */
@@ -584,10 +594,10 @@ export class Program {
   }
   /** Wakes up to `count` threads that wait there, and answers how many. */
   wakeAt(address: number, count: number): number {
-    const { beside, seat, wake } = this.place
+    const { beside, seat } = this.place
     seat.proc = this.task
-    beside?.enter(this.task.slot)
-    return (beside?.wake ?? wake)(address, count, 0)
+    beside.enter(this.task.slot)
+    return beside.wake(address, count, 0)
   }
   /** Milliseconds that the last sleep did not get, or `undefined` when it did not say. */
   get left(): number | undefined {

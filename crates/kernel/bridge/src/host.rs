@@ -38,8 +38,6 @@ unsafe extern "C" {
     /// So many bytes are moved. Look at the clock when the budget is used up, and let others run when it is their turn. It does
     /// not return to a program that has ended.
     pub safe fn pause(bytes: u32) -> i32;
-    /// The kernel's module cannot let go of the open file that this call kept.
-    pub safe fn let_go();
     /// The caller has set the alarm of its process, or stopped it.
     pub safe fn alarm_is_set();
     /// The program has taken this signal, and runs its handler next.
@@ -56,11 +54,6 @@ unsafe extern "C" {
     /// What the try before this one has handed on, or 0. It says so once.
     #[cfg(feature = "lane")]
     pub safe fn done_before() -> u32;
-    /// The call with `fd` that is made next has moved so many bytes already. It goes on in the open file that this call kept.
-    pub safe fn progress(bytes: u32, fd: i32);
-    /// The call with paths that is made next has waited already. It goes on from the directories that this one has kept for the
-    /// descriptors `from` and `to`, or `start::AT_CWD`.
-    pub safe fn go_on_from(from: i32, to: i32);
 }
 /// Wait until the caller's wake word is no longer `seen` or the clock says `until`, and run the signal handlers that are due. Then
 /// the call is made again, or it ends with an errno. This does not return to a program that has ended. `is_again` says that this

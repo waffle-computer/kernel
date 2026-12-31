@@ -22,7 +22,6 @@ import {
   ProcState,
   Signal,
   SMALL_PIPE_BYTES,
-  T,
   W,
   WORKER_BASE,
   WorkerState,
@@ -139,9 +138,6 @@ function jobRules({ at: sizes, words }: KernelTables, slot: number, say: Say): v
       )
 }
 
-const isTerminal = (words: Int32Array, terminal: number): boolean =>
-  within(terminal, MAX_TERMINALS) && words[TERMINAL_BASE + terminal * T.WORDS + T.State] === IN_USE
-
 const isPipe = ({ words, at }: KernelTables, pipe: number): boolean =>
   within(pipe, at.pipes) && words[PIPE_BASE + pipe * I.WORDS + I.State] === IN_USE
 
@@ -159,8 +155,6 @@ function fileRules(kernel: KernelTables, say: Say): void {
     const end = kind === FileKind.PipeRead || kind === FileKind.PipeWrite
     if (end && !isPipe(kernel, at(F.Target)))
       say(Rule.F3, `file row ${file} is an end of pipe ${at(F.Target)}, which is free`)
-    if (kind === FileKind.Terminal && !isTerminal(words, at(F.Target)))
-      say(Rule.F3, `file row ${file} is terminal ${at(F.Target)}, which is free`)
   }
 }
 
@@ -180,18 +174,6 @@ function pipeRules({ at: sizes, words }: KernelTables, say: Say): void {
     if (held < 0 || held > bytes) say(Rule.I3, `pipe ${pipe} holds ${held} of ${bytes} bytes`)
   }
 }
-function terminalRules(kernel: KernelTables, say: Say): void {
-  const { words } = kernel
-  for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
-    if (!isTerminal(words, terminal)) continue
-    for (const field of [T.Input, T.Output]) {
-      const pipe = words[TERMINAL_BASE + terminal * T.WORDS + field]!
-      if (!isPipe(kernel, pipe))
-        say(Rule.T2, `terminal ${terminal} uses pipe ${pipe}, which is free`)
-    }
-  }
-}
-
 function workerRules(
   { at: sizes, words }: KernelTables,
   { w }: Tables,
@@ -222,7 +204,6 @@ export function isolationRules(kernel: KernelTables, files: Tables, quiet: boole
   processRules(kernel, say)
   fileRules(kernel, say)
   pipeRules(kernel, say)
-  terminalRules(kernel, say)
   workerRules(kernel, files, quiet, say)
   fileIsolation(kernel, files, quiet, say)
   return broken

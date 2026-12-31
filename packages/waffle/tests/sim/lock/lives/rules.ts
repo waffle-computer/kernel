@@ -1,11 +1,12 @@
 /** What must hold when Workers are ended, from what everybody said, what the simulator saw and what is left in the tables. */
-import { IS_RETIRED, LOCK_OWNER } from "../../../../kernel/tables/store.ts"
+import { LAST_LOCK_MS } from "../../../../kernel/page/own/last-lock.ts"
+import { IS_RETIRED } from "../../../../kernel/tables/store.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { NOBODY } from "../owners.ts"
 import { LockProperty } from "../properties.ts"
 import { LockRules } from "../rules.ts"
 import { MICROSECONDS, Seen } from "../watch.ts"
-import { diskActor, LAST_LOCK_MS, type LivesPlan, N, PAGE } from "./plan.ts"
+import { diskActor, type LivesPlan, N, PAGE } from "./plan.ts"
 
 export const LivesProperty = {
   /** Only a Worker that the page ends is told to stop, and only that one stops. If it asks, it does nothing more. */
@@ -13,8 +14,8 @@ export const LivesProperty = {
   /** Nothing is left of an ended Worker or a broken call: no note of a change, no mark, no names that readers wait for, no handle. */
   CLEARED: "lives.cleared",
   /**
-   * The page gets the lock when it gives up the system, unless those who have it stand still for most of the time that it waits. From
-   * then on no Worker changes anything.
+   * The page gets the lock when it gives up the system, at the latest once the browser has ended the Workers. It gets it before that,
+   * unless those who have it, or the page itself, stand still for most of the first wait. From then on no Worker changes anything.
    */
   GIVEN_UP: "lives.given-up",
   /** The kernel's own check of all its tables finds nothing. */
@@ -52,6 +53,9 @@ export const ENDED_INSIDE = "lives.ended-inside"
 /** A Worker said that it was told to stop, and had a lock that it leaves to the page. Hardly any seed comes to that either. */
 export const LEFT_TO_PAGE = "lives.left-to-page"
 
+/** The page got the lock only when it had asked the browser to end every Worker. That is about one seed in 40,000. */
+export const GOT_LATE = "lives.got-late"
+
 /** The page had given up the system, and needed such a lock no more. The Worker had come to its own end, and nobody took the lock. */
 export const LEFT_FOR_GOOD = "lives.left-for-good"
 
@@ -69,8 +73,6 @@ export interface Left {
   readonly names: number
   /** Those that are still open. */
   kept(): readonly Kept[]
-  /** A call that breaks down after its change doesn't say which handle it has opened, and only the end of its Worker closes that one. */
-  readonly losesHandles: boolean
   audit(): readonly string[]
 }
 
@@ -83,8 +85,6 @@ class Story {
   private readonly broken = new Set<number>()
   /** Those of them for whom the first try to tidy up broke down as well. */
   private readonly brokenAgain = new Set<number>()
-  /** Whose call was cut off with the lock, which nobody else has had since. */
-  private cutWithLock = NOBODY
   /** Whose code was cut off by its end, and only tidies up. */
   private readonly tidying = new Set<number>()
   /** Who has asked whether it was told to stop, and was. */
@@ -104,7 +104,9 @@ class Story {
   givesUp = false
   /** It has told every Worker to stop. */
   isGivenUp = false
-  /** For how long those who had the lock stood still while the page waited for it to give up the system. */
+  /** It has waited for the lock in vain, and waits once more. */
+  private waitsAgain = false
+  /** For how long those who had the lock, and the page itself, stood still in the first wait. */
   private stoodStill = 0
   /** Numbers of Workers that the page is ending, as in the lock. */
   private readonly ending = new Set<number>()
@@ -117,13 +119,6 @@ class Story {
     private readonly disk: number,
   ) {
     this.lock = new LockRules(rules, PAGE)
-  }
-  /**
-   * The page looks for the lock from time to time and only for so long, and nobody makes room for it. When others are stopped again
-   * and again just while they have the lock, they use up that time, and the page goes on without it.
-   */
-  get isPageKeptOut(): boolean {
-    return this.stoodStill > (LAST_LOCK_MS * MICROSECONDS) / 2
   }
   /** A stopped Worker can take the lock once more before it hears. Its second release must not hide a missing wake on the first. */
   private readonly owesWake = new Set<number>()
@@ -149,7 +144,6 @@ class Story {
     if (kind === N.STOPPED) this.lock.leaves(note)
     // It does nothing with the lock. If it was woken for it, nobody else has heard yet that this is free.
     else if (kind !== N.HEARS) this.lock.add(note)
-    if (kind === Seen.LOCK && (a & LOCK_OWNER) !== (b & LOCK_OWNER)) this.cutWithLock = NOBODY
     switch (kind) {
       case Happened.DIED:
         return void (this.inside === note.actor && this.half.add(note.actor))
@@ -196,7 +190,10 @@ class Story {
         return this.lock.sleepers.forget(a)
       case N.GIVES_UP:
         return void (this.givesUp = true)
+      case N.WAITS_AGAIN:
+        return this.waitAgain(note)
       case N.GIVEN_UP:
+        if (this.waitsAgain) this.rules.sometimes(GOT_LATE)
         return void (this.isGivenUp = true)
       case Seen.MARK:
         return this.mark(note)
@@ -223,8 +220,22 @@ class Story {
     this.lost.delete(handle)
   }
   private standStill({ actor, a: microseconds }: Note): void {
-    const isWaitedFor = this.givesUp && !this.isGivenUp && this.lock.owners.holder === actor
-    if (isWaitedFor) this.stoodStill += microseconds
+    const isFirstWait = this.givesUp && !this.isGivenUp && !this.waitsAgain
+    const isInTheWay = actor === PAGE || actor === this.lock.owners.holder
+    if (isFirstWait && isInTheWay) this.stoodStill += microseconds
+  }
+  /**
+   * The page looks for the lock from time to time, and nobody makes room for it. So it may miss the lock each time when it looks only
+   * a few times, or when others are stopped again and again just while they have the lock.
+   */
+  private waitAgain({ step }: Note): void {
+    this.waitsAgain = true
+    this.rules.always(
+      LivesProperty.GIVEN_UP,
+      this.stoodStill > (LAST_LOCK_MS * MICROSECONDS) / 2,
+      "the page ends the first wait for the lock, and nobody was in its way for long",
+      `for ${this.stoodStill / MICROSECONDS} ms at step ${step}`,
+    )
   }
   /** A call was cut off, or `a` is 1 and its Worker was ended. */
   private breakDown({ actor, a }: Note): void {
@@ -234,7 +245,6 @@ class Story {
     const isEnded = a === 1
     if (isEnded) this.tidying.add(actor)
     const { holder, isStopped } = this.lock.owners
-    if (holder === actor) this.cutWithLock = actor
     if (holder === actor && isStopped && !isEnded) this.rules.sometimes(BROKEN_AFTER_STOP)
     if (this.broken.has(actor)) this.brokenAgain.add(actor)
     if (this.inside === actor) this.broken.add(actor)
@@ -264,7 +274,7 @@ class Story {
   private whatMended(actor: number): string {
     if (actor === PAGE) return LivesMoment.THREW_INSIDE
     if (this.tidying.has(actor)) return ENDED_INSIDE
-    // Before its next change the core in Rust gives this lock back, and takes it anew. The one in TypeScript keeps it.
+    // Before its next change the core gives this lock back, and takes it anew.
     return this.brokenAgain.has(actor) ? LivesMoment.BROKEN_TWICE : LivesMoment.BROKEN_INSIDE
   }
   private enter({ actor, a: first, b: second, step }: Note): void {
@@ -308,11 +318,11 @@ class Story {
   }
   /** Everybody is done. */
   end(): void {
-    const { rules, lock, isGivenUp, cutWithLock } = this
-    const { holder, isStopped } = lock.owners
-    const isLeft = isStopped && holder !== NOBODY && holder === cutWithLock
-    if (isGivenUp && isLeft && !lock.owners.isGone(holder)) rules.sometimes(LEFT_FOR_GOOD)
-    lock.end(isGivenUp, cutWithLock)
+    const { rules, lock, isGivenUp } = this
+    const { holder, isStopped, wasCutOff } = lock.owners
+    if (isGivenUp && isStopped && wasCutOff && !lock.owners.isGone(holder))
+      rules.sometimes(LEFT_FOR_GOOD)
+    lock.end(isGivenUp)
     if (this.owesWake.size > 0)
       rules.always(
         LockProperty.WOKEN,
@@ -357,7 +367,7 @@ class Story {
     if (hasLock) rules.sometimes(LEFT_TO_PAGE)
     rules.always(
       LockProperty.FREE,
-      !hasLock || this.cutWithLock === actor,
+      !hasLock || lock.owners.wasCutOff,
       "somebody was told to stop, and has a lock with which no call was cut off",
       `actor ${actor} at step ${step}`,
     )
@@ -365,13 +375,11 @@ class Story {
 }
 
 export function check(rules: Rules, notes: readonly Note[], left: Left): void {
-  const { plan, pair, noted, names, kept, losesHandles, audit } = left
+  const { plan, pair, noted, names, kept, audit } = left
   const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY)
   for (const note of notes) story.add(note)
   const { changes, givesUp, isGivenUp, told, untidy, lost, openers, lock } = story
   const [first, second] = pair
-  // The page has ended everybody wherever they were, and nobody looks at these tables again.
-  if (givesUp && !isGivenUp && story.isPageKeptOut) return
   if (givesUp)
     rules.always(
       LivesProperty.GIVEN_UP,
@@ -399,9 +407,10 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
     marks,
   )
   // The next broken call of the same Worker would close it, or the page once the Worker is gone. That excuses nobody who had its
-  // number before.
+  // number before. A call that breaks down after its change doesn't say which handle it has opened, and only the end of its Worker
+  // closes that one.
   const isExcused = (handle: number): boolean =>
-    untidy.has(openers.get(handle)!) || (losesHandles && lost.has(handle))
+    untidy.has(openers.get(handle)!) || lost.has(handle)
   const open = kept().filter(({ handle }) => !isExcused(handle))
   rules.always(
     LivesProperty.CLEARED,

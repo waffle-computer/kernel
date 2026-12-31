@@ -1,7 +1,9 @@
 # 005. Run the loopback network in TypeScript
 
-Status: Accepted. This replaces the earlier decision to load the network from a Rust WebAssembly
-module.
+Superseded by [the shared kernel core](014-rust-for-the-kernel-core.md).
+The kernel keeps sockets in its shared tables. The [page network API](../network.md)
+and outbound connections remain in TypeScript. The rest of this record describes
+the previous implementation.
 
 ## Context
 

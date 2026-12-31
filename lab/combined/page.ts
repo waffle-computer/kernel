@@ -15,7 +15,7 @@ import { auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 export * from "../../packages/waffle/kernel/page/system.ts"
 
-type BootOptions = Omit<SystemOptions, "host"> & { readonly host?: SystemOptions["host"] & BehindLanes }
+type BootOptions = Partial<Omit<SystemOptions, "host">> & { readonly host?: SystemOptions["host"] & BehindLanes }
 let system: System | undefined
 let locks: SuspendableLocks | undefined
 let printed = ""
@@ -44,15 +44,16 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async disk() {
     return system!.diskNumbers()
   },
-  async workers() {
-    return system!.remotes.size
+  /** Those for programs that are there now. Numbers can be missing in between, because a Worker that rests for long ends. */
+  async workerNumbers() {
+    return Array.from(system!.remotes.keys()).filter((number) => number !== LANES)
   },
   /** How long each Worker took that was started because one was missing. */
   async added() {
     return system!.added
   },
   async pageKey() {
-    return pageKey(system!.kernel)
+    return pageKey(system!)
   },
   /** An operation of another Worker than the first. */
   async on(number: number, op: string, ...args: unknown[]) {

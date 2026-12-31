@@ -1,6 +1,6 @@
 # Build a C++20 command
 
-This checkout pins Waffle libc 0.4.33. Check the [version matrix](reference/compatibility.md) before choosing a sysroot for an npm runtime.
+This checkout pins Waffle libc 0.4.34. Check the [version matrix](reference/compatibility.md) before choosing a sysroot for an npm runtime.
 
 Use wasi-sdk 35.0 and a Waffle sysroot built for the same target as your program.
 On Linux, set `WASI_SDK_PATH` to the SDK directory and pick a new output directory.
@@ -102,6 +102,9 @@ A program with shared memory that needs more than 256 MiB, up to 3.75 GiB, raise
 `--max-memory` and also sets `-Wl,--initial-memory=` above 256 MiB. Without the
 larger initial size it gets 256 MiB. [Shared memory](shared-memory.md) has the
 full rule.
+
+For build-time preparation of a threaded command, use [Wafflify](contributor/wafflify.md)
+with `--profile supervised-thread`.
 
 ## Runtime behavior
 

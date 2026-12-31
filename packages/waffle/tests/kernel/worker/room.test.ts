@@ -11,7 +11,7 @@ import { PAGE, type Program } from "../../../kernel/worker/program.ts"
 import { SharedImages, wantedBy } from "../../../kernel/worker/shared-images.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { ForRoom, type Task } from "../../../kernel/worker/task/task.ts"
-import type { Kernel } from "../core.ts"
+import type { WorkerKernel as Kernel } from "../../../kernel/worker/task/binding.ts"
 import { memoryCalls, giveMemory, countPages } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
@@ -138,7 +138,7 @@ test("what is larger than all together may have is refused at once", () => {
 })
 test("what doesn't fit is never counted, not even for a moment, so others get what is there", () => {
   const { mine, budget, p } = scene()
-  const counts = spyOn(mine.kernel, "reserveMemory")
+  const counts = spyOn(mine.kernel.changes, "reserveMemory")
   const hold = (pages: number): unknown => budget.hold(p, { rounds: undefined }, pages * PAGE)
   expect([hold(ALL + 1), hold(ALL - LARGE + 1)]).toEqual([-ENOMEM, BLOCK])
   expect(budget.holdNow((ALL - LARGE + 1) * PAGE)).toBeUndefined()
@@ -149,11 +149,12 @@ test("what doesn't fit is never counted, not even for a moment, so others get wh
 test("an empty memory for later without room is never counted either", () => {
   const { mine, other, budget } = scene()
   countPages(other.kernel, ALL - LARGE)
-  const counts = spyOn(mine.kernel, "reserveMemory")
+  const counts = spyOn(mine.kernel.changes, "reserveMemory")
   expect(budget.empty(undefined, 1)).toBeUndefined()
   expect(counts).not.toHaveBeenCalled()
   countPages(other.kernel, -1)
   expect(budget.empty(undefined, 1)).toBeInstanceOf(WebAssembly.Memory)
+  expect(counts).toHaveBeenCalledTimes(1)
   expect(mine.kernel.memoryHeld()).toBe(ALL)
 })
 test("the bytes of a program wait for room like a fork, and count once there is some", async () => {

@@ -14,6 +14,7 @@ import {
   CREATE,
   CWD,
   dup2,
+  leaveToCall,
   open,
   pipe,
   READ_WRITE,
@@ -160,14 +161,19 @@ function awaited(p: Program): void {
 }
 const copy = (p: Program, fd: number, from: number, flags = 0): Answer =>
   p.call("fd_dup", fd, from, flags)
+/**
+ * The caller is in a call that uses the files of both descriptors, which are closed by now. The core only keeps the files of a call
+ * that it makes itself, so there is no request for this.
+ */
+const usedByCall = (p: Program, first: number, second: number): void =>
+  leaveToCall(p.world, p.task.slot, [first, second])
 const ENDS: Cases = {
   // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {
     prepare: (p) => {
       awaited(p)
       open(p, "/etc")
-      for (const fd of [1, 2]) p.kernel.useFile(p.task.slot, fd)
-      for (const fd of [1, 2]) close(p, fd)
+      usedByCall(p, 1, 2)
     },
     call: (p) => p.world.programs.releaseFiles(p.task.slot),
   },

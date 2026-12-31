@@ -1,4 +1,4 @@
-/** The cases of `compare/` on the core in Rust, with written answers. */
+/** The cases of `compare/` with their written answers. */
 import { BEGINNING, notAsWritten, readAnswers, readDigests } from "../compare/answers.ts"
 import { CASES } from "../compare/cases.ts"
 import { notAsBegun, notAsDigested } from "../compare/digests.ts"
@@ -42,7 +42,7 @@ async function written(run: TestRun): Promise<void> {
   if (!inPage) await saveReached()
 }
 const suite: Suite = {
-  about: "Calls whose answers are written down, on the Rust core, also stopped at each step",
+  about: "Calls whose answers are written down, also stopped at each step",
   engines: [Engine.Bun, ...PAGES],
   kernels: ONLY_NEW,
   parts: shares(16),

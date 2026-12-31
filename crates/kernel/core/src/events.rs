@@ -1,12 +1,12 @@
 //! `eventfd`: a number that programs add to and take away.
-use crate::calls::{ANOTHER_BY_NOW, Caller};
+use crate::calls::{Caller, changed};
 use crate::held::{Step, hold, opened};
 use crate::waits::{end_wait, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, object_flag};
 use abi::{Refusal, Stop};
 use ground::free::Fresh;
 use ground::ids::{EventId, FileId};
-use ground::lock::{self, Locked, Outside};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::events::Event;
 
@@ -54,7 +54,7 @@ pub fn read(
     let me = Caller::of(caller);
     let answer = lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
-        let event = event_of(file)?;
+        let event = event_of(locked.quiet(), file)?;
         if bytes < BYTES {
             return Err(Errno::EINVAL.into());
         }
@@ -83,7 +83,7 @@ pub fn write(
     let me = Caller::of(caller);
     let answer = lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
-        let event = event_of(file)?;
+        let event = event_of(locked.quiet(), file)?;
         // As on Linux, each piece is a write of its own and has one number.
         if bytes < BYTES || !step.has_number() {
             return Err(Errno::EINVAL.into());
@@ -113,12 +113,12 @@ pub fn write(
 }
 /// The file may be another one than before the lock was taken.
 #[inline(always)]
-fn event_of(file: FileId) -> Result<&'static Event, Refusal> {
+fn event_of(quiet: Quiet, file: FileId) -> Result<&'static Event, Refusal> {
     let row = file.row();
     if row.kind().is(FileKind::Event) {
         Ok(row.event().get().row())
     } else {
-        Err(ANOTHER_BY_NOW)
+        Err(changed(quiet, row))
     }
 }
 #[inline(always)]

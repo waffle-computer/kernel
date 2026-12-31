@@ -59,8 +59,8 @@ export interface LaneSetup {
   readonly spins?: number
   /** Those that files have. */
   readonly adapters: readonly NumberedAdapter[]
-  /** What makes their calls in Rust, in a page that has its core in Rust. */
-  readonly module?: WebAssembly.Module | undefined
+  /** What makes their calls. */
+  readonly module: WebAssembly.Module
 }
 /** A program that a Worker was given, and that waits for a port. */
 export interface Starting {
@@ -86,7 +86,11 @@ export type ToLaneWorker =
   | { readonly unused: number }
   | RunnerLost
   | ForkFileReply
-export type FromLaneWorker = FromWorker | RunnerNews
+/** `LaneSetup.module` is from another build, and why. This Worker is of no use without it. */
+export interface NotLinked {
+  readonly notLinked: string
+}
+export type FromLaneWorker = FromWorker | RunnerNews | NotLinked
 export const isRunnerNews = (message: FromLaneWorker): message is RunnerNews =>
   "wanted" in message ||
   "starting" in message ||

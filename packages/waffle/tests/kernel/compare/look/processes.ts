@@ -36,7 +36,7 @@ import {
 } from "./words.ts"
 
 const { COMMAND_BASE, COMMAND_WORDS, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_PATH_ONLY } = KernelRows
-const { ChildNews, Futex, LEAVING, LIMITS } = KernelRows
+const { ChildNews, Futex, LEAVING, Left, LIMITS } = KernelRows
 const signal: Tell = (value) => (value === 0 ? undefined : signalName(value & 0xff))
 const lessOne: Tell = (value) => (value === 0 ? undefined : String(value - 1))
 /** The words of `P` that only say how the kernel does it, and those that are told below in another way. */
@@ -46,6 +46,7 @@ const PROCESS = fieldsOf(
     Umask: octal,
     Pending: mask,
     Shared: mask,
+    Meanwhile: mask,
     Blocked: mask,
     Caught: mask,
     Ignored: mask,
@@ -60,7 +61,7 @@ const PROCESS = fieldsOf(
     NoChildWait: isSaid,
     NoChildStop: isSaid,
     IsPage: isSaid,
-    FirstLeft: isSaid,
+    FirstLeft: (value, at) => (value === Left.AllThreads ? "and all others" : isSaid(value, at)),
     Exit: (value) => (value === 0 ? undefined : ending(value - 1)),
     Terminal: lessOne,
     Memory: lessOne,
@@ -132,7 +133,6 @@ const FLAGS = [
 const KINDS: Readonly<Record<number, string>> = {
   [FileKind.PipeRead]: "pipe",
   [FileKind.PipeWrite]: "pipe",
-  [FileKind.Terminal]: "terminal",
   [Kind.TERMINAL]: "terminal",
   [Kind.MASTER]: "the other side of terminal",
   [Kind.SOCKET]: "socket",

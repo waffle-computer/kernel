@@ -1,17 +1,14 @@
 /**
  * The runtime without a page: in Bun from the sources, and in Node from the files that the package gives to Node. Both run the
- * cases of the page's calls that need neither a browser's disk nor its server, and cases of their own. With `LAB_CORE=rust` both
- * have the sources in a bundle that has the core in Rust.
+ * cases of the page's calls that need neither a browser's disk nor its server, and cases of their own.
  */
 import { existsSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import type { BunPlugin, Subprocess } from "bun"
 import type { apps } from "../page/api/node/apps.ts"
 import type { Answer, HostSetup, Named, Question } from "../page/api/node/host.ts"
-import { modulesForPages } from "../core/files.ts"
 import { MANIFEST, RECEIPTS } from "../hosts/programs.ts"
 import { type Guest, guestOf } from "../runner/guests.ts"
-import { buildHost } from "../runner/host-in-rust.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { PACKAGE } from "../runner/places.ts"
@@ -20,7 +17,7 @@ import { programFile } from "../runner/programs.ts"
 import { ran } from "../runner/ran.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import { answerOf, type TestRun } from "../runner/test-run.ts"
-import { checkOutput, knownIn, OF_CASES, olderPrograms } from "./page-calls.ts"
+import { checkOutput, OF_CASES, olderPrograms } from "./page-calls.ts"
 
 const Host = { Bun: "bun", Node: "node" } as const
 type Host = (typeof Host)[keyof typeof Host]
@@ -186,8 +183,6 @@ async function build(folder: string): Promise<void> {
   ])
   const entrypoints = Object.values(Script).map(sourceOf)
   const outdir = dirname(builtScript(folder, Script.Host))
-  const inRust = modulesForPages()
-  if (inRust !== undefined) return buildHost(entrypoints, outdir, inRust)
   const built = await Bun.build({
     entrypoints,
     target: "node",
@@ -296,7 +291,7 @@ async function runApp(
 async function hostCalls(run: TestRun): Promise<void> {
   const { part, folder } = run.plan
   const setup = await setupOf(run)
-  const areBuilt = part === Host.Node || modulesForPages() !== undefined
+  const areBuilt = part === Host.Node
   const commandFor = (script: Script): string[] => [
     part === Host.Node ? "node" : process.execPath,
     areBuilt ? builtScript(folder, script) : sourceOf(script),
@@ -316,7 +311,7 @@ async function hostCalls(run: TestRun): Promise<void> {
   )
   const calls = names.map((one) => ({
     name: one.name,
-    known: knownIn(one),
+    known: one.fails,
     work: () => host.ask<string | undefined>("run", one.name),
   }))
   const programs = (await olderPrograms()).map((program) => ({

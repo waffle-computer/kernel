@@ -4,9 +4,9 @@
  * compiled before anybody starts it.
  */
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
-import type { Files, ProgramFiles, RustCore } from "../core.ts"
-import { FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../tables/files.ts"
-import { keyOf, type ProgramFacts, versionOf } from "./task/program-facts.ts"
+import type { WorkerFiles } from "../core/host/worker-files.ts"
+import type { RustCore } from "../core.ts"
+import { keyOf, type ProgramFacts } from "./task/program-facts.ts"
 import { NO_THREAD, Unfinished } from "./task/unfinished.ts"
 import type { Rounds, Task } from "./task/task.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
@@ -54,8 +54,15 @@ export interface Contents {
   keep(slot: number): number
   close(): void
 }
-/** A close belongs to the start that opened the handle. Another start may have reused it. */
-export interface OpenPrograms extends Pick<ProgramFiles, "now" | "read" | "keep"> {
+/** Those that a Worker has open for the threads that start them. */
+export interface OpenPrograms {
+  /** What the open file is by now. */
+  now(slot: number, handle: number): ProgramFacts | number
+  /** Bytes from `at` on, and how many: it may be fewer than there are, but none only at the end. `BLOCK` while the disk brings them. */
+  read(slot: number, handle: number, into: Uint8Array, at: number, by: Unfinished): number
+  /** The thread `slot` has this very file open too, so that another Worker can read it. */
+  keep(slot: number, handle: number): number
+  /** A close belongs to the start that opened the handle. Another start may have reused it. */
   close(slot: number, handle: number, by: Unfinished): void
 }
 
@@ -214,51 +221,26 @@ function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
 
 /** What a Worker has to compile it. */
 export interface Compiler {
-  readonly core: RustCore | undefined
-  readonly files: Files
+  readonly core: RustCore
+  readonly files: WorkerFiles
   readonly budget: MemoryBudget
   readonly programs: KnownPrograms
   /** Begins to compile it. Whoever waits for it and finds that this has failed tries again. */
   readonly load: (program: Program, lent: Lent) => void
 }
 
+type Ahead = Pick<Contents, "key" | "size" | "read" | "check"> & { readonly by: Unfinished }
+
 /**
  * Compiles the program in a file, so that its first start need not wait for that. Answers nothing when there is none, or when it
- * can't be compiled: whoever starts it tries again, and is told.
+ * can't be compiled: whoever starts it tries again, and is told. The Worker's disk row is shared with fills, so they take turns in
+ * the same queue. No process waits.
  */
 export async function compileAhead(
   compiler: Compiler,
   path: string,
 ): Promise<CompiledFile | undefined> {
-  const { files, core } = compiler
-  if (core) return compileInRust(compiler, core, path)
-  const handle = await files.patient(() => {
-    files.actFor(0, 0)
-    return files.open(ROOT_INO, path, OpenFlag.READ, 0)
-  })
-  if (handle < 0) return undefined
-  try {
-    const stat = statOf(files, handle)
-    if (stat.type !== FileType.FILE || stat.aux !== 0) return undefined
-    const key = keyOfStat(stat)
-    return await compileOpen(compiler, {
-      key,
-      size: stat.size,
-      read: (into, at) => files.readAt(handle, into, at),
-      check: () => (keyOfStat(statOf(files, handle)) === key ? 0 : -ETXTBSY),
-    })
-  } finally {
-    await files.patient(() => files.close(handle))
-  }
-}
-type Ahead = Pick<Contents, "key" | "size" | "read" | "check">
-
-/** The Worker's disk row is shared with fills, so they take turns in the same queue. No process waits. */
-async function compileInRust(
-  compiler: Compiler,
-  core: RustCore,
-  path: string,
-): Promise<CompiledFile | undefined> {
+  const { core } = compiler
   const by = new Unfinished(NO_THREAD)
   let opened: ProgramFacts | undefined
   try {
@@ -267,7 +249,7 @@ async function compileInRust(
       if (typeof found !== "object") return found
       opened = found
       return 0
-    })
+    }, by)
     if (!opened) return undefined
     return await compileOpen(compiler, aheadOf(core, opened, by))
   } finally {
@@ -278,6 +260,7 @@ function aheadOf(core: RustCore, { handle, key, size }: ProgramFacts, by: Unfini
   return {
     key,
     size,
+    by,
     read: (into, at) => core.readProgram(NO_THREAD, handle, into, at, by),
     check: () => {
       const now = core.openedProgram(NO_THREAD, handle)
@@ -314,22 +297,16 @@ async function load(compiler: Compiler, file: Ahead): Promise<void> {
   }
 }
 /** Undefined when not all of them can be read. */
-async function readOpen(files: Files, file: Ahead): Promise<Uint8Array<ArrayBuffer> | undefined> {
-  const { size } = file
+async function readOpen(
+  files: WorkerFiles,
+  file: Ahead,
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const { size, by } = file
   const bytes = new Uint8Array(size)
   let at = 0
   for (let n = 1; n > 0 && at < size; at += Math.max(0, n))
-    n = await files.patient(() => file.read(bytes.subarray(at, at + READ_BYTES), at))
+    n = await files.patient(() => file.read(bytes.subarray(at, at + READ_BYTES), at), by)
   return at === size ? bytes : undefined
-}
-function statOf(files: Files, handle: number): Stat {
-  const stat = newStat()
-  files.fstat(handle, stat)
-  return stat
-}
-function keyOfStat(stat: Stat): string {
-  const { volume, ino } = stat
-  return keyOf({ volume, ino, version: versionOf(stat) })
 }
 /** Nobody has compiled it, or is about to. */
 const isNew = ({ work, module, failure }: Program): boolean => !work && !module && !failure

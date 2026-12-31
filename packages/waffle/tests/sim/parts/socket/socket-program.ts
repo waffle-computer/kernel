@@ -7,7 +7,7 @@ import { NetErrno } from "../../../../kernel/tables/sockets.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
 import { SocketProgram, SocketScene } from "../../rust/socket-calls.ts"
-import type { Context, Subject } from "../../threads.ts"
+import { type Context, needed, type Subject } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { type Host, hostOf } from "../host.ts"
 import { nameOf } from "../names.ts"
@@ -16,11 +16,11 @@ import { setWorkerOf } from "../scene.ts"
 import {
   AT,
   formatTables,
+  kernelFor,
   PAGES_WORKER,
   processWord,
   TABLES_BYTES,
-  tablesFor,
-  tablesForPage,
+  pageFor,
   usedRows,
   wordsOf,
 } from "../tables.ts"
@@ -60,7 +60,7 @@ class Program {
   /** Its descriptor of the listener. */
   private readonly listener = 0
   constructor(private readonly run: Run) {
-    const { kernel } = tablesFor(run)
+    const kernel = kernelFor(run)
     this.calls = new SocketProgram(kernel, slotOf(run.me))
     this.host = hostOf(kernel)
   }
@@ -173,13 +173,15 @@ class Program {
   private read(fd: number, size: number): boolean {
     const { note } = this.run
     const into = new Uint8Array(size)
-    const came = this.trying(() => {
+    let more = false
+    this.trying(() => {
       note(N.READS, size)
-      const count = this.calls.read(fd, into)
-      note(N.GOT, count)
-      return count
+      return this.calls.read(fd, into, (count) => {
+        note(N.GOT, count)
+        more = count > 0 && this.tell(into.subarray(0, count))
+      })
     })
-    return came > 0 && this.tell(into.subarray(0, came))
+    return more
   }
   /** Says for all bytes who wrote them, and where they no longer count on. False when they can't be what somebody wrote. */
   private tell(bytes: Uint8Array): boolean {
@@ -214,8 +216,8 @@ function act(run: Run): void {
 async function watchOver(run: Run): Promise<void> {
   const { plan, note, terminate, gone, isGone, beMainThread } = run
   beMainThread()
-  const { kernel, files } = tablesForPage(run)
-  const undertaker = new Undertaker(kernel, files)
+  const kernel = pageFor(run)
+  const undertaker = new Undertaker(kernel)
   const bury = async (actor: number): Promise<void> => {
     await undertaker.find({ number: actor, gone: gone(actor) })
     note(N.BURIED, actor)
@@ -244,9 +246,8 @@ export const subject: Subject<SocketPlan> = {
   sizes: [TABLES_BYTES],
   /** As a shell does it: a listener, a child for each server, and then it lets go of that. Clients come after it. */
   setUp([memory], plan, alone) {
-    if (!alone) throw new Error("only the core in Rust is told of sockets here")
     formatTables(memory!)
-    const scene = new SocketScene(PAGES_WORKER, alone)
+    const scene = new SocketScene(PAGES_WORKER, needed(alone))
     const shell = scene.host()
     if (plan.free < AT.blocks) scene.reserve(shell, (AT.blocks - plan.free) * BLOCK_BYTES)
     const listener = scene.listener(shell, plan.isLocal, plan.backlog)

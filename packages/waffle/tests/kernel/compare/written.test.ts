@@ -509,9 +509,6 @@ describe("a preparation", () => {
   })
   testSteps("that breaks a rule is found, also when the call takes the fault away", async () => {
     const tried = CASES.get("exit with open files")!
-    let answered = 0
-    // Only of a core that answers itself is this a rule.
-    const itself: Version = { ...version, answered: () => answered++ }
     const prepare = (p: Program): void => {
       tried.prepare!(p)
       const { store, at } = p.world
@@ -519,7 +516,7 @@ describe("a preparation", () => {
       const other = store[at.inode + p.world.rowOf("/open") * I.WORDS + I.FIRST]!
       store[at.handle + handle * HandleField.WORDS + HandleField.DIR_AT] = other
     }
-    const { bad } = await tell({ ...tried, prepare }, itself)
+    const { bad } = await tell({ ...tried, prepare }, version)
     expect(bad.join("\n")).toMatch(
       /the preparation: handle \d+ says that file \d+ was opened by name \d+, which is not its own/,
     )
@@ -577,9 +574,11 @@ describe("another word in the tables", () => {
     false,
   )
   const onTerminals = new Int32Array(0)
-  const asItIs = (tables: Tables): State =>
-    stateOf({ tables, memory: onTerminals, blocks: onTerminals, woken: [], hasChanged: false })
-  const afterStop = (tables: Tables): State => stateLeft({ tables, onTerminals })
+  const nothingElse = { memory: onTerminals, blocks: onTerminals, woken: [], hasChanged: false }
+  const asItIs = (tables: Tables, room?: State): State =>
+    stateOf({ ...nothingElse, tables }, [], room)
+  const afterStop = (tables: Tables, room?: State): State =>
+    stateLeft({ tables, onTerminals }, room)
   for (const [what, state, undone] of [
     ["", asItIs, false],
     [", also after a stop", afterStop, true],
@@ -589,11 +588,12 @@ describe("another word in the tables", () => {
       () => {
         const [right, other] = [comparable(live), comparable(live)]
         const before = state(right)
+        const room = state(other)
         const isWrong = ({ words, at }: Word): boolean => {
           words[at]!++
           const [isFound, isOther] = [
             differences(right, other, undone).length > 0,
-            unlikeIn(before, state(other)).length > 0,
+            unlikeIn(before, state(other, room)).length > 0,
           ]
           words[at]!--
           return isFound !== isOther

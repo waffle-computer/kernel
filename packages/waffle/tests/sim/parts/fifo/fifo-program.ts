@@ -1,16 +1,15 @@
 /** Programs at one name and a page that takes back the files of a lost Worker. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { Access, P, ProcState, Signal } from "../../../../kernel/tables/layout.ts"
-import { Fifos } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
-import type { Context, Subject } from "../../threads.ts"
+import { type Context, needed, type Subject } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { hostOf } from "../host.ts"
 import { signalCallsFor } from "../mask/calls.ts"
 import { nameOf } from "../names.ts"
 import { setWorkerOf } from "../scene.ts"
-import { formatTables, processWord, TABLES_BYTES, tablesFor, tablesForPage } from "../tables.ts"
-import { callsFor } from "./calls.ts"
+import { formatTables, kernelFor, processWord, TABLES_BYTES, pageFor } from "../tables.ts"
+import { type Calls, callsFor } from "./calls.ts"
 import {
   BOTH,
   BYTES,
@@ -29,7 +28,6 @@ import { fifoSceneOf } from "./scene.ts"
 import { FifoWatch } from "./watch.ts"
 
 type Run = Context<FifoPlan>
-type Calls = ReturnType<typeof callsFor>
 const LONG_MS = 1000
 
 function worked(answer: number): void {
@@ -52,12 +50,11 @@ function transfer({ note, me }: Run, calls: Calls, fd: number, visit: Visit, ind
 
 function run(context: Run): void {
   const { me, plan, note, wasm } = context
-  const tables = tablesFor(context)
-  const { kernel } = tables
+  const kernel = kernelFor(context)
   const slot = slotOf(me)
   const host = hostOf(kernel)
-  const calls = callsFor(tables, slot, wasm?.memory)
-  const signals = signalCallsFor(tables, slot, slot)
+  const calls = callsFor(kernel, slot, needed(wasm).memory)
+  const signals = signalCallsFor(kernel, slot)
   const interrupted = (): boolean => {
     const signal = signals.claim()
     if (signal) note(N.HANDLES, signal)
@@ -86,11 +83,10 @@ function run(context: Run): void {
 
 /** The timer lets an unmatched open stay asleep until the other programs have done all they can. */
 async function page(context: Run): Promise<void> {
-  const { plan, wasm, beMainThread, gone, isGone, terminate, note } = context
+  const { plan, beMainThread, gone, isGone, terminate, note } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(context)
-  if (!wasm) new Fifos(kernel)
-  const undertaker = new Undertaker(kernel, files)
+  const kernel = pageFor(context)
+  const undertaker = new Undertaker(kernel)
   const bury = async (number: number): Promise<void> => {
     await undertaker.find({ number, gone: gone(number) })
     note(N.BURIED, number)
@@ -119,7 +115,7 @@ export const subject: Subject<FifoPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], plan, alone) {
     formatTables(memory!)
-    const scene = fifoSceneOf(memory!, alone)
+    const scene = fifoSceneOf(alone)
     const host = scene.host()
     worked(scene.make(host))
     for (const actor of plan.programs.keys()) {

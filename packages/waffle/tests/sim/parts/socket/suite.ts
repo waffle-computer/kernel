@@ -6,7 +6,7 @@ import {
   PIPE_BUF,
   SMALL_PIPE_BYTES,
 } from "../../../../kernel/tables/layout.ts"
-import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Dice, type Recipe, ThreadProperty } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { AT } from "../../lock/tables.ts"
 import { PartProperty } from "../rules.ts"
@@ -114,7 +114,7 @@ function* smaller(plan: SocketPlan): Generator<SocketPlan> {
     for (const fewer of smallerSides(sides)) yield { ...plan, clients: clients.with(i, fewer) }
 }
 
-export const socket: ThreadSuite<SocketPlan> = {
+export const socket: Recipe<SocketPlan> = {
   name: "socket",
   program: join(import.meta.dir, "socket-program.ts"),
   always: Object.values<string>(SocketProperty).concat(
@@ -122,7 +122,6 @@ export const socket: ThreadSuite<SocketPlan> = {
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values<string>(SocketMoment),
-  mutants: [],
   changes: CHANGES,
   globals: checks,
   actors: MOST_SERVERS + MOST_CLIENTS + 1,

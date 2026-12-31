@@ -1,4 +1,4 @@
-/** The page's own file calls with the core in Rust. TypeScript makes none of them, and what can't be is an error that says so. */
+/** The page's own file calls, and what can't be is an error that says so. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Making, type Order } from "../../../kernel/core/making.ts"
 import { Directories } from "../../../kernel/page/own/directories.ts"
@@ -6,14 +6,10 @@ import { PageStore } from "../../../kernel/page/own/store.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { SOURCE_WORDS } from "../../../kernel/tables/files.ts"
 import { USER } from "../../../kernel/tables/layout.ts"
-import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { machineOf, type TestMachine } from "./api/life/machine.ts"
-import { InTypeScript } from "./in-typescript.ts"
 
 await chooseForFile(afterAll)
-
-const testInRust = test.skipIf(!isInRust())
 const text = new TextEncoder()
 const [OLD, NEW] = [text.encode("old"), text.encode("newer")]
 /** More than one step writes. */
@@ -21,10 +17,8 @@ const LONG = new Uint8Array(3 * 256 * 1024 + 1).fill(7)
 /** As many as a process can have, and some more. */
 const TOO_MANY = 1100
 
-const inTypeScript = new InTypeScript()
 const ends: (() => Promise<void>)[] = []
 afterEach(async () => {
-  inTypeScript.end()
   for (const end of ends.splice(0)) await end()
 })
 /** A system in which programs can make names in `/tmp`, as in every real one. */
@@ -39,13 +33,12 @@ const errnoOf = (work: Promise<unknown>): Promise<unknown> =>
     (error: unknown) => (isVfsErrnoError(error) ? error.errno : error),
   )
 
-testInRust("nothing that the page does with files is made in TypeScript", async () => {
+test("the page makes, writes, moves and removes files and folders", async () => {
   const { files, beside } = withTmp()
   beside.make([
     { kind: Making.DIRECTORY, path: "/proc" },
     { kind: Making.MOUNT, path: "/proc", mode: 0o755, pages: 0, isComputed: true },
   ])
-  inTypeScript.watch(files)
   const { contents, tree, ways } = new PageStore(files)
   const directories = new Directories(files)
   ends.push(() => directories.end())
@@ -80,40 +73,32 @@ testInRust("nothing that the page does with files is made in TypeScript", async 
   expect(await tree.remove("/tmp/a")).toBe(true)
   await directories.release(held)
   expect(beside.system.stat("/tmp/c/file")).toMatchObject({ uid: USER, mode: 0o600 })
-
-  expect(inTypeScript.made()).toEqual([])
 })
-testInRust(
-  "the page opens a file whose contents are elsewhere, and can write it anew",
-  async () => {
-    const { files, beside } = machineOf()
-    const source = new Int32Array(SOURCE_WORDS).fill(7)
-    const names = ["/tmp/read", "/tmp/written", "/tmp/emptied"]
-    const late = (path: string, isOfImage: boolean): Order => ({
-      kind: Making.LATER,
-      path,
-      mode: 0o644,
-      size: LONG.length,
-      source,
-      isOfImage,
-    })
-    beside.make(names.map((path) => late(path, false)).concat(late("/bin/tool", true)))
-    inTypeScript.watch(files)
-    const { contents } = new PageStore(files)
+test("the page opens a file whose contents are elsewhere, and can write it anew", async () => {
+  const { files, beside } = machineOf()
+  const source = new Int32Array(SOURCE_WORDS).fill(7)
+  const names = ["/tmp/read", "/tmp/written", "/tmp/emptied"]
+  const late = (path: string, isOfImage: boolean): Order => ({
+    kind: Making.LATER,
+    path,
+    mode: 0o644,
+    size: LONG.length,
+    source,
+    isOfImage,
+  })
+  beside.make(names.map((path) => late(path, false)).concat(late("/bin/tool", true)))
+  const { contents } = new PageStore(files)
 
-    for (const path of ["/tmp/read", "/bin/tool"]) {
-      const row = beside.world.rowOf(path)
-      expect(await contents.read(path)).toMatchObject({ row, source, size: LONG.length })
-    }
-    expect(await errnoOf(contents.writeIf("/tmp/read", OLD, NEW))).toBe(Errno.EAGAIN)
-    await contents.write("/tmp/written", OLD)
-    expect(await contents.read("/tmp/written")).toEqual(OLD)
-    await contents.write("/tmp/emptied", new Uint8Array(0))
-    expect(await contents.read("/tmp/emptied")).toEqual(new Uint8Array(0))
-
-    expect(inTypeScript.made()).toEqual([])
-  },
-)
+  for (const path of ["/tmp/read", "/bin/tool"]) {
+    const row = beside.world.rowOf(path)
+    expect(await contents.read(path)).toMatchObject({ row, source, size: LONG.length })
+  }
+  expect(await errnoOf(contents.writeIf("/tmp/read", OLD, NEW))).toBe(Errno.EAGAIN)
+  await contents.write("/tmp/written", OLD)
+  expect(await contents.read("/tmp/written")).toEqual(OLD)
+  await contents.write("/tmp/emptied", new Uint8Array(0))
+  expect(await contents.read("/tmp/emptied")).toEqual(new Uint8Array(0))
+})
 test("a directory can go beside a volume whose place begins with the same letters", async () => {
   const { files, beside } = machineOf()
   const { tree, ways } = new PageStore(files)
@@ -125,7 +110,7 @@ test("a directory can go beside a volume whose place begins with the same letter
   expect(await tree.remove("/tmp/data")).toBe(true)
   expect(await errnoOf(tree.remove("/tmp/data-of-others"))).toBe(Errno.EBUSY)
 })
-testInRust("a new file is the user's, wherever the page makes it", async () => {
+test("a new file is the user's, wherever the page makes it", async () => {
   const { files, beside } = machineOf()
   const { contents, ways } = new PageStore(files)
   await contents.write("/etc/ours", OLD)
@@ -133,7 +118,7 @@ testInRust("a new file is the user's, wherever the page makes it", async () => {
   for (const path of ["/etc/ours", "/etc/folder"])
     expect(beside.system.stat(path)).toMatchObject({ uid: USER, gid: USER })
 })
-testInRust("a link that is another file by the second look is found as that", async () => {
+test("a link that is another file by the second look is found as that", async () => {
   const { files, beside } = withTmp()
   const { tree } = new PageStore(files)
   expect(beside.user.symlink("none", "/tmp/name")).toBe(0)
@@ -149,7 +134,7 @@ testInRust("a link that is another file by the second look is found as that", as
   expect(found?.target).toBeUndefined()
   expect(beside.system.stat("/tmp/name")).toMatchObject({ ino: found?.stat.ino })
 })
-testInRust("the page can't have more files open than a process, and says so", async () => {
+test("the page can't have more files open than a process, and says so", async () => {
   const { files } = machineOf()
   const directories = new Directories(files)
   const { contents } = new PageStore(files)

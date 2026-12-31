@@ -1,8 +1,10 @@
+import { heapStats } from "bun:jsc"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
   DiskHold,
+  DiskState,
   FileState,
   Head,
   InodeField,
@@ -30,7 +32,7 @@ import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-l
 import { readRoot } from "../../../store/disk/root.ts"
 import { SiteSign } from "../../../store/disk/site-sign.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
-import { isAllKept } from "../../../store/disk/unsaved.ts"
+import { hasUnsaved, isAllKept, type StoreWords } from "../../../store/disk/unsaved.ts"
 import { readVolume, readWithRetries, showVolume } from "../../../store/disk/volume.ts"
 import { EndingFile } from "../ending-file.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -40,7 +42,7 @@ import { tablesFor } from "../../kernel/world.ts"
 import { expectSyncWait, reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs } from "../programs.ts"
-import { expectDiskCore, expectRemoved, removeIfPresent } from "./checked.ts"
+import { expectRemoved, removeIfPresent } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -260,10 +262,7 @@ async function tablesOf(file: OpenFile): Promise<Buffer> {
   const memory = tablesFor(at)
   const { make } = diskSide(memory, at)
   // Retry in the same tables. Only the store, not the kernel clock or the disk's scratch, must match.
-  const disk = await readWithRetries(file, (volume) =>
-    showVolume(memory, at, DISK, volume, 100, make),
-  )
-  expectDiskCore(disk)
+  await readWithRetries(file, (volume) => showVolume(memory, at, volume, 100, make))
   return Buffer.from(memory, at.base * Int32Array.BYTES_PER_ELEMENT, at.bytes)
 }
 
@@ -910,6 +909,22 @@ function* isAnswered({ store, w }: System, change: () => void): Generator<void, 
 }
 const LARGE = 20
 
+/** So far the clock moves with each look at it. */
+const LOOK_MS = 0.01
+/**
+ * The disk Worker relies on an answer of the browser only for a second. With a clock that nothing else moves, that isn't over while the
+ * page is busy, however slow this computer is.
+ */
+async function withOwnClock<T>(work: () => Promise<T>): Promise<T> {
+  let now = performance.now()
+  const clock = spyOn(performance, "now").mockImplementation(() => (now += LOOK_MS))
+  try {
+    return await work()
+  } finally {
+    clock.mockRestore()
+  }
+}
+
 test("while the page has no time, only what surely fits into the file is saved, and nobody hears of a full disk", async () => {
   const file = new AskingFile(new MemoryFile())
   const how = await run(file, function* (system) {
@@ -962,7 +977,8 @@ test("while the page has no time, whoever may add nothing more waits for it, and
     expect(valueOf(afterCrash(file.memory), "/after", LARGE)).toBe(2)
   }
   // So many pages that programs are stopped before a save has no room.
-  const how = await run(file, program, 1 << 30, { sizes: { ...SIZES, pages: 1024 } })
+  const sizes = { ...SIZES, pages: 1024 }
+  const how = await withOwnClock(() => run(file, program, 1 << 30, { sizes }))
   expect(how).toBe(FINISHED)
   expect(file.stuck).toBe(0)
 })
@@ -1342,6 +1358,37 @@ test("the first change after the file was given up is told, and no other one", a
   expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
 })
 
+test("a file without a name changes after the file was given up, and the first change of another one is still told", async () => {
+  const file = new EndingFile(new MemoryFile())
+  /** Whether something would be lost, each time when the page is told and looks. */
+  const lost: boolean[] = []
+  let words: StoreWords | undefined
+  const program: Program = function* (system) {
+    const { store, w } = system
+    words = store
+    const nameless = store.open("/gone", NEW, 0o644)
+    expectRemoved(store, "/gone")
+    yield* sync(system)
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    yield
+    expect(store.write(nameless, new Uint8Array(PAGE), 0)).toBe(PAGE)
+    yield
+    // It goes with its programs, whatever the disk has.
+    expect(lost).not.toContain(true)
+    put(store, "/named", 2)
+    yield
+    expect(lost).toContain(true)
+    takeBack(w)
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/named")).toBe(2)
+  }
+  const onUnsaved = (refusal: number | undefined): void => {
+    if (refusal !== undefined) lost.push(hasUnsaved(words!))
+  }
+  expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
+})
+
 test("a save that the disk refuses is told before the browser has answered, and also when it works again", async () => {
   const file = new EndingFile(new MemoryFile())
   const told: (number | undefined)[] = []
@@ -1446,6 +1493,83 @@ test("the first change while another tab still has the lock is told", async () =
   lock.resolve()
   expect(await how).toBe(FINISHED)
 })
+/** So that the disk Worker, which has the same thread here, gets its turn. */
+const nextTask = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+/** A tab that waits in line for its volume, with an open file that has no name. `free` lets it have the volume. */
+async function inLine() {
+  const file = new EndingFile(new MemoryFile())
+  const told: (number | undefined)[] = []
+  const lock = Promise.withResolvers<void>()
+  const waits = Promise.withResolvers<{ store: Programs; nameless: number }>()
+  const how = run(
+    file,
+    function* (system) {
+      const { store, w } = system
+      const nameless = store.open("/gone", NEW, 0o644)
+      expectRemoved(store, "/gone")
+      letGo(w)
+      while (fileState(w) !== FileState.CLOSED) yield
+      waits.resolve({ store, nameless })
+      takeBack(w)
+      yield* sync(system)
+    },
+    undefined,
+    { onUnsaved: (refusal) => void told.push(refusal), takeLock: () => lock.promise },
+  )
+  const { store, nameless } = await waits.promise
+  const { w } = store
+  while (fileState(w) !== FileState.RETURNING || w[Head.DISK_IDLE] !== DiskState.IDLE)
+    await nextTask()
+  const free = async (): Promise<string> => {
+    lock.resolve()
+    return await how
+  }
+  return { store, w, nameless, told, free }
+}
+const MANY = 10_000
+
+test("a program that writes to a deleted file all the time wakes a tab in line once, and the first change of another one is still told", async () => {
+  const { store, w, nameless, told, free } = await inLine()
+  const asleep = w[Head.DISK_WAKE]!
+  for (let i = 0; i < MANY; i++) {
+    expect(store.write(nameless, new Uint8Array([i]), 0)).toBe(1)
+    await nextTask()
+  }
+  expect(w[Head.DISK_WAKE]! - asleep).toBe(1)
+  expect(told).toEqual([])
+  put(store, "/named", 2)
+  for (let i = 0; told.length === 0 && i < 100; i++) await Bun.sleep(10)
+  expect(told).toEqual([0])
+  expect(w[Head.DISK_WAKE]! - asleep).toBe(1)
+  expect(await free()).toBe(FINISHED)
+})
+
+test("a tab in line keeps nothing of each look, however long another tab has the volume", async () => {
+  const { store, w, free } = await inLine()
+  const objectsAfterLooks = async (): Promise<number> => {
+    for (let i = 0; i < MANY; i++) {
+      store.askSync()
+      // It says so in each turn, once it has looked.
+      while (w[Head.DISK_IDLE] !== DiskState.IDLE) await nextTask()
+    }
+    // The timers of the last looks end.
+    await Bun.sleep(200)
+    Bun.gc(true)
+    return heapStats().objectCount
+  }
+  let before = await objectsAfterLooks()
+  let most = 0
+  // Something of the tests before this one can go in one of these rounds, and hide what stays in it.
+  for (let round = 0; round < 4; round++) {
+    const now = await objectsAfterLooks()
+    most = Math.max(most, now - before)
+    before = now
+  }
+  // One object for each look would be `MANY`.
+  expect(most).toBeLessThan(MANY / 10)
+  expect(await free()).toBe(FINISHED)
+})
+
 test("the first change is told also when the tab was hidden once more before it had the lock", async () => {
   const file = new EndingFile(new MemoryFile())
   const told: (number | undefined)[] = []

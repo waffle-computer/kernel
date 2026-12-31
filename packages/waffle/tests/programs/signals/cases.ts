@@ -57,6 +57,25 @@ const WHILE_CALLING = lines(
   "each call had to let a handler run: 1",
 )
 
+/** What `group-forks` sends to a whole group while one of it forks. Each comes at many moments, some of them inside a `fork`. */
+const groupForks = [
+  { scene: "default", about: "SIGTERM ends every process of a group" },
+  { scene: "kill", about: "SIGKILL ends every process of a group" },
+  { scene: "handler", about: "each process handles SIGTERM once" },
+  { scene: "ignored", about: "nobody minds an ignored SIGTERM" },
+  { scene: "stop", about: "SIGSTOP stops every process of a group" },
+  { scene: "continues", about: "each process handles SIGCONT once after SIGSTOP" },
+  { scene: "alone", about: "a child doesn't hear of a SIGTERM for its parent alone" },
+  { scene: "spawn", about: "SIGTERM ends every process that posix_spawn starts" },
+  { scene: "own-group", about: "no child in a group of its own stays stopped" },
+  { scene: "own-session", about: "no child in a session of its own stays stopped" },
+].map(({ scene, about }): Case => ({
+  name: `${about}, while one of them makes children`,
+  script: `group-forks ${scene}`,
+  out: lines("everybody got it once"),
+  limitMs: 120_000,
+}))
+
 /** What each signal from 1 to 31 does to a program, when it comes in one of four ways. */
 const ALL = Array.from({ length: 31 }, (_, at) => at + 1)
 const STOPS: readonly number[] = [19, 20, 21, 22]
@@ -74,9 +93,6 @@ const WAYS = [
   { way: "handled", about: "has a handler", does: () => HANDLED },
   { way: "ignored", about: "is ignored", does: () => WENT_ON },
 ] as const
-/** Why some cases with threads fail on the new kernel. */
-const ONLY_THREAD = "what the only thread sends itself counts as sent to the process"
-const WITH_THREADS = "with a second thread a signal ends a stopped process at once"
 const LATER = "a handler runs in the next loop or wait, not when an ordinary call returns"
 const SLOW_MS = 120_000
 const everySignal = WAYS.map(({ way, about, does }): Case => ({
@@ -95,9 +111,46 @@ const LEADER = lines(
   "then it hears h",
   "then it ends: 1",
 )
-const KEEPS = "a signal that waits stays when it becomes ignored"
 const LOWEST = "it takes the lowest, whoever it was sent to"
-const cases: readonly Case[] = fatal.concat(everySignal, [
+/** What `child-flags` says when nothing is left of the flags for SIGCHLD that the program before it had. */
+const NO_CHILD_FLAGS = lines(
+  "SIGCHLD: default, flags 0",
+  "a child: exited with 3",
+  "another one: stopped by 19, SIGCHLD waits: 1",
+)
+/** To ignore it isn't a flag. That stays, and takes the children away. */
+const STILL_IGNORED = lines("SIGCHLD: ignored, flags 0", "a child: ECHILD")
+const childFlags = [
+  { way: "child-flags exec", starts: "exec starts" },
+  { way: "child-flags spawn", starts: "posix_spawn starts" },
+  { way: "child-flags-by-thread", starts: "a second thread starts with exec" },
+].flatMap(({ way, starts }): readonly Case[] => [
+  {
+    name: `a program that ${starts} can wait for its children after SA_NOCLDWAIT`,
+    script: `${way} wait`,
+    out: NO_CHILD_FLAGS,
+  },
+  {
+    name: `a program that ${starts} hears of stops after SA_NOCLDSTOP`,
+    script: `${way} stop`,
+    out: NO_CHILD_FLAGS,
+  },
+  {
+    name: `a program that ${starts} has no children to wait for when SIGCHLD was ignored`,
+    script: `${way} ignored`,
+    out: STILL_IGNORED,
+  },
+])
+const cases: readonly Case[] = fatal.concat(everySignal, childFlags, groupForks, [
+  {
+    name: "a parent that ignores SIGCHLD isn't sent one, though it blocks it too",
+    script: "ignored-child",
+    out: lines(
+      "stopped by 19: SIGCHLD waits: 0",
+      "continued: SIGCHLD waits: 0",
+      "ECHILD: SIGCHLD waits: 0",
+    ),
+  },
   {
     name: "of several signals the lowest comes first, and each once",
     script: "pending order",
@@ -114,19 +167,17 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "what the first thread sent itself comes before what the process got",
     script: "pending own",
     out: lines("the second one to itself: 15 1"),
-    fails: { today: LOWEST, typescript: LOWEST },
+    fails: { today: LOWEST },
   },
   {
     name: "the same signal waits once for the thread and once for the process",
     script: "pending two-sets",
     out: lines("one for the thread and one for the process: 10 10"),
-    fails: { typescript: "with one thread it keeps only one of both" },
   },
   {
     name: "ignoring a signal drops it although it is blocked",
     script: "pending ignore",
     out: lines("pending 1, then ignored 0", "ignoring a blocked signal drops both: nothing"),
-    fails: { typescript: KEEPS },
   },
   {
     name: "an ignored signal waits while it is blocked, and goes when it is let through",
@@ -144,7 +195,6 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     out: lines(
       ...QUIET.flatMap((each) => [`${each} after its default is back: pending 0`, "then: nothing"]),
     ),
-    fails: { typescript: KEEPS },
   },
   {
     name: "a default that ends the program keeps what waits",
@@ -202,14 +252,11 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "a thread's own signal ends the program before one of the process",
     script: "watch routing own 31 15",
     out: lines(`both sent:${WAIT([31, 15])}`, endedBy(15)),
-    fails: { typescript: "it takes a SIGSYS of the process first" },
   },
   {
-    // With one thread the new kernel counts both as sent to the process, so only this case shows the order alone.
     name: "the same beside a second thread",
     script: "watch routing own-of-two 31 15",
     out: lines(`both sent:${WAIT([31, 15])}`, endedBy(15)),
-    fails: { typescript: "it takes a SIGSYS of the process first" },
   },
   {
     name: "a signal that every thread blocks waits, and acts when one lets it through",
@@ -235,7 +282,6 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "a fatal signal let through with a stop waits for SIGCONT",
     script: "watch routing thread 24 20",
     out: lines(`blocked by both:${WAIT([24, 20])}`, "stopped by 20", "ended by 24"),
-    fails: { typescript: WITH_THREADS },
   },
   {
     name: "of two stops let through together the lower one stops, and SIGCONT drops the other",
@@ -262,7 +308,6 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "a stopped process whose parent leaves goes on, and the signal that waited ends it",
     script: "watch -l routing held 24 20",
     out: lines(`blocked by both:${WAIT([24, 20])}`, "stopped by 20", "ended by 24"),
-    fails: { typescript: WITH_THREADS },
   },
   {
     name: "a stopped process whose parent leaves goes on, and the signal that waited runs its handler",
@@ -448,7 +493,6 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "a wait in a second thread takes its own signal first, then the one of the process",
     script: "routing own-wait 10 12",
     out: lines("it takes 12", "it takes 10", "then EAGAIN", "it goes on"),
-    fails: { typescript: "it takes the lowest number, whoever got it" },
   },
   {
     name: "a wait in a second thread takes only its own signal, not the one of the first",
@@ -589,7 +633,6 @@ for mode in separate shared exec-process timers withdrawn ignored; do echo $mode
     name: "what pthread_kill sent to the only thread goes when a later one starts a program",
     script: "$(command -v main-pending) exec-thread",
     out: lines("after pending 0", "after delivered 0"),
-    fails: { typescript: ONLY_THREAD },
   },
   {
     name: "SIGPIPE and raise name the program itself as the sender",
@@ -691,7 +734,6 @@ do echo $mode; watch $guest $mode; done`,
       "chld after default 0",
       "handled 1",
     ),
-    fails: { typescript: KEEPS },
   },
   {
     name: "the first signal without a name of its own",

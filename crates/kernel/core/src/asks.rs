@@ -9,12 +9,13 @@
 //! The question and its answer are in a row that each thread has for that. JavaScript writes the question, because a signal handler
 //! can ask something too while the call that it interrupted still waits, and only JavaScript knows when handlers begin and end.
 use crate::calls::begin;
+use crate::disk::answer_over;
 use crate::waits::wait_alone;
 use abi::layout::{Errno, FileType, Wants, store, wanted};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::host;
-use ground::ids::{EntryId, InodeId, ProgramId};
+use ground::ids::{EntryId, InodeId, Owner, ProgramId};
 use ground::lock;
 use ground::packed::Packed;
 use ground::tables::area::Area;
@@ -50,7 +51,8 @@ pub fn contents(area: &Area, inode: InodeId, what: Wants) -> Packed<Result<Progr
 #[inline(always)]
 fn find_contents(area: &Area, inode: InodeId, what: Wants) -> Result<ProgramId, Refusal> {
     let file = identity(inode.row());
-    let source = source_of(inode).ok_or(Refusal::NotHere)?;
+    let source = source_of(inode)
+        .unwrap_or_else(|| ground::broken(ground::Place::InodeWithoutSource, inode.number()));
     let wanted = area.wanted();
     // Nobody changes the image. So whoever has looked for these bytes there knows what they are.
     let is_known = wanted.what().get() == Some(Wants::ToRead)
@@ -133,6 +135,10 @@ pub extern "C" fn ask(caller: u32) -> Reply {
     let has_to_wait = host::ask(&outside, me.slot, wanted);
     // While it waits, other programs run in this Worker, for whom the answer is not. So a call that has waited comes here again.
     area.asker().put((!has_to_wait).then_some(me.slot));
+    // The page can take long, and nobody else may have to wait for the thread's turn meanwhile.
+    if has_to_wait && me.worker != Owner::PAGE {
+        answer_over(me.slot);
+    }
     if has_to_wait {
         Err(Stop::NotYet(seen))
     } else {

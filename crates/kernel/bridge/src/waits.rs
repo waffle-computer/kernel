@@ -8,7 +8,7 @@
 //! ```
 use crate::names::reap;
 use crate::turns::{self, caller};
-use crate::{Here, again, disk, host, once_free};
+use crate::{Here, again, disk, host, no_answer, once_free};
 use abi::layout::{Errno, answer, step};
 pub use abi::times::Handled;
 use abi::{Failure, RefusalOf, Reply, Seen, StopOf};
@@ -44,7 +44,7 @@ pub enum Tried {
     /// Nothing yet, and what kept it is over by now. The same try has to be made again.
     Again,
     Failed(Failure),
-    /// The import that was there before has to make this call.
+    /// This way can't make the call. It is about a folder of the computer, or a long write is to something that is no file.
     NotHere,
 }
 
@@ -73,8 +73,10 @@ mod state {
     pub const HAS_WAITED: u32 = 1 << 14;
     /// No handler ends it, unless it says [`ENDS`] later.
     pub const GOES_ON: u32 = 1 << 15;
-    /// From here on is how often it has needed names or room from the disk since it has moved something.
-    pub const ONE_NEED: u32 = 1 << 16;
+    /// From here on is how often it has asked the disk for pages since it has moved something. To need names or room, or both ends of
+    /// a write at once, counts for eight of them, as [`ONE_NEED`]. No call may do that more than 4096 times, so there is room for it.
+    pub const ONE_LOAD: u32 = 1 << 16;
+    pub const ONE_NEED: u32 = ONE_LOAD << 3;
 }
 // The highest bit of `layout::step`.
 const _: () = assert!(step::DISK <= state::HOW);
@@ -169,7 +171,7 @@ impl Tries {
     /// again and again fails.
     #[inline(always)]
     pub fn goes_on(&mut self, bytes: u32) {
-        self.state = (self.state % state::ONE_NEED) | step::LATER;
+        self.state = (self.state % state::ONE_LOAD) | step::LATER;
         if turns::is_used_up_by(bytes - self.paid) {
             self.paid = bytes;
             give_way();
@@ -197,6 +199,16 @@ impl Tries {
         let next = go_on(self.state, self.until, reply);
         self.state = next.state();
         next.tried()
+    }
+    /// The same for a call that has no other way: how it ended, or nothing when the same try has to be made again.
+    #[inline(always)]
+    pub fn ended_by(&mut self, reply: Reply) -> Option<Result<u32, Failure>> {
+        match self.after(reply) {
+            Tried::Done(value) => Some(Ok(value)),
+            Tried::Again => None,
+            Tried::Failed(failure) => Some(Err(failure)),
+            Tried::NotHere => Some(Err(no_answer())),
+        }
     }
     /// Continue a partially completed stream call in one promise. The held file and the original
     /// deadline belong to the outer call, even if a later step sees a different socket timeout.
@@ -227,23 +239,18 @@ impl Tries {
         self.paid += bytes;
         (bytes, interrupted)
     }
-    /// Makes a call of one step until it is over. When it is not for here after all, the import that was there before begins anew.
+    /// Makes a call of one step until it is over.
     #[inline(always)]
-    pub fn until_over(mut self, make: impl FnMut(u32) -> Reply) -> Here<u32> {
-        self.over(make)
-    }
-    /// The same for a call on the open file of `fd`. Once it has waited, `fd` may mean another file, so the import that was there
-    /// before gets the one that this call has kept.
-    #[inline(always)]
-    pub fn until_over_on(mut self, fd: i32, make: impl FnMut(u32) -> Reply) -> Here<u32> {
-        let over = self.over(make);
-        if over.is_none() {
-            self.hand_over(0, fd);
+    pub fn until_over(mut self, mut make: impl FnMut(u32) -> Reply) -> Result<u32, Failure> {
+        loop {
+            if let Some(ended) = self.ended_by(make(self.how())) {
+                return ended;
+            }
         }
-        over
     }
+    /// The same for a call that can have another way.
     #[inline(always)]
-    fn over(&mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
+    pub fn until_over_here(mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
         loop {
             match self.after(make(self.how())) {
                 Tried::Done(value) => return Some(Ok(value)),
@@ -267,19 +274,6 @@ impl Tries {
         self.state &= !state::LEFT;
         if left != 0 {
             clear_up(left);
-        }
-    }
-    /// The import that was there before goes on with a call that has moved so many bytes, in the open file of `fd` that this one
-    /// has kept. A call that has not begun leaves nothing to it.
-    #[inline(always)]
-    pub fn hand_over(mut self, bytes: u32, fd: i32) {
-        let has_begun = self.has_begun();
-        if has_begun {
-            self.state &= !state::FILE;
-        }
-        self.let_go();
-        if has_begun {
-            host::progress(bytes, fd);
         }
     }
 }
@@ -347,6 +341,10 @@ impl Next {
     }
 }
 const AGAIN: i32 = 0;
+/// So often the disk can bring pages for a call without getting it on. A page that has come stays until the call had its turn, and one
+/// step needs few, so an ordinary call never comes near this, however slow the disk is. It is for a call whose pages others take away
+/// again and again: that ends with what it has moved, or as on Linux without memory for a page of the file.
+const MOST_LOADS: u32 = 1024;
 /// What a handler does to a call in this `state`.
 #[inline(always)]
 fn handled(state: u32) -> Handled {
@@ -381,8 +379,13 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
             seen,
             handled(state),
         ),
-        // As often as it takes. Pages can push each other out of memory, but not for ever.
-        Err(StopOf::FromDisk(seen)) => {
+        Err(StopOf::FromDisk(seen)) if state / state::ONE_LOAD < MOST_LOADS => {
+            let state = (state | step::DISK) + state::ONE_LOAD;
+            wait(state, until, until, seen, Handled::GoesOn)
+        }
+        Err(StopOf::FromDisk(_)) => Next::new(state, Failure::from(Errno::ENOMEM).number()),
+        // Others have got their answers, and that is no try.
+        Err(StopOf::StillAsked(seen)) => {
             wait(state | step::DISK, until, until, seen, Handled::GoesOn)
         }
         Err(StopOf::Refused(RefusalOf::Busy)) => {
@@ -426,8 +429,7 @@ fn clear_up(what: u32) {
 /// The thread keeps no open file for its call any more. Another thread may have closed it meanwhile, and then this was its last use.
 #[inline(never)]
 pub fn let_go_of_files() {
-    if once_free(|| kernel::let_go(caller())).is_none() {
-        host::let_go();
-    }
+    // It has no errno.
+    let _ = once_free(|| kernel::let_go(caller()));
     reap();
 }

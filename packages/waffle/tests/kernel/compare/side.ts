@@ -1,4 +1,4 @@
-/** A system with one version of the kernel's core, in which a case is tried. */
+/** A system with one build of the kernel's core, in which a case is tried. */
 import { setProcessWord } from "../processes.ts"
 import { BLOCK_BASE, HandleField, ModuleRows, TERMINAL_BASE } from "../core.ts"
 import {
@@ -50,7 +50,6 @@ import {
   type Tables,
   tablesOf,
 } from "../compared-tables.ts"
-import "../../../kernel/core-install.ts"
 import {
   type Answering,
   answering,
@@ -67,16 +66,17 @@ import {
 import { type Case, prepareWith } from "./case.ts"
 import { dropNotedEnds } from "../how-it-ends.ts"
 import { Ended, Program } from "./program.ts"
-import { closeOrphans } from "../in-typescript.ts"
+import { closePreparedProgram } from "../program-files.ts"
 import { orphansOf } from "../audit/handles.ts"
 import { auditFeatures } from "../audit/features.ts"
+import { NOBODY_GOES_ON } from "../audit/processes.ts"
 
 export interface Version {
   readonly name: string
   readonly core: Answering
   /** Faults that a test introduces after the surviving Worker has recovered the tables. */
   readonly afterMend?: (world: World) => void
-  /** How many calls it has answered itself so far. Not there for a version that never leaves one to the other. */
+  /** How many calls it has answered so far. Not there for a build that doesn't count them. */
   readonly answered?: () => number
 }
 /** One way in which a case runs, and what it is called in the answers. `isShared`: the program has threads, so its memory is of the other kind. */
@@ -103,17 +103,18 @@ const ROWS = 512
 /** Counters that say how much work it was, and nothing about the system. */
 const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 
-/** How often a thread was woken, and what its call on a terminal keeps for the next step. TypeScript keeps that in the Worker. */
-// Only Rust remembers which list the call joined. TypeScript rechecks O_NONBLOCK on unrelated wakes.
-const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall, P.WaitList]
+/**
+ * How often a thread was woken, what its call on a terminal keeps for the next step, which list the call has joined, and which signals of
+ * its group a child gets that is being made. What such a child has is compared.
+ */
+const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall, P.WaitList, P.Meanwhile]
 
 /**
- * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
+ * The tables without what an answer doesn't say: how often somebody was woken, the time of day, where a thread has waited
  * for a word that doesn't any more, why somebody had to end who has ended, where the bytes for a start are that brings none, what is
  * left of a step that is over, what free files and handles say, by which name a file was
- * opened, the modes of terminals, a question for the disk that nobody has asked yet, and how many changes the call was. TypeScript
- * frees a file in a change of its own, after the one that takes its last name. They go to `into`, when somebody has room for them: to
- * make some takes five times as long.
+ * opened, the modes of terminals, a question for the disk that nobody has asked yet, and how many changes the call was. They go to
+ * `into`, when somebody has room for them: to make some takes five times as long.
  */
 export function comparable(live: Tables, into?: Tables): Tables {
   const tables = into ?? copyOf(live)
@@ -185,8 +186,8 @@ function clearNotAsked({ store, at }: Tables): void {
       store.fill(0, row + LoadField.INODE, row + LoadField.ERRNO)
 }
 /**
- * Open files that note a name which is neither theirs nor gone. `clearOpenedNames` takes the names away before the versions are
- * compared, so this looks at them after each step. TypeScript opens some files for Rust, and notes 0.
+ * Open files that note a name which is neither theirs nor gone. `clearOpenedNames` takes the names away before anything is
+ * compared, so this looks at them after each step.
  */
 function wrongNames({ store, at }: Tables): string[] {
   const wrong: string[] = []
@@ -233,7 +234,7 @@ export interface Kept {
   readonly tables: Tables
   readonly blocks: readonly { readonly live: Uint8Array; readonly was: Uint8Array }[]
 }
-/** Everything by which systems are compared, `compare` two of them and `written` one with its written answer. */
+/** Everything by which a system is compared with its written answer. */
 export interface Seen {
   /** They are `comparable`. */
   readonly tables: Tables
@@ -335,18 +336,15 @@ export class Side {
     return this.tried.call(this.program)
   }
   /**
-   * The same, and looks whether this version answered it itself. Otherwise another one has, or nobody, and nobody would know. A call
-   * that has to wait has not been answered, so nothing is said about it.
+   * The same, and looks whether the core has answered it. Otherwise nobody has, and nobody would know. A call that has to wait has not
+   * been answered, so nothing is said about it.
    */
   async callItself(): Promise<{ answer: unknown; bad: string[] }> {
     const { name, answered } = this.version
     const before = answered?.()
     const answer = await this.call()
     if (!answered || answer === Ended.WAITS) return { answer, bad: [] }
-    const isOwn = answered() !== before
-    if (isOwn === !this.tried.notInRust) return { answer, bad: [] }
-    const what = isOwn ? "answers this now, so take `notInRust` away" : "was not asked"
-    return { answer, bad: [`${name} ${what}`] }
+    return { answer, bad: answered() === before ? [`${name} was not asked`] : [] }
   }
   /** What another Worker makes of a Worker that has ended there. */
   async mend(): Promise<void> {
@@ -355,19 +353,29 @@ export class Side {
     else this.takeOver()
     if (this.tried.isInPieces) endInterruptedCut(kernel, this.program.task.slot)
     if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
-    closeOrphans(this.judge, WORKER)
+    this.closeOrphans()
     this.version.afterMend?.(this.judge)
   }
   /** Whoever gives the lock back looks after the terminals with a note, also when the Worker ended before it could do that. */
   private takeOver(): void {
-    const { files, kernel } = this.judge
-    const { lock } = files
-    if (lock.takeOver(WORKER + 1)) {
-      files.mend()
-      // As `recover` does it: every terminal is looked after, because the note about one may be lost with that Worker.
-      kernel.onRecovered?.()
-    } else lock.take()
-    lock.drop()
+    const { kernel } = this.judge
+    // It leaves a note about every terminal when that Worker had the lock.
+    this.version.core.takeOver(this.judge, WORKER)
+    // Otherwise the next line would wait for a Worker that has ended.
+    if (kernel.mutex.holder === WORKER + 1)
+      throw new Error("nobody took the lock from the lost Worker")
+    kernel.mutex.take()
+    kernel.mutex.drop()
+  }
+  /**
+   * The files that the lost Worker had open for itself. Only a Worker with its number can close one, and otherwise a burial, which
+   * would also end its programs.
+   */
+  private closeOrphans(): void {
+    const orphans = orphansOf(this.judge.files, WORKER)
+    if (orphans.length === 0) return
+    const { calls } = this.newWorker(WORKER)
+    for (const handle of orphans) closePreparedProgram(calls, this.program.task.slot, handle)
   }
   /** The check takes the lock, and whoever gives it back looks after the terminals with a note. That is for the calls to do. */
   broken(): readonly string[] {
@@ -377,10 +385,13 @@ export class Side {
     // A start has the file of its program open for its Worker, and so may one that is lost.
     const { files } = this.judge
     const own = [WORKER, this.tried.buries ?? WORKER].flatMap((worker) => orphansOf(files, worker))
-    const wrong = broken(this.judge, own).concat(this.brokenBeside())
+    const wrong = broken(this.judge, own).concat(this.brokenBeside(), wrongNames(this.live))
     words[G.Notes] = notes
-    const isAllInRust = this.version.answered && !this.tried.notInRust
-    return isAllInRust ? wrong.concat(wrongNames(this.live)) : wrong
+    return wrong
+  }
+  /** The same after a stop. Nobody buries the Worker here, and until then it may leave a process whose end it has begun. */
+  brokenByStop(): readonly string[] {
+    return this.broken().filter((text) => !text.endsWith(NOBODY_GOES_ON))
   }
   /** The rules for the tables of the modules beside the kernel. */
   private brokenBeside(): readonly string[] {

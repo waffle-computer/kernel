@@ -1,21 +1,14 @@
 /**
  * Times as the store and the disk keep them, and as WASI hands them to programs: nanoseconds since 1970, a signed
  * 64-bit number in two words with the low half first. A double of milliseconds would lose part of what a program has
- * set. Every change of a file needs the time, so that goes without a BigInt.
+ * set.
  */
-const HIGH = 2 ** 32
 const NS_PER_MS = 1e6
 /** Where the high half is, seen from the low one. */
 const HIGH_WORD = 1
 
 /** For `utimes`: the time that it is. No program can mean this one. */
 export const TIME_NOW = -(2n ** 63n)
-
-/** The low half of the time that is `ms` whole milliseconds, as a signed word. */
-export const lowOf = (ms: number): number => Math.imul(ms, NS_PER_MS)
-/** The high half. The product is not exact, but wrong by far less than one of these. */
-export const highOf = (ms: number): number =>
-  Math.round((ms * NS_PER_MS - (lowOf(ms) >>> 0)) / HIGH)
 
 /** `ms` can have a fraction. */
 export const nsOf = (ms: number): bigint =>

@@ -400,6 +400,7 @@ export class Device {
       async *keys() {
         yield FILE_NAME
       },
+      getDirectoryHandle: () => Promise.reject(new Error("no simulated site has folders")),
       getFileHandle: () =>
         Promise.resolve({ createSyncAccessHandle: async () => this.tryToOpen() }),
       removeEntry: () => Promise.reject(new Error("nobody deletes the volume in a simulation")),

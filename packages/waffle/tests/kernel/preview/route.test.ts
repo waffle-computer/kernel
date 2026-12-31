@@ -259,15 +259,13 @@ test("of two listeners on one port, the route of one never leads to the other", 
 
   const heard = new Heard()
   const route = routeTo(place.outside, wanted.listener)
-  // The core in TypeScript knows only the port, and can't tell the two apart.
-  const isReached = place.core !== undefined
-  expect(route.request(GET, heard)).toBe(isReached)
+  expect(route.request(GET, heard)).toBe(true)
   const line = route.connect(heard, {})
-  expect(line !== null).toBe(isReached)
+  expect(line !== null).toBe(true)
   await settle()
   expect(sockets.accept(fd)).toBe(-Errno.AGAIN)
   const met = [wanted.hasNobody(), wanted.hasNobody(), wanted.hasNobody()]
-  expect(met).toEqual([!isReached, !isReached, true])
+  expect(met).toEqual([false, false, true])
   expect(heard.said).toEqual([])
   line?.close()
 })

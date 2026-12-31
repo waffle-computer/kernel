@@ -5,15 +5,7 @@
  */
 import { orphansOf } from "../audit/handles.ts"
 import { ALL_ROOM, giveMemory, needs, countPages, memoryCalls } from "../given-memory.ts"
-import {
-  BLOCK_BYTES,
-  F,
-  FILE_BASE,
-  Job,
-  NONE,
-  P,
-  PROC_BASE,
-} from "../../../kernel/tables/layout.ts"
+import { BLOCK_BYTES, F, FILE_BASE, Job, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { Durable, Head } from "../../../kernel/tables/store.ts"
 import { LockKind } from "../../../kernel/tables/file-locks.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -23,6 +15,7 @@ import {
   childOf,
   close,
   CREATE,
+  leaveToCall,
   lockAll,
   open,
   pipe,
@@ -61,7 +54,7 @@ function lives(p: Program): void {
   giveMemory(kernel, lost.slot, SOME_PAGES)
   memoryCalls(kernel).expectKept(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
   memoryCalls(kernel).madeMemory(lost.slot, 2)
-  if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
+  theirs.world.jobs.reserve(lost.slot, 2 * BLOCK_BYTES)
   theirs.world.jobs.setLoad(SOME_PROCESSES)
   theirs.world.jobs.setActive(SOME_PROCESSES)
   theirs.world.jobs.setSpare(true)
@@ -71,30 +64,23 @@ function lives(p: Program): void {
 function goesOn(p: Program): void {
   pipe(p)
   const [lost, theirs] = childIn(p)
-  const { kernel } = theirs
   const slot = thread(theirs)
   const bytes = BLOCK_BYTES + 1
-  if (kernel.reserve(lost.slot, 1) === NONE) throw new Error("no first block")
-  const block = kernel.reserve(lost.slot, bytes)
-  if (block === NONE) throw new Error("no blocks")
+  theirs.world.jobs.reserve(lost.slot, 1)
+  const block = theirs.world.jobs.reserve(lost.slot, bytes)
   const job = { kind: Job.Exec, module: 0, block, value: 0, bytes, arena: 0, from: 0 }
   theirs.world.programs.replace(slot, job, {
     path: "/bin/next",
     args: new Uint8Array(4),
     name: "next",
   })
-  kernel.end(slot, 0)
+  theirs.end(slot, 0)
 }
 /** Its program is in a call with two files, whose descriptors are closed by now. */
 function usesFiles(p: Program): void {
   const [{ slot }, theirs] = childIn(p)
-  const row = PROC_BASE + slot * P.WORDS
-  const { words, kernel } = p.world
   for (const path of ["/open/a", "/open/b"]) open(theirs, path)
-  const [first, second] = [0, 1].map((fd) => kernel.file(slot, fd) + 1)
-  words[row + P.Uses] = first!
-  words[row + P.UsesToo] = second!
-  words.fill(0, row + P.Fds, row + P.Fds + 2)
+  leaveToCall(p.world, slot, [0, 1])
 }
 /** Its program has a second thread in another Worker, and files that both can use. */
 function runsElsewhereToo(p: Program): void {
@@ -113,8 +99,7 @@ function letsGo(p: Program, fd: number): void {
 /** It was about to start a program, whose file has no name any more, and it was in the middle of a long write. */
 function hasForItself(p: Program): void {
   const theirs = workerOf(p, GONE)
-  // Free pages stand in another order when TypeScript puts more than one back, or a deleted file and then the pages that it held. So
-  // this file is empty, and there is one free page.
+  // This file is empty, and there is one free page.
   open(p, "/open/empty", CREATE)
   close(p, 0)
   opensProgram(theirs, "/open/empty")
@@ -204,9 +189,5 @@ export const BURIAL_CASES: Cases = {
       await bury(p)
       await p.kernel.revive(GONE)
     },
-  },
-  "say that the disk Worker is gone": {
-    prepare: (p) => p.kernel.waitForDisk(childOf(p).slot),
-    call: (p) => p.kernel.endDiskWaits(),
   },
 }

@@ -1,15 +1,14 @@
 /** A program without code. What it passes to the kernel is put into its memory, and its imports are called one by one. */
+import { HostSignals } from "../host-signals.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { forkProcess, setProcessWord } from "../processes.ts"
-import type { Calls } from "../../../kernel/abi/calls.ts"
+import { forkProcess, setProcessWord, endProcess, ProcessCalls } from "../processes.ts"
 import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
-import { correctBlocks } from "../blocks.ts"
 import type { ChildStart } from "../../../kernel/tables/process.ts"
 import { P } from "../../../kernel/tables/layout.ts"
-import type { RustCore } from "../core.ts"
+import { RustCore } from "../core.ts"
 import { jumpOut, StillWaits } from "../still-waits.ts"
 import { OTHER } from "../workers.ts"
 import type { World } from "../world.ts"
@@ -159,9 +158,7 @@ export class Program<In extends InWorld = World> {
       ...args: readonly (number | bigint)[]
     ) => number
     try {
-      const result = this.withCause(place, () => call(...args))
-      if (!this.kernel.core) correctBlocks(this.world.files, this.memory, name, args, result)
-      return result
+      return this.withCause(place, () => call(...args))
     } catch (error) {
       if (error instanceof StillWaits) {
         error.over()
@@ -207,8 +204,7 @@ export class Program<In extends InWorld = World> {
   /** Wakes up to `count` threads that wait there. */
   wakeAt(address: number, count: number): number {
     const place = this.enter(PROC, WAIT)
-    const { beside, wake } = place
-    return this.withCause(place, () => (beside?.wake ?? wake)(address, count, 0))
+    return this.withCause(place, () => place.beside.wake(address, count, 0))
   }
   read(fd: number, ...lengths: readonly number[]): Answer {
     return this.move("fd_read", fd, lengths)
@@ -243,9 +239,20 @@ export class Program<In extends InWorld = World> {
   moved(): Uint8Array {
     return this.bytes.slice(BUFFER, BUFFER + this.word())
   }
+  /** A signal sent by the system, also on Linux. */
+  signalProcess(pid: number, signal: number): number {
+    return new HostSignals(this.kernel).kill(pid, signal)
+  }
+  signalGroup(group: number, signal: number): number {
+    return new HostSignals(this.kernel).tryGroup(group, signal)
+  }
   /** Stage a fixture before the next call. Linux has no process table to edit. */
   setProcessWord(slot: number, field: P, value: number): void {
     setProcessWord(this.kernel, slot, field, value)
+  }
+  /** Finish this process or one of its children, including on Linux. */
+  end(slot: number, status: number): void {
+    endProcess(this.kernel, slot, status)
   }
   /** A child of the caller, in the Worker of the other programs. It is answered as a number when there is none. */
   fork(worker = OTHER): Task | number {
@@ -253,11 +260,7 @@ export class Program<In extends InWorld = World> {
   }
   /** A child for `posix_spawn`, which is as after `fork` where `start` says nothing else. */
   spawn(start: Partial<ChildStart>): Task | number {
-    const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
-    return this.born(
-      (this.kernel.core ?? this.kernel).spawnChild(this.task.slot, { ...same, ...start }),
-      OTHER,
-    )
+    return this.born(new ProcessCalls(this.kernel).trySpawn(this.task.slot, start), OTHER)
   }
   private born(slot: number, worker: number): Task | number {
     const { kernel } = this
@@ -341,13 +344,15 @@ export class Program<In extends InWorld = World> {
     const stop = (): never => {
       throw new StillWaits(place.seat)
     }
-    const placement = parkPlacement(calls as Calls<Task>, whileWaiting ?? stop)
+    const placement = parkPlacement(calls, whileWaiting ?? stop)
+    const { core } = kernel
+    if (!(core instanceof RustCore)) throw new Error("missing program bridge")
     const place: Place = makePlace(
       // Only a program that has this one has threads, and its calls hold the files that they use.
       { wanted: [{ module, name }].concat(this.isShared || threaded ? THREADS : []) },
       calls,
       placement,
-      kernel.core as RustCore | undefined,
+      core,
       this.memory,
     )
     place.guest.bind(this.memory)

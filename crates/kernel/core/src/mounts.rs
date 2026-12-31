@@ -8,8 +8,9 @@ use crate::inodes::{Times, dirty_inode};
 use crate::making::find_for_page;
 use crate::names::{let_die, lose_name, reap_apart};
 use crate::outside;
-use crate::path::{Who, skip_slashes};
+use crate::path::{Miss, Who, above, skip_slashes};
 use crate::rights::expect;
+use crate::room::with_room;
 use crate::rooted::keeps_name;
 use crate::signals::rows_in_use;
 use crate::whole_path::name_in;
@@ -60,8 +61,10 @@ pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
             return Err(Errno::EBUSY.into());
         }
         let row = volume.row();
-        let name = row.name().get().ok_or(Refusal::NotHere)?;
-        lead(edit, name, row.covered().get().ok_or(Refusal::NotHere)?);
+        let (Some(name), Some(covered)) = (row.name().get(), row.covered().get()) else {
+            ground::broken(ground::Place::MountWithoutDirectory, volume.index());
+        };
+        lead(edit, name, covered);
         edit.set(row.state(), MountState::Ending);
         edit.add(root.row().opens(), -1);
         Ok::<_, Refusal>(())
@@ -77,7 +80,7 @@ fn mount_on(
     room: Room,
 ) -> Result<Number, Refusal> {
     let ms = host::now(outside);
-    edit(outside, me.worker, |edit| {
+    with_room::<false, _, _>(outside, me.worker, |edit| {
         let covered = directory_at(edit.quiet(), me, bytes)?;
         let volume = hide(edit, covered, mode, room, ms)?;
         Ok(Number(volume.index()))
@@ -108,8 +111,8 @@ pub fn hide(
     if hidden.links().is(0) {
         return Err(Errno::ENOENT.into());
     }
-    let above = hidden.parent().get().ok_or(Refusal::NotHere)?;
-    let name = name_in(above, covered).ok_or_else(|| missing_name(covered))?;
+    let above = above(Some(quiet), covered).map_err(Miss::when_quiet)?;
+    let name = name_in(above, covered).ok_or_else(|| hidden_by_a_mount(covered))?;
     let root = NewInode::plan(edit, volume.index() as i32)?;
 
     // Its readers wait from here on.
@@ -140,15 +143,15 @@ pub fn hide(
 }
 /// A process can also hold the directory hidden by a mount. Any other linked directory must have a name.
 #[inline(always)]
-fn missing_name(covered: InodeId) -> Refusal {
+fn hidden_by_a_mount(covered: InodeId) -> Errno {
     let hides = |volume: VolumeId| {
         let row = volume.row();
         row.state().is(MountState::Mounted) && row.covered().is(Some(covered))
     };
     if VolumeId::used().any(hides) {
-        return Errno::EBUSY.into();
+        return Errno::EBUSY;
     }
-    Refusal::NotHere
+    ground::broken(ground::Place::DirectoryWithoutName, covered.number())
 }
 /// The directory at the path on the stage. The page can say beside the call which directory it has seen there. Then no other one
 /// will do. Without a path it is the one that the page says there itself, also when no path leads to it, because another volume hides it.

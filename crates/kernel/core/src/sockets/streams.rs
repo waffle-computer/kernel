@@ -1,6 +1,6 @@
 //! The bytes of a connection. They go through its pipes, and this knows what else there is to say: an error of the connection, a
 //! side that has shut down, and the time limits of a socket.
-use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
+use crate::calls::{Caller, begin, changed};
 use crate::held::{Step, hold, keep, opened};
 use crate::pipes::{PIPE_BUF, ask_for_room, fits, held, parts, put_in, take_out};
 use crate::sockets::{socket_of, told, wait};
@@ -282,14 +282,14 @@ fn lose(me: Locked, socket: &Socket, bytes: u32) {
 fn stream(locked: Locked, me: Caller, file: FileId) -> Result<&'static Socket, Refusal> {
     let row = file.row();
     if !row.kind().is(FileKind::Socket) {
-        return Err(ANOTHER_BY_NOW);
+        return Err(changed(locked.quiet(), row));
     }
     let socket = row.socket().get().row();
     if socket.kind().is(SocketType::Stream) {
         Ok(socket)
     } else {
-        // Move a datagram as a whole. Keep the socket until that step, even when
-        // another thread replaces the descriptor before the bridge comes back.
+        // A datagram moves as a whole, so its call begins anew. One that is over in one step still finds this socket then. A longer
+        // one lets go of it before and looks at the descriptor again, as if it had begun after whatever another thread did there.
         hold(locked, me, file);
         locked.savepoint();
         Err(Errno::EPROTOTYPE.into())

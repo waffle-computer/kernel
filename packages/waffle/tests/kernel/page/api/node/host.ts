@@ -139,8 +139,7 @@ async function leftSince(before: string): Promise<string | undefined> {
 
 const ops = {
   /** The names, each with the reason why it is known to fail. */
-  names: async (): Promise<Named[]> =>
-    Array.from(all, ([name, { fails, failsInTypeScript }]) => ({ name, fails, failsInTypeScript })),
+  names: async (): Promise<Named[]> => Array.from(all, ([name, { fails }]) => ({ name, fails })),
   /** Answers what is wrong, or nothing. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!

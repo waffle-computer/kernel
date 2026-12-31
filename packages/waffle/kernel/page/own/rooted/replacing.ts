@@ -19,7 +19,8 @@ import { type Folder, isDirectory, mustBe } from "./folder.ts"
 import type { Session } from "./session.ts"
 import { entryVersion, isSameVersion } from "./versions.ts"
 import { End } from "./walk.ts"
-import { type Walker, walkerOf } from "./walker.ts"
+import { WalkInRust } from "./walk-in-rust.ts"
+import type { Walker } from "./walker.ts"
 
 /** Somebody who moves directories all the time cannot keep the page busy forever. */
 const TRIES = 5
@@ -214,7 +215,7 @@ export class Replacing {
     plan: Omit<Receipt, "version">,
   ): Promise<Receipt | undefined> {
     const { files } = this.steps
-    const walk = walkerOf(files)
+    const walk = new WalkInRust(files.inRust)
     let own: StoreStat | undefined
     let receipt: Receipt | undefined
     const look = (): number => {
@@ -224,20 +225,18 @@ export class Replacing {
       receipt = isOf(walk, own) ? { ...plan, version: entryVersion(own, walk) } : undefined
       return ROOT
     }
-    const change = (): number =>
-      receipt ? area.write(id, receipt) : files.chown(area.row, file, walk.user, walk.user)
-    const inRust = (rust: PageFilesInRust): number =>
+    const change = (rust: PageFilesInRust): number =>
       receipt
         ? area.write(id, receipt)
         : rust.chown(file, walk.user, { acts: ActsAs.Itself, from: area.row, expected: own })
-    must(await this.steps.lookAndChange(look, change, inRust), order.path)
+    must(await this.steps.lookAndChange(look, change), order.path)
     return receipt
   }
   /** Carries out what was announced. False when the path leads somewhere else by now, or the file is not the same. */
   private async move(job: Job, receipt: Receipt): Promise<boolean> {
     const { area, file, folder, order } = job
     const { files } = this.steps
-    const walk = walkerOf(files)
+    const walk = new WalkInRust(files.inRust)
     let same: StoreStat | undefined
     const look = (): number => {
       const own = this.look(walk, folder, order, area, file)
@@ -250,9 +249,7 @@ export class Replacing {
       if (errno === 0) this.mutations.set(receipt, this.changes)
       return errno
     }
-    const change = (): number =>
-      same ? counted(files.rename(area.row, file, walk.directory, walk.name))! : 0
-    const inRust = (rust: PageFilesInRust): number | undefined => {
+    const change = (rust: PageFilesInRust): number | undefined => {
       if (!same) return 0
       const own = { from: area.row, expected: same, unchanged: same, changed: same }
       const acts = walk.user === ROOT ? ActsAs.Itself : ActsAs.ForUser
@@ -263,10 +260,10 @@ export class Replacing {
         ),
       )
     }
-    must(await this.steps.lookAndChange(look, change, inRust), order.path)
+    must(await this.steps.lookAndChange(look, change), order.path)
     return same !== undefined
   }
-  /** For the first half of a hold: follows the path once more, and answers what waits, or an errno. */
+  /** Follows the path once more, and answers what waits, or an errno. */
   private look(
     walk: Walker,
     folder: Folder,
@@ -274,12 +271,9 @@ export class Replacing {
     area: Area,
     file: string,
   ): StoreStat | number {
-    const { files } = this.steps
     const reached = folder.reach(walk, order.path, order.follow ? End.FILE : End.NAME)
     const errno = reached < 0 ? reached : admit(order, walk)
-    if (errno < 0) return errno
-    if (!files.inRust) files.actFor(ROOT, ROOT)
-    return area.look(file)
+    return errno < 0 ? errno : area.look(file)
   }
   private get changes(): number {
     return Atomics.load(this.session.files.w, Head.CHANGES) >>> 0

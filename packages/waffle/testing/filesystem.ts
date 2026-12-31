@@ -11,7 +11,7 @@ import type { RuntimeFilesystem } from "../kernel/page/types/files.ts"
 import { rootedOf } from "../kernel/page/api/rooted.ts"
 import { Errno, VfsErrnoError } from "../vfs/errno.ts"
 import type { RuntimeOptions } from "../runtime.ts"
-import { memoryMachine } from "./memory-machine.ts"
+import { startFilesystem } from "./start-filesystem.ts"
 
 export interface TestFilesystemOptions {
   /**
@@ -46,7 +46,7 @@ async function start({ storage, maxBytes }: TestFilesystemOptions): Promise<Live
   const isOnDisk = storage === "disk"
   const most = maxBytes ?? (isOnDisk ? SOME_DISK_BYTES : DEFAULT_MAX_BYTES)
   const { page, api } = live({}, readLife(NOTHING_ELSE), {
-    start: async (_options, _onError, { lastCalls }) => memoryMachine(isOnDisk, most, lastCalls),
+    start: (_options, _onError, life) => startFilesystem(isOnDisk, most, life),
     view: undefined,
     onError: report,
     leavePage: () => {},

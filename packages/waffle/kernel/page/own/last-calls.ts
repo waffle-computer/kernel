@@ -26,7 +26,7 @@ export class LastCalls {
   }
 
   /**
-   * One step of a call, for `Files.patient`, which does it again until it need not wait. Each is tried at least once, and has its
+   * One step of a call, for `patient`, which does it again until it need not wait. Each is tried at least once, and has its
    * own time, so a slow hook takes none from the files that it needs later. `w` are the words of the files.
    */
   step(w: Int32Array, work: () => number): () => number {

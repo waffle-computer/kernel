@@ -14,7 +14,7 @@ import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { DISK_OWNER, Errno, P } from "../../../kernel/tables/layout.ts"
 import { Head } from "../../../kernel/tables/store.ts"
-import { Kernel } from "../core.ts"
+import { diskSide } from "../disk-side.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { answering, FURNITURE, newTask, newWorker, tablesFor, USERS, type World } from "../world.ts"
@@ -108,10 +108,10 @@ async function serve({ tables, at, told }: Setup): Promise<void> {
   const memory = tables.tables.buffer as unknown as SharedArrayBuffer
   const file = new SlowFile(told)
   const owner = DISK_OWNER + 1
-  const disk = openVolume(memory, at, owner, file)
-  const kernel = new Kernel(memory, at, DISK_OWNER)
-  disk.onAnswered = () => kernel.wakeDiskWaiters()
-  disk.lock.onDropped = kernel.mutex.onDropped
+  await chooseCore(process.env.LAB_CORE, coreFile)
+  memories.set(memory, tables)
+  const side = diskSide(memory, at)
+  const disk = side.wakes(openVolume(memory, at, file, undefined, undefined, side.make))
   disk.loader.names(ROOT_INO)
   disk.commit()
   postMessage("mounted")

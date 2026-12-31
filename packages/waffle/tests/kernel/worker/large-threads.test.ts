@@ -12,7 +12,7 @@ import {
   PROGRAM_MAX_MEMORY_PAGES as USUAL,
   SHARED_MEMORY_MAX_PAGES,
 } from "../../../memory/shared-memory-limits.ts"
-import { bootReleased } from "../check.ts"
+import { bootReleased, pageFor } from "../check.ts"
 import { brokenRules } from "../audit/rules.ts"
 import { MemoryState } from "../../../kernel/tables/layout.ts"
 import { packed } from "../packed.ts"
@@ -177,11 +177,16 @@ testReleased("when there is not even room for that, it does not start, and other
   expect(brokenRules(host.kernel, host.files)).toEqual([])
 })
 
+/** Only the page says how much room its shared memories have. */
+function limitMemories({ files }: SuspendHost, pages: number): void {
+  const { core } = pageFor(files)
+  core!.limitMemories(pages)
+}
 /** A host on a page that has room for so many pages of shared memory. */
 async function limitedTo(pages: number, programs: Programs) {
   const all = await hostWith(programs)
   const { kernel } = all.host
-  kernel.limitMemories(pages)
+  limitMemories(all.host, pages)
   return { ...all, left: () => kernel.memoryLeft(reservedFor(0)) }
 }
 testReleased("no memory is made that the page has no room for", async () => {
@@ -225,7 +230,7 @@ testReleased("a memory that another Worker has left is worth a short wait", asyn
   const number = giveMemory(other, root!.slot, USUAL)
   memoryCalls(other).releaseMemory(root!.slot)
   expect(other.memoryAt(number).state).toBe(MemoryState.Free)
-  host.kernel.limitMemories(0)
+  limitMemories(host, 0)
   // Nobody tells of it, so the start fails in the end.
   expect(await run("small")).toBe(NOT_STARTED)
   const started = run("small")

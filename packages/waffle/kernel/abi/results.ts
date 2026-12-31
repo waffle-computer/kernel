@@ -1,37 +1,11 @@
-/** Results as programs expect them. The kernel's core uses these too. */
-import { BLOCK, type Calls, type FdStat, type Stat } from "./calls.ts"
-import { type Access, EBADF, type LentView, writeTimes, writeU64 } from "./wire.ts"
+/** Results as programs expect them, for the calls that are answered outside of the core. */
+import type { Stat } from "./calls.ts"
+import { type LentView, writeTimes, writeU64 } from "./wire.ts"
 
 /** After so many bytes a call asks whether the turn is over. */
 export const MOST_AT_ONCE = 1 << 20
 
-/** A Preview 1 result: zero or a positive errno. `BLOCK` stays what it is. */
-export function resultOf(result: number): number {
-  if (result >= 0) return 0
-  return result === BLOCK ? BLOCK : -result
-}
-
-/** Whether the first `count` pieces have no bytes at all. */
-export function areEmpty(pieces: Uint32Array, count: number): boolean {
-  for (let i = 0; i < count; i++) if (pieces[i * 2 + 1] !== 0) return false
-  return true
-}
-/** Why the program may not read `fd`, or not write to it, or 0. `stat` says afterwards what it is. */
-export function accessErrno<P>(
-  calls: Calls<P>,
-  proc: P,
-  fd: number,
-  access: Access,
-  stat: FdStat,
-): number {
-  // The kernel takes the negative number of the current folder for a descriptor.
-  if (fd < 0 || calls.fdstat(proc, fd, stat) < 0) return EBADF
-  return (stat.access & access) === 0 ? EBADF : 0
-}
-
-export const FILESTAT_BYTES = 64
-/** With what Preview 1 leaves out. */
-export const FILESTAT_EXT_BYTES = 96
+/** With what Preview 1 leaves out, a `filestat` has 96 bytes instead of 64. */
 enum StatExt {
   MODE = 1,
   OWNER = 2,

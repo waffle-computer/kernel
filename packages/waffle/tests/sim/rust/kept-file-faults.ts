@@ -1,4 +1,4 @@
-/** Faults in how a call of the core in Rust keeps its open file. Those with the name of one in `parts/kept-files/faults.ts` do the same. */
+/** Faults in how a call of the core in Rust keeps its open file. */
 import { fault } from "../lock/changes.ts"
 import { KeptProperty } from "../parts/kept-files/rules.ts"
 import { PartProperty } from "../parts/rules.ts"

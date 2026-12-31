@@ -1,12 +1,11 @@
 /** Programs that share a terminal with somebody who types, a shell that changes its settings, and a page that ends their Workers. */
 import { join } from "node:path"
-import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Dice, type Recipe, ThreadProperty } from "../../engine.ts"
 import { Flush } from "../../../../kernel/tables/termios.ts"
 import { Signal } from "../../../../kernel/tables/layout.ts"
 import { change, CHANGES, checks } from "../../lock/changes.ts"
 import { Source } from "../changes.ts"
 import { PartProperty } from "../rules.ts"
-import { faults } from "./faults.ts"
 import { MOST_WRITERS } from "./letters.ts"
 import {
   actorFor,
@@ -28,8 +27,6 @@ import { TerminalMoment, TerminalProperty } from "./properties.ts"
 
 /** Around what fits into the ring for output, which has 32 KiB. */
 const SIZES = [1, 5, 300, 16_383, 32_766, 40_000, 70_000] as const
-const WHOLE = 1 << 20
-const PIECES = [WHOLE, WHOLE, 4096, 20_000] as const
 const MODES = [Mode.LINES, Mode.LINES, Mode.SILENT, Mode.KEYS, Mode.TIMED] as const
 const ASKS = [Asks.GROUP, Asks.GROUP, Asks.MODE, Asks.MODE, Asks.FRESH, Asks.DROP] as const
 const FLUSHES = [Flush.INPUT, Flush.OUTPUT, Flush.BOTH] as const
@@ -42,7 +39,6 @@ const list = <T>(count: number, one: (i: number) => T): T[] =>
   Array.from({ length: count }, (_, i) => one(i))
 const writer = (dice: Dice): Writer => ({
   calls: list(dice.between(1, 3), () => dice.pick(SIZES)),
-  piece: dice.pick(PIECES),
   polls: dice.chance(0.25),
 })
 function typed(dice: Dice): Typed[] {
@@ -122,7 +118,6 @@ function planOf(dice: Dice): TerminalPlan {
 function* smallerWriters(writers: readonly Writer[]): Generator<readonly Writer[]> {
   for (const [i, one] of writers.entries()) {
     if (one.polls) yield writers.with(i, { ...one, polls: false })
-    if (one.piece < WHOLE) yield writers.with(i, { ...one, piece: WHOLE })
     if (one.calls.length > 1)
       for (const k of one.calls.keys())
         yield writers.with(i, { ...one, calls: one.calls.toSpliced(k, 1) })
@@ -170,7 +165,7 @@ const LOOKS_RARELY = change(
   "const LAST_LOOK_MS = 2000\n",
 )
 
-export const terminal: ThreadSuite<TerminalPlan> = {
+export const terminal: Recipe<TerminalPlan> = {
   name: "terminal",
   program: join(import.meta.dir, "terminal-program.ts"),
   always: Object.values<string>(TerminalProperty).concat(
@@ -178,7 +173,6 @@ export const terminal: ThreadSuite<TerminalPlan> = {
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(TerminalMoment),
-  mutants: faults,
   changes: CHANGES.concat(LOOKS_RARELY),
   globals: checks,
   actors: MOST_ACTORS,

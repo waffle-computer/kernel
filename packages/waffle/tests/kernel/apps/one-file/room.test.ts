@@ -9,7 +9,7 @@ import type { HostOptions } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
 import { bootWith } from "../../check.ts"
-import { Signal } from "../../../../kernel/tables/layout.ts"
+import { G, Signal } from "../../../../kernel/tables/layout.ts"
 import { startErrnoOf } from "../../../../kernel/abi/child-status.ts"
 import { Op } from "../../../../kernel/worker/wasm-code.ts"
 import { besideHost, sceneOf } from "../../scene.ts"
@@ -140,15 +140,21 @@ test(
     countPages(others, LIMITS.pages - OWN - FREE)
     const { starve } = kernel
     const attempts: boolean[] = []
+    /** How often the other Workers were asked, as they see it. */
+    const asked: number[] = []
+    const requests = (): number => Atomics.load(kernel.words, G.Starving)
     // Somebody else waits for nearly as much, and gets it as soon as it is free while this Worker waits.
     kernel.starve = (...given) => {
+      const before = requests()
       starve.apply(kernel, given)
+      asked.push(requests() - before)
       attempts.push(memoryCalls(others).reserveMemory(OWN + 1, LIMITS.pages))
     }
     const pid = page.start("/work/first", { cwd: "/work" })
     const [who, status] = await page.ended()
     expect([who, endOf(status)]).toEqual([pid, LOOKED_AT])
     expect(attempts).toContain(false)
+    expect(asked).toEqual(asked.map(() => 1))
   },
   HANG_MS,
 )

@@ -7,11 +7,10 @@ import type {
   RuntimeNetworkListener,
 } from "../../../../../kernel/page/types/network.ts"
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
-import { listeningIn } from "../../../../../kernel/sockets/listening.ts"
-import { addedTo } from "../../../../../kernel/core-install.ts"
+import { listeningIn, socketRows } from "../../../../../kernel/sockets/listening.ts"
 import { APP_BASE, App, MAX_SOCKETS, Socket } from "../../../../../kernel/tables/rows.ts"
 import { Domain, SocketState } from "../../../../../kernel/tables/sockets.ts"
-import type { Kernel } from "../../../core.ts"
+import type { Scheduler } from "../../../../../kernel/core/host/scheduler.ts"
 import { P } from "../../../../../kernel/tables/layout.ts"
 import { bytesOf, Process, textOf, until } from "../../../preview/place.ts"
 import { inet, inet6, unix } from "../../../core/socket-steps.ts"
@@ -31,7 +30,7 @@ const MOMENT_MS = 30
 
 interface World extends FileRuntime {
   readonly network: RuntimeNetwork
-  readonly worker: Kernel
+  readonly worker: Scheduler
   program(): Process
   /** What the list says now, in short. */
   ports(): readonly (readonly [port: number, pid: number])[]
@@ -124,7 +123,7 @@ test("a server that changes hands during a look stays in the list", async () => 
 })
 test("a look never gives one server the port of another one that had its row", async () => {
   const { worker, program } = await world()
-  const { sockets } = addedTo(worker)
+  const sockets = socketRows(worker.words)
   const server = program()
   const first = server.listen(PORT)
   const { get } = sockets
@@ -250,7 +249,7 @@ test("the end of the runtime ends the list and every way at once, and says so", 
 
 test("a listener has the address and the family that reach it, and one without a port isn't there", async () => {
   const { network, worker, program } = await world()
-  const { sockets } = addedTo(worker)
+  const sockets = socketRows(worker.words)
   const { sockets: own } = program()
   const servers = new Map<number, number>()
   const bind = (domain: Domain, address: Uint8Array): number => {

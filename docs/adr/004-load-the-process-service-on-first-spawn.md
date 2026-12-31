@@ -1,8 +1,8 @@
 # 004. Load the process service on first spawn
 
-Status: accepted
-
-The first spawn or an explicit `runtime.processes()` request loads the process service. See [architecture](../architecture.md).
+Superseded. The [shared kernel](../architecture.md) starts the first
+program Worker with the runtime. The rest of this record describes the
+previous kernel.
 
 Date: 2026-10-17
 

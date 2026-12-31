@@ -1,6 +1,9 @@
-import { resolve, relative } from "node:path"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve, relative } from "node:path"
 import { expect, test } from "bun:test"
 import { runtimeSize, splitGraph, type SplitGraph } from "../tooling/runtime-size"
+import { RETIRED_CORE } from "../tooling/tarball-smoke.ts"
 
 const FLOW_FIXTURE = resolve(import.meta.dir, "fixtures/size-flows")
 
@@ -47,17 +50,19 @@ const KERNEL_WORKERS = [
 ] as const
 
 /** The source modules `entry` can load, without the Workers it starts. */
-async function inputsOf(entry: string): Promise<readonly string[]> {
+async function inputsOf(entry: string, root = PACKAGE_ROOT): Promise<readonly string[]> {
   const build = await Bun.build({
-    entrypoints: [resolve(PACKAGE_ROOT, entry)],
+    entrypoints: [resolve(root, entry)],
     target: "browser",
     format: "esm",
     metafile: true,
   })
   expect(build.success).toBe(true)
   if (!build.metafile) throw new Error("missing bundle metadata")
-  return Object.keys(build.metafile.inputs).map((path) => relative(PACKAGE_ROOT, resolve(path)))
+  return Object.keys(build.metafile.inputs).map((path) => relative(root, resolve(path)))
 }
+const retiredIn = (inputs: readonly string[]): string[] =>
+  inputs.filter((path) => RETIRED_CORE.test(path))
 
 test("a page that loads the runtime loads no program Worker, sound, media or linker", async () => {
   const inputs = await inputsOf("index.ts")
@@ -67,42 +72,34 @@ test("a page that loads the runtime loads no program Worker, sound, media or lin
   expect(inputs.filter((path) => path.startsWith("link/"))).toEqual([])
 })
 
-const CORE = "kernel/core/"
-/**
- * The files of `kernel/core/` that every page and Worker may have: numbers, sizes, small helpers, `disk/parts.ts`, which gives the disk
- * Worker its parts in TypeScript when nobody asks for Rust, and `broken-tables.ts`, because every host looks at the note of a broken
- * table in the same way with either core. The others call the core in Rust or are only for those that do. A new file is one of them
- * until it is added here.
- */
-const WITHOUT_RUST = new Set(
-  [
-    "area.ts",
-    "broken-tables.ts",
-    "core-from.ts",
-    "disk/parts.ts",
-    "facts.ts",
-    "long-times.ts",
-    "new-files.ts",
-    "shared-numbers.ts",
-    "source.ts",
-  ].map((file) => `${CORE}${file}`),
-)
-
-test("pages and Workers omit the test harness and the unused Rust core", async () => {
-  for (const entry of ["index.ts", ...KERNEL_WORKERS]) {
+test("pages and Workers use the packaged core without the test harness", async () => {
+  const binding = "kernel/core/core.ts"
+  for (const entry of ["index.ts"].concat(KERNEL_WORKERS)) {
     const inputs = await inputsOf(entry)
+    expect(inputs, entry).toContain(binding)
+    expect(retiredIn(inputs), entry).toEqual([])
     expect(inputs, entry).not.toContain("kernel/worker/driver.ts")
     const fixtures = inputs.filter(
       (path) => path.startsWith("tests/") || path.startsWith("../../lab/"),
     )
     expect(fixtures, entry).toEqual([])
-    const ofTheCore = inputs.filter((path) => path.startsWith(CORE))
-    // Every one of them has the numbers. Without any, the test would look in the wrong place.
-    expect(ofTheCore, entry).toContain(`${CORE}shared-numbers.ts`)
-    expect(
-      ofTheCore.filter((path) => !WITHOUT_RUST.has(path)),
-      entry,
-    ).toEqual([])
+  }
+  const graph = await splitGraph(["index.ts"])
+  for (const chunk of graph.flowChunks([])) expect(graph.inputs(chunk)).not.toContain(binding)
+})
+
+test("a bundle that reaches the retired core is found, also behind a later import", async () => {
+  const root = await mkdtemp(join(tmpdir(), "waffle-retired-core-"))
+  const retired = "kernel/core-ts/calls.ts"
+  try {
+    await mkdir(join(root, "kernel/core-ts"), { recursive: true })
+    await writeFile(join(root, retired), "export const answer = 1\n")
+    await writeFile(join(root, "now.ts"), `export { answer } from "./${retired}"\n`)
+    await writeFile(join(root, "later.ts"), `export const later = () => import("./${retired}")\n`)
+    for (const entry of ["now.ts", "later.ts"])
+      expect(retiredIn(await inputsOf(entry, root)), entry).toEqual([retired])
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
 

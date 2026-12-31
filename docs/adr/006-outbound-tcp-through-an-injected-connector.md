@@ -2,24 +2,25 @@
 
 ## Status
 
-Accepted on 2026-10-31. The helper now takes the connector as `egress.connect`. See [outbound connectors](../network.md#outbound-connectors).
+Accepted on 2026-10-31. The page supplies the connector on each command.
 
-## Decision
+## History
 
-Browser Waffle keeps its own network virtual-only and accepts an optional page-owned
-`NetConnect` function on `RuntimeNetwork.createHelper`. Loopback names and addresses always use the
-existing virtual namespace. A non-loopback connect uses the injected connector only when the helper
-was explicitly configured; otherwise it returns the existing `ENOTSUP` result.
+The original design gave `RuntimeNetwork.createHelper` a page-owned
+`NetConnect`. Loopback stayed local. Without that grant, an external
+connection failed with `ENOTSUP`. Closing the helper cancelled pending
+connects and closed its streams. The [current connector](../network.md#outbound-connectors)
+belongs to a command and its descendants.
 
-The connector returns a `NetOutboundStream` with Web Streams and the actual remote `PeerAddr`. The
-helper publishes a pending connect immediately, then an `Open` ring record or a mapped `Error`
-record. The guest-facing host retains the existing 1 MiB receive and write limits, records a
-pre-open shutdown, aborts pending connects on close, and disposes every connector stream with its
-worker helper.
+## Current decision
+
+Programs can talk to each other over loopback. To grant access to another
+computer, pass [`networkEgress.connect`](../network.md#outbound-connectors)
+to `run` or `spawn`. The connector returns readable and writable streams
+and the remote address. It must honor the abort signal.
 
 ## Consequences
 
-Relay and carrier code remain page-owned and are not imported by Waffle core. The worker boundary
-carries only ring records and ordinary socket metadata. The connector resolves and validates
-non-loopback destinations. For explicit lookups, see the later decision on
-[UDP and DNS](008-guest-udp-and-dns-through-the-relay.md).
+The app decides which destinations to allow. The connector, transport and
+credentials stay on the page. See [DNS and UDP](008-guest-udp-and-dns-through-the-relay.md)
+for what the relay can carry.

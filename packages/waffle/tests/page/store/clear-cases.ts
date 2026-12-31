@@ -328,11 +328,16 @@ const inLine: readonly PageCase[] = [
  * The disk Worker of `old` stands in a call for its file, and goes on only after the clear. Firefox doesn't finish that before the Worker
  * hears of it. There the Worker goes on once the clear has reached the page.
  */
-export async function clearWhileStill(t: Tabs, old: StorePage): Promise<void> {
+export async function clearWhileStill(
+  t: Tabs,
+  old: StorePage,
+  before = (): Promise<unknown> => Promise.resolve(),
+): Promise<void> {
   await old.call("reached")
   await old.call("listen")
   const clearing = clear(t)
   await (t.engine === Engine.Firefox ? old.call("hearsClear") : clearing)
+  await before()
   await old.call("go")
   await clearing
 }

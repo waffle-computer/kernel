@@ -7,12 +7,12 @@ import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
 import { bootReleased } from "../check.ts"
 import { brokenRules } from "../audit/rules.ts"
-import type { Kernel } from "../core.ts"
+import type { WorkerKernel as Kernel } from "../../../kernel/worker/task/binding.ts"
 import { MAX_MEMORIES, MemoryState, NONE } from "../../../kernel/tables/layout.ts"
 import { giveMemory } from "../given-memory.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
-import { OTHER } from "../world.ts"
+import { limitMemories } from "./fork-scene.ts"
 import { printsOnce, spawnsLater } from "./threaded.ts"
 
 const BASH = "/usr/bin/bash"
@@ -48,7 +48,7 @@ function countInstances(): () => number {
 /** Other programs have all the shared memories that there may be, but one. */
 function fillTable(kernel: Kernel): void {
   for (let number = 1; number < MAX_MEMORIES; number++)
-    expect(giveMemory(kernel, createHost(kernel, OTHER), USUAL)).not.toBe(NONE)
+    expect(giveMemory(kernel, createHost(kernel), USUAL)).not.toBe(NONE)
 }
 const rowsOf = (kernel: Kernel) =>
   Array.from({ length: MAX_MEMORIES }, (_, number) => kernel.memoryAt(number))
@@ -65,7 +65,7 @@ function countsOf(kernel: Kernel): unknown {
   }
 }
 const LIMITS: readonly (readonly [string, (kernel: Kernel) => void])[] = [
-  ["the page has no room for its memory", (kernel) => kernel.limitMemories(reservedFor(USUAL))],
+  ["the page has no room for its memory", (kernel) => limitMemories(kernel, reservedFor(USUAL))],
   ["there are as many memories as there can be", fillTable],
 ]
 testReleased.each(LIMITS)("when %s, it never begins, and the next one does", async (_, fill) => {

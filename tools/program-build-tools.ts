@@ -31,6 +31,7 @@ import {
   WasmImportModule,
   WasmJsKind,
   WasmSection,
+  WasmValType,
 } from "./wasm-format.ts"
 import {
   admittedMaximumPages,
@@ -1282,13 +1283,19 @@ function readImportDescriptor(reader: Reader): MemoryLimits | undefined {
   const kind = reader.integer()
   if (kind === WasmImportKind.Memory) return readLimits(reader)
   if (kind === WasmImportKind.Table) {
-    reader.integer() // Reference type.
+    skipValueType(reader)
     readLimits(reader)
     return undefined
   }
-  reader.integer() // Function type, global value type or tag attribute.
+  if (kind === WasmImportKind.Global) skipValueType(reader)
+  else reader.integer() // Function type or tag attribute.
   if (kind !== WasmImportKind.Function) reader.integer() // Global mutability or tag type.
   return undefined
+}
+
+function skipValueType(reader: Reader) {
+  const type = reader.integer()
+  if (type === WasmValType.Ref || type === WasmValType.RefNull) reader.integer() // What it refers to.
 }
 
 function importedMemoryLimits(section: Reader): MemoryLimits[] {

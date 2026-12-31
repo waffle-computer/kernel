@@ -48,8 +48,9 @@ primitives programs need.
     unprepared programs in TypeScript;
   - the kernel's core in `crates/kernel` (ADR 014): what works on the shared tables under the lock.
     It compiles to wasm32-unknown-unknown without `std`, allocation or dependencies. The page, the
-    Workers and the disk stay TypeScript. `crates/kernel/pauses` is a host tool for its tests only.
-    Nothing of it enters the npm package or a consumer's install while TypeScript is the default;
+    Workers and the disk stay TypeScript. Only its finished Wasm modules are in the npm package.
+    `crates/kernel/pauses` is a host tool for its tests only and never enters browser bundles, the
+    npm package or a consumer's install;
   - the Linux host tool in `tools/rust-sdk/cargo-waffle/` (ADR 012) for Cargo dispatch and
     per-link Clang verification, excluded from runtime builds and package installation;
   - in every case, native OS code never enters browser bundles. Keep Bun APIs, JSON errors, public

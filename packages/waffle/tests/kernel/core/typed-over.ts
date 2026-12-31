@@ -10,7 +10,7 @@
  */
 import { ProgramStarts } from "../program-start.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, forkChild } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { L, RINGS, Y } from "../../../kernel/tables/terminal.ts"
 import { Ioctl } from "../../../kernel/tables/termios.ts"
@@ -117,7 +117,7 @@ for (const [index, word] of new Int32Array(raw(1, 0).buffer).entries())
 if (made(hand, "runtime_proc", "tty_ioctl", fd, Ioctl.TCSETS, SETTINGS) !== 0)
   throw new Error("the terminal keeps its settings")
 const reader = hand.task
-const slot = kernel.fork(reader.slot)
+const slot = forkChild(kernel, reader.slot)
 if (slot < 0) throw new Error(`fork: ${slot}`)
 setProcessWord(kernel, slot, P.Worker, WORKER)
 const lost = makeTask(slot, kernel.proc(slot, P.Pid))

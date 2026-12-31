@@ -5,7 +5,8 @@
  * A second number says which seed to begin with. Seeds after the recorded ones still check
  * batches against individual orders, invariants, and the effect of repeating each batch.
  */
-import { positiveCount } from "./counts.ts"
+import { coreNamed } from "./builds.ts"
+import { EXAMPLES, makingBlocks, RECORDED } from "./making-parts.ts"
 import { dirname } from "node:path"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, tryAll } from "../../../../../lab/combined/core/stops.ts"
@@ -18,7 +19,8 @@ import { MemoryFile } from "../../store/memory-file.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { Device } from "../../../kernel/abi/file-calls.ts"
-import { HandleField, MAX_FILES, type PageLoader, type RustCore, SIZE_MOST } from "../core.ts"
+import type { PageLoader } from "../../../store/disk/disk-loads.ts"
+import { HandleField, MAX_FILES, type RustCore, SIZE_MOST } from "../core.ts"
 import {
   Head,
   InodeField,
@@ -45,10 +47,6 @@ import { chooseCore } from "./version.ts"
 import { unmount } from "./volume-calls.ts"
 import { timesIn, treeOf, unlike } from "./whole-tree.ts"
 
-const RECORDED = 40
-const SEEDS = positiveCount(process.argv[2] ?? RECORDED, "seed count")
-const FIRST = positiveCount(process.argv[3] ?? 1, "first seed")
-if (!Number.isSafeInteger(FIRST + (SEEDS - 1))) throw new Error("invalid last seed")
 const STEPS = 60
 const LATER = 1000
 /** So often a list with a mount is made again until it changes nothing. */
@@ -82,7 +80,7 @@ function separately(world: World, orders: readonly Order[]): Made {
 const sourceOf = (first: number): Int32Array => new Int32Array(SOURCE_WORDS).fill(first)
 const KINDS = Object.entries(Making)
 const nameOf = (order: Order): string => KINDS.find(([, kind]) => kind === order.kind)![0]
-/** Orders made as one change by both cores also have a written digest of their table changes. */
+/** Orders made as one change also have a written digest of their table changes. */
 function isOneChange(order: Order): boolean {
   switch (order.kind) {
     case Making.DIRECTORY:
@@ -244,7 +242,6 @@ class Scene {
       words: orders.every(isOneChange) ? changes(before, live) : undefined,
       tree: comparableTree(orders, treeOf(world, old)),
     })
-    answers.compare(live, (other) => observe(other.make(world, orders)), before)
     const individual =
       orders.length > 1 ? { made: separately(world, orders), state: copyOf(live) } : undefined
     if (individual) restore(live, before)
@@ -420,10 +417,6 @@ function starts(durable: boolean, answers: OrderAnswers): void {
       tree: treeOf(world, old).filter(
         (line) => what === "the first start" || !/^\/dev\/(tty|ptmx|pts\/ptmx): /.test(line),
       ),
-    })
-    answers.compare(tablesOf(world), (other) => {
-      other.install(world, programs)
-      return observe(0, orders.length)
     })
     const { answer, at } = makeAll(coreOf(world), orders)
     if (answer !== 0) wrong.push(`${what}: ${answer} at ${told(orders[at]!)}`)
@@ -665,7 +658,6 @@ function largeProgram(size: number, answers: OrderAnswers): void {
     result: `LARGE ${answer} ${at}`,
     tree: treeOf(world, old),
   })
-  answers.compare(tablesOf(world), (other) => observe(other.make(world, orders)))
   const made = makeAll(coreOf(world), orders)
   if (made.answer !== 0) wrong.push(`${what}: ${made.answer}`)
   answers.check(what, observe(made))
@@ -743,7 +735,31 @@ function brokenLists(): void {
 }
 type Change = (head: Int32Array) => void
 
+function examples(answers: OrderAnswers): void {
+  answers.begin(EXAMPLES)
+  for (const durable of [false, true]) starts(durable, answers)
+  cold()
+  wrong.push(...whenFull())
+  fullTables()
+  brokenLists()
+  brokenLink()
+  seldom(answers)
+  textOverText()
+  for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size, answers)
+}
+
+function playSeeds(answers: OrderAnswers, beginning: number, first: number, count: number): void {
+  for (let seed = first; seed < first + count && wrong.length < MOST_WRONG; seed++) {
+    clock.now = beginning + seed
+    const before = wrong.length
+    answers.begin(seed)
+    new Scene(new Dice(seed), seed % 2 === 0, answers).play()
+    if (wrong.length > before) wrong.push(`(seed ${seed})`)
+  }
+}
+
 export async function runMaking(writer?: OrderWriter): Promise<void> {
+  const blocks = makingBlocks(process.argv.slice(2), coreNamed(process.env.LAB_CORE))
   const answers = new OrderAnswers(
     new URL("./answers/making.txt", import.meta.url),
     wrong,
@@ -756,28 +772,10 @@ export async function runMaking(writer?: OrderWriter): Promise<void> {
   await chooseCore(process.env.LAB_CORE, coreFile)
   await checkStores(process.env.LAB_CORE)
   const begun = performance.now()
-  answers.begin("start")
-  for (const durable of [false, true]) starts(durable, answers)
-  cold()
-  wrong.push(...whenFull())
-  fullTables()
-  brokenLists()
-  brokenLink()
-  seldom(answers)
-  textOverText()
-  for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size, answers)
-  for (let seed = FIRST; seed < FIRST + SEEDS && wrong.length < MOST_WRONG; seed++) {
-    clock.now = beginning + seed
-    const before = wrong.length
-    answers.begin(seed)
-    new Scene(new Dice(seed), seed % 2 === 0, answers).play()
-    if (wrong.length > before) wrong.push(`(seed ${seed})`)
-  }
-  if (process.env.LAB_CORE === "rust-checked") {
-    for (const fate of Object.values(Fate)) {
-      stops(false, fate)
-      stops(true, fate)
-    }
+  for (const block of blocks) {
+    if (block === EXAMPLES) examples(answers)
+    else if ("first" in block) playSeeds(answers, beginning, block.first, block.count)
+    else stops(block.durable, block.continues ? Fate.GOES_ON : Fate.ENDS)
   }
   answers.end()
   await saveReached()
@@ -785,10 +783,11 @@ export async function runMaking(writer?: OrderWriter): Promise<void> {
   const kinds = Array.from(seen, ([kind, times]) => `${kind}: ${times}`)
     .toSorted()
     .join(", ")
+  const selection = process.argv.slice(2).join(" ") || "all cases"
   const took = Math.round(performance.now() - begun)
   console.log(
     bad.length === 0
-      ? `ok: ${SEEDS} systems, ${took} ms. ${kinds}`
+      ? `ok: ${selection}, ${took} ms. ${kinds}`
       : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
   )
   if (bad.length) throw new Error("making failed")

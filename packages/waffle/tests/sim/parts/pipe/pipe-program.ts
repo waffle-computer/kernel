@@ -17,18 +17,17 @@ import {
   AT,
   blockIn,
   formatTables,
+  kernelFor,
   lentTo,
   PAGES_WORKER,
   TABLES_BYTES,
-  tablesFor,
-  tablesForPage,
+  pageFor,
   usedRows,
   wordsOf,
 } from "../tables.ts"
 import { pageReadFor, PIPE, type PipeCalls, pipeCallsFor, READ_FD, WRITE_FD } from "./calls.ts"
 import {
   hasBegun,
-  isTrying,
   letterOf,
   N,
   pageOf,
@@ -150,14 +149,14 @@ function borrow(context: Context<PipePlan>, host: Host): void {
 
 /** The page may not sleep. So it comes back after a while when the lock is taken or the pipe is empty, whether it was called or not. */
 async function readInPage(context: Context<PipePlan>): Promise<void> {
-  const { me, plan, note, beMainThread, wasm } = context
+  const { me, plan, note, beMainThread } = context
   beMainThread()
-  const { kernel } = tablesForPage(context)
+  const kernel = pageFor(context)
   const host = hostOf(kernel)
   const slot = slotOf(me)
   note(N.CLOSES)
   await kernel.whenFree(() => host.close(slot, WRITE_FD))
-  const take = pageReadFor(kernel, slot, wasm)
+  const take = pageReadFor(kernel, slot)
   await takeAll(context, () => kernel.whenFree(() => take(plan.reads.at(-1)!)))
   note(N.LEAVES)
   await kernel.whenFree(() => host.close(slot, READ_FD))
@@ -184,13 +183,13 @@ async function takeAll(
 async function bury(context: Context<PipePlan>, victim: number): Promise<void> {
   const { note, terminate, gone, isGone, beMainThread } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(context)
+  const kernel = pageFor(context)
   const proof = gone(victim)
   await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
   if (!isGone(victim)) terminate(victim)
   await proof
   note(N.BURIES)
-  await new Undertaker(kernel, files).find({ number: victim, gone: proof })
+  await new Undertaker(kernel).find({ number: victim, gone: proof })
   note(N.BURIED)
 }
 
@@ -218,7 +217,7 @@ export const subject: Subject<PipePlan> = {
   /** As a shell does it: a pipe, a child for each end, and then it lets go of both. */
   setUp([memory], plan, alone) {
     formatTables(memory!)
-    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const scene = sceneOf(PAGES_WORKER, alone)
     const shell = scene.host()
     if (plan.free < AT.blocks) scene.reserve(shell, (AT.blocks - plan.free) * BLOCK_BYTES)
     scene.pipe(shell)
@@ -234,13 +233,12 @@ export const subject: Subject<PipePlan> = {
     scene.close(shell, WRITE_FD)
   },
   act(context) {
-    const { me, plan, wasm, note } = context
+    const { me, plan } = context
     if (me === undertakerOf(plan)) return bury(context, plan.ends!)
     if (plan.pageReads && me === pageOf(plan)) return readInPage(context)
-    const { kernel } = tablesFor(context)
+    const kernel = kernelFor(context)
     const host = hostOf(kernel)
-    if (wasm) note(N.IN_RUST)
-    const calls = pipeCallsFor(kernel, slotOf(me), isTrying(plan, me))
+    const calls = pipeCallsFor(kernel, slotOf(me))
     if (me < readerOf(plan, 0)) write(context, host, calls)
     else if (me < readerOf(plan, plan.reads.length)) read(context, host, calls)
     else borrow(context, host)

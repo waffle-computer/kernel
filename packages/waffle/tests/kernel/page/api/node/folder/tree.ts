@@ -127,7 +127,7 @@ export const filesIn = ({ scratch }: Tree): readonly number[] =>
 /** The same by their names. */
 export const openIn = (tree: Tree): readonly string[] =>
   filesIn(tree).map((file) => nameOf(String(file)))
-function nameOf(file: string): string {
+export function nameOf(file: string): string {
   try {
     return fs.readlinkSync(`/proc/self/fd/${file}`)
   } catch {

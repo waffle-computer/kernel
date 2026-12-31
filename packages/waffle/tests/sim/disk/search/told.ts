@@ -1,12 +1,11 @@
-import { OpenFlag, ROOT_INO } from "../../../../kernel/tables/files.ts"
+import { OpenFlag } from "../../../../kernel/tables/files.ts"
 import { PAGE, PAGE_WORDS, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
-import type { SharedStore } from "../../../kernel/core.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { Recorder } from "../../../store/recorder.ts"
 import { History } from "../history.ts"
 import { difference, pictureOf } from "../picture.ts"
 import { FixedCheck } from "./checks.ts"
-import type { Mounted } from "./mounted.ts"
+import type { Mounted, SearchStore } from "./mounted.ts"
 import { firstLoose, lastStep, rowsOf, tabOn } from "./recorded.ts"
 import { fails } from "./referee.ts"
 
@@ -40,8 +39,8 @@ function fillOf(page: Int32Array, number: number): number {
   return Math.imul(value, 0x0101_0101) === four ? value : MIXED
 }
 /** The same line from the store, or with the error that a program gets. */
-function lineIn(store: SharedStore, name: string): string {
-  const h = store.open(ROOT_INO, `/${name}`, OpenFlag.READ, 0)
+function lineIn(store: SearchStore, name: string): string {
+  const h = store.open(`/${name}`, OpenFlag.READ, 0)
   if (h < 0) return `${name} errno ${-h}`
   const size = store.size(h)
   const bytes = new Uint8Array(size)
@@ -56,14 +55,12 @@ function lineIn(store: SharedStore, name: string): string {
   return lineOf(name, pages)
 }
 /** Every file that a program finds. */
-function pictureIn(store: SharedStore): string {
-  const names: string[] = []
-  const h = store.open(ROOT_INO, "/", OpenFlag.READ, 0)
-  store.readdir(h, 0, (name) => {
-    if (name !== "." && name !== "..") names.push(name)
-    return true
-  })
+function pictureIn(store: SearchStore): string {
+  const h = store.open("/", OpenFlag.READ, 0)
+  const all = store.names(h)
   store.close(h)
+  if (typeof all === "number") throw new Error(`cannot list files: ${all}`)
+  const names = all.filter((name) => name !== "." && name !== "..")
   return pictureOf(names.map((name) => lineIn(store, name)))
 }
 
@@ -87,8 +84,8 @@ export class Told {
   }
 
   /** Fill pages of a file with `value`. False when the store did not take all of them. */
-  put(store: SharedStore, path: string, value: number, pages: number, first = 0): boolean {
-    const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  put(store: SearchStore, path: string, value: number, pages: number, first = 0): boolean {
+    const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     if (h < 0) return false
     const wrote = store.write(h, filled(value, first, pages), first * PAGE)
     store.close(h)
@@ -99,13 +96,13 @@ export class Told {
     return taken === pages
   }
   /** That always works, also on a full volume. */
-  remove(store: SharedStore, path: string): void {
-    const errno = store.unlink(ROOT_INO, path)
+  remove(store: SearchStore, path: string): void {
+    const errno = store.unlink(path)
     if (errno !== 0) throw new Error(`${path} is not deleted: ${errno}`)
     this.files.delete(path)
   }
-  rename(store: SharedStore, from: string, to: string): void {
-    const errno = store.rename(ROOT_INO, from, ROOT_INO, to)
+  rename(store: SearchStore, from: string, to: string): void {
+    const errno = store.rename(from, to)
     if (errno !== 0) throw new Error(`${from} is not renamed: ${errno}`)
     this.files.set(to, this.files.get(from)!)
     this.files.delete(from)
@@ -117,7 +114,7 @@ export class Told {
     this.past.confirm(this.past.latest, { flush: flushes, group: 0 })
   }
   /** What a mount shows of all this. `flushes`: so many of the first ones brought everything. */
-  judge(store: SharedStore, flushes: number, when: string): void {
+  judge(store: SearchStore, flushes: number, when: string): void {
     const picture = pictureIn(store)
     const least = this.past.savedBy(flushes)
     const { version } = this.past.judge(picture)
@@ -127,7 +124,7 @@ export class Told {
     fails(FixedCheck.SAVED, cause, `${when}\n${lines.join("\n")}`)
   }
   /** What is different now from what programs have been told, or nothing. */
-  missingIn(store: SharedStore): string {
+  missingIn(store: SearchStore): string {
     return difference(this.picture, pictureIn(store))
   }
 }

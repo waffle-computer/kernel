@@ -1,5 +1,5 @@
 /**
- * Paths that must not leave a folder: the core in Rust has to lead them where `own/rooted/walk.ts` does, for paths by chance in
+ * Paths that must not leave a folder: the core has to lead them where `expected-walk.ts` does, for paths by chance in
  * trees by chance, and it has to notice when the page has seen something else. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/rooted.ts [CASE...]`, with `SEED` for other trees.
  */
@@ -18,7 +18,7 @@ import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { Folder } from "../../../kernel/page/own/rooted/folder.ts"
 import { Removal } from "../../../kernel/page/own/rooted/removal.ts"
 import { entryVersion } from "../../../kernel/page/own/rooted/versions.ts"
-import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/walk.ts"
+import { End, Links, type Start } from "../../../kernel/page/own/rooted/walk.ts"
 import { WalkInRust } from "../../../kernel/page/own/rooted/walk-in-rust.ts"
 import type { EntryVersion } from "../../../kernel/page/types/rooted.ts"
 import { Errno as PageError, isVfsErrnoError } from "../../../vfs/errno.ts"
@@ -39,6 +39,7 @@ import { howOf, mountIn, startAt } from "./rooted-starts.ts"
 import { PathRows } from "./path-rows.ts"
 import { OwnPage } from "./own-page.ts"
 import { Dice } from "./dice.ts"
+import { Walk } from "./expected-walk.ts"
 import { chooseCore } from "./version.ts"
 
 const IS_THERE = 0
@@ -368,7 +369,6 @@ async function disturbed(
   const others = newWorker(h.world.kernel.memory, h.world.at, OTHER, h.world.tasks)
   const rival = new Rival(f, others)
   rival.become(before)
-  files.beforeHold = come
   const steps = new Steps(files)
   const folder = await Folder.open(steps, "/", { links: Links.FOLLOWED, keepsName: false })
   const system = rival.system()

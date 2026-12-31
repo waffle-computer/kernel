@@ -3,12 +3,11 @@
  * in the directory where it has come to, whatever links have led there. So the page looks where each prefix leads, marks the
  * directories there, and can say later which prefix a missing name belongs to.
  */
-import { FactsText, type PageFilesInRust, PathHow } from "../../../core.ts"
+import { FactsText, PathHow } from "../../../core.ts"
 import {
   FileType,
   newStat,
   OpenFlag,
-  ROOT_INO,
   Errno as StoreErrno,
   type Stat as StoreStat,
   Time,
@@ -18,14 +17,12 @@ import { nextTurn } from "../../../tables/sleep.ts"
 import { nsAt } from "../../../../store/time.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { within } from "../files/paths.ts"
-import { isSameFile, ROOT } from "../files/rights.ts"
+import { isSameFile } from "../files/rights.ts"
 import { must, Steps } from "../files/steps.ts"
-import { End, Links, type Start, Walk } from "../rooted/walk.ts"
 
 /** The page does other things after so many directories. */
 const DIRECTORIES_AT_ONCE = 32
 const NEVER_LOOKED = -1
-const TOP: Start = { row: ROOT_INO, ino: 0, links: Links.FOLLOWED, user: ROOT }
 
 /** Where a prefix leads, without links. */
 export interface Place {
@@ -84,30 +81,9 @@ export class Places {
     }
   }
 
-  /** Nothing when it leads to something that is no directory, or nowhere. */
+  /** One look tells all of it. Nothing when it leads to something that is no directory, or nowhere. */
   private async find(prefix: string): Promise<Place | undefined> {
-    const { files } = this
-    const { inRust } = files
-    if (inRust) return this.findInRust(inRust, prefix)
-    const walk = new Walk(files)
-    let place: Place | undefined
-    const look = (): number => {
-      place = undefined
-      const user = walk.to(TOP, prefix, End.FILE)
-      const isShort = user === -StoreErrno.NOENT && walk.name !== ""
-      if (user < 0 && !isShort) return user
-      if (walk.isThere && walk.found.type !== FileType.DIR) return ROOT
-      const directory = files.pathOf(walk.isThere ? walk.found.row : walk.directory)
-      if (typeof directory === "number") return directory
-      place = walk.isThere ? { directory } : { directory, missing: walk.name }
-      return ROOT
-    }
-    await this.steps.inOneHold(look, () => 0)
-    return place
-  }
-
-  /** One look tells all of it. */
-  private async findInRust(rust: PageFilesInRust, prefix: string): Promise<Place | undefined> {
+    const { inRust: rust } = this.files
     let place: Place | undefined
     await this.steps.attempt(() => {
       place = undefined
@@ -132,24 +108,15 @@ export class Places {
   }
   /** Marks one directory. Answers which directories are in it: none when it can't be marked, as in `/proc`. */
   private async mark(path: string): Promise<readonly string[]> {
-    const { files, steps } = this
+    const { steps } = this
     const stat = newStat()
-    const errno = await steps.attempt(
-      () => files.stat(ROOT_INO, path, false, stat),
-      ROOT,
-      (rust) => rust.stat(path, false, stat),
-    )
+    const errno = await steps.call((rust) => rust.stat(path, false, stat))
     if (errno < 0 || stat.type !== FileType.DIR) return []
     const key = `${stat.volume}:${stat.ino}`
     const known = this.marked.get(key)
     const changed = nsAt(stat.times, Time.CHANGED)
     if (known?.changed === changed) return known.below
-    const mark = (): Promise<number> =>
-      steps.attempt(
-        () => files.awaitNames(path),
-        ROOT,
-        (rust) => rust.awaitNames(path, stat),
-      )
+    const mark = (): Promise<number> => steps.call((rust) => rust.awaitNames(path, stat))
     if (!known && (await mark()) < 0) return []
     const below = await this.directoriesIn(path, stat)
     if (!below) {
@@ -169,11 +136,7 @@ export class Places {
   ): Promise<readonly string[] | undefined> {
     const { files, steps } = this
     const flags = OpenFlag.DIRECTORY | OpenFlag.READ | OpenFlag.NOFOLLOW
-    const handle = await steps.attempt(
-      () => files.open(ROOT_INO, path, flags, 0),
-      ROOT,
-      (rust, acts) => rust.open(path, flags, 0, { acts }),
-    )
+    const handle = await steps.call((rust, acts) => rust.open(path, flags, 0, { acts }))
     if (
       handle === -StoreErrno.NOENT ||
       handle === -StoreErrno.NOTDIR ||
@@ -194,12 +157,6 @@ export class Places {
     })
   }
   async isThere(path: string): Promise<boolean> {
-    const { files, steps } = this
-    const errno = await steps.attempt(
-      () => files.stat(ROOT_INO, path, false, newStat()),
-      ROOT,
-      (rust) => rust.isThere(path),
-    )
-    return errno === 0
+    return (await this.steps.call((rust) => rust.isThere(path))) === 0
   }
 }

@@ -9,7 +9,6 @@ import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { Errno, F, FileKind, G, Job, NONE, P, Signal } from "../../../kernel/tables/layout.ts"
 import { RustCore } from "../core.ts"
 import { OTHER } from "../world.ts"
-import { eventsOf } from "./eventful.ts"
 import { signal } from "./programs.ts"
 import { NEXT, START } from "./relatives.ts"
 import { WatchProgram } from "./watching-program.ts"
@@ -43,7 +42,6 @@ function signals(h: Hand, core: RustCore): void {
 function objects(h: Hand, core: RustCore): void {
   const { make } = core.kernel
   if (typeof make !== "function") throw new Error("missing make")
-  eventsOf(h.world)
   const program = new WatchProgram(h)
   unchanged(h, "descriptors and object rows", () => {
     for (const kind of [UNKNOWN, FileKind.Regular])

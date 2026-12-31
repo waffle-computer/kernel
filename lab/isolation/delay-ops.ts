@@ -1,6 +1,7 @@
 /** What a program Worker does to measure delays: `cat` on a terminal gives back each key, while a hog runs beside it. */
+import { HostSignals } from "../../packages/waffle/tests/kernel/host-signals.ts"
 import { DASH, ENV, run, type Runner, type Terminal } from "../combined/driver.ts"
-import { P, ProcState, Signal } from "../../packages/waffle/kernel/tables/layout.ts"
+import { Errno, P, ProcState, Signal } from "../../packages/waffle/kernel/tables/layout.ts"
 
 const KEY = new Uint8Array([120])
 const quiet = (): void => {}
@@ -34,9 +35,14 @@ export function delayOps(host: () => Runner) {
     async hogStart(script: string): Promise<void> {
       void run(host(), { argv: [DASH, "-c", script], env: ENV, cwd: "/work", stdout: quiet, stderr: quiet })
     },
+    /** One of them may end by itself before the signal comes. */
     async hogStop(): Promise<void> {
       const { kernel } = host().calls
-      for (const slot of live()) if (!spared.has(slot) && kernel.proc(slot, P.Parent) >= 0) kernel.kill(kernel.proc(slot, P.Pid), Signal.KILL)
+      for (const slot of live()) {
+        if (spared.has(slot) || kernel.proc(slot, P.Parent) < 0) continue
+        const answer = new HostSignals(kernel).trySignal(kernel.proc(slot, P.Pid), Signal.KILL)
+        if (answer !== 0 && answer !== -Errno.SRCH) throw new Error(`could not signal the process: ${answer}`)
+      }
     },
   }
 }

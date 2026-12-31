@@ -1,8 +1,8 @@
 /** A transfer that repeatedly fills or drains a ring while its caller stays suspended. */
+import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Message, SocketOption } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { BLOCK_BYTES, G, P, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
@@ -75,17 +75,16 @@ async function promisedWrite(f: Findings, kind: Kind): Promise<void> {
 function interruptedWrite(f: Findings, kind: Kind, blocks: 1 | 2): void {
   const pair = new Pair(f, kind)
   const { two, h, to } = pair
-  const { kernel } = h.world
   const { pid, slot } = two.by!
-  kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+  h.world.by.setSignal(two.by!, Signal.INT, SignalMode.HANDLE)
   let handled = 0
   two.place.seat.dispatch = () => {
-    if (kernel.claimSignal(slot) !== Signal.INT) return 0
+    if (h.world.signals.claimSignal(slot) !== Signal.INT) return 0
     handled++
     return RAN_AND_RESTARTS
   }
   prepare(two)
-  const signal = (): void => f.equal("the signal", kernel.kill(pid, Signal.INT), 0)
+  const signal = (): void => f.equal("the signal", h.world.signals.kill(pid, Signal.INT), 0)
   const waits = blocks === 1 ? onWaits(two, signal) : onWaits(two, () => drain(pair), signal)
   f.equal("partial write", two.write(to), 0)
   f.equal("even with SA_RESTART", handled, 1)
@@ -168,10 +167,10 @@ const cases: Cases = {
     const waits = onWaits(
       two,
       () => {
-        kernel.kill(pid, Signal.STOP)
+        h.world.signals.kill(pid, Signal.STOP)
         f.isTrue("the writer stopped", kernel.isStopped(slot))
         drain(pair)
-        kernel.kill(pid, Signal.CONT)
+        h.world.signals.kill(pid, Signal.CONT)
         two.budget.value = 1
       },
       () => {
@@ -192,7 +191,7 @@ const cases: Cases = {
     onWaits(
       two,
       () => drain(pair),
-      () => h.world.kernel.kill(two.by!.pid, Signal.KILL),
+      () => h.world.signals.kill(two.by!.pid, Signal.KILL),
     )
     try {
       two.write(to)
@@ -200,6 +199,7 @@ const cases: Cases = {
     } catch (error) {
       if (error !== LEAVE) throw error
     }
+    f.equal("the signal that ends it", h.world.kernel.proc(two.by!.slot, P.Kill), Signal.KILL)
     f.equal("no count written on exit", two.moved, undefined)
     drain(pair)
     pair.isEmpty("after exit")
@@ -207,7 +207,7 @@ const cases: Cases = {
   "closing the reader after a wake sends SIGPIPE and preserves the count"(f) {
     const pair = new Pair(f, Kind.PIPE)
     const { h, one, two, to, from } = pair
-    h.world.kernel.dispose(two.by!.slot, Signal.PIPE, Disposition.Handle, false)
+    h.world.by.setSignal(two.by!, Signal.PIPE, SignalMode.HANDLE)
     f.equal("only the other end reads", two.close(from), 0)
     prepare(two)
     onWaits(
@@ -234,7 +234,8 @@ const cases: Cases = {
     onWaits(one, read, () => {
       f.equal("dup", other.dup(replacement, to, DupFlag.EXACT), to)
       f.equal("end", other.endThread(), 0)
-      h.world.kernel.end(other.by!.slot, THREAD_OVER)
+      h.world.processes.end(other.by!.slot, THREAD_OVER)
+      f.equal("no other thread remains", h.world.kernel.proc(h.task.slot, P.Threads), 0)
       read()
     })
     f.equal("write", one.write(to), 0)

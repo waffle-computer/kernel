@@ -33,7 +33,7 @@ const LINE = fieldsOf(LineWord, { Flow: named(Flow), Literal: isSaid }, [
 ])
 /** The words of a terminal in front of and behind those of its lines. */
 const TERMINAL = {
-  told: fieldsOf(T, {}, ["State", "Input", "Output", "Termios", "Rules"]).told.concat(
+  told: fieldsOf(T, {}, ["State", "Termios", "Rules"]).told.concat(
     fieldsOf(
       TerminalRow,
       { Master: named(Master), HadSlave: isSaid, Locked: isSaid, InputOver: isSaid, Mode: octal },

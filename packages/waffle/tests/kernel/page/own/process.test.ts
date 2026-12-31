@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { Program, StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
 import { Errno, exited, G, NONE, P, PIPE_BUF, PROC_BASE } from "../../../../kernel/tables/layout.ts"
-import type { Kernel } from "../../core.ts"
+import type { Scheduler } from "../../../../kernel/core/host/scheduler.ts"
 import { LockKeeper } from "../../lock-keeper.ts"
 import { workerOn } from "../beside.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
@@ -31,7 +31,7 @@ const never = new AbortController().signal
 const goesOn = (): void => {}
 
 let page: OwnPage
-let other: Kernel
+let other: Scheduler
 let lock: LockKeeper
 beforeEach(async () => {
   page = await openPage()
@@ -54,9 +54,9 @@ class Rival {
     return hasLock
   }
 }
-/** Takes the lock when the page has reserved the blocks for a start. In TypeScript the whole start is one step, so never. */
+/** Takes the lock when the page has reserved the blocks for a start. */
 function afterReserving(): Rival {
-  const kernel = page.core?.ready ?? page.kernel
+  const kernel = page.core!.needed
   const rival = new Rival()
   const reserve = kernel.reserve.bind(kernel)
   spyOn(kernel, "reserve").mockImplementation((slot, bytes) => {
@@ -100,10 +100,9 @@ const bytesOf = (count: number): Uint8Array<ArrayBuffer> =>
   Uint8Array.from({ length: count }, (_, at) => at % 251)
 const onePipe = async (): Promise<readonly [number, number]> => (await page.process.pipes(1))[0]!
 
-test("with the core in Rust, TypeScript makes no change for the page's programs and pipes", async () => {
-  const { kernel, process } = page
-  if (!page.core) return
-  const changes = spyOn(kernel, "change")
+test("the page's programs and pipes come and go", async () => {
+  const { process } = page
+  const starts = spyOn(page.core!.needed, "startFor")
   const [read, write] = await onePipe()
   await process.give(write, bytesOf(100))
   await process.take(read, ROOM)
@@ -122,7 +121,8 @@ test("with the core in Rust, TypeScript makes no change for the page's programs 
   expect((await process.startFirst(PLAN, goesOn))!.pid).toBe(1)
   await process.endPrograms()
   await process.stop()
-  expect(changes.mock.calls).toEqual([])
+  expect(starts).toHaveBeenCalledTimes(3)
+  starts.mockRestore()
 })
 test("what the page writes into a pipe comes out of it, however long it is", async () => {
   const { process } = page
@@ -158,8 +158,7 @@ test("an end that is not there, and one that nobody has the other end of", async
   expect(await process.give(write, bytesOf(1))).toBe(-8)
 })
 test("somebody has the lock in the middle of a long write and a long read: what went through counts once", async () => {
-  const { process, core } = page
-  if (!core) return
+  const { process } = page
   const [read, write] = await onePipe()
   const sent = bytesOf(30_000)
   await afterSteps(async (rival) => {
@@ -176,23 +175,22 @@ test("somebody has the lock in the middle of a long write and a long read: what 
   expect(await taking).toEqual(sent)
 })
 test("somebody has the lock between two steps of a start: it goes on, and leaves nothing behind", async () => {
-  const { process, core } = page
+  const { process } = page
   const before = page.counts()
   const rival = afterReserving()
   const starting = process.start(PLAN, never)
   await Bun.sleep(5)
-  expect(rival.giveBack()).toBe(core !== undefined)
+  expect(rival.giveBack()).toBe(true)
   const program = (await starting)!
   expect(program.pid).toBeGreaterThan(0)
-  expect((page.core?.ready ?? page.kernel).reserve).toHaveBeenCalledTimes(core ? 1 : 0)
+  expect(page.core!.needed.reserve).toHaveBeenCalledTimes(1)
   endedBy(program.pid, KILL)
   expect(await program.over).toBe(KILL)
   await program.left
   expect(page.counts()).toEqual(before)
 })
 test("a start that nobody wants any more between two steps leaves nothing behind", async () => {
-  const { process, core } = page
-  if (!core) return
+  const { process } = page
   const before = page.counts()
   const rival = afterReserving()
   const stop = new AbortController()
@@ -257,19 +255,18 @@ test("a start of process number 1 that is refused leaves the number free, and no
   expect((await process.startFirst(PLAN, goesOn))!.pid).toBe(1)
 })
 test("somebody has the lock between two steps of the start of process number 1", async () => {
-  const { process, core } = page
+  const { process } = page
   const rival = afterReserving()
   const starting = process.startFirst(PLAN, goesOn)
   await Bun.sleep(5)
-  expect(rival.giveBack()).toBe(core !== undefined)
+  expect(rival.giveBack()).toBe(true)
   expect((await starting)!.pid).toBe(1)
 })
 test("the page gives everything up: every Worker is told to stop, and whoever sleeps is woken", () => {
   const { kernel } = page
-  const wakeAt = PROC_BASE + createHost(other, OTHER) * P.WORDS + P.Wake
+  const wakeAt = PROC_BASE + createHost(other) * P.WORDS + P.Wake
   const before = kernel.words[wakeAt]
-  if (page.core) expect(page.core.needed.dismissAll()).toBe(true)
-  else kernel.dismissAll()
+  expect(page.core!.needed.dismissAll()).toBe(true)
   expect(kernel.words[wakeAt]).not.toBe(before)
   expect(lock.tryTake()).toBe(false)
 })
