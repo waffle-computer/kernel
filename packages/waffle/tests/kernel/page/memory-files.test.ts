@@ -368,28 +368,30 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
   keeper().commit()
   const { pages } = fill("/a", SMALL_LIMIT - 10)
   const other = store.open("/b", MAKE, 0o644)
-  const waits = new Error("it waits for a save")
+  const [SAVE, OTHER] = ["it waits for a save", "it asks the Worker for room, names or pages"]
   const { onLoad, onSync } = store
   const seen: unknown[] = []
   meanwhile = () => {
     const { free, available } = room("/")
     seen.push(free <= SMALL_LIMIT - pages, available <= SMALL_LIMIT - pages)
-    // It waits for a save, and asks the Worker for no room, names or pages.
     store.onSync = () => {
-      throw waits
+      throw new Error(SAVE)
     }
     store.onLoad = () => {
-      throw new Error("it asks the Worker for something")
+      throw new Error(OTHER)
     }
-    expect(() => {
+    // An error here would be lost in the save that is under way.
+    try {
       for (let at = 0; at < SMALL_LIMIT; at++) store.write(other, new Uint8Array(PAGE), at * PAGE)
-    }).toThrow(waits)
+    } catch (error) {
+      seen.push((error as Error).message)
+    }
     store.onLoad = onLoad
     store.onSync = onSync
     seen.push(room("/").free)
   }
   keeper().commit()
-  expect(seen).toEqual([true, true, 0])
+  expect(seen).toEqual([true, true, SAVE, 0])
   // Nothing was counted twice for good.
   store.close(other)
   keeper().commit()
