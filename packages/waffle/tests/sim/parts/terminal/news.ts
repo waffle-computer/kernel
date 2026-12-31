@@ -1,12 +1,14 @@
 /**
  * Whether a `read` that waits hears of more keys. When it has some already, it goes on without that once its time is over.
  *
- * Time passes only while nobody can go on. From the moment in which there is something for the reader, until it looks, each such stretch
- * makes it later, unless one of these stands still in it:
- * - the reader, because the simulator holds it up, or because it waits for the lock, which has rules of its own;
+ * Time passes only while nobody can go on. From the moment in which there is something for the reader, until it looks or its wait ends in
+ * another way, each such stretch makes it later, unless one of these stands still in it:
+ * - the reader, because the simulator holds it up, because its process is stopped, or because it waits for the lock, which has rules of
+ *   its own;
  * - whoever has to wake it, because the simulator holds that one up in the same call, and only if that call does wake it;
  * - the page, which has not buried one who had to wake it and has ended.
  */
+import { IS_RETIRED } from "../../../../kernel/tables/store.ts"
 import { MICROSECONDS, Seen } from "../../lock/watch.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import { Called } from "../calls.ts"
@@ -23,12 +25,15 @@ import {
 } from "./properties.ts"
 import { slotOf } from "./tables.ts"
 
-/** The reader looked, brought there by somebody else, while whoever had to tell it was still held up in its call. */
+/** Its wait was over, or what it waited for was gone, while whoever had to tell it was still held up in its call. */
 interface Look {
   readonly step: number
   /** It was so late if that call does not tell it. */
   readonly late: number
 }
+
+/** After these the reader does nothing more at the terminal. */
+const LEAVES: ReadonlySet<number> = new Set([N.DONE, N.KILLED, N.TOLD, Happened.DIED])
 
 export class News {
   private readonly reader: number
@@ -38,9 +43,13 @@ export class News {
   private readonly word: number
   /** It has given the lock back, and only what others tell it brings it back before its time is over. */
   private isWaiting = false
+  /** It is through, or its process or its Worker has ended. It needs nothing any more. */
+  private isGone = false
   /** It is on the list of those who wait. */
   private isListed = false
   private waitsForLock = false
+  /** Its process is stopped, or somebody is about to do that and may be held up before it counts. The reader sees that at once. */
+  private isStopped = false
   /** Whom the simulator holds up. */
   private readonly held = new Set<number>()
 
@@ -80,7 +89,9 @@ export class News {
     this.passes(idleAt(note))
     if (kind === Happened.HELD) this.held.add(actor)
     if (kind === Happened.RESUMED || kind === Happened.DIED) this.held.delete(actor)
-    if (actor === this.reader) this.reads(kind)
+    if (actor === this.reader) this.reads(note)
+    if (kind === Saw.STOPPED && 1 << a === this.bit) this.isStopped = b !== 0
+    if (kind === Seen.MARK && b === IS_RETIRED && actorFor(a - 1) === this.reader) this.leaves(note)
     // When that is undone, it is on the list again.
     if (kind === Saw.WAITING && ((a ^ b) & this.bit) !== 0) {
       this.isListed = (b & this.bit) !== 0
@@ -109,14 +120,25 @@ export class News {
     if (passed <= 0) return
     // It can have slept only after the end of that call.
     if (this.isTelling && !this.held.has(this.teller)) this.endsCall()
-    if (!this.isDue || this.held.has(this.reader) || this.waitsForLock || this.unburied.size > 0)
-      return
+    if (!this.isDue || this.isExcused) return
     if (this.isTelling) this.doubtful += passed
     else this.late += passed
   }
-  private reads(kind: number): void {
+  private get isExcused(): boolean {
+    const isHeld = this.held.has(this.reader)
+    return isHeld || this.isStopped || this.waitsForLock || this.unburied.size > 0
+  }
+  private reads(note: Note): void {
+    const { kind } = note
     this.waitsForLock = kind === Seen.SLEEPS
-    if (kind === N.GOT || kind === N.READ_ENDS || kind === N.FAILED) this.endsWait()
+    if (kind === N.GOT || kind === N.READ_ENDS || kind === N.FAILED) this.endsWait(note)
+    if (LEAVES.has(kind)) this.leaves(note)
+  }
+  private leaves(at: Pick<Note, "step">): void {
+    this.endsWait(at)
+    this.isGone = true
+    // Whoever is still held up need not wake one that is gone.
+    this.unsettled.clear()
   }
   /** The teller does something. */
   private goesOn({ kind, a }: Note): void {
@@ -159,6 +181,7 @@ export class News {
   }
   /** `isDue` when it has left something that it could have had. */
   waits(isDue: boolean): void {
+    if (this.isGone) return
     this.isWaiting = true
     this.isDue ||= isDue
   }
@@ -174,36 +197,49 @@ export class News {
     this.isDue = true
     this.awaits()
   }
-  /** That is gone. */
-  forgets(): void {
+  /** That is gone, and `actor` has thrown it away. So that one has nothing to tell it any more, unless it was late before. */
+  forgets({ actor, step }: Pick<Note, "actor" | "step">): void {
+    this.looksBack(step, actor)
+    this.clears()
+  }
+  private clears(): void {
     this.isDue = false
     this.late = 0
     this.doubtful = 0
     this.settles()
   }
   /** The read returned or the process stopped. Neither needs a wake until another try blocks. */
-  endsWait(): void {
+  endsWait({ step }: Pick<Note, "step">): void {
+    this.looksBack(step)
     this.isWaiting = false
-    this.forgets()
+    this.clears()
+  }
+  /** What was late until now stays late. A pause of whoever has to tell it counts only once that one's call has told it nothing. */
+  private looksBack(step: number, by = NOBODY): void {
+    if (!this.isDue) return
+    const { late, doubtful, teller } = this
+    if (this.isTelling && !this.hasCalled && doubtful > 0 && teller !== by)
+      this.postpones(teller, { step, late: late + doubtful })
+    this.judges({ step, late })
+  }
+  private postpones(teller: number, look: Look): void {
+    const before = this.unsettled.get(teller)
+    if (before === undefined || before.late < look.late) this.unsettled.set(teller, look)
   }
   /** It looks now. `hasSome` when it would have done that later by itself. */
-  tries({ step }: Note, hasSome: boolean): void {
-    const { isDue, late, teller } = this
-    if (isDue && this.isTelling && !this.hasCalled && this.doubtful > 0)
-      this.unsettled.set(teller, { step, late: late + this.doubtful })
+  tries(note: Note, hasSome: boolean): void {
+    const { isDue } = this
+    this.endsWait(note)
     this.tells(NOBODY)
     this.unburied.clear()
-    this.endsWait()
-    if (!isDue) return
-    this.judges({ step, late })
-    if (hasSome) this.rules.sometimes(TOLD_OF_KEYS)
+    if (isDue && hasSome) this.rules.sometimes(TOLD_OF_KEYS)
   }
   private judges({ step, late }: Look): void {
     this.rules.always(
       TerminalProperty.GOES_ON,
       late <= SOON,
       "there were keys for a reader that waited, and nobody told it",
-      `it looked ${late / MICROSECONDS} milliseconds late at step ${step}`,
+      `it was ${late / MICROSECONDS} milliseconds late at step ${step}`,
     )
   }
 }

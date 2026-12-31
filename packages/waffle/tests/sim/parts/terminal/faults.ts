@@ -247,6 +247,14 @@ const ofInput = [
     "    if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))\n",
     "",
   ),
+  // This core leaves the keys in the terminal until there are enough.
+  fault(
+    "read-waits-although-there-are-enough-keys",
+    GOES_ON,
+    LINE,
+    "this.readable < Math.min(into.length, least)",
+    "this.readable <= Math.min(into.length, least)",
+  ),
   fault("read-gives-up-too-early", LINES, TTY, "const TENTH_MS = 100\n", "const TENTH_MS = 60\n"),
   // It goes on when its time is over, and not when more keys come.
   fault(

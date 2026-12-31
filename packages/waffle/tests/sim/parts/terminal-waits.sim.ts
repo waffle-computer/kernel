@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { Signal } from "../../../kernel/tables/layout.ts"
+import { IS_RETIRED } from "../../../kernel/tables/store.ts"
 import { PropertyLedger } from "../engine.ts"
 import { Seen } from "../lock/watch.ts"
 import { Happened } from "../threads.ts"
@@ -6,7 +8,7 @@ import { Called } from "./calls.ts"
 import { wakeWordOf } from "./tables.ts"
 import { testDroppedLine } from "./terminal/dropped-line-tests.ts"
 import { SOON } from "./terminal/idle.ts"
-import { testLateWakes } from "./terminal/late-wake-tests.ts"
+import { testEnoughKeys, testLateWakes } from "./terminal/late-wake-tests.ts"
 import { News } from "./terminal/news.ts"
 import { actorFor, FIRST_PROGRAM, N, PAGE, Saw } from "./terminal/plan.ts"
 import { TerminalProperty } from "./terminal/properties.ts"
@@ -15,6 +17,7 @@ import { slotOf } from "./terminal/tables.ts"
 
 testDroppedLine(terminal)
 testLateWakes(terminal)
+testEnoughKeys(terminal)
 
 const LATE = 2 * SOON
 const [OTHER, PROGRAM] = [actorFor(1), actorFor(0)] as const
@@ -52,8 +55,12 @@ class Told {
     this.news.comes(actor)
     return this
   }
-  dropped(): this {
-    this.news.forgets()
+  dropped(actor: number): this {
+    this.news.forgets({ actor, step: this.step })
+    return this
+  }
+  stopped(): this {
+    this.news.endsWait({ step: this.step })
     return this
   }
   unlockedBy(actor: number): this {
@@ -81,7 +88,7 @@ const told = (): Told => new Told()
 
 test("the time of whoever has to tell the reader does not count, and that of others does", () => {
   // These keys are thrown away before the lock is given back.
-  const dropped = () => told().keysBy(OTHER).dropped().unlockedBy(OTHER).keysBy(PAGE)
+  const dropped = () => told().keysBy(OTHER).dropped(OTHER).unlockedBy(OTHER).keysBy(PAGE)
   expect(dropped().held(PAGE, LATE).wakes(PAGE).isLate).toBe(false)
   expect(dropped().held(OTHER, LATE).wakes(PAGE).isLate).toBe(true)
 })
@@ -130,6 +137,57 @@ test("a reader that somebody else brings back while its waker is held up is judg
   expect(looks().note(PAGE, N.TYPES).hasComplained).toBe(true)
   expect(looks().note(PAGE, Called.SLEEPS).hasComplained).toBe(true)
   expect(looks().note(PAGE, Happened.DIED).note(PAGE, N.TYPES).hasComplained).toBe(false)
+})
+
+test("a delay is judged when the wait ends in another way, or the keys are thrown away", () => {
+  const ways: readonly ((one: Told) => Told)[] = [
+    (one) => one.stopped(),
+    (one) => one.dropped(OTHER),
+    (one) => one.dropped(PAGE),
+    (one) => one.note(PROGRAM, N.DONE),
+    (one) => one.note(PROGRAM, N.KILLED),
+    (one) => one.note(PROGRAM, Happened.DIED),
+    (one) => one.note(PAGE, Seen.MARK, PROGRAM - FIRST_PROGRAM + 1, IS_RETIRED),
+  ]
+  for (const over of ways) {
+    const after = (time: number) =>
+      over(told().keysBy(PAGE).unlockedBy(PAGE).passes(time).note(OTHER, Seen.LOCK))
+    expect(after(LATE).hasComplained).toBe(true)
+    // What comes after that is no delay.
+    expect(after(SOON).passes(LATE).hasComplained).toBe(false)
+    expect(after(SOON).passes(LATE).isLate).toBe(false)
+  }
+})
+
+test("a reader sleeps on when somebody is stopping it, also before that counts", () => {
+  const stops = (before: number) =>
+    told()
+      .keysBy(PAGE)
+      .unlockedBy(PAGE)
+      .passes(before)
+      .note(OTHER, Saw.STOPPED, slotOf(0), Signal.STOP)
+      .held(OTHER, LATE)
+  expect(stops(0).stopped().hasComplained).toBe(false)
+  expect(stops(LATE).stopped().hasComplained).toBe(true)
+  // That one has ended before, and it was undone.
+  const undone = stops(0).note(PAGE, Saw.STOPPED, slotOf(0), 0)
+  expect(undone.passes(LATE).isLate).toBe(true)
+})
+
+test("a pause of the waker stays open when the wait ends in another way", () => {
+  const paused = () =>
+    told().tellsNext(PAGE).note(PAGE, Happened.HELD, LATE).passes(LATE).note(OTHER, Seen.LOCK)
+  for (const over of [(one: Told) => one.stopped(), (one: Told) => one.dropped(OTHER)]) {
+    const goesOn = () => over(paused()).note(PAGE, Happened.RESUMED)
+    expect(goesOn().hasComplained).toBe(false)
+    expect(goesOn().wakes(PAGE).note(PAGE, N.TYPES).hasComplained).toBe(false)
+    expect(goesOn().note(PAGE, N.TYPES).hasComplained).toBe(true)
+  }
+  // Nobody has to wake one that is gone.
+  const gone = paused().note(PROGRAM, N.KILLED).note(PAGE, Happened.RESUMED)
+  expect(gone.note(PAGE, N.TYPES).hasComplained).toBe(false)
+  // Whoever has thrown the keys away itself has nothing to tell.
+  expect(paused().dropped(PAGE).note(PAGE, N.TYPES).hasComplained).toBe(false)
 })
 
 test("only a pause in that call excuses whoever has to tell the reader", () => {

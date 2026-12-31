@@ -254,6 +254,14 @@ const ofInput = [
     "readable(line) + 1",
   ),
   fault("read-ignores-the-least-count", LINES, SLAVE, "count >= needs.least as u32", "true"),
+  // It asks for one more than it needs. With single keys it waits for that for ever.
+  fault(
+    "read-waits-although-there-are-enough-keys",
+    GOES_ON,
+    SLAVE,
+    "count >= needs.least as u32",
+    "count > needs.least as u32",
+  ),
   fault("read-gives-up-too-early", LINES, SLAVE, "tenths as f64 * TENTH", "tenths as f64 * 60.0"),
   fault(
     "reader-with-some-keys-not-told-of-more",

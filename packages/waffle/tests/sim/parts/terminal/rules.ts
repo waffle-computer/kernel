@@ -155,7 +155,7 @@ class Story {
     if (this.calls.get(before)?.note.kind === N.READS) {
       const { isReady } = this.input
       this.reader.looked(isReady)
-      const isDue = isReady && !this.reader.mayLeaveKeys
+      const isDue = isReady && !this.input.isShortOf(this.reader.needs)
       if (!this.ends.isStopped(before - FIRST_PROGRAM)) this.news.waits(isDue)
     }
     this.calls.delete(before)
@@ -280,7 +280,7 @@ class Story {
   /** Whatever has changed: there is something for the reader now, or there was and it is gone. */
   private hears(change: Changed, wasReady: boolean): void {
     const isGone = change.now(Saw.READ) !== undefined
-    if (isGone) this.news.forgets()
+    if (isGone) this.news.forgets(change)
     const isOver = change.now(Saw.MASTER) === Number(Master.NOBODY)
     const isNew = !wasReady || isGone || change.by(Saw.EDIT) > 0
     if (isOver || (this.input.isReady && isNew)) this.news.comes(change.actor)
@@ -291,7 +291,7 @@ class Story {
     this.passesOn(program)
     if (!this.isReader(program)) return
     this.reader.stops()
-    this.news.endsWait()
+    this.news.endsWait({ step })
   }
   private changes(change: Changed): void {
     const call = this.calls.get(change.actor)

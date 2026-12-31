@@ -149,9 +149,10 @@ export class Reader {
   get wantsMore(): boolean {
     return this.call?.hasSeen === true
   }
-  /** It may leave some keys and wait for more. */
-  get mayLeaveKeys(): boolean {
-    return this.call?.modes.includes(Mode.TIMED) === true
+  /** So many keys it may still ask for. It may leave fewer than that and wait for more. */
+  get needs(): number {
+    const { call } = this
+    return call?.modes.includes(Mode.TIMED) === true ? LEAST_KEYS - call.kept : 0
   }
   /** Its time runs, so it goes on when nobody tells it anything. */
   get hasLimit(): boolean {

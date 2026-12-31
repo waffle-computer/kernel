@@ -1,5 +1,7 @@
 /** Input for a reader that sleeps. Wakes that are left out or late are planted, and somebody stands still where that must not excuse them. */
 import { expect, test } from "bun:test"
+import { Signal } from "../../../../kernel/tables/layout.ts"
+import { Flush } from "../../../../kernel/tables/termios.ts"
 import type { Case, Pause, ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { MICROSECONDS } from "../../lock/watch.ts"
@@ -9,6 +11,7 @@ import { NOT_TOLD, violationOf } from "./dropped-line-tests.ts"
 import { SOON } from "./idle.ts"
 import { actorFor, Asks, Mode, N, PAGE, Saw, type TerminalPlan } from "./plan.ts"
 import { TerminalProperty } from "./properties.ts"
+import { LEAST_KEYS } from "./tables.ts"
 
 const [LETTERS, FIRST_LINE_MS, NEXT_LINE_MS, SHUTS_MS] = [3, 20, 100, 300] as const
 /** Longer than a late wake may take. */
@@ -111,6 +114,19 @@ class Told extends LockOrders<TerminalPlan> {
 }
 /** Looking at so many letters takes longer than a late wake may. */
 const LONG_LINE = 300
+const ONE_LINE: TerminalPlan = {
+  ...PLAN,
+  mode: Mode.SILENT,
+  types: [{ afterMs: FIRST_LINE_MS, letters: LETTERS }],
+}
+/** The reader is stopped so long after its line has come, and goes on a while later. */
+const stoppedAfter = (ms: number): TerminalPlan => ({
+  ...ONE_LINE,
+  sends: [
+    { to: 0, afterMs: FIRST_LINE_MS + ms, signal: Signal.STOP },
+    { to: 0, afterMs: 30, signal: Signal.CONT },
+  ],
+})
 const STORIES: readonly Story[] = [
   {
     name: "a reader that is held up while others work, and then waits for a line that is there",
@@ -148,6 +164,24 @@ const STORIES: readonly Story[] = [
     },
     pauses: () => [],
   },
+  {
+    name: "a reader that is stopped long after a line of which nobody told it",
+    mutant: NOT_TOLD,
+    plan: stoppedAfter(50),
+    pauses: () => [],
+  },
+  {
+    name: "a reader that is killed long after a line of which nobody told it",
+    mutant: NOT_TOLD,
+    plan: { ...ONE_LINE, sends: [{ to: 0, afterMs: 70, signal: Signal.KILL }] },
+    pauses: () => [],
+  },
+  {
+    name: "a line that is thrown away long after it came, and of which nobody told the reader",
+    mutant: NOT_TOLD,
+    plan: { ...ONE_LINE, asks: [{ afterMs: 70, what: Asks.DROP, value: Flush.INPUT }] },
+    pauses: () => [],
+  },
 ]
 
 export function testLateWakes(suite: ThreadSuite<TerminalPlan>): void {
@@ -175,4 +209,62 @@ export function testLateWakes(suite: ThreadSuite<TerminalPlan>): void {
       },
       HANG_MS,
     )
+  test(
+    `${suite.name}: a reader that is stopped just after its line was not late yet, also when nobody told it`,
+    async () => {
+      for (const mutant of [undefined, NOT_TOLD])
+        expect(await violationWith(suite, mutant, stoppedAfter(1))).toBeUndefined()
+    },
+    HANG_MS,
+  )
+  test(
+    `${suite.name}: a read that has begun to wait for five keys may leave three, also when new settings ask for one`,
+    async () => {
+      expect(await violationWith(suite, undefined, FEWER_THAN_IT_NEEDS)).toBeUndefined()
+    },
+    HANG_MS,
+  )
+}
+/** A read in this mode waits for so many keys, or until no other has come for a tenth of a second. */
+const TIMED: TerminalPlan = {
+  ...PLAN,
+  mode: Mode.TIMED,
+  types: [{ afterMs: FIRST_LINE_MS, letters: LEAST_KEYS, isOpen: true }],
+}
+const FEWER_THAN_IT_NEEDS: TerminalPlan = {
+  ...TIMED,
+  types: [{ afterMs: FIRST_LINE_MS, letters: LETTERS, isOpen: true }],
+  asks: [{ afterMs: 50, what: Asks.MODE, value: Mode.KEYS }],
+}
+class Undisturbed extends LockOrders<TerminalPlan> {
+  constructor(
+    runner: ThreadRunner<TerminalPlan>,
+    suite: ThreadSuite<TerminalPlan>,
+    plan: TerminalPlan,
+  ) {
+    super(runner, suite, plan, PAGE)
+  }
+  order(): Case<TerminalPlan> {
+    return this.caseWith([])
+  }
+}
+async function violationWith(
+  suite: ThreadSuite<TerminalPlan>,
+  mutant: string | undefined,
+  plan: TerminalPlan,
+) {
+  const make = (runner: ThreadRunner<TerminalPlan>) => new Undisturbed(runner, suite, plan).order()
+  return (await violationOf(suite, mutant, make)).violation
+}
+/** Only for a core that leaves keys in the terminal until there are enough. The other one hands each to its call at once. */
+export function testEnoughKeys(suite: ThreadSuite<TerminalPlan>): void {
+  test(
+    `${suite.name}: a read that waits for five keys does not wait on when they are there`,
+    async () => {
+      expect(await violationWith(suite, undefined, TIMED)).toBeUndefined()
+      const wrong = await violationWith(suite, "read-waits-although-there-are-enough-keys", TIMED)
+      expect(wrong).toMatchObject(TOO_LATE)
+    },
+    HANG_MS,
+  )
 }
