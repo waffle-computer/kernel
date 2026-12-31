@@ -101,11 +101,11 @@ export class Undertaker {
   /** The disk Worker is gone. Nothing is saved any more, and whoever waits for it is told so. */
   async loseDisk(owner: number): Promise<void> {
     const { kernel, isPointless } = this
-    const { core } = kernel
-    core?.takeOver(owner)
+    // The page has no core while it has the lock itself, and then this Worker doesn't have it.
+    kernel.core?.takeOver(owner)
     loseDisk(kernel.words.subarray(kernel.at.base), kernel.at, owner + 1)
     // What it was bringing or taking away. Until this is done, whoever needs it hears that the disk is gone.
-    if (core) await kernel.whenFree(() => core.loseDisk(), Infinity, isPointless)
+    await kernel.loseDisk(isPointless)
     await this.wakeDiskWaiters()
   }
 }

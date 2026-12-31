@@ -15,6 +15,7 @@ import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
+import { freeIfLeft, retryIfHeld } from "./host/held.ts"
 import type { TableOwner } from "./host/table-owner.ts"
 import { Kind } from "../tables/kinds.ts"
 import { Errno, F, isStored, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
@@ -469,23 +470,31 @@ export class PageCore {
    */
   ask<T>(call: (core: RustCore) => T | undefined): T | undefined {
     const { ready } = this
-    return ready && call(ready)
+    if (ready) return call(ready)
+    freeIfLeft(this)
+    return undefined
   }
   /** For the page's `Kernel`, and for a call of many steps. Nobody keeps it for the next call. */
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
-  /** For what only Rust can do. Throws why it can't be done. */
+  /** For what only Rust can do. Throws why it can't be done, and `LockTaken` when the page still has the lock itself. */
   get needed(): RustCore {
     const { ready } = this
     if (!ready) throw this.missing()
     return ready
   }
+  /** For what takes no lock and changes a word of its own. So it can be done while the page has the lock. */
+  get withoutLock(): RustCore {
+    this.kernel.broken.mustBeWhole()
+    const { forNotes } = this
+    if (!forNotes) throw noCore(this.trouble)
+    return forNotes
+  }
   private missing(): Error {
-    // No call from outside comes here with the lock, so then the page itself is wrong.
-    return this.kernel.mutex.held()
-      ? new Error("the page has the lock already")
-      : noCore(this.trouble)
+    // No call from outside comes here in the middle of a change. So the page itself is wrong, or a change was cut short and its undo too.
+    retryIfHeld(this, "make a call")
+    return noCore(this.trouble)
   }
   /**
    * The answer of a call that nothing else can make. Without one it is why there is none: no core, no room for the page's process, or

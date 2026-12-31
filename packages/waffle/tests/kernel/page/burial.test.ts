@@ -3,7 +3,7 @@ import { WorkerJobs } from "../worker-jobs.ts"
 import { orphansOf } from "../audit/handles.ts"
 import { createHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { DISK_OWNER, G, P, ProcState } from "../../../kernel/tables/layout.ts"
+import { DISK_OWNER, G, P, PAGE_OWNER, ProcState } from "../../../kernel/tables/layout.ts"
 import { Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
@@ -185,6 +185,28 @@ test.skipIf(!isInRust())(
     } finally {
       wait.mockRestore()
     }
+    expect(w[Head.HELD + DISK_OWNER]).toBe(0)
+    expect(w[Head.PAGES_LEFT]).toBe(left)
+    expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
+  },
+)
+
+test.skipIf(!isInRust())(
+  "pages that the disk Worker had taken when it ended are free again, also when the page still has the lock from a call that was cut off",
+  async () => {
+    const TAKEN = 20
+    const { page, files, worker, undertaker } = burying()
+    const { w } = files
+    const [left, before] = [w[Head.PAGES_LEFT]!, page.words[G.Blocks]!]
+    takesPages(worker, DISK_OWNER, TAKEN)
+    const cut = new LockKeeper(page, PAGE_OWNER)
+    cut.take()
+    cut.cutOff(G.Blocks, UNFINISHED)
+    const losing = undertaker.loseDisk(DISK_OWNER)
+    expect(w[Head.DISK_GONE]).toBe(1)
+    await losing
+    expect(holderOf(page)).toBe(0)
+    expect(page.words[G.Blocks]).toBe(before)
     expect(w[Head.HELD + DISK_OWNER]).toBe(0)
     expect(w[Head.PAGES_LEFT]).toBe(left)
     expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
