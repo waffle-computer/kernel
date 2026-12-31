@@ -5,11 +5,13 @@ import { join } from "node:path"
 import { isKnown } from "./known.ts"
 import {
   type AnySuite,
+  describeDifference,
   JobKind,
   openRunner,
   type RunReport,
   runInWorker,
   type SuiteMutant,
+  type TracedRun,
   Verdict,
 } from "./engine.ts"
 
@@ -35,8 +37,11 @@ async function withRunner(
   }
 }
 
-/** The hash of each run in another process, where a command has started them and not a test. */
-async function hashesElsewhere(suite: AnySuite, count: number): Promise<readonly string[]> {
+/** The hash of each of these runs in another process, where a command has started them and not a test. */
+async function hashesElsewhere(
+  suite: AnySuite,
+  first: readonly TracedRun[],
+): Promise<readonly string[]> {
   // A run that fails there, and did not here, leaves its trace.
   const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
   try {
@@ -44,10 +49,17 @@ async function hashesElsewhere(suite: AnySuite, count: number): Promise<readonly
       kind: JobKind.SEEDS,
       suite: suite.name,
       mutant: undefined,
-      seeds: Array.from({ length: count }, (_, seed) => String(seed)),
+      seeds: Array.from(first, (_, seed) => String(seed)),
       out,
       maxShrinkRuns: 0,
+      expected: first.map(({ hash }) => hash),
     })
+    // It may take thousands of processes to see a difference again, so it goes to the output at once.
+    for (const { seed, hash, lines } of runs) {
+      if (!lines) continue
+      const difference = describeDifference(first[Number(seed)]!, { hash, lines })
+      console.log(`${suite.name}: seed ${seed} is another run in another process\n${difference}`)
+    }
     expect(problem).toBeUndefined()
     return runs.map(({ hash }) => hash)
   } finally {
@@ -66,12 +78,14 @@ export function testSeeds(suite: AnySuite, count: number): void {
       const checked = new Set<string>()
       const reached = new Map<string, number>()
       const hashes: string[] = []
+      const again = Math.min(Math.ceil(count / ONE_AGAIN_IN), AGAIN_MOST)
+      const first: TracedRun[] = []
       await withRunner(suite, undefined, async (runSeed) => {
         for (let seed = 0; seed < count; seed++) {
-          const { verdict, violation, coverage, hash } = await runSeed(seed)
-          const again = `bun run sim --suite ${suite.name} --seed ${seed}`
-          expect({ again, verdict, violation }).toEqual({
-            again,
+          const { verdict, violation, coverage, hash, lines } = await runSeed(seed)
+          const command = `bun run sim --suite ${suite.name} --seed ${seed}`
+          expect({ command, verdict, violation }).toEqual({
+            command,
             verdict: Verdict.PASSED,
             violation: undefined,
           })
@@ -79,6 +93,7 @@ export function testSeeds(suite: AnySuite, count: number): void {
           for (const name of Object.keys(coverage.sometimes))
             reached.set(name, (reached.get(name) ?? 0) + 1)
           hashes.push(hash)
+          if (seed < again) first.push({ hash, lines })
         }
       })
       // The same on every machine.
@@ -88,8 +103,7 @@ export function testSeeds(suite: AnySuite, count: number): void {
         console.log(`  met ${name} with ${seeds} of them`)
       expect(suite.always.filter((name) => !checked.has(name))).toEqual([])
       expect(suite.sometimes.filter((name) => !reached.has(name))).toEqual([])
-      const again = hashes.slice(0, Math.min(Math.ceil(count / ONE_AGAIN_IN), AGAIN_MOST))
-      expect(await hashesElsewhere(suite, again.length)).toEqual(again)
+      expect(await hashesElsewhere(suite, first)).toEqual(hashes.slice(0, again))
     },
     HANG_MS,
   )

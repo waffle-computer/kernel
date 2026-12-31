@@ -171,6 +171,7 @@ export class PageProcess {
       mustGoOn()
       const pid = starting.begin()
       if (must(pid, plan.path) === 0) return undefined
+      this.replace(pid)
       programs.set(pid, child)
       const program = this.program(pid, child)
       onStarted?.(program)
@@ -182,20 +183,27 @@ export class PageProcess {
       if (starting.isHalfDone) await this.unlessOver(() => starting.giveUp())
     }
   }
+  /** A new program has got this number, so nobody is left of the one that had it. The page may not have looked since. */
+  private replace(pid: number): void {
+    const gone = this.remaining.get(pid)
+    this.remaining.delete(pid)
+    gone?.left.resolve()
+  }
   private program(pid: number, child: Child): Program {
     const { rust } = this
     return {
       pid,
       over: child.over.promise,
       left: child.left.promise,
-      signal: (number) => this.tell(pid, () => rust.signalGroup(pid, number)),
-      endTree: (number) => this.tell(pid, () => rust.endApp(pid, number)),
+      signal: (number) => this.tell(pid, child, () => rust.signalGroup(pid, number)),
+      endTree: (number) => this.tell(pid, child, () => rust.endApp(pid, number)),
     }
   }
-  /** Its number may belong to another program when nobody of its tree is left. */
-  private tell(pid: number, work: UnderLock<number>): Promise<void> {
+  /** Its number may belong to another process when nobody of its tree is left, also before the page has heard of that. */
+  private tell(pid: number, child: Child, work: UnderLock<number>): Promise<void> {
     return this.unlessOver(() => {
-      if (!this.programs.has(pid) && !this.remaining.has(pid)) return
+      if (this.programs.get(pid) !== child && this.remaining.get(pid) !== child) return
+      if (this.countOf(pid) === 0) return
       const result = work()
       // The group can be gone before the page collects its last process.
       if (result !== -Errno.SRCH) must(result, "signal")
@@ -365,9 +373,12 @@ export class PageProcess {
     }
   }
   private async collectOne(): Promise<boolean> {
+    return !this.isStopped && (await this.call(() => this.collectHere()))
+  }
+  /** The number may be free as soon as the core has answered, so no other step comes before the page has noted it. */
+  private collectHere(): boolean {
     const { ended, programs, remaining } = this
-    if (this.isStopped) return false
-    if (!(await this.call(() => this.rust.collect(ended)))) return false
+    if (!this.rust.collect(ended)) return false
     const [pid, status] = ended as unknown as readonly [number, number]
     const child = programs.get(pid)
     programs.delete(pid)
@@ -378,10 +389,18 @@ export class PageProcess {
     child.over.resolve(status)
     return true
   }
-  private async askWhoIsLeft(app: number, { left }: Child): Promise<void> {
-    if (this.isStopped || (await this.call(() => this.rust.appCount(app))) > 0) return
-    this.remaining.delete(app)
-    left.resolve()
+  private async askWhoIsLeft(app: number, child: Child): Promise<void> {
+    if (this.isStopped) return
+    await this.call(() => {
+      // While it waited for the lock, another program may have got the number.
+      if (this.remaining.get(app) !== child || this.countOf(app) > 0) return
+      this.remaining.delete(app)
+      child.left.resolve()
+    })
+  }
+  /** How many of an app have not ended. */
+  private countOf(app: number): number {
+    return this.rust.appCount(app)
   }
 }
 

@@ -288,8 +288,21 @@ const KNOWN: ReadonlyMap<string, KnownFault> = new Map(
 /** The known points of each turn, as `EVENT/STEP`. */
 const BY_TURN = Map.groupBy(KNOWN.keys(), (point) => point.split("/", 2).join("/"))
 export const turnsWithKnown: readonly string[] = Array.from(BY_TURN.keys())
-export const knownIn = (turn: string): readonly string[] =>
-  (BY_TURN.get(turn) ?? []).map((point) => point.slice(turn.length + 1))
+type IsChosen = (event: string) => boolean
+export const knownIn = (turn: string, isChosen: IsChosen = () => true): readonly string[] =>
+  (BY_TURN.get(turn) ?? [])
+    .map((point) => point.slice(turn.length + 1))
+    .filter((point) => isChosen(point.split("/")[0]!))
+/** The turns of these cases that have known points at the chosen events, and are not among `turns`. */
+export const goneTurns = (
+  names: readonly string[],
+  turns: ReadonlySet<string>,
+  isChosen: IsChosen,
+): readonly string[] =>
+  turnsWithKnown.filter(
+    (turn) =>
+      names.includes(turn.split("/")[0]!) && !turns.has(turn) && knownIn(turn, isChosen).length > 0,
+  )
 export const knownAt = (point: string): KnownFault | undefined => KNOWN.get(point)
 export const isKnown = (fault: KnownFault, { violation }: RunReport): boolean =>
   violation?.property === fault.property && fault.isIt(violation.detail, violation.cause)

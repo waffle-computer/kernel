@@ -147,12 +147,41 @@ Await `runtime.dispose()` even if a command failed. It stops the programs, runs 
 functions, saves the volume and releases the page. Repeated calls return the same promise.
 If one step fails, the rest still run. Several failures give an `AggregateError`.
 
-If the runtime cannot confirm the final save, disposal rejects with `OWNER_LOST`. The
-message names the workspace and says where shutdown stopped. A write can reach the disk
+If the runtime cannot confirm the final save, disposal rejects with an error whose `code` is
+`OWNER_LOST`, except after a broken kernel table. If several steps fail, it rejects with an `AggregateError` instead,
+which has no `code` itself and lists the error of each step in `errors`. Look in both places:
+
+```ts
+const failure = await runtime.dispose().then(
+  () => undefined,
+  (error) => error,
+);
+const errors = failure instanceof AggregateError ? failure.errors : [failure];
+if (errors.some((error) => error?.code === "OWNER_LOST"))
+  console.error("Changes since the last save may be lost.");
+```
+
+After a [broken kernel table](troubleshooting.md#broken-kernel-table) `dispose()` rejects with
+that error alone, and changes since the last completed save are lost then too. It has no `code`:
+only its message, which begins with `Broken kernel table`, tells it apart. So an error without
+`OWNER_LOST` does not prove that everything was saved.
+
+The message of an `OWNER_LOST` error names the workspace and says where shutdown stopped. A write can reach the disk
 even if the page never gets the confirmation. After the workspace is already lost,
 disposal resolves, because `onOwnershipLost` has reported that loss.
 To find out while you can still retry, call `await runtime.filesystem.sync()`
 before closing. See [When storage is full](#when-storage-is-full).
+
+A Worker can stop in the middle of a change to the shared files, for example when a program
+that computes without end is stopped at the wrong moment. `dispose()` gives such a Worker about
+three seconds. Then it ends all Workers and waits until the browser confirms that this one is
+gone, which can take Chromium two seconds. After that the page undoes the unfinished change and
+saves. This wait ends after about five seconds, or sooner if `filesystem.shutdownTimeoutMs` is
+shorter than four. Without the browser's word nothing is saved. Changes since the last completed
+save are lost then, and the page has to be reloaded before it opens the workspace again.
+
+`dispose()` rejects after such a stop even if everything was saved, because it could not end the
+programs in the usual way. So a rejection alone does not mean that changes are lost.
 
 ### Start another runtime on the same page
 
@@ -638,6 +667,11 @@ Reload all old tabs before starting again. In Chromium an old page and a new
 Worker can see different Web Locks after a clear. Creating another runtime
 in the old page may fail. Never clear site data automatically on a retry.
 Another tab may already have saved new files.
+
+Chromium 161 also has a fault when the site is cleared while a file is open. The call that closes the file may never
+return, and its Worker can keep its Web Locks even after its page was closed or reloaded. The next page takes the
+workspace's lock from it after about two seconds, once the site has no file of that workspace, the old page is gone and
+the Worker's own file is gone too.
 
 ### Several files with one name
 

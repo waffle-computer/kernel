@@ -25,7 +25,7 @@ import {
 } from "../../fixtures/display/mock-display.ts"
 import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { P, ProcState } from "../../../kernel/tables/layout.ts"
-import { makeWorld, newWorker, type OTHER, WORKER } from "../world.ts"
+import { makeWorld, newWorker, type OTHER, WORKER, type World } from "../world.ts"
 
 /** As much as a page needs for one, and not enough for two. */
 export const CONNECTION_BYTES = 5.5 * 1024 * 1024
@@ -47,9 +47,13 @@ export function appWith(pid: number) {
 const CARD = { root: {}, gpu }
 /** The same in a browser without WebGPU. */
 export const NO_CARD = { gpu }
-/** A page that may count so much shared memory. */
-export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CARD) {
-  const { kernel, at, tasks } = makeWorld()
+/** A page that may count so much shared memory. Its programs are on tables of their own, or on those of `world`. */
+export function pageWith(
+  budget: number,
+  card: typeof CARD | typeof NO_CARD = CARD,
+  world: World = makeWorld(),
+) {
+  const { kernel, at, tasks } = world
   const platform = declareSharedMemoryPlatform({
     kind: "bounded",
     budgetBytes: bytes(budget),
@@ -99,10 +103,12 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
     return row
   }
   const imageOf = (pid: number) => ({ pid, image: kernel.proc(rowOf(pid), P.Executed) })
+  const beganOf = (pid: number): number => kernel.commands.beganAt(rowOf(pid))
   const question = (pid: number, app = APP): OpenQuestion => ({
     kind: Ask.Open,
     ...imageOf(pid),
     slot: rowOf(pid),
+    began: beganOf(pid),
     app,
     worker: WORKER,
   })
@@ -110,7 +116,7 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
   const find = (pid: number, id: number, by = WORKER): Answer =>
     desk.answer({ kind: Ask.Find, ...imageOf(pid), id, worker: by })
   const close = (pid: number, id: number, by = WORKER): void =>
-    desk.hear({ kind: Tell.Close, ...imageOf(pid), id, worker: by })
+    desk.hear({ kind: Tell.Close, ...imageOf(pid), began: beganOf(pid), id, worker: by })
   const end = (pid: number): void => {
     setProcessWord(kernel, rowOf(pid), P.State, ProcState.Free)
     desk.hear({ kind: Tell.Ended, pid })
@@ -136,6 +142,7 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
   return {
     kernel,
     imageOf,
+    beganOf,
     execute,
     look,
     hold,

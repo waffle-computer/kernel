@@ -23,6 +23,7 @@ import {
   until,
   whenDiskHangs,
 } from "../life/tools.ts"
+import { aloneIn } from "./alone.ts"
 import { FORMAT } from "./terminals/screen.ts"
 import { terminalsIn } from "./terminals/in-page.ts"
 
@@ -137,6 +138,7 @@ function standStill(volume: string, limitMs: number): boolean {
 
 const inPage = {
   ...terminalsIn(joined, live),
+  ...aloneIn((made) => void (runtime = made)),
   /** Before it joins: when it leads, its disk Worker rests for so long after each write. */
   savesSlowly(restMs: number): void {
     disk = () => restingDisk(restMs)

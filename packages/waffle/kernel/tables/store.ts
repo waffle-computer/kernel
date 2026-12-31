@@ -117,6 +117,11 @@ export enum Head {
   LOSS_SINCE = 332,
   /** 1 once this mount has flushed a mark of its own. Until then a sync asks the disk Worker, also when nothing has changed. */
   MARKED = 334,
+  /**
+   * 1 while a question has no answer because pages stay in memory for others who have asked for them. Whoever has had its turn wakes the
+   * disk Worker then.
+   */
+  ROOM_AWAITED = 335,
   /** In blocks of 4 KiB, as of the last commit: what the volume's file can hold, what of that is free, and what programs can fill. */
   DISK_BLOCKS = 336,
   DISK_FREE = 337,

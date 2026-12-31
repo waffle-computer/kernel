@@ -29,6 +29,10 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["waiting", Core.RUST],
   ["memory-groups", Core.CHECKED],
   ["memory-groups", Core.RUST],
+  // Only this build can be cut short.
+  ["cut-burials", Core.CHECKED],
+  ["next-worker", Core.CHECKED],
+  ["next-worker", Core.RUST],
   ["page", Core.CHECKED],
   ["page", Core.RUST],
   ["talks", Core.CHECKED],
@@ -53,6 +57,12 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["disk-names", Core.RUST],
   // And the Worker of a real page, in threads of their own.
   ["full-disk", Core.RUST],
+  ["idle-disk", Core.CHECKED],
+  ["idle-disk", Core.RUST],
+  ["many-ask", Core.CHECKED],
+  ["many-ask", Core.RUST],
+  ["kept-file", Core.CHECKED],
+  ["kept-file", Core.RUST],
   ["needs", Core.CHECKED],
   ["needs", Core.RUST],
   ["long-reads", Core.CHECKED],
@@ -127,6 +137,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["broken-rows", Core.RUST],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
+  // Only this build stops at each step.
+  ["half-ended", Core.CHECKED],
   ["proc-linux", Core.CHECKED],
   ["proc-linux", Core.RUST],
   ["proc-later", Core.CHECKED],

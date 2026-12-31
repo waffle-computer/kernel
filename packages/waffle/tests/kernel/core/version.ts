@@ -7,7 +7,7 @@ import { wordsOf, type BytesOf } from "../../../kernel/core/source.ts"
 import type { Binding } from "../../../kernel/worker/task/binding.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { MakeHelpers } from "../../../store/disk/helpers.ts"
-import { G } from "../../../kernel/tables/layout.ts"
+import { G, MAX_WORKERS, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import type { Stops, WorkerSeat } from "../selected-world.ts"
 import type { World } from "../world.ts"
 import { diskStart } from "../../../kernel/core/disk/parts.ts"
@@ -114,6 +114,17 @@ export function besideCore(memory: SharedArrayBuffer, core: RustCore): void {
 export const forgetCore = (): void => void Object.assign(answering, unchosen)
 /** How often a lost Worker had the lock, and what was undone then. They are for the reports, and no part of what a call has left. */
 export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
+/** Where a take-over also says that the Worker is gone, as `bury` does after it. The page and the disk Worker have no such word. */
+export const stateOf = (gone: number): readonly number[] =>
+  gone < MAX_WORKERS ? [WORKER_BASE + gone * W.WORDS + W.State] : []
+/** What this word is once whoever takes the lock over has taken back the change that the lost Worker was at. */
+export function settledWord({ words, at }: Pick<World, "words" | "at">, word: number): number {
+  const log = at.base + at.undo
+  const count = words[at.base + Head.UNDO]!
+  // The oldest note of a word is put back last.
+  for (let i = 0; i < count; i++) if (words[log + i * 2] === word) return words[log + i * 2 + 1]!
+  return words[word]!
+}
 /** From now on this core answers. */
 export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
   const select = await prepareCore(coreNamed(chosen), bytesOf)
@@ -149,9 +160,10 @@ function onTables(memory: SharedArrayBuffer, selected: Answering): CoreModules {
 
 function recover(world: World, gone: number): void {
   const { binding, words } = world
-  const before = COUNTS.map((count) => words[count]!)
-  binding.core.takeOver(gone)
-  for (const [i, count] of COUNTS.entries()) words[count] = before[i]!
+  const said = stateOf(gone).concat(COUNTS)
+  const before = said.map((word) => settledWord(world, word))
+  if (binding.core.takeOver(gone) === undefined) return
+  for (const [i, word] of said.entries()) words[word] = before[i]!
 }
 
 export function madeInRust(core: RustCore, order: Order): number {

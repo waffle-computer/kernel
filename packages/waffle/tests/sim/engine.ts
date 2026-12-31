@@ -44,7 +44,7 @@ export type { ThreadSuite }
 export type Recipe<Plan> = Omit<ThreadSuite<Plan>, "mutants" | "wasm">
 export { aloneOf } from "../../../../tools/waffle-sim/threads/wasm.ts"
 export { JobKind } from "../../../../tools/waffle-sim/shard.ts"
-export { Verdict } from "../../../../tools/waffle-sim/trace.ts"
+export { describeDifference, type TracedRun, Verdict } from "../../../../tools/waffle-sim/trace.ts"
 export {
   endOnSignals,
   MANY_MEMORIES,

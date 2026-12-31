@@ -73,6 +73,13 @@ export class Undertaker {
     await gone
     return this.bury(number, started, undefined)
   }
+  /**
+   * After a Worker that is proven gone and was ended without a mark, because the whole system is over. Its number isn't used again, so all
+   * that counts is the lock: the change that it was in the middle of is undone, and others get the lock.
+   */
+  async inherit(number: number): Promise<void> {
+    if (this.hasLock(number)) await this.kernel.recover(number, this.isPointless)
+  }
 
   private async bury(number: number, started: number, overMs: number | undefined): Promise<Burial> {
     const { kernel } = this
@@ -94,11 +101,11 @@ export class Undertaker {
   /** The disk Worker is gone. Nothing is saved any more, and whoever waits for it is told so. */
   async loseDisk(owner: number): Promise<void> {
     const { kernel, isPointless } = this
-    const { core } = kernel
-    core?.takeOver(owner)
+    // The page has no core while it has the lock itself, and then this Worker doesn't have it.
+    kernel.core?.takeOver(owner)
     loseDisk(kernel.words.subarray(kernel.at.base), kernel.at, owner + 1)
     // What it was bringing or taking away. Until this is done, whoever needs it hears that the disk is gone.
-    if (core) await kernel.whenFree(() => core.loseDisk(), Infinity, isPointless)
+    await kernel.loseDisk(isPointless)
     await this.wakeDiskWaiters()
   }
 }

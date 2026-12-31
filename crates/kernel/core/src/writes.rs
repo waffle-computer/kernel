@@ -361,7 +361,7 @@ pub fn wait_to_write(
 fn need_both_ends(inode: InodeId, first: u32, last: u32) -> Need {
     let count = last - first + 1;
     if !is_kept(inode.row().volume().get()) && count <= small_step() {
-        return Need::Pages(inode, first, count);
+        return Need::Together(inode, first, count);
     }
     let room = (page_count() >> 2) + MAPS_OF_A_STEP + 1;
     if head().pages_left().get() < room as i32 {
@@ -658,6 +658,9 @@ fn resize_open(
 }
 /// The next step of a call that was allowed to cut the file. Others may have changed it since. All of this call comes before that, so
 /// it only takes more away, and it is over when there is nothing to take.
+///
+/// The descriptor still leads to the file of the first step, unless another thread has changed that: between two steps the caller lets
+/// others run and waits for the lock, and neither runs a signal handler of its own. `kept-file.ts` fails when one does.
 #[inline(always)]
 fn cut_on(edit: Edit, me: Caller, file: FileId, size: f64, ms: f64) -> Result<bool, Halt> {
     let quiet = edit.quiet();

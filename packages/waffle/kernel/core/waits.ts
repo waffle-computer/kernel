@@ -99,7 +99,8 @@ export function waitsOf(
   let isAsked = false
   const left = { isLeft: false }
   seat.notes.push({
-    // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that, as on Linux. And
+    // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that. It has moved nothing
+    // by then: a wait for the disk runs no handler, see `Restart.DISK`, and a call on a pipe or a socket ends with what it has moved. And
     // a wait in the handler must not count as the answer to this one, or the call would sleep on what the handler has changed.
     // Nor does the program wait for a lock meanwhile, which it would seem to.
     putAside() {
@@ -139,7 +140,7 @@ export function waitsOf(
     renew: (() => Number(placement.renew(seat) === BLOCK)) as WebAssembly.ImportValue,
     wait: wait(Restart.SYS),
     wait_once: wait(Restart.NOHAND),
-    wait_on: wait(Restart.NOINTR),
+    wait_on: wait(Restart.DISK),
     // The handlers that are due run at the end of every call, and before that a program that is stopped waits to go on.
     called: placement.blocking(seat, handlerCheck(seat, calls)),
     now: (() => performance.now()) as WebAssembly.ImportValue,

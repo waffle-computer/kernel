@@ -5,9 +5,9 @@ import { KernelRows as K } from "../../../kernel/core.ts"
 import { L, Y as TerminalRow } from "../../../../kernel/tables/terminal.ts"
 import { P } from "../../../../kernel/tables/layout.ts"
 import { TermiosWord } from "../../../../kernel/tables/termios.ts"
-import { Seen } from "../../lock/watch.ts"
+import { Seen, wordOf } from "../../lock/watch.ts"
 import { needed, type Subject, type WasmAlone } from "../../threads.ts"
-import { Called, CallWatch } from "../calls.ts"
+import { Called, CallWatch, isCall } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { AT, kernelFor, rowOf, TABLES_BYTES, usedRows } from "../tables.ts"
 import { Page } from "./page.ts"
@@ -52,6 +52,16 @@ class TerminalWatch extends CallWatch {
     if (inRow < 0 || inRow >= AT.processes * P.WORDS || inRow % P.WORDS !== (P.Stopped as number))
       return
     this.opens(Saw.STOPPED, Math.floor(inRow / P.WORDS), now)
+  }
+  /** Also for a word that nobody calls. */
+  override sleeps(address: number, limitMs: number): void {
+    super.sleeps(address, limitMs)
+    if (wordOf(address) === undefined && !isCall(address))
+      this.watching.note(Called.SLEEPS, address)
+  }
+  override wakes(address: number, actors: readonly number[]): void {
+    super.wakes(address, actors)
+    if (isCall(address)) this.watching.note(Saw.WOKEN, address)
   }
   private opens(what: Saw, a: number, b: number): void {
     this.isOpen = true

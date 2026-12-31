@@ -325,7 +325,7 @@ both("no signal ends a write that waits for the disk, but one that waits for a p
 })
 
 both(
-  "a write waits on for its own bytes when a handler writes to a pipe and saves another",
+  "a handler that comes while a write waits runs after it, writes to a pipe and saves another",
   (make) => {
     for (const [name, write] of Object.entries(WRITES)) {
       const s = make()
@@ -334,6 +334,7 @@ both(
       const other = new Program(h)
       const inHandler: unknown[] = []
       const handled = s.handles(() => {
+        inHandler.push(s.size(), s.asked)
         s.expectPipeIsNew("in the handler", other)
         other.list([BUFFER, 3 * LENGTH])
         let waits = 0
@@ -344,15 +345,13 @@ both(
         inHandler.push(other.write(second), other.moved, waits)
       })
       s.gives(payload(LENGTH))
-      // The disk may have answered both at once. Then the outer one doesn't wait again.
       const waits = s.waits(
         () => s.signal(),
-        () => {},
-        () => {},
+        () => s.answers(),
       )
       expect([name, write(s, fd, 0), program.moved]).toEqual([name, 0, LENGTH])
-      expect([name, handled(), inHandler]).toEqual([name, 1, [0, 3 * LENGTH, 1]])
-      expect(waits()).toBeLessThanOrEqual(2)
+      expect([name, handled(), inHandler]).toEqual([name, 1, [LENGTH, 0, 0, 3 * LENGTH, 1]])
+      expect(waits()).toBe(2)
       expect([name, s.size(), s.size(PLAIN)]).toEqual([name, LENGTH, 3 * LENGTH])
       expectBytes(name, s.contents(), payload(LENGTH))
       s.expectPipeIsNew(name)
@@ -372,15 +371,16 @@ both("a write that a handler jumps out of leaves nothing to the next call", (mak
         throw JUMP
       })
       s.gives(payload(bytes))
-      const waits = s.waits(() => s.signal())
+      // The handler runs when the disk has answered. Nobody hears what that says, because the call never comes back.
+      const waits = s.waits(
+        () => s.signal(),
+        () => s.answers(Errno.IO),
+      )
       expect([what, isLeft(() => write(s, fd, 0))]).toEqual([what, true])
-      expect([what, handled(), waits(), program.moved]).toEqual([what, 1, 1, undefined])
+      expect([what, handled(), waits(), program.moved]).toEqual([what, 1, 2, undefined])
       program.place.seat.dispatch = undefined
-      expect([what, h.world.kernel.proc(h.task.slot, P.Uses), s.asked]).toEqual([what, 0, 1])
-      // The disk has not answered yet, and then it says something that nobody waits for.
-      s.expectPipeIsNew(`${what}, before the disk answers`)
-      s.answers(Errno.IO)
-      s.expectPipeIsNew(`${what}, after that`)
+      expect([what, h.world.kernel.proc(h.task.slot, P.Uses), s.asked]).toEqual([what, 0, 0])
+      s.expectPipeIsNew(what)
       // Its bytes are in the file, and are not written again.
       expect([what, s.size()]).toEqual([what, bytes])
       s.gives(payload(LENGTH, bytes))
@@ -423,7 +423,9 @@ test("behind a lane a write that a handler jumps out of leaves nothing to the ne
     const jumped = new Error("the program is somewhere else")
     const { lanes, first, second, reads, writes } = two(new Lanes(true))
     const { kernel, store, wakes } = lanes.h.world
+    let handled = 0
     first.handle(Signal.HUP, () => {
+      handled++
       throw jumped
     })
     expect(await first.open(SAVED, RIGHT_WRITE, Open.CREAT, FdFlag.SYNC)).toBe(0)
@@ -433,20 +435,23 @@ test("behind a lane a write that a handler jumps out of leaves nothing to the ne
       first.bytes.set(bytes, AT)
       return first.call(WASI, name, fd, ...first.list([AT, bytes.length]), place, OUT)
     }
-    const waiting = make(counted(LENGTH), 0n)
-    expect([name, typeof waiting]).toEqual([name, "object"])
-    await lanes.settle()
-    void second.kill(first.pid, Signal.HUP)
-    const thrown = await lanes.through(waiting).catch((error: unknown) => error)
-    expect([name, thrown === jumped]).toEqual([name, true])
-    endLeft(first.seat)
-    expect([name, kernel.proc(first.seat.proc.slot, P.Uses)]).toEqual([name, 0])
-    expect(await lanes.through(first.mask(MaskChange.Set, 0n))).toBe(0)
     const answers = (errno: number): void => {
       store[Head.SYNC_ERRNO] = errno
       store[Head.SYNC_DONE] = store[Head.SYNC_WANT]!
       wakes.diskAnswered()
     }
+    const waiting = make(counted(LENGTH), 0n)
+    expect([name, typeof waiting]).toEqual([name, "object"])
+    await lanes.settle()
+    void second.kill(first.pid, Signal.HUP)
+    await lanes.settle()
+    expect([name, handled]).toEqual([name, 0])
+    answers(Errno.IO)
+    const thrown = await lanes.through(waiting).catch((error: unknown) => error)
+    expect([name, thrown === jumped]).toEqual([name, true])
+    endLeft(first.seat)
+    expect([name, kernel.proc(first.seat.proc.slot, P.Uses)]).toEqual([name, 0])
+    expect(await lanes.through(first.mask(MaskChange.Set, 0n))).toBe(0)
     const pipeIsNew = async (what: string): Promise<void> => {
       const before = store[Head.SYNC_WANT]
       const bytes = counted(LENGTH - 1)
@@ -455,9 +460,7 @@ test("behind a lane a write that a handler jumps out of leaves nothing to the ne
       expectBytes(what, second.bytes.slice(AT, AT + second.out), bytes)
       expect([what, store[Head.SYNC_WANT]]).toEqual([what, before])
     }
-    await pipeIsNew(`${name}, before the disk answers`)
-    answers(Errno.IO)
-    await pipeIsNew(`${name}, after that`)
+    await pipeIsNew(name)
     expect([name, lanes.h.look(SAVED).size]).toEqual([name, LENGTH])
     const saving = make(counted(LENGTH), BigInt(LENGTH))
     await lanes.settle()

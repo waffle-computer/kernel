@@ -56,6 +56,7 @@ import { formatInMemory, memoryLimit, startWhenNeeded } from "./memory-files.ts"
 import { diskEnded, isAllSaved, type OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
+import { dismissAll, dismissLate, LAST_LOCK_MS } from "./own/last-lock.ts"
 import { PageFiles } from "./page-files.ts"
 import { besides, programRows } from "./program-rows.ts"
 import {
@@ -191,8 +192,6 @@ interface Waiting {
 const LOOK_MS = 250
 /** The Worker that answers lanes ends what was killed at once. When it has not after so many looks, it never will. */
 const DEAF_LOOKS = 20
-/** Whoever has the lock for longer at the end never gives it back. */
-const LAST_LOCK_MS = 1000
 const SAVE_LIMIT_MS = 10_000
 /** A command that follows soon still finds the Workers that the last one needed. */
 const REST_MS = 10_000
@@ -203,6 +202,9 @@ const limitOf = ({ workers = mostWorkers() }: SystemOptions): number => workers
 /** The first Worker. */
 const FEWEST = 1
 const GIVEN_UP = "this system was given up"
+const STUCK_AT_END =
+  "A Worker stopped in the middle of a change and did not end in time. Changes since the last completed save are lost. " +
+  "Reload the page before you open the workspace again."
 const startFailed = (number: number): Error => new Error(`Worker ${number} could not be started`)
 const workerEnded = (number: number): Error => new Error(`Worker ${number} was ended`)
 /** For a page without storage, whose files were with the Worker. */
@@ -1204,7 +1206,7 @@ export class System {
   /** On a failed stop, before teardown makes even a healthy Worker look lost. */
   private diskFailure: string | undefined
   get saveFailure(): string {
-    if (this.isCutShort) return "The page could not get the final kernel lock."
+    if (this.isCutShort) return STUCK_AT_END
     return this.diskFailure ?? "The last save was not confirmed."
   }
   /** What a call says that comes too late. */
@@ -1262,17 +1264,39 @@ export class System {
     // Whoever has the lock finishes its change first. If it never does, what is in memory is not fit to be saved.
     let isWhole = false
     try {
-      isWhole = (await kernel.whenFree(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
+      isWhole = await dismissAll(kernel)
+      // One that still starts may not have its Web Lock yet, and could begin after the page has found that lock free.
+      if (!isWhole) for (const number of this.remotes.keys()) kernel.allow(number, NO_BIRTH)
     } finally {
       // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
       this.endAtOnce(!isWhole)
     }
     // Files that are only in memory end here, so there was nothing to save.
     if (!this.options.volume) return true
+    // Nor does this system save anything for a disk Worker that somebody else brought.
+    if (!isWhole && this.own) isWhole = await this.getLockBack()
+    this.isCutShort = !isWhole
     const isSaved = isWhole && (await this.closeVolume())
     // The last save can be the first to find a broken table.
     kernel.broken.mustBeWhole()
     return isSaved
+  }
+  /**
+   * All Workers were told to end, and one of them has the lock. Any of them can still get it from another one, so each that is gone gives
+   * back what it had. One that `kill` ends is not in the list any more, and its burial does the same.
+   */
+  private getLockBack(): Promise<boolean> {
+    const { kernel, undertaker, locks, watchEnd } = this
+    for (const { number, lockName } of this.remotes.values()) {
+      // A request that fails proves nothing, and then nothing is touched.
+      whenReleased(locks, lockName, watchEnd.signal)
+        .then(
+          () => undertaker.inherit(number),
+          () => {},
+        )
+        .catch(unlessTold)
+    }
+    return dismissLate(kernel, this.options.saveLimitMs ?? SAVE_LIMIT_MS)
   }
   private endAtOnce(isCutShort: boolean): void {
     this.isCutShort = isCutShort

@@ -22,6 +22,8 @@ export type Job =
       readonly out: string
       /** How many smaller cases to try for each kind of failure. */
       readonly maxShrinkRuns: number
+      /** The hash that each seed had in another process. A run with a different one sends its trace. */
+      readonly expected?: readonly string[]
     }
   | { readonly kind: typeof JobKind.REPLAY; readonly path: string }
 
@@ -44,6 +46,8 @@ export interface RunSummary {
   readonly hash: string
   readonly events: number
   readonly coverage: Coverage
+  /** Only of a run that was expected to have another hash. */
+  readonly lines?: readonly string[]
 }
 
 export interface FailureSummary {
@@ -79,8 +83,13 @@ export function suiteNamed(suites: readonly AnySuite[], name: string): AnySuite 
   throw new Error(`No suite ${name}. There are: ${suites.map((known) => known.name).join(", ")}`)
 }
 
-function summaryOf(seed: string, { verdict, hash, events, coverage }: RunReport): RunSummary {
-  return { seed, verdict, hash, events, coverage }
+function summaryOf(
+  seed: string,
+  { verdict, hash, events, coverage, lines }: RunReport,
+  expected = hash,
+): RunSummary {
+  const summary = { seed, verdict, hash, events, coverage }
+  return hash === expected ? summary : { ...summary, lines }
 }
 
 /** Shrink a failure and keep both traces. */
@@ -113,11 +122,11 @@ async function keepFailure(
 async function runSeeds(runner: Runner, job: SeedsJob, send: Send): Promise<void> {
   // One defect fails many seeds. The first of each kind is enough to work from.
   const known = new Set<string>()
-  for (const text of job.seeds) {
+  for (const [at, text] of job.seeds.entries()) {
     const seed = parseSeed(text)
     send({ kind: MessageKind.BEGIN, what: `seed ${text}` })
     const report = await runner.runSeed(seed)
-    send({ kind: MessageKind.RUN, run: summaryOf(text, report) })
+    send({ kind: MessageKind.RUN, run: summaryOf(text, report, job.expected?.[at]) })
     if (!report.violation) continue
     const { property, cause } = report.violation
     const failureKind = JSON.stringify([property, cause])

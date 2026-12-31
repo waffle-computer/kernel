@@ -325,6 +325,9 @@ each other's calls, or ends one before each of its accesses. The model follows t
 A connection completes immediately when the listener has room. While the queue is full it stays pending, and
 `connect` returns `EINPROGRESS`, as Linux does in both cases. A Unix connection returns `EAGAIN` then.
 
+In `lock-turns-in-rust` the page has the host that ships, `PageOwner`. With calls of the core it tells a Worker to
+stop, takes the lock from one that has ended and buries it. TypeScript only waits for the lock and asks again.
+
 In `lock-lives-in-rust` Workers open and free files with the calls of a process. A call that breaks down
 after its change doesn't say there which handle it has opened. That one may stay open until its Worker
 ends. Once the Worker has tidied up, the rules allow that for no other handle.
@@ -342,10 +345,16 @@ that `tests/sim/rust/planted.ts` plants in the Rust module. A run with a fault s
 Faults in host code, such as waiting for the lock and asking whether to stop, change the TypeScript that
 the suite bundles.
 
-A Worker that was told to stop gets no answer from a call. Its program may be gone with all its open files,
-so the call only says that it has to stop. TypeScript takes the kernel's lock only in `awaitLock`, when it
-waits for it. The guard fails the run when host code takes it in another way. A page that has given up its
-system may skip a pending change without taking the lock. Direct writes to shared memory bypass this check.
+A page or Worker has no other core that could make a call. When an answer is missing, the Worker's host in
+`kernel/core/host` and the page's in `kernel/core/page-in-rust.ts` throw, and a call to the page's files can also
+end with an error number. The module still has two answers for a call that it doesn't make by itself, `NOT_HERE` and
+`FROM_PAGE`, and here each of them fails the run, also where a host would go on. A Worker that was told to stop
+is the exception. Its program may be gone with all its open files, so its call only says that it has to stop.
+`tests/sim/rust/core.ts` lists the calls for which the same number means something else.
+
+TypeScript takes the kernel's lock only in `awaitLock`, when it waits for it. The guard fails the run when host
+code takes it in another way. A page that has given up its system may skip a pending change without taking the
+lock. Direct writes to shared memory bypass this check.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
@@ -442,7 +451,8 @@ BUN_JSC_useWasmFastMemory=0 bun packages/waffle/tests/sim/rust/sweep.ts --all --
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated
 run gets the same. `--seed` chooses another number, `--only` runs some of the parts, and `--seconds 60`
-gives each a minute. A part that the clock stops says `cut off after N of M`, and the last line of the run
+gives each a minute. A list with a known length that the clock stops says `cut off after N of M`. A search
+of orders doesn't know its length and says `N orders, and not all of them`. The last line of the run
 says `complete` or `cut off`, with the number of parts that went through all they have. Being cut off is a success
 only with `--seconds`. Without it, a list that ends early has failed.
 

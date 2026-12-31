@@ -1,6 +1,5 @@
 /** The processes whose programs have a port to the page. The page holds on to the process itself and not to its number, as a pidfd does on Linux. */
 import { NONE, P, ProcState, Signal } from "../tables/layout.ts"
-import { LockTaken } from "../tables/lock.ts"
 import type { TableOwner } from "../core/host/table-owner.ts"
 import { unlessTold } from "../core.ts"
 
@@ -58,9 +57,9 @@ export class Processes {
     const { kernel } = this
     const stop = (): void => {
       if (isPointless()) return
-      const { core } = kernel
       // The page hides its instance until the current change has finished.
-      if (!core && kernel.mutex.held()) throw new LockTaken("a page update is in progress")
+      if (!kernel.core) kernel.mustNotHold("end a lane process")
+      const { core } = kernel
       if (!core) throw new Error("no instance to end a lane process")
       // The page stands outside of the system, so this ends its first process too, as Linux ends a container.
       core.signalProcess(process.pid, Signal.KILL, process.slot, true)

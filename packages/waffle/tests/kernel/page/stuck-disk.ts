@@ -1,4 +1,7 @@
-/** A disk Worker over a file in memory that the browser never finishes closing. */
+/**
+ * A disk Worker over a file in memory that the browser never finishes closing. It answers its first message once the volume is mounted,
+ * and begins its work with the second one.
+ */
 import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
@@ -15,6 +18,9 @@ export interface StuckDisk extends TestMemory {
 }
 const WORD_BYTES = 4
 const LOOK_MS = 50
+
+const nextMessage = (): Promise<unknown> =>
+  new Promise((resolve) => addEventListener("message", resolve, { once: true }))
 
 class StuckFile extends MemoryFile implements OpenFile {
   readonly isLost = false
@@ -43,10 +49,14 @@ async function serve({ at, isFull, ...tables }: StuckDisk): Promise<void> {
   disk.loader.names(ROOT_INO)
   disk.commit()
   file.isDiskFull = isFull
+  const mayBegin = nextMessage()
   postMessage("mounted")
+  await mayBegin
   const w = new Int32Array(memory, at.base * WORD_BYTES)
   const giveLockBack = async (): Promise<void> => {}
   await runDisk({ w, at, owner, disk, file, takeLock: async () => {}, giveLockBack })
 }
 if (!Bun.isMainThread)
-  addEventListener("message", ({ data }: MessageEvent<StuckDisk>) => void serve(data))
+  addEventListener("message", ({ data }: MessageEvent<StuckDisk>) => void serve(data), {
+    once: true,
+  })

@@ -41,6 +41,8 @@ export interface PageCache {
   /** Pages that left memory, and that came from disk. */
   readonly evicted: number
   readonly loaded: number
+  /** There would be more room, but some pages stay for programs that have asked for them and had no turn since. */
+  readonly keepsSome: boolean
   /** Lets saved pages and those of files in memory go when few are free, or fewer than `wanted`. */
   makeRoom(wanted?: number): void
   /** Whether that many pages are free, after some have left. */

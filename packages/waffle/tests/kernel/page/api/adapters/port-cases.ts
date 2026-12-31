@@ -20,6 +20,12 @@ const PATIENCE_MS = 20_000
 const BUSY_MS = 800
 /** Seconds, and longer than that. */
 const LASTS_S = 3
+/** So many programs are ended, one after the other. Nearly all of them are in the middle of a call then, see `SLOW_ANSWERS`. */
+const ENDED_READERS = 4
+const LONG_FILE = "/work/long"
+const LONG_FILE_KB = 640
+/** Long enough for a program that has just begun to come to its reads. */
+const READS_BY_MS = 50
 /** The words of a buffer that a case shares with its programs. */
 const Word = { Go: 0, Done: 1, Answer: 2, COUNT: 4 } as const
 const sharedWords = (): Int32Array =>
@@ -55,6 +61,10 @@ const GREETING = "export default (guest, lane) => (lane.port.postMessage(0), { i
 const READS = `const { pid, fd } = os.start("exec sleep 1000")
 os.port.postMessage(0)
 os.finish(pid, fd)`
+/** Reads a file for ever, 64 KiB at a time. */
+const READS_ON = `os.port.postMessage(0); for (;;) os.read("${LONG_FILE}")`
+/** Ends once the page says so. */
+const STAYS = "os.port.postMessage(0); return new Promise((done) => (os.port.onmessage = done))"
 /** Has a child that the page hears of. Neither ends by itself. */
 const FIRST = `const { pid, fd } = os.start("exec js -e 'os.port.postMessage(0); return new Promise(() => {})'")
 os.finish(pid, fd)`
@@ -115,6 +125,19 @@ addEventListener("message", (event) => {
   event.stopImmediatePropagation()
   end()
 })`
+/**
+ * In the Worker that answers programs: a call on a stack that can wait, such as a long read, is made at once, and then it takes this
+ * much longer until its program has the answer.
+ */
+const SLOW_ANSWERS = `const make = WebAssembly.promising
+WebAssembly.promising = (call) => {
+  const made = make(call)
+  return (...args) => {
+    const answer = made(...args)
+    for (const end = performance.now() + 5; performance.now() < end;);
+    return answer
+  }
+}`
 /** Longer than the page needs to hear that a Worker is gone, and to end a system. */
 const LOST_MS = 10_000
 /** Wants to be heard by everybody, as whoever has a child. */
@@ -529,6 +552,39 @@ const shareCases: readonly PageCase[] = [
       const { out } = await place.sh(`js -e '${READS}'; echo $?`, { onLeaderExit: "stop" })
       await endOfAll(programs)
       return out
+    },
+  },
+  {
+    name: "a page ends programs in the middle of their reads, and another one goes on",
+    right: ["137 ".repeat(ENDED_READERS), "exited 0"],
+    got(place) {
+      const lanes = moduleOf(
+        `import "${moduleOf(SLOW_ANSWERS)}"\nimport "${location.origin}/lane-worker.js"`,
+      )
+      return withOptions(place, { workers: { lanes } }, async (own) => {
+        const { runtime } = own
+        await own.sh(`head -c ${LONG_FILE_KB}k /dev/zero > ${LONG_FILE}`)
+        const programs: ConnectedProgram[] = []
+        const stays = Promise.withResolvers<void>()
+        await addScripts(own, JS, {
+          connect(program) {
+            const isFirst = programs.push(program) === 1
+            const end = (): void => void setTimeout(() => program.kill(), READS_BY_MS)
+            program.port.onmessage = isFirst ? () => stays.resolve() : end
+          },
+        })
+        const other = runtime.run(JS, ["-e", STAYS])
+        await stays.promise
+        let statuses = ""
+        for (let i = 0; i < ENDED_READERS; i++) {
+          const { exit } = await runtime.run(JS, ["-e", READS_ON])
+          statuses += `${exit!.status} `
+        }
+        programs[0]!.port.postMessage(0)
+        const { exit } = await other
+        await endOfAll(programs)
+        return [statuses, `${exit!.kind} ${exit!.code}`]
+      })
     },
   },
 ]

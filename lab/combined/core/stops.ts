@@ -5,6 +5,7 @@
  * call finds nothing that the one before has noted in it.
  */
 import { orphansOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
+import { NOBODY_GOES_ON } from "../../../packages/waffle/tests/kernel/audit/processes.ts"
 import { Open, Signal, SignalMode } from "../../../packages/waffle/kernel/abi/wire.ts"
 import { DiskState, Head } from "../../../packages/waffle/kernel/tables/store.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/abi/file-calls.ts"
@@ -382,7 +383,8 @@ export function tryAll(
     if (judge.lockHolder !== 0) throw new Error(`${name}, stopped at step ${steps}: ${judge.lockHolder} keeps the lock`)
     for (const text of afterStop?.(judge, before) ?? []) say(text)
     const theirs = orphansOf(judge.files, OTHER)
-    if (!halfway) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
+    const wrong = halfway ? [] : broken(judge, theirs).concat(look(judge))
+    for (const text of wrong) if (goesOn || !text.endsWith(NOBODY_GOES_ON)) say(text)
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
     const wakesInVain = goesOn && wakes
     const notOld = differences(live, before, true).filter(

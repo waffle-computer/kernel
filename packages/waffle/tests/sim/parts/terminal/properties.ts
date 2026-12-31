@@ -22,6 +22,8 @@ export const TerminalProperty = {
   FRONT: "terminal.front",
   /** Nobody waits for something that is there. */
   GOES_ON: "terminal.goes-on",
+  /** A program sleeps only for the lock and for the word of its own Worker, which is the one that others change to call it. */
+  OWN_WORD: "terminal.own-word",
   /** The terminal's row changes only with the lock. */
   ROW: "terminal.row",
   /** In the end the size and the settings are those that were asked for last, and nobody is in front. */

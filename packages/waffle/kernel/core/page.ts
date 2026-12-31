@@ -15,11 +15,10 @@ import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
-import { LockTaken } from "../tables/lock.ts"
+import { freeIfLeft, retryIfHeld } from "./host/held.ts"
 import type { TableOwner } from "./host/table-owner.ts"
 import { Kind } from "../tables/kinds.ts"
 import { Errno, F, isStored, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
-import { KernelError } from "../tables/kernel-error.ts"
 import { type Stat, Time, OUTSIDE } from "../tables/files.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
 import type { Filling } from "../worker/task/unfinished.ts"
@@ -465,23 +464,31 @@ export class PageCore {
    */
   ask<T>(call: (core: RustCore) => T | undefined): T | undefined {
     const { ready } = this
-    return ready && call(ready)
+    if (ready) return call(ready)
+    freeIfLeft(this)
+    return undefined
   }
   /** For the page's `Kernel`, and for a call of many steps. Nobody keeps it for the next call. */
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
-  /** The core, or an error that says why there is none. */
+  /** The core. Throws why there is none, and `LockTaken` when the page still has the lock itself. */
   get needed(): RustCore {
     const { ready } = this
     if (!ready) throw this.missing()
     return ready
   }
+  /** For what takes no lock and changes a word of its own. So it can be done while the page has the lock. */
+  get withoutLock(): RustCore {
+    this.kernel.broken.mustBeWhole()
+    const { forNotes } = this
+    if (!forNotes) throw noCore(this.trouble)
+    return forNotes
+  }
   private missing(): Error {
-    // No call from outside comes here with the lock, so then the page itself is wrong.
-    return this.kernel.mutex.held()
-      ? new Error("the page has the lock already")
-      : noCore(this.trouble)
+    // No call from outside comes here in the middle of a change. So the page itself is wrong, or a change was cut short and its undo too.
+    retryIfHeld(this, "make a call")
+    return noCore(this.trouble)
   }
   /**
    * The answer of a call that nothing else can make. Without one it is why there is none: no core, no room for the page's process, or
@@ -652,7 +659,7 @@ export class PageCore {
         core.around.awaitLock()
         continue
       }
-      if (answer === Answer.FROM_DISK) {
+      if (answer === Answer.FROM_DISK || answer === Answer.STILL_ASKED) {
         this.waiting.add(process)
         return BLOCK
       }
@@ -686,23 +693,4 @@ export class PageCore {
     for (let i = 0; i < length; i++) this.bytes[at + i] = path.charCodeAt(i)
     return length
   }
-}
-
-/** The lock and the call that can undo an interrupted change without taking that lock again. */
-export interface PageChange {
-  readonly kernel: TableOwner
-  readonly forNotes: Pick<RustCore, "abandon"> | undefined
-}
-
-/** A live page change ends before the next microtask. If it still owns the lock then, its undo was cut short too. */
-export function retryIfHeld(page: PageChange, what: string): void {
-  const { mutex } = page.kernel
-  if (!mutex.held()) return
-  const rust = page.forNotes
-  if (!rust) throw new KernelError(Errno.NOMEM, `no instance to ${what}`)
-  queueMicrotask(() => {
-    // With broken tables nobody needs the lock any more.
-    if (mutex.held() && !page.kernel.broken.found()) rust.abandon()
-  })
-  throw new LockTaken(what)
 }

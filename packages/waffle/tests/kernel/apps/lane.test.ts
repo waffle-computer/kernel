@@ -25,6 +25,7 @@ import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
 import { build } from "../worker/module.ts"
+import { execsBesideThread } from "../worker/threaded.ts"
 import { ADAPTER, type Lanes, type LanesOptions, openLanes, type Plan } from "./lane-page.ts"
 import { ending, execs, OTHER } from "./one-file/programs.ts"
 import { type AnyRustCore, ownCore } from "./own-core.ts"
@@ -64,6 +65,7 @@ async function open(plan: Plan, options?: LanesOptions): Promise<Lanes> {
   lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, options)
   const { root } = await sceneOf(lanes.host)
   root.put("/goes-on", execs(LANE), 0o755)
+  root.put("/leaves-thread", execsBesideThread(LANE), 0o755)
   root.put(PLAIN, ending(OTHER), 0o755)
   return lanes
 }
@@ -121,6 +123,25 @@ test(
     expect(refused).toEqual([])
     // It asks for no port.
     expect(await newsUntil(0)).toEqual([0])
+  },
+  HANG_MS,
+)
+test(
+  "an `exec` of a program with threads starts one with an adapter behind a lane too",
+  async () => {
+    const seen: string[] = []
+    const { start, ended, refused, kernel } = await open(
+      played((caller, { name }) => {
+        seen.push(name)
+        caller.begins()
+        caller.end(0, SEVEN)
+      }),
+    )
+    const pid = start("/leaves-thread")
+    expect(await ended()).toEqual([pid, exited(SEVEN)])
+    expect(seen).toEqual([LANE])
+    expect(refused).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )

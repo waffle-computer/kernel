@@ -172,6 +172,9 @@ export enum N {
   READ_ENDS = 27,
   /** Somebody types `a` keys on the page. */
   TYPES = 28,
+  /** The page is about to ask for another size, or to look after its terminals. Whatever it was doing before that is over. */
+  RESIZES = 29,
+  LOOKS = 30,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {
@@ -203,4 +206,6 @@ export enum Saw {
   MASTER = FIRST_OF_PART + 13,
   /** Who hears of new keys, a bit for each process: a reader that waits, and whoever polls the terminal for anything, such as room. */
   WAITING = FIRST_OF_PART + 14,
+  /** This actor has woken whoever sleeps for the word `a`. */
+  WOKEN = FIRST_OF_PART + 15,
 }

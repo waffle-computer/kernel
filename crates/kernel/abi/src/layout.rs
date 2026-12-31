@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 661750631;
+pub const VERSION: i32 = -439148856;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -266,6 +266,11 @@ pub mod knows {
     pub const FORKS: i32 = 1;
     pub const ALL_FORKS: i32 = 2;
     pub const KINDS: i32 = 3;
+}
+crate::numbered! { Left
+    Nobody = 0,
+    FirstThread = 1,
+    AllThreads = 2,
 }
 crate::numbered! { Futex
     None = 0,
@@ -573,6 +578,7 @@ pub mod head {
     pub const LOSS: u32 = 1324;
     pub const LOSS_SINCE: u32 = 1328;
     pub const MARKED: u32 = 1336;
+    pub const ROOM_AWAITED: u32 = 1340;
     pub const DISK_BLOCKS: u32 = 1344;
     pub const DISK_FREE: u32 = 1348;
     pub const DISK_AVAILABLE: u32 = 1352;
@@ -1713,6 +1719,7 @@ pub mod answer {
     pub const LIMITED_ONCE: i32 = -65540;
     pub const FROM_PAGE: i32 = -65541;
     pub const OUTSIDE: i32 = -65542;
+    pub const STILL_ASKED: i32 = -65543;
     pub const BUSY: i32 = -2147483647;
     pub const NEEDS: i32 = -2147483646;
     pub const NOT_HERE: i32 = -2147483648;
@@ -2060,6 +2067,7 @@ pub mod pages_gone {
     pub const HAND: u32 = 0;
     pub const GONE: u32 = 4;
     pub const ASIDE: u32 = 8;
+    pub const KEPT: u32 = 12;
     pub const WORDS: u32 = 16;
 }
 pub mod pages_expected {

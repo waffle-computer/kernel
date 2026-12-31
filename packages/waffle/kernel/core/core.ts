@@ -346,8 +346,7 @@ export class RustCore extends HostCalls {
   private get atOnce(): AtOnce {
     return this.kernel as unknown as AtOnce
   }
-  /** A call of this process that has waited for the disk is over, so what the disk has answered is of no use any more. */
-  fileOver(slot: number): void {
+  override fileOver(slot: number): void {
     this.atOnce.file_over(this.caller(slot))
   }
   /**

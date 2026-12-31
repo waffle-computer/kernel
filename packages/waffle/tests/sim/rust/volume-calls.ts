@@ -18,7 +18,7 @@ import { PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
 import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Head, InodeField, LoadField, PAGE } from "../../../kernel/tables/store.ts"
-import { PageInRust } from "../../../kernel/core/page-in-rust.ts"
+import { PageInRust, PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { diskStart } from "../../../kernel/core/disk/parts.ts"
 import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
@@ -218,6 +218,24 @@ class PageAlone extends PageInRust {
     return count
   }
 }
+/** The page's calls on the page's own host, or on the one that a Worker with this number has. */
+function pageFor(
+  owner: number,
+  { memory, at }: Tables,
+  make: (kernel: TableOwner) => PageAlone,
+): PageAlone {
+  if (owner === PAGE_OWNER) {
+    const { page } = new PageOwner(memory, at, undefined, make)
+    if (!(page instanceof PageAlone)) throw new Error("missing volume call observer")
+    return page
+  }
+  const kernel = new TableOwner(memory, at, owner)
+  // Nobody can have the lock while a call is made, or it would never be free.
+  kernel.mutex.mayPark = false
+  const page = make(kernel)
+  kernel.pageCore = page
+  return page
+}
 
 /** The same bytes with others behind them, which nobody writes. */
 function lengthened(bytes: Uint8Array, length: number): Uint8Array {
@@ -263,16 +281,13 @@ class CallsInRust implements Calls {
     owner: number,
   ) {
     const { memory, at } = tables
-    const kernel = new TableOwner(memory, at, owner)
-    // Nobody can have the lock while a call is made, or it would never be free.
-    kernel.mutex.mayPark = false
-    this.kernel = kernel
-    this.page = new PageAlone(kernel, modules, built, check)
-    kernel.pageCore = this.page
-    this.pageFiles = new PageFiles(this.page.files, new LastCalls(Infinity))
-    this.core = this.page.stepped
+    const page = pageFor(owner, tables, (kernel) => new PageAlone(kernel, modules, built, check))
+    this.page = page
+    this.kernel = page.kernel
+    this.pageFiles = new PageFiles(page.files, new LastCalls(Infinity))
+    this.core = page.stepped
     this.slot = this.core.slot
-    this.watch = this.page.watch
+    this.watch = page.watch
     this.files = new FilesInRust(this.page, this.slot)
     this.lists = new ListsInRust(this.page)
     this.rows = new FileRows(tables)

@@ -69,6 +69,7 @@ import { Ended, Program } from "./program.ts"
 import { closePreparedProgram } from "../program-files.ts"
 import { orphansOf } from "../audit/handles.ts"
 import { auditFeatures } from "../audit/features.ts"
+import { NOBODY_GOES_ON } from "../audit/processes.ts"
 
 export interface Version {
   readonly name: string
@@ -384,6 +385,10 @@ export class Side {
     const wrong = broken(this.judge, own).concat(this.brokenBeside(), wrongNames(this.live))
     words[G.Notes] = notes
     return wrong
+  }
+  /** The same after a stop. Nobody buries the Worker here, and until then it may leave a process whose end it has begun. */
+  brokenByStop(): readonly string[] {
+    return this.broken().filter((text) => !text.endsWith(NOBODY_GOES_ON))
   }
   /** The rules for the tables of the modules beside the kernel. */
   private brokenBeside(): readonly string[] {
