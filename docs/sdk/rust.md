@@ -176,16 +176,17 @@ source notes list each change.
 | `errno` 0.2.8 or 0.3.14            | [libc's `__errno_location`](../bun-patches.md#errno-for-unix-wasm)          |
 | `rustix` 1.1.4                     | [its libc backend and Waffle's constants](../bun-patches.md#rustix-on-libc) |
 | `backtrace` 0.3.76                 | [its empty backend, without frames](../bun-patches.md#empty-backtraces)     |
+| `mio` 1.2.4                        | [`epoll` and an `eventfd` waker](../bun-patches.md#mio-on-epoll)            |
 
 Set `sdk` to the absolute path to the kernel checkout. From the root of
 your Cargo workspace, stage the patches and update the affected entries in
-`Cargo.lock`. This example assumes the project uses all eight versions.
+`Cargo.lock`. This example assumes the project uses all nine versions.
 Keep only the versions in your lockfile.
 
 ```sh
 cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
 cargo +nightly-2026-09-15 fetch --locked
-for dep in backtrace@0.3.76 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 rustix@1.1.4; do
+for dep in backtrace@0.3.76 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.4 rustix@1.1.4; do
   cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
 done
 cargo +nightly-2026-09-15 build --locked --config "$cfg"
@@ -217,6 +218,21 @@ These calls behave differently from Linux:
 
 Error numbers differ from Linux too. Compare with names such as
 `Errno::NOENT`.
+
+### Use tokio
+
+`mio` 1.2.4 serves `tokio` 1.51 to 1.54. Later releases require a newer `mio`.
+On Wasm, `tokio` refuses its `rt-multi-thread`, `signal`, `process`, `fs` and
+`io-std` features unless you set `tokio_unstable`. The SDK owns `RUSTFLAGS`, so
+set the flag for that one package.
+
+```sh
+cargo waffle build --target wasm32-unknown-waffle-threads --config "$cfg" -Zprofile-rustflags \
+  --config 'profile.dev.package.tokio.rustflags=["--cfg","tokio_unstable"]'
+```
+
+Use `profile.release` for a release build. The `net` feature doesn't compile
+yet because `tokio` leaves out `socket2` on Wasm.
 
 ## Inspect dependencies and lint the guest
 

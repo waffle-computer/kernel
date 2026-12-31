@@ -3,7 +3,16 @@ import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { testDeadline } from "./caps.ts"
-import { commands, execute, invoke, json, run, type Project } from "./external-project.ts"
+import {
+  commands,
+  execute,
+  invoke,
+  json,
+  privateTarget,
+  run,
+  threadsTarget,
+  type Project,
+} from "./external-project.ts"
 import { install } from "./install.ts"
 import { ports as staged } from "./ports.ts"
 import { RUST_NIGHTLY } from "./target.ts"
@@ -17,6 +26,8 @@ interface Fixture {
   ports: readonly string[]
   host: string
   guest: string
+  /** Builds for the threads target instead of the private one. */
+  threads?: boolean
   env?: NodeJS.ProcessEnv
 }
 
@@ -56,15 +67,17 @@ async function exercise(input: Project, fixture: Fixture) {
   const config = ["--config", (await run(input, stage)).stdout.trim()]
   const { lock, pinned } = await lockPorts(input, config, fixture.ports)
   const target = join(input.cwd, "target")
+  const { threads = false } = fixture
+  const guestTarget = threads ? threadsTarget : privateTarget
   const empty = { ...input.env, CARGO_HOME: join(input.cwd, "empty") }
   for (const mode of ["--locked", "--frozen"]) {
     await mkdir(target)
     const host = await run({ ...input, cwd: target }, cargo.concat("run", config, mode))
     assert.equal(host.stdout, fixture.host)
-    const guest = commands(await invoke(input, config.concat(mode, json)))
+    const guest = commands(await invoke(input, config.concat(mode, json, "--target", guestTarget)))
     assert.equal(guest.length, 1)
     assert.equal(guest[0].fresh, false)
-    await execute(guest[0].executable, fixture.guest)
+    await execute(guest[0].executable, fixture.guest, threads)
     assert.equal(await readFile(lock, "utf8"), pinned)
     await rm(target, { recursive: true })
     const reused = await run({ ...input, env: empty }, stage.concat("--offline"))
