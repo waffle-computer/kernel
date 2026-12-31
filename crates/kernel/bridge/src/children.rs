@@ -19,12 +19,6 @@ mod kernel {
     }
 }
 
-/// The import without flags must create the same pipe, including its mode and times.
-#[unsafe(export_name = "runtime_proc.pipe")]
-pub extern "C" fn pipe(out: u32) -> Done {
-    pipe2(out, 0)
-}
-
 #[unsafe(export_name = "runtime_proc.pipe2")]
 pub extern "C" fn pipe2(out: u32, flags: i32) -> Done {
     finish(Call::Pipe, 0, or_negative(make_pipe(out, flags)))

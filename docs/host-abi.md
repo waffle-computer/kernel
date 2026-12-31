@@ -8,7 +8,7 @@ The [Waffle C library](wasi-libc.md) supplies the POSIX interfaces.
 - [Ownership](#ownership), [import index](#import-index) and [compatibility](#compatibility)
 - [Admission](#process-admission), [prepared programs](#prepared-programs), [exec](#process-image-replacement) and [continuation fork](#continuation-fork)
 - [Process identity](#process-identity-import), [groups](#process-groups-and-sessions), [jobs and signals](#jobs-and-signals) and [collection](#process-collection-and-reuse)
-- [Descriptor flags](#descriptor-flags-and-duplication), [inheritance](#inherited-descriptor-list), [reopening](#reopen-an-existing-descriptor) and [terminals](#guest-pseudoterminals-tty)
+- [Descriptor flags](#descriptor-flags-and-duplication), [reopening](#reopen-an-existing-descriptor) and [terminals](#guest-pseudoterminals-tty)
 - [Paths](#byte-pathnames), [permissions](#inode-permission-query), [libc](#libc-profile-imports), [watches](#guest-filesystem-watches) and [locks](#advisory-file-locks)
 - [Memory groups](#memory-group-imports), [threads](#threaded-program-imports) and [notification waits](#mixed-notification-waits)
 - [Network and preview](#network-and-preview), [POSIX sockets](#kernel-posix-sockets-runtime_net), [WebGPU](#webgpu-presentation) and [audio and media](#audio-and-media)
@@ -27,7 +27,7 @@ and `runtime_net` lists with what the kernel answers: the exports of the Rust br
 imports that TypeScript still supplies beside it. The graphics, audio and media imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `children_cpu_time`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `pidfd_open`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`, `exec_access`, `job_of`, `pipe`, `wait_job`, `kill_job`, `poll`, `interrupted`, `inherited_fd`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `children_cpu_time`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `pidfd_open`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`
 - `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `fd_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
 - `runtime_shm`: none yet
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -36,8 +36,8 @@ Only the [rewriter](#prepared-waits) may add `runtime_proc.__waffle_fatal`,
 `runtime_proc.__waffle_wait32` and `runtime_proc.__waffle_wait64`. Admission
 rejects a source module that imports any of the three.
 
-The last eight entries of `runtime_proc` support older builds of `env`
-and `xargs`. Use `posix_spawn` and `waitid` in new programs.
+Use `execvp` to replace the current program. To launch a child and collect its status, use
+`posix_spawnp` and `waitpid`. The C library uses `runtime_proc.exec`, `spawn` and `waitid` for these operations.
 See the [Preview 1 subset](#preview-1-imports) and [WASI threads](#threaded-program-imports).
 
 The following calls return `-ENOSYS` in `runtime_proc` or positive
@@ -750,7 +750,7 @@ runtime_proc.fd_dup(fd: u32, target: u32, flags: u32) -> i32
 runtime_proc.fd_cloexec(fd: u32, mode: i32) -> i32
 ```
 
-Flag bit 0 is close-on-exec. `runtime_proc.pipe(out_ptr)` is `pipe2(out_ptr, 0)`, and
+Flag bit 0 is close-on-exec.
 `runtime_proc.dup(fd)` creates a binding without the flag. `pipe2` sets the flag on both ends
 before it returns. The output is two u32 descriptors, read end then write end. Other `pipe2` flag bits return `-EINVAL` (`-28`).
 
@@ -800,11 +800,6 @@ A duplicate is an ordinary binding with its own flag.
 
 Use `path_open` or `path_open_mode` with oflags bit 64 to set close-on-exec as part of the open.
 A separate call leaves a window in which another thread can spawn a child.
-
-## Inherited descriptor list
-
-`runtime_proc.inherited_fd(index)` lists inherited descriptors for programs
-that use the older launch interface. Start at index 0 and stop at `-ENOENT`. Use `fd_prestat_get` to find preopens.
 
 ## Reopen an existing descriptor
 
@@ -865,13 +860,6 @@ if the guest later closes or renumbers the `/` preopen.
 
 The kernel creates missing [name service files](vfs.md#files-in-etc)
 at startup. A saved volume keeps edits to these files.
-
-## Executable access queries
-
-`runtime_proc.exec_access(path_ptr, path_len, cwd_ptr, cwd_len)` follows
-the path, checks for a regular file with an execute bit and returns 0 or
-a negative WASI errno. This cannot establish that the file contains a
-runnable program. Handle errors from the launch itself.
 
 ## Process image replacement
 
@@ -955,7 +943,7 @@ and [startup failures](troubleshooting.md#a-spawn-ends-with-start-failed).
 A program's file may still have to be downloaded (`filesystem.registerLazyPaths`), and `exec` then waits for it.
 On Linux the file is on a disk, and only a fatal signal ends a wait for a disk. A download can take
 far longer, so the user must be able to stop it. The same goes for a name that a loader brings. All calls follow one
-rule while the page brings a file or a name: `exec`, `exec_access` and `spawn`, `open`, `stat`, `access`, `readlink`,
+rule while the page brings a file or a name: `exec` and `spawn`, `open`, `stat`, `access`, `readlink`,
 `rename`, `unlink` and every other call that takes a path, and `ftruncate`:
 
 - A handled signal runs its handler at once, during the download.
@@ -1336,22 +1324,6 @@ A parent waits for a child by PID or process group. An exit remains
 available until a consuming wait or automatic reaping. A PID can be
 reused. An open `pidfd` keeps referring to the original process.
 
-Older programs use these `runtime_proc` calls. A job number is a PID.
-
-| Call | Result |
-| --- | --- |
-| `job_of(pid)` | The argument, or the caller's PID for 0 |
-| `kill_job(job, sig)` | Same as `kill(job, sig)`, without walking descendants |
-| `wait_job(job, flags, out)` | Consumes an exit. Writes two 32-bit words, kind (0 exit, 1 signal) and status or signal. Bit 0 requests a nonblocking wait. No result gives `-EAGAIN`. A handler without `SA_RESTART` gives `-EINTR`. |
-| `poll(sub, count, timeout, out)` | One event, 0 on interruption, or a negative errno. The timeout is ignored. |
-| `interrupted()` | Claims and returns the next handled signal number or 0 |
-
-`poll` takes one 16-byte subscription and a 16-byte output. Each holds
-four u32 words. Supply kind and PID in the first two words. The other two
-are ignored. Kind 4 waits for child exit without consuming it. Kind 6
-reports child start immediately. Other kinds or counts return `-ENOSYS`.
-The event is `[kind, pid, 1, 0]`. Check the child status separately.
-
 The page waits for a whole command tree by default. See
 [when the first process ends](guides/run-an-installed-command.md#when-the-first-process-ends).
 
@@ -1385,8 +1357,6 @@ Consumers pin the exact runtime build in their dependency and lockfile. Host com
 The native-return execution-observation contract requires `waffleHostInterface` 2.
 The 88-byte length-checked extended filestat cutover (`fd_filestat_ext`, `path_filestat_ext`,
 removing the 80-byte `*_get_ext` imports) and `path_access` require `waffleHostInterface` 5.
-Replacing `runtime_proc.{access_start,access_take,access_cancel}` and poll kind 5 with
-synchronous `runtime_proc.exec_access` requires `waffleHostInterface` 6.
 The 96-byte extended filestat, which adds a character device's number, requires
 `waffleHostInterface` 7.
 Prepared programs from wafflify revision 5 require `waffleHostInterface` 8. Compact captures,

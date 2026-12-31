@@ -60,6 +60,8 @@ export interface LanesOptions extends Partial<OwnCore> {
   readonly isStuck?: boolean
   /** Lets the test hold a turn of this Worker, see `Hold`. */
   readonly hold?: Int32Array
+  /** What the Worker for all other programs tells. */
+  readonly diagnostic?: (text: string) => void
 }
 
 /** Each program gets a Worker, which is kept in `workers` so that the test can end it. */

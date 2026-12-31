@@ -10,7 +10,6 @@ import {
   type SeldomWaits,
   type SystemCall,
 } from "./placement.ts"
-import type { ReleasedImports } from "./today/released.ts"
 import { EFAULT, EINTR, EINVAL, ENOSYS, type GuestMemory, SignalMode } from "./wire.ts"
 
 const KERNEL_CWD = 1
@@ -42,12 +41,9 @@ function writeStrings(
   return 0
 }
 
-/** It asks whether a file may run, and ends as `exec` would while that file is on its way. */
-const EXEC_ACCESS = "exec_access"
-const LIKE_EXEC: SeldomWaits = { restart: Restart.DOWNLOAD, interrupted: () => -EINTR }
 /** Stubs with fewer arguments than the guest passes. */
 const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
-export type AnyImport = (...args: never[]) => unknown
+type AnyImport = (...args: never[]) => unknown
 /** An import that may wait, or a plain function. */
 export type AddedImport = BlockingImport | AnyImport
 
@@ -86,7 +82,6 @@ export function hostImports<P>(
   guest: GuestMemory,
   calls: HostCalls<P>,
   placement: Placement<P>,
-  jobs: () => ReleasedImports,
 ): WebAssembly.Imports {
   const store = (ptr: number, result: number): number => {
     if (result < 0) return -result
@@ -216,10 +211,8 @@ export function hostImports<P>(
   const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {
     if (UNMETERED.has(name)) return call
     const signature = "i".repeat((call as AnyImport).length)
-    return placement.plain(seat, call, signature, name === EXEC_ACCESS ? LIKE_EXEC : undefined)
+    return placement.plain(seat, call, signature)
   }
-  /** Made only for a program that still has them. */
-  let old: ReleasedImports | undefined
   // The names are the program's own. In a plain object, `__proto__` would lead to what all objects of this Worker share.
   const imports = Object.create(null) as Record<string, Record<string, WebAssembly.ImportValue>>
   for (const { module, name } of wanted) {
@@ -228,12 +221,8 @@ export function hostImports<P>(
       string,
       WebAssembly.ImportValue
     >)
-    const wait = blocking[key]
-    const call = plain[key]
-    const known = wait ?? call
-    if (!known && module === "runtime_proc") old ??= jobs()
-    const spec = wait ?? old?.blocking[key]
-    const direct = call ?? old?.plain[key]
+    const spec = blocking[key]
+    const direct = plain[key]
     if (spec) space[name] = blockingImport(placement, seat, spec)
     else if (direct) space[name] = metered(name, direct as WebAssembly.ImportValue)
     else if (module === "runtime_proc") space[name] = () => -ENOSYS

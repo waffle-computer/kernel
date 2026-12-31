@@ -78,6 +78,8 @@ export interface Place {
 /** A compiled program. */
 export class Program {
   module: WebAssembly.Module | undefined
+  /** Whether the imports of this version passed inspection before a handoff to another Worker. */
+  importsAllowed: boolean | undefined
   wanted: readonly GuestImport[] = []
   fork: ForkParts | undefined
   /** The copies of its functions that a forked process goes on in. The first come when it first forks. */
@@ -114,8 +116,6 @@ export class Program {
   same: Program | undefined
   /** Processes that wait until that is done. */
   waiting: number[] = []
-  /** It asks which descriptors it began with. */
-  asksInherited = false
   /** Whether it has all of its copies. */
   get isWhole(): boolean {
     return this.companions.length >= (this.fork?.files ?? 1)
@@ -225,7 +225,6 @@ export function adopt(
   { module, first, again, shared, long, tables, fork, outside }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
-  program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
   program.first = first
   program.again = again
   program.shared = shared

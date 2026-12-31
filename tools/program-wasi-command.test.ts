@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { basename, resolve } from "node:path"
-import { test } from "node:test"
+import { before, test } from "node:test"
 import { Ask, ASK } from "../packages/waffle/kernel/worker/first-memory.ts"
 import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
 import { AskPlace, ASK_TABLE } from "./program-wasi-ask.ts"
@@ -50,6 +50,11 @@ const TIMER_IMPORTS = [
   "timer_delete",
 ]
 
+// A development sysroot needs no installation, so it does not create the scratch parent.
+before(() => {
+  mkdirSync(resolve(repoRoot, ".build"), { recursive: true })
+})
+
 test("the command harness answers every kernel import libc.a and waffle-process.o can link", () => {
   const [command, args] = wasiSysrootCommand(recipe)
   execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
@@ -85,6 +90,7 @@ test("the command harness answers every kernel import libc.a and waffle-process.
     assert.ok(imports.length > 0, "expected libc.a to link runtime_proc imports")
     const memory = () => new WebAssembly.Memory({ initial: 1 })
     const answered = commandProcessImports(memory)
+    assert.equal(answered.children_cpu_time(), ENOSYS)
     assert.deepEqual(
       imports.filter((name) => !Object.hasOwn(answered, name)),
       [],
@@ -99,6 +105,9 @@ test("the command harness answers every kernel import libc.a and waffle-process.
       [],
       "runtime_fs imports a command can link but the harness does not answer",
     )
+    assert.equal(filesystem.inotify_init1(), -ENOSYS)
+    assert.equal(filesystem.inotify_add_watch(), -ENOSYS)
+    assert.equal(filesystem.inotify_rm_watch(), -ENOSYS)
     const timers = imports.filter((name) => TIMER_IMPORTS.includes(name))
     assert.deepEqual(timers.toSorted(), TIMER_IMPORTS.toSorted(), "libc.a's timer imports")
     for (const name of timers) {
@@ -569,7 +578,6 @@ int main(int argc, char **argv) {
 })
 
 test("JSON staging replaces both TypeScript references and retains validated symbols", () => {
-  mkdirSync(resolve(repoRoot, ".build"), { recursive: true })
   const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-json-"))
   try {
     const input = resolve(scratch, "named.wasm")
