@@ -178,26 +178,35 @@ const APART: readonly PageCase[] = [
       }),
   },
 ]
-/** Ends a runtime in which this runs twice, after so long. */
-async function endAfter(ms: number, script: string, tree: Tree): Promise<void> {
-  const own = new Place()
+/** The runtime says this when threads need longer to end than it waits for them. */
+const LATE = "of the runtime still run"
+/** A write on a busy computer can take many seconds. Only a thread that never ends takes as long as this. */
+const LATE_MS = 60_000
+/**
+ * Ends a runtime in which this runs twice, after so long. Answers what is still open then, and what else went wrong. Only when the
+ * runtime has said that threads are late may they have files open, and not for long.
+ */
+async function endAfter(ms: number, script: string, tree: Tree): Promise<readonly string[]> {
+  const failures: string[] = []
+  const own = new Place({ onError: (error) => void failures.push(String(error)) })
   const { runtime } = own
   await runtime.mounts.mount(folder(tree, { readOnly: false }))
   const running = Promise.allSettled([own.sh(script), own.sh(script)])
   await sleep(ms)
   await runtime.dispose()
   await running
+  const others = failures.filter((text) => !text.includes(LATE))
+  if (others.length < failures.length) await until(() => openIn(tree).length === 0, LATE_MS)
+  return others.concat(openIn(tree))
 }
-/** Ends them at another moment each time, and answers what is still open then. */
+/** Ends them at another moment each time. */
 async function leftOpen(place: Place, script: string, tree: Tree): Promise<readonly string[]> {
   fs.writeFileSync(tree.at("large"), new Uint8Array(LARGE_BYTES))
   fs.writeFileSync(tree.at("script"), "#!/bin/sh\n:\n", { mode: 0o755 })
   await place.runtime.dispose()
   const left: string[] = []
-  for (let round = 0; round < ROUNDS; round++) {
-    await endAfter(BEGUN_MS + round * STEP_MS, script, tree)
-    left.push(...openIn(tree))
-  }
+  for (let round = 0; round < ROUNDS; round++)
+    left.push(...(await endAfter(BEGUN_MS + round * STEP_MS, script, tree)))
   return left
 }
 const endings = Object.entries(BUSY).map(([what, script]): PageCase => ({
