@@ -33,8 +33,10 @@ function standingWorker(script: string, stopped: Int32Array, tell: () => void): 
       stopped = event.data.stopped
     })
     const { request } = LockManager.prototype
-    LockManager.prototype.request = function (...given) {
+    LockManager.prototype.request = async function (...given) {
       LockManager.prototype.request = request
+      // Chromium looks up once for each Worker whether it may have locks. The browser could stop this one before it has that answer.
+      await request.call(this, "asked-" + crypto.randomUUID(), () => undefined)
       postMessage(${JSON.stringify(STANDS)})
       Atomics.wait(stopped, 0, 0)
       return request.apply(this, given)
