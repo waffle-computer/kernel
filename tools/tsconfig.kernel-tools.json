@@ -17,6 +17,7 @@
   },
   "include": [
     "*.ts",
+    "go-sdk/**/*.ts",
     "rust-sdk/**/*.ts",
     "wayland-sdk/**/*.ts",
     "wafflify/**/*.ts",

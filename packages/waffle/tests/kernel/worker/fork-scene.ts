@@ -45,6 +45,8 @@ export interface Given {
   /** So many more shared memories there may be. */
   readonly rows?: number
   readonly isLarge?: boolean
+  /** The same with other sizes than `LARGE`. */
+  readonly large?: Readonly<typeof LARGE>
   /** Another program has left a shared memory with so many pages. */
   readonly left?: number
 }
@@ -129,15 +131,16 @@ function twoWorkers({ shared = PLENTY, all = PLENTY }: Given) {
   const greedy = new Greedy(beside.kernel, others, { shared, all })
   const mine = withBetween(kernel, () => greedy.takeAll())
   const budget = new MemoryBudget(mine, () => {}, { pages: all, spare: 0, small: 0, shared })
-  const images = new SharedImages(mine, budget, {})
-  return { kernel, beside: beside.kernel, tasks, others, greedy, mine, budget, images }
+  const said: string[] = []
+  const images = new SharedImages(mine, budget, { diagnostic: (text) => void said.push(text) })
+  return { kernel, beside: beside.kernel, tasks, others, greedy, mine, budget, images, said }
 }
 /** A program that has a shared memory with `PAGES`, and what its Worker knows. */
 export function begin(given: Given = {}) {
-  const { left, isLarge = false } = given
-  const { kernel, beside, tasks, others, greedy, mine, budget, images } = twoWorkers(given)
+  const { left, isLarge = false, large = isLarge ? LARGE : undefined } = given
+  const { kernel, beside, tasks, others, greedy, mine, budget, images, said } = twoWorkers(given)
   const [parent, child, other] = tasks as [Task, Task, Task]
-  const { pages: has, most } = isLarge ? LARGE : { pages: PAGES, most: USUAL }
+  const { pages: has, most } = large ?? { pages: PAGES, most: USUAL }
   const made = (task: Task, pages: number): number => {
     const number = giveMemory(kernel, task.home, most, pages)
     images.learn({ number, memory: makeMemory(pages, most), most })
@@ -155,7 +158,7 @@ export function begin(given: Given = {}) {
     for (const { slot } of others.splice(given.rows - free)) giveMemory(kernel, slot, 1)
   }
   if (given.room !== undefined) limitMemories(kernel, usedOf(kernel) + given.room)
-  const first = isLarge ? LARGE : { pages: 1 }
+  const first = large ?? { pages: 1 }
   const program = { name: "threads", shared: true, first, tables: TABLES } as Program
   const place = { guest: { all: { length: has * PAGE } } }
   const imageOn = (on: number): Image => {
@@ -167,10 +170,10 @@ export function begin(given: Given = {}) {
   const get = (wanted: Program, { home }: Task, pages: number): Image => {
     if (engine.refuses === Refuses.Memory) throw new RangeError("Out of memory")
     const size = Math.max(pages, wanted.first.pages)
-    const { memory } = images.memoryFor(wanted, home, size)
+    const { memory } = images.memoryFor(wanted, home, size, pages > 0)
     images.grow(memory.number, size)
     if (engine.refuses === Refuses.Instance) throw new RangeError("Out of memory")
-    return imageOn(memory.number)
+    return { ...imageOn(memory.number), program: wanted }
   }
   const [mayRefuse, give] = [() => false, () => {}]
   const instances = { budget, shared: images, mayRefuse, get, give } as unknown as Instances
@@ -201,6 +204,9 @@ export function begin(given: Given = {}) {
     child,
     other,
     others,
+    images,
+    /** What the page has heard. */
+    said,
     lend,
     leaves,
     /** Makes its memory so large. */

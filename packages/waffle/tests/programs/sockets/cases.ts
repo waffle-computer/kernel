@@ -487,6 +487,11 @@ const alone: readonly Case[] = [
     out: lines("taken: TCP_NODELAY 1, SO_KEEPALIVE 1, the client: 0 0"),
   },
   {
+    name: "a unix connection has neither the times nor these options of its listener",
+    script: "options unix-listener",
+    out: lines("taken: SO_REUSEADDR 0, SO_KEEPALIVE 0, SO_BROADCAST 0, SO_LINGER 0 0, times 0 0"),
+  },
+  {
     name: "a TCP connection has the times of its listener",
     script: "timeouts listener",
     out: lines("one that was taken: EAGAIN"),
@@ -498,6 +503,24 @@ const alone: readonly Case[] = [
       "exited with 0",
       "a short time takes nothing away: 49152, right 1",
       "receive: EAGAIN, a part is sent: 1, then EAGAIN, at once: 1",
+    ),
+  },
+  {
+    name: "a time with too few or too many microseconds is refused, and one below zero is not",
+    script: "timeouts unusual",
+    out: lines(
+      "SO_RCVTIMEO: EDOM 7+0, EDOM 7+0, EDOM 7+0, EDOM 7+0, 0 0+0, 0 0+0",
+      "SO_SNDTIMEO: EDOM 7+0, EDOM 7+0, EDOM 7+0, EDOM 7+0, 0 0+0, 0 0+0",
+    ),
+  },
+  {
+    name: "with a time below zero no call waits",
+    script: "timeouts below-zero",
+    out: lines(
+      "receive: EAGAIN, read: EAGAIN, a part of all: 3, send: EAGAIN, write: EAGAIN",
+      "a datagram: EAGAIN, accept: EAGAIN, one that was taken: EAGAIN, accept when nobody will come: EAGAIN",
+      "connect to a full one: EAGAIN, over TCP: EINPROGRESS, once more: EALREADY, to nobody: EINPROGRESS, then: ECONNREFUSED",
+      "without a limit: 1, exited with 0",
     ),
   },
   {

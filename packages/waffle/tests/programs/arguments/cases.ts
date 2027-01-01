@@ -2,7 +2,31 @@
  * What calls say to arguments that can't be right, to none at all, and to the largest that there are. Every line is what
  * Linux prints, unless a note says otherwise.
  */
+import { MAX_STRINGS } from "../../../kernel/abi/exec-request.ts"
+import {
+  developmentSysroot,
+  pinnedSysrootIdentity,
+  SYSROOT_SOURCE,
+  type SysrootIdentity,
+} from "../../../scripts/fixture-sysroot.ts"
 import { type Case, lines } from "../case.ts"
+
+const TARGET = "wasm32-wasip1"
+/**
+ * The archive of waffle-v0.4.35, the last C library that has a number of its own for `_SC_ARG_MAX`. Any other has to say the
+ * kernel's, from `kernel/abi/generated/waffle_limits.h`, also one that was built here. Once the pin has moved on, this and
+ * `argMaxNote` can go.
+ */
+export const LAST_WITH_ITS_OWN_LIMIT =
+  "93c67f7cb685d8abd744d9d2cbb5f0babce47dac6e34130982ffcf4eecf6a759"
+/** Why `sysconf` of this library is known to be wrong, if it is. */
+export function argMaxNote(library: SysrootIdentity): Case["fails"] {
+  const isLast =
+    library.source === SYSROOT_SOURCE.release && library.sha256 === LAST_WITH_ITS_OWN_LIMIT
+  return isLast ? { new: "the C library says 131072 and doesn't know the kernel's limit" } : {}
+}
+/** The library of the programs here, as the runner chooses it. */
+const linked = developmentSysroot(TARGET)?.identity ?? pinnedSysrootIdentity(TARGET)
 
 const cases: readonly Case[] = [
   {
@@ -56,6 +80,34 @@ const cases: readonly Case[] = [
       "a child: 0 20000000000001",
       "another program: 0 20000000000001",
     ),
+  },
+  {
+    name: "a new program gets the longest lists whole, and one byte more is E2BIG",
+    script: "lists",
+    out: lines(
+      "an argument of the most bytes, execve: whole",
+      "an argument of the most bytes, posix_spawn: whole",
+      "an entry of the most bytes, execve: whole",
+      "an entry of the most bytes, posix_spawn: whole",
+      "an argument of one more, execve: E2BIG",
+      "an argument of one more, posix_spawn: E2BIG",
+      "an entry of one more, execve: E2BIG",
+      "an entry of one more, posix_spawn: E2BIG",
+      "long strings of the most bytes, execve: whole",
+      "long strings of the most bytes, posix_spawn: whole",
+      "long strings of one more, execve: E2BIG",
+      "long strings of one more, posix_spawn: E2BIG",
+      "short strings of the most bytes, execve: whole",
+      "short strings of the most bytes, posix_spawn: whole",
+      "short strings of one more, execve: E2BIG",
+      "short strings of one more, posix_spawn: E2BIG",
+    ),
+  },
+  {
+    name: "sysconf says how much the kernel takes for a new program",
+    script: "lists reported",
+    out: lines(MAX_STRINGS),
+    fails: argMaxNote(linked),
   },
   {
     name: "a sleep is refused when its time or its clock doesn't exist",

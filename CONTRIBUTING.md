@@ -44,8 +44,9 @@ Rust comes with rustup, which `bin/setup` installs when you have none. Nothing i
 | `docs/`, `site/`                            | Documentation and the landing page                         |
 
 [Development](docs/development.md) has the full list and the longer explanations. Numbers that Rust and
-TypeScript share, such as those of errors, are written in TypeScript only. The builds copy them. A repaired bug needs
-a test that fails without the repair. For the kernel, let Linux say what is right:
+TypeScript share, such as those of errors, are written in TypeScript only. The builds copy them. The lists
+of errors come together in `errnos()` in `packages/waffle/tooling/kernel-numbers.ts`, which also says where a new one
+goes. A repaired bug needs a test that fails without the repair. For the kernel, let Linux say what is right:
 
 ```sh
 bin/run bun run test:kernel programs linux,bun new pipes/
@@ -71,7 +72,8 @@ long checks, which takes hours. Those in browsers need `bin/setup --browsers` fi
 
 - If the change reaches people who use the packages, describe it for them with `bin/run bunx changeset`
   and choose `patch`. Otherwise run `bin/run bunx changeset --empty`. `bin/check` says when one is missing.
-- `bin/run bun run --cwd packages/waffle format` formats your files.
+- `bin/run bun run --cwd packages/waffle format` formats TypeScript and Markdown, and
+  `bin/run cargo fmt --all --manifest-path crates/kernel/Cargo.toml` the kernel's core.
 - Write the title as a plain sentence that says what changes, such as "Let `kill` reach a stopped process".
 - Say what was wrong, what you changed, and how you tried it.
 

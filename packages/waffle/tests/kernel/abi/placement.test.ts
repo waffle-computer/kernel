@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import {
   type BlockingImport,
+  causeOf,
   Jspi,
   jspiPlacement,
   newSeat,
@@ -163,6 +164,67 @@ test("a call that is done at once needs no stack that can be put aside", () => {
   const spec: BlockingImport = { ...once(0), call: (a, b) => a + b }
   const call = placement.blocking(newSeat({ name: "a" }), spec) as unknown as typeof spec.call
   expect(call(2, 3, 0, 0, 0)).toBe(5)
+})
+
+describe("a call that runs apart", () => {
+  const apartWith = (answer: () => Promise<number>): BlockingImport => ({
+    arity: 1,
+    restart: Restart.NOINTR,
+    interrupted: never,
+    call: never,
+    apart: answer,
+  })
+  test("begins only once its program has been put aside, and gets the argument", async () => {
+    const steps: string[] = []
+    const seat = newSeat<Proc>({ name: "a" })
+    const answer = async (a?: number): Promise<number> => {
+      steps.push("call")
+      return a! + 1
+    }
+    const result = run(jspiPlacement<Proc>(quiet, atOnce).blocking(seat, apartWith(answer)))(41)
+    steps.push("aside")
+    expect(await result).toBe(42)
+    expect(steps).toEqual(["aside", "call"])
+  })
+  test("ends with its program", async () => {
+    const { blocking } = jspiPlacement<Proc>(quiet, atOnce)
+    const seat = newSeat<Proc>({ name: "a" })
+    const leaves = run(
+      blocking(
+        seat,
+        apartWith(async () => GONE),
+      ),
+    )(0)
+    await expect(leaves).rejects.toBe(LEAVE)
+  })
+  test("leaves nothing of itself when it fails", async () => {
+    const seat = newSeat<Proc>({ name: "a" })
+    const left: string[] = []
+    const [forget, leave] = ["forget", "leave"].map((name) => () => void left.push(name))
+    seat.notes.push({ putAside: () => () => {}, forget: forget!, leave: leave! })
+    const failure = new Error("no kernel should fail")
+    const { blocking } = jspiPlacement<Proc>(quiet, atOnce)
+    const fails = run(
+      blocking(
+        seat,
+        apartWith(() => Promise.reject(failure)),
+      ),
+    )(0)
+    const thrown = await Promise.resolve(fails).catch((error: unknown) => error)
+    expect(causeOf(seat, thrown)).toBe(failure)
+    expect(left).toEqual(["forget", "leave"])
+  })
+  test("runs the handler of a signal that came meanwhile, and keeps its answer", async () => {
+    const { signal, seat, calls } = oneSignal({ name: "a" })
+    const { blocking } = jspiPlacement<Proc>(calls, atOnce)
+    let handled = -1
+    const answer = async (): Promise<number> => {
+      handled = signal.handled
+      return 7
+    }
+    expect(await run(blocking(seat, apartWith(answer)))(0)).toBe(7)
+    expect([handled, signal.handled]).toEqual([0, 1])
+  })
 })
 
 test("a handler ends a call that seldom waits, and one that may be made again goes on", async () => {

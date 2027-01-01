@@ -45,7 +45,7 @@ row! {
         backlog: Word<u32> = BACKLOG;
         /// The other side of a connection, as long as it is there.
         peer: Word<OrZero<SocketId>> = PEER;
-        /// How many milliseconds a call waits at most, or 0 for as long as it takes.
+        /// How many milliseconds a call waits at most, 0 for as long as it takes, or `Socket::NEVER_WAITS`.
         receive_limit: Word<u32> = RECEIVE_LIMIT;
         send_limit: Word<u32> = SEND_LIMIT;
         /// Which of its programs that process ran then, as its `Process::executed`. It stays, whatever the process does later.
@@ -77,6 +77,8 @@ impl SocketId {
     }
 }
 impl Socket {
+    /// The limit of a socket whose calls don't wait at all. No time that a program gives is as long.
+    pub const NEVER_WAITS: u32 = u32::MAX;
     /// Everything but the first word, which says whether anybody has it.
     #[inline(always)]
     pub(crate) fn all_but_state(&self) -> &Bytes {

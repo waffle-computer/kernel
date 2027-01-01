@@ -5,7 +5,7 @@ import { readAnyExec, readAnySpawn } from "../../../kernel/abi/today/exec-json.t
 import { E2BIG, Guest } from "../../../kernel/abi/wire.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
 import { moveRequest } from "../../../kernel/lane/exec-move.ts"
-import { makeBell, makeLane, WINDOW_START } from "../../../kernel/lane/layout.ts"
+import { makeBell, makeLane, WINDOW_BYTES, WINDOW_START } from "../../../kernel/lane/layout.ts"
 import { ChangingGuest, flip } from "../abi/changing.ts"
 
 const PAGE = 65536
@@ -147,6 +147,26 @@ for (const [name, oneIn] of [
     expect(counts.refused > REQUESTS / 10).toBe(oneIn > 0)
   })
 
+test("a request may fill the window to its last byte, as waffle_limits.h says", () => {
+  const [PATH, RECORD, LIST, LONG] = [64, 128, 192, PAGE]
+  const guest = new Guest()
+  guest.bind(new WebAssembly.Memory({ initial: 4 }))
+  const { caller, kernel } = makeEnds(guest)
+  guest.bytes.set([0x2f, 0x78], PATH)
+  for (const [i, word] of [PATH, LIST, 0].entries())
+    guest.view.setUint32(RECORD + i * 4, word, true)
+  guest.view.setUint32(LIST, LONG, true)
+  const move = (bytes: number): number => {
+    guest.bytes.fill(0, LONG).fill(0x62, LONG, LONG + bytes - 1)
+    caller.begin()
+    return moveRequest(guest, caller, RECORD, EXEC_BYTES)
+  }
+  // The record, the path and the list with its null pointer come first, each at a multiple of eight.
+  const most = WINDOW_BYTES - WINDOW_START - (16 + 8 + 8)
+  const full = readAnyExec(kernel, move(most), EXEC_BYTES)
+  expect(full).toMatchObject({ executable: "/x", argv: { count: 1, bytes: { length: most } } })
+  expect(move(most + 1)).toBe(-E2BIG)
+})
 test("what does not fit into the window is E2BIG, and the next request arrives", () => {
   const [TEXT, RECORD, ACTION, LIST, LONG] = [64, 128, 0x3000, 0x100000, 0x200000]
   const guest = new Guest()
