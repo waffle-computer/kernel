@@ -142,10 +142,12 @@ test("the page gives up after a wake and the next release wakes the sleeper", as
 
 test("the new holder releases during marking, so the page must pass the wake on", async () => {
   const { call, sleeper, words, other } = wakePageFirst()
-  const swap = Atomics.compareExchange
-  using mark = spyOn(Atomics, "compareExchange").mockImplementationOnce(() => {
+  type Swap = (w: Int32Array, at: number, seen: number, marked: number) => number
+  const ints: { compareExchange: Swap } = Atomics
+  const swap = ints.compareExchange
+  using mark = spyOn(ints, "compareExchange").mockImplementationOnce((...args) => {
     other.drop()
-    return swap(words, Head.LOCK, other.mine, other.mine | LOCK_WAITERS)
+    return swap(...args)
   })
   expect(await call).toBeUndefined()
   expect(mark).toHaveBeenCalledWith(words, Head.LOCK, other.mine, other.mine | LOCK_WAITERS)
