@@ -20,7 +20,7 @@ export const socketFaults: readonly SuiteMutant[] = [
     "connected-and-nobody-told",
     WAITS,
     CONNECTIONS,
-    "        wake_waiters(me, there.wait());\n",
+    "        wake_for(me, there.wait(), Ready::READ);\n",
     "",
   ),
   fault(
