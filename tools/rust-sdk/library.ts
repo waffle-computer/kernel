@@ -1,19 +1,8 @@
 import { cleanEnvironment } from "./environment.ts"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, realpathSync } from "node:fs"
-import {
-  access,
-  copyFile,
-  cp,
-  mkdir,
-  readFile,
-  readdir,
-  readlink,
-  rename,
-  rm,
-  symlink,
-} from "node:fs/promises"
+import { constants, existsSync, realpathSync } from "node:fs"
+import { access, copyFile, cp, mkdir, readFile, readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import { WASI_TARGETS } from "../wasi-libc-install.ts"
@@ -23,7 +12,6 @@ import { profiles, RUST_NIGHTLY, targetJson, writeWaffleTarget } from "./target.
 import { vendorCrates } from "./vendor.ts"
 
 const clippyTools = ["cargo-clippy", "clippy-driver"] as const
-const compilerLibrary = "librustc_driver"
 const sources = "lib/rustlib/src/rust"
 const compiler = "574ff7d98bd6d037e5236a8453029173b32631fd"
 const here = (file: string) => join(import.meta.dir, file)
@@ -75,41 +63,21 @@ export function readToolchain(source: string) {
 
 type Toolchain = ReturnType<typeof readToolchain>
 
-async function stageCompiler(sdk: string, { source, hasClippy }: Toolchain) {
+/** Copies the whole compiler, so the folder outlives the toolchain that it comes from. */
+async function stageCompiler(sdk: string, { source, host, hasClippy }: Toolchain) {
   const bin = join(sdk, "bin")
   const lib = join(sdk, "lib")
-  const rustlib = join(lib, "rustlib")
   await mkdir(bin, { recursive: true })
-  await mkdir(rustlib, { recursive: true })
   // cargo-clippy finds its driver beside its own executable.
   const binaries = hasClippy ? ["rustc"].concat(clippyTools) : ["rustc"]
   for (const name of binaries) await copyFile(join(source, "bin", name), join(bin, name))
-  // The physical driver location determines rustc's sysroot.
-  for (const name of await readdir(join(source, "lib")))
-    if (name.startsWith(compilerLibrary)) await copyFile(join(source, "lib", name), join(lib, name))
-}
-
-async function link(target: string, path: string) {
-  const current = await readlink(path).catch(() => undefined)
-  if (current === target) return
-  const fresh = path + ".new"
-  await rm(fresh, { force: true })
-  await symlink(target, fresh)
-  await rename(fresh, path)
-}
-
-/**
- * Links the rest of the compiler. The folder may come from the same toolchain in another place,
- * which need not be there any more. A build that runs meanwhile finds the same files.
- */
-export async function useToolchain(sdk: string, tools: Toolchain) {
-  const { source, host } = tools
-  for (const name of await readdir(join(source, "lib"))) {
-    if (name === "rustlib" || name.startsWith(compilerLibrary)) continue
-    await link(join(source, "lib", name), join(sdk, "lib", name))
-  }
-  await link(join(source, "lib/rustlib", host), join(sdk, "lib/rustlib", host))
-  await check(sdk, tools)
+  const libraries = (await readdir(join(source, "lib"))).filter((name) => name !== "rustlib")
+  for (const name of libraries.concat(join("rustlib", host)))
+    await cp(join(source, "lib", name), join(lib, name), {
+      recursive: true,
+      dereference: true,
+      mode: constants.COPYFILE_FICLONE,
+    })
 }
 
 async function populate(sdk: string, tools: Toolchain, offline: boolean, signal?: AbortSignal) {
@@ -168,7 +136,7 @@ export async function stageLibrary(offline: boolean, signal?: AbortSignal) {
       destination: tools.directory,
       signal,
       create: (scratch) => populate(scratch, tools, offline, signal),
-      check: (directory) => useToolchain(directory, tools),
+      check: (directory) => check(directory, tools),
     })
     return { ...paths(tools.directory), host: tools.host, cargo: tools.cargo }
   } catch (error) {
@@ -195,6 +163,10 @@ export function clippy(sdk: Library, env: NodeJS.ProcessEnv) {
 }
 
 export async function privateLibrary(sdk: Library, directory: string) {
-  await cp(sdk.directory, directory, { recursive: true, verbatimSymlinks: true })
+  await cp(sdk.directory, directory, {
+    recursive: true,
+    verbatimSymlinks: true,
+    mode: constants.COPYFILE_FICLONE,
+  })
   return { ...sdk, ...paths(directory) }
 }
