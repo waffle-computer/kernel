@@ -74,7 +74,11 @@ await runtime.run("/usr/bin/git", ["fetch"], {
 - `connect(target, signal)` opens a TCP stream. It returns `readable`,
   `writable` and the actual remote address in `remote`. A numeric destination
   can have names from recent DNS answers in `target.names`. Check the
-  destination against your own policy.
+  destination against your own policy. A name stays for the lifetime of its
+  answer and for at least 120 seconds, also when that lifetime is 0. So the
+  address may no longer belong to the name. If your policy allows names,
+  resolve the name again and connect only if the address is in that answer
+  and isn't private. The Waffle relay does this for each connection.
 - `resolve(query, signal)` takes one DNS wire query and returns the reply
   bytes. The transaction ID and question must match. See
   [name resolution](host-abi.md#name-resolution).

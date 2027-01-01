@@ -15,8 +15,10 @@ export interface NetOutboundTarget {
   readonly port: number
   /**
    * For a guest `connect` to a numeric `host`: up to two names, the most recent first, whose
-   * live DNS answers through the kernel forwarder gave this process's egress record `host`.
-   * They are candidates for the connector's own authorization, never another target.
+   * recent DNS answers through the kernel forwarder gave this process's egress record `host`.
+   * A name stays for the lifetime of its answer and for at least 120 seconds, so the address may
+   * belong to somebody else by now. They are candidates for the connector's own authorization,
+   * never another target.
    */
   readonly names?: readonly string[]
 }
@@ -50,7 +52,7 @@ interface NetDatagramTarget {
   readonly host: string
   readonly port: number
   /**
-   * Up to two names, the most recent first, whose live DNS answers through the kernel forwarder
+   * Up to two names, the most recent first, whose recent DNS answers through the kernel forwarder
    * gave this process's egress record `host`, as `NetOutboundTarget.names`.
    */
   readonly names?: readonly string[]

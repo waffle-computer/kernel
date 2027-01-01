@@ -2175,7 +2175,9 @@ A [page lookup](network-lookup.md) uses its own options.
   [Outbound egress](#outbound-egress). The chain must start at the question name, give each name
   on it at most one `IN` CNAME to a name not yet on it, and hold at most eight hops; any other
   shape, an unreadable record or a question name that is not a hostname adds nothing. Ignored,
-  late and failed exchanges add nothing.
+  late and failed exchanges add nothing. A hint stays for the shortest TTL on that chain and for
+  at least 120 seconds, also when the TTL is 0. An address keeps two names, and a record 4,096
+  addresses.
 - **Truncation.** An answer `resolve` returns with `TC` already set may hold partial record sets
   (RFC 2181 §9), so it neither adds nor removes a hint. The forwarder's own truncation of a UDP
   reply over the guest's limit does not affect learning: the hints come from the complete answer
