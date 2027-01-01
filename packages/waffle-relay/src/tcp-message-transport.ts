@@ -1,5 +1,6 @@
 import {
   MAX_OPEN_BYTES,
+  PROTOCOL_CLOSE,
   TcpFailure,
   frameCredit,
   frameData,
@@ -65,10 +66,15 @@ export class MessageTransport implements FrameTransport {
     if (this.ws.terminate) this.timer ??= setTimeout(() => this.ws.terminate!(), remaining)
     return this.closed.promise
   }
+  /** A socket that refuses to close may never report an end, so nothing waits for one. */
   private closeOnce(code: number): void {
     if (this.closeRequested || this.ended) return
     this.closeRequested = true
-    this.ws.close(code)
+    try {
+      this.ws.close(code)
+    } catch (error) {
+      this.closed.reject(error)
+    }
   }
   private message(value: unknown): void {
     try {
@@ -84,7 +90,7 @@ export class MessageTransport implements FrameTransport {
         throw new TcpFailure("protocol")
       this.flow.receive(parseFrame(value instanceof Uint8Array ? value : new Uint8Array(value)))
     } catch (error) {
-      this.closeOnce(1008)
+      this.closeOnce(PROTOCOL_CLOSE)
       this.fault(error)
     }
   }

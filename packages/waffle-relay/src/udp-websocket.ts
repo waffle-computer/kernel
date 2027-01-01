@@ -1,6 +1,6 @@
 // One UDP association over `GET /v1/udp` (ADR 008): one WebSocket per guest UDP socket. Loaded on
 // the first datagram open.
-import { RelayConnectError, TcpFailure } from "./tcp-protocol.js"
+import { PROTOCOL_CLOSE, RelayConnectError, TcpFailure } from "./tcp-protocol.js"
 import { browserWebSocket, type ClientWebSocket } from "./tcp-websocket.js"
 import {
   MAX_MESSAGE_BYTES,
@@ -17,7 +17,6 @@ export const HIGH_WATER_BYTES = 262144
 /** How often `writable()` looks at the carrier's buffered amount; browsers have no drain event. */
 const DRAIN_POLL_MS = 10
 const NORMAL_CLOSE = 1000
-const PROTOCOL_CLOSE = 1008
 const MAX_OPEN_BYTES = 8192
 /** How long a requested close may wait for the carrier before a native adapter terminates it. */
 const CLOSE_WAIT_MS = 5000
@@ -46,7 +45,8 @@ export interface UdpOpenOptions {
 /**
  * Opens the association. `opened` resolves after the relay's success reply, or rejects with the
  * refusal's code, `ENETUNREACH` for a lost carrier, or the signal's reason. Aborting after the open
- * closes the association with `ECONNRESET`. `finished` settles once the carrier itself is gone.
+ * closes the association with `ECONNRESET`. `finished` settles once the carrier itself is gone, or
+ * refuses to close.
  */
 export function openAssociation(options: UdpOpenOptions): {
   opened: Promise<UdpAssociation>
@@ -165,7 +165,7 @@ class WebSocketAssociation implements UdpAssociation {
     this.#ended.resolve(failure)
     if (this.#closing) return
     this.#closing = true
-    this.#ws.close(code)
+    this.#closeCarrier(code)
     if (this.#ws.terminate) this.#terminate = setTimeout(() => this.#ws.terminate!(), CLOSE_WAIT_MS)
   }
 
@@ -176,7 +176,16 @@ class WebSocketAssociation implements UdpAssociation {
     this.#ended.resolve(failure)
     this.#closing = true
     this.#ws.terminate?.()
-    this.#ws.close(NORMAL_CLOSE)
+    this.#closeCarrier(NORMAL_CLOSE)
+  }
+
+  /** A socket that refuses to close may never report an end, so nothing waits for one. */
+  #closeCarrier(code: number): void {
+    try {
+      this.#ws.close(code)
+    } catch {
+      this.finished.resolve()
+    }
   }
 
   /** The carrier closed. A clean close after open ends the association without a failure. */

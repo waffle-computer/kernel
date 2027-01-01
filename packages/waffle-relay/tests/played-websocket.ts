@@ -1,0 +1,62 @@
+// The client's WebSocket as a test plays it. It keeps the rules of a page's own WebSocket, which
+// Bun's and the `ws` package's don't all have: https://websockets.spec.whatwg.org/#dom-websocket-close
+import type { ClientWebSocket, WebSocketEvents } from "../src/tcp-websocket.js"
+
+const NORMAL_CLOSE = 1000
+/** Besides 1000, a page may give only these codes. */
+const [FIRST_OWN_CLOSE, LAST_OWN_CLOSE] = [3000, 4999]
+
+export class PlayedWebSocket implements ClientWebSocket {
+  bufferedAmount = 0
+  /** What the client sent, its open first. */
+  readonly frames: (string | Uint8Array)[] = []
+  /** The codes the client closed with. */
+  readonly closes: number[] = []
+  /** What a browser would report as uncaught errors of the page. */
+  readonly uncaught: unknown[] = []
+  detached = 0
+  #events: WebSocketEvents | undefined
+
+  /** The relay answers the open with `reply`, if there is one. Every close throws `refusal`. */
+  constructor(
+    private readonly reply: string | null,
+    private readonly refusal?: Error,
+  ) {}
+
+  send(data: string | Uint8Array<ArrayBuffer>): void {
+    this.frames.push(data)
+    if (typeof data === "string" && this.reply !== null)
+      queueMicrotask(() => this.receive(this.reply))
+  }
+
+  close(code: number): void {
+    if (this.refusal) throw this.refusal
+    if (code !== NORMAL_CLOSE && (code < FIRST_OWN_CLOSE || code > LAST_OWN_CLOSE))
+      throw new DOMException(`A page may not close with ${code}`, "InvalidAccessError")
+    this.closes.push(code)
+    queueMicrotask(() => this.drop(code))
+  }
+
+  listen(events: WebSocketEvents): () => void {
+    this.#events = events
+    queueMicrotask(() => events.open())
+    return () => {
+      this.detached++
+      this.#events = undefined
+    }
+  }
+
+  /** A message from the relay. As in a browser, the relay never learns what its listener throws. */
+  receive(data: unknown): void {
+    try {
+      this.#events?.message(data)
+    } catch (error) {
+      this.uncaught.push(error)
+    }
+  }
+
+  /** The carrier is gone, with this close code. */
+  drop(code: number): void {
+    this.#events?.close(code)
+  }
+}

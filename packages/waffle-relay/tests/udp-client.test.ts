@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { createRelayConnect } from "../src/tcp-client.js"
 import { RelayConnectError } from "../src/tcp-protocol.js"
-import type { ClientWebSocket, WebSocketEvents } from "../src/tcp-websocket.js"
 import {
   MAX_IPV4_PAYLOAD_BYTES,
   MAX_MESSAGE_BYTES,
@@ -12,37 +11,15 @@ import {
   parseInbound,
 } from "../src/udp-protocol.js"
 import { HIGH_WATER_BYTES } from "../src/udp-websocket.js"
+import { PlayedWebSocket } from "./played-websocket.js"
 
 const OK = JSON.stringify({ v: 1, ok: true })
-const PROTOCOL_CLOSE = 1008
+const PROTOCOL_CLOSE = 4003
 
-/** A relay client whose every carrier is one scripted WebSocket answering the open with `reply`. */
-function fixture(reply: string | null = OK) {
-  let events: WebSocketEvents | undefined
-  const closes: number[] = []
+/** A relay client whose every carrier is one played WebSocket answering the open with `reply`. */
+function fixture(reply: string | null = OK, refusal?: Error) {
+  const socket = new PlayedWebSocket(reply, refusal)
   const urls: string[] = []
-  const frames: (string | Uint8Array)[] = []
-  let buffered = 0
-  const socket: ClientWebSocket = {
-    get bufferedAmount() {
-      return buffered
-    },
-    send(data) {
-      frames.push(data)
-      if (typeof data === "string" && reply !== null) queueMicrotask(() => events!.message(reply))
-    },
-    close(code) {
-      closes.push(code)
-      queueMicrotask(() => events?.close(code))
-    },
-    listen(value) {
-      events = value
-      queueMicrotask(() => value.open())
-      return () => {
-        events = undefined
-      }
-    },
-  }
   const relay = createRelayConnect({
     endpoint: "https://relay.example/",
     getToken: () => "fixture",
@@ -52,18 +29,7 @@ function fixture(reply: string | null = OK) {
     },
     connectTimeoutMs: 20,
   })
-  return {
-    relay,
-    frames,
-    closes,
-    urls,
-    get events() {
-      return events!
-    },
-    set buffered(bytes: number) {
-      buffered = bytes
-    },
-  }
+  return { relay, socket, urls }
 }
 
 /** An inbound frame from `address`:`port`. */
@@ -76,18 +42,20 @@ function inbound(family: UdpFamily, address: number[], port: number, payload: Ui
   return frame
 }
 
+const EMPTY_DATAGRAM = inbound(UdpFamily.V4, [8, 8, 8, 8], 7, new Uint8Array(0))
+
 test("the open names the family and the token, on the UDP route", async () => {
   const run = fixture()
   const association = await run.relay.datagram.open(UdpFamily.V6, new AbortController().signal)
   expect(run.urls).toEqual(["wss://relay.example/v1/udp"])
-  expect(JSON.parse(run.frames[0] as string)).toEqual({
+  expect(JSON.parse(run.socket.frames[0] as string)).toEqual({
     v: 1,
     token: "fixture",
     family: 6,
   })
   association.close()
   expect(await association.closed).toBeUndefined()
-  expect(run.closes).toEqual([1000])
+  expect(run.socket.closes).toEqual([1000])
   await run.relay.close()
 })
 
@@ -133,14 +101,14 @@ test("datagrams cross both ways with their peers", async () => {
   expect(
     association.trySend({ host: "93.184.216.34", port: 7, names: ["echo.example"] }, payload),
   ).toBe(true)
-  expect(run.frames[1]).toEqual(
+  expect(run.socket.frames[1]).toEqual(
     encodeDatagram(
       UdpFamily.V4,
       { host: "93.184.216.34", port: 7, names: ["echo.example"] },
       payload,
     ),
   )
-  run.events.message(inbound(UdpFamily.V4, [93, 184, 216, 34], 7, payload).buffer)
+  run.socket.receive(inbound(UdpFamily.V4, [93, 184, 216, 34], 7, payload).buffer)
   expect(received).toEqual([[{ address: "93.184.216.34", port: 7, family: "IPv4" }, payload]])
   association.close()
   await run.relay.close()
@@ -154,12 +122,12 @@ test("an IPv6 peer on an IPv4 association is refused before it is framed", async
     expect.objectContaining({ code: "EACCES" }),
   )
   // Nothing reached the carrier, and the association still sends; a mapped IPv4 peer is IPv4.
-  expect(run.frames).toHaveLength(1)
+  expect(run.socket.frames).toHaveLength(1)
   expect(association.trySend({ host: "::ffff:93.184.216.34", port: 7 }, payload)).toBe(true)
-  expect(run.frames[1]).toEqual(
+  expect(run.socket.frames[1]).toEqual(
     encodeDatagram(UdpFamily.V4, { host: "93.184.216.34", port: 7 }, payload),
   )
-  expect(run.closes).toEqual([])
+  expect(run.socket.closes).toEqual([])
   association.close()
   await run.relay.close()
 })
@@ -172,10 +140,78 @@ test("a malformed or oversize inbound frame is a protocol close", async () => {
   ]) {
     const run = fixture()
     const association = await run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
-    run.events.message(frame)
+    run.socket.receive(frame)
+    expect(run.socket.uncaught).toEqual([])
     expect(await association.closed).toMatchObject({ code: "ECONNRESET" })
-    expect(run.closes).toEqual([PROTOCOL_CLOSE])
+    expect(run.socket.closes).toEqual([PROTOCOL_CLOSE])
     await run.relay.close()
+  }
+})
+
+test("an answer that is not the relay's ends the open and its socket", async () => {
+  const run = fixture("<!doctype html>")
+  const opening = run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+  await expect(opening).rejects.toMatchObject({ code: "ECONNRESET" })
+  await run.relay.close()
+  expect(run.socket.uncaught).toEqual([])
+  expect(run.socket.closes).toEqual([PROTOCOL_CLOSE])
+})
+
+test("a handler that throws ends the association and its socket", async () => {
+  const run = fixture()
+  const association = await run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+  association.onDatagram(() => {
+    throw new Error("The program fails")
+  })
+  run.socket.receive(EMPTY_DATAGRAM)
+  expect(run.socket.uncaught).toEqual([])
+  expect(await association.closed).toMatchObject({ code: "ECONNRESET" })
+  await run.relay.close()
+  expect(run.socket.closes).toEqual([PROTOCOL_CLOSE])
+})
+
+test("a socket that refuses every close holds nothing up", async () => {
+  const refusal = new Error("The adapter cannot close")
+  const silent = fixture(null, refusal)
+  const opening = silent.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+  await expect(opening).rejects.toMatchObject({ code: "ETIMEDOUT" })
+  await silent.relay.close()
+
+  const broken = fixture(OK, refusal)
+  const first = await broken.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+  broken.socket.receive(new Uint8Array(0))
+  expect(await first.closed).toMatchObject({ code: "ECONNRESET" })
+  await broken.relay.close()
+
+  const closing = fixture(OK, refusal)
+  const second = await closing.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+  second.close()
+  expect(await second.closed).toBeUndefined()
+  await closing.relay.close()
+  expect(silent.socket.uncaught.concat(broken.socket.uncaught)).toEqual([])
+})
+
+test("the relay sees why a client gave up, over a real socket", async () => {
+  const closed = Promise.withResolvers<number>()
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request, own) =>
+      own.upgrade(request) ? undefined : new Response(null, { status: 400 }),
+    websocket: {
+      message: (ws, data) => void ws.send(typeof data === "string" ? OK : new Uint8Array(1)),
+      close: (_, code) => closed.resolve(code),
+    },
+  })
+  try {
+    const relay = createRelayConnect({ endpoint: server.url, getToken: () => "fixture" })
+    const association = await relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+    association.trySend({ host: "93.184.216.34", port: 7 }, new Uint8Array(0))
+    expect(await association.closed).toMatchObject({ code: "ECONNRESET" })
+    await relay.close()
+    expect(await closed.promise).toBe(PROTOCOL_CLOSE)
+  } finally {
+    await server.stop(true)
   }
 })
 
@@ -183,10 +219,10 @@ test("a carrier over its threshold refuses sends until it drains", async () => {
   const run = fixture()
   const association = await run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
   const target = { host: "93.184.216.34", port: 7 }
-  run.buffered = HIGH_WATER_BYTES + 1
+  run.socket.bufferedAmount = HIGH_WATER_BYTES + 1
   expect(association.trySend(target, new Uint8Array(1))).toBe(false)
   const drained = association.writable()
-  run.buffered = 0
+  run.socket.bufferedAmount = 0
   await drained
   expect(association.trySend(target, new Uint8Array(1))).toBe(true)
   association.close()
