@@ -435,7 +435,7 @@ export abstract class Host implements Lifecycle {
     p.next = undefined
     image.start = image.main
     this.occupy(image, p)
-    this.hasBegun(p.slot, program)
+    this.hasBegun(p.slot, image.program)
     return image
   }
   /** `Room.toGoOn` has just answered `BLOCK` for `p`. Starts it once there is room for its program, or ends it when none comes. */
