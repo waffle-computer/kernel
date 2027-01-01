@@ -419,3 +419,22 @@ test("websocket: a relay that still reads the upload has the drain time again be
     jest.useRealTimers()
   }
 })
+
+test("websocket: a relay that does not answer the graceful close has the drain time once", async () => {
+  jest.useFakeTimers()
+  try {
+    const calls: string[] = []
+    const wire = websocket(calls)
+    const { writer, reader } = await connected(wire)
+    await writer.close()
+    wire.send({ kind: "fin" })
+    expect(await rest(reader)).toEqual({ bytes: new Uint8Array(), end: "eof" })
+    jest.advanceTimersByTime(DRAIN_MS - 1)
+    expect(calls).toEqual(["close 1000"])
+    jest.advanceTimersByTime(1)
+    expect(calls).toEqual(["close 1000", "terminate"])
+    await wire.relay.close()
+  } finally {
+    jest.useRealTimers()
+  }
+})
