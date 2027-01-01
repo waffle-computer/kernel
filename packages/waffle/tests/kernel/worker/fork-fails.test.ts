@@ -38,6 +38,7 @@ const oneEnded = (status: number): string[] =>
 const UNTIL_ALONE = "(while kill -0 $$ 2>/dev/null; do :; done)"
 /** What a shell ends with that can't fork. */
 const CANNOT_FORK = 2
+const BASH_CANNOT_FORK = 254
 const linesOf = (out: string): string[] => out.trim().split("\n").toSorted()
 
 const { doing } = engine
@@ -232,7 +233,12 @@ noRoomTest("a fork is told in time when there was no memory for the tool before"
     },
   })
   takeAllButOne(host)
-  expect(await sh(host, STAYS)).toMatchObject(isTold)
+  // The copies of `dash` are there as soon as it starts. Those of `bash` are in files of their own, and come with its first fork.
+  expect(await sh(host, STAYS, { argv: ["/usr/bin/bash", "-c", STAYS] })).toMatchObject({
+    out: "",
+    status: BASH_CANNOT_FORK,
+    err: expect.stringContaining("fork: "),
+  })
   expect(tries).toBe(2)
   engine.doing = doing
   await goesOn(host)

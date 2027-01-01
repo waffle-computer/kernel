@@ -13,7 +13,8 @@ import { testReleased } from "../program-tests.ts"
 import { NO_MEMORY } from "./made-copies.ts"
 
 testReleased("copies that are made again for lack of memory need no bytes again", async () => {
-  const bytes = await Bun.file(`${RELEASE}/dash.wasm`).bytes()
+  // Its copies are in files of their own, and this page can't get them.
+  const bytes = await Bun.file(`${RELEASE}/bash.wasm`).bytes()
   const program: Forking = {
     id: 7,
     module: await WebAssembly.compile(bytes),
