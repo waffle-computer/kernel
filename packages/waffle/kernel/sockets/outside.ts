@@ -153,7 +153,7 @@ export interface Datagram extends Sender {
 }
 export type Sender = Here
 
-/** The process at the other end. Its user and group are those that it has now. `image` stays what it was. */
+/** The process at the other end, with the user and the group from its `connect`. `image` stays what it was. */
 export type Peer = Pick<SocketLook, "pid" | "uid" | "gid" | "image">
 /** One call for a connection that is open. */
 type Call<T> = (calls: PageSockets, fd: number) => Settled<T>
@@ -397,15 +397,6 @@ export class Outside {
     return this.on<Message | number>(connection, (_calls, fd) =>
       this.messages.receive(fd, most, room),
     )
-  }
-  /** Closes files that came in a message. After `stop` they are closed already, and another process may have their numbers. */
-  async closeFiles(files: readonly number[]): Promise<void> {
-    const { kernel, patience, slot } = this
-    for (const fd of files)
-      // One at a time: whatever finds the lock taken is made again, and a number that is free may belong to the next file.
-      await whenFree(kernel, patience, () => {
-        if (!this.isStopped) kernel.close(slot, fd)
-      })
   }
   finish(connection: Connection): Promise<number> {
     return this.on(connection, (calls, fd) => calls.shutdown(fd, Shut.WRITE))
