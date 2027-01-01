@@ -3,7 +3,7 @@ import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { ENOSPC } from "../../../../core/control/errno.ts"
 import { isAllSaved } from "../../../../kernel/page/own-disk.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
-import { pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
+import { pause } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { mappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
 import {
   fileState,

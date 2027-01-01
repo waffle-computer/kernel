@@ -5,7 +5,8 @@ import { ROOM_TRIES } from "../../tables/store.ts"
 import { ENOSPC } from "../../../core/control/errno.ts"
 import type { PageLoader } from "../../../store/disk/disk-loads.ts"
 import type { Allowance } from "./allowance.ts"
-import { type PartWait, pause, type Steps } from "./steps.ts"
+import { pause } from "../delivery/mail.ts"
+import type { PartWait, Steps } from "./steps.ts"
 
 /**
  * So long a part waits for pages that stay for programs. Whoever has asked for one needs far less for its turn. It is for one need of one

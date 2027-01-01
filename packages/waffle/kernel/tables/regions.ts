@@ -71,6 +71,12 @@ export enum MemoryPart {
   Saved = 14,
   WORDS = MEMORY_OBJECT_WORDS,
 }
+/** The numbers of files and parts begin with this one. */
+const FIRST_PART = 1
+export const partAt = (part: number): number =>
+  MEMORY_OBJECT_BASE + (part - FIRST_PART) * MemoryPart.WORDS
+/** Who has the part's buffer for itself. */
+export const busyAt = (part: number): number => partAt(part) + MemoryPart.Busy
 /** `MemoryPart.State` */
 export enum PartState {
   None,

@@ -7,8 +7,8 @@ import { Answer, type RustCore } from "../../core.ts"
 import { DISK_OWNER, Errno } from "../../tables/layout.ts"
 import { BufferAction, PartState } from "../calls.ts"
 import { PIECE_WITH_NOTE } from "../home.ts"
-import type { FromPage, Recipient, ToPage } from "./mail.ts"
-import { known, PageTable, pause } from "./table.ts"
+import { type FromPage, pause, type Recipient, type ToPage } from "./mail.ts"
+import { known, PageTable } from "./table.ts"
 
 const LABEL = "control"
 const SHARED = 1

@@ -1,6 +1,6 @@
 /** One thread of a program, from its first store in an image to its last one there, and how it waits in its exchanges. */
 import { EAGAIN } from "../../../core/control/errno.ts"
-import { RECHECK_MS } from "../delivery/mail.ts"
+import { pause } from "../delivery/mail.ts"
 import type { EntryHost, Pause, Steps, ThreadTurns, Wait } from "./contract.ts"
 import type { LazyExchange } from "./lazy.ts"
 import { NO_ROOM } from "./notes.ts"
@@ -92,7 +92,7 @@ export class Running {
     let failure: unknown
     const coming = this.buffer(part).catch((error: unknown) => void (failure = error))
     // Its memory can be torn before the buffer comes, so the exchange looks at that now and then.
-    yield { settles: Promise.race([coming, laterOn()]) }
+    yield { settles: Promise.race([coming, pause()]) }
     if (failure !== undefined) throw new Missing(`buffer for part ${part}`, failure)
   }
   private async buffer(part: number): Promise<void> {
@@ -101,4 +101,3 @@ export class Running {
     if (errno !== 0 && errno !== EAGAIN) throw new Error(`The page has answered ${errno}`)
   }
 }
-const laterOn = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, RECHECK_MS))
