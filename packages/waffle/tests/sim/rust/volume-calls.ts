@@ -9,6 +9,7 @@ import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
 import type { Facts } from "../../../kernel/core/facts-in-rust.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
+import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
 import { type LaterOrder, Making } from "../../../kernel/core/making.ts"
 import type { Beside, PageCore } from "../../../kernel/core/page.ts"
 import { answerOf } from "../../../kernel/core/reply.ts"
@@ -17,7 +18,15 @@ import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kern
 import { PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
 import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
-import { Head, InodeField, LoadField, PAGE } from "../../../kernel/tables/store.ts"
+import {
+  Head,
+  InodeField,
+  LOAD_NAMES,
+  LoadField,
+  LoadState,
+  PAGE,
+  ROOM_TRIES,
+} from "../../../kernel/tables/store.ts"
 import { PageInRust, PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { diskStart } from "../../../kernel/core/disk/parts.ts"
 import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
@@ -38,6 +47,7 @@ import { FileRows } from "../disk/file-rows.ts"
 import { HANDLES, joinedLayout } from "../disk/sizes.ts"
 import { CallWatch, type Check } from "./call-watch.ts"
 import { leave, onlyWaits } from "./core.ts"
+import { NAMES_MOST } from "./limits.ts"
 import { completed } from "./same-file.ts"
 
 /** The compiled core, and the number of the planted fault that counts in it, or 0. */
@@ -244,6 +254,61 @@ function lengthened(bytes: Uint8Array, length: number): Uint8Array {
   all.set(bytes)
   return all
 }
+/**
+ * A program in a thread of its own counts how often its call has asked, and hears where it waits why something can't be brought. Only
+ * the page's count is in the tables. Here the calls of such a program begin anew each time, so this does both in its place, as `ask`
+ * and `is_brought` in `needs.rs` do.
+ */
+class AsksOfProgram {
+  private count = 0
+  private isDue = false
+  /** An ended program had this row before, and has asked something that is not answered yet. */
+  private isOfAnother = false
+  private readonly words: Int32Array
+  constructor(
+    { memory, at }: Tables,
+    /** The row in which the program asks. */
+    private readonly question: number,
+  ) {
+    this.words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  }
+  /** It needs something more. Below 0 when it has asked too often. */
+  ask(): number {
+    const isForNames = this.isIn(LoadState.ASKED) && this.word(LoadField.FIRST) === LOAD_NAMES
+    const [most, errno] = isForNames ? [NAMES_MOST, -Errno.NOMEM] : [ROOM_TRIES, -Errno.NOSPC]
+    if (this.count >= most) return errno
+    this.count++
+    this.isDue = !this.isOfAnother
+    return 0
+  }
+  /** Before each try of a call: what the disk Worker has said to its last question, once. 0 or -errno. */
+  hear(): number {
+    const { isDue } = this
+    this.isDue = false
+    this.isOfAnother = this.isIn(LoadState.ASKED)
+    if (!isDue || !this.isIn(LoadState.DONE)) return 0
+    const errno = this.word(LoadField.ERRNO)
+    // Rows full of changes that the disk doesn't take are no lack of memory.
+    const full = Atomics.load(this.words, Head.FULL)
+    return errno === -Errno.NOMEM && full !== 0 ? -full : errno
+  }
+  over(): void {
+    this.count = 0
+    this.isDue = false
+  }
+  private isIn(state: LoadState): boolean {
+    return this.word(LoadField.STATE) === state
+  }
+  private word(field: LoadField): number {
+    return Atomics.load(this.words, this.question + field)
+  }
+}
+
+/** A name in an open directory, and where the next one is found. */
+export interface Listed {
+  readonly name: string
+  readonly cookie: number
+}
 /** How far the contents of a file have come. */
 interface Bringing {
   readonly file: number
@@ -251,7 +316,7 @@ interface Bringing {
   first: number
 }
 
-class CallsInRust implements Calls {
+export class CallsInRust implements Calls {
   /** A call waits for a page or a name. The question is in the tables. */
   isWaiting = false
   /** That call is being made again. What the disk has answered is for it alone. */
@@ -266,10 +331,13 @@ class CallsInRust implements Calls {
   readonly pageFiles: PageFiles
   private readonly files: FilesInRust
   private readonly lists: ListsInRust
+  private readonly watches: WatchesInRust
   private readonly rows: FileRows
   /** The process that makes the calls. */
   private readonly slot: number
   private readonly watch: CallWatch
+  /** Only for a caller that isn't the page. */
+  private readonly asks: AsksOfProgram | undefined
   private readonly opened = new Set<number>()
 
   constructor(
@@ -289,7 +357,9 @@ class CallsInRust implements Calls {
     this.watch = page.watch
     this.files = new FilesInRust(this.page, this.slot)
     this.lists = new ListsInRust(this.page)
+    this.watches = new WatchesInRust(this.page, this.slot)
     this.rows = new FileRows(tables)
+    if (owner !== PAGE_OWNER) this.asks = new AsksOfProgram(tables, this.watch.question)
   }
   set afterStep(step: () => void) {
     this.core.afterStep = step
@@ -306,10 +376,16 @@ class CallsInRust implements Calls {
   /** Makes a call until the disk Worker has brought all that it needs. */
   private made<T>(name: string, call: () => T | undefined, waitsForRoom = false): T | number {
     for (let asks = 0; asks < ASKS_MOST; asks++) {
-      const answer = this.watch.made(name, () => call() ?? leave(name))
+      const refusal = this.asks?.hear() ?? 0
+      const answer = refusal === 0 ? this.watch.made(name, () => call() ?? leave(name)) : refusal
       if (answer !== BLOCK) {
         this.over()
         return answer
+      }
+      const tired = this.asks?.ask() ?? 0
+      if (tired !== 0) {
+        this.over()
+        return tired
       }
       if (!this.bring(waitsForRoom)) return -Errno.AGAIN
     }
@@ -338,7 +414,13 @@ class CallsInRust implements Calls {
   }
   /** What the disk Worker has answered is of no use to the next call. */
   private over(): void {
-    if (!this.isWaiting && !this.isGoingOn) this.watch.made("over", () => this.page.over())
+    if (this.isWaiting) return
+    this.asks?.over()
+    if (!this.isGoingOn) this.watch.made("over", () => this.page.over())
+  }
+  /** Nothing can be brought for it, and the next save may make room. */
+  get waitsForSave(): boolean {
+    return this.isWaiting && this.isForRoom
   }
   private get isAnswered(): boolean {
     return this.isForRoom ? this.watch.isSaveOver : !this.watch.isAsked
@@ -350,6 +432,14 @@ class CallsInRust implements Calls {
     this.isGoingOn = true
     goOn()
     this.isGoingOn = false
+    this.over()
+  }
+
+  /** Whoever waits is ended, and its next call is another one. The question stays, and the disk Worker may still answer it. */
+  giveUp(): void {
+    this.isWaiting = false
+    this.isForRoom = false
+    this.bringing = undefined
     this.over()
   }
 
@@ -467,6 +557,18 @@ class CallsInRust implements Calls {
       return result === 0 ? names : result
     })
   }
+  /** At most so many names behind this place, as a program hears them that goes on later. */
+  namesBehind(handle: number, cookie: number, most: number): readonly Listed[] | number {
+    return this.made<readonly Listed[] | number>("readdir", () => {
+      const names: Listed[] = []
+      const result = this.files.readdir(handle, cookie, (name, _ino, _type, next) => {
+        if (names.length === most) return false
+        names.push({ name, cookie: next })
+        return true
+      })
+      return result === 0 ? names : result
+    })
+  }
   /** The answer is what a program hears. The page looks once more, for what only it hears, and both have to say the same. */
   stat(path: string, into: Stat): number {
     const told = this.made("stat", () => this.files.stat(path, false, into))
@@ -501,6 +603,31 @@ class CallsInRust implements Calls {
   }
   symlink(target: string, path: string): number {
     return this.made("symlink", () => this.files.symlink(target, path, AS_ITSELF))
+  }
+
+  // ---- What keeps a file in memory, and what hides a directory ----
+
+  /** The number of the watch, or -errno. */
+  beginToWatch(path: string, mask: number): number {
+    return this.made("watch", () => {
+      const opened = this.watches.open()
+      return opened < 0 ? -Math.abs(opened) : this.watches.add(path, mask)
+    })
+  }
+  stopWatching(number: number): number {
+    return this.made("unwatch", () => this.watches.remove(number))
+  }
+  /** Hides a directory behind a new volume in memory. */
+  mount(path: string, mode: number, pages: number): number {
+    return this.made("mount", () => this.lists.now({ kind: Making.MOUNT, path, mode, pages }))
+  }
+  /** Takes it away with all that is in it. */
+  unmount(path: string): number {
+    const errno = this.made("unmount", () =>
+      this.page.needing(AS_ITSELF, (core) => core.tryUnmount(path)),
+    )
+    if (errno === 0) this.page.needed.sweep()
+    return errno
   }
 }
 

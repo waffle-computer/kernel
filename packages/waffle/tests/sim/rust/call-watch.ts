@@ -53,7 +53,7 @@ export class CallWatch {
   constructor(
     { memory, at }: Tables,
     /** The row in which the calls ask for a page or a name. */
-    private readonly question: number,
+    readonly question: number,
     private readonly check: Check,
   ) {
     this.words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
