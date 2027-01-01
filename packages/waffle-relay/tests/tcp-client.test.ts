@@ -1,7 +1,13 @@
 import { afterEach, expect, jest, mock, test } from "bun:test"
 import { createRelayConnect } from "../src/tcp-client.js"
 import { frameCredit, parseFrame } from "../src/tcp-protocol.js"
-import { PlayedWebSocket, refusal, terminations, type AdapterFaults } from "./played-websocket.js"
+import {
+  LONG_TOKEN,
+  PlayedWebSocket,
+  refusal,
+  terminations,
+  type AdapterFaults,
+} from "./played-websocket.js"
 
 const target = { host: "db.example", port: 80 }
 const RESET_CLOSE = 4001
@@ -23,11 +29,11 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-function fixture(reply: string | null = ACCEPTED, faults?: AdapterFaults) {
+function fixture(reply: string | null = ACCEPTED, faults?: AdapterFaults, token = "fixture") {
   const socket = new PlayedWebSocket(reply, faults)
   const relay = createRelayConnect({
     endpoint: "https://relay.example/",
-    getToken: () => "fixture",
+    getToken: () => token,
     windowBytes: 16384,
     webSocket: () => socket,
     connectTimeoutMs: CONNECT_MS,
@@ -182,6 +188,13 @@ for (const [what, terminate] of Object.entries(terminations))
     expect(terminated).toHaveBeenCalledTimes(terminate ? 1 : 0)
     expect(jest.getTimerCount()).toBe(0)
   })
+test("an open socket that refuses to close is let go of, also before listen has returned", async () => {
+  const run = fixture(null, { refusal, isOpen: true }, LONG_TOKEN)
+  const opening = run.relay.connect(target, new AbortController().signal)
+  await expect(opening).rejects.toHaveProperty("code", "EACCES")
+  await run.relay.close()
+  expect(run.socket.detached).toBe(1)
+})
 test("a terminate that throws in the end holds nothing up", async () => {
   const terminate = mock(terminations["a terminate that throws"])
   const run = fixture(null, { isSilent: true, terminate })

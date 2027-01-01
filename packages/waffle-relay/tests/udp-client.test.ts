@@ -11,7 +11,13 @@ import {
   parseInbound,
 } from "../src/udp-protocol.js"
 import { HIGH_WATER_BYTES, type UdpAssociation } from "../src/udp-websocket.js"
-import { PlayedWebSocket, refusal, terminations, type AdapterFaults } from "./played-websocket.js"
+import {
+  LONG_TOKEN,
+  PlayedWebSocket,
+  refusal,
+  terminations,
+  type AdapterFaults,
+} from "./played-websocket.js"
 
 const OK = JSON.stringify({ v: 1, ok: true })
 const PROTOCOL_CLOSE = 4003
@@ -29,12 +35,12 @@ interface Open {
 }
 
 /** A relay client whose every carrier is one played WebSocket answering the open with `reply`. */
-function fixture(reply: string | null = OK, faults?: AdapterFaults) {
+function fixture(reply: string | null = OK, faults?: AdapterFaults, token = "fixture") {
   const socket = new PlayedWebSocket(reply, faults)
   const urls: string[] = []
   const relay = createRelayConnect({
     endpoint: "https://relay.example/",
-    getToken: () => "fixture",
+    getToken: () => token,
     webSocket: (url) => {
       urls.push(url)
       return socket
@@ -233,6 +239,14 @@ for (const [what, terminate] of Object.entries(terminations))
       expect(terminated).toHaveBeenCalledTimes(terminate ? 1 : 0)
       expect(jest.getTimerCount()).toBe(0)
     })
+
+test("an open socket that refuses to close is let go of, also before listen has returned", async () => {
+  const run = fixture(null, { refusal, isOpen: true }, LONG_TOKEN)
+  const opening = run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+  await expect(opening).rejects.toMatchObject({ code: "EACCES" })
+  await run.relay.close()
+  expect(run.socket.detached).toBe(1)
+})
 
 test("a terminate that throws in the end holds nothing up", async () => {
   const terminate = mock(terminations["a terminate that throws"])

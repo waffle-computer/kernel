@@ -38,6 +38,8 @@ export class MessageTransport implements FrameTransport {
       error: () => this.fault(new Error("carrier loss")),
       close: (code) => this.end(code),
     })
+    // An adapter may report events before `listen` returns, so the end may have come already.
+    if (this.ended) this.detach()
   }
   setFault(callback: (error: unknown) => void): void {
     this.fault = callback

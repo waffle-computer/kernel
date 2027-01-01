@@ -67,11 +67,11 @@ class WebSocketAssociation implements UdpAssociation {
   readonly #ended = Promise.withResolvers<RelayConnectError | undefined>()
   readonly closed = this.#ended.promise
   readonly #ws: ClientWebSocket
-  readonly #detach: () => void
   readonly #signal: AbortSignal
   readonly #family: UdpFamily
   #phase: Phase = "opening"
   #handler: ((from: UdpPeer, bytes: Uint8Array) => void) | undefined
+  #detach = () => {}
   #released = false
   #timer: ReturnType<typeof setTimeout> | undefined
 
@@ -90,6 +90,11 @@ class WebSocketAssociation implements UdpAssociation {
       close: (code) => this.#end(code),
       error: () => this.#fail(new RelayConnectError(this.#lostCode())),
     })
+    // An adapter may report events before `listen` returns, so the end may have come already.
+    if (this.#released) {
+      this.#detach()
+      return
+    }
     this.#signal.addEventListener("abort", this.#abort, { once: true })
     if (this.#signal.aborted) this.#abort()
   }

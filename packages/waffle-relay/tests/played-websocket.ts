@@ -13,9 +13,13 @@ export interface AdapterFaults {
   /** A close is taken and never reported. */
   readonly isSilent?: boolean
   readonly terminate?: () => void
+  /** The adapter wraps an open socket, so `listen` reports the open before it returns. */
+  readonly isOpen?: boolean
 }
 
 export const refusal = new Error("The adapter cannot close")
+/** Makes an open that is longer than the relay takes, so the client gives up as it sends it. */
+export const LONG_TOKEN = "x".repeat(8192)
 /** What an adapter that refuses to close may have beside that. */
 export const terminations = {
   "no terminate": undefined,
@@ -65,7 +69,8 @@ export class PlayedWebSocket implements ClientWebSocket {
 
   listen(events: WebSocketEvents): () => void {
     this.#events = events
-    queueMicrotask(() => events.open())
+    if (this.faults.isOpen) events.open()
+    else queueMicrotask(() => events.open())
     return () => {
       this.detached++
       this.#events = undefined
