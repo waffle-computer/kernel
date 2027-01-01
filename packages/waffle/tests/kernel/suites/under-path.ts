@@ -5,7 +5,7 @@
 import { join } from "node:path"
 import type { RuntimeOptions } from "../../../runtime.ts"
 import type { PackageOps, Printed } from "../hosts/package-page.ts"
-import { oldKernel } from "../page/old-kernel.ts"
+import { kernelOfAnotherBuild, oldKernel } from "../page/old-kernel.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
@@ -56,7 +56,9 @@ const SAVED: RuntimeOptions = { filesystem: { storage: "opfs", name: "under-path
 /** What a server gives in the place of a file until it is repaired. */
 interface Wrong {
   readonly file: string
-  readonly answer: () => Response | Promise<Response>
+  /** Without it the file is right, and only the site's `policy` is wrong. */
+  readonly answer?: () => Response | Promise<Response>
+  readonly policy?: string
   /** What the page says of it, after the address. */
   readonly says: string
 }
@@ -68,6 +70,8 @@ class Asked {
   wrong: Wrong | undefined
   /** How often it got that. */
   wrongTimes = 0
+  /** The site's policy, which comes with every file. It stays until a case has another one. */
+  policy: string | undefined
   timesOf(file: string): number {
     return this.here.filter((name) => name === file).length
   }
@@ -80,6 +84,9 @@ class Asked {
 }
 const typed = (body: BodyInit, type: string): Response =>
   new Response(body, { headers: { "content-type": type } })
+/** The same, and a browser may keep it for longer than any test lasts. */
+const kept = (body: BodyInit, type: string): Response =>
+  new Response(body, { headers: { "content-type": type, "cache-control": "max-age=3600" } })
 /** The file of the build that has this place here. */
 async function fileAt(name: string, { plan }: TestRun): Promise<string | undefined> {
   const programs = PLACES_OF_PROGRAMS.find((folder) => name.startsWith(folder))
@@ -90,7 +97,15 @@ async function fileAt(name: string, { plan }: TestRun): Promise<string | undefin
     return join(plan.part === Form.Classic ? join(plan.folder, CLASSIC_SITE) : site, name)
   return name.startsWith(RUNTIME) ? join(site, name.slice(RUNTIME.length)) : undefined
 }
-const siteUnder =
+const siteUnder = (run: TestRun, asked: Asked) => {
+  const answer = answersOf(run, asked)
+  return async (path: string): Promise<Response> => {
+    const response = await answer(path)
+    if (asked.policy) response.headers.set("content-security-policy", asked.policy)
+    return response
+  }
+}
+const answersOf =
   (run: TestRun, asked: Asked) =>
   async (path: string): Promise<Response> => {
     if (path === PAGE) return typed(HTML[run.plan.part as Form], "text/html")
@@ -100,7 +115,7 @@ const siteUnder =
       asked.elsewhere.push(path)
       return new Response("", { status: NOT_FOUND })
     }
-    if (asked.wrong?.file === name) {
+    if (asked.wrong?.answer && asked.wrong.file === name) {
       asked.wrongTimes++
       return asked.wrong.answer()
     }
@@ -135,13 +150,20 @@ interface Case {
   readonly out: string
   /** The start before this one gets it, and fails. */
   readonly wrong?: Wrong
+  /** The site's policy. */
+  readonly policy?: string
   work(page: TestPage, run: TestRun, asked: Asked): Promise<Output>
 }
 const REFUSED = `the server refused it (HTTP ${NOT_FOUND})`
+const FORBIDDEN = "the page's Content Security Policy forbids WebAssembly"
+/** What `docs/guides/bundlers.md` says that a policy needs, and the same without the word for WebAssembly. */
+const [STRICT, ENOUGH] = ["script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'"]
 const OTHER_VERSION = "the server has no script for it that this page can use"
-const lost = (): Response => new Response("", { status: NOT_FOUND })
+/** A browser may keep that too. */
+const lost = (): Response =>
+  new Response("", { status: NOT_FOUND, headers: { "cache-control": "max-age=3600" } })
 /** Many servers answer an unknown address with the app's page. */
-const appPage = (): Response => typed(HTML[Form.Module], "text/html")
+const appPage = (): Response => kept(HTML[Form.Module], "text/html")
 const inShell = (page: TestPage) => ask(page, "run", SHELL, "-c", "echo again")
 const LANES = [
   LANE_MODULE,
@@ -155,17 +177,17 @@ async function addPrinter(page: TestPage, { plan }: TestRun): Promise<void> {
   const files = { adapter: `./${ADAPTER}`, file: `${TOOLS}jsguest.wasm` }
   await ask(page, "adapt", PRINTER, { ...files, prepared })
 }
-/** A server that is updated can have another file there for a while, and a browser may keep that. */
-const KEPT = { "content-type": "application/wasm", "cache-control": "max-age=3600" }
-/** The server gives the kernel itself for the part behind lanes. Later two programs want the right one at the same moment. */
-async function afterWrongLanes(page: TestPage, run: TestRun, asked: Asked): Promise<Output> {
-  const kernel = (await fileAt(MODULE, run))!
+const WASM_TYPE = "application/wasm"
+/** The server gives another file for the part behind lanes. Later two programs want the right one at the same moment. */
+async function afterWrongLanes(
+  page: TestPage,
+  run: TestRun,
+  asked: Asked,
+  answer: NonNullable<Wrong["answer"]>,
+  why: RegExp,
+): Promise<Output> {
   await addPrinter(page, run)
-  asked.wrong = {
-    file: LANE_MODULE,
-    answer: () => new Response(Bun.file(kernel), { headers: KEPT }),
-    says: OTHER_VERSION,
-  }
+  asked.wrong = { file: LANE_MODULE, answer, says: OTHER_VERSION }
   const first = await ask(page, "run", PRINTER, "-e", "early")
   const [heard, causes] = [await ask(page, "heard"), await ask(page, "causes")]
   const between = await inShell(page)
@@ -174,7 +196,7 @@ async function afterWrongLanes(page: TestPage, run: TestRun, asked: Asked): Prom
     ["", 1, 1, "again\n"],
   )
   if (early) return { out: "", err: early }
-  if (!heard[0]!.includes(saysOf(page, LANE_MODULE, OTHER_VERSION)) || !/import/i.test(causes[0]!))
+  if (!heard[0]!.includes(saysOf(page, LANE_MODULE, OTHER_VERSION)) || !why.test(causes[0]!))
     return { out: "", err: `the app heard ${heard[0]}, because ${causes[0]}` }
   asked.wrong = undefined
   const both = await Promise.all(
@@ -234,10 +256,35 @@ const CASES: readonly Case[] = [
     },
   },
   {
+    // Only its Worker finds that out: the kernel is of the right build, and wants other imports than the part for lanes.
     name: "two programs with JavaScript of their own, after the server gave the kernel instead of its part for them",
     loads: LANES,
     out: "adapter: here\nadapter: here\n",
-    work: afterWrongLanes,
+    async work(page, run, asked) {
+      const kernel = Bun.file((await fileAt(MODULE, run))!)
+      return afterWrongLanes(
+        page,
+        run,
+        asked,
+        async () => kept(await kernel.bytes(), WASM_TYPE),
+        /import/i,
+      )
+    },
+  },
+  {
+    name: "two programs with JavaScript of their own, after the server gave a part for them of another build",
+    loads: LANES,
+    out: "adapter: here\nadapter: here\n",
+    async work(page, run, asked) {
+      const other = await kernelOfAnotherBuild(LANES_FILE)
+      return afterWrongLanes(page, run, asked, () => kept(other, WASM_TYPE), /another build/)
+    },
+  },
+  {
+    name: "two programs with JavaScript of their own, after the server gave its page instead of the kernel's part for them",
+    loads: LANES,
+    out: "adapter: here\nadapter: here\n",
+    work: (page, run, asked) => afterWrongLanes(page, run, asked, appPage, /CompileError/),
   },
   {
     name: "files that are kept",
@@ -274,13 +321,33 @@ const CASES: readonly Case[] = [
     work: inShell,
   },
   {
+    name: "a start after a kernel of another build",
+    wrong: {
+      file: MODULE,
+      answer: async () => kept(await kernelOfAnotherBuild(), WASM_TYPE),
+      says: OTHER_VERSION,
+    },
+    loads: [],
+    out: "again\n",
+    work: inShell,
+  },
+  {
     name: "a start with kept files after a kernel for other tables",
     options: SAVED,
     wrong: {
       file: MODULE,
-      answer: async () => typed(await oldKernel(), "application/wasm"),
+      answer: async () => kept(await oldKernel(), WASM_TYPE),
       says: OTHER_VERSION,
     },
+    loads: ["runtime/disk-worker.js"],
+    out: "again\n",
+    work: inShell,
+  },
+  {
+    name: "a start with kept files under a policy that allows WebAssembly, after one that forbids it",
+    options: SAVED,
+    wrong: { file: MODULE, policy: STRICT, says: FORBIDDEN },
+    policy: ENOUGH,
     loads: ["runtime/disk-worker.js"],
     out: "again\n",
     work: inShell,
@@ -295,17 +362,32 @@ async function underPath(run: TestRun): Promise<void> {
     path: PAGE,
     respond: siteUnder(run, asked),
   })
-  for (const { name, options, loads, out, wrong, work } of chosen) {
-    const start = () => ask(page, "start", { ...options, files: FILES })
+  const visitUnder = async (policy: string | undefined): Promise<void> => {
+    if (asked.policy === policy) return
+    asked.policy = policy
+    await page.reload()
+  }
+  const start = (options?: RuntimeOptions) => ask(page, "start", { ...options, files: FILES })
+  /** Answers what is not right about the start that has to fail. */
+  const startWrongly = async (
+    wrong: Wrong,
+    options?: RuntimeOptions,
+  ): Promise<string | undefined> => {
+    await visitUnder(wrong.policy)
+    asked.wrong = wrong
+    const said = (await start(options)) ?? ""
+    asked.clear()
+    return said.includes(saysOf(page, wrong.file, wrong.says))
+      ? undefined
+      : `the start said ${said}`
+  }
+  for (const { name, options, loads, out, wrong, policy, work } of chosen) {
     const startAndWork = async (): Promise<string | undefined> => {
       asked.clear()
-      if (wrong) {
-        asked.wrong = wrong
-        const said = (await start()) ?? ""
-        if (!said.includes(saysOf(page, wrong.file, wrong.says))) return `the start said ${said}`
-        asked.clear()
-      }
-      const why = await start()
+      const other = wrong && (await startWrongly(wrong, options))
+      if (other) return other
+      await visitUnder(policy)
+      const why = await start(options)
       if (why !== undefined) return why
       const got = await work(page, run, asked)
       const missing = loads.filter((file) => !asked.here.includes(file))

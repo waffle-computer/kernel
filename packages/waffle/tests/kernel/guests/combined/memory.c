@@ -14,6 +14,8 @@
 enum { PAGE = 65536, DIRT = 0xa5, NEAR = 4096, TOO_MANY = 60000, WORDS = 1024, LINES = 100 };
 /* A parent without room waits three seconds before it ends, and its child can only fork again after that. */
 enum { FORKS = 3 };
+/* A child that is over when its parent goes on is gone by then. */
+enum { LOOKS = 100, LOOK_US = 10000 };
 /* In seconds, and later than the limit of the cases that end the loop. A full computer can need three minutes for them. */
 enum { LONGEST_S = 480 };
 enum { ENTER_VFORK = 0x406, EXIT_VFORK = 7 };
@@ -171,11 +173,24 @@ static int outlast(int (*asks)(char *), char *file) {
   if (child < 0 || kill(child, SIGKILL) || waitpid(child, &status, 0) != child) return 1;
   return puts(WIFSIGNALED(status) ? "ended it" : "it ended before") < 0;
 }
+/*
+ * A parent of the chain goes on, so there was room. That is right when its child is over. Otherwise nobody is left without a memory:
+ * the child would only be refused the next fork, again and again.
+ */
+static int finds_room(pid_t child) {
+  for (int looks = 0; looks < LOOKS; looks++) {
+    if (waitpid(child, NULL, WNOHANG) != 0) return 0;
+    usleep(LOOK_US);
+  }
+  kill(child, SIGKILL);
+  waitpid(child, NULL, 0);
+  return puts("there was room") < 0;
+}
 /* Each child goes on for its parent. It rests a moment, so the parent needs a memory of its own. The last one sees a file `stop`. */
 static int chain(void) {
   for (int forks = 0; forks < FORKS || access("stop", F_OK);) {
     pid_t child = fork();
-    if (child > 0) return waitpid(child, NULL, 0) != child;
+    if (child > 0) return finds_room(child);
     if (child == 0) {
       forks++;
       puts("forked");

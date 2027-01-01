@@ -1,9 +1,10 @@
 /**
- * What a change of the core's Rust costs: the calls of `costs.ts`, each timed in two builds by turns. The builds are directories
- * as `build-kernel.ts` makes them, for the same tables. `DIRECTORY@CHECKOUT` is a build of another checkout, which has tables of its
- * own. This file, `costs.ts`, `caller.ts` and `rounds.ts` have to be the same there. It runs in Bun. The suite `costs` times one build
- * in browsers.
- * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [PAIRS]`
+ * What a change of the core's Rust costs: the calls of `costs.ts`, each timed in two builds by turns. A build is a directory as
+ * `build-kernel.ts` makes it, and the checkout that it was made in, as `DIRECTORY@CHECKOUT`. Without the second it is this checkout.
+ * A checkout takes only modules of its own build, so two versions of the Rust code need two checkouts, and `bun run prepare` in each
+ * before `build-kernel.ts`. This file, `costs.ts`, `caller.ts` and `rounds.ts` have to be the same in both. It runs in Bun. The
+ * suite `costs` times one build in browsers.
+ * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE@CHECKOUT AFTER [PAIRS]`
  */
 import { positiveCount } from "./counts.ts"
 import { Core } from "./builds.ts"
@@ -18,7 +19,10 @@ async function inItsOwnProcess(build: string): Promise<Times> {
     stderr: "inherit",
   })
   const said = await new Response(child.stdout).text()
-  if ((await child.exited) !== 0) throw new Error(`${directory}: ${said}`)
+  if ((await child.exited) !== 0)
+    throw new Error(
+      `${directory} can't be timed: ${said}\nIf another checkout has built it, name that too: ${directory}@CHECKOUT`,
+    )
   return JSON.parse(said) as Times
 }
 const ONE = "--one"
@@ -52,7 +56,8 @@ async function twoBuilds(before: string, after: string, pairs: number): Promise<
     .join("\n")
 }
 const [first, second, third = "20"] = process.argv.slice(2)
-if (!first || !second) throw new Error("two directories, please: BEFORE AFTER [PAIRS]")
+if (!first || !second)
+  throw new Error("two builds, please: BEFORE[@CHECKOUT] AFTER[@CHECKOUT] [PAIRS]")
 if (first === ONE) {
   const times = await timesOf(Core.RUST, async (path) => Bun.file(`${second}/${path}`).bytes())
   console.log(JSON.stringify(times))
