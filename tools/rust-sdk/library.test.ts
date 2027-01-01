@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { TEST_CAP_MS } from "./caps.ts"
-import { installedToolchain, readToolchain, stageCompiler } from "./library.ts"
+import { installedToolchain, readToolchain, stageCompiler, type Toolchain } from "./library.ts"
 
 const added = "bin/llvm-added"
 
@@ -13,7 +13,7 @@ const added = "bin/llvm-added"
  * The same toolchain in another folder, made of links, on a computer where Cargo names another
  * system. Somebody added a tool to it.
  */
-async function elsewhere(source: string, directory: string) {
+async function elsewhere({ source, host }: Toolchain, directory: string) {
   await mkdir(join(directory, "bin"), { recursive: true })
   execFileSync("cp", ["-rs", join(source, "lib"), join(directory, "lib")])
   for (const name of ["rustc", "cargo-clippy", "clippy-driver"])
@@ -22,9 +22,8 @@ async function elsewhere(source: string, directory: string) {
   const real = join(source, "bin/cargo")
   await writeFile(cargo, `#!/bin/sh\n"${real}" "$@" | sed 's/^os: .*/os: Another Linux/'\n`)
   await chmod(cargo, 0o755)
-  const tools = readToolchain(directory)
-  await writeFile(join(directory, "lib/rustlib", tools.host, added), "")
-  return tools
+  await writeFile(join(directory, "lib/rustlib", host, added), "")
+  return readToolchain(directory)
 }
 
 test(
@@ -32,9 +31,9 @@ test(
   async () => {
     const scratch = await mkdtemp(join(tmpdir(), "waffle-library-"))
     try {
-      const source = installedToolchain()
-      const there = await elsewhere(source, join(scratch, "toolchain"))
-      expect(there.directory).toBe(readToolchain(source).directory)
+      const here = readToolchain(installedToolchain())
+      const there = await elsewhere(here, join(scratch, "toolchain"))
+      expect(there.directory).toBe(here.directory)
 
       const sdk = join(scratch, "sdk")
       await stageCompiler(sdk, there)

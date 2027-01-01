@@ -62,7 +62,7 @@ export function readToolchain(source: string) {
   return { source, host, cargo, specs, hasClippy, directory: join(cache, key) }
 }
 
-type Toolchain = ReturnType<typeof readToolchain>
+export type Toolchain = ReturnType<typeof readToolchain>
 
 /**
  * The libraries and host tools of the compiler, as rustup lists them. What else somebody added to
