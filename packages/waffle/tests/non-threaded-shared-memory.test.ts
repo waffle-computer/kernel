@@ -169,7 +169,9 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
 
   test("a program that starts no thread may export wasi_thread_start, with its type only", () => {
     const memoryImport = { flags: SHARED_WITH_MAX, initial: 1, maximum: 4 }
-    expect(inspectSharedMemorySource(buildModuleBytes({ memoryImport, threadStart: true }))).toEqual({
+    expect(
+      inspectSharedMemorySource(buildModuleBytes({ memoryImport, threadStart: true })),
+    ).toEqual({
       initialPages: pages(1),
       actualMaximumPages: pages(4),
       sourceMaximumPages: pages(4),

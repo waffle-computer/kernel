@@ -121,7 +121,7 @@ test("a program that never starts a thread may keep the entry for threads, with 
   expect(source(threadedModule({ imports, exportsMemory: true }))).toEqual({ valid: true })
   for (const threadStart of [[], [I32], [I32, I64], [I32, I32, I32]])
     expect(reasonOf(source(threadedModule({ imports, threadStart })))).toBe(
-      "shared-memory guest must export wasi_thread_start as (i32, i32) -> ()",
+      "shared-memory guest exports wasi_thread_start, but not as (i32, i32) -> ()",
     )
 })
 

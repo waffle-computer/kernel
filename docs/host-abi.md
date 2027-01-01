@@ -1867,6 +1867,10 @@ that imports `wasi.thread-spawn` more than once or with another signature, decla
 memory, or exports `_start` or `wasi_thread_start(i32, i32)` with another signature fails with
 `ENOEXEC`.
 
+A program for `wasm32-wasip1-threads` that starts no thread runs with its shared `env.memory` and
+without that import. Linkers drop an import that nothing calls, and keep the exported
+`wasi_thread_start`. It may stay when it has the signature above.
+
 `wasi.thread-spawn(argument)` returns a positive local ID or a negative
 WASI errno. A missing executable image, a full table or a process limit
 can give `-EAGAIN`. The new thread starts at `wasi_thread_start(id, argument)`,

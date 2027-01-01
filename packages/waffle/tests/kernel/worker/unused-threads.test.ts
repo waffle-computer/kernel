@@ -35,14 +35,22 @@ const program = ({ spawns, entry }: Threads): Uint8Array<ArrayBuffer> =>
     imports: spawns ? [EXIT, SPAWN] : [EXIT],
     functions: [
       { code: constant(STATUS).concat(call(0)), export: "_start" },
-      { ...(entry ?? ENTRY), code: [Op.UNREACHABLE], ...(entry && { export: "wasi_thread_start" }) },
+      {
+        ...(entry ?? ENTRY),
+        code: [Op.UNREACHABLE],
+        ...(entry && { export: "wasi_thread_start" }),
+      },
     ],
   })
 const PROGRAMS: readonly (readonly [string, Threads, number])[] = [
   ["neither", { spawns: false }, STATUS],
   ["both", { spawns: true, entry: ENTRY }, STATUS],
   ["only the entry for threads", { spawns: false, entry: ENTRY }, STATUS],
-  ["an entry of another type", { spawns: false, entry: { params: [I32], results: [] } }, NO_PROGRAM],
+  [
+    "an entry of another type",
+    { spawns: false, entry: { params: [I32], results: [] } },
+    NO_PROGRAM,
+  ],
 ]
 
 testReleased.each(PROGRAMS)(

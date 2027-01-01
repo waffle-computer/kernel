@@ -94,9 +94,10 @@ For `wasm32-wasip1-threads`, add `-pthread` to both commands and replace the
 -Wl,--import-memory,--export-memory,--max-memory=33554432
 ```
 
-The shared maximum is 32 MiB (512 pages). The exports keep the `wasi.thread-spawn`
-import and `wasi_thread_start` entry point even if the command never starts a thread.
-The [thread launcher](host-abi.md#threaded-program-imports) requires both.
+The shared maximum is 32 MiB (512 pages). A program that starts threads needs the
+`wasi.thread-spawn` import and the `wasi_thread_start` entry point, see
+[threaded program imports](host-abi.md#threaded-program-imports). The exports keep both even
+when nothing in the command calls `pthread_create`. Without them such a command runs too.
 
 A program with shared memory that needs more than 256 MiB, up to 3.75 GiB, raises
 `--max-memory` and also sets `-Wl,--initial-memory=` above 256 MiB. Without the
