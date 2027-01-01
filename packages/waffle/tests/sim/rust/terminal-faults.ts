@@ -74,8 +74,8 @@ const ofOutput = [
     "no-second-look-at-the-room",
     GOES_ON,
     SLAVE,
-    "        want(locked, row, WRITER_ROOM.min(from.len() * 2).min(bytes));\n        // The page makes room without the lock. It may have done so before it could see that somebody waits.\n        count = print(locked, row, from);\n",
-    "        want(locked, row, WRITER_ROOM.min(from.len() * 2).min(bytes));\n",
+    "        want(locked, row, WRITER_ROOM.min(bytes));\n        // The page makes room without the lock. It may have done so before it could see that somebody waits.\n        count = print(locked, row, from);\n",
+    "        want(locked, row, WRITER_ROOM.min(bytes));\n",
   ),
   fault(
     "print-says-that-all-went-in",
