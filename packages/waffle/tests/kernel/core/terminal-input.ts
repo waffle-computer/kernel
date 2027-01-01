@@ -35,6 +35,8 @@ const LONG = 4095
 const FULL = 12_288
 const WAITING = 8192
 const PIECE = 4096
+/** So much output waits for whoever looks. */
+const OUT_RING = 32_768
 
 interface Scene {
   readonly h: Hand
@@ -58,6 +60,26 @@ function begin(f: Findings, how: Uint8Array): Scene {
   return { h, parent, reader, master, slave }
 }
 
+/** Nobody has read the output, and a blocking write of `bytes` waits. Answers how many looks of `PIECE` it takes until the writer wakes up. */
+function looksUntilAwake(f: Findings, bytes: number): number {
+  const { h, parent: writer, reader: looker, master, slave } = begin(f, raw(1, 0))
+  writer.list([BUFFER, OUT_RING])
+  f.equal("fill the output", writer.write(slave), 0)
+  const wake = (): number => h.world.kernel.proc(h.task.slot, P.Wake)
+  let looks = 0
+  writer.onPark = () => {
+    const before = wake()
+    while (wake() === before) {
+      if (looks * PIECE >= OUT_RING) throw new Asleep("nobody has woken it")
+      f.equal("somebody looks", looker.readText(master, PIECE).length, PIECE)
+      looks++
+    }
+  }
+  writer.list([BUFFER, bytes])
+  f.equal("the write", writer.write(slave), 0)
+  f.isWhole(h)
+  return looks
+}
 /** `cat` in a terminal: the parent types a line, and `cat` reads it. */
 function lineByLine(f: Findings, echoes: boolean, lines: number): void {
   const { h, parent, reader, master, slave } = begin(f, settings(true, echoes))
@@ -185,6 +207,15 @@ const asksToStop = ({ h: { world }, reader }: Scene): boolean => {
 }
 
 const cases: Readonly<Record<string, Case>> = {
+  "a write goes on once all of it has room, and a long one once there is room for a good part"(f) {
+    for (const [bytes, looks] of [
+      [PIECE, 1],
+      [PIECE * 2, 2],
+      [PIECE * 4, 4],
+      [PIECE * 8, 4],
+    ] as const)
+      f.equal(`looks until a write of ${bytes} bytes wakes up`, looksUntilAwake(f, bytes), looks)
+  },
   "a few lines, one by one, with echo": (f) => lineByLine(f, true, FEW),
   "many lines, one by one, without echo": (f) => lineByLine(f, false, MANY),
   "many lines, one by one, with echo that nobody looks at": (f) => lineByLine(f, true, MANY),
