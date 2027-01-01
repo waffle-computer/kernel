@@ -41,6 +41,8 @@ const look = (folder: string, name = startName(0), details: Details = {}): Names
 /** Each of these folders fills more than half of the rows, so the names of one leave for those of the other. */
 const pushOut = [look(FILLED), look(LARGE)]
 const HALF = 35
+/** Far more than there are rows. */
+const MANY = 400
 
 const [LONG, NEW] = [45, 70] as const
 /** 255 bytes, which is as long as a name can be. */
@@ -93,7 +95,7 @@ export const namesCases: readonly NamesCase[] = [
   ),
   plan(
     "a folder with more names than rows gets another name, and doesn't go away",
-    [0, 90],
+    [0, MANY],
     [
       step(NamesAct.REMOVE_FOLDER, TOP, "large"),
       step(NamesAct.RENAME, TOP, "large", { toName: "new1" }),
