@@ -1,4 +1,3 @@
-export { useRust } from "./many-names-volume.ts"
 import { Errno } from "../../../../kernel/tables/files.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { NAMES_MOST } from "../../rust/limits.ts"
@@ -22,7 +21,7 @@ import {
   TOP,
 } from "./many-names-input.ts"
 import { type Expected, FolderNode, Names, type Node } from "./many-names-model.ts"
-import { type NamesVolume, openNames, WatchedFile } from "./many-names-volume.ts"
+import { type NamesVolume, openNames, useRust, WatchedFile } from "./many-names-volume.ts"
 import { type Finding, findingOf, fails, type Referee } from "./referee.ts"
 import { hasRows } from "./rows-needed.ts"
 
@@ -392,6 +391,7 @@ function differenceOf(wanted: string, found: string): string {
   return `lacks ${JSON.stringify(lacks)}, has ${JSON.stringify(has)}`
 }
 
+export { useRust }
 export function play(input: ManyNamesInput, referee: Referee): Promise<Finding | undefined> {
   return findingOf(() => new ManyNames(input, referee).play())
 }

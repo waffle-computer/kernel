@@ -18,15 +18,7 @@ import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kern
 import { PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
 import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
-import {
-  Head,
-  InodeField,
-  LOAD_NAMES,
-  LoadField,
-  LoadState,
-  PAGE,
-  ROOM_TRIES,
-} from "../../../kernel/tables/store.ts"
+import { Head, InodeField, LoadField, PAGE } from "../../../kernel/tables/store.ts"
 import { PageInRust, PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { diskStart } from "../../../kernel/core/disk/parts.ts"
 import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
@@ -45,9 +37,9 @@ import {
 } from "../disk/calls.ts"
 import { FileRows } from "../disk/file-rows.ts"
 import { HANDLES, joinedLayout } from "../disk/sizes.ts"
+import { AsksOfProgram } from "./asks-of-program.ts"
 import { CallWatch, type Check } from "./call-watch.ts"
 import { leave, onlyWaits } from "./core.ts"
-import { NAMES_MOST } from "./limits.ts"
 import { completed } from "./same-file.ts"
 
 /** The compiled core, and the number of the planted fault that counts in it, or 0. */
@@ -254,56 +246,6 @@ function lengthened(bytes: Uint8Array, length: number): Uint8Array {
   all.set(bytes)
   return all
 }
-/**
- * A program in a thread of its own counts how often its call has asked, and hears where it waits why something can't be brought. Only
- * the page's count is in the tables. Here the calls of such a program begin anew each time, so this does both in its place, as `ask`
- * and `is_brought` in `needs.rs` do.
- */
-class AsksOfProgram {
-  private count = 0
-  private isDue = false
-  /** An ended program had this row before, and has asked something that is not answered yet. */
-  isOfAnother = false
-  private readonly words: Int32Array
-  constructor(
-    { memory, at }: Tables,
-    /** The row in which the program asks. */
-    private readonly question: number,
-  ) {
-    this.words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  }
-  /** It needs something more. Below 0 when it has asked too often. */
-  ask(): number {
-    const isForNames = this.isIn(LoadState.ASKED) && this.word(LoadField.FIRST) === LOAD_NAMES
-    const [most, errno] = isForNames ? [NAMES_MOST, -Errno.NOMEM] : [ROOM_TRIES, -Errno.NOSPC]
-    if (this.count >= most) return errno
-    this.count++
-    this.isDue = !this.isOfAnother
-    return 0
-  }
-  /** Before each try of a call: what the disk Worker has said to its last question, once. 0 or -errno. */
-  hear(): number {
-    const { isDue } = this
-    this.isDue = false
-    this.isOfAnother = this.isIn(LoadState.ASKED)
-    if (!isDue || !this.isIn(LoadState.DONE)) return 0
-    const errno = this.word(LoadField.ERRNO)
-    // Rows full of changes that the disk doesn't take are no lack of memory.
-    const full = Atomics.load(this.words, Head.FULL)
-    return errno === -Errno.NOMEM && full !== 0 ? -full : errno
-  }
-  over(): void {
-    this.count = 0
-    this.isDue = false
-  }
-  private isIn(state: LoadState): boolean {
-    return this.word(LoadField.STATE) === state
-  }
-  private word(field: LoadField): number {
-    return Atomics.load(this.words, this.question + field)
-  }
-}
-
 /** A name in an open directory, and where the next one is found. */
 export interface Listed {
   readonly name: string
@@ -376,23 +318,25 @@ export class CallsInRust implements Calls {
   /** Makes a call until the disk Worker has brought all that it needs. */
   private made<T>(name: string, call: () => T | undefined, waitsForRoom = false): T | number {
     for (let asks = 0; asks < ASKS_MOST; asks++) {
-      const refusal = this.asks?.hear() ?? 0
-      const answer =
-        refusal === 0 ? this.watch.made(name, () => call() ?? this.putOff(name)) : refusal
+      const answer = this.tried(name, call)
       if (answer !== BLOCK) {
         this.over()
         return answer
-      }
-      const tired = this.asks?.ask() ?? 0
-      if (tired !== 0) {
-        this.over()
-        return tired
       }
       if (!this.bring(waitsForRoom)) return -Errno.AGAIN
     }
     return this.watch.made(name, () => {
       throw new Error("it asks the disk Worker without end")
     })
+  }
+  /** One try. `BLOCK` when the disk Worker has to do something first. */
+  private tried<T>(name: string, call: () => T | undefined): T | number {
+    const refusal = this.asks?.hear() ?? 0
+    if (refusal !== 0) return refusal
+    const answer = this.watch.made(name, () => call() ?? this.putOff(name))
+    if (answer !== BLOCK) return answer
+    const errno = this.asks?.ask() ?? 0
+    return errno === 0 ? BLOCK : errno
   }
   /** A call about bytes waits first for what an ended program has asked in this row. No other call may be left to TypeScript. */
   private putOff(name: string): typeof BLOCK {

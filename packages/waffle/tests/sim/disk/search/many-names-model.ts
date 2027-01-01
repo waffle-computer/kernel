@@ -2,7 +2,7 @@
 import { Errno } from "../../../../kernel/tables/files.ts"
 
 /** What a file says that nobody has written to. */
-export const EMPTY = 0
+const EMPTY = 0
 /** One volume is on the disk, and the other one in memory. */
 export const Place = { DISK: "disk", MEMORY: "memory" } as const
 export type Place = (typeof Place)[keyof typeof Place]
