@@ -372,6 +372,44 @@ without awaiting them. Restore awaits only after the isolated and loaded link ru
   of a supported WebKit. A heap snapshot after a collection must show no window of an earlier page.
   Bun has the same rule, so `graphics-session-release.test.ts` must pass as well.
 
+## A port that was sent to a Worker
+
+- **Site.** In WebKit the Worker that answers programs with adapters hands each one to its Worker
+  over the page, as ordinary Worker messages. Elsewhere it has a `MessagePort` to each of them.
+  The page decides once, by `navigator.vendor`, in
+  [sent ports](../packages/waffle/kernel/lane/sent-ports.ts), and passes on a
+  [named value](../packages/waffle/kernel/lane/handing.ts). In every browser, what a port for an
+  adapter's `connect` leaves behind on the page when it is sent is kept until one second after the
+  program's Worker has ended.
+- **Evidence.** A kernel suite on Linux with WebKit 2413 stood still for good at the end of a
+  runtime. A sent port is a new object in the Worker with the same identifier, and the old object
+  stays until it is collected. In WebKit its destructor takes the lock of the table of all ports,
+  takes a strong reference to the new object to see whether it lives, and drops it with the lock
+  held. When the Worker ends in just that moment, this was the last reference, and the new
+  object's destructor waits for the lock that its own thread has. The page then stops at its next
+  port. A small page that sends eight ports from one Worker to another and ends both at once stood
+  still in four of six runs of up to a minute, after 1,419 to 6,355 rounds, with the same stacks.
+  With the window in the destructor made 5 ms longer, the suite's case stood still in both runs
+  without this rule, and was right 28 of 28 times with it.
+  [WebKit bug 334558](https://bugs.webkit.org/show_bug.cgi?id=334558) repaired it in its main
+  branch on 2026-12-22. Safari's release branches (7624, 7625 and 7626) did not have that on
+  2027-01-01.
+- **Rule.** In WebKit, no port between two Workers that may end together. A port from the page to
+  a Worker needs the sent object kept until the Worker is gone. Ports that stay in one thread are
+  safe.
+- **Cost.** Over the page, a start waits for the page's next turn. In WebKit that is no change:
+  with a page that computes for 20 of every 25 ms, one start in a waiting Worker took 11 to 12 ms
+  both ways. In Chromium it would take 10.2 ms instead of 2.5, and in Firefox 11.6 instead of 3.0
+  (medians of 96), so those keep the port. The kept object costs one timer for each program with a
+  `connect`.
+- **Not covered.** A port that an app or a program sends on itself, such as the one of a local
+  socket service, and the ports of audio and media sessions.
+- **Removal check.** Every supported Safari has to have the repair of `MessagePort::~MessagePort`,
+  which no longer drops a reference to another port with the lock held. Then these go:
+  `sent-ports.ts` with `safeHanding` and `outlive`, `handing.ts` but for `movedWith`, the options
+  `handing` and `laneHanding`, `onGiven` with the message `waiting`, `Runners.give`, and the two
+  cases in `handing-cases.ts` lose their exception for WebKit.
+
 ## Reservation and thread qualification
 
 [Named workload qualification (#284)](https://github.com/waffle-computer/kernel/issues/284) owns broader

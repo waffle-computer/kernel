@@ -15,9 +15,9 @@ const JS = "/usr/bin/js"
 /** Longer than a program whose Worker was ended could go on: Chromium gives a script that computes two seconds. */
 const SETTLE_MS = 300
 /** A page that waits without a turn of its event loop gives up after this. */
-const PATIENCE_MS = 20_000
+export const PATIENCE_MS = 20_000
 /** Long enough for a start that needs nothing from the page. */
-const BUSY_MS = 800
+export const BUSY_MS = 800
 /** Seconds, and longer than that. */
 const LASTS_S = 3
 /** So many programs are ended, one after the other. Nearly all of them are in the middle of a call then, see `SLOW_ANSWERS`. */
@@ -27,11 +27,11 @@ const LONG_FILE_KB = 640
 /** Long enough for a program that has just begun to come to its reads. */
 const READS_BY_MS = 50
 /** The words of a buffer that a case shares with its programs. */
-const Word = { Go: 0, Done: 1, Answer: 2, COUNT: 4 } as const
-const sharedWords = (): Int32Array =>
+export const Word = { Go: 0, Done: 1, Answer: 2, COUNT: 4 } as const
+export const sharedWords = (): Int32Array =>
   new Int32Array(new SharedArrayBuffer(Word.COUNT * Int32Array.BYTES_PER_ELEMENT))
 /** Keeps the page from its event loop, as a long task does. */
-function block(ms: number, isOver: () => boolean = () => false): void {
+export function block(ms: number, isOver: () => boolean = () => false): void {
   const end = performance.now() + ms
   while (!isOver() && performance.now() < end);
 }
