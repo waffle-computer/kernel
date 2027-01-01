@@ -38,6 +38,8 @@ See [how to measure a build](docs/benchmarks/README.md) and [how to check Wasm c
 
 Use a browser with module Workers, shared memory and JSPI. See [release status](docs/status.md) before combining programs and runtime versions.
 
+Runtime @@RUNTIME@@ has a new kernel. [Release status](docs/status.md) lists what it can't do yet.
+
 Install `@waffle-os/runtime`:
 
 ```sh
@@ -80,7 +82,7 @@ The example prints `hello from a guest`. The program deliberately exits with cod
 - **Persistent storage:** Pass `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS across reloads. See [Persist the filesystem](docs/guides/persist-the-filesystem.md).
 - **Node 26:** Use `createRuntime()` with no options. On Linux, programs can also use a mounted host directory. See [Run Waffle on Node](docs/guides/node-host.md).
 
-[Getting started](docs/getting-started.md) walks through the setup step by step. Check [release status](docs/status.md) before mixing published npm packages with a source checkout.
+[Getting started](docs/getting-started.md) walks through the setup step by step and [runs `grep` from a published program release](docs/getting-started.md#4-run-a-released-program).
 
 ## Kernel subsystems
 

@@ -5,8 +5,9 @@ engines is one: the core is the same file for all of them, and each engine is a 
 `linkedSource` makes one program of such parts. It loads them when the program first runs and joins
 them into a single Wasm module, so the kernel starts, stops and signals it like any other program.
 
-See [the linking reference](../linking.md) for the inputs and
-[the migration table](#coming-from-preparelinkplan) for older apps.
+It needs runtime 0.0.213 or later. Runtime 0.0.212 had `prepareLinkPlan` instead, and
+[a table at the end](#coming-from-preparelinkplan) says what became of it. See
+[the linking reference](../linking.md) for the inputs.
 
 ## Build the parts
 

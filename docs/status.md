@@ -1,9 +1,10 @@
 # Release status
 
 This documentation covers the [new kernel](architecture.md).
-Runtime 0.0.212 and `programs-v0.0.43` used host interface 10.
-This source tree uses interface 11. See the [version matrix](reference/compatibility.md)
-before installing programs. Back up files with the app that wrote them
+Runtime @@RUNTIME@@ and `@@PROGRAMS@@` have host interface @@INTERFACE@@. Programs prepared for
+runtime 0.0.212, which had interface 10, don't start.
+[Troubleshooting](troubleshooting.md#was-prepared-for-another-version-of-this-runtime) says how you notice.
+See the [version matrix](reference/compatibility.md) before installing programs. Back up files with the app that wrote them
 [before changing storage formats](storage.md#before-you-upgrade).
 
 ## Supported calls

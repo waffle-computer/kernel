@@ -2,7 +2,7 @@
 
 Waffle is a POSIX and WASI kernel for WebAssembly programs in the browser.
 
-Use one runtime per page. Check [release compatibility](https://github.com/waffle-computer/kernel/blob/main/docs/reference/compatibility.md) before using a prepared program.
+Use one runtime per page. Runtime @@RUNTIME@@ has a new kernel, and [release status](https://github.com/waffle-computer/kernel/blob/main/docs/status.md) lists what it can't do yet.
 
 ## Install
 
@@ -41,7 +41,7 @@ try {
 }
 ```
 
-The example prints `hello from a guest`. The program deliberately exits with code 7.
+The example prints `hello from a guest`. The program deliberately exits with code 7. To run `grep`, Bash or Git, take them from [a published program release](https://github.com/waffle-computer/kernel/blob/main/docs/getting-started.md#4-run-a-released-program).
 
 Without Vite, [build the runtime's Workers into a folder](https://github.com/waffle-computer/kernel/blob/main/docs/guides/bundlers.md#without-vite) and name it with `createRuntime({ files: "./runtime/" })`.
 

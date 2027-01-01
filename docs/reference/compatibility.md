@@ -6,17 +6,17 @@ different guest imports.
 
 ## Version matrix
 
-The published column was checked on 2026-12-23. The source column
+The published column was checked on @@DATE@@. The source column
 describes this checkout.
 
-| Component                     | Published                                                                                                                                                                                           | Kernel source                                                                                               |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Runtime                       | [`@waffle-os/runtime@0.0.212`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.212) at [2003ca2f](https://github.com/waffle-computer/kernel/commit/2003ca2f38c56e6e0f3bc68a986ec91b77ebefa0) | [Workspace package](../../packages/waffle/package.json) with unreleased changes                             |
-| Runtime `waffleHostInterface` | 10                                                                                                                                                                                                  | 11                                                                                                          |
-| Program set                   | [`programs-v0.0.43`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/catalog.json), interface 10, built for runtime 0.0.209                                                      | Built and released from [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) |
-| Program packages on npm       | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands. Don't use them with runtime 0.0.212.                                                  | None                                                                                                        |
-| Waffle wasi-libc              | `waffle-v0.4.34`                                                                                                                                                                                    | [`waffle-v0.4.36`](../../packages/waffle/scripts/wasi-libc.json)                                            |
-| Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                                         | `memory` by default, `opfs` for persistence                                                                 |
+| Component                     | Published                                                                                                                                                                                            | Kernel source                                                                                               |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Runtime                       | [`@waffle-os/runtime@@@RUNTIME@@`](https://www.npmjs.com/package/@waffle-os/runtime/v/@@RUNTIME@@) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%40@@RUNTIME@@) | [Workspace package](../../packages/waffle/package.json) with unreleased changes                             |
+| Runtime `waffleHostInterface` | @@INTERFACE@@                                                                                                                                                                                        | 11                                                                                                          |
+| Program set                   | [`@@PROGRAMS@@`](https://packages.waffleos.dev/v1/program-releases/@@PROGRAMS@@/catalog.json), interface @@INTERFACE@@, built for runtime @@BUILT_FOR@@                                              | Built and released from [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) |
+| Program packages on npm       | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands. Don't use them with runtime @@RUNTIME@@.                                               | None                                                                                                        |
+| Waffle wasi-libc              | `waffle-v0.4.36`                                                                                                                                                                                     | [`waffle-v0.4.36`](../../packages/waffle/scripts/wasi-libc.json)                                            |
+| Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                                          | `memory` by default, `opfs` for persistence                                                                 |
 
 ## Signal delivery and libc
 
@@ -36,8 +36,8 @@ dependency lets the installer share one runtime. It says nothing about
 guest imports.
 
 The published pair in the table passed this check together. The
-[quickstart](../getting-started.md) uses a local WASI command without a
-receipt. For a prepared program, choose a runtime and program release
+[quickstart](../getting-started.md) first uses a local WASI command without a
+receipt, and then `grep` from the published release. For another prepared program, choose a runtime and program release
 qualified together or rebuild with the matching sysroot and
 [Wafflify revision](../contributor/wafflify.md).
 
