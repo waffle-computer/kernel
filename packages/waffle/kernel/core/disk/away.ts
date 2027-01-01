@@ -4,7 +4,8 @@
  */
 import type { Given, PageCache } from "../../../store/disk/helpers.ts"
 import { hashesIn } from "../../../store/disk/saved-names.ts"
-import { Errno } from "../../tables/files.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
+import { Errno, FileType } from "../../tables/files.ts"
 import { spread } from "../../tables/name-hash.ts"
 import {
   Absent,
@@ -19,6 +20,7 @@ import {
   AWAY_PLACES,
   AWAY_WORDS,
   fileAt,
+  FIRST_VOLUME,
   InodeField,
   PAGE_WORDS,
 } from "../../tables/store.ts"
@@ -39,12 +41,14 @@ export class AwayInRust {
   ) {}
 
   /**
-   * Gives the directory in `row` a table of its names that are only on the disk, or a new one that has more room. 0, or -errno:
-   * `ENOMEM` when the cache has no room for it, or when it has too many names for any table.
+   * Gives the directory in `row` a table of its names that are only on the disk, or a new one that has more room. The tree has to have
+   * everything that was taken from memory. 0, also when there is no such directory any more, or -errno: `ENOMEM` when the cache has no
+   * room for it, or when it has too many names for any table.
    */
   make(row: number): number {
     const { w, at } = this.given
     const inode = at.inode + row * InodeField.WORDS
+    if (!this.isDirectory(inode)) return 0
     const file = fileAt(w, at, row)
     const absent = w[inode + InodeField.ABSENT]
     const pages = pagesFor(w[inode + InodeField.COUNT]!, absent === Absent.SOME)
@@ -57,6 +61,15 @@ export class AwayInRust {
     this.fill(first, names)
     if (!this.core.awayThere(row, file, names.length / AWAY_WORDS)) this.core.giveAwayUp()
     return 0
+  }
+  /**
+   * Since somebody has asked, it may have been removed, and then the words for its names are the pages of another file. Only this Worker
+   * frees the row of a saved directory, so it needs no lock for a look.
+   */
+  private isDirectory(inode: number): boolean {
+    const { w } = this.given
+    const type = w[inode + InodeField.MODE]! >>> TYPE_SHIFT
+    return type === FileType.DIR && w[inode + InodeField.VOLUME] === FIRST_VOLUME
   }
   /** Hash and cookie of each of its names that are only on the disk. Undefined when the disk doesn't have what its row says. */
   private namesOf(inode: number, file: number): Int32Array | undefined {

@@ -22,6 +22,7 @@ import {
   AWAY_MOST_PAGES,
   AWAY_PLACES,
   AWAY_WORDS,
+  DIRECT_PAGES,
   fileAt,
   FIRST_COOKIE,
   Head,
@@ -366,6 +367,26 @@ const cases: Cases = {
     f.isTrue("it has tried more than once", tries > 1)
     folder.w[Head.PAGES_LEFT] = free
     folder.isRight("without a table")
+  },
+  "a file has the row of the directory when it is the table's turn"(f) {
+    const folder = new Folder(f, 5)
+    const { h, disk, away } = folder.volume
+    for (let i = 0; i < 5; i++) f.equal(`unlink ${i}`, unlink(h, `${DIRECTORY}/${i}`), 0)
+    f.equal("rmdir", rmdir(h, DIRECTORY), 0)
+    f.equal("the save", disk.commit(), 0)
+    const fd = h.open("/file", CREATE)
+    f.equal("its row", h.look("/file").ino, folder.row)
+    f.equal("writing", fillAt(h, fd, 0, DIRECT_PAGES * PAGE), 0)
+    const { free } = folder
+    const page = folder.word(I.ABSENT)
+    // Any page can be its first one, also those with the numbers that mean something for a directory.
+    for (const first of [page, Absent.ALL, Absent.SOME]) {
+      folder.set(I.ABSENT, first)
+      f.equal(`nobody needs a table, page ${first}`, away.make(folder.row), 0)
+    }
+    folder.set(I.ABSENT, page)
+    f.equal("free pages", folder.free, free)
+    f.isWhole(h)
   },
   "the directory is gone when its table is full"(f) {
     const folder = new Folder(f, 5)
