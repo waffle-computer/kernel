@@ -1,13 +1,17 @@
-use nix::libc::_exit;
+use nix::errno::Errno;
+use nix::libc::{_exit, F_TEST, F_TLOCK, F_ULOCK, lockf};
 use nix::pty::{ForkptyResult, forkpty};
 use nix::sys::signal::{Signal, kill};
 use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid, waitpid};
 use nix::unistd::{ForkResult, Pid, fork, pause, read, write};
+use std::fs::{self, File};
+use std::io::{Seek, SeekFrom};
+use std::os::fd::AsRawFd;
 
 const STATUS: i32 = 7;
 
 /// Fork a child that runs `body` and then exits with `STATUS`.
-fn start(body: fn()) -> nix::Result<Pid> {
+fn start(body: impl FnOnce()) -> nix::Result<Pid> {
     // SAFETY: The command has one thread.
     match unsafe { fork() }? {
         ForkResult::Parent { child } => Ok(child),
@@ -31,6 +35,27 @@ fn exits() -> nix::Result<()> {
     kill(child, Signal::SIGTERM)?;
     let killed = WaitStatus::Signaled(child, Signal::SIGTERM, false);
     assert_eq!(waitpid(child, None)?, killed);
+    Ok(())
+}
+
+/// Another process sees exactly the bytes before the file position that this one has locked.
+fn record_lock() -> nix::Result<()> {
+    let path = std::env::temp_dir().join(format!("record-lock-{}", std::process::id()));
+    let mut file = File::create(&path).unwrap();
+    file.seek(SeekFrom::Start(8)).unwrap();
+    // SAFETY: lockf takes numbers.
+    let lock = |command, length| Errno::result(unsafe { lockf(file.as_raw_fd(), command, length) });
+    lock(F_TLOCK, -4)?;
+    assert_eq!(lock(F_TEST, -4), Ok(0));
+    let child = start(|| {
+        assert_eq!(lock(F_TEST, 1), Ok(0));
+        assert_eq!(lock(F_TEST, -1), Err(Errno::EACCES));
+    })?;
+    assert_eq!(waitpid(child, None)?, WaitStatus::Exited(child, STATUS));
+    lock(F_ULOCK, -4)?;
+    let child = start(|| assert_eq!(lock(F_TEST, -4), Ok(0)))?;
+    assert_eq!(waitpid(child, None)?, WaitStatus::Exited(child, STATUS));
+    fs::remove_file(path).unwrap();
     Ok(())
 }
 
@@ -76,6 +101,7 @@ fn thread_signal() -> nix::Result<()> {
 
 pub fn check() -> nix::Result<()> {
     exits()?;
+    record_lock()?;
     terminal()?;
     thread_signal()?;
     println!("nix children");
