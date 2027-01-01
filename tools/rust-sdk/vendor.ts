@@ -1,4 +1,4 @@
-import { join, parse } from "node:path"
+import { join, parse, resolve } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 
 interface Vendoring {
@@ -14,6 +14,15 @@ interface Vendoring {
   readonly signal?: AbortSignal
 }
 
+/** A relative home counts from the caller's folder, wherever Cargo runs. */
+function withAbsoluteHomes(env: NodeJS.ProcessEnv) {
+  const homes = ["CARGO_HOME", "RUSTUP_HOME"].flatMap((key) => {
+    const path = env[key]
+    return path ? [[key, resolve(path)]] : []
+  })
+  return { ...env, ...Object.fromEntries(homes) }
+}
+
 /**
  * Copies the crates of a lockfile. Offline, they may come from an archive that the config in
  * Cargo's home names instead of crates.io. Cargo also reads the config of every folder above the
@@ -21,11 +30,15 @@ interface Vendoring {
  * it runs in the root folder then.
  */
 export async function vendorCrates(options: Vendoring) {
-  const { project, env, signal } = options
+  const { project, signal } = options
   const args = options.cargo.concat("vendor", "--locked", "--quiet")
   args.push("--manifest-path", join(project, "Cargo.toml"))
   if (options.hasVersionedDirs) args.push("--versioned-dirs")
   if (options.offline) args.push("--offline", "--respect-source-config")
   const cwd = options.offline ? parse(project).root : project
-  await runOwned(args.concat(options.directory), { cwd, env, signal })
+  await runOwned(args.concat(options.directory), {
+    cwd,
+    env: withAbsoluteHomes(options.env),
+    signal,
+  })
 }

@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
 import { TEST_CAP_MS, testDeadline } from "./caps.ts"
 import { cleanEnvironment } from "./environment.ts"
 import { stagePorts, vendor } from "./ports.ts"
@@ -74,13 +74,13 @@ async function archive(registry: string, project: string) {
     const lines = (await readFile(entry, "utf8")).split("\0")
     const line = lines.find((item) => item.startsWith("{") && JSON.parse(item).vers === version)
     assert.ok(line, crate)
-    const index = join(registry, "index", entry.slice(entry.indexOf("/.cache/") + 8))
+    const index = join(registry, "index", entry.slice(entry.lastIndexOf("/.cache/") + 8))
     await mkdir(dirname(index), { recursive: true })
     await appendFile(index, line + "\n")
   }
 }
 
-/** Writes a Cargo config that replaces crates.io, and returns an environment with it as its home. */
+/** Writes a Cargo config that replaces crates.io. In the environment, the path to it is relative. */
 async function replaceCrates(directory: string, source: string) {
   await mkdir(directory, { recursive: true })
   const config = `[source.crates-io]
@@ -89,7 +89,7 @@ replace-with = "archived"
 ${source}
 `
   await writeFile(join(directory, "config.toml"), config)
-  return { ...cleanEnvironment(), CARGO_HOME: directory }
+  return { ...cleanEnvironment(), CARGO_HOME: relative(process.cwd(), directory) }
 }
 
 test(
