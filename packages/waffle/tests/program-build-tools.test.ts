@@ -272,12 +272,18 @@ function assertPreparedForHead(): string {
   return head
 }
 
+/** Fills `directory` with a stand-in for every tool source, some of which are in folders. */
+function writeToolSources(directory: string, text: (file: string) => string): void {
+  for (const file of programToolSources) {
+    mkdirSync(dirname(join(directory, file)), { recursive: true })
+    writeFileSync(join(directory, file), text(file))
+  }
+}
+
 function checkWorkspacePrepare(scratch: string, installed: string): void {
   const workspace = join(scratch, "packages/waffle")
   cpSync(installed, workspace, { recursive: true })
-  mkdirSync(join(scratch, "tools"))
-  for (const file of programToolSources)
-    writeFileSync(join(scratch, "tools", file), "// foreign consumer helper\n")
+  writeToolSources(join(scratch, "tools"), () => "// foreign consumer helper\n")
   const receipt = readFileSync(join(installed, "tooling/program/program-transformer.json"))
   const prepare = () =>
     execFileSync(process.execPath, [join(workspace, "prepare.ts")], {
@@ -657,8 +663,7 @@ function workspaceFixture(scratch: string, name: string, tracked: readonly strin
     ],
     { cwd: scratch },
   )
-  for (const file of programToolSources)
-    writeFileSync(join(scratch, "tools", file), "source " + file)
+  writeToolSources(join(scratch, "tools"), (file) => "source " + file)
   for (const file of waylandSdkSources) {
     const target = join(scratch, "tools/wayland-sdk", file)
     mkdirSync(dirname(target), { recursive: true })
@@ -706,11 +711,12 @@ test.each([
     try {
       const installed = workspaceFixture(scratch, name, tracked)
       const staged = join(installed, "tooling/program")
-      for (const file of programToolSources) writeFileSync(join(staged, file), "packaged " + file)
+      writeToolSources(staged, (file) => "packaged " + file)
       const metadata = join(staged, "program-transformer.json")
       const receipt = '{"commit":"' + "a".repeat(40) + '"}\n'
       writeFileSync(metadata, receipt)
       writeFileSync(join(staged, "wasi-command.mjs"), "// packaged runner")
+      writeFileSync(join(staged, "rust-sdk.tar.gz"), "packaged SDK")
       await packageProgramTools(installed)
       for (const file of programToolSources)
         assert.equal(readFileSync(join(staged, file), "utf8"), "packaged " + file)
