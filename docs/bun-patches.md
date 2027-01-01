@@ -1153,7 +1153,7 @@ the verified source archive and compares both modes with Linux.
 
 ## Start records and Linux answers in shared libc
 
-`waffle-computer/wasi-libc` (`waffle` branch, fork pull requests 81 to 100, 102 and 103, pinned by `packages/waffle/scripts/wasi-libc.json`) against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; cloudlibc BSD-2-Clause; musl MIT).
+`waffle-computer/wasi-libc` (`waffle` branch, fork pull requests 81 to 103, pinned by `packages/waffle/scripts/wasi-libc.json`) against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; cloudlibc BSD-2-Clause; musl MIT).
 
 Adapted upstream files:
 
@@ -1174,6 +1174,7 @@ Adapted upstream files:
 - `libc-top-half/musl/src/time/__tz.c`: a rule in `TZ` takes hours from -167 to 167, and zone files of version 4 are read.
 - `libc-top-half/musl/src/misc/getopt.c`: one scanner for `getopt`, `getopt_long` and `getopt_long_only`, with glibc's order and messages. It replaces `getopt_long.c`.
 - `libc-top-half/musl/src/stdio/{__fdopen,stdin,stdout}.c` and `src/internal/stdio_impl.h`: buffers of 4,096 bytes instead of `BUFSIZ`.
+- `libc-top-half/musl/src/stdio/{__stdio_exit,__stdio_write,__stdout_write,__towrite,fclose,fflush,freopen,ofl,setvbuf}.c`: a full buffer goes out by itself, `stdout` looks for a terminal before its first output, and `fflush` keeps the unread input of a pipe. `__stdio_dispatch_write.c` is gone.
 - `libc-top-half/musl/src/conf/{fpathconf,sysconf}.c` and `include/{limits,sys/param}.h`: glibc's answers for transfer sizes and links, and the kernel's limit for `_SC_ARG_MAX`. `ARG_MAX` and `NCARGS` are gone.
 - `libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c`: `__wasilibc_nocwd_openat_nomode` creates files with 0666 and the umask.
 
@@ -1188,6 +1189,7 @@ Original Waffle code:
 - `libc-bottom-half/sources/waffle-process.c`: `wait3` and `wait4` report the time that `runtime_proc.waitid` gives with `WUSAGE`.
 - `libc-bottom-half/clocks/children-time.h` and `libc-bottom-half/sources/waffle-process.c`: `times` and `getrusage(RUSAGE_CHILDREN)` ask `runtime_proc.children_cpu_time` for the time of the children that were waited for.
 - `libc-bottom-half/cloudlibc/src/libc/time/CLOCK_{PROCESS,THREAD}_CPUTIME_ID.c`: the two clocks.
+- `libc-bottom-half/sources/waffle-continuation-fork.c`: a child of `fork` frees the streams that other threads had locked.
 - `libc-bottom-half/sources/waffle-continuation-fork.c`: without threads, `vfork` tells the kernel that the child borrows the memory of its parent.
 - `libc-bottom-half/headers/private/wasi/waffle_vfork.h` and `libc-bottom-half/sources/{waffle-continuation-fork,waffle-signal,waffle_rlimit}.c`: that child shares its parent's memory, so `vfork` notes the parent's signal actions and stack limits and puts them back before the parent goes on.
 

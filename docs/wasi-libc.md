@@ -318,6 +318,12 @@ conversion (`%Lf` and the rest) in the default `printf` or `scanf` family writes
 `-lc-printscan-long-double` to stderr and aborts, instead of printing nothing.
 
 `fopen`, `fdopen`, `stdin` and `stdout` have buffers of 4,096 bytes, as on Linux. `BUFSIZ` is still 1,024.
+A full buffer goes out by itself, so several programs can write to one pipe without cutting each other's
+pieces. Only a single call that brings more than a buffer writes more at once. `stdout` is line buffered on
+a terminal and fully buffered elsewhere, from its first line on.
+
+`fflush` moves a file back to where the program stopped reading. On a pipe, a socket or a terminal it
+returns 0 and keeps the input that was read ahead. `fclose` and `freopen` drop it.
 
 Stderr is unbuffered. `setvbuf(stderr, NULL, _IOLBF, size)` gives it a line buffer and `_IOFBF` a full one,
 as in glibc, when the call comes before any output. Each write to the descriptor then carries a whole
