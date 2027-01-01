@@ -657,6 +657,7 @@ test("the packed CMake gate runs with libc and its sysroot cache inputs", () => 
 test("the native WASI command harness and libc profile inputs select libc qualification", () => {
   expect(isSelected("libc", "tools/rust-sdk/mixed/src/main.rs")).toBe(true)
   expect(isSelected("libc", "tools/rust-sdk/target.ts")).toBe(true)
+  expect(isSelected("libc", "tools/go-sdk/library.patch")).toBe(true)
   expect(isSelected("libc", "tools/program-wasi-command.ts")).toBe(true)
   expect(isSelected("libc", "tools/program-build-tools.ts")).toBe(true)
   expect(isSelected("libc", "tools/tar-gz.ts")).toBe(true)
@@ -775,7 +776,12 @@ test("shared workflow inputs select the gates that consume them", () => {
       expect(isSelected(name, path), `${name}: ${path}`).toBe(true)
   }
   expect(isSelected("program_sdk", "tools/program-wasi-command.ts")).toBe(true)
-  for (const runner of ["tools/program-wasi-kernel.ts", "tools/program-wasi-kernel.test.ts"])
+  for (const runner of [
+    "tools/program-wasi-kernel.ts",
+    "tools/program-wasi-kernel.test.ts",
+    "tools/program-wasi-links.ts",
+    "tools/program-wasi-paths.ts",
+  ])
     expect(isSelected("program_sdk", runner), runner).toBe(true)
   const generator = "packages/waffle/tests/kernel/page/api/streams/threaded-generator.c"
   for (const job of ["program_sdk", "browser", "kernel_core"])
@@ -1609,7 +1615,9 @@ test("program-smoke runs for SDK and runtime inputs", () => {
     "tools/program-wafflify.test.ts",
     "packages/waffle/tests/kernel/guests/forks/two-ways.c",
     "tools/wasi-artifact-fixture.ts",
+    "tools/fixtures/linked-paths.c",
     "tools/fixtures/stock-locks.c",
+    "tools/fixtures/working-directory.c",
     "tools/tsconfig.kernel-tools.json",
     ".github/workflows/release.yml",
     "tools/stage-wafflify-release.ts",
@@ -1672,6 +1680,7 @@ test("program-smoke runs for SDK and runtime inputs", () => {
     : []
   for (const required of [
     "*.ts",
+    "go-sdk/**/*.ts",
     "rust-sdk/**/*.ts",
     "wayland-sdk/**/*.ts",
     "wafflify/**/*.ts",
@@ -1729,6 +1738,8 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
   const rustSdkRuns = rustSdkSteps.map((step) => stringField(step.run)).join("\n")
   expect(rustSdkRuns).toContain("bun run test:rust-sdk")
   expect(rootScripts["test:rust-sdk"]).toBe("bun tools/rust-sdk/install.ts")
+  expect(rustSdkRuns).toContain("bun run test:go-sdk")
+  const goSdkTests = extractTestFiles(String(rootScripts["test:go-sdk"]))
   const webkitRuns = browserWebkitSteps.map((step) => stringField(step.run)).join("\n")
   expect(webkitRuns).not.toContain("bun run test:rust-sdk")
   expect(webkitRuns).toContain("bun run test:wayland-sdk")
@@ -1742,6 +1753,7 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
     ["wafflify", wafflifyTests],
     ["browser-webkit:test:wayland-sdk", waylandSdkTests],
     ["rust-sdk:test:rust-sdk", RUST_SDK_SUITES],
+    ["rust-sdk:test:go-sdk", goSdkTests],
   ]
   const owners = new Map<string, string>()
   for (const [bucket, files] of buckets) {

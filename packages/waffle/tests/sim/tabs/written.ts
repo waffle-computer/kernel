@@ -17,6 +17,16 @@ interface Written {
 }
 /** By the name of the history, or of the fault that it has to find. */
 export const written: Readonly<Record<string, Written>> = {
+  "compares-only-the-folder": { times: { delay: 15, clear: 300 }, waits: { 0: [60, 105] } },
+  "a clear that takes only the files while the disk Worker opens the volume": {
+    times: { delay: 15, clear: 300 },
+    waits: { 0: [60, 105] },
+  },
+  "a new tab that hears late who had the volume as it was opened": {
+    times: { install: 700 },
+    waits: { 0: 305 },
+    odd: { newest: true },
+  },
   "closes-the-file-of-a-tab-that-is-seen-again": {
     times: { stop: 2000, work: 400 },
     waits: { 1: [0, 30] },

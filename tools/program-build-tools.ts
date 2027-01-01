@@ -111,6 +111,7 @@ export {
 } from "./wasi-libc-install.ts"
 export { releaseDownload, type ReleaseDownloadOptions } from "./ci-release-download.ts"
 export { installRustSdk, type RustSdk, type RustSdkOptions } from "./rust-sdk/installation.ts"
+export { goArchive, goBuildEnvironment, installGo, overlayGo, type GoSdk } from "./go-sdk/sdk.ts"
 export {
   admittedMaximumPages,
   SHARED_MEMORY_MAX_PAGES,
@@ -921,6 +922,11 @@ export interface StageProgramOptions {
   readonly optimizerTimeoutMs?: number
   /** The level `wasm-opt` runs at for this program. `ProgramOptimizationLevel.Size` when omitted. */
   readonly optimizationLevel?: ProgramOptimizationLevel
+  /**
+   * The most IR nodes of a function that `wasm-opt` inlines into its only caller, from 0 to 10,000,
+   * which it is when omitted. Lower it when Wafflify refuses a function that `wasm-opt` made too large.
+   */
+  readonly oneCallerInlineMaxNodes?: number
   /** Omit generated TypeScript reference modules for JSON-only publications when false. */
   readonly emitReferences?: boolean
   /** Also publish `<name>-symbols.json` and, by default, its TypeScript reference. */
@@ -994,6 +1000,7 @@ export function stageProgram(
         destination: candidate,
         producerReceipt,
         level: options.optimizationLevel,
+        oneCallerInlineMaxNodes: options.oneCallerInlineMaxNodes,
         memoryMaximumPages: verification.privateMaximumPages,
         growingTables,
         ...(continuation || verification.profile === VerificationMode.Shared
@@ -1513,7 +1520,7 @@ function guestDisassembler(path: string, sdk?: string): Disassemble {
 }
 
 /** The hook that a program has when the kernel keeps its working directory. */
-const GETCWD_IMPORT = "getcwd"
+export const GETCWD_IMPORT = "getcwd"
 
 /**
  * The `runtime_fs` imports of Waffle's libc profile. Only `waffle-process.o` defines the hooks
@@ -1547,6 +1554,9 @@ export const waffleLibcProfileImports: ReadonlySet<string> = new Set([
   "sem_post",
   "sem_getvalue",
   "sync",
+  "path_statfs",
+  "fd_statfs",
+  "sysinfo",
 ])
 
 const retiredRuntimeFsImports: ReadonlySet<string> = new Set([

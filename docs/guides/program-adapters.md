@@ -92,6 +92,12 @@ export default makeAdapter
   the number that it answers as status.
 - `dispatch()` runs the program's handlers for one signal, instead of the dispatcher in its module.
 
+The runtime makes the program's memory larger ahead of what the program asks for. So `exports.memory.buffer`,
+`guest.bytes` and `guest.view` can be longer than the memory that the program has. Write only to memory that the
+program has given you: behind its end nothing stops you, and the program expects zeros there when it gets that memory
+later. `guest.holds(address, length)` says whether the program has all of a range. Each growth empties older views, so
+read `guest.bytes` and `guest.view` again after each call into the program.
+
 Each process has a Worker of its own. Once a program with the adapter has been loaded, one Worker always
 waits for the next process, and it loads the module meanwhile. With `preload: true` that includes the first
 process. That Worker ends when the last program with the adapter is taken back. So the top level of the

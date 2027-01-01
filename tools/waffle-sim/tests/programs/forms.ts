@@ -1,7 +1,7 @@
 /** Ways in which a program names elements of shared memory, and those that go past the scheduler. */
 
-/** Each of the forms touches this word once. */
-export const TOUCHED = 5
+/** Each of the forms touches this word once. Eight bytes can begin there too. */
+export const TOUCHED = 6
 interface Holder {
   readonly missing?: Holder
   readonly words?: Int32Array
@@ -17,6 +17,7 @@ export const forms: readonly ((words: Int32Array, holder: Holder) => unknown)[] 
       (TOUCHED - 1) * words.BYTES_PER_ELEMENT,
       true,
     ),
+  (words) => new DataView(words.buffer).getBigInt64(TOUCHED * words.BYTES_PER_ELEMENT, true),
   (words) => (words[TOUCHED] = 1),
   (_, holder) => holder.words?.[TOUCHED],
   (words, holder) => {
@@ -36,6 +37,9 @@ export function past(words: Int32Array): readonly (() => unknown)[] {
     () => new DataView(shared).getUint32(0),
     () => new DataView(shared).getUint32(1, true),
     () => new DataView(shared).setUint32(0, 1, true),
+    // Eight bytes that begin in the middle of eight.
+    () => new DataView(shared).getBigInt64(4, true),
+    () => new DataView(shared).setFloat64(4, 1, true),
     () => Array.from(words),
     () => words.indexOf(1),
     () => words.subarray(1).at(0),

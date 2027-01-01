@@ -40,6 +40,8 @@ export const wasiCommandSources = [
   "program-wasi-locks.ts",
   "program-wasi-lock-table.ts",
   "program-wasi-kernel.ts",
+  "program-wasi-links.ts",
+  "program-wasi-paths.ts",
   "wasm-function-imports.ts",
 ] as const
 /**
@@ -66,6 +68,10 @@ export const programToolSources = [
   "program-symbols.ts",
   "rust-sdk/cache.ts",
   "rust-sdk/installation.ts",
+  "go-sdk/LICENSE",
+  "go-sdk/library.patch",
+  "go-sdk/README.md",
+  "go-sdk/sdk.ts",
 ] as const
 export const rustSdkBundle = "rust-sdk.tar.gz"
 /**
@@ -115,9 +121,11 @@ export const rustSdkSources = [
   "tools/rust-sdk/ports/src/lib.rs",
   "tools/rust-sdk/requirements.ts",
   "tools/rust-sdk/rustix.patch",
+  "tools/rust-sdk/socket2.patch",
   "tools/rust-sdk/std.patch",
   "tools/rust-sdk/stop-signal.ts",
   "tools/rust-sdk/target.ts",
+  "tools/rust-sdk/tokio.patch",
 ] as const
 
 /** Only a checkout of this repository tracks these. The package and an installation of it have no Rust sources. */

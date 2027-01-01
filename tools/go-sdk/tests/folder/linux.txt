@@ -1,0 +1,158 @@
+== without PWD
+write here/file: <nil>
+write before/file: <nil>
+at the start: folder /here: <nil>
+at the start: chmod file: <nil>
+at the start: write new: <nil>
+here/file -rw-------
+here/new -rw-r-----
+before/file -rw-r--r--
+before/new: not there
+chdir ../before: <nil>
+after chdir: folder /before: <nil>
+after chdir: chmod file: <nil>
+after chdir: write new: <nil>
+before/file -rw-------
+before/new -rw-r-----
+mkdir: <nil>
+symlink: <nil>
+write far/file: <nil>
+chdir link/..: <nil>
+after link/..: folder /far: <nil>
+after link/..: chmod file: <nil>
+after link/..: write new: <nil>
+far/file -rw-------
+far/new -rw-r-----
+open here: <nil>
+chdir to an open folder: <nil>
+in the open folder: folder /here: <nil>
+in the open folder: chmod file: <nil>
+in the open folder: write new: <nil>
+chdir to a file: refused
+chdir to nothing: not there
+still there: folder /here: <nil>
+still there: chmod file: <nil>
+still there: write new: <nil>
+rename: <nil>
+mkdir here: <nil>
+write here/file: <nil>
+chmod moved/file: <nil>
+after the rename: folder /moved: <nil>
+after the rename: chmod file: <nil>
+after the rename: write new: <nil>
+moved/file -rw-------
+here/file -rw-r--r--
+here/new: not there
+remove: <nil>
+mkdir moved: <nil>
+write moved/file: <nil>
+after the removal: folder : not there
+after the removal: chmod file: not there
+after the removal: write new: not there
+moved/file -rw-r--r--
+moved/new: not there
+chmod by its whole path: <nil>
+moved/file -rw-------
+chdir back: <nil>
+back: folder /before: <nil>
+back: chmod file: <nil>
+back: write new: <nil>
+== PWD is right
+write here/file: <nil>
+write before/file: <nil>
+at the start: folder /here: <nil>
+at the start: chmod file: <nil>
+at the start: write new: <nil>
+here/file -rw-------
+here/new -rw-r-----
+before/file -rw-r--r--
+before/new: not there
+== PWD names a link to the folder
+write here/file: <nil>
+write before/file: <nil>
+at the start: folder /way: <nil>
+at the start: chmod file: <nil>
+at the start: write new: <nil>
+here/file -rw-------
+here/new -rw-r-----
+before/file -rw-r--r--
+before/new: not there
+== PWD is an old folder
+write here/file: <nil>
+write before/file: <nil>
+at the start: folder /here: <nil>
+at the start: chmod file: <nil>
+at the start: write new: <nil>
+here/file -rw-------
+here/new -rw-r-----
+before/file -rw-r--r--
+before/new: not there
+chdir ../before: <nil>
+after chdir: folder /before: <nil>
+after chdir: chmod file: <nil>
+after chdir: write new: <nil>
+before/file -rw-------
+before/new -rw-r-----
+mkdir: <nil>
+symlink: <nil>
+write far/file: <nil>
+chdir link/..: <nil>
+after link/..: folder /far: <nil>
+after link/..: chmod file: <nil>
+after link/..: write new: <nil>
+far/file -rw-------
+far/new -rw-r-----
+open here: <nil>
+chdir to an open folder: <nil>
+in the open folder: folder /here: <nil>
+in the open folder: chmod file: <nil>
+in the open folder: write new: <nil>
+chdir to a file: refused
+chdir to nothing: not there
+still there: folder /here: <nil>
+still there: chmod file: <nil>
+still there: write new: <nil>
+rename: <nil>
+mkdir here: <nil>
+write here/file: <nil>
+chmod moved/file: <nil>
+after the rename: folder /moved: <nil>
+after the rename: chmod file: <nil>
+after the rename: write new: <nil>
+moved/file -rw-------
+here/file -rw-r--r--
+here/new: not there
+remove: <nil>
+mkdir moved: <nil>
+write moved/file: <nil>
+after the removal: folder : not there
+after the removal: chmod file: not there
+after the removal: write new: not there
+moved/file -rw-r--r--
+moved/new: not there
+chmod by its whole path: <nil>
+moved/file -rw-------
+chdir back: <nil>
+back: folder /before: <nil>
+back: chmod file: <nil>
+back: write new: <nil>
+== PWD names nothing
+write here/file: <nil>
+write before/file: <nil>
+at the start: folder /here: <nil>
+at the start: chmod file: <nil>
+at the start: write new: <nil>
+here/file -rw-------
+here/new -rw-r-----
+before/file -rw-r--r--
+before/new: not there
+== PWD is relative
+write here/file: <nil>
+write before/file: <nil>
+at the start: folder /here: <nil>
+at the start: chmod file: <nil>
+at the start: write new: <nil>
+here/file -rw-------
+here/new -rw-r-----
+before/file -rw-r--r--
+before/new: not there

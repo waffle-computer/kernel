@@ -8,4 +8,4 @@ publish = false
 
 [dependencies]
 libc = "=0.2.191"
-mio = { version = "=1.2.4", features = ["net", "os-ext", "os-poll"] }
+mio = { version = "=1.2.6", features = ["net", "os-ext", "os-poll"] }

@@ -188,6 +188,7 @@ jobs:
               - "packages/waffle/tests/{kernel,sim,store}/**"
               # `bun run sim` also has suites for the core in Rust, which it builds.
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
+              - "packages/waffle/tooling/built-wasm.ts"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -271,9 +272,10 @@ jobs:
               - "packages/waffle/tooling/{ci-paths.test,host-interface,built-wasm,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
               - "packages/waffle/tooling/program/**"
               - "tools/ci-*.ts"
-              - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots}.c"
+              - "tools/fixtures/{linked-paths,stock-locks,stock-process,threaded-fork-roots,working-directory}.c"
               - "tools/tsconfig.kernel-tools.json"
               - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-companion-check,wafflify-companions,threads-guest-module,wafflify-fork-fixture,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
+              - "tools/go-sdk/sdk.ts"
               - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,pack,pack.test,preparation,release,release.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
               - "tools/rust-sdk/{cache,installation}.ts"
               - "tools/waffle-process.cfg"
@@ -360,6 +362,7 @@ jobs:
               - "packages/waffle/cmake/**"
               - "tools/wasi-libc-install.ts"
               - "tools/wasi-cxx-sysroot-outputs.txt"
+              - "tools/go-sdk/sdk.ts"
               - "tools/program-build-tools.ts"
               - "tools/waffle-process.cfg"
               - "tools/program-preparation.ts"
@@ -385,6 +388,7 @@ jobs:
               - "packages/waffle/tests/**"
               - "packages/waffle/testing/**"
             libc:
+              - "tools/go-sdk/**"
               - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
               # The packaged Rust SDK carries the license.
@@ -430,8 +434,10 @@ jobs:
               - "packages/waffle/core/path-bytes.ts"
               - "tools/program-wasi-command.ts"
               - "tools/program-wasi-kernel.ts"
+              - "tools/program-wasi-links.ts"
               - "tools/program-wasi-lock-table.ts"
               - "tools/program-wasi-locks.ts"
+              - "tools/program-wasi-paths.ts"
               - "tools/runtime-source.ts"
               - "tools/linked-artifacts.ts"
               - "tools/linked-imports.ts"
@@ -530,6 +536,7 @@ jobs:
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
+              - "tools/go-sdk/sdk.ts"
               - "tools/ci-*.ts"
               - "package.json"
               - "bun.lock"
@@ -1512,7 +1519,7 @@ jobs:
     name: Rust SDK
     needs: artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc == 'true'
     steps:
       - uses: actions/checkout@v4
@@ -1576,6 +1583,9 @@ jobs:
         run: |
           bun tools/rust-sdk/install-nightly.ts
           bun run test:rust-sdk
+      - name: Run Go programs and Go's own file tests with the Go SDK
+        timeout-minutes: 8
+        run: bun run test:go-sdk
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
