@@ -1,6 +1,6 @@
 /**
- * `work` with a signal of its own, which is aborted as soon as one of `signals` is. Nobody waits for `work` then. No
- * `AbortSignal.any`: WebKit keeps a page for good that listens to one.
+ * `work` with a signal of its own, which is aborted as soon as one of `signals` is, also long after `work` is done. It is aborted
+ * too when `work` fails. Nobody waits for `work` then. No `AbortSignal.any`: WebKit keeps a page for good that listens to one.
  */
 export async function unlessAnyAborted<T>(
   signals: readonly AbortSignal[],
@@ -15,8 +15,10 @@ export async function unlessAnyAborted<T>(
   })
   try {
     return await unlessAborted(work(either.signal), either.signal)
-  } finally {
+  } catch (error) {
     for (const forget of forgets) forget()
+    either.abort(error)
+    throw error
   }
 }
 /** `work`, or the signal's reason as soon as it is aborted. The work itself goes on then, and what comes of it is dropped. */

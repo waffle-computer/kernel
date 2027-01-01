@@ -88,6 +88,9 @@ export const isThreaded = (text: string): boolean =>
 
 /** Whether it asks the kernel for everything itself, as an engine does whose own modules nobody prepares. */
 const isEngine = (text: string): boolean => text.includes('#include "asks.h"')
+/** Whether it is built as somebody does who has only the WASI SDK, with that one's C library. */
+const SDK_SYSROOT = "share/wasi-sysroot"
+const isOfSdk = (text: string): boolean => /^#define OTHER_LIBRARY$/m.test(text)
 
 export interface Built {
   readonly guest: Guest
@@ -107,12 +110,14 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     sysroots.set(target, known)
     return known
   }
+  const libraryFor = async ({ sysroot }: Guest, target: WasiTarget): Promise<string> =>
+    sysroot !== undefined && target === PLAIN ? join(sysroot, target) : sysrootFor(target)
   return onAll(guests, async (guest) => {
     const source = await placeOf(guest)
     const text = await Bun.file(source).text()
     const target = (guest.isThreaded ?? isThreaded(text)) ? THREADS : PLAIN
-    const isOther = guest.sysroot !== undefined && target === PLAIN
-    const sysroot = isOther ? join(guest.sysroot, target) : await sysrootFor(target)
+    const ofSdk = isOfSdk(text)
+    const sysroot = ofSdk ? join(sdk, SDK_SYSROOT) : await libraryFor(guest, target)
     const needs = NEEDS.filter(({ when }) => when.test(text))
     const objects = needs
       .flatMap((need) => need.objects ?? [])
@@ -141,7 +146,7 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     const made = libraries.length > 0 ? await linked(core, libraries) : core
     const profile = target === THREADS ? InterruptProfile.Supervised : InterruptProfile.Ordinary
     const { bytes, receipt } =
-      (guest.isUnprepared ?? isEngine(text))
+      (guest.isUnprepared ?? (ofSdk || isEngine(text)))
         ? { bytes: made, receipt: undefined }
         : await prepare(made, profile)
     await Bun.write(join(out, `${guest.name}.wasm`), bytes)

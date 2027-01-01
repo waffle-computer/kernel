@@ -71,7 +71,11 @@ runtime aborts its URL fetch, including while waiting for headers or body bytes.
 `installPrograms` caller can also abort its installation with `options.signal`.
 
 `source(signal)` and `script.source(signal)` get an abort signal too. It is aborted when the
-program is removed or the runtime ends, and nobody waits for the loader after that. A late answer
+program is removed or the runtime ends, also long after the loader has answered. It is aborted
+as well when this load fails, such as when the Worker for the program's adapter can't start. The
+next load calls the loader again with another signal. So does a `fork` that needs the program's
+bytes when its file was changed or deleted. Nobody waits for the loader once its signal
+is aborted. A late answer
 or error is dropped. The package's `dispose` can run while such a loader still works, so a loader
 that writes files should stop when the signal is aborted, or `dispose` should wait for it.
 

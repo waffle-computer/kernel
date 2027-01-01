@@ -5,7 +5,7 @@ import { Making } from "../kernel/core/making.ts"
 import { PageInRust, PageOwner } from "../kernel/core/page-in-rust.ts"
 import { newTables, tableBytes, type Tables } from "../kernel/core/tables.ts"
 import { type CoreModules, formatFiles, wordsOf } from "../kernel/core.ts"
-import { SystemImage } from "../kernel/late/system-image.ts"
+import { imageBytes, loadImage, SystemImage } from "../kernel/late/system-image.ts"
 import type { Life, Machine } from "../kernel/page/api/page.ts"
 import { Undertaker } from "../kernel/page/burial.ts"
 import { brokenTable } from "../kernel/page/own/broken-table.ts"
@@ -30,6 +30,8 @@ const PAGES_PER_MAP = 256
 const NO_PROGRAMS = { processes: 32, pipes: 16, blocks: 32 }
 /** A volume's file grows in steps of this size at least. */
 const GROWTH = 1024 * 1024
+
+const noProgram = (): Promise<never> => Promise.reject(new Error("no program can start here"))
 
 /** The bytes of a volume, which go with the page. Nothing here can fail or get lost. */
 class MemoryFile implements DiskFile {
@@ -117,6 +119,8 @@ export async function memoryMachine(
   }
   try {
     counted.addWasm(tableBytes(at, areas) / PAGE_BYTES)
+    const image = await loadImage([], noProgram)
+    counted.add(imageBytes(image))
     const modules = { ...compiled, ...newTables(at, areas) }
     const kernel = pageOn(modules, at)
     const volume = isOnDisk ? diskIn(modules, at) : undefined
@@ -130,7 +134,7 @@ export async function memoryMachine(
       kernel,
       files,
       core,
-      image: new SystemImage({ entries: [], bytes: counted.make(0) }),
+      image: new SystemImage(image),
       serveGraphics: () => {},
       dropGraphics: () => {},
       // The folder holds the file through this call. There is no supplier for a file without staged bytes.
@@ -141,7 +145,7 @@ export async function memoryMachine(
       offerBytes: () => () => Promise.resolve(),
       remember: () => {},
       packedProblem: () => undefined,
-      openLanes: () => Promise.reject(new Error("no program can start here")),
+      openLanes: noProgram,
       stop,
     }
   } catch (error) {

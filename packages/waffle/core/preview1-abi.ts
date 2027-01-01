@@ -179,6 +179,7 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   [WasmForkImport.Restore, fn([])],
   [WasmForkImport.Reserve, fn([])],
   [WasmForkImport.Resume, fn([])],
+  [WasmForkImport.Call, fn([I32])],
   [WasmSleepImport.READ, fn([I32, I32, I32, I32])],
   [WasmSleepImport.PPOLL, fn([I32, I32, I32, I32, I32])],
   [WasmSleepImport.RESERVE, fn([I32, I32])],

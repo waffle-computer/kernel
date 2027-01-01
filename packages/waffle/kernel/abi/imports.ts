@@ -69,6 +69,7 @@ type HostCalls<P> = Pick<
   | "environ"
   | "forkReserve"
   | "forkResume"
+  | "forkCall"
 >
 
 /**
@@ -183,6 +184,10 @@ export function hostImports<P>(
       Restart.NOINTR,
       () => EINTR,
     ),
+    "runtime_proc.fork_call": {
+      ...waits(1, () => -ENOSYS, Restart.NOINTR),
+      apart: (record) => calls.forkCall(seat.proc, record),
+    },
   }
 
   const plain: Record<string, AnyImport> = {

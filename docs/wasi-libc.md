@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.34](https://github.com/waffle-computer/wasi-libc/tree/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342)
+[Waffle libc 0.4.35](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice                   | What it enables                                                                                                                                                                                                                           |
@@ -34,7 +34,7 @@ Direct WASI calls bypass those updates. See [the host ABI](host-abi.md#libc-prof
 
 ## Why libc must be rebuilt
 
-Unchanged wasi-libc stops preopen discovery at the first `BADF` from `fd_prestat_get`. An inherited fd 3 therefore prevents it from discovering root at fd 4. Waffle cannot fix a precompiled third-party scanner without lying about descriptors or translating guest fd numbers. Ordinary unmodified binaries still work when their preopens precede every non-preopen; fd-3 inheritance requires rebuilding the guest scanner.
+Unchanged wasi-libc resolves every path itself, against the root it finds among its descriptors. Waffle gives such a program that root [however it was started](host-abi.md#the-root-preopen), also with an inherited fd 3. Its working directory begins at `/`, whatever the working directory of its parent is. Link with Waffle libc for a program that begins where its parent is.
 
 ## Choose a fork profile
 
@@ -63,7 +63,7 @@ when it interrupts the point's wait. A call that has completed returns its resul
 acts at the next point, and `PTHREAD_CANCEL_ASYNCHRONOUS` also acts only at points. A canceled
 thread runs its cleanup handlers and thread-specific destructors, and `pthread_join` returns
 `PTHREAD_CANCELED`. Canceling another thread, like `pthread_kill`, needs `waffle-process.o`; without
-it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342#readme)
+it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632#readme)
 lists every point.
 
 Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot change how a browser

@@ -1,5 +1,608 @@
 # @waffle-os/runtime
 
+## 0.0.213
+
+### Patch Changes
+
+- 86f7b57: `access` with a mode or a flag that doesn't exist fails with `EINVAL`, as on Linux. Before, the kernel ignored what it didn't know.
+- 8332299: A program with an adapter starts faster. The Worker that waits for the next one loads the adapter's module meanwhile. With `preload: true` that includes the first start. What a module does at its top level now happens before there is a program, and also in a Worker that may never get one.
+- 9e89fee: A page finds the files of copies for `fork` that the program build has made, also for programs of packages, of `registerProgram()` and of `preparedReceipts`. The generated `<name>-prepared.ts` has their addresses in `prepared.copies`, and rows of `programs/manifest.json` name them in `copies`. The program has the SHA-256 of each file, and the page runs no other content. If nobody names a file, or if it is missing or wrong, the page makes the copies itself. `onError` hears of a bad file.
+
+  A packed program says for which version of the runtime it was built. Another version refuses it with a message that says to build it again.
+
+- 973f3e6: The kernel discards disk errors meant for a previous thread. It also waits for `fsync` and `sync` when the ticket counter wraps. Page syncs now wait across the signed 32-bit boundary.
+- 7c43739: `sysinfo`, `statfs` and `fstatfs` also answer a program that runs in a Worker of its own.
+- df32589: After the site's data was cleared, new pages can use the browser's file storage again. In some versions of Chromium, a page that was open during the clear could break it for the whole site until the browser was started again. Also, a sync is never reported as saved once the page has heard that the site's data may be gone.
+- ceeea0e: A page that starts while the site's data is being cleared now costs a new tab its files less often. In some versions of Chromium (159 is one), listing the site's folder from before the clear could delete what a new tab had saved, without any error, or make the browser refuse the site's files to every tab until it was started again. The start and `eraseCorrupt()` now look once more whether the site was cleared, right before they list that folder and right before they ask for the volume's file. When they find a clear, they end with `OWNER_LOST`.
+
+  It can still happen when the clear comes between such a look and the next file call, or right before `eraseCorrupt()` removes a damaged file. Chromium 161 no longer has this fault.
+
+- 7cd5f15: A page that waits for a file which another tab still has open now looks before each new try whether the site's data was cleared. When it finds a clear, its start ends with `OWNER_LOST`. Before, it asked for the file once more, and some versions of Chromium could then refuse the site's files to every tab until the browser was started again. `eraseCorrupt()` looks before each new try too.
+- ec5782e: A clear of the site's data no longer breaks the browser's file storage when the page is busy at that moment, and does so far less often when the page has only just started. The disk Worker now finds out by itself that everything was cleared, instead of waiting for the page to say so. A page that was still starting during the clear hears of it too, and a start that the clear ends fails with `OWNER_LOST` and not with `EIO`. In WebKit that no longer takes eight seconds.
+
+  In Chromium before 161, two moments are left in which a clear can still break the site's file storage: between two file calls of a page that is starting, and in the first 20 seconds of a new site. A second clear or a restart of the browser repairs it.
+
+- d9e45d5: A call already waiting for I/O keeps waiting when another process sets `O_NONBLOCK` and an unrelated event wakes the caller. Programs can also use `fchmod` and `futimens` on an open named pipe, even after its name has been removed.
+- f4f6d59: `boot()` works on the new kernel. The program starts as process number 1, with the console as its input and output. Programs find the console as `/dev/console` too. When the system is over, each of its terminals still has all that was printed, also for a page that reads it only then.
+
+  An executable that doesn't exist no longer makes `boot()` reject. The system is over at once instead, and `result` says that process number 1 failed to start.
+
+- 52f955b: Pass a graphics session to `runtime.boot()` to let PID 1 and its descendants open graphics connections. A foreign or revoked session leaves the runtime free to boot again.
+- 4de9936: After a save that failed, the next start can find a block of that save that the device doesn't give any more. It goes on with the rest, and an `fsync` then says that this is saved. When the device didn't give the newest root record either at the start after that, a file that was whole on the disk was gone. Now both root records say that this save counts before the `fsync` answers. And a start that can't read the newest root record goes on with the older one when only contents of the last save are wrong. Before, it failed with `EIO` each time.
+- f6f61dd: A program that breaks down while it wakes another one, for example because its stack is full, no longer leaves that one waiting for ever. And when it breaks down while it starts another program, that one ends too.
+- f736eb6: A program with threads that has broken the memory where a fork saves its stack ends when it forks. Until now a thread other than the first went on forking without end.
+- d81bc0c: A tab that is busy no longer keeps a workspace from the other tabs. When the leading tab was hidden or closed, the browser could hand the workspace's lock to a waiting tab whose page was busy at that moment. Until that page had time again, no other tab could open the files, and a tab that came back to its running programs lost them. Only disk Workers ask for that lock now.
+- 601d531: A saved volume with a damaged block stays writable when a program deletes a whole file beside it, or makes that file shorter. Until now this could also read the block behind the file's own, and when that one was the damaged one, the volume took no more changes. In the same way, a folder can now be read when only the block behind its last file or behind its own names is damaged. And after a power cut at a certain moment, a volume could open without some files that were whole on the disk, and say nothing of it. It now finds them. When a volume had told that saves were lost and also had a damaged block, files saved right after that could be gone the next time it was opened, or it did not open at all. Now they stay. When only one of the volume's two saved states still has the folders that a page needs to start, it now opens with that one.
+- b361d06: A file that a program deletes or changes while another program's sync makes room on a nearly full disk stays that way, also when an earlier power cut had taken a save. The next page that opened the volume could undo the change, although the program had heard that it was saved.
+- e99b3d6: A write to an open file whose directory was deleted no longer tells whoever watches the tree above that events were lost.
+- bc21696: A start no longer succeeds when the site's data was cleared just before it was over. `filesystem.ready()` then resolved, although the workspace was already gone, and the first call about files failed. It now rejects with `OWNER_LOST`, after `onOwnershipLost` has run with `"storage-lost"`.
+- 6cbb35e: Waffle now detects when you clear site data during the first storage check. `dispose()` keeps retrying a refused save while that check is pending. `eraseCorrupt` reports a lock failure to its caller and stops waiting if its disk Worker goes silent.
+- 9b60a04: Give a program only zeros when its memory grows on the new kernel, also where another program wrote behind its own end.
+- fd6dafc: When a site's data is cleared while a tab is starting, a workspace saved by a new tab stays the one that later tabs open. In Chromium 161 the old tab could make a second, empty file for the same workspace after the clear, and the next tab could open that one, so the saved files seemed to be gone and nobody was told. A start now looks once more whether the site was cleared before it uses an empty file, and a start that finds several files opens the one with data.
+- a09e536: A tab that waits for its volume while the site's data is cleared says so. It sometimes said first that its disk Worker had failed, and started another one.
+- 985fc4f: The disk Worker writes nothing more to a workspace once Chromium freezes the page. Up to version 160, Chromium could end the process of a page that it froze during a save, together with the page that was opened next. A page that was left closes its file and gives the workspace away before it is frozen, so a tab that waits for it isn't left waiting. A tab that is frozen in the background keeps it. Both save the rest when they go on.
+- b28f3a7: A Worker that compiles a program ahead of time closes the program's file without holding up other work. A start that failed cannot close a file the same Worker has opened since. A program that keeps changing the mode of an installed file no longer holds up its removal.
+- 340bd79: A closed file watch is let go at once instead of staying in memory until the runtime ends. When a package fails to release what it has, the end of the runtime still stops every program load. A way out to the network that the kernel refuses gives its socket back.
+- 7296023: In Node and Bun, the kernel locks files in a folder of the computer itself, and says when no program has one of them open any more, so that it is closed on the computer too. A directory of the folder that a program goes to is closed also when its thread is ended in the middle of that.
+- 72d10dc: In Node and Bun, a file that a program had open in a mounted folder of the computer is now closed also when the runtime ends one of its threads just as that thread is about to close it. Before, it could stay open until the whole process ended, and `unmount()` waited for its time limit.
+- 8635c67: Resolve paths and the working directory in the command runner for Node, for programs that leave both to the kernel. A path follows its links as on Linux, so `..` behind a link is the directory above the one that the link leads to.
+- 33fd465: A command is everything it starts. `kill()`, `deadlineMs` and `onLeaderExit: "stop"` end all of it, also processes in sessions of their own, and `result` waits until the last one has ended. A kill or a deadline is answered at once while the kernel still starts, and a signal sent right after `spawn()` reaches the program. Signals for one command arrive in the order in which they were sent.
+
+  When too many commands run at once, each one that finds no room ends as `start-failed` with `EAGAIN`. A command that ends no longer takes a pipe from one that is just starting.
+
+- 6a152f4: `writeFile` with `ifContent` fails with `EACCES` for a file that the page may write but not read. It compared the contents of such a file before, which told the page what is in it. `remove` with `ifContent` has always done so.
+- 0567b8a: When a hidden tab becomes visible and closes immediately, Waffle now saves changes made after the tab returned. If `dispose()` cannot confirm a save, the error names the workspace and the step that failed.
+- 23b41e8: A preview whose page stores a cookie with text such as Japanese keeps working. Every request with that cookie failed with 502 before. The server now gets the cookie as UTF-8, as from a browser.
+- 8baaec7: `loadProgramPacking()` in `@waffle-os/runtime/tooling` makes the copies of functions that a forked process goes on in when a program is built. Until now the page made them at the first `fork`. A recipe can name the functions that are on the stack in usual forks: `stageProgram` then publishes their copies as `<name>.fork.wasm` and all others as `<name>.fork-rest.wasm`, which a page asks for only when a fork needs them. `stagedProgramFiles()` lists the files.
+
+  A program that is linked with `-pthread`, forks and never starts a thread can be prepared now. It was refused with "threaded fork: Spawn".
+
+- 6342838: A program can't change what it asks for while the kernel reads it: the kernel looks at each argument once and works on its own copy. Many calls that ended the program when the place for their result was outside its memory now give `EFAULT`, as Linux does. These still end it: `accept4`, `recvmsg`, `recvfrom`, and `tty_ioctl` on a pseudoterminal.
+- bfc7021: A page asks for the kernel's Wasm file as soon as it starts, and gets it ready while its programs load. It counts the kernel's memory before it takes it, and a start that fails gives it back.
+- 98c8f57: A program that somebody brings along counts for the page's memory with all that it needs. The size of its memory is read right for every valid module, and its file counts while it is compiled. A file that is longer than any engine compiles, or than there is room for, fails with `ENOMEM` before it is read. Starting a program from a file copies it once less, and a program may have as many data segments as engines allow.
+- 1fbbeed: `runtime.sharedMemory.snapshot()` and `runtime.sharedMemory.check()` work on the new kernel. The snapshot has all shared memory of the page, also that of an ended runtime whose Workers aren't gone yet. `check()` estimates what the kernel would reserve for a program with threads. That can be more or less than the program declares.
+- 973f3e6: The kernel keeps `truncate` on the same file across renames and cache eviction attempts, even when the open file table is full.
+- d423c51: `filesystem.remove()` and a recursive `unlink` of a folder take a tree away that has up to 16,384 levels, with at most 33 directories open at a time. With more levels both end with `ENOTEMPTY`, and what is left of the tree stays.
+
+  When a directory in the tree becomes a file while `filesystem.remove()` empties the tree, that goes too. The call failed with `ENOTDIR` before.
+
+- 89a8fe9: The kernel now tracks when a command needs input from a stream factory. The first read or poll can open the stream, and commands that ignore stdin leave it unopened.
+- 85364de: Let people delete files when their device is full, and save that. Before, the browser refused even the few blocks that a deletion needs, so it stayed in memory, and the files were back after a reload. For this, each volume that programs write to takes about 20 MiB more on the device. They are written once, while nothing else is being saved and the page is visible, and the volume also works where there is no room for them.
+- 26cc630: The disk Worker skips inspecting program imports at startup and creates fewer temporary objects when loading a saved directory.
+- 7df4a7b: A page that somebody looks at again gets its volume back in time after its disk has failed, also while programs sync again after each error.
+- cb7a21d: When the disk Worker is lost while a program holds the kernel's lock, the page takes over its unfinished work as soon as the lock is free.
+- d69709c: `runtime.display()` works again: surfaces show pixels, and a command with the option `graphics` can use the graphics card, as can everything it starts. Threaded programs can use it too, and `runtime_gpu.open` opens the next connection after a close.
+
+  When a connection ends, the picture that its program has painted goes and the shared memory of the connection is freed. `dispose()` no longer waits for ever for a display Worker that doesn't answer: after `filesystem.shutdownTimeoutMs` it ends that Worker, saves the files and rejects.
+
+  `display.grant()` and the type `DisplayGraphicsGrant` are gone. Pass a graphics session to a command instead.
+
+- 69b14d5: A download of a release that breaks off no longer spoils the next try. The first try's file could open late and empty what the second one had written.
+- 44b0f38: Use `await terminal.closeAndDrain()` on a terminal from `runtime.openTerminal()` to keep the last unread output after a command ends. Use `await command.pid` to get the first process's ID, or `undefined` if the command ended before it got a process.
+- 86f7b57: A saved volume with a damaged block stays writable while the runtime deletes the old files of `/tmp`. Until now such a delete could also read the block before the one it needed, and when that one was the damaged one, the volume took no more changes.
+- bbdcd76: The first program with threads uses the shared memory that the page has made ahead for it. Before, nothing could use that memory, and the page made a second one.
+- 6a152f4: A program that waits with `EPOLLET` hears of each signal of a `signalfd` once, of a periodic timer again only after somebody has read it, looked at it or set it, also of a 0 that is written to an `eventfd` that has a count, and once more of the bytes in a pipe when a writer opens it after there was none, as on Linux. A timer counts further than 32 bits, and `timerfd_settime` refuses a wrong flag or time before it looks for the timer. A change that thousands of `IN_ONESHOT` watches hear of no longer stops the kernel, and an `inotify` with thousands of watches closes faster.
+- 5c2a1b4: A Worker gives back the memory of a program that has ended. Before, it kept the whole memory of the last one until it started another program, and counted it as free.
+- 44bbe17: A program that maps an empty range of a graphics buffer no longer gets the bytes of one mapping for another. Empty results also no longer use up the room for results, so a program that maps many empty ranges keeps its connection. A shader error with a very long text, or in a shader whose lines end in an unusual line break, no longer ends the connection.
+- d72413e: A Worker that has nothing else to do makes two empty memories for the next new programs, so that the first commands of a page need not wait for that. In WebKit it takes milliseconds.
+- 765da40: Opening a file of more than 1 MiB with `O_TRUNC` empties exactly that file, also when another program renames, removes or replaces it at the same moment. Before, the renamed file could stay behind cut in the middle, and the file that got its name could lose its contents too.
+- 07b29f4: `/tmp` is empty at each start of a runtime with a saved root, and has the mode `01777`. The start doesn't wait until the old files are deleted. Damage in the old `/tmp` no longer stops a start.
+- b124ef6: A program with an adapter ends at once when it is killed while the kernel answers one of its system calls, for example with the `kill` that `connect` gets. Before, it could stay in the process list, and after five seconds every program with an adapter in the page ended with it. And while one of these programs is woken again and again, for example by a blocked timer that is always due, the others still get their answers.
+- 44ef677: A page now hears of a clear of the site's data also when its disk Worker can't say it any more. In Chromium (159 and 161 at least), the call that closes a file from before a clear may never return. A hidden page that was shown again then got no answer from its disk and no `onOwnershipLost`, and its `dispose()` took about 20 seconds. `eraseCorrupt()` never settled when the clear came right before that call.
+
+  The page now looks itself whether the site was cleared. When that is certain, and its disk Worker has said nothing for a second, it ends that Worker. `onOwnershipLost` then hears `"storage-lost"`, and `eraseCorrupt()` fails with `OWNER_LOST`. A browser that only gives no answer, or that has ended a connection for another reason, ends nothing.
+
+- d72413e: A program's memory ends for the kernel where the program says that it ends. Its memory could have more pages than that, because a larger program had it before or because it was made larger ahead, and then a call took an address behind the end instead of answering `EFAULT`.
+- b9ae364: A page that ends the runtime while it is still starting gives all of its memory back. Before, a database connection that opened too late could keep the file system's tables.
+- e99b3d6: When the browser ends the Worker of a program with an adapter that is process number 1, the system ends, and `BootedSystem.result` says `init-exited`. The status is SIGKILL, unless the kernel had already recorded how the program ends. Before, `result` stayed open for good.
+- 1f3f4df: `dispose()` of a runtime without storage no longer takes a second longer when the browser ends the Worker for large files in that moment. An error of that Worker's start isn't reported any more once the runtime ends.
+- df89ed0: Ending a runtime no longer asks the browser which page has which Web Lock. At that question Chromium ends every page of the site that it keeps for going back and that has a lock, and the programs in that page with it.
+- 3f32d25: `dispose()` of a runtime without storage no longer says that files were not saved, and no longer takes a second, when it comes in the moment in which the Worker for large files starts. The page ended that Worker while it could have the kernel's lock, and then waited for the lock in vain. Without storage all files are only in memory, so there was nothing to save.
+- b62af1c: In Safari, a runtime that has ended no longer stays in memory because a terminal was opened in it. Until now each kept its shared memory, at least 75 MB, and a Worker for as long as the page was open. The same goes for terminals of another tab, and for each response of a preview.
+- 18a809a: A language engine that computes lets other programs run. When it asks the kernel whether to stop, with `runtime_proc.signal(0, 4)`, and its turn is over, the other programs of its Worker go first. Before, they stood still until the engine made another call or ended.
+- 2ab4cfc: A program that waits with `poll` or another epoll for an epoll no longer sleeps on when the epoll had news before that are gone.
+- 5a08761: `workspaces.eraseCorrupt(name)` works on the new kernel. It deletes a volume only when a start would fail on it with `CORRUPT_DISK`, and never because a read failed. If your app has its disk Worker elsewhere, pass the option `workers` here too.
+
+  A start on a volume whose folders for programs are damaged now fails with `CORRUPT_DISK`. Before, it failed with an error that had only a number, and nothing could erase that volume.
+
+  `/dev/ptmx` and the names in `/dev/pts` are in every system, and `/dev/tty` belongs to the group `tty`. A new volume no longer gets an empty `/bin` and `/usr/bin`, so an app can put links there to a system of its own.
+
+- 78b1270: Repairs in how programs wait for events:
+
+  - `epoll_ctl` takes `EPOLLEXCLUSIVE` only where Linux does, and where several errors are true it gives the one that Linux gives. `write` to an `epoll` descriptor fails with `EINVAL` and not with `EBADF`.
+  - A watch of a whole tree with `IN_ONESHOT` ends after its first event, also when that event is further down in the tree.
+  - `read` of a `signalfd` says which signals a thread of the program sent, and which process sent them.
+  - `epoll_pwait` with a timeout of 0 doesn't deliver a signal that only its mask lets in, as on Linux.
+  - `timerfd_gettime` never tells more time than is left, also when other threads keep the kernel busy.
+  - When `dup2` replaces a descriptor and its Worker is lost in the middle, no file stays open for ever.
+  - An `epoll` that watches a socket for errors hears of a reset by the other side, also when that side is watched too.
+  - A socket that was watched before its `connect` gets a connection of its own. Before, it could share a buffer with a watch of a socket that was gone, and then its `epoll` said nothing about room.
+  - `epoll_wait` tells of a listener of this computer that was shut down, and of room in a local socket that has shut down its writing.
+
+- 857ee12: A program with threads that calls `exec` no longer hangs when the page loses the Worker of a thread that was just forking. A program also begins without the `SIGCHLD` flags of the one before it, a parent that ignores `SIGCHLD` doesn't find it waiting, closing a Unix socket with `SO_LINGER` and no time is not a reset, and `inotify_add_watch` keeps to the directory where the call began, all as on Linux.
+- e6b3150: A program that starts is always the file that the kernel has checked. When somebody changed a link or replaced the file at that moment, the kernel could read another file than the one it had looked at. A start whose file is written to while it is read now fails with `ETXTBSY`.
+- 5c09814: When the site's disk has failed, `fsync` in a hidden page fails with `EIO` at once. It waited until somebody looked at the page again.
+- 03fb689: A program that is prepared when it is built checks for a signal only where it can run on for long: in every loop, once on every circle of calls, and where a large tree of calls hangs under a function. All other functions are entered for free. A `memory.fill` or `memory.copy` of a large part of the memory now ends within a few milliseconds of a signal, where one of 1 GiB used to finish first.
+
+  Rebuild prepared programs with Wafflify revision 8 and `waffleHostInterface` 11. The runtime refuses the receipts of older preparations with `ENOEXEC`.
+
+- 0faac13: A page now also starts when the browser ends the volume's open file while the volume is being opened. Safari does that when its network process restarts. Before, the start failed.
+- a9a7eb9: Leaving a page in WebKit no longer loses its last save when the file in the browser's storage has to grow at that moment. The file now grows earlier, while the page can answer.
+- 76f6cca: An app that Vite builds with `waffle()` starts a runtime without any file to copy: the runtime's Workers and `wafflify.wasm` come from the app's own build, each when it is needed. Without such a bundler, `createRuntime({ files: "./runtime/" })` says in which folder they lie, together with the list of the system's programs. Before, all of them had to be at the root of the site: a page that has them there now says `files: "/"`. The folder has to be on the page's own origin. `workspaces.eraseCorrupt()` takes the same option. When a Worker's file is missing, the error names its address.
+- 0bca6ef: `root.fillPending` now writes staged bytes in both storage modes of `createTestFilesystem`. It previously returned `EIO` even when the size and SHA-256 matched.
+- 7b7c969: A handler that brings the contents of a file could see its signal aborted although it had just delivered them. That happened when a program found the file filled before the page had finished with the download. Now a download that has delivered is never stopped, and the next program that wants the file shares it.
+- 6a6de1a: In Firefox, a page no longer misses that the site's data was cleared just after its start. An idle page went on as if its files were still there, and other tabs waited for it.
+- f429f25: If a page can't start the kernel, the start fails with an error that says why. When the kernel's file is missing or from another version, the error is a `RuntimeFileError` with the file's address.
+- 5ab1a86: After a power cut, a tab now makes sure before its first save that what it has read can't go missing in the next one. An `fsync` that went well no longer returns the error of a later save.
+- b98ec50: A site opens again when a power cut during its first saves has also taken the length of its file. It starts empty then, because those saves are gone. Before, every start failed with `UNSUPPORTED_FORMAT`, and `workspaces.eraseCorrupt` refused to erase the volume.
+- da66427: Signal handlers of a program run one after another, not each inside the one before. A program that got many signals used one more stack for each, until the browser had no more.
+- bc21696: The first save of a tab is faster. The flushes that it has to wait for are now made while the tab is idle, so a tab that is closed soon after its first change is more likely to have saved it. A tab that opens in the background makes no such flushes until somebody looks at it.
+- dc0d4f4: A fork that fails halfway ends only the program that asked for it. When a program had broken the memory where a fork saves its stack, or the browser had no room for the module that forked processes go on in, other programs in the same Worker could stop for ever. A program that still can go on now hears `ENOMEM` from `fork`.
+- f736eb6: A signal handler can call `fork()` and `vfork()`. Until now the call returned -1, and the program then ended with a trap or hung. The child goes on in the handler and can call `exec` or `_exit` there. It can't return from the handler or jump out of it, because the code that the signal interrupted goes on only in the parent. A child that does is ended with `SIGKILL`, and the page's console says why.
+- f519dbc: Let a program fork when only memory that nobody uses any more is in the way, and let others run while a program waits for room in memory. A program whose first bytes can't be copied gives its memory back.
+- 86f7b57: The kernel now frees a deleted file at once when a signal ends the last program that had it open, also when the runtime sends that signal itself. The file stayed in memory until the next call that frees something.
+- 06cae7e: Free the memory of a terminal once when closing it ends the leader of its session at once. The kernel counted it as freed twice.
+- dc782bd: When recovery leaves out a save that an earlier mount could see, new files and folders no longer reuse file numbers from that save.
+- 4a9edfc: When a site has used up its storage quota, deleting or shortening a file now makes room within a moment. Before, everything that waited to be saved could wait for up to 30 seconds more.
+- 6bdce73: Let programs use nearly all of a volume that has reached the browser's storage limit. Before, a program that synced after every small write, as databases do, could be told that the disk was full while up to half of it was still free.
+- 23523ba: A volume on which `/etc/hosts`, the machine's number or the time zones have no place still gets the others. Before, the first of them that failed kept out all that came after it.
+- 3dd5041: When the call that ends a process is cut off, for example by a full stack, the kernel still finishes the end. The files of the process are closed, and its parent hears of it. The same holds for a process on its way to its next program.
+
+  A program with threads that calls `exec` goes on in another Worker when the one in which the next program was going to begin is lost first.
+
+- d81bc0c: A tab that is hidden just as its disk Worker gets the workspace's lock gives it back. It sometimes kept the lock for as long as it was hidden, and no other tab could open the workspace.
+- c707107: A page that is left or hidden while a program removes the file or folder that it changed last now still notes that something is not saved, so the next page can tell of it.
+- c0c1fca: A listener of `network().listenLocal()` hears again which program of a process has connected: `accepted` has `generation`, which is 1 for the first program of a process and one more after each `exec`. For process 1 it is the `initImageGeneration` of boot. It belongs to the moment of the `connect`, and a child of `fork` has none until it calls `exec`.
+
+  Opening `/dev/pts/N` after its master was closed says `ENOENT`, as on Linux, and no longer `EIO`.
+
+- 9b0dd75: `scripts/build-wasi-libc.sh` works when it is called through a link, such as `node_modules/@waffle-os/runtime`. Before, it installed nothing and reported success.
+- 9b32291: **Programs that were prepared for 0.0.212 or earlier don't start on this runtime**, among them all of `programs-v0.0.43`. If your app installs released programs, stay on 0.0.212 until there is a newer programs release. If you prepare programs yourself, prepare them again with this version. The start of an old program fails with `EIO`. Only the `onLoad` of `installPrograms()` or `registerProgram()` hears the reason, and for programs of `runtime.programs` it is in `runtime.programs.get(name).state.error`.
+
+  The new kernel installs programs: the `programs` option, `runtime.programs`, `installPrograms()`, `defineProgramPackage()` and `registerProgram()` work. A program or script is only loaded when somebody runs or preloads it, all who want it at the same time share one load, and a call installs all of its packages or nothing.
+
+  A program with a `prepared` receipt runs as its build made it, and can fork and have threads. The option `preparedReceipts` does the same for programs that the page writes into files itself.
+
+  `registerProgram()` now creates the file by itself, and releasing the program removes it. A script in `registerProgram()`, launchers and `memoryGroups` throw `NotBuiltYet`.
+
+- 42bdccd: `installRustSdk()` in `@waffle-os/runtime/tooling` installs the Rust SDK from this package, without a checkout of the kernel. It puts `cargo waffle` and everything it needs into a folder of yours. Nothing happens until you call it, and it never writes to the installed package.
+- cc25ba0: Mounting through a process's working directory now reports `ENOENT` if the directory was removed and `EBUSY` if another mount hides it. The kernel also rejects invalid job requests and file handles before they can change a process or read an unrelated file.
+- e4f3a23: Vite builds now keep the runtime's Worker entry files free of exports. The program Worker no longer exposes its internal operations to other chunks. Program adapters keep their default exports.
+- dedd35c: A program that calls `vfork` keeps its memory when its child calls `fork` and is then killed. It went on with the changes of the forked process, or with the memory that it had at its start.
+- b1f3daf: Workers can now reuse a program instance after its memory grows by up to 4 MiB. Repeated commands such as `sort` can avoid allocating a new memory and triggering garbage collection in WebKit. The total cache limit stays the same.
+- da40ad0: A refused file or symlink replacement no longer expires an older operation. Retrying one of the last 256 committed replacements returns its original version and leaves newer contents in place, including after a restart.
+- dc782bd: Keep the warning about unsaved changes when a page closes during `dispose()` and the disk fails before the app hears about it. If local storage has room for a new note but cannot hold its loss marker, keep the previous note and marker together.
+- 666943c: A page takes over a workspace after the page that had it was left in the middle of a long write. Chromium froze that page with the workspace's lock, and whoever waited got nothing for up to ten minutes: a tab that followed the leader, or a runtime with `onBusy: "wait"`. The frozen page now says with another lock that it was stopped. Whoever waits asks for that lock every 3 seconds, and Chromium then ends the page. The next owner hears through `onError` when that page had changes that were not saved.
+- beb6b54: Repairs in the kernel:
+
+  - A program can catch an error in the middle of a long `read` or `write`, such as the one of a full stack. Its next call no longer goes on in the file of the one that was cut off.
+  - A stack that is full just as a call ends no longer loses a wake. Before, whoever waited for what that call had done could sleep on.
+
+- 78b1270: Programs find `/proc` and the mounts of the system, and can wait for a name that the page brings. Process numbers go up to 524,287.
+- d1369c6: Repairs in the calls for files and processes:
+
+  - A read or write of nothing fails with `EBADF` or `EISDIR` where a longer one would, as on Linux.
+  - `stat` counts the room that a file takes in whole pages of 4 KiB.
+  - A program that opens a directory only to list it, as Go and Zig programs do, needs the right to read it, as on Linux.
+  - A limit of no descriptors holds.
+  - The CPU time of a process counts on after 12 hours.
+  - A call that something has woken gets that before a signal handler runs.
+  - Programs that share a Worker and wait for the same thing go on in turns.
+  - An app that works in a folder with the sticky bit no longer takes other users' files away there.
+  - When the page removes a tree by a path that goes through a link, a folder in it that the programs' user may not read fails with `EACCES`, unless it is empty.
+  - A range lock that an app waits for in its folder keeps the range from the beginning of the call, whatever happens to the file meanwhile.
+  - `posix_spawn` gives a child its signals, session and group in one change.
+
+- 1f3f4df: Sockets behave more like those of Linux:
+
+  - IPv4 and IPv6 are kept apart. A connection or a datagram to `127.0.0.1` no longer reaches a socket that is bound to `::1`, nor one with `IPV6_V6ONLY`, and one to `::1` no longer reaches a socket for IPv4. A server that is bound to `::` still hears both.
+  - `recvfrom` tells no sender when the socket was shut down and nothing came.
+
+- 1f3f4df: Terminals behave more like those of Linux:
+
+  - Ctrl-C reaches a program also when nobody reads its output. The signal used to wait until there was room for `^C`. Now the unread output is thrown away.
+  - A program that is computing while its terminal closes ends with `SIGHUP` at its next call. That call used to fail with an error first.
+  - When several programs or threads read from one terminal, whoever has waited longest gets the next line.
+  - A call that a stop from the terminal has interrupted runs the program's handler for `SIGCONT` before it goes on.
+  - A long paste goes on as soon as a program has made room for it.
+
+- 6a152f4: A paste of more than 8 KB into a terminal keeps all its keys, and is typed to the end, when the browser ends a Worker while that Worker takes them.
+- 64972b0: A signal that comes while a program with several threads starts another one with `exec` is no longer lost: either a handler of the old program begins, or the next program gets the signal. Until now `kill` answered 0, also for SIGKILL, and the next program could run on. The next program also always begins with the signal mask of the thread that called `exec`, and signals that waited for that thread still wait.
+- ec9c6b2: A Worker now releases older compiled programs when you run many different files while another one is still compiling. If more than 32 files are compiling at once, the cache shrinks as they finish.
+- 7548ad1: The CPU time of a program with JavaScript of its own begins with the program, and `getcwd`, `readlink` and `fd_readdir` take buffers of any size from it.
+- 7d3cba5: If the server sends a `kernel-lanes.wasm` that doesn't fit the kernel, a program with an adapter fails with a `RuntimeFileError` that names the file and the cause. The next one asks the server again.
+- 7548ad1: A program's own JavaScript gets only the browser functions that are on a list. Everything else in its Worker is closed, also what later browsers add. An adapter can put something of its own in place of these names, a program can revoke only its own `blob:` addresses, and it can report only an end that a process can have.
+
+  `import()` still reaches the network unless the script of that Worker is served with a policy: `Content-Security-Policy: script-src https://site/adapter.js blob: 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'none'`, with the exact addresses of the adapter's files.
+
+- c5aa9a1: A program that runs JavaScript in its Worker's realm can start one that nobody has compiled yet. The start used to hang, because the Worker that compiles it fell asleep. Such a program now also hears a `timerfd` in its event loop in time, and a stop holds it until it goes on.
+- 7548ad1: Programs that run JavaScript in their Worker's realm no longer harm each other. One can't keep the Worker that answers their calls from waking up, or fill its memory with signal handlers inside each other. Its process ends when its Worker does, also when the browser says nothing, and when a script throws an object without a text.
+- 2908a94: The files of a runtime without storage can have 512 MiB together again, as in 0.0.212. The page keeps them in shared memory as long as they are few and small. When that runs low, it starts the disk Worker, which keeps them in its own memory and gives it back when files go. An app that never uses OPFS therefore needs the file of the disk Worker too.
+- 57c66d6: In Node and Bun too, the files of a runtime can have 512 MiB together. When shared memory runs low, the runtime starts one more thread, which keeps them. New files get the memory of deleted ones.
+- a3210ae: `dispose()` no longer loses the last changes when a Worker is stopped in the middle of a change to the shared files, for example by a program that computes without end. It ends that Worker, waits until the browser confirms its end, undoes the unfinished change and saves. When `dispose()` fails in several steps, its error names all of them.
+- 29e91ea: The kernel frees a deleted file when its last use ends, and cleans up after a Worker that was lost.
+
+  When a Worker is lost, the page now waits as long as it takes to close the files that this Worker had open for itself. It gave up after 10 seconds before, and the Worker's number was lost for good.
+
+- 0650750: Run the handler of a signal that has already come before a program ends or another one takes its place. It was lost.
+- eb1b911: Files whose contents or names come later work on the new kernel: `createPending`, `fillPending`, `servePending` and `registerLazyPaths`. `registerLazyPaths` now asks its loader for one missing name after another, from the prefix downwards, instead of once for the whole path.
+- cd2a24a: When the page has 1,024 files open already, a program that waits for a late file gets `EMFILE`.
+- 4ae92e1: Handle a signal that has already come before a program holds signals back, begins to wait with another mask, or ends a thread. Such a signal could stay unanswered for good.
+- 78b1270: A page loads about 10 KB less before its first prompt, in fewer files. The code behind its file calls, and what installs programs, comes when a program has first printed something, or with the first call that needs it.
+- 782720a: When the page adds the files of installed programs or others to the tree, it looks at a path and then changes only what it has seen there, so a program that puts something else in its place in between keeps that.
+- ddb6c78: End a process once when it has several threads and both ends of its own terminal. The signal for the closed terminal came back to the process that was just ending, and then the whole system could stand still.
+- 90920de: The first pipeline of a page takes less time and memory. A shell made one more instance of itself, with 8 MB of memory, for each program that still had to be compiled. If a program of the system can't be compiled for lack of memory, a process that a shell has forked for it is now killed, where `exec` returned an error before.
+- 272d278: A page that ended while it was just getting its workspace back could leave the workspace locked for a moment. The next start on it failed with `WORKSPACE_BUSY`. The end now waits until the workspace is free, as it does after every other way to end.
+- 8635c67: C programs built with Waffle libc can read the CPU time of their process and thread. They also get the CPU time of the children they waited for. Programs can call `system`, use `inotify`, and start a child in its own session or process group. A program that starts others with `vfork`, such as an interactive shell, keeps its own signal actions.
+- 3ff3a04: `linkedSource()` from `@waffle-os/runtime/programs` makes one program of a core and its libraries, each a file of its own. The page loads and joins them when the program first runs. [The guide](https://github.com/waffle-computer/kernel/blob/main/docs/guides/link-libraries.md) shows how to build the parts. It replaces `prepareLinkPlan` and `linkedWorkerHooks`.
+
+  When the page refuses what it has loaded for a program, the start now fails with `EIO` instead of `ENOEXEC`, and the error in `onLoad` has the `code` `"ENOEXEC"`. A shell no longer reads the next load as a script.
+
+- 86f7b57: `readlink` without any room fails with `EINVAL`, and asking for the other side of a terminal that is no master fails with `EIO`, both as on Linux.
+- 5bf97d5: `/proc/self/fd/N` leads to the link itself when descriptor `N` was opened on one with `O_PATH | O_NOFOLLOW`. `chmod` of a link in `/proc` fails with `ENOTSUP`, and its owner may set its times. Both were refused with `EPERM` before. All of this is as on Linux.
+- 8ee67e2: The page no longer takes the folders of another directory for those of a registered one when somebody swaps the two for a moment. Until its names changed again, programs heard that a file in such a folder is missing, and nobody was asked to bring it.
+- db15dc3: Programs built with `wasiBuildConfiguration()`, the CMake toolchain or the Rust SDK keep nothing below the stack pointer any more, where a signal handler could write over it. The C library already protects ordinary locals in such places. This also covers `alloca` and arrays of variable length.
+- 6674bcf: When a system call breaks down halfway, for example because the program's stack is full, the program ends, what the call had begun is taken back, and the other programs go on at once. Before, they could wait until the Worker of that program made its next change, and a program that catches every exception could go on with the call half done. A request in JSON to start a program that names no directory now fails with `EINVAL`.
+- 96f4f0d: Open a workspace again after the site's data was cleared and the page reloaded, when the browser never ends the old page's disk Worker.
+- df89ed0: A page no longer takes a workspace away from another tab when it means its own disk Worker. That could happen when the page was hidden or left while it started, and came back just as the browser ended its old Worker. Then both tabs said that they lead, until one of them was refused the files. The other tab now notices it before it opens a file, and gets in line again.
+- df89ed0: A page that Chromium stops while it ends its runtime no longer keeps its workspace from tabs that wait for it, as they do with `onBusy: "wait"` and with workspace presence. That could happen when the page was hidden while it started. The other tabs then waited until somebody looked at that page or closed it. A start that doesn't wait still fails with `WORKSPACE_BUSY`.
+- f49f83e: A process that starts another program while its first thread waits for a record lock (`F_SETLKW`) no longer counts as one that waits. Until now another process that waited for its locks could get `EDEADLK`, although nobody waited in a circle.
+- aabfa98: A volume opens again after a large file was deleted and the page was hidden and shown several times. It could say that it was damaged, although nothing on it was wrong. What was saved after a missing commit is also kept in such a volume until somebody decides about it.
+- afe0a89: A long `read` or `write` stays in the file that it began with, also when another thread puts another file at its descriptor meanwhile, for example with `dup2`. A signal handler runs when such a call is over, as on Linux. If the list of buffers of a `write` becomes empty before the first copy, the call fails with `EFAULT`. If it has copied something by then, it returns the number of bytes.
+
+  When memory is short, a page that the disk brings stays until the call that waits for it has seen it.
+
+- c4a021b: A long read from a pipe or a stream socket copies the bytes once, straight into the program, when the program has one thread and shares its memory with nobody.
+- 72937aa: A program of the system image that is brought up to date stays one whole version when somebody renames, links or replaces its file at that moment. `open` with `truncate` and `file.truncate()` cut a long file completely, also while programs keep the file system busy. A path of more than 64 bytes is looked up as it was first read, and a small write whose list of buffers changes during the call fails with `EFAULT`. Growing a file on a full disk fails with `EBADF`, not `EINVAL`, when another thread has put a descriptor of `O_PATH` in its place by then.
+- 9e7e388: A long write into an empty pipe or stream socket keeps other programs waiting for less time, because its bytes are copied while nobody has the kernel's lock.
+- 46c903d: `eraseCorrupt()` no longer hangs when the site's data is cleared while it reads the damaged volume. In Chromium (159 and 161 at least), the call that closes a file from before a clear may never return. `eraseCorrupt()` now looks whether the site was cleared before it closes the file, and fails with `OWNER_LOST`.
+
+  It also looks right before it removes the file. In Chromium 159 a removal after a clear can delete what a new tab has saved since, and in Firefox `eraseCorrupt()` reported success after a clear.
+
+  A clear between that look and the next call can still do the same as before.
+
+- 0a9a77f: `network().lookup()` works on the new kernel. It finds the addresses of a name as `getaddrinfo` does in a program: `/etc/hosts` first, then whoever `egress.resolve` asks, in the same order and with the same errors.
+- 24f3066: Loopback TCP writes no longer hang when the peer has shut down both directions and kept its socket open. A later shutdown after a reset returns `ENOTCONN`.
+
+  Calls on mounted files now retry if another thread closes or replaces the descriptor before the host looks it up. Hard links from a mounted folder report a missing source or an existing destination before the cross-device error.
+
+- dc782bd: If a power cut interrupts the first save after recovery, Waffle still warns the page about missing changes the next time it opens the volume.
+- c959a7c: When the disk fails while a page saves, and that page is closed, the next page with the workspace now tells `onError` with a `ChangesLostError` that the last changes are missing. Before, nobody heard of it. When the disk has the changes after all, nothing is told.
+- 2d75f11: A page is told that its stored files were lost also when the browser never frees the lock of the Worker that had them. Chromium before 161 can do that after the site's data was cleared. The page then waited for ever.
+- b98ec50: The last output of a program whose Worker is lost just then can be seen on its terminal, and makes room for others that print. Before, they could wait for that room for ever.
+- 0faac13: A volume that has been in use and has lost both its root records now fails to open with `CORRUPT_DISK`, and its file stays as it is. Before, it opened empty and new files went over the old ones. When a power cut has taken all that a new volume had saved, the page now hears of that also after a large first save.
+- b98ec50: On the new kernel, a page can see that it has lost its workspace. `filesystem.state.status` becomes `"failed"`, and every pending or later file call rejects with `OWNER_LOST`. Before, the status stayed `"ready"`, reads went on from memory, and writes failed with `EIO`. A wait for a file lock or for a program's download ends with it too. When a start loses its workspace, the status goes from `"opening"` to `"failed"` and is never `"ready"`, and `ready()` says `OWNER_LOST`.
+
+  A tab of `joinWorkspace()` whose app ends its runtime because of such a loss joins the tab that has the workspace now, or asks for a reload when the site's data was cleared. Before, it left for good without a reason when the app did that in `onOwnershipLost`.
+
+  `ready()` rejects with a `VfsErrnoError` `EIO` when the disk Worker ends by itself before it has opened the workspace. That error had no code.
+
+  When `dispose()` couldn't save all files, its error names the workspace. A watch that is opened while the runtime ends, or later, closes at once. Before, `filesystem.watch()` threw then, and `dispose()` rejected when a hook did that.
+
+- 5b4c566: When the browser ends one of the runtime's Workers, the runtime notices it. The commands in that Worker end with the status 137, `onError` hears of it, and another Worker takes its place. If the next ones end too, or can't be started, the runtime keeps trying, with pauses that grow up to ten seconds. Until now such a command and all that came after it could wait for ever. `onError` also hears of an error that nobody caught in a Worker.
+- a841202: `ppoll` and `pselect` without any time always fail with `EINTR` when a signal waits that only their mask lets in. Before, they could answer 0 and leave the signal waiting, if another Worker used the kernel's tables at that moment. `epoll_pwait` with a very short timeout could miss such a signal too.
+- b2092a0: The command runner of the program build runs packed programs that need more memory than they have at first. Before, they ended with "function signature mismatch".
+- 9c6b943: `runtime.mounts` mounts file systems in memory, `/proc` and `/dev`, and takes them away again. The options `mounts` and `filesystemBudget` say what a runtime starts with and how much its files in memory may take. `/run` and `/dev/shm` are file systems of their own now, so what is in them is gone with the runtime, also when the other files are saved. Beside a saved root, all files in memory together can be 2,048, with 4,096 names; `statfs` tells how many still fit. `filesystem.directoryHandle()` holds a directory open for calls that take one by its number. The saved root is a `diskfs` mount without a `workspace`, and no second workspace can be mounted. `mounts.bind()`, `noexec` and detaching a mount in use are not built yet.
+- d0bc157: A program with threads that begins with more than 256 MiB of memory now starts, and may have the maximum that it declares, up to 3.75 GiB. Without room for that it gets its initial size, and without room for that either it does not start. All other programs with threads may have 256 MiB, as before. `admittedMaximumPages` takes only the initial and the declared size now, because the rule is the same with and without threads. A page with a memory budget now refuses a program before its memory is made, and not only afterwards. `fork` in a program with threads fails with `ENOMEM` when there is no room for a second memory, instead of a parent that is killed later; `posix_spawn` needs none. A program that begins with more than 256 MiB has to be prepared again with this version's tools.
+- b0924ee: A page now holds 8,192 files and 16,384 rows for names in memory at once. This lets programs list large packages and copy files between large directories that used to fail with `ENOMEM` or `ENOSPC`. The extra rows use about 1 MiB of shared memory per page.
+- 910130f: The kernel keeps a relative lock on the same mounted file when another thread replaces the descriptor. A hard link to an occupied name in a mounted folder now reports `EEXIST`.
+
+  When a Worker ends, edge-triggered `epoll` no longer repeats the event of a terminal in which nothing changed. If that Worker had the kernel's lock, one repeat is still possible. CPU times in `/proc` now count every whole tick.
+
+- f5651ba: A runtime ends when the kernel finds that its own tables contradict each other. `onError` hears once which table it was, and which row when there is one, such as `Broken kernel table: entry without child at row 12`. Every waiting and every later call fails with the same error, `dispose()` too, because nobody can say then whether something was unsaved. No new save begins, but one that is already under way can still finish. So before you repeat a change, look at the files that the next page opens. A program that is ended in the middle of a call never causes this.
+- f1c272d: `linkat` follows a link when it is asked to, so a program can give the file behind `/proc/self/fd/N` another name. Only the owner of a file may give it another name, or who may read and write it anyway, as on Linux. The kernel notes by which name a file was opened, and `/proc/self/fd/N` then says that one when the file has several, as on Linux. Before, it said any of them.
+- 1f3f4df: On the new kernel, Ctrl-C can stop every call that waits while the page brings a file or a name, such as `stat`, `access`, `rename` and `posix_spawn`: a handler without `SA_RESTART` for `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` ends the call with `EINTR`. No other signal does so any more, so an `open` goes on when a child ends or a timer goes off.
+- cdd3414: Programs on the new kernel find `/etc/hosts`, `/etc/resolv.conf` and `/etc/services`, so `localhost` and the names of common services work. They are ordinary files now: a start adds what is missing, and a file that is there already stays.
+
+  The Worker for a program that runs JavaScript of its own is part of the package. An app can name another place for it with `workers.runner`.
+
+- 6477e39: Say what Linux says for a new link whose name ends in a slash, and compare no contents for such a name.
+- 6a152f4: A program that waits with `EPOLLET` for an `epoll` hears of each change there, as on Linux. Before, it could sleep on when the inner `epoll` got more news while it still had some. Asking the inner one, or changing one of its watches that has news, no longer counts as a change.
+- 76d39e5: When a page is closed or loaded again before the disk has its last changes, the next page with that workspace says so. Its `onError` gets a `ChangesLostError` that names the workspace and from when to when changes are missing.
+- 17493a7: A page that had saved everything and given its workspace to another tab no longer says that changes were lost, when it ends just after it has asked for the workspace again.
+- ac827df: A system call that is cut off leaves no mark behind in its Worker, so the next change there begins as if that call had never been. If the call had already made a new file, that is also saved when nothing else is written afterwards.
+- f519dbc: When there is no memory for another program, `execve` and `posix_spawn` answer `ENOMEM`, and the program that asked goes on. Before, the new program ended with signal 9. `fork` answers the same when the browser has no memory for a copy. A program that has forked and needs memory of its own waits up to three seconds for some before it ends, and so does one that has moved to another Worker. A program that the browser can't link is refused with `ENOEXEC`.
+- 0589d26: The program build accepts a program that leaves all its paths to the kernel. Such a program has no list of preopened folders and doesn't import `runtime_fs.getcwd` unless it calls `getcwd`.
+- 86f7b57: `stat` counts only the parts of a file that are there, so `du` and tools that look for sparse files see what they see on Linux. Before, it reported blocks for the holes of a file too, and for the text of a symbolic link.
+- f12c52c: The next page now also hears of changes that were lost because the browser ended a page during its last save. That page wrote its note about unsaved changes only after it had waited for the save, for up to 250 ms, and Chromium can end it in between when another tab asks for the same workspace. Now it writes the note right after it has asked for the save, and takes it away if everything is saved while it is still there. A hidden page that gives its storage up does the same, so `ChangesLostError` also tells what a phone has cut off. A page that loses its workspace during its last save, before its app can hear of it, now leaves a note as well. Only a page that is ended before that note is written still loses changes without a word.
+- 52f0f5c: A program that runs JavaScript now gets the right terminal calls. `openpty()` no longer makes the new terminal that of the session, so closing it doesn't end the program with SIGHUP, and `tcflush()` and `tcflow()` do what they are asked to instead of failing with EINVAL.
+- 62447b4: `/proc` keeps speaking of the same process and the same program, as on Linux:
+
+  - An open file of `/proc/PID` never tells about a later process with that number. Nobody gets the number while such a file is open.
+  - `/proc/PID/exe` leads to the file that the program was started from, also when that was `/proc/self/exe`, a descriptor or a link that leads elsewhere by now. As before, a path of more than 216 bytes is cut off and leads nowhere.
+  - Where the links of a process lead is only for its user together with its group, and for root.
+  - `/proc/PID/cwd` can be read when the directory is gone. It says `/ (deleted)`, as the links of other removed files do.
+
+- 10a3aac: A tab that has a workspace open no longer asks the browser which page has which Web Lock when another tab, which was busy for a while, still says that it leads. At that question Chromium ends every page of the site that it keeps for going back and that has a lock, and the programs in that page with it.
+- 0882ad5: This version can't read a workspace that 0.0.169 to 0.0.212 saved with `storage: "opfs"`. A start under its name fails with `UNSUPPORTED_FORMAT`, and so does `workspaces.eraseCorrupt()`. Neither changes the old workspace, so the old version can still open it and copy the files out. Another name works as always. Workspaces of versions before 0.0.169, and those in IndexedDB, are not found, so a start makes an empty one.
+- ca37eb5: A page no longer crashes in WebKit when the module of an adapter can't be loaded because the server answers with an HTML page. And a program that starts while its adapter is still loaded ahead asks for the module again when that fails. Before, its start failed too.
+- a32a2ec: Two programs that have waited equally long for a Worker start in their order. The second one sometimes came first. A call that waits for the disk stays in the directory where it began, also when the thread that has left that directory ends meanwhile.
+- f4446c4: All programs of a page read one clock, also after the computer's clock was set or it slept. `CLOCK_MONOTONIC` doesn't go back from one program to the next, and `CLOCK_REALTIME` follows when somebody sets the clock.
+
+  The first `fork` of a program that the build has not prepared loads `wafflify.wasm`. When that file is missing, cut off or wrong, or doesn't arrive in 45 seconds, `fork` fails with `EIO`, `onError` hears the address and the status once, and the next `fork` tries again. When the Worker that checks large programs is missing, the error names its file.
+
+- b1fd7eb: A page in which many files, connections or terminals change no longer gathers timers that look for the next change.
+- 9cd3f58: Count `filesystemBudget.tmpfsBytes` for all mounts in memory together beside a saved root too when it is below 8 MiB. Without a budget the limit there is 512 MiB, not 520. The time zones in `/usr/share/zoneinfo` don't count, so programs can read them with any budget.
+- 4020e8b: `/proc/meminfo` reports 4 GiB of memory, as `sysinfo` does.
+- e2abcad: `uname` and `/proc/sys/kernel/osrelease` say the same release, `6.18.0-waffle`. `filesystem.stat`, `lookup` and the other calls of the page call the file of a Unix socket a `"socket"`, where they said `"file"`. When the code behind `filesystem.root()` couldn't be downloaded, the next call asks for it again.
+
+  The tool that prepares programs refuses a function that is too large for Safari's optimizing compiler. Its message now names the option of `wasm-opt` that keeps such functions small.
+
+- 3fcd826: The first commands of a page start faster in Firefox. Firefox needs 0.1 to 0.2 ms for each program instance that imports a suspending function, even when it is the same function again, and a program imported dozens of them. All programs of a Worker now share one suspending function behind a WebAssembly function, which costs them nothing to import.
+- 6a152f4: A name in `/proc/PID/fd`, `/dev/fd` or `/dev/stdin` works as on Linux also when what is open there has no file:
+
+  - To open a pipe or a terminal that way makes a new open file with flags of its own, for the end that is asked for. Before it was the same open file again, whatever the flags said. A socket says `ENXIO`, and an `eventfd` or a timer `EACCES`.
+  - To open one end of a pipe for reading and writing says `EACCES`. Linux allows that.
+  - `inotify_add_watch` takes every name in `/proc`, and not only from root. As before it tells nothing of what changes there.
+  - `chmod` of a terminal works by the name of a descriptor as it does by the descriptor. Of a pipe it says `EPERM`, as before.
+
+- 1f3f4df: Each program with threads that the page brings from outside is compiled once for all Workers. Before, only the first such program was, and every Worker with a thread of a later one compiled that again.
+- 1f3f4df: A page can change the bytes in a `Buffer` as soon as it has given them to `registerProgram`, to `linkedSource`, or to `write` of an open file or a stage. The runtime keeps its own copy, as it did with a `Uint8Array`. A program in a `Buffer` on shared memory can be installed too, and an answer that `egress.resolve` gives in a `Buffer` stays as it was.
+- 8d3f94a: The page can have as many files open as a program, 1,024. One more fails with `EMFILE`.
+- 1f3f4df: A packed program imports its memory, which the kernel makes for each instance, so no program that the build has packed is rewritten when it starts. Packed programs have format 3 now: build them again with this version's tools. A test that starts a packed file itself gets the memory from `memoryForProgram(bytes)` in `wasi-command.mjs`.
+- 62bbce0: The page hears of its network connections and of the files that it watches while a program writes much at once, and not only once the write is over.
+- 7c31a58: A FIFO at the path of `readFile` or `writeFile` doesn't stop the file calls of the page. A read is empty, as at a device, and a write fails with `ENOTSUP`, also at a Unix socket.
+- 2857585: The page now uses the same open file to check pending contents, read a program image and advance the file position. Reads of cached data still skip the extra file lookup.
+- 686ed4f: Every plain file call of the page works on the new kernel: `stat`, `lookup`, `listFiles`, `resolvePath`, `move`, `chmod`, `sync`, `writeFileDurable`, `ifContent` and the state of saving. Behind a link the page can change only what a program can. `readFile` and `readText` of a directory fail with `EISDIR`. `@waffle-os/runtime/testing/filesystem` is back.
+- 5554ffd: The page goes on by itself after a call of its own was cut off, for example by a full stack, and the clean-up after it too.
+
+  A read from the disk no longer waits for good when memory is full and the Worker of the thread before it is lost just before it wakes the disk Worker.
+
+  A program that is stopped with `SIGSTOP` in the middle of a read no longer keeps other programs from reading on a full disk.
+
+- 370ebbd: Works around a crash of WebKit, the engine of Safari. It could end the whole page when the runtime ended a Worker that was computing while a message waited in a channel of its own. It has only been seen in tests, whose Workers had more such messages than the runtime's own. Programs that run JavaScript were safe before.
+- 582e1b3: When a Worker is shut down, the page waits for the Worker to exit before reusing its number.
+- 0bca6ef: A page writing a file in several steps no longer leaves gaps when the disk cache can fit only part of a write.
+- 2fd5d4b: A runtime that has ended leaves less behind. One that had watched a file no longer keeps about 77 MB until the page goes. A start whose Web Locks the browser refuses gives back the memory that it had reserved. A Worker that couldn't be told what to do is ended, and all Workers end with their runtime even if its tables are broken. No download begins while a runtime ends.
+- 7cc5b5e: A terminal that the page reads by its name, such as `readFile("/dev/pts/0")`, stays free for the session of a program.
+- 8825c17: `openTerminal()` and the option `terminal` of a command work on the new kernel. Output that nobody reads stays in the kernel, and the program waits: the page keeps none of it, and nothing wakes the page for it. Keys that find no room wait on the page, at most 64 KiB for each terminal, before the terminal is open as well as after that. Of two commands that start on one terminal at once, the first one gets it, and the other rejects with `EBUSY`.
+
+  A command belongs to its terminal from the call of `spawn` on. If that terminal closes before the program has started, the command rejects, and it never gets the next terminal in its place. If it closes later, the program gets `SIGHUP`. With `terminal: true`, every read of the input says that it is over, whatever the program does with the terminal's settings.
+
+  The page looks after its words with one timer. Before, each look that found something could leave one more behind.
+
+- 855ba96: A program no longer ends with signal 9 because of its own `fork` where `fork` could still answer `ENOMEM`. After the browser has had no memory for some program, `fork` checks before it answers that the parent can go on, also in other Workers. After a minute without a refusal the browser is asked again, and the check ends when it has memory. A program also stays in a Worker that has room for it, instead of moving to one that may have none.
+- 7e87243: The internal path and permission checks now accept just the file operations they use. This lets tests check the same rules against directory entries and program calls. The public API and runtime behavior stay the same.
+- ecef2bc: The kernel follows a path up to a folder of the computer, the host makes the call there, and a path that leaves the folder again goes on in the kernel. A file opened there has its place in the kernel before the computer makes or empties anything.
+
+  A file of the folder that has two descriptors is closed whole also when the runtime ends a thread that waits for the computer to close the first one.
+
+  A program that closes a file of the folder now hears it from `close` when the computer has lost something that was written before, as on Linux: `EIO`, `ENOSPC` or `EDQUOT`. The file is closed all the same. Until now such an error ended the program's call with an exception. Bun never reports such errors, so there `close` still succeeds.
+
+- 78b1270: Programs can open a descriptor for a process with `runtime_proc.pidfd_open`. `poll` and `epoll` tell when that process has ended, so that a program without threads can wait for its children and for files at the same time.
+- 301ed0f: Both ends of an anonymous pipe now share permissions and timestamps, including through links in `/proc/self/fd`. On either end of a pipe or named FIFO, `pread` and `pwrite` now return `ESPIPE`. Programs that run JavaScript alongside WebAssembly now report an out-of-memory error when the browser cannot allocate their startup memory.
+- 4e4d0e3: A pipe and a socket belong to the user that made them, as on Linux, also on the new kernel. Until now `fstat` said that they belong to root, so a program could take its own pipe for that of somebody else. A socket without a name has the mode 0777.
+- 73b1dd3: The optional Playwright driver now requires Playwright 1.66.1 or later in the 1.x series. Its Chromium build includes a fix for a crash when a Worker ends during a timed `Atomics.waitAsync`.
+- 25695b6: `poll` tells a program that asks for `POLLIN` and `POLLRDHUP` together about both. `poll_oneoff` refuses a type or a clock that doesn't exist with `EINVAL` in its event, and tells only of the clocks whose time is over. `clock_time_get` and `clock_res_get` refuse other clocks than the four of WASI. More calls answer `EFAULT` for an address outside the program's memory, and they do it before they change anything: `clock_time_get`, `fd_read`, `fd_seek`, `umask`, `path_readlink`, `tty_openpt` and `tty_open_peer`. Every call with a path does the same when the path is not all inside the memory, where it took the part that was for a shorter name. A deadly signal that only the mask of `ppoll`, `pselect` or `epoll_pwait` kept out ends the program when the call is over.
+- 0e48040: A preload of a script fails when its interpreter is missing, where it said that the script was loaded. The error has the `code` `ENOENT`. A load that a removal cuts off rejects with an `AbortError`.
+- 25f500f: The disk Worker now links its WebAssembly module while programs download. The page prepares its own instance while the Worker opens the saved volume. Memory-only starts keep their previous order.
+- 5701197: At most 64 closed connections to one previewed server still send what the server has not read. One more resets the oldest, which loses what the server has not read, so that sockets stay free for other programs.
+- c6a465c: `PreviewRouter.bindHost` refuses the origin of the page that owns the runtime. A preview there could read and delete everything that the page has stored.
+- 90c1479: What a previewed server has not read is bounded. The relay answers each data message of a socket with a `pull` when the server has room for it, so a host must accept that message and should wait for it before it sends much more. With 1 MiB waiting, the next write ends the connection. `connect` takes options with a `signal`, and closing a relay drops everything that still waits. `write` returns a promise that settles when the server has room. Whoever wraps a `PreviewServer` or a route must pass on the options of `connect` and `request`, and return the promise of `write`.
+- 8b51f25: The kernel now reports `ENOTDIR` when a program tries to unlink a descriptor link such as `/proc/self/fd/3/`. A hard link from the store to a free name in a mounted folder reports `ENOENT` for a trailing slash and `EROFS` for a read-only mount.
+
+  A relative unlock now succeeds if another thread replaces the descriptor while the host resolves the range.
+
+- aa89398: A page can register programs that bring JavaScript of their own. `runtime.registerAdapter(name, module)` names the module, and `registerProgram(path, { adapter: name, ... })` gives its default export to the program. The types are in `@waffle-os/runtime/adapter`. Links to such a program have the adapter too, and a copy, a file in its place or one that somebody has written to has none. When the module can't be loaded, the start fails with `ENOEXEC`, and `onError` says why. In a Vite app with `waffle()`, `import adapter from "./adapter.ts?worker&url"` names the module. Serve the runtime's `runner.js`, which Vite calls `assets/runner-<hash>.js`, with the `Content-Security-Policy` that `docs/guides/program-adapters.md` gives. Without it, the program's own JavaScript can make requests as the page's user, through `import()`.
+- e42caef: A page that loads programs from a folder now requests their list before the Worker scripts. The kernel downloads alongside the programs. The page copies each file into memory while the browser computes its hash.
+- 318db7f: A page can have a port to each program that brings JavaScript of its own. `registerAdapter(name, module, { connect })` calls `connect({ pid, parentPid, process, parent, port, ended, kill })` before the first instruction of each program that starts with the adapter, and the adapter finds the other end as `lane.port`. `process` and `parent` stand for the process and its parent, also through `exec`, while a number can come again. `ended` is aborted when nothing of the program runs any more, so the program itself writes to no shared memory after that. In WebKit it may never come. `kill()` ends the process whatever it runs by then, and closes the port. On process number 1 it ends the whole system. `runtime.dispose()` closes the ports of all programs that haven't ended. When `connect` throws, the start fails with `ENOEXEC`, and `onError` says why.
+- a499194: Programs that a user brings can have threads. The browser prepares such a program before it starts, and only the bytes of the file decide whether it is one of ours. `fork` stays impossible in them and says so. A program that never ends or fills its memory no longer stops the other programs in its Worker. All tables of such a program have 524,288 entries together and count as memory, for each thread, and its module may have 1,000 sections.
+- 977422a: Commands can still start when the browser's storage has failed for good, also in a workspace with thousands of files. So a person can look at what is still in memory and copy it out.
+- 18000ad: `stageProgram()` accepts programs built by Go. Go's linker writes no maximum for the table and the memory. They now get those of a program from wasm-ld: the table its minimum, and the memory `privateMaximumPages` or 256 MiB. A maximum that the program has stays and is checked as before. A program that grows a table without a maximum is refused, and its producer has to declare one. Go also lists an import once for each package that declares it. `wasm-opt` merges these, and staging takes that for the same program. A function import that comes, goes, changes its type or has two types is refused.
+- 7a04f82: In Node and Bun on Linux, `runtime.mounts.mount({ type: "host", hostPath, readOnly: true })` lets programs read a folder of the computer: its files, names and links, and programs in it can start. A link in the folder says a path of the programs' system, so nothing outside the folder can be reached. The page's own file calls answer `ENOTSUP` in the folder for now.
+- 80d6dd1: `filesystem.readFile()` of an installed program that nobody has run yet loads the program first, and so does opening it under its second name. `stat()` gives such a program the size from its receipt. Without a receipt it reports `pending: true` until the program is loaded, because nobody knows the size before that.
+- 6678d24: A file that arrives while a replacement Worker starts now waits until the Worker can receive it. Failed starts and failed sends no longer leave extra work for shutdown or keep an idle Worker alive.
+- 81f7b5a: Waffle now keeps the function indices and copy addresses it validated in a prepared program receipt. If reading a workspace ownership signal throws during startup, Waffle releases the page listeners and shared memory ledger.
+- db35228: The kernel now frees deleted files left over from a last close before it reports that a volume is full. A new file, a large write or a deferred file load can use that space immediately.
+- 3b5654e: After a save that failed, the next start can find a block of that save that the device doesn't give any more. It tells the page that changes may be missing, and goes on. When the power went in the middle of the very next save, a file that had been saved before could be lost too. Now the start first makes sure that the save it goes on from stays, and only then writes new files.
+- bc21696: After a loss that somebody has said they know of, a power cut during the next save can no longer leave a volume that doesn't open.
+- 12e1f8f: `createRuntime()` throws a `TypeError` for an option that it doesn't have, and names it. That includes `onProcessAdmission`, `observeOperations`, `hostIdentity`, `processHost` and the Worker factories of 0.0.212, which are gone. `registerAdapter()` refuses a function, because it takes the address of a module.
+- d47ff2a: Calls with arguments that can't be right answer as `docs/host-abi.md` and Linux say. Reading or writing no bytes at all is refused where more would be, `clock_nanosleep` refuses times and flags that don't exist, a file's time can't be a given one and the present one at once, and `prlimit` tells a process that isn't there from one that isn't yours.
+
+  `prlimit` keeps all 64 bits of a limit. Before, very large ones came back as 0 or as another number.
+
+- acdf542: A rejected Worker memory report no longer increases the page's allowance for shared memory. A blocking connection waiting for a full listener now reports `ECONNREFUSED` if that listener closes, even when another thread has since set `O_NONBLOCK`.
+- 4f28914: `createRuntime` now rejects unsupported program launchers before starting Workers or opening a workspace. A running command's `signal()` rejects with the kernel error when the signal is refused. Signaling a command that has exited still has no effect.
+- b506e82: `registerProgram(path, { preload: true, source })` loads and compiles a program before anybody runs it, so its first run doesn't wait for that. Nothing else waits for it either, and if it fails, the first run tries again. `runtime.programs.preload()` compiles the program too, where it only loaded the bytes before.
+- db538ae: A stopped Worker host now releases its callbacks and spare fork buffer. When a Worker checks reused instances, it also lets go of comparison instances for programs it has forgotten.
+- d0020ca: A copy of a program in a saved workspace still runs, and forks, after the site has moved to a newer build of that program. The page remembers which programs it has vouched for. When a copy is for another version of the runtime, `onError` now says that it has to be installed again.
+- 8ee67e2: Emptying a directory, with `filesystem.remove()` or a recursive `unlink` of a folder, never takes files out of a volume that is mounted in it or comes there meanwhile. Until now that could happen: a volume was mounted on a directory in the tree while it was being removed, or a program renamed a directory above the tree. The caller heard `EBUSY`, and files of the volume were gone.
+
+  Both calls answer `true` only when they have removed the directory themselves. When a program had moved it away for a moment, they said `true` although it was still there. They answer `false` when nothing has the name in the end.
+
+  `filesystem.remove()` stays with the directory that it has found first. When another one got its name meanwhile, as with `mv out out.old; mv out.new out`, one call emptied both. Now it fails with `ESTALE`, or with `EXDEV` when the other one is on another volume, and the other one stays.
+
+  A recursive `unlink` of a folder ends with `ENOTEMPTY` when a program keeps adding names, where it went on for as long as they came. A folder that somebody has removed answers `EINVAL` when it is to remove itself.
+
+- 11591db: Tell the whole time that is left when a signal ends a `clock_nanosleep`. It could be one nanosecond short.
+- 62a69cf: When startup skips an incomplete save and cannot read part of the previous save, Waffle now warns the page that changes may be missing. The warning gives the time before the affected save.
+- 1bf6530: A page that reaches its terminal limit can close a terminal and immediately open another. Previously, the next open could fail with `ENOSPC` if another worker held the kernel lock during the close.
+- cb39166: A new command that gets the process number of an ended one can no longer use that command's graphics session, find its open graphics connection or get its exit status. A graphics message that a killed program sent before its end no longer opens or closes the connection of the new one. Signals to the ended command don't reach the new one, and the ended command finishes.
+- a1de6f9: `access` and `faccessat` ask for the right to read and to write as well, and not only for the right to run a file. So `test -w /etc/services` says no. Root may do everything but start a file that nobody may start.
+
+  `/proc` shows programs only, and not what the page itself has in the kernel. The last process number in `/proc/loadavg` and the count in `/proc/stat` no longer go down when a process ends.
+
+- bc21696: On a full device, a write right after a start waits for the room that the old files in `/tmp` give back. It could fail with "No space left" while that room was only a few flushes away.
+- 9727812: When the page can start Workers again after a failed start, waiting programs hear of it before the first new Worker is made. Sometimes they heard of it up to a quarter of a second later, and shared a busy Worker although a new one was on its way.
+- a90f457: A tab whose start could not read one of the volume's two root records for a moment knows its own volume again when it comes back from the background or the browser has ended its file. It used to take the volume for one that another tab had written to, and stopped saving until it was loaded again.
+- 311d4f2: `filesystem.root()` works on the new kernel: folders that no path and no link leads out of, open files, locks that programs share, and files and links that are replaced in one step. A program that swaps a directory for a link at any moment can't lead the page to a file of the system.
+
+  A replaced file has a receipt that survives a crash, so a page can ask with `reconcile()` whether its last request got through, or make it again. A `RevisionReader` fails with `ESTALE` once its file has changed, because the kernel keeps no old bytes. `replaceContent`, `watch`, `FileStage.seal` and `rename` with `exchange` aren't built yet.
+
+- 59c8a60: A page can have 1,024 files open below its folders of `filesystem.root()`, and one more is `EMFILE`. A path has at most 4,095 bytes.
+- 98f1ec9: `createRuntime()` works in Node 26 and in Bun, without a page and without any option. It starts its Workers as threads, and `dispose()` waits until all of them have ended. `nodeWorkers()` and `waitStatus` are gone: a command's `exit` has its `status`.
+- 2641887: The program verifier can check a private command against an explicit memory maximum in Wasm pages. It still expects 256 MiB by default. The Rust SDK uses this check for commands built with `--max-memory`.
+- 30a4108: The kernel now handles the page's process from creation through shutdown. A busy lock makes the page retry. If it cannot start a program or handle a pipe, the error names the operation.
+- d85703b: File watches try a busy read again. A terminal keeps its final output before a hangup.
+- 0faac13: When a program opens a file with `O_SYNC` or `O_DSYNC`, each write to it now returns once the bytes are saved, and fails when they could not be. Before, the flags did nothing. `statfs` and `statvfs` now say how much room the volume has, instead of the same numbers each time, and `fstatfs` and `fstatvfs` work for open files.
+- b99dcb5: What a program writes while a hidden tab saves for the last time is now saved by a second save, before another tab gets the workspace. The second save starts only if the first one succeeded and took less than 125 ms. Until now such a change stayed in the hidden tab's memory, and was lost if the browser ended that tab or another one changed the workspace. That can still happen to what a program writes during the second save.
+- 26b9b43: In Safari, programs go on reading files while the page is busy. They also go on saving, for up to a second and as long as the volume's file has room. Before, they stood still until the page had time. A volume also stays open when the browser's storage restarts at such a moment and the file is opened again.
+- 5e34590: After a save that failed, the next start writes that save again. When the device didn't give a part of it at the first look, that part was left out, and `fsync` still said that all was saved. A power cut could lose it then. The start asks for it up to three times now, and when that doesn't help, the page hears that changes may be missing.
+
+  When the browser ends the open file in the middle of a save and a part of that save can't be read back, `fsync` now fails with `EIO` until it can.
+
+- ada7d87: After a power cut, a second interruption during recovery could silently undo a saved change. Waffle now preserves the log entry that proves the save until both root records confirm it. It also checks an unreadable root record again before clearing the log.
+- 048a414: `dispose()` rejects when a program has written something that is lost with the page, also when the page had given its volume to another tab before. Until now it answered as if everything had been saved. A page whose programs only finished deleting files after the last save doesn't count as unsaved any more.
+- c56eaf9: Removing an installed script waits for one that still runs, also when a link leads to its interpreter.
+- 365ace5: After a power cut that takes the last writes, a new volume in the browser's storage opens again, and a file can't become unreadable any more because a save that never finished counts. A nearly full disk no longer refuses a write for which it has room a moment later.
+- 0a9a77f: `runtime.network()` shows the servers of programs on the new kernel. `getListenerSnapshot()` says which ports there are, and the process and the command that each belongs to. `subscribeListeners()` tells of changes, and `resolveListener()` leads to one server, for a preview. When a server ends and a child keeps its port, the child is the owner from then on.
+- 0d21994: `runtime.network().listenLocal()` works on the new kernel. It puts a Unix socket into the file tree, and a service of the page answers the programs that connect to it. It carries bytes. Files and pipes can't go through it yet.
+- c365588: In WebKit, a thread that begins while another one makes the memory larger always learns the real size.
+- a499194: Programs that compute share a Worker fairly, however many there are, and the time that each of them has run is right.
+- 884d0bc: An alarm from `alarm` or `setitimer` now belongs to the whole process, as on Linux. Every thread can read and stop it, and it still rings after the thread that set it has ended or another thread has started the next program with `exec`. Until now each thread had an alarm of its own, which was lost with it.
+
+  A program that runs behind a lane now hears its alarm while it waits and while it computes.
+
+  An interval from `setitimer` keeps its beat: 10 ms for 2 seconds ring about 200 times.
+
+- 66ec1ed: Share table readers and lock waits across the kernel and its Workers. Writers release the lock between steps without an extra delay. The page publishes shared memory limits directly.
+- 58f1de8: Disk Workers share the page's lock and recovery rules, including how to finish an interrupted update and notify callers when storage fails.
+- 56520a3: `RemoteTerminal.output` now yields `TerminalFrame` objects. Apply each frame's grid, then write its bytes. A new or lagging view can restore the leader's emulator state when `shareTerminal` supplies a `checkpoint` and `joinWorkspace` names a matching `terminalFormat`. Otherwise `isCut` marks a fresh screen with recent output. After applying a frame with `isCurrent`, the view has all output and resizes through the leader’s reply. The leader receives effective resizes through `local.onSize`.
+
+  Keep the grant until `shared.settled` resolves. Readers can drain final output after a normal end. Removing or changing the grant fails the stream with `EACCES`, and losing the leader fails it with `EPIPE`.
+
+- 03f1471: Shared memory budgets now count the kernel's tables and threaded programs under the shared WebAssembly memory setting. Changing a descriptor to nonblocking no longer ends an eventfd, timerfd, signalfd or socket read when another reader gets the data first. Long socket writes also keep waiting for room, while each new number in an eventfd `writev` checks the flag again.
+- 7d3cba5: If you build the runtime's files into a folder for `createRuntime({ files })`, copy `kernel/core/kernel.wasm` and `kernel/core/kernel-lanes.wasm` from the package into it too. With `waffle()`, Vite adds both by itself.
+- b98ec50: A command that has waited or has just begun goes before programs that have used up their turn, so scripts stay quick beside many programs that compute in the same Worker.
+- 620f700: Let a program that has computed for a while give way after 1 ms instead of 4 while a program that only needs a moment waits in the same Worker. A sleeping program now also goes on when its time comes, and not some milliseconds later.
+- 83b0a01: Programs can pass large blocks through pipes and local stream sockets faster in WebKit. The browser saves a shorter WebAssembly stack each time the reader or writer has to wait.
+- 357db1a: `sigtimedwait` and `sigwaitinfo` say correctly whether a signal came from a thread of the program or was sent to the whole process. They repeated what was true of the last signal that a handler got.
+- 441b5e3: A signal for a whole process group also reaches a child that one of its processes is making at that moment, as on Linux. Before, `fork` could finish after the signal had come, and its child went on without it: after Ctrl-C, or a `kill` of a pipeline, one command could stay behind and its parent waited forever. When such a signal ends the parent, `fork` makes no child any more. A program that is killed while it starts another one with `posix_spawn` ends there. Before, it could go on for a moment with the error `EAGAIN`, and print it.
+- 3a96382: A start no longer waits for ever for something that never comes. A Worker that stays silent for 20 seconds, as one that the browser has ended does, is replaced by another one. If the server sends nothing for 20 seconds, the start fails with a `RuntimeFileError`. A slow download of the programs has as long as it needs. A start that has failed gives its memory back.
+- ee272d1: In Chromium, the first visit of a site shows its prompt about 30 ms earlier. The browser writes a new site to its disk before it gives it the first lock, and the page now has it do that while the programs load.
+- 39931f1: A packed program has the size of each of its files of copies for `fork` beside the SHA-256, so a page stops reading a file that is longer.
+
+  When a download for `fork` fails, the page closes the connection. Before, a wrong answer that its server never ended stayed open.
+
+  A Worker that can't be sent the file for its `fork`, nor that there is no memory for it, doesn't keep the Workers after it from their answers. The page's `onError` hears of it.
+
+- dff03f8: Loading a large program takes less memory in the page. The buffer for a download has the size that the server says, and only the program's own bytes go to the Worker.
+- 88ffb0b: A loopback TCP connection can complete after a nonblocking call or a send timeout finds a full accept queue. A second nonblocking connect reports `EALREADY` while it waits. Socket descriptors also keep their own mode and timestamps across `dup` and `fork`, independently of a bound Unix path.
+- 84e1581: The kernel can close or shut down a full listener even when many processes are polling all its clients. Every waiting process wakes and edge-triggered watches report the reset once.
+- d10d356: End a runtime, and remove a program, also when the program's `source` function never answers. The function now gets an `AbortSignal`, which is aborted at that moment, and what it answers later is dropped.
+- 32592d0: `posix_spawn` can start a program in a new session or in another process group, once the program is built with a C library that asks for it. An open action of `posix_spawn` follows all flags of `open` now. Before, one with `O_PATH` could empty or make a file, and `O_NOFOLLOW` followed the link. When `posix_spawnp` finds no program along `PATH`, it reports the error that Linux reports: a file as the first entry no longer hides that the command is missing. It also goes on to the next entry after a script whose interpreter is missing or may not run.
+- b98ec50: When `posix_spawn` breaks down right after it has made the child, for example because the caller's stack is full, the child ends with the caller. Before, its process number stayed in use. The same holds when a child that could not start has to be taken back and that breaks down.
+- b61a7b8: A program whose download failed can be started again. Before, a Worker kept the failed download, and every later start of that program there failed too.
+
+  The kernel can also start a command in one step, end all processes that came of it, and say why its program could not begin.
+
+- 43ecac4: `createRuntime()` on the new kernel reads its options for the start, the saved volume and the Workers. A second page on the same volume is told `WORKSPACE_BUSY`, or waits if it asked to. A hidden page that the browser may stop lends its volume to others, and `onOwnershipLost` says when it lost it. A start fails with `StorageUnavailableError` when the browser denies storage or locks, and with `EIO` or `ENOSPC` when the disk fails. `dispose()` gives up a disk that hangs after `shutdownTimeoutMs`, and leaves no Worker, timer or shared memory behind.
+- ae4d225: A program starts even if the Worker that has just compiled it ends at that moment, for example because the browser is short of memory. Before, it could wait for good, and so did whoever read its output. If its file is gone or has other content by then, the program ends as if killed.
+- 63ebf6e: `createRuntime()` starts a new kernel, written in Rust, and the old process and file code is gone. Programs, pipes, `fork`, signals, `runtime.run()`, commands with streams, workspaces in memory or OPFS, and reading, writing and watching files work. Most calls that the new kernel doesn't have yet throw `NotBuiltYet` with their name. `runtime.audio()` and `runtime.media()` are among them, so an app that plays or records sound, or uses the browser's coders, has to stay on 0.0.212. `docs/status.md` lists more of them.
+
+  Programs that were prepared for 0.0.212 or earlier don't start on it, among them all of `programs-v0.0.43`, so an app that installs released programs has to stay on 0.0.212 until there is a newer programs release.
+
+  With `waffle()`, Vite builds the runtime's Workers and Wasm files into your app. Publish the whole build. `docs/guides/bundlers.md` says what other bundlers need.
+
+  These are gone for good: host commands, cooperative modules, `runtime.processes()`, `workspaces` except `eraseCorrupt()`, `connectRuntimeView()`, and the package entries for Node, storage tests and the old kernel's Workers. For terminal sharing across tabs, use `joinWorkspace()` with `lease.serve()`. The old filesystem view has no direct replacement.
+
+- 5e9bcf3: A program that can't work is refused with `ENOEXEC` when it starts, and whoever starts it hears of that: one that imports what nobody has or imports it with another type, and one without a `_start` that takes and returns nothing. Before, it began, and ended with an error later.
+
+  The first line of a script is read as Linux reads it. Only the first 256 bytes count, a path that could go on behind them isn't used, and a zero byte ends the path and the argument. A carriage return ends neither of them. So a script with line ends from Windows asks for an interpreter whose name ends with one, and fails with `ENOENT`, as on Linux.
+
+  A program that the page replaces while another Worker starts it can be started again afterwards. That Worker could refuse the new one until the page was loaded again.
+
+  A large program that was killed just before its check began no longer keeps that check busy, and other large programs don't wait for it.
+
+- d3d1c6d: Programs that a page starts at the same moment get Workers of their own. The first Worker used to take all of them at once, so four programs that compute often shared one Worker for as long as they ran. A Worker whose program has ended also takes the next one that waits at once, instead of up to 4 ms later.
+- 654c604: The report about a system that hangs also has the wait status of each process.
+- ee67812: After the browser has had no memory for some program, a forked child and a program that is about to start stay in the Worker that has reserved memory for them. They could move to another Worker before, and end there with signal 9 when the browser had none. A Worker now also tells the others that the browser had no memory when it could help itself, and always hears it from them, so `fork` answers `ENOMEM` there too.
+- 4ca72dc: A parent hears that its child has stopped only when none of the child's threads runs any more. Until now `waitpid` could report the stop while the child still wrote a line, from a thread in another Worker or because it had just been woken. A program that is stopped before it begins no longer makes its first call either.
+- 04408fe: When a runtime is disposed while its programs are being hashed, the kernel is being compiled or a script of it is on its way, no timer of that load goes on after `dispose()`. A module for programs with an adapter that is on its way then is no longer downloaded.
+- e2895c9: A Worker that was told to stop does nothing more when a program's call finds that out.
+- ed64822: A Worker that has stopped taking part in the kernel gives up its wait for others and its rest timer at once. They kept the shared tables and the memories of its programs.
+- ede4dd3: The kernel can finish a long pipe or stream socket write without resuming the program at every wake. A socket read using `MSG_WAITALL` can do the same while waiting for more data.
+- c37fde8: A command never reads the input of the next one or closes its pipe. A page can transfer an empty output of a command; before, every later command that printed something then failed, until the page was loaded again.
+
+  When more commands start at once than there is room for, as many run as fit, and the others end with `EAGAIN`. `ENOMEM` says that the arguments and the environment would never fit, or that the browser has no memory left.
+
+  A command that writes or reads without a pause leaves the page its turns, also when `onChunk` transfers its chunks. After the first failure no output callback of that command is called again.
+
+  An input stream that isn't read to its end is cancelled once, as soon as nobody can read from it any more, also when the program never began. When `stdin` bytes or a chunk of a stream are transferred or shrunk before the program has all of them, the command fails with a `TypeError`. Before, the program got less and the command succeeded.
+
+- 7d3cba5: A program that is ended in the middle of `fsync` or `sync` can no longer leave the disk Worker asleep. What other programs changed afterwards was then not saved until one of them asked for it.
+- 9ff2d93: Tabs that share a workspace agree sooner on who has it. A tab that you leave while its runtime starts gives the workspace up, also when it is set to keep it. A tab that you look at only for a moment no longer waits in line for the workspace after you have left it. And a tab that you come back to while it is still saving keeps the workspace, where before two tabs could say for up to two seconds that they lead. Tabs that follow no longer go back to the last leader when its page was busy and answers late.
+
+  A program can still change something while its hidden tab saves for the last time before it gives the workspace up. If you come back to the tab, leave it once more or close it in that moment, that change is now saved too. Before, it could be lost. If the tab only stays hidden, the change stays in its memory, as before: it is saved when you come back, unless another tab has written to the workspace by then, and it is lost if the browser ends the tab first.
+
+  `presence.leave()` rejects with `OWNER_LOST` when its runtime could not save every file. It resolved before, and only the page's error handler heard of the loss.
+
+- a4a59f0: `joinWorkspace()` works on the new kernel. The first visible tab runs the workspace, and the others follow it. When it closes, crashes or parks, one of them starts from what is saved. The first start of a workspace no longer waits a second, and `PresenceWait.OldPage` is gone. A tab that still has an older version of Waffle open doesn't join the new ones, because the kernel before this one has its own locks and files.
+- 3aaab58: `shareTerminal()` and `lease.serve()` work on the new kernel, so a tab that follows can show the leading tab's terminals and type into them. A tab that is hidden for a while goes on where it was instead of starting its screen anew, and one that is slow starts anew much less often, because 1 MiB of output is kept once another tab has shown a terminal. `shareTerminal()` takes the terminals of a system that `boot()` started: its console, and those of `openTerminal()`. An app that grants a terminal it can't share now hears of it through its page's `error` event.
+- 7d3cba5: `createTestFilesystem()` uses the kernel of the package in Bun and Node. Each filesystem has its own memory, and all of them share the compiled kernel.
+- 5140abe: `createTestFilesystem()` now starts in Node in both memory and disk modes. Previously it threw `ReferenceError: reportError is not defined` before returning a filesystem.
+- f423617: The SDK command runner can run shared-memory WebAssembly programs with threads under Node and Bun on Linux. Pass one `--dir GUEST=HOST` covering the executable and its files. Build tools can read inputs and write generated files directly in that directory.
+
+  Pass a function that returns a readable stream as a command's `stdin` to open it on the first read or check for readable data. The SDK uses this to leave the caller's input untouched when a build tool never asks for it.
+
+- dc782bd: If the last save lost file contents, `SavesLost.since` now reports the time of the last change before that save. This also applies when Waffle first detects the loss while saving again.
+- 0cd4335: End `ppoll` and `epoll_pwait` with a mask when their time is up, also while the program leaves a signal for later. They waited for good.
+
+  A read or write of no bytes may name any address, as on Linux, and no longer fails with `EFAULT`. When a signal ends a very long sleep, the time that is left is never negative.
+
+- ada7d87: When startup cannot read the last save's contents and a root or log record, the warning now gives the time before that save. An unknown time no longer suggests that every file was lost. New files also skip numbers that an earlier mount may have used.
+- 37b7b67: `timerfd_gettime` and `timerfd_settime` no longer say that a periodic timer has no time left when a tick falls exactly into the call.
+- e25cec9: A Worker that was told to stop gives the lock back in every place where it can still win it, and changes nothing.
+- 92fdbc3: A volume still opens when two power cuts follow each other closely. The first one had left a gap in what was saved, the next tab was closed in the middle of its first save, and the second one came while another tab was making its own first save. Until now the runtime could then refuse the volume as corrupt.
+- a90f457: A program's earlier write to a large file can no longer be lost when the browser ends the volume's file in the middle of a save, as Safari does when its network process restarts. Until the next save had gone through, such a file could show old contents or fail with `EIO`. When a program changed part of a page in that time, the old rest of the page was saved with it, and `fsync` answered that all was well. When a save fails for good because the volume is damaged, a file that it could not write completely now fails with `EIO` instead of showing old contents, and all other files can still be read.
+- 459584e: `dispose()` tries again when the disk refuses the last save, until shortly before `filesystem.shutdownTimeoutMs` is over. Until now one refusal at that moment lost what wasn't saved yet, also when there was room again a moment later. With a disk that stays full, `dispose()` takes nearly that long before it rejects. A page that is hidden or left meanwhile still gives its workspace to other tabs at once. When the site's data is cleared meanwhile, `dispose()` stops trying and rejects. A flush that fails is final, as before.
+
+  With a `shutdownTimeoutMs` of 100 ms or less, `dispose()` no longer gives up a disk that is saving in many short steps.
+
+  When the browser has ended the Worker that writes the disk, `dispose()` and a start that is given up no longer wait for it for the whole `shutdownTimeoutMs`.
+
+- d0d28e9: While one program writes much at once, other programs and the page no longer wait until the whole write is over. They have their turn between two steps of it.
+
+  A lock on a file, and a file that `epoll` watches, stay as they were when the program that changes them is ended in the middle of the change.
+
+- 7b7c969: In rare cases two new files could share their contents: what a program wrote to one of them was then in the other too. This could also happen to saved files, and nothing reported an error. It took one of three things just before:
+
+  - One program deleted or replaced a file whose contents were still loading, while another program asked for it. This could also stop the whole runtime with "Broken kernel table: unreadable inode". Now the other program looks again and finds the new file, or none.
+  - In Node, a mounted folder of the computer was unmounted while a program opened a file in it. Now the program hears that the folder is gone (`ENOENT`).
+  - The names of a directory came from the disk and were given back at once, for example because the tables were full, while the page took hold of a file there that was still loading. Now the page waits until the names are there.
+
+  The kernel also looks out for this itself now. If a new file, or one that is being opened, is about to get a place in its tables that is still in use, it stops with a message instead. Places for names and for the pages of contents have no such check. And when it can't read a file, the message says why: "free inode" or "unfinished inode".
+
+- 7eca7d6: A program that imports a table or global with a typed reference is no longer refused or given a wrong memory size. Waffle now reads past the whole type to the memory import behind it.
+- 1f3d6e7: `SO_PEERCRED` now reports the process that called `listen`, `connect` or `socketpair`, with the same user and group IDs as `getuid` and `getgid`. The saved identity survives a fork or the other process exiting.
+- 2000adf: When a disk can't read one of the two records that a saved volume starts from, and the way by the other one has lost files, the volume now looks again and stays closed until the record can be read. Until now it opened without those files, and the next save wrote over the record that still led to them. When nothing seems to be missing, it opens as before, but the first save asks for that record once more. If it can be read by then and is newer, the save leaves it alone and the page opens the volume anew. And after a loss, when the disk couldn't read a block of an earlier try to go on, saves from that try could come back later and take the place of newer ones, or saving stopped for good. Now neither happens. What was in the old `/tmp` is freed also when the disk gave its entry only at a second try. Until now that room was lost for good.
+- 6a152f4: Open a volume also when the device can't read one block of it, wherever the rest says enough: one of the two records it begins with, unused parts of its log, or contents of the last commit. When that block could have told of missing changes, the page hears once that some may be missing. Before, no file could be opened any more. When a volume still can't be opened because of the device, the start fails with `EIO`, and never with `CORRUPT_DISK`, so nothing offers to erase it.
+- 0504b50: A call that waits ends or goes on as the host ABI says when a signal comes that no handler takes. A program without `__waffle_signal_dispatch` gets `EINTR`, and when a dispatcher leaves the signal for later, the call waits on. Other programs of the same Worker always get their turn meanwhile.
+- 88ba5f4: Prepare programs that are built with WebAssembly vector instructions (`simd128`).
+- d08f39f: TypeScript projects with `verbatimModuleSyntax` can import the runtime and its filesystem test helper without TS1484 errors.
+- a111c1f: Programs that a page starts together also get Workers of their own when these take longer than 100 ms to start, as they mostly do in Firefox and Safari. Until now a program that had waited for so long went to a Worker that was already busy. Now it waits up to a second for one that is on its way, but not after its start has failed.
+- 6280bab: Wake a signal handler that waits, for example in `raise`, while its thread was waiting for something else. It could hang for good.
+- f6f61dd: A program that another Worker sends is no longer lost when it has to wait for memory or for the compiler, or is stopped before it begins, while the stack of another one is nearly full. It waited for ever then, and so did whoever waited for it. A command that the page starts at such a moment no longer ends with `ENOMEM` although there is memory.
+- 740218f: Waits end when they should:
+
+  - `poll`, `epoll_wait`, `sigtimedwait` and waits on a futex no longer end a little before their time, and a limit below a microsecond is no longer taken for none.
+  - `sigsuspend`, `ppoll` and `epoll_pwait` don't begin to wait when a signal handler has just canceled the thread. A program in a Worker of its own slept for good there.
+  - A read of a saved file that isn't in memory yet brings one whole file, also when another thread puts a different one at the same descriptor.
+  - Opening a device that has no driver fails with `ENXIO`, as on Linux.
+
+- fcc210c: An `epoll` that watches a timerfd no longer changes when other timerfds are due. With many of them, one could ring hours too early. An `epoll` that watches a signalfd now also hears of a new mask of that signalfd when the mask of another one was changed before.
+- fdf30d3: `filesystem.watch()` keeps its events when an error comes in the middle of taking them, and a watch no longer ends when the last other watch of the same file is closed while it is being opened. After an error the page goes on looking for changes by itself.
+
+  After `kill()`, `deadlineMs` or `onLeaderExit: "stop"` a command's `result` comes with the output that is there, also when a program outside the command keeps that output open. With `terminal: true` too: any program can open such a terminal by its name.
+
+- d79e0aa: The option `networkEgress` of `run()` and `spawn()` works on the new kernel. The programs of the command reach other computers through its `connect`, and find names through its `resolve`. Other commands don't.
+- f4d11c7: If the file for a child's pending FIFO open is gone, the parent gets a bad descriptor error.
+- 6a152f4: A page whose Workers load a script from another build of the runtime now says so and asks for a reload, instead of starting with a Worker that reads the shared memory wrongly. This happens when a site gets new files while the page is open.
+- c858f03: A Worker skips compiling a program ahead of time if the file changes, the lock is busy or opening it would leave no free file handle. A new read can retry after a previous Worker left a disk error unread. The first start can still compile it.
+- 02e504c: A runtime starts sooner on the new kernel. Its disk Worker and its first Worker for programs load while the page loads the rest of the runtime. Before, each of them began only when the one before was ready.
+
+  `createRuntime()` on a page without cross-origin isolation throws `Page runtime requires SharedArrayBuffer and cross-origin isolation` again. Such a page got a runtime whose calls failed later, and couldn't make another one.
+
+- 0b1896f: In Node and Bun on Linux, programs can also change a folder of the computer that is mounted without `readOnly`: they write, make, rename and remove files, directories and links, set modes and dates, and lock files against each other. What they change is changed on the computer. They never give a file there the setuid or setgid bit, and make no FIFOs or sockets.
+- 2ff7f29: After a page comes back whose last save was cut off, a `sync` no longer takes minutes on a disk that needs long for each write. What that save had written goes to the disk once more, and it went there in single blocks of 4 KiB. Now it goes in pieces of up to 1 MiB, as in the first save. The same holds after a browser has restarted its storage in the middle of a save. On an ordinary disk both take a fraction of a second.
+- 0eebd05: A program that writes when there is little room gets what Linux gives it:
+
+  - A long write waits until the disk has made room, or fails with `ENOSPC` when the disk takes nothing more.
+  - A write of any size into a volume that is almost full writes the part that fits.
+  - A write over pages that are there already needs no room for them.
+
+  Reads of 4 KiB and more from a file are faster too.
+
 ## 0.0.212
 
 ### Patch Changes

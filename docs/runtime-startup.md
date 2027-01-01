@@ -4,7 +4,7 @@
 
 `createRuntime({ onStartupStage(stage, detail) {} })` reports filesystem startup on the page. It emits `opening` first. A persistent root then reports `lock-waiting` (only when another owner holds the workspace lock and startup waits for it, under `onBusy: "wait"` or a reload grace), `lock-acquired`, `storage-handoff` (once for each OPFS file a previous owner's handle still holds, with `detail` naming the file and the browser's error) and `storage-ready`. Startup ends with `ready` or `failed`, and no stage follows it, even a kernel report still on its way. Disposing the runtime during startup can end it without either stage. On failure, `detail` is the mapped error. An in-memory filesystem goes from `opening` straight to `ready`. `@waffle-os/runtime` exports the stages as `RuntimeStartupStage`, such as `RuntimeStartupStage.StorageReady`.
 
-`runtime.filesystem.ready(signal)` resolves when the runtime has opened its filesystem and rejects on startup failure or abort. When the workspace's storage is lost during startup, `filesystem.onOwnershipLost` runs first; [Park a hidden page](storage.md#park-a-hidden-page) lists the reasons it reports and the startup failures that only reject `ready()`. The filesystem state reports startup and disposal status through `onStateChange`. Persistent storage records `lockGrantedAt` when readiness is reported. Dispose the runtime when finished. After a failed startup, `runtime.dispose()` still tears everything down and resolves: the startup error was already reported by `ready()` and `onStartupStage`, so disposal rejects only for a new teardown failure.
+`runtime.filesystem.ready(signal)` resolves when the runtime has opened its filesystem and rejects on startup failure or abort. When the workspace's storage is lost during startup, `filesystem.onOwnershipLost` runs first; [Park a hidden page](storage.md#park-a-hidden-page) lists the reasons it reports and the startup failures that only reject `ready()`. The filesystem state reports startup and disposal status through `onStateChange`. Persistent storage records `lockGrantedAt` when readiness is reported. Dispose the runtime when finished. After a failed startup, `runtime.dispose()` still tears everything down and resolves: the startup error was already reported by `ready()` and `onStartupStage`, so disposal rejects only for a new teardown failure. A [broken kernel table](troubleshooting.md#broken-kernel-table) is the exception. It ends the runtime by itself, so there may be no `failed` stage, and `dispose()` rejects with the same error as `ready()`. Catch that where you clean up.
 
 ## What a start waits for
 
@@ -13,7 +13,7 @@
 A start gives up on what stays silent, and `ready()` then rejects. The limits don't count time in which the browser has stopped the page.
 
 - **The server.** If it sends nothing for 20 seconds, for none of the programs, the error is a `RuntimeFileError` with the `reason` `UNREACHABLE` and the `url` of a file that is missing. A large file on a slow line may take longer, as long as pieces of it come.
-- **The kernel.** If the server refuses `kernel.wasm`, the start rejects with a `RuntimeFileError` with the `reason` `REFUSED` and the HTTP status. If it sends another file, or a kernel that lays out its shared tables in another way than this page, the `reason` is `OTHER_VERSION`. A kernel from another release can have the same layout, and then nothing refuses it. So always publish the files of one release together. The page can try again without a reload: `await runtime.dispose()` first, because a page has only one runtime at a time and the failed one still counts, and then call `createRuntime()`. That asks for the file again.
+- **The kernel.** If the server refuses `kernel.wasm`, the start rejects with a `RuntimeFileError` with the `reason` `REFUSED` and the HTTP status. If it sends another file, or a kernel that isn't of the same build as this page, the `reason` is `OTHER_VERSION`. The page can try again without a reload: `await runtime.dispose()` first, because a page has only one runtime at a time and the failed one still counts, and then call `createRuntime()`. That asks for the file again, past the browser's cache, which may have kept the refusal or the wrong file. If the page's Content Security Policy lets it compile no WebAssembly, the `reason` is `FORBIDDEN`, and [the policy has to change](guides/bundlers.md#content-security-policy).
 - **The runtime's own script.** A build that splits files loads what starts the Workers only when a runtime starts. It has 20 seconds in all, because the browser doesn't tell of its pieces. The browser doesn't name it either, so the `url` of the error is that of the script that has asked for it. A page that tries again waits for the same request. Loading the page again makes a new one.
 - **A Worker.** A browser that is short of memory can end one without telling the page. So a Worker that says nothing for 20 seconds is ended, and another one gets 40 seconds. If that one is silent too, or the first one can't be ended in that time, the start fails.
 - **The disk.** It has 20 seconds to answer once the workspace is open. How long a start waits for a workspace that another page holds is up to `onBusy`, `reloadGraceMs` and `handoffTimeoutMs`.
@@ -47,6 +47,7 @@ The runtime loads some of its files only when a program needs them. A failure ca
 | `REFUSED` (`refused`)         | The server answered with an error `status`                                                                 | Reload for 404 or 410. Retry later for a 5xx         |
 | `INVALID` (`invalid`)         | The server sent something else, such as another version of the file or the app page for an unknown address | Reload. If it happens again, the host lacks the file |
 | `OTHER_VERSION` (`other-version`) | A script that this page needs is gone from the server, or something else is in its place or in that of the kernel. Mostly the server has a newer version of the app by now | Reload. If it happens again, the host lacks the file |
+| `FORBIDDEN` (`forbidden`)     | The page's Content Security Policy lets it compile no WebAssembly                                          | Neither helps. [Change the policy](guides/bundlers.md#content-security-policy) |
 
 ```ts
 import { createRuntime, RuntimeFileError, RuntimeFileFailure } from "@waffle-os/runtime"
@@ -56,6 +57,7 @@ const runtime = createRuntime({
     console.error(error)
     if (!(error instanceof RuntimeFileError)) return
     const { reason, status } = error
+    if (reason === RuntimeFileFailure.FORBIDDEN) return
     const outdated =
       reason === RuntimeFileFailure.OTHER_VERSION ||
       reason === RuntimeFileFailure.INVALID ||
@@ -77,7 +79,7 @@ The 45 seconds are a timer of the page. When the page is too busy to run it, or 
 
 The runtime asks for `kernel-lanes.wasm` once for each try. A failed connection or any error status, also a 5xx, ends that try at once. The download has no limit in all, but it counts as `UNREACHABLE` when nothing has come for 20 seconds. The program that needed the file can't run, and `onError` runs once. Programs that start during a try share it.
 
-The next program with an adapter asks again, so a retry only has to run the program again. The rest of the runtime doesn't notice: commands without an adapter run before, during and after it. If the server sent a module that doesn't fit the kernel, the `reason` is `OTHER_VERSION` and the `cause` says what didn't fit. The runtime forgets that module, and the next try goes past the browser's cache.
+The next program with an adapter asks again, so a retry only has to run the program again. The rest of the runtime doesn't notice: commands without an adapter run before, during and after it. If the server sent something else, or a module of another build, the `reason` is `OTHER_VERSION` and the `cause` says what was wrong. After that, and after an HTTP error, the next try goes past the browser's cache.
 
 ### Other errors
 

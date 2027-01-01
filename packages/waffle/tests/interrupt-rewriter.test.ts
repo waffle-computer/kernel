@@ -474,6 +474,7 @@ test("admits exact runtime_proc imports and rejects forged or malformed imports"
     ["parent_process_id", type([], [0x7f])],
     ["spawn", type([0x7f, 0x7f], [0x7f])],
     ["exec", type([0x7f, 0x7f], [0x7f])],
+    ["fork_call", type([0x7f], [0x7f])],
     ["spawn_error", type([0x7f, 0x7f, 0x7f], [0x7f])],
     ["waitid", type([0x7f, 0x7f, 0x7f, 0x7f], [0x7f])],
     ["release_start_status", type([0x7f], [0x7f])],

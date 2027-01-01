@@ -398,6 +398,53 @@ test.each(LATE_CASES)(
     expect([states, world.started]).toEqual([["preparing"], []])
   },
 )
+test.each(
+  Object.keys(ENDS).flatMap((end) => Object.keys(SOURCES).map((what) => [end, what] as const)),
+)(
+  "%s ends the signal of the source of %s, also when that has answered long ago",
+  async (end, what) => {
+    const world = new World({ "/bin/done": tell })
+    let heard: AbortSignal | undefined
+    const answer: Answer = async (signal) => {
+      heard = signal
+      return WASM
+    }
+    const loaded = Promise.withResolvers<void>()
+    const installation = await installPrograms(
+      world.runtime,
+      [one("done", SOURCES[what]!(answer))],
+      {
+        onLoad: (_, { kind }) => void (kind === "loaded" && loaded.resolve()),
+      },
+    )
+    const run = failureOf(world.exit("/bin/done"))
+    await loaded.promise
+    await run
+    expect(heard!.aborted).toBe(false)
+    await ENDS[end]!(world, installation)
+    expect(heard!.aborted).toBe(true)
+  },
+)
+test("an installation can be cancelled while the app hears that a program is wanted, and nobody asks for that one then", async () => {
+  const world = new World(toolBehaviours(tell))
+  const stop = new AbortController()
+  const kinds: string[] = []
+  let asked = 0
+  const source = (): Promise<Uint8Array> => {
+    asked++
+    return new Promise(() => {})
+  }
+  const installation = await installPrograms(world.runtime, [one("slow", { source })], {
+    signal: stop.signal,
+    onLoad(_, { kind }) {
+      kinds.push(kind)
+      stop.abort()
+    },
+  })
+  expect((await world.exit("/bin/slow"))?.kind).toBe("start-failed")
+  await installation.dispose()
+  expect({ kinds, asked }).toEqual({ kinds: ["preparing"], asked: 0 })
+})
 test.each([
   ["a Uint8Array", Uint8Array.from(WASM)],
   // Its `slice` makes no copy.

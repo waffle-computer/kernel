@@ -4,6 +4,8 @@ import {
   type FirstMemory,
   MEMORY_IMPORT,
   type OutsideMemory,
+  PAGE,
+  PAGE_LIMIT,
 } from "../first-memory.ts"
 import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../long-work.ts"
 import {
@@ -25,9 +27,6 @@ import {
 
 export const SHARED = 2
 export const MUTABLE = 1
-/** Most pages a 32-bit memory can have. */
-export const PAGE_LIMIT = 65536
-const PAGE_BYTES = 65536
 /** Before the type of a table whose entries do not begin as null, with a zero behind it. */
 const WITH_FIRST_VALUE = 0x40
 const WITH_FIRST_VALUE_BYTES = 2
@@ -308,6 +307,6 @@ export function smallTables(module: Module, growing: ReadonlySet<number>): Table
   const count: Uint8Array = new Uint8Array(u32(tables.length + 1))
   return {
     section: [count].concat(section),
-    pages: Math.ceil((entries * ENTRY_BYTES) / PAGE_BYTES),
+    pages: Math.ceil((entries * ENTRY_BYTES) / PAGE),
   }
 }
