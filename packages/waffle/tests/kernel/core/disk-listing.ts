@@ -9,7 +9,7 @@ import { AREA } from "../../../kernel/core/area.ts"
 import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
 import { ActsAs, Leaving } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, OpenFlag } from "../../../kernel/tables/files.ts"
-import { Head, InodeField as I } from "../../../kernel/tables/store.ts"
+import { fileAt, Head, InodeField as I } from "../../../kernel/tables/store.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { linksBehind } from "../../../store/disk/saved-names.ts"
@@ -266,7 +266,50 @@ function byThePage(f: Findings): void {
   f.equal("the handle", page.rust.close(handle), 0)
   all.isRight("after that")
 }
+/** A successful retry with no table must retire the previous part in this
+ * program's answer row, even if that part came from a different directory. */
+function tableBack(f: Findings, other: boolean): void {
+  const all = new ListedFolder(f, 300)
+  const { h, folder, disk } = all
+  const { core, away, at } = folder.volume
+  const program = new Program(h)
+  program.onPark = () => all.serve()
+  const room = 2000
+  let cookie = 0
+  if (other) {
+    const path = "/other"
+    f.equal("another directory", mkdir(h, path), 0)
+    for (let i = 0; i < 300; i++) h.world.five.close(h.open(`${path}/other${i}`, CREATE))
+    f.equal("the save", disk.commit(), 0)
+    const row = h.world.rowOf(path)
+    f.equal(
+      "its names leave",
+      core.letNamesGo(row, fileAt(all.w, at, row), 0).leaving,
+      Leaving.Gone,
+    )
+    f.equal("its table", away.make(row), 0)
+    f.equal("the other listing", program.readdir(h.open(path), room), 0)
+  } else {
+    cookie = all.list(0, room, program)
+    f.isTrue("there is another part", cookie > 0)
+  }
+  const { onPark } = program
+  let replaced = false
+  program.onPark = () => {
+    program.onPark = onPark
+    f.equal("the table goes", folder.letTableGo(), Leaving.Gone)
+    all.serve()
+    folder.make()
+    replaced = true
+  }
+  all.list(cookie, room, program)
+  f.isTrue("the table came back before the reply was read", replaced)
+  all.isRight("after the retry")
+}
+
 const cases: Cases = {
+  "a new table cannot reuse the previous part of this listing": (f) => tableBack(f, false),
+  "a new table cannot reuse an answer for another directory": (f) => tableBack(f, true),
   "a save answers a listing before the next part": (f) => inSave(f, AfterSave.NEXT),
   "a save answers a listing before a name is removed": (f) => inSave(f, AfterSave.REMOVED),
   "a save answers a listing before a rewind": (f) => inSave(f, AfterSave.REWIND),

@@ -38,7 +38,12 @@ export class ListingsInRust implements Listings {
     this.filled = 0
     try {
       // Without a table all of it is in memory by now, or nothing is. Whoever has asked finds that out when it looks again.
-      if (!this.compose(listing)) return 0
+      if (!this.compose(listing)) {
+        // If the table comes back before the program resumes, it must not
+        // mistake the previous answer in this row for the one it asked for.
+        this.core.takeAnswersBack()
+        return 0
+      }
     } catch (error) {
       if (error instanceof HandleLost) throw error
       return -Errno.IO
