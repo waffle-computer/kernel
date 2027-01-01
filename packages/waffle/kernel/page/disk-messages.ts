@@ -90,9 +90,14 @@ export type TellStage = (stage: RuntimeStartupStage, detail?: StorageErrorDetail
 
 /** The disk Worker says `moved` no more often than that. So for so long after one the page can't know whether the disk goes on. */
 export const TELL_EVERY_MS = 100
+/** The disk Worker has its locks. */
+export interface DiskHere extends Here {
+  /** The one that no other Worker has ever had, see `holdLife`. */
+  readonly lockName: string
+}
 /** To the page. */
 export type FromDisk =
-  | Here
+  | DiskHere
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
   /**
    * `lostSince`: commits that were saved after this time are missing, in ms since 1970. `isInDoubt`: they may be, but the device cannot

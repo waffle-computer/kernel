@@ -26,7 +26,7 @@ type Said = Noted | FromDisk
 /** Whoever doesn't wait for the page's answer has asked for the volume's lock by then. */
 const QUIET_MS = 20
 
-test("a disk Worker has the site's folder before it asks for its first lock, and asks for no other one unless the page sees that", async () => {
+test("a disk Worker has the site's folder before it asks for its first two locks, and asks for no other one unless the page sees them", async () => {
   const said: Said[] = []
   const started = new Worker(new URL("noting-disk-worker.ts", import.meta.url))
   worker = started
@@ -40,8 +40,9 @@ test("a disk Worker has the site's folder before it asks for its first lock, and
       setTimeout(() => started.postMessage({ goAhead: false } satisfies GoAhead), QUIET_MS)
     }
   })
-  const asked = [Noted.FOLDER, Noted.ANSWER, Noted.LOCK]
-  expect(said).toEqual([...asked, { here: true }, { otherLocks: true }])
+  const here = { here: true, lockName: expect.any(String) }
+  const asked = [Noted.FOLDER, Noted.ANSWER, Noted.LOCK, Noted.LOCK]
+  expect(said).toEqual([...asked, here, { otherLocks: true }])
 })
 
 test("linking the disk leaves its area to its current owner and skips the bridge", async () => {

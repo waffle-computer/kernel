@@ -27,7 +27,7 @@ import { Errno } from "../../../../kernel/tables/files.ts"
 import { memoryFor } from "../api/memory.ts"
 import { LoopFile } from "../../../store/disk-day.ts"
 import { playTime } from "../../../store/disk/played-time.ts"
-import { mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-worker.ts"
+import { HERE, mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-worker.ts"
 
 const NEVER = 60_000
 /** Longer than the page needs to begin its wait. */
@@ -171,7 +171,7 @@ test("once the volume is open, the start doesn't wait for the end of its Worker 
     return new Promise(() => {})
   }
   const starting = startQuiet(worker, { whenGone })
-  worker.say({ here: true })
+  worker.say(HERE)
   while (!over) await Bun.sleep(1)
   expect(over.aborted).toBe(false)
   worker.say({ ready: 1, lostSince: undefined })
@@ -183,7 +183,7 @@ test("a Worker whose lock the page can't see gets no permission, and is refused 
   const worker = new QuietWorker()
   const onGoAhead = mock()
   const starting = reasonOf(startQuiet(worker, { isSeen: async () => false, onGoAhead }))
-  worker.say({ here: true })
+  worker.say(HERE)
   while (worker.told.length < 2) await Bun.sleep(1)
   expect(worker.told.slice(1)).toEqual([{ goAhead: false }])
   expect(worker.isEnded).toBe(false)
@@ -196,7 +196,7 @@ test("one that has ended before the page looks for its lock is given up like any
   const worker = new QuietWorker()
   const startLimit = { limitMs: LIMIT_MS }
   const starting = reasonOf(startQuiet(worker, { isSeen: async () => false, startLimit }))
-  worker.say({ here: true })
+  worker.say(HERE)
   await time.pass(2 * LIMIT_MS)
   expect(await starting).toBeInstanceOf(TookTooLong)
   expect(worker.isEnded).toBe(true)
@@ -214,7 +214,7 @@ test("an erasing Worker that goes silent after startup is ended", async () => {
   } as const
   const startLimit = { limitMs: LIMIT_MS }
   const starting = reasonOf(startQuiet(worker, { startLimit }, setup))
-  worker.say({ here: true })
+  worker.say(HERE)
   // It takes several times the limit while the Worker is still making progress.
   const step = (3 * LIMIT_MS) / 4
   await time.pass(step)

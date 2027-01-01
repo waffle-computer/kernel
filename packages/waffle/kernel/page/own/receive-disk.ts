@@ -6,14 +6,14 @@
 import type { FirstLook } from "../../../store/disk/disk-file.ts"
 import { isStopped, lostSince } from "../../../store/disk/disk-hold.ts"
 import { runDisk } from "../../../store/disk/disk-loop.ts"
-import { lifeLock } from "../../../store/disk/disk-watch.ts"
+import { holdLife } from "../../../store/disk/disk-watch.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
 import type { GiveBack } from "../../../store/disk/web-locks.ts"
 import type { TableOwner } from "../../core/host/table-owner.ts"
 import { type DiskParts, wordsOf } from "../../core.ts"
 import { TABLES_VERSION } from "../../tables-version.ts"
-import { type GoAhead, hearAnswer, isSeen, showLife } from "../../worker/start/seen.ts"
+import { type GoAhead, hearAnswer, isSeen } from "../../worker/start/seen.ts"
 import { eraseVolume } from "../disk-erase.ts"
 import type {
   DiskDropped,
@@ -79,7 +79,7 @@ async function serve(
   try {
     const look = volume && (await lookFirst())
     if (!pending) return
-    await showLife(lifeLock(life), post)
+    post({ here: true, lockName: await holdLife(life) })
     if (!pending) return
     if (look) void tellSign(look)
     // Until then it may not even open the volume: with other locks it would keep nobody else out. And a page that has given this Worker
@@ -150,7 +150,7 @@ async function erase(setup: EraseSetup): Promise<void> {
   const { name, life, handoffTimeoutMs, programs } = setup
   try {
     const look = await lookFirst()
-    await showLife(lifeLock(life), post)
+    post({ here: true, lockName: await holdLife(life) })
     void tellSign(look)
     // A page that has given this Worker up may have a runtime on the volume by now.
     if (!(await isSeen(post))) return

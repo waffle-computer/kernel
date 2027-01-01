@@ -22,6 +22,8 @@ export class QuietWorker {
     return this as unknown as Worker
   }
 }
+/** The page's look at the lock is played too, see `isSeen`. */
+export const HERE: FromDisk = { here: true, lockName: "its own" }
 /** `setup` goes only to the Worker, and this one doesn't read it. */
 export function startQuiet(
   worker: QuietWorker,

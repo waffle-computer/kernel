@@ -1,68 +1,125 @@
 /** A Worker leaves everything alone that others use until the page has seen that it lives. The scripts are the real ones. */
 import { afterEach, expect, test } from "bun:test"
-import { makeBell, makeLane } from "../../../kernel/lane/layout.ts"
+import { LANES_FILE } from "../../../kernel/core/source.ts"
+import { areaOf } from "../../../kernel/core/tables.ts"
+import type { ToWaiting } from "../../../kernel/lane/lane-host.ts"
+import { type LaneBuffers, makeBell, makeLane } from "../../../kernel/lane/layout.ts"
+import type { LaneSetup } from "../../../kernel/lane/messages.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
-import { HOME, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { DISK_OWNER, HOME, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
 import type { GoAhead } from "../../../kernel/worker/start/seen.ts"
+import { buildOf, Core } from "../core/builds.ts"
+import { coreFile } from "../core/files.ts"
 import { memoryFor } from "../page/api/memory.ts"
-import { LOADED } from "./unseen-worker.ts"
+import { BEGUN } from "./noted-adapter.ts"
+import { ADAPTER, type Done, LOADED, LOOK } from "./unseen-worker.ts"
 
 const at = kernelLayout({ pages: 256, processes: 64 })
 const BIRTH = 1
-/** Long enough for one that doesn't wait. */
-const QUIET_MS = 50
+/** In the areas of the Workers. One that links its core clears its own first. */
+const LEFT_OVER = 0xa5
+const module = await WebAssembly.compile(await buildOf(Core.RUST, coreFile)(LANES_FILE))
+const lanes: LaneSetup = { spare: 0, awaitsFirst: false, adapters: [], module }
+const ONE_PROGRAM = {
+  name: "one",
+  adapter: { number: 1, url: ADAPTER, connects: false },
+} as unknown as ToWaiting
+
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
 
-const inTables = (setup: object): unknown => ({ setup, lanes: { spare: 0, adapters: [] } })
-const inLane = (setup: object): unknown => ({
-  ...setup,
-  lane: makeLane(makeBell()),
-  port: new MessageChannel().port2,
-})
-test.each([
-  ["runs programs", "worker/worker.ts", inTables],
-  ["answers lanes", "lane/worker.ts", inTables],
-  ["runs one program", "lane/runner.ts", inLane],
-  ["has the disk", "page/disk-worker.ts", (setup: object) => setup],
-] as const)(
-  "the Worker that %s waits for the page's look at its lock, and stops when that is free",
-  async (_, path, ask) => {
-    const { memory, core } = memoryFor(at)
-    new Int32Array(memory)[WORKER_BASE + HOME * W.WORDS + W.Birth] = BIRTH
-    const before = new Uint8Array(memory).slice()
-    const isUntouched = (): boolean => Buffer.compare(before, new Uint8Array(memory)) === 0
-    const made = new Worker(new URL("unseen-worker.ts", import.meta.url))
-    worker = made
-    tellClock(made)
-    const next = (): Promise<unknown> =>
-      new Promise((resolve, reject) => {
-        made.onmessage = ({ data }) => resolve(data)
-        made.onerror = ({ message }) => reject(new Error(message))
-      })
-    const loaded = next()
-    made.postMessage(new URL(`../../../kernel/${path}`, import.meta.url).href)
-    expect(await loaded).toBe(LOADED)
+interface Asked {
+  readonly setup: object
+  /** What it shares with others beside the tables. */
+  readonly lane?: LaneBuffers
+  /** Where its program comes from. */
+  readonly port?: MessagePort
+}
+const inTables = (setup: object): Asked => ({ setup: { setup, lanes } })
+/** Its program waits for it already. */
+function inLane(setup: object): Asked {
+  const lane = makeLane(makeBell())
+  const { port1: port, port2 } = new MessageChannel()
+  for (const message of [{ ahead: ADAPTER }, ONE_PROGRAM] satisfies ToWaiting[])
+    port.postMessage(message)
+  return { setup: { ...setup, lane, port: port2 }, lane, port }
+}
+/** And how many locks it needs before the page looks. */
+const WORKERS = [
+  ["runs programs", "worker/worker.ts", inTables, 1],
+  ["answers lanes", "lane/worker.ts", inTables, 1],
+  ["runs one program", "lane/runner.ts", inLane, 1],
+  ["has the disk", "page/disk-worker.ts", (setup: object): Asked => ({ setup }), 2],
+] as const
 
-    const here = next()
-    const own = { number: HOME, birth: BIRTH, lockName: "its own", life: "page", name: "volume" }
-    const setup = { version: TABLES_VERSION, memory, at, core, options: { core }, ...own }
-    const asked = ask(setup)
-    made.postMessage(
-      asked,
-      asked !== null && typeof asked === "object" && "port" in asked
-        ? [asked.port as MessagePort]
-        : [],
-    )
-    expect(await here).toEqual({ here: true })
-    const answer = next()
-    expect(await Promise.race([answer, Bun.sleep(QUIET_MS)])).toBeUndefined()
-    expect(isUntouched()).toBe(true)
-    made.postMessage({ goAhead: false } satisfies GoAhead)
-    expect(await answer).toEqual({ otherLocks: true })
-    await Bun.sleep(QUIET_MS)
-    expect(isUntouched()).toBe(true)
+/** What it says, one after another. */
+function wordsOf(made: Worker): () => Promise<unknown> {
+  const words = new ReadableStream<unknown>({
+    start(said) {
+      made.onmessage = ({ data }) => said.enqueue(data)
+      made.onerror = ({ message }) => said.error(new Error(message))
+    },
+  }).getReader()
+  return async () => (await words.read()).value
+}
+/** One that has its locks and waits for the page. */
+async function startUnseen(path: string, ask: (setup: object) => Asked, locks: number) {
+  const { memory, core } = memoryFor(at)
+  new Int32Array(memory)[WORKER_BASE + HOME * W.WORDS + W.Birth] = BIRTH
+  for (const owner of [HOME, DISK_OWNER]) areaOf(core, at, owner).fill(LEFT_OVER)
+  const made = new Worker(new URL("unseen-worker.ts", import.meta.url))
+  worker = made
+  tellClock(made)
+  const next = wordsOf(made)
+  made.postMessage(new URL(`../../../kernel/${path}`, import.meta.url).href)
+  expect(await next()).toBe(LOADED)
+
+  const own = { number: HOME, birth: BIRTH, lockName: "its own", life: "page", name: "volume" }
+  const image = { entries: [], bytes: new SharedArrayBuffer(0) }
+  const known = { known: [], knownFiles: [], memories: [] }
+  const all = { version: TABLES_VERSION, memory, at, core, options: { core }, image }
+  const { setup, lane, port } = ask({ ...all, ...known, ...own })
+  const shared = [memory].concat(lane ? [lane.control, lane.window, lane.bell] : [])
+  const before = shared.map((buffer) => new Uint8Array(buffer).slice())
+  const isTouched = (): boolean =>
+    shared.some((buffer, i) => Buffer.compare(before[i]!, new Uint8Array(buffer)) !== 0)
+  made.postMessage(setup, "port" in setup ? [setup.port as MessagePort] : [])
+  expect(await next()).toMatchObject({ here: true })
+
+  const isDone = (word: unknown): word is Done =>
+    typeof word === "object" && word !== null && "locks" in word
+  /** Whether it has done more than that by the time it comes to the question. */
+  const hasBegun = async (): Promise<boolean> => {
+    ;(port ?? made).postMessage(LOOK)
+    for (;;) {
+      const word = await next()
+      if (word === BEGUN) return true
+      if (isDone(word)) return word.locks > locks || isTouched()
+    }
+  }
+  const answer = (goAhead: boolean): void => made.postMessage({ goAhead } satisfies GoAhead)
+  return { next, hasBegun, answer }
+}
+test.each(WORKERS)(
+  "the Worker that %s waits for the page's look at its lock, and stops when that is free",
+  async (_, path, ask, locks) => {
+    const { next, hasBegun, answer } = await startUnseen(path, ask, locks)
+    expect(await hasBegun()).toBe(false)
+    answer(false)
+    expect(await next()).toEqual({ otherLocks: true })
+    expect(await hasBegun()).toBe(false)
+  },
+)
+// So the test above sees it when one begins.
+test.each(WORKERS)(
+  "the Worker that %s begins once the page has seen its lock",
+  async (_, path, ask, locks) => {
+    const { hasBegun, answer } = await startUnseen(path, ask, locks)
+    answer(true)
+    while (!(await hasBegun())) {
+      // It goes on between two looks.
+    }
   },
 )

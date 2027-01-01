@@ -54,8 +54,8 @@ export interface DiskHooks {
   readonly onGoAhead?: ((sign: Promise<Sign>) => void) | undefined
   /** For its first word. The volume may be taken for much longer. */
   readonly startLimit?: StartLimit
-  /** Whether the page finds the lifetime lock taken. A Worker that has other Web Locks holds it where the page can't see it. */
-  readonly isSeen: () => Promise<boolean>
+  /** Whether the page finds the Worker's own lock taken. One that has other Web Locks holds it where the page can't see it. */
+  readonly isSeen: (lockName: string) => Promise<boolean>
   /** Wait for the lifetime lock after the Worker has spoken or the page has ended it. */
   readonly whenGone: (over: AbortSignal) => Promise<void>
   /** A test plays the browser. */
@@ -147,7 +147,7 @@ export class OwnDisk {
   }
   private hear(data: FromDisk): void {
     this.erasing?.moved()
-    if ("here" in data) this.look().catch(this.opened.reject)
+    if ("here" in data) this.look(data.lockName).catch(this.opened.reject)
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
     else if ("sign" in data) this.hearSign(data.sign)
     else if ("moved" in data) this.movedAt = performance.now()
@@ -159,8 +159,8 @@ export class OwnDisk {
     else this.open(data)
   }
   /** One that has ended since doesn't answer, and `start` waits no longer for it than for one that says nothing at all. */
-  private async look(): Promise<void> {
-    if (await this.hooks.isSeen()) return this.here.resolve()
+  private async look(lockName: string): Promise<void> {
+    if (await this.hooks.isSeen(lockName)) return this.here.resolve()
     this.worker.postMessage({ goAhead: false } satisfies GoAhead)
   }
   /** The Worker may have waited for it before it closes the file, and the close then gets as much time as any other. */

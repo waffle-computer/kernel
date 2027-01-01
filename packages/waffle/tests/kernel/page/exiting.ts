@@ -45,8 +45,9 @@ export class SavingDisk extends PlayedWorker {
   override postMessage(message?: unknown): void {
     if (hasKey(message, "goAhead")) return this.mount()
     this.setup = message as DiskSetup
-    super.postMessage({ setup: { lockName: lifeLock(this.setup.life) } })
-    this.onmessage!({ data: { here: true } })
+    const lockName = lifeLock(this.setup.life)
+    super.postMessage({ setup: { lockName } })
+    this.onmessage!({ data: { here: true, lockName } })
   }
   override terminate(): void {
     this.isEnded = true

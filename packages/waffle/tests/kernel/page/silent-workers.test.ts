@@ -38,7 +38,6 @@ const STUCK = 99
 const PAGES = 512
 const TRIES = 3
 const READY = { ready: true }
-const HERE = { here: true }
 const GO_AHEAD = { goAhead: true }
 
 /** Keeps what the page has told it. */
@@ -237,8 +236,9 @@ test("a core that never comes ends the start too, and leaves no memory behind", 
 function lives(disk: ToldWorker): { readonly setup: DiskSetup; readonly end: () => void } {
   const setup = disk.told[0] as DiskSetup
   const { promise, resolve } = Promise.withResolvers<void>()
-  void locks.request(lifeLock(setup.life), {}, () => promise)
-  disk.says(HERE)
+  const lockName = lifeLock(setup.life)
+  void locks.request(lockName, {}, () => promise)
+  disk.says({ here: true, lockName })
   return { setup, end: resolve }
 }
 test("a disk Worker that stays silent is replaced, and never hears that it may touch the store", async () => {

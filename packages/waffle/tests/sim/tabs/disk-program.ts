@@ -115,8 +115,7 @@ async function work(setup: OwnDiskSetup, { post, going, ...device }: Around): Pr
   const w = new Int32Array(memory)
   try {
     const look = await lookFirst()
-    await holdLife(life)
-    post({ here: true })
+    post({ here: true, lockName: await holdLife(life) })
     device.spoken()
     if (!(await going)) return post({ otherLocks: true })
     const { file, giveBack: giveFirst } = await openOwn(look)(name, patience, tellStage)

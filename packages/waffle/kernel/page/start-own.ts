@@ -29,7 +29,6 @@ export function startOwnDisk(
     startLimit,
   }: DiskStart,
 ): Promise<OwnDisk> {
-  const lock = lifeLock(setup.life)
   const hooks = {
     source,
     makeWorker,
@@ -37,8 +36,8 @@ export function startOwnDisk(
     tellStage,
     onError,
     signal,
-    isSeen: () => isTaken(locks, lock),
-    whenGone: (over: AbortSignal) => whenReleased(locks, lock, over),
+    isSeen: (lockName: string) => isTaken(locks, lockName),
+    whenGone: (over: AbortSignal) => whenReleased(locks, lifeLock(setup.life), over),
     onGoAhead,
   }
   return withSecond((limit) => OwnDisk.start(setup, { ...hooks, startLimit: limit }), startLimit)
