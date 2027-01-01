@@ -25,12 +25,9 @@ export const Room = {
   /** That write waits now. */
   HOLDS: 4,
 } as const
-/** The words that the page and the disk Worker share. */
-const [ROOM, CALLS, WORDS] = [0, 1, 2]
+/** A word that the page and the disk Worker share. */
 export const noRoom = (): Int32Array =>
-  new Int32Array(new SharedArrayBuffer(WORDS * Int32Array.BYTES_PER_ELEMENT))
-/** The Worker waits for a call of the browser's storage. */
-export const isInCall = (room: Int32Array): boolean => Atomics.load(room, CALLS) > 0
+  new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
 /** Refuses everything from the marked text on, as long as `room` says so. The Worker sleeps between its jobs and hears no message then, so it looks there. */
 export function fullForNow(room: Int32Array): Worker {
   const worker = changedDisk(
@@ -38,22 +35,11 @@ export function fullForNow(room: Int32Array): Worker {
     let isFull = false
     prototype.write = function (from, options) {
       isFull ||= isMarked(from)
-      if (!isFull || Atomics.load(self.room, ${ROOM}) === ${Room.FREE}) return write.call(this, from, options)
-      Atomics.compareExchange(self.room, ${ROOM}, ${Room.AFTER_ONE_MORE}, ${Room.FREE})
-      if (Atomics.compareExchange(self.room, ${ROOM}, ${Room.HOLDS_THE_NEXT}, ${Room.HOLDS}) === ${Room.HOLDS_THE_NEXT})
-        Atomics.wait(self.room, ${ROOM}, ${Room.HOLDS})
+      if (!isFull || Atomics.load(self.room, 0) === ${Room.FREE}) return write.call(this, from, options)
+      Atomics.compareExchange(self.room, 0, ${Room.AFTER_ONE_MORE}, ${Room.FREE})
+      if (Atomics.compareExchange(self.room, 0, ${Room.HOLDS_THE_NEXT}, ${Room.HOLDS}) === ${Room.HOLDS_THE_NEXT})
+        Atomics.wait(self.room, 0, ${Room.HOLDS})
       throw new DOMException("full", "QuotaExceededError")
-    }
-    for (const name of ["read", "write", "truncate", "getSize", "flush", "close"]) {
-      const call = prototype[name]
-      prototype[name] = function (...args) {
-        Atomics.add(self.room, ${CALLS}, 1)
-        try {
-          return call.apply(this, args)
-        } finally {
-          Atomics.sub(self.room, ${CALLS}, 1)
-        }
-      }
     }`,
     `
     addEventListener("message", (event) => {

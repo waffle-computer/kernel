@@ -150,7 +150,7 @@ export const mountCases: readonly PageCase[] = [
       await inStep("the first page's start", filesystem.ready())
       const isThere = async (): Promise<boolean> =>
         (await filesystem.stat("/work/ready")) !== undefined
-      const isReady = await until(isThere, STEP_MS)
+      const isReady = await inStep("the first page's service", until(isThere, STEP_MS))
       await inStep("the first page's save", filesystem.writeFileDurable("/work/saved", ""))
       other.close()
       const next: RuntimeOptions = { ...options, workspaceOwnership: { onBusy: "wait" } }

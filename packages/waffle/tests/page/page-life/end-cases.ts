@@ -1,8 +1,9 @@
 /** What a runtime saves at its end when the disk is slow or fails for a moment. Expected is what `docs/storage.md` says of `dispose()`. */
 import { installPrograms } from "../../../kernel/page/api/catalog.ts"
 import { createRuntime, runtimeAvailability } from "../../../kernel/page/api/start.ts"
+import { Doing, G } from "../../../kernel/tables/layout.ts"
 import type { RuntimeOptions } from "../../../runtime.ts"
-import { type PageCase, sleep, textOf } from "../../kernel/page/api/case.ts"
+import { type PageCase, Place, sleep, textOf } from "../../kernel/page/api/case.ts"
 import { prepared } from "../../kernel/page/api/catalog/cases.ts"
 import { codeOf, ownVolume, sh } from "../../kernel/page/api/life/in-page.ts"
 import {
@@ -14,7 +15,7 @@ import {
   until,
   withRuntime,
 } from "../../kernel/page/api/life/tools.ts"
-import { fullForNow, isInCall, noRoom, Room, slowDisk } from "./disks.ts"
+import { fullForNow, noRoom, Room, slowDisk } from "./disks.ts"
 
 const NEW = "/work/new"
 const FILES = 6
@@ -35,22 +36,26 @@ const saved = (name: string, script: string): Promise<string> =>
 
 /** The page looks at its disk Worker at least this often. */
 const LOOK_MS = 50
-type Play = <T>(room: Int32Array, work: () => Promise<T>) => Promise<T>
+const CALLS: readonly Doing[] = [Doing.Load, Doing.Write, Doing.Flush]
+/** The disk Worker is not in a call of the browser's storage, whatever else it does. Closing its file counts as rest, because the tables have no word for that. */
+const isResting = (words: Int32Array): boolean =>
+  !CALLS.includes(Atomics.load(words, G.DiskDoing) as Doing)
+type Play = <T>(place: Place, work: () => Promise<T>) => Promise<T>
 /**
- * For the page, no time passes during `work` while the disk Worker is in a call of the browser's storage. One call of a real disk can take
- * longer than a short limit, and then the page gives up rightly, whatever the kernel did. An end that lets time go by between the calls,
- * in whatever way, still uses up its limit.
+ * For the page, time passes during `work` only while the disk Worker rests. One call of a real disk can take longer than a short limit,
+ * and then the page gives up rightly, whatever the kernel did. An end that leaves the disk at rest still uses up its limit.
  */
-const withoutCalls: Play = async (room, work) => {
+const whileDiskRests: Play = async ({ files }, work) => {
+  const words = new Int32Array(files.memory)
   const { now } = performance
   const started = performance.now()
   let last = started
-  let passed = 0
+  let rested = 0
   performance.now = () => {
     const at = now.call(performance)
-    if (!isInCall(room)) passed += Math.min(at - last, LOOK_MS)
+    if (isResting(words)) rested += Math.min(at - last, LOOK_MS)
     last = at
-    return started + passed
+    return started + rested
   }
   try {
     return await work()
@@ -59,7 +64,7 @@ const withoutCalls: Play = async (room, work) => {
   }
 }
 /** Nothing is played. */
-const inRealTime: Play = (_room, work) => work()
+const inRealTime: Play = (_place, work) => work()
 
 /** Each case has a volume of its own, or it could find the file of another one. */
 const savedAfterRefusal = (
@@ -76,12 +81,13 @@ const savedAfterRefusal = (
     const room = noRoom()
     const left = await leftBy(async () => {
       const options = { workers: { disk: () => fullForNow(room) }, filesystem }
-      const runtime = createRuntime(inVolume(volume, options))
+      const own = new Place(inVolume(volume, options))
+      const { runtime } = own
       await sh(runtime, "sync")
       await runtime.filesystem.writeFile(NEW, encoder.encode(`${MARK}\n`))
       said.push(await codeOf(runtime.filesystem.sync()))
       Atomics.store(room, 0, Room.FREE)
-      said.push(await played(room, () => codeOf(runtime.dispose())))
+      said.push(await played(own, () => codeOf(runtime.dispose())))
       said.push(await saved(volume, `cat ${NEW}`))
     })
     return said.concat(left)
@@ -97,7 +103,7 @@ export const endCases: readonly PageCase[] = [
     "also with a limit that is over before the disk would be asked again",
     "save-short",
     { shutdownTimeoutMs: SHORT_MS },
-    withoutCalls,
+    whileDiskRests,
   ),
   {
     name: "a try that is under way when the end begins, and is refused, is not the last one",
