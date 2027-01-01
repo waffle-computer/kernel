@@ -4,10 +4,13 @@ import { HANG_MS, testFaults, testSeeds } from "../../seed-tests.ts"
 import { NamesWitness } from "./checks.ts"
 import type { ManyNamesInput } from "./many-names-input.ts"
 import { cutAt, namesCases } from "./many-names-cases.ts"
+import { HAS_CHANGES, LEFT_OUT } from "./many-names-notes.ts"
 
 const SEEDS = 300
 /** What the driver notes of a call that fails. */
 const FAILED = /: -\d+$/
+/** Which of the changes since the last sync the disk has after a power cut, and how many there were. */
+const AFTER_CUT = new RegExp(`^${HAS_CHANGES} (\\d+) of (\\d+)$`)
 /** A power cut leaves everything that was written, or only what was flushed. */
 const LEFT = [
   ["everything", 0],
@@ -19,21 +22,31 @@ const notesIn = (lines: readonly string[]): readonly string[] =>
   lines
     .flatMap((line) => (JSON.parse(line) as { readonly notes?: readonly unknown[] }).notes ?? [])
     .filter((note) => typeof note === "string")
+/** What a save has written only in part. All changes came before it, so the disk has all of them or none. */
+const halves = (lines: readonly string[]): readonly string[] =>
+  notesIn(lines).filter((note) => {
+    const [, changes, all] = AFTER_CUT.exec(note) ?? []
+    return changes !== "0" && changes !== all
+  })
 
 export function testManyNames(suite: Suite<ManyNamesInput>): void {
   testSeeds(suite, SEEDS)
   testFaults(suite)
   test.each(namesCases.map((one) => [one.name, one] as const))(
     "%s",
-    async (_, { input, fails }) => {
+    async (_, { input, fails, reaches }) => {
       const subject = await prepareSubject(suite)
-      const { violation, lines } = await runCase(subject, {
+      const { violation, lines, coverage } = await runCase(subject, {
         seed: 0n,
         input,
         decisions: always(0),
       })
       expect(violation).toBeUndefined()
-      expect(notesIn(lines).filter((note) => FAILED.test(note))).toEqual([...fails])
+      const notes = notesIn(lines)
+      expect(notes.filter((note) => FAILED.test(note))).toEqual([...fails])
+      // What nobody did, or what didn't come about, says nothing.
+      expect(notes.filter((note) => note.startsWith(LEFT_OUT))).toEqual([])
+      expect(Object.keys(coverage.sometimes)).toEqual(expect.arrayContaining([...reaches]))
     },
     HANG_MS,
   )
@@ -44,8 +57,9 @@ export function testManyNames(suite: Suite<ManyNamesInput>): void {
       let cuts = 0
       for (let isCut = true; isCut; cuts++) {
         const run = { seed: 0n, input: cutAt(cuts), decisions: always(left) }
-        const { violation, coverage } = await runCase(subject, run)
-        expect({ cuts, violation }).toEqual({ cuts, violation: undefined })
+        const { violation, coverage, lines } = await runCase(subject, run)
+        const found = { cuts, violation, halves: halves(lines) }
+        expect(found).toEqual({ cuts, violation: undefined, halves: [] })
         isCut = NamesWitness.CUT_IN_SAVE in coverage.sometimes
       }
       // The last one was after the save.

@@ -244,8 +244,8 @@ export function copyOverflow(w: Int32Array, at: Layout, first: number, into: Int
     slot = w[at.dentry + slot * D.WORDS + OverflowField.NEXT]!
   }
 }
-/** The names in the directory with this row, each once. */
-function namesIn({ w, at }: Tables, row: number): ReadonlySet<number> {
+/** The names in the directory with this row, each once, also when the list goes round. */
+export function namesIn({ w, at }: Tables, row: number): ReadonlySet<number> {
   const names = new Set<number>()
   let name = w[row + I.FIRST]!
   while (name > 0 && name < at.dentries && !names.has(name)) {

@@ -78,9 +78,14 @@ the programs make their calls with the kernel's core, see [below](#simulate-a-vo
 - `disk-many-names` has two programs in folders whose names don't fit into memory together, in tables with 64 rows
   for files. Names come and leave while the programs make, rename, link, list, watch and remove files and folders, keep
   some open and mount a volume, and while the disk is late, is full or loses its power. A program can also end while it
-  waits. A model knows every name, and `rows-needed.ts` says for which calls the rows are enough. After each step
-  `names-at-odds.ts` asks of each name that the disk has whether it is in memory or can still come, and never both.
-  `many-names-cases.ts` has folders at the limit of the rows. What the search leaves out is [below](#simulate-a-volume-with-the-core).
+  waits. A model knows every name, and the order in which the names of a folder came. `rows-needed.ts` counts the rows
+  that a call needs beside what others have in use. Only when they are too few, or when the disk is full and the call
+  needs room there, may the call fail for lack of room. After each step `names-at-odds.ts` looks at each folder that has
+  a row. It asks of each name that the disk has there whether it is in memory or can still come, and whether it leads to
+  the same file, except for a name that is removed and not saved yet. It can't see into a folder whose own row is away.
+  What a power cut leaves is read with larger tables, and there all folders are compared with the model.
+  `many-names-cases.ts` has folders at the limit of the rows, and calls with which more than one thing is wrong. What the
+  search leaves out is [below](#simulate-a-volume-with-the-core).
 - `disk-fixed` and `disk-left-out` are short histories, most of them with every power cut that matters.
   Some have a full volume, and one a page that has no time to answer the disk Worker.
 

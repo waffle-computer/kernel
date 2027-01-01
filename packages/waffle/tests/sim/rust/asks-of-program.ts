@@ -1,15 +1,14 @@
 import { Errno } from "../../../kernel/tables/files.ts"
-import { Head, LOAD_NAMES, LoadField, LoadState, ROOM_TRIES } from "../../../kernel/tables/store.ts"
+import { Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import type { Tables } from "../disk/calls.ts"
-import { NAMES_MOST } from "./limits.ts"
 
 /**
  * A program in a thread of its own counts how often its call has asked, and hears where it waits why something can't be brought. Only
- * the page's count is in the tables. Here the calls of such a program begin anew each time, so this does both in its place, as `ask`
- * and `is_brought` in `needs.rs` do.
+ * the page's count is in the tables. Here the calls of such a program begin anew each time, so this does both in its place. The core
+ * gets the count with each question, and `hear` does what `is_brought` in `needs.rs` does.
  */
 export class AsksOfProgram {
-  private count = 0
+  count = 0
   private isDue = false
   /** An ended program had this row before, and has asked something that is not answered yet. */
   isOfAnother = false
@@ -21,14 +20,13 @@ export class AsksOfProgram {
   ) {
     this.words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   }
-  /** It needs something more. Below 0 when it has asked too often. */
-  ask(): number {
-    const isForNames = this.isIn(LoadState.ASKED) && this.word(LoadField.FIRST) === LOAD_NAMES
-    const [most, errno] = isForNames ? [NAMES_MOST, -Errno.NOMEM] : [ROOM_TRIES, -Errno.NOSPC]
-    if (this.count >= most) return errno
-    this.count++
+  /** The core has put its question, unless another one is still in that row. */
+  asked(): void {
     this.isDue = !this.isOfAnother
-    return 0
+  }
+  /** Its call is over, and the question that it has put is still there. */
+  get isLeftOpen(): boolean {
+    return this.isIn(LoadState.ASKED) && !this.isOfAnother
   }
   /** Before each try of a call: what the disk Worker has said to its last question, once. 0 or -errno. */
   hear(): number {

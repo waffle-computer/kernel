@@ -72,6 +72,7 @@ interface Saves {
   save_all(caller: number): bigint
   saved(caller: number, ticket: number): bigint
 }
+type AskDisk = (caller: number, asked: number) => bigint
 type Truncate = (caller: number, fd: number, size: bigint, how: number) => bigint
 
 /** What the module gets with its start, for the Worker of this kernel. */
@@ -179,7 +180,10 @@ class SteppedCore extends RustCore {
       if ((how & Step.LATER) !== 0) this.afterStep?.()
       return cut(caller, fd, size, how)
     }
-    this.kernel = { ...this.kernel, truncate }
+    // The core counts for the page alone, and hears from everybody else how often a call has asked.
+    const ask = this.kernel.ask_disk as unknown as AskDisk
+    const askDisk: AskDisk = (caller, asked) => ask(caller, this.asks ? this.asks.count++ : asked)
+    this.kernel = { ...this.kernel, truncate, ask_disk: askDisk }
   }
   get endsAfterStep(): boolean {
     return this.secondStep?.isOn ?? false
@@ -192,6 +196,8 @@ class SteppedCore extends RustCore {
   override createHost(): number {
     return this.slot
   }
+  /** Only for a caller that isn't the page. */
+  asks: AsksOfProgram | undefined
 }
 /** For what Rust leaves, and `FilesInRust` then does in another way, so that its answer would not show it. */
 class PageAlone extends PageInRust {
@@ -301,7 +307,8 @@ export class CallsInRust implements Calls {
     this.lists = new ListsInRust(this.page)
     this.watches = new WatchesInRust(this.page, this.slot)
     this.rows = new FileRows(tables)
-    if (owner !== PAGE_OWNER) this.asks = new AsksOfProgram(tables, this.watch.question)
+    if (owner !== PAGE_OWNER)
+      this.core.asks = this.asks = new AsksOfProgram(tables, this.watch.question)
   }
   set afterStep(step: () => void) {
     this.core.afterStep = step
@@ -334,9 +341,9 @@ export class CallsInRust implements Calls {
     const refusal = this.asks?.hear() ?? 0
     if (refusal !== 0) return refusal
     const answer = this.watch.made(name, () => call() ?? this.putOff(name))
-    if (answer !== BLOCK) return answer
-    const errno = this.asks?.ask() ?? 0
-    return errno === 0 ? BLOCK : errno
+    if (answer === BLOCK) this.asks?.asked()
+    else if (this.asks?.isLeftOpen) this.watch.leftQuestion(name)
+    return answer
   }
   /** A call about bytes waits first for what an ended program has asked in this row. No other call may be left to TypeScript. */
   private putOff(name: string): typeof BLOCK {

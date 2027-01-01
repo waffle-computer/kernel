@@ -21,6 +21,7 @@ import {
   TOP,
 } from "./many-names-input.ts"
 import { type Expected, FolderNode, Names, type Node } from "./many-names-model.ts"
+import { HAS_CHANGES, LEFT_OUT } from "./many-names-notes.ts"
 import { type NamesVolume, openNames, useRust, WatchedFile } from "./many-names-volume.ts"
 import { type Finding, findingOf, fails, type Referee } from "./referee.ts"
 import { hasRows } from "./rows-needed.ts"
@@ -32,8 +33,8 @@ const PROBE_ONE_IN = 12
  * other out until the kernel gives up, and an act has a few calls.
  */
 const ROUNDS_MOST = 4 * NAMES_MOST
-const LACKS: readonly number[] = [-Errno.NOMEM, -Errno.NOSPC]
-const START_VALUE = 1
+/** A file says at most this, because each of its bytes does. */
+const VALUE_MOST = 255
 
 /** The power is cut. Nobody takes that for a fault of a call. */
 class PowerCut extends Ended {}
@@ -53,8 +54,14 @@ class ManyNames implements Judge {
   private volume: NamesVolume
   private programs: readonly Program[] = []
   private readonly acts = new Acts(this)
+  /** Whoever makes the call that has just been answered. */
+  private caller: Program | undefined
+  /** What has changed since the last sync that has answered 0. */
+  private unsaved = new Set<Node>()
   /** What others still do while the disk Worker is at work. */
   private beside: readonly Beside[] = []
+  /** One of them does something now. */
+  private isBeside = false
   private pauses = 0
   /** What went wrong first while the disk Worker was at work. */
   private wrong: unknown
@@ -98,9 +105,10 @@ class ManyNames implements Judge {
       [FILLED, input.filled],
       [LARGE, input.large],
     ] as const
+    let made = 0
     for (const [folder, count] of files)
       for (let i = 0; i < count; i++)
-        this.run(doings, this.acts.of(doings, startStep(folder, startName(i)))!)
+        this.run(doings, this.acts.of(doings, startStep(folder, startName(i), made++))!)
     sure(this.volume.save() ?? -Errno.AGAIN)
   }
   /** Another page opens the volume. */
@@ -112,6 +120,7 @@ class ManyNames implements Judge {
     volume.onPause = () => this.pause()
     volume.onAnswered = () => this.answer()
     this.past = [this.names.copy()]
+    this.unsaved = new Set()
   }
 
   // ---- One step ----
@@ -126,12 +135,8 @@ class ManyNames implements Judge {
     }
     this.serveAll()
   }
-  /** What isn't done by a call that changes or reads names. */
-  private readonly others: Readonly<
-    Partial<Record<NamesAct, (program: Program, step: PlainStep) => void>>
-  > = {
-    [NamesAct.SYNC]: (program) => this.sync(program),
-    [NamesAct.END]: (program) => this.end(program),
+  /** What no program does. */
+  private readonly byDisk: Readonly<Partial<Record<NamesAct, (step: PlainStep) => void>>> = {
     [NamesAct.BE_LATE]: () => {
       this.volume.isLate = true
     },
@@ -140,7 +145,7 @@ class ManyNames implements Judge {
       this.volume.serve()
     },
     [NamesAct.PUT_DOWN]: () => this.volume.putDown(),
-    [NamesAct.STEPS]: (_, { value }) => this.volume.steps(value),
+    [NamesAct.STEPS]: ({ value }) => this.volume.steps(value),
     [NamesAct.FILL_UP]: () => {
       this.file.isDiskFull = true
     },
@@ -150,23 +155,23 @@ class ManyNames implements Judge {
     [NamesAct.CUT_POWER]: () => this.cutPower(),
   }
   private doIt(step: PlainStep): void {
+    const byDisk = this.byDisk[step.act]
+    if (byDisk) return byDisk(step)
     const program = this.programs[step.program]!
-    const other = this.others[step.act]
-    if (other) other(program, step)
-    else this.begin(program, step)
+    if (!this.isFree(program, step.act)) return this.referee.note(`${LEFT_OUT} ${tell(step)}`)
+    if (step.act === NamesAct.SYNC) return this.sync(program)
+    if (step.act === NamesAct.END) return this.end(program)
+    this.run(program, this.acts.of(program, step)!)
+  }
+  /** One that waits does nothing else, but it can end. */
+  private isFree(program: Program, act: NamesAct): boolean {
+    if (program.isCalling) return false
+    // The page is there as long as the tables are, so it hears the answer to all that it has asked.
+    return !program.waiting || (act === NamesAct.END && program !== this.programs[0])
   }
   private end(program: Program): void {
-    if (program.isCalling) return
-    // The page is there as long as the tables are, so it hears the answer to all that it has asked.
-    if (program.waiting && program === this.programs[0]) return
     if (program.waiting) this.referee.sometimes(NamesWitness.GAVE_UP)
     program.end()
-  }
-  /** One that waits does nothing else. */
-  private begin(program: Program, step: PlainStep): void {
-    if (program.isCalling || program.waiting) return
-    const doing = this.acts.of(program, step)
-    if (doing) this.run(program, doing)
   }
   private run(program: Program, doing: Doing): void {
     const first = doing.next(0)
@@ -183,17 +188,18 @@ class ManyNames implements Judge {
         program.waiting = { doing, call }
         return
       }
+      this.caller = program
       const next = doing.next(answer)
       call = next.done ? undefined : next.value
       program.meanwhile.clear()
-      this.othersSee(program)
+      this.othersSee(program.uses)
     }
   }
   /** A call that is not over yet can fail for lack of rows that somebody else has only for a moment. */
-  private othersSee({ uses, number }: Program): void {
+  private othersSee(nodes: readonly Node[]): void {
     for (const other of this.programs) {
-      if (other.number === number) continue
-      for (const node of uses) other.meanwhile.add(node)
+      if (other === this.caller || !(other.isCalling || other.waiting)) continue
+      for (const node of nodes) other.meanwhile.add(node)
     }
   }
   /** The disk Worker has answered somebody. */
@@ -218,10 +224,10 @@ class ManyNames implements Judge {
   }
   /** What was there when it began is saved when it answers 0. */
   private sync(program: Program): void {
-    const { volume, file, past } = this
-    if (program.isCalling || program.waiting) return
+    const { volume, file, past, unsaved } = this
     volume.isLate = false
     const before = past.length - 1
+    this.unsaved = new Set()
     const { ticket, result } = program.calls.save()
     if (ticket !== undefined) volume.save()
     // Nobody hears an answer after a power cut.
@@ -229,10 +235,14 @@ class ManyNames implements Judge {
     const answer = ticket === undefined ? result : program.calls.saved(ticket)
     this.referee.note(`the sync answers ${answer}`)
     this.referee.checked(NamesCheck.SAVES)
-    if (answer === 0) this.past = this.past.slice(before)
-    else if (!file.isDiskFull)
-      fails(NamesCheck.SAVES, "a sync fails on a disk with room", String(answer))
-    else this.referee.sometimes(NamesWitness.FULL)
+    if (answer === 0) {
+      this.past = this.past.slice(before)
+      return
+    }
+    for (const node of unsaved) this.unsaved.add(node)
+    if (answer !== -Errno.NOSPC || !file.isDiskFull)
+      fails(NamesCheck.SAVES, "a sync fails for no reason", String(answer))
+    this.referee.sometimes(NamesWitness.FULL)
   }
 
   // ---- While the disk Worker is at work ----
@@ -253,8 +263,12 @@ class ManyNames implements Judge {
     for (const { after, step } of this.beside) {
       if (after !== now) continue
       this.referee.note(`meanwhile ${tell(step)}`)
-      this.referee.sometimes(NamesWitness.MEANWHILE)
-      this.doIt(step)
+      this.isBeside = true
+      try {
+        this.doIt(step)
+      } finally {
+        this.isBeside = false
+      }
     }
   }
   /** What the power leaves now if it is cut: everything, nothing that no flush has covered, or some of it. */
@@ -269,19 +283,21 @@ class ManyNames implements Judge {
     const other = openNames(new WatchedFile(file), AMPLE)
     const story = other.story()
     this.mustBeWhole(other)
-    const state = this.past.findLast((names) => names.story === story)
-    if (state) return state
+    const { past } = this
+    const at = past.findLastIndex((names) => names.story === story)
+    this.referee.note(`${HAS_CHANGES} ${at} of ${past.length - 1}`)
+    if (at >= 0) return past[at]!
     return fails(
       NamesCheck.STATE,
       "a power cut leaves folders as they never were since the last sync",
-      differenceOf(this.past.at(-1)!.story, story),
+      differenceOf(past.at(-1)!.story, story),
     )
   }
   private probe(): void {
     this.stateOf(this.crashed())
   }
   private cutPower(): never {
-    if (this.pauses > 0) this.referee.sometimes(NamesWitness.CUT_IN_SAVE)
+    if (this.volume.isSaving) this.referee.sometimes(NamesWitness.CUT_IN_SAVE)
     this.left = this.crashed()
     throw new PowerCut()
   }
@@ -308,7 +324,7 @@ class ManyNames implements Judge {
     if (errno !== 0) referee.note(`${what}: ${errno}`)
     // It would have to wait for a save, and nobody can make one now.
     if (errno === -Errno.AGAIN && volume.isAway) return false
-    if (errno !== expected.errno && LACKS.includes(errno) && this.mayLack(expected)) return false
+    if (errno !== expected.errno && this.mayLack(errno, expected)) return false
     referee.checked(NamesCheck.REPLIES)
     if (errno !== expected.errno)
       fails(
@@ -320,16 +336,20 @@ class ManyNames implements Judge {
     expected.apply()
     return true
   }
-  private mayLack({ needs }: Expected): boolean {
-    const { programs, volume, file, mounted } = this
-    const kept: readonly Node[] = programs.flatMap(({ uses, meanwhile }) =>
-      uses.concat(Array.from(meanwhile)),
-    )
-    if (!hasRows(needs, kept, mounted)) {
-      this.referee.sometimes(NamesWitness.TOO_MANY)
-      return true
-    }
-    return file.isDiskFull || volume.isRefusing
+  /** Whether the disk or the tables have too little room for the call, and it says which of the two. */
+  private mayLack(errno: number, expected: Expected): boolean {
+    const { programs, caller, volume, file, mounted, referee } = this
+    const isFull = file.isDiskFull || volume.isRefusing
+    const isOfDisk = errno === -Errno.NOSPC
+    if (isOfDisk && isFull && expected.grows) return true
+    // A full disk, or a row for a new file that nobody can make free, is no lack of memory.
+    const mayBeOfDisk = isFull || expected.makesIn !== undefined
+    if (isOfDisk ? !mayBeOfDisk : errno !== -Errno.NOMEM) return false
+    const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(caller?.meanwhile ?? []))
+    const unsaved = isFull ? Array.from(this.unsaved) : []
+    if (hasRows(expected, { kept, unsaved, mounted })) return false
+    referee.sometimes(NamesWitness.TOO_MANY)
+    return true
   }
   /** The top of the volume in memory, when there is one. */
   private get mounted(): FolderNode | undefined {
@@ -340,8 +360,10 @@ class ManyNames implements Judge {
     const { mounted } = this
     return this.programs.some(({ opened }) => opened.some((node) => node.place === mounted?.place))
   }
-  changed(): void {
+  changed(what: readonly Node[]): void {
     this.past.push(this.names.copy())
+    for (const node of what) this.unsaved.add(node)
+    if (this.isBeside) this.referee.sometimes(NamesWitness.MEANWHILE)
   }
   checked(check: string): void {
     this.referee.checked(check)
@@ -375,14 +397,15 @@ class ManyNames implements Judge {
   }
 }
 
-const startStep = (folder: string, name: string): PlainStep => ({
+/** So that no file says what the ones beside it say. */
+const startStep = (folder: string, name: string, number: number): PlainStep => ({
   act: NamesAct.WRITE,
   program: 0,
   folder,
   name,
   toFolder: folder,
   toName: name,
-  value: START_VALUE,
+  value: 1 + (number % VALUE_MOST),
 })
 /** The first lines that only one of the two has. */
 function differenceOf(wanted: string, found: string): string {

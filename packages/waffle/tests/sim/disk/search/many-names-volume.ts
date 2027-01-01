@@ -20,7 +20,7 @@ import {
 import type { Answering } from "../calls.ts"
 import { joinedLayout } from "../sizes.ts"
 import { foldersIn } from "./folders-in-tables.ts"
-import { storyOf } from "./many-names-model.ts"
+import { isOwn, storyOf, type Told } from "./many-names-model.ts"
 import { namesAtOdds } from "./names-at-odds.ts"
 
 // The store logs what it could not write, and a full disk does that on purpose.
@@ -63,6 +63,8 @@ export class NamesVolume implements Tables, Answering {
   onPause = (): void => {}
   /** Whoever waits can look whether the answer is there. */
   onAnswered = (): void => {}
+  /** The disk Worker writes what has changed. */
+  isSaving = false
   private isAtWork = false
   private isPaused = false
 
@@ -109,7 +111,13 @@ export class NamesVolume implements Tables, Answering {
     }
   }
   save(): number | undefined {
-    return this.isAway ? undefined : this.work(() => this.disk.commit())
+    if (this.isAway) return undefined
+    this.isSaving = true
+    try {
+      return this.work(() => this.disk.commit())
+    } finally {
+      this.isSaving = false
+    }
   }
   serve(): boolean {
     if (this.isAway) return false
@@ -146,19 +154,21 @@ export class NamesVolume implements Tables, Answering {
   story(): string {
     return storyOf(Array.from(this.entries("")))
   }
-  private *entries(folder: string): Generator<readonly [string, string]> {
+  private *entries(folder: string): Generator<Told> {
     const calls = this.programs[0]!
     const handle = calls.open(folder === "" ? "/" : folder, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
     const names = calls.names(handle)
     if (typeof names === "number") throw new Error(`cannot list ${folder}: ${names}`)
     calls.close(handle)
     const stat = newStat()
-    for (const name of names.filter((name) => name !== "." && name !== "..")) {
+    for (const name of names.filter(isOwn)) {
       const path = `${folder}/${name}`
       const errno = calls.stat(path, stat)
       const isFolder = stat.type === FileType.DIR
-      if (errno !== 0) yield [path, `errno ${errno}`]
-      else yield [path, isFolder ? "folder" : `says ${valueAt(calls, path)}, ${stat.nlink} names`]
+      const { ino: file, nlink } = stat
+      if (errno !== 0) yield { path, text: `errno ${errno}`, file: path }
+      else if (isFolder) yield { path, text: "folder", file }
+      else yield { path, text: `says ${valueAt(calls, path)}, ${nlink} names`, file }
       if (errno === 0 && isFolder) yield* this.entries(path)
     }
   }

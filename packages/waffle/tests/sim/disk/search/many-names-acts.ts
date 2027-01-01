@@ -8,6 +8,7 @@ import {
   type Expected,
   FileNode,
   type FolderNode,
+  isOwn,
   Listing,
   type Names,
   type Node,
@@ -44,7 +45,7 @@ export class Program {
   readonly brief = new Map<number, Node>()
   /** By the numbers of the watches. */
   readonly watched = new Map<number, Node>()
-  /** What others have used since its last call was over. */
+  /** What others have used while its call waited. */
   readonly meanwhile = new Set<Node>()
   constructor(
     readonly number: number,
@@ -70,14 +71,11 @@ export class Program {
     for (const handle of this.brief.keys()) calls.close(handle)
     for (const number of this.watched.keys()) calls.stopWatching(number)
     if (kept) calls.close(kept.handle)
-    if (listing) this.forgetListing(listing)
+    if (listing) calls.close(listing.handle)
     this.brief.clear()
     this.watched.clear()
+    this.meanwhile.clear()
     this.kept = undefined
-  }
-  private forgetListing({ handle, listing }: OpenListing): void {
-    listing.folder.listings.delete(listing)
-    this.calls.close(handle)
     this.listing = undefined
   }
 }
@@ -89,7 +87,7 @@ export interface Judge {
   /** Whether a call has done what it should. It may also say that it can't be made now. Anything else is wrong. */
   agree(what: string, answer: number, expected: Expected): boolean
   /** What is on the disk from the next save on is different. */
-  changed(): void
+  changed(what: readonly Node[]): void
   checked(check: string): void
   sometimes(witness: string): void
   /** Somebody uses a file of the volume in memory. */
@@ -169,7 +167,8 @@ export class Acts {
   private *change(what: string, call: () => number, expected: (names: Names) => Expected): Doing {
     const { judge } = this
     const answer = yield call
-    if (judge.agree(what, answer, expected(judge.names))) judge.changed()
+    const wanted = expected(judge.names)
+    if (judge.agree(what, answer, wanted)) judge.changed(wanted.changes ?? [])
   }
 
   private *look(program: Program, { folder, name }: PlainStep): Doing {
@@ -184,21 +183,23 @@ export class Acts {
     const { calls, brief } = program
     const path = pathOf(folder, name)
     const handle = yield () => calls.open(path, OpenFlag.CREAT | OpenFlag.WRITE, FILE_MODE)
-    if (!judge.agree(`write ${path}`, handle, judge.names.make(folder, name))) return
+    const made = judge.names.make(folder, name)
+    if (!judge.agree(`write ${path}`, handle, made)) return
     const { node } = judge.names.nodeAt(folder, name)
     if (!(node instanceof FileNode)) throw new Error(`${path} was opened and is no file`)
     brief.set(handle, node)
-    judge.changed()
+    judge.changed(made.changes ?? [])
     const bytes = contentsOf(value)
     const count = yield () => calls.write(handle, bytes, 0)
     const errno = count === bytes.length ? 0 : -Errno.IO
-    if (judge.agree(`write into ${path}`, count < 0 ? count : errno, this.fine())) {
+    const growing = { ...this.fine(), grows: node.place === Place.DISK }
+    if (judge.agree(`write into ${path}`, count < 0 ? count : errno, growing)) {
       node.value = value
-      judge.changed()
+      judge.changed([node])
     }
     yield* this.close(program, handle)
   }
-  /** A call that needs no names and has to work. */
+  /** A call that needs no names and no room, and has to work. */
   private fine(): Expected {
     return { errno: 0, needs: [], apply: () => {} }
   }
@@ -260,9 +261,11 @@ export class Acts {
     }
     if (!this.judge.agree("list all", errno, this.needing(node))) return
     this.judge.checked(NamesCheck.LISTS)
-    const [now, listed] = [Array.from(node.names.keys()), found.filter(isOwn)].map((names) =>
-      names.toSorted().join(" "),
-    )
+    this.mustList(found, Array.from(node.names.keys()))
+  }
+  /** The names that are there, in the order in which they came. */
+  private mustList(found: readonly string[], names: readonly string[]): void {
+    const [listed, now] = [found.filter(isOwn), names].map((all) => all.join(" "))
     if (now !== listed)
       fails(NamesCheck.LISTS, "a folder lists other names than it has", `${listed}, not ${now}`)
   }
@@ -302,12 +305,15 @@ export class Acts {
       return 0
     }
     if (!this.judge.agree("list some", errno, this.needing(listing.folder))) return
-    for (const { name } of part.filter(({ name }) => isOwn(name))) listing.hear(name)
     listing.cookie = part.at(-1)?.cookie ?? listing.cookie
-    this.hasHeardRight(listing, part.length < most)
+    this.judge.checked(NamesCheck.LISTS)
+    // No call is made while another one has a part, so each part is what the folder has at one moment.
+    this.mustList(
+      part.map(({ name }) => name),
+      listing.goOn(most),
+    )
     if (part.length === most) return
     if (listing.hasChanged) this.judge.sometimes(NamesWitness.LISTED_CHANGES)
-    listing.folder.listings.delete(listing)
     program.listing = undefined
     program.brief.set(handle, listing.folder)
     yield* this.close(program, handle)
@@ -323,18 +329,4 @@ export class Acts {
     if (!this.judge.agree(`open ${folder}`, handle, expected)) return undefined
     return { handle, listing: new Listing(found.folder!) }
   }
-  /** Whoever lists a folder that changes hears of every name that was there all the time, and of it once. */
-  private hasHeardRight({ heard, steady, ever, folder }: Listing, isOver: boolean): void {
-    this.judge.checked(NamesCheck.LISTS)
-    for (const [name, times] of heard) {
-      if (!ever.has(name))
-        fails(NamesCheck.LISTS, "a listing has a name that never was there", name)
-      if (times > 1 && steady.has(name)) fails(NamesCheck.LISTS, "a listing has a name twice", name)
-    }
-    if (!isOver || folder.isRemoved) return
-    for (const name of steady)
-      if (!heard.has(name))
-        fails(NamesCheck.LISTS, "a listing lacks a name that was there all the time", name)
-  }
 }
-const isOwn = (name: string): boolean => name !== "." && name !== ".."

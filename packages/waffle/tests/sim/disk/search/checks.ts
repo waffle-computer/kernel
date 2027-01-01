@@ -101,7 +101,7 @@ export const NamesCheck = {
   REPLIES: "names.replies",
   /** It gets all that it needs of the disk sooner or later. */
   ENDS: "names.ends",
-  /** A listing has every name that is there all the time, and has it once. */
+  /** Each part of a listing has the names that are there then, in order, from the last one on that came before. */
   LISTS: "names.lists",
   /** A sync answers 0 when the disk has room. */
   SAVES: "names.saves",
@@ -122,7 +122,7 @@ export const NamesWitness = {
   WAITED: "names.waited",
   /** It has ended while it waited. */
   GAVE_UP: "names.gave-up",
-  /** A program has changed something while the disk Worker was at work. */
+  /** A program has changed something while the disk Worker was at work, and its call did not wait for that one. */
   MEANWHILE: "names.meanwhile",
   /** A folder has changed while somebody listed it. */
   LISTED_CHANGES: "names.listed-changes",

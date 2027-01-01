@@ -39,4 +39,13 @@ export const nameFaults: readonly (SearchMutant & SeedFault)[] = [
     replace:
       "    let mut next = first_behind(directory, handle, if last > 4 { last + 1 } else { last });\n",
   },
+  {
+    // Only a deletion gives a full disk room again.
+    name: "full-disk-refuses-to-remove",
+    caughtBy: NamesCheck.REPLIES,
+    file: Crate.NAMES,
+    find: "        has_type(inode, wants_directory)?;\n",
+    replace:
+      "        if lacks_room(parent.row().volume().get()) {\n            return Err(no_room(edit, parent.row().volume().get(), 0));\n        }\n        has_type(inode, wants_directory)?;\n",
+  },
 ]

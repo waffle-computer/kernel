@@ -1,5 +1,6 @@
 /** Plans for folders at the limit of the rows, each with what its calls have to answer. */
 import { Errno } from "../../../../kernel/tables/files.ts"
+import { NamesWitness } from "./checks.ts"
 import {
   FILLED,
   LARGE,
@@ -50,6 +51,16 @@ const LONG_BYTES = 255
 const longNames = Array.from({ length: LONG }, (_, i) => `${i}-`.padEnd(LONG_BYTES, "long-"))
 const newNames = Array.from({ length: NEW }, (_, i) => `new${i}`)
 
+type FromTo = readonly [folder: string, name: string, toFolder: string, toName: string]
+const move = (...[folder, name, toFolder, toName, program = PAGE]: [...FromTo, program?: number]) =>
+  step(NamesAct.RENAME, folder, name, { toFolder, toName, program })
+const link = (...[folder, name, toFolder, toName]: FromTo): NamesStep =>
+  step(NamesAct.LINK, folder, name, { toFolder, toName })
+const moving = (folder: string, name: string, toFolder: string, toName: string): string =>
+  `${NamesAct.RENAME} ${pathOf(folder, name)} to ${pathOf(toFolder, toName)}`
+const linking = (folder: string, name: string, toFolder: string, toName: string): string =>
+  `${NamesAct.LINK} ${pathOf(folder, name)} as ${pathOf(toFolder, toName)}`
+
 /** What a call says, as the driver notes it. */
 const says = (what: string, errno: number): string => `${what}: ${-errno}`
 
@@ -58,13 +69,16 @@ export interface NamesCase {
   readonly input: ManyNamesInput
   /** The notes of all calls that fail, in order. */
   readonly fails: readonly string[]
+  /** What has to come about, or the plan says nothing. */
+  readonly reaches: readonly string[]
 }
 const plan = (
   name: string,
   [filled, large]: readonly [filled: number, large: number],
   steps: readonly NamesStep[],
-  fails: readonly string[] = [],
-): NamesCase => ({ name, input: { filled, large, steps }, fails })
+  { fails = [], reaches = [] }: Partial<Pick<NamesCase, "fails" | "reaches">> = {},
+): NamesCase => ({ name, input: { filled, large, steps }, fails, reaches })
+const { FULL, GAVE_UP, LEFT, LISTED_CHANGES, TOO_MANY, WAITED } = NamesWitness
 
 /**
  * The top folder and its four names take five of the 63 rows, and every name of a folder takes one more. A larger folder can't be looked
@@ -88,10 +102,13 @@ export const namesCases: readonly NamesCase[] = [
     "a folder with one name more than that",
     [0, MOST_NAMES + 1],
     [look(LARGE), step(NamesAct.WRITE, LARGE, "new0"), look(TOP, "large"), look(FILLED, "b")],
-    [
-      says(`open ${pathOf(LARGE, startName(0))}`, Errno.NOMEM),
-      says(`write ${pathOf(LARGE, "new0")}`, Errno.NOMEM),
-    ],
+    {
+      fails: [
+        says(`open ${pathOf(LARGE, startName(0))}`, Errno.NOMEM),
+        says(`write ${pathOf(LARGE, "new0")}`, Errno.NOMEM),
+      ],
+      reaches: [TOO_MANY],
+    },
   ),
   plan(
     "a folder with more names than rows gets another name, and doesn't go away",
@@ -104,17 +121,20 @@ export const namesCases: readonly NamesCase[] = [
       step(NamesAct.REMOVE_FOLDER, TOP, "new1"),
       listAll("/new1"),
     ],
-    [
-      says(`${NamesAct.REMOVE_FOLDER} /large`, Errno.NOTEMPTY),
-      says(`${NamesAct.REMOVE_FOLDER} /new1`, Errno.NOTEMPTY),
-      says("list some", Errno.NOMEM),
-    ],
+    {
+      fails: [
+        says(`${NamesAct.REMOVE_FOLDER} /large`, Errno.NOTEMPTY),
+        says(`${NamesAct.REMOVE_FOLDER} /new1`, Errno.NOTEMPTY),
+        says("list some", Errno.NOMEM),
+      ],
+      reaches: [TOO_MANY],
+    },
   ),
   plan(
     "a folder whose names have left is not empty",
     [HALF, HALF],
     [...pushOut, step(NamesAct.REMOVE_FOLDER, TOP, "a")],
-    [says(`${NamesAct.REMOVE_FOLDER} /a`, Errno.NOTEMPTY)],
+    { fails: [says(`${NamesAct.REMOVE_FOLDER} /a`, Errno.NOTEMPTY)], reaches: [LEFT] },
   ),
   plan(
     "names with the same hash leave and come back",
@@ -131,6 +151,7 @@ export const namesCases: readonly NamesCase[] = [
       look(LARGE, SAME_HASH[1]),
       listAll(LARGE),
     ],
+    { reaches: [LEFT] },
   ),
   plan(
     "a folder is listed while its names leave, come back and change",
@@ -145,6 +166,7 @@ export const namesCases: readonly NamesCase[] = [
       look(FILLED),
       step(NamesAct.LIST, LARGE, "b", { program: PROGRAM, value: 2 }),
     ],
+    { reaches: [LEFT, LISTED_CHANGES] },
   ),
   plan(
     "a file stays open while its folder is pushed",
@@ -158,6 +180,7 @@ export const namesCases: readonly NamesCase[] = [
       look(FILLED),
       step(NamesAct.READ_KEPT, LARGE, "b", { program: PROGRAM }),
     ],
+    { reaches: [LEFT] },
   ),
   plan(
     "what is mounted stays while the names around it leave",
@@ -170,7 +193,7 @@ export const namesCases: readonly NamesCase[] = [
       step(NamesAct.UNMOUNT, MOUNT_POINT),
       step(NamesAct.READ_KEPT, MOUNT_POINT),
     ],
-    [says(`${NamesAct.UNMOUNT} ${MOUNT_POINT}`, Errno.BUSY)],
+    { fails: [says(`${NamesAct.UNMOUNT} ${MOUNT_POINT}`, Errno.BUSY)], reaches: [LEFT] },
   ),
   plan(
     "whoever waits for names ends, and the next one asks for others",
@@ -184,6 +207,7 @@ export const namesCases: readonly NamesCase[] = [
       answer,
       look(FILLED, startName(1), { program: PROGRAM }),
     ],
+    { reaches: [GAVE_UP, WAITED] },
   ),
   plan(
     "a folder is listed in parts whose names are as long as a name can be",
@@ -194,18 +218,124 @@ export const namesCases: readonly NamesCase[] = [
       look(FILLED),
       listAll(LARGE),
     ],
+    { reaches: [LEFT] },
   ),
   plan(
     "a full disk takes as many new names as there are rows",
     [0, 0],
     [ofDisk(NamesAct.FILL_UP), ...makeAll],
-    noMoreRows,
+    { fails: noMoreRows, reaches: [TOO_MANY] },
+  ),
+  plan("a folder grows until no row is left", [0, 0], [...makeAll, sync, listAll(LARGE)], {
+    fails: noMoreRows,
+    reaches: [TOO_MANY],
+  }),
+  plan(
+    "two folders that don't fit together push each other out until the call gives up",
+    [HALF, HALF],
+    [
+      move(FILLED, startName(0), LARGE, "new0", PROGRAM),
+      look(FILLED, startName(0), { program: PROGRAM }),
+      look(LARGE),
+    ],
+    {
+      fails: [says(moving(FILLED, startName(0), LARGE, "new0"), Errno.NOMEM)],
+      reaches: [LEFT, TOO_MANY],
+    },
   ),
   plan(
-    "a folder grows until no row is left",
+    "a full disk takes nothing new, and everything else goes on",
+    [5, 5],
+    [
+      step(NamesAct.KEEP, FILLED, startName(0)),
+      step(NamesAct.READ_KEPT, FILLED),
+      look(LARGE),
+      ofDisk(NamesAct.FILL_UP),
+      step(NamesAct.WRITE, FILLED, startName(1), { value: 7 }),
+      sync,
+      step(NamesAct.WRITE, FILLED, "new0"),
+      step(NamesAct.WRITE, FILLED, startName(1)),
+      step(NamesAct.READ_KEPT, FILLED),
+      look(FILLED, startName(1)),
+      listAll(LARGE),
+      move(FILLED, startName(2), LARGE, "new1"),
+      step(NamesAct.REMOVE, FILLED, startName(3)),
+      step(NamesAct.REMOVE, LARGE, startName(3)),
+      ofDisk(NamesAct.HAVE_ROOM),
+      sync,
+      step(NamesAct.WRITE, FILLED, "new0"),
+    ],
+    {
+      fails: [
+        says(`write ${pathOf(FILLED, "new0")}`, Errno.NOSPC),
+        says(`write into ${pathOf(FILLED, startName(1))}`, Errno.NOSPC),
+      ],
+      reaches: [FULL],
+    },
+  ),
+  // When more than one thing is wrong with a call, these say which of them it tells.
+  plan(
+    "a folder gets no second name, also where something else is mounted",
     [0, 0],
-    [...makeAll, sync, listAll(LARGE)],
-    noMoreRows,
+    [
+      step(NamesAct.MOUNT, MOUNT_POINT),
+      link(FILLED, "b", TOP, "new0"),
+      link(FILLED, "b", MOUNT_POINT, "new0"),
+      link(TOP, "m", FILLED, "new0"),
+      link(TOP, "m", MOUNT_POINT, "new0"),
+      step(NamesAct.WRITE, MOUNT_POINT, "new1"),
+      link(FILLED, "b", MOUNT_POINT, "new1"),
+    ],
+    {
+      fails: [
+        says(linking(FILLED, "b", TOP, "new0"), Errno.PERM),
+        says(linking(FILLED, "b", MOUNT_POINT, "new0"), Errno.XDEV),
+        says(linking(TOP, "m", FILLED, "new0"), Errno.XDEV),
+        says(linking(TOP, "m", MOUNT_POINT, "new0"), Errno.PERM),
+        says(linking(FILLED, "b", MOUNT_POINT, "new1"), Errno.EXIST),
+      ],
+    },
+  ),
+  plan(
+    "nothing gets the name of a folder that it is in",
+    [0, 0],
+    [
+      step(NamesAct.WRITE, "/a/b", "f0"),
+      step(NamesAct.MAKE_FOLDER, "/a/b", "d"),
+      move("/a/b", "f0", FILLED, "b"),
+      move("/a/b", "d", FILLED, "b"),
+      move(FILLED, "b", "/a/b", "d"),
+      move(FILLED, "b", FILLED, "b"),
+    ],
+    {
+      fails: [
+        says(moving("/a/b", "f0", FILLED, "b"), Errno.NOTEMPTY),
+        says(moving("/a/b", "d", FILLED, "b"), Errno.NOTEMPTY),
+        says(moving(FILLED, "b", "/a/b", "d"), Errno.INVAL),
+      ],
+    },
+  ),
+  plan(
+    "what is mounted keeps its name",
+    [1, 0],
+    [
+      step(NamesAct.MOUNT, MOUNT_POINT),
+      move(TOP, "m", TOP, "m"),
+      move(TOP, "m", FILLED, startName(0)),
+      move(TOP, "m", FILLED, "new0"),
+      move(FILLED, startName(0), TOP, "m"),
+      move(FILLED, "b", TOP, "m"),
+      move(FILLED, "new0", MOUNT_POINT, "new0"),
+    ],
+    {
+      fails: [
+        says(moving(TOP, "m", FILLED, startName(0)), Errno.NOTDIR),
+        says(moving(TOP, "m", FILLED, "new0"), Errno.BUSY),
+        says(moving(FILLED, startName(0), TOP, "m"), Errno.ISDIR),
+        says(moving(FILLED, "b", TOP, "m"), Errno.BUSY),
+        says(moving(FILLED, "new0", MOUNT_POINT, "new0"), Errno.XDEV),
+      ],
+    },
   ),
 ]
 

@@ -13,31 +13,44 @@ export class FileNode {
   readonly homes: FolderNode[] = []
   constructor(readonly place: Place) {}
 }
-/** What somebody has heard of a folder so far that lists it in parts. */
+/** These come first in every folder, and no change of it has such a number. */
+const DOTS = [
+  [".", -1],
+  ["..", 0],
+] as const
+/** Somebody lists a folder in parts. */
 export class Listing {
-  /** Where the next name is found. */
+  /** Where the next name is found, as the last answer says it. */
   cookie = 0
-  hasChanged = false
-  readonly heard = new Map<string, number>()
-  /** There from the beginning on, without a break. */
-  readonly steady: Set<string>
-  /** There at some time. */
-  readonly ever: Set<string>
+  /** The number of the last name that came. */
+  private last = -Infinity
+  private readonly begun: number
   constructor(readonly folder: FolderNode) {
-    this.steady = new Set(folder.names.keys())
-    this.ever = new Set(folder.names.keys())
-    folder.listings.add(this)
+    this.begun = folder.changes
   }
-  hear(name: string): void {
-    this.heard.set(name, (this.heard.get(name) ?? 0) + 1)
+  get hasChanged(): boolean {
+    return this.folder.changes !== this.begun
+  }
+  /** What the next part has to be: at most so many of the names that are there now and came behind the last one. */
+  goOn(most: number): readonly string[] {
+    const all: readonly (readonly [string, number])[] = [...DOTS, ...this.folder.numbers]
+    const part = all.filter(([, number]) => number > this.last).slice(0, most)
+    this.last = part.at(-1)?.[1] ?? this.last
+    return part.map(([name]) => name).filter(isOwn)
   }
 }
+/** Nobody has made these, and the model doesn't have them. */
+export const isOwn = (name: string): boolean => name !== "." && name !== ".."
+
 export class FolderNode {
   readonly names = new Map<string, Node>()
+  /** How often a name has come or gone. */
+  changes = 0
+  /** The change with which each name came. A folder is listed in this order. */
+  readonly numbers = new Map<string, number>()
   /** The top of a volume that hides this folder. */
   cover: FolderNode | undefined
   isRemoved = false
-  readonly listings = new Set<Listing>()
   constructor(
     readonly place: Place,
     /** The one that it was made in, or is in now. The top folder has none. */
@@ -45,20 +58,15 @@ export class FolderNode {
   ) {}
   put(name: string, node: Node): void {
     this.names.set(name, node)
+    this.numbers.set(name, ++this.changes)
     if (node instanceof FileNode) node.homes.push(this)
-    for (const listing of this.listings) {
-      listing.hasChanged = true
-      listing.ever.add(name)
-    }
   }
   take(name: string): void {
     const node = this.names.get(name)
     this.names.delete(name)
+    this.numbers.delete(name)
+    this.changes++
     if (node instanceof FileNode) node.homes.splice(node.homes.indexOf(this), 1)
-    for (const listing of this.listings) {
-      listing.hasChanged = true
-      listing.steady.delete(name)
-    }
   }
 }
 export type Node = FileNode | FolderNode
@@ -68,6 +76,12 @@ export interface Expected {
   readonly errno: number
   /** The folders whose names it needs. */
   readonly needs: readonly FolderNode[]
+  /** Where the file or folder is that it makes. That needs a row. */
+  readonly makesIn?: Place | undefined
+  /** It needs room on the disk. */
+  readonly grows?: boolean
+  /** What the disk does not have any more as it is then. */
+  readonly changes?: readonly Node[]
   readonly apply: () => void
 }
 interface Found {
@@ -93,6 +107,8 @@ export function above(folder: FolderNode): readonly FolderNode[] {
 }
 const textOf = (node: Node): string =>
   node instanceof FileNode ? `says ${node.value}, ${node.homes.length} names` : "folder"
+/** What a change of a folder needs on the disk. What is only in memory needs nothing there. */
+const growsIn = ({ place }: FolderNode): boolean => place === Place.DISK
 
 export class Names {
   private text: string | undefined
@@ -136,9 +152,8 @@ export class Names {
     if (node instanceof FolderNode) return refused(Errno.ISDIR, expected.needs)
     const { folder: parent } = this.folderAt(folder)
     if (node || !parent) return expected
-    if (parent.isRemoved) return refused(Errno.NOENT, expected.needs)
     const apply = (): void => parent.put(name, new FileNode(parent.place))
-    return { errno: 0, needs: expected.needs, apply }
+    return { ...madeIn(parent, expected.needs), apply }
   }
   makeFolder(folder: string, name: string): Expected {
     const { node, expected } = this.nodeAt(folder, name)
@@ -146,13 +161,14 @@ export class Names {
     const { folder: parent } = this.folderAt(folder)
     if (!parent) return expected
     const apply = (): void => parent.put(name, new FolderNode(parent.place, parent))
-    return { errno: 0, needs: expected.needs, apply }
+    return { ...madeIn(parent, expected.needs), apply }
   }
   remove(folder: string, name: string): Expected {
     const { node, expected } = this.nodeAt(folder, name)
     if (!node) return expected
     if (node instanceof FolderNode) return refused(Errno.ISDIR, expected.needs)
-    return { ...expected, apply: () => this.folderAt(folder).folder!.take(name) }
+    const parent = this.folderAt(folder).folder!
+    return { ...expected, changes: [parent, node], apply: () => parent.take(name) }
   }
   removeFolder(folder: string, name: string): Expected {
     const { node, expected } = this.nodeAt(folder, name)
@@ -160,37 +176,41 @@ export class Names {
     if (node instanceof FileNode) return refused(Errno.NOTDIR, expected.needs)
     if (node.cover) return refused(Errno.BUSY, expected.needs)
     if (node.names.size > 0) return refused(Errno.NOTEMPTY, expected.needs)
+    const parent = this.folderAt(folder).folder!
     const apply = (): void => {
-      this.folderAt(folder).folder!.take(name)
+      parent.take(name)
       node.isRemoved = true
     }
-    return { ...expected, apply }
+    return { ...expected, changes: [parent, node], apply }
   }
   link(folder: string, name: string, toFolder: string, toName: string): Expected {
     const from = this.nodeAt(folder, name)
+    if (!from.node) return from.expected
+    // What is mounted there, and not what that hides.
+    const node = this.shownAt(folder, name)!
     const to = this.nodeAt(toFolder, toName)
     const needs = from.expected.needs.concat(to.expected.needs)
-    const { node } = from
-    if (!node) return refused(-from.expected.errno, needs)
     const { folder: parent, errno } = this.folderAt(toFolder)
     if (!parent) return refused(errno, needs)
     if (to.node) return refused(Errno.EXIST, needs)
-    if (node instanceof FolderNode) return refused(Errno.PERM, needs)
     if (parent.place !== node.place) return refused(Errno.XDEV, needs)
-    return { errno: 0, needs, apply: () => parent.put(toName, node) }
+    if (node instanceof FolderNode) return refused(Errno.PERM, needs)
+    const apply = (): void => parent.put(toName, node)
+    return { errno: 0, needs, grows: growsIn(parent), changes: [parent, node], apply }
   }
   rename(folder: string, name: string, toFolder: string, toName: string): Expected {
     const from = this.nodeAt(folder, name)
-    const to = this.nodeAt(toFolder, toName)
-    const needs = from.expected.needs.concat(to.expected.needs)
-    const { node } = from
-    const { folder: parent, errno } = this.folderAt(toFolder)
     const { folder: old } = this.folderAt(folder)
-    if (!old) return refused(-from.expected.errno, needs)
-    if (!parent) return refused(errno, needs)
-    if (old.place !== parent.place) return refused(Errno.XDEV, needs)
-    if (!node) return refused(-from.expected.errno, needs)
-    const wrong = whyNotOver(node, to.node, parent)
+    if (!old) return from.expected
+    const { node } = from
+    const { folder: parent, errno, needs: way } = this.folderAt(toFolder)
+    const first = from.expected.needs.concat(way)
+    if (!parent) return refused(errno, first)
+    if (old.place !== parent.place) return refused(Errno.XDEV, first)
+    if (!node) return refused(-from.expected.errno, first)
+    const to = this.nodeAt(toFolder, toName)
+    const needs = first.concat(parent)
+    const wrong = whyNotOver(node, old, to.node, parent)
     if (wrong !== 0) return refused(wrong, needs)
     const apply = (): void => {
       if (node === to.node) return
@@ -200,7 +220,8 @@ export class Names {
       parent.put(toName, node)
       if (node instanceof FolderNode) node.parent = parent
     }
-    return { errno: 0, needs, apply }
+    const changes = [old, parent, node].concat(to.node ?? [])
+    return { errno: 0, needs, changes, apply }
   }
   /** Everything in the volume in memory counts as one thing that is there or not. */
   mount(path: string): Expected {
@@ -211,7 +232,7 @@ export class Names {
     const apply = (): void => {
       folder.cover = new FolderNode(Place.MEMORY, folder.parent)
     }
-    return { errno: 0, needs, apply }
+    return { errno: 0, needs, makesIn: Place.MEMORY, apply }
   }
   unmount(path: string, isBusy: (top: FolderNode) => boolean): Expected {
     const { folder, errno, needs } = this.folderAt(path)
@@ -247,7 +268,11 @@ export class Names {
   /** Every path on the disk with what is there, in order. Two volumes with the same text are the same. Only for one that changes no more. */
   get story(): string {
     this.text ??= storyOf(
-      Array.from(everyNode(this.top, ""), ([path, node]) => [path, textOf(node)]),
+      Array.from(everyNode(this.top, ""), ([path, node]) => ({
+        path,
+        text: textOf(node),
+        file: node,
+      })),
     )
     return this.text
   }
@@ -268,22 +293,47 @@ function* everyNode(folder: FolderNode, path: string): Generator<readonly [strin
     if (node instanceof FolderNode) yield* everyNode(node, at)
   }
 }
-export const storyOf = (entries: readonly (readonly [path: string, text: string])[]): string =>
-  entries
-    .map(([path, text]) => `${path}: ${text}`)
-    .toSorted()
-    .join("\n")
-
-/** Why this can't get the name that `old` has in `parent`, or 0. */
-function whyNotOver(node: Node, old: Node | undefined, parent: FolderNode): number {
-  if (node instanceof FileNode) {
-    if (old instanceof FolderNode) return Errno.ISDIR
-    return 0
-  }
-  if (node.cover) return Errno.BUSY
-  if (node === old) return 0
-  if (above(parent).includes(node)) return Errno.INVAL
-  if (old instanceof FileNode) return Errno.NOTDIR
-  if (old?.cover) return Errno.BUSY
-  return old && old.names.size > 0 ? Errno.NOTEMPTY : 0
+export interface Told {
+  readonly path: string
+  readonly text: string
+  /** The same for each name of a file, whatever stands for it. */
+  readonly file: unknown
 }
+/** Each path in order, with the first path that leads to the same file. */
+export function storyOf(entries: readonly Told[]): string {
+  const firsts = new Map<unknown, string>()
+  const lines: string[] = []
+  for (const { path, text, file } of entries.toSorted((a, b) => (a.path < b.path ? -1 : 1))) {
+    const first = firsts.get(file) ?? path
+    firsts.set(file, first)
+    lines.push(`${path}: ${text}, first ${first}`)
+  }
+  return lines.join("\n")
+}
+
+/** What a call expects that makes something here. */
+const madeIn = (parent: FolderNode, needs: readonly FolderNode[]) => ({
+  errno: 0,
+  needs,
+  makesIn: parent.place,
+  grows: growsIn(parent),
+  changes: [parent],
+})
+/** Why `node` in `from` can't get the name that `old` has in `parent`, or 0. The core asks in the same order, which is that of Linux. */
+function whyNotOver(
+  node: Node,
+  from: FolderNode,
+  old: Node | undefined,
+  parent: FolderNode,
+): number {
+  if (above(parent).some((folder) => folder === node)) return Errno.INVAL
+  if (above(from).some((folder) => folder === old)) return Errno.NOTEMPTY
+  if (node === old) return 0
+  const isFolder = node instanceof FolderNode
+  if (old instanceof FolderNode && !isFolder) return Errno.ISDIR
+  if (old instanceof FileNode && isFolder) return Errno.NOTDIR
+  if (isCovered(node) || isCovered(old)) return Errno.BUSY
+  return old instanceof FolderNode && old.names.size > 0 ? Errno.NOTEMPTY : 0
+}
+const isCovered = (node: Node | undefined): boolean =>
+  node instanceof FolderNode && node.cover !== undefined
