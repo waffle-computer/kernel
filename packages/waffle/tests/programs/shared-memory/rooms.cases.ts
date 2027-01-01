@@ -1,5 +1,5 @@
 import { type Case, lines } from "../case.ts"
-import { notYet } from "./not-yet.ts"
+import { mapsFiles } from "./maps-files.ts"
 
 const rooms: Case = {
   name: "threads that find no reserved room for their exchanges",
@@ -18,4 +18,4 @@ const many: Case = {
   out: lines("saw what the next one has stored: 128", "stores in the file: 128", "status 0"),
 }
 
-export default [rooms, many].map(notYet)
+export default [rooms, many].map(mapsFiles)
