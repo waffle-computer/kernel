@@ -147,7 +147,7 @@ export class FileCalls extends ProgramInRust {
     const { stage } = core
     for (let left = LONG; left > 0;) {
       const bytes = Math.min(left, stage.length)
-      const put = (how: number): bigint => {
+      const put = (how: number): number => {
         stage.fill(1, 0, bytes)
         return calls.write(caller, fd, AT_POSITION, bytes, how)
       }

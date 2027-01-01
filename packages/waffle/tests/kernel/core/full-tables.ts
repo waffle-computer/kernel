@@ -39,7 +39,7 @@ const ONE_MORE: Readonly<Record<string, OrderFor>> = {
 }
 
 interface AsksDisk {
-  ask_disk(caller: number, asked: number): bigint
+  ask_disk(caller: number, asked: number): number
 }
 const coreOf = ({ kernel }: World): RustCore => kernel.core as RustCore
 const make = (world: World, order: Order): number =>

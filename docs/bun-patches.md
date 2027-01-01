@@ -190,8 +190,8 @@ and Waffle. It also checks where Waffle refuses a call:
 - `setpriority` accepts only zero. A negative value fails with `EACCES`, a positive one with `EPERM`. `PRIO_PGRP` and `PRIO_USER` fail with `ENOTSUP`.
 - `ITIMER_VIRTUAL` and `ITIMER_PROF` fail with `ENOTSUP`.
 
-The `F_LOCK` family of constants comes from `fcntl.h`. The bindings do not declare `lockf`, which the C
-library has since `waffle-v0.4.36`. Use `fcntl` with `F_SETLK` or `flock`.
+`lockf` and its `F_LOCK` family of commands set `fcntl` record locks relative to the file position. The C library
+has had the function since `waffle-v0.4.36`.
 
 ## Entropy for Unix Wasm
 

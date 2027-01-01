@@ -24,6 +24,7 @@ import { BLOCK } from "../../packages/waffle/kernel/abi/calls.ts"
 import type { RustCore } from "../../packages/waffle/kernel/core.ts"
 import { Making, type Order, partsOf } from "../../packages/waffle/kernel/core/making.ts"
 import { makePart } from "../../packages/waffle/kernel/core/making-in-rust.ts"
+import { longOf } from "../../packages/waffle/kernel/core/reply.ts"
 import { Answer } from "../../packages/waffle/kernel/core/shared-numbers.ts"
 import { HOME } from "../../packages/waffle/kernel/tables/layout.ts"
 import { Head, LoadField, LoadState } from "../../packages/waffle/kernel/tables/store.ts"
@@ -77,8 +78,9 @@ export function make(core: RustCore, order: Order, look = (): void => {}): Promi
     }
     const { answer } = makePart(core, part)
     if (answer !== Answer.NEEDS) return answer
-    const ticket: unknown = ask(caller, asked++)
-    if (typeof ticket !== "bigint") throw new Error("invalid disk request")
+    const upper: unknown = ask(caller, asked++)
+    if (typeof upper !== "number") throw new Error("invalid disk request")
+    const ticket = longOf(upper, core.more)
     if (ticket < 0n) return Number(ticket)
     if (ticket === OWN_QUESTION && Atomics.load(files.w, row + LoadField.STATE) === LoadState.NONE)
       throw new Error("the disk request is not in the row of this Worker")
