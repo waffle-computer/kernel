@@ -450,18 +450,15 @@ export class RustCore extends HostCalls {
     const stage = this.copies(memory)
     const openFile = this.inFolder?.(slow, { memory, pages, slot, broken })
     stage.open_file = (openFile ?? originalLookup) as WebAssembly.ImportValue
-    const { exports } = new WebAssembly.Instance(
-      isShared ? this.modules.sharedBridge : this.modules.bridge,
-      {
-        program: { memory, pages },
-        kernel: this.kernel,
-        stage,
-        host: waits,
-        slow,
-        turns: { budget, broken, [THROWN[1]]: JS_TAG },
-        ...this.test(memory),
-      },
-    )
+    const exports = linked(isShared ? this.modules.sharedBridge : this.modules.bridge, {
+      program: { memory, pages },
+      kernel: this.kernel,
+      stage,
+      host: waits,
+      slow,
+      turns: { budget, broken, [THROWN[1]]: JS_TAG },
+      ...this.test(memory),
+    })
     for (const { whole, from, name } of wanted)
       if (from?.[name] && (isShared || !WAITS.has(name))) from[name] = exports[whole]!
     return new Beside(exports as unknown as BridgeExports, this)
