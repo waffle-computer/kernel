@@ -171,6 +171,7 @@ class ManyNames implements Judge {
   }
   private end(program: Program): void {
     if (program.waiting) this.referee.sometimes(NamesWitness.GAVE_UP)
+    this.meet(program)
     program.end()
   }
   private run(program: Program, doing: Doing): void {
@@ -189,17 +190,19 @@ class ManyNames implements Judge {
         return
       }
       this.caller = program
+      this.meet(program)
+      program.needs = undefined
       const next = doing.next(answer)
+      program.forget()
       call = next.done ? undefined : next.value
-      program.meanwhile.clear()
-      this.othersSee(program.uses)
     }
   }
-  /** A call that is not over yet can fail for lack of rows that somebody else has only for a moment. */
-  private othersSee(nodes: readonly Node[]): void {
+  /** A call can fail for lack of rows that somebody else has only while both are made. */
+  private meet(program: Program): void {
     for (const other of this.programs) {
-      if (other === this.caller || !(other.isCalling || other.waiting)) continue
-      for (const node of nodes) other.meanwhile.add(node)
+      if (other === program || !(other.isCalling || other.waiting)) continue
+      program.meets(other)
+      other.meets(program)
     }
   }
   /** The disk Worker has answered somebody. */
@@ -345,9 +348,11 @@ class ManyNames implements Judge {
     // A full disk, or a row for a new file that nobody can make free, is no lack of memory.
     const mayBeOfDisk = isFull || expected.makesIn !== undefined
     if (isOfDisk ? !mayBeOfDisk : errno !== -Errno.NOMEM) return false
-    const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(caller?.meanwhile ?? []))
+    const { meanwhile } = caller!
+    const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(meanwhile.kept))
     const unsaved = isFull ? Array.from(this.unsaved) : []
-    if (hasRows(expected, { kept, unsaved, mounted })) return false
+    const whole = unsaved.concat(Array.from(meanwhile.needed))
+    if (hasRows(expected, { kept, whole, mounted })) return false
     referee.sometimes(NamesWitness.TOO_MANY)
     return true
   }

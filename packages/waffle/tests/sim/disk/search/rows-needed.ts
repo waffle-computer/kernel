@@ -23,8 +23,8 @@ const TOP_ROW = 1
 export interface InUse {
   /** Somebody has these open, or watches them. Only the names that lead there stay. */
   readonly kept: readonly Node[]
-  /** The disk takes no changes of these, so their own names stay too. */
-  readonly unsaved: readonly Node[]
+  /** The names of these stay too: the disk takes no changes of them, or another call needs them at the same time. */
+  readonly whole: readonly Node[]
   /** The top of the volume in memory, when there is one. */
   readonly mounted: FolderNode | undefined
 }
@@ -32,12 +32,12 @@ export interface InUse {
 /** Whether all rows are there that the call needs. */
 export function hasRows(
   { needs, makesIn }: Pick<Expected, "needs" | "makesIn">,
-  { kept, unsaved, mounted }: InUse,
+  { kept, whole, mounted }: InUse,
 ): boolean {
-  const all = needs.concat(kept.flatMap(wayTo), unsaved.flatMap(wayInto))
+  const all = needs.concat(kept.flatMap(wayTo), whole.flatMap(wayInto))
   const folders = Array.from(new Set(all)).filter(({ place }) => place === Place.DISK)
   const names = folders.reduce((sum, { names }) => sum + names.size, 0)
-  const nameless = new Set(kept.concat(unsaved).filter(isNameless))
+  const nameless = new Set(kept.concat(whole).filter(isNameless))
   const more = makesIn === undefined ? 0 : 1
   const inMemory = mounted ? sizeOfVolume(mounted) : 0
   const inMemoryToo = Array.from(nameless).filter(({ place }) => place === Place.MEMORY).length

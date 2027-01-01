@@ -7,7 +7,7 @@ const [SMALL, WITH] = ["/a", "/c"] as const
 /** The top folder, and the names of the three in it. */
 const FIXED = 4
 const free = ROWS - 1 - FIXED
-const unused: InUse = { kept: [], unsaved: [], mounted: undefined }
+const unused: InUse = { kept: [], whole: [], mounted: undefined }
 
 function namesWith(large: number, small = 0): Names {
   const names = new Names()
@@ -32,7 +32,7 @@ test("a new file needs one more", () => {
 test("whoever has a folder open keeps the names above it, and not its own", () => {
   const names = namesWith(90)
   expect(hasRows(look(names, SMALL), { ...unused, kept: [at(names, LARGE)] })).toBe(true)
-  expect(hasRows(look(names, SMALL), { ...unused, unsaved: [at(names, LARGE)] })).toBe(false)
+  expect(hasRows(look(names, SMALL), { ...unused, whole: [at(names, LARGE)] })).toBe(false)
 })
 test("whoever has a file open keeps all names beside it", () => {
   const names = namesWith(free - 4, 5)

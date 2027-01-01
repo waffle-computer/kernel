@@ -45,8 +45,10 @@ export class Program {
   readonly brief = new Map<number, Node>()
   /** By the numbers of the watches. */
   readonly watched = new Map<number, Node>()
-  /** What others have used while its call waited. */
-  readonly meanwhile = new Set<Node>()
+  /** The folders that its call needs, as long as that has no answer. */
+  needs: (() => readonly FolderNode[]) | undefined
+  /** What others have used while its call waited, and the folders that they have needed. */
+  readonly meanwhile = { kept: new Set<Node>(), needed: new Set<FolderNode>() } as const
   constructor(
     readonly number: number,
     readonly calls: CallsInRust,
@@ -62,6 +64,16 @@ export class Program {
       listing ? [listing.listing.folder] : [],
     )
   }
+  /** Others call while this one does. Each may miss the rows that the other one has. */
+  meets({ meanwhile }: Program): void {
+    for (const node of this.uses) meanwhile.kept.add(node)
+    for (const folder of this.needs?.() ?? []) meanwhile.needed.add(folder)
+  }
+  /** Nothing that others have done so far matters to its next call. */
+  forget(): void {
+    this.meanwhile.kept.clear()
+    this.meanwhile.needed.clear()
+  }
   /** It ends, also in the middle of an act. */
   end(): void {
     const { calls, kept, listing } = this
@@ -74,7 +86,8 @@ export class Program {
     if (listing) calls.close(listing.handle)
     this.brief.clear()
     this.watched.clear()
-    this.meanwhile.clear()
+    this.needs = undefined
+    this.forget()
     this.kept = undefined
     this.listing = undefined
   }
@@ -104,56 +117,63 @@ export class Acts {
     [NamesAct.WATCH]: (program, step) => this.watch(program, step),
     [NamesAct.UNWATCH]: (program) => this.unwatch(program),
     [NamesAct.LIST]: (program, step) => this.list(program, step),
-    [NamesAct.REMOVE]: ({ calls }, { act, folder, name }) => {
+    [NamesAct.REMOVE]: (program, { act, folder, name }) => {
       const path = pathOf(folder, name)
       return this.change(
+        program,
         `${act} ${path}`,
-        () => calls.unlink(path),
+        () => program.calls.unlink(path),
         (names) => names.remove(folder, name),
       )
     },
-    [NamesAct.RENAME]: ({ calls }, { act, folder, name, toFolder, toName }) => {
+    [NamesAct.RENAME]: (program, { act, folder, name, toFolder, toName }) => {
       const [path, to] = [pathOf(folder, name), pathOf(toFolder, toName)]
       return this.change(
+        program,
         `${act} ${path} to ${to}`,
-        () => calls.rename(path, to),
+        () => program.calls.rename(path, to),
         (names) => names.rename(folder, name, toFolder, toName),
       )
     },
-    [NamesAct.LINK]: ({ calls }, { act, folder, name, toFolder, toName }) => {
+    [NamesAct.LINK]: (program, { act, folder, name, toFolder, toName }) => {
       const [path, to] = [pathOf(folder, name), pathOf(toFolder, toName)]
       return this.change(
+        program,
         `${act} ${path} as ${to}`,
-        () => calls.link(path, to),
+        () => program.calls.link(path, to),
         (names) => names.link(folder, name, toFolder, toName),
       )
     },
-    [NamesAct.MAKE_FOLDER]: ({ calls }, { act, folder, name }) => {
+    [NamesAct.MAKE_FOLDER]: (program, { act, folder, name }) => {
       const path = pathOf(folder, name)
       return this.change(
+        program,
         `${act} ${path}`,
-        () => calls.mkdir(path, FOLDER_MODE),
+        () => program.calls.mkdir(path, FOLDER_MODE),
         (names) => names.makeFolder(folder, name),
       )
     },
-    [NamesAct.REMOVE_FOLDER]: ({ calls }, { act, folder, name }) => {
+    [NamesAct.REMOVE_FOLDER]: (program, { act, folder, name }) => {
       const path = pathOf(folder, name)
       return this.change(
+        program,
         `${act} ${path}`,
-        () => calls.rmdir(path),
+        () => program.calls.rmdir(path),
         (names) => names.removeFolder(folder, name),
       )
     },
-    [NamesAct.MOUNT]: ({ calls }, { act, folder }) =>
+    [NamesAct.MOUNT]: (program, { act, folder }) =>
       this.change(
+        program,
         `${act} ${folder}`,
-        () => calls.mount(folder, FOLDER_MODE, MOUNT_PAGES),
+        () => program.calls.mount(folder, FOLDER_MODE, MOUNT_PAGES),
         (names) => names.mount(folder),
       ),
-    [NamesAct.UNMOUNT]: ({ calls }, { act, folder }) =>
+    [NamesAct.UNMOUNT]: (program, { act, folder }) =>
       this.change(
+        program,
         `${act} ${folder}`,
-        () => calls.unmount(folder),
+        () => program.calls.unmount(folder),
         (names) => names.unmount(folder, () => this.judge.usesMount()),
       ),
   }
@@ -164,8 +184,14 @@ export class Acts {
     return this.acts[step.act]?.(program, step)
   }
   /** One call that changes names. */
-  private *change(what: string, call: () => number, expected: (names: Names) => Expected): Doing {
+  private *change(
+    program: Program,
+    what: string,
+    call: () => number,
+    expected: (names: Names) => Expected,
+  ): Doing {
     const { judge } = this
+    program.needs = () => expected(judge.names).needs
     const answer = yield call
     const wanted = expected(judge.names)
     if (judge.agree(what, answer, wanted)) judge.changed(wanted.changes ?? [])
@@ -182,6 +208,7 @@ export class Acts {
     const { judge } = this
     const { calls, brief } = program
     const path = pathOf(folder, name)
+    program.needs = () => judge.names.make(folder, name).needs
     const handle = yield () => calls.open(path, OpenFlag.CREAT | OpenFlag.WRITE, FILE_MODE)
     const made = judge.names.make(folder, name)
     if (!judge.agree(`write ${path}`, handle, made)) return
@@ -211,6 +238,7 @@ export class Acts {
   ): Generator<() => number, Opened | undefined, number> {
     const { names } = this.judge
     const path = pathOf(folder, name)
+    program.needs = () => this.judge.names.nodeAt(folder, name).expected.needs
     const handle = yield () => program.calls.open(path, OpenFlag.READ, 0)
     const { expected } = names.nodeAt(folder, name)
     if (!this.judge.agree(`open ${path}`, handle, expected)) return undefined
@@ -253,6 +281,7 @@ export class Acts {
     const { node, handle } = kept
     if (node instanceof FileNode) return yield* this.read(program, kept)
     let found: readonly string[] = []
+    program.needs = () => [node]
     const errno = yield () => {
       const names = calls.names(handle)
       if (typeof names === "number") return names
@@ -273,9 +302,11 @@ export class Acts {
     return { errno: 0, needs: [folder], apply: () => {} }
   }
 
-  private *watch({ calls, watched }: Program, { folder, name }: PlainStep): Doing {
+  private *watch(program: Program, { folder, name }: PlainStep): Doing {
+    const { calls, watched } = program
     const { names } = this.judge
     const path = pathOf(folder, name)
+    program.needs = () => this.judge.names.nodeAt(folder, name).expected.needs
     const number = yield () => calls.beginToWatch(path, ALL_CHANGES)
     if (!this.judge.agree(`watch ${path}`, number, names.nodeAt(folder, name).expected)) return
     watched.set(number, names.shownAt(folder, name)!)
@@ -298,6 +329,7 @@ export class Acts {
     const { handle, listing } = open
     const most = PARTS[value % PARTS.length]!
     let part: readonly Listed[] = []
+    program.needs = () => [listing.folder]
     const errno = yield () => {
       const names = calls.namesBehind(handle, listing.cookie, most)
       if (typeof names === "number") return names
@@ -323,6 +355,7 @@ export class Acts {
     folder: string,
   ): Generator<() => number, OpenListing | undefined, number> {
     const { calls } = program
+    program.needs = () => this.judge.names.folderAt(folder).needs
     const handle = yield () => calls.open(folder, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
     const found = this.judge.names.folderAt(folder)
     const expected = { ...this.fine(), errno: 0 - found.errno, needs: found.needs }
