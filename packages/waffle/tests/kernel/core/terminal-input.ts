@@ -6,6 +6,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FdFlag, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
+import { RINGS } from "../../../kernel/tables/terminal.ts"
 import {
   defaultTermios,
   Flush,
@@ -112,6 +113,19 @@ function showsAgain(f: Findings): void {
   f.isWhole(h)
 }
 
+/** The terminal takes no more of what is printed. The keys go on, and show behind it. */
+function showsBehind(f: Findings): void {
+  const { h, parent, reader, master, slave } = begin(f, settings(true, true))
+  const printed = "x".repeat(RINGS.out - RINGS.echo)
+  f.equal("print", reader.writeText(slave, printed), 0)
+  f.equal("type", parent.writeText(master, "ab\x7fc\n"), 0)
+  f.equal("read it", reader.readText(slave), "ac\n")
+  let seen = ""
+  for (let part = ""; part !== "waits"; part = parent.readText(master)) seen += part
+  f.isTrue("all of it shows, and in its order", seen === `${printed}ab\b \bc\r\n`)
+  f.isWhole(h)
+}
+
 function type(f: Findings, { parent, master }: Scene, text: string): void {
   for (let at = 0; at < text.length; at += PIECE) {
     const piece = text.slice(at, at + PIECE)
@@ -192,6 +206,7 @@ const cases: Readonly<Record<string, Case>> = {
   "many lines at once, without echo": (f) => atOnce(f, false, MANY),
   "many lines at once, with echo that nobody looks at": (f) => atOnce(f, true, MANY),
   "keys show again once somebody has looked": showsAgain,
+  "keys show behind output that fills the terminal": showsBehind,
   "a full terminal": (f) => unread(f, "", false),
   "a full terminal whose mode turns, and one more key": (f) => unread(f, "X", true),
   "a full terminal whose mode turns, and more keys": (f) => unread(f, "XY".repeat(100), true),

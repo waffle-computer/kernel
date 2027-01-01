@@ -214,9 +214,8 @@ fn is_held(terminal: &Terminal) -> bool {
     flow.is(Flow::Held) || flow.is(Flow::HeldMuted)
 }
 /// Whether a key goes on without its echo, for which there is no room. To wait for room in stopped output would keep the key that
-/// starts it again from being read. And a program that types may never look, so there the key goes on too, as on Linux. That keeps up
-/// to 4 KiB of such echo for later, which would need room of its own here. Only the page always looks, so there the key waits and
-/// nothing is missing on the screen.
+/// starts it again from being read. And a program that types may never look, so there the key goes on too, as on Linux, once the echo
+/// has filled the room that is kept for it. Only the page always looks, so there the key waits and nothing is missing on the screen.
 #[inline(always)]
 fn has_muted(line: Edit) -> bool {
     if !is_stopped(&line) {
