@@ -35,6 +35,7 @@ import { DIRECTORY, Folder, nameOf } from "./away-folder.ts"
 import { coreNamed } from "./builds.ts"
 import { Dice } from "./dice.ts"
 import { atOnce, CREATE, differ, isLeftOutIn, isSaved, lines, PAGE, Volume } from "./disk-volume.ts"
+import { pressureCases } from "./disk-name-pressure.ts"
 import { neighbourCases } from "./disk-neighbours.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
@@ -111,6 +112,7 @@ function emptyTable(f: Findings, { h, core }: Volume, path: string, pages: numbe
 
 const cases: Cases = {
   ...neighbourCases,
+  ...pressureCases,
   "random names come and go, and the table says what a plain map says"(f) {
     for (const seed of [1, 2, 3, 4]) moveRandomly(f, new Dice(seed))
   },
