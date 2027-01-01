@@ -314,8 +314,12 @@ for (const [carrier, open] of Object.entries({ webtransport, websocket })) {
       const { writer, reader } = await connected(wire, abort.signal)
       sendAnswer(wire)
       wire.end(Ending.TargetReset)
-      expect(await over(writer)).toBe("ECONNRESET")
-      await giveUp(wire, abort)
+      // Acts in the very step in which the writer hears of the end.
+      const ended = await writer.closed.catch(async (error: { code?: string }) => {
+        await giveUp(wire, abort)
+        return error.code
+      })
+      expect(ended).toBe("ECONNRESET")
       expect(await rest(reader)).toEqual({ bytes: answer, end: "ECONNRESET" })
       await wire.relay.close()
     })
@@ -338,7 +342,7 @@ for (const [carrier, open] of Object.entries({ webtransport, websocket })) {
   test(`${carrier}: nothing keeps refused uploads and answers that nobody reads`, async () => {
     const wire = open()
     const { signal } = new AbortController()
-    /** The program holds the stream of a refused upload, and nothing else of it. */
+    /** The program holds the stream of a refused upload and its writer, and nothing else of it. */
     const refused = async () => {
       const upload = new Upload(4 * WINDOW)
       const { stream, writer } = await connected(wire, signal)
@@ -350,7 +354,7 @@ for (const [carrier, open] of Object.entries({ webtransport, websocket })) {
       wire.end(Ending.TargetReset)
       expect(await writing).toBe("ECONNRESET")
       expect(await over(writer)).toBe("ECONNRESET")
-      return { stream, views: upload.views }
+      return { stream, writer, views: upload.views }
     }
     const held: Awaited<ReturnType<typeof refused>>[] = []
     for (let count = 0; count < UPLOADS; count++) held.push(await refused())
@@ -360,8 +364,10 @@ for (const [carrier, open] of Object.entries({ webtransport, websocket })) {
     expect(held.every(({ stream }) => stream.counters.receiveQueuedBytes === answer.length)).toBe(
       true,
     )
+    const writers = held.map(({ writer }) => writer)
     const readables = held.splice(0).map(({ stream }) => new WeakRef(stream.readable))
     expect(await collected(readables)).toBe(true)
+    expect(new Set(await Promise.all(writers.map(over)))).toEqual(new Set(["ECONNRESET"]))
     await wire.relay.close()
   })
 }

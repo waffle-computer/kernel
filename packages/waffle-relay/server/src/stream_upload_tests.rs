@@ -309,11 +309,12 @@ const SMALL_WINDOW: u32 = 16 * 1024;
 const LONG: usize = 40_000;
 
 /// The target sends `length` bytes, at least a [`SMALL_WINDOW`], and resets. The client reads
-/// nothing and uploads one byte, which the target refuses.
+/// nothing and uploads the first byte of a frame of `announced`, which the target refuses.
 async fn refused_before_the_client_reads(
     pump: &mut Pump<'_, UploadClient>,
     mut reader: TcpStream,
     length: usize,
+    announced: usize,
 ) {
     reader.write_all(&PAYLOAD[..length]).await.unwrap();
     while pump.target_read < u64::from(SMALL_WINDOW) {
@@ -321,7 +322,7 @@ async fn refused_before_the_client_reads(
         pump.handle(step).unwrap();
     }
     reset(&pump.target, reader).await;
-    pump.inbox.data_start(1).unwrap();
+    pump.inbox.data_start(announced).unwrap();
     pump.inbox.data(&PAYLOAD[..1]);
     while pump.writing == Writing::Open {
         let step = poll_fn(|cx| pump.poll_step(cx)).await;
@@ -339,7 +340,7 @@ async fn an_answer_before_a_reset_waits_for_the_clients_credit() {
         let mut client = UploadClient::default();
         let state = FlowState::new(WINDOW, SMALL_WINDOW);
         let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
-        refused_before_the_client_reads(&mut pump, reader, LONG).await;
+        refused_before_the_client_reads(&mut pump, reader, LONG, 1).await;
         // An upload that is still on its way is charged and dropped.
         pump.inbox.data_start(PAYLOAD.len() - 1).unwrap();
         pump.inbox.data(&PAYLOAD[1..]);
@@ -368,7 +369,7 @@ async fn an_answer_the_client_never_reads_ends_at_the_idle_limit() {
         let mut client = UploadClient::default();
         let state = FlowState::new(WINDOW, SMALL_WINDOW);
         let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
-        refused_before_the_client_reads(&mut pump, reader, LONG).await;
+        refused_before_the_client_reads(&mut pump, reader, LONG, 1).await;
         pump.idle = Some(Idle::new(Duration::ZERO));
         assert_eq!(pump.run().await, IDLE_TIMEOUT);
     })
@@ -385,7 +386,7 @@ async fn an_answer_of_exactly_the_clients_window_ends_without_its_credit() {
         let mut client = UploadClient::default();
         let state = FlowState::new(WINDOW, SMALL_WINDOW);
         let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
-        refused_before_the_client_reads(&mut pump, reader, SMALL_WINDOW as usize).await;
+        refused_before_the_client_reads(&mut pump, reader, SMALL_WINDOW as usize, 1).await;
         // Only the end of the target's bytes may end the stream here.
         pump.drain = None;
         assert_eq!(pump.run().await, TARGET_RESET);
@@ -405,7 +406,7 @@ async fn refused_with_a_long_answer(mut client: UploadClient) -> (End, usize) {
     let reads = std::mem::take(&mut client.reads);
     let state = FlowState::new(WINDOW, SMALL_WINDOW);
     let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
-    refused_before_the_client_reads(&mut pump, reader, LONG).await;
+    refused_before_the_client_reads(&mut pump, reader, LONG, 1).await;
     pump.carrier.reads = reads;
     tokio::time::pause();
     let end = tokio::time::timeout(Duration::from_secs(60), pump.run()).await;
@@ -435,6 +436,41 @@ async fn a_slow_reader_gets_the_whole_answer_to_a_refused_upload() {
         refused_with_a_long_answer(client).await,
         (TARGET_RESET, LONG)
     );
+}
+
+#[tokio::test]
+async fn refused_bytes_are_those_that_arrived_and_not_those_announced() {
+    const FRAME: usize = 16 * 1024;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (target, reader) = slow_target().await;
+        let relay = test_relay();
+        let counters = FlowCounters::default();
+        let mut client = UploadClient::default();
+        let state = FlowState::new(WINDOW, SMALL_WINDOW);
+        let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
+        let reported = |pump: &Pump<'_, UploadClient>| {
+            pump.publish();
+            (
+                counters.to_target.load(Ordering::Relaxed),
+                counters.refused.load(Ordering::Relaxed),
+                pump.inbox.state.receive_credit() as usize,
+            )
+        };
+        let window = WINDOW as usize;
+
+        // The refusal comes inside a frame of which one byte has arrived.
+        refused_before_the_client_reads(&mut pump, reader, LONG, FRAME).await;
+        assert_eq!(reported(&pump), (0, 1, window - FRAME));
+        pump.inbox.data(&PAYLOAD[1..FRAME]);
+        assert_eq!(reported(&pump), (0, FRAME as u64, window - FRAME));
+        // The next frame starts behind the refusal.
+        pump.inbox.data_start(FRAME).unwrap();
+        pump.inbox.data(&PAYLOAD[..1]);
+        assert_eq!(reported(&pump), (0, FRAME as u64 + 1, window - 2 * FRAME));
+        assert_eq!(pump.inbox.state.credit_handed, 0);
+    })
+    .await
+    .unwrap();
 }
 
 /// How a target's connection ended, behind how many bytes of the upload.
@@ -981,7 +1017,7 @@ async fn a_client_that_leaves_behind_a_refused_upload_ends_the_stream_at_once() 
     let mut client = UploadClient::default();
     let state = FlowState::new(WINDOW, SMALL_WINDOW);
     let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
-    refused_before_the_client_reads(&mut pump, reader, LONG).await;
+    refused_before_the_client_reads(&mut pump, reader, LONG, 1).await;
     pump.carrier.gone = true;
     let step = poll_fn(|cx| pump.poll_step(cx)).await;
     assert_eq!(pump.handle(step), Err(End::Lost));

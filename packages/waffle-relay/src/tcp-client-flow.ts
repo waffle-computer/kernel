@@ -9,10 +9,10 @@ export function clientFlow(
 ) {
   let readEnded = false
   let discarding = false
-  let finRequested = false
+  const fin: FinRequest = { asked: false }
   let readController: ReadableStreamDefaultController<Uint8Array>
   let writeController: WritableStreamDefaultController
-  const failure = () => (signal.aborted ? signal.reason : new RelayConnectError("ECONNRESET"))
+  let failure = () => (signal.aborted ? signal.reason : new RelayConnectError("ECONNRESET"))
   const failReader = () => {
     if (readEnded) return
     readEnded = true
@@ -86,7 +86,7 @@ export function clientFlow(
       },
       cancel() {
         readEnded = true
-        if (!finRequested && !flow.state.localFin) return giveUp()
+        if (!fin.asked && !flow.state.localFin) return giveUp()
         discarding = true
         flow.fullClose()
         void discard()
@@ -105,21 +105,27 @@ export function clientFlow(
       close: finish,
       abort: giveUp,
     },
-    () => {
-      finRequested = true
-    },
+    fin,
   )
   signal.addEventListener("abort", abort, { once: true })
   session?.addEventListener("abort", lose, { once: true })
   if (session?.aborted) lose()
   if (signal.aborted) abort()
-  void flow.done.catch(() => writeController.error(failure()))
-  // From here on the connection is over. What it received belongs to the readable alone, as a
-  // socket's receive buffer does, so nothing else may keep it or take it back.
-  void flow.closed.then(endReader, endReader).finally(() => {
+  /**
+   * The connection is over. What it received belongs to the readable alone, as a socket's receive
+   * buffer does, so nothing else may keep it or take it back. The program can act on the end as
+   * soon as the writer has it, so the writer comes last.
+   */
+  const settle = () => {
     signal.removeEventListener("abort", abort)
     session?.removeEventListener("abort", lose)
-  })
+    writeController.signal.removeEventListener("abort", abort)
+    const reason = failure()
+    failure = () => reason
+    endReader()
+    return reason
+  }
+  void flow.done.then(settle, () => writeController.error(settle()))
   const stream: TcpStream = {
     readable,
     writable,
@@ -131,15 +137,19 @@ export function clientFlow(
   return { stream, closed: flow.closed }
 }
 
+/** Whether the program has asked for its FIN. The writers share it, and hold nothing else. */
+interface FinRequest {
+  asked: boolean
+}
 class HalfCloseWriter extends WritableStreamDefaultWriter<Uint8Array> {
   constructor(
     stream: WritableStream<Uint8Array>,
-    private requested: () => void,
+    private fin: FinRequest,
   ) {
     super(stream)
   }
   override close(): Promise<void> {
-    this.requested()
+    this.fin.asked = true
     return super.close()
   }
 }
@@ -147,11 +157,11 @@ class HalfCloseWriter extends WritableStreamDefaultWriter<Uint8Array> {
 class HalfCloseWritable extends WritableStream<Uint8Array> {
   constructor(
     sink: UnderlyingSink<Uint8Array>,
-    private requested: () => void,
+    private fin: FinRequest,
   ) {
     super(sink, { highWaterMark: 1 })
   }
   override getWriter(): WritableStreamDefaultWriter<Uint8Array> {
-    return new HalfCloseWriter(this, this.requested)
+    return new HalfCloseWriter(this, this.fin)
   }
 }
