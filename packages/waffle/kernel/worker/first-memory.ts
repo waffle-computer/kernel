@@ -1,4 +1,8 @@
 /** What `prepare.ts` adds to a program, as the Workers that run it need to know it. */
+/** How many bytes a page of a memory has. */
+export const PAGE = 65536
+/** Most pages a 32-bit memory can have. */
+export const PAGE_LIMIT = 65536
 /** The global that holds the size of this run, in pages. */
 export const PAGES = "__waffle_pages"
 /** `memory.size` and `memory.grow` as functions, for the copies that a fork continues in. */
