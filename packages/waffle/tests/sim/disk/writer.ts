@@ -260,7 +260,7 @@ export class Writer {
 
   /** As POSIX has it, this changes no file, not even its times. */
   private writeNothing(op: Op, handle: number): void {
-    const { past, volume } = this
+    const { volume } = this
     const wrote = volume.write(handle, new Uint8Array(0), op.at)
     if (wrote > 0) throw new Error(`write of no bytes answered ${wrote}`)
     if (wrote < 0) this.refused(describe(op), wrote)
