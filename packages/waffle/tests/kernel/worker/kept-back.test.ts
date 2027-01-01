@@ -290,7 +290,7 @@ test.each([
   ["with one page less is kept after it ran", PAGE_LIMIT - 1, PAGE_LIMIT - 1],
 ])("an instance %s", (_, pages, held) => {
   const { slots } = world()
-  const begun = { ...program, first: { ...program.first, pages } }
+  const begun = { ...program, first: { ...program.first, pages } } as Program
   // Nothing looks into it, so its length is enough.
   const all = { length: pages * PAGE }
   const image = { ...imageIn(memoryHere(), begun), place: { guest: { all } } } as unknown as Image
