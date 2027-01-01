@@ -487,6 +487,11 @@ const alone: readonly Case[] = [
     out: lines("taken: TCP_NODELAY 1, SO_KEEPALIVE 1, the client: 0 0"),
   },
   {
+    name: "a unix connection has neither the times nor these options of its listener",
+    script: "options unix-listener",
+    out: lines("taken: SO_REUSEADDR 0, SO_KEEPALIVE 0, SO_BROADCAST 0, SO_LINGER 0 0, times 0 0"),
+  },
+  {
     name: "a TCP connection has the times of its listener",
     script: "timeouts listener",
     out: lines("one that was taken: EAGAIN"),

@@ -1998,7 +1998,8 @@ is `1` (`STREAM`) or `2` (`DGRAM`) with optional `SOCK_CLOEXEC` (`0x2000`) and `
 For `accept4`, pass a **nonzero** `out_fd_ptr` to receive the u32
 descriptor. At address zero the call still accepts the connection
 but skips the descriptor write. Set `SOCK_CLOEXEC` and `SOCK_NONBLOCK`
-in `accept4` independently of the listener's flags.
+in `accept4` independently of the listener's flags. A TCP connection has the
+options of its listener, and a Unix one starts without them.
 
 The runtime has 1,024 socket slots. A pair needs two.
 Socket table exhaustion gives `ENFILE`. `socketpair` takes only Unix streams and ignores
