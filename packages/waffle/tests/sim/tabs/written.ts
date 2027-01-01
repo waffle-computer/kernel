@@ -22,6 +22,16 @@ export const written: Readonly<Record<string, Written>> = {
     times: { delay: 15, clear: 300 },
     waits: { 0: [60, 105] },
   },
+  "makes-its-file-after-a-look-at-the-sign-alone": {
+    times: { delay: 2, clear: 300, stop: 300 },
+    waits: { 0: 14, 1: 18 },
+    odd: { late: 15 },
+  },
+  "a clear that takes the files while a disk Worker with a new sign lists the folder": {
+    times: { delay: 2, clear: 300, stop: 300 },
+    waits: { 0: 14, 1: 18 },
+    odd: { late: 15 },
+  },
   "a new tab that hears late who had the volume as it was opened": {
     times: { install: 700 },
     waits: { 0: 305 },

@@ -17,6 +17,18 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 
 /** What was wrong once. */
 export const repairedCases: Readonly<Record<string, TabsInput>> = {
+  // The second tab's disk Worker waits for the volume of the first one, and its sign is from the middle of the clear. The files go while it
+  // lists the folder. If it makes its file after that, in the folder from before, the browser refuses the site's files to the third tab.
+  "a clear that takes the files while a disk Worker with a new sign lists the folder": {
+    engine: Engine.Chromium,
+    tabs: [PHONE],
+    steps: [
+      step(Act.WRITE, 0),
+      step(Act.SWITCH, 0, 0, 1),
+      step(Act.CLEAR, 0, REST_MS),
+      step(Act.OPEN, 0, REST_MS, 1),
+    ],
+  },
   // Chromium keeps the folder and the locks, and the disk Worker's sign is from the middle of the clear.
   "a clear that takes only the files while the disk Worker opens the volume": {
     engine: Engine.StuckChromium,
@@ -384,6 +396,10 @@ export const faultsAfterAClear: Readonly<Record<string, TabsInput>> = {
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const faultCases: Readonly<Record<string, TabsInput>> = {
+  "makes-its-file-after-a-look-at-the-sign-alone":
+    repairedCases[
+      "a clear that takes the files while a disk Worker with a new sign lists the folder"
+    ]!,
   "compares-only-the-folder":
     repairedCases["a clear that takes only the files while the disk Worker opens the volume"]!,
   // The first tab is opened in the background, and its page is busy while it looks. The browser stops it as soon as it is not busy any more.
