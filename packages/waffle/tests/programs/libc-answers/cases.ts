@@ -103,8 +103,8 @@ const cases: readonly Case[] = [
   },
   {
     name: "exit waits for a thread that reads stdin",
-    script: '{ sleep 1; echo late; } | { exits waits; echo " $?"; }',
-    out: lines("waits, then exit 7"),
+    script: "exits waits watched",
+    out: lines("waits, then exit, which waits for stdin, exited with 7"),
   },
   {
     // The input neither comes nor ends until the program has. So a child that waited for stdin would never end.
@@ -129,6 +129,7 @@ const cases: readonly Case[] = [
     out: lines(...[0, 1, 2].map((round) => `round ${round}: the parent, the child, the end`)),
   },
   {
+    // On Linux this needs glibc 2.41. An older fflush(NULL) doesn't give a file's unread input back.
     name: "fflush keeps the unread input of a pipe and gives a file's back to a child",
     files: { input: lines("one", "two", "three") },
     script: "cat input | streams unread pipe; streams unread file < input",
