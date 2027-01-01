@@ -188,6 +188,7 @@ jobs:
               - "packages/waffle/tests/{kernel,sim,store}/**"
               # `bun run sim` also has suites for the core in Rust, which it builds.
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
+              - "packages/waffle/tooling/built-wasm.ts"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
