@@ -181,21 +181,29 @@ const LAST_SENDERS = [
   { by: Who.Second, from: Who.Third, to: Who.Third },
   { by: Who.First, from: Who.Third, to: Who.Third },
 ]
+/** Each of these at every moment until the sender itself has left. */
+const LAST_COURSES = LAST_SENDERS.flatMap((sender) =>
+  ORDERS.flatMap((order) =>
+    Array.from({ length: order.indexOf(sender.from) + 1 }, (_, time) => ({
+      ...sender,
+      order,
+      time,
+    })),
+  ),
+)
 for (const [name, { signal, expected, prepare }] of Object.entries(LAST_SIGNALS))
   test(`a thread that leaves for the next program sends ${name} to a thread: the next program never gets it`, () => {
-    for (const { by, from, to } of LAST_SENDERS)
-      for (const order of ORDERS)
-        for (let time = 0; time <= order.indexOf(from); time++) {
-          const all = scene()
-          const number = all.page.proc(all[to].slot, P.Thread)
-          prepare?.(all, all[to])
-          exec(all[by])
-          for (const who of order.slice(0, time)) leave(all[who])
-          new HostSignals(all[from].kernel).tell(all[from].slot, number, signal)
-          for (const who of order.slice(time)) leave(all[who])
-          const course = `${by} calls exec, ${from} to ${to}, ${time} of ${order.join(" ")}`
-          expect(`${course}: ${outcome(all)}`).toBe(`${course}: ${expected}`)
-        }
+    for (const { by, from, to, order, time } of LAST_COURSES) {
+      const all = scene()
+      const number = all.page.proc(all[to].slot, P.Thread)
+      prepare?.(all, all[to])
+      exec(all[by])
+      for (const who of order.slice(0, time)) leave(all[who])
+      new HostSignals(all[from].kernel).tell(all[from].slot, number, signal)
+      for (const who of order.slice(time)) leave(all[who])
+      const course = `${by} calls exec, ${from} to ${to}, ${time} of ${order.join(" ")}`
+      expect(`${course}: ${outcome(all)}`).toBe(`${course}: ${expected}`)
+    }
   })
 
 test("a signal waits for the process and once more for the thread that calls exec: the next program gets both", () => {
