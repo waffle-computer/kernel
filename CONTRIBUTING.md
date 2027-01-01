@@ -44,9 +44,9 @@ Rust comes with rustup, which `bin/setup` installs when you have none. Nothing i
 | `docs/`, `site/`                            | Documentation and the landing page                         |
 
 [Development](docs/development.md) has the full list and the longer explanations. Numbers that Rust and
-TypeScript share, such as those of errors, are written in TypeScript only. The builds copy them. The errors
-are in `packages/waffle/kernel/tables/`, without their E: `INVAL` in `layout.ts`, and those that only sockets have
-in `sockets.ts`. A repaired bug needs a test that fails without the repair. For the kernel, let Linux say what is right:
+TypeScript share, such as those of errors, are written in TypeScript only. The builds copy them. The lists
+of errors come together in `errnos()` in `packages/waffle/tooling/kernel-numbers.ts`, which also says where a new one
+goes. A repaired bug needs a test that fails without the repair. For the kernel, let Linux say what is right:
 
 ```sh
 bin/run bun run test:kernel programs linux,bun new pipes/
