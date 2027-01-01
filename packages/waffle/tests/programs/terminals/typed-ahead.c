@@ -94,6 +94,29 @@ static void flushes(void) {
   }
 }
 
+/* Where a tab ends says in which column the cursor stands. A flush moves nothing on the screen, whoever asks for it. */
+static void stays(void) {
+  enum { NOBODY, MASTER, SLAVE, KEY };
+  static const char *const WHO[] = {"nobody", "the master", "the slave", "the interrupt key"};
+  for (int who = NOBODY; who <= KEY; who++)
+    for (int is_read = 1; is_read >= 0; is_read--) {
+      open_pair();
+      put(slave, "abc");
+      until_holds(master, 3);
+      if (is_read) left_in(master);
+      if (who == MASTER) tcflush(master, TCIFLUSH);
+      if (who == SLAVE) tcflush(slave, TCOFLUSH);
+      if (who == KEY) put(master, "\003");
+      put(master, "\t");
+      rest(AT_REST_MS);
+      left_in(master);
+      put(master, "\177");
+      rest(AT_REST_MS);
+      printf("%s flushes what is %s: a tab goes away with %s\n", WHO[who], is_read ? "read" : "unread", left_in(master));
+      close_pair();
+    }
+}
+
 /* The master belongs to no job, so nobody is stopped for it. */
 static void flushes_master(void) {
   say(did(tcflush(master, TCIFLUSH)));
@@ -113,6 +136,6 @@ static void behind_there(void) {
 static void behind(void) { in_session(behind_there); }
 
 int main(int count, char **args) {
-  static const struct scene scenes[] = {{"unseen", unseen}, {"turned", turned}, {"flushes", flushes}, {"behind", behind}, {0}};
+  static const struct scene scenes[] = {{"unseen", unseen}, {"turned", turned}, {"flushes", flushes}, {"behind", behind}, {"stays", stays}, {0}};
   return play(count, args, scenes);
 }
