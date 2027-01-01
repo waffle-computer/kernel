@@ -7,8 +7,11 @@
  * WebKit takes milliseconds to make a memory, and from the fourth on it collects garbage for each. So a Worker with nothing
  * else to do also makes a few empty ones, and the first commands that somebody types need not wait for that.
  */
-import { GLOBAL_PREFIX } from "../first-memory.ts"
+import { PROGRAM_MAX_MEMORY_PAGES } from "../../../memory/shared-memory-limits.ts"
+import { GLOBAL_PREFIX, type OutsideMemory } from "../first-memory.ts"
+import { NONE } from "../../tables/layout.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf, weightOf } from "../program.ts"
+import { KeptBack, type Starter } from "./kept-back.ts"
 import type { MemoryBudget } from "./memory-budget.ts"
 
 export interface SlotLimits {
@@ -49,13 +52,24 @@ export interface SlotCounts {
   readonly wrong: string[]
 }
 
+/** What a program asks for, as long as nobody knows. */
+const USUAL: OutsideMemory = { initial: 1, maximum: PROGRAM_MAX_MEMORY_PAGES }
+
+interface Empty {
+  readonly memory: WebAssembly.Memory
+  readonly outside: OutsideMemory
+  /** It was only made because a program was given away. */
+  readonly isExtra: boolean
+}
+
 export class Slots {
   /** The one used last is at the end. */
   private readonly idle: Image[] = []
   private pages = 0
   /** Empty memories for later programs, and what the last new one asked of its memory. */
-  private readonly empty: WebAssembly.Memory[] = []
+  private readonly empty: Empty[] = []
   private asked: Program["outside"]
+  private readonly keptBack = new KeptBack()
   /** Instances let go since this Worker last asked its engine to collect. */
   private dead = 0
   /** That time the engine had a memory to give, so it may have collected nothing. */
@@ -71,7 +85,10 @@ export class Slots {
   }
   /** With `fresh`, which makes an instance that nobody runs, every kept one is compared with it. */
   constructor(
-    private readonly budget: Pick<MemoryBudget, "count" | "empty" | "gone" | "memories">,
+    private readonly budget: Pick<
+      MemoryBudget,
+      "count" | "empty" | "emptyFor" | "gone" | "memories"
+    >,
     private readonly most = LIMITS,
     private readonly fresh?: (program: Program) => Image,
     /** Lets go of what this Worker keeps elsewhere, and answers how many instances those were. */
@@ -84,46 +101,74 @@ export class Slots {
   get held(): number {
     return this.pages + this.empty.length
   }
-  take(program: Program): Image | undefined {
+  /** The kept instance of `program` for the process `p`. */
+  take(program: Program, p: Starter): Image | undefined {
     const at = this.idle.findLastIndex((image) => image.program === program)
-    if (at < 0) return undefined
-    const [image] = this.idle.splice(at, 1) as [Image]
-    this.pages -= weightOf(image)
+    if (at < 0 || !this.mayTake(program.outside, p)) return undefined
+    const image = this.takeIdle(at)
     if (image.used) this.putBack(image)
     if (this.fresh) this.check(image, "taken")
     this.counts.reused++
     return image
   }
+  private takeIdle(at: number): Image {
+    const [image] = this.idle.splice(at, 1) as [Image]
+    this.pages -= weightOf(image)
+    return image
+  }
   /**
-   * A memory for a new instance of `program`, as empty as a new one. It may be smaller. When no instance begins in it, it is let
-   * go. Undefined when there is none, or when instances make their memories themselves.
+   * A memory for a new instance of `program` in the process `p`, as empty as a new one. It may be smaller. When no instance
+   * begins in it, it is let go. Undefined when there is none, or when instances make their memories themselves.
    */
-  takeMemory(program: Program): WebAssembly.Memory | undefined {
+  takeMemory(program: Program, p: Starter): WebAssembly.Memory | undefined {
     const { outside } = program
     if (!outside) return undefined
-    if (outside.maximum !== this.asked?.maximum) this.dropEmpty()
+    this.dropEmptyIf((empty) => empty.outside.maximum !== outside.maximum)
     this.asked = outside
-    const memory = this.empty.pop() ?? this.passOn(program)
+    const memory = this.memoryFor(program, outside, p)
     if (memory) this.dead++
     return memory
+  }
+  private memoryFor(
+    program: Program,
+    outside: OutsideMemory,
+    p: Starter,
+  ): WebAssembly.Memory | undefined {
+    const isKept = this.keptBack.has(p, outside)
+    const old = this.passedOn(program)
+    const mayBegin = isKept || old >= 0 || this.emptyAt(outside) >= 0
+    if (!mayBegin || !this.mayTake(outside, p)) return undefined
+    if (this.emptyAt(outside) < 0 && old >= 0) return this.handOn(this.takeIdle(old))
+    // Nobody would hear that there is none. So when the engine has no more, it gets that of another program, which may come back.
+    if (this.emptyAt(outside) < 0 && this.makeExtra(outside) !== undefined) {
+      const oldest = this.oldest(outside)
+      return oldest < 0 ? undefined : this.handOn(this.takeIdle(oldest))
+    }
+    return this.empty.splice(this.emptyAt(outside), 1)[0]!.memory
+  }
+  private emptyAt({ maximum }: OutsideMemory): number {
+    return this.empty.findLastIndex(({ outside }) => outside.maximum === maximum)
   }
   /**
    * That of a program that has run only once, and may never come back. WebKit collects garbage for each new memory once its
    * fast places are taken. A program that comes back keeps its instance from then on, so it gets a memory of its own, and none
    * that a third one has to miss later.
    */
-  private passOn({ outside, runs, first: { pages } }: Program): WebAssembly.Memory | undefined {
-    if (runs > 1 || this.budget.memories < (this.most.own ?? OWN)) return undefined
-    const at = this.idle.findIndex(
+  private passedOn({ outside, runs, first: { pages } }: Program): number {
+    if (runs > 1 || this.budget.memories < (this.most.own ?? OWN)) return NONE
+    return this.idle.findIndex(
       (image) =>
         image.program.runs === 1 &&
         image.program.outside !== undefined &&
         image.program.outside.maximum === outside?.maximum &&
         sizeOf(image) <= pages + this.most.grown,
     )
-    if (at < 0) return undefined
-    const [image] = this.idle.splice(at, 1) as [Image]
-    this.pages -= weightOf(image)
+  }
+  /** The instance unused for longest in whose memory a program that asks for such a one can begin. */
+  private oldest({ maximum }: OutsideMemory): number {
+    return this.idle.findIndex(({ program: { outside } }) => outside && outside.maximum === maximum)
+  }
+  private handOn(image: Image): WebAssembly.Memory {
     if (image.used) this.putBack(image)
     const { first, tables } = image.program
     // They go with the old instance.
@@ -133,19 +178,83 @@ export class Slots {
     return image.memory
   }
   private makeEmpty(): void {
-    const { own = OWN, ahead = AHEAD } = this.most
-    while (this.asked && this.empty.length < ahead) {
-      const memory = this.budget.empty(this.asked.maximum, own)
+    const { asked, most } = this
+    const { own = OWN, ahead = AHEAD } = most
+    if (!asked) return
+    while (this.empty.length < ahead) {
+      const memory = this.budget.empty(asked.maximum, own)
       if (!memory) return
-      this.empty.push(memory)
-      this.counts.ahead++
+      this.addEmpty(memory, asked, false)
     }
   }
+  private addEmpty(memory: WebAssembly.Memory, outside: OutsideMemory, isExtra: boolean): void {
+    this.empty.push({ memory, outside, isExtra })
+    this.counts.ahead++
+  }
+
+  // For programs that begin in other Workers
+
+  /**
+   * Keeps back enough for the process `p` to begin here as `program` if it comes back, for as long as it `isStarting`. Answers what
+   * the engine has said when there is too little and it had no more. What a program asks for is known only once it is compiled. Until
+   * then it counts as one that asks for what nearly all do.
+   */
+  keepBack(program: Program, p: Starter, isStarting: () => boolean): unknown {
+    const { outside = USUAL } = program
+    // For an earlier program of `p`, which began elsewhere.
+    this.keptBack.end(p, outside)
+    const why = this.hasFree(outside) ? undefined : this.makeExtra(outside)
+    if (why === undefined) this.keptBack.add(p, outside, isStarting)
+    return why
+  }
+  /** Whether `p` may have one of those that are here. When all are kept back, there has to be another one first. */
+  private mayTake(outside: Program["outside"], p: Starter): boolean {
+    if (!outside || this.keptBack.isEmpty) return true
+    this.keptBack.end(p, outside)
+    return this.hasFree(outside) || this.makeExtra(outside) === undefined
+  }
+  /** Whether more are here than have to stay. */
+  private hasFree(outside: OutsideMemory): boolean {
+    const has = this.countOf(outside)
+    if (has > this.keptBack.of(outside)) return true
+    this.keptBack.forgetBegun()
+    return has > this.keptBack.of(outside)
+  }
+  private mayGo(outside: Program["outside"]): boolean {
+    return !outside || this.keptBack.isEmpty || this.hasFree(outside)
+  }
+  /** In how many of those that are here a program can begin that asks for such a memory. */
+  private countOf({ maximum }: OutsideMemory): number {
+    let count = 0
+    for (const { outside } of this.empty) if (outside.maximum === maximum) count++
+    for (const { program } of this.idle)
+      if (program.outside && program.outside.maximum === maximum) count++
+    return count
+  }
+  /** Undefined, or what the engine has said. */
+  private makeExtra(outside: OutsideMemory): unknown {
+    try {
+      this.addEmpty(this.budget.emptyFor(outside.maximum), outside, true)
+      return undefined
+    } catch (error) {
+      return error
+    }
+  }
+
   /** There are none until the next new program, or somebody without room would have them made and dropped again and again. */
   dropEmpty(): void {
     this.asked = undefined
-    this.dead += this.empty.length
-    while (this.empty.pop()) this.budget.gone(1)
+    this.dropEmptyIf(() => true)
+  }
+  /** Those that are kept back stay. */
+  private dropEmptyIf(isOver: (empty: Empty) => boolean): void {
+    for (let at = this.empty.length - 1; at >= 0; at--) {
+      const empty = this.empty[at]!
+      if (!isOver(empty) || !this.mayGo(empty.outside)) continue
+      this.empty.splice(at, 1)
+      this.budget.gone(1)
+      this.dead++
+    }
   }
   /** Something else in this Worker had a memory and is done with it. The engine has to collect that too before others can have it. */
   leftBehind(): void {
@@ -168,12 +277,12 @@ export class Slots {
     this.pages += weightOf(image)
     this.shrink(this.most.slots, this.most.pages)
   }
-  /** Those unused for longest go first. */
+  /** Those unused for longest go first. Those that are kept back stay. */
   private shrink(slots: number, pages: number): void {
-    while (this.idle.length > slots || this.pages > pages) {
-      const oldest = this.idle.shift()!
-      this.pages -= weightOf(oldest)
-      this.drop(oldest)
+    let at = 0
+    while (at < this.idle.length && (this.idle.length > slots || this.pages > pages)) {
+      if (this.mayGo(this.idle[at]!.program.outside)) this.drop(this.takeIdle(at))
+      else at++
     }
   }
   get keptPages(): number {
@@ -184,7 +293,10 @@ export class Slots {
   }
   /** The Worker has had nothing to do for `restMs`. */
   rest(): void {
-    this.shrink(this.most.slots, this.most.rested ?? RESTED)
+    const { slots, rested = RESTED, own = OWN } = this.most
+    this.shrink(slots, rested)
+    // While the page has few, they are as good as any other.
+    this.dropEmptyIf(({ isExtra }) => isExtra && this.budget.memories > own)
     if (dropLarge()) this.dead++
     if (this.dead === 0 && !this.isUnsure) return
     this.dead = 0
@@ -207,14 +319,13 @@ export class Slots {
     this.dead++
   }
   /**
-   * A program finds no memory, here or in another Worker. What was let go counts no more at once. The engine is asked to
-   * collect it, which can take milliseconds, so that happens once for what was let go. Only with `isExhausted`, when an engine
-   * had no memory, may another attempt collect what the last one has not.
+   * A program finds no memory, here or in another Worker. What was let go counts no more at once, and only as much as is kept back
+   * stays. The engine is asked to collect it, which can take milliseconds, so that happens once for what was let go. Only with
+   * `isExhausted`, when an engine had no memory, may another attempt collect what the last one has not.
    */
   makeRoom(isExhausted = false): void {
     this.dead += this.others()
-    for (const image of this.idle.splice(0)) this.drop(image)
-    this.pages = 0
+    this.shrink(0, 0)
     this.dropEmpty()
     if (dropLarge()) this.dead++
     const mayHelp = this.dead > 0 || (isExhausted && this.isUnsure)

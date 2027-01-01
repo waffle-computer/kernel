@@ -46,6 +46,7 @@ const ONLY_IN_ORDERS = {
   "listener-at-a-port-shut-down-and-nobody-told": "every-turn-of-two-at-a-listener-in-rust",
   "nobody-reads-any-more-and-the-writer-not-told": "every-turn-of-a-hang-up-in-rust",
   "waits-for-an-empty-connection-and-asks-for-no-room": "every-turn-of-a-long-write-in-rust",
+  "block-refused-that-is-not-full": "every-turn-of-a-long-write-in-rust",
   "sends-no-more-and-the-reader-not-told": "every-turn-of-the-last-bytes-in-rust",
   "reserved-without-a-note": "every-end-of-a-connect-in-rust",
   "admitted-without-a-note": "every-end-of-an-accept-in-rust",
