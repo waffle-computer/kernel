@@ -349,7 +349,8 @@ class ManyNames implements Judge {
     const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(meanwhile.kept))
     const unsaved = isFull ? Array.from(this.unsaved) : []
     const whole = unsaved.concat(Array.from(meanwhile.needed))
-    if (hasRows(expected, { kept, whole, mounted })) return isOfDisk && isFull && !!expected.grows
+    if (hasRows(expected, { kept, whole, mounted }))
+      return isOfDisk && isFull && Boolean(expected.grows)
     referee.sometimes(NamesWitness.TOO_MANY)
     // A full disk, or a row for a new file that nobody can make free, is no lack of memory.
     return !isOfDisk || isFull || expected.makesIn !== undefined
