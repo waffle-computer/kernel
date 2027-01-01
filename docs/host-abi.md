@@ -730,7 +730,7 @@ what a key has stopped. `TCIOFF` and `TCION` send the terminal's `VSTOP` or `VST
 other side, after a write that is still blocked.
 
 During a stop, the master can still read earlier output. A nonempty slave write blocks or returns
-`EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 64 KiB ring.
+`EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 32 KiB ring.
 Master reads, `FIONREAD` and poll count only visible bytes. `TCOFLUSH` discards visible output
 and keeps held echo for restart. `TCIOFLUSH` also clears input. Closing the last slave preserves
 the stop across reopen. Closing the last master discards held echo and wakes blocked writers with
