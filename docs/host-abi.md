@@ -2092,7 +2092,9 @@ an unsupported type with `ENOTSUP` and a protocol mismatch with
 Sends accept `MSG_DONTWAIT` (`0x40`) and `MSG_NOSIGNAL` (`0x4000`).
 Receives also accept `MSG_PEEK` (1), `MSG_WAITALL` (2), `MSG_TRUNC`
 (`0x20`) and `MSG_CMSG_CLOEXEC` (`0x40000000`). Unknown bits give
-`ENOTSUP`. Lengths and flag outputs are u32 words. Advance by the actual
+`ENOTSUP`. `MSG_PEEK | MSG_WAITALL` doesn't wait for the whole length: it
+returns what is there, as POSIX allows, where Linux waits on a TCP socket.
+Lengths and flag outputs are u32 words. Advance by the actual
 count on short stream transfers. Blocking calls can return `EINTR` before
 progress. Untimed socket waits can restart with `SA_RESTART`. With a
 socket timeout a handler can interrupt the wait even with `SA_RESTART`.
@@ -2258,7 +2260,9 @@ A [page lookup](network-lookup.md) uses its own options.
   [Outbound egress](#outbound-egress). The chain must start at the question name, give each name
   on it at most one `IN` CNAME to a name not yet on it, and hold at most eight hops; any other
   shape, an unreadable record or a question name that is not a hostname adds nothing. Ignored,
-  late and failed exchanges add nothing.
+  late and failed exchanges add nothing. A hint stays for the shortest TTL on that chain and for
+  at least 120 seconds, also when the TTL is 0. An address keeps two names, and a record 4,096
+  addresses, so newer ones can push a hint out earlier.
 - **Truncation.** An answer `resolve` returns with `TC` already set may hold partial record sets
   (RFC 2181 §9), so it neither adds nor removes a hint. The forwarder's own truncation of a UDP
   reply over the guest's limit does not affect learning: the hints come from the complete answer

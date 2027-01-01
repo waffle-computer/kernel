@@ -1884,7 +1884,7 @@ let the other threads go on
 
 forget a child
   before: files #a0feb631, processes #86ce9fd6, rest #84354369
-  after: calls #74df5a58, processes #04538831
+  after: calls #74df5a58, processes #04538831, woken #faebc92d
 
 begin a program
   stopped between: not compared
