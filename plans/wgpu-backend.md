@@ -1,6 +1,6 @@
 # A wgpu backend for Waffle guests
 
-Status: **Approved (owner, 2026-11-02). Scheduled later; don't start until the current finish lines are done.** The crate lives outside this repository.
+Status: **Approved (2026-11-02), scheduled later.** The crate lives outside this repository.
 
 Prepared: 2026-10-31. Inspected Waffle baseline
 [`9b66e3aa2462771f65ca263745a23c80e2c8fea3`](https://github.com/waffle-computer/kernel/commit/9b66e3aa2462771f65ca263745a23c80e2c8fea3),

@@ -10,7 +10,7 @@ use crate::calls::{Behind, Caller, begin, can_be_path};
 use crate::names::is_within;
 use crate::path::{Who, charge_links, count_links_anew, lay_out_link, size_of_link};
 use crate::rooted::{End, Path};
-use crate::stat::read_row;
+use crate::stat::{read_row, unreadable};
 use crate::terminals::{self, TerminalName};
 use crate::whole_path::{TextBytes, say_path};
 use abi::layout::{Errno, FactsText, FileType, MountState, facts_have, mode_flag, store};
@@ -176,7 +176,7 @@ fn tell(
     facts.inode().put(found);
     facts.text_bytes().put(0);
     if let Some(inode) = found {
-        tell_file(area, inode)?;
+        tell_file(quiet, area, inode)?;
     }
     let place = found.filter(|inode| inode.row().mode().get().is(FileType::Dir));
     if wants == FactsText::Path as u32 {
@@ -210,11 +210,11 @@ fn has_volumes(quiet: Quiet, directory: InodeId) -> bool {
         .any(|root| is_within(quiet, root, directory))
 }
 #[inline(always)]
-fn tell_file(area: &Area, inode: InodeId) -> Result<(), Refusal> {
+fn tell_file(quiet: Quiet, area: &Area, inode: InodeId) -> Result<(), Refusal> {
     let (row, facts) = (inode.row(), area.facts());
     // Nobody changes it now, so it can always be read.
     if !read_row(area, facts.found(), inode, row.seq().get()) {
-        ground::broken(ground::Place::UnreadableInode, inode.number());
+        unreadable(quiet, inode);
     }
     if let Some(name) = TerminalName::at(row) {
         if !name.is_there() {

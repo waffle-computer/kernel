@@ -664,7 +664,7 @@ The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5
   (`EPERM`, 63, otherwise); a caller outside the tty group cannot set `S_ISGID`. Terminal
   descriptors carry the mode-setting right for this. Changing the mode of
   `/dev/ptmx`, `/dev/tty` or another terminal fails with `EROFS` (69), by path and by descriptor.
-  No import changes a terminal's owner. Libc's `chown` fails with `ENOSYS`.
+  On a terminal, `chown` succeeds with both IDs set to -1 or when the owner leaves both IDs unchanged. Otherwise it fails with `EPERM`.
 
 ### Software output flow control
 
@@ -970,7 +970,7 @@ Other waits of these calls keep their own rules. No handled signal ends a `stat`
 for the disk. An `open` of a FIFO that waits for the other end fails with `EINTR` after any handler without
 `SA_RESTART`, as on Linux.
 
-In the Rust core, the handler of a signal that comes while a call waits for the disk runs when that call is over, as on
+The handler of a signal that comes while a call waits for the disk runs when that call is over, as on
 Linux. A `read`, `write`, `pread` or `pwrite` in several steps would otherwise go on in another file when the handler
 gives its descriptor to that one. A page that the disk has brought stays in memory until the call that waited for it has
 had its turn. When only such pages stand in the way of another call, that one waits until these calls had their turn. Should the disk bring pages 1024 times in a row and the call still gets nowhere, it ends with what it has
@@ -1751,8 +1751,8 @@ Every character device sets bit 4 (`FILESTAT_EXT_RDEV`) with the number Linux gi
 `path_access` checks existence (`F_OK`, 0), execution (1), writing (2)
 and reading (4). Unknown access bits or lookup bits other than follow (1) give `EINVAL`. See [file permissions](permissions.md).
 
-Waffle libc calls `cwd_route()` to choose between the kernel and its own list of
-preopens. The answer is always 1, for the kernel. Relative paths with
+Only programs built with Waffle libc 0.4.34 or older call `cwd_route()`. It always returns 1,
+so they leave their paths to the kernel too. Relative paths with
 `AT_FDCWD` (signed -2) start at the current directory. Absolute paths
 start at the root. `chdir` and `fchdir` change the working directory.
 `getcwd` writes the path bytes without a terminator and their length to

@@ -40,6 +40,8 @@ export const wasiCommandSources = [
   "program-wasi-locks.ts",
   "program-wasi-lock-table.ts",
   "program-wasi-kernel.ts",
+  "program-wasi-links.ts",
+  "program-wasi-paths.ts",
   "wasm-function-imports.ts",
 ] as const
 /**
@@ -64,9 +66,70 @@ export const programToolSources = [
   "program-preparation.ts",
   "wasm-function-imports.ts",
   "program-symbols.ts",
+  "rust-sdk/cache.ts",
+  "rust-sdk/installation.ts",
+] as const
+export const rustSdkBundle = "rust-sdk.tar.gz"
+/**
+ * What the Rust SDK reads besides `programToolSources`, relative to the repository root. Preparation
+ * fails when a patch, a port or an imported module is missing here.
+ */
+export const rustSdkSources = [
+  "LICENSE",
+  "packages/waffle/cmake/waffle-toolchain.cmake",
+  "packages/waffle/memory/wasm-pages.ts",
+  "packages/waffle/scripts/build-wasi-libc.sh",
+  "packages/waffle/scripts/fixture-sysroot.ts",
+  "packages/waffle/scripts/owned-command.ts",
+  "packages/waffle/scripts/wasi-libc.json",
+  "tools/rust-sdk/artifacts.ts",
+  "tools/rust-sdk/backtrace.patch",
+  "tools/rust-sdk/build.ts",
+  "tools/rust-sdk/caps.ts",
+  "tools/rust-sdk/cargo-waffle/Cargo.lock",
+  "tools/rust-sdk/cargo-waffle/Cargo.toml",
+  "tools/rust-sdk/cargo-waffle/src/linker.rs",
+  "tools/rust-sdk/cargo-waffle/src/main.rs",
+  "tools/rust-sdk/cargo.ts",
+  "tools/rust-sdk/cli.ts",
+  "tools/rust-sdk/config.ts",
+  "tools/rust-sdk/driver.ts",
+  "tools/rust-sdk/environment.ts",
+  "tools/rust-sdk/errno.patch",
+  "tools/rust-sdk/filetime.patch",
+  "tools/rust-sdk/getrandom.patch",
+  "tools/rust-sdk/inputs.ts",
+  "tools/rust-sdk/install-nightly.ts",
+  "tools/rust-sdk/libc-source/Cargo.lock",
+  "tools/rust-sdk/libc-source/Cargo.toml",
+  "tools/rust-sdk/libc-source/src/lib.rs",
+  "tools/rust-sdk/libc.patch",
+  "tools/rust-sdk/library.patch",
+  "tools/rust-sdk/library.ts",
+  "tools/rust-sdk/link.ts",
+  "tools/rust-sdk/metadata.ts",
+  "tools/rust-sdk/mio.patch",
+  "tools/rust-sdk/options.ts",
+  "tools/rust-sdk/platform.ts",
+  "tools/rust-sdk/ports.ts",
+  "tools/rust-sdk/ports/Cargo.lock",
+  "tools/rust-sdk/ports/Cargo.toml",
+  "tools/rust-sdk/ports/src/lib.rs",
+  "tools/rust-sdk/requirements.ts",
+  "tools/rust-sdk/rustix.patch",
+  "tools/rust-sdk/std.patch",
+  "tools/rust-sdk/stop-signal.ts",
+  "tools/rust-sdk/target.ts",
 ] as const
 
-function canonicalRepository(repository: string): boolean {
+/** Only a checkout of this repository tracks these. The package and an installation of it have no Rust sources. */
+const SOURCES = [
+  "crates/kernel/Cargo.toml",
+  "crates/wafflify/Cargo.toml",
+  "packages/waffle/prepare.ts",
+]
+/** Whether this is a checkout of the repository, also of a fork, and not something that uses the package. */
+function isSourceCheckout(repository: string): boolean {
   try {
     const manifest: unknown = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"))
     if (
@@ -84,30 +147,38 @@ function canonicalRepository(repository: string): boolean {
       }).trim()
     if (realpathSync(git(["rev-parse", "--show-toplevel"])) !== realpathSync(repository))
       return false
-    return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)waffle-computer\/kernel(?:\.git)?$/i.test(
-      git(["remote", "get-url", "origin"]),
-    )
+    // Fails when one of them isn't tracked.
+    git(["ls-files", "--error-unmatch", "--"].concat(SOURCES))
+    return true
   } catch {
     return false
   }
 }
 
 /** Package exact canonical sources, never a second hand-maintained implementation. */
-export async function packageProgramTools(root: string, bundle = bundleWasiCommand): Promise<void> {
+export async function packageProgramTools(root: string, bundle = bundleTools): Promise<void> {
   const repository = resolve(root, "../..")
   const destination = join(root, programToolsDestination)
-  if (resolve(root) !== join(repository, "packages/waffle") || !canonicalRepository(repository)) {
+  if (resolve(root) !== join(repository, "packages/waffle") || !isSourceCheckout(repository)) {
     assert.ok(
       existsSync(join(destination, "program-transformer.json")),
       "Missing packaged program tools",
     )
-    const runner = lstatSync(join(destination, wasiCommandBundle), { throwIfNoEntry: false })
-    assert.ok(runner?.isFile() && runner.size > 0, "Missing packaged WASI command")
+    for (const [file, name] of [
+      [wasiCommandBundle, "WASI command"],
+      [rustSdkBundle, "Rust SDK"],
+    ] as const) {
+      const bundled = lstatSync(join(destination, file), { throwIfNoEntry: false })
+      assert.ok(bundled?.isFile() && bundled.size > 0, `Missing packaged ${name}`)
+    }
     return
   }
   const source = join(repository, programToolsSourceDirectory)
   mkdirSync(destination, { recursive: true })
-  for (const file of programToolSources) copyFileSync(join(source, file), join(destination, file))
+  for (const file of programToolSources) {
+    mkdirSync(dirname(join(destination, file)), { recursive: true })
+    copyFileSync(join(source, file), join(destination, file))
+  }
   const waylandSource = join(repository, waylandSdkSourceDirectory)
   const waylandDestination = join(root, waylandSdkDestination)
   for (const file of waylandSdkSources) {
@@ -135,7 +206,12 @@ export async function packageProgramTools(root: string, bundle = bundleWasiComma
   await bundle(root, source)
 }
 
-/** Only a producer has runner sources. An installed package keeps its prepared bundle. */
+/** Only a producer has these sources. An installed package keeps its prepared bundles. */
+async function bundleTools(root: string, source: string): Promise<void> {
+  await bundleWasiCommand(root, source)
+  run(source, "rust-sdk/package.ts")
+}
+
 async function bundleWasiCommand(root: string, source: string): Promise<void> {
   const output = join(root, programToolsDestination, wasiCommandBundle)
   const result = await Bun.build({
@@ -189,7 +265,7 @@ export const KERNEL: BuiltWasm = {
 
 const isRepository = (root: string): boolean => {
   const repository = resolve(root, "../..")
-  return resolve(root) === join(repository, "packages/waffle") && canonicalRepository(repository)
+  return resolve(root) === join(repository, "packages/waffle") && isSourceCheckout(repository)
 }
 const run = (root: string, script: string): void =>
   void execFileSync(process.execPath, [join(root, script)], { stdio: "inherit" })

@@ -7,7 +7,7 @@ import type { PendingFile } from "../../../../../kernel/page/types/pending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
-import { endAll, fill, forever, optionsFor, type Reader, soon, start } from "./reader.ts"
+import { bytesOf, endAll, fill, forever, optionsFor, type Reader, soon, start } from "./reader.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { closePageFile } from "../../close-page-file.ts"
 
@@ -125,6 +125,80 @@ test("who waits goes on when somebody else has filled the file", async () => {
   await fill(root, await root.stat("tool"), TEXT)
   expect(await reading).toBe(TEXT)
   expect(signals.map(({ aborted }) => aborted)).toEqual([false])
+})
+
+/** `/tool`, whose supplier has the contents at once. `store` puts them into the file, and says when. The page looks only when it is told. */
+async function withContents(store: (put: () => Promise<number>) => Promise<number>) {
+  const reader = await withTool()
+  const { pageFiles, pending, worker } = reader
+  reader.lookNoMore()
+  const signals: AbortSignal[] = []
+  const contents = async (_: Int32Array, signal: AbortSignal): Promise<Uint8Array> => {
+    signals.push(signal)
+    return bytesOf(TEXT)
+  }
+  const downloads = new Pending(worker, pageFiles, { contents }, (...file) =>
+    store(() => pageFiles.bring(...file)),
+  )
+  const asks = spyOn(pending, "ask").mockImplementation((question) => downloads.ask(question))
+  const stopped = (): boolean[] => signals.map(({ aborted }) => aborted)
+  return { ...reader, downloads, asks, stopped }
+}
+
+test("a download isn't stopped when its program finds the file before the page hears that it is filled", async () => {
+  const told = Promise.withResolvers<void>()
+  const { downloads, program, stopped } = await withContents(async (put) => {
+    const errno = await put()
+    await told.promise
+    return errno
+  })
+  expect(await program("restless", "/tool")).toBe(TEXT)
+  downloads.look()
+  expect(stopped()).toEqual([false])
+  told.resolve()
+  await soon(() => downloads.running === 0)
+  expect(stopped()).toEqual([false])
+})
+
+test("a download isn't stopped while the page closes the file that it has filled", async () => {
+  const read = Promise.withResolvers<void>()
+  const { downloads, pageFiles, program, stopped } = await withContents(async (put) => {
+    const errno = await put()
+    await read.promise
+    return errno
+  })
+  const close = pageFiles.close.bind(pageFiles)
+  const closes = spyOn(pageFiles, "close").mockImplementation((handle) => {
+    downloads.look()
+    return close(handle)
+  })
+  expect(await program("restless", "/tool")).toBe(TEXT)
+  read.resolve()
+  await soon(() => downloads.running === 0)
+  expect(closes).toHaveBeenCalled()
+  expect(stopped()).toEqual([false])
+})
+
+test("contents that have come are for the next program when the first one has ended", async () => {
+  const go = Promise.withResolvers<void>()
+  const { asks, downloads, program, stopped } = await withContents(async (put) => {
+    await go.promise
+    return put()
+  })
+  const end = new AbortController()
+  const first = program("cat", "/tool", end.signal)
+  await soon(() => stopped().length === 1)
+  // The supplier's answer has gone through by now.
+  await Bun.sleep(1)
+  end.abort()
+  expect(await first).toBe("killed")
+  downloads.look()
+  const second = program("cat", "/tool")
+  await soon(() => asks.mock.calls.length === 2)
+  go.resolve()
+  expect(await second).toBe(TEXT)
+  expect(stopped()).toEqual([false])
+  await soon(() => downloads.running === 0)
 })
 
 test("a program hears why a download failed, and the next one tries again", async () => {

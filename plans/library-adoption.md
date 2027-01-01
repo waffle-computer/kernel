@@ -5,9 +5,8 @@ Status: item 2 is **Approved, scheduled later**. Items 3 to 5 are
 
 This plan comes from a library audit run against Waffle at `e6f15264`. The audit built and ran
 probes for each candidate natively and as Wasm in Node. It
-did not run in browsers. The full report is kept at
-`/work/reports/waffle-library-audit/waffle-library-audit-20261203.pdf`. Every item below must
-still pass the Chromium, Firefox and WebKit matrix before it ships.
+did not run in browsers. Every item below must still pass the Chromium, Firefox and WebKit
+matrix before it ships.
 
 ## 2. Disk image import and export (approved, later)
 
