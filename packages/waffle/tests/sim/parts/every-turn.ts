@@ -3,7 +3,7 @@
  * races need no more changes than these two, and seeds hardly ever come to both when only a few accesses lie between.
  */
 import { type Access, type Case, Op, type Switch, type ThreadSuite } from "../engine.ts"
-import { type Reaches, Scripted, type Search, searchInParts } from "../lock/scripted.ts"
+import { notEmpty, type Reaches, Scripted, type Search, searchInParts } from "../lock/scripted.ts"
 
 type Script = readonly Switch[]
 const LOOKS: ReadonlySet<number> = new Set([Op.READ, Op.LOAD, Op.WAIT, Op.READ_MANY])
@@ -82,7 +82,7 @@ interface Turns<Plan> {
 export const allReach = <Plan>(
   plans: readonly Plan[],
   ...reaches: Reaches
-): readonly Turn<Plan>[] => plans.map((plan) => ({ plan, reaches }))
+): readonly Turn<Plan>[] => notEmpty(plans).map((plan) => ({ plan, reaches }))
 
 /** One of the two goes on in the middle of the other one's calls. */
 export const everyTurnOf = <Plan>(

@@ -1,6 +1,6 @@
-/** A list in which each plan has to come to its own moments. */
+/** Lists in which each plan has to come to its own moments, and that may not be empty. */
 import { expect, test } from "bun:test"
-import { allReach, everyTurnOf } from "../parts/every-turn.ts"
+import { allReach, everyTurnOf, everyTwoTurnsOf } from "../parts/every-turn.ts"
 import { Role } from "../parts/fork-signals/plan.ts"
 import { ForkMoment } from "../parts/fork-signals/rules.ts"
 import { PLANS } from "../parts/fork-signals/suite.ts"
@@ -24,3 +24,12 @@ test(
   },
   HANG_MS,
 )
+
+test("a list without a plan is refused, because it would pass without a run", () => {
+  const actors = { first: Role.FORKER, other: Role.SENDER }
+  expect(() => allReach([], ForkMoment.DURING)).toThrow("nothing to try")
+  expect(() => everyTurnOf(forkSignalsInRust, { turns: [], ...actors })).toThrow("nothing to try")
+  expect(() => everyTwoTurnsOf(forkSignalsInRust, { turns: [], ...actors })).toThrow(
+    "nothing to try",
+  )
+})
