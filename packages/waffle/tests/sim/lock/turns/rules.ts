@@ -1,4 +1,5 @@
 /** What must hold when writers compete for the lock, from what everybody said and what the simulator saw. */
+import { LOCK_NUMBER } from "../../../../kernel/tables/store.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { NOBODY } from "../owners.ts"
 import { LockProperty } from "../properties.ts"
@@ -6,7 +7,7 @@ import { LockRules } from "../rules.ts"
 import { For, Seen } from "../watch.ts"
 import { PageAsks } from "./page-asks.ts"
 import { N, pageOf, type TurnsPlan } from "./plan.ts"
-import { Moment, TurnProperty } from "./properties.ts"
+import { Moment, TO_WAITER, TurnProperty } from "./properties.ts"
 
 class Story {
   private readonly lock: LockRules
@@ -30,6 +31,7 @@ class Story {
     this.asks.add(note)
     if (kind === N.RETIRED) return this.stop(note)
     if (kind === Seen.MARK) this.tell(note)
+    if (kind === Seen.LOCK) this.handoff(note)
     this.lock.add(note)
     if (kind === N.ENTER) this.enter(note)
     if (kind === N.LEAVE) this.leave()
@@ -41,6 +43,14 @@ class Story {
     }
     if (kind === Seen.WAKES && (a as For) === For.LOCK) this.woken |= b
     if (kind === Seen.LOCK) this.woken &= ~(1 << actor)
+  }
+  /** Check the previous owner before the lock rule installs the new one. */
+  private handoff({ actor, b: now }: Note): void {
+    const { writers } = this.plan
+    const { holder, isStopped } = this.lock.owners
+    if (!isStopped || holder === NOBODY || holder >= writers) return
+    if (actor < writers || actor === this.page) return
+    if ((now & LOCK_NUMBER) === actor + 1) this.rules.sometimes(TO_WAITER)
   }
   /** From then on others may take the lock from that one. */
   private tell({ actor, a: number, step }: Note): void {

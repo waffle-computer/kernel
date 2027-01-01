@@ -21,7 +21,7 @@ import { AT } from "../tables.ts"
 import { For, Seen } from "../watch.ts"
 import { Looks } from "./looks.ts"
 import { Call, pageOf, type TurnsPlan } from "./plan.ts"
-import { Moment } from "./properties.ts"
+import { Moment, TO_WAITER } from "./properties.ts"
 
 const WRITER = 0
 /** What becomes of somebody at one of their steps: an end, or so many milliseconds in which it stands still. */
@@ -258,7 +258,7 @@ const competing = (suite: ThreadSuite<TurnsPlan>) =>
   ) as Readonly<Record<keyof typeof asked, Search>>
 export const turnSearchesOf = (suite: ThreadSuite<TurnsPlan>) => ({
   ...competing(suite),
-  "retired-writer": searchOf(suite, [FROM_STOPPED], (runner) =>
+  "retired-writer": searchOf(suite, [FROM_STOPPED, TO_WAITER], (runner) =>
     new LastTake(runner, suite, retire, WRITER).handoff(),
   ),
 })
