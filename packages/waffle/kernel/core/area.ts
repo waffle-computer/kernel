@@ -50,10 +50,10 @@ const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGN
 const WAKES_BESIDE = WAKES + MASK_WORDS * 4
 /** Which watchers of the page, a bit for each `Inotify`. */
 const WAKES_WATCHERS = WAKES_BESIDE + 4
-/** Whether any of these is there. */
-const ANY_WAKES = WAKES_WATCHERS + (MAX_INOTIFY / 32) * 4
+/** Behind which word of `WAKES` there are none, and 0 only when none of all these is there. */
+const WAKES_END = WAKES_WATCHERS + (MAX_INOTIFY / 32) * 4
 /** Where the last step of a read left the position of its file, eight bytes. */
-const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
+const POSITION = Math.ceil((WAKES_END + 4) / 8) * 8
 /** How long the text on the stage is. */
 const TEXT_END = POSITION + 8
 /** How much text of links was read that no program has paid for yet. */
@@ -290,7 +290,7 @@ export const AREA = {
   WAKES,
   WAKES_BESIDE,
   WAKES_WATCHERS,
-  ANY_WAKES,
+  WAKES_END,
   POSITION,
   TEXT_END,
   LINKED,
