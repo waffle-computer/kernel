@@ -219,7 +219,7 @@ The ordinary and instrumented Rust builds start each seed at the same fixed time
 
 For the 200 recorded seeds, one digest covers each complete interval of 100 steps through step 999. Other seeds and longer runs keep the live comparisons. A shorter replay checks every complete recorded interval it reaches. A failure names the seed and interval.
 
-Use the modules built above. From `packages/waffle`, inspect a seed in `together`, `files`, `shared`, `terminals`, `threads` or `disk`. For example, this shows the rename at step 874 of disk seed 3.
+Use the modules built above. From `packages/waffle`, inspect a seed in `together`, `files`, `shared`, `terminals` or `disk`. For example, this shows the rename at step 874 of disk seed 3.
 
 ```sh
 bun tests/kernel/core/hard-tests.ts histories --show disk 3
@@ -232,6 +232,12 @@ The memory digest covers the whole guest buffer after a call starts or resumes, 
 The history identifies nonzero kernel words by table, row and offset within the row. Appending a zero field to each row leaves the history of later tables unchanged.
 
 The table comparison and history ignore queue timestamps, command start times, lock diagnostics and even sequence counters. The disk cases also ignore timing counters, unused name bytes, free rows and completed load requests. The disk test reopens saved volumes and checks file data and metadata. Ordinary data blocks and pipe contents outside the tables are checked through the calls that read them. See `compared-tables.ts` and `core/beside-disk.ts` for the fields and `core/recorded-steps.test.ts` for examples.
+
+The programs of `threads` start threads all the time, so that the table is full again and again. They have no recorded seeds, and `histories` doesn't know them. The two builds are compared live. This runs the seeds 1 to 10 with 3,000 steps each:
+
+```sh
+LAB_CORE=rust-checked bun tests/kernel/core/hard-tests.ts threads 1 10 3000
+```
 
 Run the first command below to print every changed interval across all 200 seeds. After checking the changes against the corresponding examples, use the second command to replace `core/answers/together.ts`. Both commands compare the builds. A disagreement prevents the write.
 
