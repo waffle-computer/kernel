@@ -829,11 +829,11 @@ function guestSources(directory: string): string[] {
   const root = join(packageRoot, directory)
   if (!existsSync(root)) return []
   return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.(c|h|rs|patch)$/.test(entry.name))
+    .filter((entry) => entry.isFile() && /\.(c|h|rs|go|patch)$/.test(entry.name))
     .map((entry) => relative(packageRoot, join(entry.parentPath, entry.name)))
 }
 
-/** Imports guest C and Rust sources in the repository declare for module `module`. */
+/** Imports guest C, Rust and Go sources in the repository declare for module `module`. */
 function guestImports(row: OperationSet): Site[] {
   const module = row.declaredSymbol
   const c = new RegExp(`import_module\\("${module}"\\)[^;]*?import_name\\("([a-z_0-9]+)"\\)`, "g")
@@ -841,6 +841,7 @@ function guestImports(row: OperationSet): Site[] {
     `wasm_import_module\\s*=\\s*"${module}"[^\\]]*\\]\\s*(?:unsafe\\s+)?extern\\s+"C"\\s*\\{([^}]*)\\}`,
     "g",
   )
+  const go = new RegExp(`//go:wasmimport ${module} ([a-z_0-9]+)$`, "gm")
   return row.senders.flatMap(guestSources).flatMap((path) => {
     const text = readFileSync(join(packageRoot, path), "utf8")
     const fromC = Array.from(text.matchAll(c), (match) => ({ name: match[1]!, at: path }))
@@ -849,7 +850,8 @@ function guestImports(row: OperationSet): Site[] {
     const fromRust = Array.from(text.matchAll(rust)).flatMap((block) =>
       Array.from(block[1]!.matchAll(item), (match) => ({ name: match[1] ?? match[2]!, at: path })),
     )
-    return fromC.concat(fromRust)
+    const fromGo = Array.from(text.matchAll(go), (match) => ({ name: match[1]!, at: path }))
+    return fromC.concat(fromRust, fromGo)
   })
 }
 

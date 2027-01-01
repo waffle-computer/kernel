@@ -263,10 +263,12 @@ pub trait Listed: Named + Table {
     fn expect_free(self) {}
 }
 impl InodeId {
+    /// One branch for both words. With one for each, making a file and removing it took about 4% longer in JavaScriptCore.
     #[inline(always)]
     fn expect_no_file(self) {
         let row = self.row();
-        if !row.mode().is(Mode::FREE) || !row.opens().is(0) {
+        let is_taken = !row.mode().is(Mode::FREE) | !row.opens().is(0);
+        if is_taken {
             crate::broken(crate::Place::InodeNotFree, self.number());
         }
     }

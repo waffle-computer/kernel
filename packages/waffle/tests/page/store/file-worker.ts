@@ -16,7 +16,8 @@ const HELD_MOST_MS = 10_000
 const LOOK_MS = 20
 let held: FileSystemSyncAccessHandle | undefined
 let stale: FileSystemDirectoryHandle | undefined
-let unlock: (() => void) | undefined
+/** Gives the volume's lock back, and says whether this Worker had it all the time. */
+let unlock: (() => Promise<boolean>) | undefined
 
 async function namesOf(volume: string): Promise<string[]> {
   const names: string[] = []
@@ -55,14 +56,25 @@ async function using<T>(
     file.close()
   }
 }
-const lock = (volume: string): Promise<void> =>
-  new Promise((locked, failed) => {
-    const hold = (): Promise<void> => {
-      locked()
-      return new Promise((resolve) => (unlock = resolve))
-    }
-    navigator.locks.request(`volume:${volume}`, hold).catch(failed)
-  })
+/**
+ * Like a disk Worker that lives. Without the first lock whoever waits takes this one for a page that the browser has stopped, and has the
+ * volume half a second later.
+ */
+async function lock(volume: string): Promise<void> {
+  await holdLock(navigator.locks, lifeLock(newPageLife()))
+  let isMine = true
+  const giveBack = await holdLock(
+    navigator.locks,
+    `volume:${volume}`,
+    undefined,
+    () => (isMine = false),
+  )
+  unlock = async () => {
+    const wasMine = isMine
+    await giveBack()
+    return wasMine
+  }
+}
 /** Changes both root records. */
 const changeRoots = (volume: string, change: (words: Int32Array) => void): Promise<void> =>
   using(volume, (file) => {
@@ -103,7 +115,7 @@ const deeds: Readonly<Record<Deed, (volume: string) => Promise<unknown>>> = {
   [Deed.HOLD]: async (volume) => void (held = await open(volume)),
   [Deed.RELEASE]: async () => void held?.close(),
   [Deed.LOCK]: lock,
-  [Deed.UNLOCK]: async () => unlock?.(),
+  [Deed.UNLOCK]: async () => unlock!(),
   [Deed.TAKE]: take,
   [Deed.LEAVE]: (volume) => leave(volume, `${volume}.${crypto.randomUUID()}`),
   [Deed.LEAVE_FILE]: async (volume) => leave(volume, (await namesOf(volume))[0]!),

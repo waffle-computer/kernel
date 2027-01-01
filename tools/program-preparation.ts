@@ -9,7 +9,7 @@ import {
   type ProgramPreparation,
 } from "./program-derivation.ts"
 import { verifyCommandTables } from "./program-optimize.ts"
-import type { ProgramFunctionLayout } from "./program-symbols.ts"
+import { definitionNames, type ProgramFunctionLayout } from "./program-symbols.ts"
 import { WAFFLIFY_MODULE } from "./program-fork-verifier.ts"
 import { wasmFunctionImports } from "./wasm-function-imports.ts"
 
@@ -206,6 +206,31 @@ export function validatePreparation(
   return { receipt, imports: preparedInstrumentationImports(receipt.profile) }
 }
 
+/** Wafflify sees the program without names and names the function that it refuses by its index. Its other messages can
+ * have an index from after a pass that removed an import, so they get no name. */
+const FUNCTION_INDEX = /\bfunction (\d+)(?= has a body of )/g
+
+/** A program without usable names must not hide the error it is asked for. */
+function namesIn(named: Uint8Array) {
+  try {
+    return definitionNames(named)
+  } catch {
+    return undefined
+  }
+}
+
+/** The error with the names of the functions that its message has the indices of. */
+function withFunctionNames(error: unknown, named: Uint8Array): unknown {
+  if (!(error instanceof Error) || error.message.search(FUNCTION_INDEX) < 0) return error
+  const known = namesIn(named)
+  if (!known) return error
+  const message = error.message.replaceAll(FUNCTION_INDEX, (reference, index) => {
+    const name = known.names[Number(index) - known.importedFunctions]
+    return name ? `${reference} \`${name}\`` : reference
+  })
+  return new Error(message, { cause: error })
+}
+
 export function preparationContract(
   preparingRuntime: () => PreparationRuntime,
   process: ProcessProgram,
@@ -213,12 +238,28 @@ export function preparationContract(
   const { programProfile, preparedInstrumentationImports, validateWafflifyProcess } =
     preparationValidation(preparingRuntime)
 
-  function processProgram(stripped: Uint8Array): {
+  /** Runs the tool, whose errors then have names if `named` has them. */
+  function runProcess(
+    stripped: Uint8Array,
+    profile: InterruptRewriteProfile,
+    named: Uint8Array | undefined,
+  ) {
+    try {
+      return process(stripped, profile)
+    } catch (error) {
+      throw named ? withFunctionNames(error, named) : error
+    }
+  }
+
+  function processProgram(
+    stripped: Uint8Array,
+    named?: Uint8Array,
+  ): {
     readonly bytes: Uint8Array
     readonly operation: WafflifyProcessOperation
   } {
     const profile = programProfile(stripped)
-    const { bytes, receipt } = process(stripped, profile)
+    const { bytes, receipt } = runProcess(stripped, profile, named)
     verifyCommandTables(bytes, new WebAssembly.Module(bytes))
     const { prepared, rewriter } = preparingRuntime()
     return {

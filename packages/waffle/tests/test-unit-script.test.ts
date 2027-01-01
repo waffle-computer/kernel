@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { constants, tmpdir } from "node:os"
@@ -260,6 +261,29 @@ test("buildUnitTestArgs applies parallel + timings only on zero-arg invocations 
   })
 })
 
+test.each(["missing", "Bun", "older Node"])(
+  "the full suite stops before testing when node is %s, but a named file runs",
+  async (kind) => {
+    await withFixtureRoot("waffle-node-", async ({ root, run }) => {
+      const node = join(root, "node")
+      if (kind === "Bun") symlinkSync(process.execPath, node)
+      if (kind === "older Node") writeFileSync(node, "#!/bin/sh\necho 24\n", { mode: 0o755 })
+      const env = cleanEnv({ PATH: root })
+      mkdirSync(join(root, "tests"))
+      const file = "./tests/one.test.ts"
+      writeFileSync(join(root, file), 'import { test } from "bun:test"; test("one", () => {})')
+      const full = await run([], { env })
+      expect(full.exitCode).toBe(1)
+      expect(full.stderr.trim()).toBe(
+        "The full test suite needs Node.js 26. Run bin/setup, then bin/run bun run test.",
+      )
+      expect(existsSync(join(root, ".build"))).toBe(false)
+      const focused = await run([file], { env })
+      expect(focused.exitCode, focused.stderr).toBe(0)
+    })
+  },
+)
+
 test("launcher runs ./tests in parallel, writes timings on zero-arg, and scopes options-only vs focused runs end-to-end", async () => {
   await withFixtureRoot("waffle-test-unit-", async ({ root, run }) => {
     const logPath = join(root, "executed.log")
@@ -296,8 +320,13 @@ test("launcher runs ./tests in parallel, writes timings on zero-arg, and scopes 
     }
 
     // Zero-arg: runs only ./tests and writes timings.
-    const zero = await run([], { env: cleanEnv({ WAFFLE_TEST_PARALLEL: "2" }) })
+    const zero = await run([], {
+      env: cleanEnv({ WAFFLE_TEST_PARALLEL: "2", WAFFLE_TEST_PROGRAMS: undefined }),
+    })
     expect(zero.exitCode, zero.stdout + zero.stderr).toBe(0)
+    expect(zero.stderr.trim().split("\n").at(-1)).toContain(
+      "`bin/run bun run test` downloads the programs and runs them. If the download failed, its error is above.",
+    )
     expect(readLog()).toEqual(["inside"])
     const timingsPath = join(root, ".build", "unit-test-timings.json")
     expect(existsSync(timingsPath)).toBe(true)
@@ -331,7 +360,10 @@ test("launcher runs ./tests in parallel, writes timings on zero-arg, and scopes 
 
     // Optional-value `--config` / `-c` followed by a path is a focused run and must NOT widen to ./tests.
     resetLog()
-    const focusedConfig = await run(["--config", "./tooling/outside.test.ts"])
+    const focusedConfig = await run(["--config", "./tooling/outside.test.ts"], {
+      env: cleanEnv({ WAFFLE_TEST_PROGRAMS: undefined }),
+    })
+    expect(focusedConfig.stderr).not.toContain("were skipped")
     expect(focusedConfig.exitCode, focusedConfig.stdout + focusedConfig.stderr).toBe(0)
     expect(readLog()).toEqual(["outside"])
 
@@ -418,7 +450,10 @@ test("parallel launcher preserves SubprocessBudget scratch cleanup on normal com
       ].join("\n"),
     )
 
-    const result = await run([], { env: cleanEnv({ WAFFLE_TEST_PARALLEL: "2" }) })
+    const result = await run([], {
+      env: cleanEnv({ WAFFLE_TEST_PARALLEL: "2", WAFFLE_TEST_PROGRAMS: root }),
+    })
+    expect(result.stderr).not.toContain("were skipped")
     expect(result.exitCode, result.stdout + result.stderr).toBe(0)
     expect(existsSync(scratchPath)).toBe(false)
   })

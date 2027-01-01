@@ -1,0 +1,343 @@
+--- a/socket2-0.6.7/Cargo.toml
++++ b/socket2-0.6.7/Cargo.toml
+@@ -103,2 +103,7 @@ features = [
+     "Win32_System_WindowsProgramming",
+ ]
++
++[lints.rust.unexpected_cfgs]
++level = "warn"
++priority = 0
++check-cfg = ['cfg(target_os, values("waffle"))']
+--- a/socket2-0.6.7/src/lib.rs
++++ b/socket2-0.6.7/src/lib.rs
+@@ -291,5 +291,5 @@ impl Type {
+     #[cfg(all(
+         feature = "all",
+-        not(any(target_os = "espidf", target_os = "wasi", target_os = "horizon"))
++        not(any(target_os = "espidf", target_os = "waffle", target_os = "wasi", target_os = "horizon"))
+     ))]
+     pub const SEQPACKET: Type = Type(sys::SOCK_SEQPACKET);
+@@ -301,4 +301,5 @@ impl Type {
+             target_os = "redox",
+             target_os = "espidf",
++            target_os = "waffle",
+             target_os = "wasi",
+             target_os = "horizon"
+@@ -336,5 +337,5 @@ impl Protocol {
+ 
+     /// Protocol corresponding to `ICMPv6`.
+-    #[cfg(not(target_os = "wasi"))]
++    #[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
+     pub const ICMPV6: Protocol = Protocol(sys::IPPROTO_ICMPV6);
+ 
+@@ -545,4 +546,5 @@ impl TcpKeepalive {
+         target_os = "visionos",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "macos",
+         target_os = "netbsd",
+@@ -577,4 +579,5 @@ impl TcpKeepalive {
+             target_os = "visionos",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "macos",
+             target_os = "netbsd",
+--- a/socket2-0.6.7/src/sockaddr.rs
++++ b/socket2-0.6.7/src/sockaddr.rs
+@@ -386,5 +386,5 @@ impl From<SocketAddrV4> for SockAddr {
+             storage.sin_port = addr.port().to_be();
+             storage.sin_addr = crate::sys::to_in_addr(addr.ip());
+-            #[cfg(not(target_os = "wasi"))]
++            #[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
+             {
+                 storage.sin_zero = Default::default();
+--- a/socket2-0.6.7/src/socket.rs
++++ b/socket2-0.6.7/src/socket.rs
+@@ -266,4 +266,5 @@ impl Socket {
+             target_os = "illumos",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "netbsd",
+             target_os = "openbsd",
+@@ -280,4 +281,5 @@ impl Socket {
+             target_os = "illumos",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "netbsd",
+             target_os = "openbsd",
+@@ -428,5 +430,5 @@ impl Socket {
+     /// [`out_of_band_inline`]: Socket::out_of_band_inline
+     #[cfg_attr(target_os = "redox", allow(rustdoc::broken_intra_doc_links))]
+-    #[cfg(not(target_os = "wasi"))]
++    #[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
+     pub fn recv_out_of_band(&self, buf: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
+         self.recv_with_flags(buf, sys::MSG_OOB)
+@@ -685,5 +687,5 @@ impl Socket {
+     /// [`out_of_band_inline`]: Socket::out_of_band_inline
+     #[cfg_attr(target_os = "redox", allow(rustdoc::broken_intra_doc_links))]
+-    #[cfg(not(target_os = "wasi"))]
++    #[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
+     pub fn send_out_of_band(&self, buf: &[u8]) -> io::Result<usize> {
+         self.send_with_flags(buf, sys::MSG_OOB)
+@@ -755,4 +757,5 @@ const fn set_common_type(ty: Type) -> Type {
+         target_os = "illumos",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "netbsd",
+         target_os = "openbsd",
+@@ -783,4 +786,5 @@ fn set_common_flags(socket: Socket) -> io::Result<Socket> {
+             target_os = "illumos",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "netbsd",
+             target_os = "openbsd",
+@@ -817,4 +821,5 @@ fn set_common_flags(socket: Socket) -> io::Result<Socket> {
+     target_os = "illumos",
+     target_os = "linux",
++    target_os = "waffle",
+     target_os = "netbsd",
+     target_os = "openbsd",
+@@ -833,4 +838,5 @@ fn set_common_accept_flags(socket: Socket) -> io::Result<Socket> {
+             target_os = "illumos",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "netbsd",
+             target_os = "openbsd",
+@@ -973,5 +979,5 @@ impl Socket {
+     ///
+     /// [`set_out_of_band_inline`]: Socket::set_out_of_band_inline
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "waffle", target_os = "wasi")))]
+     pub fn out_of_band_inline(&self) -> io::Result<bool> {
+         unsafe {
+@@ -987,5 +993,5 @@ impl Socket {
+     /// `MSG_OOB` flag is set during receiving. As per RFC6093, TCP sockets
+     /// using the Urgent mechanism are encouraged to set this flag.
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "waffle", target_os = "wasi")))]
+     pub fn set_out_of_band_inline(&self, oob_inline: bool) -> io::Result<()> {
+         unsafe {
+@@ -2317,4 +2323,5 @@ impl Socket {
+             target_os = "visionos",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "macos",
+             target_os = "netbsd",
+@@ -2350,4 +2357,5 @@ impl Socket {
+             target_os = "visionos",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "macos",
+             target_os = "netbsd",
+--- a/socket2-0.6.7/src/sys/unix.rs
++++ b/socket2-0.6.7/src/sys/unix.rs
+@@ -76,4 +76,20 @@ use crate::{MsgHdr, MsgHdrMut, RecvFlags};
+ pub(crate) use std::ffi::c_int;
+ 
++#[cfg(all(
++    feature = "all",
++    not(any(
++        target_os = "solaris",
++        target_os = "illumos",
++        target_os = "cygwin",
++        target_os = "nuttx",
++        target_os = "waffle",
++        target_os = "wasi"
++    ))
++))]
++use libc::SO_REUSEPORT;
++// Waffle's C headers have no name for this option. Its kernel refuses the number with `ENOPROTOOPT`.
++#[cfg(all(feature = "all", target_os = "waffle"))]
++const SO_REUSEPORT: c_int = 15;
++
+ // Used in `Domain`.
+ #[cfg(not(target_os = "wasi"))]
+@@ -96,4 +112,5 @@ pub(crate) use libc::SOCK_DCCP;
+         target_os = "redox",
+         target_os = "espidf",
++        target_os = "waffle",
+         target_os = "wasi",
+         target_os = "horizon"
+@@ -103,5 +120,5 @@ pub(crate) use libc::SOCK_RAW;
+ #[cfg(all(
+     feature = "all",
+-    not(any(target_os = "espidf", target_os = "wasi", target_os = "horizon"))
++    not(any(target_os = "espidf", target_os = "waffle", target_os = "wasi", target_os = "horizon"))
+ ))]
+ pub(crate) use libc::SOCK_SEQPACKET;
+@@ -125,5 +142,7 @@ pub(crate) use libc::IPPROTO_SCTP;
+ pub(crate) use libc::IPPROTO_UDPLITE;
+ #[cfg(not(target_os = "wasi"))]
+-pub(crate) use libc::{IPPROTO_ICMP, IPPROTO_ICMPV6};
++pub(crate) use libc::IPPROTO_ICMP;
++#[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
++pub(crate) use libc::IPPROTO_ICMPV6;
+ pub(crate) use libc::{IPPROTO_TCP, IPPROTO_UDP};
+ // Used in `SockAddr`.
+@@ -141,5 +160,5 @@ pub(crate) use libc::{
+ )))]
+ pub(crate) use libc::MSG_TRUNC;
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "waffle", target_os = "wasi")))]
+ pub(crate) use libc::SO_OOBINLINE;
+ // Used in `Socket`.
+@@ -312,5 +331,7 @@ pub(crate) use libc::{
+ pub(crate) use libc::{IPV6_MINHOPCOUNT, IP_MINTTL};
+ #[cfg(not(target_os = "wasi"))]
+-pub(crate) use libc::{IPV6_MULTICAST_HOPS, IPV6_MULTICAST_IF, IP_MULTICAST_IF, MSG_OOB};
++pub(crate) use libc::{IPV6_MULTICAST_HOPS, IPV6_MULTICAST_IF, IP_MULTICAST_IF};
++#[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
++pub(crate) use libc::MSG_OOB;
+ #[cfg(all(
+     feature = "all",
+@@ -325,4 +346,5 @@ pub(crate) use libc::{IPV6_MULTICAST_HOPS, IPV6_MULTICAST_IF, IP_MULTICAST_IF, M
+         target_os = "visionos",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "macos",
+         target_os = "netbsd",
+@@ -448,4 +470,5 @@ type IovLen = usize;
+     target_os = "espidf",
+     target_os = "vita",
++    target_os = "waffle",
+     target_os = "cygwin",
+ ))]
+@@ -494,4 +517,5 @@ impl Type {
+             target_os = "illumos",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "netbsd",
+             target_os = "openbsd",
+@@ -516,4 +540,5 @@ impl Type {
+             target_os = "illumos",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "netbsd",
+             target_os = "openbsd",
+@@ -538,4 +563,5 @@ impl Type {
+         target_os = "illumos",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "netbsd",
+         target_os = "openbsd",
+@@ -560,4 +586,5 @@ impl_debug!(
+         target_os = "redox",
+         target_os = "espidf",
++        target_os = "waffle",
+         target_os = "wasi",
+         target_os = "horizon"
+@@ -568,9 +595,10 @@ impl_debug!(
+         target_os = "haiku",
+         target_os = "espidf",
++        target_os = "waffle",
+         target_os = "wasi",
+         target_os = "horizon"
+     )))]
+     libc::SOCK_RDM,
+-    #[cfg(not(any(target_os = "espidf", target_os = "wasi", target_os = "horizon")))]
++    #[cfg(not(any(target_os = "espidf", target_os = "waffle", target_os = "wasi", target_os = "horizon")))]
+     libc::SOCK_SEQPACKET,
+     /* TODO: add these optional bit OR-ed flags:
+@@ -581,4 +609,5 @@ impl_debug!(
+         target_os = "fuchsia",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "netbsd",
+         target_os = "openbsd"
+@@ -591,4 +620,5 @@ impl_debug!(
+         target_os = "fuchsia",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "netbsd",
+         target_os = "openbsd"
+@@ -602,5 +632,5 @@ impl_debug!(
+     #[cfg(not(target_os = "wasi"))]
+     libc::IPPROTO_ICMP,
+-    #[cfg(not(target_os = "wasi"))]
++    #[cfg(not(any(target_os = "waffle", target_os = "wasi")))]
+     libc::IPPROTO_ICMPV6,
+     libc::IPPROTO_TCP,
+@@ -638,5 +668,5 @@ impl RecvFlags {
+     ///
+     /// [`SEQPACKET`]: Type::SEQPACKET
+-    #[cfg(not(any(target_os = "espidf", target_os = "horizon")))]
++    #[cfg(not(any(target_os = "espidf", target_os = "waffle", target_os = "horizon")))]
+     pub const fn is_end_of_record(self) -> bool {
+         self.0 & libc::MSG_EOR != 0
+@@ -649,4 +679,5 @@ impl RecvFlags {
+     ///
+     /// On Unix this corresponds to the `MSG_OOB` flag.
++    #[cfg(not(target_os = "waffle"))]
+     pub const fn is_out_of_band(self) -> bool {
+         self.0 & libc::MSG_OOB != 0
+@@ -684,6 +715,7 @@ impl std::fmt::Debug for RecvFlags {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         let mut s = f.debug_struct("RecvFlags");
+-        #[cfg(not(any(target_os = "espidf", target_os = "horizon")))]
++        #[cfg(not(any(target_os = "espidf", target_os = "waffle", target_os = "horizon")))]
+         s.field("is_end_of_record", &self.is_end_of_record());
++        #[cfg(not(target_os = "waffle"))]
+         s.field("is_out_of_band", &self.is_out_of_band());
+         #[cfg(not(target_os = "espidf"))]
+@@ -1373,4 +1405,5 @@ pub(crate) fn set_tcp_keepalive(fd: RawSocket, keepalive: &TcpKeepalive) -> io::
+         target_os = "visionos",
+         target_os = "linux",
++        target_os = "waffle",
+         all(target_os = "nto", target_env = "nto71_iosock"),
+         target_os = "qnx",
+@@ -1597,4 +1630,5 @@ impl crate::Socket {
+             target_os = "illumos",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "netbsd",
+             target_os = "openbsd",
+@@ -1613,4 +1647,5 @@ impl crate::Socket {
+         target_os = "illumos",
+         target_os = "linux",
++        target_os = "waffle",
+         target_os = "netbsd",
+         target_os = "openbsd",
+@@ -1766,4 +1801,5 @@ impl crate::Socket {
+             target_os = "fuchsia",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "cygwin",
+         )
+@@ -1786,4 +1822,5 @@ impl crate::Socket {
+             target_os = "fuchsia",
+             target_os = "linux",
++            target_os = "waffle",
+         )
+     ))]
+@@ -1801,4 +1838,5 @@ impl crate::Socket {
+             target_os = "fuchsia",
+             target_os = "linux",
++            target_os = "waffle",
+         )
+     ))]
+@@ -2303,5 +2341,5 @@ impl crate::Socket {
+     pub fn reuse_port(&self) -> io::Result<bool> {
+         unsafe {
+-            getsockopt::<c_int>(self.as_raw(), libc::SOL_SOCKET, libc::SO_REUSEPORT)
++            getsockopt::<c_int>(self.as_raw(), libc::SOL_SOCKET, SO_REUSEPORT)
+                 .map(|reuse| reuse != 0)
+         }
+@@ -2328,5 +2366,5 @@ impl crate::Socket {
+                 self.as_raw(),
+                 libc::SOL_SOCKET,
+-                libc::SO_REUSEPORT,
++                SO_REUSEPORT,
+                 reuse as c_int,
+             )
+@@ -2727,4 +2765,5 @@ impl crate::Socket {
+             target_os = "fuchsia",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "macos",
+             target_os = "netbsd",
+@@ -2753,4 +2792,5 @@ impl crate::Socket {
+             target_os = "fuchsia",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "macos",
+             target_os = "netbsd",
