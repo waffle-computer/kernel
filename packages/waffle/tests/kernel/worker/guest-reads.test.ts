@@ -216,7 +216,6 @@ const isWord =
   (wanted: (s: Scene) => number): Told =>
   (told, s) =>
     told.getUint32(0, true) === wanted(s)
-const nothing: Told = ({ buffer }) => isUntouched(new Uint8Array(buffer))
 /** No time in this file is longer. */
 const MINUTE_NS = 60_000_000_000n
 const isNow: Told = (told) => {
