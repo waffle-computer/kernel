@@ -59,8 +59,10 @@ pub struct Processed {
     /// transform's exemption for functions with too many values to outline is not carried: such a
     /// body that instrumentation pushes over the cutoff counts as a breach.
     pub cutoff_breaches: u32,
-    /// The largest of them, with its size in the output. A breach in a function that a pass
-    /// generated, which comes from no input function, is only counted.
+    /// The function of the largest of them, with the size of its largest body in the output. That
+    /// body can be another one than the breach: a fork transform's normal body may be over the
+    /// cutoff. A breach in a function that a pass generated, which comes from no input function,
+    /// is only counted.
     pub largest_breach: Option<Breach>,
     /// Input functions with a body the transform sized ([`Transformed::targets`]) over its
     /// limit in the output: one the transform could not cut under it, such as a body whose code
