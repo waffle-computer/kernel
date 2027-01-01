@@ -300,8 +300,8 @@ There `Mmap` and `MmapMut` see what other processes write, and `MmapMut::map_mut
 changes the file. Files of `memfd_create` and `shm_open` can be mapped too, and sent
 to another process over a Unix socket.
 
-A program that maps files or memory and was built with an older SDK
-[may have to be built again](../reference/compatibility.md#programs-with-a-refused-mapping-call).
+If a program that calls `mmap` fails with `Exec format error`, it may import
+[a refused mapping call](../reference/compatibility.md#programs-with-a-refused-mapping-call).
 
 On the private target:
 

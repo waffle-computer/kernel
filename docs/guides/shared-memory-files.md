@@ -17,8 +17,9 @@ There `MAP_SHARED` does less than on Linux:
   write later doesn't show in it, so `msync` with `MS_INVALIDATE` fails with `ENOTSUP`.
   Map the file again to see new bytes.
 - A writable mapping fails with `ENOTSUP`, and so does `mprotect` when it should make
-  such a copy writable. If a file in a folder of the computer isn't open for writing, a
-  writable mapping of it gives `EACCES`. Use `pwrite` to change the file.
+  such a copy writable. In a program with shared memory, a writable mapping of a file in
+  a folder of the computer gives `EACCES` if the file isn't open for writing. Use `pwrite`
+  to change the file.
 - `MAP_SHARED | MAP_ANON` in a process with private memory is private too. After a
   `fork`, parent and child don't see each other's stores.
 
