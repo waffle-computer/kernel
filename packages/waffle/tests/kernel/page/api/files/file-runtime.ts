@@ -22,6 +22,7 @@ import { diskSide } from "../../../disk-side.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
 import type { Beside } from "../../beside.ts"
 import { memoryFor } from "../memory.ts"
+import { WITHOUT_WORKERS } from "../life/machine.ts"
 import { startLater } from "../start-later.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
@@ -130,14 +131,7 @@ export async function fileRuntime({
     core,
     image,
     bring: (...file) => pending.bringContents(...file),
-    serveGraphics: () => {},
-    dropGraphics: () => {},
-    compileAhead: () => Promise.resolve(),
-    placeCopies: () => {},
-    offerBytes: () => () => Promise.resolve(),
-    remember: () => {},
-    packedProblem: () => undefined,
-    openLanes: () => Promise.reject(new Error("no program can start here")),
+    ...WITHOUT_WORKERS,
     // As the disk's Worker, it goes on until everything is saved.
     stop: async () => {
       try {

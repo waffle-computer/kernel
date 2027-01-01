@@ -26,6 +26,7 @@ import { type Beside, patiently } from "../../beside.ts"
 import { readThrough } from "../../page-reads.ts"
 import { pageTables } from "../../page-store.ts"
 import { memoryFor } from "../memory.ts"
+import { WITHOUT_WORKERS } from "../life/machine.ts"
 import { Mapper } from "./mapper.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
@@ -73,14 +74,7 @@ function machineOf(
     core,
     image,
     bring: (...file) => pending.bringContents(...file),
-    serveGraphics: () => {},
-    dropGraphics: () => {},
-    compileAhead: () => Promise.resolve(),
-    placeCopies: () => {},
-    offerBytes: () => () => Promise.resolve(),
-    remember: () => {},
-    packedProblem: () => undefined,
-    openLanes: () => Promise.reject(new Error("no program can start here")),
+    ...WITHOUT_WORKERS,
     stop: async () => {
       disk?.end()
       return true
