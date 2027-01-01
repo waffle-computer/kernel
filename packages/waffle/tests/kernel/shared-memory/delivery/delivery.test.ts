@@ -119,23 +119,26 @@ function neverFrees(own: RustCore, stuck: () => number): RustCore {
   return Object.create(own, { kernel: { value: { ...own.kernel, mapping_buffer: free } } })
 }
 
-test("a part that fails to go is passed over, and alone it makes no room", async () => {
+test("a part that fails to go is told once for each request, and makes no room", async () => {
   let stuck = 0
   scene = new Scene({
-    budget: 2 * SIZE,
+    budget: 3 * SIZE,
     pageCore: (own) => neverFrees(own, () => stuck),
   })
   const { local } = scene.join(scene.core.worker, dropsLater)
-  const [first, second] = [scene.begin(), scene.begin(PAGE)]
-  for (const { part } of [first, second]) expect(await local.request(part)).toBe(0)
+  const leaving = [scene.begin(), scene.begin(PAGE), scene.begin(2 * PAGE)]
+  const [first] = leaving as [(typeof leaving)[number]]
+  for (const { part } of leaving) expect(await local.request(part)).toBe(0)
   stuck = first.part
-  for (const begun of [first, second]) scene.rollback(begun)
-  const next = scene.begin(2 * PAGE)
+  for (const begun of leaving) scene.rollback(begun)
+  // It needs the room of both others, so it waits twice.
+  const next = scene.begin(3 * PAGE, 2 * PAGE)
   expect(await local.request(next.part)).toBe(0)
-  const last = scene.begin(3 * PAGE)
+  expect(scene.errors).toHaveLength(1)
+  const last = scene.begin(5 * PAGE)
   expect(await local.request(last.part)).toBe(Errno.NOMEM)
+  expect(scene.errors).toHaveLength(2)
   expect(scene.state(first.part)).toBe(PartState.Leaving)
-  expect(scene.errors.length).toBeGreaterThan(0)
   stuck = 0
   for (const begun of [next, last]) scene.rollback(begun)
   for (const { part } of [first, next, last]) scene.page.leaving(part)

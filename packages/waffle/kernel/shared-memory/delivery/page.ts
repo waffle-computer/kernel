@@ -163,16 +163,16 @@ export class PageBuffers {
     return undefined
   }
 
-  /** Until one of `homes` has gone, which then isn't among them any more. False when none of them goes. */
+  /** Until one of `homes` has gone. False when none of them goes. Each one is tried once, and isn't among them any more after that. */
   private async makeRoom(homes: Map<number, SharedArrayBuffer>): Promise<boolean> {
     for (const [part, home] of homes) {
       const { state } = await this.table.read(part)
-      if (state === PartState.Leaving && home === this.get(part))
-        await this.queue(part, () => this.retire(part))
-      // That can fail, and then it is still there.
-      if (home === this.get(part)) continue
+      const isThere = home === this.get(part)
+      if (isThere && state !== PartState.Leaving) continue
       homes.delete(part)
-      return true
+      if (isThere) await this.queue(part, () => this.retire(part))
+      // That can fail, and then it is still there.
+      if (home !== this.get(part)) return true
     }
     return false
   }
