@@ -70,7 +70,7 @@ export enum N {
   /** The page begins to end the process of the one that has ended, and is through with that. */
   BURIES = 11,
   BURIED = 12,
-  /** The call that gives the borrowed blocks back has returned. */
+  /** The call that gives back blocks on loan has returned: those of the borrower, or the one of a long write in vain. */
   RELEASED = 13,
 }
 /** What the simulator saw of the pipe's row. Each was `a` and is `b`. */

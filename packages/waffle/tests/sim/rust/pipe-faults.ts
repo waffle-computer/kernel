@@ -83,6 +83,22 @@ export const pipeFaults = [
     ),
     expectedCause: "a writer sleeps although there is room",
   },
+  // The same only where a long write gives back the block that it had on loan in vain.
+  {
+    ...fault(
+      "writer-not-called-after-a-long-write-in-vain",
+      WAITS,
+      LENT,
+      "            free_block(locked, block);\n",
+      `            locked.set(block.owner(), None);
+            locked.add(ground::tables::global::blocks(), -1);
+            if let Some(pipe) = to {
+                locked.set(pipe.row().need(), 0);
+            }
+`,
+    ),
+    expectedCause: "a writer sleeps although there is room",
+  },
   // In the second step of a long read. The first one never waits with bytes in hand.
   fault(
     "reader-waits-until-all-is-there",

@@ -13,7 +13,7 @@ import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { rowOf } from "../tables.ts"
-import { borrowerOf, N, type PipePlan, processesOf, readerOf, Saw, slotOf } from "./plan.ts"
+import { N, type PipePlan, processesOf, readerOf, Saw, slotOf } from "./plan.ts"
 
 export const WAITS = "pipe.waits"
 /** Somebody found nothing for it and was called before it slept, so it looked again. */
@@ -25,7 +25,10 @@ export class Waits {
   private readonly called = new Set<number>()
   /** Who has given the lock back in a call and has neither slept nor answered since, and whether it was called meanwhile. */
   private readonly awake = new Map<number, boolean>()
-  /** Who has changed the pipe and is still in that call. It calls the others before the call is over. */
+  /**
+   * Who has changed the pipe, or has cleared how much room its writers ask for, and is still in that call. It calls the others
+   * before the call is over.
+   */
   private readonly busy = new Set<number>()
   /** Who has closed the end that gives bytes. */
   private readonly left = new Set<number>()
@@ -68,9 +71,8 @@ export class Waits {
         this.busy.delete(this.plan.ends!)
         return void this.busy.delete(actor)
       case Saw.NEED:
-        // Returning blocks clears the request under the lock. The borrower calls the writers after it unlocks.
-        if (b === 0 && this.plan.borrows > 0 && actor === borrowerOf(this.plan))
-          this.busy.add(actor)
+        // Whoever clears this calls the writers once it has given the lock back. Nobody else calls them until then.
+        if (b === 0) this.busy.add(actor)
         return
       case Saw.BLOCK:
         this.block = b

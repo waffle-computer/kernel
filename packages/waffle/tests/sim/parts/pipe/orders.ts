@@ -1,5 +1,5 @@
 /** Two actors at one pipe: each goes on in the middle of the other one's calls, or one stands still there. */
-import { KEPT_BLOCKS } from "../../../../kernel/tables/layout.ts"
+import { KEPT_BLOCKS, SMALL_PIPE_BYTES } from "../../../../kernel/tables/layout.ts"
 import type { Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"
@@ -7,7 +7,7 @@ import { AT } from "../../lock/tables.ts"
 import { everyEndOf } from "../every-end.ts"
 import { allReach, everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
 import { BEGAN_ANEW, TAKEN_BACK } from "./beginnings.ts"
-import { borrowerOf, N, ONE_STEP, type PipePlan, readerOf } from "./plan.ts"
+import { borrowerOf, N, ONE_STEP, type PipePlan, readerOf, Saw } from "./plan.ts"
 import { GROWN, IN_VAIN, OVERTAKEN, PipeMoment } from "./rules.ts"
 import { TriesMoment } from "./tries.ts"
 
@@ -61,8 +61,8 @@ const reading: PipePlan = {
   ends: readerOf(dying, 0),
 }
 const [READER, BORROWER] = [readerOf(lending, 0), borrowerOf(lending)] as const
-/** How long they stand still: the short writer before each of its writes, whoever has the block, and the reader. */
-const [FIRST_MS, SECOND_MS, BLOCK_MS, READER_MS] = [1, 3, 2, 6] as const
+/** How long they stand still: the short writer before each of its writes, whoever has the block, the reader, and who comes last. */
+const [FIRST_MS, SECOND_MS, BLOCK_MS, READER_MS, LAST_MS] = [1, 3, 2, 6, 10] as const
 /**
  * Somebody has the block, so the long write fills the small ring and waits. The reader stands still before one access after the
  * other. When it has taken something by then, the next write goes over the end of the ring. Then the block is free again, and one
@@ -105,6 +105,38 @@ class Growing extends LockOrders<PipePlan> {
   }
 }
 
+/** The long write gets the only block on loan. Somebody else fills the small ring meanwhile, and waits with one more byte. */
+const returning: PipePlan = {
+  ...lending,
+  writes: [[12_000], [SMALL_PIPE_BYTES, 1]],
+  borrows: 0,
+  leavesAfter: 2,
+}
+/**
+ * The long writer gives its block back in vain, and stands still after it has unlocked and before it calls the short one. The reader
+ * takes some bytes meanwhile, and calls nobody. It reads and leaves only much later, so even a writer that missed the call can finish.
+ */
+class Returning extends LockOrders<PipePlan> {
+  beforeCall(): Case<PipePlan> {
+    this.look([])
+    const lent = this.noted(LONG, Saw.LOAN)!
+    const pauses: Pause[] = [
+      [LONG, this.givesBack(LONG, lent.step)!.own + 1, SECOND_MS],
+      [SHORT, this.accessesOf(SHORT)[0]!.own, FIRST_MS],
+      [READER, this.accessesOf(READER)[0]!.own, READER_MS],
+    ]
+    this.look([], { pauses })
+    const cleared = this.notes.find(
+      ({ actor, kind, b }) => actor === LONG && kind === Saw.NEED && b === 0,
+    )!
+    pauses.push([LONG, this.givesBack(LONG, cleared.step)!.own + 1, READER_MS])
+    this.look([], { pauses })
+    const got = this.noted(READER, N.GOT)!
+    pauses.push([READER, this.accessesOf(READER, got.step)[0]!.own, LAST_MS])
+    return this.caseWith([], { pauses })
+  }
+}
+
 /** Both readers read twice, and the second one is the page or a program. All that is written fits into a block. */
 const copying: PipePlan = {
   ...planFor([65_536]),
@@ -136,7 +168,7 @@ const writeThroughABlock: Overtaken = {
   ends: N.WROTE,
   last: readerOf(filling, 0),
 }
-const [QUICK_MS, LAST_MS] = [3, 10] as const
+const QUICK_MS = 3
 /** The slow one stands still before one access of its first call after the other, and the quick one is at the pipe meanwhile. */
 class Overtaking extends LockOrders<PipePlan> {
   *all({ slow, quick, ends, last }: Overtaken): Generator<Case<PipePlan>> {
@@ -199,6 +231,9 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
   ),
   "a-pipe-that-grows-before-the-call": searchOf(suite, [GROWN], (runner) => [
     new Growing(runner, suite, { ...lending, leavesAfter: 1 }, BORROWER).beforeCall(),
+  ]),
+  "a-block-that-comes-back-before-the-call": searchOf(suite, [IN_VAIN], (runner) => [
+    new Returning(runner, suite, returning, LONG).beforeCall(),
   ]),
   // An empty pipe begins anew. The writer comes when somebody has read the byte before its bytes.
   "every-end-of-a-new-beginning": everyEndOf(suite, {

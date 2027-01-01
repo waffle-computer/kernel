@@ -74,7 +74,7 @@ function writeOne(note: Context<PipePlan>["note"], calls: PipeCalls, all: Uint8A
   let [bytes, sent] = [all, 0]
   while (sent < bytes.length) {
     note(N.WRITES, bytes.length - sent, bytes.length)
-    const wrote = calls.write(bytes, sent)
+    const wrote = calls.write(bytes, sent, () => note(N.RELEASED))
     note(N.WROTE, wrote)
     if (wrote > 0) {
       sent += wrote
