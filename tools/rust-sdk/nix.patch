@@ -6,6 +6,24 @@
 +        waffle: { target_os = "waffle" },
          watchos: { target_os = "watchos" },
          tvos: { target_os = "tvos" },
+--- a/nix-0.32.0/src/dir.rs
++++ b/nix-0.32.0/src/dir.rs
+@@ -295,5 +295,5 @@
+         cfg_if! {
+             if #[cfg(any(target_os = "aix",
+-                         target_os = "emscripten",
++                         waffle, target_os = "emscripten",
+                          target_os = "fuchsia",
+                          target_os = "haiku",
+--- a/nix-0.32.0/src/env.rs
++++ b/nix-0.32.0/src/env.rs
+@@ -45,5 +45,5 @@
+                      target_os = "wasi",
+                      target_env = "uclibc",
+-                     target_os = "emscripten"))] {
++                     waffle, target_os = "emscripten"))] {
+             let ret = unsafe { libc::clearenv() };
+         } else {
 --- a/nix-0.32.0/src/errno.rs
 +++ b/nix-0.32.0/src/errno.rs
 @@ -32,4 +32,5 @@
@@ -190,24 +208,6 @@
 +            libc::ENOTCAPABLE => ENOTCAPABLE,
              libc::EPROTO => EPROTO,
              _ => UnknownErrno,
---- a/nix-0.32.0/src/dir.rs
-+++ b/nix-0.32.0/src/dir.rs
-@@ -295,5 +295,5 @@
-         cfg_if! {
-             if #[cfg(any(target_os = "aix",
--                         target_os = "emscripten",
-+                         waffle, target_os = "emscripten",
-                          target_os = "fuchsia",
-                          target_os = "haiku",
---- a/nix-0.32.0/src/env.rs
-+++ b/nix-0.32.0/src/env.rs
-@@ -45,5 +45,5 @@
-                      target_os = "wasi",
-                      target_env = "uclibc",
--                     target_os = "emscripten"))] {
-+                     waffle, target_os = "emscripten"))] {
-             let ret = unsafe { libc::clearenv() };
-         } else {
 --- a/nix-0.32.0/src/fcntl.rs
 +++ b/nix-0.32.0/src/fcntl.rs
 @@ -35,5 +35,5 @@
@@ -286,6 +286,14 @@
 +        waffle,
  ))]
  mod os {
+--- a/nix-0.32.0/src/lib.rs
++++ b/nix-0.32.0/src/lib.rs
+@@ -213,4 +213,5 @@
+ }
+
++#[cfg(not(waffle))]
+ feature! {
+     #![feature = "syslog"]
 --- a/nix-0.32.0/src/poll.rs
 +++ b/nix-0.32.0/src/poll.rs
 @@ -147,8 +147,8 @@
@@ -299,26 +307,106 @@
 +        #[cfg(not(any(target_os = "redox", waffle)))]
          POLLWRBAND;
          /// Error condition (only returned in
---- a/nix-0.32.0/src/pty.rs
-+++ b/nix-0.32.0/src/pty.rs
-@@ -349,4 +349,5 @@
- /// * [Linux](https://man7.org/linux/man-pages/man3/forkpty.3.html)
- #[cfg(not(target_os = "aix"))]
-+#[cfg(not(all(waffle, target_feature = "atomics")))]
- pub unsafe fn forkpty<'a, 'b, T: Into<Option<&'a Winsize>>, U: Into<Option<&'b Termios>>>(
-     winsize: T,
+@@ -249,5 +249,5 @@
+ /// timeout argument.
+ ///
+-#[cfg(any(linux_android, freebsdlike))]
++#[cfg(any(linux_android, freebsdlike, waffle))]
+ pub fn ppoll(
+     fds: &mut [PollFd],
+--- a/nix-0.32.0/src/sys/ioctl/linux.rs
++++ b/nix-0.32.0/src/sys/ioctl/linux.rs
+@@ -6,4 +6,5 @@
+     target_os = "fuchsia",
+     target_os = "cygwin",
++    waffle,
+     target_env = "musl",
+     target_env = "ohos"
+@@ -15,4 +16,5 @@
+     target_os = "fuchsia",
+     target_os = "cygwin",
++    waffle,
+     target_env = "musl",
+     target_env = "ohos"
+--- a/nix-0.32.0/src/sys/ioctl/mod.rs
++++ b/nix-0.32.0/src/sys/ioctl/mod.rs
+@@ -232,5 +232,6 @@
+     target_os = "fuchsia",
+     target_os = "redox",
+-    target_os = "cygwin"
++    target_os = "cygwin",
++    waffle
+ ))]
+ #[macro_use]
+@@ -241,5 +242,6 @@
+     target_os = "fuchsia",
+     target_os = "redox",
+-    target_os = "cygwin"
++    target_os = "cygwin",
++    waffle
+ ))]
+ pub use self::linux::*;
+--- a/nix-0.32.0/src/sys/mman.rs
++++ b/nix-0.32.0/src/sys/mman.rs
+@@ -83,5 +83,5 @@
+         ///
+         /// This was removed in FreeBSD 11 and is unused in DragonFlyBSD.
+-        #[cfg(not(any(freebsdlike, target_os = "aix", target_os = "hurd", target_os = "redox")))]
++        #[cfg(not(any(freebsdlike, target_os = "aix", target_os = "hurd", target_os = "redox", waffle)))]
+         MAP_NORESERVE;
+         /// Populate page tables for a mapping.
+@@ -282,5 +282,5 @@
+         MADV_DODUMP,
+         /// Specify that the application no longer needs the pages in the given range.
+-        #[cfg(not(any(target_os = "aix", target_os = "hurd", target_os = "cygwin", target_os = "redox")))]
++        #[cfg(not(any(target_os = "aix", target_os = "hurd", target_os = "cygwin", target_os = "redox", waffle)))]
+         MADV_FREE,
+         /// Request that the system not flush the current range to disk unless it needs to.
+@@ -358,5 +358,5 @@
+ }
+
+-#[cfg(not(any(target_os = "haiku", target_os = "cygwin", target_os = "redox")))]
++#[cfg(not(any(target_os = "haiku", target_os = "cygwin", target_os = "redox", waffle)))]
+ libc_bitflags! {
+     /// Flags for [`mlockall`].
+@@ -401,5 +401,5 @@
+ ///
+ /// [`mlockall(2)`]: https://man7.org/linux/man-pages/man2/mlockall.2.html
+-#[cfg(not(any(target_os = "haiku", target_os = "cygwin", target_os = "redox")))]
++#[cfg(not(any(target_os = "haiku", target_os = "cygwin", target_os = "redox", waffle)))]
+ pub fn mlockall(flags: MlockAllFlags) -> Result<()> {
+     unsafe { Errno::result(libc::mlockall(flags.bits())) }.map(drop)
+@@ -411,5 +411,5 @@
+ ///
+ /// [`munlockall(2)`]: https://man7.org/linux/man-pages/man2/munlockall.2.html
+-#[cfg(not(any(target_os = "haiku", target_os = "cygwin", target_os = "redox")))]
++#[cfg(not(any(target_os = "haiku", target_os = "cygwin", target_os = "redox", waffle)))]
+ pub fn munlockall() -> Result<()> {
+     unsafe { Errno::result(libc::munlockall()) }.map(drop)
+--- a/nix-0.32.0/src/sys/mod.rs
++++ b/nix-0.32.0/src/sys/mod.rs
+@@ -17,5 +17,5 @@
+     #![feature = "event"]
+
+-    #[cfg(linux_android)]
++    #[cfg(any(linux_android, waffle))]
+     #[allow(missing_docs)]
+     pub mod epoll;
+@@ -25,5 +25,5 @@
+
+     /// Event file descriptor.
+-    #[cfg(any(linux_android, target_os = "freebsd"))]
++    #[cfg(any(linux_android, waffle, target_os = "freebsd"))]
+     pub mod eventfd;
+ }
+@@ -43,4 +43,5 @@
+     target_os = "redox",
+     target_os = "cygwin",
++    waffle,
+ ))]
+ #[cfg(feature = "ioctl")]
 --- a/nix-0.32.0/src/sys/pthread.rs
 +++ b/nix-0.32.0/src/sys/pthread.rs
-@@ -1,7 +1,7 @@
- //! Low level threading primitives
-
--#[cfg(not(target_os = "redox"))]
-+#[cfg(not(any(target_os = "redox", all(waffle, not(target_feature = "atomics")))))]
- use crate::errno::Errno;
--#[cfg(not(target_os = "redox"))]
-+#[cfg(not(any(target_os = "redox", all(waffle, not(target_feature = "atomics")))))]
- use crate::Result;
- use libc::{self, pthread_t};
 @@ -30,5 +30,5 @@
  /// [`pthread_kill(3)`]: https://pubs.opengroup.org/onlinepubs/9699919799/functions/pthread_kill.html
  #[allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -326,114 +414,130 @@
 +#[cfg(not(any(target_os = "redox", all(waffle, not(target_feature = "atomics")))))]
  pub fn pthread_kill<T>(thread: Pthread, signal: T) -> Result<()>
      where T: Into<Option<crate::sys::signal::Signal>>
---- a/nix-0.32.0/src/sys/termios.rs
-+++ b/nix-0.32.0/src/sys/termios.rs
-@@ -167,5 +167,5 @@
-     pub control_chars: [libc::cc_t; NCCS],
-     /// Line discipline (see `termios.c_line` documentation)
--    #[cfg(linux_android)]
-+    #[cfg(any(linux_android, waffle))]
-     pub line_discipline: libc::cc_t,
-     /// Line discipline (see `termios.c_line` documentation)
-@@ -187,5 +187,5 @@
-             termios.c_lflag = self.local_flags.bits();
-             termios.c_cc = self.control_chars;
--            #[cfg(any(linux_android, target_os = "haiku"))]
-+            #[cfg(any(linux_android, waffle, target_os = "haiku"))]
-             {
-                 termios.c_line = self.line_discipline;
-@@ -209,5 +209,5 @@
-             termios.c_lflag = self.local_flags.bits();
-             termios.c_cc = self.control_chars;
--            #[cfg(any(linux_android, target_os = "haiku"))]
-+            #[cfg(any(linux_android, waffle, target_os = "haiku"))]
-             {
-                 termios.c_line = self.line_discipline;
-@@ -225,5 +225,5 @@
-         self.local_flags = LocalFlags::from_bits_truncate(termios.c_lflag);
-         self.control_chars = termios.c_cc;
--        #[cfg(any(linux_android, target_os = "haiku"))]
-+        #[cfg(any(linux_android, waffle, target_os = "haiku"))]
-         {
-             self.line_discipline = termios.c_line;
-@@ -241,5 +241,5 @@
-             local_flags: LocalFlags::from_bits_truncate(termios.c_lflag),
-             control_chars: termios.c_cc,
--            #[cfg(any(linux_android, target_os = "haiku"))]
-+            #[cfg(any(linux_android, waffle, target_os = "haiku"))]
-             line_discipline: termios.c_line,
-         }
-@@ -304,33 +304,33 @@
-         #[cfg(solarish)]
-         B307200,
+--- a/nix-0.32.0/src/sys/resource.rs
++++ b/nix-0.32.0/src/sys/resource.rs
+@@ -1,7 +1,10 @@
+ //! Configure the process resource limits.
+ use cfg_if::cfg_if;
+-use libc::{c_int, c_long, rusage};
++use libc::c_int;
++#[cfg(not(waffle))]
++use libc::{c_long, rusage};
+
+ use crate::errno::Errno;
++#[cfg(not(waffle))]
+ use crate::sys::time::TimeVal;
+ use crate::Result;
+@@ -22,5 +25,6 @@
+         target_os = "illumos",
+         all(target_os = "linux", not(target_env = "gnu")),
+-        target_os = "cygwin"
++        target_os = "cygwin",
++        waffle
+     ))]{
+         use libc::rlimit;
+@@ -54,5 +58,6 @@
+             target_os = "illumos",
+             all(target_os = "linux", not(any(target_env = "gnu", target_env = "uclibc"))),
+-            target_os = "cygwin"
++            target_os = "cygwin",
++            waffle
+         ), repr(i32))]
+     #[non_exhaustive]
+@@ -80,20 +85,20 @@
+         RLIMIT_KQUEUES,
+
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         /// A limit on the combined number of flock locks and fcntl leases that
+         /// this process may establish.
+         RLIMIT_LOCKS,
+
+-        #[cfg(any(linux_android, target_os = "freebsd", netbsdlike))]
++        #[cfg(any(linux_android, waffle, target_os = "freebsd", netbsdlike))]
+         /// The maximum size (in bytes) which a process may lock into memory
+         /// using the mlock(2) system call.
+         RLIMIT_MEMLOCK,
+
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         /// A limit on the number of bytes that can be allocated for POSIX
+         /// message queues  for  the  real  user  ID  of  the  calling process.
+         RLIMIT_MSGQUEUE,
+
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         /// A ceiling to which the process's nice value can be raised using
+         /// setpriority or nice.
+@@ -102,4 +107,5 @@
+         #[cfg(any(
+             linux_android,
++            waffle,
+             target_os = "freebsd",
+             netbsdlike,
+@@ -114,5 +120,5 @@
+         RLIMIT_NPTS,
+
 -        #[cfg(any(linux_android,
 +        #[cfg(any(linux_android, waffle,
-                   solarish,
-                   target_os = "freebsd",
-                   target_os = "netbsd"))]
-         B460800,
+             target_os = "freebsd",
+             netbsdlike,
+@@ -123,10 +129,10 @@
+         RLIMIT_RSS,
+
 -        #[cfg(linux_android)]
 +        #[cfg(any(linux_android, waffle))]
-         B500000,
+         /// A ceiling on the real-time priority that may be set for this process
+         /// using sched_setscheduler and  sched_set‐ param.
+         RLIMIT_RTPRIO,
+
+-        #[cfg(any(target_os = "linux"))]
++        #[cfg(any(target_os = "linux", waffle))]
+         /// A limit (in microseconds) on the amount of CPU time that a process
+         /// scheduled under a real-time scheduling policy may con‐ sume without
+@@ -134,5 +140,5 @@
+         RLIMIT_RTTIME,
+
 -        #[cfg(linux_android)]
 +        #[cfg(any(linux_android, waffle))]
-         B576000,
--        #[cfg(any(linux_android,
-+        #[cfg(any(linux_android, waffle,
-                   solarish,
-                   target_os = "freebsd",
-                   target_os = "netbsd"))]
-         B921600,
--        #[cfg(linux_android)]
-+        #[cfg(any(linux_android, waffle))]
-         B1000000,
--        #[cfg(linux_android)]
-+        #[cfg(any(linux_android, waffle))]
-         B1152000,
--        #[cfg(linux_android)]
-+        #[cfg(any(linux_android, waffle))]
-         B1500000,
--        #[cfg(linux_android)]
-+        #[cfg(any(linux_android, waffle))]
-         B2000000,
--        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
-+        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
-         B2500000,
--        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
-+        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
-         B3000000,
--        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
-+        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
-         B3500000,
--        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
-+        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
-         B4000000,
-     }
-@@ -491,5 +491,5 @@
-         #[cfg(not(any(target_os = "redox", target_os = "haiku")))]
-         IMAXBEL;
--        #[cfg(any(linux_android, apple_targets))]
-+        #[cfg(any(linux_android, waffle, apple_targets))]
-         IUTF8;
-     }
-@@ -645,13 +645,13 @@
-         #[cfg(not(any(target_os = "redox", target_os = "aix")))]
-         CRTSCTS;
--        #[cfg(linux_android)]
-+        #[cfg(any(linux_android, waffle))]
-         CBAUD;
--        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "mips"))))]
-+        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "mips"))))]
-         CMSPAR;
--        #[cfg(any(target_os = "android",
-+        #[cfg(any(waffle, target_os = "android",
-                   all(target_os = "linux",
-                       not(any(target_arch = "powerpc", target_arch = "powerpc64")))))]
-         CIBAUD;
--        #[cfg(linux_android)]
-+        #[cfg(any(linux_android, waffle))]
-         CBAUDEX;
-         #[cfg(bsd)]
+         /// A limit on the number of signals that may be queued for the real
+         /// user ID of the  calling  process.
+@@ -251,4 +257,5 @@
+ }
+
++#[cfg(not(waffle))]
+ libc_enum! {
+     /// Whose resource usage should be returned by [`getrusage`].
+@@ -268,4 +275,5 @@
+ }
+
++#[cfg(not(waffle))]
+ /// Output of `getrusage` with information about resource usage. Some of the fields
+ /// may be unused in some platforms, and will be always zeroed out. See their manuals
+@@ -275,4 +283,5 @@
+ pub struct Usage(rusage);
+
++#[cfg(not(waffle))]
+ impl AsRef<rusage> for Usage {
+     fn as_ref(&self) -> &rusage {
+@@ -281,4 +290,5 @@
+ }
+
++#[cfg(not(waffle))]
+ impl AsMut<rusage> for Usage {
+     fn as_mut(&mut self) -> &mut rusage {
+@@ -287,4 +297,5 @@
+ }
+
++#[cfg(not(waffle))]
+ impl Usage {
+     /// Total amount of time spent executing in user mode.
+@@ -376,4 +387,5 @@
+ }
+
++#[cfg(not(waffle))]
+ /// Get usage information for a process, its children or the current thread
+ ///
 --- a/nix-0.32.0/src/sys/signal.rs
 +++ b/nix-0.32.0/src/sys/signal.rs
 @@ -62,5 +62,5 @@
@@ -548,6 +652,332 @@
 +        waffle
      ))]
      #[doc(alias("sigsuspend"))]
+--- a/nix-0.32.0/src/sys/termios.rs
++++ b/nix-0.32.0/src/sys/termios.rs
+@@ -167,5 +167,5 @@
+     pub control_chars: [libc::cc_t; NCCS],
+     /// Line discipline (see `termios.c_line` documentation)
+-    #[cfg(linux_android)]
++    #[cfg(any(linux_android, waffle))]
+     pub line_discipline: libc::cc_t,
+     /// Line discipline (see `termios.c_line` documentation)
+@@ -187,5 +187,5 @@
+             termios.c_lflag = self.local_flags.bits();
+             termios.c_cc = self.control_chars;
+-            #[cfg(any(linux_android, target_os = "haiku"))]
++            #[cfg(any(linux_android, waffle, target_os = "haiku"))]
+             {
+                 termios.c_line = self.line_discipline;
+@@ -209,5 +209,5 @@
+             termios.c_lflag = self.local_flags.bits();
+             termios.c_cc = self.control_chars;
+-            #[cfg(any(linux_android, target_os = "haiku"))]
++            #[cfg(any(linux_android, waffle, target_os = "haiku"))]
+             {
+                 termios.c_line = self.line_discipline;
+@@ -225,5 +225,5 @@
+         self.local_flags = LocalFlags::from_bits_truncate(termios.c_lflag);
+         self.control_chars = termios.c_cc;
+-        #[cfg(any(linux_android, target_os = "haiku"))]
++        #[cfg(any(linux_android, waffle, target_os = "haiku"))]
+         {
+             self.line_discipline = termios.c_line;
+@@ -241,5 +241,5 @@
+             local_flags: LocalFlags::from_bits_truncate(termios.c_lflag),
+             control_chars: termios.c_cc,
+-            #[cfg(any(linux_android, target_os = "haiku"))]
++            #[cfg(any(linux_android, waffle, target_os = "haiku"))]
+             line_discipline: termios.c_line,
+         }
+@@ -304,33 +304,33 @@
+         #[cfg(solarish)]
+         B307200,
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   solarish,
+                   target_os = "freebsd",
+                   target_os = "netbsd"))]
+         B460800,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B500000,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B576000,
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   solarish,
+                   target_os = "freebsd",
+                   target_os = "netbsd"))]
+         B921600,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B1000000,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B1152000,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B1500000,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B2000000,
+-        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
++        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
+         B2500000,
+-        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
++        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
+         B3000000,
+-        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
++        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
+         B3500000,
+-        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
++        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
+         B4000000,
+     }
+@@ -479,5 +479,5 @@
+         IXON;
+         IXOFF;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "aix",
+                   target_os = "cygwin",
+@@ -491,5 +491,5 @@
+         #[cfg(not(any(target_os = "redox", target_os = "haiku")))]
+         IMAXBEL;
+-        #[cfg(any(linux_android, apple_targets))]
++        #[cfg(any(linux_android, waffle, apple_targets))]
+         IUTF8;
+     }
+@@ -500,5 +500,5 @@
+     pub struct OutputFlags: tcflag_t {
+         OPOST;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   target_os = "openbsd"))]
+@@ -508,9 +508,9 @@
+         ONOCR as tcflag_t;
+         ONLRET as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         OFDEL as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "aix",
+                   target_os = "cygwin",
+@@ -523,69 +523,69 @@
+                   apple_targets))]
+         OFILL as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         NL0 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         NL1 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         CR0 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         CR1 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         CR2 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         CR3 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "freebsd",
+                   target_os = "haiku",
+                   apple_targets))]
+         TAB0 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         TAB1 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         TAB2 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "freebsd",
+                   target_os = "haiku",
+                   apple_targets))]
+         TAB3 as tcflag_t;
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         XTABS;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         BS0 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         BS1 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         VT0 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         VT1 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         FF0 as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+@@ -600,26 +600,26 @@
+         // is resolved.
+
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         NLDLY as tcflag_t; // FIXME: Datatype needs to be corrected in libc for mac
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         CRDLY as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "freebsd",
+                   target_os = "haiku",
+                   apple_targets))]
+         TABDLY as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         BSDLY as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+         VTDLY as tcflag_t;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "haiku",
+                   apple_targets))]
+@@ -645,13 +645,13 @@
+         #[cfg(not(any(target_os = "redox", target_os = "aix")))]
+         CRTSCTS;
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         CBAUD;
+-        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "mips"))))]
++        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "mips"))))]
+         CMSPAR;
+-        #[cfg(any(target_os = "android",
++        #[cfg(any(waffle, target_os = "android",
+                   all(target_os = "linux",
+                       not(any(target_arch = "powerpc", target_arch = "powerpc64")))))]
+         CIBAUD;
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         CBAUDEX;
+         #[cfg(bsd)]
+@@ -706,5 +706,5 @@
+         PENDIN;
+         NOFLSH;
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   target_os = "aix",
+                   target_os = "haiku",
+--- a/nix-0.32.0/src/sys/wait.rs
++++ b/nix-0.32.0/src/sys/wait.rs
+@@ -8,4 +8,5 @@
+ use std::convert::TryFrom;
+ #[cfg(any(
++    waffle,
+     target_os = "android",
+     all(target_os = "linux", not(target_env = "uclibc")),
+@@ -25,5 +26,5 @@
+         WUNTRACED;
+         /// Report the status of selected processes which have terminated.
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   apple_targets,
+                   target_os = "freebsd",
+@@ -37,5 +38,5 @@
+         WCONTINUED;
+         /// An alias for WUNTRACED.
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   apple_targets,
+                   target_os = "freebsd",
+@@ -45,5 +46,5 @@
+         WSTOPPED;
+         /// Don't reap, just poll status.
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   apple_targets,
+                   target_os = "freebsd",
+@@ -240,4 +241,5 @@
+     /// the passed siginfo_t.
+     #[cfg(any(
++        waffle,
+         target_os = "android",
+         target_os = "freebsd",
+@@ -325,4 +327,5 @@
+ /// The ID argument for `waitid`
+ #[cfg(any(
++    waffle,
+     target_os = "android",
+     target_os = "freebsd",
+@@ -353,4 +356,5 @@
+ /// See also [waitid(2)](https://pubs.opengroup.org/onlinepubs/9699919799/functions/waitid.html)
+ #[cfg(any(
++    waffle,
+     target_os = "android",
+     target_os = "freebsd",
+--- a/nix-0.32.0/src/time.rs
++++ b/nix-0.32.0/src/time.rs
+@@ -46,5 +46,6 @@
+         target_os = "watchos",
+         target_os = "redox",
+-        target_os = "hermit"
++        target_os = "hermit",
++        waffle
+     )))]
+     pub fn set_time(self, timespec: TimeSpec) -> Result<()> {
+@@ -226,5 +227,6 @@
+     target_os = "watchos",
+     target_os = "redox",
+-    target_os = "hermit"
++    target_os = "hermit",
++    waffle
+ )))]
+ pub fn clock_settime(clock_id: ClockId, timespec: TimeSpec) -> Result<()> {
 --- a/nix-0.32.0/src/unistd.rs
 +++ b/nix-0.32.0/src/unistd.rs
 @@ -15,4 +15,5 @@
@@ -556,24 +986,24 @@
 +    waffle,
      target_os = "hurd",
      target_os = "redox",
-@@ -286,4 +287,5 @@
- /// [async-signal-safe]: https://man7.org/linux/man-pages/man7/signal-safety.7.html
- #[inline]
-+#[cfg(not(all(waffle, target_feature = "atomics")))]
- pub unsafe fn fork() -> Result<ForkResult> {
-     use self::ForkResult::*;
-@@ -671,4 +673,5 @@
+@@ -671,4 +672,5 @@
      target_os = "freebsd",
      target_os = "fuchsia",
 +    waffle,
      target_os = "hurd",
      target_os = "linux"
-@@ -710,4 +713,5 @@
+@@ -710,4 +712,5 @@
      target_os = "freebsd",
      target_os = "fuchsia",
 +    waffle,
      target_os = "hurd",
      target_os = "linux"
+@@ -1282,4 +1285,5 @@
+ #[cfg(any(
+         linux_android,
++        waffle,
+         freebsdlike,
+         solarish,
 @@ -1302,5 +1306,5 @@
  /// will be returned if the name is not valid or the current process does not
  /// have permissions to update the host name.
@@ -594,69 +1024,82 @@
 +#[cfg(not(any(target_os = "fuchsia", waffle)))]
  pub fn chroot<P: ?Sized + NixPath>(path: &P) -> Result<()> {
      let res =
-@@ -1735,4 +1740,5 @@
+@@ -1688,4 +1693,5 @@
+     bsd,
+     linux_android,
++    waffle,
+     solarish,
+     target_os = "haiku",
+@@ -1735,4 +1741,5 @@
      target_os = "emscripten",
      target_os = "fuchsia",
 +    waffle,
      target_os = "aix",
      target_os = "hurd",
-@@ -3532,5 +3538,5 @@
+@@ -2235,5 +2242,5 @@
+
+ /// Process accounting
+-#[cfg(not(any(target_os = "redox", target_os = "haiku", target_os = "cygwin")))]
++#[cfg(not(any(target_os = "redox", target_os = "haiku", target_os = "cygwin", waffle)))]
+ pub mod acct {
+     use crate::errno::Errno;
+@@ -3532,5 +3539,5 @@
          solarish,
          target_os = "aix",
 -        target_os = "fuchsia",
 +        waffle, target_os = "fuchsia",
          target_os = "haiku",
          target_os = "hurd",
-@@ -3544,5 +3550,5 @@
+@@ -3544,5 +3551,5 @@
          solarish,
          target_os = "aix",
 -        target_os = "fuchsia",
 +        waffle, target_os = "fuchsia",
          target_os = "haiku",
          target_os = "hurd",
-@@ -3556,5 +3562,5 @@
+@@ -3556,5 +3563,5 @@
          solarish,
          target_os = "aix",
 -        target_os = "fuchsia",
 +        waffle, target_os = "fuchsia",
          target_os = "haiku",
          target_os = "hurd",
-@@ -3611,5 +3617,5 @@
+@@ -3611,5 +3618,5 @@
                      solarish,
                      target_os = "aix",
 -                    target_os = "fuchsia",
 +                    waffle, target_os = "fuchsia",
                      target_os = "haiku",
                      target_os = "hurd",
-@@ -3623,5 +3629,5 @@
+@@ -3623,5 +3630,5 @@
                      solarish,
                      target_os = "aix",
 -                    target_os = "fuchsia",
 +                    waffle, target_os = "fuchsia",
                      target_os = "haiku",
                      target_os = "hurd",
-@@ -3634,5 +3640,5 @@
+@@ -3634,5 +3641,5 @@
                      solarish,
                      target_os = "aix",
 -                    target_os = "fuchsia",
 +                    waffle, target_os = "fuchsia",
                      target_os = "haiku",
                      target_os = "hurd",
-@@ -3677,5 +3683,5 @@
+@@ -3677,5 +3684,5 @@
                  solarish,
                  target_os = "aix",
 -                target_os = "fuchsia",
 +                waffle, target_os = "fuchsia",
                  target_os = "haiku",
                  target_os = "hurd",
-@@ -3688,5 +3694,5 @@
+@@ -3688,5 +3695,5 @@
                  solarish,
                  target_os = "aix",
 -                target_os = "fuchsia",
 +                waffle, target_os = "fuchsia",
                  target_os = "haiku",
                  target_os = "hurd",
-@@ -3699,5 +3705,5 @@
+@@ -3699,5 +3706,5 @@
                  solarish,
                  target_os = "aix",
 -                target_os = "fuchsia",

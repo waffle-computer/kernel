@@ -50,10 +50,10 @@ index 34b0526..8e3c7d6 100644
  pub(crate) mod posix;
 diff --git a/src/new/common/wasi_libc.rs b/src/new/common/wasi_libc.rs
 new file mode 100644
-index 0000000..c1d933b
+index 0000000..e934672
 --- /dev/null
 +++ b/src/new/common/wasi_libc.rs
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,663 @@
 +//! Declarations shared by WASI and Waffle.
 +
 +use core::iter::Iterator;
@@ -129,13 +129,38 @@ index 0000000..c1d933b
 +        pub revents: c_short,
 +    }
 +
++    pub struct pthread_attr_t {
++        size: [c_long; 9],
++    }
++}
++
++s_no_extra_traits! {
 +    pub struct fd_set {
 +        __nfds: usize,
 +        __fds: [c_int; FD_SETSIZE as usize],
 +    }
++}
 +
-+    pub struct pthread_attr_t {
-+        size: [c_long; 9],
++// Sets are equal when they hold the same descriptors. FD_CLR and select reorder the array and
++// leave old descriptors behind its end.
++#[cfg(feature = "extra_traits")]
++impl PartialEq for fd_set {
++    fn eq(&self, other: &Self) -> bool {
++        let fds = &self.__fds[..self.__nfds];
++        let others = &other.__fds[..other.__nfds];
++        fds.len() == others.len() && fds.iter().all(|fd| others.contains(fd))
++    }
++}
++
++#[cfg(feature = "extra_traits")]
++impl Eq for fd_set {}
++
++#[cfg(feature = "extra_traits")]
++impl hash::Hash for fd_set {
++    fn hash<H: hash::Hasher>(&self, state: &mut H) {
++        // A sum is the same in every order.
++        self.__nfds.hash(state);
++        self.__fds[..self.__nfds].iter().sum::<c_int>().hash(state);
 +    }
 +}
 +
@@ -676,7 +701,7 @@ index 0000000..c1d933b
 +    }
 +
 +    pub unsafe fn FD_ZERO(set: *mut fd_set) -> () {
-+        // Callers can pass uninitialized storage and then copy or compare the entire set.
++        // Callers can pass uninitialized storage and then copy the entire set.
 +        set.write_bytes(0, 1);
 +    }
 +}
@@ -1168,10 +1193,10 @@ index 0000000..3f51b39
 +}
 diff --git a/src/new/waffle/fs.rs b/src/new/waffle/fs.rs
 new file mode 100644
-index 0000000..7d2cefd
+index 0000000..94171f9
 --- /dev/null
 +++ b/src/new/waffle/fs.rs
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,278 @@
 +use crate::prelude::*;
 +use crate::{
 +    blkcnt_t, blksize_t, dev_t, gid_t, ino_t, mode_t, nlink_t, off_t, size_t, ssize_t, time_t,
@@ -1378,6 +1403,7 @@ index 0000000..7d2cefd
 +pub const PROT_WRITE: c_int = 2;
 +pub const PROT_EXEC: c_int = 4;
 +
++pub const MAP_FILE: c_int = 0;
 +pub const MAP_SHARED: c_int = 0x01;
 +pub const MAP_PRIVATE: c_int = 0x02;
 +pub const MAP_FIXED: c_int = 0x10;

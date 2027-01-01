@@ -2,17 +2,30 @@ use nix::dir::Dir;
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, posix_fallocate};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::pty::openpty;
+use nix::pty::{Winsize, openpty};
 use nix::sys::select::FdSet;
 use nix::sys::signal::{SigEvent, SigSet, SigevNotify, Signal, kill};
 use nix::sys::stat::Mode;
 use nix::sys::termios::{
-    BaudRate, LocalFlags, SetArg, cfgetospeed, cfsetspeed, tcgetattr, tcsetattr,
+    BaudRate, InputFlags, LocalFlags, OutputFlags, SetArg, cfgetospeed, cfsetspeed, tcgetattr,
+    tcsetattr,
 };
 use nix::sys::uio::writev;
 use nix::unistd::{User, gethostname, getpid, getuid, pipe2, read};
 use std::io::IoSlice;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
+
+nix::ioctl_read_bad!(get_size, nix::libc::TIOCGWINSZ, Winsize);
+nix::ioctl_write_ptr_bad!(set_size, nix::libc::TIOCSWINSZ, Winsize);
+
+fn pty_size(ws_row: u16, ws_col: u16) -> Winsize {
+    Winsize {
+        ws_row,
+        ws_col,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    }
+}
 
 fn pipe() -> nix::Result<()> {
     let (reader, writer) = pipe2(OFlag::O_CLOEXEC | OFlag::O_NONBLOCK)?;
@@ -37,10 +50,22 @@ fn terminal() -> nix::Result<()> {
     let mut settings = tcgetattr(&pair.slave)?;
     cfsetspeed(&mut settings, BaudRate::B9600)?;
     settings.local_flags.toggle(LocalFlags::ECHO);
+    settings.input_flags |= InputFlags::IUCLC;
+    settings.output_flags |= OutputFlags::TAB3 | OutputFlags::OFILL;
     tcsetattr(&pair.slave, SetArg::TCSANOW, &settings)?;
     let active = tcgetattr(&pair.slave)?;
     assert_eq!(active.local_flags, settings.local_flags);
+    assert_eq!(active.input_flags, settings.input_flags);
+    assert_eq!(active.output_flags, settings.output_flags);
     assert_eq!(cfgetospeed(&active), BaudRate::B9600);
+    let mut size = pty_size(40, 100);
+    // SAFETY: Both calls take a pointer to a whole winsize.
+    unsafe {
+        set_size(pair.master.as_raw_fd(), &size)?;
+        size = pty_size(0, 0);
+        get_size(pair.slave.as_raw_fd(), &mut size)?;
+    }
+    assert_eq!((size.ws_row, size.ws_col), (40, 100));
     Ok(())
 }
 

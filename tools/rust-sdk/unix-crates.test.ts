@@ -5,6 +5,8 @@ import { checkPorts } from "./port-project.ts"
 function output(allocation: string) {
   return `chrono 1970-01-01T05:45:00+05:45
 nix ENOENT 31 signals
+nix events
+nix children
 allocation ${allocation}
 walkdir tree
 walkdir tree/link

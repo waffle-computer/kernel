@@ -5,6 +5,8 @@ use std::time::SystemTime;
 use walkdir::WalkDir;
 use walkdir::os::unix::DirEntryExt;
 
+mod children;
+mod events;
 mod posix;
 
 fn clock() {
@@ -44,5 +46,7 @@ fn walk() -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     clock();
     posix::check()?;
+    events::check()?;
+    children::check()?;
     walk()
 }
