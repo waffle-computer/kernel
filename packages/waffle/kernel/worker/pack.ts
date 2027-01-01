@@ -11,6 +11,8 @@ import { forkPartsOf } from "./compile.ts"
 import { COPY_NAME } from "./fork-stack.ts"
 import { FORK_SECTION, sectionOf } from "./packed.ts"
 import { inPieces, prepareCompanion } from "./prepare/prepare.ts"
+import { rewriteCode } from "./prepare/rewrite-code.ts"
+import { Module } from "./prepare/wasm-module.ts"
 import { undone, UNDO_SECTION, undoOf } from "./undo.ts"
 import { Cursor, HEADER_BYTES, joined, name as named, Section, sections, u32 } from "./wasm-code.ts"
 
@@ -83,6 +85,13 @@ export const forkable = (program: Uint8Array): readonly Forkable[] =>
     index: finalFuncIdx,
     isCopied: kind.kind === ClosureKind.Lazy,
   }))
+/** The numbers of the tables that a program makes larger. */
+export function growingTables(program: Uint8Array): ReadonlySet<number> {
+  const module = new Module(program)
+  const code = module.part(Section.CODE)
+  if (!code) return new Set()
+  return rewriteCode(module, code, { replace: () => undefined }).growing
+}
 /** A page that can't get the files of copies makes them itself, from the program as it was. */
 function withUndo(program: Bytes, pieces: readonly Uint8Array[]): Bytes {
   const whole = withSection(joined(pieces), UNDO_SECTION, undoOf(program, pieces))

@@ -1,32 +1,51 @@
 import assert from "node:assert/strict"
+import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
+import { InterruptProfile } from "../../packages/waffle/core/interrupt-profile.ts"
 import { inspectDefaultLauncherAbi } from "../../packages/waffle/core/preview1-abi.ts"
 import { createRuntime, type Runtime } from "../../packages/waffle/index.ts"
+import { loadWafflify } from "../../packages/waffle/interrupt/wafflify-prepare.ts"
 import { parseModuleMemory } from "../../packages/waffle/memory/declarations.ts"
 import { defineProgramPackage, installPrograms } from "../../packages/waffle/programs/index.ts"
 
-/** The kernel can't start a program with threads yet that wasn't prepared when it was built. */
-const hasThreads = (bytes: Uint8Array<ArrayBuffer>): boolean =>
-  parseModuleMemory(bytes).some(({ kind }) => kind === "shared")
+/** Only preparation can supply this import, so the launcher refuses the raw bytes. */
+function suspends(raw: Uint8Array<ArrayBuffer>) {
+  const { intrinsic_module, suspend } = ContinuationAbi.imports
+  return WebAssembly.Module.imports(new WebAssembly.Module(raw)).some(
+    ({ module, name }) => module === intrinsic_module && name === suspend,
+  )
+}
+
+async function commandSource(raw: Uint8Array<ArrayBuffer>) {
+  const forks = suspends(raw)
+  if (!forks)
+    assert.deepEqual(inspectDefaultLauncherAbi(raw, { rewritten: false }), { valid: true })
+  const shared = parseModuleMemory(raw).some(({ kind }) => kind === "shared")
+  if (!shared && !forks) return { source: async () => raw }
+  const prepare = await loadWafflify()
+  const profile = shared ? InterruptProfile.Supervised : InterruptProfile.Ordinary
+  const { bytes, receipt } = prepare(raw, profile)
+  // Wafflify replaces only its own import. Any other unknown one is still in its output.
+  if (forks)
+    assert.deepEqual(inspectDefaultLauncherAbi(bytes, { rewritten: true }), { valid: true })
+  return { source: async () => bytes, prepared: receipt }
+}
 
 /**
- * Installs the command in a runtime of its own, for as long as `exercise` takes. The runtime must have all that it imports. That is
- * the only check of a command that can't run yet: one with threads, or one that needs `missing`, a call that the kernel lacks.
+ * Pass raw Cargo output. All aliases share the command's bytes and, for threads and fork, its
+ * Wafflify receipt. Return the guest result from exercise to check it after the runtime has shut down.
  */
-export async function withCommand(
+export async function withCommand<T>(
   path: string,
   bytes: Uint8Array<ArrayBuffer>,
-  exercise: (runtime: Runtime) => Promise<void>,
-  missing?: "posix_fallocate",
-): Promise<void> {
-  assert.deepEqual(inspectDefaultLauncherAbi(bytes, { rewritten: false }), { valid: true })
-  if (missing || hasThreads(bytes)) return
+  exercise: (runtime: Runtime) => Promise<T>,
+  aliases: readonly string[] = [],
+): Promise<T> {
+  const program = { path, aliases, ...(await commandSource(bytes)) }
   const runtime = createRuntime()
   try {
     await runtime.filesystem.mkdirp("/work")
-    await installPrograms(runtime, [
-      defineProgramPackage({ name: "rust", programs: [{ path, source: async () => bytes }] }),
-    ])
-    await exercise(runtime)
+    await installPrograms(runtime, [defineProgramPackage({ name: "rust", programs: [program] })])
+    return await exercise(runtime)
   } finally {
     await runtime.dispose()
   }

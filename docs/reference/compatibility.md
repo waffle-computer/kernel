@@ -15,7 +15,7 @@ describes this checkout.
 | Runtime `waffleHostInterface` | 10                                                                                                                                                                                                  | 11                                                                                                          |
 | Program set                   | [`programs-v0.0.43`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/catalog.json), interface 10, built for runtime 0.0.209                                                      | Built and released from [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) |
 | Program packages on npm       | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands. Don't use them with runtime 0.0.212.                                                  | None                                                                                                        |
-| Waffle wasi-libc              | `waffle-v0.4.34`                                                                                                                                                                                    | [`waffle-v0.4.34`](../../packages/waffle/scripts/wasi-libc.json)                                            |
+| Waffle wasi-libc              | `waffle-v0.4.34`                                                                                                                                                                                    | [`waffle-v0.4.35`](../../packages/waffle/scripts/wasi-libc.json)                                            |
 | Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                                         | `memory` by default, `opfs` for persistence                                                                 |
 
 ## Signal delivery and libc
@@ -63,6 +63,8 @@ version has to run at the same address, for example as a second page that you ke
 If 0.0.212 opens the workspace but shows none of its files, use 0.0.204. This happens on a site
 where 0.0.204 or an older version ran after a newer one, for example because the app went back to it.
 From 0.0.205 on, a new site has its workspaces in another folder, and 0.0.212 looks only there.
+Both folders can have a workspace of the same name, each with other files. So if some files are
+missing in 0.0.212, look with 0.0.204 too.
 
 1. In the app with the old version, back the folder up and let the person save the file. Stop the
    programs that write into it first. [`move-workspace.ts`](../../packages/waffle/examples/move-workspace.ts)
@@ -116,7 +118,17 @@ it makes anything.
 The old workspace keeps using the site's storage. To delete it, use the old version, or clear the
 site's data once everything you need is in a place outside the site.
 
-No version imports the `WAFDA001` archives of `workspaces.export()` any more.
+This version can't import the archives of `workspaces.export()`, whose first bytes are `WAFDA001`.
+Keep them. An archive may be your only copy. In the app with the version that made it, import it into a
+new workspace and back the files up as above. `archive` is the archive as a `File`.
+
+```ts
+import { workspaces } from "@waffle-os/runtime/workspaces"
+
+const { id } = await workspaces.import(archive.stream(), { name: "Restored" })
+const session = await workspaces.open(id)
+const backup = await backUp(session.filesystem).finally(() => session.close())
+```
 
 ### Workspaces that are not found
 

@@ -37,6 +37,7 @@ pub const RUNTIME_PROC_SIGNATURES: &[Signature] = &[
     import("fork_restore", &[]),
     import(FORK_RESERVE_IMPORT, &[]),
     import(FORK_RESUME_IMPORT, &[]),
+    import("fork_call", &[I32]),
     import("sleep_read", &[I32; 4]),
     import("sleep_ppoll", &[I32; 5]),
     import(SLEEP_RESERVE_IMPORT, &[I32; 2]),

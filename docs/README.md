@@ -28,6 +28,7 @@ adds a workspace and shell on top of the kernel.
 ## Build guest programs
 
 - [Build C programs](wasi-libc.md) or [compile C++20 with CMake](cpp.md)
+- [Build a Go command](../tools/go-sdk/README.md) with its file rights
 - [Build a Rust command](sdk/rust.md) or [link a static Wayland client](sdk/wayland.md)
 
 ## Reference
@@ -42,6 +43,7 @@ adds a workspace and shell on top of the kernel.
 
 ## Contribute
 
+- [Set up, check a change and open a pull request](../CONTRIBUTING.md)
 - [Development](development.md), [quality gates](quality.md), [maintainable code](maintainable-code.md) and [benchmarks](benchmarks/)
 - [Architecture](architecture.md), [module owners](architecture/owners.md) and [private authority](private-authority.md)
 - [Inspect and prepare WebAssembly with Wafflify](contributor/wafflify.md)

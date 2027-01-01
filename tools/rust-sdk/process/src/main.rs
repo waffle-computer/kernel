@@ -2,6 +2,7 @@
 
 mod descriptors;
 mod search;
+mod spawn;
 
 use std::env;
 use std::fs::{self, Permissions};
@@ -20,6 +21,7 @@ const PAYLOAD: usize = 128 * 1024;
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("search") => search::check()?,
+        Some("spawn-child") => spawn::child(&env::args().nth(2).unwrap()),
         Some("check-path") => search::child()?,
         Some("return") => process::exit(STATUS),
         Some("streams") => write_streams()?,
@@ -33,6 +35,7 @@ fn main() -> io::Result<()> {
         Some("exec-target") => exec_target()?,
         Some(mode) => panic!("unexpected child mode {mode}"),
         None => {
+            spawn::check()?;
             spawn_failures()?;
             unsupported();
             streams()?;
@@ -100,22 +103,28 @@ fn spawn_failures() -> io::Result<()> {
 }
 
 fn unsupported() {
-    let reject = |command: &mut Command| {
-        command.arg("return");
-        assert_eq!(
-            command.spawn().unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
+    let expect = |error: io::Error| {
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         no_children();
     };
-    reject(Command::new(COMMAND).uid(1000));
-    reject(Command::new(COMMAND).gid(1000));
-    reject(Command::new(COMMAND).groups(&[]));
-    reject(Command::new(COMMAND).chroot("/"));
-    reject(Command::new(COMMAND).process_group(0));
-    reject(Command::new(COMMAND).setsid(true));
+    let identities: [fn(&mut Command) -> &mut Command; 4] = [
+        |command| command.uid(1000),
+        |command| command.gid(1000),
+        |command| command.groups(&[]),
+        |command| command.chroot("/"),
+    ];
+    for prepare in identities {
+        let mut command = Command::new(COMMAND);
+        prepare(command.arg("return"));
+        expect(command.spawn().unwrap_err());
+        // SAFETY: exec() refuses the command before it runs the closure.
+        unsafe { command.pre_exec(|| panic!("the closure of a refused command ran")) };
+        expect(command.exec());
+    }
+    let mut command = Command::new(COMMAND);
     // SAFETY: the empty closure performs no work in the child.
-    unsafe { reject(Command::new(COMMAND).pre_exec(|| Ok(()))) };
+    unsafe { command.arg("return").pre_exec(|| Ok(())) };
+    expect(command.spawn().unwrap_err());
 }
 
 fn kill_and_wait() -> io::Result<()> {
@@ -139,6 +148,7 @@ fn kill_and_wait() -> io::Result<()> {
 fn waitid_children() -> io::Result<()> {
     let exited = Command::new(COMMAND).arg("return").spawn()?;
     let exited_pid = exited.id();
+    let uid = unsafe { libc::getuid() };
     let mut peek: libc::siginfo_t = unsafe { core::mem::zeroed() };
     assert_eq!(
         unsafe { libc::waitid(libc::P_PID, exited_pid, &mut peek, libc::WEXITED | libc::WNOWAIT) },
@@ -147,7 +157,7 @@ fn waitid_children() -> io::Result<()> {
     assert_eq!(peek.si_signo, libc::SIGCHLD);
     assert_eq!(peek.si_code, libc::CLD_EXITED);
     assert_eq!(unsafe { peek.si_pid() }, exited_pid as libc::pid_t);
-    assert_eq!(unsafe { peek.si_uid() }, 0);
+    assert_eq!(unsafe { peek.si_uid() }, uid);
     assert_eq!(unsafe { peek.si_status() }, STATUS);
 
     let mut reaped: libc::siginfo_t = unsafe { core::mem::zeroed() };
@@ -157,6 +167,7 @@ fn waitid_children() -> io::Result<()> {
     );
     assert_eq!(reaped.si_code, libc::CLD_EXITED);
     assert_eq!(unsafe { reaped.si_pid() }, exited_pid as libc::pid_t);
+    assert_eq!(unsafe { reaped.si_uid() }, uid);
     assert_eq!(unsafe { reaped.si_status() }, STATUS);
     no_children();
 

@@ -6,14 +6,16 @@ import { conclude, Outcome, outcomeOf, parseSeconds, parseShare, togetherOf } fr
 import { rustSearches } from "./rust/suites.ts"
 
 /**
- * `bun try-orders.ts [--part I/N] [--seconds S] [--mutant NAME] [NAME …]`: all orders of these searches, or of all but
- * those by name. With `--part` it takes every Nth of them, so that several processes can share the list. It ends at the first
- * one that is wrong, and also fails when it has not come to what a search is made for.
+ * `bun try-orders.ts [--part I/N] [--orders I/N] [--seconds S] [--mutant NAME] [NAME …]`: all orders of these searches, or of all
+ * but those by name. Several processes can share the list: with `--part` each takes every Nth search, and with `--orders` every Nth
+ * order of each search. It ends at the first one that is wrong, and also fails when it has not come to what a search is made for. With
+ * `--orders` it only says that, because another process may have come to it.
  */
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     part: { type: "string", default: "0/1" },
+    orders: { type: "string", default: "0/1" },
     seconds: { type: "string", default: "Infinity" },
     mutant: { type: "string" },
     out: { type: "string", default: join(import.meta.dir, "failures") },
@@ -42,16 +44,19 @@ async function outcomeWithin(one: Named, seconds: number): Promise<Outcome> {
   const { runs, isWhole, failure, missing } = await search.tryAll({
     mutant: values.mutant,
     seconds,
+    share: orders,
   })
   if (failure) await show(one, failure)
   if (failure) return Outcome.FAILED
   console.log(`  ${name}: ${runs} orders${isWhole ? "" : ", and not all of them"}`)
   if (missing.length > 0) console.log(`  ${name} has not come to ${missing.join(", ")}`)
   // The rest of the list may still come to those.
-  const isRight = isWhole ? missing.length === 0 : runs > 0
+  const hasMissed = isWhole && orders[1] === 1 && missing.length > 0
+  const isRight = !hasMissed && (isWhole || runs > 0)
   return isRight ? outcomeOf(isWhole, seconds) : Outcome.FAILED
 }
 
+const orders = parseShare(values.orders)
 const seconds = parseSeconds(values.seconds)
 const until = performance.now() + seconds * 1000
 const all = share()
