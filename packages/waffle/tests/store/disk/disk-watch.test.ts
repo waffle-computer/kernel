@@ -134,18 +134,52 @@ test("a first look that fails is a sign too, and there is another once the next 
   page.abort()
 })
 
-test("while a clear keeps the page from its database, the disk Worker is woken up once", async () => {
+/** The page tells a sleeping Worker to look this often while Firefox owes it an answer. */
+const WAKE_MS = 500
+test.each([false, true])(
+  "a clear can start after the first wake while the page waits for its database (listing: %s)",
+  async (listing) => {
+    using time = playTime()
+    const databases = new PlayedDatabases()
+    const page = new AbortController()
+    const w = tables()
+    const cleared = Promise.withResolvers<void>()
+    if (!listing) databases.ready = cleared.promise
+    const watching = watchSite(w, page.signal, databases)
+    await time.pass(ANSWER_MS)
+    if (listing) {
+      databases.ready = cleared.promise
+      databases.ends()
+    }
+    const before = doubts(w)
+    await time.pass(WAKE_MS)
+    expect(doubts(w) - before).toBe(1)
+    // The Worker went back to sleep before the clear began. Firefox needs another answer from it.
+    await time.pass(WAKE_MS)
+    expect(doubts(w) - before).toBe(2)
+    cleared.resolve()
+    await time.pass(ANSWER_MS)
+    await watching
+    const after = doubts(w)
+    expect(databases.connected).toBe(1)
+    await time.pass(2 * WAKE_MS)
+    expect(doubts(w)).toBe(after)
+    page.abort()
+  },
+)
+
+test("the page stops waking the disk Worker even if its open never answers", async () => {
+  using time = playTime()
   const databases = new PlayedDatabases()
+  databases.ready = new Promise(() => {})
   const page = new AbortController()
   const w = tables()
-  const cleared = Promise.withResolvers<void>()
-  databases.ready = cleared.promise
-  const watching = watchSite(w, page.signal, databases)
-  while (doubts(w) === 0) await Bun.sleep(10)
-  cleared.resolve()
-  await watching
-  expect([databases.connected, doubts(w)]).toEqual([1, 2])
+  void watchSite(w, page.signal, databases)
+  await time.pass(WAKE_MS)
+  expect(doubts(w)).toBe(1)
   page.abort()
+  await time.pass(2 * WAKE_MS)
+  expect(doubts(w)).toBe(1)
 })
 
 test("once the page has its database, the disk Worker isn't woken up as if that had taken long", async () => {
