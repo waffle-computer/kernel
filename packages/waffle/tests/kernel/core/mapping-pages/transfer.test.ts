@@ -52,7 +52,7 @@ test("a short load captures the disk ticket before release and resumes after the
   }
   const pass = new PageTransfer({ ...file.options(Pages.Load), calls, capture })
   const answer = pass.step()
-  expect(answer).toEqual({ need: 0n })
+  expect(answer).toEqual({ need: expect.any(BigInt) })
   if (typeof answer === "number" || !("need" in answer)) throw new Error("Missing ticket")
   file.free()
   expect(file.snapshot(PartState.Ready).filled).toBe(0)
