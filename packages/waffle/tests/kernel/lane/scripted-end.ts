@@ -13,6 +13,8 @@ export interface ScriptedAnswer {
   readonly result: number
   /** The program's signal handlers run before it. */
   readonly afterHandlers?: boolean
+  /** So many bytes of a message go behind those of earlier calls into `Scripted.sent`. */
+  readonly takes?: number
   /** So many bytes of 7 where this argument points to. */
   readonly bytes?: { readonly argument: number; readonly count: number }
   /** A number where this argument points to. */
@@ -27,11 +29,15 @@ export interface ScriptedNumber {
 export interface Scripted {
   readonly lane: LaneBuffers
   readonly asked: Int32Array<SharedArrayBuffer>
+  /** Only for answers with `takes`. */
+  readonly sent?: Uint8Array<SharedArrayBuffer>
   readonly answers: readonly ScriptedAnswer[]
 }
 export const FILL = 7
+/** The argument of each send that points to its bytes. */
+const MESSAGE = 1
 
-self.onmessage = ({ data: { lane, asked, answers } }: MessageEvent<Scripted>) => {
+self.onmessage = ({ data: { lane, asked, sent, answers } }: MessageEvent<Scripted>) => {
   const words = new Int32Array(lane.control)
   const view = new DataView(lane.window)
   const argument = (i: number): number => words[L.Args + i * WORDS_PER_ARGUMENT]!
@@ -44,12 +50,20 @@ self.onmessage = ({ data: { lane, asked, answers } }: MessageEvent<Scripted>) =>
     Atomics.store(words, L.Turn, Turn.Program)
     Atomics.notify(words, L.Turn)
   }
+  let taken = 0
+  const take = (count: number): void => {
+    const at = argument(MESSAGE)
+    sent!.set(new Uint8Array(lane.window).subarray(at, at + count), taken)
+    taken += count
+  }
   postMessage("ready")
-  for (const [call, { result, afterHandlers, bytes, number, others = [] }] of answers.entries()) {
+  for (const [call, answer] of answers.entries()) {
+    const { result, afterHandlers, takes = 0, bytes, number, others = [] } = answer
     asks()
     const row = call * ASKED_WORDS
     asked[row] = words[L.Import]!
     for (let i = 0; i < ASKED_WORDS - 1; i++) asked[row + 1 + i] = argument(i)
+    if (takes > 0) take(takes)
     if (bytes) {
       const at = argument(bytes.argument)
       new Uint8Array(lane.window).fill(FILL, at, at + bytes.count)

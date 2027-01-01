@@ -6,13 +6,13 @@ import { Ioctl, TermiosWord } from "../tables/termios.ts"
  *
  * - `i` an i32, and `I` an i64.
  * - `*24` a pointer to 24 bytes, or null.
+ * - `?4` the same for a number that the lane has to know itself. The kernel gets a place for it also when the program leaves
+ *   out the pointer: otherwise nobody here could tell how much the call has moved or written.
  * - `s` a pointer and the length to read there. `s4`: how many values of 4 bytes.
  * - `s48#2` only the pointer. Argument 2 says how many values there are.
  * - `b` the same for what the call writes. It is copied back whole, because the window starts as a copy.
  * - `b@6` the same when the call may write less than there is room for. Argument 6 points to how much that was. The call
  *   may be offered less room than the program has, and nothing is copied when it fails.
- * - `b?6` the same when the program may leave out that pointer. The kernel gets a place for the number all the same: without
- *   it nobody here could tell what the call has written from what was in the window before.
  * - `v` a pointer, and a pointer to its length, where the call finds the room and leaves the length that it needed.
  */
 const WASI: Readonly<Record<string, string>> = {
@@ -90,12 +90,12 @@ const NET: Readonly<Record<string, string>> = {
   getsockname: "i v",
   getsockopt: "i i i v",
   listen: "i i",
-  recv: "i b?4 i *4",
-  recvfrom: "i b?6 i v *4 *4",
-  recvmsg: "i b?8 i v b4?10 *4 *4 *4",
-  send: "i s i *4",
-  sendmsg: "i s i s s4 *4",
-  sendto: "i s i s *4",
+  recv: "i b@4 i ?4",
+  recvfrom: "i b@6 i v ?4 *4",
+  recvmsg: "i b@8 i v b4@10 ?4 ?4 ?4",
+  send: "i s i ?4",
+  sendmsg: "i s i s s4 ?4",
+  sendto: "i s i s ?4",
   setsockopt: "i i i s",
   shutdown: "i i",
   socket: "i i i *4",
@@ -270,8 +270,8 @@ export interface Part {
   /** The argument that says how many values there are, or that points to the length. */
   readonly count: number
   readonly filled: number
-  /** The program may leave out the pointer of `filled`. */
-  readonly mayOmit: boolean
+  /** Of a pointer: the kernel gets a place there also when it is null. */
+  readonly hasPlace: boolean
 }
 /** What the lane does for an import. */
 export interface Shape {
@@ -284,6 +284,7 @@ const KINDS: Readonly<Record<string, Kind>> = {
   i: Kind.I32,
   I: Kind.I64,
   "*": Kind.Fixed,
+  "?": Kind.Fixed,
   s: Kind.Input,
   b: Kind.Output,
   v: Kind.Sized,
@@ -291,19 +292,18 @@ const KINDS: Readonly<Record<string, Kind>> = {
 const PAIRS: ReadonlySet<Kind> = new Set([Kind.Input, Kind.Output, Kind.Partial, Kind.Sized])
 
 /** The size of a value, and another argument that belongs to this one. */
-const MARK = /^(\d*)(?:([@?#])(\d+))?$/
+const MARK = /^(\d*)(?:([@#])(\d+))?$/
 
 function partOf(mark: string, at: number): Part {
   const [, bytes, sign, other] = MARK.exec(mark.slice(1))!
-  const mayOmit = sign === "?"
-  const isPartial = mayOmit || sign === "@"
+  const isPartial = sign === "@"
   return {
     kind: isPartial ? Kind.Partial : KINDS[mark[0]!]!,
     at,
     bytes: bytes ? Number(bytes) : 1,
     count: sign === "#" ? Number(other) : at + 1,
     filled: isPartial ? Number(other) : 0,
-    mayOmit,
+    hasPlace: mark[0] === "?",
   }
 }
 function parse(shape: string): Shape {

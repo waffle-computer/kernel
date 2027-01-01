@@ -15,7 +15,7 @@ import { FlowCall, Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { ASKED_WORDS, FILL, type Scripted, type ScriptedAnswer } from "./scripted-end.ts"
 
 const NET = "runtime_net"
-const NAMES = ["accept4", "recv", "recvfrom", "recvmsg", "send", "sendmsg", "not_yet"]
+const NAMES = ["accept4", "recv", "recvfrom", "recvmsg", "send", "sendmsg", "sendto", "not_yet"]
 const FS = "runtime_fs"
 const PROC = "runtime_proc"
 const WASI = "wasi_snapshot_preview1"
@@ -56,10 +56,12 @@ async function lane(...answers: ScriptedAnswer[]) {
   const asked = new Int32Array(
     new SharedArrayBuffer(answers.length * ASKED_WORDS * Int32Array.BYTES_PER_ELEMENT),
   )
+  const sizes = answers.map(({ takes = 0 }) => takes)
+  const sent = new Uint8Array(new SharedArrayBuffer(sizes.reduce((sum, size) => sum + size, 0)))
   worker = new Worker(new URL("./scripted-end.ts", import.meta.url))
   const ready = Promise.withResolvers<unknown>()
   worker.onmessage = ready.resolve
-  worker.postMessage({ lane: buffers, asked, answers } satisfies Scripted)
+  worker.postMessage({ lane: buffers, asked, sent, answers } satisfies Scripted)
   await ready.promise
   const call = (module: string, name: string, ...args: number[]): number =>
     (imports[module]![name] as unknown as (...args: number[]) => number)(...args)
@@ -67,7 +69,7 @@ async function lane(...answers: ScriptedAnswer[]) {
     Array.from(asked.subarray(index * ASKED_WORDS + 1, (index + 1) * ASKED_WORDS))
   const filled = (at: number, bytes: number): number =>
     guest.bytes.subarray(at, at + bytes).filter((byte) => byte === FILL).length
-  return { guest, caller, call, askedOf, filled }
+  return { guest, caller, call, askedOf, filled, sent }
 }
 
 test("only what a call has received is copied", async () => {
@@ -158,6 +160,26 @@ test("a large message goes in pieces, and only the first may raise a signal", as
     Message.NOSIGNAL,
   ])
 })
+for (const [name, argument, rest] of [
+  ["send", 4, []],
+  ["sendto", 6, [0, 0]],
+  ["sendmsg", 8, [0, 0, 0, 0]],
+] as const)
+  for (const word of [0, 5])
+    test(`${name} without a place for the length sends all of a large message, with ${word} at address 0`, async () => {
+      const moved = (value: number): ScriptedAnswer => ({
+        result: 0,
+        takes: value,
+        number: { argument, value },
+      })
+      const { guest, call, sent } = await lane(moved(PIECE_BYTES), moved(PIECE_BYTES), moved(5))
+      const message = Uint8Array.from({ length: PIECE_BYTES * 2 + 5 }, (_, i) => i % 251)
+      guest.bytes.set(message, BUFFER)
+      guest.view.setUint32(0, word, true)
+      expect(call(NET, name, FD, BUFFER, message.length, 0, ...rest, 0)).toBe(0)
+      expect(Buffer.compare(sent, message)).toBe(0)
+      expect(guest.view.getUint32(0, true)).toBe(word)
+    })
 for (const [name, flags, waits] of [
   ["without SA_RESTART it may not wait", Handled.RAN, Message.DONTWAIT],
   ["with SA_RESTART it goes on as before", Handled.RAN | Handled.RESTARTS, 0],
@@ -278,6 +300,18 @@ test("so it does when the program has no place for their number", async () => {
   expect(call(NET, "recvmsg", FD, BUFFER, PIECE_BYTES * 2, Message.WAITALL, ...places)).toBe(0)
   expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES)
   expect(guest.view.getInt32(FILES, true)).toBe(FD)
+  expect(askedOf(1)).toEqual(Array(ASKED_WORDS - 1).fill(0))
+})
+test("so it does when the program doesn't ask whether any found no room", async () => {
+  const cut: ScriptedAnswer = {
+    result: 0,
+    number: { argument: 8, value: PIECE_BYTES },
+    others: [{ argument: 9, value: Message.CTRUNC }],
+  }
+  const { guest, call, askedOf } = await lane(cut, cut)
+  const places = [0, 0, 0, 0, MOVED, 0, 0] as const
+  expect(call(NET, "recvmsg", FD, BUFFER, PIECE_BYTES * 2, Message.WAITALL, ...places)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES)
   expect(askedOf(1)).toEqual(Array(ASKED_WORDS - 1).fill(0))
 })
 test("a receive that waits for all goes on without a place for the length", async () => {
