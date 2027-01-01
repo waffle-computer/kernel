@@ -245,6 +245,22 @@ export const namesCases: readonly NamesCase[] = [
       reaches: [LEFT, TOO_MANY],
     },
   ),
+  // A file there is open by its name in another folder, so the names can't leave when they are asked for twice.
+  plan(
+    "two calls wait for the same folder, and both find it once it has come",
+    [HALF, HALF],
+    [
+      link(LARGE, startName(0), "/c", "new0"),
+      sync,
+      look(FILLED),
+      step(NamesAct.KEEP, "/c", "new0", { program: PROGRAM }),
+      late,
+      look(LARGE, startName(1)),
+      look(LARGE, startName(2), { program: PROGRAM }),
+      answer,
+    ],
+    { reaches: [LEFT, WAITED] },
+  ),
   plan(
     "a full disk takes nothing new, and everything else goes on",
     [5, 5],
