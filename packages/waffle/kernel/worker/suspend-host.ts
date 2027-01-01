@@ -478,7 +478,7 @@ export class SuspendHost extends Host {
   }
   /**
    * One timer for all pauses: a script makes thousands of them, and nearly all are short. It is always on its way while a program
-   * runs here, and until the Worker has rested after that.
+   * runs here, and until the Worker has rested after that and keeps nothing back.
    */
   private restLater(ms: number): void {
     if (this.restTimer !== undefined || this.isStopped) return
@@ -488,7 +488,7 @@ export class SuspendHost extends Host {
       if (this.active > 0) return this.restLater(this.slots.restMs)
       const left = this.idleSince + this.slots.restMs - performance.now()
       if (left > 0) this.restLater(left)
-      else this.slots.rest()
+      else if (this.slots.rest()) this.restLater(this.slots.restMs)
     }, ms)
   }
   /** One more runs here. The tables hear of it first, so when a full stack cuts that off, it can begin again. */

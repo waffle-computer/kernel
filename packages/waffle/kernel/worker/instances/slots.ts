@@ -18,12 +18,18 @@ import { KeptBack, type Starter } from "./kept-back.ts"
 import type { MemoryBudget } from "./memory-budget.ts"
 
 export interface SlotLimits {
-  /** How many instances a Worker keeps at least, and how many pages they have together. With 0 `slots` it never keeps any. */
+  /**
+   * How many instances a Worker keeps at most, and how many pages they have together. For a while after many ran at the same time
+   * it may have more, and what it keeps back for a program on its way stays in any case. With 0 `slots` it never keeps any.
+   */
   readonly slots: number
   readonly pages: number
   /** How many pages larger than a new memory a kept one may be. It cannot shrink. */
   readonly grown: number
-  /** After so long without a program that runs, a Worker keeps only `rested` pages, those used last. It remembers what ran at the same time for once to twice that long. */
+  /**
+   * After so long without a program that runs, a Worker keeps only `rested` pages, those used last, and what it keeps back. It
+   * remembers what ran at the same time for once to twice that long.
+   */
   readonly restMs?: number
   readonly rested?: number
   /** While the programs of the page have fewer memories than this, each gets one of its own. */
@@ -346,14 +352,22 @@ export class Slots {
     this.busiest = this.inUse
     this.shrinkBeside(this.busiest)
   }
-  /** The Worker has had nothing to do for `restMs`. */
-  rest(): void {
+  /**
+   * The Worker has had nothing to do for `restMs`. Answers whether something may have stayed only for a program that is still on its
+   * way. Nobody says when that one begins, so then the Worker has to rest once more.
+   */
+  rest(): boolean {
+    this.keptBack.forgetBegun()
     const { slots, rested = RESTED, own = OWN } = this.most
     this.forgetUse()
     this.shrink(slots, rested)
     // While the page has few, they are as good as any other.
     this.dropEmptyIf(({ isExtra }) => isExtra && this.budget.memories > own)
     if (dropLarge()) this.dead++
+    this.letCollect()
+    return !this.keptBack.isEmpty
+  }
+  private letCollect(): void {
     if (this.dead === 0 && !this.isUnsure) return
     this.dead = 0
     this.isUnsure = false
