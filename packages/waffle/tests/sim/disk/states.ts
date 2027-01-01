@@ -1,7 +1,7 @@
 import type { Past } from "./tab.ts"
+import { NS_PER_MS } from "./times.ts"
 import type { Clock } from "./volume-program.ts"
 
-export const NS_PER_MS = 1_000_000n
 const msOf = (ns: bigint): number => Number(ns / NS_PER_MS)
 /** What the clock says at the start of every run. */
 export const FIRST_DATE = Date.UTC(2026, 0, 1)

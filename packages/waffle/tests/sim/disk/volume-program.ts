@@ -46,9 +46,12 @@ export interface Facts {
   readonly modified: bigint
   /** Of its contents alone. */
   readonly contents: bigint
+  /** When somebody has read it. Only a program that sets it changes it. */
+  readonly accessed: bigint
 }
-const factsIn = ({ ino, times }: Stat): Facts => ({
+const factsIn = ({ ino, times }: Pick<Stat, "ino" | "times">): Facts => ({
   number: ino,
+  accessed: nsAt(times, Time.ACCESSED),
   changed: nsAt(times, Time.CHANGED),
   modified: nsAt(times, Time.MODIFIED),
   contents: nsAt(times, Time.CONTENTS),
@@ -259,9 +262,14 @@ export class Volume extends DiskSide {
     return this.calls.stat(path, stat) < 0 ? undefined : factsIn(stat)
   }
 
-  /** When this open file changed. */
-  changedAt(handle: number): bigint {
-    return nsAt(this.rows.changedAt(handle), 0)
+  /** The same of a file that is in memory for certain, without a question to the disk. */
+  factsOfFile(number: number): Facts | undefined {
+    const found = this.rows.statOfFile(number)
+    return found && factsIn(found)
+  }
+  /** The same of an open file, which may have no name any more. */
+  factsOfOpen(handle: number): Facts {
+    return factsIn(this.rows.statOf(handle))
   }
 
   /** One call: the bytes there, or -errno. It can answer fewer than there are, and none only at the end. */
@@ -391,7 +399,13 @@ export async function openFile(storage: SiteStorage): Promise<VolumeFile> {
 export function mount(options: MountOptions): Volume {
   return new Volume(options)
 }
-const NO_FACTS: Facts = { number: 0, changed: 0n, modified: 0n, contents: 0n }
+const NO_FACTS: Facts = {
+  number: 0,
+  changed: 0n,
+  modified: 0n,
+  contents: 0n,
+  accessed: 0n,
+}
 /** Every other file of the old folder has a page. */
 const oldBytes = (index: number): Uint8Array =>
   index % 2 === 0 ? new Uint8Array(PAGE).fill(index) : new Uint8Array(0)

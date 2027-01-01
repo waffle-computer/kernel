@@ -50,6 +50,8 @@ export class History<State> {
   seenSince: number | undefined
   /** The disk itself says so, for a mount that goes by the commit with this number. Then every mount has to say it that has this one. */
   gapAt: number | undefined
+  /** The version from which the last mount has gone on. */
+  private mountedAt: number | undefined
   /** The versions from which mounts have gone on, and when each was made. */
   private adopted: ReadonlyMap<number, readonly Span[]> = new Map()
 
@@ -59,6 +61,11 @@ export class History<State> {
 
   get latest(): number {
     return this.versions.length - 1
+  }
+
+  /** Nothing has happened since the last mount. */
+  get isMounted(): boolean {
+    return this.mountedAt === this.latest
   }
 
   get confirmed(): number {
@@ -169,6 +176,7 @@ export class History<State> {
     other.seenSince = this.seenSince
     other.gapAt = this.gapAt
     other.adopted = this.adopted
+    other.mountedAt = this.mountedAt
     return other
   }
 
@@ -188,6 +196,7 @@ export class History<State> {
     const older = Array.from(this.adopted).filter(([one]) => one < version)
     this.adopted = new Map(older.concat([[version, changed]]))
     this.versions.length = version + 1
+    this.mountedAt = version
     this.covered = this.covered
       .filter((place) => place.version <= version)
       .map((place) => ({ ...place, latest: Math.min(place.latest, version) }))
