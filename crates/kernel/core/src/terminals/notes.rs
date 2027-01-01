@@ -4,8 +4,9 @@ use super::screen::{is_stopped, room_to_print, shown_end, visible};
 use super::sessions::{Size, hang_up, resize};
 use crate::calls::begin;
 use crate::names::next_to_free;
-use crate::waits::wake_waiters;
+use crate::waits::wake_for;
 use abi::layout::Master;
+use abi::questions::Ready;
 use abi::{Answer, Refusal};
 use ground::ids::TerminalId;
 use ground::lock::{self, Locked};
@@ -32,10 +33,10 @@ pub fn go_on(locked: Locked, terminal: TerminalId) {
         }
     });
     if !row.line().arrived().is(arrived) || has_input(row) {
-        wake_waiters(locked, row.read_wait());
+        wake_for(locked, row.read_wait(), Ready::READ);
     }
     if row.master().is(Master::Program) {
-        wake_waiters(locked, row.master_wait());
+        wake_for(locked, row.master_wait(), Ready::WRITE);
     }
     show(locked, terminal);
 }
@@ -45,12 +46,12 @@ pub fn show(locked: Locked, terminal: TerminalId) {
     let wanted = row.wanted().get();
     if wanted > 0 && room_to_print(row) >= wanted && !is_stopped(row) {
         locked.set(row.wanted(), 0);
-        wake_waiters(locked, row.room_wait());
+        wake_for(locked, row.room_wait(), Ready::WRITE);
     }
     if visible(row) == 0 {
         return;
     }
-    wake_waiters(locked, row.master_wait());
+    wake_for(locked, row.master_wait(), Ready::READ);
     show_page(locked, terminal);
 }
 #[inline(always)]
