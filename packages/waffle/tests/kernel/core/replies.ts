@@ -4,6 +4,7 @@
  */
 import { WIDE } from "../../../kernel/abi/module-shape.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import type { Offers } from "../../../kernel/core/host-calls.ts"
 import { longOf } from "../../../kernel/core/reply.ts"
 
 type Call = (...given: unknown[]) => number
@@ -21,3 +22,7 @@ export function inOne(core: Pick<RustCore, "kernel" | "more">): WebAssembly.Expo
 const HALF = 32n
 export const answerOf = (reply: bigint): number => Number(reply >> HALF)
 export const valueOf = (reply: bigint): number => Number(BigInt.asUintN(Number(HALF), reply))
+
+/** The name by which another module has this call of the kernel. One that answers with an i64 has a second one, for JavaScript. */
+export const nameForWasm = (kernel: Offers, name: string): string =>
+  WIDE + name in kernel ? WIDE + name : name
