@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
+import { PRODUCER } from "../scripts/build-kernel-files.ts"
 import { artifactSizeReport } from "../tooling/artifact-sizes.ts"
 
 const TIMEOUT_MS = 60_000
@@ -26,11 +27,16 @@ if (command === "measure")
   console.log(JSON.stringify({ procGzip: Number(await Bun.file(root + "/size.txt").text()) }))
 `
 
-async function commit(workspace: string, size: string, dependencies: Record<string, string>) {
+async function commit(
+  workspace: string,
+  size: string,
+  dependencies: Record<string, string>,
+  reporter = REPORTER,
+) {
   const files = {
     "package.json": JSON.stringify({ name: "fixture", dependencies }),
     "packages/waffle/size.txt": size,
-    "packages/waffle/tooling/artifact-sizes.ts": REPORTER,
+    "packages/waffle/tooling/artifact-sizes.ts": reporter,
   }
   for (const [path, content] of Object.entries(files)) {
     await mkdir(dirname(join(workspace, path)), { recursive: true })
@@ -71,6 +77,34 @@ test(
     const report = await artifactSizeReport(options)
     expect(report).toContain(`Merge base: ${options.base}. PR head: ${options.prHead}.`)
     expect(report).toContain("| procGzip | 100 | 120 | +20 |")
+  },
+  TIMEOUT_MS,
+)
+
+/** Check the stamp against the kernel build's own cache key, without compiling Rust. */
+const KERNEL_REPORTER = `
+import { PRODUCER } from "../scripts/build-kernel-files.ts"
+const script = import.meta.dir + "/../scripts/build-kernel-files.ts"
+const key = Bun.spawnSync([process.execPath, script, "--cache-key"])
+const digest = key.stdout.toString().trim().split("-").at(-1)
+const stamp = await Bun.file(import.meta.dir + "/../kernel/core/kernel-build.ts").text()
+if (!key.success || stamp !== PRODUCER.stampOf(digest))
+  throw new Error("wrong kernel stamp for " + script)
+${REPORTER}`
+
+test(
+  "each detached checkout bundles its own kernel stamp",
+  async () => {
+    const { workspace, temp } = await fixture({})
+    const repository = resolve(import.meta.dir, "../../..")
+    for (const input of PRODUCER.inputs(repository))
+      await Bun.write(join(workspace, input), Bun.file(join(repository, input)))
+    const base = await commit(workspace, "140", {}, KERNEL_REPORTER)
+    await appendFile(join(workspace, "crates/kernel/core/src/lib.rs"), "\n// Changed input\n")
+    const prHead = await commit(workspace, "150", {}, KERNEL_REPORTER)
+    await commit(workspace, "160", {})
+    const report = await artifactSizeReport({ workspace, temp, base, prHead })
+    expect(report).toContain("| procGzip | 140 | 150 | +10 |")
   },
   TIMEOUT_MS,
 )
