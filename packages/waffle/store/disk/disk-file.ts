@@ -489,10 +489,13 @@ export function folderLook(volume: string, first: FirstLook, storage = siteStora
 async function namesFirst(first: FirstLook, storage: SiteStorage): Promise<readonly string[]> {
   const [root, sign] = await Promise.all([first.root, first.sign])
   await stopIfCleared(sign?.isFound ? sign : undefined)
-  return (await namesNow(root, storage, sign)).names
+  return namesNow(root, storage, sign)
 }
 
-/** Before an empty file counts. No start waits here for a sign that is late. The folder tells then, and beside a sign that is young. */
+/**
+ * Before a file is made or opened, and before an empty one counts. No start waits here for a sign that is late. The folder tells then, and
+ * beside a sign that is young.
+ */
 async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSign): Promise<void> {
   const found = sign?.isFound ? sign : undefined
   await stopIfCleared(found)
@@ -503,17 +506,15 @@ async function listed(root: Directory): Promise<string[]> {
   for await (const name of root.keys()) names.push(name)
   return names
 }
-interface NamesNow {
-  readonly names: readonly string[]
-  /** The site's sign, if it was found by then. */
-  readonly found: SiteSign | undefined
-}
-async function namesNow(root: Directory, storage: SiteStorage, sign?: SiteSign): Promise<NamesNow> {
+async function namesNow(
+  root: Directory,
+  storage: SiteStorage,
+  sign?: SiteSign,
+): Promise<readonly string[]> {
   if (!(await isSameRoot(storage, root))) throw new SiteCleared()
   // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
-  const found = sign?.isFound ? sign : undefined
-  await stopIfCleared(found)
-  return { names: await listed(root), found }
+  await stopIfCleared(sign?.isFound ? sign : undefined)
+  return listed(root)
 }
 /**
  * Whoever waited for the lock through a clear may hold another lock than a new tab does. Rejects when an older version has saved a
@@ -525,10 +526,10 @@ async function pathIn(
   storage: SiteStorage,
   sign?: SiteSign,
 ): Promise<string | undefined> {
-  const { names, found } = await namesNow(root, storage, sign)
-  const { own, older } = namesOf(volume, names)
+  const { own, older } = namesOf(volume, await namesNow(root, storage, sign))
   const path = await choosePath(own, root)
-  await stopIfCleared(found)
+  // The next step makes or opens the file. A sign from the middle of a clear is still there when the files go.
+  await stopIfMoved(storage, root, sign)
   if (path === undefined)
     await refuseOlder(volume, root, older, () => stopIfMoved(storage, root, sign))
   return path
