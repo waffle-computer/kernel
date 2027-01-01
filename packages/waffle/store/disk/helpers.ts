@@ -54,7 +54,7 @@ export interface PageCache {
   makeRoom(wanted?: number): void
   /** Whether that many pages are free, after some have left. */
   hasRoom(pages: number): boolean
-  /** Brings a page in, with those after it that lie behind it on disk. 0, or -errno. */
+  /** One contiguous run after makeRoom, with any maps it needs. 0, or -errno. */
   load(ino: number, first: number, wanted: number): number
 }
 /** The pages of volumes in memory that are not in the cache. */
