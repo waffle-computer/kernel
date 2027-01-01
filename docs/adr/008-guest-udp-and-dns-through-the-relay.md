@@ -68,7 +68,14 @@ does not defend against a malicious operator or DNS spoofing between relay and u
   error.
 - **Hint set.** Each egress record keeps an LRU map of at most 4,096 addresses, each with at most two
   names. The kernel DNS forwarder fills it from A and AAAA records on a validated CNAME chain. Each
-  name expires at the minimum TTL along its CNAME path, and a later use never renews it.
+  name stays for the minimum TTL along its CNAME path and for at least 120 seconds, also when that TTL
+  is 0. A later use never renews it. A newer name or address can push it out earlier: when a third name
+  comes, one of the two before it goes, first one whose TTL is over. The least time is there because
+  programs connect after they have looked up, and libcurl keeps an address for 60 seconds by default,
+  whatever its TTL. Where the grant covers only the name, the relay refused such a connect with `EACCES`. It
+  admits no address that a fresh name would not: pinned admission resolves the name again at each open
+  and refuses a pin that is not in that answer, and every private one. A page with a connector of its
+  own has to check the same itself.
 - **Pinned admission.** One path serves TCP opens and UDP sends under one deadline and a per-open
   budget of four lookups:
   1. The candidates are the literal, then each name. Each must pass the operator ∩ token grant for the
