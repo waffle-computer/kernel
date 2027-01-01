@@ -124,6 +124,17 @@ test("all programs together have a limit, and a request still finds room when no
   for (const guest of guests.concat(late)) guest.end()
   expect(writesLeft(room)).toBe(ROOM)
 })
+test("what the engine has no memory for doesn't count", () => {
+  let isFull = true
+  const room = new AheadRoom((bytes) => {
+    if (isFull) throw new RangeError("Array buffer allocation failed")
+    return new Uint8Array(bytes)
+  })
+  const guest = newGuest(room)
+  for (let i = 0; i <= ROOM; i++) expect([writes(guest), requests(guest)]).toEqual([false, false])
+  isFull = false
+  expect(writesLeft(room)).toBe(ROOM)
+})
 test("what calls keep while their handlers run counts too, until they or the program are over", () => {
   const room = new AheadRoom()
   const guest = newGuest(room)
