@@ -12,14 +12,14 @@ interface LinkInputs {
   installed: FixtureSysroot
   linker: { key: string; path: string }
   tools: { cc: string; cxx?: string; ar: string; ranlib: string; ld: string }
-  rustflags: readonly string[]
+  linkArgs: readonly string[]
   cflags: readonly string[]
   cxxflags?: readonly string[]
 }
 
 /** Only SDK-owned settings are public. Neither Cargo arguments nor the host environment belong in a receipt. */
 export function buildInputs({ sdk, spec, options }: Project, link: LinkInputs) {
-  const { config, installed, linker, tools, rustflags, cflags, cxxflags } = link
+  const { config, installed, linker, tools, linkArgs, cflags, cxxflags } = link
   const memory = options.privateMemory
   const cmake = [
     `-DCMAKE_TOOLCHAIN_FILE=${cmakeToolchain}`,
@@ -46,7 +46,7 @@ export function buildInputs({ sdk, spec, options }: Project, link: LinkInputs) {
       ...tools,
     },
     memory,
-    rustflags,
+    linkArgs,
     cflags,
     cxxflags,
     cmake: config.cpp ? cmake : undefined,

@@ -20,7 +20,8 @@ const releaseCacheName = /github-release-assets|\bCI_RELEASE_CACHE\b/
 // operator that could let a save run after failure (||, !, always(), failure(), cancelled())
 // is rejected.
 const releaseSaveCondition = "success() && env.CI_RELEASE_CACHE_INITIAL != ''"
-const inventorySaveCondition = "steps.inventory.outputs.changed == 'true'"
+const mainOnly = "github.ref == 'refs/heads/main'"
+const inventorySaveCondition = `steps.inventory.outputs.changed == 'true' && ${mainOnly}`
 const comparison = /^[A-Za-z_][\w.-]* (?:==|!=) '[^']*'$/
 
 type Step = Record<string, unknown>
@@ -315,7 +316,7 @@ test("the release-downloads actions save the cache exactly once, after the inven
     path: `.github/actions/${path}/action.yml`,
     document: { runs: { using: "composite", steps } },
   })
-  const inventory = "steps.inventory.outputs.changed == 'true'"
+  const inventory = inventorySaveCondition
   expect(
     cacheSaveFindings([
       composite("save-release-downloads", [save(inventory)]),
@@ -353,4 +354,106 @@ test("workflow and job env may not name the release cache", () => {
     ".github/workflows/fixture.yml env: only the release-downloads actions may name the release cache",
     ".github/workflows/fixture.yml job job env: only the release-downloads actions may name the release cache",
   ])
+})
+
+// GitHub keeps 10 GB for the whole repository and drops what was read least recently. A pull request's own copies of large
+// entries have pushed out what main needs. So it may save only these, which have 48 MB together (January 2027). What is
+// missing here has to go through `main-cache`, which restores everywhere and saves only on main.
+const savedByPullRequests = [
+  // 0.7 MB
+  "packages/waffle/interrupt/wafflify.wasm",
+  "packages/waffle/interrupt/wafflify-prepare.wasm",
+  "packages/waffle/interrupt/wafflify.sha256",
+  "packages/waffle/interrupt/wafflify.input-hash",
+  // 0.3 MB
+  "packages/waffle/kernel/core/kernel.wasm",
+  "packages/waffle/kernel/core/kernel-lanes.wasm",
+  "packages/waffle/kernel/core/kernel.sha256",
+  "packages/waffle/kernel/core/kernel.input-hash",
+  "${{ runner.temp }}/relay-stage/x86_64-unknown-linux-musl", // 3.3 MB
+  "${{ runner.temp }}/waffle-artifact-size-base.json",
+  "packages/waffle/.build/unit-test-timings.json",
+  "${{ runner.temp }}/rust-sysroot-fixtures", // 0.1 MB
+  "${{ runner.temp }}/memory-group-fixture",
+  "${{ runner.temp }}/gpu-fixture", // 0.1 MB
+  ".build/wayland-sdk/*.tar.gz", // 6.7 MB
+  ".build/test-sources", // 4.9 MB
+  ".build/binaryen-version_133/bin/wasm-opt", // 6.6 MB
+  "${{ runner.temp }}/wafflify-target", // 22 MB
+  ".build/wasi-libc", // 3.8 MB
+]
+
+function runsForPullRequests(document: Step): boolean {
+  if (isRecord(document.runs)) return true
+  const events = isRecord(document.on) ? document.on : {}
+  return "pull_request" in events || "workflow_call" in events
+}
+
+/** Every path that a pull request can save in a cache. */
+function pullRequestSaves(sources: readonly Source[]): string[] {
+  return sources.flatMap(({ document }) => {
+    if (!isRecord(document) || !runsForPullRequests(document)) return []
+    const jobs = isRecord(document.jobs) ? Object.values(document.jobs) : [document.runs]
+    return jobs
+      .flatMap((job) => stepsOf(isRecord(job) ? job.steps : []))
+      .filter((step) => /^actions\/cache(?:\/save)?@/.test(uses(step)))
+      .filter((step) => condition(step).includes("||") || !condition(step).includes(mainOnly))
+      .flatMap((step) => saveIdentity(step).trim().split("\n"))
+  })
+}
+
+test("a pull request saves only small caches", () => {
+  const saved = new Set(pullRequestSaves(repositorySources()))
+  expect(Array.from(saved).toSorted()).toEqual(savedByPullRequests.toSorted())
+})
+
+test("a cache counts as saved by pull requests unless only main can save it", () => {
+  const sourceOf = (on: Step, step: Step): Source[] => [
+    { path: ".github/workflows/fixture.yml", document: { on, jobs: { job: { steps: [step] } } } },
+  ]
+  const large = { uses: "actions/cache@v4", with: { path: "large", key: "k" } }
+  const pull = { pull_request: null }
+  for (const step of [
+    large,
+    { ...large, uses: "actions/cache/save@v4", if: "success()" },
+    { ...large, if: `${mainOnly} || success()` },
+  ])
+    expect(pullRequestSaves(sourceOf(pull, step))).toEqual(["large"])
+  const beside = { ...large, with: { path: "small\nlarge\n", key: "k" } }
+  expect(pullRequestSaves(sourceOf(pull, beside))).toEqual(["small", "large"])
+  expect(pullRequestSaves(sourceOf({ workflow_call: null }, large))).toEqual(["large"])
+  expect(pullRequestSaves(sourceOf(pull, { ...large, if: mainOnly }))).toEqual([])
+  expect(pullRequestSaves(sourceOf(pull, { ...large, uses: "actions/cache/restore@v4" }))).toEqual(
+    [],
+  )
+  expect(pullRequestSaves(sourceOf({ push: null }, large))).toEqual([])
+})
+
+test("main-cache gives every run the same entry and says whether it was there", () => {
+  const path = ".github/actions/main-cache/action.yml"
+  const action = YAML.parse(readFileSync(join(root, path), "utf8")) as {
+    inputs: Record<string, { required?: boolean }>
+    outputs: Record<string, { value: string }>
+    runs: { steps: Step[] }
+  }
+  const inputs = Object.keys(action.inputs)
+  const given = Object.fromEntries(inputs.map((name) => [name, `\${{ inputs.${name} }}`]))
+  expect(inputs).toEqual(["path", "key", "restore-keys"])
+  expect(action.runs.steps).toEqual([
+    {
+      id: "main",
+      if: mainOnly,
+      uses: expect.stringMatching(/^actions\/cache@[0-9a-f]{40}$/),
+      with: given,
+    },
+    {
+      id: "other",
+      if: "github.ref != 'refs/heads/main'",
+      uses: expect.stringMatching(/^actions\/cache\/restore@[0-9a-f]{40}$/),
+      with: given,
+    },
+  ])
+  expect(action.outputs["cache-hit"]!.value).toBe(
+    "${{ steps.main.outputs.cache-hit || steps.other.outputs.cache-hit }}",
+  )
 })
