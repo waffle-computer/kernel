@@ -148,6 +148,23 @@ async function leave({ page, server }: World): Promise<number> {
   return flows[0]?.toTargetBytes ?? 0
 }
 
+/**
+ * What the kernel does for a program that exits behind its close: it cancels the reads and aborts
+ * the connection at once. The page keeps the client for the next program. Returns how much of the
+ * upload the relay still holds.
+ */
+async function exit({ page, server }: World): Promise<number> {
+  await page.evaluate(async () => {
+    const { writer, stream, program } = (window as any).upload
+    await writer.close()
+    const cancelled = stream.readable.cancel().catch(() => {})
+    program.abort()
+    await cancelled
+  })
+  const { flows } = await server.diagnostics()
+  return flows[0]?.toTargetBytes ?? 0
+}
+
 function seen({ accepted }: Target): Seen {
   const { bytes, digest, eof, reset } = accepted[0]!
   if (reset) return { bytes, digest, end: "reset" }
@@ -163,7 +180,10 @@ const whole = ({ seed }: World, bytes: number): Seen => ({
 interface Break {
   readonly title: string
   readonly limits?: ServerSpec["limits"]
-  /** Ends the upload, and comes back once it is over. Returns what the relay held until then. */
+  /**
+   * Ends the upload, and comes back once it is over. Behind the program's FIN it returns what the
+   * relay held until then.
+   */
   how(net: World): Promise<number | void>
 }
 
@@ -203,44 +223,53 @@ const breaks: Readonly<Record<string, Break>> = {
   },
 }
 
+const ends = [
+  { end: leave, name: "", program: "a program that waits for its close" },
+  { end: exit, name: "-exit", program: "a program that exits behind its close" },
+]
+
 for (const carrier of carriers) {
   const client = `published client forced to ${carrier}`
 
-  row(
-    `g1.client.upload-read-late-${carrier}`,
-    `${client}: a target that reads only after the client is gone gets the whole upload and its end`,
-    async (context) => {
-      const handler = paused()
-      const net = await world(carrier, handler)
-      context.carrier(carrier)
-      const sent = await fill(net)
-      const rest = await leave(net)
-      handler.resume()
-      await net.destination.settled(1)
-      context.evidence("target", seen(net.destination))
-      expect(seen(net.destination)).toEqual(whole(net, sent))
-      expect(rest).toBeGreaterThan(0)
-      await expectClean(net.server, [net.destination])
-      await net.server.stop()
-    },
-    ROW_MS,
-  )
+  for (const { end, name, program } of ends) {
+    row(
+      `g1.client.upload-read-late${name}-${carrier}`,
+      `${client}: a target that reads only after ${program} is gone gets the whole upload and its end`,
+      async (context) => {
+        const handler = paused()
+        const net = await world(carrier, handler)
+        context.carrier(carrier)
+        const sent = await fill(net)
+        const rest = await end(net)
+        handler.resume()
+        await net.destination.settled(1)
+        context.evidence("target", seen(net.destination))
+        expect(seen(net.destination)).toEqual(whole(net, sent))
+        expect(rest).toBeGreaterThan(0)
+        await net.page.evaluate(() => (window as any).upload.relay.close())
+        await expectClean(net.server, [net.destination])
+        await net.server.stop()
+      },
+      ROW_MS,
+    )
 
-  row(
-    `g1.client.upload-read-at-once-${carrier}`,
-    `${client}: a target that reads at once gets the whole upload and its end`,
-    async (context) => {
-      const net = await world(carrier, sink)
-      context.carrier(carrier)
-      await net.page.evaluate((length) => (window as any).upload.write(length), LONG)
-      await leave(net)
-      await net.destination.settled(1)
-      expect(seen(net.destination)).toEqual(whole(net, LONG))
-      await expectClean(net.server, [net.destination])
-      await net.server.stop()
-    },
-    ROW_MS,
-  )
+    row(
+      `g1.client.upload-read-at-once${name}-${carrier}`,
+      `${client}: a target that reads at once gets the whole upload of ${program} and its end`,
+      async (context) => {
+        const net = await world(carrier, sink)
+        context.carrier(carrier)
+        await net.page.evaluate((length) => (window as any).upload.write(length), LONG)
+        await end(net)
+        await net.destination.settled(1)
+        expect(seen(net.destination)).toEqual(whole(net, LONG))
+        await net.page.evaluate(() => (window as any).upload.relay.close())
+        await expectClean(net.server, [net.destination])
+        await net.server.stop()
+      },
+      ROW_MS,
+    )
+  }
 
   row(
     `g1.client.upload-answered-${carrier}`,
@@ -277,6 +306,9 @@ for (const carrier of carriers) {
         const { bytes, end } = seen(net.destination)
         context.evidence("target", { bytes, end, rest })
         expect(end).toBe("reset")
+        // A reset behind an ordinary end would be too late.
+        expect(net.destination.accepted[0]!.eof).toBe(false)
+        if (rest !== undefined) expect(rest).toBeGreaterThan(0)
         if (name === "relay-stops") return
         await expectClean(net.server, [net.destination])
         await net.server.stop()
