@@ -2,12 +2,7 @@
  * A page's disk Worker. How it takes the volume's lock and its file, when it saves, and how it lets go and comes back are the
  * kernel's own. What it saves is one record, which says who has written it and on which record it builds.
  */
-import type {
-  FromDisk,
-  GoAhead,
-  OwnDiskSetup,
-  TellStage,
-} from "../../../kernel/page/disk-messages.ts"
+import type { FromDisk, OwnDiskSetup, TellStage } from "../../../kernel/page/disk-messages.ts"
 import { lookFirst, openOwn, takeAgain } from "../../../kernel/page/disk-open.ts"
 import { STORE_OWNER } from "../../../kernel/page/disk-sleep.ts"
 import { troubleOf } from "../../../kernel/page/disk-trouble.ts"
@@ -17,8 +12,8 @@ import { type DiskSleep, type OpenFile, runDisk } from "../../../store/disk/disk
 import { NO_ERROR } from "../../../store/disk/head-values.ts"
 import { holdLife } from "../../../store/disk/disk-watch.ts"
 import { hasUnsaved } from "../../../store/disk/unsaved.ts"
-import { isTaken } from "../../../store/disk/web-locks.ts"
 import { DiskState, END, Head } from "../../../kernel/tables/store.ts"
+import type { GoAhead } from "../../../kernel/worker/start/seen.ts"
 import { beginSave, endSave } from "./light-tables.ts"
 import { AT, type DiskSetup } from "./protocol.ts"
 
@@ -102,31 +97,29 @@ class OneRecord {
 }
 
 export function serve(port: MessagePort, device: DiskSetup): void {
-  const going = Promise.withResolvers<void>()
+  const going = Promise.withResolvers<boolean>()
   const post = (message: FromDisk): void => port.postMessage(message)
   port.onmessage = ({ data }: MessageEvent<OwnDiskSetup | GoAhead>) => {
-    if ("goAhead" in data) going.resolve()
+    if ("goAhead" in data) going.resolve(data.goAhead)
     else void work(data, { ...device, post, going: going.promise })
   }
 }
 interface Around extends DiskSetup {
   readonly post: (message: FromDisk) => void
-  readonly going: Promise<void>
+  readonly going: Promise<boolean>
 }
 /** As `disk-worker.ts` does it. */
 async function work(setup: OwnDiskSetup, { post, going, ...device }: Around): Promise<void> {
-  const { memory, at, name, life, pageLock, patience } = setup
+  const { memory, at, name, life, patience } = setup
   const tellStage: TellStage = (stage, detail) => post({ stage, detail })
   const w = new Int32Array(memory)
   try {
     const look = await lookFirst()
-    if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
-    await holdLife(life)
-    post({ here: true })
+    post({ here: true, lockName: await holdLife(life) })
     device.spoken()
+    if (!(await going)) return post({ otherLocks: true })
     const { file, giveBack: giveFirst } = await openOwn(look)(name, patience, tellStage)
     let giveBack = giveFirst
-    await going
     await pause(device.workMs())
     const disk = await mount(file, () => new OneRecord(w, file, device))
     post({ ready: 0, lostSince: undefined })

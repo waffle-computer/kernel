@@ -15,22 +15,15 @@ import { Answer, Shown, Step } from "./shared-numbers.ts"
 /** The `place` of a write that has none of its own. */
 const NO_PLACE = -1
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
-/**
- * What the module offers for it. `how` has the bits of `Step`. A step has its answer in the upper half, as that of any call is, and
- * in the lower one it says how many bytes it has moved.
- */
+/** What the module offers for it. `how` has the bits of `Step`. A step says in `more` how many bytes it has moved. */
 interface Moves {
-  read(caller: number, fd: number, bytes: number, how: number): bigint
-  write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  read(caller: number, fd: number, bytes: number, how: number): number
+  write(caller: number, fd: number, place: number, bytes: number, how: number): number
   finish_read(caller: number, fd: number, tail: number, bytes: number, how: number): number
 }
 const movesOf = (rust: RustCore): Moves => rust.kernel as unknown as Moves
 
 export class PipesInRust {
-  /** What a step has answered: how many bytes, and above that the answer. */
-  private readonly said = new BigInt64Array(1)
-  private readonly saidWords = new Int32Array(this.said.buffer)
-
   constructor(
     private readonly core: Pick<PageCore, "ready" | "view" | "bytes">,
     /** The process that has the descriptors. */
@@ -127,11 +120,8 @@ export class PipesInRust {
     return count
   }
   /** What a step says: how many bytes, or its answer when it has moved none. After `BUSY` the lock is free, and the step has to be made again. */
-  private cameTo(rust: RustCore, name: string, reply: bigint): number {
-    const { said, saidWords } = this
-    said[0] = reply
-    const answer = saidWords[1]!
-    if (answer === Answer.DONE) return saidWords[0]!
+  private cameTo(rust: RustCore, name: string, answer: number): number {
+    if (answer === Answer.DONE) return rust.more
     if (answer === Answer.NOT_HERE) throw notDone(name)
     if (answer === Answer.BUSY) rust.around.awaitLock()
     return answer
