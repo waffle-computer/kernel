@@ -1,5 +1,21 @@
 /** Calls of the C library that answer as with glibc. Every line is what Linux prints. */
-import { type Case, lines } from "../case.ts"
+import { type Case, lines, PROMPT } from "../case.ts"
+
+const TIMES = 20
+const again = (command: string): string =>
+  `n=0; while [ $n -lt ${TIMES} ]; do ${command}; echo " $?"; n=$((n + 1)); done`
+const everyTime = (line: string): string => lines(...Array.from({ length: TIMES }, () => line))
+
+const question = (name: string, command: string): Case => ({
+  name,
+  async talk(terminal) {
+    await terminal.see(PROMPT)
+    await terminal.type(`${command}\n`)
+    await terminal.see("a line\r\nName? ", 20_000)
+    await terminal.type("Ann\n")
+    await terminal.see("Hello Ann\r\n")
+  },
+})
 
 const cases: readonly Case[] = [
   {
@@ -73,6 +89,60 @@ const cases: readonly Case[] = [
     script: 'chmod +x plain; PATH=$PWD:$PATH answers start plain; answers "start as it is" ./plain',
     status: 98,
     out: lines("a shell with 2 arguments: one, two words", "execl: Exec format error"),
+  },
+  {
+    name: "exit ends a program while another thread reads a file",
+    files: { input: "a line of the file\n".repeat(700) },
+    script: again("exits reads input"),
+    out: everyTime("reads, then exit 7"),
+  },
+  {
+    name: "exit ends a program while another thread writes a file",
+    script: again("exits writes output"),
+    out: everyTime("writes, then exit 7"),
+  },
+  {
+    name: "exit waits for a thread that reads stdin",
+    script: '{ sleep 1; echo late; } | { exits waits; echo " $?"; }',
+    out: lines("waits, then exit 7"),
+  },
+  {
+    // The input neither comes nor ends until the program has. So a child that waited for stdin would never end.
+    name: "a child of fork flushes and exits while a thread of its parent reads stdin",
+    script:
+      'until [ -s done ]; do sleep 0.1; done | { exits waits fork; echo " $?"; echo x > done; }',
+    out: lines("waits, fork: child, fflush(NULL): 0", " 6"),
+  },
+  {
+    name: "three programs write to one pipe without cutting each other's pieces",
+    script: "for n in 1 2 3; do streams writers; done",
+    out: lines(...Array.from({ length: 3 }, () => "pieces: 180, cut: 0, failed writers: 0")),
+  },
+  {
+    name: "fork copies what waits in stdout",
+    script: "streams order | cat",
+    out: lines("before", "the child", "before", "the parent"),
+  },
+  {
+    name: "what was flushed before fork comes once, in order",
+    script: "streams flushed | cat",
+    out: lines(...[0, 1, 2].map((round) => `round ${round}: the parent, the child, the end`)),
+  },
+  {
+    name: "fflush keeps the unread input of a pipe and gives a file's back to a child",
+    files: { input: lines("one", "two", "three") },
+    script: "cat input | streams unread pipe; streams unread file < input",
+    out: lines(
+      ...["pipe, one: one", "fflush(NULL): 0", "then here: two"],
+      ...["file, one: one", "two", "three", "fflush(NULL): 0", "then here: nothing"],
+    ),
+  },
+  question("a question is on the terminal after fflush", "streams prompt flushed"),
+  {
+    ...question("a question is on the terminal once the program reads", "streams prompt"),
+    fails: {
+      new: "musl writes a line without its newline only when the buffer is full or flushed",
+    },
   },
 ]
 export default cases
