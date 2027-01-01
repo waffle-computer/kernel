@@ -208,6 +208,14 @@ const ROOMY: Readonly<Record<string, Busy>> = {
     writes(f, program, ends[1], 1)
     return comesBack(f, h, program, ends)
   },
+  "small messages go through"(f, _, program, [from, to]) {
+    return () => {
+      for (const bytes of [1, 100, SMALL_PIPE_BYTES]) {
+        writes(f, program, to, bytes)
+        reads(f, program, from, bytes)
+      }
+    }
+  },
   "it gets a block"(f, _, program, [from, to]) {
     return () => {
       writes(f, program, to, 1)
@@ -227,11 +235,16 @@ const isQuiet =
       const [inner, outer] = [program.epoll()!, program.epoll()!]
       f.equal("watch the end", program.watch(inner, ends[1], Ready.Out | EDGE), 0)
       f.equal("watch the epoll", program.watch(outer, inner, Ready.In | EDGE), 0)
-      const heard = (): string => [outer, inner].map((epoll) => told(f, program, epoll)).join("; ")
-      f.equal(`${kind}: the room at first`, heard(), `${inner} in; ${ends[1]} out`)
+      // Nobody looks at the second one between the rounds, because that asks for room again.
+      const [level, above] = [program.epoll()!, program.epoll()!]
+      f.equal("watch the end for all news", program.watch(level, ends[1], Ready.Out), 0)
+      f.equal("watch that epoll", program.watch(above, level, Ready.In | EDGE), 0)
+      const heard = (): string =>
+        [outer, inner, above].map((epoll) => told(f, program, epoll)).join("; ")
+      f.equal(`${kind}: the room at first`, heard(), `${inner} in; ${ends[1]} out; ${level} in`)
       for (let round = 1; round <= ROUNDS; round++) {
         goesOn()
-        f.equal(`${kind}: round ${round}`, heard(), "; ")
+        f.equal(`${kind}: round ${round}`, heard(), "; ; ")
       }
       isGood(f, h)
     }

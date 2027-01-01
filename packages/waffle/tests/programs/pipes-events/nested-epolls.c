@@ -203,6 +203,29 @@ static void refilled(void) {
   }
   putchar('\n');
 }
+/* Small messages go through a pipe that is never full, so it has room all along. */
+static void messages(void) {
+  enum { ROUNDS = 3 };
+  static char message[BLOCK];
+  static const size_t sizes[] = {1, 100, BLOCK};
+  sure(pipe2(ends, O_NONBLOCK), "pipe");
+  const int level = new_watch(ends[1], EPOLLOUT), above = new_watch(level, EPOLLIN | EPOLLET);
+  const int edge = new_watch(ends[1], EPOLLOUT | EPOLLET), around = new_watch(edge, EPOLLIN | EPOLLET);
+  printf("a pipe");
+  say("new", above);
+  say("new", around);
+  say("new", edge);
+  for (int round = 0; round < ROUNDS; round++) {
+    for (size_t at = 0; at < sizeof sizes / sizeof *sizes; at++) {
+      sure(write(ends[1], message, sizes[at]), "write");
+      sure(read(ends[0], message, sizes[at]), "read");
+    }
+    say("above", above);
+    say("around", around);
+    say("the edge", edge);
+  }
+  putchar('\n');
+}
 /* A watch that is changed keeps its place among those that have something to tell. */
 static void places(void) {
   enum { ALL = 3 };
@@ -295,7 +318,7 @@ int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"by-poll", by_poll}, {"by-outer", by_outer}, {"room", room}, {"some", some}, {"too-many", too_many},
       {"changes", changes}, {"places", places}, {"connects", connects}, {"timers", timers},
-      {"refilled", refilled},
+      {"refilled", refilled}, {"messages", messages},
   };
   begin();
   return PLAY(scenes, count > 1 ? args[1] : NULL);

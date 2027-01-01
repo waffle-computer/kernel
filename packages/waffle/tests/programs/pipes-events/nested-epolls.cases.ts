@@ -68,6 +68,13 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    name: "small messages through a pipe are no new room, for an epoll that wants to hear only of changes",
+    script: "nested-epolls messages",
+    out: lines(
+      `a pipe, new: 1 0, new: 1 0, new: 1 0${", above: 0 0, around: 0 0, the edge: 0 0".repeat(3)}`,
+    ),
+  },
+  {
     name: "a watch that is changed keeps its place among those with news",
     script: "nested-epolls places",
     out: lines("in this order: 3 1 2"),

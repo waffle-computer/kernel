@@ -236,10 +236,15 @@ fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
     let room = row.bytes().get() - there;
     let need = wanted(row);
     // Only when it was too little before. Whoever watches for changes hears of each one once.
-    if need != 0 && room < need && room + count >= need {
+    if need != 0 && room < need && room + count >= need && !could_grow(row) {
         me.set(row.need(), 0);
         wake_for(me, row.write_wait(), Ready::WRITE);
     }
+}
+/// A small pipe that could get a block has had room all along, as [`has_room`] says, and nobody waits for that. This only looks.
+#[inline(never)]
+fn could_grow(row: &Pipe) -> bool {
+    row.block().is(None) && (is_block_spare() || used_pipes().any(|other| spared(other).is_some()))
 }
 /// Somebody waits for so much room, or 0. A watch that has told of room asks for none before its `epoll` looks again, but others
 /// that watch that `epoll` hear of each change.
