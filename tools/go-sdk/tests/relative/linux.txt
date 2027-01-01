@@ -1,0 +1,35 @@
+mkdir: <nil>
+write: <nil>
+chdir: <nil>
+close the folder above: <nil>
+stat by the whole path: not allowed
+chmod: <nil>
+mkdir: <nil>
+rename: <nil>
+link: <nil>
+symlink: <nil>
+chmod through the link: <nil>
+chtimes: <nil>
+readlink folder/file: <nil>
+mode of folder drwxr-x---
+mode of file -rw-r-----
+mode of link Lrwxrwxrwx
+mode of second -rw-r-----
+mode of . drwxr-xr-x
+changed at 2
+stat ..: <nil>
+stat ../in: not allowed
+remove second: <nil>
+remove link: <nil>
+remove folder/file: <nil>
+remove folder: <nil>
+open the folder above: <nil>
+remove the folder: <nil>
+mode of . drwxr-xr-x
+mode of .. drwxr-xr-x
+chmod .: <nil>
+mode of . drwx------
+chmod ..: <nil>
+mode of up drwx--x--x
+mkdir: not there
+stat ../in: not there

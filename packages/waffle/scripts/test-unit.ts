@@ -3,6 +3,7 @@ import { availableParallelism, constants } from "node:os"
 import { join } from "node:path"
 
 const defaultPackageRoot = join(import.meta.dir, "..")
+const NODE_MAJOR = "26"
 const MIN_DEFAULT_PARALLEL = 2
 const MAX_DEFAULT_PARALLEL = 12
 /**
@@ -220,6 +221,17 @@ export function parallelChildEnv(
   return { ...env, NO_COLOR: "1" }
 }
 
+/** When Node is missing, `bun run` can put Bun itself on PATH as `node`. */
+function hasNode(env: NodeJS.ProcessEnv): boolean {
+  const major = 'process.versions.bun ? "" : process.versions.node.split(".")[0]'
+  try {
+    const result = Bun.spawnSync(["node", "-p", major], { env, timeout: TEST_HANG_CAP_MS })
+    return result.success && result.stdout.toString().trim() === NODE_MAJOR
+  } catch {
+    return false
+  }
+}
+
 /** Runs `bun test` as a transparent child in the caller's process group, forwarding signals. */
 export async function runUnitTests(
   args: readonly string[],
@@ -227,6 +239,13 @@ export async function runUnitTests(
 ): Promise<number> {
   const root = options.packageRoot ?? defaultPackageRoot
   const env = options.env ?? process.env
+  const fullSuite = args.length === 0
+  if (fullSuite && !hasNode(env)) {
+    console.error(
+      `The full test suite needs Node.js ${NODE_MAJOR}. Run bin/setup, then bin/run bun run test.`,
+    )
+    return 1
+  }
   const { bunArgs, timingsDir } = buildUnitTestArgs(args, { ...options, packageRoot: root, env })
   if (timingsDir !== undefined) mkdirSync(timingsDir, { recursive: true })
   const child = Bun.spawn([process.execPath].concat(bunArgs), {
@@ -247,6 +266,10 @@ export async function runUnitTests(
     const exitCode = await child.exited
     const signal = child.signalCode
     if (signal !== null) return 128 + signalNumber(signal)
+    if (fullSuite && !env.WAFFLE_TEST_PROGRAMS)
+      console.error(
+        "The kernel tests that start released programs were skipped. `bin/run bun run test` downloads the programs and runs them. If the download failed, its error is above.",
+      )
     return exitCode
   } finally {
     process.removeListener("SIGINT", onInt)
