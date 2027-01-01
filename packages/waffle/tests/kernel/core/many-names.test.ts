@@ -11,7 +11,7 @@ import { check } from "../audit/store.ts"
 import { chooseForFile } from "../scene.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { beside, mounted, type Mounted } from "../../store/mounted.ts"
-import type { Programs } from "../../store/programs.ts"
+import { Programs } from "../../store/programs.ts"
 
 await chooseForFile(afterAll)
 const FEW = { inodes: 64, pages: 192 }
@@ -124,6 +124,52 @@ test("a rename between large directories ends beside a reader of two small ones"
   }
   expect(store.rename("/a/0", "/b/1")).toBe(0)
   expect(turn).toBeGreaterThan(1)
+  calls.check()
+})
+
+test("three readers can take the last three rows until a rename gives up without changing either file", () => {
+  // In the seed 6 case, let all three readers take new rows at every turn.
+  const calls = cold((store) => {
+    folder(store, "/a", 192)
+    folder(store, "/b", 192)
+  }, 56)
+  const { store, disk } = calls.volume
+  const readers = [2, 3, 4].map((worker) => {
+    const reader = new Programs(newWorker(store.memory, store.at, worker, []), disk)
+    reader.onLoad = () => void disk.serveLoads()
+    return reader
+  })
+  const identity = (by: Programs, path: string): number => {
+    const stat = newStat()
+    expect(by.stat(path, true, stat)).toBe(0)
+    return stat.ino
+  }
+  const from = "/a/191"
+  const to = "/b/191"
+  const source = identity(store, from)
+  const target = identity(store, to)
+  let questions = 0
+  const read = (): void => {
+    for (const [i, reader] of readers.entries()) {
+      const folder = i === 1 ? "b" : "a"
+      identity(reader, `/${folder}/${(questions * 3 + i) % 180}`)
+    }
+  }
+  read()
+  const answer = store.onLoad
+  store.onLoad = () => {
+    if (++questions > 4096) throw new Error("the call never ends")
+    disk.serveLoads()
+    read()
+  }
+  expect(store.rename(from, to)).toBe(-Errno.NOMEM)
+  expect(questions).toBe(4096)
+  store.onLoad = answer
+  expect(identity(store, from)).toBe(source)
+  expect(identity(store, to)).toBe(target)
+  calls.check()
+  expect(store.rename(from, to)).toBe(0)
+  expect(identity(store, to)).toBe(source)
   calls.check()
 })
 
