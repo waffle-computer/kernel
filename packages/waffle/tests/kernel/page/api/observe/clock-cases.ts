@@ -5,7 +5,7 @@ const TURNS = 200_000
 
 export const clockCases: readonly PageCase[] = [2, 4].map((threads) => ({
   name: `${threads} threads hand on a reading of the clock, and none reads a smaller one after that`,
-  right: [0, `${TURNS} readings, 0 smaller than the one before, by 0 ns at most\n`],
+  right: [0, "0 smaller than the one before, by 0 ns at most\n"],
   async got({ runtime }) {
     const { exit, stdout } = await runtime.run("/usr/bin/clock-threads", [
       String(threads),

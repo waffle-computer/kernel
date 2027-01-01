@@ -268,7 +268,10 @@ export class RustCore extends HostCalls {
    */
   waitNow(): number {
     const own = performance.now()
-    return Math.max(own, ofShared(this.atOnce.tell(toShared(own))))
+    const shared = toShared(own)
+    const told = this.atOnce.tell(shared)
+    // Without the way there and back, which rounds.
+    return told > shared ? ofShared(told) : own
   }
   protected woken(slot: number): void {
     this.around.onWake?.(slot)

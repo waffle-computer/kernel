@@ -534,6 +534,8 @@ export function rulesFor(
       rows: 1,
       words: G.WORDS,
       idle: [G.FileHint, G.PipeHint],
+      // Any look at the clock raises the time that was told last, also one that changes nothing else.
+      times: [G.Told, G.Told + 1],
       isFree: () => true,
     },
     // Who gets the row next clears its descriptors up to the highest one that was used.

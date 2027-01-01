@@ -1,4 +1,6 @@
 /** Who runs first when several programs of one Worker could go on. */
+// First, before anybody keeps the clock.
+import { readClock } from "../core/moving-clock.ts"
 import { afterAll, beforeAll, expect, spyOn } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
@@ -21,9 +23,8 @@ const KILLED = 137
 /** Of the time that a process has run. */
 const UNITS_PER_MS = 100
 
-const clock = spyOn(performance, "now")
-beforeAll(() => void clock.mockImplementation(computedMs))
-afterAll(() => clock.mockRestore())
+beforeAll(() => readClock(computedMs))
+afterAll(() => readClock())
 
 /** How long each background program has run, whenever the script writes something. */
 async function jobTimes(
@@ -99,7 +100,7 @@ async function byCheckpoints(
   const { tick, wait } = host
   const gaveWay = new Map<number, number>()
   let now = Math.ceil(performance.now())
-  clock.mockImplementation(() => now)
+  readClock(() => now)
   host.tick = (p) => {
     now += 1 / CHECKPOINTS_EACH
     return tick.call(host, p)
@@ -113,7 +114,7 @@ async function byCheckpoints(
   } finally {
     host.tick = tick
     host.wait = wait
-    clock.mockImplementation(computedMs)
+    readClock(computedMs)
   }
 }
 for (const [what, jobs, count] of [
@@ -342,7 +343,7 @@ async function turnsBetween(host: SuspendHost, script: string): Promise<number> 
   const at: number[] = []
   const stopped = performance.now()
   let ahead = 0
-  clock.mockImplementation(() => (at.length === 0 ? stopped : computedMs() - ahead))
+  readClock(() => (at.length === 0 ? stopped : computedMs() - ahead))
   const stdout = (): void => {
     if (at.length === 0) ahead = computedMs() - stopped
     at.push(host.counters.turns)
@@ -351,7 +352,7 @@ async function turnsBetween(host: SuspendHost, script: string): Promise<number> 
     const { status } = await sh(host, script, { stdout, atOnce: true })
     expect(status).toBe(KILLED)
   } finally {
-    clock.mockImplementation(computedMs)
+    readClock(computedMs)
   }
   expect(at).toHaveLength(2)
   return at[1]! - at[0]!
