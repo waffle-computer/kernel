@@ -3,30 +3,7 @@
  * Linux prints, unless a note says otherwise.
  */
 import { MAX_STRINGS } from "../../../kernel/abi/exec-request.ts"
-import {
-  developmentSysroot,
-  pinnedSysrootIdentity,
-  SYSROOT_SOURCE,
-  type SysrootIdentity,
-} from "../../../scripts/fixture-sysroot.ts"
 import { type Case, lines } from "../case.ts"
-
-const TARGET = "wasm32-wasip1"
-/**
- * The archive of waffle-v0.4.35, the last C library that has a number of its own for `_SC_ARG_MAX`. Any other has to say the
- * kernel's, from `kernel/abi/generated/waffle_limits.h`, also one that was built here. Once the pin has moved on, this and
- * `argMaxNote` can go.
- */
-export const LAST_WITH_ITS_OWN_LIMIT =
-  "93c67f7cb685d8abd744d9d2cbb5f0babce47dac6e34130982ffcf4eecf6a759"
-/** Why `sysconf` of this library is known to be wrong, if it is. */
-export function argMaxNote(library: SysrootIdentity): Case["fails"] {
-  const isLast =
-    library.source === SYSROOT_SOURCE.release && library.sha256 === LAST_WITH_ITS_OWN_LIMIT
-  return isLast ? { new: "the C library says 131072 and doesn't know the kernel's limit" } : {}
-}
-/** The library of the programs here, as the runner chooses it. */
-const linked = developmentSysroot(TARGET)?.identity ?? pinnedSysrootIdentity(TARGET)
 
 const cases: readonly Case[] = [
   {
@@ -107,7 +84,6 @@ const cases: readonly Case[] = [
     name: "sysconf says how much the kernel takes for a new program",
     script: "lists reported",
     out: lines(MAX_STRINGS),
-    fails: argMaxNote(linked),
   },
   {
     name: "a sleep is refused when its time or its clock doesn't exist",

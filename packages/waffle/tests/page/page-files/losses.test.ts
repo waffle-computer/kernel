@@ -80,8 +80,8 @@ test("a start with the page's own signal reaches the disk Worker too", async () 
 test("a disk Worker that ends by itself during the start is a storage failure", async () => {
   const { runtime, disk } = withDisk()
   const starting = reasonOf(runtime.filesystem.ready())
-  await disk.setup
-  disk.says({ here: true })
+  const { life } = await disk.setup
+  disk.says({ here: true, lockName: lifeLock(life) })
   disk.vanish()
   expect(await starting).toMatchObject({ name: "VfsErrnoError", errno: Errno.EIO })
 })

@@ -50,10 +50,10 @@ index 34b0526..8e3c7d6 100644
  pub(crate) mod posix;
 diff --git a/src/new/common/wasi_libc.rs b/src/new/common/wasi_libc.rs
 new file mode 100644
-index 0000000..e934672
+index 0000000..03bfe79
 --- /dev/null
 +++ b/src/new/common/wasi_libc.rs
-@@ -0,0 +1,663 @@
+@@ -0,0 +1,667 @@
 +//! Declarations shared by WASI and Waffle.
 +
 +use core::iter::Iterator;
@@ -165,7 +165,7 @@ index 0000000..e934672
 +}
 +
 +// Declare dirent outside of s! so that it doesn't implement Copy, Eq, Hash,
-+// etc., since it contains a flexible array member with a dynamic size.
++// etc., since WASI's contains a flexible array member with a dynamic size.
 +#[repr(C)]
 +#[allow(missing_copy_implementations)]
 +#[derive(Debug)]
@@ -175,7 +175,11 @@ index 0000000..e934672
 +    /// d_name is declared in WASI libc as a flexible array member, which
 +    /// can't be directly expressed in Rust. As an imperfect workaround,
 +    /// declare it as a zero-length array instead.
++    #[cfg(not(target_os = "waffle"))]
 +    pub d_name: [c_char; 0],
++    /// Room for the longest name, as on Linux.
++    #[cfg(target_os = "waffle")]
++    pub d_name: [c_char; 256],
 +}
 +
 +pub const EXIT_SUCCESS: c_int = 0;

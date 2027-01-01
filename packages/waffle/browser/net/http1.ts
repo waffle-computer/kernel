@@ -3,19 +3,22 @@
 
 import { HttpMethod } from "./net-constants.js"
 
-const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+/** `String.fromCharCode` takes so many at once in every engine. */
+const LETTERS_AT_ONCE = 4096
+const LAST_BYTE = 0xff
+const LF = 10
+const CR = 13
+/** A line of a head may end without its CR, as RFC 9112 (2.2) allows and browsers take it. A CR alone ends none. */
+const HEAD_LINE_END = /\r?\n/
 
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const HTTP_FIELD_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/
-/** Text that travels as UTF-8: any character but the controls. */
-const UTF8_FIELD_VALUE = /^[\t\x20-\x7e\u0080-\u{10ffff}]*$/u
 const ORIGIN_FORM_TARGET = /^\/[\x21-\x7e]*$/
 const HTTP_VISIBLE_ASCII = /^[\x21-\x7e]+$/
 const HTTP_HOST_FORBIDDEN = /[/?#@\\]/
 const OPTIONS_METHOD = "OPTIONS"
 const ASTERISK_TARGET = "*"
-const COOKIE = "cookie"
 
 /** Headers the bridge sets itself (framing and connection management). */
 const HOP_BY_HOP = new Set([
@@ -27,10 +30,33 @@ const HOP_BY_HOP = new Set([
   "upgrade",
 ])
 
+/**
+ * Head bytes as one letter each, as browsers and Node have them. Not `TextDecoder("latin1")`: that is Windows-1252, which
+ * has letters above U+00FF for some bytes.
+ */
+function lettersOf(bytes: Uint8Array): string {
+  let letters = ""
+  for (let at = 0; at < bytes.length; at += LETTERS_AT_ONCE)
+    letters += String.fromCharCode(...bytes.subarray(at, at + LETTERS_AT_ONCE))
+  return letters
+}
+
+/** The way back. A letter that is no byte is refused and not cut, because U+010A would become a line end. */
+function bytesOf(letters: string): Uint8Array {
+  const bytes = new Uint8Array(letters.length)
+  for (let at = 0; at < letters.length; at++) {
+    const letter = letters.charCodeAt(at)
+    if (letter > LAST_BYTE) throw new TypeError("Invalid HTTP header")
+    bytes[at] = letter
+  }
+  return bytes
+}
+
 export interface PreviewRequest {
   method: string
   /** Path and query, like "/api?x=1". */
   target: string
+  /** One letter for each byte of a value, as in `fetch`. */
   headers: [string, string][]
   body: Uint8Array | null
 }
@@ -74,10 +100,7 @@ function validateHost(host: string): void {
   if (lower !== normalized) throw new TypeError("Invalid HTTP host")
 }
 
-function validatePairs(
-  headers: readonly [string, string][],
-  isValue: (name: string, value: string) => boolean,
-): [string, string][] {
+export function validateHeaderPairs(headers: readonly [string, string][]): [string, string][] {
   if (!Array.isArray(headers)) throw new TypeError("Invalid HTTP headers")
   return headers.map((pair) => {
     if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError("Invalid HTTP header pair")
@@ -86,22 +109,10 @@ function validatePairs(
       typeof name !== "string" ||
       typeof value !== "string" ||
       !HTTP_TOKEN.test(name) ||
-      !isValue(name, value)
+      !HTTP_FIELD_VALUE.test(value)
     )
       throw new TypeError("Invalid HTTP header")
     return [name, value]
-  })
-}
-
-export function validateHeaderPairs(headers: readonly [string, string][]): [string, string][] {
-  return validatePairs(headers, (_, value) => HTTP_FIELD_VALUE.test(value))
-}
-
-/** A page may store any text in `document.cookie`, and browsers send it as UTF-8. */
-export function validateRequestHeaders(headers: readonly [string, string][]): [string, string][] {
-  return validatePairs(headers, (name, value) => {
-    const allowed = name.toLowerCase() === COOKIE ? UTF8_FIELD_VALUE : HTTP_FIELD_VALUE
-    return allowed.test(value)
   })
 }
 
@@ -111,7 +122,7 @@ export function serializeRequest(req: PreviewRequest, host: string): Uint8Array 
   validateMethod(method)
   validateRequestTarget(method, target)
   validateHost(host)
-  const headers = validateRequestHeaders(req.headers)
+  const headers = validateHeaderPairs(req.headers)
   const lines = [`${method} ${target} HTTP/1.1`, `host: ${host}`]
   for (const [name, value] of headers) {
     if (!HOP_BY_HOP.has(name.toLowerCase())) lines.push(`${name}: ${value}`)
@@ -120,7 +131,7 @@ export function serializeRequest(req: PreviewRequest, host: string): Uint8Array 
   if (body.length > 0 || (method !== HttpMethod.Get && method !== HttpMethod.Head))
     lines.push(`content-length: ${body.length}`)
   lines.push("connection: close", "", "")
-  const head = encoder.encode(lines.join("\r\n"))
+  const head = bytesOf(lines.join("\r\n"))
   const out = new Uint8Array(head.length + body.length)
   out.set(head)
   out.set(body, head.length)
@@ -136,15 +147,16 @@ export function serializeUpgrade(
   validateMethod(method)
   validateOriginFormTarget(target)
   validateHost(host)
-  const headers = validateRequestHeaders(request.headers)
+  const headers = validateHeaderPairs(request.headers)
   const lines = [`${method} ${target} HTTP/1.1`, `Host: ${host}`]
   for (const [name, value] of headers) {
     if (name.toLowerCase() !== "host") lines.push(`${name}: ${value}`)
   }
   lines.push("", "")
-  return encoder.encode(lines.join("\r\n"))
+  return bytesOf(lines.join("\r\n"))
 }
 
+/** One letter for each byte that the server sent, in the reason and in the values. */
 export interface ResponseHead {
   status: number
   statusText: string
@@ -186,6 +198,9 @@ const MAX_HEAD_BYTES = 64 * 1024
 const MAX_CHUNK_LINE_BYTES = 8 * 1024
 const MAX_TRAILER_BYTES = 64 * 1024
 const MIN_STORE_BYTES = 128
+const CRLF_BYTES = 2
+/** The LF of the last line, and a blank line. */
+const HEAD_END_BYTES = 3
 const EMPTY = new Uint8Array(0)
 
 /** Incremental HTTP/1.1 response parser. Feed it with `push`, then `end` when the connection closes. */
@@ -338,11 +353,12 @@ export class ResponseParser {
     }
   }
 
-  private metadataEnd(limit: number, delimiterBytes = 2): number {
+  /** What `find` gives for the unfinished metadata, or -1 when more bytes are needed. */
+  private metadataEnd(limit: number, find: typeof indexOfCrlf, delimiterBytes: number): number {
     const bytes = this.pending.subarray(0, limit)
     // Resume after bytes already searched; a delimiter may straddle the previous end.
     const from = Math.max(0, this.scanned - delimiterBytes + 1)
-    const end = delimiterBytes === 4 ? indexOfCrlfCrlf(bytes, from) : indexOfCrlf(bytes, from)
+    const end = find(bytes, from)
     if (end >= 0) return end
     this.scanned = bytes.length
     if (this.pending.length > limit) throw new Error(`${this.state} metadata limit exceeded`)
@@ -350,23 +366,24 @@ export class ResponseParser {
   }
 
   private parseHead(): boolean {
-    const end = this.metadataEnd(MAX_HEAD_BYTES, 4)
+    const end = this.metadataEnd(MAX_HEAD_BYTES, endOfHead, HEAD_END_BYTES)
     if (end < 0) return false
-    const text = decoder.decode(this.pending.subarray(0, end))
-    this.consume(end + 4)
-    const [statusLine = "", ...headerLines] = text.split("\r\n")
+    const lines = lettersOf(this.pending.subarray(0, end)).split(HEAD_LINE_END)
+    this.consume(end)
+    // The blank line, and what is after its end.
+    const [statusLine = "", ...headerLines] = lines.slice(0, -2)
     const match = /^HTTP\/1\.[01] (\d{3})(?: (.*))?$/.exec(statusLine)
     if (!match) throw new Error(`malformed status line: ${JSON.stringify(statusLine.slice(0, 80))}`)
     const status = Number(match[1])
     const statusText = match[2] ?? ""
-    if (!UTF8_FIELD_VALUE.test(statusText))
+    if (!HTTP_FIELD_VALUE.test(statusText))
       throw new Error(`malformed status line: ${JSON.stringify(statusLine.slice(0, 80))}`)
     const headers: [string, string][] = []
     for (const line of headerLines) {
       const colon = line.indexOf(":")
       const name = line.slice(0, colon)
       const value = line.slice(colon + 1)
-      if (colon <= 0 || !HTTP_TOKEN.test(name) || !UTF8_FIELD_VALUE.test(value))
+      if (colon <= 0 || !HTTP_TOKEN.test(name) || !HTTP_FIELD_VALUE.test(value))
         throw new Error("malformed response header")
       headers.push([name.toLowerCase(), value.replace(/^[ \t]+|[ \t]+$/g, "")])
     }
@@ -406,7 +423,7 @@ export class ResponseParser {
   }
 
   private parseChunkSize(): boolean {
-    const eol = this.metadataEnd(MAX_CHUNK_LINE_BYTES)
+    const eol = this.metadataEnd(MAX_CHUNK_LINE_BYTES, indexOfCrlf, CRLF_BYTES)
     if (eol < 0) return false
     const line = decoder.decode(this.pending.subarray(0, eol))
     this.consume(eol + 2)
@@ -421,7 +438,7 @@ export class ResponseParser {
 
   private skipCrlf(): boolean {
     if (this.pending.length < 2) return false
-    if (this.pending[0] !== 13 || this.pending[1] !== 10)
+    if (this.pending[0] !== CR || this.pending[1] !== LF)
       throw new Error("bad chunk terminator: expected CRLF")
     this.consume(2)
     this.state = ParserState.ChunkSize
@@ -429,7 +446,7 @@ export class ResponseParser {
   }
 
   private skipTrailers(): boolean {
-    const eol = this.metadataEnd(MAX_TRAILER_BYTES - this.trailerBytes)
+    const eol = this.metadataEnd(MAX_TRAILER_BYTES - this.trailerBytes, indexOfCrlf, CRLF_BYTES)
     if (eol < 0) return false
     this.trailerBytes += eol + 2
     this.consume(eol + 2)
@@ -466,14 +483,15 @@ function isSpecialBacking(buffer: ArrayBufferLike): boolean {
 }
 
 function indexOfCrlf(bytes: Uint8Array, from: number): number {
-  for (let i = from; i + 1 < bytes.length; i++) if (bytes[i] === 13 && bytes[i + 1] === 10) return i
+  for (let i = from; i + 1 < bytes.length; i++) if (bytes[i] === CR && bytes[i + 1] === LF) return i
   return -1
 }
 
-function indexOfCrlfCrlf(bytes: Uint8Array, from: number): number {
-  for (let i = from; i + 3 < bytes.length; i++) {
-    if (bytes[i] === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10)
-      return i
+/** Where the body begins: after the first blank line. */
+function endOfHead(bytes: Uint8Array, from: number): number {
+  for (let lf = bytes.indexOf(LF, from); lf >= 0; lf = bytes.indexOf(LF, lf + 1)) {
+    const blank = bytes[lf + 1] === CR ? lf + 2 : lf + 1
+    if (bytes[blank] === LF) return blank + 1
   }
   return -1
 }

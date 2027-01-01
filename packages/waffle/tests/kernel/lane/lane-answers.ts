@@ -1,4 +1,5 @@
 /** The kernel's end of a lane for `lane-end.test.ts`: before each answer the program's signal handler runs, and each call moves all of its bytes. */
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import {
   L,
   type LaneBuffers,
@@ -28,6 +29,8 @@ self.onmessage = ({ data: { lane, texts, answered } }: MessageEvent<Answering>) 
     // The program rings a bell for the kernel's end, and nobody wakes this word. So look again after a millisecond.
     while (Atomics.load(words, L.Turn) !== Turn.Kernel) Atomics.wait(words, L.Turn, Turn.Program, 1)
     if (words[L.Import] !== Special.Handled) {
+      // The call has not been made yet.
+      words[L.Result] = BLOCK
       answer(Reply.Handle)
       continue
     }

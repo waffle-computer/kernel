@@ -128,6 +128,7 @@ export const rustSdkSources = [
   "tools/rust-sdk/stop-signal.ts",
   "tools/rust-sdk/target.ts",
   "tools/rust-sdk/tokio.patch",
+  "tools/rust-sdk/vendor.ts",
   "tools/rust-sdk/walkdir.patch",
 ] as const
 

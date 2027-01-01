@@ -5,7 +5,6 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { wantedBy } from "../../../kernel/abi/wanted.ts"
 import { Guest } from "../../../kernel/abi/wire.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
-import type { ToWaiting } from "../../../kernel/lane/lane-host.ts"
 import { ALWAYS } from "../../../kernel/lane/shapes.ts"
 import { Errno, exited, Signal, signaled } from "../../../kernel/tables/layout.ts"
 import { FlowCall, Flush, Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
@@ -94,8 +93,9 @@ class Program {
 async function played(run: (program: Program) => void, status = exited(SEVEN)): Promise<void> {
   let wrong: unknown
   lanes = await openLanes({ lane: PROGRAM }, ["lane"], {
-    wanted: (_, _number, { lane, port }) => {
-      port.onmessage = ({ data }: MessageEvent<ToWaiting>) => {
+    wanted:
+      (_, _number, { lane }) =>
+      (data) => {
         if ("ahead" in data) return
         const guest = new Guest()
         const caller = new Caller(lane, guest)
@@ -109,8 +109,7 @@ async function played(run: (program: Program) => void, status = exited(SEVEN)): 
           wrong = error
           leave(caller)
         }
-      }
-    },
+      },
   })
   const pid = lanes.start(LANE)
   const ended = await lanes.ended()

@@ -69,8 +69,7 @@ export class Instances {
     )
     this.shared = new SharedImages(kernel, this.budget, options)
     kernel.onStarving = (isExhausted) => {
-      // The other Worker doesn't say how much it has asked for.
-      if (isExhausted) this.hasRefused(1)
+      if (isExhausted) this.hasRefused()
       this.slots.makeRoom(isExhausted)
     }
   }
@@ -80,7 +79,8 @@ export class Instances {
     this.kernel.helpStarving()
     return pages >= this.refused
   }
-  private hasRefused(pages: number): void {
+  /** The engine had no memory for so many pages. Without a number it doesn't say how many, so it may refuse any. */
+  hasRefused(pages = 1): void {
     this.refused = Math.min(this.refused, pages)
     this.refusedAt = performance.now()
   }
@@ -183,6 +183,16 @@ export class Instances {
       image.spoiled = true
       this.give(image)
       throw error
+    }
+  }
+  /** Gives one that is reserved the copies that it lacks. When the engine has no room for them, it is of no use and can't be kept. */
+  getsCopies(image: Image): boolean {
+    try {
+      makeForkable(image)
+      return true
+    } catch {
+      image.spoiled = true
+      return false
     }
   }
   /** A new one, in the `memory` that another program has left or in one of its own. */

@@ -20,8 +20,8 @@ const Y = 0x79
 const LINE_END = 0x0a
 const PATTERN = 251
 const COMMANDS = 20
-/** More than fit into the kernel's table of processes, which has 128 rows. */
-const MANY = 300
+/** More than fit into the kernel's table of processes, which has 320 rows. */
+const MANY = 400
 /** Not all rows are taken here: the requests to start need blocks, of which there are fewer, and the programs need memory of the browser. */
 const FEWEST = 64
 /** The kernel says the first. The second comes from Chromium, which has no memory for so many programs. */
