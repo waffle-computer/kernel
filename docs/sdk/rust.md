@@ -424,6 +424,7 @@ rename and removal.
 - If the Rust compiler or sources are missing, run `bun "$sdk/tools/rust-sdk/install-nightly.ts"`. The SDK uses its pinned compiler even in a project with a toolchain file.
 - For a C SDK mismatch, check `VERSION` under `WASI_SDK_PATH`. To use local Waffle C builds, set `WAFFLE_DEV_SYSROOT` to the directory containing the two C target directories.
 - For a cold offline build, run the same build online once. Keep the SDK on a local filesystem that supports file locks and atomic rename.
+- To build offline from archived crates, name a [local registry](https://doc.rust-lang.org/cargo/reference/source-replacement.html#local-registry-sources) as the replacement for `crates-io` in `$CARGO_HOME/config.toml`. It needs the crates of four lockfiles: the program's, the SDK's `tools/rust-sdk/libc-source/Cargo.lock` and `tools/rust-sdk/ports/Cargo.lock`, and `lib/rustlib/src/rust/library/Cargo.lock` in the pinned nightly. For its own crates, the SDK reads only that config and only with `--offline` or `--frozen`.
 - Remove guest linker, CC, CXX, AR, RANLIB, CFLAGS, CXXFLAGS, CXXSTDLIB and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
