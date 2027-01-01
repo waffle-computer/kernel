@@ -35,7 +35,7 @@ function record({ browser }: Site): Int32Array {
   const { opfs } = browser.origin
   const path = opfs.names().find((path) => path.startsWith(`${WORKSPACE}.`))
   const bytes = path === undefined ? undefined : opfs.peekFile(path)
-  return new Int32Array(bytes?.buffer ?? 0)
+  return new Int32Array(bytes?.buffer ?? new ArrayBuffer(0))
 }
 const hasSaved = (site: Site): boolean => record(site).length > 0
 
