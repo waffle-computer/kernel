@@ -153,7 +153,9 @@ They account for instrumentation when running `process`.
   It also moves runs of large normal and resume bodies into separate
   functions and splits large restore prologues. A body that stays over the cutoff is
   refused. `wasm-opt` can build such a body when it inlines a large function into its only
-  caller, and `--one-caller-inline-max-function-size` limits that.
+  caller, and `--one-caller-inline-max-function-size` limits that. A program's build sets it with
+  [`oneCallerInlineMaxNodes`](program-builds.md#tool-and-receipts). The refusal has the function's
+  index in the program, its largest body and, from `stageProgram`, its name.
 
 For experiments, use `--compact-captures-up-to`, `--split-copies-above` or
 `--outline-above` with byte counts. Inspect `cutoffBreaches` before using

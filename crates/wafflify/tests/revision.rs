@@ -137,6 +137,10 @@ fn failed_outlines_do_not_multiply_cutoff_breaches() {
     let processed = process(&input, &ProcessOptions::default()).unwrap();
     let fork = processed.fork.unwrap();
     assert_eq!(processed.cutoff_breaches, 1, "only the resume body");
+    // `$work`, behind two imports and `$fork`. Its normal body is over the cutoff too, and allowed.
+    let breach = processed.largest_breach.unwrap();
+    assert_eq!(breach.function, 3);
+    assert!(breach.bytes > wafflify::OPTIMIZING_TIER_MAX_BODY_BYTES as usize);
     assert_eq!(fork.input_bodies_over_cutoff, 1);
     assert_eq!(fork.normal_bodies_over_cutoff, 1);
     assert_eq!(fork.rewind_bodies_over_cutoff, 1);
