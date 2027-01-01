@@ -66,6 +66,8 @@ function expectQuota(root: Root): void {
 
 const COMMITS = [0, 1, 2, 3, 4, 5, 6]
 const CUTS = Array.from({ length: ROOT_BYTES + 1 }, (_, taken) => taken)
+/** Two tests open volumes for every cut. Beside other tests on a busy computer that has taken longer than the 30 seconds that a test has. */
+const HANG_MS = 120_000
 /** In bytes. Up to its generation a record is like any other of its volume. */
 const GENERATION_AT = R.GENERATION * 4
 const MARK_AT = R.OWNER * 4
@@ -143,6 +145,7 @@ test.each([1, 2])(
       else opensWith(it.file, [1, commits, -Errno.NOENT])
     }
   },
+  HANG_MS,
 )
 
 test.each(COMMITS)(
@@ -221,7 +224,7 @@ test("a new volume opens when its very first record was cut after any byte, and 
     expectTrouble(() => volume(damaged), identified ? Trouble.DAMAGED : Trouble.FOREIGN)
     expect(damaged.bytesAt(0, damaged.getSize())).toEqual(before)
   }
-})
+}, HANG_MS)
 
 test("the second tab of a volume can tear the newest record without harm, also when the flush with the very first one is missing", () => {
   const file = new Recorder()
