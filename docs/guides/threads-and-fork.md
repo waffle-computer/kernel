@@ -51,7 +51,7 @@ argument supplied by libc. The pthread startup code initializes thread-local
 storage (TLS). Use [`/proc/self/task`](../reference/procfs-devfs.md) to
 inspect public task IDs.
 
-A process runs up to 32 threads besides its main thread.
+A process runs up to 128 threads besides its main thread.
 A pool can join every worker and start a full new pool at once: a thread
 gives its place back before `pthread_join` returns. A spawn past the limit
 fails with `EAGAIN` at once. See [thread limits](../host-abi.md#thread-limits).

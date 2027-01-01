@@ -11,6 +11,7 @@ import {
   type Shape,
   wide,
 } from "./module.ts"
+import { SLEEP, sleepFor, timeOf } from "./sleep.ts"
 
 const WASI = "wasi_snapshot_preview1"
 export const EXIT: Import = { module: WASI, name: "proc_exit", params: [I32], results: [] }
@@ -131,6 +132,30 @@ export const meeting = (threads: number, more: Partial<Shape> = {}): Uint8Array<
       .concat(waitUntil(BEGUN, threads, 0), exit(constant(0))),
     thread: add(BEGUN, constant(1)).concat(wake(BEGUN), waitUntil(BEGUN, threads, 0)),
     ...more,
+  })
+const NAP = 64
+const NAP_NS = 20_000_000
+const nap = sleepFor(NAP, 2)
+/**
+ * Each thread sleeps once, and the first one until all have begun. It waits only in calls, so nobody has to rewrite it: it can be a
+ * program of the system.
+ */
+export const napping = (threads: number): Uint8Array<ArrayBuffer> =>
+  threaded({
+    imports: [EXIT, SPAWN, SLEEP],
+    main: Array.from({ length: threads }, () => spawnOrExit(1))
+      .flat()
+      .concat(
+        [Op.LOOP, VOID],
+        read(BEGUN),
+        constant(threads),
+        [Op.I32_NE, Op.IF, VOID],
+        nap,
+        [Op.BR, 1, Op.END, Op.END],
+        exit(constant(0)),
+      ),
+    thread: add(BEGUN, constant(1)).concat(nap),
+    data: [{ at: NAP, bytes: timeOf(0n, NAP_NS) }],
   })
 /** Ends while its second thread computes. */
 export const leaves = (

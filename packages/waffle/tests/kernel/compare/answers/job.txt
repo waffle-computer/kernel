@@ -220,10 +220,6 @@ a thread for a process that has to end
   answers -6
   no Linux has checked this: `world.programs`
 
-one thread too many
-  answers -6
-  no Linux has checked this: `world.kernel.proc`
-
 a thread when all rows are used
   answers -6
   no Linux has checked this: more processes than the sandbox has

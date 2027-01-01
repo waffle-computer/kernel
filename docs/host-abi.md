@@ -1614,8 +1614,7 @@ runtime_fs.fd_add_seals(fd: u32, seals: u32) -> errno
 The five `sem_*` imports are in [Named semaphores](#named-semaphores).
 
 `nprocessors` writes the kernel's CPU count as a little-endian u32. The kernel reports the host's
-`navigator.hardwareConcurrency`, from one to sixteen processors: half the per-process limit of 32
-secondary pthreads, regardless of current occupancy. Both
+`navigator.hardwareConcurrency`, from one to sixteen processors, regardless of current occupancy. Both
 `sysconf(_SC_NPROCESSORS_ONLN)` and `sysconf(_SC_NPROCESSORS_CONF)` use this count.
 `uname_release` writes `6.18.0-waffle` followed by a NUL. It returns `ERANGE` if
 the buffer cannot hold both. Each call checks its entire output span first and returns
@@ -1882,8 +1881,15 @@ Threads share the process's descriptors and memory. Each has a
 
 ### Thread limits
 
-A process can have 32 secondary threads in addition to its main thread.
-The per-user limit below also applies.
+A process can have 128 secondary threads in addition to its main thread. With
+all of them alive, `pthread_create` fails with `EAGAIN` until one has ended.
+This limit doesn't keep the process from calling `fork`.
+
+All processes and threads of a page share a table of 320 rows. Programs can't
+take the last 8, which are for commands that the page starts. When no other row
+is free, `pthread_create`, `fork` and `posix_spawn` fail with `EAGAIN`. A thread
+gives its row back after it has ended. A child that has ended keeps its row until
+its parent waits for it, as on Linux. The per-user limit below also applies.
 
 ### When a thread ends
 
