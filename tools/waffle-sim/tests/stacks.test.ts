@@ -3,10 +3,22 @@ import { fullGC } from "bun:jsc"
 import { Verdict } from "../trace.ts"
 import type { World } from "../world.ts"
 import type * as errorsProgram from "./programs/errors.ts"
-import { kinds, type ErrorKind } from "./programs/errors.ts"
+import { type ErrorKind, kinds, LEFT, type Left } from "./programs/errors.ts"
 import { failureOf, simulate, testProgram } from "./simulate.ts"
 
 const errors = await testProgram<typeof errorsProgram>("errors")
+
+/** An engine that always says where an error was made would say the same before and after a collection, but not in another process. */
+function expectNoPlaces({ errors, clones }: Left): void {
+  expect([errors.length, clones.length]).toEqual([LEFT, LEFT])
+  for (const { names } of errors) expect(names.filter((name) => name !== "message")).toEqual([])
+  for (const { stack, places } of errors.concat(clones)) {
+    expect(stack).toMatch(/^\w+: .+$/)
+    expect(stack).not.toContain("blob:")
+    // The engine says of a clone that it is in line 0.
+    expect(places.filter(Boolean)).toEqual([])
+  }
+}
 
 /** The program makes an error, and looks at it for the first time some events later. */
 const looksLate =
@@ -17,7 +29,9 @@ const looksLate =
     collect()
     await world.call(page, "wait", () => {})
     collect()
-    world.note(await world.call(page, "look", ({ look }) => look()))
+    const left = await world.call(page, "look", ({ look }) => look())
+    expectNoPlaces(left)
+    world.note(left)
     await world.call(page, "send", ({ send }) => send())
   }
 
@@ -41,7 +55,7 @@ test("errors are as in a browser, apart from the frames", async () => {
   })
 })
 
-test("a program cannot bring the frames back", async () => {
+test("a program that sets the number of frames hears that it cannot", async () => {
   const { violation } = await simulate(async (world) => {
     const page = world.spawn("page", errors)
     await world
@@ -66,4 +80,10 @@ test("a run gives back what makes the stacks of everybody else", async () => {
   await failureOf(simulate(() => Promise.resolve(), { expected: ["another line"] }))
   expect(members()).toEqual(before)
   expect(new Error("outside").stack).toContain(import.meta.path)
+})
+
+test("when a run cannot take the frames away, it gives back what it has replaced", async () => {
+  const main = Bun.fileURLToPath(import.meta.resolve("./suites/locked-capture.ts"))
+  const { stdout } = await Bun.$`${process.execPath} ${main}`.quiet()
+  expect(JSON.parse(stdout.toString())).toEqual({ hasFailed: true, isBack: true, hasFrames: true })
 })

@@ -262,7 +262,7 @@
       "packages/waffle/tests/programs/*/{,*.}cases.ts": ["exports"],
       // The simulator builds these programs by path, and calls what they export.
       "packages/waffle/tests/sim/**/*-program.ts": ["exports"],
-      "tools/waffle-sim/tests/programs/{gate,scenes,stepped}.ts": ["exports"]
+      "tools/waffle-sim/tests/programs/{gate,scenes,stepped,thread-errors}.ts": ["exports"]
     },
     "tags": ["-@browserEntry", "-@compileFixture", "-@public"],
     // `standards` comes from @shaulavo/standards in the monorepo root package.json; the host

@@ -4,6 +4,7 @@ import { errorCause, firstLineOf } from "../errors.ts"
 import { forTrace, PropertyLedger, sameFailure, type Violation } from "../properties.ts"
 import { formatSeed, parseSeed, type Seed } from "../random.ts"
 import { mutantNamed, type Runner, type RunReport } from "../run.ts"
+import { withoutFramesNow } from "../stacks.ts"
 import { type RecordedTrace, type ThreadEvent, TraceWriter, Verdict } from "../trace.ts"
 import { caseOf } from "./cases.ts"
 import { buildCode } from "./code.ts"
@@ -31,7 +32,7 @@ function check<Plan>(
   rules: PropertyLedger,
 ): void {
   try {
-    subject.check(rules, outcome, alone)
+    withoutFramesNow(() => subject.check(rules, outcome, alone))
   } catch (error) {
     const message = errorCause(error)
     rules.always(ThreadProperty.NO_ERROR, false, causeOf(message), message)

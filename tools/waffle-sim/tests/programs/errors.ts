@@ -1,4 +1,19 @@
-/** All kinds of errors that a program can have, made in one event and looked at in a later one. */
+/** Errors of many kinds, made in one event and looked at in a later one. */
+
+/** Its only function `trap` runs into the instruction `unreachable`. */
+const TRAP = Uint8Array.from(
+  [
+    [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+    [0x01, 0x04, 0x01, 0x60, 0x00, 0x00],
+    [0x03, 0x02, 0x01, 0x00],
+    [0x07, 0x08, 0x01, 0x04, 0x74, 0x72, 0x61, 0x70, 0x00, 0x00],
+    [0x0a, 0x05, 0x01, 0x03, 0x00, 0x00, 0x0b],
+  ].flat(),
+)
+function trap(): void {
+  const { exports } = new WebAssembly.Instance(new WebAssembly.Module(TRAP))
+  ;(exports as { readonly trap: () => void }).trap()
+}
 const again = (): number => again() + 1
 
 const made = {
@@ -22,8 +37,9 @@ const made = {
   "of bad JSON": () => JSON.parse("{"),
   "of a bad module": () => new WebAssembly.Module(new Uint8Array(3)),
   "of WebAssembly": () => {
-    throw new WebAssembly.RuntimeError("trap")
+    throw new WebAssembly.RuntimeError("made by hand")
   },
+  "of a trap": trap,
   "of a clone": () => structuredClone(() => {}),
   "of a base64 text": () => atob("*"),
 } as const satisfies Record<string, () => unknown>
@@ -33,6 +49,7 @@ export const kinds = Object.keys(made) as readonly ErrorKind[]
 interface Located extends Error {
   readonly sourceURL?: string
   readonly line?: number
+  readonly column?: number
 }
 const kept: Located[] = []
 
@@ -45,7 +62,10 @@ class Coded extends Error {
   }
 }
 
-/** Keeps the error, but no function that was under way when it was made: a collection can find all of them gone. */
+/** What a kind leaves behind: one error from a call and one from a rejected promise. */
+export const LEFT = 2
+
+/** Keeps the errors, but not the two functions around the one that fails, so that a collection can find these gone. */
 export async function keep(kind: ErrorKind): Promise<void> {
   const calls = [() => made[kind](), async () => made[kind]()]
   try {
@@ -60,14 +80,22 @@ export async function keep(kind: ErrorKind): Promise<void> {
   }
 }
 
-/** Each form in which a stack can leave the program. */
-function formsOf(error: Located): readonly unknown[] {
+/** Each form in which a stack can leave the program, and all that an engine may say of a place. */
+function formsOf(error: Located) {
   const stack = error.stack ?? "none"
-  const places = [error.sourceURL, error.line, Object.getOwnPropertyNames(error).toSorted()]
-  return [stack, new TextEncoder().encode(stack), { [stack]: 1 }, stack.length, places]
+  return {
+    stack,
+    forms: [new TextEncoder().encode(stack), { [stack]: 1 }, stack.length],
+    places: [error.sourceURL, error.line, error.column],
+    names: Object.getOwnPropertyNames(error).toSorted(),
+  }
 }
-export const look = (): readonly unknown[] =>
-  kept.concat(kept.map((error) => structuredClone(error))).map(formsOf)
+export const look = () => ({
+  errors: kept.map(formsOf),
+  clones: kept.map((error) => structuredClone(error)).map(formsOf),
+})
+
+export type Left = ReturnType<typeof look>
 
 /** Resolves when it has arrived. */
 export function send(): Promise<void> {
@@ -78,7 +106,7 @@ export function send(): Promise<void> {
   })
 }
 
-/** What holds in every browser. */
+/** What holds in every browser, but for the last one: there a stack has more than that line, or not even that. */
 export function identities(): Readonly<Record<string, boolean>> {
   const coded = new Coded("late")
   return {
@@ -86,7 +114,7 @@ export function identities(): Readonly<Record<string, boolean>> {
     "so has one of another kind": new TypeError("x").constructor === TypeError,
     "a TypeError is a kind of Error": Object.getPrototypeOf(TypeError) === Error,
     "a class can need its own fields for its name": coded.name === "CODED",
-    "a stack is a text": coded.stack === "CODED: late",
+    "without frames a stack is the name and the message": coded.stack === "CODED: late",
   }
 }
 export function engineConstructor(): boolean {

@@ -19,6 +19,7 @@ import type { GatePlan } from "./programs/gate.ts"
 import { forms, TOUCHED } from "./programs/forms.ts"
 import { Heard, Place, Queue, Scene, type ScenePlan, TIMES } from "./programs/scenes.ts"
 import { gate, gateWithAStack, gateWithOneError } from "./suites/gate.ts"
+import { threadErrors } from "./suites/thread-errors.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
 /** Finds no fault of the run itself: its process has to be stopped. */
@@ -93,6 +94,14 @@ test("fresh processes and any number of shares give the same runs", async () => 
   expect(shared.runs).toEqual(once.runs)
   expect(shared.hash).toBe(once.hash)
   expect(last.runs).toEqual(once.runs.slice(-1))
+})
+
+test("what a thread reads of an error of the engine is the same number in each process", async () => {
+  const one = () => campaign({ suite: threadErrors as ThreadSuite, seeds: [1n, 2n] })
+  const [first, second] = await Promise.all([one(), one()])
+  expect(first.problems).toEqual([])
+  expect(first.failures).toEqual([])
+  expect(second.runs).toEqual(first.runs)
 })
 
 test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name }) => name))(
