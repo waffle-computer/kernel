@@ -360,8 +360,16 @@ test("workflow and job env may not name the release cache", () => {
 // entries have pushed out what main needs. So it may save only these, which have 48 MB together (January 2027). What is
 // missing here has to go through `main-cache`, which restores everywhere and saves only on main.
 const savedByPullRequests = [
-  "packages/waffle/interrupt/wafflify.wasm", // 0.7 MB
-  "packages/waffle/kernel/core/kernel.wasm", // 0.3 MB
+  // 0.7 MB
+  "packages/waffle/interrupt/wafflify.wasm",
+  "packages/waffle/interrupt/wafflify-prepare.wasm",
+  "packages/waffle/interrupt/wafflify.sha256",
+  "packages/waffle/interrupt/wafflify.input-hash",
+  // 0.3 MB
+  "packages/waffle/kernel/core/kernel.wasm",
+  "packages/waffle/kernel/core/kernel-lanes.wasm",
+  "packages/waffle/kernel/core/kernel.sha256",
+  "packages/waffle/kernel/core/kernel.input-hash",
   "${{ runner.temp }}/relay-stage/x86_64-unknown-linux-musl", // 3.3 MB
   "${{ runner.temp }}/waffle-artifact-size-base.json",
   "packages/waffle/.build/unit-test-timings.json",
@@ -381,7 +389,7 @@ function runsForPullRequests(document: Step): boolean {
   return "pull_request" in events || "workflow_call" in events
 }
 
-/** The first path of each cache that a pull request can save. */
+/** Every path that a pull request can save in a cache. */
 function pullRequestSaves(sources: readonly Source[]): string[] {
   return sources.flatMap(({ document }) => {
     if (!isRecord(document) || !runsForPullRequests(document)) return []
@@ -390,7 +398,7 @@ function pullRequestSaves(sources: readonly Source[]): string[] {
       .flatMap((job) => stepsOf(isRecord(job) ? job.steps : []))
       .filter((step) => /^actions\/cache(?:\/save)?@/.test(uses(step)))
       .filter((step) => condition(step).includes("||") || !condition(step).includes(mainOnly))
-      .map((step) => saveIdentity(step).trim().split("\n")[0]!)
+      .flatMap((step) => saveIdentity(step).trim().split("\n"))
   })
 }
 
@@ -411,6 +419,8 @@ test("a cache counts as saved by pull requests unless only main can save it", ()
     { ...large, if: `${mainOnly} || success()` },
   ])
     expect(pullRequestSaves(sourceOf(pull, step))).toEqual(["large"])
+  const beside = { ...large, with: { path: "small\nlarge\n", key: "k" } }
+  expect(pullRequestSaves(sourceOf(pull, beside))).toEqual(["small", "large"])
   expect(pullRequestSaves(sourceOf({ workflow_call: null }, large))).toEqual(["large"])
   expect(pullRequestSaves(sourceOf(pull, { ...large, if: mainOnly }))).toEqual([])
   expect(pullRequestSaves(sourceOf(pull, { ...large, uses: "actions/cache/restore@v4" }))).toEqual(

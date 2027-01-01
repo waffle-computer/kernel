@@ -703,7 +703,8 @@ jobs:
             packages/waffle/interrupt/wafflify.sha256
             packages/waffle/interrupt/wafflify.input-hash
           if-no-files-found: error
-          retention-days: 7
+          # A release takes them from a run on main, which may be older than main's last day of work.
+          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
       - name: Build the kernel's core on a cache miss
         if: steps.kernel-artifact.outputs.cache-hit != 'true'
         run: node packages/waffle/scripts/build-kernel-files.ts
@@ -719,7 +720,8 @@ jobs:
             packages/waffle/kernel/core/kernel.sha256
             packages/waffle/kernel/core/kernel.input-hash
           if-no-files-found: error
-          retention-days: 7
+          # A release takes them from a run on main, which may be older than main's last day of work.
+          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
       - uses: ./.github/actions/relay-cargo-cache
         if: steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true'
         with:

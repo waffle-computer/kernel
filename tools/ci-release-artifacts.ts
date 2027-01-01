@@ -20,6 +20,10 @@ export const releaseArtifacts: readonly { readonly name: string; readonly built:
   { name: "waffle-wafflify-wasm", built: WAFFLIFY },
   { name: "waffle-kernel-wasm", built: KERNEL },
 ]
+/** How long GitHub keeps them when a run on main has made them. The proof may be that old when nothing was merged for long. */
+export const keptDays = 90
+/** GitHub repeats the jobs of a run only for so long after its start. */
+const repeatDays = 30
 const limitMs = 60_000
 const pageSize = 100
 
@@ -76,8 +80,10 @@ export async function provenArtifacts(
       const [artifact] = found
       if (!artifact || artifact.expired)
         throw new Error(
-          `The artifact ${name} of attempt ${attempt} of CI run ${runId} is gone. GitHub keeps it for 7 days. ` +
-            "Re-run all jobs of that CI run, wait until it has passed, and then re-run all jobs of this Release run.",
+          `The artifact ${name} of attempt ${attempt} of CI run ${runId} is gone. GitHub keeps it for ${keptDays} days. ` +
+            `If that run began less than ${repeatDays} days ago, re-run its job "${producerJob}", wait until the whole run ` +
+            "has passed, and then re-run all jobs of this Release run. Otherwise this version can't be published any more: " +
+            "merge a change with a changeset, wait until Main CI has passed for it, and release the next version.",
         )
       return artifact
     }),

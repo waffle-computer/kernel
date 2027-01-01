@@ -6,7 +6,13 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { KERNEL } from "../packages/waffle/tooling/program-tools-package.ts"
-import { type Artifact, producerJob, provenArtifacts, unpack } from "./ci-release-artifacts.ts"
+import {
+  type Artifact,
+  keptDays,
+  producerJob,
+  provenArtifacts,
+  unpack,
+} from "./ci-release-artifacts.ts"
 
 const scratch = mkdtempSync(join(tmpdir(), "waffle-release-artifacts-test-"))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
@@ -53,8 +59,24 @@ describe("the artifacts of a proven CI run", () => {
     const gone = [[], [artifact(2, "04:05:35")], [artifact(1, "03:24:18", true)]]
     for (const artifacts of gone)
       await expect(ask([first], artifacts)).rejects.toThrow(
-        /waffle-kernel-wasm of attempt 1 of CI run 7 is gone.*Re-run all jobs of that CI run.*Release run/,
+        `waffle-kernel-wasm of attempt 1 of CI run 7 is gone. GitHub keeps it for ${keptDays} days.`,
       )
+  })
+
+  // Only the producer, because CI would classify a release commit anew and may then give it the short run. And once GitHub
+  // repeats nothing, `release verify` still accepts the old run for this commit, so only another commit can be released.
+  test("name both ways on when they are gone, before and after GitHub stops repeating the run", async () => {
+    const message = await ask([first], []).then(
+      () => "",
+      (error: Error) => error.message,
+    )
+    const [soon, late, ...more] = message.split(" Otherwise ")
+    expect(more).toEqual([])
+    expect(soon).toContain(`less than 30 days ago, re-run its job "${producerJob}"`)
+    expect(soon).toEndWith("then re-run all jobs of this Release run.")
+    expect(late).toContain("merge a change with a changeset")
+    expect(late).toEndWith("release the next version.")
+    expect(late).not.toContain("re-run")
   })
 
   test("need exactly one successful job that made them", async () => {
