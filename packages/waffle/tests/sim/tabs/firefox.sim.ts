@@ -202,8 +202,8 @@ const histories: Record<string, History> = {
     fault: {
       name: "never-wakes-the-worker-while-opening-the-database",
       file: WATCH,
-      find: "    const late = setTimeout(doubt, LATE_MS)\n",
-      replace: "    const late = setTimeout(() => {}, LATE_MS)\n",
+      find: "    const late = setInterval(doubt, LATE_MS)\n",
+      replace: "    const late = setInterval(() => {}, LATE_MS)\n",
     },
   },
   "a save with a sign read that never answers": {
