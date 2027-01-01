@@ -31,21 +31,20 @@ interface Area {
   readonly from: number
   readonly end: number
 }
-const isApart = (one: Area, other: Area): boolean => one.end <= other.from || one.from >= other.end
 
-/** Where no mapping may lie: the room, and all that is reserved for notes and rooms. */
-function areasOf({ room, program }: Workspace, { layout }: ExchangeValues): readonly Area[] {
-  const own = { from: room, end: room + layout.room }
-  if (!program) return [own]
+/** All that is reserved for notes and rooms. The thread's room is one of those or lies elsewhere. Without notes there is only that one. */
+function reservedBy({ room, program }: Workspace, { layout }: ExchangeValues): Area {
+  const end = room + layout.room
+  if (!program) return { from: room, end }
   const notes = program.store_notes.value >>> 0
   const from = notes - layout.header
   if (from <= 0) throw new RangeError("Missing store note header")
   const rooms = notes + layout.bytes
-  const reserved = { from, end: rooms + layout.rooms * layout.room }
-  if (isApart(own, reserved)) return [reserved, own]
-  if (own.from < rooms || own.end > reserved.end)
-    throw new RangeError("Exchange room over the store notes")
-  return [reserved]
+  const last = rooms + layout.rooms * layout.room
+  const isElsewhere = end <= from || room >= last
+  const isReserved = room >= rooms && end <= last
+  if (!isElsewhere && !isReserved) throw new RangeError("Exchange room over the store notes")
+  return { from, end: last }
 }
 
 function fits(at: number, bytes: number, limit: number, alignment: number): boolean {
@@ -56,16 +55,17 @@ export function threadOf(guest: Guest, space: Workspace, loops: Exchange, values
   const { memory } = guest
   const { layout, absent } = values
   const { room, program } = space
-  const areas = areasOf(space, values)
+  const { from: reserved, end: reservedEnd } = reservedBy(space, values)
+  const roomEnd = room + layout.room
   const notes = program ? program.store_notes.value >>> 0 : absent
   const turn = program?.note_turn
   // Kept here, because the program can write its own word.
   let entered = 0
   const { length } = guest.bytes
-  const isWhole = areas.every(({ from, end }) => fits(from, end - from, length, VECTOR))
+  const isWhole = fits(reserved, reservedEnd - reserved, length, VECTOR)
   if (!isWhole || !fits(room, layout.room, length, VECTOR))
     throw new RangeError("Invalid exchange workspace")
-  const last = Math.max(...areas.map(({ end }) => end))
+  const last = Math.max(reservedEnd, roomEnd)
 
   function limit(): number {
     const end = guest.bytes.length
@@ -74,9 +74,15 @@ export function threadOf(guest: Guest, space: Workspace, loops: Exchange, values
     return end
   }
 
+  /**
+   * A mapping lies neither over what is reserved nor over the room. This runs for each one at nearly each call, so it compares numbers
+   * and makes nothing.
+   */
   function mapped(at: number, length: number, end: number): boolean {
-    const range = { from: at, end: at + length }
-    return fits(at, length, end, PAGE_BYTES) && areas.every((area) => isApart(range, area))
+    const to = at + length
+    if (to > reserved && at < reservedEnd) return false
+    if (to > room && at < roomEnd) return false
+    return fits(at, length, end, PAGE_BYTES)
   }
 
   function piecesOf({ copy, twin, bytes }: MappingRange): number {
