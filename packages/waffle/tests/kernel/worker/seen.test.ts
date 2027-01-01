@@ -21,10 +21,11 @@ const BIRTH = 1
 const LEFT_OVER = 0xa5
 const module = await WebAssembly.compile(await buildOf(Core.RUST, coreFile)(LANES_FILE))
 const lanes: LaneSetup = { spare: 0, awaitsFirst: false, adapters: [], module }
-const ONE_PROGRAM = {
-  name: "one",
-  adapter: { number: 1, url: ADAPTER, connects: false },
-} as unknown as ToWaiting
+/** What a Worker for one program gets over its port. */
+const PROGRAM = [
+  { ahead: ADAPTER },
+  { name: "one", adapter: { number: 1, url: ADAPTER, connects: false } },
+] as unknown as readonly ToWaiting[]
 
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
@@ -37,12 +38,9 @@ interface Asked {
   readonly port?: MessagePort
 }
 const inTables = (setup: object): Asked => ({ setup: { setup, lanes } })
-/** Its program waits for it already. */
 function inLane(setup: object): Asked {
   const lane = makeLane(makeBell())
   const { port1: port, port2 } = new MessageChannel()
-  for (const message of [{ ahead: ADAPTER }, ONE_PROGRAM] satisfies ToWaiting[])
-    port.postMessage(message)
   return { setup: { ...setup, lane, port: port2 }, lane, port }
 }
 const inErasure = (setup: object): Asked => ({
@@ -102,6 +100,8 @@ async function startUnseen(path: string, ask: (setup: object) => Asked, locks: n
   expect(await hasBegun(made)).toBe(false)
   made.postMessage(FREE)
   expect(await next()).toMatchObject({ here: true })
+  // The harness listens at the port already, and that starts it in Bun. So nothing may come before the Worker listens too.
+  for (const message of PROGRAM) port?.postMessage(message)
   const answer = (goAhead: boolean): void => made.postMessage({ goAhead } satisfies GoAhead)
   return { next, hasBegun, answer }
 }

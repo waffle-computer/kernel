@@ -40,7 +40,7 @@ test("a disk Worker has the site's folder before it asks for its first two locks
       setTimeout(() => started.postMessage({ goAhead: false } satisfies GoAhead), QUIET_MS)
     }
   })
-  const here = { here: true, lockName: expect.any(String) }
+  const here: FromDisk = { here: true, lockName: expect.any(String) as unknown as string }
   const asked = [Noted.FOLDER, Noted.ANSWER, Noted.LOCK, Noted.LOCK]
   expect(said).toEqual([...asked, here, { otherLocks: true }])
 })

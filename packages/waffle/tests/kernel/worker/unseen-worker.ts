@@ -13,7 +13,8 @@ export const LOADED = "loaded"
 export const ADAPTER = new URL("./noted-adapter.ts", import.meta.url).href
 /**
  * Asks what the script has done by now. A Worker with a port gets this there, behind the program that it is to run. By the time it comes
- * to a message, everything that the one before could begin at once is done.
+ * to a message, everything that the one before could begin at once is done. A program first has to get its adapter, which is there
+ * already, so this asks for the same one before it answers.
  */
 export const LOOK = "look"
 export interface Done {
@@ -25,18 +26,21 @@ if (!Bun.isMainThread) {
   const others = Promise.withResolvers<void>()
   for (const name of BUSY) void locks.request(name, {}, () => others.promise)
   Object.assign(navigator, { locks, storage: { getDirectory: async () => ({}) } })
+  const look = async (): Promise<void> => {
+    await import(ADAPTER)
+    postMessage({ locks: locks.requested.length - BUSY.length } satisfies Done)
+  }
   const answer = (event: MessageEvent<unknown>): void => {
     if (event.data !== LOOK && event.data !== FREE) return
     event.stopImmediatePropagation()
     if (event.data === FREE) return others.resolve()
-    postMessage({ locks: locks.requested.length - BUSY.length } satisfies Done)
+    void look()
   }
   // The script's own listeners come behind these.
   addEventListener("message", answer)
   addEventListener("message", ({ data }: MessageEvent<{ readonly port?: MessagePort }>) =>
     data.port?.addEventListener("message", answer),
   )
-  // A program that begins has its adapter at once then, and not only when that is loaded.
   const load = ({ data }: MessageEvent<string>): void =>
     void Promise.all([data, ADAPTER].map((url) => import(url))).then(() => postMessage(LOADED))
   addEventListener("message", load, { once: true })
