@@ -289,6 +289,20 @@ test("so does one for which the page has less room than its maximum", () => {
   expect(grow(1)).toBe(false)
   expect(kernel.memoryHeld()).toBe(room)
 })
+test("a jump leaves others half of the room that the page has", () => {
+  const { budget: counted, share } = budget(true)
+  const { has, grow } = growing(counted, 4, 6000)
+  expect(grow(600)).toBe(true)
+  const free = 800
+  share(LIMITS.pages - LIMITS.spare - has() - free)
+  const before = has()
+  expect(grow(1)).toBe(true)
+  const jump = has() - before
+  expect(jump).toBeGreaterThan(free / 8)
+  expect(jump).toBeLessThanOrEqual(free / 2)
+  // Another program needs half of it at that moment.
+  counted.made(ofPages(free / 2), () => withPages(free / 2))
+})
 test("the checked build notices when a Worker gives back more than it had", () => {
   const { budget: counted } = budget(true)
   counted.count(3)
