@@ -7,7 +7,7 @@ use super::screen::{
 };
 use crate::groups::signal_group;
 use abi::layout::{
-    Flow, FlowCall, Flush, control_character as key, input_flag, local_flag, pty, ring,
+    Flow, FlowCall, Flush, Master, control_character as key, input_flag, local_flag, pty, ring,
 };
 use ascii::{BEL, BS, CARET, CR, LF};
 use ground::bytes::Bytes;
@@ -134,8 +134,8 @@ pub fn is_through(locked: Locked, id: TerminalId) -> bool {
     }
     work > 0 || waiting(terminal) == 0
 }
-/// The first of the typed keys waits for room for its echo. On Linux no key does, so a signal key behind it has to be found here.
-/// So many keys are before that one, or 0 if there is none, or if it would not throw them away.
+/// The first of the keys that the page has typed waits for room for its echo. On Linux no key does, so a signal key behind it has to
+/// be found here. So many keys are before that one, or 0 if there is none, or if it would not throw them away.
 #[inline(never)]
 fn keys_before_signal(terminal: &Terminal) -> u32 {
     let (settings, line) = (terminal.settings(), terminal.line());
@@ -213,11 +213,13 @@ fn is_held(terminal: &Terminal) -> bool {
     let flow = terminal.line().flow();
     flow.is(Flow::Held) || flow.is(Flow::HeldMuted)
 }
-/// To wait for room in stopped output would keep the key that starts it again from being read. So its echo is left out.
+/// Whether a key goes on without its echo, for which there is no room. To wait for room in stopped output would keep the key that
+/// starts it again from being read. And a program that types may never look, so there the key goes on too, as on Linux, once the echo
+/// has filled the room that is kept for it. Only the page always looks, so there the key waits and nothing is missing on the screen.
 #[inline(always)]
 fn has_muted(line: Edit) -> bool {
     if !is_stopped(&line) {
-        return false;
+        return !line.master().is(Master::Page);
     }
     let muted = if is_held(&line) {
         Flow::HeldMuted
@@ -396,6 +398,11 @@ fn is_edited(line: Edit, byte: u8) -> bool {
 }
 #[inline(never)]
 fn is_added(line: Edit, byte: u8, echoes: bool) -> bool {
+    // The line that was being typed when the mode changed counts as finished, and that can be more than finished lines have room for.
+    // Behind it a whole line would run over what nobody has read.
+    if readable(line.line()) > ring::READABLE {
+        return false;
+    }
     let length = typed(line.line());
     if length >= ring::LINE - 1 {
         return is_refused(line);
@@ -732,6 +739,14 @@ pub fn flush(locked: Locked, id: TerminalId, what: Flush) {
     }
     editing.end(end);
     drop_output(terminal, end);
+}
+/// Throws away the typed keys that wait for room. As on Linux, what the terminal has taken stays for its program.
+#[inline(always)]
+pub fn drop_waiting(locked: Locked, terminal: &'static Terminal) {
+    let editing = Editing::begin(locked, terminal);
+    let end = terminal.ends().raw_head().load();
+    editing.line().put(Line::raw_tail, end);
+    editing.end(shown_end(terminal));
 }
 /// Nobody will type or look any more. What is finished can still be read.
 ///

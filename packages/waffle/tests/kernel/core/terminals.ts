@@ -6,7 +6,7 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Signal, F, P } from "../../../kernel/tables/layout.ts"
 import { Flush, Ioctl, Lflag, PtyFlag, TermiosWord } from "../../../kernel/tables/termios.ts"
-import { Y } from "../../../kernel/tables/terminal.ts"
+import { RINGS, Y } from "../../../kernel/tables/terminal.ts"
 import { OTHER } from "../world.ts"
 import { StillWaits } from "../still-waits.ts"
 import {
@@ -25,7 +25,9 @@ const [ANSWER, SETTINGS] = [256, 320] as const
 export const [MASTER, SLAVE] = [0, 1] as const
 /** The number of the first terminal that somebody makes. */
 const FIRST = 0
-const OUT_RING = 32_768
+const OUT_RING = RINGS.out
+/** So much can be printed while another program types. */
+const PRINTS = RINGS.out - RINGS.echo
 /** What the page gets of the last output at once. */
 const PIECE_BYTES = 8192
 
@@ -143,7 +145,7 @@ export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
   "print when there is no room": {
     prepare: (h) => {
       terminal(h)
-      write(h, SLAVE, OUT_RING - 1)
+      write(h, SLAVE, PRINTS - 1)
     },
     call: (h) => waits(() => write(h, SLAVE, 5000)),
     several: true,
@@ -151,7 +153,7 @@ export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
   "look at output, and let somebody print": {
     prepare: (h) => {
       terminal(h)
-      write(h, SLAVE, OUT_RING - 1)
+      write(h, SLAVE, PRINTS - 1)
       inChild(h, () => waits(() => write(h, SLAVE, 5000)))
     },
     call: (h) => read(h, MASTER, 5000, 5000, 5000, 5000),

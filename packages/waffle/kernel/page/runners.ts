@@ -22,13 +22,18 @@ import type {
   RunnerSetup,
   Starting,
 } from "../lane/messages.ts"
+import type { ToWaiting } from "../lane/lane-host.ts"
+import { movedWith } from "../lane/handing.ts"
 import { closePort } from "../lane/ports.ts"
 import { type Process, Processes } from "../lane/processes.ts"
+import { outlive } from "../lane/sent-ports.ts"
 
 /** The page has a port to its program. */
 interface Connected {
   readonly process: Process
   readonly port: MessagePort
+  /** What the port of the program left behind here when it was sent, see `outlive`. */
+  readonly sent: MessagePort
   readonly ended: AbortController
 }
 interface Running {
@@ -123,7 +128,7 @@ export class Runners {
         lockName,
         pageLock: pageLock.name,
       }
-      worker.postMessage(setup, [init.port])
+      worker.postMessage(setup, movedWith(init))
       void this.watch(begun, changes, lose)
     } catch (error) {
       // Without a Worker there is none to end.
@@ -180,6 +185,10 @@ export class Runners {
     if (!this.needsReload) this.options.onNeedsReload(error)
     this.needsReload = true
   }
+  /** What it waits for. One that is gone needs nothing more, and the Worker that answers hears of that. */
+  give(number: number, given: ToWaiting): void {
+    this.running.get(number)?.worker.postMessage(given)
+  }
   /** Gives the program of this one a port. It may be over by then, or `connect` ends it. */
   async connect(
     { runner, pid, parentPid }: Starting,
@@ -198,7 +207,7 @@ export class Runners {
     const ended = new AbortController()
     // The page's end never moves: Firefox loses messages of a port that came from elsewhere.
     const { port1: port, port2 } = new MessageChannelConstructor()
-    running.connected = { process, port, ended }
+    running.connected = { process, port, sent: port2, ended }
     const kill = (): void => {
       closePort(port)
       this.kill(process)
@@ -244,8 +253,11 @@ export class Runners {
   /** Chromium lets a script that computes go on for two seconds after `terminate`. Only the lock tells when it is gone. */
   private finish({ connected, lockName }: Running): void {
     if (!connected) return
-    const { process, ended } = connected
-    process.ending = whenReleased(this.options.locks, lockName).then(() => ended.abort())
+    const { process, sent, ended } = connected
+    process.ending = whenReleased(this.options.locks, lockName).then(() => {
+      outlive(sent)
+      ended.abort()
+    })
   }
   /** Now and then, see `Processes`. */
   look(): void {

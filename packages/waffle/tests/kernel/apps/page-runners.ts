@@ -42,8 +42,10 @@ export class PageRunners {
       ended: this.ended.signal,
     })
   }
-  readonly wanted: Plan["wanted"] = ({ send }, number, init) =>
+  readonly wanted: Plan["wanted"] = ({ send }, number, init) => {
     this.runners.start(number, init, send)
+    return undefined
+  }
   private fail(error: unknown): never {
     throw error
   }

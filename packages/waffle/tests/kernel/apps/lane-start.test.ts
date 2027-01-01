@@ -1,5 +1,6 @@
 /** Programs behind a lane start others that nobody has compiled. Their Worker does that, and must not sleep meanwhile. */
 import { afterEach, expect, test } from "bun:test"
+import { Handing } from "../../../kernel/lane/handing.ts"
 import { sourceOf } from "../../../kernel/late/source.ts"
 import { exited } from "../../../kernel/tables/layout.ts"
 import { sceneOf } from "../scene.ts"
@@ -44,13 +45,14 @@ const KINDS: Readonly<Record<string, Prepare>> = {
 }
 for (const way of ["exec", "spawn"] as const)
   for (const [kind, prepare] of Object.entries(KINDS))
-    test(
-      `${way} of a program ${kind}`,
-      async () => {
+    test.each(Object.values(Handing))(
+      `${way} of a program ${kind}, handed over by the %s`,
+      async (handing) => {
         lanes = await openLanes(
           { [way]: STARTERS[way], system: ending(STATUS) },
           [way],
           givesWorkers(workers),
+          { handing },
         )
         await prepare(lanes)
         // The second time it is compiled already.
