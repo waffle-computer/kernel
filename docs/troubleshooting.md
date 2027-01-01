@@ -52,6 +52,10 @@ In a source checkout, run `bun run prepare:package` at the root to generate
 version and its Node exports. Leave out the option `workers`, which is for pages:
 [on Node](guides/node-host.md) the runtime starts its own threads.
 
+## `error TS1294`, `TS2550` or `TS6133` in `node_modules/@waffle-os/runtime`
+
+`tsc` stops with messages such as `This syntax is not allowed when 'erasableSyntaxOnly' is enabled.` The package gives TypeScript its source, so your app's options apply to it too. Set [the three options of Getting started](getting-started.md#2-add-the-vite-plugin) in the `tsconfig` file that covers your app's source.
+
 ## `A live page runtime already owns this page`
 
 A page may own only one live runtime at a time. You called `createRuntime()` again before `await runtime.dispose()` settled (common during Hot Module Replacement). Await disposal before constructing the replacement runtime.
