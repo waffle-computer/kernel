@@ -79,6 +79,7 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [PROC, "thread_exit"],
   [WASI, "fd_readdir"],
   [PROC, "clock_nanosleep"],
+  [PROC, "itimer_set"],
   [WASI, "clock_time_get"],
   [WASI, "poll_oneoff"],
   [PROC, "ppoll"],
@@ -579,6 +580,15 @@ export class Program {
     this.view.setInt32(TIME + 8, rest, true)
     this.view.setBigInt64(TIME_LEFT, -1n, true)
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
+  }
+  /** SIGALRM comes once after so many whole seconds. */
+  alarm(seconds: number): void {
+    const REAL = 0
+    const [EVERY, LEFT] = [BUFFER, BUFFER + 16]
+    this.bytes.fill(0, EVERY, LEFT + 16)
+    this.view.setBigInt64(LEFT, BigInt(seconds), true)
+    const errno = this.call(PROC, "itimer_set", REAL, EVERY, 0)
+    if (errno !== 0) throw new Error(`alarm: ${errno}`)
   }
   /** The last call of a thread. */
   endThread(): number | undefined {

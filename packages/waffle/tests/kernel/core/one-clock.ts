@@ -26,6 +26,7 @@ const SHORT_MS = 5
 /** More than a short wait takes, for each look at the clock. */
 const STEP_MS = 6
 const NS_PER_MS = 1e6
+const MS_PER_SECOND = 1000
 /** What a double of today's date leaves out, and what a wait adds for that. */
 const ROUNDING_MS = 0.001
 /** `Date.now` leaves out the rest of a millisecond, and the wall clock allows for one that is wrong by one more. */
@@ -197,7 +198,16 @@ const cases: Readonly<Record<string, Case>> = {
       isBetween(f, name, until, before + WAIT_MS, before + WAIT_MS)
     }
   },
-  "and from the Worker's own clock when nobody is ahead"(f) {
+  "and so does an alarm"(f) {
+    const { ahead, behind } = twoWorkers()
+    const before = read(ahead)
+    const rings = within(behind, (program) => {
+      program.alarm(WAIT_MS / MS_PER_SECOND)
+      return toShared(program.h.task.alarm)
+    })
+    isBetween(f, "when it rings", rings, before + WAIT_MS, before + WAIT_MS)
+  },
+  "a wait counts from the Worker's own clock when nobody is ahead"(f) {
     for (const [name, wait] of Object.entries(WAITS)) {
       const { behind } = twoWorkers()
       const before = read(behind)
