@@ -51,13 +51,14 @@ async function build(side: Side): Promise<void> {
   const theirs = join(at, "checkout")
   await checkOut(name, theirs)
   await install(theirs)
-  const { buildSite: buildCheckout } = (await import(
-    join(theirs, PACKAGE_IN, "tests/kernel/runner/sites.ts")
-  )) as { buildSite: typeof buildSite }
   await ran([process.execPath, join(theirs, PACKAGE_IN, "scripts/build-kernel-files.ts")], {
     WAFFLE_KERNEL_PREBUILT: "0",
     CARGO_TARGET_DIR: join(at, "crates"),
   })
+  // Its code needs a file that comes with the kernel.
+  const { buildSite: buildCheckout } = (await import(
+    join(theirs, PACKAGE_IN, "tests/kernel/runner/sites.ts")
+  )) as { buildSite: typeof buildSite }
   await buildCheckout(side.site, out)
 }
 /** Kernels of one comparison are close, so what is installed here is right for them too. */
