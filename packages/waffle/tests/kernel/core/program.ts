@@ -243,6 +243,14 @@ export class Program {
   promised(name: "fd_read" | "fd_write", fd: number): Promise<number> {
     return this.promising("iiii", this.begin(WASI, name))(fd, this.listAt, this.pieces, OUT)
   }
+  promisedRename(from: string, to: string): Promise<number> {
+    return this.promising("iiiiii", this.begin(WASI, "path_rename"))(
+      this.from,
+      ...this.path(from),
+      this.from,
+      ...this.path(to, SECOND_PATH),
+    )
+  }
   promisedConnect(fd: number, at: number, bytes: number): Promise<number> {
     const [module, name, signature] = SOCKET_IMPORTS.connect
     return this.promising(signature, this.begin(module, name))(fd, at, bytes)

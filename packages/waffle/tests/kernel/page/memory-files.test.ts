@@ -616,3 +616,21 @@ test("a page that ends stops the wait for a need, and the Worker", async () => {
   void runDisk({ w, at, owner: KEEPER, disk: keeper(), file, sleep, takeLock, giveLockBack })
   await isOver.promise
 })
+
+test("a page without storage lists twenty thousand names with four thousand rows", () => {
+  const { store, keeper } = world(new FileInMemory(), LARGE_LIMIT, { ...MORE, rows: 4096 })
+  expect(store.mkdir("/many", 0o755)).toBe(0)
+  const total = 20_000
+  for (let i = 0; i < total; i++) {
+    const fd = store.open(`/many/f${i}`, MAKE, 0o644)
+    expect(fd).toBeGreaterThan(0)
+    expect(store.close(fd)).toBe(0)
+  }
+  const folder = store.open("/many", OpenFlag.READ | OpenFlag.DIRECTORY, 0)
+  const got: string[] = []
+  expect(store.readdir(folder, 2, (name) => got.push(name) > 0)).toBe(0)
+  expect(got).toEqual(Array.from({ length: total }, (_, i) => `f${i}`))
+  expect(store.close(folder)).toBe(0)
+  expect(keeper().commit()).toBe(0)
+  expect(check(store)).toEqual([])
+}, 120_000)
