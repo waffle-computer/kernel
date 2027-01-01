@@ -50,6 +50,8 @@ export interface RingSizes {
   readonly raw: number
   readonly read: number
   readonly out: number
+  /** So much of `out` a program leaves free when it prints and another program types, for the echo of that. Linux keeps as much. */
+  readonly echo: number
   /** In lines. */
   readonly lines: number
   /** How much finished input there may be, and the longest typed line. Together at most `read`. */
@@ -62,6 +64,7 @@ export const RINGS: RingSizes = {
   raw: 8192,
   read: 16384,
   out: 32768,
+  echo: 4096,
   lines: 1024,
   readable: 12288,
   line: 4096,
