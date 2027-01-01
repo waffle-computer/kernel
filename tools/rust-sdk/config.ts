@@ -63,6 +63,7 @@ function checkEnvironment(stem: string, env: Settings["env"], configured: boolea
       "WAFFLE_CLANG",
       "WAFFLE_C_SYSROOT",
       "WAFFLE_LINK_PROFILE",
+      "WAFFLE_LINK_ARGS",
       "WAFFLE_C_TARGET",
       "WAFFLE_CPP",
       "CC_SHELL_ESCAPED_FLAGS",
