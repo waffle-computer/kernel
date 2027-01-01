@@ -93,8 +93,11 @@ impl Request {
         }
         let request = Range::new(self.offset, self.length)?;
         let open = me.file(self.fd)?;
-        if !matches!(open.kind().get(), Some(FileKind::Regular | FileKind::Image)) {
-            return Err(Errno::ENODEV.into());
+        match open.kind().get() {
+            Some(FileKind::Regular | FileKind::Image) => {}
+            // Its bytes are only on the computer. The C library can copy them for a reader.
+            Some(FileKind::Folder) => return Err(Errno::ENOTSUP.into()),
+            _ => return Err(Errno::ENODEV.into()),
         }
         let access = open.flags().get();
         let write = self.prot & PROT_WRITE != 0;

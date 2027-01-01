@@ -68,6 +68,20 @@ const CASES: readonly FolderCase[] = [
       ),
   },
   {
+    name: "a program that could share files gets a copy of one in the folder, and can't change it through a map",
+    options: { readOnly: false },
+    right: [
+      "reads: stored",
+      "changes: stored",
+      "reads: inside",
+      "changes: Not supported",
+      "reads: No such device",
+      "changes: Not supported",
+      "",
+    ].join("\n"),
+    got: ({ sh }) => sh("printf stored > /work/own; maps /work/own /host/a/file /host/a"),
+  },
+  {
     name: "a file and its position belong to a process and its children together",
     right: [
       "open: 4",

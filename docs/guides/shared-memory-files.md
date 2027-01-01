@@ -6,8 +6,21 @@ the kernel and Waffle's C library that implement
 
 A producer can draw into a writable mapping while another process reads the
 file with `pread` or a read-only mapping. Each process that maps the file
-needs shared Wasm memory, even if it never starts a thread. A process with
-private linear memory gets `ENOTSUP` for `MAP_SHARED`.
+needs shared Wasm memory, even if it never starts a thread.
+
+## When a file can't be shared
+
+Two kinds of mappings can't be shared: all those of a process with private linear
+memory, and those of files in a [folder of the computer](node-host.md#use-a-linux-directory).
+There `MAP_SHARED` does less than on Linux:
+
+- A mapping that only reads is a copy of the file from the time of the call. What others
+  write later doesn't show in it, so `msync` with `MS_INVALIDATE` fails with `ENOTSUP`.
+  Map the file again to see new bytes.
+- A writable mapping fails with `ENOTSUP`, and so does `mprotect` when it should make
+  such a copy writable. Use `pwrite` to change the file.
+- `MAP_SHARED | MAP_ANON` in a process with private memory is private too. After a
+  `fork`, parent and child don't see each other's stores.
 
 ## Build a client
 

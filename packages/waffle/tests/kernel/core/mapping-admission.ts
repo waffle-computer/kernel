@@ -1,9 +1,13 @@
-/** Run with LAB_CORE=rust and rust-checked, using scripts/build-kernel.ts output. */
+/**
+ * Run with LAB_CORE=rust and rust-checked, using scripts/build-kernel.ts output. `mapping-admission-faults.ts` plants a fault that one
+ * of the cases has to notice.
+ */
 import { strict as assert } from "node:assert"
+import { ENODEV } from "../../../core/control/errno.ts"
 import { AREA, WANTED_NAME } from "../../../kernel/core/area.ts"
 import { Answer, Wants } from "../../../kernel/core/shared-numbers.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, FT_DIR, FT_FILE, Open } from "../../../kernel/abi/wire.ts"
 import {
   MAX_MEMORY_OBJECTS,
   MemoryMap,
@@ -12,7 +16,7 @@ import {
   MemoryPart,
 } from "../../../kernel/tables/regions.ts"
 import { OTHER } from "../workers.ts"
-import { Errno, G, Job, M, P } from "../../../kernel/tables/layout.ts"
+import { Access, Errno, G, Job, M, P } from "../../../kernel/tables/layout.ts"
 import { WaitResult } from "../../../kernel/tables/process.ts"
 import { InodeField, ModeFlag } from "../../../kernel/tables/store.ts"
 import { giveMemory } from "../given-memory.ts"
@@ -20,7 +24,8 @@ import { endProcess, forkProcess } from "../processes.ts"
 import { FURNITURE } from "../world.ts"
 import { Flags, State } from "./mapping-table.ts"
 import { NOW } from "./memory-groups/workers.ts"
-import { coreFile } from "./files.ts"
+import { coreToTest } from "./files.ts"
+import { addKind, mountOutside, openInFolder } from "./outside.ts"
 import {
   BufferAction,
   FREE,
@@ -42,6 +47,8 @@ import { chooseCore } from "./version.ts"
 const SEAL_WRITE = 8
 const SEAL_FUTURE_WRITE = 16
 const TORN = 1
+/** The descriptor of a file in a folder of the computer, and the next one. */
+const IN_FOLDER = 20
 const BASE = 2 * PAGE
 const TWIN = 9 * PAGE
 const fresh = { copy: BASE, twin: TWIN, capacity: PAGE }
@@ -72,7 +79,9 @@ function invalid(): void {
   assert.equal(g.request({ ...old, op: Operation.Unmap, length: 0, prot: 0 }), Errno.INVAL)
   assert.equal(g.first, 0)
   assert.deepEqual(g.work, [])
-  assert.equal(new Guest(false).request(), ENOTSUP)
+  // The C library asks without a file whether a program can share memory.
+  assert.equal(g.request({ fd: -1 }), Errno.BADF)
+  for (const how of [{}, { fd: -1 }]) assert.equal(new Guest(false).request(how), ENOTSUP)
 }
 
 function seals(): void {
@@ -128,6 +137,33 @@ function permissions(): void {
   assert.equal(g.request({ ...fresh, fd: writable }), 0)
   g.release(BASE)
   assert.equal(g.world.five.close(writable), 0)
+}
+
+/** Of a file on the computer the kernel has no bytes to share, and a reader can have a copy. What isn't a file nobody can map. */
+function folderOfComputer(): void {
+  const g = new Guest()
+  addKind(g.world.kernel)
+  const folder = mountOutside(g.world)
+  for (const [index, type] of [FT_FILE, FT_DIR].entries()) {
+    const ticket = index + 1
+    const fd = IN_FOLDER + index
+    openInFolder(g.world, folder, {
+      fd,
+      ticket,
+      number: ticket,
+      type,
+      access: Access.Read | Access.Write,
+    })
+    for (const how of [{}, { prot: READ }, fresh, readOnly])
+      assert.equal(g.request({ ...how, fd }), ENOTSUP)
+    assert.equal(g.world.five.close(fd), 0)
+    assert.equal(g.request({ ...readOnly, fd }), Errno.BADF)
+  }
+  const directory = g.open("/open")
+  for (const how of [{}, { prot: READ }, fresh, readOnly])
+    assert.equal(g.request({ ...how, fd: directory }), ENODEV)
+  assert.equal(g.first, 0)
+  assert.deepEqual(g.work, [])
 }
 
 function lazySource(): void {
@@ -462,12 +498,13 @@ function overlap(): void {
   assert.equal(g.seal(SEAL_WRITE), 0)
 }
 
-await chooseCore(process.env.LAB_CORE, coreFile)
+await chooseCore(process.env.LAB_CORE, coreToTest)
 const cases = {
   invalid,
   seals,
   duplicate,
   permissions,
+  "a folder of the computer": folderOfComputer,
   lazySource,
   refusedBesideWaiter,
   inheritedFill,
