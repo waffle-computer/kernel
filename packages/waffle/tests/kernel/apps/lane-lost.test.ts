@@ -197,6 +197,7 @@ test(
     const [slow, alone] = [await begin(0), await begin(1)]
     const leaving = (): number => kernel.words[G.Leaving]!
     endSlowly(slow)
+    await Bun.sleep(SETTLE_MS)
     expect(leaving()).toBe(1)
     lose(slow)
     await until("it is gone", () => leaving() === 0)

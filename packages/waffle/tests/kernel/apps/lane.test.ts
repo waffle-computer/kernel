@@ -10,6 +10,7 @@ import { Caller } from "../../../kernel/lane/caller.ts"
 import { Handing } from "../../../kernel/lane/handing.ts"
 import type { RunnerStart } from "../../../kernel/lane/lane-host.ts"
 import { L, REASON_BYTES, ring, Special, Turn } from "../../../kernel/lane/layout.ts"
+import { ALWAYS } from "../../../kernel/lane/shapes.ts"
 import {
   LANES,
   Errno,
@@ -25,6 +26,7 @@ import { ROOM_TRIES } from "../../../kernel/worker/instances/memory-budget.ts"
 import { adapt } from "../check.ts"
 import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { sceneOf } from "../scene.ts"
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import type { World } from "../world.ts"
 import { build } from "../worker/module.ts"
 import { execsBesideThread } from "../worker/threaded.ts"
@@ -102,7 +104,7 @@ const played = (
     (data) => {
       if ("ahead" in data) return loads(data.ahead, runner)
       const caller = new Caller(lane, new Guest())
-      caller.imports([], NO_STRINGS, NO_STRINGS)
+      caller.imports(ALWAYS, NO_STRINGS, NO_STRINGS)
       try {
         says(caller, data, runner)
       } catch (error) {
@@ -199,6 +201,25 @@ inBothWays(
     times = 2 * ROOM_TRIES
     const goesOn = start("/goes-on")
     expect(await ended()).toEqual([goesOn, exited(SEVEN)])
+    expect(refused).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a program that another one goes on as says itself that there is no memory for it",
+  async () => {
+    const { start, ended, refused, kernel, self, host } = await open(
+      played((caller) => lacksMemory(caller)),
+    )
+    const { by } = await sceneOf(host)
+    const page = makeTask(self, kernel.proc(self, P.Pid))
+    const [read, write] = by.pipe(page)
+    const pid = start("/goes-on", { descriptors: [NONE, NONE, write] })
+    expect(await ended()).toEqual([pid, exited(CANNOT_START)])
+    const said = new Uint8Array(100)
+    const length = by.read(page, read, said)
+    expect(new TextDecoder().decode(said.subarray(0, length))).toBe(`${LANE}: Out of memory\n`)
     expect(refused).toEqual([])
     expect(auditKernel(kernel)).toEqual([])
   },
