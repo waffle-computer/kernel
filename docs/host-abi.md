@@ -327,10 +327,11 @@ crossing store marks its first piece and the exchange checks the next 16 bytes.
 Bulk operations mark every destination piece, including after an interrupt
 splits a long copy or fill.
 
-A thread uses a work area from its first exchange until it ends. The reservation
-doesn't grow with the number of threads that a program may have, because every
-program would pay for that. A thread that finds all 33 areas taken gets one in a
-page that the host adds to the memory. Each page has two. It stays with the program,
+A thread uses a work area from its first exchange until it ends, or already from
+its start when the program has something mapped then. The reservation doesn't
+grow with the number of threads that a program may have, because every program
+would pay for that. A thread that finds all 33 areas taken gets one in a page
+that the host adds to the memory. Each page has two. It stays with the program,
 and later threads use it again, so the program stops growing once it has enough.
 
 If the memory can't grow, the whole program is killed at the next call of a thread

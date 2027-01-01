@@ -113,7 +113,7 @@ test("a list whose first room is in the copy and whose next one is not ends ther
 })
 
 test("whatever a program writes there, each room is inside its memory and the search ends", () => {
-  // From 2 to 67 they touch what is reserved, and from 35 to 65 they are wholly in the reserved rooms.
+  // From 2 to 67 they touch what is reserved, and from 35 to 66 they are wholly in the reserved rooms.
   const touching = [2, 33, 34, 35, 40, 65, 66, 67]
   const outside = [MOST * 2, 131_071, 0x7fff_ffff, -1, -(2 ** 31)]
   const odd = [0, 1, PAGES * 2, MOST * 2 - 1].concat(touching, outside)
