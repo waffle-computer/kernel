@@ -897,7 +897,14 @@ wait, so another thread cannot change them. A bad pointer gives `-EFAULT`. A pro
 
 Each argument or environment entry can take up to 128 KiB including its NUL. Together, `argv`
 and `envp` can take up to 2 MiB, counting the strings, their NULs and four bytes per string pointer.
-Exceeding either limit gives `-E2BIG`.
+Exceeding either limit gives `-E2BIG`. A JSON request is not measured this way. A
+[program with an adapter](guides/program-adapters.md) can hand over less: its whole request has to fit
+into 128 KiB.
+
+C code finds both numbers in
+[`waffle_limits.h`](../packages/waffle/kernel/abi/generated/waffle_limits.h) as `WAFFLE_ARG_MAX` and
+`WAFFLE_ARG_STRING_MAX`. That header is made from the constants that the kernel checks, and a test
+keeps it up to date. Take the numbers from there and not from this page.
 
 `RESETIDS` has no effect. Requesting both a new group and a session
 gives `-EPERM`. A negative group gives `-EINVAL`. The child begins its
