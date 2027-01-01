@@ -126,6 +126,8 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     free_memory(me, home);
     count_as_first(me, row);
     me.set(row.first_left(), Left::Nobody);
+    // In this order, so that whoever looks without the lock always sees that a program is to come.
+    me.set(row.job(), after);
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);
     me.set(row.kill(), None);
@@ -133,7 +135,6 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     me.set(row.thread(), kernel::MAIN_THREAD);
     // What waited for a handler of the program before has none now.
     settle(me, row);
-    me.set(row.job(), after);
     place_there(me, home, row.after_in().get(), now);
 }
 

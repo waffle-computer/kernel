@@ -147,13 +147,22 @@ export class Reader {
   get keeps(): boolean {
     return this.call !== undefined && this.call.kept > 0
   }
+  /** Only one that asks for several keys goes on when it has got some, and not once it has as many. Then nobody would wake it. */
+  private mayGoOn(kept: number, step: number): void {
+    this.rules.always(
+      TerminalProperty.GOES_ON,
+      this.needs > 0,
+      "a read has got as many keys as it asks for, and waits for more",
+      `${kept} at step ${step}`,
+    )
+  }
   gets({ a: count, b: goesOn, step, at }: Note, isShut: boolean): void {
     const call = this.call!
     call.kept += count
     if (goesOn !== 0) {
       this.runs(call)
       call.hasTaken = false
-      return
+      return this.mayGoOn(call.kept, step)
     }
     this.call = undefined
     const { mayEnd, runsFrom, kept, hasPassedOver, couldTake } = call

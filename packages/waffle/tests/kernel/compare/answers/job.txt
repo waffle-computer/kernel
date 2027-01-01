@@ -80,7 +80,7 @@ give a process whose program was a file to a certain Worker
 give a process to a certain Worker
   wakes root and Worker 2
   root: worker 1 → 2, job none → exec
-  no Linux has checked this: `world.jobs`
+  no Linux has checked this: `world.at`
 
 learn programs
   worker 1 is new: can start the programs 0 77, can go on with forks of 77, can go on with all forks of 77

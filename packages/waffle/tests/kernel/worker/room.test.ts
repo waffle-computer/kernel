@@ -290,7 +290,15 @@ test("one of them may go in later when a program is in the way", () => {
 })
 
 /** For a Worker that keeps nothing itself. */
-const NO_BUDGET = { count: () => {}, empty: () => undefined, gone: () => {}, memories: 0 }
+const NO_BUDGET = {
+  count: () => {},
+  empty: () => undefined,
+  emptyFor: () => {
+    throw new RangeError("could not allocate memory")
+  },
+  gone: () => {},
+  memories: 0,
+}
 test("the engine collects once what a Worker has let go, however often somebody asks for room", () => {
   let [gone, attempts, hasMemory] = [1, 0, true]
   const others = (): number => gone

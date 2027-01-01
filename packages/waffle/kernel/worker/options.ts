@@ -99,6 +99,8 @@ export interface Counters {
   /** Programs started in, and shells moved to, another Worker. */
   sent: number
   moved: number
+  /** Programs that went back to where they were sent from, because there was no memory for them here. */
+  returned: number
   taken: number
   /** From when those were sent until they began here: all together, and the longest, in milliseconds. */
   takenMs: number
