@@ -142,6 +142,7 @@ export async function memoryMachine(
         given ? fill(row, source, given.bytes) : Promise.resolve(-StoreErrno.IO),
       compileAhead: () => Promise.resolve(),
       placeCopies: () => {},
+      offerBytes: () => () => Promise.resolve(),
       remember: () => {},
       packedProblem: () => undefined,
       openLanes: noProgram,

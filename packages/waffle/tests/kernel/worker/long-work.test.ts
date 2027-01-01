@@ -1,5 +1,5 @@
 /** One instruction or one call that moves very much must let others have their turn, and still do what it says. */
-import { readdir, readFile } from "node:fs/promises"
+import { readFile } from "node:fs/promises"
 import { afterEach, expect, test } from "bun:test"
 import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
@@ -21,6 +21,7 @@ import { prepare } from "../../../kernel/worker/prepare/prepare.ts"
 import { sharesMemory } from "../../../kernel/worker/prepare/shared.ts"
 import type { Exports } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { undone } from "../../../kernel/worker/undo.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import {
@@ -252,12 +253,11 @@ test("each call of a function with many locals counts them", () => {
 testReleased(
   "a copy of any program can be prepared as one that nobody vouches for, also with threads",
   async () => {
-    const names = (await readdir(RELEASE)).filter((name) => name.endsWith(".wasm"))
-    expect(names.length).toBeGreaterThan(5)
-    for (const name of names) {
-      const source = new Uint8Array(await readFile(`${RELEASE}/${name}`))
+    // Of the released programs only these can become again what they were before the build packed them. `git` has threads.
+    for (const name of ["bash.wasm", "git.wasm"]) {
+      const source = undone(await readFile(`${RELEASE}/${name}`))
       const known = tryPrepare(source, false)
-      if (typeof known === "string") continue
+      if (typeof known === "string") throw new Error(`${name}: ${known}`)
       const strict = tryPrepare(withChecks(source), true)
       if (typeof strict === "string") throw new Error(`${name}: ${strict}`)
       expect([name, WebAssembly.validate(strict)]).toEqual([name, true])

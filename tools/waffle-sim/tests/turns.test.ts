@@ -111,11 +111,13 @@ test(
     // A host that keeps the functions of a run doesn't keep the run.
     const kept: unknown[] = []
     const before = await graphsAlive()
-    for (let run = 0; run < runs; run += 1)
-      await inPage((page) => {
+    for (let run = 0; run < runs; run += 1) {
+      const { verdict } = await inPage((page) => {
         kept.push(AbortSignal.abort, AbortSignal.any, EventTarget.prototype.addEventListener)
         page.joinInCircle(() => (ran += 1))
       })
+      expect(verdict).toBe(Verdict.PASSED)
+    }
     expect(ran).toBe(0)
     // The collector may still see the last few.
     expect(await graphsKept(before, runs / 2)).toBeLessThan(runs / 2)
@@ -126,7 +128,8 @@ test(
 
 test("the end of a run calls nothing of a program that waits for a joined signal", async () => {
   const ran: string[] = []
-  await inPage((page) => page.pipeUntilJoined((what) => ran.push(what)))
+  const { verdict } = await inPage((page) => page.pipeUntilJoined((what) => ran.push(what)))
+  expect(verdict).toBe(Verdict.PASSED)
   await Bun.sleep(1)
   expect(ran).toEqual([])
 })

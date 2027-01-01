@@ -1,9 +1,10 @@
-/** Shells whose copies for `fork` come in two files: each function in turn is missing from the first one. */
+/** A shell whose copies for `fork` come in two files: each function in turn is missing from the first one. */
 import { join } from "node:path"
-import { type ForkList, TWO_WAYS } from "../packed.ts"
+import type { BashFunctions } from "../noted-forks.ts"
+import { TWO_WAYS } from "../packed.ts"
 import { ran } from "../runner/ran.ts"
 import { When } from "../runner/names.ts"
-import { FORK_LISTS, PACKAGE } from "../runner/places.ts"
+import { BASH_FUNCTIONS, PACKAGE } from "../runner/places.ts"
 import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -14,7 +15,7 @@ const LIMIT_MS = 120_000
 const filesIn = (folder: string): string => join(folder, "fork-copies")
 
 /** Most of the time goes into the copies of `bash`, once for each function that forks have. */
-const BUILT: readonly (readonly string[])[] = [[TWO_WAYS], [Program.Dash]].concat(
+const BUILT: readonly (readonly string[])[] = [[TWO_WAYS]].concat(
   shares(4).map((share) => [Program.Bash, share]),
 )
 async function build(folder: string): Promise<void> {
@@ -24,23 +25,21 @@ async function build(folder: string): Promise<void> {
   )
 }
 
-async function allCases(): Promise<ForkCase[]> {
-  const cases = Array.from(TWO_WAYS_CASES)
-  for (const program of Object.values(Program)) {
-    const list = await Bun.file(join(FORK_LISTS, `${program}.json`)).json()
-    const { functions } = list as ForkList
-    cases.push(...forkCases(program, functions, false), ...forkCases(program, functions, true))
-  }
-  return cases
+async function allCases(files: string): Promise<ForkCase[]> {
+  const functions = (await Bun.file(
+    join(files, Program.Bash, BASH_FUNCTIONS),
+  ).json()) as BashFunctions
+  return TWO_WAYS_CASES.concat(forkCases(functions, false), forkCases(functions, true))
 }
 async function forks(run: TestRun): Promise<void> {
-  const chosen = run.choose(shareOf(run, await allCases()))
+  const files = filesIn(run.plan.folder)
+  const chosen = run.choose(shareOf(run, await allCases(files)))
   if (chosen.length === 0) return
-  const page = await ForkPage.open(run, filesIn(run.plan.folder))
+  const page = await ForkPage.open(run, files)
   for (const { name, work } of chosen) await page.page.test(name, () => work(page), LIMIT_MS)
 }
 const suite: Suite = {
-  about: "Shells whose copies for fork are missing, late or from another build",
+  about: "A shell whose copies for fork are missing, late or from another build",
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,

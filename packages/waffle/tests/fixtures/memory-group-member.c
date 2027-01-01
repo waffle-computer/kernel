@@ -22,7 +22,6 @@ IMPORT("runtime_shm", "futex_wake") int32_t futex_wake(uint32_t addr, uint32_t c
 IMPORT("runtime_shm", "parallelism") int32_t parallelism(void);
 IMPORT("runtime_shm", "futex_watch") int32_t futex_watch(uint32_t addr, int32_t expected, uint32_t *out);
 IMPORT("runtime_shm", "futex_unwatch") int32_t futex_unwatch(uint32_t id);
-IMPORT("runtime_proc", "poll") int32_t process_poll(uint32_t subscriptions, uint32_t count, int32_t timeout, uint32_t out);
 IMPORT("runtime_proc", "getpid") int32_t getpid(void);
 IMPORT("runtime_fs", "getcwd") int32_t process_cwd(char *buffer, uint32_t capacity, uint32_t *used);
 IMPORT("wasi_snapshot_preview1", "proc_exit") _Noreturn void proc_exit(int32_t code);
@@ -175,14 +174,6 @@ static void run(void) {
     case 16: r[0] = group_grow((uint32_t)a[0]); break;
     case 17: r[0] = futex_watch((uint32_t)a[0], a[1], out); r[1] = (int32_t)out[0]; break;
     case 18: r[0] = futex_unwatch((uint32_t)a[0]); break;
-    case 19: {  // POLL(watch id, timeout ms): one FUTEX (kind 7) subscription
-      static uint64_t subscription[2], event[2];
-      subscription[0] = 7u | ((uint64_t)(uint32_t)a[0] << 32);
-      subscription[1] = 0x5157;
-      r[0] = process_poll((uint32_t)(uintptr_t)subscription, 1, a[1], (uint32_t)(uintptr_t)event);
-      r[1] = (int32_t)event[0];
-      break;
-    }
     case 20: r[0] = shared_file(a[0], 1, 0); break;  // WRITE(value)
     case 21: r[0] = shared_file(0, 0, &r[1]); break;  // READ
     case 22: if (process_cwd(cwd_buffer, sizeof cwd_buffer, (uint32_t *)r)) r[0] = 0; r[1] = (int32_t)(uintptr_t)cwd_buffer; break;

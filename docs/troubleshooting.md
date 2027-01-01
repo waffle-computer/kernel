@@ -88,6 +88,8 @@ Such a program ends with `EIO` or `ENOEXEC`. The reason comes to `onLoad` of `in
 
 The page needed `wafflify.wasm` for this `fork`, and the download failed. It needs that file when a program came without its [copies for `fork`](contributor/program-builds.md#make-the-copies-for-fork-in-the-build), or when these do not load either. The console shows a `RuntimeFileError` with the address and the HTTP status, or [`onError`](runtime-startup.md#files-that-fail-to-load-later) receives it.
 
+If the program's file was changed or deleted while it runs, the page also loads the program itself again, from the package that installed it. The error then says why that failed, or that it is another program now. Once the package is being uninstalled, or the `signal` given to `installPrograms` is aborted, the page doesn't load it any more. A program that still runs then can go on forking if its file was unchanged when the uninstall began, or if its copies load. So don't change or delete the file of a program before you uninstall it.
+
 1. For 404, publish `wafflify.wasm` where the error says. After an update, reload the page.
 2. For HTTP 200, the server sent another file, often the app page. Return an error for unknown addresses, and serve `.wasm` files as `application/wasm`.
 3. With no status, or with a cause named `DownloadTimeout`, check the connection and run the program again. `DownloadTimeout` means that the server stopped sending, or that the file took longer than 45 seconds.

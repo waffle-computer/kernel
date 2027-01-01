@@ -5,7 +5,7 @@ import { Scripted, searchInParts, searchOf } from "../../lock/scripted.ts"
 import { Seen } from "../../lock/watch.ts"
 import { LOCK_OWNER } from "../../../../kernel/tables/store.ts"
 import { everyEndOf } from "../every-end.ts"
-import { everyTurnOf } from "../every-turn.ts"
+import { allReach, everyTurnOf } from "../every-turn.ts"
 import {
   ALSO,
   Does,
@@ -356,9 +356,8 @@ export const openFileSearchesOf = (suite: ThreadSuite<OpenFilesPlan>) => ({
     })),
   ),
   "every-turn-at-a-file-that-is-kept": everyTurnOf(suite, {
-    plans: [bringing[0]!, ...bringing.slice(1)],
+    turns: allReach(bringing, Moment.KEEPS),
     first: VICTIM,
     other: PAGE,
-    reaches: [Moment.KEEPS],
   }),
 })

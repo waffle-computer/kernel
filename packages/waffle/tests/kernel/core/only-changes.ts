@@ -8,7 +8,7 @@ import { everyLook } from "./moving-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
-import { Job, PROC_BASE, Errno, P, Signal } from "../../../kernel/tables/layout.ts"
+import { BLOCK_BYTES, Job, PROC_BASE, Errno, P, Signal } from "../../../kernel/tables/layout.ts"
 import { Ctl, Flag, TimerFlag } from "../../../kernel/tables/events.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { stopClock } from "../world.ts"
@@ -21,11 +21,14 @@ import { inTime, toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import { kill, openAs, Rights } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
+import { Kind, KINDS, newEnds } from "./two-ends.ts"
 import { chooseCore } from "./version.ts"
 import { auditEpolls } from "../audit/epolls.ts"
 
 const LONG_MS = 100_000
 const NO_SUCH_FD = 40
+/** A pipe has room while so many bytes go in at once. */
+const STEP = 4096
 /** Its time comes with each look at the clock. */
 const ALWAYS = { first: 1n, period: 1n }
 
@@ -117,8 +120,90 @@ const sleepsOn =
     isGood(f, h)
   }
 
+/** An epoll with something that can be read and stays as it is, and one around it that has told that. */
+function toldBefore(f: Findings): {
+  readonly h: Hand
+  readonly program: EventProgram
+  readonly other: EventProgram
+  readonly inner: number
+  readonly outer: number
+} {
+  const [h, program, other] = programOf()
+  const [event, inner, outer] = [program.eventfd(1)!, program.epoll()!, program.epoll()!]
+  f.equal("watch the number", program.watch(inner, event), 0)
+  f.equal("watch the epoll", program.watch(outer, inner, Ready.In | EDGE), 0)
+  tells(f, program, outer, "what was there before", `${inner} in`)
+  return { h, program, other, inner, outer }
+}
+/** What a watch can ask for, and whether something to read is news for it. */
+const ASKED = [
+  ["nothing", 0, false],
+  ["room", Ready.Out, false],
+  ["something to read", Ready.In, true],
+] as const
+/**
+ * Somebody sleeps in the wait for the outer epoll while the inner one gets a timer. Then that comes due, and they wake up and look.
+ * They hear of it only when the inner one has asked for it.
+ */
+const comesDueAround =
+  (isHeard: boolean, act: (program: EventProgram, inner: number, timer: number) => void): Case =>
+  (f) => {
+    const { h, program, other, inner, outer } = toldBefore(f)
+    const timer = program.timerfd(Clock.MONOTONIC)!
+    f.equal("set", program.setTime(timer, inMs(LONG_MS)), 0)
+    const waits = onWaits(other, () => act(program, inner, timer), {
+      unheard: () => comesDue(h, timer),
+    })
+    f.equal("the wait", other.wait(outer, -1), isHeard ? 0 : undefined)
+    f.equal("times that it slept", waits(), isHeard ? 2 : 3)
+    isGood(f, h)
+  }
+
 const REFUSALS = "a timer that is set wrongly is refused before anybody looks for it"
 const cases: Readonly<Record<string, Case>> = {
+  "what a watch didn't ask for is no news around its epoll, but the end is"(f) {
+    for (const [asked, events, isNews] of ASKED) {
+      const { h, program, inner, outer } = toldBefore(f)
+      const [from, to] = newEnds(program, Kind.PIPE)
+      f.equal("watch", program.watch(inner, from, events), 0)
+      program.list([BUFFER, 1])
+      f.equal("write", program.write(to), 0)
+      tells(f, program, outer, `a byte, asked for ${asked}`, isNews ? `${inner} in` : "")
+      f.equal("close", program.close(to), 0)
+      tells(f, program, outer, `the end, asked for ${asked}`, `${inner} in`)
+      isGood(f, h)
+    }
+  },
+  "a timer comes due for a watch that didn't ask for it"(f) {
+    for (const [asked, events, isNews] of ASKED) {
+      const { h, program, inner, outer } = toldBefore(f)
+      const timer = program.timerfd(Clock.MONOTONIC)!
+      f.equal("watch", program.watch(inner, timer, events), 0)
+      f.equal("set", program.setTime(timer, inMs(LONG_MS)), 0)
+      comesDue(h, timer)
+      looks(f, program, timer, asked, true)
+      tells(f, program, outer, `asked for ${asked}`, isNews ? `${inner} in` : "")
+      isGood(f, h)
+    }
+  },
+  "an epoll comes into a wait with a timer that it didn't ask for": comesDueAround(
+    false,
+    (program, inner, timer) => {
+      const deaf = program.epoll()!
+      program.watch(deaf, timer, 0)
+      program.watch(inner, deaf)
+    },
+  ),
+  "a timer comes into a wait, and then nobody asks for it any more": comesDueAround(
+    false,
+    (program, inner, timer) => {
+      program.watch(inner, timer)
+      program.control(inner, Ctl.MOD, timer, 0)
+    },
+  ),
+  "a timer comes into a wait": comesDueAround(true, (program, inner, timer) => {
+    program.watch(inner, timer)
+  }),
   "a timer that nobody reads"(f) {
     const [h, program] = programOf()
     const timer = program.timerfd(Clock.MONOTONIC)!
@@ -355,6 +440,30 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, room, "but not of room", "")
     f.equal("the number", program.take(event), 1n)
     isGood(f, h)
+  },
+  "a pipe that is filled and read again and again, for an epoll around one that hears all news"(f) {
+    for (const kind of KINDS) {
+      const [h, program] = programOf()
+      const [from, to] = newEnds(program, kind)
+      const [inner, outer] = [program.epoll()!, program.epoll()!]
+      f.equal("watch the end", program.watch(inner, to, Ready.Out), 0)
+      f.equal("watch the epoll", program.watch(outer, inner, Ready.In | EDGE), 0)
+      tells(f, program, outer, `${kind}: room at first`, `${inner} in`)
+      program.list([BUFFER, STEP])
+      for (const isAsked of [true, false, true]) {
+        const when = `${kind}, the inner one is ${isAsked ? "" : "not "}asked`
+        if (isAsked) f.equal(when, program.wait(inner, 0), 0)
+        if (isAsked) f.equal(`${when}: the events`, program.told, `${to} out`)
+        for (let bytes = 0; bytes < BLOCK_BYTES; bytes += STEP)
+          f.equal("write", program.write(to), 0)
+        f.equal("read", program.read(from), 0)
+        tells(f, program, outer, `${when}: room again`, `${inner} in`)
+        for (let bytes = STEP; bytes < BLOCK_BYTES; bytes += STEP)
+          f.equal("read on", program.read(from), 0)
+        tells(f, program, outer, `${when}: more room`, "")
+      }
+      isGood(f, h)
+    }
   },
   "a writer again, while bytes are left"(f) {
     const [h, program] = programOf()
