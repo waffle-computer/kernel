@@ -901,12 +901,11 @@ async fn an_end_the_client_did_not_choose_resets_the_target() {
     }
 }
 
-/// Reads a little, until the relay's kernel hears that the target's has taken more.
-async fn sip(reader: &mut TcpStream, socket: RawFd) -> usize {
-    let waiting = || unacknowledged(&socket).unwrap();
-    let (before, mut read) = (waiting(), 0);
+/// Reads a little at a time, until `enough`.
+async fn sip(reader: &mut TcpStream, enough: impl Fn() -> bool) -> usize {
+    let mut read = 0;
     let mut some = [0; 512];
-    while waiting() >= before {
+    while !enough() {
         match reader.try_read(&mut some) {
             Ok(bytes) => {
                 assert!(some[..bytes].iter().all(|&byte| byte == PAYLOAD[0]));
@@ -919,14 +918,19 @@ async fn sip(reader: &mut TcpStream, socket: RawFd) -> usize {
     read
 }
 
+/// The time between two sips: less than the idle limit.
+const PAUSE: Duration = Duration::from_millis(600);
+
 /// A target that takes little for several idle limits, but something within each, and then
 /// everything. The little makes no room for a write of the relay. The clock has to stand, and goes
 /// on for the last part.
 async fn take_slowly(mut reader: TcpStream, socket: RawFd) -> Taken {
+    let waiting = || unacknowledged(&socket).unwrap();
     let mut bytes = 0;
     for _ in 0..5 {
-        tokio::time::sleep(IDLE * 3 / 5).await;
-        bytes += sip(&mut reader, socket).await;
+        tokio::time::sleep(PAUSE).await;
+        let before = waiting();
+        bytes += sip(&mut reader, || waiting() < before).await;
     }
     tokio::time::resume();
     let last = take(&mut reader).await;
@@ -958,6 +962,37 @@ async fn a_target_that_takes_a_rest_slowly_outlasts_the_idle_limit() {
             end: Ok(())
         }
     );
+}
+
+/// Here each sip makes room for a write, so as much waits for the target after it as before.
+#[tokio::test]
+async fn a_target_that_takes_a_long_rest_slowly_outlasts_the_idle_limit() {
+    const LONG_REST: usize = 4 * WINDOW as usize;
+    let (target, mut reader) = slow_target().await;
+    let relay = idle_relay();
+    let mut upload = Upload::new(LONG_REST);
+    upload.append(&vec![PAYLOAD[0]; LONG_REST]);
+    let flow = relay.flows.register(1);
+    let rest = Rest::new(target, Some(upload), flow, &relay.policy.limits);
+    let held = || relay.flows.snapshot()[0].to_target_bytes;
+    let taking = async {
+        let mut bytes = 0;
+        while held() > 0 {
+            tokio::time::sleep(PAUSE).await;
+            let before = held();
+            bytes += sip(&mut reader, || held() < before).await;
+        }
+        tokio::time::resume();
+        let last = take(&mut reader).await;
+        assert_eq!(last.end, Ok(()));
+        bytes + last.bytes
+    };
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let (delivered, taken) = tokio::join!(rest.deliver(relay.shutdown.clone()), taking);
+    assert_eq!(delivered, Ok(()));
+    assert_eq!(taken, LONG_REST);
+    assert!(started.elapsed() > 2 * IDLE);
 }
 
 #[tokio::test]
