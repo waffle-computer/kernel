@@ -21,6 +21,10 @@ every 5 s, next in less: 1
 off: 0
 it was every 5 s
 no such time: EINVAL
+epoll_wait for its timer: 1
+1 9
+tell it: 8
+the other half: exit 0
 sigwaitinfo: 1
 signal 1
 the other half: exit 0

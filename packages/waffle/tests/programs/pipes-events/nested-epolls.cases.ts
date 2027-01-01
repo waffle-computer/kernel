@@ -1,12 +1,21 @@
 /** Epolls that `poll` or another epoll waits for. */
 import { type Case, lines } from "../case.ts"
 
+const OF_TIMERS =
+  "a new watch: exited with 0, a timer that was off: exited with 0, an earlier time: exited with 0, a changed watch: exited with 0, one that had told once: exited with 0, an epoll with a timer: exited with 0"
 const ALL_WAYS = lines(
   "epoll_wait has told the first: exited with 0, then exited with 0",
   "nobody has asked for it: exited with 0, then exited with 0",
   "it tells only changes: exited with 0, then exited with 0",
 )
 const cases: readonly Case[] = [
+  {
+    name: "a timer comes due after somebody has begun to wait for its epoll",
+    script: "nested-epolls timers",
+    out: lines(
+      ...["epoll_wait", "poll", "an epoll around it"].map((who) => `${who}, ${OF_TIMERS}`),
+    ),
+  },
   {
     name: "poll waits for an epoll whose first news are gone",
     script: "nested-epolls by-poll",

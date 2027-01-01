@@ -95,6 +95,7 @@ export const rustSdkSources = [
   "tools/rust-sdk/cargo-waffle/src/linker.rs",
   "tools/rust-sdk/cargo-waffle/src/main.rs",
   "tools/rust-sdk/cargo.ts",
+  "tools/rust-sdk/chrono.patch",
   "tools/rust-sdk/cli.ts",
   "tools/rust-sdk/config.ts",
   "tools/rust-sdk/driver.ts",
@@ -113,6 +114,7 @@ export const rustSdkSources = [
   "tools/rust-sdk/link.ts",
   "tools/rust-sdk/metadata.ts",
   "tools/rust-sdk/mio.patch",
+  "tools/rust-sdk/nix.patch",
   "tools/rust-sdk/options.ts",
   "tools/rust-sdk/platform.ts",
   "tools/rust-sdk/ports.ts",
@@ -126,6 +128,8 @@ export const rustSdkSources = [
   "tools/rust-sdk/stop-signal.ts",
   "tools/rust-sdk/target.ts",
   "tools/rust-sdk/tokio.patch",
+  "tools/rust-sdk/vendor.ts",
+  "tools/rust-sdk/walkdir.patch",
 ] as const
 
 /** Only a checkout of this repository tracks these. The package and an installation of it have no Rust sources. */
