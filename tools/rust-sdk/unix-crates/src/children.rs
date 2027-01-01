@@ -44,9 +44,15 @@ fn terminal() -> nix::Result<()> {
             unsafe { _exit(if sent == Ok(5) { STATUS } else { 1 }) }
         }
     };
-    let mut bytes = [0; 16];
-    let length = read(&master, &mut bytes)?;
-    assert_eq!(&bytes[..length], b"child");
+    // Linux hands terminal output over in the background, so one read can bring only its start.
+    let mut bytes = [0; 5];
+    let mut filled = 0;
+    while filled < bytes.len() {
+        let count = read(&master, &mut bytes[filled..])?;
+        assert_ne!(count, 0);
+        filled += count;
+    }
+    assert_eq!(&bytes, b"child");
     assert_eq!(waitpid(child, None)?, WaitStatus::Exited(child, STATUS));
     Ok(())
 }
