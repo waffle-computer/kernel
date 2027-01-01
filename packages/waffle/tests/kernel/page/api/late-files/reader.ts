@@ -32,6 +32,8 @@ const What = {
   EMPTY: "empty",
   /** Holds the file with `O_PATH`, and wants its contents only when the name is gone. */
   HOLD: "hold",
+  /** As `CAT`, but looks again all the time, as after signals. So it goes on before the page has answered. */
+  RESTLESS: "restless",
 } as const
 type What = (typeof What)[keyof typeof What]
 
@@ -68,6 +70,8 @@ export async function start(): Promise<Reader> {
     const beside = await own.promise
     const { questions } = beside.world.files
     const isOpen = (question: Question): boolean => questions.isOpen(question)
+    // As a Worker does: the slot may have been that of a program that was killed while it waited.
+    beside.world.files.greet(program.slot)
     const caller = beside.programIn(program.slot)
     const player = { caller, program, asked, isOpen }
     const answer = await play(player, what as What, path!)
@@ -125,6 +129,7 @@ interface Player {
   /** Whether the page has still to answer it. */
   readonly isOpen: (question: Question) => boolean
 }
+const restless = (player: Player): Player => ({ ...player, isOpen: () => false })
 /** Makes a call again after each answer of the page, and sleeps until then, as a program does. */
 async function until<T>(player: Player, call: (caller: Someone) => T): Promise<T> {
   const { caller, program, asked, isOpen } = player
@@ -146,6 +151,7 @@ async function play(player: Player, what: What, path: string): Promise<string | 
   if (what === What.EMPTY)
     return closed(player, await until(player, (caller) => caller.open(path, EMPTYING)))
   if (what === What.HOLD) return hold(player, path)
+  if (what === What.RESTLESS) return textIn(restless(player), path)
   if (what === What.STAT) {
     const seen = await until(player, (caller) => caller.stat(path))
     return typeof seen === "number" ? seen : `${seen.size}`

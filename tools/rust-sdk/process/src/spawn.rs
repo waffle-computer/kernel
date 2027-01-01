@@ -11,7 +11,12 @@ const RIGHT: c_int = LEFT + 1;
 const TEMP: c_int = RIGHT + 1;
 const HIGH: c_int = TEMP + 1;
 
-pub fn child() {
+// What the child is told to find.
+const INHERITED: &str = "inherited";
+const OWN_SESSION: &str = "own-session";
+const OWN_GROUP: &str = "own-group";
+
+pub fn child(place: &str) {
     unsafe {
         for (fd, expected) in [(LEFT, b'R'), (RIGHT, b'L')] {
             let mut byte = 0u8;
@@ -30,8 +35,13 @@ pub fn child() {
         let session = getsid(0);
         let group = getpgrp();
         assert!(parent > 0 && session > 0 && group > 0);
-        assert_eq!(session, getsid(parent));
-        assert_eq!(group, getpgid(parent));
+        let (expected_session, expected_group) = match place {
+            INHERITED => (getsid(parent), getpgid(parent)),
+            OWN_SESSION => (getpid(), getpid()),
+            OWN_GROUP => (getsid(parent), getpid()),
+            _ => panic!("unexpected place {place}"),
+        };
+        assert_eq!((session, group), (expected_session, expected_group));
     }
 }
 
@@ -54,12 +64,25 @@ fn swap(actions: &mut posix_spawn_file_actions_t, left: c_int, right: c_int) {
 pub fn check() -> io::Result<()> {
     fs::write("left", b"L")?;
     fs::write("right", b"R")?;
+    for (place, flag) in [
+        (INHERITED, 0),
+        (OWN_SESSION, POSIX_SPAWN_SETSID),
+        (OWN_GROUP, POSIX_SPAWN_SETPGROUP),
+    ] {
+        start(place, flag)?;
+    }
+    Ok(())
+}
+
+fn start(place: &str, flag: c_int) -> io::Result<()> {
     let left = File::open("left")?;
     let right = File::open("right")?;
     let path = CString::new(COMMAND).unwrap();
+    let place = CString::new(place).unwrap();
     let argv = [
         path.as_ptr().cast_mut(),
         c"spawn-child".as_ptr().cast_mut(),
+        place.as_ptr().cast_mut(),
         ptr::null_mut(),
     ];
     let envp = [ptr::null_mut()];
@@ -73,27 +96,18 @@ pub fn check() -> io::Result<()> {
         assert_eq!(sigemptyset(&mut mask), 0);
         assert_eq!(sigaddset(&mut mask, SIGUSR1), 0);
         assert_eq!(posix_spawnattr_setsigmask(&mut attr, &mask), 0);
+        let flags = (POSIX_SPAWN_SETSIGMASK | flag) as c_short;
+        assert_eq!(posix_spawnattr_setflags(&mut attr, flags), 0);
         let mut pid = 0;
-        let launch = |pid: &mut pid_t, attr: &posix_spawnattr_t| {
-            posix_spawn(
-                pid,
-                path.as_ptr(),
-                &actions,
-                attr,
-                argv.as_ptr(),
-                envp.as_ptr(),
-            )
-        };
-        for flag in [POSIX_SPAWN_SETSID, POSIX_SPAWN_SETPGROUP] {
-            assert_eq!(posix_spawnattr_setflags(&mut attr, flag as c_short), 0);
-            assert_eq!(launch(&mut pid, &attr), ENOSYS);
-            no_children();
-        }
-        assert_eq!(
-            posix_spawnattr_setflags(&mut attr, POSIX_SPAWN_SETSIGMASK as c_short),
-            0
+        let error = posix_spawn(
+            &mut pid,
+            path.as_ptr(),
+            &actions,
+            &attr,
+            argv.as_ptr(),
+            envp.as_ptr(),
         );
-        assert_eq!(launch(&mut pid, &attr), 0);
+        assert_eq!(error, 0);
         assert_eq!(posix_spawnattr_destroy(&mut attr), 0);
         assert_eq!(posix_spawn_file_actions_destroy(&mut actions), 0);
         assert!(pid > 0);

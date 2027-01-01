@@ -56,8 +56,8 @@ static void report(void) {
 }
 #ifndef __linux__
 /*
- * `posix_spawn` with a group or a session of its own. The C library of these programs has no such flags yet, and the kernel does. The
- * record is `struct waffle_spawn` of newer ones.
+ * `posix_spawn` with a group or a session of its own. It asks the kernel directly, because these cases are about the call itself. The
+ * record is `struct waffle_spawn` of the C library.
  */
 static pid_t start_apart(char *path, char **args) {
   struct {

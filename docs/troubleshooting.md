@@ -147,8 +147,7 @@ Another version of Waffle saved the workspace, and this one can't read it. The d
 
 The program and runtime may come from different releases. Check the
 [host interface](host-abi.md#compatibility) of each package. Rebuild the
-command with the matching sysroot. With `waffle-process.o`, libc uses `runtime_fs.cwd_route`,
-`runtime_fs.getcwd` and `runtime_fs.chdir`.
+command with the matching sysroot. With `waffle-process.o`, libc uses `runtime_fs.getcwd` and `runtime_fs.chdir`. A program that imports `runtime_fs.cwd_route` was built with Waffle libc 0.4.34 or older.
 
 ## OPFS fails to open
 
