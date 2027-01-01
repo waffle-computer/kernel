@@ -55,7 +55,7 @@ export const looksWithoutTheLock = fault(
 )
 const UNSAVED = kernelFile("..", "store", "disk", "unsaved.ts")
 const LOST_CHANGES = kernelFile("page", "own", "lost-changes.ts")
-/** What a page that is left can overlook while a file loses its name. None of them is the known one, see `parts/disk-rest/look.ts`. */
+/** What a page that is left can overlook while a file loses its name. */
 export const leftWithoutANote = [
   // The name went before the page read when the directory was last changed.
   fault(

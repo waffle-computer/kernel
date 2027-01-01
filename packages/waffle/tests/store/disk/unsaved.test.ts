@@ -217,3 +217,37 @@ test("a list that is being changed just now holds nobody up, and counts as unsav
   w[at.inode + ino * InodeField.WORDS + InodeField.DIRTY] = ino
   expect(hasUnsaved({ w, at })).toBe(true)
 })
+
+test.each<[string, number]>([
+  ["lastChange", 1],
+  ["onlyBelow", 2],
+])("a file loses its last name before %s checks its links during page exit", (_, visit) => {
+  const { store } = saved()
+  const handle = store.open("/kept", OpenFlag.READ, 0)
+  expect(handle).toBeGreaterThanOrEqual(0)
+  expect(store.chmod("/kept", 0o600)).toBe(0)
+  const { w, at } = store
+  const file = w[Head.DIRTY_INODES]
+  let next = 0
+  let visitingFile = false
+  let visits = 0
+  let removed = false
+  // The loop reaches the file after its directory. onlyBelow asks for its row again after the first link check.
+  const duringExit = {
+    ...at,
+    get inodes() {
+      visitingFile = next++ === file
+      return at.inodes
+    },
+    get inode() {
+      if (visitingFile && ++visits === visit) removed = store.unlink("/kept") === 0
+      return at.inode
+    },
+  }
+  const { time, saved: onDisk } = lastChange({ w, at: duringExit }, "tmp")
+  expect(removed).toBe(true)
+  expect(time).toBeGreaterThan(onDisk)
+  expect(store.close(handle)).toBe(0)
+  expect(store.sync()).toBe(0)
+  expect(hasUnsaved(store)).toBe(false)
+})
