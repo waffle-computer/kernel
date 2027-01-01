@@ -204,7 +204,7 @@ test("what never ends is E2BIG, and the next request arrives", () => {
   bytes.set([0x61, 0], TEXT)
   bytes.fill(0x62, LONG, LONG + 200_000)
   // The same long text again and again.
-  words(LIST, Array<number>(AHEAD_BYTES / 100_000 + 1).fill(LONG + 100_001))
+  words(LIST, Array<number>(Math.ceil(AHEAD_BYTES / 100_000)).fill(LONG + 100_001))
   expect(move(TEXT, LIST, 0)).toBe(-E2BIG)
   expect(move(LONG, 0, 0)).toBe(-E2BIG)
   // An action that comes after itself.

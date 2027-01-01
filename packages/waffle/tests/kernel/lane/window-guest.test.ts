@@ -35,7 +35,7 @@ test("its bytes are behind the window, and none follow them", () => {
   expect(guest.part(WINDOW_BYTES + 1, 7)).toBeUndefined()
   expect(guest.take(WINDOW_BYTES, 8)).toBeUndefined()
   expect(textAt(guest, WINDOW_BYTES + 7)).toBe(-EFAULT)
-  expect(guest.pointers(WINDOW_BYTES, 1)).toBe(-E2BIG)
+  expect(guest.pointers(WINDOW_BYTES, 0)).toBe(-E2BIG)
   // Nothing goes over the end of the window into them.
   expect(guest.part(WINDOW_BYTES - 1, 2)).toBeUndefined()
 })

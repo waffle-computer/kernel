@@ -26,6 +26,7 @@ async function lane() {
   const names = [
     "fd_read",
     "fd_write",
+    "fd_fdstat_get",
     "args_sizes_get",
     "args_get",
     "random_get",
@@ -74,7 +75,8 @@ test("a write that is larger than the window goes on with the bytes that it was 
   }
   expect(call("fd_write", 1)).toBe(0)
   expect(guest.view.getUint32(OUT, true)).toBe(length)
-  expect(Array.from(texts.subarray(0, 4))).toEqual([1, 1, 1, 0])
+  // The first call asks whether it is a regular file, and this one isn't.
+  expect(Array.from(texts.subarray(0, 5))).toEqual([0, 1, 1, 1, 0])
 })
 test("an answer needs a place in memory, and a clock must be one of the four", async () => {
   const { guest, list, make } = await lane()
