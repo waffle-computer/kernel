@@ -113,8 +113,11 @@ export function namesOf(store: Tables, lists: Lists, say: Say) {
         say(`dentry ${d} of ${dir} is free or gone`)
       if (w[e + D.PARENT] !== dir) say(`dentry ${d} has parent ${w[e + D.PARENT]}, is in ${dir}`)
       if (w[e + D.PREVIOUS] !== previous) say(`dentry ${d} back link`)
-      if (w[e + D.COOKIE]! <= cookie) say(`dentry ${d} cookie order`)
-      cookie = w[e + D.COOKIE]!
+      // Saved names come back singly in lookup order. Changed names still follow one another by cookie.
+      if (w[r + I.ABSENT] !== Absent.SOME || dirtyDentries.has(d)) {
+        if (w[e + D.COOKIE]! <= cookie) say(`dentry ${d} cookie order`)
+        cookie = w[e + D.COOKIE]!
+      }
       previous = d
       addName(d)
       listed.add(d)

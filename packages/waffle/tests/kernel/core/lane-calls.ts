@@ -28,6 +28,7 @@ import {
   HandleField,
   LOAD_ROOM,
   Head,
+  Absent,
   InodeField,
 } from "../../../kernel/tables/store.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
@@ -226,7 +227,7 @@ function forgetNames(h: Hand, path: string): () => void {
   const { store: w, at } = h.world
   const row = at.inode + h.look(path).ino * InodeField.WORDS
   const tell = (names: number): void => {
-    w[row + InodeField.ABSENT] = names
+    w[row + InodeField.ABSENT] = names ? Absent.ALL : Absent.NONE
     w[row + InodeField.COUNT] = names
   }
   tell(1)
@@ -254,10 +255,10 @@ function forgetName(h: Hand, path: string): () => void {
   w[hash] = ~kept
   // It is odd only while names move.
   w[Head.MOVED]! += 2
-  w[absent] = 1
+  w[absent] = Absent.ALL
   return () => {
     w[hash] = kept
-    w[absent] = 0
+    w[absent] = Absent.NONE
   }
 }
 /** A program with a handler for HUP that makes calls itself, while a `read` waits. */

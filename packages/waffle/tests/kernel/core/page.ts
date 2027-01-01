@@ -61,6 +61,7 @@ import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import {
   COLD_MAP,
   Head,
+  Absent,
   InodeField,
   LoadField,
   LoadState,
@@ -844,7 +845,7 @@ class ColdPage {
     )
     this.near.forget()
     // Whatever is below the first one is gone with its names.
-    const first = rows.findIndex((row) => store[row + InodeField.ABSENT] !== 0)
+    const first = rows.findIndex((row) => store[row + InodeField.ABSENT] === Absent.ALL)
     this.forgotten = first < 0 ? 0 : rows.length - first
   }
   look(): number | undefined {

@@ -8,7 +8,7 @@ import type { MakeHelpers } from "../../store/disk/helpers.ts"
 import { volumeId } from "../../store/disk/root.ts"
 import { type Needs, readWithRetries, showVolume } from "../../store/disk/volume.ts"
 import { readWays, type Wanted } from "../../store/disk/ways.ts"
-import { fileAt, Head, InodeField } from "../tables/store.ts"
+import { Absent, fileAt, Head, InodeField } from "../tables/store.ts"
 import type { KernelLayout } from "../tables/memory.ts"
 import { USER } from "../tables/layout.ts"
 import { OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
@@ -113,7 +113,7 @@ function bringNames({ w, loader, volume }: SharedDisk, at: KernelLayout): void {
 function rowOf(w: Int32Array, at: KernelLayout, folder: number): number | undefined {
   for (let row = 1; row < w[Head.INODE_HIGH]!; row++) {
     const inode = at.inode + row * InodeField.WORDS
-    if (w[inode + InodeField.ABSENT] !== 0 && fileAt(w, at, row) === folder) return row
+    if (w[inode + InodeField.ABSENT] === Absent.ALL && fileAt(w, at, row) === folder) return row
   }
   return undefined
 }
