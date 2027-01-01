@@ -12,7 +12,7 @@ import {
   rustProcessLink,
   wasiBuildConfiguration,
 } from "../program-build-tools.ts"
-import { readWasiLibcPin, WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
+import { readWasiLibcPin } from "../wasi-libc-install.ts"
 import { fingerprint, inventory, publish, root } from "./cache.ts"
 import type { Project } from "./cargo.ts"
 import { buildInputs, cmakeToolchain, processClocks } from "./inputs.ts"
@@ -96,7 +96,7 @@ export async function linkEnvironment(project: Project, link: Link) {
   const ranlib = join(config.sdk, "bin/llvm-ranlib")
   let cxxflags: string[] | undefined
   const companion: Record<string, string> = {}
-  if (target !== WASI_THREADS_TARGET) args.push(join(lib, "waffle-continuation-fork.o"))
+  args.push(join(lib, "waffle-continuation-fork.o"))
   if (cpp) {
     const keys = cppVariables(stem.replaceAll("-", "_"))
     common.push(processClocks)
