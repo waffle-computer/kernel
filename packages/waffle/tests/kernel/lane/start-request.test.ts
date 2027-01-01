@@ -34,7 +34,9 @@ async function lane() {
   const buffers = makeLane(makeBell())
   const caller = new Caller(buffers, guest)
   const imports = caller.imports([{ module: PROC, name: "spawn" }], NO_STRINGS, NO_STRINGS)
-  const asked = new Int32Array(new SharedArrayBuffer(2 * ASKED_WORDS * Int32Array.BYTES_PER_ELEMENT))
+  const asked = new Int32Array(
+    new SharedArrayBuffer(2 * ASKED_WORDS * Int32Array.BYTES_PER_ELEMENT),
+  )
   worker = new Worker(new URL("./scripted-end.ts", import.meta.url))
   const ready = Promise.withResolvers<unknown>()
   worker.onmessage = ready.resolve
