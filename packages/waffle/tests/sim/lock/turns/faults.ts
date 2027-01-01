@@ -30,6 +30,13 @@ const silentRecovery = fault(
 /** Beside the core: how everybody waits for the lock. */
 export const turnsHostFaults = [
   fault(
+    "retired-before-the-page-marks-it",
+    TurnProperty.STOPPED,
+    Source.OWNER,
+    "  awaitLock(): void {\n",
+    '  awaitLock(): void {\n    throw new Condemned("this Worker was told to stop")\n',
+  ),
+  fault(
     "wait-noted-in-two-steps",
     ALONE,
     WAIT,

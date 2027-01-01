@@ -54,6 +54,12 @@ class Story {
   }
   private stop(note: Note): void {
     this.rules.always(
+      TurnProperty.STOPPED,
+      this.lock.owners.isMarked(note.actor + 1),
+      "a Worker stopped before the page marked it",
+      `actor ${note.actor} at step ${note.step}`,
+    )
+    this.rules.always(
       LockProperty.FREE,
       this.lock.owners.holder !== note.actor,
       "somebody was told to stop and sleeps with the lock",
