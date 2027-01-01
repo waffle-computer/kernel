@@ -182,9 +182,7 @@ function buildInPackage(root: string): string {
       stdio: "inherit",
     })
   } catch (cause) {
-    throw new Error("The package's own modules come first and were not built. See the error above.", {
-      cause,
-    })
+    throw new Error("The package's own modules were not built. See the error above.", { cause })
   }
   const module = new WebAssembly.Module(readFileSync(join(root, "kernel/core", CORE_FILE)))
   const [section] = WebAssembly.Module.customSections(module, BUILD_SECTION)

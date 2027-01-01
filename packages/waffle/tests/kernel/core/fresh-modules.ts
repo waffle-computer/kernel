@@ -36,6 +36,8 @@ const env = {
   WAFFLE_KERNEL_PREBUILT: undefined,
   LAB_CORE: undefined,
   LAB_REACHED: undefined,
+  // A run inside another one has no room there for the paths of its sockets. It finds a short place and cleans up by itself.
+  STORAGE_SCRATCH_ROOT: undefined,
   CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? join(scratch, "target"),
   LAB_CORE_MODULES: modules,
 }
