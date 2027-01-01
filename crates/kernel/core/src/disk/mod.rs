@@ -12,6 +12,7 @@ use ground::tables::files::mask_words;
 use ground::tables::global;
 
 mod aside;
+mod away;
 mod cache;
 mod kept;
 mod lost;

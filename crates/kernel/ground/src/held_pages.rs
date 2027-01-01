@@ -3,6 +3,8 @@
 //!
 //! They follow each other by the word `again`, from a word in the head for each Worker and for the page itself. A Worker that ends in
 //! between leaves them there, and whoever buries it gives them back.
+//!
+//! The disk Worker takes pages for the table of a directory in the same way, and has a word of its own for them.
 use crate::bytes::Bytes;
 use crate::ids::{InodeId, Owner, PageId};
 use crate::layout::page_state;
@@ -89,6 +91,30 @@ pub fn my_first(_: &mut Outside, worker: Owner) -> Option<HeldPage> {
 #[inline(always)]
 pub fn hold_none(locked: Locked, worker: Owner) {
     locked.set(first_of(worker), None);
+}
+
+/// Takes so many free pages for the table of a directory. Answers the first, or nothing when there are fewer. The disk Worker has none
+/// for a table before.
+#[inline(always)]
+pub fn hold_for_table(locked: Locked, count: u32) -> Option<HeldPage> {
+    let pages_left = head().pages_left();
+    if pages_left.get() < count as i32 {
+        return None;
+    }
+    let mut chain = Chain::new(locked);
+    chain.take_free(locked, count)?;
+    locked.set(pages_left, pages_left.get() - count as i32);
+    locked.set(head().away_first(), chain.first);
+    chain.first.map(HeldPage)
+}
+#[inline(always)]
+pub fn first_for_table(_: Locked) -> Option<HeldPage> {
+    head().away_first().get().map(HeldPage)
+}
+/// All of them have gone to a directory or were given back.
+#[inline(always)]
+pub fn hold_none_for_table(locked: Locked) {
+    locked.set(head().away_first(), None);
 }
 
 /// Pages of files in memory while the disk Worker copies their bytes. They follow each other in its place as those that it holds, but

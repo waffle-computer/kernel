@@ -1,4 +1,5 @@
 import {
+  Absent,
   Head,
   InodeField as I,
   DentryField as D,
@@ -59,7 +60,7 @@ export function namesOf(store: Tables, lists: Lists, say: Say) {
     slots.add(dentry)
     for (const slot of rest) slots.add(slot)
   }
-  /** Directories whose names are only on disk. */
+  /** Directories with names that are only on disk. */
   let absent = 0
   // No name leads to a directory while something is mounted on it, or to a volume that is being emptied.
   const hidden = volumesOf(w).flatMap((volume) => {
@@ -120,14 +121,15 @@ export function namesOf(store: Tables, lists: Lists, say: Say) {
         say(`dentry ${d} says wrongly whether the disk has it`)
       follow(dir, d, e)
     }
-    if (w[r + I.ABSENT] !== 0) {
-      absent++
+    if (w[r + I.ABSENT] !== Absent.NONE) absent++
+    if (w[r + I.ABSENT] === Absent.ALL) {
       // When the disk is gone, some names may have been about to leave, and nobody brings back the others.
       const most = w[Head.DISK_GONE] === 0 ? 0 : w[r + I.COUNT]!
       if (count > most || w[r + I.COUNT] === 0)
         say(`directory ${dir} is absent, counts ${w[r + I.COUNT]}, has ${count}`)
       return
     }
+    if (w[r + I.ABSENT] === Absent.SOME) count += w[r + I.AWAY_COUNT]!
     if (count !== w[r + I.COUNT]) say(`directory ${dir} counts ${w[r + I.COUNT]}, has ${count}`)
     if (previous !== w[r + I.LAST]) say(`directory ${dir} last`)
   }

@@ -11,13 +11,14 @@
 //!   coming.
 //!
 //! When one of the parts is cut off, what was taken is in no list and on no disk. So that is the end of the volume.
+use super::away::lose_table;
 use super::records::{Sheet, number_of};
 use super::{Done, WORD, begin};
 use crate::entries::free_entry;
 use crate::names::free_inode;
 use crate::pages::release_page;
 use crate::renewals;
-use abi::layout::{broken, dentry_flag, page_state, store};
+use abi::layout::{FileType, broken, dentry_flag, page_state, store};
 use abi::{Answer, Refusal};
 use ground::edit::{Edit, Part, edit_part};
 use ground::ids::{EntryId, InodeId, Owner, PageId};
@@ -129,6 +130,10 @@ fn take_inode(sheet: Sheet, edit: Edit, inode: InodeId) -> bool {
     }
     edit.set(head().dirty_inodes(), row.dirty().get());
     edit.set(row.cut(), store::NO_CUT as u32);
+    let is_empty = row.mode().get().is(FileType::Dir) && row.count().is(0);
+    if is_gone || is_empty {
+        lose_table(edit, inode);
+    }
     if is_gone {
         // This is the word that has said which file is the next one.
         free_inode(edit, inode);

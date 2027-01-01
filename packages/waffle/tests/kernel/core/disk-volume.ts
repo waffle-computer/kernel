@@ -1,8 +1,10 @@
 /** A volume whose disk Worker is in the same thread, with more in it than one part of that Worker's stage can take. */
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { AwayInRust } from "../../../kernel/core/disk/away.ts"
 import { DiskCore, type Listed } from "../../../kernel/core/disk/disk.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
+import type { MakeHelpers } from "../../../store/disk/helpers.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -74,13 +76,15 @@ export class Volume {
   readonly file = new MemoryFile()
   readonly disk: SharedDisk
   readonly core: Interrupted
+  /** Gives directories a table of the names that are only on the disk. */
+  readonly away: AwayInRust
   readonly at: KernelLayout
   /** Runs at each step of the disk Worker in the tables, and the other one at each step of the bystander. */
   private onStep: (() => void) | undefined
   private onLook: (() => void) | undefined
   private someone: Hand | undefined
-  constructor(rows = ROWS) {
-    const made: { disk: SharedDisk; core: Interrupted }[] = []
+  constructor(rows = ROWS, pages = PAGES) {
+    const made: { disk: SharedDisk; core: Interrupted; away: AwayInRust }[] = []
     const open = (memory: SharedArrayBuffer, at: KernelLayout): void => {
       let core: Interrupted | undefined
       const { side } = diskWorker(memory, at, (owner) => {
@@ -88,13 +92,22 @@ export class Volume {
         return core
       })
       if (!core) throw new Error("the interrupted volume needs a Rust disk")
-      const disk = openVolume(memory, at, this.file, MEMORY_PAGES, undefined, side.make)
+      const ours = core
+      let away: AwayInRust | undefined
+      const make: MakeHelpers = (given) => {
+        const helpers = side.make(given)
+        away = new AwayInRust(ours, given, helpers.cache)
+        return helpers
+      }
+      const disk = openVolume(memory, at, this.file, MEMORY_PAGES, undefined, make)
       disk.onAnswered = side.answered
-      made.push({ disk, core })
+      made.push({ disk, core, away: away! })
     }
-    const world = worldOn(open, { pages: PAGES, rows })
-    this.disk = made[0]!.disk
-    this.core = made[0]!.core
+    const world = worldOn(open, { pages, rows })
+    const { disk, core, away } = made[0]!
+    this.disk = disk
+    this.core = core
+    this.away = away
     this.at = world.at
     this.h = new Hand(false).with(world).as(0)
   }

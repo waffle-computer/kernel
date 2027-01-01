@@ -29,7 +29,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   end_disk_waits: ["say that the disk Worker is gone, and be lost"],
   disk_answered: ["the disk has answered"],
   listen_for_change: ["the disk Worker rests while another tab has the file"],
-  take_changed: ["take what has changed"],
+  take_changed: ["take what has changed", "a save frees a directory with a table"],
   settle_pages: ["pages are where the disk has put them", "pages could not be written"],
   let_pages_go: [
     "saved pages leave memory",
@@ -52,6 +52,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   let_file_go: ["a saved file without a name leaves memory"],
   lose_disk: ["names have come from the disk"],
   lose_saved_name: ["the disk has lost a name that nobody saw"],
+  expect_away: ["take pages for the table of a directory"],
+  away_there: ["a directory gets a table", "a directory gets another table"],
+  give_away_up: ["nobody needs the pages for a table"],
+  let_away_go: ["a directory loses its table"],
   open: [
     "open a file",
     "make a file",
@@ -464,6 +468,8 @@ const STOPPED_BY: Readonly<Record<string, string>> = {
   release_retired: "page/retired-lock.test.ts pauses while a waiter takes the lock",
   make_all: "making.ts, with a list that has every kind of order",
   bind_to_file: "page.ts, which says the directory beside the call",
+  add_away: "disk-away.ts, because a directory counts one name less or more than it has after that",
+  remove_away: "the same",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
@@ -478,6 +484,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   frozen_pages: "bytes for the stage",
   expect_names: "it only looks",
   count_free_rows: "it only counts",
+  find_away: "it only looks",
   take_long: "bytes from the stage",
   asked_over: "the question of the thread, which only its own Worker writes",
   ask_disk_alone: "the Worker's own row for questions to the disk, as in `ask_disk`",

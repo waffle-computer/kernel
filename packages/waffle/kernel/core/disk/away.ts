@@ -1,0 +1,125 @@
+/**
+ * Tables of the names that are only on the disk, with the core in Rust. This Worker fills their pages before anybody else can see them,
+ * and the core makes them the table of a directory. See `away.rs`.
+ */
+import type { Given, PageCache } from "../../../store/disk/helpers.ts"
+import { hashesIn } from "../../../store/disk/saved-names.ts"
+import { Errno } from "../../tables/files.ts"
+import { spread } from "../../tables/name-hash.ts"
+import {
+  Absent,
+  AWAY_COOKIE,
+  AWAY_EMPTY,
+  AWAY_FIRST_PAGE,
+  AWAY_FULL,
+  AWAY_FULL_OF,
+  AWAY_HASH,
+  AWAY_MOST_PAGES,
+  AWAY_PAGES,
+  AWAY_PLACES,
+  AWAY_WORDS,
+  fileAt,
+  InodeField,
+  PAGE_WORDS,
+} from "../../tables/store.ts"
+import type { DiskCore } from "./disk.ts"
+
+/** Try this often when programs take the room that was just made. */
+const ROOM_TRIES = 3
+/** So many names fit into a page of a table. */
+const MOST_IN_PAGE = (AWAY_PLACES * AWAY_FULL) / AWAY_FULL_OF
+/** And so many when a table is made anew. The rest is for more names, and for places that are given up, before the next time. */
+const FEW_IN_PAGE = AWAY_PLACES / 2
+
+export class AwayInRust {
+  constructor(
+    private readonly core: DiskCore,
+    private readonly given: Pick<Given, "w" | "at" | "index">,
+    private readonly cache: Pick<PageCache, "hasRoom">,
+  ) {}
+
+  /**
+   * Gives the directory in `row` a table of its names that are only on the disk, or a new one that has more room. 0, or -errno:
+   * `ENOMEM` when the cache has no room for it, or when it has too many names for any table.
+   */
+  make(row: number): number {
+    const { w, at } = this.given
+    const inode = at.inode + row * InodeField.WORDS
+    const file = fileAt(w, at, row)
+    const absent = w[inode + InodeField.ABSENT]
+    const pages = pagesFor(w[inode + InodeField.COUNT]!, absent === Absent.SOME)
+    if (pages > AWAY_MOST_PAGES) return -Errno.NOMEM
+    // Before it takes any page: the tree may have to be read for this.
+    const names = this.namesOf(inode, file)
+    if (!names) return -Errno.IO
+    const first = this.take(pages)
+    if (first < 0) return first
+    this.fill(first, names)
+    if (!this.core.awayThere(row, file, names.length / AWAY_WORDS)) this.core.giveAwayUp()
+    return 0
+  }
+  /** Hash and cookie of each of its names that are only on the disk. Undefined when the disk doesn't have what its row says. */
+  private namesOf(inode: number, file: number): Int32Array | undefined {
+    const { w, index } = this.given
+    const absent = w[inode + InodeField.ABSENT]
+    if (absent === Absent.ALL) return hashesIn(index, file, w[inode + InodeField.COUNT]!)
+    const names = new Int32Array(
+      absent === Absent.SOME ? w[inode + InodeField.AWAY_COUNT]! * AWAY_WORDS : 0,
+    )
+    if (names.length > 0) this.copyNames(w[inode + InodeField.AWAY]!, names)
+    return names
+  }
+  /** Only this Worker changes a table, so it needs no lock to read one. */
+  private copyNames(numbers: number, names: Int32Array): void {
+    const { w } = this.given
+    let to = 0
+    for (const page of this.pagesAt(numbers))
+      for (let place = page; place < page + PAGE_WORDS; place += AWAY_WORDS) {
+        if (w[place + AWAY_COOKIE]! <= AWAY_EMPTY) continue
+        names.set(w.subarray(place, place + AWAY_WORDS), to)
+        to += AWAY_WORDS
+      }
+  }
+  /** Where the pages of a table begin, in its order. */
+  private pagesAt(numbers: number): Int32Array {
+    const { w, at } = this.given
+    const from = at.page + numbers * PAGE_WORDS
+    const first = from + AWAY_FIRST_PAGE
+    return w
+      .subarray(first, first + w[from + AWAY_PAGES]!)
+      .map((page) => at.page + page * PAGE_WORDS)
+  }
+
+  /** Takes pages for a table. Answers the one that has the numbers of the others, or -errno. */
+  private take(pages: number): number {
+    for (let tries = 0; tries < ROOM_TRIES; tries++) {
+      if (!this.cache.hasRoom(AWAY_FIRST_PAGE + pages)) break
+      const first = this.core.expectAway(pages)
+      if (first !== -Errno.NOSPC) return first
+    }
+    return -Errno.NOMEM
+  }
+  private fill(numbers: number, names: Int32Array): void {
+    const { w } = this.given
+    const pages = this.pagesAt(numbers)
+    for (const page of pages) w.fill(AWAY_EMPTY, page, page + PAGE_WORDS)
+    const mask = pages.length * AWAY_PLACES - 1
+    const wordOf = (place: number): number =>
+      pages[Math.floor(place / AWAY_PLACES)]! + (place % AWAY_PLACES) * AWAY_WORDS
+    for (let from = 0; from < names.length; from += AWAY_WORDS) {
+      const hash = names[from + AWAY_HASH]!
+      let place = spread(hash) & mask
+      while (w[wordOf(place) + AWAY_COOKIE] !== AWAY_EMPTY) place = (place + 1) & mask
+      const to = wordOf(place)
+      w[to + AWAY_HASH] = hash
+      w[to + AWAY_COOKIE] = names[from + AWAY_COOKIE]!
+    }
+  }
+}
+/** A power of two. */
+function pagesFor(names: number, isAnew: boolean): number {
+  const least = powerFor(names / MOST_IN_PAGE)
+  if (!isAnew || least >= AWAY_MOST_PAGES) return least
+  return powerFor(names / FEW_IN_PAGE)
+}
+const powerFor = (pages: number): number => 2 ** Math.ceil(Math.log2(Math.max(pages, 1)))

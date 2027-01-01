@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 1033259431;
+pub const VERSION: i32 = 527870428;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -562,6 +562,7 @@ pub mod head {
     pub const PAGE_AT: u32 = 188;
     pub const PAGES: u32 = 100;
     pub const NEXT_FILE: u32 = 104;
+    pub const AWAY_FIRST: u32 = 108;
     pub const MOVED: u32 = 192;
     pub const LATEST_SAVED: u32 = 240;
     pub const WATCHED: u32 = 248;
@@ -716,6 +717,7 @@ pub mod map_page {
     pub const FIRST: i32 = -1;
     pub const MAPS: i32 = -2;
     pub const OTHERS: i32 = -3;
+    pub const AWAY: i32 = -2048;
 }
 pub mod dentry_flag {
     pub const SAVED: i32 = 65536;
@@ -817,6 +819,17 @@ pub mod name_hash {
     pub const BUCKET: u32 = 2246822519;
 }
 pub mod store {
+    pub const AWAY_COOKIE: i32 = 1;
+    pub const AWAY_EMPTY: i32 = 0;
+    pub const AWAY_FIRST_PAGE: i32 = 1;
+    pub const AWAY_FULL: i32 = 3;
+    pub const AWAY_FULL_OF: i32 = 4;
+    pub const AWAY_GIVEN_UP: i32 = -1;
+    pub const AWAY_HASH: i32 = 0;
+    pub const AWAY_MOST_PAGES: i32 = 512;
+    pub const AWAY_PAGES: i32 = 0;
+    pub const AWAY_PLACES: i32 = 512;
+    pub const AWAY_WORDS: i32 = 2;
     pub const BUCKET_NAMES: i32 = 64;
     pub const COLD_MAP: i32 = -1;
     pub const COMPUTED: i32 = 1073741824;
@@ -1718,6 +1731,7 @@ crate::numbered! { Place
     HandleNotFree = 29,
     FreeInode = 30,
     UnfinishedInode = 31,
+    TornNameTable = 32,
 }
 pub mod broken {
     pub const NONE: u32 = 0;

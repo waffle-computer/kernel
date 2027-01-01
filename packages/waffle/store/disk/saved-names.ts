@@ -1,5 +1,6 @@
 /** What the tree has of the names in a directory, and of the files that they lead to. */
-import { DIRECT_PAGES } from "../../kernel/tables/store.ts"
+import { hashOf } from "../../kernel/tables/name-hash.ts"
+import { AWAY_COOKIE, AWAY_HASH, AWAY_WORDS, DIRECT_PAGES } from "../../kernel/tables/store.ts"
 import { FileType, SOURCE_WORDS } from "../../kernel/tables/files.ts"
 import { Saved, SavedName, TYPE_SHIFT } from "../log/records.ts"
 import { Damaged } from "./damage.ts"
@@ -42,6 +43,33 @@ export function namesIn(index: Index, directory: number): SavedEntry[] | undefin
     if (error instanceof HandleLost) throw error
     return undefined
   }
+}
+/**
+ * Only the hash and the cookie of each name, as the table of a directory in memory has them. Undefined when something of it is missing,
+ * or when these are not `count` names.
+ */
+export function hashesIn(index: Index, directory: number, count: number): Int32Array | undefined {
+  const hashes = new Int32Array(count * AWAY_WORDS)
+  try {
+    return readHashes(index, directory, hashes) === count ? hashes : undefined
+  } catch (error) {
+    if (error instanceof HandleLost) throw error
+    return undefined
+  }
+}
+/** Answers how many names there are. Those that `hashes` has no room for are left out. */
+function readHashes({ tree }: Index, directory: number, hashes: Int32Array): number {
+  let count = 0
+  tree.scanFile(directory, Item.NAME, 0, (_, kind, cookie, words, at) => {
+    if (kind !== Item.NAME) return false
+    const length = words[at + SavedName.LENGTH]! & NAME_BYTES
+    const to = count * AWAY_WORDS
+    hashes[to + AWAY_HASH] = hashOf(words, length, at + SavedName.NAME)
+    hashes[to + AWAY_COOKIE] = cookie
+    count++
+    return true
+  })
+  return count
 }
 function linksIn({ tree }: Index, directory: number): SavedLink[] {
   const links: SavedLink[] = []

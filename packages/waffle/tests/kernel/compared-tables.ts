@@ -360,10 +360,15 @@ function tailsOf({ at, store }: Tables): readonly Uint8Array[] {
   const bytes = new Uint8Array(store.buffer, store.byteOffset, store.byteLength)
   const numbers = new Float64Array(store.buffer, store.byteOffset, store.length >> 1)
   const tails: Uint8Array[] = []
+  // Their rows may say already which directory gets them, and not yet where.
+  const isForTable = listFrom(
+    store[Head.AWAY_FIRST]!,
+    (page) => store[at.pageTable + page * PageField.WORDS + PageField.AGAIN]!,
+  )
   for (let page = 1; page < store[Head.PAGE_HIGH]!; page++) {
     const row = at.pageTable + page * PageField.WORDS
     const [ino, index] = [store[row + PageField.INODE]!, store[row + PageField.INDEX]!]
-    if (ino <= 0 || index < 0) continue
+    if (ino <= 0 || index < 0 || isForTable.has(page)) continue
     const size = numbers[(at.inode + ino * I.WORDS + I.SIZE) / 2]!
     const used = Math.min(Math.max(size - index * PAGE_BYTES, 0), PAGE_BYTES)
     const start = (at.page + page * PAGE_WORDS) * WORD_BYTES

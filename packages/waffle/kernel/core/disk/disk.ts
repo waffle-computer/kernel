@@ -55,6 +55,13 @@ interface DiskCalls {
   let_file_go(caller: number, inode: number, file: number): number
   count_free_rows(caller: number, rows: number, entries: number): number
   lose_saved_name(caller: number, inode: number, file: number): number
+  expect_away(caller: number, pages: number): number
+  away_there(caller: number, inode: number, file: number, names: number): number
+  give_away_up(caller: number): number
+  let_away_go(caller: number, inode: number, file: number): number
+  find_away(caller: number, inode: number, file: number, hash: number): number
+  add_away(caller: number, inode: number, file: number, hash: number, cookie: number): number
+  remove_away(caller: number, inode: number, file: number, hash: number, cookie: number): number
 }
 /** Whoever has to know on which lists the disk Worker has a file. */
 export type Listed = Pick<NamesInRust, "list">
@@ -276,6 +283,38 @@ export class DiskCore {
   /** A name of a file in memory is gone from the disk. False when it has to stay for now. */
   loseSavedName(inode: number, file: number): boolean {
     return this.made(() => this.calls.lose_saved_name(this.caller, inode, file)) !== 0
+  }
+
+  /**
+   * Takes free pages for the table of a directory, `pages` and one that has their numbers. Answers which one that is, or -errno when
+   * there are not enough. Nobody else uses them until `awayThere` or `giveAwayUp`.
+   */
+  expectAway(pages: number): number {
+    return this.made(() => this.calls.expect_away(this.caller, pages))
+  }
+  /** They are filled, and from now on the table of this directory. False when nobody needs it any more. */
+  awayThere(inode: number, file: number, names: number): boolean {
+    return this.made(() => this.calls.away_there(this.caller, inode, file, names)) !== 0
+  }
+  giveAwayUp(): void {
+    this.made(() => this.calls.give_away_up(this.caller))
+  }
+  /** Lets the table of a directory go whose names all are only on the disk: what has become of it, as `Leaving`. */
+  letAwayGo(inode: number, file: number): number {
+    return this.made(() => this.calls.let_away_go(this.caller, inode, file))
+  }
+  /** The cookies of those names with this hash that are only on the disk, as the table of the directory has them. */
+  findAway(inode: number, file: number, hash: number): Int32Array {
+    const count = this.made(() => this.calls.find_away(this.caller, inode, file, hash))
+    return this.stage.slice(0, count)
+  }
+  /** A name is only on the disk from now on. False when the table has to be made anew first. */
+  addAway(inode: number, file: number, hash: number, cookie: number): boolean {
+    return this.made(() => this.calls.add_away(this.caller, inode, file, hash, cookie)) !== 0
+  }
+  /** It has come into memory. False when the table doesn't have it. */
+  removeAway(inode: number, file: number, hash: number, cookie: number): boolean {
+    return this.made(() => this.calls.remove_away(this.caller, inode, file, hash, cookie)) !== 0
   }
 }
 type PageWords = readonly [page: number, file: number, index: number]

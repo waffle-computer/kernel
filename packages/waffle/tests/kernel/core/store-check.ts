@@ -174,6 +174,7 @@ const FILLS_BYTES: Reasons = {
   "pages::replace_page": "the same",
   "making::fill": "the same",
   "disk::cache::put_map": "the same",
+  "disk::away::expect_away": "a page that no directory names yet",
   "writes::copy_in":
     "a page that no file named before, or the only one of a write, which may be cut short",
   "writes::clear_past_end": "bytes past the end of a file, which mean nothing",

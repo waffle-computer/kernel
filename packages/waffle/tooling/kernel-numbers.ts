@@ -498,6 +498,7 @@ export const PLACES = {
   HandleNotFree: 29,
   FreeInode: 30,
   UnfinishedInode: 31,
+  TornNameTable: 32,
 } as const
 
 const core: readonly Numbers[] = [

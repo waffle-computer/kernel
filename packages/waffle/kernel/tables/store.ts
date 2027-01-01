@@ -81,6 +81,11 @@ export enum Head {
   /** The number that the next new file gets. None is ever given twice in a volume, whichever row the file has. */
   NEXT_FILE = 26,
   /**
+   * The first page that the disk Worker has taken for the table of a directory, see `InodeField.AWAY`, while it fills them. The others
+   * follow by `PageField.AGAIN`. They are not among those of `HELD`, so that it can let other pages go meanwhile.
+   */
+  AWAY_FIRST = 27,
+  /**
    * Odd while a name goes away or moves, or who may search a directory changes. As long as it stays the same, a path
    * that led somewhere still leads there for the same user. New names leave it alone. In a cache line of its own.
    */
@@ -345,8 +350,8 @@ export enum InodeField {
   /** Of a directory: the cookie of its next name. */
   COOKIE = 24,
   /**
-   * Of a directory with `Absent.SOME`: the page with the numbers of those that its table of these names is in. Then how many names
-   * are in the table, and how many of its places are in use, with those that were given up.
+   * Of a directory with `Absent.SOME`: the page with the numbers of those that its table is in, see `AWAY_PAGES`. Then how many
+   * names are in the table, and how many of its places are in use, with those that were given up.
    */
   AWAY = 25,
   AWAY_COUNT = 26,
@@ -364,6 +369,24 @@ export enum Absent {
   /** Those in its table, and no others. */
   SOME = 2,
 }
+/**
+ * The table of a directory says of each name that is only on the disk its hash and its cookie. It is in pages of the cache. One more
+ * page has how many these are, a power of two, and then their numbers.
+ */
+export const AWAY_PAGES = 0
+export const AWAY_FIRST_PAGE = 1
+export const AWAY_MOST_PAGES = 512
+/** A place in the table: two words, and so many in a page. */
+export const AWAY_HASH = 0
+export const AWAY_COOKIE = 1
+export const AWAY_WORDS = 2
+export const AWAY_PLACES = PAGE_WORDS / AWAY_WORDS
+/** In place of a cookie: nothing was ever here, so a search ends, or the name has come into memory, and the search goes on. */
+export const AWAY_EMPTY = 0
+export const AWAY_GIVEN_UP = -1
+/** At most so many of so many places are in use. */
+export const AWAY_FULL = 3
+export const AWAY_FULL_OF = 4
 /** In `InodeField.FILE`: the disk has a record of it. */
 export const ON_DISK = 1 << 31
 export const LAST_FILE = 0x7ffffffe
@@ -393,7 +416,7 @@ export enum ModeFlag {
 export const COMPUTED = 2 ** 30
 /** In place of a map page's number: it is not in memory, and the disk Worker can make it again. */
 export const COLD_MAP = -1
-/** What a map page has as its index: which one of its file it is. */
+/** What a page has as its index that has nothing of the contents: which one of its file or directory it is. */
 export enum MapPage {
   /** The one that `INDIRECT` names. */
   FIRST = -1,
@@ -401,6 +424,8 @@ export enum MapPage {
   MAPS = -2,
   /** The first of those others. The next one is one less. */
   OTHERS = -3,
+  /** Of a directory: the one that `AWAY` names, and then those of the table, each one less. All others are above it. */
+  AWAY = -2048,
 }
 
 export enum DentryField {
@@ -469,7 +494,7 @@ export enum PageField {
   PLACE = 4,
   /** Above 0 when it was used again after it came: then it stays once when others leave memory. Only a hint, set without the lock. */
   USED = 5,
-  /** Next page of the list `PAGE_AGAIN`, or of one that begins in `Head.HELD`. */
+  /** Next page of the list `PAGE_AGAIN`, or of one that begins in `Head.HELD` or `Head.AWAY_FIRST`. */
   AGAIN = 6,
   WORDS = 8,
 }
