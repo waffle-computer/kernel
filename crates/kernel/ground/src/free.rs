@@ -16,7 +16,7 @@ use crate::tables::memory_groups::{GroupRow, UsedFor};
 use crate::tables::notices::{FileWatch, Inotify};
 use crate::tables::processes::{Memory, Process};
 use crate::tables::sockets::Socket;
-use crate::tables::store::{Entry, Handle, Inode, PageRow, head};
+use crate::tables::store::{Entry, Handle, Inode, Mode, PageRow, head};
 use crate::tables::terminals::Terminal;
 use crate::undo::{Marked, Noted, Notes};
 use crate::word::{Named, OrZero, Unnoted, Word, sealed};
@@ -257,9 +257,30 @@ pub trait Listed: Named + Table {
     fn count() -> u32;
     /// The free row after this one.
     fn next(self) -> &'static Word<OrZero<Self>>;
+    /// Stops when somebody has the row, before two have it. Not every table can tell: a long name goes over the word of an entry that
+    /// would say it, and an undo leaves it there. A page has no such word.
+    #[inline(always)]
+    fn expect_free(self) {}
+}
+impl InodeId {
+    #[inline(always)]
+    fn expect_no_file(self) {
+        let row = self.row();
+        if !row.mode().is(Mode::FREE) || !row.opens().is(0) {
+            crate::broken(crate::Place::InodeNotFree, self.number());
+        }
+    }
+}
+impl HandleId {
+    #[inline(always)]
+    fn expect_no_node(self) {
+        if !self.row().node().is(None) {
+            crate::broken(crate::Place::HandleNotFree, self.number());
+        }
+    }
 }
 macro_rules! listed {
-    ($($Id:ident: $list:ident $high:ident $count:ident $next:ident;)+) => {$(
+    ($($Id:ident: $list:ident $high:ident $count:ident $next:ident $($expect:ident)?;)+) => {$(
         impl Listed for $Id {
             #[inline(always)]
             fn list() -> &'static Word<OrZero<$Id>> {
@@ -277,13 +298,19 @@ macro_rules! listed {
             fn next(self) -> &'static Word<OrZero<$Id>> {
                 $Id::row(self).$next()
             }
+            $(
+                #[inline(always)]
+                fn expect_free(self) {
+                    self.$expect();
+                }
+            )?
         }
     )+};
 }
 listed! {
-    InodeId: inode_free inode_high inode_count next_free;
+    InodeId: inode_free inode_high inode_count next_free expect_no_file;
     EntryId: entry_free entry_high dentry_count next;
-    HandleId: handle_free handle_high handle_count next;
+    HandleId: handle_free handle_high handle_count next expect_no_node;
     PageId: page_free page_high page_count next;
 }
 
@@ -296,7 +323,13 @@ pub struct Free<Id> {
 }
 impl<Id: Listed> Free<Id> {
     #[inline(always)]
-    pub fn find(_: Quiet) -> Option<Free<Id>> {
+    pub fn find(quiet: Quiet) -> Option<Free<Id>> {
+        let free = Free::<Id>::first(quiet)?;
+        free.id.expect_free();
+        Some(free)
+    }
+    #[inline(always)]
+    fn first(_: Quiet) -> Option<Free<Id>> {
         if let Some(id) = Id::list().get() {
             return Some(Free {
                 id,
