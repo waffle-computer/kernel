@@ -64,3 +64,9 @@ test("files that are on no disk have half of the rows", () => {
   expect(hasRows(names.make(WITH, "b"), use)).toBe(false)
   expect(hasRows(look(names, pathOf(TOP, "a")), use)).toBe(true)
 })
+test("a call that needs no names misses no row, whatever others have", () => {
+  const names = namesWith(90)
+  const inUse = { ...unused, whole: [at(names, LARGE)] }
+  expect(hasRows({ needs: [] }, inUse)).toBe(true)
+  expect(hasRows({ needs: [], makesIn: Place.DISK }, inUse)).toBe(false)
+})

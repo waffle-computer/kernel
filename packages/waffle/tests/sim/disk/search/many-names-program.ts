@@ -1,4 +1,5 @@
 import { Errno } from "../../../../kernel/tables/files.ts"
+import { ROOM_TRIES } from "../../../../kernel/tables/store.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { NAMES_MOST } from "../../rust/limits.ts"
 import { Ended } from "../calls.ts"
@@ -344,16 +345,23 @@ class ManyNames implements Judge {
     const { programs, caller, volume, file, mounted, referee } = this
     const isOfDisk = errno === -Errno.NOSPC
     if (!isOfDisk && errno !== -Errno.NOMEM) return false
-    const { meanwhile } = caller!
     const isFull = file.isDiskFull || volume.isRefusing
-    const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(meanwhile.kept))
+    const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(caller!.meanwhile.kept))
     const unsaved = isFull ? Array.from(this.unsaved) : []
-    const whole = unsaved.concat(Array.from(meanwhile.needed))
+    const whole = unsaved.concat(this.pushing(isOfDisk ? ROOM_TRIES : NAMES_MOST))
     if (hasRows(expected, { kept, whole, mounted }))
       return isOfDisk && isFull && Boolean(expected.grows)
     referee.sometimes(NamesWitness.TOO_MANY)
     // A full disk, or a row for a new file that nobody can make free, is no lack of memory.
     return !isOfDisk || isFull || expected.makesIn !== undefined
+  }
+  /**
+   * The folders that another call has needed meanwhile. What it only looks into can leave again, so a call misses these rows only when
+   * its names were pushed out as often as it may ask.
+   */
+  private pushing(most: number): readonly FolderNode[] {
+    const { meanwhile, calls } = this.caller!
+    return calls.asked < most ? [] : Array.from(meanwhile.needed)
   }
   /** The top of the volume in memory, when there is one. */
   private get mounted(): FolderNode | undefined {

@@ -23,7 +23,7 @@ const TOP_ROW = 1
 export interface InUse {
   /** Somebody has these open, or watches them. Only the names that lead there stay. */
   readonly kept: readonly Node[]
-  /** The names of these stay too: the disk takes no changes of them, or another call needs them at the same time. */
+  /** The names of these stay too: the disk takes no changes of them, or another call has pushed out what this one needs for them. */
   readonly whole: readonly Node[]
   /** The top of the volume in memory, when there is one. */
   readonly mounted: FolderNode | undefined
@@ -34,6 +34,8 @@ export function hasRows(
   { needs, makesIn }: Pick<Expected, "needs" | "makesIn">,
   { kept, whole, mounted }: InUse,
 ): boolean {
+  // A call that needs no names and makes none can't miss a row for one.
+  if (needs.length === 0 && makesIn === undefined) return true
   const all = needs.concat(kept.flatMap(wayTo), whole.flatMap(wayInto))
   const folders = Array.from(new Set(all)).filter(({ place }) => place === Place.DISK)
   const names = folders.reduce((sum, { names }) => sum + names.size, 0)
@@ -54,7 +56,10 @@ const sizeOfVolume = ({ names }: FolderNode): number =>
 /** Its row stays as long as somebody uses it, and no folder counts it. */
 const isNameless = (node: Node): boolean =>
   node instanceof FileNode ? node.homes.length === 0 : node.isRemoved
-/** The folders with a name that leads there, and all above them. A folder stays as long as one of its names does. */
+/**
+ * The folders with a name that leads there, and all above them. A folder stays as long as one of its names does. That is generous for
+ * a file with several names: a folder that has one of them and is not in memory takes no row, and nobody here knows which ones are.
+ */
 const wayTo = (node: Node): readonly FolderNode[] => {
   if (isNameless(node)) return []
   if (node instanceof FileNode) return node.homes.flatMap(above)

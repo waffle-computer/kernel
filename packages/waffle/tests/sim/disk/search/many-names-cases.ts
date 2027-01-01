@@ -14,6 +14,8 @@ import {
   startName,
   TOP,
 } from "./many-names-input.ts"
+import { OPEN_FAILS, READ_FAILS } from "./many-names-mutants.ts"
+import type { SearchMutant } from "./suite.ts"
 
 /** The page, and a program in a Worker. */
 const [PAGE, PROGRAM] = [0, 1] as const
@@ -337,6 +339,26 @@ export const namesCases: readonly NamesCase[] = [
       ],
     },
   ),
+]
+
+/**
+ * A folder that can never fit is waited for, and somebody else makes a call that fits. It may not fail because of that, so these find the
+ * faults with which it does.
+ */
+const meanwhile = (call: NamesStep): ManyNamesInput => ({
+  filled: 5,
+  large: 90,
+  steps: [
+    step(NamesAct.KEEP, FILLED, startName(0)),
+    late,
+    look(LARGE, startName(0), { program: PROGRAM }),
+    call,
+    answer,
+  ],
+})
+export const falseLacks: readonly (readonly [SearchMutant, ManyNamesInput])[] = [
+  [READ_FAILS, meanwhile(step(NamesAct.READ_KEPT, FILLED))],
+  [OPEN_FAILS, meanwhile(look(FILLED, "new0"))],
 ]
 
 /**

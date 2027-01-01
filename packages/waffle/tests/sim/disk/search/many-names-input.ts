@@ -74,7 +74,7 @@ export const FILLED = "/a"
 export const LARGE = "/large"
 /** Where somebody mounts something. */
 export const MOUNT_POINT = "/m"
-/** There from the start. All but the top one can go, and come back. */
+/** There from the start. Each can get another name or go, and its name can come back. */
 export const START_FOLDERS = [FILLED, "/a/b", "/c", LARGE, MOUNT_POINT] as const
 export const FOLDERS = [TOP, ...START_FOLDERS, "/a/b/d", "/c/d"] as const
 
@@ -85,8 +85,8 @@ const LONG_NAMES = Array.from({ length: 3 }, (_, i) => `${i}-${"long-".repeat(50
 /** What the files are called that a folder has from the start. */
 export const startName = (number: number): string => `f${number}`
 const NEW_NAMES = Array.from({ length: 12 }, (_, i) => `new${i}`)
-/** Two of them are folders in some places. */
-export const NAMES: readonly string[] = [...SAME_HASH, "b", "d"].concat(
+/** Some of them are folders in some places. */
+export const NAMES: readonly string[] = [...SAME_HASH, "a", "b", "c", "d", "large", "m"].concat(
   LONG_NAMES,
   NEW_NAMES,
   Array.from({ length: 12 }, (_, i) => startName(i)),

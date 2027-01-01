@@ -1,11 +1,53 @@
-import { kernelFile } from "../sources.ts"
+import { diskFile, kernelFile } from "../sources.ts"
 import { NamesCheck } from "./checks.ts"
+import { FIRST_PROCESS_LOAD } from "../../../../kernel/tables/memory.ts"
+import { Head, LoadField, LoadState } from "../../../../kernel/tables/store.ts"
 import type { SearchMutant } from "./suite.ts"
 
 const NAMES = kernelFile("core", "disk", "names.ts")
+const FILES = kernelFile("core", "files-in-rust.ts")
+/** More than there are processes here. */
+const PROCESSES = 8
+const FIRST_LOAD = Head.LOADS + FIRST_PROCESS_LOAD * LoadField.WORDS
+/** Whether some other call has asked the disk Worker for something and has no answer yet. */
+const SOMEBODY_ASKS = `Array.from({ length: ${PROCESSES} }, (_, slot) => ${FIRST_LOAD} + slot * ${LoadField.WORDS}).some(
+      (at) => this.core.w[at] === ${LoadState.ASKED},
+    )`
+/** Needs nothing that could be missing. */
+export const READ_FAILS: SearchMutant = {
+  name: "read-fails-while-another-call-waits",
+  caughtBy: NamesCheck.REPLIES,
+  file: FILES,
+  find: "  read(handle: number, into: Uint8Array, place: number): number | undefined {\n",
+  replace: `  read(handle: number, into: Uint8Array, place: number): number | undefined {
+    if (${SOMEBODY_ASKS}) return -Errno.NOMEM
+`,
+}
+/** Needs only names that are in memory, or have room there. */
+export const OPEN_FAILS: SearchMutant = {
+  name: "open-fails-while-another-call-waits",
+  caughtBy: NamesCheck.REPLIES,
+  file: FILES,
+  find: "    const follow = flags & OpenFlag.NOFOLLOW ? 0 : FOLLOW\n",
+  replace: `    const follow = flags & OpenFlag.NOFOLLOW ? 0 : FOLLOW
+    if (${SOMEBODY_ASKS}) return -Errno.NOMEM
+`,
+}
 
 /** In the TypeScript around the core. Those in the core are in `rust/name-faults.ts`. */
 export const nameMutants: readonly SearchMutant[] = [
+  READ_FAILS,
+  OPEN_FAILS,
+  {
+    // A power cut between the two leaves files without what was written into them.
+    name: "save-names-files-before-their-contents",
+    caughtBy: NamesCheck.STATE,
+    file: diskFile("disk.ts"),
+    find: "  private saveChanges(copies: readonly Copy[], isCommit: boolean): void {\n",
+    replace: `  private saveChanges(copies: readonly Copy[], isCommit: boolean): void {
+    if (isCommit && copies.length > 0) this.saveChanges([], true)
+`,
+  },
   {
     name: "one-name-stays-away-when-its-folder-comes",
     caughtBy: NamesCheck.ONCE,
@@ -39,7 +81,7 @@ export const nameMutants: readonly SearchMutant[] = [
     // It has names that are gone, and lacks those that came meanwhile.
     name: "listing-goes-on-with-the-names-of-its-start",
     caughtBy: NamesCheck.LISTS,
-    file: kernelFile("core", "files-in-rust.ts"),
+    file: FILES,
     find: "  readdir(handle: number, after: number, each: DirSink): number | undefined {\n",
     replace: `  readdir(handle: number, after: number, each: DirSink): number | undefined {
     const own = this.opened.get(handle) as { names?: Parameters<DirSink>[] } | undefined

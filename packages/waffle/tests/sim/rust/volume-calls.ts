@@ -284,6 +284,9 @@ export class CallsInRust implements Calls {
   isWaiting = false
   /** That call is being made again. What the disk has answered is for it alone. */
   private isGoingOn = false
+  /** How often the call that was over last had to ask the disk Worker. */
+  asked = 0
+  private asking = 0
   /** What it waits for is not a page or a name but a save, which makes room. */
   private isForRoom = false
   /** The contents that a call brings which waits. */
@@ -356,8 +359,10 @@ export class CallsInRust implements Calls {
     const refusal = this.asks?.hear() ?? 0
     if (refusal !== 0) return refusal
     const answer = this.watch.made(name, () => call() ?? this.putOff(name))
-    if (answer === BLOCK) this.asks?.asked()
-    else if (this.asks?.isLeftOpen) this.watch.leftQuestion(name)
+    if (answer === BLOCK) {
+      this.asking++
+      this.asks?.asked()
+    } else if (this.asks?.isLeftOpen) this.watch.leftQuestion(name)
     return answer
   }
   /** A call about bytes waits first for what an ended program has asked in this row. No other call may be left to TypeScript. */
@@ -386,6 +391,8 @@ export class CallsInRust implements Calls {
   /** What the disk Worker has answered is of no use to the next call. */
   private over(): void {
     if (this.isWaiting) return
+    this.asked = this.asking
+    this.asking = 0
     this.asks?.over()
     if (!this.isGoingOn) this.watch.made("over", () => this.page.over())
   }

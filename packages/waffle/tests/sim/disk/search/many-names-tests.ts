@@ -3,7 +3,7 @@ import { type Decisions, prepareSubject, runCase, type Suite } from "../../engin
 import { HANG_MS, testFaults, testSeeds } from "../../seed-tests.ts"
 import { NamesWitness } from "./checks.ts"
 import type { ManyNamesInput } from "./many-names-input.ts"
-import { cutAt, namesCases } from "./many-names-cases.ts"
+import { cutAt, falseLacks, namesCases } from "./many-names-cases.ts"
 import { HAS_CHANGES, LEFT_OUT } from "./many-names-notes.ts"
 
 const SEEDS = 300
@@ -47,6 +47,16 @@ export function testManyNames(suite: Suite<ManyNamesInput>): void {
       // What nobody did, or what didn't come about, says nothing.
       expect(notes.filter((note) => note.startsWith(LEFT_OUT))).toEqual([])
       expect(Object.keys(coverage.sometimes)).toEqual(expect.arrayContaining([...reaches]))
+    },
+    HANG_MS,
+  )
+  test.each(falseLacks.map(([fault, input]) => [fault.name, fault, input] as const))(
+    "%s, and that is found also when the other one can never have its names",
+    async (name, { caughtBy }, input) => {
+      const run = { seed: 0n, input, decisions: always(0) }
+      expect((await runCase(await prepareSubject(suite), run)).violation).toBeUndefined()
+      const { violation } = await runCase(await prepareSubject(suite, name), run)
+      expect(violation?.property).toBe(caughtBy)
     },
     HANG_MS,
   )
