@@ -28,6 +28,7 @@ async function onLinux(run: TestRun): Promise<void> {
   run.note(`${left} of ${chosen.length} do what only Waffle can, so nothing was checked`)
 }
 const suite: Suite = {
+  caseNames: () => CASES.keys(),
   about: "The written answers of `written`, checked on this computer's Linux",
   engines: [Engine.Linux],
   kernels: ONLY_NEW,

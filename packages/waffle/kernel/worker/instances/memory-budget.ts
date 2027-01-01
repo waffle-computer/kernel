@@ -7,6 +7,7 @@ import { ForRoom, type Rounds, type Task } from "../task/task.ts"
 import type { WorkerKernel as Kernel } from "../task/binding.ts"
 import type { MemoryLimits, MemoryRoom } from "../../tables/process.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
+import { growAhead } from "../grow-ahead.ts"
 import { isExhausted, mayPass, NoRoom, NotHeardYet, reasonOf } from "./refusal.ts"
 
 export type { MemoryLimits } from "../../tables/process.ts"
@@ -158,13 +159,15 @@ export class MemoryBudget {
     if (this.checked && has < 0) throw new Error(`the programs of a Worker have ${has} memories`)
   }
   /**
-   * Make a memory at least `missing` pages larger, for its program. It gets half as much again as it has grown since it
-   * began, because WebKit copies every memory after the eighth at each step. A program that grows by one step at a time
-   * would otherwise wait for the square of its size.
+   * Make a memory at least `missing` pages larger, for its program. It gets more than that only when as much again stays free, so
+   * that another program, which asks for much at that moment, still finds half of the room.
    */
   grow(image: Image, missing: number): boolean {
-    const ahead = (sizeOf(image) + missing - image.program.first.pages) >> 1
-    return this.add(image, missing + ahead) || this.add(image, missing)
+    const { first, outside } = image.program
+    const began = { initial: first.pages, maximum: outside?.maximum }
+    return growAhead(began, sizeOf(image), missing, (pages) =>
+      this.add(image, pages, pages > missing ? pages : 0),
+    )
   }
   /** How much there may be of all shared memories, and of all that programs have, when one of them gets this large. */
   roomFor(pages: number): MemoryRoom {
@@ -188,8 +191,9 @@ export class MemoryBudget {
     const { pages: all, spare, small } = this.limits
     return pages > small ? all - spare : all
   }
-  private add(image: Image, pages: number): boolean {
-    if (!this.reserve(pages, this.mostFor(sizeOf(image) + pages))) return false
+  /** So many pages more, if `free` ones are left then. */
+  private add(image: Image, pages: number, free: number): boolean {
+    if (!this.reserve(pages, this.mostFor(sizeOf(image) + pages) - free)) return false
     try {
       image.memory.grow(pages)
       return true

@@ -3,7 +3,7 @@ import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import { pageKey } from "../isolation/page-key.ts"
 import { whenOver } from "../../packages/waffle/kernel/page/over.ts"
 import { System, type SystemOptions } from "../../packages/waffle/kernel/page/system.ts"
-import { LANES, P, ProcState } from "../../packages/waffle/kernel/tables/layout.ts"
+import { Job, LANES, NONE, P, ProcState } from "../../packages/waffle/kernel/tables/layout.ts"
 import type { SlotCounts } from "../../packages/waffle/kernel/worker/instances/slots.ts"
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
 import { type BehindLanes, putBehindLanes } from "../../packages/waffle/tests/kernel/hosts/lanes.ts"
@@ -131,10 +131,17 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     await system!.kill(LANES, false)
     return true
   },
-  /** The Worker in which a process runs. */
+  /** How many Workers have nothing to do and can start the program `name`. */
+  async freeFor(name: string) {
+    const { kernel, image, remotes } = system!
+    const module = image.entries.findIndex((entry) => entry.name === name)
+    return Array.from(remotes.keys()).filter((number) => number !== LANES && kernel.isIdle(number, module, Job.Exec)).length
+  },
+  /** The Worker in which a process runs. NONE while it waits for one, and once it is over. */
   async workerOf(pid: number) {
     const { kernel } = system!
-    return kernel.proc(kernel.find(pid), P.Worker)
+    const slot = kernel.find(pid)
+    return slot === NONE ? NONE : kernel.proc(slot, P.Worker)
   },
   /** Settled when a system with a process number 1 is over. */
   async over() {

@@ -22,7 +22,7 @@ import {
   optimizeProgram,
   programCOptimizationFlags,
   programOptimizationFlags,
-  programOptimizationFlagsAt,
+  programOptimizationFlagsFor,
   ProgramOptimizationLevel,
   programOptimizer,
   programOptimizerPath,
@@ -420,7 +420,7 @@ test("optimization flags and Cargo release environment preserve preopen scanning
   assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_PANIC, "abort")
   assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_CODEGEN_UNITS, "1")
   for (const level of Object.values(ProgramOptimizationLevel)) {
-    const flags = programOptimizationFlagsAt(level)
+    const flags = programOptimizationFlagsFor({ level })
     const scan = flags.indexOf("--no-inline=__wasilibc_populate_preopens")
     assert.ok(scan >= 0 && scan < flags.indexOf(level), `Expected --no-inline before ${level}`)
   }
@@ -518,6 +518,26 @@ test("one program can be optimized for speed and every other one stays at the si
     const others = passed.map((flags) => flags.filter((flag) => !flag.startsWith("-O")))
     for (const flags of others) assert.deepEqual(flags, others[0])
     assert.deepEqual(passed[0], programOptimizationFlags)
+  })
+})
+
+test("one program can have a lower limit for functions with one caller", () => {
+  fixture((source, destination) => {
+    const flagsWith = (oneCallerInlineMaxNodes?: number) =>
+      optimizeProgram({ source, destination, verify, oneCallerInlineMaxNodes }).optimizer.flags
+    const usual = "--one-caller-inline-max-function-size=10000"
+    assert.deepEqual(flagsWith(), programOptimizationFlags)
+    assert.deepEqual(flagsWith(10_000), programOptimizationFlags)
+    for (const nodes of [0, 1_500]) {
+      const lower = `--one-caller-inline-max-function-size=${nodes}`
+      const expected = programOptimizationFlags.map((flag) => (flag === usual ? lower : flag))
+      assert.deepEqual(flagsWith(nodes), expected)
+    }
+    const execute: NonNullable<OptimizerOptions["execute"]> = () => assert.fail("wasm-opt ran")
+    for (const oneCallerInlineMaxNodes of [-1, 1.5, 10_001, Number.NaN]) {
+      const program = { source, destination, verify, oneCallerInlineMaxNodes }
+      assert.throws(() => optimizeProgram(program, { execute }), /an integer from 0 to 10000/)
+    }
   })
 })
 

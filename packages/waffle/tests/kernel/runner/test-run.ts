@@ -1,6 +1,7 @@
 /** What a suite gets: the plan, a browser when it wants one, and somebody to tell the results. */
 import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import type { BrowserRunnerLifecycle } from "../../../testing/browser-runner-lifecycle.ts"
+import { matchesCase } from "./names.ts"
 import { CaseTime } from "./case-time.ts"
 import { namesMisuse, type Plan, type Row, RowKind } from "./plan.ts"
 
@@ -60,10 +61,7 @@ export class TestRun {
   /** Picks the cases that this part has to run, and says so. Then one that never comes back is noticed. */
   choose<T extends { readonly name: string }>(all: readonly T[]): T[] {
     const { wanted, done } = this.plan
-    const chosen = all.filter(
-      ({ name }) =>
-        !done.includes(name) && (wanted.length === 0 || wanted.some((word) => name.includes(word))),
-    )
+    const chosen = all.filter(({ name }) => !done.includes(name) && matchesCase(name, wanted))
     this.write({ kind: RowKind.Cases, names: chosen.map(({ name }) => name) })
     return chosen
   }

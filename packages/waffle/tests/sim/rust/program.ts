@@ -71,9 +71,9 @@ const UPPER_HALF = 32n
 /** The 64 bits that a program gives a watch as its number. */
 export const wholeOf = (number: number, upper: number): bigint =>
   (BigInt(upper) << UPPER_HALF) | BigInt(number)
-/** Puts a path where calls look for it, and answers how long it is. */
-export function stagePath({ stage }: HostCalls, path: string): number {
-  for (let i = 0; i < path.length; i++) stage[i] = path.charCodeAt(i)
+/** Puts a path where calls look for it, or so many bytes after that, and answers how long it is. */
+export function stagePath({ stage }: HostCalls, path: string, from = 0): number {
+  for (let i = 0; i < path.length; i++) stage[from + i] = path.charCodeAt(i)
   return path.length
 }
 /** An event as a program gets it: what there is to tell, and the two halves of the number that it gave the watch. */
