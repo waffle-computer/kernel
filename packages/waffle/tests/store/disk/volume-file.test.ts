@@ -662,6 +662,7 @@ test.each(WITHOUT_WARNING)(
     const root = await VolumeFile.root(storage)
     spyOn(root, "keys").mockImplementation(async function* () {
       storage.site++
+      yield* storage.files.keys()
     })
     await expect(VolumeFile.open("main", root, storage, sign)).rejects.toThrow(SiteCleared)
     expect(storage.calls).toEqual([])
