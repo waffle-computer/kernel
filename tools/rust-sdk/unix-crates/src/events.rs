@@ -1,6 +1,7 @@
 use nix::poll::{PollFd, PollFlags, PollTimeout, ppoll};
 use nix::sys::epoll::{Epoll, EpollCreateFlags, EpollEvent, EpollFlags};
 use nix::sys::eventfd::{EfdFlags, EventFd};
+use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
 use nix::sys::mman::{MapFlags, ProtFlags, mmap_anonymous, munmap};
 use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::signal::{SigSet, Signal, raise};
@@ -24,6 +25,23 @@ fn wait() -> nix::Result<()> {
     let mut fds = [PollFd::new(counter.as_fd(), PollFlags::POLLIN)];
     assert_eq!(ppoll(&mut fds, Some(TimeSpec::new(0, 0)), None)?, 1);
     assert_eq!(counter.read()?, 3);
+    Ok(())
+}
+
+fn watch() -> nix::Result<()> {
+    std::fs::create_dir("watched").unwrap();
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK)?;
+    let watch = inotify.add_watch("watched", AddWatchFlags::IN_CREATE)?;
+    std::fs::write("watched/new", "").unwrap();
+    let events = inotify.read_events()?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (events[0].wd, events[0].mask),
+        (watch, AddWatchFlags::IN_CREATE)
+    );
+    assert_eq!(events[0].name.as_deref(), Some("new".as_ref()));
+    inotify.rm_watch(watch)?;
+    std::fs::remove_dir_all("watched").unwrap();
     Ok(())
 }
 
@@ -67,6 +85,7 @@ fn limit() -> nix::Result<()> {
 
 pub fn check() -> nix::Result<()> {
     wait()?;
+    watch()?;
     signal()?;
     clock()?;
     memory()?;

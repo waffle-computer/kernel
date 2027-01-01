@@ -314,6 +314,15 @@
 +#[cfg(any(linux_android, freebsdlike, waffle))]
  pub fn ppoll(
      fds: &mut [PollFd],
+--- a/nix-0.32.0/src/sys/inotify.rs
++++ b/nix-0.32.0/src/sys/inotify.rs
+@@ -184,5 +184,5 @@
+     pub fn rm_watch(&self, wd: WatchDescriptor) -> Result<()> {
+         cfg_if! {
+-            if #[cfg(target_os = "linux")] {
++            if #[cfg(any(target_os = "linux", waffle))] {
+                 let arg = wd.wd;
+             } else if #[cfg(target_os = "android")] {
 --- a/nix-0.32.0/src/sys/ioctl/linux.rs
 +++ b/nix-0.32.0/src/sys/ioctl/linux.rs
 @@ -6,4 +6,5 @@
@@ -405,6 +414,20 @@
 +    waffle,
  ))]
  #[cfg(feature = "ioctl")]
+@@ -120,5 +121,5 @@
+ pub mod signal;
+
+-#[cfg(linux_android)]
++#[cfg(any(linux_android, waffle))]
+ feature! {
+     #![feature = "signal"]
+@@ -184,5 +185,5 @@
+ }
+
+-#[cfg(linux_android)]
++#[cfg(any(linux_android, waffle))]
+ feature! {
+     #![feature = "inotify"]
 --- a/nix-0.32.0/src/sys/pthread.rs
 +++ b/nix-0.32.0/src/sys/pthread.rs
 @@ -30,5 +30,5 @@
@@ -970,7 +993,13 @@
 +        waffle
      )))]
      pub fn set_time(self, timespec: TimeSpec) -> Result<()> {
-@@ -226,5 +227,6 @@
+@@ -63,4 +64,5 @@
+         target_os = "fuchsia",
+         target_os = "openbsd",
++        waffle,
+     ))]
+     /// Starts at zero when the kernel boots and increments monotonically in SI seconds while the
+@@ -226,5 +228,6 @@
      target_os = "watchos",
      target_os = "redox",
 -    target_os = "hermit"
@@ -978,6 +1007,22 @@
 +    waffle
  )))]
  pub fn clock_settime(clock_id: ClockId, timespec: TimeSpec) -> Result<()> {
+@@ -257,5 +260,6 @@
+     target_os = "netbsd",
+     target_os = "hurd",
+-    target_os = "aix"
++    target_os = "aix",
++    waffle
+ ))]
+ libc_bitflags! {
+@@ -283,5 +287,6 @@
+     target_os = "netbsd",
+     target_os = "hurd",
+-    target_os = "aix"
++    target_os = "aix",
++    waffle
+ ))]
+ pub fn clock_nanosleep(
 --- a/nix-0.32.0/src/unistd.rs
 +++ b/nix-0.32.0/src/unistd.rs
 @@ -15,4 +15,5 @@

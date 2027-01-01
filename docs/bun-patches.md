@@ -155,7 +155,8 @@ lists only the guest's `lo` addresses. Without the socket object it fails with `
 [`signal.h`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include/signal.h).
 The thread notification union stays opaque. In `src/new/common/wasi_libc.rs`,
 `FD_ZERO` initializes the entire `fd_set`. Callers such as nix can pass uninitialized
-storage and then compare the resulting sets, including unused slots.
+storage and then copy the whole set. With `extra_traits`, two sets are equal when they hold the
+same descriptors. `FD_CLR` and `select` reorder the array and leave old descriptors behind its end.
 
 `sigset_t` has C's 128 bytes, but
 [`sigemptyset`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/src/signal/sigemptyset.c)
@@ -313,9 +314,11 @@ under MIT. `build.rs` names the Waffle target alongside the other OS aliases.
 
 - `src/errno.rs` reads `__errno_location` and shares the closest list of errors, Haiku's. Each system takes its own values from libc. Waffle includes `EAFNOSUPPORT`, `ENOTRECOVERABLE`, `EOWNERDEAD` and `ENOTCAPABLE` and leaves out `ESHUTDOWN`, `EHOSTDOWN` and `ENOATTR`.
 - `src/dir.rs`, `src/env.rs` and `src/features.rs` select `d_ino`, `clearenv` and atomic close-on-exec for sockets.
-- `src/fcntl.rs`, `src/poll.rs` and `src/unistd.rs` select Waffle's open and poll flags, file advice and allocation calls, `pipe2`, `dup3`, `fdatasync` and the Unix password record without BSD fields. They omit `chroot` and `sethostname`.
-- `src/sys/signal.rs` selects the 31 signals in Waffle's headers and `sigsuspend`. `src/sys/termios.rs` uses the line discipline byte and baud rates in Waffle's `termios.h`.
-- `src/unistd.rs`, `src/pty.rs` and `src/sys/pthread.rs` expose `fork` and `forkpty` only without atomics, and `pthread_kill` only with atomics.
+- `src/fcntl.rs`, `src/poll.rs` and `src/unistd.rs` select Waffle's open and poll flags, file advice and allocation calls, `ppoll`, `pipe2`, `dup3`, `fdatasync`, `sync`, `daemon` and the Unix password record without BSD fields. They omit `chroot`, `sethostname` and `acct`.
+- `src/sys/signal.rs` selects the 31 signals in Waffle's headers and `sigsuspend`. `src/sys/pthread.rs` has `pthread_kill` only with atomics.
+- `src/sys/termios.rs` uses the line discipline byte, baud rates and all input, output and local flags in Waffle's `termios.h`. nix drops a flag it doesn't name when a program reads and writes the settings back.
+- `src/sys/wait.rs` offers `waitid` and its flags. `src/sys/mod.rs` and `src/sys/ioctl` select `epoll`, `eventfd`, `signalfd`, `inotify` and Linux's `ioctl` macros.
+- `src/time.rs`, `src/sys/mman.rs`, `src/sys/resource.rs` and `src/lib.rs` leave out what Waffle's C library doesn't have or always refuses: `clock_settime`, `mlockall`, `munlockall`, `MAP_NORESERVE`, `MADV_FREE`, `getrusage` and `syslog`.
 
 ## Walkdir on Waffle
 

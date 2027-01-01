@@ -31,7 +31,7 @@ export const ports = packages.filter((pkg) => crates.includes(pkg.name))
 const config = ".cargo/config.toml"
 // Computed from the checksum-verified registry archives after patching,
 // including the generated config. Cargo can reuse a stale archive when offline.
-const expectedSources = "f58d5b50b144f5085e151424021a9e6a8e598927947ee90603d41a30d3554f29"
+const expectedSources = "94695b58b911ec96c0bcd3f4e7f31258a02fa89e8f87e9e7dd2f37c761574a8a"
 
 function contents(directory: string) {
   const files = ports.flatMap(({ name, version }) =>

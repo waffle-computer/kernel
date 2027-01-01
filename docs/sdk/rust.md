@@ -278,11 +278,25 @@ back to UTC. The browser's time zone doesn't enter the calculation.
 
 ### What nix supports
 
-The SDK tests `nix` with `dir`, `env`, `feature`, `fs`, `hostname`, `poll`,
-`process`, `pthread`, `signal`, `term`, `uio` and `user` on both targets.
-`fork` and `forkpty` are available only on the private target.
-`pthread_kill` is available only on the threads target. Neither target
-has `chroot`, `sethostname`, `O_ASYNC`, `O_NDELAY`, `POLLRDBAND` or `POLLWRBAND`.
+The SDK tests `nix` with `dir`, `env`, `event`, `feature`, `fs`, `hostname`,
+`inotify`, `ioctl`, `mman`, `poll`, `process`, `pthread`, `resource`, `signal`,
+`term`, `time`, `uio` and `user` on both targets. `pthread_kill` is available
+only on the threads target.
+
+Some of these features have less than on Linux, because Waffle or its C
+library lacks the rest:
+
+| Feature    | What is missing                                                       |
+| ---------- | --------------------------------------------------------------------- |
+| `fs`       | `O_ASYNC` and `O_NDELAY`                                              |
+| `hostname` | `sethostname`                                                         |
+| `mman`     | `MAP_NORESERVE`, `MADV_FREE`, `mlockall`, `munlockall` and `mremap`   |
+| `poll`     | `POLLRDBAND` and `POLLWRBAND`                                         |
+| `resource` | `getrusage`                                                           |
+| `time`     | `clock_settime`, `timerfd` and CPU clocks                             |
+| `user`     | `chroot`                                                              |
+
+The `acct` and `syslog` features compile but add nothing.
 
 `nix::fcntl::posix_fallocate` returns `ENOSYS` on a regular file.
 The `socket` and `net` features require socket types and flags such as
