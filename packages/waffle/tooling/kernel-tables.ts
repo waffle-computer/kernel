@@ -12,7 +12,7 @@
 import { join, relative } from "node:path"
 import { Glob } from "bun"
 import { MAX_STRING, MAX_STRINGS } from "../kernel/abi/exec-request.ts"
-import { WINDOW_BYTES, WINDOW_START } from "../kernel/lane/layout.ts"
+import { AHEAD_BYTES } from "../kernel/lane/layout.ts"
 import { BEHIND_LANES, NUMBERS, type Numbers, PLACES, RustType } from "./kernel-numbers.ts"
 
 const REPOSITORY = join(import.meta.dir, "../../..")
@@ -111,9 +111,7 @@ function limitsHeader(): string {
  * What the kernel takes when a program starts another one with a record of docs/host-abi.md, as the C library does for
  * execve and posix_spawn. More is E2BIG.
  *
- * A program with a JavaScript adapter can hand over less. Its whole request has to fit into ${WINDOW_BYTES - WINDOW_START} bytes: the record, both
- * lists with their null pointers, the path, the strings and all that posix_spawn adds. Each of them begins at a multiple of
- * eight.
+ * With a JavaScript adapter, all that posix_spawn adds counts too: a request may have ${AHEAD_BYTES} bytes as a whole.
  */
 
 /*

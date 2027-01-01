@@ -1,9 +1,16 @@
-/** A request to start a program is copied into the window with everything it points to, or refused before the kernel hears of it. */
+/** A request to start a program goes ahead of the call with everything it points to, or is refused before the kernel hears of it. */
 import { afterEach, expect, test } from "bun:test"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { Guest } from "../../../kernel/abi/wire.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
-import { makeBell, makeLane, WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
+import {
+  AHEAD_BYTES,
+  makeBell,
+  makeLane,
+  Special,
+  WINDOW_BYTES,
+  WINDOW_START,
+} from "../../../kernel/lane/layout.ts"
 import { ASKED_WORDS, type Scripted } from "./scripted-end.ts"
 
 const PROC = "runtime_proc"
@@ -29,11 +36,11 @@ async function lane() {
   const imports = caller.imports([{ module: PROC, name: "spawn" }], NO_STRINGS, NO_STRINGS)
   const asked = new Int32Array(
     new SharedArrayBuffer(ASKED_WORDS * Int32Array.BYTES_PER_ELEMENT),
-  ).fill(-1)
+  )
   worker = new Worker(new URL("./scripted-end.ts", import.meta.url))
   const ready = Promise.withResolvers<unknown>()
   worker.onmessage = ready.resolve
-  worker.postMessage({ lane: buffers, asked, answers: [{ result: PID }] } satisfies Scripted)
+  worker.postMessage({ lane: buffers, asked, answers: [{ result: 0 }, { result: PID }] } satisfies Scripted)
   await ready.promise
   let free = TEXTS
   /** A text of `bytes` letters and a NUL. */
@@ -52,16 +59,23 @@ async function lane() {
     const spawn = imports[PROC]!.spawn as unknown as (at: number, bytes: number) => number
     return spawn(RECORD, RECORD_BYTES)
   }
-  const wasAsked = (): boolean => asked[0] !== -1
+  const wasAsked = (): boolean => asked[0] === (Special.Ahead as number)
   const lengthInWindow = (at: number): number => caller.window.indexOf(0, at) - at
   return { caller, asked, text, start, wasAsked, lengthInWindow }
 }
 
-test("the kernel gets all texts, with pointers into the window", async () => {
+test("the kernel gets all texts, with pointers behind the window", async () => {
   const { caller, asked, text, start, lengthInWindow } = await lane()
   expect(start(text(9), [text(3), text(0), text(70_000)], [text(5)])).toBe(PID)
-  const word = (at: number): number => caller.view.getUint32(at, true)
-  const record = asked[1]!
+  // All of it was one piece, which is still there.
+  const word = (at: number): number => {
+    const value = caller.view.getUint32(at, true)
+    return value === 0 ? 0 : value - WINDOW_BYTES + WINDOW_START
+  }
+  expect(asked.slice(ASKED_WORDS + 1, ASKED_WORDS + 3)).toEqual(
+    Int32Array.of(WINDOW_BYTES, RECORD_BYTES),
+  )
+  const record = WINDOW_START
   const [argv, envp] = [word(record + 4), word(record + 8)]
   expect(lengthInWindow(word(record))).toBe(9)
   expect([0, 1, 2].map((i) => lengthInWindow(word(argv + i * 4)))).toEqual([3, 0, 70_000])
@@ -69,19 +83,12 @@ test("the kernel gets all texts, with pointers into the window", async () => {
 })
 test("texts that are too long together are refused, and the next request is right", async () => {
   const { text, start, wasAsked } = await lane()
-  const half = text(WINDOW_BYTES / 2)
-  expect(start(text(1), [half, half], [])).toBe(-E2BIG)
-  expect(start(text(1), [half], [half])).toBe(-E2BIG)
+  const long = text(WINDOW_BYTES - 1)
+  const half = Array<number>(AHEAD_BYTES / WINDOW_BYTES / 2).fill(long)
+  expect(start(text(1), half.concat(half), [])).toBe(-E2BIG)
+  expect(start(text(1), half, half)).toBe(-E2BIG)
   expect(wasAsked()).toBe(false)
-  expect(start(text(1), [half], [])).toBe(PID)
-})
-test("so are too many texts", async () => {
-  const { text, start, wasAsked } = await lane()
-  const one = text(1)
-  // Each takes four bytes in the list and eight for itself.
-  const many = Array.from({ length: WINDOW_BYTES / 8 }, () => one)
-  expect(start(one, [], many)).toBe(-E2BIG)
-  expect(wasAsked()).toBe(false)
+  expect(start(text(1), [text(9)], [])).toBe(PID)
 })
 test("a text outside the memory is a wrong address", async () => {
   const { text, start, wasAsked } = await lane()

@@ -466,10 +466,13 @@ export class Caller implements LaneCalls, Cut {
     return spec as Readonly<Record<string, (index: number) => Import>>
   }
   private start(index: number, ptr: number, length: number): number {
+    const request = moveRequest(this.guest, ptr, length)
+    if (typeof request === "number") return request
+    this.sendAhead(request.length, (done, bytes) =>
+      this.window.set(request.subarray(done, done + bytes), WINDOW_START),
+    )
     this.begin()
-    const at = moveRequest(this.guest, this, ptr, length)
-    if (at < 0) return at
-    this.put(0, at)
+    this.put(0, WINDOW_BYTES)
     this.put(1, length)
     return this.ask(index)
   }

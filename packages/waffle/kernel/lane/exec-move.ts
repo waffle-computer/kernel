@@ -1,10 +1,11 @@
 /**
- * Copies a request to start a program into the window: the record that libc hands over and everything behind its
- * pointers. The kernel's end reads it as it reads the memory of any other program.
+ * Copies a request to start a program: the record that libc hands over and everything behind its pointers. It goes ahead of the call,
+ * because it can be larger than the window, and the kernel's end reads it as it reads the memory of any other program.
  */
 import { FileActionKind } from "../abi/calls.ts"
 import { isRecord, MAX_STRING, MAX_STRINGS } from "../abi/exec-request.ts"
 import { E2BIG, EFAULT, Gathered, type GuestMemory } from "../abi/wire.ts"
+import { AHEAD_BYTES, WINDOW_BYTES } from "./layout.ts"
 
 const POINTER_BYTES = 4
 const RECORD_BYTES = 36
@@ -26,92 +27,93 @@ const ACTION_KIND = 8
 const ACTION_PATH = 28
 const MASK_BYTES = 8
 
-interface Window {
-  readonly window: Uint8Array
-  readonly view: DataView
-  room(bytes: number): number
-}
 class Failure extends Error {
   constructor(readonly errno: number) {
     super()
   }
 }
-/** What goes into the window next, when it has a string. */
-const next = new Gathered()
 
-/** Answers where the record is in the window, or a negative errno. */
-export function moveRequest(guest: GuestMemory, lane: Window, ptr: number, length: number): number {
-  const { view } = lane
+/** Answers all bytes to send ahead, the record first, or a negative errno. */
+export function moveRequest(guest: GuestMemory, ptr: number, length: number): Uint8Array | number {
+  const all = new Gathered()
+  /** Where the next bytes are for the kernel. */
+  const here = (): number => {
+    if (all.length > AHEAD_BYTES) throw new Failure(E2BIG)
+    return WINDOW_BYTES + all.length
+  }
   const placeFor = (size: number): number => {
-    const at = lane.room(size)
-    if (at === 0) throw new Failure(E2BIG)
+    const at = here()
+    all.length += size
+    while (all.bytes.length < all.length) all.grow()
     return at
   }
   const put = (bytes: Uint8Array): number => {
     const at = placeFor(bytes.length)
-    lane.window.set(bytes, at)
+    all.bytes.set(bytes, at - WINDOW_BYTES)
     return at
+  }
+  const tell = (at: number, words: readonly number[]): void => {
+    const view = new DataView(all.bytes.buffer)
+    for (const [i, word] of words.entries())
+      view.setUint32(at - WINDOW_BYTES + i * POINTER_BYTES, word, true)
   }
   const take = (at: number, size: number): DataView<ArrayBuffer> => {
     const record = guest.take(at, size)
     if (!record) throw new Failure(EFAULT)
     return record
   }
-  const addString = (at: number): void => {
-    const errno = guest.addString(next, at, MAX_STRING)
+  const text = (from: number): number => {
+    if (from === 0) return 0
+    const at = here()
+    const errno = guest.addString(all, from, MAX_STRING)
     if (errno < 0) throw new Failure(-errno)
+    return at
   }
-  const text = (at: number): number => {
-    if (at === 0) return 0
-    next.empty()
-    addString(at)
-    return put(next.bytes.subarray(0, next.length))
-  }
-  const list = (at: number): number => {
-    if (at === 0) return 0
-    const pointers = guest.pointers(at, MAX_STRINGS / POINTER_BYTES)
+  const list = (from: number): number => {
+    if (from === 0) return 0
+    const pointers = guest.pointers(from, MAX_STRINGS / POINTER_BYTES)
     if (typeof pointers === "number") throw new Failure(-pointers)
-    const to = placeFor((pointers.length + 1) * POINTER_BYTES)
-    for (const [i, pointer] of pointers.entries())
-      view.setUint32(to + i * POINTER_BYTES, text(pointer), true)
-    view.setUint32(to + pointers.length * POINTER_BYTES, 0, true)
-    return to
+    const at = placeFor((pointers.length + 1) * POINTER_BYTES)
+    tell(at, pointers.map(text).concat(0))
+    return at
   }
   const actions = (newest: number): number => {
     let before = 0
     let first = 0
-    for (let at = newest; at !== 0;) {
-      const record = take(at, ACTION_PATH)
+    for (let from = newest; from !== 0;) {
+      const record = take(from, ACTION_PATH)
       const kind: FileActionKind = record.getInt32(ACTION_KIND, true)
-      next.bytes.set(new Uint8Array(record.buffer))
-      next.length = ACTION_PATH
-      if (kind === FileActionKind.OPEN || kind === FileActionKind.CHDIR) addString(at + ACTION_PATH)
-      const to = put(next.bytes.subarray(0, next.length))
-      if (before) view.setUint32(before + ACTION_NEXT, to, true)
-      else first = to
-      before = to
-      at = record.getUint32(ACTION_NEXT, true)
+      const at = put(new Uint8Array(record.buffer))
+      if (kind === FileActionKind.OPEN || kind === FileActionKind.CHDIR) text(from + ACTION_PATH)
+      if (before) tell(before + ACTION_NEXT, [at])
+      else first = at
+      before = at
+      from = record.getUint32(ACTION_NEXT, true)
     }
     return first
   }
+  const mask = (from: number): number =>
+    from === 0 ? 0 : put(new Uint8Array(take(from, MASK_BYTES).buffer))
   try {
     const record = take(ptr, length)
     const at = put(new Uint8Array(record.buffer))
     // The kernel's end refuses a record that is too short.
-    if (!isRecord(length) || length < EXEC_BYTES) return at
-    const pointer = (field: Field): number => record.getUint32(field, true)
-    view.setUint32(at + Field.PATH, text(pointer(Field.PATH)), true)
-    view.setUint32(at + Field.ARGV, list(pointer(Field.ARGV)), true)
-    view.setUint32(at + Field.ENVP, list(pointer(Field.ENVP)), true)
-    if (length < RECORD_BYTES) return at
-    view.setUint32(at + Field.SEARCH, text(pointer(Field.SEARCH)), true)
-    view.setUint32(at + Field.ACTIONS, actions(pointer(Field.ACTIONS)), true)
-    for (const field of [Field.MASK, Field.DEFAULT]) {
-      const mask = pointer(field)
-      const to = mask === 0 ? 0 : put(new Uint8Array(take(mask, MASK_BYTES).buffer))
-      view.setUint32(at + field, to, true)
+    const isWhole = isRecord(length) && length >= EXEC_BYTES
+    const move = (field: Field, by: (from: number) => number): void =>
+      tell(at + field, [by(record.getUint32(field, true))])
+    if (isWhole) {
+      move(Field.PATH, text)
+      move(Field.ARGV, list)
+      move(Field.ENVP, list)
     }
-    return at
+    if (isWhole && length >= RECORD_BYTES) {
+      move(Field.SEARCH, text)
+      move(Field.ACTIONS, actions)
+      move(Field.MASK, mask)
+      move(Field.DEFAULT, mask)
+    }
+    here()
+    return all.bytes.subarray(0, all.length)
   } catch (error) {
     if (error instanceof Failure) return -error.errno
     throw error
