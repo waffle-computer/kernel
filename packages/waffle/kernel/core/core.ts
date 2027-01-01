@@ -269,14 +269,11 @@ export class RustCore extends HostCalls {
   told(): number {
     return this.atOnce.tell(sharedNow())
   }
-  /**
-   * The same on `performance.now`, for when a length of time begins. Time that goes by between the two looks at the clock only makes it
-   * begin later. So this must not say whether a time is over.
-   */
+  /** The same on `performance.now`. A second reading would count the time between readings against an interrupted sleep. */
   toldHere(): number {
-    const own = sharedNow()
-    const behind = this.atOnce.tell(own) - own
-    return performance.now() + behind
+    const here = performance.now()
+    const own = toShared(here)
+    return here + (this.atOnce.tell(own) - own)
   }
   protected woken(slot: number): void {
     this.around.onWake?.(slot)

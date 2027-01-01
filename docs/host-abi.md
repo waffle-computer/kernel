@@ -437,9 +437,11 @@ Workers synchronize their monotonic clocks with the page on startup, to within s
 microseconds. The kernel hides what is left of the difference, as Linux does between
 processors: no thread or process reads a MONOTONIC time from before one that another has
 read already. Two readings can be equal. A wait for a length of time counts from the last
-time that anybody has read. REALTIME, and a wait until a moment of it, take no part in
-this. Programs with a JavaScript adapter are the exception. Their Worker has no access to
-the kernel's memory, so they read its own clock, and only their own readings are in order.
+time that anybody has read. If another Worker is ahead, the wait can end late by that
+much. REALTIME, and a wait until a moment of it, take no part in this. Programs with a
+JavaScript adapter are the exception. Their Worker has no access to the kernel's memory,
+so they read its own clock, and only their own readings are in order. If another Worker
+gets ahead after they set a timer, they can find it due that much too early.
 Use MONOTONIC for elapsed time and REALTIME for calendar time. The latter
 tracks adjustments to the computer's clock. Neither guarantees that a
 suspended tab will run at a deadline.
