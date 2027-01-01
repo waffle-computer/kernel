@@ -232,6 +232,12 @@ The history identifies nonzero kernel words by table, row and offset within the 
 
 The table comparison and history ignore queue timestamps, command start times, lock diagnostics and even sequence counters. The disk cases also ignore timing counters, unused name bytes, free rows and completed load requests. The disk test reopens saved volumes and checks file data and metadata. Ordinary data blocks and pipe contents outside the tables are checked through the calls that read them. See `compared-tables.ts` and `core/beside-disk.ts` for the fields and `core/recorded-steps.test.ts` for examples.
 
+The programs of `threads` start threads all the time, so that the table is full again and again. They have no recorded seeds, and `histories` doesn't know them. The two builds are compared live. This runs the seeds 1 to 10 with 3,000 steps each:
+
+```sh
+LAB_CORE=rust-checked bun tests/kernel/core/hard-tests.ts threads 1 10 3000
+```
+
 Run the first command below to print every changed interval across all 200 seeds. After checking the changes against the corresponding examples, use the second command to replace `core/answers/together.ts`. Both commands compare the builds. A disagreement prevents the write.
 
 ```sh

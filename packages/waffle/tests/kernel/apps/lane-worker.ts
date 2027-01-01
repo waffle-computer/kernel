@@ -1,6 +1,7 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
+import { type Handing, movedWith } from "../../../kernel/lane/handing.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
 import type {
   FromLaneWorker,
@@ -31,6 +32,7 @@ export interface LaneStart {
   /** What the page had told of before this Worker started. */
   readonly adapters: readonly NumberedAdapter[]
   readonly spins?: number | undefined
+  readonly handing: Handing
   /** No byte of a program's file ever comes from the disk. */
   readonly isStuck?: boolean | undefined
   /** One word, see `Hold`. */
@@ -86,13 +88,14 @@ const turnsWith =
   }
 let host: LaneHost | undefined
 function start(given: LaneStart): void {
-  const { memory, at, core, module, bell, image, adapters, spins, isStuck, hold } = given
+  const { memory, at, core, module, bell, image, adapters, spins, handing, isStuck, hold } = given
   const { coreOf } = ownCore(isStuck ? stuck : (Usual) => Usual)
   const binding = fixtureBinding({ memory, at, number: LANES, bell, birth: BIRTH }, core, coreOf)
   host = new (holdsWakes(hold))(binding, new SystemImage(image), {
     spare: 1,
     awaitsFirst: adapters.length === 0,
     spins,
+    handing,
     LaneCore,
     module,
     askTurn: turnsWith(hold),
@@ -108,7 +111,8 @@ function start(given: LaneStart): void {
     },
     companion: () => Promise.reject(new Error("no program forks here")),
     share: (compiled) => post({ compiled }),
-    onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
+    onWanted: (wanted, init) => post({ wanted, init }, movedWith(init)),
+    onGiven: (waiting, given) => post({ waiting, given }),
     onStarting: (starting) => post({ starting }),
     onSpent: (spent) => post({ spent }),
     onRefused: (refused) => post({ refused }),
