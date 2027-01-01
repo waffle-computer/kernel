@@ -272,6 +272,32 @@ test("a close finishing during the final file check does not imply unsaved chang
     "confirm the file while it was closing",
   )
 })
+const SILENT = (): Promise<boolean> => new Promise(() => {})
+const REFUSED = (): Promise<boolean> => Promise.reject(new DOMException("no", "InvalidStateError"))
+test.each([
+  { how: "has closed", last: FileState.CLOSED, answer: SILENT, isSaved: true },
+  {
+    how: "has closed while the question was refused",
+    last: FileState.CLOSED,
+    answer: REFUSED,
+    isSaved: true,
+  },
+  { how: "was cleared", last: FileState.CLEARED, answer: SILENT, isSaved: false },
+])(
+  "when the browser doesn't say whether the file is there, one that $how by then is saved: $isSaved",
+  async ({ last, answer, isSaved }) => {
+    const w = words()
+    const store = { w, at }
+    const isThere = (): Promise<boolean> => {
+      setFileState(w, last)
+      return answer()
+    }
+    const disk = await startMounted({ stuck: { ...FREE, isThere } })
+    letGo(w)
+    setFileState(w, FileState.CLOSING)
+    expect(await disk.close(store, 0)).toBe(isSaved)
+  },
+)
 /** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
 function noteFree(worker: QuietWorker) {
   const seen: boolean[] = []
