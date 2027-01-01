@@ -54,7 +54,7 @@ const sizeOfVolume = ({ names }: FolderNode): number =>
     1,
   )
 /** Its row stays as long as somebody uses it, and no folder counts it. */
-const isNameless = (node: Node): boolean =>
+export const isNameless = (node: Node): boolean =>
   node instanceof FileNode ? node.homes.length === 0 : node.isRemoved
 /**
  * The folders with a name that leads there, and all above them. A folder stays as long as one of its names does. That is generous for

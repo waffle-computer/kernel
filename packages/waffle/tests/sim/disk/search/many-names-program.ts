@@ -21,11 +21,11 @@ import {
   startName,
   TOP,
 } from "./many-names-input.ts"
-import { type Expected, FolderNode, Names, type Node } from "./many-names-model.ts"
+import { type Expected, FolderNode, Names, type Node, Place } from "./many-names-model.ts"
 import { HAS_CHANGES, LEFT_OUT } from "./many-names-notes.ts"
 import { type NamesVolume, openNames, useRust, WatchedFile } from "./many-names-volume.ts"
 import { type Finding, findingOf, fails, type Referee } from "./referee.ts"
-import { hasRows } from "./rows-needed.ts"
+import { hasRows, isNameless } from "./rows-needed.ts"
 
 /** Before one in so many of the disk Worker's writes and flushes, somebody looks at what a power cut would leave. */
 const PROBE_ONE_IN = 12
@@ -348,7 +348,7 @@ class ManyNames implements Judge {
     const isFull = file.isDiskFull || volume.isRefusing
     const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(caller!.meanwhile.kept))
     const unsaved = isFull ? Array.from(this.unsaved) : []
-    const whole = unsaved.concat(this.pushing(isOfDisk ? ROOM_TRIES : NAMES_MOST))
+    const whole = unsaved.concat(this.shortly(isOfDisk ? ROOM_TRIES : NAMES_MOST))
     if (hasRows(expected, { kept, whole, mounted }))
       return isOfDisk && isFull && Boolean(expected.grows)
     referee.sometimes(NamesWitness.TOO_MANY)
@@ -356,12 +356,22 @@ class ManyNames implements Judge {
     return !isOfDisk || isFull || expected.makesIn !== undefined
   }
   /**
-   * The folders that another call has needed meanwhile. What it only looks into can leave again, so a call misses these rows only when
-   * its names were pushed out as often as it may ask.
+   * What has rows only for some time: the folders that another call has needed meanwhile, and what is removed. A call misses these rows
+   * only when its names were pushed out as often as it may ask.
    */
-  private pushing(most: number): readonly FolderNode[] {
+  private shortly(most: number): readonly Node[] {
     const { meanwhile, calls } = this.caller!
-    return calls.asked < most ? [] : Array.from(meanwhile.needed)
+    if (calls.asked < most) return []
+    return Array.from<Node>(meanwhile.needed).concat(this.removed)
+  }
+  /**
+   * Files and folders whose removal isn't saved. That they excuse a call is an allowance for the core as it is. Two folders can push each
+   * other out while the last row that the call lacks is one of these. Each of them finds room when it comes, and only a lack of room
+   * makes the disk Worker save, so the call gives up before that. Once the core saves first, this goes, and the call in "a removed
+   * folder keeps its row until a save" has to succeed.
+   */
+  private get removed(): readonly Node[] {
+    return Array.from(this.unsaved).filter((node) => node.place === Place.DISK && isNameless(node))
   }
   /** The top of the volume in memory, when there is one. */
   private get mounted(): FolderNode | undefined {

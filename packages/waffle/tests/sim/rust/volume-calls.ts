@@ -282,8 +282,6 @@ interface Bringing {
 export class CallsInRust implements Calls {
   /** A call waits for a page or a name. The question is in the tables. */
   isWaiting = false
-  /** That call is being made again. What the disk has answered is for it alone. */
-  private isGoingOn = false
   /** How often the call that was over last had to ask the disk Worker. */
   asked = 0
   private asking = 0
@@ -394,7 +392,7 @@ export class CallsInRust implements Calls {
     this.asked = this.asking
     this.asking = 0
     this.asks?.over()
-    if (!this.isGoingOn) this.watch.made("over", () => this.page.over())
+    this.watch.made("over", () => this.page.over())
   }
   /** Nothing can be brought for it, and the next save may make room. */
   get waitsForSave(): boolean {
@@ -407,9 +405,7 @@ export class CallsInRust implements Calls {
     if (!this.isWaiting || !this.isAnswered) return
     this.isWaiting = false
     this.isForRoom = false
-    this.isGoingOn = true
     goOn()
-    this.isGoingOn = false
     this.over()
   }
 

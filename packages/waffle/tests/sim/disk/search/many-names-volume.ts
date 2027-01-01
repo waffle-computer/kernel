@@ -161,14 +161,14 @@ export class NamesVolume implements Tables, Answering {
     if (typeof names === "number") throw new Error(`cannot list ${folder}: ${names}`)
     calls.close(handle)
     const stat = newStat()
-    for (const name of names.filter(isOwn)) {
+    for (const [place, name] of names.filter(isOwn).entries()) {
       const path = `${folder}/${name}`
       const errno = calls.stat(path, stat)
       const isFolder = stat.type === FileType.DIR
       const { ino: file, nlink } = stat
-      if (errno !== 0) yield { path, text: `errno ${errno}`, file: path }
-      else if (isFolder) yield { path, text: "folder", file }
-      else yield { path, text: `says ${valueAt(calls, path)}, ${nlink} names`, file }
+      if (errno !== 0) yield { path, place, text: `errno ${errno}`, file: path }
+      else if (isFolder) yield { path, place, text: "folder", file }
+      else yield { path, place, text: `says ${valueAt(calls, path)}, ${nlink} names`, file }
       if (errno === 0 && isFolder) yield* this.entries(path)
     }
   }

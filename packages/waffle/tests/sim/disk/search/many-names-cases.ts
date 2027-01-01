@@ -261,6 +261,52 @@ export const namesCases: readonly NamesCase[] = [
     ],
     { reaches: [LEFT, WAITED] },
   ),
+  // Once the core makes the disk Worker save before a call gives up, the first move has to succeed, see `removed` in the driver.
+  plan(
+    "a removed folder keeps its row until a save, and a call that needs the row gives up",
+    [0, MOST_NAMES],
+    [
+      step(NamesAct.REMOVE_FOLDER, TOP, "m"),
+      move(LARGE, startName(0), FILLED, "new0"),
+      sync,
+      move(LARGE, startName(0), FILLED, "new0"),
+    ],
+    {
+      fails: [says(moving(LARGE, startName(0), FILLED, "new0"), Errno.NOMEM)],
+      reaches: [LEFT, TOO_MANY],
+    },
+  ),
+  plan(
+    "a call may ask anew when the one before it in the same act has asked often",
+    [HALF, 25],
+    [
+      step(NamesAct.MAKE_FOLDER, "/a/b", "d"),
+      step(NamesAct.WRITE, "/a/b/d", "new0"),
+      look(LARGE),
+      {
+        ...move(FILLED, startName(0), LARGE, "new9", PROGRAM),
+        beside: [{ after: 10, step: plain(NamesAct.LIST, "/a/b/d") }],
+      },
+    ],
+    {
+      fails: [says(moving(FILLED, startName(0), LARGE, "new9"), Errno.NOMEM)],
+      reaches: [LEFT, TOO_MANY, WAITED],
+    },
+  ),
+  // The disk has the folder as it was at first. It had another place then, and the file shows that the power was cut.
+  plan(
+    "a folder that was made again is back in its old place after a power cut",
+    [2, 2],
+    [
+      step(NamesAct.REMOVE_FOLDER, TOP, "c"),
+      step(NamesAct.MAKE_FOLDER, TOP, "c"),
+      step(NamesAct.WRITE, "/c", "new0"),
+      ofDisk(NamesAct.CUT_POWER),
+      listAll(TOP),
+      look("/c", "new0"),
+    ],
+    { fails: [says("open /c/new0", Errno.NOENT)] },
+  ),
   plan(
     "a full disk takes nothing new, and everything else goes on",
     [5, 5],

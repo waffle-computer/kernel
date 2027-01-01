@@ -268,8 +268,9 @@ export class Names {
   /** Every path on the disk with what is there, in order. Two volumes with the same text are the same. Only for one that changes no more. */
   get story(): string {
     this.text ??= storyOf(
-      Array.from(everyNode(this.top, ""), ([path, node]) => ({
+      Array.from(everyNode(this.top, ""), ([path, place, node]) => ({
         path,
+        place,
         text: textOf(node),
         file: node,
       })),
@@ -286,27 +287,34 @@ function fileIn(files: Map<FileNode, FileNode>, node: FileNode): FileNode {
   files.set(node, copy)
   return copy
 }
-function* everyNode(folder: FolderNode, path: string): Generator<readonly [string, Node]> {
-  for (const [name, node] of folder.names) {
+function* everyNode(
+  folder: FolderNode,
+  path: string,
+): Generator<readonly [path: string, place: number, node: Node]> {
+  for (const [place, [name, node]] of Array.from(folder.names).entries()) {
     const at = `${path}/${name}`
-    yield [at, node]
+    yield [at, place, node]
     if (node instanceof FolderNode) yield* everyNode(node, at)
   }
 }
 export interface Told {
   readonly path: string
+  /** How many names come before it when somebody lists its folder. */
+  readonly place: number
   readonly text: string
   /** The same for each name of a file, whatever stands for it. */
   readonly file: unknown
 }
-/** Each path in order, with the first path that leads to the same file. */
+/** Each path in the order of the alphabet, with its place in its folder and the first path that leads to the same file. */
 export function storyOf(entries: readonly Told[]): string {
   const firsts = new Map<unknown, string>()
   const lines: string[] = []
-  for (const { path, text, file } of entries.toSorted((a, b) => (a.path < b.path ? -1 : 1))) {
+  for (const { path, place, text, file } of entries.toSorted((a, b) =>
+    a.path < b.path ? -1 : 1,
+  )) {
     const first = firsts.get(file) ?? path
     firsts.set(file, first)
-    lines.push(`${path}: ${text}, first ${first}`)
+    lines.push(`${path}: number ${place}, ${text}, first ${first}`)
   }
   return lines.join("\n")
 }
