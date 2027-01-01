@@ -1,6 +1,7 @@
 /** Runs cases: the threads of the actors, the memory under test, and what came out of each run. */
 import { errorCause } from "../errors.ts"
 import type { ProgramGlobals } from "../program.ts"
+import { withoutFramesNow } from "../stacks.ts"
 import type { ActorSetup, SharedCase } from "./actor.ts"
 import { type Asides, resetRow } from "./baton.ts"
 import { type Code, loadCode, outsiderOf } from "./code.ts"
@@ -134,7 +135,8 @@ export class Lab<Plan> {
     wasm?: WasmParts,
   ): Promise<Lab<Plan>> {
     if (actors > MAX_ACTORS) throw new Error(`at most ${MAX_ACTORS} actors, and not ${actors}`)
-    const subject = outsiderOf(await loadCode(text), added) as Subject<Plan>
+    const loaded = await loadCode(text)
+    const subject = withoutFramesNow(() => outsiderOf(loaded, added)) as Subject<Plan>
     const lab = new Lab(subject, { code: text, added }, wasm)
     await Promise.all(upTo(actors).map((me) => lab.startThread(me)))
     return lab
@@ -156,7 +158,7 @@ export class Lab<Plan> {
   /** The error of a setup that breaks down, as a call of the code under test may in it. */
   private setUp(plan: Plan): string | undefined {
     try {
-      this.subject.setUp?.(this.memories, plan, this.alone)
+      withoutFramesNow(() => this.subject.setUp?.(this.memories, plan, this.alone))
       return undefined
     } catch (error) {
       return errorCause(error)

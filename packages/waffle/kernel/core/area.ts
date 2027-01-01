@@ -13,6 +13,8 @@ const OUT = 0
 /** How long the child has run that `wait` tells of. It comes behind the four words of its answer. */
 const CHILD_TIME = OUT + 16
 const FENCE = 56
+/** The lower half of the last answer that JavaScript has got, see `RustCore.more`. */
+const MORE = FENCE + 4
 /** Bytes on their way between a program and the tables, in the place of the paths: no call has both. */
 const STAGE_BYTES = 8192
 /** A page datagram must fit on the stage in a single call. */
@@ -340,6 +342,7 @@ export const AREA = {
   OUT,
   CHILD_TIME,
   FENCE,
+  MORE,
   PATHS,
   KEPT: KEPT_AT,
   KEPT_BITS,

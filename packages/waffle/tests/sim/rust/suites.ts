@@ -39,6 +39,7 @@ import { socketSearchesOf } from "../parts/socket/orders.ts"
 import { socket } from "../parts/socket/suite.ts"
 import { terminalHostFaults } from "../parts/terminal/faults.ts"
 import { terminalSearchesOf } from "../parts/terminal/orders.ts"
+import { TerminalProperty } from "../parts/terminal/properties.ts"
 import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
 import {
@@ -48,6 +49,7 @@ import {
   wokenEarly,
 } from "./disk-rest-faults.ts"
 import { diskSuitesInRust } from "./disk-suites.ts"
+import { neverWokenAgain } from "./family-faults.ts"
 import {
   faultsInTypeScript,
   pageGivesUp,
@@ -96,7 +98,7 @@ const fifoInRust = inRust(fifo, RustFaults.FIFO.concat(fifoHostFaults))
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 const openFilesInRust = inRust(openFiles, RustFaults.OPEN_FILES.concat(openFileHostFaults))
-const forkSignalsInRust = inRust(forkSignals, RustFaults.FORK_SIGNALS)
+export const forkSignalsInRust = inRust(forkSignals, RustFaults.FORK_SIGNALS)
 export const socketInRust = inRust(socket, RustFaults.SOCKET)
 export const terminalInRust = inRust(
   terminal,
@@ -104,6 +106,7 @@ export const terminalInRust = inRust(
     InTypeScript.TERMINAL,
     InTypeScript.TRY_UPDATE,
     terminalFaultsInCalls,
+    { ...neverWokenAgain, caughtBy: TerminalProperty.GOES_ON },
     terminalHostFaults,
   ),
 )

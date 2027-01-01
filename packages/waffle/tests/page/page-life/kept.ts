@@ -1,5 +1,7 @@
 /** For the suite `page-life`: a page is left in the middle of a save, the browser keeps it, and somebody goes back. See `kept-notes.ts`. */
-import { createRuntime } from "../../../kernel/page/api/start.ts"
+import { createRuntime, startWith } from "../../../kernel/page/api/start.ts"
+import { startSystem } from "../../../kernel/page/own/machine.ts"
+import { coreIn } from "../../../kernel/page/system.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { describeLastDisk } from "../../kernel/page/api/last-disk.ts"
 import { sh } from "../../kernel/page/api/life/in-page.ts"
@@ -23,6 +25,17 @@ const WRITES = `echo ${MARK} >/work/mark; i=0; while [ $i -lt ${PAGES} ]; do i=$
 const ROW_PAGES = 16
 /** The disk Worker closes the file within milliseconds, on a busy computer later. */
 const CLOSE_MS = 5000
+
+/**
+ * With one Worker for programs. The page asks for the lock of each Worker that it starts, and Chromium doesn't keep a page that asks while it
+ * is put away. On a busy computer another Worker may start just then. `kept-start.ts` has a page with a Worker that starts.
+ */
+const startWithOneWorker = startWith(async () => ({
+  startMachine: (_, onError, life, supplies) => {
+    const { sources } = life.plan
+    return startSystem({ sources, core: coreIn(sources), workers: 1 }, onError, life, supplies)
+  },
+}))
 
 /** That the save was cut off, or how the volume stands. The browser stops the page only after this. */
 function cutOff(): string {
@@ -53,7 +66,7 @@ class Kept {
     const times = plan.next === Next.IsLeftAgain ? 2 : 1
     const again = Promise.withResolvers<WrittenAgain>()
     const disk = (): Worker => cutOffDisk({ times, laterMs: plan.restMs }, again.resolve)
-    const runtime = createRuntime(inVolume(plan.volume, { workers: { disk } }))
+    const runtime = createRuntime(inVolume(plan.volume, { workers: { disk } }), startWithOneWorker)
     await runtime.filesystem.ready()
     await sh(runtime, "echo first >/work/first; sync")
     const page = new Kept(runtime, plan, sh(runtime, WRITES), again.promise)

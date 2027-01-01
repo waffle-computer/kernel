@@ -3,7 +3,7 @@
 use crate::calls::begin;
 use crate::ends::drop_from;
 use crate::memories::{has_bit, has_memory, memory_of, put_bit};
-use crate::pipes::allocate;
+use crate::pipes::{allocate, count_freed};
 use crate::signals::rows_in_use;
 use abi::layout::{Errno, Job, ProcessState, WorkerState, job_for};
 use abi::times::Moment;
@@ -371,7 +371,7 @@ pub fn free_job_blocks(me: Locked, first: BlockId, bytes: u32) {
         me.set(block.owner(), None);
         count += 1;
     }
-    me.add(global::blocks(), -count);
+    count_freed(me, count);
 }
 /// Blocks for what a job of the caller needs. They return with the job, or with the caller. The first of them and one more, or 0
 /// when there are not so many behind each other.

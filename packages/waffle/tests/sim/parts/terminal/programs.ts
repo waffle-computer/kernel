@@ -48,6 +48,7 @@ function checked(kernel: WorkerInRust, slot: number): void {
 }
 /** Makes a call again whenever something has happened, until there is an answer. */
 function through(
+  note: Context<TerminalPlan>["note"],
   kernel: WorkerInRust,
   slot: number,
   call: () => number,
@@ -56,6 +57,7 @@ function through(
   for (;;) {
     checked(kernel, slot)
     const answer = call()
+    note(N.RETURNED)
     if (answer !== WOULD_BLOCK) return answer
     // The signal may have come before the call could note that it waits.
     if (!isEnding(kernel, slot)) untilWoken(kernel, slot, until())
@@ -86,7 +88,7 @@ function write({ me, note }: Context<TerminalPlan>, kernel: WorkerInRust, writer
     calls.begin(bytes.length)
     try {
       while (done < bytes.length) {
-        const wrote = through(kernel, slot, step)
+        const wrote = through(note, kernel, slot, step)
         note(N.WROTE, wrote)
         if (wrote < 0) return done || wrote
         done += wrote
@@ -100,6 +102,7 @@ function write({ me, note }: Context<TerminalPlan>, kernel: WorkerInRust, writer
       if (!isTold) {
         note(N.LEAVES)
         calls.end()
+        note(N.RETURNED)
       }
     }
   }
@@ -107,8 +110,9 @@ function write({ me, note }: Context<TerminalPlan>, kernel: WorkerInRust, writer
     for (let sent = 0; sent < bytes.length;) {
       if (writer.polls) {
         calls.begin()
-        through(kernel, slot, () => calls.pollRoom())
+        through(note, kernel, slot, () => calls.pollRoom())
         calls.end()
+        note(N.RETURNED)
       }
       const wrote = call(bytes.subarray(sent))
       if (wrote < 0 && wrote !== -Errno.AGAIN) return note(N.FAILED, wrote)
@@ -133,7 +137,7 @@ function read({ me, plan, note }: Context<TerminalPlan>, kernel: WorkerInRust): 
         goesOn = got.goesOn
         return got.count
       }
-      const count = through(kernel, slot, step, () => calls.until)
+      const count = through(note, kernel, slot, step, () => calls.until)
       if (count < 0 || (count === 0 && done === 0)) return void note(N.FAILED, count)
       const got = into.subarray(done, done + count)
       if (count > 0) tell(note, N.GOT, got, goesOn)
@@ -142,6 +146,7 @@ function read({ me, plan, note }: Context<TerminalPlan>, kernel: WorkerInRust): 
       done += count
       if (goesOn) continue
       calls.end()
+      note(N.RETURNED)
       return letters
     }
   }
@@ -161,14 +166,18 @@ function live(
 ) {
   const host = hostOf(kernel)
   host.begin()
+  const end = (status: number): void => {
+    host.end(slot, status)
+    note(N.RETURNED)
+  }
   note(N.BEGINS, processWord(kernel, slot, P.Group))
   try {
     run()
-    host.end(slot, 0)
+    end(0)
   } catch (error) {
     if (!(error instanceof Left)) throw error
     note(N.KILLED)
-    host.end(slot, exitOf(kernel, slot))
+    end(exitOf(kernel, slot))
   }
 }
 
@@ -179,14 +188,19 @@ const REQUESTS = {
   [Asks.DROP]: Ioctl.TCFLSH,
 } as const
 /** `nanosleep`. */
-function rest(kernel: WorkerInRust, slot: number, ms: number): void {
+function rest(
+  note: Context<TerminalPlan>["note"],
+  kernel: WorkerInRust,
+  slot: number,
+  ms: number,
+): void {
   const end = performance.now() + ms
   const step = (): number => {
     if (performance.now() >= end) return 0
     noteCalls(kernel, slot)
     return WOULD_BLOCK
   }
-  through(kernel, slot, step, () => end)
+  through(note, kernel, slot, step, () => end)
 }
 /** Asks for groups and settings. In the end it brings the reader to the front, lets all go on, and waits for them. */
 function lead({ plan, note }: Context<TerminalPlan>, kernel: WorkerInRust): void {
@@ -206,22 +220,25 @@ function lead({ plan, note }: Context<TerminalPlan>, kernel: WorkerInRust): void
       note(N.ASKS, value, what)
       return calls.ask(REQUESTS[what], told, value)
     }
-    const answer = through(kernel, LEADER, step)
+    const answer = through(note, kernel, LEADER, step)
     calls.end()
     if (answer === 0) note(N.HAS, value, what)
     else note(N.REFUSED, value, what, -answer)
   }
   for (const { afterMs, what, value } of plan.asks) {
-    rest(kernel, LEADER, afterMs)
+    rest(note, kernel, LEADER, afterMs)
     ask(what, value)
   }
   if (changesGroups(plan)) {
     ask(Asks.GROUP, plan.reads ? plan.groups.at(-1)! : groups[0]!)
-    for (const group of groups) host.killGroup(pids.get(group)!, Signal.CONT)
+    for (const group of groups) {
+      host.killGroup(pids.get(group)!, Signal.CONT)
+      note(N.RETURNED)
+    }
   }
   const out = new Int32Array(2)
   const wait = (): number => host.wait(LEADER, WaitFor.Any, 0, true, out)
-  while (through(kernel, LEADER, wait) === 0);
+  while (through(note, kernel, LEADER, wait) === 0);
   note(N.DONE)
 }
 
@@ -253,5 +270,6 @@ export function runSender({ plan, note }: Context<TerminalPlan>, kernel: WorkerI
       sleepWhile(kernel, timesCalled(kernel), end - performance.now())
     note(N.SENDS, to, signal)
     sender.kill(pids[to]!, signal)
+    note(N.RETURNED)
   }
 }

@@ -4,6 +4,7 @@ import { errorCause, firstLineOf } from "../errors.ts"
 import { forTrace, PropertyLedger, sameFailure, type Violation } from "../properties.ts"
 import { formatSeed, parseSeed, type Seed } from "../random.ts"
 import { mutantNamed, type Runner, type RunReport } from "../run.ts"
+import { withoutFramesNow } from "../stacks.ts"
 import { type RecordedTrace, type ThreadEvent, TraceWriter, Verdict } from "../trace.ts"
 import { caseOf } from "./cases.ts"
 import { buildCode } from "./code.ts"
@@ -31,7 +32,7 @@ function check<Plan>(
   rules: PropertyLedger,
 ): void {
   try {
-    subject.check(rules, outcome, alone)
+    withoutFramesNow(() => subject.check(rules, outcome, alone))
   } catch (error) {
     const message = errorCause(error)
     rules.always(ThreadProperty.NO_ERROR, false, causeOf(message), message)
@@ -168,7 +169,10 @@ export class ThreadRunner<Plan> implements Runner {
     const end = { end: verdict, events: steps, at: clock, accesses, violation: said, coverage }
     const trace = new TraceWriter(expected)
     trace.begin(subject)
-    for (const event of events) trace.event(event)
+    // The subject's names for words and notes run only now, and what they say is a part of the trace.
+    withoutFramesNow(() => {
+      for (const event of events) trace.event(event)
+    })
     trace.end(end)
     // Without the events, so that it is the same whether they were written down or not. The end has a hash of them.
     const hash = sha256(canonical([subject, end]))
