@@ -384,7 +384,7 @@ export const OUTPUTS: Readonly<Record<string, readonly string[]>> = {
   "old-kill sibling": ["sibling got 1 on-target 1", "sent 0", ""],
   "old-kill wait": ["waited 10 own-pid 1 hits 0", "sent 0", ""],
   "old-kill zero": ["zero self 0 sibling 0", ""],
-  "slots detached": ["detached 384 threads in 12 rounds", ""],
+  "slots detached": ["detached 1536 threads in 12 rounds", ""],
   "threads-c nested": ["c-threads-ok", ""],
   "threads-c repeat": ["c-threads-ok", ""],
 }

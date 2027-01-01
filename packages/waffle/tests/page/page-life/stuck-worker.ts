@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** For `stuck.ts`: the real Worker for programs. Once it is told to, it takes the kernel's lock, begins a change and computes for ever. */
-import { bind } from "../../../kernel/worker/join.ts"
+import { bind } from "../../../kernel/worker/start/join.ts"
 import { workerWith } from "../../../kernel/worker/receive.ts"
 import type { ToWorker } from "../../../kernel/worker/messages.ts"
 import { G } from "../../../kernel/tables/layout.ts"

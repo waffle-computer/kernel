@@ -65,7 +65,7 @@ test(
     const disk = await disks.made
     const { memory, at, life } = await setupOf(disk)
     void locks.request(lifeLock(life), {}, () => new Promise(() => {}))
-    disk.says({ here: true })
+    disk.says({ here: true, lockName: lifeLock(life) })
     formatFiles(memory, at, Durable.NO)
     disk.says({ ready: 1, lostSince: undefined })
     ;(await programs.made).says({ ready: true })
@@ -103,7 +103,7 @@ test(
     const disk = await disks.made
     const { life } = await setupOf(disk)
     void locks.request(lifeLock(life), {}, () => new Promise(() => {}))
-    disk.says({ here: true })
+    disk.says({ here: true, lockName: lifeLock(life) })
     disk.says({ ready: 0, lostSince: undefined })
     // So that the page has heard it.
     await Bun.sleep(1)

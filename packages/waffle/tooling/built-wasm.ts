@@ -72,13 +72,19 @@ function hashOf(repository: string, inputs: readonly string[]): string {
   return hash.digest("hex")
 }
 
-/** Makes the modules when they are not those of this source. With `prebuilt` that is a mistake instead. */
-export function produce(root: string, producer: Producer, prebuilt: boolean): void {
-  const { built, inputs, make, stampOf = String } = producer
+/** Browser bundles import the stamp even when a disposable checkout needs no Wasm. */
+export function sourceStamp(root: string, { built, inputs, stampOf = String }: Producer) {
   const repository = resolve(root, "../..")
   const digest = hashOf(repository, inputs(repository))
   const file = join(root, built.folder, built.inputHash)
   const stamp = stampOf(digest)
+  return { repository, digest, file, stamp, write: () => writeFileSync(file, stamp) }
+}
+
+/** Makes the modules when they are not those of this source. With `prebuilt` that is a mistake instead. */
+export function produce(root: string, producer: Producer, prebuilt: boolean): void {
+  const { built, make } = producer
+  const { repository, digest, file, stamp, write } = sourceStamp(root, producer)
   try {
     if (readFileSync(file, "utf8") !== stamp)
       throw new Error(`${built.name} artifact input hash does not match this source`)
@@ -90,7 +96,7 @@ export function produce(root: string, producer: Producer, prebuilt: boolean): vo
   mkdirSync(join(root, built.folder), { recursive: true })
   make(root, repository, digest)
   writeFileSync(join(root, built.folder, built.checksums), checksumsOf(root, built))
-  writeFileSync(file, stamp)
+  write()
 }
 /** What the script of a producer does. `--cache-key` says what it depends on, and `--verify` builds nothing. */
 export function runProducer(root: string, producer: Producer, isPrebuilt: boolean): void {

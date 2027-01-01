@@ -4,7 +4,6 @@
  */
 import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer, NEEDS_MORE, Step } from "../../../kernel/core/shared-numbers.ts"
 import { ofShared } from "../../../store/clock.ts"
 import { Access, PIPE_BUF, WOULD_BLOCK } from "../../../kernel/tables/layout.ts"
@@ -14,9 +13,9 @@ import { AT_POSITION, type ProgramExports } from "./program.ts"
 
 interface TerminalExports extends Pick<ProgramExports, "read" | "write"> {
   /** What the program tells is on the stage. `argument` says so, or is a number that goes with the request. */
-  set_terminal(caller: number, fd: number, asked: Ioctl, argument: number, how: number): bigint
+  set_terminal(caller: number, fd: number, asked: Ioctl, argument: number, how: number): number
   /** The questions are on the stage, see `Question` in `crates/kernel/abi`. */
-  poll(caller: number, count: number, how: number): bigint
+  poll(caller: number, count: number, how: number): number
   /** When a call has to be made again that was told `LOOK_AT`. */
   look_at(caller: number): number
 }
@@ -56,12 +55,11 @@ export class AtTerminalInRust implements TerminalCalls {
     this.isKept = false
   }
   /** One try. Only for the lock it waits here, and `again` hears of that. */
-  private attempt(call: (how: number) => bigint, again = this.again): number {
-    const { kernel, calls } = this
+  private attempt(call: (how: number) => number, again = this.again): number {
+    const { kernel, calls, core } = this
     for (;;) {
-      const reply = call(this.how)
-      const answer = answerOf(reply)
-      if (answer === Answer.DONE) return valueOf(reply)
+      const answer = call(this.how)
+      if (answer === Answer.DONE) return core.more
       if (answer === Answer.BUSY) {
         kernel.awaitLock()
         again()
@@ -69,7 +67,7 @@ export class AtTerminalInRust implements TerminalCalls {
       }
       const looksAgain = answer === Answer.LOOK_AT
       if (answer !== Answer.NOT_YET && !looksAgain) return answer
-      kernel.parkedAt = valueOf(reply) | 0
+      kernel.parkedAt = core.more | 0
       this.until = looksAgain ? ofShared(calls.look_at(this.caller)) : Infinity
       this.how |= Step.AGAIN
       this.isKept = true
@@ -114,7 +112,7 @@ export class AtTerminalInRust implements TerminalCalls {
     const { calls, caller, stage, fd } = this
     const question = BigInt(fd) | (BigInt(Access.Write) << BigInt(WANT_SHIFT))
     const bytes = new Uint8Array(BigUint64Array.of(question).buffer)
-    const look = (how: number): bigint => {
+    const look = (how: number): number => {
       stage.set(bytes)
       return calls.poll(caller, 1, how)
     }
