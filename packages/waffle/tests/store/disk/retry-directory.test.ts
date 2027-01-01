@@ -87,18 +87,36 @@ test("a refused directory read gives back all rows and pages and can retry on th
   expect(store.close(directory)).toBe(0)
 })
 
-for (const losses of [1, 2])
-  test(`a handle ends during a hash lookup after reporting itself open, ${losses} time(s)`, () => {
+for (const [what, lostBefore, losses] of [
+  ["an open handle ends once during a hash lookup", false, 1],
+  ["an open handle ends twice during a hash lookup", false, 2],
+  ["a handle lost during a save does not count against the next lookup", true, 1],
+] as const)
+  test(what, () => {
     const { file } = saved()
     const { store, disk } = mounted(file, { ...SIZES, inodes: 64 })
     const stat = newStat()
     expect(store.stat(`${FOLDER}/${CHILDREN[0]}`, true, stat)).toBe(0)
+    if (lostBefore) {
+      expect(store.chmod(FOLDER, 0o700)).toBe(0)
+      const flush = file.flush.bind(file)
+      file.flush = () => {
+        file.isLost = true
+        throw new HandleLost("closed during the save")
+      }
+      disk.save(true)
+      file.flush = flush
+      expect(file.isLost).toBe(true)
+    }
     const before = file.sizes
     const { tree } = disk.index
     const scan = tree.scanFile.bind(tree)
     let reopened = 0
+    let endedDuringRead = 0
     tree.scanFile = (fileId, kind, arg, visit) => {
-      if (kind === Item.NAME && reopened < losses) {
+      if (kind === Item.NAME && file.isLost) throw new HandleLost("already closed")
+      if (kind === Item.NAME && endedDuringRead < losses) {
+        endedDuringRead++
         file.isLost = true
         throw new HandleLost("closed during the name read")
       }
@@ -110,14 +128,15 @@ for (const losses of [1, 2])
       } catch (error) {
         if (!(error instanceof HandleLost)) throw error
         expect(file.isLost).toBe(true)
-        expect(file.sizes - before).toBe(reopened)
+        if (!lostBefore) expect(file.sizes - before).toBe(reopened)
         file.isLost = false
         reopened++
       }
     }
     const path = `${FOLDER}/${CHILDREN.at(-1)}`
     expect(store.stat(path, true, stat)).toBe(losses === 1 ? 0 : -StoreErrno.IO)
-    expect(reopened).toBe(losses)
+    expect(endedDuringRead).toBe(losses)
+    expect(reopened).toBe(losses + Number(lostBefore))
     expect(store.stat(path, true, stat)).toBe(0)
     free(store)
   })

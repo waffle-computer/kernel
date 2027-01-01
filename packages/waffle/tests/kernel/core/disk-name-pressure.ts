@@ -38,6 +38,22 @@ function underPressure(f: Findings, count: number, most: number) {
 }
 
 export const pressureCases: Cases = {
+  "a save refills the reserve when links alone use up the name rows"(f) {
+    const volume = new Volume(256)
+    const { h, core, disk } = volume
+    const folder = new Folder(f, 1, String, volume)
+    const free = () => core.countFreeRows({ inodes: 256, entries: 512 })
+    const before = free()
+    // One short of a sixteenth of the 512 name rows.
+    const count = before.entries - 31
+    for (let i = 0; i < count; i++)
+      f.equal("new link", link(h, `${DIRECTORY}/0`, `${DIRECTORY}/l${i}`), 0)
+    f.equal("no file rows used", free().inodes, before.inodes)
+    f.equal("name rows before saving", free().entries, 31)
+    f.equal("saved", disk.commit(), 0)
+    f.isTrue("an eighth of the name rows is free again", free().entries >= 64)
+    folder.isRight("after saving the links")
+  },
   "the last two directories asked for keep their tables when a third needs space"(f) {
     const volume = new Volume(256, 128, { tablePagesLimit: 4, tablePagesMost: 6 })
     const a = directory(volume, "/a")

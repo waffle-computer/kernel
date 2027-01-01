@@ -58,17 +58,19 @@ const MANY = LARGE_TABLE * MOST_IN_PAGE
 const FIRST = { entry: 0, cookie: 0 }
 const ONE = { inodes: 1, entries: 1 }
 /** Compare the actual moves with a map of the cookies that should still be on disk. */
-function moveRandomly(f: Findings, dice: Dice): void {
-  const folder = new Folder(f, NAMES, String, new Volume(undefined, undefined, { neighbours: 0 }))
-  const { volume, row, file, names } = folder
+function moveRandomly(folder: Folder, dice: Dice, neighbours: number): void {
+  const { f, volume, row, file, names } = folder
   folder.letNamesGo()
   folder.make()
   let next = FIRST
+  let last: number | undefined
+  let hadBatch = false
   for (let step = 0; step < 2500; step++) {
     if (dice.rarely(2) && names.size > 0) {
-      const hash = dice.of(Array.from(names.values()))
-      f.equal("a name comes", volume.disk.names.bring(row, LOAD_HASH, hash), 0)
-      removeHash(names, hash)
+      const cookie = dice.of(Array.from(names.keys()))
+      f.equal("a name comes", volume.disk.names.bring(row, LOAD_HASH, names.get(cookie)!), 0)
+      last = takeBatch(names, cookie, last === cookie - 1 ? neighbours : 0)
+      hadBatch ||= last !== cookie
     } else {
       const before = folder.names
       const result = volume.core.letSomeGo(row, file, 0, next, 0, 1, ONE)
@@ -79,9 +81,14 @@ function moveRandomly(f: Findings, dice: Dice): void {
     if (step % 250 === 0) compareWith(folder, names)
   }
   compareWith(folder, names)
+  if (neighbours > 0) f.isTrue("names came in batches", hadBatch)
 }
-function removeHash(names: Map<number, number>, hash: number): void {
-  for (const [cookie, value] of names) if (hash === value) names.delete(cookie)
+/** All names in this fixture have distinct hashes and consecutive cookies.
+ * There is room for the whole batch. Skip any names already in memory. */
+function takeBatch(names: Map<number, number>, cookie: number, more: number): number {
+  let last = cookie
+  for (let i = cookie; i <= cookie + more; i++) if (names.delete(i)) last = i
+  return last
 }
 function rememberGone(
   names: Map<number, number>,
@@ -114,7 +121,14 @@ const cases: Cases = {
   ...neighbourCases,
   ...pressureCases,
   "random names come and go, and the table says what a plain map says"(f) {
-    for (const seed of [1, 2, 3, 4]) moveRandomly(f, new Dice(seed))
+    for (const seed of [1, 2, 3, 4]) {
+      const volume = new Volume(undefined, undefined, { neighbours: 0 })
+      moveRandomly(new Folder(f, NAMES, String, volume), new Dice(seed), 0)
+    }
+  },
+  "random names come and go with read-ahead on 256 rows"(f) {
+    for (const seed of [1, 2, 3, 4])
+      moveRandomly(new Folder(f, 80, String, new Volume(256)), new Dice(seed), 4)
   },
   "a removed name with the same hash as a saved one stays removed"(f) {
     // These collide. Let only the first one leave, then remove the other without saving.
