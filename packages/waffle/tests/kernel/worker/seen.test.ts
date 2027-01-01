@@ -28,7 +28,7 @@ const lanes: LaneSetup = { spare: 0, awaitsFirst: false, handing, adapters: [], 
 /** What a Worker for one program waits for. */
 const PROGRAM = [
   { ahead: ADAPTER },
-  { name: "one", adapter: { number: 1, url: ADAPTER, connects: false } },
+  { name: "one", module, adapter: { number: 1, url: ADAPTER, connects: false } },
 ] as unknown as readonly ToWaiting[]
 
 let worker: Worker | undefined
