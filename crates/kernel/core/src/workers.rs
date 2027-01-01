@@ -96,11 +96,12 @@ pub extern "C" fn wake_thread(caller: u32) {
 pub extern "C" fn take_woken(caller: u32, behind: u32) -> i32 {
     let woken = worker_of(caller).row().woken();
     let behind = Slot::at(behind);
-    let first = behind.index() / u32::BITS;
+    let mut next = behind.index() / u32::BITS;
     let mut open = !(bit_of(behind) | (bit_of(behind) - 1));
     // The part where it begins comes once more at the end, with its other processes.
-    for more in 0..=mask_words() {
-        let part = (first + more) % mask_words();
+    for _ in 0..=mask_words() {
+        let part = next;
+        next = if part + 1 < mask_words() { part + 1 } else { 0 };
         let word = woken.at(part);
         let found = word.load() & open;
         open = u32::MAX;
