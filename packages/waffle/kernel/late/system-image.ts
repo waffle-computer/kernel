@@ -25,6 +25,10 @@ export interface ImageData {
   readonly adapted?: SharedArrayBuffer
 }
 
+/** The shared memory that it takes. */
+export const imageBytes = ({ bytes, vouched, adapted }: ImageData): number =>
+  bytes.byteLength + (vouched?.byteLength ?? 0) + (adapted?.byteLength ?? 0)
+
 export class SystemImage {
   readonly entries: readonly ImageEntry[]
   private readonly bytes: Uint8Array

@@ -6,6 +6,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FdFlag, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
+import { RINGS } from "../../../kernel/tables/terminal.ts"
 import {
   defaultTermios,
   Flush,
@@ -35,8 +36,8 @@ const LONG = 4095
 const FULL = 12_288
 const WAITING = 8192
 const PIECE = 4096
-/** So much output waits for whoever looks. */
-const OUT_RING = 32_768
+/** So much can be printed before anybody looks. */
+const PRINTS = RINGS.out - RINGS.echo
 
 interface Scene {
   readonly h: Hand
@@ -63,14 +64,14 @@ function begin(f: Findings, how: Uint8Array): Scene {
 /** Nobody has read the output, and a blocking write of `bytes` waits. Answers how many looks of `PIECE` it takes until the writer wakes up. */
 function looksUntilAwake(f: Findings, bytes: number): number {
   const { h, parent: writer, reader: looker, master, slave } = begin(f, raw(1, 0))
-  writer.list([BUFFER, OUT_RING])
+  writer.list([BUFFER, PRINTS])
   f.equal("fill the output", writer.write(slave), 0)
   const wake = (): number => h.world.kernel.proc(h.task.slot, P.Wake)
   let looks = 0
   writer.onPark = () => {
     const before = wake()
     while (wake() === before) {
-      if (looks * PIECE >= OUT_RING) throw new Asleep("nobody has woken it")
+      if (looks * PIECE >= PRINTS) throw new Asleep("nobody has woken it")
       f.equal("somebody looks", looker.readText(master, PIECE).length, PIECE)
       looks++
     }
@@ -131,6 +132,19 @@ function showsAgain(f: Findings): void {
   f.equal("type once more", parent.writeText(master, "again\n"), 0)
   f.equal("what shows then", parent.readText(master), "again\r\n")
   f.equal("read it", reader.readText(slave), "again\n")
+  f.isWhole(h)
+}
+
+/** The terminal takes no more of what is printed. The keys go on, and show behind it. */
+function showsBehind(f: Findings): void {
+  const { h, parent, reader, master, slave } = begin(f, settings(true, true))
+  const printed = "x".repeat(RINGS.out - RINGS.echo)
+  f.equal("print", reader.writeText(slave, printed), 0)
+  f.equal("type", parent.writeText(master, "ab\x7fc\n"), 0)
+  f.equal("read it", reader.readText(slave), "ac\n")
+  let seen = ""
+  for (let part = ""; part !== "waits"; part = parent.readText(master)) seen += part
+  f.isTrue("all of it shows, and in its order", seen === `${printed}ab\b \bc\r\n`)
   f.isWhole(h)
 }
 
@@ -223,6 +237,7 @@ const cases: Readonly<Record<string, Case>> = {
   "many lines at once, without echo": (f) => atOnce(f, false, MANY),
   "many lines at once, with echo that nobody looks at": (f) => atOnce(f, true, MANY),
   "keys show again once somebody has looked": showsAgain,
+  "keys show behind output that fills the terminal": showsBehind,
   "a full terminal": (f) => unread(f, "", false),
   "a full terminal whose mode turns, and one more key": (f) => unread(f, "X", true),
   "a full terminal whose mode turns, and more keys": (f) => unread(f, "XY".repeat(100), true),

@@ -13,7 +13,7 @@ import {
   TermiosWord,
 } from "../../../kernel/tables/termios.ts"
 import { G, Job, P, Signal, T, THREAD_OVER } from "../../../kernel/tables/layout.ts"
-import { L, PTY_MAJOR, Y } from "../../../kernel/tables/terminal.ts"
+import { L, PTY_MAJOR, RINGS, Y } from "../../../kernel/tables/terminal.ts"
 import * as page from "../core/page-terminals.ts"
 import { GONE } from "../world.ts"
 import { as, type Cases, joined, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
@@ -30,7 +30,10 @@ const NAME = "/open/terminal"
 const LF = 0x0a
 const CR = 0x0d
 const STATUS = 5 << 8
-const OUT_RING = 32_768
+/** So much can be printed while another program types, and so much of its echo fits behind that. */
+const [PRINTS, ECHO] = [RINGS.out - RINGS.echo, RINGS.echo] as const
+/** The longest line that can be typed. */
+const LONG = RINGS.line - 1
 /** So much finished input there may be. */
 const READABLE = 12_288
 /** Behind the memory of the program. */
@@ -109,17 +112,25 @@ function strangeAndRaw(p: Program): void {
 /** Room for less than one step of a long write. */
 function withLittleRoom(p: Program): void {
   strangeAndRaw(p)
-  p.write(SLAVE, OUT_RING - 5000)
+  p.write(SLAVE, PRINTS - 5000)
 }
 /** Linux makes some room a moment after it was full, until nothing can go on to the master. */
 function staysFull(p: Program): void {
   for (let i = 0; i < 6; i++) p.write(SLAVE, 40_000)
 }
+/** As much is printed as there is room for, and behind it `left` more bytes of echo fit. What was typed for that is gone. */
+function fill(p: Program, left = 0): void {
+  p.write(SLAVE, PRINTS)
+  for (let rest = ECHO - left; rest > 0; rest -= LONG) {
+    type(p, "e".repeat(Math.min(rest, LONG)))
+    ioctl(p, SLAVE, Ioctl.TCFLSH, number(Flush.INPUT))
+  }
+}
 /** There is no room for any echo. */
 function fullOutput(p: Program): void {
   terminal(p)
   isOwn(p, Signal.INT, SignalMode.HANDLE)
-  p.write(SLAVE, OUT_RING)
+  fill(p)
 }
 /** A child in a group of its own, in the background. The next calls are the child's. */
 function inBackground(p: Program): void {
@@ -353,7 +364,7 @@ const OPENING: Cases = {
       isOwn(p, Signal.HUP, SignalMode.IGNORE)
       for (const act of [
         (): unknown => p.read(SLAVE, 10),
-        (): unknown => p.write(SLAVE, OUT_RING + 100),
+        (): unknown => p.write(SLAVE, PRINTS + 100),
       ])
         as(p, child(p), () => {
           close(p, MASTER)
@@ -396,8 +407,8 @@ const TYPING: Cases = {
   "type the key for the line again when there is no room": {
     prepare: (p) => {
       terminal(p)
+      fill(p, "some words".length)
       type(p, "some words")
-      print(p, "x".repeat(OUT_RING - "some words".length))
     },
     call: (p) => type(p, "\x12"),
   },
@@ -448,7 +459,7 @@ const TYPING: Cases = {
     prepare: (p) => {
       terminal(p)
       set(p, { input: Iflag.IXON })
-      p.write(SLAVE, OUT_RING - 10)
+      fill(p, 10)
       type(p, `\x13${"x".repeat(4095)}`)
       p.read(MASTER, 100)
     },
@@ -833,7 +844,7 @@ const READING: Cases = {
     unlikeLinux: OTHER_ROOM,
     prepare: (p) => {
       strange(p)
-      p.write(SLAVE, OUT_RING)
+      p.write(SLAVE, PRINTS)
       as(p, child(p), () => p.write(SLAVE, 100))
     },
     call: (p) => p.read(MASTER, 8000),
@@ -892,7 +903,7 @@ const PRINTING: Cases = {
     prepare: (p) => {
       strangeAndRaw(p)
       neverWaits(p, SLAVE)
-      p.write(SLAVE, OUT_RING - 11)
+      p.write(SLAVE, PRINTS - 11)
       set(p, { output: Oflag.OPOST })
     },
     call: (p) => print(p, SOME_LINES),
@@ -1050,7 +1061,7 @@ const SETTING: Cases = {
   "throw the output away, for somebody who waits": {
     prepare: (p) => {
       strange(p)
-      p.write(SLAVE, OUT_RING)
+      p.write(SLAVE, PRINTS)
       as(p, child(p), () => p.write(SLAVE, 100))
     },
     call: (p) => ioctl(p, SLAVE, Ioctl.TCFLSH, number(Flush.OUTPUT)),
@@ -1103,7 +1114,7 @@ const SETTING: Cases = {
   "type an interrupt when a call has stopped the output and it is full": {
     prepare: (p) => {
       strange(p)
-      p.write(SLAVE, 32_767)
+      fill(p, 1)
       flow(p, FlowCall.STOP)
     },
     call: (p) => type(p, "ab\x03c"),
@@ -1124,7 +1135,7 @@ const SETTING: Cases = {
     prepare: (p) => {
       terminal(p)
       isOwn(p, Signal.INT, SignalMode.HANDLE)
-      print(p, "x".repeat(OUT_RING - 2))
+      fill(p, 2)
     },
     call: (p) => type(p, "\x16a\x03c"),
   },
@@ -1136,8 +1147,8 @@ const SETTING: Cases = {
     prepare: (p) => {
       terminal(p)
       isOwn(p, Signal.INT, SignalMode.HANDLE)
+      fill(p)
       set(p, { local: Lflag.NOFLSH })
-      p.write(SLAVE, OUT_RING)
     },
     call: (p) => type(p, "\x03a\x03"),
   },
@@ -1145,8 +1156,8 @@ const SETTING: Cases = {
     prepare: (p) => {
       terminal(p)
       isOwn(p, Signal.INT, SignalMode.HANDLE)
+      fill(p)
       set(p, { local: Lflag.ICANON })
-      p.write(SLAVE, OUT_RING)
     },
     call: (p) => type(p, "a\x16\x03c"),
   },
@@ -1201,7 +1212,7 @@ const SETTING: Cases = {
   "send the start key when it is full": {
     prepare: (p) => {
       strange(p)
-      p.write(SLAVE, 32_768)
+      fill(p)
     },
     call: (p) => flow(p, FlowCall.SEND_START),
   },

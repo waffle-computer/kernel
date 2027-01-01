@@ -15,6 +15,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["second-module", Core.CHECKED],
   // Each part builds the core with its own faults and needs none of the other parts' builds.
   ...checkedParts(REFUSED, refusalParts).concat(checkedParts(MAKING, makingParts)),
+  // It makes all builds in a clean checkout, and some of them again.
+  ["fresh-modules", Core.RUST],
   // It builds the part for lanes, with and without its limit.
   ["lane-room", Core.RUST],
   ["lane-calls", Core.RUST],
@@ -204,7 +206,7 @@ async function runScript(run: TestRun): Promise<void> {
 const suite: Suite = {
   caseNames: () => PARTS.keys(),
   about:
-    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules, long writes and renewals of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
+    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules, long writes and renewals of files, `/proc`, volumes, names that the disk has, a second module, what its build refuses, and builds after an edit",
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Array.from(PARTS.keys()),

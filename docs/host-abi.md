@@ -749,10 +749,11 @@ delivered every line. Linux retained a later part of the echo, while Waffle reta
 Waffle processes input in order. If unread input fills the slave queue, a restart key behind
 that input waits for a read or flush. Linux can look ahead for flow keys.
 
-While output runs, echo that has no room depends on who holds the master. A program that types may
-never look, so its input goes on and that echo is left out. Input goes on in Linux too, which keeps
-up to 4 KiB of such echo and shows it with later output. The page always looks, so there the key
-waits for room and nothing is missing on the screen.
+A program that types may look late or never. So the last 4 KiB of the ring are kept for its echo:
+slave writes wait once 28 KiB are unread, and what is typed still shows behind that. Once the echo
+has filled those 4 KiB too, input goes on and further echo is left out. Linux keeps as much. The page
+always looks, so output there can take the whole ring, and a key waits for room, so nothing is
+missing on the screen.
 
 Input that nobody has read stays when `ICANON` is cleared and set again. The line that was being
 typed then counts as finished, and further keys wait until there is room behind it.

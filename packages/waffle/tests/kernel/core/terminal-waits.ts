@@ -56,7 +56,9 @@ import { raw } from "./with-terminals.ts"
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
-const OUT_RING = 32_768
+const OUT_RING = RINGS.out
+/** So much can be printed while another program types. */
+const PRINTS = RINGS.out - RINGS.echo
 /** So much may be typed that no rule has seen yet. */
 const KEY_RING = 8192
 const TENTH_MS = 100
@@ -495,8 +497,8 @@ const cases: Readonly<Record<string, Case>> = {
       () => setsFlagLate(f, h, other, slave),
       () => f.equal("make room", looker.readText(master, 20_000).length, 20_000),
     )
-    f.equal("write", writer.writeText(slave, "x".repeat(OUT_RING + 100)), 0)
-    f.equal("its count", writer.moved, OUT_RING + 100)
+    f.equal("write", writer.writeText(slave, "x".repeat(PRINTS + 100)), 0)
+    f.equal("its count", writer.moved, PRINTS + 100)
     f.equal("waits", waits(), 2)
     f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
     f.isWhole(h)
@@ -508,7 +510,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [master, slave] = one.terminal(PtyFlag.NOCTTY)
     const other = byChild(h, looker)
     const second = (two.by = secondThread(h))
-    one.list([BUFFER, OUT_RING + 100])
+    one.list([BUFFER, PRINTS + 100])
     f.equal("a long write", one.write(slave), undefined)
     const waits = onWaits(
       two,
@@ -532,7 +534,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [writer, looker] = [new Program(h), new Program(h)]
     const [master, slave] = writer.terminal(PtyFlag.NOCTTY)
     const other = byChild(h, looker)
-    f.equal("fill it", writer.writeText(slave, "x".repeat(OUT_RING)), 0)
+    f.equal("fill it", writer.writeText(slave, "x".repeat(PRINTS)), 0)
     endsInWait(f, "a poll for room", writer, () => writer.poll(toWrite(slave)))
     // Too little for the poll, so nobody takes the thread off the list.
     f.equal("room for one byte", looker.readText(master, 1), "x")
@@ -594,7 +596,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [again, other] = writer.terminal(PtyFlag.NOCTTY)
     byChild(h, typist)
     writer.close(again)
-    writer.list([BUFFER, OUT_RING])
+    writer.list([BUFFER, PRINTS])
     f.equal("fill it", writer.write(other), 0)
     writer.list([BUFFER, 100])
     onWaits(writer, () => f.equal("close", typist.close(again), 0))
@@ -627,7 +629,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [one, other] = [new Program(h), new Program(h)]
     const [master, slave] = one.terminal(PtyFlag.NOCTTY)
     const { slot } = byChild(h, other)
-    const text = "a".repeat(OUT_RING + 100)
+    const text = "a".repeat(PRINTS + 100)
     let wouldSleep = false
     onWaits(one, () => {
       f.equal("a little room", other.readText(master, 10).length, 10)
@@ -652,7 +654,7 @@ const cases: Readonly<Record<string, Case>> = {
     byChild(h, looker)
     one.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
     const other = (two.by = secondThread(h))
-    const text = "a".repeat(OUT_RING + 100)
+    const text = "a".repeat(PRINTS + 100)
     let after = ""
     const prints = (): unknown => two.writeText(slave, "b")
     onWaits(one, () => {
@@ -690,7 +692,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("bytes for the looker", looker.readText(master, 20_000).length, 20_000)
       endsInWait(f, "TCSETSF once there is room", two, change)
     })
-    f.equal("write", one.writeText(slave, "x".repeat(OUT_RING + 100)), 0)
+    f.equal("write", one.writeText(slave, "x".repeat(PRINTS + 100)), 0)
     f.equal("then the new settings come", change(), 0)
     f.equal("the input is gone", two.readText(slave), "waits")
     jumpOut(two.place.seat)
@@ -731,7 +733,7 @@ const cases: Readonly<Record<string, Case>> = {
         f.equal(`waits of ${name}`, waits(), 2)
         f.equal("what the call leaves", left(h, second), NOTHING_LEFT)
       })
-      writer.list([BUFFER, OUT_RING + 100])
+      writer.list([BUFFER, PRINTS + 100])
       f.equal("a long write waits once more", writer.write(slave), undefined)
       jumpOut(writer.place.seat)
       f.equal("the least count of the terminal", leastOf(one, master), 5)
@@ -757,7 +759,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("its waits", waits(), 1)
       throw new Asleep("its handler has jumped out")
     })
-    writer.list([BUFFER, OUT_RING + 100])
+    writer.list([BUFFER, PRINTS + 100])
     f.equal("a long write", writer.write(slave), undefined)
     f.equal("the least count", leastOf(one, slave), 5)
     f.equal("the time limit", one.bytes[OUT + CC_BYTE + Cc.TIME], 7)
@@ -782,7 +784,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [master, slave] = one.terminal(PtyFlag.NOCTTY)
     one.ioctl(slave, Ioctl.TCSETS, raw(0, 0))
     byChild(h, two)
-    one.list([BUFFER, OUT_RING + 100])
+    one.list([BUFFER, PRINTS + 100])
     f.equal("write", one.write(slave), undefined)
     f.isTrue("nobody prints", terminalWord(h.world.kernel, FIRST, Y.Writer) !== 0)
     // A short one, because a call that may take several steps clears up behind itself.
@@ -819,9 +821,9 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("who prints while it waits", writer(), h.task.slot + 1)
       h.world.signals.kill(h.task.pid, USR1)
     })
-    one.list([BUFFER, OUT_RING + 100])
+    one.list([BUFFER, PRINTS + 100])
     f.equal("write", one.write(slave), 0)
-    f.equal("its count", one.moved, OUT_RING)
+    f.equal("its count", one.moved, PRINTS)
     f.equal("handlers that ran", handled(), 1)
     f.equal("who prints afterwards", writer(), 0)
     two.readText(master, 100)
@@ -840,7 +842,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("the other one", two.writeText(slave, "b"), 0)
       throw new Asleep("it is stopped")
     })
-    one.list([BUFFER, OUT_RING + 100])
+    one.list([BUFFER, PRINTS + 100])
     f.equal("write", one.write(slave), undefined)
     f.isWhole(h)
     isInRust(f, h)
@@ -1012,7 +1014,7 @@ const cases: Readonly<Record<string, Case>> = {
     asks("half a line, and its echo", "2 out, 3 in, 4 out")
     program.writeText(master, "\r")
     asks("a line", "1 in, 2 out, 3 in, 4 out")
-    program.list([BUFFER, OUT_RING - 10])
+    program.list([BUFFER, PRINTS - 10])
     program.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
     program.write(slave)
     program.close(slave)
@@ -1091,7 +1093,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(what, program.poll(toWrite(slave), toWrite(master)), 0)
       f.equal(`${what}, the answers`, program.heard, want)
     }
-    f.equal("print", program.writeText(slave, "x".repeat(OUT_RING - 1)), 0)
+    f.equal("print", program.writeText(slave, "x".repeat(PRINTS - 1)), 0)
     asks("room for one byte", "2 out")
     f.equal("one byte", program.readText(master, 1), "x")
     asks("room for two", "1 out, 2 out")

@@ -5,7 +5,11 @@ import { existsSync, readFileSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { kernelWithOtherImports } from "./kernel/page/old-kernel.ts"
+import {
+  kernelOfAnotherBuild,
+  kernelWithOtherBridge,
+  kernelWithOtherImports,
+} from "./kernel/page/old-kernel.ts"
 import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
 
 test(
@@ -150,12 +154,23 @@ test.each(["bun", "node"])(
 
 const HOSTS = ["bun", "node"] as const
 const STORAGES = ["memory", "disk"] as const
-test.each(HOSTS.flatMap((host) => STORAGES.map((storage) => [host, storage] as const)))(
-  "in %s, files in %s name a kernel that wants other imports, and the next try reads the file again",
-  async (host, storage) => {
+const WRONG_KERNELS = [
+  ["is of another build", kernelOfAnotherBuild],
+  ["wants other imports", kernelWithOtherImports],
+  ["has a bridge that does", kernelWithOtherBridge],
+] as const
+test.each(
+  HOSTS.flatMap((host) =>
+    STORAGES.flatMap((storage) =>
+      WRONG_KERNELS.map(([what, wrong]) => [host, storage, what, wrong] as const),
+    ),
+  ),
+)(
+  "in %s, files in %s name a kernel that %s, and the next try reads the file again",
+  async (host, storage, _what, wrong) => {
     const folder = await mkdtemp(join(tmpdir(), "waffle-other-kernel-"))
     const other = join(folder, "kernel.wasm")
-    await Bun.write(other, await kernelWithOtherImports())
+    await Bun.write(other, await wrong())
     const script = `
       import assert from "node:assert/strict"
       import files from "node:fs/promises"
