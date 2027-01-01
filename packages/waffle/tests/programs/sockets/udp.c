@@ -209,7 +209,8 @@ static void shared(void) {
   sends(peer, "from the peer", to);
   sends(other, "from another", to);
   printf("the first hears %s, ", arrives(first));
-  printf("the second %s, and no more: %d\n", arrives(second), is_quiet(first) && is_quiet(second));
+  printf("the second %s, ", arrives(second));
+  printf("and no more: %d\n", is_quiet(first) && is_quiet(second));
   close(first);
   sends(peer, "the peer again", to);
   printf("alone it hears %s, ", arrives(second));
