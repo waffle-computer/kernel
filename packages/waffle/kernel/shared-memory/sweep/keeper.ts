@@ -6,7 +6,8 @@ import { PageProgress, type PageResult, PageTransfer } from "../pages/transfer.t
 import type { Needs } from "./needs.ts"
 import { Rescue } from "./rescue.ts"
 import type { PartRows } from "../../tables/part-rows.ts"
-import { type PartWait, pause, type Steps } from "./steps.ts"
+import { pause } from "../delivery/mail.ts"
+import type { PartWait, Steps } from "./steps.ts"
 
 const RETIRED = 1
 /** A buffer that was asked for so often and is not there does not come. */

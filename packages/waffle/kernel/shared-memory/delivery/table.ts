@@ -1,22 +1,13 @@
 import { Answer, type RustCore } from "../../core.ts"
-import {
-  MAX_MEMORY_OBJECTS,
-  MEMORY_OBJECT_BASE,
-  MemoryObjectKind,
-  MemoryPart,
-} from "../../tables/regions.ts"
+import { MAX_MEMORY_OBJECTS, MemoryObjectKind, MemoryPart, partAt } from "../../tables/regions.ts"
 import { Errno } from "../../tables/layout.ts"
 import { LockTaken } from "../../tables/lock.ts"
 import { type BufferAction, MappingCalls, PartState } from "../calls.ts"
-import { RECHECK_MS } from "./mail.ts"
+import { pause } from "./mail.ts"
 
 const UNUSED_OWNER = 0
 const WORD_BITS = Uint32Array.BYTES_PER_ELEMENT * 8
 const FIRST_BIT = 1
-/** Part numbers begin with this one. */
-const FIRST_PART = 1
-
-export const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, RECHECK_MS))
 
 type Snapshot = ReturnType<MappingCalls["part"]>
 
@@ -33,12 +24,12 @@ export function known(snapshot: Snapshot, owner: number): boolean {
 export function owes(words: Int32Array, owner: number, has: (part: number) => boolean): boolean {
   const word = MemoryPart.Known + Math.floor(owner / WORD_BITS)
   const bit = FIRST_BIT << (owner % WORD_BITS)
-  for (let index = 0; index < MAX_MEMORY_OBJECTS; index++) {
-    const row = MEMORY_OBJECT_BASE + index * MemoryPart.WORDS
+  for (let part = 1; part <= MAX_MEMORY_OBJECTS; part++) {
+    const row = partAt(part)
     if (Atomics.load(words, row + MemoryPart.Kind) !== MemoryObjectKind.Part) continue
     if ((Atomics.load(words, row + word) & bit) === 0) continue
     const isLeaving = Atomics.load(words, row + MemoryPart.State) === PartState.Leaving
-    if (isLeaving || !has(index + FIRST_PART)) return true
+    if (isLeaving || !has(part)) return true
   }
   return false
 }

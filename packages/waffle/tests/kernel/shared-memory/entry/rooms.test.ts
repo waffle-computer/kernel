@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { NoteHeader } from "../../../../kernel/shared-memory/entry/notes.ts"
 import { StoreNotes } from "../../../../kernel/shared-memory/exchange/contract.ts"
 import { bind, copy, fileOf, page, programAt, roomAt, turn } from "../fixture.ts"
-import { first, programOn } from "./rooms-fixture.ts"
+import { first, programOn, SteppedGuest } from "./rooms-fixture.ts"
 import type { Order } from "./rooms-worker.ts"
 
 const PAGES = copy / page
@@ -155,6 +155,45 @@ test("the words of a room in a page lie where no exchange writes", () => {
   run.exchange(map, file)
   expect(file.data.every((byte) => byte === 7)).toBe(true)
   expect(spare).toEqual(before)
+})
+
+/**
+ * One thread takes a room, and another one does so directly before the step `at` of the first. Undefined when there are fewer steps.
+ * `free`: how many of the two rooms in the only page with rooms nobody has.
+ */
+function bothTake(free: number, at: number) {
+  const { memory, size, header, rooms, takes } = programWith()
+  takes(StoreNotes.rooms)
+  const had = takes(2)
+  for (const room of had.splice(0, free)) rooms.give(room)
+  const guest = new SteppedGuest()
+  const one = programOn(memory, size, header, guest).rooms
+  let steps = 0
+  let other: number | undefined
+  guest.beforeStep = () => {
+    if (steps++ === at) other = rooms.take()
+  }
+  const own = one.take()
+  if (other === undefined) return undefined
+  return { own, other, had, rooms, takes, size }
+}
+test("a thread that takes a room between any two steps of another one gets one of its own, and no page is lost", () => {
+  for (const free of [0, 1, 2]) {
+    let at = 0
+    for (let both = bothTake(free, at); both; both = bothTake(free, ++at)) {
+      const { own, other, had, rooms, takes, size } = both
+      expect(new Set(had.concat(own, other)).size).toBe(had.length + 2)
+      rooms.give(own)
+      rooms.give(other)
+      // Each page that was added can be found, so all its rooms are there without one more.
+      const pages = size[0]!
+      const left = (pages - PAGES) * 2 - had.length
+      expect(new Set(had.concat(takes(left))).size).toBe(had.length + left)
+      expect([free, at, size[0]]).toEqual([free, at, pages])
+    }
+    // At least the step that takes the room, and without a free one those that make a page.
+    expect(at).toBeGreaterThan(free === 0 ? 4 : 0)
+  }
 })
 
 test("threads that take and give at the same time never have the same room", async () => {

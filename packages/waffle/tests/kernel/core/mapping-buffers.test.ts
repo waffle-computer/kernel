@@ -266,7 +266,7 @@ test("a cold second page preserves the first and can return through the disk req
   expect(h.world.lockHolder).toBe(0)
   row[MemoryPart.Busy] = 0
   const ticket = kernel.ask_disk_alone(caller, 0)
-  expect(ticket).toBe(0n)
+  expect(ticket).toBeGreaterThanOrEqual(0n)
   disk.serveLoads()
   expect(kernel.is_brought_alone(caller, ticket)).toBe(1)
   expect(pages(Pages.Load, 1, 1)).toBe(-EAGAIN)

@@ -4,14 +4,14 @@ import { EAGAIN, EINVAL } from "../../../core/control/errno.ts"
 import { type BlockingImport, NO_DEADLINE, type Placement, type Seat } from "../../abi/placement.ts"
 import type { Task } from "../../worker/task/task.ts"
 import { isOutOfStack } from "../../core/host-calls.ts"
-import { MAX_MEMORY_OBJECTS } from "../../tables/regions.ts"
+import { busyAt, MAX_MEMORY_OBJECTS } from "../../tables/regions.ts"
 import { Answer } from "../../core/shared-numbers.ts"
 import { Busy, MapFlag, MappingCalls, PartState, Work } from "../calls.ts"
 import type { HeldPart } from "../exchange/exchange.ts"
 import { futexWord } from "../home.ts"
 import type { MappedThread, Steps, WorkHost } from "./contract.ts"
 import { PartPages } from "./pages.ts"
-import { busyAt, locked, stepsImport } from "./waiting.ts"
+import { locked, stepsImport } from "./waiting.ts"
 
 const WRITE = 2
 const FREE = 0

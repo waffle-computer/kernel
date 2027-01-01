@@ -62,7 +62,7 @@ interface Futex {
   enter_wait(caller: number, address: number): number
   leave_wait(caller: number): number
 }
-interface Alone {
+export interface Alone {
   ask_disk_alone(caller: number, asked: number): bigint
   is_brought_alone(caller: number, ticket: bigint): number
 }

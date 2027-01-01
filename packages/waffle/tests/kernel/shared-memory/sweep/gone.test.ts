@@ -14,7 +14,8 @@ import {
   PartKeeper,
 } from "../../../../kernel/shared-memory/sweep/keeper.ts"
 import { askDisk } from "../../../../kernel/shared-memory/sweep/needs.ts"
-import { drive, pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
+import { pause } from "../../../../kernel/shared-memory/delivery/mail.ts"
+import { drive } from "../../../../kernel/shared-memory/sweep/steps.ts"
 import { mappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { unlink } from "../../core/programs.ts"

@@ -27,7 +27,10 @@ const POINTER_BYTES = 4
 /** Pointer and length, as in `iovec`. */
 const LIST_AT = 1
 
-/** `shared-memory/DESIGN.md`, R3. */
+/**
+ * Around every other call mapped bytes are exchanged: what this program has stored goes out first, and what others have stored comes in
+ * after it. Nobody else can tell when one of these was called, so nobody can expect that of them.
+ */
 const QUIET: ReadonlySet<string> = new Set([
   "wasi_snapshot_preview1.clock_time_get",
   "wasi_snapshot_preview1.clock_res_get",

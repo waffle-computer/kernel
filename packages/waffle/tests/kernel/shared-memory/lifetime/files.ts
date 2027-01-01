@@ -16,7 +16,7 @@ import {
 } from "../../../../kernel/shared-memory/calls.ts"
 import type { FromPage } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { PageBuffers } from "../../../../kernel/shared-memory/delivery/page.ts"
-import { pause } from "../../../../kernel/shared-memory/delivery/table.ts"
+import { pause } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import {
   type WorkerBuffers,
   workerBuffers,

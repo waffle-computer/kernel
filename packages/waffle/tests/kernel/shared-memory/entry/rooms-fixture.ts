@@ -6,13 +6,22 @@ import { PAGE_BYTES } from "../../../../memory/wasm-pages.ts"
 
 export const first = PAGE_BYTES + StoreNotes.header
 
+/** Something can happen directly before each atomic step that a thread makes at the words of a room. */
+export class SteppedGuest extends Guest {
+  beforeStep: () => void = () => {}
+  override get words(): Int32Array<ArrayBufferLike> {
+    this.beforeStep()
+    return super.words
+  }
+}
+
 /** `size` has how many pages the program has, as the kernel's table. Its memory may have more. */
 export function programOn(
   memory: WebAssembly.Memory,
   size: Int32Array,
   header: NoteHeader,
+  guest = new Guest(),
 ): { readonly rooms: Rooms; readonly guest: Guest } {
-  const guest = new Guest()
   guest.bind(memory, { words: size, at: 0 })
   const most = memory.buffer.byteLength / PAGE_BYTES
   const grow = (pages: number): number => {
