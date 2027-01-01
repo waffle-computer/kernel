@@ -291,7 +291,7 @@ const ASKS_NO_SIGN: Mutant = {
   name: "asks-no-sign-what-a-refusal-meant",
   file: storeFile("disk-file.ts"),
   find: "    const sign = await look.sign\n    await stopIfCleared(sign)\n",
-  replace: "    throw error\n",
+  replace: "    const sign = await look.sign\n    if (sign) throw error\n",
 }
 
 test("a start without a sign may say only that its files were refused in a clear, and the next tab saves", async () => {
@@ -307,14 +307,14 @@ test("a start without a sign may say only that its files were refused in a clear
   expect(all).toContain("NotFoundError: Entry not found")
 })
 test("nothing excuses the same end without a clear", async () => {
-  const { violation, isExcused } = await startIn(
+  const { says, violation, isExcused } = await startIn(
     await buildTabs(REFUSES_ALL),
     UNAWARES.times,
     undefined,
   )
+  expect(says).toContain(SENTENCE)
   expect(isExcused).toBe(false)
   expect(violation?.property).toBe(Rule.TELLS_WHY)
-  expect(violation?.cause).toContain(SENTENCE)
 })
 test("a start with a sign from before the clear says that the site was cleared", async () => {
   const forgets = await buildTabs(ASKS_NO_SIGN)
