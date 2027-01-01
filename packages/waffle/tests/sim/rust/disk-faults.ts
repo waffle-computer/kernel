@@ -143,7 +143,7 @@ const inPrograms: readonly DiskDefect[] = [
   {
     // As if what somebody has said about a file of their own were the system image's.
     name: "update-takes-any-file",
-    caughtBy: DiskCheck.STATE,
+    caughtBy: DiskCheck.GIVES,
     foundIn: "programs-take-no-names-from-others",
     file: Crate.MAKING,
     find: "mode.is(FileType::File) && mode.has(mode_flag::OF_IMAGE)",
