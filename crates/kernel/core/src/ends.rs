@@ -17,7 +17,7 @@ use crate::memories::{free_kept, free_memory};
 use crate::memory_groups::{self, Writer};
 use crate::names::use_less;
 use crate::notices;
-use crate::pipes::close_end;
+use crate::pipes::{close_end, count_freed, free_block};
 use crate::process_files::{self, tell_of_life};
 use crate::signals::{
     pass_on, release, rows_in_use, send, stands_still, status_of, threads_of, wake_threads,
@@ -199,8 +199,7 @@ fn drop_last(me: Locked, file: FileId) {
     if row.kind().is(FileKind::Computed)
         && let KeptText::In(block) = row.text().get()
     {
-        me.set(block.owner(), None);
-        me.add(global::blocks(), -1);
+        free_block(me, block);
     }
     release_handle(me, row.open_handle(me.quiet()));
     // An orphan has had none.
@@ -562,7 +561,7 @@ pub fn hand_over(me: Locked, from: BlockOwner, to: Option<BlockOwner>, kept: u32
         }
     }
     if to.is_none() && given > 0 {
-        me.add(global::blocks(), -given);
+        count_freed(me, given);
     }
 }
 /// The blocks of a process whose Worker is lost. Those of its next program stay.
@@ -681,10 +680,9 @@ fn wait_for(
     wait: Wait,
 ) -> Result<Option<Child>, Stop> {
     let which = match which.ok_or(Errno::EINVAL)? {
-        WaitFor::Pid if id.0 <= 0 => return Err(Errno::EINVAL.into()),
-        WaitFor::Group if id.0 < 0 => return Err(Errno::EINVAL.into()),
+        // Whoever asks for the caller's own group says its number, see `own_group` in the bridge.
+        WaitFor::Pid | WaitFor::Group if id.0 <= 0 => return Err(Errno::EINVAL.into()),
         WaitFor::Pid => Which::Is(id),
-        WaitFor::Group if id == Pid(0) => Which::OfGroup(me.process.group().get()),
         WaitFor::Group => Which::OfGroup(id),
         WaitFor::Any => Which::Any,
     };

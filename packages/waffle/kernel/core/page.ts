@@ -17,10 +17,14 @@ import { Whence } from "../abi/wire.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
 import { LockTaken } from "../tables/lock.ts"
+import type { Awaited } from "../tables/page-wait.ts"
+import { busyAt } from "../tables/regions.ts"
 import { freeIfLeft, retryIfHeld } from "./host/held.ts"
 import type { TableOwner } from "./host/table-owner.ts"
 import { Kind } from "../tables/kinds.ts"
 import { Errno, F, isStored, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../tables/memory.ts"
+import { Head, LoadField, LoadState } from "../tables/store.ts"
 import { type Stat, Time, OUTSIDE } from "../tables/files.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
 import type { Filling } from "../worker/task/unfinished.ts"
@@ -29,6 +33,7 @@ import { type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
 import { type Contents, notDone } from "./host-calls.ts"
+import type { PartPause } from "../shared-memory/files/contract.ts"
 import type { FileImports } from "../shared-memory/files/imports.ts"
 import { noPartNeeded } from "./mapped-needs.ts"
 import type { SteppedResize } from "../shared-memory/files/resize.ts"
@@ -277,6 +282,10 @@ const never = ((): never => {
   throw new Error("no call of the page comes here")
 }) as WebAssembly.ImportValue
 
+/** Which words the core keeps for the page's own steps, from the first one on. */
+const Asks = { BEFORE: 0, SAVE: (AREA.ASKED_SAVE - AREA.ASKED_BEFORE) / WORD_BYTES } as const
+const NO_TICKET = 0
+
 /** What comes with the first call. */
 interface Instance {
   readonly core: RustCore
@@ -309,8 +318,10 @@ export class PageCore {
   readonly data: number
   /** What the page says beside its calls, for the core. */
   private readonly said: Int32Array
-  /** How often the calls of this step have asked the disk Worker for something. */
-  private readonly askedBefore: Int32Array
+  /** How often the calls of this step have asked the disk Worker for something, and the ticket of the save that they wait for. */
+  private readonly asks: Int32Array
+  /** The store's words, so that `Head` counts from their start. */
+  private readonly w: Int32Array
   private instance: Instance | undefined
   /** The process of `PAGE_ITSELF`. */
   private itself: number | undefined
@@ -359,7 +370,8 @@ export class PageCore {
     this.data = room + ROOM.DATA
     const area = areaOf(modules, kernel.at, PAGE_OWNER)
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
-    this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
+    this.asks = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, Asks.SAVE + 1)
+    this.w = kernel.words.subarray(kernel.at.base)
     // The handlers of terminals and folders already forward to the current page core.
     kernel.mutex.onDropped ??= () => kernel.pageCore?.afterDrop?.()
   }
@@ -507,7 +519,29 @@ export class PageCore {
   }
   /** Grows when the disk Worker has to bring something else, or to save again. */
   get asked(): number {
-    return this.askedBefore[0]!
+    return this.asks[Asks.BEFORE]!
+  }
+  /**
+   * For what the disk Worker still owes this step, after a call has answered `BLOCK`, or else for whoever uses the mapped part that it
+   * needs. `undefined` when there is no such word: the disk has answered by now, or the call waits for something else, or has to look
+   * again because somebody was faster.
+   */
+  get awaited(): Awaited | undefined {
+    const { asks, kernel, partPause: pause, w, waiting } = this
+    for (const process of waiting) {
+      const at = Head.LOADS + (FIRST_PROCESS_LOAD + process) * LoadField.WORDS + LoadField.STATE
+      if (Atomics.load(w, at) === LoadState.ASKED) return { w, at, seen: LoadState.ASKED }
+    }
+    const ticket = asks[Asks.SAVE]!
+    const seen = Atomics.load(w, Head.SYNC_DONE)
+    const isSaved = ticket === NO_TICKET || ((seen - ticket) | 0) >= 0
+    if (!isSaved) return { w, at: Head.SYNC_DONE, seen }
+    const isUsed = pause !== undefined && "holder" in pause
+    return isUsed ? { w: kernel.words, at: busyAt(pause.part), seen: pause.holder } : undefined
+  }
+  /** What the last call has to wait for before it can use a mapped part, when that isn't the disk. */
+  get partPause(): PartPause | undefined {
+    return this.parts?.parts.pause
   }
   /**
    * Whether the last call has to wait for a mapped part that somebody else uses, or for its buffer. It has nothing to do before that,
@@ -538,7 +572,7 @@ export class PageCore {
     this.waiting.clear()
     this.parts?.forgetAll()
     // Not every step makes a call that sets it back.
-    if (this.parts) this.parts.parts.waitsForOthers = false
+    this.parts?.parts.forgetLook()
     this.owed = undefined
     this.endResizing()
     this.giveBack()
@@ -643,6 +677,13 @@ export class PageCore {
   lookAtOpen(slot: number, fd: number, wants?: FactsText): Facts | number | undefined {
     return this.looking(slot, AS_ITSELF, (core, caller) => factsOfOpen(core, caller, fd, wants))
   }
+  /** Whether an open file whose contents are elsewhere can get so many bytes, see `FilesInRust.hasRoom`. */
+  hasRoom(slot: number, fd: number, bytes: number): number | undefined {
+    const process = this.prepared(slot, AS_ITSELF)
+    if (process === undefined) return undefined
+    const answer = this.instance!.core.hasRoom(process, fd, bytes)
+    return answer === Answer.NEEDS ? this.askFor(process) : answer
+  }
   private looking(
     slot: number,
     beside: Beside,
@@ -688,7 +729,7 @@ export class PageCore {
   /** Every call that takes the lock comes through here, and none is made with broken tables. */
   private current(): Instance | undefined {
     this.kernel.broken.mustBeWhole()
-    if (this.parts) this.parts.parts.waitsForOthers = false
+    this.parts?.parts.forgetLook()
     if (this.kernel.mutex.held()) return undefined
     return this.instance ?? this.start()
   }

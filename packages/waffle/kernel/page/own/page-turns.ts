@@ -1,19 +1,26 @@
 /**
- * The page has a single row for disk requests. A blocked step keeps its turn until the disk answers. One that waits for a mapped part
+ * The page has a single row for disk requests. A blocked step keeps its turn until the disk answers. It waits for that answer and not
+ * for a timer: a browser runs the timers of a hidden page once a second, and later once a minute. One that waits for a mapped part
  * lets others come first, because a program can use that for as long as it likes. `OpenedFile` and `Contents` keep their own order.
  */
 import { BLOCK } from "../../abi/calls.ts"
 import { PAGE_OWNER } from "../../tables/layout.ts"
 import { Head } from "../../tables/store.ts"
 import { LockTaken } from "../../tables/lock.ts"
+import type { Awaited } from "../../tables/page-wait.ts"
+import { nextTurn } from "../../tables/sleep.ts"
 import { NO_PROGRAM } from "../../worker/task/unfinished.ts"
 import type { PageFilesInRust } from "../../core.ts"
+import { DUE, type PartPause } from "../../shared-memory/files/contract.ts"
 import type { PageFiles } from "../page-files.ts"
 
+/** WebKit can lose the wake-up, so the page also looks by itself. */
 const FIRST_MS = 1
 const LONGEST_MS = 16
 
 type Step = () => number
+
+const later = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 
 function tryStep(step: Step): number | undefined {
   try {
@@ -27,18 +34,30 @@ function tryStep(step: Step): number | undefined {
 /** A step with its own disk budget and deadline. It keeps them, and what it waits for, while others come first. */
 class Waiting {
   private delay = FIRST_MS
+  /** How often in a row nothing was on its way, and nothing had come either: somebody else has to go on first. */
+  private idle = 0
+  private awaited: Awaited | undefined
+  private pause: PartPause | undefined
   private goOn = (): void => {}
 
   constructor(readonly step: Step) {}
 
-  /** The last answer made progress. Look again before the disk can evict what it just brought. */
-  hasProgress(): void {
-    this.delay = FIRST_MS
+  /** The step has to wait. What for is known only until another step comes. */
+  hasLooked({ awaited, partPause: pause }: PageFilesInRust, hasAsked: boolean): void {
+    this.awaited = awaited
+    this.pause = pause
+    // The last answer made progress. Look again before the disk can evict what it just brought.
+    if (hasAsked) this.delay = FIRST_MS
+    const goesOn = hasAsked || awaited !== undefined || pause === DUE
+    this.idle = goesOn ? 0 : this.idle + 1
   }
-  async sleep(): Promise<void> {
-    const { delay } = this
+  /** Until it is worth to look again. */
+  async rest({ lastCalls }: Pick<PageFiles, "lastCalls">): Promise<void> {
+    const { awaited, delay, pause } = this
     this.delay = Math.min(LONGEST_MS, delay * 2)
-    await new Promise((resolve) => setTimeout(resolve, delay))
+    if (awaited) return lastCalls.change(awaited, delay)
+    const look = this.idle <= 1 ? nextTurn() : later(delay)
+    await (pause && "settles" in pause ? Promise.race([pause.settles, look]) : look)
   }
   leave(files: PageFilesInRust): void {
     this.goOn = files.putAside()
@@ -79,7 +98,7 @@ export class PageTurns {
     for (;;) {
       const { result, next } = await this.inTurn(waiting)
       if (result === BLOCK) {
-        await waiting.sleep()
+        await waiting.rest(this.page)
         continue
       }
       if (!next) return result
@@ -134,9 +153,10 @@ export class PageTurns {
     for (;;) {
       const asked = files.asked
       const result = look() ?? (await page.lock.again(look))
-      if (result !== BLOCK || files.waitsForOthers) return result
-      if (files.asked !== asked) waiting.hasProgress()
-      await waiting.sleep()
+      if (result !== BLOCK) return result
+      waiting.hasLooked(files, files.asked !== asked)
+      if (files.waitsForOthers) return result
+      await waiting.rest(page)
     }
   }
 }

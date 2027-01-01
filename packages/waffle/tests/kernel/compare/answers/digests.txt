@@ -1766,10 +1766,11 @@ give a copy of a process whose program is a file to somebody else
   after: calls #feb0be5c, processes #8060332d, rest #12c17d0f
 
 give a process whose program was a file to a certain Worker
-  before: files #69025cee, processes #119420f8, rest #13ad6913
+  before: files #69025cee, processes #d700496a, rest #13ad6913
   after: calls #74df5a58, files #857bd88a, processes #1b679418, woken #faebc92d, rest #6b53871d
 
 give a process to a certain Worker
+  before: processes #c56c2872
   after: calls #74df5a58, processes #cbb1d2f7, woken #faebc92d
 
 learn programs
@@ -1779,7 +1780,7 @@ learn programs
   stopped between 3: processes #9c812280
 
 take a process that was given to this Worker
-  before: files #a0feb631, processes #ab920760, rest #84354369
+  before: files #a0feb631, processes #dbc531da, rest #84354369
   after: calls #b4717018
 
 take the process that has waited longest
@@ -1811,7 +1812,7 @@ take one as a Worker that is busy
   after: calls #2b16ebf8, processes #53ec90ab, rest #0fa41d58
 
 finish a job
-  before: processes #7e74a9dc, pipes #6edb341b, rest #5d8d8dfb
+  before: processes #aea7d456, pipes #6edb341b, rest #5d8d8dfb
   after: calls #74df5a58, processes #643b589b, pipes #c8fc8ebe, rest #b87964df
 
 reserve blocks
@@ -1937,7 +1938,7 @@ the last thread leaves for a program that somebody can start
 
 the last thread leaves for a program that one Worker can start
   stopped between: not compared
-  before: memory #ee8595d2, files #c4482318, processes #b8f72be7, pipes #c1e037bb, rest #fa216e0f
+  before: memory #ee8595d2, files #c4482318, processes #7e635459, pipes #c1e037bb, rest #fa216e0f
   after: calls #74df5a58, files #70ec287a, processes #e669d96c, pipes #c840e46a, woken #faebc92d, rest #055f4c23
 
 the last thread leaves a program that was a file

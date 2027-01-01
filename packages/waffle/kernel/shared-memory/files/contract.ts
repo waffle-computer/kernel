@@ -22,6 +22,16 @@ export type FileCore = Pick<
   "around" | "caller" | "kernel" | "mapped" | "stage" | "whole" | "worker"
 >
 
+/** Nobody else has to do anything first. */
+export const DUE = { isDue: true } as const
+/** What a call about a part has to wait for, when that isn't the disk. */
+export type PartPause =
+  /** Until the Busy word of this part is no longer `holder`. */
+  | { readonly part: number; readonly holder: number }
+  /** Until its buffer is there, or will not come. */
+  | { readonly settles: Promise<void> }
+  | typeof DUE
+
 /** How one kind of caller waits. All of it is for the call that `by` stands for. */
 export interface Patience {
   /** Under Busy, directly after `Answer.NEEDS`: asks the disk. 0, or a negative errno. */

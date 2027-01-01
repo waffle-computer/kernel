@@ -20,9 +20,10 @@ const PATH = `${FOLDER}/file`
 const BYTES = new Uint8Array(3)
 /** No program runs here, so nobody else has this number. */
 const KEEPER = 0
-/** What the page sleeps after a look that brought something to light, and then twice as long each time, up to the last one. */
+/** What the page waits at most for the disk, twice as long each time, up to the last one. */
 const PAUSES_MS = [1, 2, 4, 8, 16, 16] as const
-const [SHORTEST_MS] = PAUSES_MS
+/** An answer that is there already takes no wait, only the next turn of the page. This is the timer in case the message for that is lost. */
+const TURN_MS = 50
 
 afterEach(() => mock.restore())
 
@@ -117,7 +118,7 @@ test("a disk that answers before the page sleeps is asked once for each thing", 
   expectFound(page, seen.asked)
   // One look for each answer, and the one that finds the file.
   expect(seen.looks).toBe(seen.asked.length + 1)
-  expect(seen.sleptMs).toEqual(seen.asked.map(() => SHORTEST_MS))
+  expect(seen.sleptMs).toEqual(seen.asked.map(() => TURN_MS))
   // Now all of it is in memory.
   const again = watched(page, () => {})
   expect(await page.files.patient(again.step)).toBe(0)
@@ -127,14 +128,16 @@ test("a disk that answers before the page sleeps is asked once for each thing", 
 test("the page asks a slow disk once, looks ever less often, and soon again after an answer", async () => {
   const page = coldPage()
   const { seen, step } = watched(page, (looks) => {
-    if (looks < PAUSES_MS.length) return
+    // It is slow with the first question, and once more with the second one.
+    if (looks <= PAUSES_MS.length || looks === PAUSES_MS.length + 2) return
     expect(page.near.disk.serveLoads()).toBe(true)
   })
   expect(await page.files.patient(step)).toBe(0)
   expectFound(page, seen.asked)
-  const later = seen.asked.slice(1)
-  expect(seen.looks).toBe(PAUSES_MS.length + later.length + 1)
-  expect(seen.sleptMs).toEqual(Array.from<number>(PAUSES_MS).concat(later.map(() => SHORTEST_MS)))
+  const answers = seen.asked.map(() => TURN_MS)
+  expect(seen.looks).toBe(PAUSES_MS.length + 1 + answers.length + 1)
+  const [shortest] = PAUSES_MS
+  expect(seen.sleptMs).toEqual([...PAUSES_MS, TURN_MS, shortest].concat(answers.slice(1)))
 })
 
 test("a page that finds the lock taken after an answer looks again, and asks for nothing twice", async () => {
@@ -158,7 +161,7 @@ test("a page that finds the lock taken after an answer looks again, and asks for
   expect(seen.taken).toBe(TRIES)
   expect(seen.looks).toBe(seen.asked.length + TRIES + 1)
   // The tries for the lock are no waits for the disk.
-  expect(seen.sleptMs).toEqual(seen.asked.map(() => SHORTEST_MS))
+  expect(seen.sleptMs).toEqual(seen.asked.map(() => TURN_MS))
 })
 
 test("what the disk refuses a call that gave up is not the answer of the next one", async () => {

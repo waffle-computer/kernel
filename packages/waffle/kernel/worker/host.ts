@@ -3,7 +3,7 @@
  * give it back. How a program waits is the business of `suspend-host.ts` and `lane/lane-host.ts`.
  */
 import { makeTask, type Preparing, type Task, type ThreadEntry } from "./task/task.ts"
-import { act as applyAction, type Lifecycle } from "./task/spawn.ts"
+import { actAll, findCutOff, type Lifecycle } from "./task/spawn.ts"
 import { BLOCK, type ExecRequest, GONE, type SpawnRequest } from "../abi/calls.ts"
 import { candidates } from "../abi/exec-request.ts"
 import { causeOf, clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
@@ -42,6 +42,7 @@ import {
   arenaOf,
   type Compiled,
   type CompiledFile,
+  compiledOf,
   copyMemory,
   type Exports,
   forget,
@@ -67,7 +68,9 @@ import { pack, packState, unpack, unpackState } from "./hand-over.ts"
 import { compileAhead, type Lent, type ProgramFile, worked } from "./program-file.ts"
 import { KnownPrograms } from "./known-programs.ts"
 import { ProgramFinder, Starting } from "./starting.ts"
+import { comesBack } from "./instances/kept-back.ts"
 import { Instances } from "./instances/instances.ts"
+import { MappedMemories } from "./instances/mapped-memories.ts"
 import type { MemoryBudget, Waiting } from "./instances/memory-budget.ts"
 import { reasonOf } from "./instances/refusal.ts"
 import { Room } from "./instances/room.ts"
@@ -77,9 +80,7 @@ import type { Slots } from "./instances/slots.ts"
 import { traced } from "./traced.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { FOREIGN } from "../late/vouched.ts"
-import { Lifetime } from "../shared-memory/lifetime/lifetime.ts"
 import { abandonCall, cleanUpAfter } from "../calls/cut-off.ts"
-import { wholeBeside } from "./instances/beside.ts"
 
 const FAULT_STATUS = 1
 const CANNOT_START = 126
@@ -117,6 +118,7 @@ export abstract class Host implements Lifecycle {
     turns: 0,
     sent: 0,
     moved: 0,
+    returned: 0,
     taken: 0,
     takenMs: 0,
     takenMostMs: 0,
@@ -134,7 +136,7 @@ export abstract class Host implements Lifecycle {
   readonly shared: SharedImages
   readonly core: RustCore
   /** What the programs here have mapped, when their memory changes hands. */
-  readonly mappings: Lifetime<Image>
+  readonly mappings: MappedMemories
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
   readonly programs: KnownPrograms
@@ -188,7 +190,10 @@ export abstract class Host implements Lifecycle {
       if (p) this.stopClock(p)
     }
     core.readFrom(image)
-    this.mappings = new Lifetime(core, kernel, options.mappings?.(this))
+    const { room, budget } = this
+    const alone = (waiting: Image): boolean => this.alone(waiting)
+    const around = { kernel, core, room, budget, alone, diagnostic: options.diagnostic }
+    this.mappings = new MappedMemories(around, options.mappings?.(this))
   }
 
   /** Before the first instruction of `program`, however it was started. */
@@ -431,7 +436,10 @@ export abstract class Host implements Lifecycle {
     const program = p.next!
     if (!keepsFile(program)) this.closeFile(p.slot)
     const at: Waiting = { rounds: undefined }
-    const errno = this.room.toGoOn(p, program, at)
+    return this.launched(p, program, at, this.room.toGoOn(p, program, at))
+  }
+  /** `errno` is what `Room.toGoOn` has just answered. */
+  private launched(p: Task, program: Program, at: Waiting, errno: number): Image | undefined {
     if (errno === BLOCK) return this.launchWithRoom(p, program, at)
     if (errno !== 0) return this.notLaunched(p, -errno)
     return this.startIn(this.room.take(p, program)!, p, program)
@@ -648,17 +656,13 @@ export abstract class Host implements Lifecycle {
     const holder = image.place.seat.proc
     for (let lender = this.nextLender(free); lender; lender = this.nextLender(free)) {
       free.push(lender)
-      if (this.parts(image, holder, lender.proc)) return free
+      if (this.mappings.part(image, holder, lender.proc)) return free
       // The kernel ends one for which there is no room. Then the next one gets the chance.
       if (this.calls.gone(lender.proc)) continue
       lenders.unshift(...free)
       return []
     }
     return free
-  }
-  /** Whether `mover` can go on in another memory than `holder`, also with what is mapped. */
-  private parts(image: Image, holder: Task, mover: Task): boolean {
-    return this.mappings.part(image, holder, mover) ?? true
   }
   /** It was killed while its child had its instance. What it had goes to the nearest of `lenders`, which wait behind it. */
   protected bury(lender: Snapshot, lenders: Snapshot[]): void {
@@ -683,62 +687,16 @@ export abstract class Host implements Lifecycle {
   }
   // Shared mappings
 
-  /**
-   * Before `p` changes what it has mapped: whoever has lent it the memory needs one of its own first. 0, or an errno, and then `p`
-   * must not go on with that.
-   */
+  /** As `MappedMemories.beforeMapping`. */
   beforeMapping(p: Task): number {
-    const image = p.image!
-    if (image.number === NONE) return 0
-    if (image.lenders.at(-1)?.shared && !this.waitsNoMore(image)) return ENOMEM
-    return this.alone(image) ? 0 : ENOMEM
+    return this.mappings.beforeMapping(p)
   }
-  /** The nearest `vfork` parent of the program in `image` can move from now on. False when there is no room for it. */
-  private waitsNoMore(image: Image): boolean {
-    const { lenders } = image
-    const parent = lenders.at(-1)!
-    if (!this.room.isKeptFor({ ...parent, pages: pagesOf(image), shared: false }, image))
-      return false
-    const before = heldBy(parent)
-    const all = wholeBeside(image, parent)
-    if (!all) {
-      this.kernel.changes.giveUpMemory(parent.proc.slot)
-      return false
-    }
-    this.budget.count(heldBy(all) - before)
-    lenders[lenders.length - 1] = all
-    return true
-  }
-  /** Undefined when the program in `image` can run at once. Otherwise it can afterwards, unless it is over by then. */
   protected arrives(image: Image): Promise<void> | undefined {
-    return this.mappings
-      ?.comesIn(image)
-      ?.catch((error: unknown) => this.losesMappings(image, error))
+    return this.mappings?.arrives(image)
   }
-  /** The same once it runs no more. Only then others may hear why. `error` as in `outcome`. */
+  /** `error` as in `outcome`. */
   protected departs(image: Image, error: unknown): Promise<void> | undefined {
-    const { mappings } = this
-    if (!mappings.threadIn(image)) return undefined
-    // Others make calls while it waits, and must find nothing of the one that it was cut off in.
-    cleanUpAfter(this, image.place.seat.broken.value ?? error)
-    return mappings.goesOut(image)?.catch((error: unknown) => this.losesMappings(image, error))
-  }
-  /** The same in the call that replaces it. A memory that somebody else has torn since ends it there, before anything changes. */
-  protected isReplaced(image: Image): void {
-    try {
-      this.mappings.isReplaced(image)
-    } catch (error) {
-      this.losesMappings(image, error)
-      throw LEAVE
-    }
-  }
-  /** Its copies are not what the files have, or the files miss something, whatever it has said about its end. */
-  private losesMappings(image: Image, error: unknown): void {
-    this.kernel.heed()
-    const { proc } = image.place.seat
-    this.options.diagnostic?.(`process ${proc.pid}: ${String(error)}\n`)
-    proc.over = signaled(Signal.KILL)
-    image.spoiled = true
+    return this.mappings.departs(image, error)
   }
 
   // Fork
@@ -869,22 +827,8 @@ export abstract class Host implements Lifecycle {
   private gotCopies(program: Program, { module: copies, hasAll }: Copies): void {
     const all = program.companions.concat(copies)
     this.canFork(program, all, hasAll ? all.length : program.fork!.files)
-    const { id, module, first, again, shared, long, tables, fork, outside, companions, source } =
-      program
-    if (id === NONE) return
-    this.options.share?.({
-      id,
-      module: module!,
-      first,
-      again,
-      shared,
-      long,
-      tables,
-      fork,
-      outside,
-      companions,
-      source,
-    })
+    const { companions } = program
+    if (program.id !== NONE) this.options.share?.({ ...compiledOf(program), companions })
   }
   protected noCompanion(program: Program, error: unknown): void {
     this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)
@@ -951,7 +895,7 @@ export abstract class Host implements Lifecycle {
       !saved.shared && !this.room.has(parent) && this.mayQueue(parent, program, resumeJob(program))
     // When it stays after all, it has the rows of its parent and the kernel forgets those that it would have needed.
     const send = (): boolean =>
-      this.parts(image, parent, child) &&
+      this.mappings.part(image, parent, child) &&
       this.sendCaptured(program, { ...saved, proc: child }, true)
     if (mayLeave && this.room.sends(parent, child, send)) {
       this.room.drop(parent)
@@ -994,7 +938,7 @@ export abstract class Host implements Lifecycle {
       return undefined
     }
     const child = this.child(parent, slot)
-    if (!this.parts(image, parent, child)) {
+    if (!this.mappings.part(image, parent, child)) {
       this.undo(child)
       this.room.drop(parent)
       parent.forkResult = -EAGAIN
@@ -1111,7 +1055,11 @@ export abstract class Host implements Lifecycle {
   private startFound(p: Task, start: Starting, program: Program): number {
     // The Worker that answers lanes compiles it.
     if (start.hasAdapter) return this.startApart(p, start, program)
-    if (this.leavesEarly(p, program)) return this.become(p, start, program)
+    if (this.leavesEarly(p, program)) {
+      // Even when there is nothing. While it waited here for the compiler, its parent would need a memory too, and end without one.
+      this.keepBack(p, program)
+      return this.become(p, start, program)
+    }
     const waits = this.prepared(p, start, program)
     if (waits !== 0) return waits
     const next = start.program!
@@ -1121,8 +1069,31 @@ export abstract class Host implements Lifecycle {
   }
   /** 0 when there is room for `program`, here or where it starts, or `BLOCK`. Whoever asks can still hear that there is none. */
   private makeRoom(p: Task, start: Starting, program: Program): number {
-    const leaves = this.isTaken(p, program) && this.room.fitsElsewhere(p, program)
-    return leaves ? 0 : this.room.toBecome(p, program, this.calls.caller ?? p, start)
+    const canComeBack =
+      this.isTaken(p, program) &&
+      this.room.fitsElsewhere(p, program) &&
+      this.canComeBack(p, program)
+    start.keepsBack(canComeBack)
+    return canComeBack ? 0 : this.room.toBecome(p, program, this.calls.caller ?? p, start)
+  }
+  /** Whether enough is kept back here for `program` to begin after all when the Worker that takes `p` gets no memory. */
+  private canComeBack(p: Task, program: Program): boolean {
+    return this.keepBack(p, program) === undefined
+  }
+  /** Or why there is too little. */
+  private keepBack(p: Task, program: Program): unknown {
+    return this.room.keepBack(p, program, () => this.isStarting(p))
+  }
+  /** Whether the next program of `p` has not begun. It is on its way to another Worker, or waits here until it can. */
+  private isStarting({ home, pid, starting }: Task): boolean {
+    const { kernel } = this
+    if (kernel.proc(home, P.Pid) !== pid) return false
+    const state: ProcState = kernel.proc(home, P.State)
+    const isThere = state === ProcState.Running || state === ProcState.Ready
+    if (!isThere) return false
+    if (starting || this.tasks.get(home)?.next) return true
+    // The core sets the job before it clears the other.
+    return kernel.proc(home, P.After) !== Job.None || kernel.proc(home, P.Job) !== Job.None
   }
   /** Whether another Worker takes `p` to start `program` there. */
   private isTaken(p: Task, program: Program): boolean {
@@ -1151,8 +1122,8 @@ export abstract class Host implements Lifecycle {
   private startsApart(p: Task, program: Program): boolean {
     return this.kernel.hasThreads(p.slot) || this.mustLeave(p, program) || keepsFile(program)
   }
-  private become(p: Task, { request, name }: Starting, program: Program): number {
-    if (p.image) this.isReplaced(p.image)
+  private become(p: Task, { request, name, canComeBack }: Starting, program: Program): number {
+    if (p.image) this.mappings.isReplaced(p.image)
     this.counters.execs++
     this.files.questions.forget(p.slot)
     p.argv = request.argv
@@ -1170,7 +1141,7 @@ export abstract class Host implements Lifecycle {
     p.alarm = alarmOf(this.kernel, p.slot)
     const stays = this.room.has(p)
     if (!stays && program.module) this.room.makeWay(p, program)
-    if (stays || program.id === NONE || !this.goesAway(p) || !this.send(p, program))
+    if (stays || program.id === NONE || !this.goesAway(p) || !this.send(p, program, canComeBack))
       p.next = program
     return GONE
   }
@@ -1208,7 +1179,9 @@ export abstract class Host implements Lifecycle {
     // What a program behind a lane has doesn't count.
     const waits = hasAdapter
       ? 0
-      : this.room.toBecomeElsewhere(p, program, this.calls.caller ?? p, start)
+      : this.room.toBecomeElsewhere(p, program, this.calls.caller ?? p, start, () =>
+          this.isStarting(p),
+        )
     if (waits !== 0) return waits
     const only = hasAdapter ? kernel.bell!.worker : this.onlyIn(p, program)
     // The next program goes on with the time that this thread has run until now.
@@ -1220,7 +1193,7 @@ export abstract class Host implements Lifecycle {
     // The Worker of a program with an adapter can't take it from the tables, where the core keeps the path of the file.
     const strings = pack(argv, environ, hasAdapter ? path : "")
     // Until the process has the file and these, they belong to the thread that asks, and end with its Worker.
-    const job = this.request(p, p.slot, program, START, strings)
+    const job = this.request(p, p.slot, program, this.startJobOf(program), strings)
     if (!job) {
       kernel.releaseFiles(p.slot)
       return -ENOMEM
@@ -1231,7 +1204,7 @@ export abstract class Host implements Lifecycle {
       kernel.replace(p.slot, job, runs, only)
       return GONE
     }
-    if (p.image) this.isReplaced(p.image)
+    if (p.image) this.mappings.isReplaced(p.image)
     kernel.changes.runs(p.slot, runs)
     if (p.image) this.returnMemory(p.image, p)
     kernel.prepareExec(p.slot)
@@ -1288,14 +1261,15 @@ export abstract class Host implements Lifecycle {
     return kind === FileKind.PipeRead || kind === FileKind.PipeWrite
   }
   /** Let another Worker start the program of `p`. False when it stays here. */
-  private send(p: Task, program: Program): boolean {
+  private send(p: Task, program: Program, canComeBack = this.canComeBack(p, program)): boolean {
+    if (!canComeBack) return false
     // Afterwards its row may only be written where it is then.
     this.stopClock(p)
     p.moved = this.handOver(
       p,
       program,
       this.mayQueue(p, program, Job.Exec),
-      START,
+      this.startJobOf(program),
       pack(p.argv, p.environ),
     )
     if (p.moved) this.counters.sent++
@@ -1320,6 +1294,24 @@ export abstract class Host implements Lifecycle {
     this.counters.moved++
     this.forgetTask(p)
     this.release(snapshot)
+    return true
+  }
+  /** The job says who has kept something back for the program. Nobody has for one with a shared memory, or from a file. */
+  private startJobOf(program: Program): JobKind {
+    if (!comesBack(program)) return START
+    return { kind: Job.Exec, value: this.kernel.worker + 1, arena: 0, from: 0 }
+  }
+  /** Gives `p`, for which there is no room here, back to whoever has sent it with this `job`. False when nothing waits for it there. */
+  private giveBackJob(p: Task, job: JobRequest): boolean {
+    const { kernel } = this
+    const sender = job.value - 1
+    if (sender === NONE || sender === kernel.worker) return false
+    this.stopClock(p)
+    this.standStill(p)
+    kernel.giveJob(p.slot, sender, { ...job, value: START.value })
+    p.moved = true
+    this.forgetTask(p)
+    this.counters.returned++
     return true
   }
   private handOver(
@@ -1424,14 +1416,14 @@ export abstract class Host implements Lifecycle {
     const data = unpackState(kernel.data(job.block, job.bytes), task)
     if (job.kind === Job.Exec) {
       const [argv, environ] = unpack(data)
-      kernel.changes.finishJob(slot)
       task.argv = argv
       task.environ = environ
       task.next = program
       // It may have been one of several threads before.
       task.entry = undefined
+      if (!file && program.module) return this.launchSent(task, program, job)
+      kernel.changes.finishJob(slot)
       if (file) return this.startFile(task, program, file)
-      if (program.module) return this.launch(task)
       return this.bringFor(task, program, job.kind, (errno) =>
         this.startCompiled(task, program, errno),
       )
@@ -1456,6 +1448,16 @@ export abstract class Host implements Lifecycle {
     rewind(image, job.arena, task.entry, this.entrance)
     kernel.changes.finishJob(slot)
     return image
+  }
+  /** As `launch`, for a program that another Worker has sent with this `job`. */
+  private launchSent(p: Task, program: Program, job: JobRequest): Image | undefined {
+    this.closeFile(p.slot)
+    const at: Waiting = { rounds: undefined }
+    const errno = this.room.toGoOn(p, program, at)
+    if (errno === BLOCK && this.giveBackJob(p, job)) return undefined
+    // The other Worker keeps something back for as long as `p` has this.
+    this.kernel.changes.finishJob(p.slot)
+    return this.launched(p, program, at, errno)
   }
   private keep(program: Program, saved: Snapshot, at: Waiting): undefined {
     return this.goOnWithRoom(program, this.copied(saved), at)
@@ -1667,26 +1669,10 @@ export abstract class Host implements Lifecycle {
   private prepare(p: Task, preparing: Preparing): number {
     this.calls.caller = p
     try {
-      return this.actFor(preparing) || this.startChild(preparing)
+      return actAll(this.calls, this.childOf(preparing), preparing) || this.startChild(preparing)
     } finally {
       this.calls.caller = undefined
     }
-  }
-  /** 0 when all file actions of the child are done. */
-  private actFor(preparing: Preparing): number {
-    const { request, unfinished } = preparing
-    const child = this.childOf(preparing)
-    while (preparing.done < request.fileActions.length) {
-      const result = applyAction(
-        this.calls,
-        child,
-        request.fileActions[preparing.done]!,
-        unfinished,
-      )
-      if (result < 0) return result
-      preparing.done++
-    }
-    return 0
   }
   /** The child looks for the file itself: what was done for it can have changed where that is. */
   private startChild(preparing: Preparing): number {
@@ -1703,27 +1689,11 @@ export abstract class Host implements Lifecycle {
   }
   /** When this breaks down, `p` still knows the child, and its own end tries again. By then the row can be somebody else's. */
   private giveUp(p: Task, preparing: Preparing): void {
-    if (preparing.slot === NONE) this.findChild(p, preparing)
+    const { kernel, tasks } = this
+    if (preparing.slot === NONE) findCutOff(kernel, p, preparing, (slot) => tasks.has(slot))
     const { slot, pid } = preparing
-    if (slot !== NONE && this.kernel.find(pid) === slot) this.endUnstarted(this.childOf(preparing))
+    if (slot !== NONE && kernel.find(pid) === slot) this.endUnstarted(this.childOf(preparing))
     p.preparing = undefined
-  }
-  /**
-   * The child that the call of `p` made before it was cut off, if it came so far. Beside that one, only those that another Worker
-   * has just sent run here without a task, and they have a job.
-   */
-  private findChild(p: Task, preparing: Preparing): void {
-    const { kernel } = this
-    for (let slot = 0; slot < kernel.procHigh; slot++) {
-      const isChild = kernel.proc(slot, P.Parent) === p.home && !this.tasks.has(slot)
-      const isHere = kernel.proc(slot, P.Worker) === kernel.worker
-      const isSent = kernel.proc(slot, P.Job) !== Job.None
-      if (!isChild || !isHere || isSent) continue
-      if (kernel.proc(slot, P.State) !== ProcState.Running) continue
-      preparing.pid = kernel.proc(slot, P.Pid)
-      preparing.slot = slot
-      return
-    }
   }
   /** The end of a child that has run nothing. One that another Worker has already goes on there. */
   private endUnstarted(child: Task): void {

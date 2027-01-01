@@ -158,7 +158,7 @@ for threads. The headers also declare real-time signals and `sigqueue`.
 **`sigqueue` is unavailable.** Its wrapper returns `-1` with `errno` set to
 `ENOSYS`, even for a standard signal such as `SIGINT`. A program can install a handler for a
 real-time signal, but nothing can send one: `kill` and `pthread_kill` fail with `EINVAL`, and
-`raise` with `ENOSYS` on the main thread and `EINVAL` on others.
+`raise` with `ENOSYS` on the main thread and `EINVAL` on others. `raise(0)` sends nothing and returns 0.
 
 Include `<signal.h>` for the signal calls and `<unistd.h>` for `pause`.
 You do not need `_WASI_EMULATED_SIGNAL`. The `sigset_t` type uses musl's
@@ -249,6 +249,9 @@ delivery point. In a threaded program, `fork` in a handler fails with
 - With `waffle-locks.o`, `lockf` sets the same record locks as `fcntl`, from the current position. Without it
   both fail with `ENOTSUP`.
 - `struct dirent` has `char d_name[256]`, so a record of `readdir` can be copied as a whole struct.
+  A record of `scandir` is only as long as its name. Copy `d_name` from it as a string.
+- `__wasilibc_nocwd_openat_nomode` of `<wasi/libc-nocwd.h>` creates a file with mode 0666 less the umask, as
+  `fopen` does.
 - `pathconf` and `fpathconf` answer with constants and don't look at the file. There is no largest transfer
   size, and `_PC_LINK_MAX` is 127, as glibc says for a tmpfs.
 - `<malloc.h>` declares `memalign`, as does `<stdlib.h>` under `_GNU_SOURCE` or `_BSD_SOURCE`.

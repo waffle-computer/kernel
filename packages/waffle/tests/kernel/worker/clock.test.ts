@@ -50,9 +50,9 @@ function scene() {
     options: {},
     mayQueue: () => true,
     missed: () => {},
-    room: { leave: () => {} },
+    room: { leave: () => {}, keepBack: () => undefined },
     instances: { give: () => {} },
-    mappings: { threadIn: () => undefined },
+    mappings: { departs: () => undefined },
   }
   const counted = (): number => kernel.proc(program.slot, P.Cpu)
   return { here, there, program, image, parts, counted }

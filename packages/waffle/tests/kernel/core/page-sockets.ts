@@ -11,8 +11,8 @@ import type { Bound, SocketLook, SocketName } from "../../../kernel/core/host-ca
 import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { Head, PAGE } from "../../../kernel/tables/store.ts"
-import { makeWorld } from "../world.ts"
+import { DentryField, Head, PAGE } from "../../../kernel/tables/store.ts"
+import { makeWorld, ROWS_FOR_A_MOVE } from "../world.ts"
 import { standsFor } from "./image.ts"
 import { OwnPage } from "./own-page.ts"
 import { queueClose } from "./queued-close.ts"
@@ -31,6 +31,14 @@ import { inet, putAddress, RESULT, unix, VALUE } from "./socket-steps.ts"
 import { onWakes, Talker } from "./talker.ts"
 import type { World } from "../world.ts"
 import { secondThread } from "./relatives.ts"
+
+/** How many rows for names nobody has. */
+function freeNames({ store, at }: World): number {
+  let count = at.dentries - store[Head.DENTRY_HIGH]!
+  for (let name = store[Head.DENTRY_FREE]!; name !== 0; count++)
+    name = store[at.dentry + name * DentryField.WORDS + DentryField.NEXT]!
+  return count
+}
 
 const PORT = 5000
 /** How often the program has begun a new one. */
@@ -485,7 +493,7 @@ export const PAGE_SOCKET_CASES: Cases = {
       f.isWhole(h)
     }
   },
-  "a service can bind when a closed file holds the last free name row"(f) {
+  "a service can bind when a closed file holds the last row that a new name may take"(f) {
     const world = makeWorld(true, 256, 32, 256)
     const h = new Hand(true).with(world)
     const { root, store, at, kernel } = world
@@ -505,11 +513,10 @@ export const PAGE_SOCKET_CASES: Cases = {
     // Fill the shared table on the saved volume. The service itself is below
     // the in-memory quota, but still needs a physical row for its name.
     for (let i = 0; i < at.dentries; i++) {
-      if (store[Head.DENTRY_HIGH] === at.dentries && store[Head.DENTRY_FREE] === 0) break
+      if (freeNames(world) === ROWS_FOR_A_MOVE) break
       f.equal("another name", root.link("/open/a", "/open/alias-" + i), 0)
     }
-    f.equal("no unused row", store[Head.DENTRY_HIGH], at.dentries)
-    f.equal("no returned row", store[Head.DENTRY_FREE], 0)
+    f.equal("no row for a new name", freeNames(world), ROWS_FOR_A_MOVE)
     const from = world.rowOf(directory)
     queueClose(page, handle)
     const { answer, inode } = page.rust.bindSocket({ slot, fd }, from, SERVICE)

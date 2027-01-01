@@ -262,7 +262,7 @@
       "packages/waffle/tests/programs/*/{,*.}cases.ts": ["exports"],
       // The simulator builds these programs by path, and calls what they export.
       "packages/waffle/tests/sim/**/*-program.ts": ["exports"],
-      "tools/waffle-sim/tests/programs/{gate,scenes,stepped}.ts": ["exports"]
+      "tools/waffle-sim/tests/programs/{gate,scenes,stepped,thread-errors}.ts": ["exports"]
     },
     "tags": ["-@browserEntry", "-@compileFixture", "-@public"],
     // `standards` comes from @shaulavo/standards in the monorepo root package.json; the host
@@ -325,7 +325,7 @@
           "tests/kernel/core/mapping-{access,admission,brought,checks/stops,futex,group-burial,group-refusals,group-runners,group-turns,group-wait,materialization,replacement,resize,turns}.ts",
           "tests/kernel/core/{making,many-ask,many-watches,masked,meeting,memory-groups,messages,mid-look,needs,nested-epolls,next-worker,only-changes,page,page-brings,page-bytes,page-contents,page-names,passing,passing-circles,passing-edges,polls}.ts",
           "tests/kernel/core/{proc-files,proc-itself,proc-later,proc-links,proc-linux,proc-names,process-files,readers,refused,repaired,repaired-twice,reserved-faults,reserved-pages,rights,rooted,second-module,second-names}.ts",
-          "tests/kernel/core/{shares,socket-peers,stream-waits,swapped,talks,terminal-input,terminal-names,terminal-waits,thrown,times,two-builds,typed-over,unsettled,volumes,waiting,watched,wrong-calls}.ts",
+          "tests/kernel/core/{shares,socket-peers,spare-blocks,stream-waits,swapped,talks,terminal-input,terminal-names,terminal-waits,thrown,times,two-builds,typed-over,unsettled,volumes,waiting,watched,wrong-calls}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.

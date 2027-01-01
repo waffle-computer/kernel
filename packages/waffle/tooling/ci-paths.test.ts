@@ -2048,7 +2048,7 @@ function usesSimulator(paths: readonly string[]): boolean {
   return importClosure(files).includes("tools/waffle-sim/program.ts")
 }
 test("a part of the job for the kernel's core installs the simulator before the tests that use it, and only for them", () => {
-  expect(usesSimulator(["tests/kernel/page"])).toBe(true)
+  expect(usesSimulator(["tests/sim/main.ts"])).toBe(true)
   for (const part of ["calls", "programs", "simulator"]) {
     const runs = kernelCoreSteps
       .filter((step) => isInPart(step, part))
