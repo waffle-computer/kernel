@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Runs one command with the tools of this repository, in the folder where you are: bin/run bun test NAME
+set -euo pipefail
+folder=$PWD
+. "$(dirname "$0")/tools.sh"
+ready
+# Without the released programs, the tests that start them are skipped. This gets them once.
+if programs=$(with_tools bun packages/waffle/tests/kernel/fetch-programs.ts); then
+  export "${programs?}"
+else
+  echo "The released programs are missing. The tests that start them will be skipped." >&2
+fi
+cd "$folder"
+with_tools "$@"

@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "locks"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = "=0.2.191"
+parking_lot_core = "=0.9.12"
+
+[profile.release]
+opt-level = "z"
+strip = "debuginfo"
+lto = "fat"
+codegen-units = 1
+panic = "abort"

@@ -5,6 +5,7 @@ use crate::descriptors::change_flags;
 use crate::ends::put_descriptor;
 use crate::files::free_descriptor;
 use crate::folder::{READABLE, open_again, work_at};
+use crate::mounts::still_mounted_at;
 use crate::outside::{Entrance, is_there, left};
 use crate::whole_path::{TextBytes, say_path};
 use abi::layout::{Errno, FileKind, file_system, mode_flag, open_flag};
@@ -199,11 +200,13 @@ fn open_in(
     edit.set(file.row().in_folder(), InFolder::new(kind, NO_NUMBER));
     Ok(file)
 }
-/// The directory in this row, when it still stands for a folder. Somebody may have unmounted that since the walk.
+/// The directory in this row, when it still stands for a folder. Somebody may have unmounted that since the walk. Its row says the same
+/// until it is freed.
 #[inline(always)]
 fn mounted(directory: i32) -> Result<InodeId, Errno> {
     InodeId::from_word(directory)
         .filter(|directory| directory.row().mode().get().has(mode_flag::OUTSIDE))
+        .filter(|&directory| still_mounted_at(directory).is_some())
         .ok_or(Errno::ENOENT)
 }
 /// A ticket is never used for another file. But the word that has it says something else in the row of another kind of file, and when
