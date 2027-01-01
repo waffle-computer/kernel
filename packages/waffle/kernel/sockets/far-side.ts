@@ -5,7 +5,6 @@ import type {
   NetOutboundTarget,
 } from "../../browser/net/outbound.ts"
 import { untilAborted } from "../../core/control/until-aborted.ts"
-import { PIPE_BUF } from "../tables/layout.ts"
 import type { Connection } from "./outside.ts"
 
 /**
@@ -13,12 +12,16 @@ import type { Connection } from "./outside.ts"
  * has taken, so a large one gets more time, or a slow line would be cut. While there is a program, it may take as long as it likes.
  *
  * When a computer has refused something, the connection is given up after as long a time in which nothing has moved: no bytes came
- * from there, and the program has made no room for those that wait.
+ * from there, and the program has made no room for the next piece. The kernel takes one of up to `PIPE_BUF` bytes only as a whole,
+ * so less room doesn't count then.
  */
 export const MOST_STALL_MS = 10_000
 export const STEP = 16_384
-/** Nobody sees how much a program has taken until the next bytes find room. From a refusal on, so few of a short piece are enough. */
-const SEEN_BYTES = 64
+/**
+ * After a refusal the limit is so much longer. The page may notice a little room for a long piece only when it looks by itself. A
+ * visible page does that every 250 ms, see `Lookout`. So a read at the last moment still counts.
+ */
+const LATE_MS = 300
 const ignore = (): void => {}
 
 /** What the page's `connect` answers. Rejects as soon as `signal` is aborted, and lets go of a connection that comes later. */
@@ -59,8 +62,6 @@ export async function relay(
   /** The other computer takes nothing more. Before that, an answer costs no timer. */
   let isRefused = false
   let isOver = false
-  /** Each short piece of the answer goes to the kernel from here, so that it can be taken back. */
-  let short: Uint8Array<ArrayBuffer> | undefined
   /** Gives the connection up after this time, unless it is over by then or somebody asks again. */
   const endAfter = (ms: number): void => {
     clearTimeout(limit)
@@ -85,24 +86,14 @@ export async function relay(
   }
   /** So many bytes of the answer have come, or the program has got them. */
   const moved = (count: number): void => {
-    if (isRefused && count > 0) endAfter(mostStall)
-  }
-  /**
-   * What goes to the kernel next. It takes a short piece only as a whole. So while that waits, a program that reads slowly looks like
-   * one that doesn't read. Of a long piece it takes what there is room for, and asks for room several times a second.
-   */
-  const pieceOf = (bytes: Uint8Array): Uint8Array => {
-    if (bytes.length > PIPE_BUF) return bytes
-    if (isRefused) return bytes.subarray(0, SEEN_BYTES)
-    short ??= new Uint8Array(PIPE_BUF)
-    short.set(bytes)
-    return short.subarray(0, bytes.length)
+    if (isRefused && count > 0) endAfter(mostStall + LATE_MS)
   }
   const receive = async (): Promise<void> => {
     for (let next = await reader.read(); !next.done; next = await reader.read()) {
       moved(next.value.length)
-      for (let given = 0, count = 0; given < next.value.length; given += count) {
-        count = await inner.send(pieceOf(next.value.subarray(given)))
+      for (let given = 0; given < next.value.length;) {
+        const count = await inner.send(next.value.subarray(given))
+        given += count
         moved(count)
       }
     }
@@ -112,10 +103,7 @@ export async function relay(
   const [sent, received] = [send(), receive()]
   const refused = async (): Promise<void> => {
     isRefused = true
-    endAfter(mostStall)
-    // One that still waits for room has no bytes from now on, and the kernel takes that at the next try. Then they go again, a few at
-    // a time.
-    short?.buffer.transfer(0)
+    endAfter(mostStall + LATE_MS)
     // What the program goes on sending is lost.
     while (await inner.read()) continue
   }

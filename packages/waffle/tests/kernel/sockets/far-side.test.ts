@@ -41,10 +41,10 @@ const MUCH = 32 * STEP
 const ANSWER = Uint8Array.from({ length: MUCH / 2 + 1 }, (_, place) => place * 31)
 /** At least so often the page looks by itself whether there is room for a piece that waits. */
 const LOOK_MS = 250
-/** As long as nothing may move for a connection to be there afterwards. What the page sees at a look counts from then on. */
-const NEARLY_MS = MOST_STALL_MS - 2 * LOOK_MS
-/** So little a slow program reads at once. */
-const LITTLE = 64
+/** So much longer than the limit a connection in which nothing moves is over. */
+const OVER_MS = 2 * LOOK_MS
+/** Too little for the kernel to wake the page. */
+const LITTLE = 512
 /** For a test in which nobody is given up. */
 const NO_LIMIT_MS = 600_000
 const PAGE = ANSWER.subarray(0, STEP)
@@ -193,21 +193,17 @@ async function pass(ms: number): Promise<void> {
     await nextTurn()
   }
 }
-/** Reads `bytes` a few at a time and sends one each time. Nearly the whole limit goes by after that. */
-async function readSlowly(
-  line: Line,
-  { bytes, step }: { bytes: number; step: number },
-): Promise<Uint8Array> {
-  const parts: Uint8Array[] = []
-  for (let missing = bytes; missing > 0;) {
-    const got = line.read(step)
-    if (typeof got === "number") throw new Error(`nothing to read: ${got}`)
-    parts.push(got)
-    missing -= got.length
-    expect(line.write(ONE)).toBe(1)
-    await pass(NEARLY_MS)
+/** Sends on and on while so much time goes by. */
+async function sendFor(line: Line, ms: number): Promise<void> {
+  for (let left = ms; left > 0; left -= LOOK_MS) {
+    line.write(PIECE)
+    await pass(Math.min(left, LOOK_MS))
   }
-  return new Uint8Array(Buffer.concat(parts))
+}
+/** Takes `bytes` that are there, and sends one. */
+function readPart(line: Line, bytes: number): void {
+  expect(line.take(bytes)).toBe(bytes)
+  expect(line.write(ONE)).toBe(1)
 }
 /** All that comes, and how it ends: 0 at an end, or a negative errno. */
 async function readOut(line: Line): Promise<[bytes: Uint8Array, end: number]> {
@@ -454,45 +450,57 @@ test("as long as nothing was refused, an answer without room waits as long as th
   await pass(3 * MOST_STALL_MS)
   expect(await readOut(line)).toEqual([ANSWER, -NetErrno.CONNRESET])
 })
-// The last short piece goes into the program's socket only as a whole. The page has to see that the program reads all the same.
-test.each(["before", "after"])(
-  "a program that reads slowly gets a short last piece too, which waits for room since %s the refusal",
-  async (since) => {
-    const { far, line, waiting } = await timed(STEP)
-    const isLater = since === "after"
-    const answer = ANSWER.subarray(0, PIPE_BYTES + PIPE_BUF)
-    if (isLater) await far.refuse()
-    far.speak!.enqueue(answer)
-    await until(() => waiting() === PIPE_BYTES)
-    if (!isLater) await far.refuse()
-    const first = await readSlowly(line, { bytes: PIPE_BUF, step: LITTLE })
-    expect([first, waiting(), far.isLeft]).toEqual([
-      answer.subarray(0, PIPE_BUF),
-      PIPE_BYTES,
-      false,
-    ])
-    far.speak!.error(RESET)
-    expect(await readOut(line)).toEqual([answer.subarray(PIPE_BUF), -NetErrno.CONNRESET])
-  },
-)
-test("one that takes little of a long piece at a time gets all of it", async () => {
+test("one that takes little of a long piece each ten seconds gets all of it", async () => {
   const { far, line, waiting } = await timed(STEP)
   await far.refuse()
   far.answer(ANSWER)
   await until(() => waiting() === PIPE_BYTES)
-  // Together that is less than what the kernel wakes a writer for.
-  const first = await readSlowly(line, { bytes: PIPE_BUF / 2, step: PIPE_BUF / 8 })
-  expect(first).toEqual(ANSWER.subarray(0, first.length))
-  expect(await readOut(line)).toEqual([ANSWER.subarray(first.length), -NetErrno.CONNRESET])
+  for (let times = 0; times < 4; times++) {
+    readPart(line, LITTLE)
+    await pass(MOST_STALL_MS)
+    expect([waiting(), far.signal!.aborted]).toEqual([PIPE_BYTES, false])
+  }
+  expect(await readOut(line)).toEqual([ANSWER.subarray(4 * LITTLE), -NetErrno.CONNRESET])
+})
+test("a read just before the ten seconds are over still counts", async () => {
+  const { far, line, waiting } = await timed(STEP)
+  await far.refuse()
+  far.answer(ANSWER)
+  await until(() => waiting() === PIPE_BYTES)
+  await pass(MOST_STALL_MS - 50)
+  expect(line.take(LITTLE)).toBe(LITTLE)
+  await pass(MOST_STALL_MS)
+  expect(await readOut(line)).toEqual([ANSWER.subarray(LITTLE), -NetErrno.CONNRESET])
+})
+// The kernel takes a piece of up to `PIPE_BUF` bytes only as a whole.
+test.each([
+  { taken: PIPE_BUF, comes: "comes" },
+  { taken: PIPE_BUF - 4, comes: "is lost" },
+])("a short last piece $comes when the program takes $taken bytes in ten seconds", async (row) => {
+  const { far, line, waiting } = await timed(STEP)
+  const answer = ANSWER.subarray(0, PIPE_BYTES + PIPE_BUF)
+  const isLost = row.taken < PIPE_BUF
+  await far.refuse()
+  far.speak!.enqueue(answer)
+  await until(() => waiting() === PIPE_BYTES)
+  for (let times = 0; times < 4; times++) {
+    await pass(MOST_STALL_MS / 5)
+    readPart(line, row.taken / 4)
+  }
+  await pass(MOST_STALL_MS / 5 + OVER_MS)
+  expect(far.signal!.aborted).toBe(isLost)
+  if (!isLost) far.speak!.error(RESET)
+  const rest = answer.subarray(row.taken, isLost ? PIPE_BYTES : answer.length)
+  expect(await readOut(line)).toEqual([rest, -NetErrno.CONNRESET])
 })
 test("bytes that come from the other computer count too, when there is no room for them yet", async () => {
   const { far, line, waiting } = await timed(STEP)
   await far.refuse()
   far.speak!.enqueue(ANSWER.subarray(0, PIPE_BYTES))
   await until(() => waiting() === PIPE_BYTES)
-  await pass(NEARLY_MS)
+  await pass(MOST_STALL_MS)
   far.answer(PAGE)
-  await pass(NEARLY_MS)
+  await pass(MOST_STALL_MS)
   const all = new Uint8Array(Buffer.concat([ANSWER.subarray(0, PIPE_BYTES), PAGE]))
   expect(await readOut(line)).toEqual([all, -NetErrno.CONNRESET])
 })
@@ -505,9 +513,9 @@ test("one that waits for the reset before it reads hears of it, and what had no 
   far.answer(ANSWER)
   await until(() => waiting() === PIPE_BYTES)
   const watch = line.watch(0)
-  await pass(NEARLY_MS)
+  await pass(MOST_STALL_MS)
   expect([watch.look(), far.signal!.aborted]).toEqual([[], false])
-  await pass(MOST_STALL_MS - NEARLY_MS)
+  await pass(OVER_MS)
   await until(() => watch.look().length > 0)
   expect(watch.look()).toEqual([Ready.Err | Ready.Hup])
   expect(await readOut(line)).toEqual([ANSWER.subarray(0, PIPE_BYTES), -NetErrno.CONNRESET])
@@ -516,21 +524,22 @@ test("one that waits for the reset before it reads hears of it, and what had no 
 test("one that only reads hears of the reset when the other computer says nothing more", async () => {
   const { far, line } = await timed(STEP)
   await far.refuse()
-  await pass(NEARLY_MS)
+  await pass(MOST_STALL_MS)
   expect([line.read(), far.isLeft]).toEqual([-Errno.AGAIN, false])
-  await pass(MOST_STALL_MS - NEARLY_MS)
+  await pass(OVER_MS)
   expect(await readOut(line)).toEqual([new Uint8Array(0), -NetErrno.CONNRESET])
   expect(far.isLeft).toBe(true)
 })
 test("one that only sends hears of the reset, although it never reads the answer", async () => {
-  const { far, line } = await stalled(STEP)
+  const { far, line, waiting } = await timed(STEP)
   await far.refuse()
   far.answer(ANSWER)
+  await until(() => waiting() === PIPE_BYTES)
+  await sendFor(line, MOST_STALL_MS)
+  expect(far.signal!.aborted).toBe(false)
+  await pass(OVER_MS)
   expect(await failure(line)).toBe(-NetErrno.CONNRESET)
-  // As much as there was room for.
-  const [bytes, end] = await readOut(line)
-  expect(bytes.length).toBeGreaterThan(0)
-  expect([bytes, end]).toEqual([ANSWER.subarray(0, bytes.length), 0])
+  expect(await readOut(line)).toEqual([ANSWER.subarray(0, PIPE_BYTES), 0])
 })
 test("one that goes on sending gets an answer that takes longer than the limit, while more of it comes", async () => {
   const { far, line, waiting } = await timed(STEP)
@@ -540,22 +549,22 @@ test("one that goes on sending gets an answer that takes longer than the limit, 
     await until(() => waiting() === PAGE.length)
     expect(line.take()).toBe(PAGE.length)
     expect(line.write(PIECE)).toBeGreaterThan(0)
-    await pass(NEARLY_MS)
+    await pass(MOST_STALL_MS)
     expect([line.read(), far.isLeft]).toEqual([-Errno.AGAIN, false])
   }
   far.answer(PAGE)
   expect(await readOut(line)).toEqual([PAGE, -NetErrno.CONNRESET])
 })
 test("one that only sends to a computer which neither takes that nor answers hears of the reset, and of no end", async () => {
-  const { far, line } = await stalled(STEP)
+  const { far, line } = await timed(STEP)
   far.speak!.enqueue(PAGE)
   await far.refuse()
+  await sendFor(line, MOST_STALL_MS)
+  expect(far.isLeft).toBe(false)
   // It stops in time, so that it hears of it by reading.
-  while (!far.isLeft) {
-    line.write(PIECE)
-    await Bun.sleep(1)
-  }
+  await pass(OVER_MS)
   expect(await readOut(line)).toEqual([PAGE, -NetErrno.CONNRESET])
+  expect(far.isLeft).toBe(true)
 })
 test("nobody waits for the answer of a program that has closed its socket", async () => {
   const { far, line, before, held } = await stalled(STEP, NO_LIMIT_MS)
