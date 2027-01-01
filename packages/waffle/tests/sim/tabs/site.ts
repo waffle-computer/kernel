@@ -182,10 +182,10 @@ export class Site {
     const device: DiskSetup = {
       workMs: () => this.msOf("work"),
       saving: (isSaving) => tab.saves(isSaving, this.now),
-      spoken: () => void (tab.hasDiskSpoken = true),
+      heard: () => void (tab.hasHeardDisk = true),
       sleeps: (isAsleep) => browser.sleeps(worker, isAsleep),
     }
-    tab.hasDiskSpoken = tab.isSaving = tab.hasFile = tab.isFileOpen = false
+    tab.hasHeardDisk = tab.isSaving = tab.hasFile = tab.isFileOpen = false
     tab.savedChanges = 0
     tab.isRefusedByChance = undefined
     void this.run(worker.actor, "serve", (program) =>
@@ -315,10 +315,10 @@ export class Site {
     tab.isClosed = true
     this.browser.killPage(tab.page)
   }
-  /** One that is ended before it has said a word is missed only after 20 s, as `start-limit.ts` says. That isn't played here. */
+  /** One that is ended before its page has heard of it is missed only after 20 s, see `OwnDisk.look`. That isn't played here. */
   crashDisk(tab: Tab): void {
     const worker = tab.page.workers.find(({ actor, isEnding }) => !isEnding && actor.alive)
-    if (!worker || !tab.hasDiskSpoken) return
+    if (!worker || !tab.hasHeardDisk) return
     tab.hasCrashed = true
     this.browser.killWorker(worker)
   }
