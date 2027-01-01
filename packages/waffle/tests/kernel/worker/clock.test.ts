@@ -50,7 +50,7 @@ function scene() {
     options: {},
     mayQueue: () => true,
     missed: () => {},
-    room: { leave: () => {} },
+    room: { leave: () => {}, keepBack: () => undefined },
     instances: { give: () => {} },
   }
   const counted = (): number => kernel.proc(program.slot, P.Cpu)
