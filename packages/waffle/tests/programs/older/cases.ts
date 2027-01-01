@@ -53,9 +53,6 @@ const FAILS: Readonly<Record<string, Case["fails"]>> = {
     linux: "it checks our C library's own numbers for flags",
     new: "it stops at line 124: SO_BROADCAST can be set, as on Linux",
   },
-  "cancel futex": {
-    new: "until the next C library: a cancel doesn't end `pthread_cond_wait`, `sem_wait` or `pthread_join`",
-  },
   "cancel restarting": {
     linux: "glibc makes the read again after the handler. With musl it is right",
   },

@@ -129,5 +129,10 @@ export interface Calls<P> {
   /** 0 when the program may unwind for `fork`, which the kernel then finds as it returns. */
   forkReserve(p: P): number
   forkResume(p: P): number
+  /**
+   * A child that begins as `wasi_thread_start(1, record)` in a copy of the memory. Its pid, a negative errno, or `GONE`. It is never
+   * called on the program's own stack.
+   */
+  forkCall(p: P, record: number): Promise<number>
   signal(p: P, signal: number, mode: number): number
 }

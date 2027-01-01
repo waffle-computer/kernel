@@ -7,6 +7,7 @@ import { TurnProperty } from "../lock/turns/properties.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { Crate } from "./crates.ts"
 import { diskFaults } from "./disk-faults.ts"
+import { diskRestFaults } from "./disk-rest-faults.ts"
 import { epollFaults } from "./epoll-faults.ts"
 import { familyFaults } from "./family-faults.ts"
 import { fastFaults } from "./fast-faults.ts"
@@ -331,6 +332,7 @@ export const RustFaults = {
   FORK_SIGNALS: forkSignalFaults,
   FAMILIES: familyFaults,
   DISK: diskFaults,
+  DISK_REST: diskRestFaults,
 } as const
 /** Each of them once. */
 export const RUST_FAULTS: readonly SuiteMutant[] = Array.from(

@@ -10,6 +10,7 @@ import {
   stockRuntimeNet,
   type StockPreview1,
 } from "../program-wasi-command.ts"
+import { StockPaths } from "../program-wasi-paths.ts"
 
 export const intrinsic = "wafflify"
 export const control = "no_forks"
@@ -17,6 +18,7 @@ export const suspend = "suspend"
 
 const pid = 100
 const parentPid = 1
+const ROOT = "/"
 
 function forbidden(operation: string) {
   return (): never => {
@@ -35,7 +37,7 @@ export function execute(
     version: "preview1",
     args,
     env: { PATH: "/bin", PYTHONHASHSEED: "1", PYTHONDONTWRITEBYTECODE: "1" },
-    preopens: { "/": root },
+    preopens: { [ROOT]: root },
     stdout,
     stderr,
     returnOnExit: true,
@@ -47,6 +49,7 @@ export function execute(
     return exported
   }
   const preview = () => wasi.wasiImport as unknown as StockPreview1
+  const paths = new StockPaths(preview, memory, ROOT, [ROOT])
   const processImports = commandProcessImports(
     memory,
     () => instance.exports.__waffle_signal_dispatch,
@@ -58,8 +61,8 @@ export function execute(
   )
   const reject = Object.fromEntries(unserved.map(({ name }) => [name, forbidden(name)]))
   instance = new WebAssembly.Instance(module, {
-    wasi_snapshot_preview1: wasi.wasiImport,
-    runtime_fs: stockRuntimeFs(preview, memory),
+    wasi_snapshot_preview1: { ...wasi.wasiImport, ...paths.calls },
+    runtime_fs: stockRuntimeFs(paths),
     runtime_net: stockRuntimeNet,
     runtime_proc: {
       ...reject,

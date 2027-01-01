@@ -17,6 +17,7 @@ import {
 import { inspectInitializer } from "../interrupt/threaded-initializer.js"
 import { i32Const, uleb } from "./fixtures/n1-wasm-programs.js"
 import { ExecutableFormatError } from "../proc/start-errno.js"
+import { keepsApart } from "./kernel/worker/fork-callers.js"
 import { threadedForkSource, threadedLongStartSource } from "./fixtures/wafflify-threaded.js"
 
 const profile = InterruptProfile.Supervised
@@ -60,6 +61,14 @@ test("a start function can move so much that it counts", async () => {
     address: guard,
     complete: 2,
   })
+})
+
+test("a program that has children only by `fork_call` is not rewritten for `fork`", async () => {
+  const { bytes, receipt } = prepare(keepsApart, profile)
+  expect(receipt.fork).toBeNull()
+  const module = await compileInterruptibleOwned(bytes, profile, { prepared: receipt })
+  const names = (of: WebAssembly.Module) => WebAssembly.Module.exports(of).map(({ name }) => name)
+  expect(names(module)).toEqual(names(new WebAssembly.Module(keepsApart)))
 })
 
 const changes = [
