@@ -233,7 +233,15 @@ class System {
     return this.begun(new Program(world, task, id, this.workers.get(world)!, hasNotes))
   }
   /** Another thread of the same program, on the second Worker. */
-  async thread({ task: { slot, pid }, id, memory, pages, hasNotes }: Program): Promise<Program> {
+  async thread(sibling: Program): Promise<Program> {
+    const {
+      task: { slot, pid },
+      id,
+      memory,
+      pages,
+      hasNotes,
+      supply,
+    } = sibling
     const { other, world } = this
     other.kernel.begin()
     rustOf(other.kernel).learnMemory(id)
@@ -247,7 +255,7 @@ class System {
     jobs.finishJob(row)
     const task = makeTask(row, pid, slot, number)
     const worker = this.workers.get(other)!
-    return this.begun(new Program(other, task, id, worker, hasNotes, memory, pages))
+    return this.begun(new Program(other, task, id, worker, hasNotes, memory, pages, supply))
   }
   private async begun(program: Program): Promise<Program> {
     await program.begin()
@@ -317,6 +325,8 @@ class Program {
     readonly memory = new WebAssembly.Memory({ initial: PAGES, maximum: MOST_PAGES, shared: true }),
     /** How many pages the threads of the program have. */
     readonly pages = Int32Array.of(PAGES),
+    /** Whether the program can have no more memory. */
+    readonly supply = { isEmpty: false },
   ) {
     this.view = new DataView(memory.buffer)
     const { calls, kernel } = world
@@ -417,10 +427,8 @@ class Program {
     await this.occupy(lender!)
   }
 
-  /** Whether the program may have no more memory. */
-  isFull = false
   private grow(more: number): number {
-    if (this.isFull) return -1
+    if (this.supply.isEmpty) return -1
     const had = this.memory.grow(more)
     this.pages[0]! += more
     return had
@@ -721,27 +729,46 @@ test("the next thread gets the page of one that is over", async () => {
   expect(system.errors).toEqual([])
 })
 
-test("without memory for a room mmap says so, and the program goes on", async () => {
+test("without memory for a room mmap says so where nothing is mapped, and the program goes on", async () => {
   const { system, a } = await crowded()
-  a.isFull = true
+  a.supply.isEmpty = true
   const fd = a.open()
   expect(await a.map(fd)).toBe(Errno.NOMEM)
   expect([a.task.over, a.maps, a.pages[0]]).toEqual([undefined, 0, PAGES])
   expect(await a.call("sched_yield")).toBe(0)
-  a.isFull = false
+  a.supply.isEmpty = false
   expect(await a.map(fd)).toBe(0)
   expect(a.maps).toBe(1)
   expect(system.errors).toEqual([])
 })
 
-test("without memory for a room a thread that meets what its sibling has mapped is killed, as one without memory for its stack is", async () => {
-  const { system, a, b } = await crowded()
+const { Map: MAP } = Operation
+const FIRST_CALLS: readonly [string, (b: Program) => Promise<number>][] = [
+  ["a call that maps nothing", (b) => b.call("sched_yield")],
+  ["its own mmap", (b) => b.map(b.open(PATH_2), PROT, TWIN_2, COPY_2)],
+  [
+    "the question how much an mmap takes",
+    (b) => b.call("mmap_shared", MAP, b.open(PATH_2), 0n, PAGE, PROT, 0, 0, 0, 0, 0, OUT),
+  ],
+]
+for (const [name, call] of FIRST_CALLS)
+  test(`without memory for a room a thread whose sibling has mapped something is killed in ${name}`, async () => {
+    const { system, a, b } = await crowded()
+    expect(await a.map(a.open())).toBe(0)
+    // It gets the other half of the page.
+    await system.thread(a)
+    a.supply.isEmpty = true
+    await expect(call(b)).rejects.toBe(LEAVE)
+    expect([b.task.over, b.maps, b.pages[0]]).toEqual([Signal.KILL, 1, PAGES + 1])
+  })
+
+test("without memory for a room a thread can't even start where its sibling has mapped something", async () => {
+  const { system, a } = await crowded()
   expect(await a.map(a.open())).toBe(0)
-  // It gets the other half of the page.
   await system.thread(a)
-  b.isFull = true
-  await expect(b.call("sched_yield")).rejects.toBe(LEAVE)
-  expect(b.task.over).toBe(Signal.KILL)
+  a.supply.isEmpty = true
+  await expect(system.thread(a)).rejects.toThrow("no room for the exchange")
+  expect(a.pages[0]).toBe(PAGES + 1)
 })
 
 test("a child that has its parent's memory begins with all rooms free, and the parent with its own pages", async () => {

@@ -331,9 +331,12 @@ A thread uses a work area from its first exchange until it ends. The reservation
 doesn't grow with the number of threads that a program may have, because every
 program would pay for that. A thread that finds all 33 areas taken gets one in a
 page that the host adds to the memory. Each page has two. It stays with the program,
-and later threads use it again, so the program stops growing once it has enough. If
-the memory can't grow, `mmap` answers `ENOMEM`. A thread that needs its first work
-area in another call is then killed.
+and later threads use it again, so the program stops growing once it has enough.
+
+If the memory can't grow, the whole program is killed at the next call of a thread
+without a work area, also when that call is `mmap`, or already when the thread
+starts. Only while the program has nothing mapped does `mmap` answer `ENOMEM`
+instead, and the program goes on.
 
 The extra import is `runtime_proc.__waffle_atomic(i32, i32, i64, i64) -> i64`.
 The arguments are the WebAssembly threads subopcode, effective byte address
