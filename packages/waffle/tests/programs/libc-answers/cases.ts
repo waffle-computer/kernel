@@ -50,6 +50,7 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    // On Linux this needs glibc 2.42. Older versions keep the pushed byte when the seek fails.
     name: "fflush drops the byte pushed before the start of redirected input",
     files: { input: "abc" },
     script: "answers pushed < input",

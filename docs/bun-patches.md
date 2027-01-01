@@ -1251,7 +1251,6 @@ Original Waffle code:
 - `libc-bottom-half/sources/waffle-process.c`: `wait3` and `wait4` report the time that `runtime_proc.waitid` gives with `WUSAGE`.
 - `libc-bottom-half/clocks/children-time.h` and `libc-bottom-half/sources/waffle-process.c`: `times` and `getrusage(RUSAGE_CHILDREN)` ask `runtime_proc.children_cpu_time` for the time of the children that were waited for.
 - `libc-bottom-half/cloudlibc/src/libc/time/CLOCK_{PROCESS,THREAD}_CPUTIME_ID.c`: the two clocks.
-- `libc-bottom-half/sources/waffle-fork-state.c` releases the other threads' stream locks in the child of either threaded fork call.
 - `libc-bottom-half/sources/waffle-continuation-fork.c`: without threads, `vfork` tells the kernel that the child borrows the memory of its parent.
 - `libc-bottom-half/headers/private/wasi/waffle_vfork.h` and `libc-bottom-half/sources/{waffle-continuation-fork,waffle-signal,waffle_rlimit}.c`: that child shares its parent's memory, so `vfork` notes the parent's signal actions and stack limits and puts them back before the parent goes on.
 
@@ -1286,6 +1285,8 @@ The child call is original Waffle code. Under `libc-bottom-half/`,
 starts the child through [`runtime_proc.fork_call`](host-abi.md#a-child-that-begins-in-a-function).
 It shares the handlers, signal deferral and lock handling of `sources/waffle-continuation-fork.c`
 through `headers/private/wasi/waffle_fork_state.h` and `sources/waffle-fork-state.c`.
+In the child of either threaded fork call, `waffle-fork-state.c` releases the stream locks
+that other threads held in the parent.
 
 ## Named semaphores in shared libc
 
