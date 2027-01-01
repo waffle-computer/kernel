@@ -751,6 +751,14 @@ test("Core downloads one executable relay fixture before the relay checks", () =
   expect(gate).toBeGreaterThan(executable)
 })
 
+// Without the relay's binary Core leaves the test out that needs both.
+test("the page's part of a connection selects the relay, which Core tests together with it", () => {
+  const test = "packages/waffle/tests/relay-refused-upload.test.ts"
+  expect(existsSync(join(repoRoot, test))).toBe(true)
+  for (const path of [test, "packages/waffle/kernel/sockets/far-side.ts"])
+    expect(isSelected("relay", path), path).toBe(true)
+})
+
 const consumerFilters = ["program_sdk", "browser", "libc"] as const
 
 test("relay image inputs stay out of unrelated consumer gates", () => {

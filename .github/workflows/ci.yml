@@ -208,6 +208,9 @@ jobs:
               - "bun.lock"
               - "rust-toolchain.toml"
               - "packages/waffle/browser/net/**"
+              # Core tests the relay together with the page's part of a connection.
+              - "packages/waffle/kernel/sockets/**"
+              - "packages/waffle/tests/relay-refused-upload.test.ts"
               - "packages/waffle/scripts/owned-command.ts"
               - "packages/waffle-relay/src/**"
               - "packages/waffle-relay/server/**"
