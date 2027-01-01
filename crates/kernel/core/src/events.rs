@@ -1,8 +1,9 @@
 //! `eventfd`: a number that programs add to and take away.
 use crate::calls::{Caller, changed};
 use crate::held::{Step, hold, opened};
-use crate::waits::{end_wait, wait_if_it_may, wake_waiters};
+use crate::waits::{end_wait, wait_if_it_may, wake_for};
 use abi::layout::{Errno, FileKind, object_flag};
+use abi::questions::Ready;
 use abi::{Refusal, Stop};
 use ground::free::Fresh;
 use ground::ids::{EventId, FileId};
@@ -66,7 +67,7 @@ pub fn read(
         let taken = if event.is_semaphore().get() { 1 } else { count };
         me.area().staged(0).put_long(0, taken);
         put(locked, event, count - taken);
-        wake_waiters(locked, event.write_wait());
+        wake_for(locked, event.write_wait(), Ready::WRITE);
         Ok(BYTES)
     });
     Packed::new(answer)
@@ -105,7 +106,7 @@ pub fn write(
         end_wait(locked, me.slot);
         // As on Linux, a 0 is news as well for those who watch it.
         if count + more > 0 {
-            wake_waiters(locked, event.read_wait());
+            wake_for(locked, event.read_wait(), Ready::READ);
         }
         Ok(BYTES)
     });

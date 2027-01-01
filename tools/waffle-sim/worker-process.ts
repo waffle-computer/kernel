@@ -13,6 +13,7 @@ import {
  * inside, so the process ends, and the campaign reports an incomplete run and no verdict.
  */
 const STALL_MS = 60_000
+const START = "its start"
 /**
  * Bun has only few places of 4 GiB, in which a Wasm memory needs no look at each address. Once they are taken, each new memory costs
  * a whole garbage collection, and a run can make hundreds of them.
@@ -46,14 +47,16 @@ export async function runInWorker(
   const failures: FailureSummary[] = []
   let usage: Usage | undefined
   let problem: string | undefined
-  let doing = "its start"
+  /** Nothing yet in a replay, which has only one run. */
+  let doing: string | undefined
   const receive = (message: WorkerMessage): void => {
     stall.refresh()
     if (message.kind === MessageKind.BEGIN) doing = message.what
     if (message.kind === MessageKind.RUN) runs.push(message.run)
     if (message.kind === MessageKind.FAILURE) failures.push(message.failure)
     if (message.kind === MessageKind.DONE) usage = message.usage
-    if (message.kind === MessageKind.ERROR) problem = message.detail
+    if (message.kind === MessageKind.ERROR)
+      problem = doing === undefined ? message.detail : `during ${doing}: ${message.detail}`
   }
   const child = Bun.spawn([process.execPath, main, WORKER_ARGUMENT, JSON.stringify(job)], {
     env: { ...process.env, ...MANY_MEMORIES },
@@ -62,7 +65,7 @@ export async function runInWorker(
   })
   running.add(child)
   const stall = setTimeout(() => {
-    problem = `nothing was heard for ${stallMs} ms during ${doing}, so the process was stopped`
+    problem = `nothing was heard for ${stallMs} ms during ${doing ?? START}, so the process was stopped`
     child.kill("SIGKILL")
   }, stallMs)
   try {
@@ -73,7 +76,7 @@ export async function runInWorker(
     running.delete(child)
   }
   const exit = child.signalCode ?? child.exitCode
-  if (!usage) problem ??= `the process ended early with ${exit} during ${doing}`
+  if (!usage) problem ??= `the process ended early with ${exit} during ${doing ?? START}`
   // It reported everything, but something was wrong with it that no run can be blamed for.
   if (exit !== 0) problem ??= `the process ended with ${exit} after its last report`
   return { runs, failures, usage, problem }

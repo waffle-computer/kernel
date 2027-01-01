@@ -73,6 +73,8 @@ class RestRules {
   /** How often programs have woken the disk Worker in line, and at all. */
   private readonly wakes = { inLine: 0, all: 0 }
   private leftFrom = 0
+  /** A page that is left looks through the files. */
+  private isLeaving = false
   private readonly look = new LeftLook()
   private hasNote = false
   constructor(
@@ -94,9 +96,14 @@ class RestRules {
     if (kind === Saw.UNDONE && this.hasLostMiddle) this.rules.sometimes(Moment.TAKEN_BACK)
     if (kind === N.ASKS) this.asks()
     if (kind === N.ANSWERED) this.answered()
-    if (kind === N.LEAVES) this.leftFrom = note.step
+    if (kind === N.LEAVES) this.leaves(note)
+    if (kind === Saw.NAME_LOST && this.isLeaving) this.rules.sometimes(Moment.REMOVED)
     if (kind === N.LEFT) this.left(note)
     if (kind === N.OVER) this.hasNote = a !== 0
+  }
+  private leaves({ step }: Note): void {
+    this.leftFrom = step
+    this.isLeaving = true
   }
   private asks(): void {
     const { holder } = this.part.lock.owners
@@ -130,11 +137,8 @@ class RestRules {
   private left({ a, step }: Note): void {
     const { rules, deeds, leftFrom } = this
     const hasNote = a !== 0
-    const isMeanwhile = ({ act, from, until }: Deed) =>
-      act === Act.REMOVE && from < step && until > leftFrom
-    const isRemoved = deeds.some(isMeanwhile)
+    this.isLeaving = false
     if (hasNote) rules.sometimes(Moment.LEFT)
-    if (isRemoved) rules.sometimes(Moment.REMOVED)
     if (!deeds.some(({ from }) => from < step))
       rules.always(
         Extra.LEFT_QUIET,

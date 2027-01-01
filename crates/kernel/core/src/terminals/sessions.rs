@@ -7,9 +7,10 @@ use crate::calls::Caller;
 use crate::groups::{Group, is_orphaned, signal_group};
 use crate::held::hold;
 use crate::signals::{rows_in_use, send};
-use crate::waits::{wait_alone, wake_waiters};
+use crate::waits::{wait_alone, wake_for, wake_waiters};
 use abi::Stop;
 use abi::layout::{Errno, Master, ProcessState};
+use abi::questions::Ready;
 use ground::ids::{FileId, Slot, TerminalId};
 use ground::lock::{Locked, Quiet};
 use ground::packed::Packed;
@@ -234,7 +235,7 @@ pub fn set_foreground(
     }
     locked.set(row.foreground(), group);
     // Somebody may have waited for a line that is theirs only now, or no longer.
-    wake_waiters(locked, row.read_wait());
+    wake_for(locked, row.read_wait(), Ready::READ);
     Ok(())
 }
 /// The session of a group. As on Linux, a process that leads none may stand for one.

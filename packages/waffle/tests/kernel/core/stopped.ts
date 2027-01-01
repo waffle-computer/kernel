@@ -212,6 +212,10 @@ function child(h: Hand, worker: number = OTHER): Task {
   setProcessWord(kernel, slot, P.Worker, worker)
   return task
 }
+/** The Worker that is not lost has begun, so it can get programs. */
+function otherBegins({ world: { kernel, at, tasks } }: Hand): void {
+  newWorker(kernel.memory, at, OTHER, tasks).jobs.begin()
+}
 function thread(h: Hand, runs: boolean): number {
   h.world.jobs.addModule(0, Job.Thread)
   h.world.jobs.begin()
@@ -1767,7 +1771,10 @@ const single: Readonly<Record<string, Stop>> = {
     wakes: true,
   },
   "give a process to another Worker": {
-    prepare: aChild,
+    prepare: (h) => {
+      aChild(h)
+      otherBegins(h)
+    },
     call: (h) => h.world.jobs.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
@@ -1775,6 +1782,7 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       aChild(h)
       runsFile(h.world, LAST.at)
+      otherBegins(h)
     },
     call: (h) => h.world.jobs.giveJob(LAST.at, OTHER, START),
     wakes: true,
@@ -1793,6 +1801,7 @@ const single: Readonly<Record<string, Stop>> = {
   "finish a job": {
     prepare: (h) => {
       aChild(h)
+      h.world.jobs.begin()
       const bytes = 2 * BLOCK_BYTES
       const block = h.world.jobs.reserve(LAST.at, bytes)
       h.world.jobs.giveJob(LAST.at, WORKER, { ...START, block, bytes })
