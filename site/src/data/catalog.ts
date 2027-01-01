@@ -43,7 +43,7 @@ function recipe(
   }
 }
 
-// Program recipes live in waffle-computer/build-recipes and publish waffle-program-release/5
+// Program recipes live in waffle-computer/build-recipes and publish waffle-program-release/6
 // releases to packages.waffleos.dev. Archives carry full third-party notices.
 const packages: readonly Entry[] = [
   recipe(

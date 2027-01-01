@@ -10,12 +10,12 @@ This repository (`waffle-computer/kernel`) publishes:
 - `@waffle-os/relay` and the native `waffle-relay` server binary
 - the static Linux musl `wafflify` CLI release asset
 
-## Release format (`waffle-program-release/5`)
+## Release format (`waffle-program-release/6`)
 
-Program releases publish a static, content-addressed `waffle-program-release/5` release tree under
+Program releases publish a static, content-addressed `waffle-program-release/6` release tree under
 `https://packages.waffleos.dev/v1/program-releases/<tag>/`:
 
-- `catalog.json`: immutable manifest declaring `schema: "waffle-program-release/5"`, `tag`,
+- `catalog.json`: immutable manifest declaring `schema: "waffle-program-release/6"`, `tag`,
   `assetBase`, `runtime.waffleHostInterface`, `wafflify.revision`, every family's programs
   (`id`, `path`, `aliases`, `wasm`, `copies`, `prepared` receipt, optional symbol sidecar), `artifacts[]`
   (matching `program.wasm`, the files in `copies` and auxiliary payloads such as

@@ -45,7 +45,7 @@ packages on npm are [older and don't run on the current runtime](status.md).
 | `diffutils`        | GNU `diff` and `cmp`. GPL-3.0-or-later.                                      |
 
 Upstream recipes live in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes)
-and publish `waffle-program-release/5` catalogs to `packages.waffleos.dev/v1/program-releases/`.
+and publish `waffle-program-release/6` catalogs to `packages.waffleos.dev/v1/program-releases/`.
 `@waffle-os/relay` provides [network transport](network.md), outside the command set.
 
 ## Distribution and licenses

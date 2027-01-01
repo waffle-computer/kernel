@@ -38,6 +38,7 @@ import {
   PROC_BASE,
   ProcState,
   Signal,
+  exited,
   signaled,
   THREAD_OVER,
   WOULD_BLOCK,
@@ -83,12 +84,12 @@ import { CheckedCore, TimedCore } from "./checked.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { ColdFile } from "./cold-file.ts"
-import { type Case, type Findings, runCases } from "./findings.ts"
+import { type Case, type Findings, runCases, sleepsAfter } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { LAST_CLOSE_CASES } from "./last-close.ts"
 import { OUTSIDE_CASES } from "./outside-changes.ts"
 import { IS_FREE_MEANWHILE, TOLD_CASES } from "./told.ts"
-import { childOf, NEXT, START, thread } from "./relatives.ts"
+import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
 import {
   bytesOf,
@@ -1066,6 +1067,32 @@ const cases: Readonly<Record<string, Case>> = {
     childOf(h, h.task)
     f.equal("a living one too", program.waitid(WaitId.ALL, 0, WaitOption.STOPPED), undefined)
     f.equal("asked for", program.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    f.isWhole(h)
+  },
+  "another thread waits for the only child, and that could not start"(f) {
+    const h = new Hand(false)
+    const { processes } = h.world
+    const child = childOf(h, h.task)
+    const other = new Program(h)
+    other.by = secondThread(h)
+    // What the host does when a file action fails.
+    sleepsAfter(other, () => {
+      processes.forgetChild(child.slot)
+      processes.end(child.slot, exited(1))
+    })
+    f.equal("its wait", other.waitid(WaitId.ALL, 0, WaitOption.EXITED), -Errno.CHILD)
+    f.isWhole(h)
+  },
+  "another thread waits for the only child, and this one hears of its end first"(f) {
+    const h = new Hand(false)
+    const child = childOf(h, h.task)
+    const [first, other] = [new Program(h), new Program(h)]
+    other.by = secondThread(h)
+    sleepsAfter(other, () => {
+      h.world.processes.end(child.slot, exited(1))
+      f.equal("asked for", first.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    })
+    f.equal("its wait", other.waitid(WaitId.ALL, 0, WaitOption.EXITED), -Errno.CHILD)
     f.isWhole(h)
   },
   "a parent hears that a program has stopped when no thread of it runs"(f) {
