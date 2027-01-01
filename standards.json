@@ -161,6 +161,7 @@
           "packages/waffle/kernel/abi/wire.ts",
           "packages/waffle/kernel/calls/imports.ts",
           "packages/waffle/kernel/lane/runner.ts",
+          "packages/waffle/kernel/lane/window-guest.ts",
           "packages/waffle/kernel/worker/program.ts"
         ],
         "rules": {
