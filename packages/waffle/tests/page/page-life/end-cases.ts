@@ -15,7 +15,7 @@ import {
   until,
   withRuntime,
 } from "../../kernel/page/api/life/tools.ts"
-import { fullForNow, noRoom, Room, slowDisk } from "./disks.ts"
+import { fullForNow, isListening, noRoom, Room, slowDisk } from "./disks.ts"
 
 const NEW = "/work/new"
 const FILES = 6
@@ -36,21 +36,28 @@ const saved = (name: string, script: string): Promise<string> =>
 
 /** The page looks at its disk Worker at least this often. */
 const LOOK_MS = 50
+const CALLS: readonly Doing[] = [Doing.Load, Doing.Write, Doing.Flush]
+/** The disk Worker waits for something, and not for the browser's storage. */
+function isResting(words: Int32Array, room: Int32Array): boolean {
+  const doing = Atomics.load(words, G.DiskDoing) as Doing
+  return doing === Doing.Sleep || (isListening(room) && !CALLS.includes(doing))
+}
+type Play = <T>(place: Place, room: Int32Array, work: () => Promise<T>) => Promise<T>
 /**
- * For the page, time passes during `work` only while the disk Worker sleeps. One call of a real disk can take longer than a short limit,
- * and then the page gives up rightly, whatever the kernel did. An end that leaves the disk asleep still uses up its limit.
+ * For the page, time passes during `work` only while the disk Worker rests. One call of a real disk can take longer than a short limit,
+ * and then the page gives up rightly, whatever the kernel did. An end that leaves the disk at rest still uses up its limit.
  */
-async function whileDiskSleeps<T>({ files }: Place, work: () => Promise<T>): Promise<T> {
+const whileDiskRests: Play = async ({ files }, room, work) => {
   const words = new Int32Array(files.memory)
   const { now } = performance
   const started = performance.now()
   let last = started
-  let slept = 0
+  let rested = 0
   performance.now = () => {
     const at = now.call(performance)
-    if (Atomics.load(words, G.DiskDoing) === Doing.Sleep) slept += Math.min(at - last, LOOK_MS)
+    if (isResting(words, room)) rested += Math.min(at - last, LOOK_MS)
     last = at
-    return started + slept
+    return started + rested
   }
   try {
     return await work()
@@ -59,14 +66,14 @@ async function whileDiskSleeps<T>({ files }: Place, work: () => Promise<T>): Pro
   }
 }
 /** Nothing is played. */
-const inRealTime = <T>(_: Place, work: () => Promise<T>): Promise<T> => work()
+const inRealTime: Play = (_place, _room, work) => work()
 
 /** Each case has a volume of its own, or it could find the file of another one. */
 const savedAfterRefusal = (
   name: string,
   volume: string,
   filesystem: RuntimeOptions["filesystem"] = {},
-  played: typeof inRealTime = inRealTime,
+  played = inRealTime,
 ): PageCase => ({
   name,
   right: ["ENOSPC", undefined, `${MARK}\n`, {}],
@@ -82,7 +89,7 @@ const savedAfterRefusal = (
       await runtime.filesystem.writeFile(NEW, encoder.encode(`${MARK}\n`))
       said.push(await codeOf(runtime.filesystem.sync()))
       Atomics.store(room, 0, Room.FREE)
-      said.push(await played(own, () => codeOf(runtime.dispose())))
+      said.push(await played(own, room, () => codeOf(runtime.dispose())))
       said.push(await saved(volume, `cat ${NEW}`))
     })
     return said.concat(left)
@@ -98,7 +105,7 @@ export const endCases: readonly PageCase[] = [
     "also with a limit that is over before the disk would be asked again",
     "save-short",
     { shutdownTimeoutMs: SHORT_MS },
-    whileDiskSleeps,
+    whileDiskRests,
   ),
   {
     name: "a try that is under way when the end begins, and is refused, is not the last one",

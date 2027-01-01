@@ -25,9 +25,12 @@ export const Room = {
   /** That write waits now. */
   HOLDS: 4,
 } as const
-/** A word that the page and the disk Worker share. */
+/** The words that the page and the disk Worker share. */
+const [ROOM, WAITS, WORDS] = [0, 1, 2]
 export const noRoom = (): Int32Array =>
-  new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  new Int32Array(new SharedArrayBuffer(WORDS * Int32Array.BYTES_PER_ELEMENT))
+/** The Worker waits in a way that lets it hear messages. The kernel's tables only know its other sleep. */
+export const isListening = (room: Int32Array): boolean => Atomics.load(room, WAITS) > 0
 /** Refuses everything from the marked text on, as long as `room` says so. The Worker sleeps between its jobs and hears no message then, so it looks there. */
 export function fullForNow(room: Int32Array): Worker {
   const worker = changedDisk(
@@ -35,10 +38,10 @@ export function fullForNow(room: Int32Array): Worker {
     let isFull = false
     prototype.write = function (from, options) {
       isFull ||= isMarked(from)
-      if (!isFull || Atomics.load(self.room, 0) === ${Room.FREE}) return write.call(this, from, options)
-      Atomics.compareExchange(self.room, 0, ${Room.AFTER_ONE_MORE}, ${Room.FREE})
-      if (Atomics.compareExchange(self.room, 0, ${Room.HOLDS_THE_NEXT}, ${Room.HOLDS}) === ${Room.HOLDS_THE_NEXT})
-        Atomics.wait(self.room, 0, ${Room.HOLDS})
+      if (!isFull || Atomics.load(self.room, ${ROOM}) === ${Room.FREE}) return write.call(this, from, options)
+      Atomics.compareExchange(self.room, ${ROOM}, ${Room.AFTER_ONE_MORE}, ${Room.FREE})
+      if (Atomics.compareExchange(self.room, ${ROOM}, ${Room.HOLDS_THE_NEXT}, ${Room.HOLDS}) === ${Room.HOLDS_THE_NEXT})
+        Atomics.wait(self.room, ${ROOM}, ${Room.HOLDS})
       throw new DOMException("full", "QuotaExceededError")
     }`,
     `
@@ -46,7 +49,16 @@ export function fullForNow(room: Int32Array): Worker {
       if (!event.data.room) return
       event.stopImmediatePropagation()
       self.room = event.data.room
-    })`,
+    })
+    const { waitAsync } = Atomics
+    Atomics.waitAsync = (...args) => {
+      const wait = waitAsync.apply(Atomics, args)
+      const { room } = self
+      if (!wait.async || !room) return wait
+      Atomics.add(room, ${WAITS}, 1)
+      wait.value.then(() => Atomics.sub(room, ${WAITS}, 1))
+      return wait
+    }`,
   )
   worker.postMessage({ room })
   return worker
