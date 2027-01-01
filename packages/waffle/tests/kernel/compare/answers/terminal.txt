@@ -607,7 +607,7 @@ type the start key when a call has stopped the output
 
 type an interrupt when a call has stopped the output and it is full
   fd_write → 0, 4
-  terminal 0: column 95 → 98, printed 28672 bytes #dda29325 → 28675 bytes #6be316bf, stopped before 0 bytes → 3 bytes, a signal takes back 0 bytes, to column 95 of a line from 0 → 3 bytes, to column 95 of a line from 0, origin none → 97, taken none → 4, unfinished line none → "c", not shown yet none → "^Cc"
+  terminal 0: column 4190 → 4192, flow held → held_muted, taken 4095 → 4099, printed 32767 bytes #d46a5b02 → "^C", stopped before 0 bytes → 2 bytes, a signal takes back 0 bytes, to column 4190 of a line from 95 → 2 bytes, to column 4190 of a line from 95, unfinished line none → "c", not shown yet none → "^C"
 
 type an interrupt when nobody has read what is printed
   fd_write → 0, 2

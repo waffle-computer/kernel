@@ -4847,8 +4847,8 @@ type the start key when a call has stopped the output
   after: calls #e14ef310, memory #0aec7b81, pipes #eac975a5, terminals #292ddcd0
 
 type an interrupt when a call has stopped the output and it is full
-  before: memory #439e19a8, files #1314e244, processes #f7f42de5, pipes #3af57346, terminals #c2a2997e, rest #cf002b2f
-  after: calls #cec70e5a, memory #7fd17a06, pipes #267b53a6, terminals #49748af0
+  before: memory #85e6cc84, files #1314e244, processes #f7f42de5, pipes #6fa4ba83, terminals #d4771a33, rest #cf002b2f
+  after: calls #bf27cd0b, memory #4adb077d, pipes #c8aa5d2f, terminals #fa0f03a2
 
 type an interrupt when nobody has read what is printed
   before: memory #1d7ece26, files #1314e244, processes #feace49b, pipes #b0d3d513, terminals #61cdd4b4, rest #cf002b2f
