@@ -141,8 +141,8 @@ async function firstFork(page: KernelPage, tool: HeldTool): Promise<string | und
     const before = await Promise.all(
       LEFT_BEHIND.concat(LEFT_BEHIND, LEFT_BEHIND).map((script) => page.sh(script)),
     )
-    const wrong = before.find(({ out }, i) => out !== SAID[i % SAID.length])
-    if (wrong) return `a program before it said:\n${wrong.out}`
+    const wrong = before.find(({ out, status }, i) => status !== 0 || out !== SAID[i % SAID.length])
+    if (wrong) return `a program before it ended with ${wrong.status} and said:\n${wrong.out}`
     const ended = page.sh("exec /usr/bin/forker")
     const early = await Promise.race([isAsked, ended])
     if (early) return `it did not ask the server for the tool:\n${early.out}`
