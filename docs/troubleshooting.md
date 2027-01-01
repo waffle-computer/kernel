@@ -29,8 +29,9 @@ The start fails, and every call rejects with a message such as `Worker 0: cannot
 The start fails with a `RuntimeFileError`. Its `url` is the address and its `reason` says what went wrong.
 
 1. `REFUSED` comes with the HTTP status. For 404, publish `kernel.wasm` where the error says. With `files`, [copy it into that folder](guides/bundlers.md#without-vite).
-2. `OTHER_VERSION` means that the server sent something else, often the app's page or the kernel of a version that doesn't fit. The kernel and the Workers have to come from the same version of `@waffle-os/runtime` as the page. After an update, reload the page.
+2. `OTHER_VERSION` means that the server sent something else, often the app's page or the kernel of another version. The kernel and the Workers have to come from the same version of `@waffle-os/runtime` as the page. After an update, reload the page.
 3. `UNREACHABLE` means that nothing came. Check the connection.
+4. `FORBIDDEN` means that the file came, but the page's Content Security Policy lets it compile no WebAssembly. Add `'wasm-unsafe-eval'` to the policy's `script-src`, [for the page and its Workers](guides/bundlers.md#content-security-policy).
 
 Once the file is right, the same page can start again. Call `await runtime.dispose()` on the runtime that failed, and then `createRuntime()`. Without the first call, the second one throws [`A live page runtime already owns this page`](#a-live-page-runtime-already-owns-this-page).
 
@@ -40,7 +41,9 @@ The error for `kernel-lanes.wasm` comes later, when a [program with an adapter](
 
 The kernel found that its own tables contradict each other, which is a fault in Waffle. The message names the table and the row, such as `Broken kernel table: entry without child at row 12`. `onError` hears it once. Every waiting and every later call fails with the same error, `dispose()` too.
 
-The runtime writes nothing more to the volume, so the next page opens it as the last save left it. Load the page again, and report the message as a bug.
+The runtime begins no other save then. One that was already on its way to the disk can still arrive, so a change that nobody has confirmed may be there or not. Load the page again and look at the files before you repeat a change, or it could be made twice. Report the message as a bug.
+
+A start can find it too, while it opens the workspace. It fails with the same error, `onError` hears it, and nothing is saved. `dispose()` rejects with it then too.
 
 ## Node cannot load the runtime or start a worker
 

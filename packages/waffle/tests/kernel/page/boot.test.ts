@@ -10,6 +10,8 @@ import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
+import type { StartMachine } from "../../../kernel/page/api/page.ts"
+import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
@@ -143,6 +145,42 @@ test.each([
     })
   },
 )
+
+test("a runtime whose tables are broken before the disk is open ends itself, and its app hears it once", async () => {
+  const told: string[] = []
+  const failure = async (work: Promise<unknown>): Promise<string> => work.then(String, String)
+  const start: StartMachine = async (_options, onError, { onBroken, signal }) => {
+    await System.boot({
+      ...chosenCore,
+      volume: "one",
+      locks: new PlayedLocks(),
+      onError,
+      onBroken,
+      signal,
+      // The Worker finds it while it brings the first names.
+      startDisk: async ({ memory }) => {
+        noteBroken({ words: new Int32Array(memory) })
+        throw new Error("unreachable")
+      },
+    })
+    throw new Error("the start goes on")
+  }
+  const uncaught = await uncaughtIn(async () => {
+    const runtime = createRuntime({ onError: (error) => told.push(String(error)) }, start)
+    try {
+      expect(await failure(runtime.filesystem.ready())).toBe(`Error: ${BROKEN}`)
+      expect(runtime.disposed).toBe(true)
+      expect(await failure(runtime.filesystem.sync())).toBe(`Error: ${BROKEN}`)
+    } finally {
+      expect(await failure(runtime.dispose())).toBe(`Error: ${BROKEN}`)
+    }
+  })
+  expect({ told, uncaught, workers }).toEqual({
+    told: [`Error: ${BROKEN}`],
+    uncaught: [],
+    workers: [],
+  })
+})
 
 /** A page without a volume that needs its disk Worker, which has not answered yet. */
 async function needingWorker(options: Partial<SystemOptions> = {}): Promise<System> {
