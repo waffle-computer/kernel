@@ -1,0 +1,37 @@
+--- a/walkdir-3.1.1/Cargo.toml
++++ b/walkdir-3.1.1/Cargo.toml
+@@ -78,2 +78,6 @@
+ [profile.release]
+ debug = 2
++
++[lints.rust.unexpected_cfgs]
++level = "warn"
++check-cfg = ['cfg(target_os, values("waffle"))']
+--- a/walkdir-3.1.1/src/os/unix/dirent.rs
++++ b/walkdir-3.1.1/src/os/unix/dirent.rs
+@@ -120,4 +120,5 @@
+             target_os = "linux",
+             target_os = "solaris",
++            target_os = "waffle",
+             target_os = "wasi",
+         ))]
+@@ -152,4 +153,5 @@
+             target_os = "netbsd",
+             target_os = "openbsd",
++            target_os = "waffle",
+             target_os = "wasi",
+         ))]
+@@ -198,4 +200,5 @@
+             target_os = "linux",
+             target_os = "solaris",
++            target_os = "waffle",
+             target_os = "wasi",
+         ))]
+--- a/walkdir-3.1.1/src/os/unix/errno.rs
++++ b/walkdir-3.1.1/src/os/unix/errno.rs
+@@ -13,4 +13,5 @@
+             target_os = "fuchsia",
+             target_os = "l4re",
++            target_os = "waffle",
+             target_os = "wasi",
+         ),
