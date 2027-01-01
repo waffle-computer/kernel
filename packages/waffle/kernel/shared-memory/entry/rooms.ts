@@ -71,16 +71,19 @@ export class Rooms {
   private *others(): Generator<number, void, void> {
     let room = this.header.others
     let left = this.guest.bytes.length / StoreNotes.room
-    for (; left > 0 && this.isInside(room); left--) {
+    for (; left > 0 && this.canBe(room); left--) {
       yield room
       room = this.get(room, Word.Next)
     }
   }
-  private isInside(room: number): boolean {
-    return room > NONE && this.guest.holds(room * StoreNotes.room, StoreNotes.room)
+  /** In the memory, and not over the notes or a reserved room. */
+  private canBe(room: number): boolean {
+    const at = room * StoreNotes.room
+    if (room <= NONE || !this.guest.holds(at, StoreNotes.room)) return false
+    return !this.header.reserves(at, StoreNotes.room)
   }
   private orNone(room: number): number {
-    return this.isInside(room) ? room : NONE
+    return this.canBe(room) ? room : NONE
   }
 
   private at(room: number, word: Word): number {

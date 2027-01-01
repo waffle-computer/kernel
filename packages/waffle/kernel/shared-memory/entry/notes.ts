@@ -78,6 +78,11 @@ export class NoteHeader {
   private get rooms(): number {
     return this.notes + StoreNotes.bytes
   }
+  /** Whether any of these bytes is reserved for the notes and their rooms. */
+  reserves(from: number, bytes: number): boolean {
+    const end = this.rooms + StoreNotes.rooms * StoreNotes.room
+    return from < end && from + bytes > this.notes - StoreNotes.header
+  }
   /** Whether somebody has a room, or had one that isn't reserved. */
   get hasRooms(): boolean {
     return Atomics.load(this.longs, Long.Rooms) !== NO_ROOMS
