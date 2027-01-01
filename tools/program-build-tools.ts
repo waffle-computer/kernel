@@ -110,6 +110,7 @@ export {
   resolveWasiSdk,
 } from "./wasi-libc-install.ts"
 export { releaseDownload, type ReleaseDownloadOptions } from "./ci-release-download.ts"
+export { installRustSdk, type RustSdk, type RustSdkOptions } from "./rust-sdk/installation.ts"
 export {
   admittedMaximumPages,
   SHARED_MEMORY_MAX_PAGES,
@@ -873,6 +874,13 @@ export async function loadWafflifyPreparation() {
   return preparationContract(preparingRuntime, await loadWafflify()).wafflifyPreparation
 }
 
+/** The tables that a program makes larger, found as the kernel finds them. */
+function growingTables(program: Uint8Array): ReadonlySet<number> {
+  const kernel: { growingTables(program: Uint8Array): ReadonlySet<number> } =
+    runtimeRequire()("./kernel/worker/pack.js")
+  return kernel.growingTables(program)
+}
+
 /** Loads what a program's preparation is wrapped with, so that `stageProgram` also does what a page
  * would do before the program's first start and its first `fork`. */
 export async function loadProgramPacking() {
@@ -986,6 +994,8 @@ export function stageProgram(
         destination: candidate,
         producerReceipt,
         level: options.optimizationLevel,
+        memoryMaximumPages: verification.privateMaximumPages,
+        growingTables,
         ...(continuation || verification.profile === VerificationMode.Shared
           ? { verifyInput: verify }
           : {}),

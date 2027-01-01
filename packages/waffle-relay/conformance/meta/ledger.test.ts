@@ -64,7 +64,7 @@ const SCANNED =
   /\.(ts|tsx|mts|cts|js|mjs|cjs|json|lock|ya?ml|md|astro|sh|toml|service)$|(^|\/)Dockerfile$/
 // Lockfiles stay in scope: the addon entry retires their package keys too. ADRs, like changelogs,
 // are history: they keep naming what was decided away.
-const UNSCANNED = [/^plans\//, /\/plans\//, /^\.internal\//, /CHANGELOG\.md$/, /^docs\/adr\//]
+const UNSCANNED = [/^plans\//, /\/plans\//, /CHANGELOG\.md$/, /^docs\/adr\//]
 
 /** Live files: tracked and new, minus the ledger, this check, plans, working notes and history. */
 function liveFiles(): string[] {

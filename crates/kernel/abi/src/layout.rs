@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 716328132;
+pub const VERSION: i32 = 2077012434;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1705,6 +1705,11 @@ crate::numbered! { Place
     WaitListOutsideTables = 24,
     WatchWithoutBlock = 25,
     HeldPagesMissing = 26,
+    InodeStillInUse = 27,
+    InodeNotFree = 28,
+    HandleNotFree = 29,
+    FreeInode = 30,
+    UnfinishedInode = 31,
 }
 pub mod broken {
     pub const NONE: u32 = 0;

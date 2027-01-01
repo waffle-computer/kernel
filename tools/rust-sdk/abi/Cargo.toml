@@ -7,7 +7,11 @@ publish = false
 [workspace]
 
 [dependencies]
-libc = { version = "=0.2.191", default-features = false }
+libc = { version = "=0.2.191", default-features = false, features = ["extra_traits"] }
+
+[features]
+# Links without waffle-sockets.o. libc.a has a weak fallback for every resolver call but res_init.
+weak-resolver = []
 
 [build-dependencies]
 cc = "=1.10.0"

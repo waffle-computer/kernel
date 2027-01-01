@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Gets everything that building and testing needs. Safe to repeat. Nothing here asks for root.
+#   bin/setup              tools, packages, the kernel's core and the programs that tests start
+#   bin/setup --browsers   and Chromium, Firefox and WebKit for the tests that need them
+set -euo pipefail
+. "$(dirname "$0")/tools.sh"
+
+browsers=false
+case "${1-}" in
+  "") ;;
+  --browsers) browsers=true ;;
+  *)
+    echo "Usage: bin/setup [--browsers]" >&2
+    exit 2
+    ;;
+esac
+
+missing=()
+need() { command -v "$1" > /dev/null || missing+=("$2"); }
+if [[ "$(uname)" == Linux ]]; then
+  need cc build-essential
+  need curl curl
+  need jq jq
+  need python3 python3
+  need unzip unzip
+  need xz xz-utils
+  need zip zip
+  # For the tests that ask this computer's own Linux what is right.
+  need bwrap bubblewrap
+  need newuidmap uidmap
+  hint="On Debian and Ubuntu: sudo apt-get install -y ${missing[*]-}"
+else
+  need cc "a C compiler (xcode-select --install)"
+  need jq jq
+  need python3 python3
+  need timeout coreutils
+  hint="With Homebrew: brew install jq python3 coreutils"
+fi
+if ((${#missing[@]})); then
+  echo "Please install first: ${missing[*]}" >&2
+  echo "$hint" >&2
+  exit 1
+fi
+
+step() {
+  echo
+  echo "=== $1"
+  shift
+  "$@"
+}
+step "Tools, see mise.toml" bin/mise install --locked
+install_rustup() {
+  local system sum installer
+  case "$(uname -s) $(uname -m)" in
+    "Linux x86_64") system=x86_64-unknown-linux-gnu sum=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
+    "Linux aarch64") system=aarch64-unknown-linux-gnu sum=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
+    "Darwin arm64") system=aarch64-apple-darwin sum=217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8 ;;
+    *)
+      echo "Please install Rust first, see https://rustup.rs" >&2
+      return 1
+      ;;
+  esac
+  installer=$root/.build/rustup/rustup-init
+  mkdir -p "$(dirname "$installer")"
+  curl --proto '=https' --tlsv1.2 -sSf -o "$installer" "https://static.rust-lang.org/rustup/archive/1.29.4/$system/rustup-init"
+  local digest=(sha256sum)
+  command -v sha256sum > /dev/null || digest=(shasum -a 256)
+  if ! echo "$sum  $installer" | "${digest[@]}" -c - > /dev/null; then
+    echo "The installer of rustup isn't the expected file." >&2
+    return 1
+  fi
+  chmod +x "$installer"
+  "$installer" -y --profile minimal --default-toolchain none --no-modify-path
+}
+# mise can install Rust too, but then it updates a rustup that you have already, and fails if that isn't in its usual folder.
+rust() {
+  if ! command -v rustup > /dev/null; then install_rustup; fi
+  if ! rustup toolchain install --profile minimal --no-self-update; then
+    echo "If your rustup doesn't know an option, it is too old: rustup self update, or brew upgrade rustup" >&2
+    return 1
+  fi
+  rustup component add clippy rustfmt
+  # What only the checks of the Rust code build. The rest comes with the builds below.
+  cargo fetch --quiet --locked --manifest-path crates/Cargo.toml
+  cargo fetch --quiet --locked --manifest-path crates/kernel/pauses/Cargo.toml
+}
+step "Rust, see rust-toolchain.toml" rust
+step "Packages" with_tools bun install --frozen-lockfile --ignore-scripts
+# A build writes these files anew, and then nobody would see that they are old.
+step "The kernel's tables" with_tools bun run --cwd packages/waffle check:kernel-tables
+step "The kernel's core in Rust, and the runtime's files for Node" with_tools bun run prepare:package
+step "Packages of the site" with_tools bun install --cwd site --frozen-lockfile
+step "Packages of the simulator" with_tools bun run sim:install
+step "Released programs for the tests" with_tools bun packages/waffle/tests/kernel/fetch-programs.ts
+
+if [[ "$browsers" == true ]]; then
+  step "Browsers" with_tools bunx playwright install chromium firefox webkit
+  start='import * as all from "playwright"
+for (const name of ["chromium", "firefox", "webkit"]) await (await all[name].launch()).close()'
+  if ! with_tools bun -e "$start"; then
+    echo "The browsers are here, but one didn't start. Libraries of the system may be missing:" >&2
+    echo "  bin/run bunx playwright install-deps chromium firefox webkit" >&2
+    exit 1
+  fi
+fi
+if [[ "$(uname)" == Linux ]] && ! bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / true 2> /dev/null; then
+  echo
+  echo "One thing is missing for the tests that ask your own Linux what is right: programs may not make namespaces."
+  echo "On Ubuntu, this allows it until the next restart: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
+fi
+echo
+echo "Ready. Change something, then run bin/check."

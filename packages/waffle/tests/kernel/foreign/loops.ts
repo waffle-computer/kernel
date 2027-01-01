@@ -284,7 +284,15 @@ const TAKING_TURNS: readonly Attempt[] = Object.entries({
   script: "/foreign/a & /foreign/b",
   ends: Ends.NEVER,
 }))
+/** Nobody waits for it any more, and it keeps the script's output open. */
+const leftAlone: Attempt = {
+  name: "computes for ever: a program whose shell has ended",
+  programs: { a: starts(forever()) },
+  script: "/foreign/a &",
+  ends: Ends.NEVER,
+}
 export const LOOPS: readonly Attempt[] = endless("computes for ever", COMPUTING).concat(
+  leftAlone,
   endless("moves bytes for ever", moving),
   endless("waits for ever", WAITING),
   endless("asks for ever", ASKING),
