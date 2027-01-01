@@ -493,13 +493,16 @@ async function namesFirst(first: FirstLook, storage: SiteStorage): Promise<reado
 }
 
 /**
- * Before a file is made or opened, and before an empty one counts. No start waits here for a sign that is late. The folder tells then, and
+ * Before the folder is listed, before a file is made or opened, and before an empty one counts. No start waits here for a sign that is late. The folder tells then, and
  * beside a sign that is young.
  */
 async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSign): Promise<void> {
   const found = sign?.isFound ? sign : undefined
   await stopIfCleared(found)
-  if (!found?.isOld && !(await isSameRoot(storage, root))) throw new SiteCleared()
+  if (found?.isOld) return
+  if (!(await isSameRoot(storage, root))) throw new SiteCleared()
+  // A clear can come after that answer, and then a sign from before it tells.
+  await stopIfCleared(found)
 }
 async function listed(root: Directory): Promise<string[]> {
   const names: string[] = []
@@ -512,8 +515,9 @@ async function namesNow(
   sign?: SiteSign,
 ): Promise<readonly string[]> {
   if (!(await isSameRoot(storage, root))) throw new SiteCleared()
-  // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
-  await stopIfCleared(sign?.isFound ? sign : undefined)
+  // A clear can come after that answer, and again while the folder is being listed. In the middle of one, Chromium 159 still says that the
+  // folder is the same, and a listing right after that breaks the site's files. It answers the next question only when the clear is over.
+  await stopIfMoved(storage, root, sign)
   return listed(root)
 }
 /**

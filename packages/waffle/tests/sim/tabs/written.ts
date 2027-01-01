@@ -24,12 +24,12 @@ export const written: Readonly<Record<string, Written>> = {
   },
   "makes-its-file-after-a-look-at-the-sign-alone": {
     times: { delay: 2, clear: 300, stop: 300 },
-    waits: { 0: 14, 1: 18 },
+    waits: { 0: 14, 1: 24 },
     odd: { late: 15 },
   },
   "a clear that takes the files while a disk Worker with a new sign lists the folder": {
     times: { delay: 2, clear: 300, stop: 300 },
-    waits: { 0: 14, 1: 18 },
+    waits: { 0: 14, 1: 24 },
     odd: { late: 15 },
   },
   "a new tab that hears late who had the volume as it was opened": {
@@ -64,7 +64,7 @@ export const written: Readonly<Record<string, Written>> = {
     waits: { 3: [2000, 4000, 100] },
   },
   "asks-for-a-lock-before-the-folder": { times: { delay: 15 }, waits: { 0: [60, 130] } },
-  "tries-on-after-a-clear": { times: { delay: 15 }, waits: { 0: [215, 280] } },
+  "tries-on-after-a-clear": { times: { delay: 15 }, waits: { 0: [320, 355] } },
   "begins-to-watch-without-a-look": { times: { work: 120 }, waits: { 0: [10, 50] } },
   "goes-by-an-old-look": {
     times: { delay: 15, stop: 2000 },
@@ -106,11 +106,11 @@ export const written: Readonly<Record<string, Written>> = {
   },
   "a clear while the disk Worker of a crashed page opens the volume": {
     times: { delay: 15 },
-    waits: { 0: [205, 270] },
+    waits: { 0: [300, 350] },
   },
   "a second clear before a tab can say that the first one has broken the files": {
     times: { delay: 15, stop: 300 },
-    waits: { 0: 100, 1: 30, 2: [80, 140], 3: 0, 5: 0, 6: 0 },
+    waits: { 0: 100, 1: 30, 2: [175, 225], 3: 0, 5: 0, 6: 0 },
   },
   "a question from before a clear that is answered only after a new tab has made its file": {
     times: { delay: 15 },

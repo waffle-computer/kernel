@@ -638,10 +638,24 @@ test("after a clear nothing is removed, not even once", async () => {
   expect(storage.files.size).toBe(1)
 })
 
-test.each([
+const WITHOUT_WARNING = [
   { beside: "a sign from the middle of the clear", sign: playedSign(Date.now()).sign },
   { beside: "no sign", sign: undefined },
-])(
+]
+test.each(WITHOUT_WARNING)(
+  "a start beside $beside doesn't list the folder when the files go right after it was compared",
+  async ({ sign }) => {
+    const storage = new FakeStorage()
+    const root = await VolumeFile.root(storage)
+    spyOn(root, "isSameEntry").mockImplementationOnce(async () => {
+      storage.site++
+      return true
+    })
+    await expect(VolumeFile.open("main", root, storage, sign)).rejects.toThrow(SiteCleared)
+    expect(storage.calls).toEqual([])
+  },
+)
+test.each(WITHOUT_WARNING)(
   "a start beside $beside makes no file when the files go while it lists the folder",
   async ({ sign }) => {
     const storage = new FakeStorage()

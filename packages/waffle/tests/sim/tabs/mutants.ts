@@ -475,7 +475,7 @@ export const mutants: readonly SuiteMutant[] = [
     // A clear came after it had compared the folder. Listed then, the old one breaks the site's files for everybody.
     name: "lists-the-folder-without-one-more-look",
     file: storeFile("disk-file.ts"),
-    find: "  await stopIfCleared(sign?.isFound ? sign : undefined)\n  return listed(root)\n",
+    find: "  await stopIfMoved(storage, root, sign)\n  return listed(root)\n",
     replace: "  return listed(root)\n",
     caughtBy: Rule.TELLS_WHY,
   },
