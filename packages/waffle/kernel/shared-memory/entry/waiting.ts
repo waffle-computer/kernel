@@ -4,13 +4,9 @@ import { type BlockingImport, Restart, type Seat } from "../../abi/placement.ts"
 import { EINTR } from "../../abi/wire.ts"
 import { P } from "../../tables/layout.ts"
 import { type Task } from "../../worker/task/task.ts"
-import { MEMORY_OBJECT_BASE, MemoryPart } from "../../tables/regions.ts"
+import { busyAt } from "../../tables/regions.ts"
 import { RECHECK_MS } from "../delivery/mail.ts"
 import type { EntryHost, Pause, Steps } from "./contract.ts"
-
-const FIRST_PART = 1
-const busyAt = (part: number): number =>
-  MEMORY_OBJECT_BASE + (part - FIRST_PART) * MemoryPart.WORDS + MemoryPart.Busy
 
 /** Comes back when it is worth to look at the part again. WebKit loses some wake-ups, so that is also after a while. */
 export function busyOver(words: Int32Array, part: number, holder: number): Promise<unknown> {

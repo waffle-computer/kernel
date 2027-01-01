@@ -7,8 +7,8 @@ import { Answer, type RustCore } from "../../core.ts"
 import { DISK_OWNER, Errno } from "../../tables/layout.ts"
 import { BufferAction, PartState } from "../calls.ts"
 import { PIECE_WITH_NOTE } from "../home.ts"
-import type { FromPage, Recipient, ToPage } from "./mail.ts"
-import { known, PageTable, pause } from "./table.ts"
+import { type FromPage, pause, type Recipient, type ToPage } from "./mail.ts"
+import { known, PageTable } from "./table.ts"
 
 const LABEL = "control"
 const SHARED = 1
@@ -121,8 +121,7 @@ export class PageBuffers {
   }
 
   private async publish(part: number, pieces: number, target?: Recipient): Promise<number> {
-    let buffer = this.allocate(pieces)
-    if (!buffer && (await this.makeRoom())) buffer = this.allocate(pieces)
+    const buffer = this.allocate(pieces) ?? (await this.allocateLater(pieces))
     if (!buffer) {
       const answer = await this.table.change(part, BufferAction.Refuse)
       return answer === Answer.DONE ? Errno.NOMEM : -answer
@@ -151,13 +150,29 @@ export class PageBuffers {
     }
   }
 
-  private async makeRoom(): Promise<boolean> {
-    for (const [part, home] of Array.from(this.homes)) {
+  /**
+   * The same as others go, as long as there are some. It waits only for those that are there now, so it ends, however often programs map
+   * and unmap something meanwhile.
+   */
+  private async allocateLater(pieces: number): Promise<SharedArrayBuffer | undefined> {
+    const homes = new Map(this.homes)
+    while (await this.makeRoom(homes)) {
+      const buffer = this.allocate(pieces)
+      if (buffer) return buffer
+    }
+    return undefined
+  }
+
+  /** Until one of `homes` has gone. False when none of them goes. Each one is tried once, and isn't among them any more after that. */
+  private async makeRoom(homes: Map<number, SharedArrayBuffer>): Promise<boolean> {
+    for (const [part, home] of homes) {
       const { state } = await this.table.read(part)
+      const isThere = home === this.get(part)
+      if (isThere && state !== PartState.Leaving) continue
+      homes.delete(part)
+      if (isThere) await this.queue(part, () => this.retire(part))
+      // That can fail, and then it is still there.
       if (home !== this.get(part)) return true
-      if (state !== PartState.Leaving) continue
-      await this.queue(part, () => this.retire(part))
-      return true
     }
     return false
   }

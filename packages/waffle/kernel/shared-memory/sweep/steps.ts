@@ -1,3 +1,5 @@
+import { pause } from "../delivery/mail.ts"
+
 /** Another owner holds the part, this Worker lacks its buffer, something else has to settle first, in either way, or others may run. */
 export type PartWait =
   | { readonly part: number; readonly holder: number }
@@ -10,11 +12,6 @@ export type Wait = PartWait | { readonly seen: number }
 
 /** It yields only without Busy, the kernel's lock and anything on the stage. So whoever drives it may suspend there, or drop it. */
 export type Steps<T, Waits = Wait> = Generator<Waits, T, void>
-
-const RECHECK_MS = 10
-
-export const pause = (ms = RECHECK_MS): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms))
 
 export interface Driver {
   /** Asks the page for a buffer. Whether it came shows in the next step. */

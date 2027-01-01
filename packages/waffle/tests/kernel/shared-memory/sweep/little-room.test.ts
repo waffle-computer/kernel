@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test"
 import { ENOSPC } from "../../../../core/control/errno.ts"
 import { FileState, Head } from "../../../../kernel/tables/store.ts"
-import { pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
+import { pause } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { fileState, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { unlink } from "../../core/programs.ts"
 import { chooseForFile } from "../../scene.ts"

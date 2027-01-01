@@ -3,7 +3,7 @@ import { expect, spyOn } from "bun:test"
 import { ENOSPC } from "../../../../core/control/errno.ts"
 import { Busy, MappingCalls } from "../../../../kernel/shared-memory/calls.ts"
 import type { Homes } from "../../../../kernel/shared-memory/sweep/keeper.ts"
-import { pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
+import { pause } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { HandleLost } from "../../../../store/disk/disk-file.ts"
 import { doubtFile } from "../../../../store/disk/disk-hold.ts"
 import {

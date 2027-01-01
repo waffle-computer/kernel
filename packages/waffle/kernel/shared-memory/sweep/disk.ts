@@ -5,7 +5,8 @@ import { FailedParts, RETRY_MS } from "./failed.ts"
 import { type Homes, PartKeeper } from "./keeper.ts"
 import { bringFromDisk, type DiskLoader } from "./needs.ts"
 import { PartRows } from "../../tables/part-rows.ts"
-import { PartRuns, type PartWait, pause, Run, type Steps } from "./steps.ts"
+import { pause } from "../delivery/mail.ts"
+import { PartRuns, type PartWait, Run, type Steps } from "./steps.ts"
 
 /**
  * Where a program or the last save of the page waits for a part that has failed, `RETRY_MS` would be too long: a page has 10 s for all,

@@ -1,9 +1,9 @@
 import {
   MAX_MEMORY_OBJECTS,
-  MEMORY_OBJECT_BASE,
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
+  partAt,
   PartState,
 } from "./regions.ts"
 import { G } from "./layout.ts"
@@ -19,7 +19,6 @@ const NO_KERNEL = 0
 const IS_THERE = 0
 const INT64_WORDS = BigInt64Array.BYTES_PER_ELEMENT / Int32Array.BYTES_PER_ELEMENT
 
-const rowOf = (part: number): number => MEMORY_OBJECT_BASE + (part - 1) * MemoryPart.WORDS
 const isPart = (words: Int32Array, row: number): boolean =>
   Atomics.load(words, row + MemoryPart.Kind) === MemoryObjectKind.Part
 
@@ -41,7 +40,7 @@ export class PartRows {
 
   private *all(): Generator<{ readonly part: number; readonly row: number }> {
     for (let part = 1; part <= MAX_MEMORY_OBJECTS; part++) {
-      const row = rowOf(part)
+      const row = partAt(part)
       if (isPart(this.words, row)) yield { part, row }
     }
   }
@@ -66,7 +65,7 @@ export class PartRows {
   /** This Worker still has one of those for itself. */
   holdsUnsaved(worker: number): boolean {
     return this.unsaved().some(
-      (part) => Atomics.load(this.words, rowOf(part) + MemoryPart.Busy) === worker + 1,
+      (part) => Atomics.load(this.words, partAt(part) + MemoryPart.Busy) === worker + 1,
     )
   }
 
@@ -80,14 +79,16 @@ export class PartRows {
 
   /** Some program maps it, or a thread sleeps on a futex in its file. */
   isInUse(part: number): boolean {
-    const row = rowOf(part)
+    const row = partAt(part)
     if (Atomics.load(this.words, row + MemoryPart.Maps) !== NO_MAPS) return true
     const file = Atomics.load(this.words, row + MemoryPart.OfFile)
-    return file !== 0 && Atomics.load(this.words, rowOf(file) + MemoryObject.Waiters) !== NO_WAITERS
+    return (
+      file !== 0 && Atomics.load(this.words, partAt(file) + MemoryObject.Waiters) !== NO_WAITERS
+    )
   }
 
   isLeaving(part: number): boolean {
-    const row = rowOf(part)
+    const row = partAt(part)
     return isPart(this.words, row) && this.stateOf(row) === PartState.Leaving
   }
 
@@ -100,10 +101,10 @@ export class PartRows {
   }
   /** Of the file that it is a part of. `NO_INODE` when the row has been given back, also when it is a file's own by now. */
   inodeOf(part: number): number {
-    const row = rowOf(part)
+    const row = partAt(part)
     if (!isPart(this.words, row)) return NO_INODE
     const file = Atomics.load(this.words, row + MemoryPart.OfFile)
-    return file === 0 ? NO_INODE : this.words[rowOf(file) + MemoryObject.File]!
+    return file === 0 ? NO_INODE : this.words[partAt(file) + MemoryObject.File]!
   }
 
   /** Whether a part of that file has this number now. One that has gone has none, and its number can be another file's by then. */

@@ -16,3 +16,6 @@ export interface Recipient {
 
 /** Also check the row when the Worker that changed it could not send a message. */
 export const RECHECK_MS = 10
+
+export const pause = (ms = RECHECK_MS): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms))

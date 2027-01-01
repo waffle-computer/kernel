@@ -12,7 +12,7 @@ import {
 import { EINTR } from "../../abi/wire.ts"
 import { P } from "../../tables/layout.ts"
 import { type Task } from "../../worker/task/task.ts"
-import { MEMORY_OBJECT_BASE, MemoryPart } from "../../tables/regions.ts"
+import { busyAt } from "../../tables/regions.ts"
 import { answerOf, valueOf } from "../../core/reply.ts"
 import type { RustCore } from "../../core/core.ts"
 import { Answer } from "../../core/shared-numbers.ts"
@@ -21,15 +21,10 @@ import type { Steps, Wait, WaitHost } from "./contract.ts"
 
 /** Marks a call that has begun. Only a new call finds `NO_DEADLINE`, also after a program has left. */
 const BEGUN = Infinity
-const FIRST_PART = 1
 const NONE = 0
 
 type Pacing = Pick<Placement<Task>, "renew">
 type Begin = (a: number, b: number, c: number, d: number, e: number) => Steps<number>
-
-/** Where the Busy word of a part is, by its one-based reference. */
-export const busyAt = (part: number): number =>
-  MEMORY_OBJECT_BASE + (part - FIRST_PART) * MemoryPart.WORDS + MemoryPart.Busy
 
 interface DiskCalls {
   ask_disk(caller: number, asked: number): bigint

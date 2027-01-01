@@ -85,6 +85,9 @@ const LEFT_OVER: u64 = 1;
 /// As [`OWN`], for pages that the call needs together.
 const TOGETHER: u64 = 2;
 const SAVED: u64 = 1 << u32::BITS;
+/// Only a thread's row has questions of one call alone. All that a Worker does for no process shares one row, so what it waits for has the
+/// question as well, above and below the bit of [`SAVED`].
+const QUESTION: u64 = !(OWN | LEFT_OVER | TOGETHER | SAVED);
 
 enum Requester {
     Thread,
@@ -162,11 +165,32 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
         return Err(Errno::EIO.into());
     }
     wake_disk();
-    Ok(if count & TOGETHER_BIT != 0 {
+    let what = if count & TOGETHER_BIT != 0 {
         TOGETHER
     } else {
         OWN
+    };
+    Ok(match requester {
+        Requester::Thread => what,
+        Requester::Worker => what | question(row),
     })
+}
+/// What a Worker's row asks for, in the bits of [`QUESTION`]. Who asks for room has no file, and the answer is for so many pages.
+#[inline(always)]
+fn question(row: &Load) -> u64 {
+    const PART: u32 = (1 << 30) - 1;
+    const FIRST_AT: u32 = u32::BITS + 1;
+    const OF_AT: u32 = 2;
+    let of = match row.inode().get() {
+        Some(inode) => inode.word() as u32,
+        None => row.count().get(),
+    };
+    u64::from(row.first().get() & PART) << FIRST_AT | u64::from(of & PART) << OF_AT
+}
+/// Somebody else has taken the answer away since then, and has asked for something else. The caller looks again what it lacks.
+#[inline(always)]
+fn is_for_another(row: &Load, what: u64) -> bool {
+    what & SAVED == 0 && what != LEFT_OVER && what & QUESTION != question(row)
 }
 /// The Worker that published a question can stop before waking the disk. Whoever waits for that row must wake it too.
 #[inline(always)]
@@ -226,7 +250,12 @@ pub extern "C" fn is_brought(caller: u32, what: u64) -> Reply {
 #[unsafe(no_mangle)]
 pub extern "C" fn is_brought_alone(caller: u32, what: u64) -> Answer {
     let row = Caller::of(caller).worker.load();
-    let answered = is_answered(row, what).then(|| outcome_of(row, what));
+    let answered = is_answered(row, what).then(|| {
+        if is_for_another(row, what) {
+            return Ok(());
+        }
+        outcome_of(row, what)
+    });
     answered.transpose().map(|there| there.is_some()).into()
 }
 #[inline(always)]
