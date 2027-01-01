@@ -16,7 +16,7 @@ use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
 use ground::ids::{FileId, LockId, Node, Slot};
 use ground::lock::{self, Locked, Quiet};
-use ground::tables::files::{Descriptor, File, mask_words};
+use ground::tables::files::{Descriptor, File, words_in_use};
 use ground::tables::global;
 use ground::tables::locks::{Lock, LockOwner, LockPlace, Waiter, waiters_of};
 use ground::tables::processes::Pid;
@@ -578,7 +578,7 @@ pub fn stop_waiting(me: Locked, slot: Slot) {
 #[inline(never)]
 fn wake(me: Locked, place: LockPlace) {
     let list = waiters_of(place);
-    for part in 0..mask_words() {
+    for part in 0..words_in_use(me) {
         let mut waiting = list.waiting.at(part).get();
         while waiting != 0 {
             stop_waiting(me, Slot::at(part * u32::BITS + waiting.trailing_zeros()));
