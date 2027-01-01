@@ -267,14 +267,14 @@ export class RustCore extends HostCalls {
   }
   /** What programs are told that the time is. It is never before what another Worker has told one earlier, see `clock.rs`. */
   told(): number {
-    return this.atOnce.tell(this.moment())
+    return this.atOnce.tell(sharedNow())
   }
   /**
    * The same on `performance.now`, for when a length of time begins. Time that goes by between the two looks at the clock only makes it
    * begin later. So this must not say whether a time is over.
    */
   toldHere(): number {
-    const own = this.moment()
+    const own = sharedNow()
     const behind = this.atOnce.tell(own) - own
     return performance.now() + behind
   }
