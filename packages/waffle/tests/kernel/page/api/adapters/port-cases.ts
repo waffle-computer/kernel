@@ -290,25 +290,30 @@ class Thefts {
   }
 }
 
+/** So long a port that went on to a program stays here after its end, see `kernel/lane/sent-ports.ts`. */
+const KEPT_MS = 1000
 /** As the guide has it: a program and its own child can send each other whatever a port takes. */
 class Family {
-  private readonly programs = new Map<number, ConnectedProgram>()
+  private readonly programs = new Map<number, { program: ConnectedProgram; sent: MessagePort[] }>()
   /** Who sent something to whom. */
   readonly passed: (readonly [from: number, to: number])[] = []
   readonly connect: Connect = (program) => {
     const { programs } = this
     const { pid, parentPid, process, port, ended } = program
-    programs.set(pid, program)
+    const sent: MessagePort[] = []
+    programs.set(pid, { program, sent })
     ended.addEventListener("abort", () => {
       port.close()
-      if (programs.get(pid) === program) programs.delete(pid)
+      if (programs.get(pid)?.program === program) programs.delete(pid)
+      setTimeout(() => sent.splice(0), KEPT_MS)
     })
     port.onmessage = ({ data, ports }: MessageEvent<{ to: number; message?: unknown }>) => {
       const child = programs.get(data.to)
-      if (data.to === 0) return programs.get(parentPid)?.port.postMessage(pid)
-      if (child?.parent !== process) return
+      if (data.to === 0) return programs.get(parentPid)?.program.port.postMessage(pid)
+      if (child?.program.parent !== process) return
       this.passed.push([pid, data.to])
-      child.port.postMessage(data.message, [...ports])
+      child.program.port.postMessage(data.message, [...ports])
+      child.sent.push(...ports)
     }
   }
 }

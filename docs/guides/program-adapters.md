@@ -160,19 +160,24 @@ registers the adapter with `connect`:
 ```ts
 import type { ConnectedProgram } from "@waffle-os/runtime"
 
-const programs = new Map<number, ConnectedProgram>()
+const programs = new Map<number, { program: ConnectedProgram; sent: MessagePort[] }>()
 runtime.registerAdapter("scripts", new URL("/scripts.js", location.href), {
   connect(program) {
     const { pid, process, port, ended } = program
-    programs.set(pid, program)
+    // The ports that went on to this program. They stay here for a second after its end, see below.
+    const sent: MessagePort[] = []
+    programs.set(pid, { program, sent })
     ended.addEventListener("abort", () => {
       port.close()
-      if (programs.get(pid) === program) programs.delete(pid)
+      if (programs.get(pid)?.program === program) programs.delete(pid)
+      setTimeout(() => sent.splice(0), 1000)
     })
     port.onmessage = ({ data, ports }) => {
       // A program can send something to its own children, and to nobody else.
       const child = programs.get(data?.to)
-      if (child?.parent === process) child.port.postMessage(data.message, [...ports])
+      if (child?.program.parent !== process) return
+      child.program.port.postMessage(data.message, [...ports])
+      child.sent.push(...ports)
     }
   },
 })
@@ -214,7 +219,8 @@ Who closes the port:
 - When `connect` throws, the port is closed for you.
 - A port that you send on to a program or to a Worker leaves an object behind where it was. In Safari a page
   can stand still for good when that object is freed while the other Worker ends. So keep the object for a
-  second after that Worker is gone. The runtime does this for the port that it gives a program.
+  second after that Worker is gone, as the example does with `sent`. The runtime does this for the port that
+  it gives a program.
 - In Firefox messages can arrive after `ended`, and a port that is closed then loses them. When the last
   message of a program matters, the program has to wait for an answer before it ends.
 

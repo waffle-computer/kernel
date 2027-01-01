@@ -406,9 +406,14 @@ without awaiting them. Restore awaits only after the isolated and loaded link ru
   socket service, and the ports of audio and media sessions.
 - **Removal check.** Every supported Safari has to have the repair of `MessagePort::~MessagePort`,
   which no longer drops a reference to another port with the lock held. Then these go:
-  `sent-ports.ts` with `safeHanding` and `outlive`, `handing.ts` but for `movedWith`, the options
-  `handing` and `laneHanding`, `onGiven` with the message `waiting`, `Runners.give`, and the two
-  cases in `handing-cases.ts` lose their exception for WebKit.
+  `sent-ports.ts` with `safeHanding` and `outlive`, and `Connected.sent` in `runners.ts`;
+  `handing.ts`, the options `handing` and `laneHanding`, `onGiven` with the message `waiting`,
+  `Runners.give`, and `take` and `isForWaiting` in `runner.ts`. `LaneHost.wayTo` becomes part of
+  `newRunner` again. The advice to keep a sent port goes from the
+  [adapter guide](../docs/guides/program-adapters.md), with `sent` in its example, and from
+  [Unix sockets](../docs/unix-sockets.md). The first two cases in `handing-cases.ts` lose their
+  exception for WebKit. The `message` listener in `runner.ts` stays, with its two cases: in every
+  browser it also keeps the port of a `connect` from an adapter that listens itself.
 
 ## Reservation and thread qualification
 
