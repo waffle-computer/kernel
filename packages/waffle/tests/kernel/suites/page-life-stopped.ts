@@ -47,7 +47,7 @@ export async function inOwnPage<T>(
     await page.close()
   }
 }
-async function stopFor(tools: CDPSession, ms: number): Promise<void> {
+export async function stopFor(tools: CDPSession, ms: number): Promise<void> {
   await tools.send("Page.setWebLifecycleState", { state: "frozen" })
   await Bun.sleep(ms)
   await tools.send("Page.setWebLifecycleState", { state: "active" })
