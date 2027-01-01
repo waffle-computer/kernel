@@ -13,8 +13,8 @@ import {
 import { tabsSuite } from "./suite.ts"
 import { playsOf, written } from "./written.ts"
 
-/** About one seed in a hundred has a tab that waits for a leader that the browser has stopped. */
-const SEEDS = 600
+/** About one seed in three hundred has a runtime from before a clear beside one from after it. Three of these do, all in Chromium. */
+const SEEDS = 900
 const code = await prepareSubject(tabsSuite)
 
 /** No run of the history breaks a rule. Answers which rare states and exceptions some of them came to. */
