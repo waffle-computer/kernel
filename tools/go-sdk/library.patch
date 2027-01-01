@@ -105,7 +105,7 @@ index dcf2e38..031ad61 100644
  }
  
 diff --git a/syscall/fs_wasip1.go b/syscall/fs_wasip1.go
-index 2be32b2..d97bc81 100644
+index 2be32b2..8cd86c7 100644
 --- a/syscall/fs_wasip1.go
 +++ b/syscall/fs_wasip1.go
 @@ -216,9 +216,44 @@ func fd_seek(fd int32, offset filedelta, whence uint32, newoffset *filesize) Err
@@ -239,53 +239,42 @@ index 2be32b2..d97bc81 100644
  // to optimize in the future. Instead of returning a string, the function
  // could append the result to an output buffer that the functions in this
  // file can manage to have allocated on the stack (e.g. initializing to a
-@@ -492,16 +529,20 @@ func isDir(path string) bool {
+@@ -487,22 +524,26 @@ func isDir(path string) bool {
+ 	return stringslite.HasSuffix(path, "/")
+ }
+ 
++// _AT_FDCWD stands for the current directory of the process, which only the
++// kernel knows.
++const _AT_FDCWD = -2
++
+ // preparePath returns the preopen file descriptor of the directory to perform
+ // path resolution from, along with the pair of pointer and length for the
  // relative expression of path from the directory.
  //
- // If the path argument is not absolute, it is first appended to the current
+-// If the path argument is not absolute, it is first appended to the current
 -// working directory before resolution.
--func preparePath(path string) (int32, *byte, size) {
-+// working directory, which only the kernel knows. The path is not cleaned:
-+// a ".." after a symbolic link leads to the parent of the link's target, and
-+// one after a missing directory or a file is an error.
-+func preparePath(path string) (int32, *byte, size, error) {
++// If the path argument is not absolute, the kernel starts at the current
++// directory itself. No path is cleaned: a ".." after a symbolic link leads to
++// the parent of the link's target, and one after a missing directory or a file
++// is an error.
+ func preparePath(path string) (int32, *byte, size) {
++	if !isAbs(path) {
++		return _AT_FDCWD, unsafe.StringData(path), size(len(path))
++	}
++
  	var dirFd = int32(-1)
  	var dirName string
  
 -	dir := "/"
- 	if !isAbs(path) {
+-	if !isAbs(path) {
 -		dir = cwd
-+		dir, err := Getwd()
-+		if err != nil {
-+			return -1, nil, 0, err
-+		}
-+		path = dir + "/" + path
- 	}
+-	}
 -	path = joinPath(dir, path)
- 
+-
  	for _, p := range preopens {
  		if len(p.name) > len(dirName) && stringslite.HasPrefix(path, p.name) {
-@@ -517,14 +558,17 @@ func preparePath(path string) (int32, *byte, size) {
- 		path = "."
- 	}
- 
--	return dirFd, unsafe.StringData(path), size(len(path))
-+	return dirFd, unsafe.StringData(path), size(len(path)), nil
- }
- 
- func Open(path string, openmode int, perm uint32) (int, error) {
- 	if path == "" {
- 		return -1, EINVAL
- 	}
--	dirFd, pathPtr, pathLen := preparePath(path)
-+	dirFd, pathPtr, pathLen, err := preparePath(path)
-+	if err != nil {
-+		return -1, err
-+	}
- 	return openat(dirFd, pathPtr, pathLen, openmode, perm)
- }
- 
-@@ -576,7 +620,7 @@ func openat(dirFd int32, pathPtr *byte, pathLen size, openmode int, perm uint32)
+ 			dirFd, dirName = p.fd, p.name
+@@ -576,7 +617,7 @@ func openat(dirFd int32, pathPtr *byte, pathLen size, openmode int, perm uint32)
  	}
  
  	var fd int32
@@ -294,7 +283,7 @@ index 2be32b2..d97bc81 100644
  		dirFd,
  		lflags,
  		pathPtr,
-@@ -585,19 +629,20 @@ func openat(dirFd int32, pathPtr *byte, pathLen size, openmode int, perm uint32)
+@@ -585,19 +626,20 @@ func openat(dirFd int32, pathPtr *byte, pathLen size, openmode int, perm uint32)
  		rights,
  		fileRights,
  		fdflags,
@@ -317,7 +306,7 @@ index 2be32b2..d97bc81 100644
  			dirFd,
  			LOOKUP_SYMLINK_FOLLOW,
  			pathPtr,
-@@ -606,6 +651,7 @@ func openat(dirFd int32, pathPtr *byte, pathLen size, openmode int, perm uint32)
+@@ -606,6 +648,7 @@ func openat(dirFd int32, pathPtr *byte, pathLen size, openmode int, perm uint32)
  			rights&dirRights,
  			fileRights,
  			fdflags,
@@ -325,21 +314,16 @@ index 2be32b2..d97bc81 100644
  			&fd,
  		)
  	}
-@@ -625,8 +671,11 @@ func Mkdir(path string, perm uint32) error {
- 	if path == "" {
+@@ -626,7 +669,7 @@ func Mkdir(path string, perm uint32) error {
  		return EINVAL
  	}
--	dirFd, pathPtr, pathLen := preparePath(path)
+ 	dirFd, pathPtr, pathLen := preparePath(path)
 -	errno := path_create_directory(dirFd, pathPtr, pathLen)
-+	dirFd, pathPtr, pathLen, err := preparePath(path)
-+	if err != nil {
-+		return err
-+	}
 +	errno := path_create_directory_mode(dirFd, pathPtr, pathLen, perm)
  	return errnoErr(errno)
  }
  
-@@ -646,9 +695,10 @@ type Stat_t struct {
+@@ -646,9 +689,10 @@ type Stat_t struct {
  	Mtime    uint64
  	Ctime    uint64
  
@@ -351,33 +335,24 @@ index 2be32b2..d97bc81 100644
  	Uid uint32
  	Gid uint32
  }
-@@ -657,44 +707,53 @@ func Stat(path string, st *Stat_t) error {
- 	if path == "" {
+@@ -658,9 +702,7 @@ func Stat(path string, st *Stat_t) error {
  		return EINVAL
  	}
--	dirFd, pathPtr, pathLen := preparePath(path)
+ 	dirFd, pathPtr, pathLen := preparePath(path)
 -	errno := path_filestat_get(dirFd, LOOKUP_SYMLINK_FOLLOW, pathPtr, pathLen, unsafe.Pointer(st))
 -	setDefaultMode(st)
 -	return errnoErr(errno)
-+	dirFd, pathPtr, pathLen, err := preparePath(path)
-+	if err != nil {
-+		return err
-+	}
 +	return errnoErr(path_filestat(dirFd, LOOKUP_SYMLINK_FOLLOW, pathPtr, pathLen, st))
  }
  
  func Lstat(path string, st *Stat_t) error {
- 	if path == "" {
+@@ -668,26 +710,28 @@ func Lstat(path string, st *Stat_t) error {
  		return EINVAL
  	}
--	dirFd, pathPtr, pathLen := preparePath(path)
+ 	dirFd, pathPtr, pathLen := preparePath(path)
 -	errno := path_filestat_get(dirFd, 0, pathPtr, pathLen, unsafe.Pointer(st))
 -	setDefaultMode(st)
 -	return errnoErr(errno)
-+	dirFd, pathPtr, pathLen, err := preparePath(path)
-+	if err != nil {
-+		return err
-+	}
 +	return errnoErr(path_filestat(dirFd, 0, pathPtr, pathLen, st))
  }
  
@@ -413,28 +388,7 @@ index 2be32b2..d97bc81 100644
  }
  
  func Unlink(path string) error {
- 	if path == "" {
- 		return EINVAL
- 	}
--	dirFd, pathPtr, pathLen := preparePath(path)
-+	dirFd, pathPtr, pathLen, err := preparePath(path)
-+	if err != nil {
-+		return err
-+	}
- 	errno := path_unlink_file(dirFd, pathPtr, pathLen)
- 	return errnoErr(errno)
- }
-@@ -703,21 +762,33 @@ func Rmdir(path string) error {
- 	if path == "" {
- 		return EINVAL
- 	}
--	dirFd, pathPtr, pathLen := preparePath(path)
-+	dirFd, pathPtr, pathLen, err := preparePath(path)
-+	if err != nil {
-+		return err
-+	}
- 	errno := path_remove_directory(dirFd, pathPtr, pathLen)
- 	return errnoErr(errno)
+@@ -709,15 +753,21 @@ func Rmdir(path string) error {
  }
  
  func Chmod(path string, mode uint32) error {
@@ -443,10 +397,7 @@ index 2be32b2..d97bc81 100644
 +	if path == "" {
 +		return EINVAL
 +	}
-+	dirFd, pathPtr, pathLen, err := preparePath(path)
-+	if err != nil {
-+		return err
-+	}
++	dirFd, pathPtr, pathLen := preparePath(path)
 +	errno := path_filestat_set_mode(dirFd, pathPtr, pathLen, LOOKUP_SYMLINK_FOLLOW, mode)
 +	return errnoErr(errno)
  }
@@ -463,36 +414,7 @@ index 2be32b2..d97bc81 100644
  func Chown(path string, uid, gid int) error {
  	return ENOSYS
  }
-@@ -736,7 +807,10 @@ func UtimesNano(path string, ts []Timespec) error {
- 	if path == "" {
- 		return EINVAL
- 	}
--	dirFd, pathPtr, pathLen := preparePath(path)
-+	dirFd, pathPtr, pathLen, err := preparePath(path)
-+	if err != nil {
-+		return err
-+	}
- 	atime := TimespecToNsec(ts[0])
- 	mtime := TimespecToNsec(ts[1])
- 	if ts[0].Nsec == UTIME_OMIT || ts[1].Nsec == UTIME_OMIT {
-@@ -767,8 +841,14 @@ func Rename(from, to string) error {
- 	if from == "" || to == "" {
- 		return EINVAL
- 	}
--	oldDirFd, oldPathPtr, oldPathLen := preparePath(from)
--	newDirFd, newPathPtr, newPathLen := preparePath(to)
-+	oldDirFd, oldPathPtr, oldPathLen, err := preparePath(from)
-+	if err != nil {
-+		return err
-+	}
-+	newDirFd, newPathPtr, newPathLen, err := preparePath(to)
-+	if err != nil {
-+		return err
-+	}
- 	errno := path_rename(
- 		oldDirFd,
- 		oldPathPtr,
-@@ -799,32 +879,29 @@ func Ftruncate(fd int, length int64) error {
+@@ -799,32 +849,29 @@ func Ftruncate(fd int, length int64) error {
  
  const ImplementsGetwd = true
  
@@ -541,47 +463,6 @@ index 2be32b2..d97bc81 100644
  }
  
  func Readlink(path string, buf []byte) (n int, err error) {
-@@ -834,7 +911,10 @@ func Readlink(path string, buf []byte) (n int, err error) {
- 	if len(buf) == 0 {
- 		return 0, nil
- 	}
--	dirFd, pathPtr, pathLen := preparePath(path)
-+	dirFd, pathPtr, pathLen, err := preparePath(path)
-+	if err != nil {
-+		return 0, err
-+	}
- 	var nwritten size
- 	errno := path_readlink(
- 		dirFd,
-@@ -856,8 +936,14 @@ func Link(path, link string) error {
- 	if path == "" || link == "" {
- 		return EINVAL
- 	}
--	oldDirFd, oldPathPtr, oldPathLen := preparePath(path)
--	newDirFd, newPathPtr, newPathLen := preparePath(link)
-+	oldDirFd, oldPathPtr, oldPathLen, err := preparePath(path)
-+	if err != nil {
-+		return err
-+	}
-+	newDirFd, newPathPtr, newPathLen, err := preparePath(link)
-+	if err != nil {
-+		return err
-+	}
- 	errno := path_link(
- 		oldDirFd,
- 		0,
-@@ -874,7 +960,10 @@ func Symlink(path, link string) error {
- 	if path == "" || link == "" {
- 		return EINVAL
- 	}
--	dirFd, pathPtr, pathlen := preparePath(link)
-+	dirFd, pathPtr, pathlen, err := preparePath(link)
-+	if err != nil {
-+		return err
-+	}
- 	errno := path_symlink(
- 		unsafe.StringData(path),
- 		size(len(path)),
 diff --git a/syscall/syscall_wasip1.go b/syscall/syscall_wasip1.go
 index 9b5f502..486c78f 100644
 --- a/syscall/syscall_wasip1.go

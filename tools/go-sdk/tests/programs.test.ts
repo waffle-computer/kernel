@@ -31,6 +31,7 @@ const OUTPUT_LIMIT = 16 * 1024 * 1024
 const RECORD = "GO_SDK_RECORD"
 const RIGHTS = join(import.meta.dir, "rights")
 const FOLDER = join(import.meta.dir, "folder")
+const RELATIVE = join(import.meta.dir, "relative")
 const RECORDED = "linux.txt"
 const recorded = (program: string): string => readFileSync(join(program, RECORDED), "utf8")
 const scratch = mkdtempSync(join(tmpdir(), "waffle-go-programs-"))
@@ -68,19 +69,19 @@ async function outputOnLinux(program: string, { args, cwd, env }: Start): Promis
   return stdout
 }
 
-async function rightsOnWaffle(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+/** Runs a program that works in the folder of its first argument. */
+async function onceOnWaffle(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   let output = ""
-  await withCommand("/usr/bin/rights", bytes, async (runtime) => {
-    output = await outputOnWaffle(runtime, "/usr/bin/rights", { args: ["/tmp"], cwd: "/", env: {} })
+  await withCommand("/usr/bin/once", bytes, async (runtime) => {
+    output = await outputOnWaffle(runtime, "/usr/bin/once", { args: ["/tmp"], cwd: "/", env: {} })
   })
   return output
 }
 
-async function rightsOnLinux(): Promise<string> {
-  const program = join(scratch, "rights")
-  const folder = join(scratch, "rights-folder")
-  mkdirSync(folder)
-  await buildForThisComputer(RIGHTS, program)
+async function onceOnLinux(source: string): Promise<string> {
+  const folder = mkdtempSync(join(scratch, "once-"))
+  const program = join(folder, "program")
+  await buildForThisComputer(source, program)
   return outputOnLinux(program, { args: [folder], cwd: scratch, env: {} })
 }
 
@@ -105,9 +106,9 @@ async function folderOnWaffle(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   return recording(printed)
 }
 
-async function folderOnLinux(): Promise<string> {
+async function folderOnLinux(source: string): Promise<string> {
   const program = join(scratch, "folder")
-  await buildForThisComputer(FOLDER, program)
+  await buildForThisComputer(source, program)
   const printed: string[] = []
   for (const [index, launch] of LAUNCHES.entries()) {
     const top = join(scratch, `folder-${index}`)
@@ -122,14 +123,20 @@ const PROGRAMS = [
   {
     name: "sees and changes rights",
     source: RIGHTS,
-    onWaffle: rightsOnWaffle,
-    onLinux: rightsOnLinux,
+    onWaffle: onceOnWaffle,
+    onLinux: onceOnLinux,
   },
   {
     name: "knows its folder",
     source: FOLDER,
     onWaffle: folderOnWaffle,
     onLinux: folderOnLinux,
+  },
+  {
+    name: "works where its path doesn't lead",
+    source: RELATIVE,
+    onWaffle: onceOnWaffle,
+    onLinux: onceOnLinux,
   },
 ]
 
@@ -148,7 +155,7 @@ test.each(PROGRAMS)(
 test.skipIf(process.platform !== "linux").each(PROGRAMS)(
   "the recording of the program that $name is what Linux says",
   async ({ source, onLinux }) => {
-    const output = await onLinux()
+    const output = await onLinux(source)
     if (process.env[RECORD]) writeFileSync(join(source, RECORDED), output)
     expect(output).toBe(recorded(source))
   },

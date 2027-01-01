@@ -1,12 +1,12 @@
-//! `libc-pty-parity.c` without its forked children: the multiplexer calls, the lock, the
-//! slave's metadata, the link texts and openpty.
+//! `libc-pty-parity.c`: the multiplexer calls, the lock, the slave's metadata, the link texts
+//! and openpty. Its child processes are in `pty_children.rs`.
 
 use crate::sys::{check, errno, error_name, flag, read_link};
 use libc::c_int;
 use std::ffi::CStr;
 
-const ROWS: u16 = 31;
-const COLUMNS: u16 = 97;
+pub const ROWS: u16 = 31;
+pub const COLUMNS: u16 = 97;
 const PTS_PREFIX: &str = "/dev/pts/";
 
 fn open_slave(path: &CStr) -> c_int {
@@ -128,13 +128,18 @@ fn check_std_links() {
     );
 }
 
-fn check_openpty() {
-    let size = libc::winsize {
+pub fn size() -> libc::winsize {
+    libc::winsize {
         ws_row: ROWS,
         ws_col: COLUMNS,
         ws_xpixel: 0,
         ws_ypixel: 0,
-    };
+    }
+}
+
+/// openpty's two ends and the name of the second.
+pub fn open_terminal() -> (c_int, c_int, String) {
+    let size = size();
     let (mut master, mut slave) = (-1, -1);
     let mut name = [0 as libc::c_char; 64];
     unsafe {
@@ -148,15 +153,12 @@ fn check_openpty() {
             "openpty: name-is-pts={}",
             flag(text.starts_with(PTS_PREFIX))
         );
-        check(
-            libc::close(slave) == 0 && libc::close(master) == 0,
-            "close openpty",
-        );
+        (master, slave, text.to_owned())
     }
 }
 
 pub fn run() {
     check_multiplexer();
     check_std_links();
-    check_openpty();
+    crate::pty_children::run();
 }

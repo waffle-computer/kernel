@@ -60,6 +60,21 @@ The derivation records the level among the optimizer's flags, and `validateProgr
 only those two. Measure the program in all three browser engines first: `-O3` can make it larger and
 some work slower.
 
+`wasm-opt` also inlines a function into its only caller when the function has at most 10,000 nodes.
+A caller of many such functions can become too large, and then
+[Wafflify refuses it](wafflify.md#inspect-large-functions) and names it. Give the program a lower
+limit in the same options:
+
+```ts
+stageProgram("build/app.wasm", "dist/app.wasm", {}, undefined, {
+  oneCallerInlineMaxNodes: 1_500,
+})
+```
+
+The limit is an integer from 0 to 10,000. It is one of the flags in the derivation, so a cached or
+rebuilt program with another limit doesn't match. Take the highest limit that leaves room for the
+program to grow, because a low one makes programs a little larger.
+
 Derivations bind the input, named optimized output, stripped bytes and any prepared output by size
 and SHA-256. They record the optimizer policy, executable identity, features, flags, environment and
 actual transformation source hashes.
