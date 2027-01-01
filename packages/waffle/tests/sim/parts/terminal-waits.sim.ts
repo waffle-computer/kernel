@@ -226,6 +226,11 @@ test("whoever has left out a wake with its last call is judged once time passes,
       .note(PROGRAM, N.KILLED)
   const goesOn = () => ended().note(OTHER, Happened.RESUMED)
   expect(goesOn().passes(1).note(OTHER, Happened.DIED).hasComplained).toBe(true)
+  // Its call had come back, so its end is no excuse, also without any time in between.
+  const returned = () => goesOn().works(SOON).note(OTHER, N.RETURNED)
+  expect(returned().works(SOON).note(OTHER, Happened.DIED).hasComplained).toBe(true)
+  const woken = goesOn().note(OTHER, Called.CHANGED, ITS_PROCESS).note(OTHER, N.RETURNED)
+  expect(woken.note(OTHER, Happened.DIED).hasComplained).toBe(false)
   // It has ended in that call, or while it was held up.
   expect(goesOn().note(OTHER, Happened.DIED).passes(1).note(PAGE, N.TYPES).hasComplained).toBe(
     false,
@@ -233,6 +238,16 @@ test("whoever has left out a wake with its last call is judged once time passes,
   expect(ended().passes(1).note(OTHER, Happened.DIED).hasComplained).toBe(false)
   const wakes = goesOn().note(OTHER, Called.CHANGED, ITS_PROCESS)
   expect(wakes.passes(1).note(OTHER, Happened.DIED).hasComplained).toBe(false)
+})
+
+test("the page makes up for a wake only when its waker has ended before its call came back", () => {
+  const ends = (one: Told) =>
+    one
+      .note(OTHER, Happened.DIED)
+      .passes(LATE)
+      .note(PAGE, N.BURIED, OTHER - FIRST_PROGRAM)
+  expect(ends(told().tellsNext(OTHER)).isLate).toBe(false)
+  expect(ends(told().tellsNext(OTHER).note(OTHER, N.RETURNED)).isLate).toBe(true)
 })
 
 test("a reader that goes on after a stop looks at once, whatever there is", () => {

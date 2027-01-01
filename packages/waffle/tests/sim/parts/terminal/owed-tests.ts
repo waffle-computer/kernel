@@ -7,7 +7,7 @@ import { KernelRows } from "../../../kernel/core.ts"
 import { P, Signal } from "../../../../kernel/tables/layout.ts"
 import { type Case, type Pause, type ThreadRunner, type ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
-import { For, Seen } from "../../lock/watch.ts"
+import { For, MICROSECONDS, Seen } from "../../lock/watch.ts"
 import { HANG_MS } from "../../seed-tests.ts"
 import { Happened, type Note } from "../../threads.ts"
 import { Called } from "../calls.ts"
@@ -21,7 +21,18 @@ import {
   TOO_LATE,
   violationOf,
 } from "./dropped-line-tests.ts"
-import { actorFor, Mode, N, PAGE, programsOf, Saw, senderOf, type TerminalPlan } from "./plan.ts"
+import { idleAt } from "./idle.ts"
+import {
+  actorFor,
+  Mode,
+  N,
+  PAGE,
+  programsOf,
+  Saw,
+  senderOf,
+  type TerminalPlan,
+  workersOf,
+} from "./plan.ts"
 import { TerminalProperty } from "./properties.ts"
 import { slotOf } from "./tables.ts"
 
@@ -162,15 +173,21 @@ class Continued extends Owed {
     if (isBefore !== (line === Line.BEFORE) || isAfter !== (line === Line.AFTER))
       throw new Error(`another order: the line does not come ${line}`)
   }
-  /** Says so when the sender goes on before the page ends the reader. */
-  checkEnd(): void {
+  /** Says so when the sender goes on before the page ends the reader, or sends another number of signals after that. */
+  checkEnd(signals: number): void {
     const ends = this.found("the end", ({ kind }) => kind === (Seen.MARK as number))
     const holds = this.noted(this.sender, Happened.HELD)!
     const goesOn = this.noted(this.sender, Happened.RESUMED)!
     if (ends.step < holds.step || goesOn.step < ends.step)
       throw new Error("another order: the reader does not end while the sender stands still")
+    const { length } = this.notes.filter(
+      ({ actor, kind, step }) =>
+        actor === this.sender && kind === (N.SENDS as number) && step > goesOn.step,
+    )
+    if (length !== signals)
+      throw new Error(`another order: the sender sends ${length} more signals, not ${signals}`)
   }
-  private continues(): Note {
+  protected continues(): Note {
     return this.found(
       "the signal",
       ({ kind, b }) => kind === (N.SENDS as number) && b === (Signal.CONT as number),
@@ -192,13 +209,49 @@ const LET_GO_AND_ENDED: TerminalPlan = {
   ends: [{ program: 0, afterMs: 45, marked: true }],
 }
 /** What the sender does after that. Without another call it says nothing more until the page ends its Worker as well. */
-const AFTERWARDS = {
-  "sends nothing more": LET_GO_AND_ENDED,
-  "sends one more signal": {
-    ...LET_GO_AND_ENDED,
-    sends: CONTINUED.sends.concat({ to: 0, afterMs: 30, signal: Signal.CONT }),
-  },
-} as const satisfies Record<string, TerminalPlan>
+const AFTERWARDS = [
+  ["sends nothing more", 0, LET_GO_AND_ENDED],
+  [
+    "sends one more signal",
+    1,
+    {
+      ...LET_GO_AND_ENDED,
+      sends: CONTINUED.sends.concat({ to: 0, afterMs: 30, signal: Signal.CONT }),
+    },
+  ],
+] as const
+/** When the browser stops a Worker depends on the seed of a run. Every third one or so has it at once. */
+const MOST_SEEDS = 30
+/** The sender goes on just before the page ends its Worker, comes back from its last call, and is gone before any time has passed. */
+class EndsAtOnce extends Continued {
+  override order(): Case<TerminalPlan> {
+    this.look([])
+    const unlocked = this.givesBack(this.sender, this.continues().step)!
+    const [sender, own] = this.holds(this.sender, unlocked.step)
+    for (this.seed = 1; this.seed <= MOST_SEEDS; this.seed++) {
+      // Until the page is through with everything else.
+      this.look([], { pauses: [[sender, own, 10 * SHUTS_MS]] })
+      const died = this.noted(sender, Happened.DIED)
+      const last = this.accessesOf(PAGE).findLast(({ step }) => step < (died?.step ?? 0))
+      const held = this.noted(sender, Happened.HELD)!
+      if (died === undefined || last === undefined) continue
+      // The page has asked for that end one step earlier.
+      const asks = last.own + died.step - 1 - last.step
+      const ms = (died.at - held.at - 2) / MICROSECONDS
+      const one = this.caseWith([[PAGE, asks, sender]], { pauses: [[sender, own, ms]] })
+      this.look([], one)
+      if (this.hasEndedAtOnce()) return one
+    }
+    throw new Error("another order: time passes before the sender ends")
+  }
+  private hasEndedAtOnce(): boolean {
+    const goesOn = this.noted(this.sender, Happened.RESUMED)
+    const returned = goesOn && this.noted(this.sender, N.RETURNED, goesOn.step)
+    const died = this.noted(this.sender, Happened.DIED)
+    if (!goesOn || !returned || !died) return false
+    return returned.step <= died.step && idleAt(goesOn) === idleAt(died)
+  }
+}
 
 // Whoever passes the lock on ends
 
@@ -252,6 +305,30 @@ const LOCKED: TerminalPlan = {
   shutsAfterMs: SHUTS_MS,
 }
 
+/** A writer, a reader, a sender and the shell, and all of them come to their end. */
+const EVERYBODY: TerminalPlan = {
+  ...ALONE,
+  writers: [{ calls: [1], polls: true }],
+  groups: [0, 1],
+  types: [{ afterMs: 20, letters: LETTERS }],
+  sends: [{ to: 1, afterMs: 10, signal: Signal.CONT }],
+}
+class SaysLast extends Owed {
+  order(): Case<TerminalPlan> {
+    return this.caseWith([])
+  }
+  /** What each Worker has said last before it was gone. */
+  lasts(): readonly (number | undefined)[] {
+    this.look([])
+    return Array.from({ length: workersOf(EVERYBODY) }, (_, number) => {
+      const own = this.notes.filter(
+        ({ actor, kind }) => actor === actorFor(number) && N[kind] !== undefined,
+      )
+      return own.at(-1)?.kind
+    })
+  }
+}
+
 export function testOwedWakes(suite: ThreadSuite<TerminalPlan>): void {
   for (const [mutant, held, expected] of ENDS)
     test(
@@ -280,14 +357,14 @@ export function testOwedWakes(suite: ThreadSuite<TerminalPlan>): void {
       },
       HANG_MS,
     )
-  for (const [afterwards, plan] of Object.entries(AFTERWARDS))
+  for (const [afterwards, signals, plan] of AFTERWARDS)
     test(
       `${suite.name}: the page ends a reader that was let go on, before the sender has woken it, and that one ${afterwards}`,
       async () => {
         const make = (runner: ThreadRunner<TerminalPlan>) => {
           const orders = new Continued(runner, suite, plan)
           const one = orders.order(true)
-          orders.checkEnd()
+          orders.checkEnd(signals)
           return one
         }
         expect((await violationOf(suite, undefined, make)).violation).toBeUndefined()
@@ -295,6 +372,31 @@ export function testOwedWakes(suite: ThreadSuite<TerminalPlan>): void {
       },
       HANG_MS,
     )
+  test(
+    `${suite.name}: the page ends a reader that was let go on, and the sender right after its last call`,
+    async () => {
+      const make = (runner: ThreadRunner<TerminalPlan>) => {
+        const orders = new EndsAtOnce(runner, suite, LET_GO_AND_ENDED)
+        const one = orders.order()
+        orders.checkEnd(0)
+        return one
+      }
+      expect((await violationOf(suite, undefined, make)).violation).toBeUndefined()
+      expect((await violationOf(suite, NEVER_WOKEN, make)).violation).toMatchObject(NOT_CONTINUED)
+    },
+    HANG_MS,
+  )
+  test(
+    `${suite.name}: every Worker that is through has said that its last call came back`,
+    async () => {
+      await violationOf(suite, undefined, (runner) => {
+        const orders = new SaysLast(runner, suite, EVERYBODY)
+        expect(orders.lasts()).toEqual(Array(workersOf(EVERYBODY)).fill(N.RETURNED))
+        return orders.order()
+      })
+    },
+    HANG_MS,
+  )
   test(
     `${suite.name}: a reader that goes on after a stop still waits for the lock when nobody was woken for that`,
     async () => {

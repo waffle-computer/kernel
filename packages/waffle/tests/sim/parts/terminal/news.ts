@@ -129,8 +129,8 @@ export class News {
     if (!isExcused) this.judges(look)
   }
   /**
-   * The same holds for all who had to tell it earlier. Some say nothing after their last call, and the page ends their Workers long after
-   * that, so their end is no excuse then.
+   * The same holds for all who had to tell it earlier. Their call was over when time passed, so what they say or whether they end after
+   * that changes nothing.
    */
   private settlesPassed(): void {
     for (const [actor, look] of this.unsettled) {

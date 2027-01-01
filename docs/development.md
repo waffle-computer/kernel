@@ -237,7 +237,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   one of them another key comes just after the `read` has taken some. In the other the time of a `read` is
   over while it waits for the lock, and the shell throws the last key away before it tries again. In the
   last one the page shuts the terminal while the shell has the lock and is about to throw something away,
-  also when the last key stops the output.
+  also when the last key stops the output. A reader that SIGCONT lets go on has to be woken at once, whatever there
+  is to read, and also when it or the sender ends right after that.
 - `disk-rest` has a tab that has given its volume to another one. Programs still change files there, and nobody
   can save that. The first change that would be lost has to wake the disk Worker, which tells the page, and the
   page keeps a note. The disk Worker's loop, its sleep and the page's notes are the kernel's own. At the end the
