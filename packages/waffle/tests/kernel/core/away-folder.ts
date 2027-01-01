@@ -64,7 +64,7 @@ export class Folder {
     this.w[this.volume.at.inode + this.row * I.WORDS + field] = value
   }
   /** Hash and cookie of the names that are in memory. */
-  get names(): ReadonlyMap<number, number> {
+  get names(): Map<number, number> {
     const { dentry } = this.volume.at
     const names = new Map<number, number>()
     for (let row = this.word(I.FIRST); row !== 0; row = this.w[dentry + row * D.WORDS + D.NEXT]!)

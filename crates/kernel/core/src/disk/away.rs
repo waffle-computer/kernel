@@ -2,9 +2,10 @@
 //! of each name that is only on the disk its hash and its cookie. So whoever finds no name in memory knows whether there is one, and
 //! nobody asks the disk for a name that doesn't exist.
 //!
-//! The table is in pages of the cache, and one more page has their numbers. Everybody reads it under the lock, and only the disk
-//! Worker changes it. It fills a new one without the lock, in pages that no directory has yet, and then puts it in the place of the one
-//! before in one change. That is how a table grows, and how it gets rid of the places that were given up.
+//! The table is in pages of the cache, and one more page has their numbers. Only the disk Worker changes it, so it may read it without
+//! the lock. Everybody else reads it under the lock. The disk Worker fills a new one without the lock too, in pages that no directory
+//! has yet, and then puts it in the place of the one before in one change. That is how a table grows, and how it gets rid of the places
+//! that were given up.
 //!
 //! The pages belong to the directory. Whoever frees its row ends its table first.
 use super::cache::{inode_at, is_still};
@@ -19,7 +20,7 @@ use ground::lock::{self, Locked};
 use ground::tables::store::{PAGE_WORDS, Place, spread};
 use ground::word::Word;
 
-/// So many names fit into one page.
+/// So many places are in one page. A table uses at most three quarters of them, so that each search finds an end.
 const PLACES: u32 = store::AWAY_PLACES as u32;
 const PAGES: u32 = store::AWAY_PAGES as u32;
 const FIRST_PAGE: u32 = store::AWAY_FIRST_PAGE as u32;

@@ -479,6 +479,14 @@ function emptyBehind({ w }: Folder, from: number): number {
 }
 const numbersOf = (folder: Folder): number =>
   folder.volume.at.page + folder.word(I.AWAY) * PAGE_WORDS
+/** A name is removed, and then the table has it. */
+function removeAndKeep(folder: Folder): void {
+  const { row, file, volume, names } = folder
+  folder.f.equal("unlink", unlink(volume.h, `${DIRECTORY}/0`), 0)
+  for (const cookie of folder.names.keys()) names.delete(cookie)
+  const [[cookie, hash]] = Array.from(names) as [[number, number]]
+  folder.f.isTrue("it is in the table", volume.core.addAway(row, file, hash, cookie))
+}
 const HARMS: readonly Harm[] = [
   { said: "counts 8 names, has 7", harm: (folder) => moreOf(folder, I.AWAY_COUNT) },
   { said: "counts 8 places in use, has 7", harm: (folder) => moreOf(folder, I.AWAY_USED) },
@@ -522,6 +530,15 @@ const HARMS: readonly Harm[] = [
   {
     said: "is in the table and not on the disk",
     harm: ({ w, places }) => void (w[places[0]! + AWAY_COOKIE] = 2 ** 30),
+  },
+  { said: "is removed and can come back", isWhole: true, harm: removeAndKeep },
+  {
+    said: "is in the table and not on the disk",
+    isWhole: true,
+    harm(folder) {
+      removeAndKeep(folder)
+      folder.f.equal("the save", folder.volume.disk.commit(), 0)
+    },
   },
   {
     said: "is in memory and in the table",

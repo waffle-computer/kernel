@@ -89,6 +89,8 @@ export function checkTable(store: Tables, ino: number, own: Own, say: Say): void
     say(`the table of ${ino} counts ${w[r + I.AWAY_COUNT]} names, has ${names.size}`)
   for (const { cookie } of namesHere(store, ino))
     if (names.has(cookie)) say(`name ${cookie} of ${ino} is in memory and in the table`)
+  for (const { cookie } of namesGone(store, ino))
+    if (names.has(cookie)) say(`name ${cookie} of ${ino} is removed and can come back`)
 }
 /** Every name is where a search for it comes, and no search goes on for ever. */
 function checkPlaces({ w, at }: Tables, ino: number, pages: readonly number[], say: Say): void {
