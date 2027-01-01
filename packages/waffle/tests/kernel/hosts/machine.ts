@@ -57,7 +57,6 @@ export const ENV = {
   TMPDIR: "/tmp",
   LC_ALL: "C",
   PS1: "@> ",
-  PYTHONPATH: "/usr/lib/python3.15",
 } as const
 /** The two folders stay, because only the system may make them. */
 export const EMPTY = "rm -rf /work/* /work/.[!.]* /tmp/* /tmp/.[!.]*"

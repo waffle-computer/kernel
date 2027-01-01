@@ -10,6 +10,7 @@ import { MEMORY } from "../../../kernel/worker/instances/memory-budget.ts"
 import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { type Image, type Program, sizeOf } from "../../../kernel/worker/program.ts"
+import { undone } from "../../../kernel/worker/undo.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
@@ -195,6 +196,27 @@ testReleased("a script with few programs makes each of them once", async () => {
   const loop = "for i in 1 2 3; do clear; echo a | cat; seq 1; echo b | wc -c; done"
   expect(await memories(host, loop)).toEqual({ made: 5, passedOn: 0 })
   expect(await memories(host, loop)).toEqual({ made: 0, passedOn: 0 })
+})
+
+testReleased("a program that runs again has the globals of one that never ran", async () => {
+  // As it was before its build packed it. This kernel prepares it, and then its globals can be seen.
+  const source = undone(await Bun.file(`${RELEASE}/bash.wasm`).bytes())
+  const row = { id: "bash", path: "/usr/bin/bash", aliases: [] }
+  const host = await bootWith([row], () => source, undefined, { checked: true })
+  const script = "f() { echo $1 $(echo b); }; f a"
+  try {
+    for (let time = 0; time < 2; time++)
+      expect(await sh(host, script, { argv: [row.path, "-c", script] })).toMatchObject({
+        out: "a b\n",
+        status: 0,
+      })
+    const { checked, reused, wrong } = host.slots.counts
+    expect(wrong).toEqual([])
+    expect(checked).toBeGreaterThan(0)
+    expect(reused).toBeGreaterThan(0)
+  } finally {
+    host.stop()
+  }
 })
 
 /** What the memories of seven programs that have ended take is all that there is. */
