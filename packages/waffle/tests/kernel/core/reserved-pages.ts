@@ -3,8 +3,10 @@
  * another way, and a cut has to give all of them back. `reserved-faults.ts` takes the mark away from each place that sets it.
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/reserved-pages.ts [CASE...]`.
  */
+import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
+import { THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import {
   DIRECT_PAGES,
@@ -14,14 +16,17 @@ import {
   PAGE,
   STEP_PAGES,
 } from "../../../kernel/tables/store.ts"
+import { endProcess } from "../processes.ts"
 import { answering, makeWorld } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { Volume } from "./disk-volume.ts"
 import { coreToTest } from "./files.ts"
 import { type Cases, type Findings, fileRow, runCases } from "./findings.ts"
 import { byDescriptor, callerOf, stopsAfter } from "./mapping-resize/abandoned.ts"
+import { Host, PART } from "./mapping-resize/host.ts"
 import { filled, MANY_PAGES, OLD, PATH, reserveBehind, Scene } from "./mapping-resize/scene.ts"
 import { allocate, close, open, parking, readAt, resize } from "./programs.ts"
+import { thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
@@ -29,11 +34,13 @@ const RESERVED = 40
 /** Without a map, with one, and with no page at all. */
 const LENGTHS = [0, 3 * PAGE, (DIRECT_PAGES + 3) * PAGE] as const
 
-function isMarked({ h, path }: Scene): boolean {
+function inodeWord(h: Hand, path: string, field: InodeField): number {
   const { store, at } = h.world
-  const mode = store[at.inode + fileRow(h, path) * InodeField.WORDS + InodeField.MODE]!
-  return (mode & ModeFlag.RESERVED) !== 0
+  return store[at.inode + fileRow(h, path) * InodeField.WORDS + field]!
 }
+const hasMark = (h: Hand, path: string): boolean =>
+  (inodeWord(h, path, InodeField.MODE) & ModeFlag.RESERVED) !== 0
+const isMarked = ({ h, path }: Scene): boolean => hasMark(h, path)
 /** A cut to each of these gives back all that is behind the end, and then nothing says that there is more. */
 function cuts(s: Scene, what: string, size: number, left: number): void {
   const { f } = s
@@ -78,8 +85,16 @@ function growthStops(f: Findings, bytes: number, at: number): boolean {
   s.finish()
   return isStopped
 }
-/** The row of the file leaves memory with its name, and the map comes back from the disk with what is behind the end. */
-function fromDisk(f: Findings): void {
+interface Loaded {
+  readonly h: Hand
+  readonly fd: number
+  readonly size: number
+}
+/**
+ * The row of a file leaves memory with its name, and both come back from the disk, where its map has pages behind the end. After `cut`
+ * the disk has nothing there.
+ */
+function fromDisk(f: Findings, cut: (loaded: Loaded) => void): void {
   const { h, disk } = new Volume()
   const size = (DIRECT_PAGES + 3) * PAGE
   const s = new Scene(f, { world: h.world, bytes: size, parts: [] })
@@ -96,9 +111,7 @@ function fromDisk(f: Findings): void {
   try {
     const fd = open(h, PATH, Open.CREAT)
     f.isTrue("open once more", fd >= 0)
-    f.equal("bring the map", readAt(h, fd, size - PAGE, 1), 0)
-    f.isWhole(h)
-    f.equal("the same length", resize(h, fd, size), 0)
+    cut({ h, fd, size })
     f.isWhole(h)
     f.equal("the disk has nothing behind the end", saved(), free)
     f.equal("close", close(h, fd), 0)
@@ -106,17 +119,43 @@ function fromDisk(f: Findings): void {
     parking.park = undefined
   }
 }
+function withMap(f: Findings): void {
+  fromDisk(f, ({ h, fd, size }) => {
+    f.equal("bring the map", readAt(h, fd, size - PAGE, 1), 0)
+    f.isWhole(h)
+    f.equal("the same length", resize(h, fd, size), 0)
+  })
+}
+/** The mark goes, although the disk still names those pages. The map leaves them out when it comes. */
+function beforeMap(f: Findings): void {
+  fromDisk(f, ({ h, fd, size }) => {
+    const isCold = (): boolean => inodeWord(h, PATH, InodeField.INDIRECT) < 0
+    f.isTrue("a mark", hasMark(h, PATH))
+    f.isTrue("the map is on the disk", isCold())
+    f.equal("the same length", resize(h, fd, size), 0)
+    f.isTrue("no mark any more", !hasMark(h, PATH))
+    f.isTrue("the map is still on the disk", isCold())
+    f.isWhole(h)
+    f.equal("bring the map", readAt(h, fd, size - PAGE, 1), 0)
+    f.isTrue("the map is here", !isCold())
+  })
+}
+/** Between the first two parts another thread reserves some more, behind all that were there. */
 function inParts(f: Findings): void {
   const s = new Scene(f, { world: makeWorld(false, MANY_PAGES), parts: [] })
   const { left, host } = s
   reserveBehind(s, 2 * STEP_PAGES)
+  const { h } = s
+  const slot = thread(h, h.task, true)
+  const other = new Host(host.core, slot, s.mapped.homes)
   let steps = 0
   host.between = () => {
-    steps++
+    if (++steps === 1) reserveBehind(s, RESERVED, PART + 2 * STEP_PAGES * PAGE, other)
     f.isTrue("a mark as long as there is more", isMarked(s))
-    f.isWhole(s.h)
+    f.isWhole(h)
   }
   cuts(s, "a long cut", 0, left)
+  endProcess(h.world.kernel, slot, THREAD_OVER)
   f.isTrue("it took more than one step", steps > 0)
   s.finish()
 }
@@ -149,7 +188,8 @@ function notComputed(f: Findings): void {
 const cases: Cases = {
   "an allocation leaves pages behind the end": afterAllocation,
   "a growth of a mapped file leaves pages behind the end": afterGrowth,
-  "a file with pages behind its end comes back from the disk": fromDisk,
+  "a file with pages behind its end comes back from the disk": withMap,
+  "a file is cut before its map comes from the disk": beforeMap,
   "a cut in parts": inParts,
   "a marked file is no computed one": notComputed,
   "an allocation is stopped at any step": atAnyStep,

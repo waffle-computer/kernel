@@ -698,8 +698,8 @@ pub fn note_reserved(edit: Edit, row: &Inode) {
 pub fn cut_pages(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
     let row = inode.row();
     let mode = row.mode().get();
-    let may_have_more = mode.has(mode_flag::RESERVED);
-    let end = if may_have_more {
+    let has_mark = mode.has(mode_flag::RESERVED);
+    let end = if has_mark {
         allocated_end(row, end)
     } else {
         end
@@ -708,7 +708,7 @@ pub fn cut_pages(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
     // cannot see, even when the file stays the same size or grows.
     edit.add(inode.losses(), 1);
     let left = free_down(edit, inode, end, keep);
-    if may_have_more && left <= keep {
+    if has_mark && left <= keep {
         edit.set(row.mode(), mode.without(mode_flag::RESERVED));
     }
     if left < row.cut().get() && is_kept(row.volume().get()) {
