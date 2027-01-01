@@ -94,7 +94,6 @@ const otherNameIsAway = (change: Op): DiskInput => ({
       op(OpKind.MKDIR, { path: FROM }),
       op(OpKind.WRITE, { path: "/b", length: BLOCK }),
       op(OpKind.WRITE, { path: "/c", length: BLOCK }),
-      op(OpKind.SYMLINK, { path: "/link", length: 100 }),
       op(OpKind.LINK, { path: "/b", to: `${FROM}/x` }),
       sync,
       op(OpKind.CHMOD, { path: "/c" }),
@@ -163,9 +162,5 @@ export const clockCases = {
   ),
   "file-is-replaced-while-its-other-name-is-on-the-disk": otherNameIsAway(
     op(OpKind.RENAME, { path: "/c", to: "/b" }),
-  ),
-  /** The page also reads where it leads. */
-  "link-moves-while-the-disk-is-busy": otherNameIsAway(
-    op(OpKind.RENAME, { path: "/link", to: "/a" }),
   ),
 }

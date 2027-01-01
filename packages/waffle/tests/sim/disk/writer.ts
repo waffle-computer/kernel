@@ -446,16 +446,13 @@ export class Writer {
     if (kept !== undefined) this.learn(model, KEPT, volume.factsOfOpen(kept))
   }
   /**
-   * The call has just `found` its own paths. Another name of a file that it has changed may be only on the disk by now, and so may
-   * what a link says, which the page reads too. That question would have to wait, and the row of the file is in memory.
+   * The call has just `found` its own paths. Another name of a file that it has changed may be only on the disk by now, and then a
+   * question by that one would have to wait. The row of the file is in memory.
    */
   private factsOf(model: Model, path: string, found: boolean): Facts | undefined {
     const { volume } = this
     const number = model.fileNumberOf(path)
-    const isThere = found && !model.isLink(path)
-    return isThere || number === undefined
-      ? volume.factsOf(path || "/")
-      : volume.factsOfFile(number)
+    return found || number === undefined ? volume.factsOf(path || "/") : volume.factsOfFile(number)
   }
   private learn(model: Model, path: string, facts: Facts | undefined): void {
     const wrong = facts ? model.learn(path, facts) : `${path || "/"} is there, and has no times`

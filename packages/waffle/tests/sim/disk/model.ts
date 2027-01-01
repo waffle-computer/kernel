@@ -238,9 +238,6 @@ export class Model {
       (path) => path !== undefined,
     )
   }
-  isLink(path: string): boolean {
-    return this.typeOf(path) === EntryType.LINK
-  }
   /** What the volume calls a file, as far as it has said that. */
   fileNumberOf(path: string): number | undefined {
     return this.nodes.get(this.numberOf(path))?.facts?.number
