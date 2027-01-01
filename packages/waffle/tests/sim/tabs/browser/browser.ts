@@ -13,6 +13,7 @@ import {
 import { type TimeOf, TIMES_MS } from "../times.ts"
 import { SiteDatabases } from "./databases.ts"
 import { storageOf } from "./files.ts"
+import { FirefoxStorage } from "./firefox.ts"
 import { PageWindow } from "./window.ts"
 
 /** What sets the browsers apart here. */
@@ -29,9 +30,17 @@ export const Engine = {
   StuckChromium: "stuck-chromium",
   /** A clear closes all files and leaves the locks alone. A page that is stopped loses its locks, and its Workers keep theirs. */
   WebKit: "webkit",
+  /**
+   * A clear ends the connections to the databases first. Then the browser waits until each page and Worker has closed its files, and only
+   * then deletes everything at once. The locks stay, and a folder from before the clear counts as the same one. All of it is in
+   * its source, and the locks were seen in 162. This is Firefox on a desktop, where a hidden page goes on like any other. On Android it
+   * suspends such a page, which isn't played.
+   */
+  Firefox: "firefox",
 } as const
 export type Engine = (typeof Engine)[keyof typeof Engine]
-export const isChromium = (engine: Engine): boolean => engine !== Engine.WebKit
+export const isChromium = (engine: Engine): boolean =>
+  engine === Engine.Chromium || engine === Engine.StuckChromium
 
 /** So often a page that stands still looks whether it can go on. */
 const STAND_LOOK_MS = 1
@@ -102,15 +111,18 @@ export interface FileNews {
   writes(client: string, bytes: Uint8Array, before: Uint8Array): void
   /** It takes the lock away from whoever has it, before that happens. */
   steals(client: string, lock: string): void
+  /** Firefox refuses it an answer about the folder or a file because of a clear. Often it gives no error for that. */
+  refusesAnswer(client: string, error: DOMException | undefined): void
+  /** A page or a Worker knows now which sign the site has. */
+  readsSign(client: string): void
   /** It asks who has which lock, of all locks. */
   asksForAll(client: string): void
 }
 
 export class Browser {
   readonly origin: Origin
-  private readonly databases = new SiteDatabases((client, run) =>
-    this.post(client, run, "database"),
-  )
+  private readonly databases: SiteDatabases
+  private readonly firefox: FirefoxStorage | undefined
   private readonly clients = new Map<string, Client>()
   private readonly workers: Worker[] = []
   /**
@@ -124,6 +136,12 @@ export class Browser {
     readonly engine: Engine,
     private readonly news: FileNews,
   ) {
+    if (engine === Engine.Firefox) this.firefox = new FirefoxStorage(world)
+    this.databases = new SiteDatabases(
+      (client, run) => this.post(client, run, "database"),
+      this.firefox,
+      (client) => news.readsSign(client),
+    )
     this.origin = new Origin({
       post: (client, run, why) => this.post(client, run, why),
     })
@@ -142,7 +160,8 @@ export class Browser {
     const { actor } = to
     if (!actor.alive) return
     const hear = (): void => {
-      if (to.missed) to.missed.push(run)
+      // It can be asleep again. In Firefox a file that closes then would let the clear go on too early.
+      if (to.missed) to.missed.push(this.firefox ? hear : run)
       else run()
     }
     const queue = `browser:${client} ${why}`
@@ -176,6 +195,11 @@ export class Browser {
     this.clients.set(actor.name, client)
     return client
   }
+  private fileAnswer(files: OpfsClient): Promise<void> {
+    const post = (run: () => void): void => this.post(files.name, run, "file")
+    const refused = (error?: DOMException): void => this.news.refusesAnswer(files.name, error)
+    return this.firefox?.askFiles(files, post, refused) ?? new Promise(post)
+  }
   private navigatorOf({ actor, files, bind }: Client): object {
     const { origin } = this
     const { name } = actor
@@ -199,7 +223,9 @@ export class Browser {
       storage: storageOf({
         origin,
         client: files,
-        answer: () => new Promise((resolve) => this.post(name, resolve, "file")),
+        isFirefox: this.firefox !== undefined,
+        answer: () => this.fileAnswer(files),
+        lacks: (error) => this.news.refusesAnswer(name, error),
         breaks: (isInTime) => {
           this.world.note({ breaks: name, isInTime })
           this.isBrokenByChance = isInTime
@@ -330,8 +356,15 @@ export class Browser {
     if (!actor.alive) return
     this.world.kill(actor)
     locks.exit(actor.name)
-    for (const { free } of files.stop())
-      this.later(OriginTaskKind.Unlock, client, this.pause("unlock"), free)
+    const held = files.stop()
+    let left = held.length
+    if (left === 0) return this.firefox?.released(files)
+    for (const { free } of held) {
+      this.later(OriginTaskKind.Unlock, client, this.pause("unlock"), () => {
+        free()
+        if (--left === 0) this.firefox?.released(files)
+      })
+    }
   }
   killPage(page: Page): void {
     if (!page.actor.alive) return
@@ -385,11 +418,19 @@ export class Browser {
   clear(onGone: () => void): void {
     if (this.databases.isClearing) return
     this.databases.beginClear()
-    this.world.schedule("clear", this.pause("clear"), () => {
-      this.clearFiles()
-      onGone()
-      this.databases.endClear()
-    })
+    const finish = (): void =>
+      this.world.schedule("clear", this.pause("clear"), () => {
+        this.clearFiles()
+        onGone()
+        this.databases.endClear()
+        this.firefox?.end()
+      })
+    if (!this.firefox) return finish()
+    this.firefox.begin(
+      (client, run) => this.post(client, run, "close files"),
+      (client) => this.news.closed(client),
+      finish,
+    )
   }
   private stick(worker: Worker): void {
     if (!worker.actor.alive) return
@@ -403,6 +444,7 @@ export class Browser {
       this.origin.clearSiteData()
       return this.setUpLocks()
     }
+    if (this.firefox) return this.origin.clearKeepingLocks()
     if (this.engine === Engine.StuckChromium) {
       for (const worker of this.workers) worker.hasOldFile ||= worker.files.holding
       return this.origin.clearKeepingLocks()

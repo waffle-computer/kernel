@@ -88,6 +88,7 @@ const ENGINES: Readonly<Record<Engine, number>> = {
   [Engine.Chromium]: 3,
   [Engine.StuckChromium]: 1,
   [Engine.WebKit]: 3,
+  [Engine.Firefox]: 3,
 }
 const engine: fc.Arbitrary<Engine> = fc.oneof(
   ...Object.values(Engine).map((engine) => ({
