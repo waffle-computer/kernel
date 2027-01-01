@@ -1,13 +1,16 @@
 import { NamesCheck } from "../disk/search/checks.ts"
 import type { SearchMutant } from "../disk/search/suite.ts"
+import { WorldProperty } from "../engine.ts"
+import type { SeedFault } from "../seed-tests.ts"
 import { Crate } from "./crates.ts"
 
 /** How names leave memory, and how a folder is listed. Two programs in folders that don't fit together find these. */
-export const nameFaults: readonly SearchMutant[] = [
+export const nameFaults: readonly (SearchMutant & SeedFault)[] = [
   {
-    // Its row is free then, and whoever has it open finds nothing there.
+    // The core frees no row of an open file, and stops there. The disk Worker makes most of these calls.
     name: "folder-with-an-open-file-leaves",
-    caughtBy: NamesCheck.WHOLE,
+    caughtBy: WorldProperty.NO_UNHANDLED_ERROR,
+    expectedCause: "scenario: Error: the kernel's tables are broken",
     file: Crate.DISK_NAMES,
     find: "row.opens().is(0)",
     replace: "true",
