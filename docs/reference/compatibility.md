@@ -4,15 +4,15 @@ Check the host interface before choosing a program archive.
 
 ## Version matrix
 
-These versions belong together. They were checked on @@DATE@@.
+These versions belong together. They were checked on 2027-01-01.
 
-| Component                     | Version                                                                                                                                                                                            |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime                       | [`@waffle-os/runtime@@@RUNTIME@@`](https://www.npmjs.com/package/@waffle-os/runtime/v/@@RUNTIME@@) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%40@@RUNTIME@@) |
-| Runtime `waffleHostInterface` | @@INTERFACE@@                                                                                                                                                                                        |
-| Program set                   | [`@@PROGRAMS@@`](https://packages.waffleos.dev/v1/program-releases/@@PROGRAMS@@/catalog.json), interface @@INTERFACE@@, built for runtime @@BUILT_FOR@@                                              |
-| Waffle wasi-libc              | `waffle-v0.4.36`                                                                                                                                                                                     |
-| Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                                          |
+| Component                     | Version                                                                                                                                                                                  |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime                       | [`@waffle-os/runtime@0.0.214`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.214) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%400.0.214) |
+| Runtime `waffleHostInterface` | 11                                                                                                                                                                                       |
+| Program set                   | [`programs-v0.0.44`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.44/catalog.json), interface 11, built for runtime 0.0.213                                           |
+| Waffle wasi-libc              | `waffle-v0.4.36`                                                                                                                                                                         |
+| Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                              |
 
 Don't install the program packages on npm with this runtime. Their newest bundle,
 [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), has host interface 4.
@@ -64,7 +64,7 @@ An older Waffle libc can bring in `job_of` and `poll`. Build the program again w
 call from the [import index](../host-abi.md#import-index) instead. In C, `posix_spawnp` and `waitpid`
 run a child, `execvp` replaces the current program, and `pipe2` makes a pipe.
 
-No program of `@@PROGRAMS@@` imports any of them.
+No program of `programs-v0.0.44` imports any of them.
 
 ## Move an existing workspace
 

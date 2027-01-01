@@ -59,15 +59,15 @@ needs it. This example ends the session as soon as the command finishes.
 ## 4. Run a released program
 
 A [program release](program-release.md) has `grep`, Bash, Git, Python and others, already prepared.
-On @@DATE@@ this example ran in Chromium, Firefox and WebKit with `@waffle-os/runtime@@@RUNTIME@@`
-and `@@PROGRAMS@@`. [Match the two](reference/compatibility.md) when you use other versions.
+On 2027-01-01 this example ran in Chromium, Firefox and WebKit with `@waffle-os/runtime@0.0.214`
+and `programs-v0.0.44`. [Match the two](reference/compatibility.md) when you use other versions.
 This module replaces the one from section 3.
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime"
 import { defineProgramPackage } from "@waffle-os/runtime/programs"
 
-const release = "https://packages.waffleos.dev/v1/program-releases/@@PROGRAMS@@/"
+const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.44/"
 const catalog = await (await fetch(new URL("catalog.json", release))).json()
 const packages = ["grep", "bash"].map((name) => {
   const [program] = catalog.families.find((family: { name: string }) => family.name === name).programs
