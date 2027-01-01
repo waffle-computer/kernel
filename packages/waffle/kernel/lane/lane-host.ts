@@ -934,6 +934,10 @@ export class LaneHost extends Host {
   protected override mustLeave(): boolean {
     return true
   }
+  /** So none can come back to it either. A job that it gets is always for a program with an adapter. */
+  protected override takesBack(): boolean {
+    return false
+  }
   forkCall(): never {
     return this.enter()
   }
