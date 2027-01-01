@@ -279,8 +279,8 @@ async function volumeIsTaken({ tab }: Bench): Promise<string | undefined> {
   )
 }
 /**
- * Two programs that wait for the same file begin together, and then they share a Worker. So the shell is there before, and the
- * second one finds the first at work.
+ * A Worker has nothing to do while it compiles a large program, so it takes the next one too, and both stay there. So the shell
+ * is compiled before, and the second one finds the first at work.
  */
 async function twoLoops(tab: TestPage): Promise<void> {
   await tab.evaluate(say, "true")
