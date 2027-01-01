@@ -140,7 +140,7 @@ test.each([
   { when: "opening the database", listing: false },
   { when: "listing databases after a close", listing: true },
 ])(
-  "a clear can start after the first wake while the page is $when",
+  "a clear can start after the disk Worker goes back to sleep while the page is $when",
   async ({ listing }) => {
     using time = playTime()
     const databases = new PlayedDatabases()
@@ -217,9 +217,12 @@ test("a page goes on looking for its database for as long as a clear or other tr
   await time.pass(60_000)
   expect(databases.connected).toBe(0)
   databases.failures = 0
-  const before = doubts(w)
   await time.pass(1000)
-  expect([databases.connected, doubts(w) - before]).toEqual([1, 0])
+  expect(databases.connected).toBe(1)
+  // A wake can still be due while the last listing is pending.
+  const before = doubts(w)
+  await time.pass(2 * WAKE_MS)
+  expect(doubts(w)).toBe(before)
   // It hears of the next clear too.
   databases.ends()
   expect(doubts(w) - before).toBe(1)
