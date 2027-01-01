@@ -1,9 +1,11 @@
 # Release status
 
-Runtime @@RUNTIME@@ and the programs of `@@PROGRAMS@@` have host interface @@INTERFACE@@. A program prepared for another interface
-doesn't start, and [troubleshooting](troubleshooting.md#was-prepared-for-another-version-of-this-runtime) says how you notice.
-A program that imports a [refused process call](reference/compatibility.md#programs-with-a-refused-process-call) fails with
-`ENOEXEC`. See [which versions belong together](reference/compatibility.md) before installing programs. Back up files with
+Runtime @@RUNTIME@@ and the programs of `@@PROGRAMS@@` both have host interface @@INTERFACE@@. Compare this number before you
+install programs, as the release tools do, and take [versions that belong together](reference/compatibility.md).
+A start never reads the number. It checks a prepared program's receipt, format, revision and
+[imports](reference/compatibility.md#programs-with-a-refused-process-call), and
+[troubleshooting](troubleshooting.md#was-prepared-for-another-version-of-this-runtime) says how you notice one that doesn't fit.
+Back up files with
 the app that wrote them [before changing storage formats](storage.md#before-you-upgrade).
 The [architecture](architecture.md) says how the kernel works.
 

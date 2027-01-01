@@ -54,8 +54,10 @@ each `program.wasm`, each `wasm` in `program.copies` and each auxiliary payload 
 
 Each program release records the exact `runtime.waffleHostInterface` integer and `wafflify.revision`
 it was built and prepared for. The kernel enforces this pair in `packages/waffle/package.json` and
-`scripts/runtime-release.test.ts`. A program needs no rebuild for another
-runtime with the same pair, unless it imports a [refused process call](reference/compatibility.md#programs-with-a-refused-process-call).
+`scripts/runtime-release.test.ts`. The same pair doesn't prove
+that they fit: a new import doesn't raise the interface, so a program can import a call that the runtime doesn't have.
+Use a runtime and a program release that [were tested together](reference/compatibility.md#version-matrix), with every
+call that the programs import. See [when the number goes up](host-abi.md#compatibility).
 A change of the host interface or the Wafflify revision requires a new program release
 cut and qualified in `waffle-computer/build-recipes` against the new runtime version.
 

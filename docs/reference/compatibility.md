@@ -11,9 +11,11 @@ These versions belong together. They were checked on @@DATE@@.
 | Runtime                       | [`@waffle-os/runtime@@@RUNTIME@@`](https://www.npmjs.com/package/@waffle-os/runtime/v/@@RUNTIME@@) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%40@@RUNTIME@@) |
 | Runtime `waffleHostInterface` | @@INTERFACE@@                                                                                                                                                                                        |
 | Program set                   | [`@@PROGRAMS@@`](https://packages.waffleos.dev/v1/program-releases/@@PROGRAMS@@/catalog.json), interface @@INTERFACE@@, built for runtime @@BUILT_FOR@@                                              |
-| Program packages on npm       | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands. Don't use them with runtime @@RUNTIME@@.                                               |
 | Waffle wasi-libc              | `waffle-v0.4.36`                                                                                                                                                                                     |
 | Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                                          |
+
+Don't install the program packages on npm with this runtime. Their newest bundle,
+[`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), has host interface 4.
 
 ## Signal delivery and libc
 
