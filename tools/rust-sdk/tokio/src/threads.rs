@@ -50,8 +50,10 @@ async fn exchange() -> io::Result<()> {
 }
 
 pub fn check() -> io::Result<()> {
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()?
-        .block_on(exchange())
+        .build()?;
+    let processors = std::thread::available_parallelism()?.get();
+    assert_eq!(runtime.metrics().num_workers(), processors);
+    runtime.block_on(exchange())
 }
