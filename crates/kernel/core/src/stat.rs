@@ -10,6 +10,7 @@ use crate::terminals::{self, TerminalName};
 use abi::Refusal;
 use abi::layout::{Errno, FileType, area, file_system, store};
 use core::arch::wasm32::*;
+use ground::Place;
 use ground::bytes::Bytes;
 use ground::ids::{InodeId, Node};
 use ground::lock::{self, Outside, Quiet};
@@ -230,7 +231,7 @@ fn look_locked(quiet: Quiet, me: Caller, question: Question) -> Result<&'static 
         Ending::File(Node::Stored(inode)) => {
             let row = inode.row();
             if !read_row(area, out, inode, row.seq().get()) {
-                ground::broken(ground::Place::UnreadableInode, inode.number());
+                unreadable(quiet, inode);
             }
             let name = TerminalName::at(row);
             if name.is_some_and(|name| !name.is_there()) {
@@ -410,4 +411,18 @@ pub fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
     // Cheaper than atomic loads of all fields, which JavaScriptCore makes slow.
     area.fence().settle_loads();
     row.seq().load() == before
+}
+/// Under the lock every file can be read that somebody finds. So the tables are wrong, and this says which way: the row is free, or a
+/// change of it was never ended. Otherwise somebody has changed it without the lock.
+#[cold]
+#[inline(never)]
+pub fn unreadable(_: Quiet, inode: InodeId) -> ! {
+    let row = inode.row();
+    let is_open = row.seq().get() & 1 != 0;
+    let place = match row.mode().get() {
+        _ if is_open => Place::UnfinishedInode,
+        Mode::FREE => Place::FreeInode,
+        _ => Place::UnreadableInode,
+    };
+    ground::broken(place, inode.number())
 }

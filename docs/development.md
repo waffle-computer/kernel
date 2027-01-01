@@ -238,6 +238,14 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   over while it waits for the lock, and the shell throws the last key away before it tries again. In the
   last one the page shuts the terminal while the shell has the lock and is about to throw something away,
   also when the last key stops the output.
+- `disk-rest` has a tab that has given its volume to another one. Programs still change files there, and nobody
+  can save that. The first change that would be lost has to wake the disk Worker, which tells the page, and the
+  page keeps a note. The disk Worker's loop, its sleep and the page's notes are the kernel's own. At the end the
+  rules look through the files: when one with a name was changed, there has to be a note, and else there may be
+  none. In `disk-rest/orders.ts` a program ends or stands still before each access of a change while the disk
+  Worker looks or sleeps, or in a `sync`. Another program changes something after that, or nobody does. In two lists
+  the page is left, and a file loses its name while the page looks what to note. It can miss the change when it has
+  read the directory before that and the file after it, which is a known fault.
 
 Some things do not happen in these suites yet:
 
@@ -257,6 +265,8 @@ Some things do not happen in these suites yet:
   in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 - `kept-files`: only one thread makes calls that can sleep, and nobody ends without leaving by itself.
+- `disk-rest`: the volume never comes back, and there is no disk, so nobody saves anything meanwhile. No save
+  goes on when the file is given away, and none was refused.
 - `terminal`: one program reads at most, and it always waits for what is typed. Only one list of orders types
   more than the terminal has room for, and no random plan does. No program has a handler for the signal of a
   new size, so nobody checks that it comes. Nobody checks either whether the group in front is told when the
@@ -291,9 +301,9 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
 `a?.b[i]`, `a[i] += 1` or a default. Without an `a`, `a?.b[i]` reads neither the field nor `i`, as in the language.
 Some forms can't be rewritten, such as `a[i] ||= 1`, `a?.b.c[i]` and `const { 5: x } = a`, and are refused when
-the program is built. A `DataView` on shared memory offers only `getUint32` of a whole word, at an address
-that is a multiple of four and with `true` for little-endian. That is one step, like a read of an `Int32Array`. Its other
-reads and all its writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
+the program is built. A `DataView` on shared memory offers only `getUint32`, `getBigInt64` and `setFloat64`, at an
+address that is a multiple of the size and with `true` for little-endian. Each is one step, like an access to a typed array. Its
+other reads and writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
 half done. Nobody ends between the two, and nobody's code is cut off there, as in a browser. `copyWithin`,
 and `set` from shared memory to shared memory, first read in two steps and then write in two. Other functions
 that go through a whole array, such as `indexOf` and `Object.values`, are refused when they run. Other ways

@@ -16,7 +16,7 @@ export interface FileScene extends Scene {
   /** So few bytes that one call writes them. */
   write(slot: number, fd: number, bytes: Uint8Array): void
 }
-class InRust extends SceneInRust implements FileScene {
+export class FileSceneInRust extends SceneInRust implements FileScene {
   open(slot: number, path: string): number {
     const { calls, core } = this
     const bytes = stagePath(core, path)
@@ -32,4 +32,4 @@ class InRust extends SceneInRust implements FileScene {
   }
 }
 export const fileSceneOf = (worker: number, alone: WasmAlone | undefined): FileScene =>
-  new InRust(worker, needed(alone))
+  new FileSceneInRust(worker, needed(alone))
