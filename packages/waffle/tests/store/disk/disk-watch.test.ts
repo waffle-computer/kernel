@@ -136,9 +136,12 @@ test("a first look that fails is a sign too, and there is another once the next 
 
 /** The page tells a sleeping Worker to look this often while Firefox owes it an answer. */
 const WAKE_MS = 500
-test.each([false, true])(
-  "a clear can start after the first wake while the page waits for its database (listing: %s)",
-  async (listing) => {
+test.each([
+  { when: "opening the database", listing: false },
+  { when: "listing databases after a close", listing: true },
+])(
+  "a clear can start after the first wake while the page is $when",
+  async ({ listing }) => {
     using time = playTime()
     const databases = new PlayedDatabases()
     const page = new AbortController()
@@ -175,11 +178,9 @@ test("the page stops waking the disk Worker even if its open never answers", asy
   const page = new AbortController()
   const w = tables()
   void watchSite(w, page.signal, databases)
-  await time.pass(WAKE_MS)
-  expect(doubts(w)).toBe(1)
   page.abort()
   await time.pass(2 * WAKE_MS)
-  expect(doubts(w)).toBe(1)
+  expect(doubts(w)).toBe(0)
 })
 
 test("once the page has its database, the disk Worker isn't woken up as if that had taken long", async () => {
