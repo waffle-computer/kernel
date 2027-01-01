@@ -1,6 +1,6 @@
-import { TcpFailure, frameCredit, type TcpFrame } from "./tcp-protocol.js"
+import { ResetCode, TcpFailure, frameCredit, type TcpFrame } from "./tcp-protocol.js"
 import type { TcpFlow, FrameTransport } from "./tcp-flow.js"
-import { ByteChannel, type ByteStream, type ResetCode } from "./tcp-byte-channel.js"
+import { ByteChannel, type ByteStream } from "./tcp-byte-channel.js"
 
 export function encodeStreamFrame(frame: TcpFrame): Uint8Array<ArrayBuffer> {
   if (frame.kind === "credit") return frameCredit(frame.bytes)
@@ -113,7 +113,7 @@ export class StreamTransport implements FrameTransport {
       this.inputEnded.resolve()
     } catch (error) {
       this.inputEnded.reject(error)
-      void flow.reset(error, 3)
+      void flow.reset(error, ResetCode.RelayLimit)
       throw error
     }
   }

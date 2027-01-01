@@ -1,15 +1,16 @@
 import {
   MAX_OPEN_BYTES,
+  NORMAL_CLOSE,
   PROTOCOL_CLOSE,
   TcpFailure,
   frameCredit,
   frameData,
   parseFrame,
+  type ResetCode,
   type TcpFrame,
 } from "./tcp-protocol.js"
 import type { FrameTransport, TcpFlow, CleanupBudget } from "./tcp-flow.js"
 import type { ClientWebSocket } from "./tcp-websocket.js"
-import type { ResetCode } from "./tcp-byte-channel.js"
 
 function encodeMessage(frame: TcpFrame): Uint8Array<ArrayBuffer> {
   if (frame.kind === "data") return frameData(frame.bytes)
@@ -53,7 +54,7 @@ export class MessageTransport implements FrameTransport {
     await this.ws.send(bytes)
   }
   finish(): Promise<void> {
-    if (!this.ended) this.closeOnce(1000)
+    if (!this.ended) this.closeOnce(NORMAL_CLOSE)
     return this.closed.promise
   }
   reset(code: ResetCode, budget?: CleanupBudget): Promise<void> {
@@ -116,15 +117,7 @@ export class MessageTransport implements FrameTransport {
   private end(code: number): void {
     if (this.ended) return
     this.letGo()
-    if (code !== 1000 || !this.flow) {
-      const error = new Error("TCP carrier ended")
-      this.fault(error)
-    } else {
-      try {
-        this.flow.eof()
-      } catch (error) {
-        this.fault(error)
-      }
-    }
+    if (code === NORMAL_CLOSE && this.flow) this.flow.eof()
+    else this.fault(new Error("TCP carrier ended"))
   }
 }
