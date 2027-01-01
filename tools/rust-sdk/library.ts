@@ -2,8 +2,8 @@ import { cleanEnvironment } from "./environment.ts"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { constants, existsSync, realpathSync } from "node:fs"
-import { access, copyFile, cp, mkdir, readFile, readdir } from "node:fs/promises"
-import { join } from "node:path"
+import { access, copyFile, cp, mkdir, readFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import { WASI_TARGETS } from "../wasi-libc-install.ts"
 import { PROBE } from "./caps.ts"
@@ -12,6 +12,7 @@ import { profiles, RUST_NIGHTLY, targetJson, writeWaffleTarget } from "./target.
 import { vendorCrates } from "./vendor.ts"
 
 const clippyTools = ["cargo-clippy", "clippy-driver"] as const
+const compilerComponents = ["rustc", "rust-std"] as const
 const sources = "lib/rustlib/src/rust"
 const compiler = "574ff7d98bd6d037e5236a8453029173b32631fd"
 const here = (file: string) => join(import.meta.dir, file)
@@ -63,21 +64,28 @@ export function readToolchain(source: string) {
 
 type Toolchain = ReturnType<typeof readToolchain>
 
+/**
+ * The libraries and host tools of the compiler, as rustup lists them. What else somebody added to
+ * the toolchain isn't in the folder's name, so it isn't in the folder.
+ */
+async function compilerFiles({ source, host }: Toolchain) {
+  const list = (component: string) =>
+    readFile(join(source, "lib/rustlib", `manifest-${component}-${host}`), "utf8")
+  const entries = (await Promise.all(compilerComponents.map(list))).join("\n").split("\n")
+  return entries
+    .filter((entry) => entry.startsWith("file:lib/"))
+    .map((entry) => entry.slice("file:".length))
+}
+
 /** Copies the whole compiler, so the folder outlives the toolchain that it comes from. */
-async function stageCompiler(sdk: string, { source, host, hasClippy }: Toolchain) {
-  const bin = join(sdk, "bin")
-  const lib = join(sdk, "lib")
-  await mkdir(bin, { recursive: true })
+export async function stageCompiler(sdk: string, tools: Toolchain) {
   // cargo-clippy finds its driver beside its own executable.
-  const binaries = hasClippy ? ["rustc"].concat(clippyTools) : ["rustc"]
-  for (const name of binaries) await copyFile(join(source, "bin", name), join(bin, name))
-  const libraries = (await readdir(join(source, "lib"))).filter((name) => name !== "rustlib")
-  for (const name of libraries.concat(join("rustlib", host)))
-    await cp(join(source, "lib", name), join(lib, name), {
-      recursive: true,
-      dereference: true,
-      mode: constants.COPYFILE_FICLONE,
-    })
+  const binaries = ["rustc"].concat(tools.hasClippy ? clippyTools : [])
+  const files = binaries.map((name) => join("bin", name)).concat(await compilerFiles(tools))
+  for (const file of files) {
+    await mkdir(dirname(join(sdk, file)), { recursive: true })
+    await copyFile(join(tools.source, file), join(sdk, file), constants.COPYFILE_FICLONE)
+  }
 }
 
 async function populate(sdk: string, tools: Toolchain, offline: boolean, signal?: AbortSignal) {
