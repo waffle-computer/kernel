@@ -1,8 +1,8 @@
 /** What the volume says of times, for each kind of change and each way of the clock. */
 import { Engine } from "./device.ts"
 import { KEPT, OpKind, type Op } from "./model.ts"
-import { op, scenario, turn } from "./scenario.ts"
-import type { Turn } from "./tab.ts"
+import { type DiskInput, op, scenario, turn } from "./scenario.ts"
+import { End, type Turn } from "./tab.ts"
 import { BLOCK } from "./whole-roots.ts"
 
 const DAY_MS = 86_400_000
@@ -69,6 +69,44 @@ const emptiesTwice: readonly Op[] = [
   sync,
 ]
 const scene = (...turns: readonly Turn[]) => scenario(Engine.CHROMIUM, ...turns)
+/** The open file `/a` loses its name by `loses`, and its contents go later, when it is closed. Then the clock of the tab is put back. */
+const closesLate = (loses: Op): DiskInput =>
+  scene(
+    turn(
+      [
+        op(OpKind.WRITE, { length: BLOCK }),
+        op(OpKind.WRITE, { path: "/b", length: BLOCK }),
+        op(OpKind.WRITE, { path: "/c", length: BLOCK }),
+        op(OpKind.KEEP),
+        loses,
+        op(OpKind.REST, { ms: 50 }),
+        op(OpKind.KEEP, { path: "/b" }),
+        sync,
+      ],
+      { ahead: DAY_MS, end: End.HIDE },
+    ),
+    turn([op(OpKind.CHMOD, { path: "/b" }), sync]),
+  )
+/** `/b` is also `/d/x`, and that name has left memory when `change` comes in the middle of a commit. */
+const otherNameIsAway = (change: Op): DiskInput => ({
+  ...scene(
+    turn([
+      op(OpKind.MKDIR, { path: FROM }),
+      op(OpKind.WRITE, { path: "/b", length: BLOCK }),
+      op(OpKind.WRITE, { path: "/c", length: BLOCK }),
+      op(OpKind.SYMLINK, { path: "/link", length: 100 }),
+      op(OpKind.LINK, { path: "/b", to: `${FROM}/x` }),
+      sync,
+      op(OpKind.CHMOD, { path: "/c" }),
+      sync,
+      op(OpKind.CHMOD, { path: "/b" }),
+      sync,
+      { ...meanwhile(change), skip: 6 },
+      sync,
+    ]),
+  ),
+  isForgetful: true,
+})
 /** They are among all the other cases by this one name. */
 export const clockCases = {
   /** Nobody has put the clock back, so programs see that the second one came later. */
@@ -96,5 +134,21 @@ export const clockCases = {
     madeWhenAhead(ClockIsBehind.SOME_MS),
     turn(changesAll.concat(sync)),
     looks,
+  ),
+  /** What is left of an open file takes a time when it is closed, and no name shows that one. The next change comes after it. */
+  "deleted-file-is-closed-before-the-clock-is-put-back": closesLate(op(OpKind.UNLINK)),
+  "replaced-file-is-closed-before-the-clock-is-put-back": closesLate(
+    op(OpKind.RENAME, { path: "/c", to: "/a" }),
+  ),
+  /** A call changes a file that has one more name, which only the disk has. Nobody can ask by that one while the disk is busy. */
+  "file-loses-a-name-while-the-other-is-on-the-disk": otherNameIsAway(
+    op(OpKind.UNLINK, { path: "/b" }),
+  ),
+  "file-is-replaced-while-its-other-name-is-on-the-disk": otherNameIsAway(
+    op(OpKind.RENAME, { path: "/c", to: "/b" }),
+  ),
+  /** The page also reads where it leads. */
+  "link-moves-while-the-disk-is-busy": otherNameIsAway(
+    op(OpKind.RENAME, { path: "/link", to: "/a" }),
   ),
 }
