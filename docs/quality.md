@@ -1,21 +1,18 @@
 # Quality gates
 
-Install both packages, prepare the generated Node modules, then run the blocking command:
+After [`bin/setup`](../CONTRIBUTING.md), this runs all gates of this page. `bin/check` includes them:
 
 ```sh
-bun install --frozen-lockfile
-bun install --cwd site --frozen-lockfile
-bun run prepare:package
-bun run quality
+bin/run bun run quality
 ```
 
 ## Which checks run
 
-Run the complete local command above after changing source or documentation.
-[CI](../.github/workflows/ci.yml) selects runtime and site checks separately
-by path. A site-only change can skip runtime checks. Browser matrices, libc
-tests and the site build have their own conditions. Check the selected jobs
-before interpreting a skipped result.
+[CI](../.github/workflows/ci.yml) always runs the job Core: these gates, all unit tests, the relay's checks,
+and the site's build, types and tests. The simulator of the disk also runs there when a path filter
+selects it. Browsers, the kernel's core with its own simulator, the C and Rust toolchains and the
+relay's server have jobs of their own, which path filters select. `bin/check --plan`
+names the jobs that your change starts.
 
 A pull request whose files were tested before is not tested again. This happens
 when it builds on another one that has been merged since: merging `main` then

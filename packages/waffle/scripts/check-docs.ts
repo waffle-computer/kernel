@@ -1,11 +1,12 @@
 import GithubSlugger from "github-slugger"
-import { readFileSync, realpathSync, statSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 
 const readme = "README.md"
 const index = join("docs", readme)
+const guides = [readme, "CONTRIBUTING.md", "AGENTS.md"]
 const internalText =
-  /(?<![\w./-])\/(?:Users|home)\/[\w.-]+|\b(?:heavy-job\s+queue|C4D2|on\s+the\s+Mac|the\s+owner\s+selected|owner-approved|managing\s+chat|reserved\s+Mac)\b/gi
+  /(?<![\w./-])\/(?:Users|home)\/[\w.-]+|(?<![\w./-])\/work\/(?:projects|worktrees|reports|heavy-runner)(?![\w-]|\.\w)|\(owner,\s+\d{4}-|\b(?:heavy-job\s+queue|C4D2|on\s+the\s+Mac|the\s+owner\s+selected|owner's\s+choice|owner-approved|managing\s+chat|reserved\s+Mac|heavy[- ]runner|machine-fleet|the\s+owner's\s+(?:PC|machine|Mac))\b/gi
 const external = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i
 
 function parsePage(source: string) {
@@ -45,7 +46,7 @@ function destination(from: string, href: string) {
 }
 
 function isPrivate(path: string) {
-  return /^(?:\.internal|plans)(?:[\\/]|$)/.test(path)
+  return /^plans(?:[\\/]|$)/.test(path)
 }
 
 function resolveLink(root: string, from: string, href: string) {
@@ -111,18 +112,24 @@ function reachablePages(graph: ReadonlyMap<string, ReadonlySet<string>>) {
 
 export function checkDocs(directory: string): string[] {
   const root = realpathSync(directory)
-  const docs = Array.from(new Bun.Glob("docs/**/*.md").scanSync({ cwd: root, dot: true }))
-  docs.sort()
+  const markdown = (pattern: string) =>
+    Array.from(new Bun.Glob(pattern).scanSync({ cwd: root, dot: true })).toSorted()
+  const docs = markdown("docs/**/*.md")
+  const plans = markdown("plans/**/*.md")
   const pages = new Map<string, Page>()
   const errors: string[] = []
-  for (const path of [readme].concat(docs)) {
+  const read = (path: string) => {
     const source = readFileSync(join(root, path), "utf8")
     for (const match of source.matchAll(internalText)) {
       const line = source.slice(0, match.index).split("\n").length
       errors.push(`${path}:${line}: internal text "${match[0]}"`)
     }
-    pages.set(path, parsePage(source))
+    return source
   }
+  for (const path of guides.filter((guide) => existsSync(join(root, guide))).concat(docs)) {
+    pages.set(path, parsePage(read(path)))
+  }
+  for (const path of plans) read(path)
 
   if (!pages.has(index)) errors.push(`Missing ${index}`)
   const graph = new Map<string, Set<string>>()

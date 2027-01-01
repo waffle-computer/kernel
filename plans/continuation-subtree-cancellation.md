@@ -1,21 +1,17 @@
 # Retire work admitted by a cancelled continuation
 
-Status: Approved tracking item, scheduled later. No implementation is active. Waffle owns
-this future capability and its release. Safari memory owns the consumer design and later
-package-continuation qualification. Managing requested this entry on 2026-11-14. Fold it into
-the next Waffle PR; do not open a standalone documentation PR.
+Status: Approved, scheduled later. Nobody is working on it. The capability belongs in Waffle,
+and `bun-wasm` designs and tests how its package scripts use it.
 
 ## Current behavior decision
 
-Managing explicitly retained documented legacy PID-only KILL semantics for bun-wasm PR 792.
+bun-wasm PR 792 keeps the documented KILL, which ends one PID only.
 The replacement continuation preserves the old loop's behavior: an already admitted phase
 can remain live after caller-only KILL, under Waffle's ordinary process ownership. Stronger
 descendant cancellation is outside that replacement feature's scope. This item must not block
 PR 792, its consumer qualification under that decision, or any release.
 
-The evidence report predates this disposition and still presents the choice as pending. Its
-conditional recommendation does not override this later decision. Keep its original results
-and R3 history intact. The future behavior below requires an explicit behavior decision and
+The future behavior below requires an explicit behavior decision and
 reviewed design before implementation. Tracking it does not change the released contract.
 
 ## Future cancellation contract
@@ -31,10 +27,8 @@ both leave an admitted phase executing after caller-only KILL. Current PID-only 
 keeps that child runtime-owned, with its real handle and filesystem identity. Logical exit,
 physical native return, sampled worker rows, and physical memory reclamation are distinct.
 
-Receive Safari memory's design before any future implementation. The report's `ownership-signatures.ts`
-is an unapplied API sketch, unavailable in the released packages. Its names do not establish
-the public API. A new cross-repository contract requires design and independent review through
-the normal Waffle workflow.
+Start from the design of the package scripts in `bun-wasm`. The new contract between the two
+repositories needs a design and a review before code.
 
 ## Ownership and ordering constraints
 
@@ -62,12 +56,6 @@ the normal Waffle workflow.
 
 ## Evidence and source entry points
 
-The retained owner report is
-`/work/reports/goals/safari-memory/package-phase-retirement/RESULT.md`.
-Beside it are `controls.test.ts`, `worker.ts`, `bun-worker.ts`, `run.sh`,
-`ownership-signatures.ts`, four `controls-{130,131}-{1,2}.log` files,
-`archive-checksums.txt`, and `cleanup-verified.json`. Safari memory owns their retention.
-
 Five controls passed twice on each released package, 31 assertions per selection. They cover
 the real Runtime and Worker, joined-job INVAL/28, reservation before delayed admission notice,
 the installed QuickJS continuation, and its forced-old-loop arm. The real guest prints a
@@ -81,8 +69,7 @@ The consumer snapshot is bun-wasm PR 792 commit
 `e6d29598eb0111f16bc3068ad52a9167dac51da7`, not a relabelled release tag. Runtime source is
 0.0.130 `b6ce9c22e4032637814a3985fab934915be02bcc` and
 0.0.131 `5515535c372ea4b7c93bd90ceda3cf4756ef9373`. Their relevant production sources are
-unchanged. Original R3 failures remain under the Safari memory report root in
-`pr792-review/RESULT.md` and `package-script-enabled/`.
+unchanged.
 
 At Waffle baseline `12d5dbc53099b55df94c34ace7a17869a03c691b`, begin with
 `proc/worker-client.ts`, `proc/worker-broker.ts`, `proc/directory.ts`, `proc/supervisor.ts`,
@@ -92,32 +79,12 @@ methods. Neither a parent-PID walk nor a private stopping promise supplies autho
 scope membership and closure. Read `docs/concepts.md`, `docs/private-authority.md`, and
 `docs/process-observation.md` before changing these contracts.
 
-Use these read-only commands from a fresh exclusive Waffle checkout:
+These commands show the code in question:
 
 ```sh
 	git diff waffle-v0.0.130 waffle-v0.0.131 -- packages/waffle/browser packages/waffle/proc packages/waffle/fs packages/waffle/memory
 	rg -n 'jobCleanupReady|registerOwnedJobCleanup|retireFencedProcesses|checkedJobLifetime' packages/waffle/proc packages/waffle/browser/process-broker.ts
-	sed -n '1,240p' /work/reports/goals/safari-memory/package-phase-retirement/RESULT.md
-	cat /work/reports/goals/safari-memory/package-phase-retirement/ownership-signatures.ts
 ```
-
-## Historical reproducer and prerequisites
-
-Copy the report's `run.sh` and `controls.test.ts` before reproducing the failure.
-Point the runner at an exact-source bun-wasm checkout and source its `env.sh`.
-Point the controls at the retained producer's `dist` directory. Both historical
-checkout paths are obsolete. Verify the guest bytes before running the controls.
-
-The report records these producer hashes, which future setup must verify:
-
-- QuickJS core: `f401c3ddc8082fd05edbc2c4164bd6d28b4759ffd67a3cbf635ab4966264dc18`.
-- QuickJS side: `fc9aa193c9ac8d4a159358408f12250559587ae8d45604b16d18ea76ee9884f2`.
-- Bash: `378729ae7717235e82cba6c4282240fddbd24be9e163c868c6ac1e6be0b223a1`.
-
-The runner downloads released runtime archives, verifies hashes against the existing release
-readbacks, exports immutable consumer/shell source snapshots, and installs teardown before
-setup. It creates no producer build. Preserve that cleanup on success, failure, and interruption.
-The original control has a generous 120-second hang cap, records duration, and asserts outcomes.
 
 ## Implementation acceptance after design approval
 
