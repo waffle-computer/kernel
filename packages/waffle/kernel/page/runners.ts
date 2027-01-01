@@ -12,7 +12,7 @@ import type { AdapterOptions } from "./types/programs.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { textOf } from "../lane/adapters.ts"
 import { reasonOf } from "../worker/script/error.ts"
-import type { GoAhead } from "../worker/seen.ts"
+import type { GoAhead } from "../worker/start/seen.ts"
 import { Bell, L, Reply, Turn } from "../lane/layout.ts"
 import type {
   Connection,

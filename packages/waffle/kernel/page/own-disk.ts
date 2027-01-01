@@ -18,7 +18,7 @@ import { FileState, Head } from "../tables/store.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script/error.ts"
-import type { GoAhead } from "../worker/seen.ts"
+import type { GoAhead } from "../worker/start/seen.ts"
 import type { CountedMemory } from "./memory/counted-memory.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import {

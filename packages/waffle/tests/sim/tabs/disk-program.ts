@@ -13,7 +13,7 @@ import { NO_ERROR } from "../../../store/disk/head-values.ts"
 import { holdLife } from "../../../store/disk/disk-watch.ts"
 import { hasUnsaved } from "../../../store/disk/unsaved.ts"
 import { DiskState, END, Head } from "../../../kernel/tables/store.ts"
-import type { GoAhead } from "../../../kernel/worker/seen.ts"
+import type { GoAhead } from "../../../kernel/worker/start/seen.ts"
 import { beginSave, endSave } from "./light-tables.ts"
 import { AT, type DiskSetup } from "./protocol.ts"
 

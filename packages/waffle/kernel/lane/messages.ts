@@ -1,9 +1,9 @@
 /** What the page, the Worker that answers all lanes and the Workers for one program send each other. */
 import type { ForkFileReply } from "../worker/fork-files.ts"
-import type { WorkerSetup } from "../worker/join.ts"
+import type { WorkerSetup } from "../worker/start/join.ts"
 import type { FromWorker } from "../worker/messages.ts"
 import type { Compiled, CompiledFile } from "../worker/program.ts"
-import type { GoAhead, Here, OtherLocksSaid } from "../worker/seen.ts"
+import type { GoAhead, Here, OtherLocksSaid } from "../worker/start/seen.ts"
 import type { NumberedAdapter } from "./adapters.ts"
 import type { CallerOptions } from "./caller.ts"
 import type { LaneBuffers } from "./layout.ts"

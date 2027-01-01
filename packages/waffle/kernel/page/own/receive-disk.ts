@@ -13,7 +13,7 @@ import type { GiveBack } from "../../../store/disk/web-locks.ts"
 import type { TableOwner } from "../../core/host/table-owner.ts"
 import { type DiskParts, wordsOf } from "../../core.ts"
 import { TABLES_VERSION } from "../../tables-version.ts"
-import { type GoAhead, hearAnswer, isSeen, showLife } from "../../worker/seen.ts"
+import { type GoAhead, hearAnswer, isSeen, showLife } from "../../worker/start/seen.ts"
 import { eraseVolume } from "../disk-erase.ts"
 import type {
   DiskDropped,

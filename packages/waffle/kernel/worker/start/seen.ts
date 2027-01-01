@@ -5,7 +5,7 @@
  * The page looks for the Worker's lock, and no Worker asks for one that its page has. Chromium keeps a page for a person who goes back,
  * and ends it there as soon as anybody asks for a lock that it holds. A Worker that is just starting then would end its own page.
  */
-import { holdLock, isTaken, type Locks } from "../../store/disk/web-locks.ts"
+import { holdLock, isTaken, type Locks } from "../../../store/disk/web-locks.ts"
 
 /** A Worker has its lock, and touches nothing that others use before the page has answered. */
 export interface Here {

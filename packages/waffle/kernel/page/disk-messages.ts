@@ -5,7 +5,7 @@ import type { VfsErrorCode } from "../../vfs/shared/error-code.ts"
 import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
 import type { Sign } from "../../store/disk/site-sign.ts"
 import type { BellOf } from "../tables/process.ts"
-import type { Here, OtherLocksSaid } from "../worker/seen.ts"
+import type { Here, OtherLocksSaid } from "../worker/start/seen.ts"
 import type { CoreModules } from "../core.ts"
 import type { KernelLayout } from "../tables/memory.ts"
 

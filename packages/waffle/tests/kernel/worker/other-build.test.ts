@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import { DiskNews } from "../../../kernel/tabs/news.ts"
-import type { WorkerSetup } from "../../../kernel/worker/join.ts"
+import type { WorkerSetup } from "../../../kernel/worker/start/join.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { memoryFor } from "../page/api/memory.ts"
 

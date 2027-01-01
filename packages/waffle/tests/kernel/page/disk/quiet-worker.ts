@@ -1,6 +1,6 @@
 /** A disk Worker that says what a test has it say, and runs nothing. */
 import type { EraseSetup, FromDisk, OwnDiskSetup } from "../../../../kernel/page/disk-messages.ts"
-import type { GoAhead } from "../../../../kernel/worker/seen.ts"
+import type { GoAhead } from "../../../../kernel/worker/start/seen.ts"
 import { type DiskHooks, OwnDisk } from "../../../../kernel/page/own-disk.ts"
 
 export class QuietWorker {

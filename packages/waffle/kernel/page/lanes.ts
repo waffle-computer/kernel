@@ -12,7 +12,7 @@ import type {
 } from "../lane/messages.ts"
 import type { Adapted, AdaptedFile } from "../late/adapted.ts"
 import { LANES } from "../tables/layout.ts"
-import type { WorkerSetup } from "../worker/join.ts"
+import type { WorkerSetup } from "../worker/start/join.ts"
 import { Runners, type RunnersOptions } from "./runners.ts"
 
 export interface LanesOptions extends RunnersOptions {

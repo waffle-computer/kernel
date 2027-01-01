@@ -74,7 +74,7 @@ import { TABLES_VERSION } from "../tables-version.ts"
 import { WorkerStarts } from "../worker-starts.ts"
 import type { HostOptions, SentOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
-import { answerWorker } from "../worker/seen.ts"
+import { answerWorker } from "../worker/start/seen.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
 import type { Compiled, CompiledFile } from "../worker/program.ts"
@@ -743,7 +743,7 @@ export class System {
   private isGivenUp(remote: Remote): boolean {
     return this.stopped || this.remotes.get(remote.number) !== remote
   }
-  /** Before that it touches nothing that others use, see `seen.ts`. */
+  /** Before that it touches nothing that others use, see `worker/start/seen.ts`. */
   private answer(remote: Remote): Promise<void> {
     const { worker, lockName } = remote
     return answerWorker(worker, lockName, this.locks, () => this.isGivenUp(remote))

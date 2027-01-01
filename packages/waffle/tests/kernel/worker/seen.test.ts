@@ -5,7 +5,7 @@ import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { HOME, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
-import type { GoAhead } from "../../../kernel/worker/seen.ts"
+import type { GoAhead } from "../../../kernel/worker/start/seen.ts"
 import { memoryFor } from "../page/api/memory.ts"
 import { LOADED } from "./unseen-worker.ts"
 
