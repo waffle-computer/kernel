@@ -48,10 +48,10 @@ const STANDSTILL_MS = 20
  */
 const RESTS = 10
 /**
- * Whoever grows by this holds half as much again. There is room for that and for one saved copy of this size beside some shells,
- * but not for two copies.
+ * More than a third of all. A program that has grown by this and a saved copy of it fit beside some shells. A second copy never does,
+ * also when the program got no more than it asked for.
  */
-const THIRD = 1250
+const THIRD = 1400
 /** The shared memory that programs with threads have used is never given back, and has a little less. */
 const SHARED = 64
 /** What a large program could have beside that. A shell is too much then. */

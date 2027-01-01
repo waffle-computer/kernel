@@ -30,8 +30,10 @@ export interface Producer {
   readonly built: BuiltWasm
   /** Files, below the repository. */
   readonly inputs: (repository: string) => readonly string[]
-  /** Puts each module into the folder. */
-  readonly make: (root: string, repository: string) => void
+  /** Puts each module into the folder. `inputs` is their hash. */
+  readonly make: (root: string, repository: string, inputs: string) => void
+  /** What `inputHash` says. Without it that is the hash alone. */
+  readonly stampOf?: (inputs: string) => string
 }
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes)
@@ -71,12 +73,14 @@ function hashOf(repository: string, inputs: readonly string[]): string {
 }
 
 /** Makes the modules when they are not those of this source. With `prebuilt` that is a mistake instead. */
-export function produce(root: string, { built, inputs, make }: Producer, prebuilt: boolean): void {
+export function produce(root: string, producer: Producer, prebuilt: boolean): void {
+  const { built, inputs, make, stampOf = String } = producer
   const repository = resolve(root, "../..")
   const digest = hashOf(repository, inputs(repository))
-  const stamp = join(root, built.folder, built.inputHash)
+  const file = join(root, built.folder, built.inputHash)
+  const stamp = stampOf(digest)
   try {
-    if (readFileSync(stamp, "utf8") !== digest)
+    if (readFileSync(file, "utf8") !== stamp)
       throw new Error(`${built.name} artifact input hash does not match this source`)
     verifyBuilt(root, built)
     return
@@ -84,9 +88,9 @@ export function produce(root: string, { built, inputs, make }: Producer, prebuil
     if (prebuilt) throw error
   }
   mkdirSync(join(root, built.folder), { recursive: true })
-  make(root, repository)
+  make(root, repository, digest)
   writeFileSync(join(root, built.folder, built.checksums), checksumsOf(root, built))
-  writeFileSync(stamp, digest)
+  writeFileSync(file, stamp)
 }
 /** What the script of a producer does. `--cache-key` says what it depends on, and `--verify` builds nothing. */
 export function runProducer(root: string, producer: Producer, isPrebuilt: boolean): void {
