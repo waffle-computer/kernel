@@ -70,7 +70,6 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [PROC, "signal_pending"],
   [PROC, "sigtimedwait"],
   [PROC, "pipe2"],
-  [PROC, "pipe"],
   [PROC, "waitid"],
   [PROC, "prlimit"],
   [PROC, "signal"],
@@ -262,9 +261,6 @@ export class Program {
       if (error instanceof Asleep) return undefined
       throw error
     }
-  }
-  pipeWithoutFlags(): number | undefined {
-    return this.call(PROC, "pipe", OUT)
   }
   pipe(flags = 0): number | undefined {
     return this.call(PROC, "pipe2", OUT, flags)
