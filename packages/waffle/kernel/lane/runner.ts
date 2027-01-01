@@ -184,6 +184,8 @@ async function live({ lockName, pageLock }: RunnerSetup): Promise<void> {
   }
   postMessage({ lives: true } satisfies RunnerLives)
 }
+/** What the page passes on goes here, once this Worker has its lane. */
+let take: ((given: ToWaiting) => Promise<void>) | undefined
 function begin(setup: RunnerSetup): void {
   const { version, lane, port, spins } = setup
   // It would take the words of its lane for others.
@@ -192,15 +194,26 @@ function begin(setup: RunnerSetup): void {
   takePageClock((question) => postMessage(question))
   const guest = new LaneGuest()
   const caller = new Caller(lane, guest, { spins })
-  port.onmessage = async ({ data }: MessageEvent<ToWaiting>) => {
+  const taken = async (given: ToWaiting): Promise<void> => {
     await lives
-    if (!("ahead" in data)) return run(caller, guest, data)
+    if (!("ahead" in given)) return run(caller, guest, given)
     // The start tells when it fails again.
-    ahead = makerAt(data.ahead).catch(() => undefined)
+    ahead = makerAt(given.ahead).catch(() => undefined)
   }
+  take = taken
+  if (port) port.onmessage = ({ data }: MessageEvent<ToWaiting>) => void taken(data)
 }
-onmessage = ({ data }: MessageEvent<ToRunner>) => {
+const isForWaiting = (data: ToRunner): data is ToWaiting => "ahead" in data || "module" in data
+/**
+ * This is no `onmessage`, because an adapter that is loaded ahead may set one of its own before the program comes. All that the page
+ * sends is for this file, so the adapter hears nothing of it. What a script dispatches here itself is not from the page.
+ */
+addEventListener("message", (event: MessageEvent<ToRunner>) => {
+  if (!event.isTrusted) return
+  event.stopImmediatePropagation()
+  const { data } = event
   if ("lane" in data) begin(data)
+  else if (isForWaiting(data)) void take?.(data)
   else if ("again" in data) lookAgain()
   else connection.resolve(data)
-}
+})
