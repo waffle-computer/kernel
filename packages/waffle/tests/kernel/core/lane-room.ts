@@ -314,6 +314,8 @@ class Room {
   private isMapped = false
   private missesPart = false
   private hadPart = false
+  /** The disk was asked once the call had the part. */
+  private asksAfterPart = false
   /** The next write is behind the end of a file with mapped parts, and somebody has to get the room in front of it ready. */
   private gap: Gap = Gap.None
   private hasGap = false
@@ -448,7 +450,10 @@ class Room {
         if (from === SOME_NAMES) return (NO_MORE << 32n) | BigInt(BYTES)
         return from === NO_MORE ? BigInt(Answer.NEEDS) : list(caller, fd, from, room)
       },
-      ask_disk: () => BigInt(-Errno.IO),
+      ask_disk: () => {
+        this.asksAfterPart = this.hadPart
+        return BigInt(-Errno.IO)
+      },
       read_nothing: () => 0n,
       mapping_resize: (_caller: number, _fd: number, action: number) => {
         if (action === Resize.READY) this.hasGap = false
@@ -874,6 +879,7 @@ class Room {
     this.hasGap = this.gap === Gap.First
     this.isCut = this.gap === Gap.Later
     this.hadPart = false
+    this.asksAfterPart = false
     if (this.isInTheWay) this.keeper.take()
     this.hasLock = this.isInTheWay
     let answer: number | undefined
@@ -1055,7 +1061,9 @@ class Room {
     const before = (): void => void this.path(THIRD, SHARED)
     this.isMapped = true
     for (const address of this.all(call, { args, before, fails: Errno.IO }))
-      if (!this.hadPart) this.errors.push(`${address}: the call does not take the part`)
+      // The module ends with EIO by itself when the kernel turns it down, and then it may not have looked at the path once more.
+      if (!this.asksAfterPart)
+        this.errors.push(`${address}: the call does not take the part and then ask the disk`)
     this.isMapped = false
   }
   /** A write that goes on only when the room in front of it is ready. The module looks at its list once more for that. */
