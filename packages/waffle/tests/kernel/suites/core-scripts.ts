@@ -18,6 +18,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   // It builds the part for lanes, with and without its limit.
   ["lane-room", Core.RUST],
   ["lane-calls", Core.RUST],
+  ["lane-whole-writes", Core.RUST],
   ["lane-sockets", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],

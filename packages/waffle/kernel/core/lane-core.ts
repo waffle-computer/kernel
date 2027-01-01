@@ -32,6 +32,7 @@ import { EINTR, MOST_PIECES } from "../abi/wire.ts"
 import type { WorkerCalls } from "../worker/task/binding.ts"
 import { PIPE_BUF } from "../tables/layout.ts"
 import type { Task } from "../worker/task/task.ts"
+import type { LaneGuest } from "../lane/lane-guest.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
 import {
   type Args,
@@ -65,6 +66,8 @@ export interface Later {
 interface Lane {
   readonly seat: Seat<Task>
   readonly window: Bytes
+  /** The window too, and what the program has sent ahead of a call. */
+  readonly guest: LaneGuest
   /** Runs the handlers that are due, waits while the program is stopped, and throws when it has ended. */
   readonly called: BlockingImport
   /** The same for a call that is over, with its result as the argument. The program gets that before its handlers run. */
@@ -223,11 +226,12 @@ export class LaneCore {
   }
 
   /** Puts the calls that the module has into the imports of a program. The ones that were there make what it leaves to them. */
-  join(imports: WebAssembly.Imports, seat: Seat<Task>, window: SharedArrayBuffer): void {
+  join(imports: WebAssembly.Imports, seat: Seat<Task>, guest: LaneGuest): void {
     const { calls } = this
     const lane: Lane = {
       seat,
-      window: bytesOf(window, 0),
+      window: bytesOf(guest.memory.buffer, 0),
+      guest,
       called: handlerCheck(seat, calls),
       ends: endCheck(seat, calls),
     }
@@ -239,6 +243,7 @@ export class LaneCore {
       },
       forget() {},
     })
+    seat.notes.push(guest)
     for (const [module, all] of Object.entries(imports as Imports))
       for (const [name, slow] of Object.entries(all)) {
         const made = this.offered.get(`${module}.${name}`)
@@ -336,19 +341,25 @@ export class LaneCore {
 
   // What the module needs JavaScript for
 
-  /** The module has looked that these addresses are in the window. */
+  /**
+   * The module has looked that these addresses are in the window or behind it. Only here is it known what the program has sent ahead.
+   * One that names more than that has no code of ours at its end of the lane, and it ends.
+   */
   private stage(): Imports[string] {
     const { stage, staged, held } = this.core
-    const windowOf = (from: number, bytes: number): Uint8Array =>
-      this.now.lane.window.bytes.subarray(from >>> 0, (from >>> 0) + bytes)
+    const partOf = (from: number, bytes: number): Uint8Array => {
+      const part = this.now.lane.guest.part(from >>> 0, bytes >>> 0)
+      if (!part) throw new RangeError("these bytes are not here")
+      return part
+    }
     return {
       fill: as((from: number, offset: number, bytes: number) =>
-        stage.set(windowOf(from, bytes), offset),
+        stage.set(partOf(from, bytes), offset),
       ),
       empty: as((offset: number, to: number, bytes: number) =>
-        this.now.lane.window.bytes.set(staged.of(offset, bytes), to >>> 0),
+        partOf(to, bytes).set(staged.of(offset, bytes)),
       ),
-      pour: as((from: number, bytes: number) => held.add(windowOf(from, bytes))),
+      pour: as((from: number, bytes: number) => held.add(partOf(from, bytes))),
     }
   }
   private host(): Imports[string] {

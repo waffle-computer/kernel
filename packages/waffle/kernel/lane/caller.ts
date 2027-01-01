@@ -19,6 +19,7 @@ import { sleep } from "../tables/sleep.ts"
 import { moveRequest } from "./exec-move.ts"
 import { folderInPieces } from "./folders.ts"
 import {
+  AHEAD_BYTES,
   endsWaits,
   Flag,
   L,
@@ -29,6 +30,7 @@ import {
   ring,
   Special,
   Turn,
+  WINDOW_BYTES,
   WINDOW_START,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
@@ -248,6 +250,21 @@ export class Caller implements LaneCalls, Cut {
 
   // The window
 
+  /**
+   * Sends bytes ahead of the next call, which gets all of them at once and finds them behind the window. `put` copies some of them
+   * into the window, from `WINDOW_START` on.
+   */
+  private sendAhead(total: number, put: (done: number, bytes: number) => void): void {
+    const most = this.window.length - WINDOW_START
+    for (let done = 0; done < total; done += most) {
+      const bytes = Math.min(total - done, most)
+      put(done, bytes)
+      this.put(0, done)
+      this.put(1, bytes)
+      this.put(2, total)
+      this.ask(Special.Ahead)
+    }
+  }
   begin(): void {
     this.top = WINDOW_START
     this.results.length = 0
@@ -495,12 +512,15 @@ export class Caller implements LaneCalls, Cut {
       skip = 0
     }
   }
-  /** One buffer of `bytes` bytes in the window, as a list. Answers where its bytes are. The count that moved comes back at `WINDOW_START`. */
+  /**
+   * One buffer of `bytes` bytes in the window, as a list, or behind it when they were sent ahead. Answers where its bytes are. The
+   * count that moved comes back at `WINDOW_START`.
+   */
   private piece(fd: number, bytes: number): number {
     this.begin()
     const moved = this.room(8)
     const iov = this.room(IOVEC_BYTES)
-    const at = this.room(bytes)
+    const at = bytes > this.largest ? WINDOW_BYTES : this.room(bytes)
     this.view.setUint32(iov, at, true)
     this.view.setUint32(iov + 4, bytes, true)
     this.put(0, fd)
@@ -534,6 +554,9 @@ export class Caller implements LaneCalls, Cut {
   /**
    * A read that is larger than the window goes on only for a regular file, because another read may wait. So does a write
    * after a handler that ends waits. Linux would go on as long as there is room.
+   *
+   * A write into a file is one change for everybody else, so what is larger than the window goes ahead of the call. Anything else
+   * takes the bytes as it has room for them.
    */
   private move(
     isRead: boolean,
@@ -558,13 +581,19 @@ export class Caller implements LaneCalls, Cut {
       if (errno === 0) this.guest.view.setUint32(out, done, true)
     }
     this.isCut = false
+    const most = !isRead && total > this.largest && this.isRegular(fd) ? AHEAD_BYTES : this.largest
     do {
-      const bytes = Math.min(total - done, this.largest)
+      const bytes = Math.min(total - done, most)
+      const isAhead = bytes > this.largest
+      if (isAhead)
+        this.sendAhead(bytes, (sent, some) =>
+          this.spread(list, done + sent, some, WINDOW_START, false),
+        )
       at = this.piece(fd, bytes)
       // One empty piece is a `read` or `write`, and the kernel looks at more for those than for an empty list.
       if (total === 0 && count !== 1 && !place) this.put(2, 0)
       place?.(WINDOW_START, done)
-      if (!isRead) this.spread(list, done, bytes, at, false)
+      if (!isRead && !isAhead) this.spread(list, done, bytes, at, false)
       const errno = this.ask(index, tell)
       if (errno !== 0 && done === 0) return errno
       if (moved < bytes) break

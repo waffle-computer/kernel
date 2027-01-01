@@ -52,6 +52,7 @@ import {
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
 import type { RefusedStart, RunnerInit, RunnerLost, Starting } from "./messages.ts"
+import { LaneGuest } from "./lane-guest.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
 /** Longest sleep while a program is being compiled here. */
@@ -142,6 +143,8 @@ class Runner {
   /** The number of the one that its program has or will have. Its Worker loads no other, because each can change the realm. */
   adapter = NO_ADAPTER
   seat: Seat<Task> | undefined
+  /** What its program shows of its memory. */
+  guest: LaneGuest | undefined
   /** Its program counts as running, so a stop is only reported once this Worker takes that back. */
   runs = false
   /** The wake word of its process, as the program last heard of it. */
@@ -630,12 +633,19 @@ export class LaneHost extends Host {
       if (index === Special.Begins) return this.done(runner, 0)
       if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
       if (index === Special.Ended) return this.ended(runner)
+      if (index === Special.Ahead) return this.takeAhead(runner)
       const served = runner.served[index]
       if (!served) return this.leave(runner, new Error(`call ${index}`))
       this.serve(runner, served, argumentsOf(served.shape, words, wide))
     } catch (error) {
       this.leave(runner, error)
     }
+  }
+  /** The call that gets these bytes comes later, and ends that. */
+  private takeAhead(runner: Runner): void {
+    const [at, bytes, total] = [0, 1, 2].map((i) => runner.words[L.Args + i * WORDS_PER_ARGUMENT]!)
+    runner.guest!.send(at!, bytes!, total!, WINDOW_START)
+    this.reply(runner, Reply.Done, 0)
   }
   /** The call that waits for the innermost handler is over. It says so in a microtask, and then the program's new call is made. */
   private dropCall(runner: Runner): void {
@@ -668,6 +678,7 @@ export class LaneHost extends Host {
   /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
   private done(runner: Runner, result: number): void {
     clearSeat(runner.seat!)
+    runner.guest!.forget()
     this.reply(runner, Reply.Done, result)
   }
   /** The answer that the call which has just returned will have later. */
@@ -857,10 +868,10 @@ export class LaneHost extends Host {
   }
   private assign(runner: Runner, { p, program, path }: Ready, adapter: NumberedAdapter): void {
     const wanted = program.wanted.concat(ALWAYS)
-    const { seat, guest, imports } = answeredHere(wanted, this.calls, this.placement)
-    guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
+    const guest = new LaneGuest(runner.lane.window)
+    const { seat, imports } = answeredHere(wanted, this.calls, this.placement, guest)
     seat.proc = p
-    this.rust.join(imports, seat, runner.lane.window)
+    this.rust.join(imports, seat, guest)
     seat.dispatch = async (result) => {
       const flags = await this.dispatch(runner, p, result)
       if (flags === (Handled.NOBODY as number)) seat.dispatch = undefined
@@ -870,6 +881,7 @@ export class LaneHost extends Host {
     runner.program = program
     runner.path = path
     runner.seat = seat
+    runner.guest = guest
     runner.served = wanted.map(({ module, name }) => {
       const shape = SHAPES.get(`${module}.${name}`)
       return (

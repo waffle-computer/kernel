@@ -9,6 +9,7 @@ import {
   makeLane,
   PIECE_BYTES,
   WINDOW_BYTES,
+  WINDOW_START,
 } from "../../../kernel/lane/layout.ts"
 import { FlowCall, Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { ASKED_WORDS, FILL, type Scripted, type ScriptedAnswer } from "./scripted-end.ts"
@@ -209,24 +210,42 @@ test("a handler of an earlier call does not count", async () => {
   expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, MOVED)).toBe(0)
   expect(askedOf(2)[3]).toBe(MSG_NOSIGNAL)
 })
-for (const [name, kind, isWhole] of [
-  ["to a pipe ends with its part", NO_KIND, false],
-  ["to a file goes on", REGULAR_FILE, true],
-] as const)
-  test(`a handler runs between two pieces of a write: one ${name}`, async () => {
-    // Beside the bytes, the window has their address, their length and how many were moved.
-    const [largest, rest] = [WINDOW_BYTES - 24, 100]
-    const { guest, caller, call } = await lane(
-      { result: 0, number: { argument: 3, value: largest }, afterHandlers: true },
-      { result: 0, number: { argument: 1, value: kind } },
-      { result: 0, number: { argument: 3, value: rest } },
-    )
-    caller.dispatch = () => Handled.RAN
-    guest.view.setUint32(IOVEC, BUFFER, true)
-    guest.view.setUint32(IOVEC + 4, largest + rest, true)
-    expect(call(WASI, "fd_write", FD, IOVEC, 1, MOVED)).toBe(0)
-    expect(guest.view.getUint32(MOVED, true)).toBe(isWhole ? largest + rest : largest)
-  })
+test("a handler runs between two pieces of a write to a pipe, which ends with its part", async () => {
+  // Beside the bytes, the window has their address, their length and how many were moved.
+  const [largest, rest] = [WINDOW_BYTES - 24, 100]
+  const isPipe = { result: 0, number: { argument: 1, value: NO_KIND } }
+  const { guest, caller, call } = await lane(
+    isPipe,
+    { result: 0, number: { argument: 3, value: largest }, afterHandlers: true },
+    isPipe,
+    { result: 0, number: { argument: 3, value: rest } },
+  )
+  caller.dispatch = () => Handled.RAN
+  guest.view.setUint32(IOVEC, BUFFER, true)
+  guest.view.setUint32(IOVEC + 4, largest + rest, true)
+  expect(call(WASI, "fd_write", FD, IOVEC, 1, MOVED)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(largest)
+})
+test("a write to a file that is larger than the window sends its bytes ahead and is one call", async () => {
+  const [most, rest] = [WINDOW_BYTES - WINDOW_START, 100]
+  const all = most + rest
+  const { guest, caller, call, askedOf } = await lane(
+    { result: 0, number: { argument: 1, value: REGULAR_FILE } },
+    { result: 0 },
+    { result: 0 },
+    { result: 0, number: { argument: 3, value: all }, afterHandlers: true },
+  )
+  caller.dispatch = () => Handled.RAN
+  guest.view.setUint32(IOVEC, BUFFER, true)
+  guest.view.setUint32(IOVEC + 4, all, true)
+  expect(call(WASI, "fd_write", FD, IOVEC, 1, MOVED)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(all)
+  expect(askedOf(1).slice(0, 1)).toEqual([0])
+  expect([askedOf(1)[1], askedOf(1)[2]]).toEqual([most, all])
+  expect(askedOf(2).slice(0, 3)).toEqual([most, rest, all])
+  const list = askedOf(3)[1]!
+  expect([0, 4].map((at) => caller.view.getUint32(list + at, true))).toEqual([WINDOW_BYTES, all])
+})
 test("a large message whose count has no place is not sent at all", async () => {
   const { call, askedOf } = await lane({ result: 0 })
   expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, OUTSIDE + 1)).toBe(EFAULT)

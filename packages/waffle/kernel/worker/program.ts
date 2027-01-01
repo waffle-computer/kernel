@@ -260,9 +260,9 @@ export function answeredHere(
   wanted: readonly GuestImport[],
   calls: WorkerCalls,
   placement: Placement<Task>,
+  guest = guests.make(),
 ): Pick<Place, "seat" | "guest" | "imports"> {
   const seat = newSeat(undefined as unknown as Task)
-  const guest = guests.make()
   return { seat, guest, imports: makeGuestImports(wanted, seat, guest, calls, placement) }
 }
 /** `given` is the memory of a program with threads, or one that another program has left. */

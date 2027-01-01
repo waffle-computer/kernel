@@ -11,6 +11,7 @@ import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/cor
 import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
+import { LaneGuest } from "../../../kernel/lane/lane-guest.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import type { Args } from "../../../kernel/lane/room.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -121,8 +122,9 @@ export class Lanes {
     }
     const seat = newSeat(task)
     const window = new SharedArrayBuffer(WINDOW_BYTES)
-    this.rust.join(imports, seat, window)
-    return new Behind(this, imports, seat, window)
+    const guest = new LaneGuest(window)
+    this.rust.join(imports, seat, guest)
+    return new Behind(this, imports, seat, window, guest)
   }
   /** One of a child, which has the same open files. */
   child(): Behind {
@@ -172,6 +174,7 @@ export class Behind {
     private readonly imports: Imports,
     readonly seat: Seat<Task>,
     window: SharedArrayBuffer,
+    readonly guest: LaneGuest,
   ) {
     this.bytes = new Uint8Array(window)
     this.view = new DataView(window)

@@ -63,6 +63,12 @@ export enum Special {
   Refuses = -4,
   /** The engine could not allocate the program's memory before it began. */
   NoMemory = -5,
+  /**
+   * The next call names bytes that don't fit into the window, and some of them are there now, from `WINDOW_START` on. The arguments
+   * are the place of the first one among all of them, how many are there, and how many there are in all. For that one call they have
+   * the addresses behind the window.
+   */
+  Ahead = -6,
 }
 /** What the dispatcher returns, as docs/host-abi.md has it. */
 export enum Handled {
@@ -98,6 +104,11 @@ export const REASON_BYTES = 1024
  * datagram is smaller, and an address and some descriptors fit into the window beside it.
  */
 export const PIECE_BYTES = 64 * 1024
+/**
+ * So many bytes can go ahead of a call that has to get them as a whole, see `Special.Ahead`. The kernel writes no more than that into
+ * a file at once, see `long_writes.rs`, and the longest lists of arguments fit.
+ */
+export const AHEAD_BYTES = 4 * 1024 * 1024
 
 export interface LaneBuffers {
   /** `L.WORDS` words. */
