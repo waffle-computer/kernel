@@ -464,9 +464,10 @@ mappings. Sending a file descriptor over a Unix socket with `SCM_RIGHTS`
 returns `ENOTSUP`. The test checks that the socket received no data and
 continues with the remaining ABI checks.
 
-The [lock test](../../tools/rust-sdk/locks.test.ts) runs one program on Linux
-and in both profiles. Mutexes, condition variables, fork handlers, thread
-signals and parking_lot_core must answer the same in each.
+The [lock test](../../tools/rust-sdk/locks.test.ts) runs its programs on
+Linux, on both targets and in both profiles. Mutexes, condition variables, fork
+handlers and parking_lot_core must answer the same in each. Thread signals and
+a fork in a thread run on Linux and on the threads target.
 
 The [call test](../../tools/rust-sdk/calls.test.ts) does the same for the
 environment, calendar times, user and group IDs, priorities and timers.
