@@ -6,8 +6,8 @@ import { buildSide, type Side } from "../speed/sides.ts"
 import type { Job } from "./command.ts"
 import { buildForLinux, type Guest } from "./guests.ts"
 import { Engine, isBrowser, Kernel } from "./names.ts"
-import { buildPackage, packageScriptFor } from "./package-files.ts"
-import { newLibrary } from "./places.ts"
+import { buildPackage, packageScriptFor, PackageScript } from "./package-files.ts"
+import { newLibrary, PACKAGE } from "./places.ts"
 import { planned } from "./plan.ts"
 import { buildPrograms, eachOnce, type GuestsOfSuites } from "./programs.ts"
 import { buildSite, type Site } from "./sites.ts"
@@ -70,6 +70,10 @@ export async function prepare(
   signal: AbortSignal,
 ): Promise<Comparisons> {
   const script = packageScriptFor(jobs, (suite) => SUITES[suite]!.usesPackage ?? false)
+  // A new number in TypeScript has to reach Rust before the core is built. `prepare.ts` does this itself. The parts of the run
+  // are processes of their own, so they read what is written here.
+  if (script === PackageScript.KERNEL && process.env.WAFFLE_KERNEL_PREBUILT !== "1")
+    await Bun.$`bun tooling/kernel-tables.ts`.cwd(PACKAGE).quiet()
   // The C programs are built with a tool among these files, so not beside this.
   if (script) await buildPackage(script)
   const sides = await prepareSides(jobs, wanted, folder, signal)

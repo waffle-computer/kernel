@@ -46,7 +46,8 @@ export const programOptimizationEnvironment = {
  * accepts. Wafflify's interrupt checks then push them over, and it refuses the program.
  *
  * Binaryen estimates 2.5 bytes per node, so 10,000 nodes are a quarter of that size. The limit
- * bounds the inlined function, not the caller it grows, so Wafflify still checks every body.
+ * bounds the inlined function, not the caller it grows, so Wafflify still checks every body. A
+ * caller of many functions can need less, and nothing needs more.
  */
 const ONE_CALLER_INLINE_MAX_NODES = 10_000
 
@@ -65,8 +66,9 @@ const programOptimizationBaseFlags: readonly string[] = [
   "--no-inline=__wasi_fd_*",
   "--no-inline=__wasilibc_populate_preopens",
   "--strip-dwarf",
-  `--one-caller-inline-max-function-size=${ONE_CALLER_INLINE_MAX_NODES}`,
 ]
+
+const ONE_CALLER_INLINE_FLAG = "--one-caller-inline-max-function-size="
 
 /** The levels `wasm-opt` may run at. A program gets `Size` unless its build asks for `Speed`. */
 export const ProgramOptimizationLevel = { Size: "-Oz", Speed: "-O3" } as const
@@ -80,12 +82,47 @@ export function isProgramOptimizationLevel(level: unknown): level is ProgramOpti
   return programOptimizationLevels.includes(level)
 }
 
-/** Everything `wasm-opt` is told about a program at this level. */
-export function programOptimizationFlagsAt(level: ProgramOptimizationLevel): readonly string[] {
-  return programOptimizationBaseFlags.concat(level, "-g")
+/** What a program's build chooses about `wasm-opt`. */
+export interface ProgramOptimizationSettings {
+  /** `Size` when omitted. */
+  readonly level?: ProgramOptimizationLevel
+  /** The most IR nodes of a function that is inlined into its only caller, 10,000 when omitted and at most. */
+  readonly oneCallerInlineMaxNodes?: number
 }
 
-export const programOptimizationFlags = programOptimizationFlagsAt(ProgramOptimizationLevel.Size)
+const isOneCallerLimit = (nodes: number) =>
+  Number.isSafeInteger(nodes) && nodes >= 0 && nodes <= ONE_CALLER_INLINE_MAX_NODES
+
+/** Everything `wasm-opt` is told about a program with these settings. */
+export function programOptimizationFlagsFor({
+  level = ProgramOptimizationLevel.Size,
+  oneCallerInlineMaxNodes = ONE_CALLER_INLINE_MAX_NODES,
+}: ProgramOptimizationSettings): readonly string[] {
+  assert.ok(isProgramOptimizationLevel(level), `Unknown wasm-opt level: ${String(level)}`)
+  assert.ok(
+    isOneCallerLimit(oneCallerInlineMaxNodes),
+    `oneCallerInlineMaxNodes must be an integer from 0 to ${ONE_CALLER_INLINE_MAX_NODES}, got ${String(oneCallerInlineMaxNodes)}`,
+  )
+  return programOptimizationBaseFlags.concat(
+    `${ONE_CALLER_INLINE_FLAG}${oneCallerInlineMaxNodes}`,
+    level,
+    "-g",
+  )
+}
+
+/** The settings that recorded flags name. A validator compares all flags with those for these
+ * settings, so a value that no build can choose fails there. */
+export function recordedOptimizationSettings(flags: unknown): ProgramOptimizationSettings {
+  const recorded: readonly unknown[] = Array.isArray(flags) ? flags : []
+  const limit = recorded.find((flag) => String(flag).startsWith(ONE_CALLER_INLINE_FLAG))
+  const nodes = Number(String(limit).slice(ONE_CALLER_INLINE_FLAG.length))
+  return {
+    level: recorded.find(isProgramOptimizationLevel),
+    oneCallerInlineMaxNodes: isOneCallerLimit(nodes) ? nodes : undefined,
+  }
+}
+
+export const programOptimizationFlags = programOptimizationFlagsFor({})
 
 export const programReleaseEnvironment = {
   CARGO_PROFILE_RELEASE_OPT_LEVEL: "z",
@@ -98,14 +135,12 @@ export const programReleaseEnvironment = {
 
 export const programCOptimizationFlags = ["-Oz", "-flto"] as const
 
-export interface ProgramOptimization {
+export interface ProgramOptimization extends ProgramOptimizationSettings {
   readonly source: string
   readonly destination: string
   readonly verifyInput?: (path: string) => void
   readonly verify: (optimizedPath: string) => void
   readonly producerReceipt?: string
-  /** `Size` when omitted. */
-  readonly level?: ProgramOptimizationLevel
   /** For a memory that the program defines without a maximum. The program ceiling when omitted. */
   readonly memoryMaximumPages?: number
   /**
@@ -513,9 +548,7 @@ export function assertSeparateSource(source: string, destination: string) {
 
 export function optimizeProgram(program: ProgramOptimization, options: OptimizerOptions = {}) {
   const timeout = resolveOptimizerTimeout(options.timeoutMs)
-  const level = program.level ?? ProgramOptimizationLevel.Size
-  assert.ok(isProgramOptimizationLevel(level), `Unknown wasm-opt level: ${String(level)}`)
-  const flags = programOptimizationFlagsAt(level)
+  const flags = programOptimizationFlagsFor(program)
   const source = realpathSync(program.source)
   const destination = resolve(program.destination)
   assertSeparateSource(source, destination)

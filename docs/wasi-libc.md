@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.34](https://github.com/waffle-computer/wasi-libc/tree/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342)
+[Waffle libc 0.4.35](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice                   | What it enables                                                                                                                                                                                                                           |
@@ -24,16 +24,17 @@ messages is unavailable. A send with descriptors fails with `ENOTSUP`.
 
 Use `fd_prestat_get` to identify preopened directories. The standard streams
 may be closed, and a child can inherit descriptors beyond them. Never
-assume descriptor 3 is the root. With `waffle-process.o`, libc asks the kernel
-through `runtime_fs.cwd_route` and then sends absolute and relative paths with
-`AT_FDCWD`. Closing the preopen leaves the root and working directory in place.
-A plain link resolves names against its own list of preopens. It updates that
-list on close, duplication over a preopen and renumber. Direct WASI calls bypass
-those updates. See [the host ABI](host-abi.md#libc-profile-imports).
+assume descriptor 3 is the root.
+
+With `waffle-process.o`, the kernel resolves absolute and relative paths, and
+libc keeps no list of preopens. Closing the preopen leaves the root and the
+working directory in place. A plain link resolves names against its own list.
+It updates the list on close, on duplication over a preopen and on renumber.
+Direct WASI calls bypass those updates. See [the host ABI](host-abi.md#libc-profile-imports).
 
 ## Why libc must be rebuilt
 
-Unchanged wasi-libc stops preopen discovery at the first `BADF` from `fd_prestat_get`. An inherited fd 3 therefore prevents it from discovering root at fd 4. Waffle cannot fix a precompiled third-party scanner without lying about descriptors or translating guest fd numbers. Ordinary unmodified binaries still work when their preopens precede every non-preopen; fd-3 inheritance requires rebuilding the guest scanner.
+Unchanged wasi-libc resolves every path itself, against the root it finds among its descriptors. Waffle gives such a program that root [however it was started](host-abi.md#the-root-preopen), also with an inherited fd 3. Its working directory begins at `/`, whatever the working directory of its parent is. Link with Waffle libc for a program that begins where its parent is.
 
 ## Choose a fork profile
 
@@ -62,7 +63,7 @@ when it interrupts the point's wait. A call that has completed returns its resul
 acts at the next point, and `PTHREAD_CANCEL_ASYNCHRONOUS` also acts only at points. A canceled
 thread runs its cleanup handlers and thread-specific destructors, and `pthread_join` returns
 `PTHREAD_CANCELED`. Canceling another thread, like `pthread_kill`, needs `waffle-process.o`; without
-it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342#readme)
+it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632#readme)
 lists every point.
 
 Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot change how a browser
@@ -107,10 +108,24 @@ before `WTERMSIG`. With `WNOHANG`, `waitpid` returns 0 if a matching child
 exists but has no report. `waitid` clears `si_pid` in that case.
 Use `WNOWAIT` with `waitid` to inspect the status without consuming it.
 
-GNU and BSD builds also expose `wait3` and `wait4`. Both clear the resource
-usage record, so they report no CPU time. A failed `posix_spawn` leaves no
-child to reap. `POSIX_SPAWN_SETSID` and `POSIX_SPAWN_SETPGROUP` fail with
-`ENOSYS`. Call `setsid` or `setpgid` in the child instead.
+GNU and BSD builds also expose `wait3` and `wait4`. They include the child's
+CPU time and that of descendants it reaped. A failed `posix_spawn` leaves no
+child to reap.
+
+`POSIX_SPAWN_SETSID` and `POSIX_SPAWN_SETPGROUP` give the child a session or a process group before its file actions run. A group outside the child's session is `EPERM`, a negative one `EINVAL`, and both flags together `EPERM`, as on Linux.
+
+`clock_gettime` reads the CPU time of the caller's own process and thread through
+`CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID`. No call can sleep on these clocks or set a
+timer on them. With `-lwasi-emulated-process-clocks`, `clock`, `times` and `getrusage` tell the CPU time
+of the process. `times` and `getrusage(RUSAGE_CHILDREN)` also report the CPU time
+of children the process waited for. All CPU time counts
+as user time because a browser does not report system time separately.
+
+`system` runs `/bin/sh -c` the same way as `popen`. Without `waffle-process.o` it fails with `ENOSYS`, and `system(NULL)` returns 0.
+
+`<sys/inotify.h>` declares `inotify_init`, `inotify_init1`, `inotify_add_watch` and `inotify_rm_watch`. A program that calls none of them imports nothing for them.
+
+`isatty` asks for the settings of the terminal, so it returns 0 with `EIO` after a hang-up. Without `waffle-process.o` it looks at the file type.
 
 `popen` and `pclose` are musl's. `popen` runs `/bin/sh -c` through `posix_spawn`, and `pclose` returns
 the child's wait status. Without `waffle-process.o` both fail with `ENOSYS`.
@@ -132,7 +147,9 @@ function table slot 1. Rebuild commands that referenced the old `__SIG_IGN` or `
 The kernel delivers signals 1 through 31. Libc reserves 32 through 34
 for threads. The headers also declare real-time signals and `sigqueue`.
 **`sigqueue` is unavailable.** Its wrapper returns `-1` with `errno` set to
-`ENOSYS`, even for a standard signal such as `SIGINT`.
+`ENOSYS`, even for a standard signal such as `SIGINT`. A program can install a handler for a
+real-time signal, but nothing can send one: `kill` and `pthread_kill` fail with `EINVAL`, and
+`raise` with `ENOSYS` on the main thread and `EINVAL` on others.
 
 Include `<signal.h>` for the signal calls and `<unistd.h>` for `pause`.
 You do not need `_WASI_EMULATED_SIGNAL`. The `sigset_t` type uses musl's
@@ -216,8 +233,10 @@ delivery point. In a threaded program, `fork` in a handler fails with
 - `getrlimit`, `setrlimit` and, under `_GNU_SOURCE`, `prlimit` read and set the limits the kernel
   keeps for the calling process (see [resource limits](host-abi.md#resource-limits)). Libc keeps
   `RLIMIT_STACK` itself, because the linker fixes the stack's size: both limits start at that size and
-  the hard limit cannot be raised. `sysconf(_SC_OPEN_MAX)` reads the `RLIMIT_NOFILE` soft limit. All
-  of them need `waffle-process.o`.
+  the hard limit cannot be raised. `sysconf(_SC_OPEN_MAX)` reads the `RLIMIT_NOFILE` soft limit. All of them need
+  `waffle-process.o`. `_SC_CHILD_MAX` reads the soft limit of `RLIMIT_NPROC`, and `_SC_PHYS_PAGES` and
+  `_SC_AVPHYS_PAGES` read `sysinfo`. Without the object these are -1. `_SC_THREAD_KEYS_MAX` is 128.
+  `_SC_RTSIG_MAX`, `_SC_MINSIGSTKSZ` and `_SC_SIGSTKSZ` are -1.
 - `<malloc.h>` declares `memalign`, as does `<stdlib.h>` under `_GNU_SOURCE` or `_BSD_SOURCE`.
 - `getpriority(PRIO_PROCESS, 0)` returns the caller's fixed nice value of zero.
   With `waffle-process.o` the caller can also pass its own PID or thread ID.

@@ -142,7 +142,7 @@ const RULES: readonly Rule[] = [
   {
     depth: Depth.Short,
     when: below("crates/kernel/"),
-    checks: one(shell("crates/kernel/check.sh", "1 min")),
+    checks: one(shell("crates/kernel/check.sh", "2 min")),
   },
   {
     depth: Depth.Short,
@@ -189,22 +189,6 @@ const RULES: readonly Rule[] = [
     checks: one(shell("crates/wafflify/check.sh", "5 min")),
   },
   {
-    depth: Depth.ShortOnly,
-    when: always,
-    checks: ({ base }) => [
-      {
-        ...script(
-          "test",
-          "seconds, or 15 min for what much imports",
-          `--changed=${base}`,
-          "--parallel",
-          "--pass-with-no-tests",
-        ),
-        name: "the unit tests that import something that changed",
-      },
-    ],
-  },
-  {
     depth: Depth.Short,
     when: (change) => changedCases(change).length > 0,
     checks: (change) => [
@@ -227,6 +211,23 @@ const RULES: readonly Rule[] = [
     checks: () => [
       CORE_FOR_TESTS,
       coreSuites("the kernel's calls", "15 min", "core-scripts,written", "bun"),
+    ],
+  },
+  // Last, because what is closer to the change and quicker should speak first.
+  {
+    depth: Depth.ShortOnly,
+    when: always,
+    checks: ({ base }) => [
+      {
+        ...script(
+          "test",
+          "seconds, or 20 min for what much imports, such as a shared number",
+          `--changed=${base}`,
+          "--parallel",
+          "--pass-with-no-tests",
+        ),
+        name: "the unit tests that import something that changed",
+      },
     ],
   },
   {

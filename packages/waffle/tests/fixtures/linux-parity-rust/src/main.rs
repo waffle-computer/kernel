@@ -1,12 +1,12 @@
 //! The Linux-parity cases of the C fixtures (`libc-<case>-parity.c`) through the Rust `libc`
-//! crate. Built natively and for Waffle; each mode prints its C fixture's `.expected` lines,
-//! except the pty mode, which leaves out the fork-based children.
+//! crate. Built natively and for Waffle; each mode prints its C fixture's `.expected` lines.
 
 mod clock;
 mod limits;
 mod opath;
 mod popen;
 mod pty;
+mod pty_children;
 mod sched;
 mod signals;
 mod statfs;
@@ -23,6 +23,7 @@ fn main() {
         "signals" => signals::run(),
         "clock" => clock::run(),
         "pty" => pty::run(),
+        pty_children::DAEMON_CALLER => pty_children::call_daemon(),
         "limits" => limits::run(),
         "popen" => popen::run(),
         "sched" => sched::run(),

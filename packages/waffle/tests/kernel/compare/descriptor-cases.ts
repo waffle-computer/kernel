@@ -3,6 +3,7 @@ import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import { Durable, Head } from "../../../kernel/tables/store.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { FD_PREOPEN, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
+import { selectedCore } from "../host-reply.ts"
 import { forgetName } from "../world.ts"
 import {
   allSaved,
@@ -36,10 +37,17 @@ const setFlags = (p: Program, fd: number, flags: number): Answer =>
   p.call("fd_fdstat_set_flags", fd, flags)
 const closing = (p: Program, path = "/etc"): Answer => open(p, path, { flags: Open.CLOEXEC })
 /** As the host opens the root for a program. */
-function openRoot(p: Program): void {
+function openRoot(p: Program, fd = 0): void {
   open(p, "/")
-  p.world.words[PROC_BASE + p.task.home * P.WORDS + P.Fds]! |= FD_PREOPEN
+  p.world.words[PROC_BASE + p.task.home * P.WORDS + P.Fds + fd]! |= FD_PREOPEN
 }
+/** The usual three. */
+const standard = (p: Program): Answer[] => [0, 1, 2].map(() => open(p, "/etc"))
+/** What a library sees that looks for the directories of the host. */
+const looksFrom = (p: Program, first: number, count: number): string =>
+  Array.from({ length: count }, (_, i) => p.call("fd_prestat_get", first + i)).join()
+/** A program begins that finds its files through the root directory. */
+const begins = (p: Program): number => selectedCore(p.kernel).openRoot(p.task.slot)
 
 const AT_EXEC: Cases = {
   "ask of one that closes at exec": { prepare: closing, call: (p) => cloexec(p, 0, ASK) },
@@ -321,6 +329,29 @@ const HOST: Cases = {
           p.call("fd_prestat_dir_name", fd, NAME_BYTES),
         ])
         .join(),
+  },
+  "what the program was given before the root of the host": {
+    prepare: (p) => [standard(p), open(p, "/home/u/file"), openRoot(p, 4)],
+    call: (p) =>
+      [0, 3]
+        .map((fd) => [looksFrom(p, fd, 3), p.call("fd_prestat_dir_name", fd, NAME_BYTES)])
+        .join(),
+  },
+  "a program begins without the root of the host": {
+    prepare: standard,
+    call: (p) => [begins(p), looksFrom(p, 3, 2)].join(),
+  },
+  "a program begins with a file where the root of the host was": {
+    prepare: (p) => [standard(p), open(p, "/home/u/file")],
+    call: (p) => [begins(p), looksFrom(p, 3, 3)].join(),
+  },
+  "a program begins with the root of the host": {
+    prepare: (p) => [standard(p), openRoot(p, 3)],
+    call: (p) => [begins(p), looksFrom(p, 3, 2)].join(),
+  },
+  "a program begins with the root of the host behind a free number": {
+    prepare: (p) => [standard(p), open(p, "/etc"), openRoot(p, 4), close(p, 3)],
+    call: (p) => [begins(p), looksFrom(p, 3, 3)].join(),
   },
   "what the host has opened, with a wrong pointer": {
     prepare: openRoot,

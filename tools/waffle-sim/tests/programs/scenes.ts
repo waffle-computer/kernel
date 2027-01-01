@@ -50,6 +50,7 @@ export const Heard = {
   CHANGED: -101,
   STORED: -102,
   LOADED: -103,
+  READ: -107,
   STAYS_AWAKE: -104,
   SLEEPS: -105,
   WAKES: -106,
@@ -278,6 +279,8 @@ const first: Readonly<Record<Scene, Play>> = {
   },
   [Scene.HEARD](_context, words) {
     Atomics.load(words, 4)
+    void words[4]
+    void new Uint8Array(words.buffer)[16]
     Atomics.wait(words, 4, 1)
     Atomics.wait(words, 4, 0, 2)
     Atomics.notify(words, 4)
@@ -481,6 +484,7 @@ export const subject: Subject<ScenePlan> = {
     changed: (address, old, now) => tell(note, Heard.CHANGED, address, old, now),
     stored: (address, old, now) => tell(note, Heard.STORED, address, old, now),
     loaded: (address, value) => tell(note, Heard.LOADED, address, value),
+    read: (address, value) => tell(note, Heard.READ, address, value),
     staysAwake: (address) => tell(note, Heard.STAYS_AWAKE, address),
     sleeps: (address, ms) => tell(note, Heard.SLEEPS, address, ms),
     wakes: (address, actors) => tell(note, Heard.WAKES, address, actors.length),

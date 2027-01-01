@@ -20,5 +20,10 @@ const cases: readonly Case[] = [
     script: "engine 50000 signal; engine 50000",
     out: lines("took signal 10", "took signal 0"),
   },
+  {
+    name: "a program that nobody has prepared has children while its thread computes",
+    script: "forks",
+    out: lines("20 of 20 children are right, and the thread counted: 1"),
+  },
 ]
 export default cases
