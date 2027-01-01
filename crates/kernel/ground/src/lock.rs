@@ -432,16 +432,22 @@ impl<'held> Locked<'held> {
         let area = self.worker.area();
         let word = area.wakes_beside();
         word.put(word.get() | who);
-        area.has_wakes().put(true);
+        walk_to(self.worker, 1);
     }
 }
 /// Notes that this one is to be woken.
 #[inline(always)]
 fn mark(own: Owner, slot: Slot) {
-    let area = own.area();
-    let word = area.wakes().at(slot.index() / u32::BITS);
+    let part = slot.index() / u32::BITS;
+    let word = own.area().wakes().at(part);
     word.put(word.get() | bit_of(slot));
-    area.has_wakes().put(true);
+    walk_to(own, part + 1);
+}
+/// Whoever gives the lock back looks at so many words of marks at least, and at all else that is to be done then.
+#[inline(always)]
+fn walk_to(own: Owner, words: u32) {
+    let end = own.area().wakes_end();
+    end.put(end.get().max(words));
 }
 #[inline(never)]
 fn set_plain<T: Bits>(locked: Locked, word: &Word<T>, value: T) {
@@ -467,7 +473,7 @@ mod beside {
 /// The lock is free, and whoever a change was going to wake is woken.
 #[inline(always)]
 fn wake_marked(worker: Owner) {
-    if worker.area().has_wakes().get() {
+    if !worker.area().wakes_end().is(0) {
         wake_all(worker);
     }
 }
@@ -480,13 +486,14 @@ fn wake_marked(worker: Owner) {
 #[inline(never)]
 fn wake_all(worker: Owner) {
     let area = worker.area();
+    let end = area.wakes_end().get();
     let before = Slot::at(area.first_woken().get());
     let mut part = before.index() / u32::BITS;
     let mut open = !(bit_of(before) | (bit_of(before) - 1));
     let mut first = None;
     let mut woken = 0;
     // The part where it begins comes once more at the end, with its other processes.
-    for _ in 0..=mask_words() {
+    for _ in 0..=end {
         let word = area.wakes().at(part);
         while word.get() & open != 0 {
             let bit = (word.get() & open).trailing_zeros();
@@ -497,7 +504,7 @@ fn wake_all(worker: Owner) {
             woken += 1;
         }
         open = u32::MAX;
-        part = if part + 1 < mask_words() { part + 1 } else { 0 };
+        part = if part + 1 < end { part + 1 } else { 0 };
     }
     // One alone takes nobody's turn.
     if let Some(slot) = first
@@ -511,7 +518,7 @@ fn wake_all(worker: Owner) {
     if !area.closed().is(None) {
         tell_closed(worker);
     }
-    area.has_wakes().put(false);
+    area.wakes_end().put(0);
 }
 /// Nobody has this file in a folder of the computer any more, but the host has a descriptor of it. It hears so once the lock is given
 /// back, because it may take long to close a file. Until then the row is not free.
@@ -525,7 +532,7 @@ pub fn tell_later(me: Locked, file: FileId) {
     me.set(row.next_closed(), area.closed().get());
     me.set(row.in_folder(), InFolder::told_by(me.worker()));
     me.set(area.closed(), Some(file));
-    area.has_wakes().put(true);
+    walk_to(me.worker(), 1);
 }
 /// Each row is free after the host has heard of it, and somebody else may have it at once. When JavaScript is cut short here, as by a
 /// full stack, that file is still the first of them, and the host hears of it once more.

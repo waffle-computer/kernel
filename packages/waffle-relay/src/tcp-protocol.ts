@@ -5,6 +5,12 @@ export const MAX_PIN_NAMES = 2
 export const MAX_DATA_BYTES = 65536
 export const WINDOW_BYTES = 262144
 export const DRAIN_MS = 5000
+/**
+ * The client's WebSocket close for a message that breaks the protocol: code 3, as on WebTransport.
+ * The relay itself closes with 1008, which a browser refuses from a page: that may give only 1000
+ * or 3000 to 4999.
+ */
+export const PROTOCOL_CLOSE = 4003
 
 export type TcpErrorCode =
   | "relay-auth"
