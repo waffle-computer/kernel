@@ -135,6 +135,9 @@ static void signals(void) {
   printf("waitpid without a child: %s\n", answer(waitpid(-1, NULL, __WALL)));
 }
 
+/* The files of a case are only data. */
+static void allow(const char *file) { must(chmod(file, 0755), "chmod"); }
+
 int main(int count, char **args) {
   const char *topic = count > 1 ? args[1] : "";
   if (!strcmp(topic, "locks")) locks();
@@ -144,8 +147,8 @@ int main(int count, char **args) {
   else if (!strcmp(topic, "names")) names();
   else if (!strcmp(topic, "folder")) folder();
   else if (!strcmp(topic, "signals")) signals();
-  else if (!strcmp(topic, "start")) { execlp(args[2], args[2], "one", "two words", (char *)NULL); give_up("execlp"); }
-  else if (!strcmp(topic, "start as it is")) { execl(args[2], args[2], (char *)NULL); give_up("execl"); }
+  else if (!strcmp(topic, "start")) { allow(args[2]); execlp(args[2], args[2], "one", "two words", (char *)NULL); give_up("execlp"); }
+  else if (!strcmp(topic, "start as it is")) { allow(args[2]); execl(args[2], args[2], (char *)NULL); give_up("execl"); }
   else return 2;
   return 0;
 }

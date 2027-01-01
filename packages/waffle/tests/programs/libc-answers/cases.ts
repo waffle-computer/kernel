@@ -86,7 +86,7 @@ const cases: readonly Case[] = [
   {
     name: "execlp starts a script without its first line in a shell, and execl doesn't",
     files: { plain: 'echo "a shell with $# arguments: $1, $2"\n' },
-    script: 'chmod +x plain; PATH=$PWD:$PATH answers start plain; answers "start as it is" ./plain',
+    script: 'PATH=$PWD:$PATH answers start plain; answers "start as it is" ./plain',
     status: 98,
     out: lines("a shell with 2 arguments: one, two words", "execl: Exec format error"),
   },
