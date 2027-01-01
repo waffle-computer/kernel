@@ -74,6 +74,7 @@ fn descriptors<Fd: AsFd + Copy>(folder: Fd) -> io::Result<()> {
     rustix::fs::ftruncate(&file, 10)?;
     assert_eq!(rustix::fs::seek(&file, SeekFrom::End(-4))?, 6);
     assert_eq!(rustix::fs::tell(&file)?, 6);
+    assert_eq!(rustix::io::ioctl_fionread(&file)?, 4);
     failure(rustix::fs::seek(&file, SeekFrom::Current(-7)), Errno::INVAL);
 
     let copy = dup(&file)?;
