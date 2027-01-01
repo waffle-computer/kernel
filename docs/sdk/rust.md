@@ -249,11 +249,11 @@ Two things differ from Linux:
 - **A thread that computes delays the start.** The copy begins when each
   other thread has made its next kernel call or reached its next checkpoint
   in a loop. Then all of them stand still until the copy is done.
-  Waffle adds checkpoints to loops and to waits on locks when it loads a
-  program. If you [prepare it](../contributor/wafflify.md) at build time, use
-  `--profile supervised-thread`. With the default profile a thread that sleeps
-  on a lock can't stop. If that lock is one that the C library holds during
-  the copy, or only the thread that spawns can wake it, `spawn` never returns.
+  Waffle adds checkpoints to loops and supervises atomic waits when it
+  loads an unprepared program with shared memory. If you
+  [prepare it](../contributor/wafflify.md) at build time, use
+  `--profile supervised-thread`. The default profile rejects programs
+  that contain atomic waits.
 - **The copy costs time and memory.** Waffle copies the whole memory of the
   program at once, where Linux copies only pages that somebody writes to.
   Until the other program starts, the child needs as much memory as its
