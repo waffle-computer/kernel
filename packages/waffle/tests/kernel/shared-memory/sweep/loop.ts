@@ -78,7 +78,7 @@ export class Loop {
   private readonly answered: { want: number; file: MemoryFile }[] = []
   private isThere = true
   private ended: Promise<void> | undefined
-  private lateUntil = 0
+  private isLate = false
 
   constructor({ pages }: { readonly pages?: number } = {}) {
     this.stored = new Stored({
@@ -120,18 +120,19 @@ export class Loop {
       get: (part) => {
         this.tries.set(part, (this.tries.get(part) ?? new Set()).add(this.saves))
         if (++this.looks > LOOKS_MOST) throw new Error("looks for its buffer for ever")
-        return performance.now() < this.lateUntil ? undefined : own.get(part)
+        return this.isLate ? undefined : own.get(part)
       },
       request: async (part) => {
-        await pause(Math.max(0, this.lateUntil - performance.now()))
+        if (this.isLate) await pause(LATE_MS)
+        this.isLate = false
         return own.request(part)
       },
       leaving: (part) => own.leaving(part),
     }
   }
-  /** The page's message with the buffer is still on its way. */
+  /** The page's message with the buffer comes only some time after the disk Worker has asked for it. */
   delay(): void {
-    this.lateUntil = performance.now() + LATE_MS
+    this.isLate = true
   }
 
   /** `own` is what a test does in another way. */

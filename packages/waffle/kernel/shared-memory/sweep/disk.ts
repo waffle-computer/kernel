@@ -1,16 +1,15 @@
 import { Answer, type RustCore } from "../../core.ts"
 import { workerBuffers } from "../delivery/worker.ts"
 import { Allowance } from "./allowance.ts"
+import { FailedParts, RETRY_MS } from "./failed.ts"
 import { type Homes, PartKeeper } from "./keeper.ts"
 import { bringFromDisk, type DiskLoader } from "./needs.ts"
 import { PartRows } from "../../tables/part-rows.ts"
 import { PartRuns, type PartWait, pause, Run, type Steps } from "./steps.ts"
 
-/** A part that could not be saved is tried again after this long, unless a program asks for a save before. */
-const RETRY_MS = 5000
 /**
- * Where a program or the last save of the page waits for it, that would be too long: a page has 10 s for all, and one that is left far
- * less. But a save that waits for another part looks every 10 ms, and so often nobody may ask a full disk.
+ * Where a program or the last save of the page waits for a part that has failed, `RETRY_MS` would be too long: a page has 10 s for all,
+ * and one that is left far less. But a save that waits for another part looks every 10 ms, and so often nobody may ask a full disk.
  */
 const ASKED_RETRY_MS = 250
 
@@ -57,8 +56,7 @@ class Save {
 export class DiskSweep {
   private readonly rows: PartRows
   private readonly keeper: PartKeeper<unknown>
-  /** When a part could not be saved the last time. */
-  private readonly failedAt = new Map<number, number>()
+  private readonly failures: FailedParts
   private readonly allowed = new Allowance()
   /** One that isn't through goes on with the next call. From the start again, one of a file larger than the cache would never end. */
   private saving: Save | undefined
@@ -75,6 +73,7 @@ export class DiskSweep {
     private readonly failed: (error: unknown) => void = console.error,
   ) {
     this.rows = new PartRows(core.modules.tables.buffer, core.around.at)
+    this.failures = new FailedParts(this.rows)
     const limited = this.allowed.limit(core)
     this.keeper = new PartKeeper({
       core: () => limited,
@@ -98,7 +97,7 @@ export class DiskSweep {
   }
   /** The same, but what could not be saved counts only once it is time for the next try. A sync doesn't wait for that. */
   get isDue(): boolean {
-    return this.isSaving || this.rows.unsaved().some((part) => this.isInTurn(part))
+    return this.isSaving || this.rows.unsaved().some((part) => this.failures.isInTurn(part))
   }
   /** A save has begun and isn't through. */
   get isSaving(): boolean {
@@ -156,7 +155,7 @@ export class DiskSweep {
   private takeSave(want: number, retryMs: number): Save {
     const save = this.saving ?? this.begin(want)
     this.saving = undefined
-    save.runs.add(this.rows.unsaved().filter((part) => this.isInTurn(part, retryMs)))
+    save.runs.add(this.rows.unsaved().filter((part) => this.failures.isInTurn(part, retryMs)))
     return save
   }
   private begin(want: number): Save {
@@ -178,17 +177,13 @@ export class DiskSweep {
   private unmapped(): number[] {
     return this.rows
       .unmapped()
-      .filter((part) => this.isInTurn(part) && this.rows.isInFirstVolume(part))
-  }
-
-  /** Whether it is time for its next try. */
-  private isInTurn(part: number, retryMs = RETRY_MS): boolean {
-    return performance.now() - (this.failedAt.get(part) ?? -Infinity) >= retryMs
+      .filter((part) => this.failures.isInTurn(part) && this.rows.isInFirstVolume(part))
   }
 
   private note(part: number, errno: number): void {
-    if (errno === Answer.DONE) return void this.failedAt.delete(part)
-    if (this.isInTurn(part)) this.failed(new Error(`could not save mapped part ${part} (${errno})`))
-    this.failedAt.set(part, performance.now())
+    if (errno === Answer.DONE) return this.failures.forget(part)
+    if (this.failures.isInTurn(part))
+      this.failed(new Error(`could not save mapped part ${part} (${errno})`))
+    this.failures.note(part)
   }
 }

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { ENOSPC } from "../../../../core/control/errno.ts"
 import { Answer } from "../../../../kernel/core.ts"
 import { DiskSweep } from "../../../../kernel/shared-memory/sweep/disk.ts"
@@ -17,17 +17,41 @@ await chooseForFile(afterAll)
 const LARGE = 20 * PAGE
 const EIO = 29
 const NO_WAIT_MS = 1
-/** The page looks again after 250 ms. Whoever goes round in circles gets round many times in this time. */
+/** A part that somebody holds is looked at every 10 ms. */
 const SOME_LOOKS_MS = 100
 const FEW = 5
-/** The same for looks at parts that somebody holds, of which there is one every 10 ms. */
+/** Whoever waits looks less often whether its limit is over. */
 const FEW_LOOKS = 100
+/** So many looks bring the limit to its end for whoever goes round in circles, where no timer runs. */
+const LIMIT_LOOKS = 1000
 let scene: Scene
 afterEach(() => scene?.end())
 function storedVolume(): Stored {
   const stored = new Stored()
   scene = stored.scene
   return stored
+}
+
+/**
+ * Calls `work` with a limit that can't be over before it waits, however slow this machine is: no time goes by while it works at a
+ * stretch, except a little with each look at the clock. And it has to wait, not to look again and again.
+ */
+async function limited<T>(limitMs: number, work: (limitMs: number) => Promise<T>): Promise<T> {
+  let now = performance.now()
+  let looks = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => {
+    looks++
+    return (now += limitMs / LIMIT_LOOKS)
+  })
+  const timer = setTimeout(() => (now += limitMs), limitMs)
+  try {
+    const result = await work(limitMs)
+    expect(looks).toBeLessThan(FEW_LOOKS)
+    return result
+  } finally {
+    clearTimeout(timer)
+    clock.mockRestore()
+  }
 }
 
 /** Drives `msync` in a program's Worker, while the disk's loop takes a turn at each wait for it. */
@@ -147,7 +171,7 @@ test("a save that takes too long ends without holding the buffer", async () => {
   const deaf = { get: () => undefined, request: () => new Promise<number>(() => {}), leaving() {} }
   const core = scene.forWorker(DISK_OWNER)
   const late = new DiskSweep(core, stored.loader, deaf, () => {})
-  expect(await late.save(want, NO_WAIT_MS)).toBeUndefined()
+  expect(await limited(NO_WAIT_MS, (ms) => late.save(want, ms))).toBeUndefined()
   expect(scene.isDirty(part)).toBe(true)
   expect(await stored.commit()).toBe(0)
   expect(stored.saved(0)).toBe(92)
@@ -265,24 +289,12 @@ async function severalFiles(stored: Stored, paths: readonly string[]): Promise<M
 }
 
 test("parts that are held wait together, and not the one behind them", async () => {
-  let looks = 0
-  const stored = new Stored({
-    homes: (own) => ({
-      get(part) {
-        looks++
-        return own.get(part)
-      },
-      request: (part) => own.request(part),
-      leaving: (part) => own.leaving(part),
-    }),
-  })
-  scene = stored.scene
+  const stored = storedVolume()
   const [first, second, last] = await severalFiles(stored, [PATH, OTHER, "/open/last"])
   const held = [first!.part, second!.part]
   for (const part of held) scene.busy(part, Busy.Take)
   const { want } = stored
-  expect(await stored.sweep.save(want, SOME_LOOKS_MS)).toBeUndefined()
-  expect(looks).toBeLessThan(FEW_LOOKS)
+  expect(await limited(SOME_LOOKS_MS, (ms) => stored.sweep.save(want, ms))).toBeUndefined()
   const { part } = last!
   expect(held.concat(part).map((id) => scene.isDirty(id))).toEqual([true, true, false])
   scene.busy(second!.part, Busy.Release)
@@ -301,7 +313,7 @@ test("an unmapped file that is held doesn't keep the others in memory", async ()
   scene.unmap(first!)
   scene.unmap(second!)
   scene.busy(first!.part, Busy.Take)
-  await stored.sweep.sweep(SOME_LOOKS_MS)
+  await limited(SOME_LOOKS_MS, (ms) => stored.sweep.sweep(ms))
   expect(scene.state(first!.part)).toBe(PartState.Full)
   expect(scene.state(second!.part)).not.toBe(PartState.Full)
   scene.busy(first!.part, Busy.Release)

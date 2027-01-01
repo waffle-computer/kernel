@@ -85,8 +85,21 @@ export async function until(what: string, isDone: () => boolean): Promise<void> 
   }
 }
 
+type Call = (...args: (number | bigint)[]) => number
+export type Calls = Record<"mapping_retire" | "mapping_part" | "mapping_pages", Call>
+/** Some of the kernel's calls in another way. */
+export type ChangeCalls = (own: Calls) => Partial<Calls>
+
+/** The same core for one caller whose calls a test has changed. */
+export function withCalls(core: RustCore, change: ChangeCalls): RustCore {
+  const kernel = core.kernel as unknown as Calls
+  return Object.create(core, { kernel: { value: { ...kernel, ...change(kernel) } } })
+}
+
 interface Options {
   readonly world?: World
+  /** Of the page's sweep. */
+  readonly calls?: ChangeCalls
   readonly budget?: number
   readonly lookMs?: number
   /** Between two looks for what waits for the disk. */
@@ -115,7 +128,13 @@ export class Scene {
   private opened = 0
   private nextAddress = PAGE
 
-  constructor({ world = makeWorld(), budget = ROOMY, lookMs, serve = () => {} }: Options = {}) {
+  constructor({
+    world = makeWorld(),
+    budget = ROOMY,
+    lookMs,
+    serve = () => {},
+    calls = () => ({}),
+  }: Options = {}) {
     this.world = world
     this.serve = serve
     const { core } = world.kernel
@@ -146,7 +165,7 @@ export class Scene {
     })
     this.sweep = new PageSweep({
       kernel: this.kernel,
-      page: { ready: this.countedAgent() },
+      page: { ready: withCalls(this.countedAgent(), calls) },
       homes: this.page,
       failed,
       ...(lookMs !== undefined && { lookMs }),
@@ -156,13 +175,12 @@ export class Scene {
   }
 
   private countedAgent(): RustCore {
-    const { kernel } = this.agent
-    const retire = kernel.mapping_retire as (...args: number[]) => number
-    const mapping_retire = (...args: number[]): number => {
-      if (++this.retires > RETIRES_MOST) throw new Error("tries to let a part go for ever")
-      return retire(...args)
-    }
-    return Object.create(this.agent, { kernel: { value: { ...kernel, mapping_retire } } })
+    return withCalls(this.agent, ({ mapping_retire }) => ({
+      mapping_retire: (...args) => {
+        if (++this.retires > RETIRES_MOST) throw new Error("tries to let a part go for ever")
+        return mapping_retire(...args)
+      },
+    }))
   }
 
   forWorker(number: number): RustCore {

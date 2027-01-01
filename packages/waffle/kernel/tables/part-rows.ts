@@ -98,10 +98,17 @@ export class PartRows {
     if (inode === NO_INODE) return false
     return words[at.base + at.inode + inode * InodeField.WORDS + InodeField.VOLUME] === FIRST_VOLUME
   }
-  /** Of the file that it is a part of. `NO_INODE` when the row has just been given back. */
+  /** Of the file that it is a part of. `NO_INODE` when the row has been given back, also when it is a file's own by now. */
   inodeOf(part: number): number {
-    const file = Atomics.load(this.words, rowOf(part) + MemoryPart.OfFile)
+    const row = rowOf(part)
+    if (!isPart(this.words, row)) return NO_INODE
+    const file = Atomics.load(this.words, row + MemoryPart.OfFile)
     return file === 0 ? NO_INODE : this.words[rowOf(file) + MemoryObject.File]!
+  }
+
+  /** Whether a part of that file has this number now. One that has gone has none, and its number can be another file's by then. */
+  isOf(part: number, inode: number): boolean {
+    return inode !== NO_INODE && this.inodeOf(part) === inode
   }
 
   private long(row: number, field: MemoryPart): bigint {

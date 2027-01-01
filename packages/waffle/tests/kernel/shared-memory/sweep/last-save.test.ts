@@ -4,7 +4,7 @@ import { isAllSaved } from "../../../../kernel/page/own-disk.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { fileState, letGo, letGoOnceSaved, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { hasUnsaved, hasUnsavedInFiles } from "../../../../store/disk/unsaved.ts"
-import { FileState, Head } from "../../../../kernel/tables/store.ts"
+import { DiskState, FileState, Head } from "../../../../kernel/tables/store.ts"
 import { unlink } from "../../core/programs.ts"
 import { chooseForFile } from "../../scene.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
@@ -298,9 +298,8 @@ for (const more of ["mapped", "ordinary"]) {
 
 /** So long the first save takes, for a page that is left. Then it gets no second one. */
 const TOO_LONG_MS = 1000
-/** Longer than the disk Worker needs to work normally again, and shorter than until its next save. */
-const BACK_MS = 10
 type Clock = ReturnType<typeof slowClock>
+type Leave = (change: () => void) => void
 const ROUNDS = "between two rounds of its last save"
 const ROUNDS_STOP = "between two rounds of its last save, and the system stops"
 const SECOND_STOP = "during the second round of its last save, and the system stops"
@@ -334,13 +333,19 @@ async function endTime(): Promise<void> {
 /** The page has come back after the first save. It is left again before anything else is saved, and in between `change` happens. */
 const TWICE: Record<string, (change: () => void, clock: Clock) => Promise<void>> = {
   "and works for a moment": async (change) => {
-    const isLeftAgain = afterFirstSave((leave) => {
+    const back = Promise.withResolvers<Leave>()
+    afterFirstSave((leave) => {
       takeBack(loop.w)
-      setTimeout(() => leave(change), BACK_MS)
+      Atomics.store(loop.w, Head.DISK_IDLE, DiskState.AWAKE)
+      back.resolve(leave)
     })
     letGo(loop.w)
     loop.start()
-    await loop.until("the page is left again", isLeftAgain)
+    const leave = await back.promise
+    // It says so once it has looked what is to do for a page that is there. Its next save is far away with this clock.
+    const isAtRest = (): boolean => Atomics.load(loop.w, Head.DISK_IDLE) !== DiskState.AWAKE
+    await loop.until("the disk Worker works normally again", isAtRest)
+    leave(change)
   },
   "before the disk Worker sees that": async (change) => {
     const isLeftAgain = afterFirstSave((leave) => {
@@ -396,11 +401,11 @@ const TWICE: Record<string, (change: () => void, clock: Clock) => Promise<void>>
   },
 }
 /** Calls it once, after the next save of the disk. The answer tells whether the page was left again. */
-function afterFirstSave(then: (leave: (change: () => void) => void) => unknown): () => boolean {
+function afterFirstSave(then: (leave: Leave) => unknown): () => boolean {
   let isLeft = false
   loop.afterSave = () => {
     loop.afterSave = () => {}
-    const leave = (change: () => void): void => {
+    const leave: Leave = (change) => {
       change()
       letGo(loop.w)
       isLeft = true
