@@ -660,12 +660,8 @@ test("an instruction that stores where the program may only read ends it, and no
   expect(a.load(COPY)).toBe(0x03020100)
 })
 
-test("a thread sees what its sibling maps, and both store there with rooms of their own", async () => {
-  const system = new System()
-  const a = await system.program()
-  const b = await system.thread(a)
-  const c = await system.program()
-  for (const each of [a, c]) expect(await each.map(each.open())).toBe(0)
+/** What two threads of a program store reaches another program, and what that one stores before its end reaches them. */
+async function exchange(a: Program, b: Program, c: Program): Promise<void> {
   a.store(COPY + 4, 1)
   b.store(COPY + 40_000, 2)
   expect(await b.call("sched_yield")).toBe(0)
@@ -676,6 +672,15 @@ test("a thread sees what its sibling maps, and both store there with rooms of th
   await c.end()
   expect(await b.call("sched_yield")).toBe(0)
   expect(a.load(COPY + 80)).toBe(3)
+}
+
+test("a thread sees what its sibling maps, and both store there with rooms of their own", async () => {
+  const system = new System()
+  const a = await system.program()
+  const b = await system.thread(a)
+  const c = await system.program()
+  for (const each of [a, c]) expect(await each.map(each.open())).toBe(0)
+  await exchange(a, b, c)
   expect(a.rooms[0]).toBe(3n)
   await b.end()
   await a.end()
@@ -698,16 +703,7 @@ test("threads that find all reserved rooms taken share a new page, the first in 
   const { system, a, b, c } = await crowded()
   expect(await a.map(a.open())).toBe(0)
   expect(a.pages[0]).toBe(PAGES + 1)
-  a.store(COPY + 4, 1)
-  b.store(COPY + 40_000, 2)
-  expect(await b.call("sched_yield")).toBe(0)
-  expect(await a.call("sched_yield")).toBe(0)
-  expect(await c.call("sched_yield")).toBe(0)
-  expect([c.load(COPY + 4), c.load(COPY + 40_000)]).toEqual([1, 2])
-  c.store(COPY + 80, 3)
-  await c.end()
-  expect(await b.call("sched_yield")).toBe(0)
-  expect(a.load(COPY + 80)).toBe(3)
+  await exchange(a, b, c)
   expect(a.pages[0]).toBe(PAGES + 1)
   await b.end()
   await a.end()
