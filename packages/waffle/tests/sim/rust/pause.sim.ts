@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { Medium } from "../disk/medium.ts"
 import { plainFile } from "../disk/plain-file.ts"
@@ -24,6 +23,7 @@ test("mounting a copy keeps the original disk's pause after unlocking", () => {
   const original = mount(medium, () => pauses.push("original"))
   mount(medium.copy(), () => pauses.push("copy"))
   pauses.length = 0
-  expect(original.loader.names(ROOT_INO)).toBe(0)
+  // Counting free rows takes the disk lock even when the root is empty.
+  original.names.tidy()
   expect(new Set(pauses)).toEqual(new Set(["original"]))
 })
