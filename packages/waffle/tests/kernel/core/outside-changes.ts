@@ -6,9 +6,10 @@ import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { FdFlag, FT_FILE } from "../../../kernel/abi/wire.ts"
 import type { Where } from "../../../kernel/node/folder/core.ts"
 import { CoreInRust } from "../../../kernel/node/folder/in-rust/core.ts"
-import { Access, FILE_ACCESS } from "../../../kernel/tables/layout.ts"
+import { Access, Errno, FILE_ACCESS } from "../../../kernel/tables/layout.ts"
 import type { Case } from "./findings.ts"
 import { FOLDER, mountOutside, openInFolder } from "./outside.ts"
+import { sweep } from "./volume-calls.ts"
 
 /** By what the host knows a file, and by which number locks do. */
 const [TICKET, NUMBER] = [44, 9] as const
@@ -44,6 +45,18 @@ export const OUTSIDE_CASES: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     hasFolder(h)
     f.equal("its path", coreOf(h).pathOf(place(h)), FOLDER)
+    f.isWhole(h)
+  },
+  // The host asks the computer between the walk and the change, and the page can unmount the folder then.
+  "nobody opens a file in a folder that was unmounted since the walk"(f) {
+    const h = new Hand(false)
+    hasFolder(h)
+    const { core } = h.world.calls
+    f.equal("unmount", core.unmount(FOLDER), 0)
+    f.equal("a descriptor", coreOf(h).reserve(place(h), TICKET, WANTED), -Errno.NOENT)
+    f.equal("where the process works", coreOf(h).workIn(place(h), TICKET), -Errno.NOENT)
+    f.equal("a program", coreOf(h).keep(place(h), TICKET), -Errno.NOENT)
+    sweep(core)
     f.isWhole(h)
   },
 }

@@ -9,7 +9,7 @@ use crate::notices::{tell_found, tell_open};
 use crate::path::{Ending, Goal, Nameless, Rights, Who};
 use crate::pipes::{held, pipe_time};
 use crate::proc;
-use crate::stat::{Head64, read_row};
+use crate::stat::{Head64, read_row, unreadable};
 use crate::terminals::{self, TerminalName};
 use abi::layout::{Errno, FileType, file_system, may, set_time, store, told};
 use abi::{Answer, Refusal, follow};
@@ -111,7 +111,7 @@ fn tell_stored(quiet: Option<Quiet>, me: Caller, inode: InodeId) -> Result<(), R
     }
     match quiet {
         None => Err(ANOTHER_BY_NOW),
-        Some(_) => ground::broken(Place::UnreadableInode, inode.number()),
+        Some(quiet) => unreadable(quiet, inode),
     }
 }
 /// What has no file says all in its own rows.
