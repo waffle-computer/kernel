@@ -15,7 +15,7 @@ import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved
 import { Errno, VfsErrnoError } from "../../vfs/errno.ts"
 import { Doing, G } from "../tables/layout.ts"
 import { FileState, Head } from "../tables/store.ts"
-import { waitOnPage } from "../events/page-waits.ts"
+import { waitOnPage } from "../tables/page-wait.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script/error.ts"
 import type { GoAhead } from "../worker/start/seen.ts"

@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { diskSide } from "../disk-side.ts"
+import { ofWorker } from "../page/hidden-page.ts"
 import { G } from "../../../kernel/tables/layout.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { isDirty } from "../../../kernel/tables/disk.ts"
@@ -124,7 +125,7 @@ export class NearDisk {
     if (this.forgets && (this.left <= 0 || performance.now() - this.askedAt > QUIET_MS))
       this.forget()
     if (isAsked) setImmediate(this.turn)
-    else setTimeout(this.turn, 1).unref()
+    else ofWorker(this.turn, 1)
   }
   private serve(): boolean {
     const served = this.disk.serveLoads()

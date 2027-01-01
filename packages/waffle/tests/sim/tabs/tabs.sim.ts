@@ -4,6 +4,7 @@ import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
 import type { TabsInput } from "./acts.ts"
 import {
   excusedCases,
+  type Fact,
   FAULT_CAUSE,
   faultCases,
   faultsAfterAClear,
@@ -17,16 +18,27 @@ import { playsOf, written } from "./written.ts"
 const SEEDS = 600
 const code = await prepareSubject(tabsSuite)
 
-/** No run of the history breaks a rule. Answers which rare states and exceptions some of them came to. */
-async function goesWell(name: string, input: TabsInput): Promise<ReadonlySet<string>> {
-  const met = new Set<string>()
+/** No run of the history breaks a rule. Answers the traces. */
+async function goesWell(name: string, input: TabsInput): Promise<readonly Lines[]> {
+  const traces: Lines[] = []
   for (const play of playsOf(name, input)) {
-    const report = await runCase(code, { seed: 0n, ...play })
-    expect(report.violation).toBeUndefined()
-    expect(report.verdict).toBe(Verdict.PASSED)
-    for (const name of Object.keys(report.coverage.sometimes)) met.add(name)
+    const { violation, verdict, lines } = await runCase(code, { seed: 0n, ...play })
+    expect(violation).toBeUndefined()
+    expect(verdict).toBe(Verdict.PASSED)
+    traces.push(lines)
   }
-  return met
+  return traces
+}
+type Lines = readonly string[]
+const isShownBy = (fact: Fact, note: unknown): boolean =>
+  typeof note === "object" && note !== null && Bun.deepMatch(fact, note)
+/** How many of these facts a run has come to, one after the other. */
+function reachedBy(lines: Lines, facts: readonly Fact[]): number {
+  const notesOf = (line: string): readonly unknown[] => JSON.parse(line).notes ?? []
+  let at = 0
+  for (const note of lines.flatMap(notesOf))
+    if (at < facts.length && isShownBy(facts[at]!, note)) at++
+  return at
 }
 
 test("all written times belong to a history", () => {
@@ -46,8 +58,12 @@ test.each(Object.entries(repairedCases))(
   HANG_MS,
 )
 test.each(Object.entries(excusedCases))(
-  "%s goes well, and some run needs the exception",
-  async (name, { input, excuse }) => expect(await goesWell(name, input)).toContain(excuse),
+  "%s goes well, and some run needs the exception for just that",
+  async (name, { input, excuse, who, after }) => {
+    const facts = (after as readonly Fact[]).concat({ excused: who, excuse })
+    const reached = (await goesWell(name, input)).map((lines) => reachedBy(lines, facts))
+    expect(Math.max(...reached)).toBe(facts.length)
+  },
   HANG_MS,
 )
 
