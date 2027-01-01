@@ -10,7 +10,6 @@ const rooms: Case = {
     "and afterwards: yes",
     "status 0",
   ),
-  fails: { linux: "it looks at the store notes of a prepared program" },
 }
 
 export default [notYet(rooms)]
