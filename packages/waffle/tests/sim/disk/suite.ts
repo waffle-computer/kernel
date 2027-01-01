@@ -28,7 +28,7 @@ const FIRST_FIT: Mutant = {
 const FORGETS_NAMES: Mutant = {
   name: "forgets-names",
   file: kernelFile("core", "disk", "name-room.ts"),
-  find: "this.makeRoom(this.extra)",
+  find: "enough(free, this.low) ? enough(free, this.extra) : this.makeRoom(this.extra)",
   replace: "this.makeRoom({ inodes: this.given.at.inodes, entries: this.given.at.dentries })",
 }
 /** So does every node of the tree, and there are many commits. Only time may depend on what is there. */

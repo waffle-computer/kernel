@@ -65,13 +65,18 @@ class Calls {
   }
 }
 
-function cold(make: (store: Programs) => void, pinned = 0, pages = FEW.pages): Calls {
+function cold(
+  make: (store: Programs) => void,
+  pinned = 0,
+  pages = FEW.pages,
+  inodes = FEW.inodes,
+): Calls {
   const file = new MemoryFile()
   const { store } = mounted(file, { ...FEW, inodes: 4096 })
   if (pinned) folder(store, "/held", pinned)
   make(store)
   expect(store.sync()).toBe(0)
-  const calls = new Calls(mounted(file, { ...FEW, pages }))
+  const calls = new Calls(mounted(file, { inodes, pages }))
   for (let i = 0; i < pinned; i++)
     expect(calls.volume.store.open(`/held/${i}`, OpenFlag.READ, 0)).toBeGreaterThan(0)
   calls.questions = 0
@@ -108,6 +113,21 @@ for (const [about, pinned, left, right, limit] of paths)
     expect(store.stat(`${b}/new`, true, newStat())).toBe(0)
     calls.check()
   })
+
+test("a save during a listing leaves a whole directory alone with a sixteenth still free", () => {
+  const calls = cold((store) => folder(store, "/icons", 55))
+  const { store } = calls.volume
+  create(store, "/output")
+  const stat = newStat()
+  expect(store.stat("/icons/0", true, stat)).toBe(0)
+  expect(store.sync()).toBe(0)
+  calls.countTables()
+  expect(calls.tables.size).toBe(0)
+  const before = calls.questions
+  for (let i = 1; i < 55; i++) expect(store.stat(`/icons/${i}`, true, stat)).toBe(0)
+  expect(calls.questions).toBe(before)
+  calls.check()
+})
 
 test("a rename between large directories ends beside a reader of two small ones", () => {
   const calls = cold((store) => {
@@ -254,28 +274,35 @@ for (const change of ["write", "chmod"] as const)
     calls.check()
   })
 
-test("an open file that changes between lookups does not cause repeated saves for name rows", () => {
-  const { store, disk } = cold((store) => folder(store, "/large", 200), 56).volume
-  const writer = beside(store)
-  const handle = writer.open("/held/0", OpenFlag.WRITE, 0)
-  expect(handle).toBeGreaterThan(0)
-  const before = disk.names.evicted
-  const putDown = disk.putDown.bind(disk)
-  let saves = 0
-  disk.putDown = () => {
-    saves++
-    putDown()
-  }
-  store.onLoad = () => void disk.serveLoads()
-  for (let i = 0; i < 100; i++) {
-    expect(writer.write(handle, Uint8Array.of(i), 0)).toBe(1)
-    expect(store.stat(`/large/${2 * i}`, true, newStat())).toBe(0)
-  }
-  expect(saves).toBeLessThanOrEqual(1 + Math.floor((disk.names.evicted - before) / 32))
-  expect(writer.close(handle)).toBe(0)
-  expect(store.sync()).toBe(0)
-  expect(checkDisk(store, disk)).toEqual([])
-})
+// Of 64 rows, 54 open files leave a sixteenth free, but 56 do not.
+for (const [pinned, rows] of [
+  [54, 64],
+  [56, 64],
+  [448, 512],
+] as const)
+  test(`a writer beside ${pinned} open files does not cause repeated saves for name rows`, () => {
+    const calls = cold((store) => folder(store, "/large", 2000), pinned, FEW.pages, rows)
+    const { store, disk } = calls.volume
+    const writer = beside(store)
+    const handle = writer.open("/held/0", OpenFlag.WRITE, 0)
+    expect(handle).toBeGreaterThan(0)
+    const before = disk.names.evicted
+    const putDown = disk.putDown.bind(disk)
+    let saves = 0
+    disk.putDown = () => {
+      saves++
+      putDown()
+    }
+    store.onLoad = () => void disk.serveLoads()
+    for (let i = 0; i < 1000; i++) {
+      expect(writer.write(handle, Uint8Array.of(i), 0)).toBe(1)
+      expect(store.stat(`/large/${2 * i}`, true, newStat())).toBe(0)
+    }
+    expect(saves).toBeLessThanOrEqual(1 + Math.floor((disk.names.evicted - before) / 32))
+    expect(writer.close(handle)).toBe(0)
+    expect(store.sync()).toBe(0)
+    expect(checkDisk(store, disk)).toEqual([])
+  })
 
 test("a write below the source can finish while a rename waits for both paths", () => {
   const calls = cold((store) => {

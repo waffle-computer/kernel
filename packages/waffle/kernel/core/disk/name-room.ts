@@ -37,6 +37,7 @@ export class NameRoom {
   private readonly cursors = new Map<number, NameSeen>()
   private readonly readThrough = new Map<number, number>()
   private readonly away: AwayInRust
+  private readonly low: FreeRows
   private readonly extra: FreeRows
   private readonly large: number
   private readonly few: number
@@ -51,6 +52,10 @@ export class NameRoom {
     this.away = new AwayInRust(core, given, cache)
     const { inodes, dentries } = given.at
     this.extra = { inodes: Math.floor(inodes / ENOUGH), entries: Math.floor(dentries / ENOUGH) }
+    this.low = {
+      inodes: Math.floor(this.extra.inodes / 2),
+      entries: Math.floor(this.extra.entries / 2),
+    }
     this.large = Math.floor(inodes / 4)
     this.few = Math.max(8, Math.floor(inodes / 32))
   }
@@ -165,9 +170,13 @@ export class NameRoom {
 
   private nextReserveTry = 0
   tidy(): void {
+    // A routine save needn't break up a directory somebody is listing.
+    // Wait for half the reserve to be spent before refilling it.
+    const free = this.core.countFreeRows(this.extra)
+    const ready = enough(free, this.low) ? enough(free, this.extra) : this.makeRoom(this.extra)
     // If a save couldn't recover the reserve, allow another attempt after
     // more names have moved. A closed file may have changed without a rename.
-    this.nextReserveTry = this.makeRoom(this.extra) ? 0 : this.evicted + RETRY_AFTER
+    this.nextReserveTry = ready ? 0 : this.evicted + RETRY_AFTER
   }
   /** `keep` is the directory that is coming whole, if any. */
   makeRoom(wanted: FreeRows, keep = 0, afterSave = true): boolean {
