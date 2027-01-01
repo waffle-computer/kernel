@@ -119,7 +119,7 @@ Compile upstream or custom guests targeting Waffle's sysroot and host ABI:
 
 ## Upstream userland and ecosystem
 
-Upstream Unix tools are built to `wasm32-wasip1` in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) and published as versioned `waffle-program-release/5` catalogs under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm ([Program releases](docs/program-release.md)). `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
+Upstream Unix tools are built to `wasm32-wasip1` in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) and published as versioned `waffle-program-release/6` catalogs under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm ([Program releases](docs/program-release.md)). `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
 
 The table lists program families from the build recipes. The [version matrix](docs/reference/compatibility.md) explains how to match programs to a runtime.
 

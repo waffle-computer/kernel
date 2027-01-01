@@ -10,25 +10,23 @@ import { EAGAIN } from "../../../kernel/abi/wire.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { type Compiled, engine } from "../../../kernel/worker/program.ts"
 import { Doing, G } from "../../../kernel/tables/layout.ts"
-import { type ForkList, packed } from "../packed.ts"
+import { bashFunctions } from "../noted-forks.ts"
+import { packed } from "../packed.ts"
 import { RELEASE, SCRATCH, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { undone } from "../../../kernel/worker/undo.ts"
 import { auditKernel } from "../audit/kernel.ts"
 
-const usual = (await Bun.file(`${import.meta.dir}/fork-lists/bash.json`).json()) as ForkList
-/** On the stack for `x=$(...)`, and not for `(...)`. */
-const FOR_SUBSTITUTION = 596
-const list = { ...usual, functions: usual.functions.filter((each) => each !== FOR_SUBSTITUTION) }
 /** What bash ends with that can't fork. */
 const CANNOT_FORK = 254
-let source: Uint8Array<ArrayBuffer>
+/** The released `bash`, but a function for `x=$(...)`, which `(...)` doesn't need, is only in the second file. */
 let split: PackedProgram
 beforeAll(async () => {
   if (RELEASE === "") return
-  source = await Bun.file(`${RELEASE}/bash.wasm`).bytes()
-  split = await packed("bash", source, { list })
+  const source = undone(await Bun.file(`${RELEASE}/bash.wasm`).bytes())
+  const { usual, forSubstitution } = await bashFunctions(RELEASE)
+  split = await packed("bash", source, { usual: usual.filter((one) => one !== forSubstitution) })
 })
 
 /** As a page makes them of the packed program. */

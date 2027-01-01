@@ -79,6 +79,8 @@ export interface Place {
 /** A compiled program. */
 export class Program {
   module: WebAssembly.Module | undefined
+  /** Whether the imports of this version passed inspection before a handoff to another Worker. */
+  importsAllowed: boolean | undefined
   wanted: readonly GuestImport[] = []
   fork: ForkParts | undefined
   /** The copies of its functions that a forked process goes on in. The first come when it first forks. */
@@ -113,12 +115,8 @@ export class Program {
   stackTop = 0
   /** The program with a number that this file is a copy of. */
   same: Program | undefined
-  /** Its bytes, as long as copies of its functions may have to be made of them and nobody else has them. */
-  source: Uint8Array | undefined
   /** Processes that wait until that is done. */
   waiting: number[] = []
-  /** It asks which descriptors it began with. */
-  asksInherited = false
   /** It finds its files through the directories that are open when it starts. Our C library leaves its paths to the kernel. */
   asksFolders = false
   /** Whether it has all of its copies. */
@@ -218,23 +216,19 @@ export interface Compiled {
   readonly outside: OutsideMemory | undefined
   /** Only once a process of it has forked, and it may come again with more. */
   readonly companions?: readonly WebAssembly.Module[]
-  /** See `Program`. The Workers share these. */
-  readonly source?: Uint8Array
 }
 /** Which file has a compiled program. Its key also says which contents, so nobody has to read them to know. */
 export interface CompiledFile {
   readonly key: string
-  /** Without `source`: whoever hears of a program with a number here has heard of it as `Compiled` before. */
-  readonly compiled: Compiled & { readonly source?: undefined }
+  readonly compiled: Compiled
 }
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, tables, fork, outside, source }: Compiled,
+  { module, first, again, shared, long, tables, fork, outside }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   const asks = (call: string): boolean => program.wanted.some(({ name }) => name === call)
-  program.asksInherited = asks("inherited_fd")
   program.asksFolders = asks("fd_prestat_get") && !asks("cwd_route")
   program.first = first
   program.again = again
@@ -243,14 +237,13 @@ export function adopt(
   program.tables = tables
   program.fork = fork
   program.outside = outside
-  program.source = source
   program.module = module
 }
 
 /** What `adopt` took, for another Worker. */
 export function compiledOf(program: Program): Compiled {
-  const { id, first, again, shared, long, tables, fork, outside, source } = program
-  return { id, module: program.module!, first, again, shared, long, tables, fork, outside, source }
+  const { id, first, again, shared, long, tables, fork, outside } = program
+  return { id, module: program.module!, first, again, shared, long, tables, fork, outside }
 }
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */

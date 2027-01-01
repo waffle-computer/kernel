@@ -274,10 +274,7 @@ async function compileOpen(compiler: Compiler, file: Ahead): Promise<CompiledFil
   const program = compiler.programs.in(key)
   await worked(program)
   const { toRun } = program
-  if (!toRun.module) return undefined
-  // The page has already told every Worker of a program with a number, with its bytes. It drops those once all copies are there,
-  // but it would keep the ones from here.
-  return { key, compiled: { ...compiledOf(toRun), source: undefined } }
+  return toRun.module ? { key, compiled: compiledOf(toRun) } : undefined
 }
 /** Begins to compile it, unless it is a script, somebody else has while it was read, or there is no memory for it. */
 async function load(compiler: Compiler, file: Ahead): Promise<void> {

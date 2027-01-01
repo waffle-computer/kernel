@@ -124,6 +124,9 @@ export function stockRuntimeFs(paths: StockPaths<StockPreview1>) {
     fd_filestat_ext: unsupported,
     path_filestat_ext: unsupported,
     path_access: unsupported,
+    inotify_init1: noSystem,
+    inotify_add_watch: noSystem,
+    inotify_rm_watch: noSystem,
     fd_filestat_set_mode: unsupported,
     path_filestat_set_mode: unsupported,
     chdir: (path: number, length: number) => paths.chdir(path, length),
@@ -144,9 +147,6 @@ export function stockRuntimeFs(paths: StockPaths<StockPreview1>) {
     sysinfo: unsupported,
     cwd_route: () => CwdRoute.PREOPENS,
     getcwd: (buf: number, capacity: number, used: number) => paths.getcwd(buf, capacity, used),
-    inotify_init1: noSystem,
-    inotify_add_watch: noSystem,
-    inotify_rm_watch: noSystem,
   }
 }
 
@@ -471,6 +471,7 @@ export function commandProcessImports(
     fd_dup: noSupport,
     pipe2: noSupport,
     clock_nanosleep: noSystem,
+    children_cpu_time: unsupported,
     process_id: () => EMULATED_PID,
     parent_process_id: noSystem,
     thread_id: noSystem,
@@ -479,14 +480,10 @@ export function commandProcessImports(
     probe_process: noSystem,
     sigqueue: noSystem,
     waitid: noSystem,
-    // The library takes the error for no time, and the command has no children.
-    children_cpu_time: unsupported,
-    job_of: noSystem,
     spawn: noSystem,
     exec: noSystem,
     start_status: noSystem,
     release_start_status: noSystem,
-    poll: noSystem,
     setsid: noSystem,
     setpgid: noSystem,
     getpgid: noSystem,
