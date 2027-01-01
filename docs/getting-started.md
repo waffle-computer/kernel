@@ -100,7 +100,8 @@ This logs `hello from waffle` and an exit with code 0. Pass the catalog's `prepa
 program. Without it, Waffle rejects the released file with `ENOEXEC`.
 
 The `copies` are files that a forked process needs. Bash and Git have some, and `grep` has none.
-Without them the page makes the copies itself, and the first fork takes longer.
+If you leave out the `copies` property, the page makes the copies itself, and the first fork takes longer.
+Don't pass an empty list for a program that has some: Waffle refuses it.
 
 The example trusts the release server. In production, pin the SHA-256 of `catalog.json` and check it
 before you parse the file. Then check the host interface and each file's size and hash, as in

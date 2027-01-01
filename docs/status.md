@@ -4,6 +4,10 @@ This documentation covers the [new kernel](architecture.md).
 Runtime @@RUNTIME@@ and `@@PROGRAMS@@` have host interface @@INTERFACE@@. Programs prepared for
 runtime 0.0.212, which had interface 10, don't start.
 [Troubleshooting](troubleshooting.md#was-prepared-for-another-version-of-this-runtime) says how you notice.
+A program prepared for runtime 0.0.213 can fail with `ENOEXEC` too, if it imports `exec_access`, `inherited_fd`, `interrupted`,
+`job_of`, `kill_job`, `pipe`, `poll` or `wait_job` from `runtime_proc`.
+[Build it again](reference/compatibility.md#programs-with-an-old-process-call) with the pinned libc. The programs of
+`@@PROGRAMS@@` don't import any of them.
 See the [version matrix](reference/compatibility.md) before installing programs. Back up files with the app that wrote them
 [before changing storage formats](storage.md#before-you-upgrade).
 

@@ -127,8 +127,8 @@ The table lists program families from the build recipes. The [version matrix](do
 
 | Package | Commands / role | Upstream source | License |
 | --- | --- | --- | --- |
-| `@waffle-os/base` | 38 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`) | Permissive utility bundle | MIT (permissive dependencies) |
-| `@waffle-os/coreutils` | 32 utilities (`cat`, `cp`, `cut`, `date`, `dd`, `echo`, `env`, `head`, `ls`, `mkdir`, `mv`, `nl`, `rm`, `seq`, `sleep`, `sort`, `tail`, `touch`, `tr`, `uniq`, `wc`, `which`, `clear`, 9 checksum tools) | uutils coreutils, ncurses `clear`, Waffle `which` | `MIT AND X11-distribute-modifications-variant` |
+| `@waffle-os/base` | 52 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`) | Permissive utility bundle | MIT (permissive dependencies) |
+| `@waffle-os/coreutils` | 46 utilities, such as `cat`, `cp`, `date`, `dd`, `env`, `ls`, `sort`, `tr`, `which`, `clear` and 9 checksum tools | uutils coreutils, ncurses `clear`, Waffle `which` | `MIT AND X11-distribute-modifications-variant` |
 | `@waffle-os/findutils` | `find`, `xargs` | uutils findutils | `MIT` |
 | `@waffle-os/grep` | `grep` | FreeBSD `grep` | `MIT AND BSD-2-Clause` |
 | `@waffle-os/ripgrep` | `rg`, `rg-threads` | ripgrep | `MIT` (plus upstream notices) |

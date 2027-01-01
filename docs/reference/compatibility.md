@@ -49,6 +49,47 @@ versioned `waffle-program-release/6` catalogs and payloads under
 See [program distribution](../adr/010-package-distribution.md) and
 [program releases](../program-release.md).
 
+### Programs with an old process call
+
+A program can have the right interface, the right Wafflify revision and a valid receipt, and still
+fail with `ENOEXEC`. That happens when it imports one of these calls of `runtime_proc`, even if it
+never makes the call: `exec_access`, `inherited_fd`, `interrupted`, `job_of`, `kill_job`, `pipe`,
+`poll` or `wait_job`. Runtime 0.0.213 still had them. The console names the first one that it finds:
+
+```text
+cannot compile app: CompileError: unsupported import runtime_proc.job_of
+```
+
+Mostly the import comes from Waffle libc 0.4.34 or older. Build the program again with the
+[pinned libc](../wasi-libc.md), and prepare it again. If your own code imports one of the calls, use a
+call from the [import index](../host-abi.md#import-index) instead. In C, `posix_spawnp` and `waitpid`
+run a child, `execvp` replaces the current program, and `pipe2` makes a pipe.
+
+No program of `@@PROGRAMS@@` imports any of them.
+
+## Update an app from 0.0.212
+
+Programs have to be [prepared again](../contributor/program-builds.md#build-programs-for-one-version-of-the-runtime),
+and workspaces [have to be moved](#move-an-existing-workspace). In the app itself:
+
+- `createRuntime()` throws a `TypeError` for an option that it doesn't have. These are gone:
+  `onProcessAdmission`, `observeOperations`, `hostIdentity`, `processHost`, and `fs`, `preview1`,
+  `notification` and `processOwner` of `workers`. It also throws for `memoryGroups` and for `launcher`
+  of `programs`, which aren't built yet.
+- `registerAdapter()` takes [the address of a module](../guides/program-adapters.md) instead of a
+  function, and works only on a page.
+- A package's program has no `argv0` any more. Each program gets the `argv` that it is started with.
+- `linkedSource()` [replaces `prepareLinkPlan`](../guides/link-libraries.md#coming-from-preparelinkplan).
+- `filesystem.sync()` replaces `flush()` and `drain()`.
+- `joinWorkspace()` with `lease.serve()` shares terminals between tabs. `connectRuntimeView()` and
+  `createViewPort()` are gone.
+- Of `workspaces`, only `eraseCorrupt()` is left. Name the one workspace of a runtime with
+  `filesystem: { storage: "opfs", name }`.
+- `runtime.processes()`, `registerHostAdapter()`, `nodeWorkers()`, `network().createHelper()`,
+  `display.grant()`, host commands and cooperative modules are gone.
+
+[Release status](../status.md) lists the package entries that are gone and the calls that aren't built yet.
+
 ## Move an existing workspace
 
 This version can't read a workspace that `@waffle-os/runtime` 0.0.169 to 0.0.212 saved with
@@ -56,6 +97,9 @@ This version can't read a workspace that `@waffle-os/runtime` 0.0.169 to 0.0.212
 `UNSUPPORTED_FORMAT`, and so does `workspaces.eraseCorrupt(name)`. Both leave the old workspace as
 it is, so you can go back to the old version and copy the files out. Older workspaces, and those in
 IndexedDB, [are not found](#workspaces-that-are-not-found).
+
+A workspace of this version with the same name goes first. Then the start opens that one,
+`eraseCorrupt(name)` looks only at that one, and neither says anything about the old one.
 
 A site has one origin, and only pages of that origin reach its workspaces. So the app with the old
 version has to run at the same address, for example as a second page that you keep for this.

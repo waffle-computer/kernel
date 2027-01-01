@@ -242,7 +242,9 @@ program does not start (`ENOEXEC`). Build the program again with the tools of th
 
 Somebody can have a copy of an older build in a saved workspace. It runs as long as its format and revision are those of
 the runtime, also when the page has no receipt for it any more. Otherwise it does not start, and `onError` hears that it has
-to be installed again.
+to be installed again. If it imports an
+[old process call](../reference/compatibility.md#programs-with-an-old-process-call), it fails with `ENOEXEC` even when its
+format and revision are right, and the console names the call.
 
 The end of a file shows both numbers, `version` and `tool`:
 
