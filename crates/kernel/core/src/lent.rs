@@ -13,8 +13,9 @@ use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::pipes::{PIPE_BUF, ask_for_room, end_to_write, free_block, held, new_block, start_over};
 use crate::sockets::{wait_for_room, way_out};
-use crate::waits::{wait_if_it_may, wake_waiters};
+use crate::waits::{wait_if_it_may, wake_for};
 use abi::layout::{FileKind, shown};
+use abi::questions::Ready;
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::ids::{BlockId, FileId, Owner, PipeId};
 use ground::lock::{self, Locked, Outside, Quiet};
@@ -149,7 +150,7 @@ fn give(me: Locked, pipe: PipeId, block: BlockId, count: u32) {
     me.set(row.block(), Some(block));
     start_over(me, row);
     me.add_hot(row.head(), count as i32);
-    wake_waiters(me, row.read_wait());
+    wake_for(me, row.read_wait(), Ready::READ);
 }
 
 /// An exception, such as a full stack, has ended a write of this Worker in the middle. The program ends, and then nobody copies into its

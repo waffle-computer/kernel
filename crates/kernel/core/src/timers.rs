@@ -3,8 +3,9 @@
 use crate::calls::{Caller, begin, changed};
 use crate::held::{Step, opened};
 use crate::ready::{Now, Unsaid, is_ready_at};
-use crate::waits::{look_again, look_again_at, wait_if_it_may, wake_waiters};
+use crate::waits::{look_again, look_again_at, wait_if_it_may, wake_for};
 use abi::layout::{Clock, Errno, FileKind, TimerClockName, timer_flag};
+use abi::questions::Ready;
 use abi::times::{Milliseconds, Moment};
 use abi::{Answer, Numbered, Refusal, Stop};
 use ground::free::Fresh;
@@ -189,7 +190,7 @@ pub fn is_due(me: Locked, timer: &Timer, now: Now) -> Result<bool, Unsaid> {
         && due <= now.moment()?
     {
         me.set(timer.ticks(), ticks.told());
-        wake_waiters(me, timer.wait());
+        wake_for(me, timer.wait(), Ready::READ);
         return Ok(true);
     }
     // Also when there is something to read, because some want to hear only of what comes next.
@@ -233,7 +234,7 @@ fn count_up(me: Locked, timer: &Timer, now: Moment, asks: Asks) -> (u64, Option<
     if ticks.is_told() && new_due.is_some() {
         look_again(me, timer.wait());
     } else if !ticks.is_told() && times > 0 {
-        wake_waiters(me, timer.wait());
+        wake_for(me, timer.wait(), Ready::READ);
     }
     (count, next)
 }
