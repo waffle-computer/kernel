@@ -1,6 +1,7 @@
 /** Wrong times of files. No bytes and no names are wrong then, but `make`, `git` and a page's caches go by them. */
 import { DiskCheck } from "../disk/checks.ts"
 import type { DiskDefect } from "../disk/mutants.ts"
+import { RustCheck } from "./call-watch.ts"
 import { Crate } from "./crates.ts"
 
 const clockFault = (
@@ -15,6 +16,12 @@ const clockFault = (
 const savedFault = (...fault: Parameters<typeof clockFault>): DiskDefect => ({
   ...clockFault(...fault),
   caughtBy: DiskCheck.STATE,
+})
+
+/** It takes no lock, so the page and a program that ask afterwards hear different times. Without a question nobody notices. */
+const toldTwice = (...fault: Parameters<typeof clockFault>): DiskDefect => ({
+  ...clockFault(...fault),
+  caughtBy: RustCheck.TELLS,
 })
 
 const {
@@ -298,7 +305,7 @@ export const clockFaults: readonly DiskDefect[] = [
     "    forget_source(edit, inode);\n    edit.set(inode.row().modified(), ground::tables::store::head().latest().get() + 1);\n    dirty_inode(edit, inode);\n",
   ),
   // The next two change a time that no later change shows. A mount reads each file from its start, which would show the first one too early.
-  clockFault(
+  toldTwice(
     "read-of-a-part-says-when-it-was",
     "calls-that-change-nothing",
     READS,
