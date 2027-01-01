@@ -26,6 +26,14 @@ const sumOf = (names: string): number =>
     (sum, number) => sum + number,
     0,
   )
+/** Further than any file of the kernel's own store can reach. */
+const FAR = 5 * 1024 ** 3
+const fillFar = (tree: Tree): void => {
+  const file = fs.openSync(tree.at("far"), "w")
+  fs.writeSync(file, "beyond", FAR)
+  fs.closeSync(file)
+}
+const TOO_FAR = "Value too large for data type"
 /** Whom no program is. */
 const STRANGER = 5
 const mode = (path: string, bits: number): void => fs.chmodSync(path, bits)
@@ -70,16 +78,24 @@ const CASES: readonly FolderCase[] = [
   {
     name: "a program that could share files gets a copy of one in the folder, and can't change it through a map",
     options: { readOnly: false },
+    prepare: fillFar,
     right: [
       "reads: stored",
       "changes: stored",
+      `reads: ${TOO_FAR}`,
+      `changes: ${TOO_FAR}`,
       "reads: inside",
       "changes: Not supported",
-      "reads: No such device",
+      "reads: beyond",
       "changes: Not supported",
+      "reads: No such device",
+      `changes: ${DENIED}`,
       "",
     ].join("\n"),
-    got: ({ sh }) => sh("printf stored > /work/own; maps /work/own /host/a/file /host/a"),
+    got: ({ sh }) =>
+      sh(
+        `printf stored > /work/own; maps /work/own 0 /work/own ${FAR} /host/a/file 0 /host/far ${FAR} /host/a 0`,
+      ),
   },
   {
     name: "a file and its position belong to a process and its children together",

@@ -7,6 +7,38 @@ use abi::mappings::{PAGE, PIECE, flags};
 use ground::free::Table;
 use ground::ids::{MemoryId, MemoryMapId, MemoryObjectId};
 
+/// What a program asks for. A file that isn't in the store can be longer than any that is.
+#[derive(Clone, Copy)]
+pub(super) struct Window {
+    offset: u64,
+    length: u32,
+}
+
+impl Window {
+    #[inline(always)]
+    pub fn new(offset: i64, length: u32) -> Result<Self, Errno> {
+        if offset < 0 || !(offset as u64).is_multiple_of(PAGE.into()) || !aligned(length) {
+            return Err(Errno::EINVAL);
+        }
+        Ok(Self {
+            offset: offset as u64,
+            length,
+        })
+    }
+
+    #[inline(always)]
+    pub fn in_store(self) -> Result<Range, Errno> {
+        if self.offset + u64::from(self.length) > LARGEST as u64 {
+            return Err(Errno::EOVERFLOW);
+        }
+        let from = (self.offset / u64::from(PIECE)) as u32;
+        Ok(Range {
+            from,
+            end: from + self.length / PIECE,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Range {
     pub from: u32,
@@ -14,21 +46,6 @@ pub(super) struct Range {
 }
 
 impl Range {
-    #[inline(always)]
-    pub fn new(offset: i64, length: u32) -> Result<Self, Errno> {
-        if offset < 0 || !(offset as u64).is_multiple_of(PAGE.into()) || !aligned(length) {
-            return Err(Errno::EINVAL);
-        }
-        if offset as u64 + u64::from(length) > LARGEST as u64 {
-            return Err(Errno::EOVERFLOW);
-        }
-        let from = (offset as u64 / u64::from(PIECE)) as u32;
-        Ok(Self {
-            from,
-            end: from + length / PIECE,
-        })
-    }
-
     #[inline(always)]
     pub fn cover(mut self, file: Option<MemoryObjectId>) -> Self {
         let mut next = file.and_then(|id| id.row().parts().get());

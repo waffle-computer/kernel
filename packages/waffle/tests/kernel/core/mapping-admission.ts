@@ -3,7 +3,7 @@
  * of the cases has to notice.
  */
 import { strict as assert } from "node:assert"
-import { ENODEV } from "../../../core/control/errno.ts"
+import { ENODEV, EOVERFLOW } from "../../../core/control/errno.ts"
 import { AREA, WANTED_NAME } from "../../../kernel/core/area.ts"
 import { Answer, Wants } from "../../../kernel/core/shared-numbers.ts"
 import { Making } from "../../../kernel/core/making.ts"
@@ -47,8 +47,10 @@ import { chooseCore } from "./version.ts"
 const SEAL_WRITE = 8
 const SEAL_FUTURE_WRITE = 16
 const TORN = 1
-/** The descriptor of a file in a folder of the computer, and the next one. */
+/** The first descriptor for what is in a folder of the computer. */
 const IN_FOLDER = 20
+/** Further than any file of the kernel's own store can reach. */
+const FAR = BigInt(5 * 1024 ** 3)
 const BASE = 2 * PAGE
 const TWIN = 9 * PAGE
 const fresh = { copy: BASE, twin: TWIN, capacity: PAGE }
@@ -66,7 +68,9 @@ function invalid(): void {
   assert.equal(g.request({ length: PAGE - 1 }), Errno.INVAL)
   assert.equal(g.request({ offset: -1n }), Errno.INVAL)
   assert.equal(g.request({ offset: 1n }), Errno.INVAL)
+  // The C library asks without a file whether a program can share memory.
   assert.equal(g.request({ fd: NONE }), Errno.BADF)
+  assert.equal(g.request({ offset: FAR }), EOVERFLOW)
   assert.equal(g.request({ op: 99 }), Errno.INVAL)
   assert.equal(g.request({ prot: 0 }), Errno.INVAL)
   assert.equal(g.request({ prot: 4 }), Errno.INVAL)
@@ -79,9 +83,7 @@ function invalid(): void {
   assert.equal(g.request({ ...old, op: Operation.Unmap, length: 0, prot: 0 }), Errno.INVAL)
   assert.equal(g.first, 0)
   assert.deepEqual(g.work, [])
-  // The C library asks without a file whether a program can share memory.
-  assert.equal(g.request({ fd: -1 }), Errno.BADF)
-  for (const how of [{}, { fd: -1 }]) assert.equal(new Guest(false).request(how), ENOTSUP)
+  for (const how of [{}, { fd: NONE }]) assert.equal(new Guest(false).request(how), ENOTSUP)
 }
 
 function seals(): void {
@@ -128,6 +130,7 @@ function permissions(): void {
   const fd = g.open("/etc/passwd")
   assert.ok(fd >= 0)
   assert.equal(g.request({ fd }), Errno.ACCES)
+  assert.equal(g.request({ fd, offset: FAR }), Errno.ACCES)
   assert.equal(g.request({ ...readOnly, fd }), 0)
   assert.equal(g.world.five.close(fd), 0)
   assert.equal(g.request(protect), Errno.ACCES)
@@ -139,29 +142,34 @@ function permissions(): void {
   assert.equal(g.world.five.close(writable), 0)
 }
 
+const TO_READ = [{ prot: READ }, readOnly, { prot: READ, offset: FAR }]
+const TO_CHANGE = [{}, fresh, { offset: FAR }]
+
 /** Of a file on the computer the kernel has no bytes to share, and a reader can have a copy. What isn't a file nobody can map. */
 function folderOfComputer(): void {
   const g = new Guest()
   addKind(g.world.kernel)
   const folder = mountOutside(g.world)
-  for (const [index, type] of [FT_FILE, FT_DIR].entries()) {
+  const both = Access.Read | Access.Write
+  const opened = [
+    { type: FT_FILE, access: both, reads: ENOTSUP, changes: ENOTSUP },
+    { type: FT_FILE, access: Access.Read, reads: ENOTSUP, changes: Errno.ACCES },
+    { type: FT_FILE, access: Access.Write, reads: Errno.ACCES, changes: Errno.ACCES },
+    { type: FT_DIR, access: Access.Read, reads: ENOTSUP, changes: Errno.ACCES },
+  ]
+  for (const [index, { type, access, reads, changes }] of opened.entries()) {
     const ticket = index + 1
     const fd = IN_FOLDER + index
-    openInFolder(g.world, folder, {
-      fd,
-      ticket,
-      number: ticket,
-      type,
-      access: Access.Read | Access.Write,
-    })
-    for (const how of [{}, { prot: READ }, fresh, readOnly])
-      assert.equal(g.request({ ...how, fd }), ENOTSUP)
+    openInFolder(g.world, folder, { fd, ticket, number: ticket, type, access })
+    for (const how of TO_READ) assert.equal(g.request({ ...how, fd }), reads)
+    for (const how of TO_CHANGE) assert.equal(g.request({ ...how, fd }), changes)
+    assert.equal(g.request({ prot: READ, offset: 1n, fd }), Errno.INVAL)
     assert.equal(g.world.five.close(fd), 0)
     assert.equal(g.request({ ...readOnly, fd }), Errno.BADF)
   }
   const directory = g.open("/open")
-  for (const how of [{}, { prot: READ }, fresh, readOnly])
-    assert.equal(g.request({ ...how, fd: directory }), ENODEV)
+  for (const how of TO_READ) assert.equal(g.request({ ...how, fd: directory }), ENODEV)
+  for (const how of TO_CHANGE) assert.equal(g.request({ ...how, fd: directory }), Errno.ACCES)
   assert.equal(g.first, 0)
   assert.deepEqual(g.work, [])
 }
