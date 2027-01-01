@@ -30,5 +30,5 @@ export const RestMoment = {
   /** A name goes away while a page that is left looks through the files. */
   REMOVED: "disk-rest.name-goes-while-a-page-is-left",
 } as const
-/** See `RestRules.left` in `rules.ts`. */
-export const NOTE_DROPPED = "known.note-dropped-when-a-name-goes-during-the-look"
+/** Only the scripted orders require the page to read the directory before the removal and the link count after it. */
+export const READ_ACROSS_REMOVAL = "disk-rest.read-across-removal"

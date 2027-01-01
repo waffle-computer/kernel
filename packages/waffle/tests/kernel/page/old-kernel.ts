@@ -1,5 +1,7 @@
 /** The package's kernel, as another build could have left it at the same address. */
-import { CORE_FILE } from "../../../kernel/core/source.ts"
+import { BRIDGE_SECTION } from "../../../kernel/abi/module-shape.ts"
+import { KERNEL_BUILD } from "../../../kernel/core/kernel-build.ts"
+import { CORE_FILE, type LANES_FILE } from "../../../kernel/core/source.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 
 const CURRENT = new URL(`../../../kernel/core/${CORE_FILE}`, import.meta.url)
@@ -18,6 +20,16 @@ function signed(value: number): number[] {
   return isLast ? [byte] : [byte | MORE].concat(signed(rest))
 }
 
+/** Its tables and imports are the same, and only its build is another one. */
+export async function kernelOfAnotherBuild(
+  file: typeof CORE_FILE | typeof LANES_FILE = CORE_FILE,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const module = await Bun.file(new URL(file, CURRENT)).bytes()
+  const at = Buffer.from(module.buffer).lastIndexOf(KERNEL_BUILD)
+  if (at < 0) throw new Error("the kernel doesn't say of which build it is")
+  module[at]! ^= 1
+  return module
+}
 /** It says that it was built for other tables. */
 export async function oldKernel(): Promise<Uint8Array<ArrayBuffer>> {
   const module = await Bun.file(CURRENT).bytes()
@@ -30,12 +42,29 @@ export async function oldKernel(): Promise<Uint8Array<ArrayBuffer>> {
 /** Of the same length, so that the module stays whole. */
 const [OFFERED, UNKNOWN] = ["host", "sims"]
 const named = (name: string): Buffer => Buffer.from(`${String.fromCharCode(name.length)}${name}`)
-/** It wants its functions from a module of imports that no page offers, as the builds for tests do. */
-export async function kernelWithOtherImports(): Promise<Uint8Array<ArrayBuffer>> {
+/** From this place on, it wants its functions from a module of imports that no page offers. */
+function askElsewhere(text: Buffer, from: number): void {
+  const [before, after] = [named(OFFERED), named(UNKNOWN)]
+  for (let at = text.indexOf(before, from); at >= 0; at = text.indexOf(before, at))
+    text.set(after, at)
+}
+/** Only the small module in it, beside programs, wants other imports. */
+export async function kernelWithOtherBridge(): Promise<Uint8Array<ArrayBuffer>> {
   const bytes = await Bun.file(CURRENT).bytes()
   const text = Buffer.from(bytes.buffer)
-  const [before, after] = [named(OFFERED), named(UNKNOWN)]
-  for (let at = text.indexOf(before); at >= 0; at = text.indexOf(before, at)) text.set(after, at)
+  askElsewhere(text, text.lastIndexOf(named(BRIDGE_SECTION)))
+  const module = new WebAssembly.Module(bytes)
+  const [bridge] = WebAssembly.Module.customSections(module, BRIDGE_SECTION)
+  const isOther = (bytes: Uint8Array): boolean => Buffer.from(bytes).includes(named(UNKNOWN))
+  if (!bridge || !isOther(new Uint8Array(bridge))) throw new Error("the bridge is as it was")
+  if (WebAssembly.Module.imports(module).some(({ module }) => module === UNKNOWN))
+    throw new Error("the kernel itself wants other imports")
+  return bytes
+}
+/** All of it wants other imports, as the builds for tests do. */
+export async function kernelWithOtherImports(): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = await Bun.file(CURRENT).bytes()
+  askElsewhere(Buffer.from(bytes.buffer), 0)
   const wanted = WebAssembly.Module.imports(new WebAssembly.Module(bytes))
   if (!wanted.some(({ module }) => module === UNKNOWN))
     throw new Error("the kernel wants nothing from its host")

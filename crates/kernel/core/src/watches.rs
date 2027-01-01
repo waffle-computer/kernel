@@ -1,9 +1,9 @@
 //! The files that an `epoll` watches. Each watch is on the lists of its file, so that whoever changes the file finds it there.
 use crate::calls::Behind;
 use crate::epoll::news_of;
-use crate::ready::{Halt, Lists, Now, lists_of};
+use crate::ready::{Halt, Lists, Now, has_moment, lists_of};
 use crate::sockets;
-use crate::waits::make_ready;
+use crate::waits::{look_again, make_ready};
 use abi::layout::{Errno, FileKind, feature};
 use abi::questions::Ready;
 use ground::Cut;
@@ -72,7 +72,8 @@ pub fn change(
     leave_files(me, watch);
     ask(me, thread, now, watch, asked)
 }
-/// Puts a watch that is on no list of its file on those, and tells what there is already.
+/// Puts a watch that is on no list of its file on those, and tells what there is already. A timer that comes due later wakes nobody
+/// then. Whoever waits by now sleeps without that moment, so it has to look once more.
 #[inline(always)]
 fn ask(me: Locked, thread: Slot, now: Now, watch: WatchId, asked: Asked) -> Result<(), Halt> {
     let row = watch.row();
@@ -83,6 +84,9 @@ fn ask(me: Locked, thread: Slot, now: Now, watch: WatchId, asked: Asked) -> Resu
     let has_news = news_of(me, thread, now, watch)?.is_any();
     if has_news && !row.is_ready().get() {
         make_ready(me, watch);
+    }
+    if let Some(epoll) = row.epoll().get().filter(|_| has_moment(me)) {
+        look_again(me, epoll.row().wait());
     }
     Ok(())
 }

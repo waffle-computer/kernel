@@ -1,0 +1,119 @@
+== all descriptors open: 7
+this is for the output
+-- errors
+this is for the errors
+-- file
+content
+output: <nil>
+errors: <nil>
+input: 6 bytes, <nil>
+== descriptors 0 closed: 7
+this is for the output
+-- errors
+this is for the errors
+-- file
+content
+output: <nil>
+errors: <nil>
+input: 0 bytes, <nil>
+== descriptors 1 closed: 7
+-- errors
+this is for the errors
+-- file
+content
+output: <nil>
+errors: <nil>
+input: 6 bytes, <nil>
+== descriptors 2 closed: 7
+this is for the output
+-- file
+content
+output: <nil>
+errors: <nil>
+input: 6 bytes, <nil>
+== descriptors 012 closed: 7
+-- file
+content
+output: <nil>
+errors: <nil>
+input: 0 bytes, <nil>
+== TZ=Asia/Tokyo: 0
+local: 2026-01-02 12:04:05 +0900 JST
+local: 2026-07-02 12:04:05 +0900 JST
+its name: Asia/Tokyo
+noon there: 2026-07-02 03:00:00 +0000 UTC <nil>
+Asia/Tokyo: 2026-01-02 12:04:05 +0900 JST
+Europe/Paris: 2026-01-02 04:04:05 +0100 CET
+Here/Only: unknown
+No/Where: unknown
+UTC: 2026-01-02 03:04:05 +0000 UTC
+== TZ=America/New_York: 0
+local: 2026-01-01 22:04:05 -0500 EST
+local: 2026-07-01 23:04:05 -0400 EDT
+its name: America/New_York
+noon there: 2026-07-02 16:00:00 +0000 UTC <nil>
+Asia/Tokyo: 2026-01-02 12:04:05 +0900 JST
+Europe/Paris: 2026-01-02 04:04:05 +0100 CET
+Here/Only: unknown
+No/Where: unknown
+UTC: 2026-01-02 03:04:05 +0000 UTC
+== TZ=:America/New_York: 0
+local: 2026-01-01 22:04:05 -0500 EST
+local: 2026-07-01 23:04:05 -0400 EDT
+its name: America/New_York
+noon there: 2026-07-02 16:00:00 +0000 UTC <nil>
+Asia/Tokyo: 2026-01-02 12:04:05 +0900 JST
+Europe/Paris: 2026-01-02 04:04:05 +0100 CET
+Here/Only: unknown
+No/Where: unknown
+UTC: 2026-01-02 03:04:05 +0000 UTC
+== TZ=/usr/share/zoneinfo/Europe/Paris: 0
+local: 2026-01-02 04:04:05 +0100 CET
+local: 2026-07-02 05:04:05 +0200 CEST
+its name: /usr/share/zoneinfo/Europe/Paris
+noon there: 2026-07-02 10:00:00 +0000 UTC <nil>
+Asia/Tokyo: 2026-01-02 12:04:05 +0900 JST
+Europe/Paris: 2026-01-02 04:04:05 +0100 CET
+Here/Only: unknown
+No/Where: unknown
+UTC: 2026-01-02 03:04:05 +0000 UTC
+== TZ=UTC: 0
+local: 2026-01-02 03:04:05 +0000 UTC
+local: 2026-07-02 03:04:05 +0000 UTC
+its name: UTC
+noon there: 2026-07-02 12:00:00 +0000 UTC <nil>
+Asia/Tokyo: 2026-01-02 12:04:05 +0900 JST
+Europe/Paris: 2026-01-02 04:04:05 +0100 CET
+Here/Only: unknown
+No/Where: unknown
+UTC: 2026-01-02 03:04:05 +0000 UTC
+== TZ=: 0
+local: 2026-01-02 03:04:05 +0000 UTC
+local: 2026-07-02 03:04:05 +0000 UTC
+its name: UTC
+noon there: 2026-07-02 12:00:00 +0000 UTC <nil>
+Asia/Tokyo: 2026-01-02 12:04:05 +0900 JST
+Europe/Paris: 2026-01-02 04:04:05 +0100 CET
+Here/Only: unknown
+No/Where: unknown
+UTC: 2026-01-02 03:04:05 +0000 UTC
+== TZ=No/Where: 0
+local: 2026-01-02 03:04:05 +0000 UTC
+local: 2026-07-02 03:04:05 +0000 UTC
+its name: UTC
+noon there: 2026-07-02 12:00:00 +0000 UTC <nil>
+Asia/Tokyo: 2026-01-02 12:04:05 +0900 JST
+Europe/Paris: 2026-01-02 04:04:05 +0100 CET
+Here/Only: unknown
+No/Where: unknown
+UTC: 2026-01-02 03:04:05 +0000 UTC
+== TZ=America/New_York with ZONEINFO: 0
+local: 2026-01-01 22:04:05 -0500 EST
+local: 2026-07-01 23:04:05 -0400 EDT
+its name: America/New_York
+noon there: 2026-07-02 16:00:00 +0000 UTC <nil>
+Asia/Tokyo: 2026-01-02 12:04:05 +0900 JST
+Europe/Paris: 2026-01-02 04:04:05 +0100 CET
+Here/Only: 2026-01-02 12:04:05 +0900 JST
+No/Where: unknown
+UTC: 2026-01-02 03:04:05 +0000 UTC

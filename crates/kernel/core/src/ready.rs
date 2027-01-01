@@ -113,6 +113,11 @@ pub fn is_ready_at(locked: Locked, moment: Option<Moment>) {
         soonest.put(moment);
     }
 }
+/// Whether a file that this change has asked will be ready later without anybody waking whoever waits.
+#[inline(always)]
+pub fn has_moment(locked: Locked) -> bool {
+    locked.worker().area().look_at().get() < NEVER
+}
 /// The call waits on the lists of all files that it has asked, and looks again at the first moment that one of them has named.
 #[inline(always)]
 pub fn wait_for_any(me: Caller, seen: Seen) -> Stop {
