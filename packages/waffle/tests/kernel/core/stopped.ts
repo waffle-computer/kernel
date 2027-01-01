@@ -1824,7 +1824,11 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.processes.releaseThreads(h.task.slot),
     wakes: true,
   },
-  "forget a child": { prepare: aChild, call: (h) => h.world.processes.forgetChild(LAST.at) },
+  "forget a child": {
+    prepare: aChild,
+    call: (h) => h.world.processes.forgetChild(LAST.at),
+    wakes: true,
+  },
   "keep room for a memory": {
     call: ({ world: { kernel }, task }) =>
       memoryCalls(kernel).expectKept(task.slot, needs({ pages: 7, tables: 2 }), ALL_ROOM),

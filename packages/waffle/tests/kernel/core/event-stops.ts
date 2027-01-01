@@ -209,6 +209,16 @@ export const eventStops: Readonly<Record<string, Stop>> = {
     call: (h) => works(programOf(h).watch(THIRD, FIRST)),
     wakes: true,
   },
+  "watch a timer that comes due later, while somebody waits": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.timerfd(Clock.MONOTONIC), program.setTime(FIRST, inMs(LONG_MS)))
+      works(program.epoll())
+      sleeps(programOf(h, true).wait(SECOND, -1))
+    },
+    call: (h) => works(programOf(h).watch(SECOND, FIRST)),
+    wakes: true,
+  },
   "watch a full pipe, a timer and an epoll": {
     prepare: (h) => {
       const program = programOf(h)
