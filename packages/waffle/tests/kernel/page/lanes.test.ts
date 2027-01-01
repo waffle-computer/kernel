@@ -80,8 +80,7 @@ class SiteWorker extends PlayedWorker {
   }
   private hearAnswer({ goAhead }: GoAhead): void {
     this.answers.push(goAhead)
-    // As a task, like all that comes from another thread.
-    if (!goAhead) setTimeout(() => this.say({ otherLocks: true }))
+    if (!goAhead) queueMicrotask(() => this.say({ otherLocks: true }))
   }
   private answer(): void {
     if (isMute) return

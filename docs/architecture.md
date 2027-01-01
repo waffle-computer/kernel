@@ -87,8 +87,7 @@ around atomic waits. It can start threads. A continuation fork requires
 A new Worker takes a Web Lock of its own and tells the page. It touches nothing that others use before
 the page has found that lock taken and says so. The Worker never asks for a lock of the page. Chromium
 keeps a page for a person who goes back, and ends it as soon as anybody asks for a lock that the page or
-one of its Workers has. So the page asks once for the lock of each Worker: the same request first shows
-that the Worker lives, and later that it has ended.
+one of its Workers has.
 
 ## How a Worker ends
 

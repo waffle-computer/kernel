@@ -5,7 +5,7 @@
  * The page looks for the Worker's lock, and no Worker asks for one that its page has. Chromium keeps a page for a person who goes back,
  * and ends it there as soon as anybody asks for a lock that it holds. A Worker that is just starting then would end its own page.
  */
-import { holdLock, type Locks, type Taken, watchLock } from "../../store/disk/web-locks.ts"
+import { holdLock, isTaken, type Locks } from "../../store/disk/web-locks.ts"
 
 /** A Worker has its lock, and touches nothing that others use before the page has answered. */
 export interface Here {
@@ -42,14 +42,13 @@ export async function isSeen(post: (message: OtherLocksSaid) => void): Promise<b
 
 // The page's side
 
-/** Answers a Worker that has said `here`, unless `isGivenUp` by then. Undefined when its lock is free. */
+/** Answers a Worker that has said `here`, unless `isGivenUp` by then. */
 export async function answerWorker(
   worker: Pick<Worker, "postMessage">,
   lockName: string,
   locks: Locks,
   isGivenUp: () => boolean,
-): Promise<Taken | undefined> {
-  const taken = await watchLock(locks, lockName)
-  if (!isGivenUp()) worker.postMessage({ goAhead: taken !== undefined } satisfies GoAhead)
-  return taken
+): Promise<void> {
+  const goAhead = await isTaken(locks, lockName)
+  if (!isGivenUp()) worker.postMessage({ goAhead } satisfies GoAhead)
 }

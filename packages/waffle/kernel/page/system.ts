@@ -178,8 +178,6 @@ interface Remote {
   /** Settled after welcome, or when this start ends without it. False when the Worker could not be started. */
   readonly ready: Promise<boolean>
   settle(hasStarted: boolean): void
-  /** Settled when its lock is free again. Everybody who wants to know waits for the same, see `watchLock`. */
-  gone?: Promise<void>
   /** It can take programs. */
   works: boolean
   /** The stamp of its last rest, and when the page first saw that one. */
@@ -746,13 +744,9 @@ export class System {
     return this.stopped || this.remotes.get(remote.number) !== remote
   }
   /** Before that it touches nothing that others use, see `seen.ts`. */
-  private async answer(remote: Remote): Promise<void> {
+  private answer(remote: Remote): Promise<void> {
     const { worker, lockName } = remote
-    const taken = await answerWorker(worker, lockName, this.locks, () => this.isGivenUp(remote))
-    if (taken) remote.gone = taken.released
-  }
-  private whenWorkerGone(remote: Remote): Promise<void> {
-    return (remote.gone ??= whenReleased(this.locks, remote.lockName))
+    return answerWorker(worker, lockName, this.locks, () => this.isGivenUp(remote))
   }
   private welcome(remote: Remote): void {
     remote.works = true
@@ -893,14 +887,13 @@ export class System {
     }
   }
   /** What needs the tables, and the lock. */
-  private async bury(remote: Remote, mark: boolean): Promise<Burial> {
-    const { worker, number, lockName } = remote
+  private async bury({ worker, number, lockName }: Remote, mark: boolean): Promise<Burial> {
     this.sayRoom()
     // A Worker looks at this once it has its lock. So whoever finds the lock free from here on has the proof: the Worker
     // is gone, or it never began and won't.
     this.kernel.allow(number, NO_BIRTH)
     if (!mark) worker.terminate()
-    const target = { worker, number, gone: this.whenWorkerGone(remote) }
+    const target = { worker, number, gone: whenReleased(this.locks, lockName) }
     const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
     this.burying.delete(number)
@@ -913,9 +906,9 @@ export class System {
    * the page hasn't ended it. Its programs end with it, whoever waits in the queue goes on, and another Worker takes its place.
    */
   private async watchOver(remote: Remote): Promise<void> {
-    const { number } = remote
+    const { number, lockName } = remote
     try {
-      await this.whenWorkerGone(remote)
+      await whenReleased(this.locks, lockName, this.ended.signal)
       if (this.isEnding || this.remotes.get(number) !== remote) return
       if (number === HOME || number === LANES) this.lost.add(number)
       const error = new Error(`Worker ${number} has ended by itself, and its programs with it`)

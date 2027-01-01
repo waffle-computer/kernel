@@ -2,7 +2,7 @@
 import type { PageOwner } from "../core/page-in-rust.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
-import type { KeptLock, Locks, Taken } from "../../store/disk/web-locks.ts"
+import { isTaken, type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { BellOf } from "../tables/process.ts"
 import type { CountedMemory } from "./memory/counted-memory.ts"
 import { NeedsReload, OtherBuild, OtherLocks } from "./needs-reload.ts"
@@ -12,7 +12,7 @@ import type { AdapterOptions } from "./types/programs.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { textOf } from "../lane/adapters.ts"
 import { reasonOf } from "../worker/script/error.ts"
-import { answerWorker } from "../worker/seen.ts"
+import type { GoAhead } from "../worker/seen.ts"
 import { Bell, L, Reply, Turn } from "../lane/layout.ts"
 import type {
   Connection,
@@ -42,8 +42,8 @@ interface Running {
   /** Until the page has seen that it lives, or has ended it. */
   readonly settled: Promise<void>
   readonly settle: () => void
-  /** Its lock, as the page has found it. Since then it could take a program, and perhaps has. */
-  taken?: Taken
+  /** It could take a program, and perhaps has. */
+  hasLived: boolean
   connected?: Connected
 }
 export interface RunnersOptions {
@@ -83,7 +83,7 @@ export class Runners {
       if (running && this.running.get(number) !== running) return
       tell()
       this.end(number)
-      onLost({ lost: number, hasLived: running?.taken !== undefined })
+      onLost({ lost: number, hasLived: running?.hasLived ?? false })
     }
     const lose = (why: string): void => drop(() => console.error(`runner ${number}: ${why}`))
     const { source, counted, pageLock, onError } = this.options
@@ -106,13 +106,14 @@ export class Runners {
         uncount,
         settled,
         settle,
+        hasLived: false,
       }
       running = begun
       this.running.set(number, begun)
       tellClock(worker)
       worker.onerror = (event) => {
         // A program goes on after an error that nobody has caught, like any page.
-        if (begun.taken) console.error(`runner ${number}: ${event.message}`)
+        if (begun.hasLived) console.error(`runner ${number}: ${event.message}`)
         else fail(reasonOf(source, event))
       }
       const setup: RunnerSetup = {
@@ -121,7 +122,7 @@ export class Runners {
         lockName,
       }
       worker.postMessage(setup, [init.port])
-      void this.watch(begun, () => this.running.get(number) !== begun, lose)
+      void this.watch(begun, lose)
     } catch (error) {
       // Without a Worker there is none to end.
       if (!running) uncount?.()
@@ -129,27 +130,27 @@ export class Runners {
     }
   }
   /** Hears whether it lives, and then when it doesn't any more. */
-  private async watch(
-    running: Running,
-    isEnded: () => boolean,
-    lose: (why: string) => void,
-  ): Promise<void> {
+  private async watch(running: Running, lose: (why: string) => void): Promise<void> {
     try {
-      await this.meet(running, isEnded)
+      await this.meet(running)
     } catch (error) {
       if (error instanceof NeedsReload) this.needReload(error)
       else this.silent++
       return lose((error as Error).message)
     }
-    if (!running.taken) return
-    await running.taken.released
-    lose("has ended by itself")
+    if (!running.hasLived) return
+    const { locks, ended } = this.options
+    // It fails only when nobody wants to know any more.
+    whenReleased(locks, running.lockName, ended).then(
+      () => lose("has ended by itself"),
+      () => {},
+    )
   }
   /**
    * Until the page sees that it lives, or has ended it. The browser may end a Worker without a word, and one that is only slow must not
    * begin later.
    */
-  private async meet(running: Running, isEnded: () => boolean): Promise<void> {
+  private async meet(running: Running): Promise<void> {
     const { worker, lockName, settled, settle } = running
     for (;;) {
       const word = Promise.race([wordOf(worker), settled])
@@ -158,11 +159,12 @@ export class Runners {
       if (!said) return
       if ("otherBuild" in said) throw new OtherBuild("the Worker for one program")
       if ("otherLocks" in said) throw new OtherLocks()
-      const taken = await answerWorker(worker, lockName, this.options.locks, isEnded)
-      if (isEnded()) return
-      if (!taken) continue
+      const goAhead = await Promise.race([isTaken(this.options.locks, lockName), settled])
+      if (goAhead === undefined) return
+      worker.postMessage({ goAhead } satisfies GoAhead)
+      if (!goAhead) continue
       this.silent = 0
-      running.taken = taken
+      running.hasLived = true
       return settle()
     }
   }
@@ -233,10 +235,10 @@ export class Runners {
     this.finish(running)
   }
   /** Chromium lets a script that computes go on for two seconds after `terminate`. Only the lock tells when it is gone. */
-  private finish({ connected, taken }: Running): void {
-    if (!connected || !taken) return
+  private finish({ connected, lockName }: Running): void {
+    if (!connected) return
     const { process, ended } = connected
-    process.ending = taken.released.then(() => ended.abort())
+    process.ending = whenReleased(this.options.locks, lockName).then(() => ended.abort())
   }
   /** Now and then, see `Processes`. */
   look(): void {

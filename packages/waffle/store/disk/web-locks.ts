@@ -83,31 +83,6 @@ function requestLock(
 export function whenReleased(locks: Locks, name: string, signal?: AbortSignal): Promise<void> {
   return insist(() => locks.request(name, { signal, mode: "shared" }, () => undefined), signal)
 }
-/** Somebody has the lock. */
-export interface Taken {
-  /** Settled when nobody has it any more. */
-  readonly released: Promise<void>
-}
-/**
- * Whether somebody has the lock now, and if so, the wait for its end, both with one question. Chromium ends a page that it keeps for going
- * back when anybody has to wait for a lock of that page or its Workers. It begins to keep a page some milliseconds before that one can
- * know, so each question that a page asks about its own Workers can end it.
- */
-export async function watchLock(locks: Locks, name: string): Promise<Taken | undefined> {
-  for (;;) {
-    let isFree = false
-    let isRefused = false
-    const asked = locks.request(name, { mode: "shared" }, () => {
-      isFree = true
-    })
-    asked.catch(() => (isRefused = true))
-    // The browser answers in the order in which it is asked. So the one that has no answer after this has to wait.
-    await answered(locks)
-    if (isFree) return undefined
-    if (!isRefused) return { released: asked.catch(() => whenReleased(locks, name)) }
-    await pause()
-  }
-}
 /** Resolves when nobody has one of the locks. */
 export async function whenOneReleased(
   locks: Locks,

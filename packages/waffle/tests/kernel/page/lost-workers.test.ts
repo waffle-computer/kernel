@@ -326,27 +326,6 @@ test("a Worker goes ahead once the page has found its lock", async () => {
   next.onmessage!(READY)
   await until(() => system.remotes.get(HOME)?.works === true)
 })
-test("the page asks for the lock of a Worker once in its life, because each time can cost a page that is just left", async () => {
-  const asked: string[] = []
-  const all = new PlayedLocks()
-  const locks: Locks = {
-    request: (name, options, use) => {
-      asked.push(name)
-      return all.request(name, options, use)
-    },
-  }
-  await boot({ ...FEWEST, locks })
-  workers[HOME]!.vanish()
-  await until(() => workers.length === 2)
-  const { lockName } = system.remotes.get(HOME)!
-  workers[1]!.onmessage!(HERE)
-  await until(() => asked.includes(lockName))
-  await Bun.sleep(QUIET_MS)
-  workers[1]!.onmessage!(READY)
-  await until(() => system.remotes.get(HOME)?.works === true)
-  await system.kill(HOME)
-  expect(asked.filter((name) => name === lockName)).toHaveLength(1)
-})
 test("a Worker of another build asks for a reload, and then the page starts none", async () => {
   const reloads: string[] = []
   await boot({ onNeedsReload: ({ message }) => reloads.push(message) })
