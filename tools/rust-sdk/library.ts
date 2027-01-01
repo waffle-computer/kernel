@@ -2,7 +2,18 @@ import { cleanEnvironment } from "./environment.ts"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { existsSync, realpathSync } from "node:fs"
-import { access, copyFile, cp, mkdir, readFile, readdir, symlink } from "node:fs/promises"
+import {
+  access,
+  copyFile,
+  cp,
+  mkdir,
+  readFile,
+  readdir,
+  readlink,
+  rename,
+  rm,
+  symlink,
+} from "node:fs/promises"
 import { join } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import { WASI_TARGETS } from "../wasi-libc-install.ts"
@@ -12,6 +23,7 @@ import { profiles, RUST_NIGHTLY, targetJson, writeWaffleTarget } from "./target.
 import { vendorCrates } from "./vendor.ts"
 
 const clippyTools = ["cargo-clippy", "clippy-driver"] as const
+const compilerLibrary = "librustc_driver"
 const sources = "lib/rustlib/src/rust"
 const compiler = "574ff7d98bd6d037e5236a8453029173b32631fd"
 const here = (file: string) => join(import.meta.dir, file)
@@ -25,11 +37,16 @@ const inputs = [
   "library.patch",
   "std.patch",
 ].map(here)
-function toolchain() {
+
+export function installedToolchain() {
   const options = { env: cleanEnvironment(), encoding: "utf8", ...PROBE } as const
-  const source = realpathSync(
-    execFileSync("rustup", ["run", RUST_NIGHTLY, "rustc", "--print", "sysroot"], options).trim(),
-  )
+  const args = ["run", RUST_NIGHTLY, "rustc", "--print", "sysroot"]
+  return realpathSync(execFileSync("rustup", args, options).trim())
+}
+
+/** Describes the toolchain in `source` and names the SDK's folder for it. */
+export function readToolchain(source: string) {
+  const options = { env: cleanEnvironment(), encoding: "utf8", ...PROBE } as const
   const cargo = join(source, "bin/cargo")
   const version = execFileSync(join(source, "bin/rustc"), ["-Vv"], options)
   const host = version.match(/^host: (.+)$/m)?.[1]
@@ -46,18 +63,19 @@ function toolchain() {
     text: targetJson(target),
   }))
   const hasClippy = clippyTools.every((tool) => existsSync(join(source, "bin", tool)))
-  const identity = { source, host, cargo, version, cargoVersion, specs, hasClippy }
   const library = join(source, sources, "library")
+  // Cargo puts the folder's name into the symbols of a program. So it says nothing about this
+  // computer: not where the toolchain is, and not the operating system that Cargo reports.
   const key = fingerprint(
-    identity,
+    { host, version, cargoVersion: cargoVersion.replace(/^os: .*$/m, ""), specs, hasClippy },
     inputs.concat(join(library, "Cargo.toml"), join(library, "Cargo.lock")),
   )
-  return { ...identity, directory: join(cache, key) }
+  return { source, host, cargo, specs, hasClippy, directory: join(cache, key) }
 }
 
-type Toolchain = ReturnType<typeof toolchain>
+type Toolchain = ReturnType<typeof readToolchain>
 
-async function stageCompiler(sdk: string, { source, host, hasClippy }: Toolchain) {
+async function stageCompiler(sdk: string, { source, hasClippy }: Toolchain) {
   const bin = join(sdk, "bin")
   const lib = join(sdk, "lib")
   const rustlib = join(lib, "rustlib")
@@ -67,14 +85,31 @@ async function stageCompiler(sdk: string, { source, host, hasClippy }: Toolchain
   const binaries = hasClippy ? ["rustc"].concat(clippyTools) : ["rustc"]
   for (const name of binaries) await copyFile(join(source, "bin", name), join(bin, name))
   // The physical driver location determines rustc's sysroot.
+  for (const name of await readdir(join(source, "lib")))
+    if (name.startsWith(compilerLibrary)) await copyFile(join(source, "lib", name), join(lib, name))
+}
+
+async function link(target: string, path: string) {
+  const current = await readlink(path).catch(() => undefined)
+  if (current === target) return
+  const fresh = path + ".new"
+  await rm(fresh, { force: true })
+  await symlink(target, fresh)
+  await rename(fresh, path)
+}
+
+/**
+ * Links the rest of the compiler. The folder may come from the same toolchain in another place,
+ * which need not be there any more. A build that runs meanwhile finds the same files.
+ */
+export async function useToolchain(sdk: string, tools: Toolchain) {
+  const { source, host } = tools
   for (const name of await readdir(join(source, "lib"))) {
-    if (name === "rustlib") continue
-    const path = join(source, "lib", name)
-    const destination = join(lib, name)
-    if (name.startsWith("librustc_driver")) await copyFile(path, destination)
-    else await symlink(path, destination)
+    if (name === "rustlib" || name.startsWith(compilerLibrary)) continue
+    await link(join(source, "lib", name), join(sdk, "lib", name))
   }
-  await symlink(join(source, "lib/rustlib", host), join(rustlib, host))
+  await link(join(source, "lib/rustlib", host), join(sdk, "lib/rustlib", host))
+  await check(sdk, tools)
 }
 
 async function populate(sdk: string, tools: Toolchain, offline: boolean, signal?: AbortSignal) {
@@ -128,12 +163,12 @@ async function check(directory: string, tools: Toolchain) {
 
 export async function stageLibrary(offline: boolean, signal?: AbortSignal) {
   try {
-    const tools = toolchain()
+    const tools = readToolchain(installedToolchain())
     await publish({
       destination: tools.directory,
       signal,
       create: (scratch) => populate(scratch, tools, offline, signal),
-      check: (directory) => check(directory, tools),
+      check: (directory) => useToolchain(directory, tools),
     })
     return { ...paths(tools.directory), host: tools.host, cargo: tools.cargo }
   } catch (error) {
