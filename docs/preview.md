@@ -178,9 +178,10 @@ const bytes = Uint8Array.from(value, (letter) => letter.charCodeAt(0))
 const text = new TextDecoder().decode(bytes)
 ```
 
-Waffle refuses a letter above U+00FF, also in `Cookie`. Browsers send as UTF-8
-what a page has stored in `document.cookie`. A host that keeps its own cookies
-does the same: it turns the text into UTF-8 bytes, and each byte into a letter.
+Waffle refuses a letter above U+00FF, also in `Cookie`, and control characters
+other than the tab. Browsers send as UTF-8 what a page has stored in
+`document.cookie`. A host that keeps its own cookies does the same: it turns the
+text into UTF-8 bytes, and each byte into a letter.
 
 ## Direct relay API
 
