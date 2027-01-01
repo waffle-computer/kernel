@@ -370,6 +370,8 @@ export enum ModeFlag {
   MEMORY_OBJECT = NAMES_COME,
   /** On a directory: what is not here may be computed. Only the root of such a volume is an inode. */
   NAMES_COMPUTED = 0x4000,
+  /** On a regular file: it may have pages behind its end, and a cut looks for them. Without it, it has none. Never saved. */
+  RESERVED = NAMES_COMPUTED,
   /** On a file: the page made it for a program of its own, and nobody has written to it since. So the page may change it, whether its contents are here or not. */
   OF_IMAGE = 0x2000,
   /** On a directory: the tables know nothing of what is in it, and a path that gets there goes on elsewhere, see `Outside`. Only the root of such a volume is an inode. */

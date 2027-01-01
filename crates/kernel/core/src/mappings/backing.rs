@@ -4,8 +4,8 @@ use super::access;
 use crate::inodes::{Times, dirty_inode};
 use crate::memory_files::Space;
 use crate::pages::{
-    DIRECT, DOUBLE, Extent, Halt, LARGEST, Spared, first_of_map, missing_map, page_index,
-    page_to_write, pages_of, place_of, small_step, word_of,
+    DIRECT, DOUBLE, Extent, Halt, LARGEST, Spared, first_of_map, missing_map, note_reserved,
+    page_index, page_to_write, pages_of, place_of, small_step, word_of,
 };
 use abi::Refusal;
 use abi::layout::store;
@@ -138,6 +138,7 @@ impl Exposed {
         // while others write.
         missing.space().check(edit, row.volume().get())?;
         edit.open(self.inode);
+        note_reserved(edit, row);
         self.back_batch(edit)?;
         // An undo of somebody else must not take what this one counts on.
         edit.set(row.contents(), Times::take(edit.quiet(), ms).latest);

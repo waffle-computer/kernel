@@ -12,7 +12,7 @@ use crate::names::next_to_free;
 use crate::notices::tell_open;
 use crate::pages::{
     DIRECT, DOUBLE, Extent, Halt, LARGEST, Spared, first_of_map, give_back, missing_map,
-    page_index, page_to_write, pages_of, place_of, small_step, word_of,
+    note_reserved, page_index, page_to_write, pages_of, place_of, small_step, word_of,
 };
 use crate::room::with_room;
 use crate::writes::{Stopped, clear_past_end, target_of};
@@ -256,6 +256,9 @@ impl Request {
         let spared = Spared::by(edit, until - from);
         let old = row.size().get();
         let mut added = 0;
+        if from != self.first {
+            note_reserved(edit, row);
+        }
         for index in from..until {
             if missing_map(row, index).is_some() {
                 return Err(Halt::Cold(index));

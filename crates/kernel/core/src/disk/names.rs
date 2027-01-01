@@ -166,6 +166,16 @@ fn named_once_more(edit: Edit, child: InodeId, file: u32) -> InodeId {
     edit.add(child.row().named(), 1);
     child
 }
+/// The disk can name pages behind the end of a file, also in a map that comes only later. So its next cut has to look for them.
+#[inline(always)]
+fn mode_of_loaded(from: &Bytes) -> Mode {
+    let mode = Mode::saved(from.word(saved::MODE));
+    if mode.is(FileType::File) {
+        mode.with(mode_flag::RESERVED)
+    } else {
+        mode
+    }
+}
 /// A row for a file that isn't in memory.
 #[inline(always)]
 fn put_file(edit: Edit, stage: &'static Bytes, given: Given, directory: InodeId) -> InodeId {
@@ -179,11 +189,11 @@ fn put_file(edit: Edit, stage: &'static Bytes, given: Given, directory: InodeId)
     // Of a free row, only the words that say it is free, or lead to the next one. And below those that every free row has at 0.
     let mut notes = edit.notes();
     let taking = free.note(&mut notes);
-    let mode = notes.note(row.mode().raw());
+    let mode = notes.note(row.mode());
     let dirty = notes.note(row.dirty());
     let marked = notes.mark();
     taking.take(marked);
-    marked.put(mode, from.word(saved::MODE) as i32);
+    marked.put(mode, mode_of_loaded(from));
     marked.put(dirty, 0);
     let new = free.fresh();
     marked.fill(

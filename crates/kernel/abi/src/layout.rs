@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1076633399;
+pub const VERSION: i32 = 702868676;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -842,6 +842,7 @@ pub mod mode_flag {
     pub const NAMES_COME: i32 = 32768;
     pub const MEMORY_OBJECT: i32 = 32768;
     pub const NAMES_COMPUTED: i32 = 16384;
+    pub const RESERVED: i32 = 16384;
     pub const OF_IMAGE: i32 = 8192;
     pub const OUTSIDE: i32 = 4096;
 }
