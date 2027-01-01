@@ -231,6 +231,14 @@ export class Model {
     return path === TOP || this.names.has(path)
   }
 
+  /** A name of everything that the last call has changed and that still has one. */
+  touchedPaths(): readonly string[] {
+    const named = new Map(Array.from(this.names, ([path, number]) => [number, path] as const))
+    named.set(TOP_NODE, TOP)
+    return Array.from(this.touched.keys(), (number) => named.get(number)).filter(
+      (path) => path !== undefined,
+    )
+  }
   private numberOf(path: string): number {
     if (path === TOP) return TOP_NODE
     return path === KEPT ? this.kept : (this.names.get(path) ?? 0)

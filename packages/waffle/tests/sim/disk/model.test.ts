@@ -87,6 +87,21 @@ test("a file that nobody has changed keeps all of its times", () => {
     expect(after(nothing, old, { ...old, [time]: CLOCK })).toStartWith(`${PATH} has not changed`)
 })
 
+test("a call has changed a file that only loses one of its names, and the last one leaves only the directory", () => {
+  const model = new Model()
+  for (const path of [PATH, "/b"]) model.created(path)
+  model.linked(PATH, "/c")
+  const touchedBy = (change: (next: Model) => void): readonly string[] => {
+    const next = model.copy(NOW)
+    change(next)
+    return next.touchedPaths().toSorted()
+  }
+  expect(touchedBy((next) => next.renamed("/b", "/c"))).toEqual([TOP, PATH, "/c"])
+  expect(touchedBy((next) => next.removed("/c"))).toEqual([TOP, PATH])
+  expect(touchedBy((next) => next.removed("/b"))).toEqual([TOP])
+  expect(touchedBy(() => {})).toEqual([])
+})
+
 test("the top directory was there before anybody asked, and has new times with each new name", () => {
   const top = (changed: bigint): Facts => ({ ...facts(changed), number: 2, contents: 0n })
   const model = new Model().copy(NOW)

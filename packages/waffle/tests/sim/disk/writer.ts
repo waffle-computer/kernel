@@ -237,6 +237,10 @@ export class Writer {
     const most = this.volume.longestChange
     const { stamp = op.fill || UNIQUE + this.past.latest } = this.underway
     const bytes = stamped(op.length, stamp)
+    if (bytes.length === 0) {
+      this.writeNothing(op, handle)
+      return
+    }
     let { done } = this.underway
     while (done < bytes.length) {
       this.underway = { ...this.underway, done, stamp }
@@ -250,6 +254,15 @@ export class Writer {
       if (!this.changed(op, wrote, apply)) return
       done += wrote
     }
+  }
+
+  /** As POSIX has it, this changes no file, not even its times. */
+  private writeNothing(op: Op, handle: number): void {
+    const { past, volume } = this
+    const wrote = volume.write(handle, new Uint8Array(0), op.at)
+    if (wrote > 0) throw new Error(`write of no bytes answered ${wrote}`)
+    if (wrote < 0) this.refused(describe(op), wrote)
+    if (!this.report.isOver()) this.ask(past.stateAt(past.latest).copy(this.report.now()), op.path)
   }
 
   /** Read up to the end of what is asked for. What was read before a wait counts, as it does for a program. */
@@ -397,29 +410,34 @@ export class Writer {
 
   /** Note what a finished call changed, or that it failed, and say which. A call that failed changed nothing. */
   private changed(op: Op, result: number, change: (model: Model) => void): boolean {
-    const { kind, path, to } = op
     if (result < 0) this.refused(describe(op), result)
-    else this.add(change, ...(kind === OpKind.RENAME || kind === OpKind.LINK ? [to, path] : [path]))
+    else this.add(change, op.path)
     return result >= 0
   }
 
-  /** `paths` are where the volume can say more about what has changed, the most certain one first. */
-  private add(change: (model: Model) => void, ...paths: readonly string[]): void {
-    const { past, volume, kept } = this
+  /** `path` is what the call was for. */
+  private add(change: (model: Model) => void, path: string = KEPT): void {
+    const { past } = this
     if (this.report.isOver()) return
     const model = past.stateAt(past.latest).copy(this.report.now())
     change(model)
-    const named = paths.filter((path) => path !== KEPT)
-    // A file that is gone can't say when that was, but its directory can.
-    const asked = named.filter((path) => model.has(path)).concat(named.map(parentOf))
-    for (const path of new Set(asked)) this.learn(model, path, volume.factsOf(path || "/"))
-    if (kept !== undefined) this.learn(model, KEPT, volume.factsOfOpen(kept))
+    this.ask(model, path)
     past.add(model.picture(), model)
     this.report.changed()
   }
+  /**
+   * Ask for the times of everything that the call has changed, and of what it must have left alone: the file that it was for, with its
+   * directory, and the one that is kept open.
+   */
+  private ask(model: Model, path: string): void {
+    const { volume, kept } = this
+    const named = path === KEPT ? [] : [path, parentOf(path)].filter((name) => model.has(name))
+    for (const name of new Set(model.touchedPaths().concat(named)))
+      this.learn(model, name, volume.factsOf(name || "/"))
+    if (kept !== undefined) this.learn(model, KEPT, volume.factsOfOpen(kept))
+  }
   private learn(model: Model, path: string, facts: Facts | undefined): void {
-    if (!facts) return
-    const wrong = model.learn(path, facts)
+    const wrong = facts ? model.learn(path, facts) : `${path || "/"} is there, and has no times`
     if (wrong) this.report.misgiven(wrong)
   }
 

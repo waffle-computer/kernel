@@ -1,10 +1,10 @@
 import { Aim, type Target } from "./aims.ts"
-import { clockTurns } from "./clock-cases.ts"
+import { clockCases } from "./clock-cases.ts"
 import { Engine, FaultKind, IoCall, type CallPoint, type Fault } from "./device.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { AfterFailure, NOTHING_SURVIVES, Survival, type Survivors } from "./medium.ts"
 import { KEPT, OpKind, type Op } from "./model.ts"
-import { FILLED, op, turn, type DiskInput } from "./scenario.ts"
+import { FILLED, op, scenario, turn, type DiskInput } from "./scenario.ts"
 import { End, type Turn } from "./tab.ts"
 import { BLOCK } from "./whole-roots.ts"
 
@@ -167,23 +167,6 @@ const usesBlockAgainUnasked = (faults: readonly Fault[]): Turn =>
 /** So many reads in a row. Two attempts to write contents again need fewer, three need more. */
 const SOME = 8
 
-/** A trace has room for each object only once, so requests that are used twice become two. */
-function scenario(engine: Engine, ...turns: readonly Turn[]): DiskInput {
-  const everything = { calls: null, faultKinds: null, ends: null }
-  const plain = {
-    pages: 256,
-    filled: 0,
-    names: 0,
-    isPacked: false,
-    isForgetful: false,
-    harms: 0,
-    loose: 0,
-    tabs: 3,
-    inTurns: false,
-    old: 0,
-  }
-  return JSON.parse(JSON.stringify({ ...plain, ...everything, engine, turns })) as DiskInput
-}
 /** The same where free blocks are used again at once. */
 const packed = (engine: Engine, ...turns: readonly Turn[]): DiskInput => ({
   ...scenario(engine, ...turns),
@@ -1979,19 +1962,7 @@ export const cases = {
     turn([other, sync, meanwhile(empty), meanwhile(empty), sync, empty, empty, sync]),
     turn([read]),
   ),
-  /** The volume says when each of these changes was made. */
-  "empty-file-is-emptied-in-one-millisecond": scenario(
-    CHROMIUM,
-    ...clockTurns["empty-file-is-emptied-in-one-millisecond"],
-  ),
-  "times-of-every-change": scenario(CHROMIUM, ...clockTurns["times-of-every-change"]),
-  "times-of-every-change-on-an-old-clock": scenario(
-    CHROMIUM,
-    ...clockTurns["times-of-every-change-on-an-old-clock"],
-  ),
-  "new-files-on-an-old-clock": scenario(CHROMIUM, ...clockTurns["new-files-on-an-old-clock"]),
-  "clock-is-a-little-behind": scenario(CHROMIUM, ...clockTurns["clock-is-a-little-behind"]),
-  "clock-is-some-seconds-behind": scenario(CHROMIUM, ...clockTurns["clock-is-some-seconds-behind"]),
+  ...clockCases,
   /** Of a long file most pages are there, and whoever empties it is ended on the way. */
   "emptying-ends-between-two-steps": scenario(
     CHROMIUM,

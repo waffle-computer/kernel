@@ -41,6 +41,8 @@ const RENAMED =
   "        edit.set(inode.row().changed(), times.latest);\n        dirty_inode(edit, inode);\n        if gets_parent {\n            edit.set(inode.row().parent(), Some(to));\n            edit.add(from.row().links(), -1);\n            edit.add(to.row().links(), 1);\n        }\n"
 const LINKED =
   "        edit.set(inode.row().changed(), times.latest);\n        dirty_inode(edit, inode);\n        touch_directory(edit, parent, times);\n"
+const WRITES_NOTHING =
+  "    if is_list || kind == Some(FileKind::Regular) {\n        return Ok::<u32, Refusal>(0).into();\n    }\n"
 const NAME_LOST = "    edit.set(row.changed(), times.latest);\n    dirty_inode(edit, inode);\n"
 
 export const clockFaults: readonly DiskDefect[] = [
@@ -192,6 +194,20 @@ export const clockFaults: readonly DiskDefect[] = [
     "    dirty_inode(edit, inode);\n",
   ),
   clockFault(
+    "replaced-file-keeps-the-time-of-its-change",
+    "times-of-every-change",
+    NAMES,
+    "lose_name(edit, to, old, times)",
+    "lose_name(edit, to, old, Times { latest: old.row().changed().get(), ..times })",
+  ),
+  clockFault(
+    "file-that-loses-a-name-keeps-the-time-of-its-change",
+    "times-of-every-change",
+    NAMES,
+    "lose_name(edit, parent, inode, times)",
+    "lose_name(edit, parent, inode, Times { latest: inode.row().changed().get(), ..times })",
+  ),
+  clockFault(
     "rename-leaves-the-old-directory-alone",
     "times-of-every-change",
     NAMES,
@@ -218,6 +234,24 @@ export const clockFaults: readonly DiskDefect[] = [
     WRITES,
     "    let times = Times::take(edit.quiet(), ms);\n",
     "    let times = Times { now: row.modified().get(), ..Times::take(edit.quiet(), ms) };\n",
+  ),
+  clockFault(
+    "write-of-nothing-counts-as-a-write",
+    "times-of-every-change",
+    WRITES,
+    WRITES_NOTHING,
+    `    if kind == Some(FileKind::Regular) {
+        let ms = host::now(&outside);
+        return ground::edit::edit(&mut outside, me.worker, |edit| {
+            let Target { inode, .. } = target_of(Some(edit.quiet()), me, fd, step)?;
+            edit.open(inode);
+            let times = Times::take(edit.quiet(), ms);
+            touch_file(edit, inode, inode.row().size().get(), times, Some(me.process));
+            Ok::<u32, Refusal>(0)
+        })
+        .into();
+    }
+`,
   ),
   clockFault(
     "new-length-keeps-the-modified-time",

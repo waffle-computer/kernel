@@ -1,6 +1,7 @@
 /** What the volume says of times, for each kind of change and each way of the clock. */
+import { Engine } from "./device.ts"
 import { KEPT, OpKind, type Op } from "./model.ts"
-import { op, turn } from "./scenario.ts"
+import { op, scenario, turn } from "./scenario.ts"
 import type { Turn } from "./tab.ts"
 import { BLOCK } from "./whole-roots.ts"
 
@@ -36,11 +37,14 @@ const changesAll: readonly Op[] = [
   op(OpKind.UNLINK, { path: SECOND_NAME }),
   op(OpKind.CHMOD, { path: LAST_NAME }),
   op(OpKind.WRITE, { path: KEPT, length: BLOCK }),
+  of(OpKind.WRITE, { at: BLOCK }),
   of(OpKind.WRITE, { length: LONG }),
   of(OpKind.TRUNCATE, { length: 100 }),
   of(OpKind.TRUNCATE),
   of(OpKind.EMPTY),
-  // One of the two names of another file goes to this one.
+  // Another file has two names. It gets a third one and loses that again, and then one of the two goes to this file.
+  op(OpKind.LINK, { path: `${FROM}/old`, to: `${FROM}/third` }),
+  op(OpKind.UNLINK, { path: `${FROM}/third` }),
   op(OpKind.RENAME, { path: LAST_NAME, to: `${FROM}/second` }),
   op(OpKind.CHMOD, { path: `${FROM}/old` }),
   op(OpKind.ARRIVE, { path: `${FROM}/program` }),
@@ -64,32 +68,33 @@ const emptiesTwice: readonly Op[] = [
   meanwhile(op(OpKind.EMPTY)),
   sync,
 ]
-/** Turns of each case. */
-export const clockTurns = {
+const scene = (...turns: readonly Turn[]) => scenario(Engine.CHROMIUM, ...turns)
+/** They are among all the other cases by this one name. */
+export const clockCases = {
   /** Nobody has put the clock back, so programs see that the second one came later. */
-  "empty-file-is-emptied-in-one-millisecond": [turn(emptiesTwice), looks],
+  "empty-file-is-emptied-in-one-millisecond": scene(turn(emptiesTwice), looks),
   /** Each says when it was made. */
-  "times-of-every-change": [turn(makesFiles.concat(changesAll, sync)), looks],
+  "times-of-every-change": scene(turn(makesFiles.concat(changesAll, sync)), looks),
   /** The files are a day newer than the clock. They show what the clock says as soon as they change, and only then. */
-  "times-of-every-change-on-an-old-clock": [
+  "times-of-every-change-on-an-old-clock": scene(
     madeWhenAhead(DAY_MS),
     turn([op(OpKind.KEEP, { path: FILE })].concat(changesAll, sync)),
     looks,
-  ],
-  "new-files-on-an-old-clock": [
+  ),
+  "new-files-on-an-old-clock": scene(
     madeWhenAhead(DAY_MS, [op(OpKind.WRITE, { length: BLOCK })]),
     turn(makesFiles.concat(sync)),
     looks,
-  ],
+  ),
   /** Another clock can be a few seconds behind, and a program sees nothing of that. */
-  "clock-is-a-little-behind": [
+  "clock-is-a-little-behind": scene(
     madeWhenAhead(ClockIsBehind.A_LITTLE_MS),
     turn(changesAll.concat(sync)),
     looks,
-  ],
-  "clock-is-some-seconds-behind": [
+  ),
+  "clock-is-some-seconds-behind": scene(
     madeWhenAhead(ClockIsBehind.SOME_MS),
     turn(changesAll.concat(sync)),
     looks,
-  ],
-} satisfies Record<string, readonly Turn[]>
+  ),
+}
