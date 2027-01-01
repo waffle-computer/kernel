@@ -49,6 +49,7 @@ async function lane(...answers: ScriptedAnswer[]) {
     { module: WASI, name: "fd_read" },
     { module: WASI, name: "fd_write" },
     { module: WASI, name: "fd_fdstat_get" },
+    { module: WASI, name: "fd_readdir" },
     { module: WASI, name: "poll_oneoff" },
   ])
   const imports = caller.imports(wanted, NO_STRINGS, NO_STRINGS)
@@ -60,8 +61,8 @@ async function lane(...answers: ScriptedAnswer[]) {
   worker.onmessage = ready.resolve
   worker.postMessage({ lane: buffers, asked, answers } satisfies Scripted)
   await ready.promise
-  const call = (module: string, name: string, ...args: number[]): number =>
-    (imports[module]![name] as unknown as (...args: number[]) => number)(...args)
+  const call = (module: string, name: string, ...args: (number | bigint)[]): number =>
+    (imports[module]![name] as unknown as (...args: (number | bigint)[]) => number)(...args)
   const askedOf = (index: number): number[] =>
     Array.from(asked.subarray(index * ASKED_WORDS + 1, (index + 1) * ASKED_WORDS))
   const filled = (at: number, bytes: number): number =>
@@ -202,6 +203,43 @@ for (const [name, flags, waits] of [
     expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES)
     expect(askedOf(1)[3]).toBe(MSG_NOSIGNAL | waits)
   })
+/** A handler looks at the count of a call in pieces, and then writes another number there. */
+function looksAndWrites({ guest, caller }: Awaited<ReturnType<typeof lane>>): number[] {
+  const seen: number[] = []
+  caller.dispatch = () => {
+    seen.push(guest.view.getUint32(MOVED, true))
+    guest.view.setUint32(MOVED, 1, true)
+    return Handled.RAN | Handled.RESTARTS
+  }
+  return seen
+}
+test("a handler after each piece of a message finds what all of them have moved, and can't change what goes next", async () => {
+  const moved = (value: number): ScriptedAnswer => ({
+    result: 0,
+    number: { argument: 4, value },
+    afterHandlers: true,
+  })
+  const here = await lane(moved(PIECE_BYTES), moved(PIECE_BYTES), moved(5))
+  const seen = looksAndWrites(here)
+  expect(here.call(NET, "send", FD, BUFFER, PIECE_BYTES * 2 + 5, 0, MOVED)).toBe(0)
+  expect(seen).toEqual([PIECE_BYTES, PIECE_BYTES * 2, PIECE_BYTES * 2 + 5])
+  const from = [0, 1, 2].map((piece) => here.askedOf(piece)[2])
+  expect(from).toEqual([PIECE_BYTES, PIECE_BYTES, 5])
+  // As for a call in one piece, what the last handler has written stays.
+  expect(here.guest.view.getUint32(MOVED, true)).toBe(1)
+})
+test("a handler between two pieces of a listing can't change where it goes on", async () => {
+  const got = (value: number): ScriptedAnswer => ({ result: 0, number: { argument: 4, value } })
+  const here = await lane({ ...got(PIECE_BYTES), afterHandlers: true }, got(10))
+  const seen = looksAndWrites(here)
+  const room = PIECE_BYTES + 100
+  expect(here.call(WASI, "fd_readdir", FD, BUFFER, room, 0n, MOVED)).toBe(0)
+  // All of them are zeros, so these are entries without names. The last one is cut off.
+  const whole = PIECE_BYTES - (PIECE_BYTES % 24)
+  expect(seen).toEqual([whole])
+  expect(here.askedOf(1)[2]).toBe(room - whole)
+  expect(here.guest.view.getUint32(MOVED, true)).toBe(whole + 10)
+})
 test("a handler of an earlier call does not count", async () => {
   const moved = { result: 0, number: { argument: 4, value: PIECE_BYTES } }
   const { caller, call, askedOf } = await lane({ ...moved, afterHandlers: true }, moved, moved)

@@ -157,6 +157,47 @@ test("a signal for one thread: what waits for the caller goes on with it, what w
   expect(play(always(runs(0, bits(USR1))), tell(Who.Third), all, before)).toEqual([])
 })
 
+/** What a thread sends with `raise` or `pthread_kill` that has to leave and hasn't learned it yet, and what comes of that. */
+const LAST_SIGNALS: Readonly<
+  Record<string, { signal: number; expected: string; prepare?: (all: Scene, to: Thread) => void }>
+> = {
+  "one that is blocked": {
+    signal: USR1,
+    expected: runs(),
+    prepare: (_, to) => mask(to, USR1),
+  },
+  "one that the old program catches": {
+    signal: USR1,
+    expected: runs(),
+    prepare: (all) => dispose(all, USR1, SignalMode.HANDLE),
+  },
+  "one that stops": { signal: STOP, expected: runs() },
+  "one that ends a process": { signal: USR1, expected: ended(USR1) },
+}
+/** Who sends it to whom while the threads leave, and which thread has called exec. */
+const LAST_SENDERS = [
+  { by: Who.Second, from: Who.First, to: Who.First },
+  { by: Who.Second, from: Who.Third, to: Who.First },
+  { by: Who.Second, from: Who.Third, to: Who.Third },
+  { by: Who.First, from: Who.Third, to: Who.Third },
+]
+for (const [name, { signal, expected, prepare }] of Object.entries(LAST_SIGNALS))
+  test(`a thread that leaves for the next program sends ${name} to a thread: the next program never gets it`, () => {
+    for (const { by, from, to } of LAST_SENDERS)
+      for (const order of ORDERS)
+        for (let time = 0; time <= order.indexOf(from); time++) {
+          const all = scene()
+          const number = all.page.proc(all[to].slot, P.Thread)
+          prepare?.(all, all[to])
+          exec(all[by])
+          for (const who of order.slice(0, time)) leave(all[who])
+          new HostSignals(all[from].kernel).tell(all[from].slot, number, signal)
+          for (const who of order.slice(time)) leave(all[who])
+          const course = `${by} calls exec, ${from} to ${to}, ${time} of ${order.join(" ")}`
+          expect(`${course}: ${outcome(all)}`).toBe(`${course}: ${expected}`)
+        }
+  })
+
 test("a signal waits for the process and once more for the thread that calls exec: the next program gets both", () => {
   /** How often a program that asks for it would get it. */
   const waiting = ({ page, slot: home }: Scene, slot: number): number =>
