@@ -166,13 +166,22 @@ test("threads that take and give at the same time never have the same room", asy
     () => new Worker(new URL("rooms-worker.ts", import.meta.url)),
   )
   const shared = new Int32Array(new SharedArrayBuffer(4))
+  const arrived = new Int32Array(new SharedArrayBuffer(4))
   shared[0] = size[0]!
   try {
     const answers = workers.map((worker, i) => {
       const { promise, resolve, reject } = Promise.withResolvers<number>()
       worker.addEventListener("message", ({ data }: MessageEvent<number>) => resolve(data))
       worker.addEventListener("error", ({ message }) => reject(new Error(message)))
-      const order: Order = { memory, size: shared, number: i + 1, rounds: 2000 }
+      const threads = workers.length
+      const order: Order = {
+        memory,
+        size: shared,
+        arrived,
+        threads,
+        number: i + 1,
+        rounds: 20_000,
+      }
       worker.postMessage(order)
       return promise
     })
