@@ -46,12 +46,12 @@ test.each([Job.Resume, Job.ResumeWhole])(
     for (const queue of [false, true]) {
       expect(jobs.dispatchJob(child.slot, job, queue)).toBe(false)
       expect(jobs.queued).toBe(0)
-      expect(mine.memoryFor(program, child.slot, FIRST).memory.number).toBe(number)
+      expect(mine.memoryFor(program, child.slot, FIRST, true).memory.number).toBe(number)
     }
     other.learn(known)
     expect(jobs.dispatchJob(child.slot, job, true)).toBe(true)
     expect(receiving.nextJob()).toBe(child.slot)
-    expect(other.memoryFor(program, child.slot, FIRST).memory.number).toBe(number)
+    expect(other.memoryFor(program, child.slot, FIRST, true).memory.number).toBe(number)
   },
 )
 

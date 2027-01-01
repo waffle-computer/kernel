@@ -238,18 +238,20 @@ source notes list each change.
 | `errno` 0.2.8 or 0.3.14            | [libc's `__errno_location`](../bun-patches.md#errno-for-unix-wasm)          |
 | `rustix` 1.1.4                     | [its libc backend and Waffle's constants](../bun-patches.md#rustix-on-libc) |
 | `backtrace` 0.3.76                 | [its empty backend, without frames](../bun-patches.md#empty-backtraces)     |
-| `mio` 1.2.4                        | [`epoll` and an `eventfd` waker](../bun-patches.md#mio-on-epoll)            |
+| `mio` 1.2.6                        | [`epoll` and an `eventfd` waker](../bun-patches.md#mio-on-epoll)            |
+| `socket2` 0.6.7                    | [Waffle's socket calls and options](../bun-patches.md#socket2-on-waffle)    |
+| `tokio` 1.55.1                     | [its Unix implementation](../bun-patches.md#tokio-on-waffle)                |
 
 Set `sdk` to the `root` that `installRustSdk` returned, or to the absolute
 path of the kernel checkout. From the root of
 your Cargo workspace, stage the patches and update the affected entries in
-`Cargo.lock`. This example assumes the project uses all nine versions.
+`Cargo.lock`. This example assumes the project uses all eleven versions.
 Keep only the versions in your lockfile.
 
 ```sh
 cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
 cargo +nightly-2026-09-15 fetch --locked
-for dep in backtrace@0.3.76 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.4 rustix@1.1.4; do
+for dep in backtrace@0.3.76 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1; do
   cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
 done
 cargo +nightly-2026-09-15 build --locked --config "$cfg"
@@ -284,18 +286,46 @@ Error numbers differ from Linux too. Compare with names such as
 
 ### Use tokio
 
-`mio` 1.2.4 serves `tokio` 1.51 to 1.54. Later releases require a newer `mio`.
-On Wasm, `tokio` refuses its `rt-multi-thread`, `signal`, `process`, `fs` and
-`io-std` features unless you set `tokio_unstable`. The SDK owns `RUSTFLAGS`, so
-set the flag for that one package.
+`tokio` 1.55.1 works with its `net`, `process`, `signal`, `io-util`, `time`,
+`sync` and `macros` features on both targets, without `tokio_unstable`.
+These need threads, so build for `wasm32-unknown-waffle-threads`:
+
+- `rt-multi-thread`. The private target refuses it at compile time.
+- `fs`, `io-std`, `spawn_blocking` and connecting to a name such as `localhost:80`, because they use `tokio`'s blocking threads. They compile on the private target. There most of these calls panic, which ends the program, and writes to `tokio`'s standard output, standard error and `File` return an error. Use `std` for files and standard streams there, and connect to a numeric address.
+
+`#[tokio::main]` starts worker threads when `rt-multi-thread` is on. Use
+`#[tokio::main(flavor = "current_thread")]` on the private target.
+
+The loop above selects packages that your lockfile already has at the patched
+version. Move another version of `tokio`, `mio` or `socket2` there first:
 
 ```sh
-cargo waffle build --target wasm32-unknown-waffle-threads --config "$cfg" -Zprofile-rustflags \
-  --config 'profile.dev.package.tokio.rustflags=["--cfg","tokio_unstable"]'
+cargo +nightly-2026-09-15 update -p tokio --precise 1.55.1
 ```
 
-Use `profile.release` for a release build. The `net` feature doesn't compile
-yet because `tokio` leaves out `socket2` on Wasm.
+If a requirement such as `~1.51` holds `tokio` back, change it in
+`Cargo.toml` before that.
+
+TCP listeners and clients, UDP between programs on [the same runtime's
+network](../network.md) and Unix stream sockets behave as on Linux.
+`UnixDatagram` compiles, but the kernel refuses to create one with `ENOTSUP`.
+The kernel also doesn't know these socket options, and setting them through `tokio` or
+`socket2` returns `ENOPROTOOPT`:
+
+- `SO_REUSEPORT`
+- the keepalive time, interval and retry count. Turning keepalive on and off works.
+- the time to live, the type of service and the IPv6 traffic class
+- multicast groups and loops
+
+A server that treats these as optional keeps running. The C library has no
+numbers for raw sockets, sequenced packets, ICMPv6 and out-of-band data, so
+`socket2` leaves out `Type::RAW`, `Type::SEQPACKET`, `Protocol::ICMPV6`,
+`send_out_of_band` and `recv_out_of_band`. A socket with `Protocol::ICMPV4`
+is refused with `EPROTONOSUPPORT`. [The socket ABI](../host-abi.md#socket-options) lists every
+option the kernel has.
+
+`tokio::signal` receives [signals 1 to 31](../processes.md#signals-and-cooperative-interruption).
+It accepts a real-time signal too, but the kernel never delivers one, and `raise` fails with `ENOSYS`.
 
 ## Inspect dependencies and lint the guest
 
