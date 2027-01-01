@@ -71,7 +71,7 @@ const FROM_USER = { isUnprepared: true, isApart: true } as const
 const ENDLESS: Guest = { ...guestOf(join(API, "node/endless.c")), ...FROM_USER }
 /** What the cases with a folder of the computer run. */
 const ASKS = "asks"
-const IN_FOLDER = [ASKS, "maps", "starts-late"].map((name) =>
+const IN_FOLDER = [ASKS, "folder-maps", "starts-late"].map((name) =>
   guestOf(join(API, `node/folder/${name}.c`)),
 )
 /** What is itself in that folder. */

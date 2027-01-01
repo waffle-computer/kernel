@@ -29,10 +29,11 @@ does not tell you whether a pair has both fixes. See
 
 ## Mapped files and libc
 
-Build a C or C++ program again with the C library that this kernel pins if all of this is true:
+Build a C, C++ or Rust program again with the C library that this kernel pins if all of this is true:
 
-- It was built with Waffle's C library 0.4.20 to 0.4.37 and linked with `waffle-process.o`.
-- It calls `mmap`, for a file or only for private memory.
+- It was built with Waffle's C library 0.4.20 to 0.4.37 and linked with `waffle-process.o`. The
+  [Rust SDK](../sdk/rust.md) links it for you.
+- It calls `mmap`, also through a crate such as `memmap2`, for a file or only for private memory.
 - Its build didn't [prepare](../contributor/program-builds.md#prepare-a-program-for-distribution) it.
 
 Such a program doesn't start. A shell says `cannot execute binary file: Exec format error`, and a page gets

@@ -94,7 +94,7 @@ const CASES: readonly FolderCase[] = [
     ].join("\n"),
     got: ({ sh }) =>
       sh(
-        `printf stored > /work/own; maps /work/own 0 /work/own ${FAR} /host/a/file 0 /host/far ${FAR} /host/a 0`,
+        `printf stored > /work/own; folder-maps /work/own 0 /work/own ${FAR} /host/a/file 0 /host/far ${FAR} /host/a 0`,
       ),
   },
   {
