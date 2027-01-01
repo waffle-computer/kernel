@@ -255,6 +255,8 @@ const range = (from: number, to: number): readonly number[] =>
   Array.from({ length: (to - from) / STEP_MS + 1 }, (_, at) => from + at * STEP_MS)
 /** In these a start without a sign asks for its folder, lists it, and makes and opens its file. It has waited half a second for the sign. */
 const UNAWARES = { times: { delay: 15, sign: 600 }, clearsAt: range(576, 648) } as const
+/** The start is still waiting for the sign then, and has no question for a file under way. */
+const BEFORE_ITS_QUESTIONS_MS = 60
 /** The same with a sign that was there at once. */
 const AWARE = { times: { delay: 15 }, clearsAt: range(60, 180) } as const
 const SENTENCE = "the browser refused the site's files and gave no reason"
@@ -306,15 +308,15 @@ test("a start without a sign may say only that its files were refused in a clear
   expect(all).toContain(SENTENCE)
   expect(all).toContain("NotFoundError: Entry not found")
 })
-test("nothing excuses the same end without a clear", async () => {
-  const { says, violation, isExcused } = await startIn(
-    await buildTabs(REFUSES_ALL),
-    UNAWARES.times,
-    undefined,
-  )
-  expect(says).toContain(SENTENCE)
-  expect(isExcused).toBe(false)
-  expect(violation?.property).toBe(Rule.TELLS_WHY)
+test("nothing excuses the same end without a clear, or after one that overtook no question", async () => {
+  const refuses = await buildTabs(REFUSES_ALL)
+  const without = await startIn(refuses, UNAWARES.times, undefined)
+  expect(without.isExcused).toBe(false)
+  expect(without.violation?.property).toBe(Rule.TELLS_WHY)
+  const after = await startIn(refuses, UNAWARES.times, BEFORE_ITS_QUESTIONS_MS)
+  expect(after.isExcused).toBe(false)
+  expect(after.violation?.property).toBe(Rule.TELLS_WHY)
+  expect(after.violation?.cause).toContain(SENTENCE)
 })
 test("a start with a sign from before the clear says that the site was cleared", async () => {
   const forgets = await buildTabs(ASKS_NO_SIGN)
