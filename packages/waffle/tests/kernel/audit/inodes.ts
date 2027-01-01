@@ -13,6 +13,7 @@ import {
   PAGE_WORDS,
   DIRECT_PAGES,
   MapPage,
+  ModeFlag,
 } from "../../../kernel/tables/store.ts"
 import { HandleField as H } from "../core.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
@@ -149,7 +150,12 @@ export function checkInodes(store: Tables, lists: Lists, tree: Tree, say: Say) {
       if (page > 0 && volumeIn(w, at, ino) !== FIRST_VOLUME) maps++
       if (page > 0) for (let i = 0; i < PAGE_WORDS; i++) use(w[at.page + page * PAGE_WORDS + i]!, i)
     }
-    const from = (first: number) => (page: number, i: number) => own(page, ino, first + i)
+    const mayHaveMore = (w[r + I.MODE]! & ModeFlag.RESERVED) !== 0
+    const from = (first: number) => (page: number, i: number) => {
+      if (page !== 0 && first + i >= pages && !mayHaveMore)
+        say(`inode ${ino} has page ${first + i} past its end, and no mark for that`)
+      own(page, ino, first + i)
+    }
     map(w[r + I.INDIRECT]!, MapPage.FIRST, from(DIRECT_PAGES))
     map(w[r + I.DOUBLE]!, MapPage.MAPS, (middle, i) =>
       map(middle, MapPage.OTHERS - i, from(DIRECT_PAGES + (i + 1) * PAGE_WORDS)),

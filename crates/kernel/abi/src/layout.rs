@@ -842,6 +842,7 @@ pub mod mode_flag {
     pub const NAMES_COME: i32 = 32768;
     pub const MEMORY_OBJECT: i32 = 32768;
     pub const NAMES_COMPUTED: i32 = 16384;
+    pub const RESERVED: i32 = 16384;
     pub const OF_IMAGE: i32 = 8192;
     pub const OUTSIDE: i32 = 4096;
 }

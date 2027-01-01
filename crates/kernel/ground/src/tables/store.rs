@@ -541,6 +541,11 @@ impl Mode {
     pub fn new(kind: FileType, permissions: u32) -> Mode {
         Mode((kind as u32) << Mode::TYPE | permissions)
     }
+    /// The word as the disk has it, which is also that of a row.
+    #[inline(always)]
+    pub fn saved(bits: u32) -> Mode {
+        Mode(bits)
+    }
     #[inline(always)]
     pub fn bits(self) -> u32 {
         self.0
@@ -563,6 +568,10 @@ impl Mode {
     pub fn permitting(self, permissions: u32) -> Mode {
         const ALL: u32 = store::PERMISSIONS as u32;
         Mode(self.0 & !ALL | permissions & ALL)
+    }
+    #[inline(always)]
+    pub fn with(self, flag: i32) -> Mode {
+        Mode(self.0 | flag as u32)
     }
     #[inline(always)]
     pub fn without(self, flag: i32) -> Mode {

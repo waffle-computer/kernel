@@ -8,7 +8,7 @@ use crate::needs::Need;
 use crate::reads::mark_used;
 use crate::saves::had_changes;
 use abi::Refusal;
-use abi::layout::{Durable, Errno, map_page, page_state, store};
+use abi::layout::{Durable, Errno, map_page, mode_flag, page_state, store};
 use ground::Cut;
 use ground::edit::Edit;
 use ground::free::Free;
@@ -684,17 +684,33 @@ pub fn lose_place(edit: Edit, volume: i32) {
 
 // Shorter files
 
+/// Before a file gets pages that may be behind its end, in the same change.
+/// Without this mark a cut does not look for them, and they stay charged.
+#[inline(always)]
+pub fn note_reserved(edit: Edit, row: &Inode) {
+    edit.set(row.mode(), row.mode().get().with(mode_flag::RESERVED));
+}
+
 /// Cut a file in bounded steps. Even a resize to the current length
 /// can remove a reservation beyond EOF. Inlining the map walk into
 /// last-close cleanup makes rename spill to the Wasm memory stack.
 #[inline(never)]
 pub fn cut_pages(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
     let row = inode.row();
-    let end = allocated_end(row, end);
+    let mode = row.mode().get();
+    let has_mark = mode.has(mode_flag::RESERVED);
+    let end = if has_mark {
+        allocated_end(row, end)
+    } else {
+        end
+    };
     // drop_maps can discard a saved leaf beyond EOF that allocated_end
     // cannot see, even when the file stays the same size or grows.
     edit.add(inode.losses(), 1);
     let left = free_down(edit, inode, end, keep);
+    if has_mark && left <= keep {
+        edit.set(row.mode(), mode.without(mode_flag::RESERVED));
+    }
     if left < row.cut().get() && is_kept(row.volume().get()) {
         edit.set(row.cut(), left);
     }

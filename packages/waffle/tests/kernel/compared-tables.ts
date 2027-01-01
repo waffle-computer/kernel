@@ -14,10 +14,12 @@ import {
   Head,
   InodeField as I,
   type Layout,
+  ModeFlag,
   PAGE_WORDS,
   PageField,
   PageState,
 } from "../../kernel/tables/store.ts"
+import { TYPE_SHIFT } from "../../store/log/records.ts"
 import { FileType } from "../../kernel/tables/files.ts"
 import {
   HandleField as H,
@@ -336,6 +338,16 @@ export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
     const ino = store[row + H.INODE]!
     // Of a file of `/proc` this word says how far somebody has read.
     if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
+  }
+}
+/**
+ * Whether a cut looks for pages behind the end. A file can have this mark and no such page, so it depends on the way to the same files.
+ * `audit/inodes.ts` says so when one lacks it, and `core/reserved-pages.ts` has the cases.
+ */
+export function clearReservedMarks({ at, store }: Tables): void {
+  for (let row = 1; row < store[Head.INODE_HIGH]!; row++) {
+    const mode = at.inode + row * I.WORDS + I.MODE
+    if (store[mode]! >>> TYPE_SHIFT === FileType.FILE) store[mode]! &= ~ModeFlag.RESERVED
   }
 }
 /** The mode of a new socket counts as zero. Changes and the TCP queue stay visible. */

@@ -48,6 +48,10 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["mapping-turns", Core.RUST],
   ["mapping-checks/stops", Core.RUST],
   ["mapping-resize", Core.RUST],
+  ["reserved-pages", Core.CHECKED],
+  ["reserved-pages", Core.RUST],
+  // It builds the core with each of its faults.
+  ["reserved-faults", Core.RUST],
   ["mapping-futex", Core.CHECKED],
   ["mapping-futex", Core.RUST],
   ["mapping-brought", Core.CHECKED],
@@ -153,6 +157,10 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["fork-signals", Core.RUST],
   ["epolls", Core.CHECKED],
   ["epolls", Core.RUST],
+  ["file-watches", Core.CHECKED],
+  ["file-watches", Core.RUST],
+  // It builds the core with a fault.
+  ["file-watch-faults", Core.RUST],
   ["nested-epolls", Core.CHECKED],
   ["nested-epolls", Core.RUST],
   ["only-changes", Core.CHECKED],

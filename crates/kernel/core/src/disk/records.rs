@@ -235,9 +235,9 @@ impl Text {
 fn put_saved(to: &Bytes, row: &Inode) -> u32 {
     let mode = row.mode().get();
     let size = row.size().get() as u64;
-    // On a directory the same bit tells the page it can supply missing names.
+    // On a directory the same bits say something about its names.
     let saved_mode = if mode.is(FileType::File) {
-        mode.without(mode_flag::MEMORY_OBJECT)
+        mode.without(mode_flag::MEMORY_OBJECT | mode_flag::RESERVED)
     } else {
         mode
     };

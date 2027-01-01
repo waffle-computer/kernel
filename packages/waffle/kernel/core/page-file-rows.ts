@@ -41,8 +41,9 @@ export class PageFileRows {
   }
 
   isComputed(row: number): boolean {
-    const mode = this.at.inode + row * InodeField.WORDS + InodeField.MODE
-    return row >= COMPUTED || (this.w[mode]! & ModeFlag.NAMES_COMPUTED) !== 0
+    if (row >= COMPUTED) return true
+    const mode = this.w[this.at.inode + row * InodeField.WORDS + InodeField.MODE]!
+    return mode >>> TYPE_SHIFT === FileType.DIR && (mode & ModeFlag.NAMES_COMPUTED) !== 0
   }
 
   /** Whether programs may have mapped the file, now or before. It needs no lock, so one of them can do so directly after this. */
