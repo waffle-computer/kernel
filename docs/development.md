@@ -301,9 +301,9 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
 `a?.b[i]`, `a[i] += 1` or a default. Without an `a`, `a?.b[i]` reads neither the field nor `i`, as in the language.
 Some forms can't be rewritten, such as `a[i] ||= 1`, `a?.b.c[i]` and `const { 5: x } = a`, and are refused when
-the program is built. A `DataView` on shared memory offers only `getUint32` of a whole word, at an address
-that is a multiple of four and with `true` for little-endian. That is one step, like a read of an `Int32Array`. Its other
-reads and all its writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
+the program is built. A `DataView` on shared memory offers only `getUint32`, `getBigInt64` and `setFloat64`, at an
+address that is a multiple of the size and with `true` for little-endian. Each is one step, like an access to a typed array. Its
+other reads and writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
 half done. Nobody ends between the two, and nobody's code is cut off there, as in a browser. `copyWithin`,
 and `set` from shared memory to shared memory, first read in two steps and then write in two. Other functions
 that go through a whole array, such as `indexOf` and `Object.values`, are refused when they run. Other ways
@@ -552,7 +552,7 @@ receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 | `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build.                        |
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                                                 |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                                               |
-| `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                                         |
+| `tools/go-sdk/`, `tools/rust-sdk/` and `tools/wayland-sdk/` | Guest toolchains and conformance tests.                                                                                         |
 | `tools/waffle-sim/`                                   | The [simulator](#simulate-crashes-from-a-seed), and in `origin/` the browser models unit tests share.                           |
 | `site/`                                               | The landing page. It has its own `package.json` and [README](../site/README.md).                                                |
 | `docs/`                                               | These docs. [The index](README.md) maps them by kind.                                                                           |

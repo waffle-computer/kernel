@@ -74,7 +74,7 @@ for socket operations.
 | `fd_read`, `fd_write`, `fd_pread`, `fd_pwrite` | Pass fd, vector pointer, count, optional i64 position for the positioned calls, and a u32 byte-count output. See [positioned I/O](#positioned-reads-and-writes). |
 | `fd_seek`, `fd_tell` | Write the resulting u64 position. Seek takes a signed i64 offset and origin 0 (start), 1 (current) or 2 (end). |
 | `fd_close`, `fd_renumber` | Renumber requires two open numbers. It replaces the destination and closes the source. Equal numbers leave it open. |
-| `fd_prestat_get`, `fd_prestat_dir_name` | For the root preopen the first writes u32 tag 0 and length 1. The second copies `/` without a NUL when there is room. |
+| `fd_prestat_get`, `fd_prestat_dir_name` | For the root preopen the first writes u32 tag 0 and length 1. The second copies `/` without a NUL when there is room. See [the root preopen](#the-root-preopen). |
 | `fd_fdstat_get`, `fd_fdstat_set_flags` | See [descriptor flags](#descriptor-flags-and-duplication). |
 | `fd_filestat_get`, `path_filestat_get` | Write the first 64 bytes of the [extended filestat](#libc-profile-imports). |
 | `fd_filestat_set_times`, `path_filestat_set_times` | See [file times](#file-times). |
@@ -384,7 +384,7 @@ The call returns a negative errno when there is no child. Nothing is left of the
 | Result | Reason |
 | --- | --- |
 | `-EAGAIN` | There is no room for another process. Or a signal waits that ends the caller as soon as it leaves the critical section. |
-| `-ENOMEM` | There is no room for another memory. At the page's limit for shared memories, 4 GiB together, this answer comes at once, even when another program is about to end. The kernel waits a moment for a memory that may still come free: one that is reserved for another program or was given back just now, room below the 8 GiB of all programs together, or memory that the browser refused. |
+| `-ENOMEM` | There is no room for another memory. At the page's limit for shared memories, 4 GiB together, this answer comes at once, even when another program is about to end. The kernel waits a moment for a memory that may still come free: one that is reserved for another program or was given back just now, room below the 8 GiB of all programs together, or memory that the browser refused. Once the kernel has reserved space for a shared copy, it doesn't wait again: it returns this at once if the browser can't give the child its memory or its Wasm instance. |
 | `-ENOSYS` | The caller is in a signal handler, or the program doesn't export `wasi_thread_start`. A program in a memory group would get it too, but this release [has none](#memory-group-imports). |
 
 A program with [merged libraries](guides/link-libraries.md) can't fork in either way. The linker refuses both
@@ -849,6 +849,29 @@ A duplicate is an ordinary binding with its own flag.
 Use `path_open` or `path_open_mode` with oflags bit 64 to set close-on-exec as part of the open.
 A separate call leaves a window in which another thread can spawn a child.
 
+### The root preopen
+
+A program that imports `fd_prestat_get` and not `runtime_fs.cwd_route` finds its files through
+the root preopen. That is what wasi-libc, Rust's `wasm32-wasip1` and Go build. Such a program
+has the root preopen however it was started, also when its parent has closed every
+descriptor or has put another file at 3. The kernel looks right before the program begins. Unless
+the preopen is among the open descriptors from 3 up to the first closed one, it opens the root at that
+first closed number. Descriptors from the parent keep their numbers. If the preopen is missing and
+there is no free number below the soft `RLIMIT_NOFILE` limit, or the kernel has no room for another
+open file, the program begins without it.
+
+These libraries ask `fd_prestat_get` for 3, 4 and so on, and stop at `EBADF`. So an open
+descriptor from 3 on in front of a root preopen answers 0 with tag 1 and a name of length 0, and
+`fd_prestat_dir_name` writes nothing for it. Any other descriptor that is not the preopen gives
+`EBADF`, also 0, 1 and 2.
+
+Tag 1 is Waffle's own extension: Preview 1 defines only tag 0, a directory. A library that looks for
+preopens has to check the tag and go on to the next number when it isn't 0, as wasi-libc and Go do.
+
+A program linked with Waffle libc and `waffle-process.o` leaves its paths to the kernel. It gets no
+descriptor beyond those of its parent. A plain link of the same library looks for preopens itself,
+so it gets the root preopen as well.
+
 ## Inherited descriptor list
 
 `runtime_proc.inherited_fd(index)` lists inherited descriptors for programs
@@ -948,7 +971,15 @@ wait, so another thread cannot change them. A bad pointer gives `-EFAULT`. A pro
 
 Each argument or environment entry can take up to 128 KiB including its NUL. Together, `argv`
 and `envp` can take up to 2 MiB, counting the strings, their NULs and four bytes per string pointer.
-Exceeding either limit gives `-E2BIG`.
+Exceeding either limit gives `-E2BIG`. A JSON request is not measured this way. A
+[program with an adapter](guides/program-adapters.md) can hand over less: its whole request has to fit
+into 131,064 bytes, which is 128 KiB without the first eight. That is the record, both lists with their
+null pointers, the path, the strings and all that `spawn` adds, each at a multiple of eight.
+
+C code finds both numbers in
+[`waffle_limits.h`](../packages/waffle/kernel/abi/generated/waffle_limits.h) as `WAFFLE_ARG_MAX` and
+`WAFFLE_ARG_STRING_MAX`. That header is made from the constants that the kernel checks, and a test
+keeps it up to date. Take the numbers from there and not from this page.
 
 `RESETIDS` has no effect. Requesting both a new group and a session
 gives `-EPERM`. A negative group gives `-EINVAL`. The child begins its
@@ -2049,7 +2080,8 @@ is `1` (`STREAM`) or `2` (`DGRAM`) with optional `SOCK_CLOEXEC` (`0x2000`) and `
 For `accept4`, pass a **nonzero** `out_fd_ptr` to receive the u32
 descriptor. At address zero the call still accepts the connection
 but skips the descriptor write. Set `SOCK_CLOEXEC` and `SOCK_NONBLOCK`
-in `accept4` independently of the listener's flags.
+in `accept4` independently of the listener's flags. A TCP connection has the
+options of its listener, and a Unix one starts without them.
 
 The runtime has 1,024 socket slots. A pair needs two.
 Socket table exhaustion gives `ENFILE`. `socketpair` takes only Unix streams and ignores

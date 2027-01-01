@@ -11,7 +11,7 @@ use syn::{
     Attribute, File, ForeignItem, Ident, Item, ItemConst, ItemStruct, Meta, Type, Visibility,
 };
 
-/// Evaluates the binding's only condition on a function, `atomics` or its negation.
+/// Evaluates the binding's only condition on a function, `atomics`.
 fn declared(attrs: &[Attribute], atomics: bool) -> bool {
     attrs.iter().all(|attr| {
         let Meta::List(list) = &attr.meta else {
@@ -22,7 +22,6 @@ fn declared(attrs: &[Attribute], atomics: bool) -> bool {
         }
         match list.tokens.to_string().replace(' ', "").as_str() {
             "target_feature=\"atomics\"" => atomics,
-            "not(target_feature=\"atomics\")" => !atomics,
             condition => panic!("unhandled condition {condition}"),
         }
     })
@@ -266,10 +265,9 @@ fn main() {
     let mut cc = cc::Build::new();
     if oracle.atomics {
         cc.define("RUST_ATOMICS", None);
-    } else {
-        cc.define("_WAFFLE_CONTINUATION_FORK", None);
     }
-    cc.include(out)
+    cc.define("_WAFFLE_CONTINUATION_FORK", None)
+        .include(out)
         .file("oracle.c")
         .flag("-fno-builtin")
         .warnings_into_errors(true)
