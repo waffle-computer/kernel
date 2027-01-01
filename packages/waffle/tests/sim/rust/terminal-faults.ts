@@ -123,8 +123,8 @@ const ofOutput = [
     "output-dropped-with-the-input",
     SCREEN,
     LINE,
-    "    if what == Flush::Input {\n        return editing.end(end);\n    }\n",
-    "",
+    "    if what != Flush::Input {\n        drop_output(terminal, end);\n    }\n",
+    "    drop_output(terminal, end);\n",
   ),
 ]
 const ofInput = [
