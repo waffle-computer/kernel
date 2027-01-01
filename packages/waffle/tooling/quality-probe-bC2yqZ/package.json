@@ -1,0 +1,7 @@
+{
+  "name": "@waffle-os/runtime",
+  "type": "module",
+  "exports": {
+    "./probe-caller": "./vfs/quality-probe-bC2yqZ-transport/caller.ts"
+  }
+}

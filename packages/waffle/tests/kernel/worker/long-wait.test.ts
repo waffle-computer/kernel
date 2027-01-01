@@ -1,6 +1,4 @@
 /** A wait of more than 24.8 days must not spin: `setTimeout` fires at once for a longer time. */
-// First, before anybody keeps the clock.
-import { readClock } from "../core/moving-clock.ts"
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import { ENV, run, sh } from "./driver.ts"
@@ -12,10 +10,7 @@ const LONGEST = 2 ** 31 - 1
 const YEARS = 300_000_000n
 const HANG_MS = 60_000
 
-afterEach(() => {
-  mock.restore()
-  readClock()
-})
+afterEach(() => mock.restore())
 
 /** Has `onTimer` begin each timer until the test ends. It gets the real `setTimeout`. */
 function replaceTimers(
@@ -69,7 +64,7 @@ testReleased(
     // The kernel asks for what is left of a sleep. This clock moves only when a timer ends, so that is always the whole sleep,
     // however long the computer takes to get there.
     let now = performance.now()
-    readClock(() => now)
+    spyOn(performance, "now").mockImplementation(() => now)
     const waits: number[] = []
     replaceTimers((real, call, ms) => {
       waits.push(ms)

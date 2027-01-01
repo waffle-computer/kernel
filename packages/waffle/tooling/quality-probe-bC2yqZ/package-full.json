@@ -1,0 +1,262 @@
+{
+  "name": "@waffle-os/runtime",
+  "version": "0.0.213",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/waffle-computer/kernel.git",
+    "directory": "packages/waffle"
+  },
+  "files": [
+    "dist",
+    "cmake",
+    "scripts/build-wasi-libc.sh",
+    "scripts/wasi-libc.json",
+    "browser",
+    "core",
+    "vfs",
+    "interrupt",
+    "group",
+    "link",
+    "memory",
+    "proc",
+    "kernel",
+    "store",
+    "programs",
+    "testing",
+    "tooling/check-package-metadata.ts",
+    "tooling/gpu-stream-model.ts",
+    "tooling/host-interface.ts",
+    "tooling/program",
+    "tooling/program-tools-package.ts",
+    "tooling/built-wasm.ts",
+    "!**/*.test.ts",
+    "!browser/gpu/upstream/webgpu.yml",
+    "!browser/gpu/method-coverage.json",
+    "index.ts",
+    "runtime.ts",
+    "build.ts",
+    "prepare.ts",
+    "package.json",
+    "README.md",
+    "LICENSE",
+    "LICENSES",
+    "preview",
+    "workspaces.ts",
+    "adapter.ts",
+    "vite.ts",
+    "support.ts"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "./browser/worker/support.ts",
+    "./browser/display/service-worker.ts",
+    "./browser/display/start.ts",
+    "./browser/display/worker-entry.ts",
+    "./browser/media/service-worker.ts",
+    "./browser/media/start.ts",
+    "./browser/media/worker-entry.ts",
+    "./browser/audio/worklet.ts",
+    "./kernel/lane/runner.ts",
+    "./kernel/lane/worker.ts",
+    "./kernel/node/entry.ts",
+    "./kernel/node/program.ts",
+    "./kernel/page/disk-worker.ts",
+    "./kernel/tabs/disk-worker.ts",
+    "./kernel/worker/admission/worker.ts",
+    "./kernel/worker/worker.ts",
+    "./testing/page-runner/framework-bootstrap-main.ts",
+    "./tests/**",
+    "./tooling/check-package-metadata.ts",
+    "./tooling/program/program-build-tools.ts",
+    "./tooling/program/ci-release-download.ts",
+    "./tooling/program/wasi-libc-install.ts",
+    "./build.ts",
+    "./prepare.ts",
+    "./dist/browser/worker/support.js",
+    "./dist/browser/display/service-worker.js",
+    "./dist/browser/display/start.js",
+    "./dist/browser/media/service-worker.js",
+    "./dist/browser/media/start.js",
+    "./dist/browser/media/worker-entry.js",
+    "./dist/browser/audio/worklet.js",
+    "./dist/testing/page-runner/framework-bootstrap.js",
+    "./dist/tooling/program/program-build-tools.js",
+    "./dist/tooling/program/program-build-tools.ts",
+    "./dist/tooling/program/ci-release-download.js",
+    "./dist/tooling/program/wasi-libc-install.js"
+  ],
+  "imports": {
+    "#prepared-receipt": "./interrupt/prepared.ts",
+    "#host": {
+      "types": "./kernel/node/none.ts",
+      "bun": "./kernel/node/machine.ts",
+      "node": "./dist/kernel/node/machine.js",
+      "default": "./kernel/node/none.ts"
+    }
+  },
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "bun": "./index.ts",
+      "node": "./dist/index.js",
+      "browser": "./index.ts",
+      "default": "./index.ts"
+    },
+    "./workspaces": {
+      "types": "./workspaces.ts",
+      "bun": "./workspaces.ts",
+      "node": "./dist/workspaces.js",
+      "browser": "./workspaces.ts",
+      "default": "./workspaces.ts"
+    },
+    "./programs": {
+      "types": "./programs/index.ts",
+      "bun": "./programs/index.ts",
+      "node": "./dist/programs/index.js",
+      "browser": "./programs/index.ts",
+      "default": "./programs/index.ts"
+    },
+    "./adapter": {
+      "types": "./adapter.ts"
+    },
+    "./preview": {
+      "types": "./preview/index.ts",
+      "bun": "./preview/index.ts",
+      "node": "./dist/preview/index.js",
+      "browser": "./preview/index.ts",
+      "default": "./preview/index.ts"
+    },
+    "./vite": {
+      "types": "./vite.ts",
+      "bun": "./vite.ts",
+      "node": "./dist/vite.js",
+      "default": "./dist/vite.js"
+    },
+    "./workers/display": {
+      "types": "./browser/display/worker-entry.ts",
+      "bun": "./browser/display/worker-entry.ts",
+      "browser": "./browser/display/worker-entry.ts"
+    },
+    "./workers/media": {
+      "types": "./browser/media/worker-entry.ts",
+      "bun": "./browser/media/worker-entry.ts",
+      "browser": "./browser/media/worker-entry.ts"
+    },
+    "./workers/audio-worklet": {
+      "types": "./browser/audio/worklet.ts",
+      "bun": "./browser/audio/worklet.ts",
+      "browser": "./browser/audio/worklet.ts"
+    },
+    "./tooling": {
+      "types": "./tooling/program/program-build-tools.ts",
+      "bun": "./tooling/program/program-build-tools.ts",
+      "node": "./dist/tooling/program/program-build-tools.js"
+    },
+    "./testing/page-runner": {
+      "types": "./testing/page-runner/consumer.ts",
+      "bun": "./testing/page-runner/consumer.ts"
+    },
+    "./testing/page-runner/page": {
+      "types": "./testing/page-runner/consumer-page.ts",
+      "bun": "./testing/page-runner/consumer-page.ts",
+      "browser": "./testing/page-runner/consumer-page.ts"
+    },
+    "./testing/page-runner/playwright": {
+      "types": "./testing/page-runner/playwright-driver.ts",
+      "bun": "./testing/page-runner/playwright-driver.ts"
+    },
+    "./testing/page-runner/framework": {
+      "types": "./testing/page-runner/framework.ts",
+      "bun": "./testing/page-runner/framework.ts",
+      "node": "./dist/testing/page-runner/framework.js"
+    },
+    "./testing/page-runner/framework-page": {
+      "types": "./testing/page-runner/framework-page.ts",
+      "bun": "./testing/page-runner/framework-page.ts",
+      "node": "./dist/testing/page-runner/framework-page.js",
+      "browser": "./testing/page-runner/framework-page.ts"
+    },
+    "./testing/interrupt": {
+      "types": "./testing/interrupt.ts",
+      "bun": "./testing/interrupt.ts",
+      "node": "./dist/testing/interrupt.js",
+      "browser": "./testing/interrupt.ts"
+    },
+    "./testing/interrupt-browser-runner-control": {
+      "types": "./testing/interrupt-browser-runner-control.ts",
+      "bun": "./testing/interrupt-browser-runner-control.ts",
+      "browser": "./testing/interrupt-browser-runner-control.ts"
+    },
+    "./testing/filesystem": {
+      "types": "./testing/filesystem.ts",
+      "bun": "./testing/filesystem.ts",
+      "node": "./dist/testing/filesystem.js"
+    },
+    "./probe-caller": "./vfs/quality-probe-bC2yqZ-transport/caller.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "bun build.ts",
+    "prepare": "bun prepare.ts",
+    "test": "bun scripts/test-unit.ts",
+    "test:kernel": "bun tests/kernel/run.ts",
+    "test:ci": "bun test ./tooling/ci-paths.test.ts",
+    "test:cmake": "bun tooling/libc/test-cmake.ts",
+    "test:browser": "bun scripts/test-browser.ts",
+    "check": "tsc -p .",
+    "size": "bun tooling/runtime-size.ts",
+    "bench:large-module": "bun tooling/large-module-bench.ts",
+    "check:nodenext": "tsc -p tsconfig.nodenext.json",
+    "check:dom-consumer": "tsc -p tsconfig.dom-consumer.json",
+    "lint": "standards oxlint .",
+    "lint:structure": "standards structure .",
+    "format": "standards oxfmt .",
+    "format:check": "standards oxfmt --check .",
+    "check:tooling": "tsc -p tsconfig.tooling.json",
+    "check:docs": "bun scripts/check-docs.ts",
+    "check:source": "bun tooling/typescript-source.ts && bun ../../tools/waffle-family-metadata.ts && bun test tooling/check-docs.test.ts tooling/typescript-source.test.ts scripts/load-time-test-hooks.test.ts tooling/owners/git-base.test.ts scripts/quality.test.ts",
+    "unused": "standards knip",
+    "duplicates": "standards dupes",
+    "quality": "bun scripts/quality.ts",
+    "pack": "bun tooling/check-package-metadata.ts && bun scripts/pack-runtime.ts --destination .build/pack",
+    "pack:check": "bun tooling/tarball-smoke.ts",
+    "check:gpu-stream": "bun tooling/gpu-stream.ts --check",
+    "check:kernel-tables": "bun tooling/kernel-tables.ts --check",
+    "size:gpu": "bun tooling/gpu-size.ts",
+    "build:gpu-fixture": "bun tooling/build-gpu-fixture.ts",
+    "check:exports": "bun tooling/check-exports.ts",
+    "check:owners": "bun tooling/owners/check.ts",
+    "report:unused:production": "bun tooling/owners/knip-production.ts",
+    "report:reach": "bun tooling/owners/reach.ts"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@vitest/browser": "5.1.2",
+    "@vitest/browser-webdriverio": "5.0.0",
+    "github-slugger": "2.0.0",
+    "older-runtime": "https://registry.npmjs.org/@waffle-os/runtime/-/runtime-0.0.212.tgz",
+    "oxc-parser": "0.163.0",
+    "playwright": "^1.66.1",
+    "playwright-core": "1.66.1",
+    "typescript": "^7.0.2",
+    "typescript-api": "npm:typescript@6.0.3",
+    "undici": "6.29.1",
+    "vite": "8.4.3",
+    "vitest": "5.1.2",
+    "wabt": "1.0.39",
+    "webdriverio": "9.29.1"
+  },
+  "peerDependencies": {
+    "playwright": "^1.66.1"
+  },
+  "peerDependenciesMeta": {
+    "playwright": {
+      "optional": true
+    }
+  },
+  "waffleHostInterface": 11
+}
