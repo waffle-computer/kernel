@@ -21,6 +21,7 @@ import { inTime, toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import { kill, openAs, Rights } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
+import { Kind, newEnds } from "./two-ends.ts"
 import { chooseCore } from "./version.ts"
 import { auditEpolls } from "../audit/epolls.ts"
 
@@ -117,8 +118,90 @@ const sleepsOn =
     isGood(f, h)
   }
 
+/** An epoll with something that can be read and stays as it is, and one around it that has told that. */
+function toldBefore(f: Findings): {
+  readonly h: Hand
+  readonly program: EventProgram
+  readonly other: EventProgram
+  readonly inner: number
+  readonly outer: number
+} {
+  const [h, program, other] = programOf()
+  const [event, inner, outer] = [program.eventfd(1)!, program.epoll()!, program.epoll()!]
+  f.equal("watch the number", program.watch(inner, event), 0)
+  f.equal("watch the epoll", program.watch(outer, inner, Ready.In | EDGE), 0)
+  tells(f, program, outer, "what was there before", `${inner} in`)
+  return { h, program, other, inner, outer }
+}
+/** What a watch can ask for, and whether something to read is news for it. */
+const ASKED = [
+  ["nothing", 0, false],
+  ["room", Ready.Out, false],
+  ["something to read", Ready.In, true],
+] as const
+/**
+ * Somebody sleeps in the wait for the outer epoll while the inner one gets a timer. Then that comes due, and they wake up and look.
+ * They hear of it only when the inner one has asked for it.
+ */
+const comesDueAround =
+  (isHeard: boolean, act: (program: EventProgram, inner: number, timer: number) => void): Case =>
+  (f) => {
+    const { h, program, other, inner, outer } = toldBefore(f)
+    const timer = program.timerfd(Clock.MONOTONIC)!
+    f.equal("set", program.setTime(timer, inMs(LONG_MS)), 0)
+    const waits = onWaits(other, () => act(program, inner, timer), {
+      unheard: () => comesDue(h, timer),
+    })
+    f.equal("the wait", other.wait(outer, -1), isHeard ? 0 : undefined)
+    f.equal("times that it slept", waits(), isHeard ? 2 : 3)
+    isGood(f, h)
+  }
+
 const REFUSALS = "a timer that is set wrongly is refused before anybody looks for it"
 const cases: Readonly<Record<string, Case>> = {
+  "what a watch didn't ask for is no news around its epoll, but the end is"(f) {
+    for (const [asked, events, isNews] of ASKED) {
+      const { h, program, inner, outer } = toldBefore(f)
+      const [from, to] = newEnds(program, Kind.PIPE)
+      f.equal("watch", program.watch(inner, from, events), 0)
+      program.list([BUFFER, 1])
+      f.equal("write", program.write(to), 0)
+      tells(f, program, outer, `a byte, asked for ${asked}`, isNews ? `${inner} in` : "")
+      f.equal("close", program.close(to), 0)
+      tells(f, program, outer, `the end, asked for ${asked}`, `${inner} in`)
+      isGood(f, h)
+    }
+  },
+  "a timer comes due for a watch that didn't ask for it"(f) {
+    for (const [asked, events, isNews] of ASKED) {
+      const { h, program, inner, outer } = toldBefore(f)
+      const timer = program.timerfd(Clock.MONOTONIC)!
+      f.equal("watch", program.watch(inner, timer, events), 0)
+      f.equal("set", program.setTime(timer, inMs(LONG_MS)), 0)
+      comesDue(h, timer)
+      looks(f, program, timer, asked, true)
+      tells(f, program, outer, `asked for ${asked}`, isNews ? `${inner} in` : "")
+      isGood(f, h)
+    }
+  },
+  "an epoll comes into a wait with a timer that it didn't ask for": comesDueAround(
+    false,
+    (program, inner, timer) => {
+      const deaf = program.epoll()!
+      program.watch(deaf, timer, 0)
+      program.watch(inner, deaf)
+    },
+  ),
+  "a timer comes into a wait, and then nobody asks for it any more": comesDueAround(
+    false,
+    (program, inner, timer) => {
+      program.watch(inner, timer)
+      program.control(inner, Ctl.MOD, timer, 0)
+    },
+  ),
+  "a timer comes into a wait": comesDueAround(true, (program, inner, timer) => {
+    program.watch(inner, timer)
+  }),
   "a timer that nobody reads"(f) {
     const [h, program] = programOf()
     const timer = program.timerfd(Clock.MONOTONIC)!

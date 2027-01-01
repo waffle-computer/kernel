@@ -9,8 +9,9 @@ use crate::calls::{Caller, begin};
 use crate::files::new_file;
 use crate::held::{Step, hold, keep};
 use crate::pipes::{PIPE_BUF, grow, held, new_pipe_within, parts, put_in};
-use crate::waits::wake_waiters;
+use crate::waits::wake_for;
 use abi::layout::{Domain, Errno, FileKind, SocketType, datagram, feature};
+use abi::questions::Ready;
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::ids::{FileId, PipeId, SocketId};
 use ground::lock::{self, Locked};
@@ -236,7 +237,7 @@ fn put_down(me: Locked, target: SocketId, sender: Sender, from: Source, length: 
     first.take(source.part(0, first.len()));
     rest.take(source.part(first.len(), rest.len()));
     me.add_hot(row.head(), wanted as i32);
-    wake_waiters(me, row.read_wait());
+    wake_for(me, row.read_wait(), Ready::READ);
 }
 
 // Receiving

@@ -8,10 +8,11 @@ use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
 use crate::memories::has_memory_alone;
-use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wake_waiters};
+use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wake_for, wake_waiters};
 use abi::layout::{
     Errno, FileKind, FileType, InputDemand, access, kept_rows, kernel, pipe_ends, shown,
 };
+use abi::questions::Ready;
 use abi::{Answer, Refusal, Small, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
@@ -236,7 +237,7 @@ fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
     // Only when it was too little before. Whoever watches for changes hears of each one once.
     if need != 0 && room < need && room + count >= need {
         me.set(row.need(), 0);
-        wake_waiters(me, row.write_wait());
+        wake_for(me, row.write_wait(), Ready::WRITE);
     }
 }
 /// The bytes of this pipe go out, or it has none and goes on at another place. Whoever is copying some hears of it in `finish_read`.
@@ -344,7 +345,7 @@ pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> 
     first.take(stage.part(0, first.len()));
     rest.take(stage.part(first.len(), rest.len()));
     me.add_hot(row.head(), count as i32);
-    wake_waiters(me, row.read_wait());
+    wake_for(me, row.read_wait(), Ready::READ);
     Some(count)
 }
 /// How many bytes fit after any growth, and whether the ring was empty before this write.
@@ -411,7 +412,7 @@ pub fn grow(me: Locked, pipe: PipeId) {
     me.set(row.bytes(), BlockId::BYTES);
     // Whoever waited for room has it now.
     if !row.need().is(0) {
-        wake_waiters(me, row.write_wait());
+        wake_for(me, row.write_wait(), Ready::WRITE);
     }
     me.set(row.need(), 0);
 }
@@ -479,7 +480,7 @@ fn tell_small_pipes(me: Locked) {
     for row in PipeId::first(PipeId::count()).map(PipeId::row) {
         if row.is_used().get() && row.block().is(None) && !row.need().is(0) {
             me.set(row.need(), 0);
-            wake_waiters(me, row.write_wait());
+            wake_for(me, row.write_wait(), Ready::WRITE);
         }
     }
 }

@@ -56,8 +56,8 @@ export const pipeFaults = [
     "reader-called-only-when-there-is-much",
     WAITS,
     PIPES,
-    "    me.add_hot(row.head(), count as i32);\n    wake_waiters(me, row.read_wait());\n",
-    "    me.add_hot(row.head(), count as i32);\n    let now = held(row);\n    if now >= PIPE_BUF || row.bytes().get() - now < PIPE_BUF {\n        wake_waiters(me, row.read_wait());\n    }\n",
+    "    me.add_hot(row.head(), count as i32);\n    wake_for(me, row.read_wait(), Ready::READ);\n",
+    "    me.add_hot(row.head(), count as i32);\n    let now = held(row);\n    if now >= PIPE_BUF || row.bytes().get() - now < PIPE_BUF {\n        wake_for(me, row.read_wait(), Ready::READ);\n    }\n",
   ),
   fault(
     "writer-called-only-when-all-is-read",
@@ -248,7 +248,7 @@ export const pipeFaults = [
     "block-given-and-no-reader-called",
     WAITS,
     LENT,
-    "    wake_waiters(me, row.read_wait());\n",
+    "    wake_for(me, row.read_wait(), Ready::READ);\n",
     "",
   ),
   fault(

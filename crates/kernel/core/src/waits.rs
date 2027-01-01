@@ -14,6 +14,7 @@ use crate::disk::pages_over;
 use crate::held::{Step, hold};
 use crate::terminals;
 use abi::layout::{Errno, FileKind, feature, kernel, store};
+use abi::questions::Ready;
 use abi::times::{Handled, Limit, Milliseconds, Moment};
 use abi::{Reply, Seen, Stop};
 use ground::Cut;
@@ -183,14 +184,23 @@ const _: () = assert!(CLEAR_THROUGH > 0);
 /// Wake everybody on release. A poll bit left behind is harmless, just like a bit on a second
 /// list of that poll. Its next ordinary wake or reuse of the row clears it.
 pub fn wake_waiters(me: Locked, list: &WaitList) {
-    notify::<true>(me, list);
-    tell_watchers(me, list);
+    wake_for(me, list, FOR_ALL);
 }
+/// The same when it is known what the file is ready for now. As on Linux, a watch that didn't ask for that hears nothing, or an
+/// `epoll` around its own would take it for news.
+pub fn wake_for(me: Locked, list: &WaitList, news: Ready) {
+    notify::<true>(me, list);
+    if let Some(first) = list.watch.get() {
+        tell_watches::<true>(me, list, first, news, Told::NOBODY);
+    }
+}
+/// What every watch hears of that is still to hear of anything.
+const FOR_ALL: Ready = Ready::ERROR;
 /// The same for those alone who watch it with an `epoll`.
 #[inline(always)]
 pub fn tell_watchers(me: Locked, list: &WaitList) {
     if let Some(first) = list.watch.get() {
-        tell_watches::<true>(me, list, first, Told::NOBODY);
+        tell_watches::<true>(me, list, first, FOR_ALL, Told::NOBODY);
     }
 }
 /// Nothing is new, but the moment until which somebody sleeps is another one now. So whoever waits here, or for an `epoll` that
@@ -198,7 +208,7 @@ pub fn tell_watchers(me: Locked, list: &WaitList) {
 pub fn look_again(me: Locked, list: &WaitList) {
     wake_threads(me, list);
     if let Some(first) = list.watch.get() {
-        tell_watches::<false>(me, list, first, Told::NOBODY);
+        tell_watches::<false>(me, list, first, FOR_ALL, Told::NOBODY);
     }
 }
 #[inline(always)]
@@ -236,6 +246,7 @@ fn tell_watches<const IS_NEW: bool>(
     me: Locked,
     list: &WaitList,
     first: WatchId,
+    news: Ready,
     mut told: Told,
 ) -> Told {
     let mut next = Some(first);
@@ -243,7 +254,7 @@ fn tell_watches<const IS_NEW: bool>(
         let Some(watch) = next else {
             break;
         };
-        told = tell_watch::<IS_NEW>(me, watch, told);
+        told = tell_watch::<IS_NEW>(me, watch, news, told);
         next = watch.after_on(list);
     }
     told
@@ -252,14 +263,14 @@ fn tell_watches<const IS_NEW: bool>(
 /// one, but not in a circle.
 #[inline(always)]
 pub fn make_ready(me: Locked, watch: WatchId) {
-    tell_watch::<true>(me, watch, Told::NOBODY);
+    tell_watch::<true>(me, watch, FOR_ALL, Told::NOBODY);
 }
 /// Nobody waits in an `epoll` that had something to tell before. But others that watch it may want to hear of each change. When
 /// nothing `IS_NEW`, this only wakes whoever waits.
 #[inline(always)]
-fn tell_watch<const IS_NEW: bool>(me: Locked, watch: WatchId, told: Told) -> Told {
+fn tell_watch<const IS_NEW: bool>(me: Locked, watch: WatchId, news: Ready, told: Told) -> Told {
     let row = watch.row();
-    let Some(epoll) = row.epoll().get().filter(|_| row.events().get().is_any()) else {
+    let Some(epoll) = row.epoll().get().filter(|_| row.events().get().hears(news)) else {
         return told;
     };
     let list = epoll.row().wait();
@@ -272,7 +283,8 @@ fn tell_watch<const IS_NEW: bool>(me: Locked, watch: WatchId, told: Told) -> Tol
     }
     match list.watch.get() {
         Some(first) if told.0 & epoll.bit() == 0 => {
-            tell_watches::<IS_NEW>(me, list, first, Told(told.0 | epoll.bit()))
+            // For others an `epoll` with something to tell is a file with something to read.
+            tell_watches::<IS_NEW>(me, list, first, Ready::READ, Told(told.0 | epoll.bit()))
         }
         _ => told,
     }
