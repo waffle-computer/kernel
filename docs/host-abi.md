@@ -752,6 +752,19 @@ delivered every line. Linux retained a later part of the echo, while Waffle reta
 Waffle processes input in order. If unread input fills the slave queue, a restart key behind
 that input waits for a read or flush. Linux can look ahead for flow keys.
 
+A program that types may look late or never. So the last 4 KiB of the ring are kept for its echo:
+slave writes wait once 28 KiB are unread, and what is typed still shows behind that. Once the echo
+has filled those 4 KiB too, input goes on and further echo is left out. Linux keeps as much. The page
+always looks, so output there can take the whole ring, and a key waits for room, so nothing is
+missing on the screen.
+
+Input that nobody has read stays when `ICANON` is cleared and set again. The line that was being
+typed then counts as finished, and further keys wait until there is room behind it.
+
+`tcflush` counts from the side that calls it. On the master `TCIFLUSH` discards what the program has
+printed, and `TCOFLUSH` the typed bytes that the terminal has not taken yet. What it has taken stays
+readable for the program, as on Linux.
+
 ### Job control
 
 Job control on controlling terminals follows POSIX semantics:
@@ -779,8 +792,8 @@ Job control on controlling terminals follows POSIX semantics:
 - Background writes when `TOSTOP` is set, and background mutating terminal ioctls (`TCSETS*`,
   `TCFLSH`, `TCSBRK`, `TCXONC`, `TIOCSPGRP`), return `-EIO` for an orphaned process group and
   otherwise deliver `SIGTTOU` to the caller's process group (proceeding directly if `SIGTTOU` is
-  ignored or blocked). `TIOCSPGRP` of an orphaned process group returns `-ENOTTY` instead, as on
-  Linux.
+  ignored or blocked). On the master only `TCSETS*` does so, because both sides share the settings.
+  `TIOCSPGRP` of an orphaned process group returns `-ENOTTY` instead, as on Linux.
 - Closing the last PTY master sends `SIGHUP` and `SIGCONT` to the session leader. When the leader
   exits, the former foreground group gets both signals. Acquiring another controlling terminal
   clears the saved group. If the leader exits with a PTY still attached, its foreground group
@@ -1575,8 +1588,7 @@ runtime_fs.fd_add_seals(fd: u32, seals: u32) -> errno
 The five `sem_*` imports are in [Named semaphores](#named-semaphores).
 
 `nprocessors` writes the kernel's CPU count as a little-endian u32. The kernel reports the host's
-`navigator.hardwareConcurrency`, from one to sixteen processors: half the per-process limit of 32
-secondary pthreads, regardless of current occupancy. Both
+`navigator.hardwareConcurrency`, from one to sixteen processors, regardless of current occupancy. Both
 `sysconf(_SC_NPROCESSORS_ONLN)` and `sysconf(_SC_NPROCESSORS_CONF)` use this count.
 `uname_release` writes `6.18.0-waffle` followed by a NUL. It returns `ERANGE` if
 the buffer cannot hold both. Each call checks its entire output span first and returns
@@ -1843,8 +1855,15 @@ Threads share the process's descriptors and memory. Each has a
 
 ### Thread limits
 
-A process can have 32 secondary threads in addition to its main thread.
-The per-user limit below also applies.
+A process can have 128 secondary threads in addition to its main thread. With
+all of them alive, `pthread_create` fails with `EAGAIN` until one has ended.
+This limit doesn't keep the process from calling `fork`.
+
+All processes and threads of a page share a table of 320 rows. Programs can't
+take the last 8, which are for commands that the page starts. When no other row
+is free, `pthread_create`, `fork` and `posix_spawn` fail with `EAGAIN`. A thread
+gives its row back after it has ended. A child that has ended keeps its row until
+its parent waits for it, as on Linux. The per-user limit below also applies.
 
 ### When a thread ends
 
@@ -2065,7 +2084,9 @@ an unsupported type with `ENOTSUP` and a protocol mismatch with
 Sends accept `MSG_DONTWAIT` (`0x40`) and `MSG_NOSIGNAL` (`0x4000`).
 Receives also accept `MSG_PEEK` (1), `MSG_WAITALL` (2), `MSG_TRUNC`
 (`0x20`) and `MSG_CMSG_CLOEXEC` (`0x40000000`). Unknown bits give
-`ENOTSUP`. Lengths and flag outputs are u32 words. Advance by the actual
+`ENOTSUP`. `MSG_PEEK | MSG_WAITALL` doesn't wait for the whole length: it
+returns what is there, as POSIX allows, where Linux waits on a TCP socket.
+Lengths and flag outputs are u32 words. Advance by the actual
 count on short stream transfers. Blocking calls can return `EINTR` before
 progress. Untimed socket waits can restart with `SA_RESTART`. With a
 socket timeout a handler can interrupt the wait even with `SA_RESTART`.
@@ -2231,7 +2252,9 @@ A [page lookup](network-lookup.md) uses its own options.
   [Outbound egress](#outbound-egress). The chain must start at the question name, give each name
   on it at most one `IN` CNAME to a name not yet on it, and hold at most eight hops; any other
   shape, an unreadable record or a question name that is not a hostname adds nothing. Ignored,
-  late and failed exchanges add nothing.
+  late and failed exchanges add nothing. A hint stays for the shortest TTL on that chain and for
+  at least 120 seconds, also when the TTL is 0. An address keeps two names, and a record 4,096
+  addresses, so newer ones can push a hint out earlier.
 - **Truncation.** An answer `resolve` returns with `TC` already set may hold partial record sets
   (RFC 2181 §9), so it neither adds nor removes a hint. The forwarder's own truncation of a UDP
   reply over the guest's limit does not affect learning: the hints come from the complete answer

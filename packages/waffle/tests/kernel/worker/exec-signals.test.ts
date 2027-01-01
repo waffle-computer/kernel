@@ -15,6 +15,7 @@ import { chooseForFile } from "../scene.ts"
 import { newWorker } from "../world.ts"
 import {
   FIRST,
+  ORDERS,
   TERM,
   TIMES,
   USR1,
@@ -154,6 +155,75 @@ test("a signal for one thread: what waits for the caller goes on with it, what w
   expect(play(always(runs(bits(USR1), bits(USR1))), tell(Who.Second), all, before)).toEqual([])
   expect(play(always(runs(0, bits(USR1))), tell(Who.First), all, before)).toEqual([])
   expect(play(always(runs(0, bits(USR1))), tell(Who.Third), all, before)).toEqual([])
+})
+
+/** What a thread sends with `raise` or `pthread_kill` that has to leave and hasn't learned it yet, and what comes of that. */
+const LAST_SIGNALS: Readonly<
+  Record<string, { signal: number; expected: string; prepare?: (all: Scene, to: Thread) => void }>
+> = {
+  "one that is blocked": {
+    signal: USR1,
+    expected: runs(),
+    prepare: (_, to) => mask(to, USR1),
+  },
+  "one that the old program catches": {
+    signal: USR1,
+    expected: runs(),
+    prepare: (all) => dispose(all, USR1, SignalMode.HANDLE),
+  },
+  "one that stops": { signal: STOP, expected: runs() },
+  "one that ends a process": { signal: USR1, expected: ended(USR1) },
+}
+/** Who sends it to whom while the threads leave, and which thread has called exec. */
+const LAST_SENDERS = [
+  { by: Who.Second, from: Who.First, to: Who.First },
+  { by: Who.Second, from: Who.Third, to: Who.First },
+  { by: Who.Second, from: Who.Third, to: Who.Third },
+  { by: Who.First, from: Who.Third, to: Who.Third },
+]
+/** Each of these at every moment until the sender itself has left. */
+const LAST_COURSES = LAST_SENDERS.flatMap((sender) =>
+  ORDERS.flatMap((order) =>
+    Array.from({ length: order.indexOf(sender.from) + 1 }, (_, time) => ({
+      ...sender,
+      order,
+      time,
+    })),
+  ),
+)
+for (const [name, { signal, expected, prepare }] of Object.entries(LAST_SIGNALS))
+  test(`a thread that leaves for the next program sends ${name} to a thread: the next program never gets it`, () => {
+    for (const { by, from, to, order, time } of LAST_COURSES) {
+      const all = scene()
+      const number = all.page.proc(all[to].slot, P.Thread)
+      prepare?.(all, all[to])
+      exec(all[by])
+      for (const who of order.slice(0, time)) leave(all[who])
+      new HostSignals(all[from].kernel).tell(all[from].slot, number, signal)
+      for (const who of order.slice(time)) leave(all[who])
+      const course = `${by} calls exec, ${from} to ${to}, ${time} of ${order.join(" ")}`
+      expect(`${course}: ${outcome(all)}`).toBe(`${course}: ${expected}`)
+    }
+  })
+
+test("a signal waits for the process and once more for the thread that calls exec: the next program gets both", () => {
+  /** How often a program that asks for it would get it. */
+  const waiting = ({ page, slot: home }: Scene, slot: number): number =>
+    [page.proc(slot, P.Pending), page.proc(home, P.Shared)].filter((set) => set & bits(USR1)).length
+  for (const who of [Who.First, Who.Second])
+    for (const order of ORDERS) {
+      const all = scene()
+      const caller = all[who]
+      const { slot, kernel } = caller
+      maskAll([all.first, all.second, all.third], USR1)
+      expect(new HostSignals(kernel).tell(slot, kernel.proc(slot, P.Thread), USR1)).toBe(0)
+      send(all, USR1)
+      expect(waiting(all, slot)).toBe(2)
+      exec(caller)
+      for (const thread of order) leave(all[thread])
+      expect(outcome(all)).toBe(runs(bits(USR1), bits(USR1)))
+      expect(waiting(all, all.slot)).toBe(2)
+    }
 })
 
 test("a signal that waited for a handler of the caller ends the next program", () => {

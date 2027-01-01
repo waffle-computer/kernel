@@ -35,7 +35,7 @@ import { page } from "../graphics/questions.ts"
 import type { KnownMemory, SharedImages } from "./shared-images.ts"
 import { compileNow } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
-import { forkErrno } from "./fork-errno.ts"
+import { forkErrno, mayForkLater } from "./fork-errno.ts"
 import {
   adopt,
   arenaOf,
@@ -70,7 +70,7 @@ import { Instances } from "./instances/instances.ts"
 import type { MemoryBudget, Waiting } from "./instances/memory-budget.ts"
 import { reasonOf } from "./instances/refusal.ts"
 import { Room } from "./instances/room.ts"
-import { type Copies, type Counters, type HostOptions, Spread } from "./options.ts"
+import { type Copies, type Counters, type Forking, type HostOptions, Spread } from "./options.ts"
 import { forkInside, PackedError, strangerProblem } from "./packed.ts"
 import type { Slots } from "./instances/slots.ts"
 import { traced } from "./traced.ts"
@@ -252,13 +252,16 @@ export abstract class Host implements Lifecycle {
     p.awaited = program
     return this.kernel.blockUntil(p.slot)
   }
-  /** It has ended. When nobody else waits for the program, what is under way for it may never come to an end, so the next one begins anew. */
+  /** It has ended or goes on. When nobody else waits for the program, what is under way for it may never come to an end, so the next one begins anew. */
   private waitNoMore({ slot, awaited }: Task): void {
     if (!awaited?.work || !awaited.waiting.includes(slot)) return
     awaited.waiting = awaited.waiting.filter((other) => other !== slot)
-    if (awaited.waiting.length > 0) return
-    awaited.work.abort()
-    this.programs.endWork(awaited)
+    if (awaited.waiting.length === 0) this.cancelWork(awaited)
+  }
+  /** Nobody hears what comes of it. */
+  private cancelWork(program: Program): void {
+    program.work?.abort()
+    this.programs.endWork(program)
   }
   /** Does something for a program without waiting for it, one thing at a time, and wakes its `waiting` processes afterwards. */
   private async workOn<Made>(
@@ -597,7 +600,7 @@ export abstract class Host implements Lifecycle {
     if (p.preparing) this.giveUp(p, p.preparing)
     this.endStarts(p)
     this.room.drop(p)
-    if (p.awaited) this.waitNoMore(p)
+    this.waitNoMore(p)
     this.tasks.delete(p.slot)
     this.kernel.changes.setLoad(this.tasks.size)
     this.kernel.end(p.slot, p.over!)
@@ -663,23 +666,30 @@ export abstract class Host implements Lifecycle {
 
   forkReserve(p: Task): number {
     const result = this.mayFork(p)
-    if (result !== BLOCK) p.callers = undefined
+    if (result === BLOCK) return result
+    p.callers = undefined
+    // A Worker that asks for memory wakes it too, and then it may hear something else than what it has waited for.
+    this.waitNoMore(p)
     return result
   }
   private mayFork(p: Task): number {
-    if (this.kernel.isFull) return -EAGAIN
     const image = p.image!
     const { program } = image
+    // First, because whatever this fork hears, the next one must not hear of it.
+    const failure = this.takeForkFailure(program, p)
+    if (this.kernel.isFull) return -EAGAIN
     // Its stack is not under this call any more when the call is made again after a wait.
     if (!program.isWhole) p.callers ??= this.lookAtStack(image)
-    const failure = this.takeForkFailure(program, p)
     const isCovered = this.coversCallers(program, p)
     if (!isCovered) return failure === 0 ? this.awaitCompanion(p, program) : -failure
-    const errno = this.lendsMemory(p) ? 0 : this.room.toFork(p, image, this.forksApart(p))
+    const errno = this.roomToFork(p, image)
     if (errno !== 0) return errno
     if (this.getsCopies(image)) return 0
     this.room.drop(p)
     return -ENOMEM
+  }
+  protected roomToFork(p: Task, image: Image): number {
+    return this.lendsMemory(p) ? 0 : this.room.toFork(p, image, this.forksApart(p))
   }
   /** Its next child borrows its memory. One of a signal handler, or beside other threads, always gets its own, see `copyApart`. */
   private lendsMemory(p: Task): boolean {
@@ -739,25 +749,45 @@ export abstract class Host implements Lifecycle {
   protected abstract awaitCompanion(p: Task, program: Program): number
   protected loadCompanion(program: Program): void {
     const file = program.companions.length
+    const { mutex } = this.kernel
+    const forking = {
+      id: program.id,
+      module: program.module!,
+      bytes: () => this.bytesOf(program),
+    }
     void this.workOn(
       program,
       (signal) =>
-        this.options.companion(
-          { id: program.id, module: program.module!, bytes: () => this.bytesOf(program) },
-          file,
-          signal,
+        this.budget.roomToMake(
+          () => this.makeCopies(forking, file, signal),
+          // What is loaded ahead takes nothing from others. Who begins to wait meanwhile is a reason to go on.
+          () => !signal.aborted && program.waiting.length > 0 && !mutex.isRetired,
+          mayForkLater,
         ),
-      (copies) => this.gotCopies(program, copies, file),
+      (copies) => this.gotCopies(program, copies),
       (error) => this.noCompanion(program, error),
     )
+  }
+  private async makeCopies(program: Forking, file: number, signal: AbortSignal): Promise<Copies> {
+    let isMade = true
+    try {
+      const copies = await this.options.companion(program, file, signal)
+      isMade = copies.hasAll
+      return copies
+    } catch (error) {
+      // The next one that it refuses could be a parent that waits for its child. That has to hear of it before it forks.
+      if (mayForkLater(error)) this.instances.hasRefused()
+      throw error
+    } finally {
+      // The tool had a memory for it, or perhaps had one.
+      if (isMade) this.slots.leftBehind()
+    }
   }
   /** Only a program with a number can fork. */
   private bytesOf({ id }: Program): Uint8Array<ArrayBuffer> | undefined {
     return id < this.image.entries.length ? this.image.bytesOf(id).slice() : undefined
   }
-  private gotCopies(program: Program, { module: copies, hasAll }: Copies, file: number): void {
-    // Another Worker may have been faster.
-    if (program.companions.length > file) return
+  private gotCopies(program: Program, { module: copies, hasAll }: Copies): void {
     const all = program.companions.concat(copies)
     this.canFork(program, all, hasAll ? all.length : program.fork!.files)
     const { id, module, first, again, shared, long, tables, fork, outside, companions } = program
@@ -789,10 +819,14 @@ export abstract class Host implements Lifecycle {
   private learnCopies(program: Program, { companions = [], fork }: Compiled): void {
     const { companions: own, isWhole } = program
     if (isWhole || !fork || companions.length === 0) return
-    if (companions.length > own.length) return this.canFork(program, companions, fork.files)
-    // The other one has made all of them, instead of the part that is here.
-    if (companions.length === fork.files)
-      this.canFork(program, own.concat(companions), own.length + companions.length)
+    const isMore = companions.length > own.length
+    // The other one may have made all of them, instead of the part that is here.
+    if (!isMore && companions.length !== fork.files) return
+    if (isMore) this.canFork(program, companions, fork.files)
+    else this.canFork(program, own.concat(companions), own.length + companions.length)
+    // What is under way here is for one of these. Whoever waits looks again what is still missing, and that has tries of its own.
+    this.cancelWork(program)
+    this.wakeWaiting(program)
   }
   /** `files`: with so many modules it has all copies. */
   private canFork(
@@ -853,7 +887,7 @@ export abstract class Host implements Lifecycle {
     this.kernel.changes.forgetChild(child.slot)
     this.finish(child)
   }
-  private forkFailed(image: Image, parent: Task, result: number): void {
+  protected forkFailed(image: Image, parent: Task, result: number): void {
     this.room.drop(parent)
     parent.forkResult = result
     rewind(image, arenaOf(image), parent.entry, this.entrance)

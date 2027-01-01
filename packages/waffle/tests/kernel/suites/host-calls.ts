@@ -30,11 +30,13 @@ const HANG_MS = 2 * MINUTE_MS
 const LEAVE_MS = 10_000
 /**
  * The files of a runtime are in memory here, and most of these cases are about a disk. Of the others, four get their program from
- * the page's server, and the rest count the Workers of a page.
+ * the page's server, two change the browser's Web Locks inside a Worker, and the rest count the Workers of a page.
  */
 const ONLY_IN_PAGE: readonly string[] = [
   "life: the first disk links once across preparation and opening",
   "life: the first disk returns shared memory when the page gives up during downloads",
+  "life: a page refuses Workers that have other Web Locks, also while nobody looks at it",
+  "adapters: a program that runs JavaScript doesn't start when its Worker has other Web Locks than the page, and the app hears why",
   "boot: a system that restarts itself finds its files again",
   "life: when a Worker ends by itself while its programs write, their files stay whole and are saved",
   "life: a file of the volume goes before the page's, which comes back once that is gone",

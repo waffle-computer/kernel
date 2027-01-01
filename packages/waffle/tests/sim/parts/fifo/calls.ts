@@ -1,7 +1,6 @@
 /** What the part beside a program does between the two halves of open. */
 import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { FdFlag } from "../../../../kernel/abi/wire.ts"
-import { answerOf, valueOf } from "../../../../kernel/core/reply.ts"
 import { Answer, OpenHas, OpenHow } from "../../../../kernel/core/shared-numbers.ts"
 import { Errno, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
 import { offeredBy, onceFree } from "../../rust/core.ts"
@@ -38,7 +37,7 @@ function waitFor(
 
 interface Opens {
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
-  finish_open(caller: number, closesWithExec: number): bigint
+  finish_open(caller: number, closesWithExec: number): number
 }
 
 export function callsFor(kernel: WorkerInRust, slot: number, memory: WebAssembly.Memory): Calls {
@@ -48,10 +47,9 @@ export function callsFor(kernel: WorkerInRust, slot: number, memory: WebAssembly
   const caller = core.caller(slot)
   const staged = (): number => stagePath(core, PATH)
   const meet = (): number => {
-    const reply = exports.finish_open(caller, 0)
-    const answer = answerOf(reply)
-    if (answer === Answer.DONE) return valueOf(reply)
-    if (answer === Answer.NOT_YET) kernel.parkedAt = valueOf(reply) | 0
+    const answer = exports.finish_open(caller, 0)
+    if (answer === Answer.DONE) return core.more
+    if (answer === Answer.NOT_YET) kernel.parkedAt = core.more | 0
     return answer
   }
   return {
