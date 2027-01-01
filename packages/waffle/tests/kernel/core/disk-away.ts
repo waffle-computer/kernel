@@ -35,6 +35,7 @@ import { DIRECTORY, Folder, nameOf } from "./away-folder.ts"
 import { coreNamed } from "./builds.ts"
 import { Dice } from "./dice.ts"
 import { atOnce, CREATE, differ, isLeftOutIn, isSaved, lines, PAGE, Volume } from "./disk-volume.ts"
+import { neighbourCases } from "./disk-neighbours.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { fillAt, mkdir, rmdir, stat, unlink } from "./programs.ts"
@@ -57,7 +58,7 @@ const FIRST = { entry: 0, cookie: 0 }
 const ONE = { inodes: 1, entries: 1 }
 /** Compare the actual moves with a map of the cookies that should still be on disk. */
 function moveRandomly(f: Findings, dice: Dice): void {
-  const folder = new Folder(f, NAMES)
+  const folder = new Folder(f, NAMES, String, new Volume(undefined, undefined, { neighbours: 0 }))
   const { volume, row, file, names } = folder
   folder.letNamesGo()
   folder.make()
@@ -109,6 +110,7 @@ function emptyTable(f: Findings, { h, core }: Volume, path: string, pages: numbe
 }
 
 const cases: Cases = {
+  ...neighbourCases,
   "random names come and go, and the table says what a plain map says"(f) {
     for (const seed of [1, 2, 3, 4]) moveRandomly(f, new Dice(seed))
   },

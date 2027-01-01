@@ -4,7 +4,7 @@ import { AWAY_COOKIE, AWAY_HASH, AWAY_WORDS, DIRECT_PAGES } from "../../kernel/t
 import { FileType, SOURCE_WORDS } from "../../kernel/tables/files.ts"
 import { Saved, SavedName, TYPE_SHIFT } from "../log/records.ts"
 import { Damaged } from "./damage.ts"
-import { HandleLost } from "./disk-file.ts"
+import { HandleLost, isMissing } from "./disk-file.ts"
 import type { Index } from "./index.ts"
 import { eachPlace, Item } from "./items.ts"
 
@@ -114,6 +114,21 @@ export function namedBy(
     return undefined
   }
 }
+/** An optional read after a successful lookup. An unreadable neighbour ends
+ * the read-ahead. A lost handle is reopened on the disk Worker's next turn. */
+export function* following(
+  index: Index,
+  directory: number,
+  cookie: number,
+  most: number,
+): Iterable<SavedEntry> {
+  try {
+    for (const link of linksBehind(index, directory, cookie, most)) yield entryOf(index, link)
+  } catch (error) {
+    if (!(error instanceof HandleLost || isMissing(error))) throw error
+  }
+}
+
 function entryOf({ tree }: Index, link: SavedLink): SavedEntry {
   const { file, cookie, length: bytes, name } = link
   const inode = new Int32Array(Saved.WORDS)

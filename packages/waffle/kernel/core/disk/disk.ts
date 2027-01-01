@@ -493,7 +493,7 @@ export const inRust =
   (given) => {
     const memory = new MemoryInRust(core, given)
     const cache = new PagesInRust(core, given, memory)
-    const limits = { ...limitsFor(given.at.pages), ...overrides }
+    const limits = { ...limitsFor(given.at.pages, given.at.inodes), ...overrides }
     const names = new NamesInRust(core, given, cache, limits)
     return {
       changes: new ChangesInRust(core, names),

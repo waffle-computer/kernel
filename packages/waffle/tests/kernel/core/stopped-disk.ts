@@ -323,9 +323,9 @@ function withTable(h: Hand): void {
 }
 
 const FIRST_NAME = { entry: 0, cookie: 0 }
-function singleName(disk: DiskCore): void {
+function singleName(disk: DiskCore, index = 0): void {
   const { inode, file, names, here } = cold
-  const name = names[0]!
+  const name = names[index]!
   putGiven(disk.stage, 0, name, here.get(name.file) ?? 0)
   expect("a name comes", disk.putOneName(inode, file, FIRST_NAME) > 0, true)
 }
@@ -557,6 +557,14 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
   "a saved name comes alone": {
     prepare: withTable,
     call: (h) => singleName(coreOf(h.world)),
+    worker,
+  },
+  "a neighbour comes after the requested name": {
+    prepare(h) {
+      withTable(h)
+      singleName(beside(h))
+    },
+    call: (h) => singleName(coreOf(h.world), 1),
     worker,
   },
   "a saved name leaves alone": {

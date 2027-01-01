@@ -32,6 +32,7 @@ export class NameRoom {
   evicted = 0
   readonly here = new Map<number, number>()
   private readonly cursors = new Map<number, NameSeen>()
+  private readonly readThrough = new Map<number, number>()
   private readonly away: AwayInRust
   private readonly extra: FreeRows
   private readonly large: number
@@ -63,6 +64,7 @@ export class NameRoom {
   forget(file: number): void {
     this.here.delete(file)
     this.cursors.delete(file)
+    this.readThrough.delete(file)
   }
   next(file: number): NameSeen {
     return this.cursors.get(file) ?? FIRST
@@ -120,6 +122,42 @@ export class NameRoom {
     const free = { inodes: 0, entries: 0 }
     this.some(row, file, keep, free, { inodes: here, entries: here }, 0, here, true)
     return this.core.letAwayGo(row, file) === Leaving.Gone
+  }
+
+  /** A lone lookup doesn't start a scan. A different directory has its own place. */
+  follows(file: number, cookie: number): boolean {
+    const previous = this.readThrough.get(file)
+    this.readThrough.set(file, cookie)
+    return previous === cookie - 1
+  }
+
+  /** Keep the usual eighth for other calls. If this directory has at least
+   * that much itself, one batch of its older names may trade places with
+   * its neighbours. Never take another directory's rows or rebuild a table. */
+  forNeighbours(row: number, file: number, keep: number, wanted: FreeRows): FreeRows {
+    const free = this.core.countFreeRows({
+      inodes: this.extra.inodes + wanted.inodes,
+      entries: this.extra.entries + wanted.entries,
+    })
+    const spare = missing(this.extra, free)
+    if (enough(spare, wanted) || !this.given.isTreeCurrent()) return spare
+    const inode = this.directory(file, row)
+    const { w } = this.given
+    if (!inode || w[inode + I.ABSENT] !== Absent.SOME) return spare
+    if (w[inode + I.COUNT]! - w[inode + I.AWAY_COUNT]! < this.extra.inodes) return spare
+    const most = Math.min(this.limits.atOnce, wanted.inodes)
+    const { next, made } = this.core.letSomeGo(
+      row,
+      file,
+      keep,
+      this.next(file),
+      0,
+      most,
+      missing(spare, wanted),
+    )
+    this.cursors.set(file, next)
+    if (made.entries > 0) this.credit(spare, made)
+    return spare
   }
 
   tidy(): void {

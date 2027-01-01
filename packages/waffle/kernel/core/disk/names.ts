@@ -1,6 +1,7 @@
 /** Names that are saved leave memory and come back, with the core in Rust. Which directory goes is said here. */
 import type { Given, NameCache, PageCache } from "../../../store/disk/helpers.ts"
-import { namedBy, namesIn, type SavedEntry } from "../../../store/disk/saved-names.ts"
+import { following, namedBy, namesIn, type SavedEntry } from "../../../store/disk/saved-names.ts"
+import { hashOf } from "../../tables/name-hash.ts"
 import { Errno } from "../../tables/files.ts"
 import {
   Absent,
@@ -14,9 +15,9 @@ import {
   OVERFLOW_WORDS,
 } from "../../tables/store.ts"
 import { Saved } from "../../../store/log/records.ts"
-import { GIVEN_NAME } from "../area.ts"
+import { GIVEN_NAME, LISTED_NAME } from "../area.ts"
 import type { DiskCore } from "./disk.ts"
-import { DiskList, Leaving } from "../shared-numbers.ts"
+import { DiskList, Leaving, ListedAs } from "../shared-numbers.ts"
 import { NameRoom } from "./name-room.ts"
 import type { NameLimits } from "./limits.ts"
 
@@ -48,7 +49,7 @@ export class NamesInRust implements NameCache {
     private readonly core: DiskCore,
     private readonly given: Pick<Given, "w" | "at" | "index" | "isTreeCurrent">,
     cache: PageCache,
-    limits: NameLimits,
+    private readonly limits: NameLimits,
   ) {
     this.room = new NameRoom(core, given, cache, limits)
   }
@@ -132,19 +133,53 @@ export class NamesInRust implements NameCache {
       if (entry === undefined) return -Errno.IO
       if (entry === null) return this.core.putOneName(row, file, this.room.next(file), true)
       if (wordsFor(entry, 0) > this.core.stage.length) return -Errno.IO
-      const errno = this.one(row, file, entry)
-      if (errno !== 0) return errno
+      const child = this.one(row, file, entry, ROOM_TRIES)
+      if (child < 0) return child
+      // A collision is not a sign that a program is reading in order.
+      if (child > 0 && cookies.length === 1 && this.room.follows(file, cookie))
+        this.neighbours(row, file, cookie, child)
     }
     return 0
   }
-  private one(row: number, file: number, entry: SavedEntry): number {
-    for (let tries = 0; tries <= ROOM_TRIES; tries++) {
+  private neighbours(row: number, file: number, cookie: number, keep: number): void {
+    if (!this.limits.neighbours) return
+    const { core } = this
+    const entries = Array.from(following(this.given.index, file, cookie, this.limits.neighbours))
+    if (entries.length === 0) return
+    // Don't give up another name for one that came or changed since the last save.
+    const names = entries.map(({ name, length, cookie }) => ({
+      hash: hashOf(name, length),
+      cookie,
+    }))
+    if (!core.whichAreListed(row, file, names)) return
+    const away = entries.filter(
+      (entry, i) =>
+        core.stage[i * LISTED_NAME.WORDS + LISTED_NAME.FILE] === ListedAs.SAVED &&
+        wordsFor(entry, 0) <= core.stage.length,
+    )
+    if (away.length === 0) return
+    const spare = this.room.forNeighbours(row, file, keep, {
+      inodes: away.length,
+      entries: away.reduce((sum, entry) => sum + rowsOf(entry), 0),
+    })
+    for (const entry of away) {
+      const rows = rowsOf(entry)
+      if (spare.inodes === 0 || spare.entries < rows) break
+      if (this.one(row, file, entry, 0) <= 0) break
+      this.room.follows(file, entry.cookie)
+      spare.inodes--
+      spare.entries -= rows
+    }
+  }
+  /** The file's row, zero when no longer wanted, or a negative errno. */
+  private one(row: number, file: number, entry: SavedEntry, retries: number): number {
+    for (let tries = 0; tries <= retries; tries++) {
       // A second link only needs a name. Making room for it may evict the file,
       // so find its row again on each try.
       const shared = this.rowOf(entry.file)
       putGiven(this.core.stage, 0, entry, shared ?? 0)
       const child = this.core.putOneName(row, file, this.room.next(file))
-      if (child === -Errno.NOSPC && tries < ROOM_TRIES) {
+      if (child === -Errno.NOSPC && tries < retries) {
         const wanted = shared
           ? { inodes: 0, entries: rowsOf(entry) - rowsFor(entry.text.length) }
           : { inodes: 1, entries: rowsOf(entry) }
@@ -154,7 +189,7 @@ export class NamesInRust implements NameCache {
       if (child <= 0) return child
       if (entry.inode[Saved.NLINK]! > 1) this.shared.set(entry.file, child)
       this.given.w[Head.NAMES_IN] = ++this.brought
-      return 0
+      return child
     }
     return -Errno.NOSPC
   }
