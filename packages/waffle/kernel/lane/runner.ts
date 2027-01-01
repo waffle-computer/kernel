@@ -4,8 +4,9 @@ import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { newBroken, wrapped } from "../abi/gate.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { Guest } from "../abi/wire.ts"
-import { Ask } from "../worker/first-memory.ts"
+import { Guest, type OwnSize } from "../abi/guest.ts"
+import { Ask, type OutsideMemory, PAGE } from "../worker/first-memory.ts"
+import { growAhead } from "../worker/grow-ahead.ts"
 import { takePageClock } from "../worker/page-clock.ts"
 import { wantedBy } from "../abi/wanted.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
@@ -19,11 +20,33 @@ import { ALWAYS } from "./shapes.ts"
 
 const SIGSEGV = 11
 
+/**
+ * The memory of a program with an adapter. `view` and `bytes` go over all of it, also over what was made ahead and the program
+ * doesn't have yet. An adapter may keep them until the memory grows, which empties them, as if nothing were made ahead. Whoever
+ * checks an address asks the program how far it goes, so a call gets EFAULT behind that.
+ */
+class LaneGuest extends Guest {
+  private own: OwnSize = { value: 0 }
+
+  /** `own` is the program's count of its pages. */
+  lend(memory: WebAssembly.Memory, own: OwnSize): void {
+    this.own = own
+    this.bind(memory)
+  }
+  override pages(): number {
+    return this.own.value
+  }
+  override upTo(end: number): number {
+    return Math.min(end, this.own.value * PAGE)
+  }
+}
+
 interface Exports {
   readonly memory: WebAssembly.Memory
   readonly _start: () => void
   readonly __waffle_signal_dispatch?: () => number
   readonly __waffle_ask: WebAssembly.Table
+  readonly __waffle_pages: WebAssembly.Global<"i32">
 }
 
 /** Comes before or after the program that waits for it, and only when that has a `connect`. */
@@ -69,7 +92,7 @@ async function prepare(
     return undefined
   }
 }
-async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<void> {
+async function run(caller: Caller, guest: LaneGuest, start: RunnerStart): Promise<void> {
   const broken = newBroken()
   const ready = await prepare(caller, guest, start)
   if (!ready) return
@@ -86,9 +109,9 @@ async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<vo
   }
   try {
     caller.begins()
-    const { memory, _start, __waffle_signal_dispatch, __waffle_ask } =
+    const { memory, _start, __waffle_signal_dispatch, __waffle_ask, __waffle_pages } =
       instance.exports as unknown as Exports
-    guest.bind(memory)
+    guest.lend(memory, __waffle_pages)
     // Nobody else waits for this Worker.
     __waffle_ask.set(
       Ask.PAUSE,
@@ -98,7 +121,7 @@ async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<vo
       Ask.GROW,
       wrapped(
         "i",
-        ((missing: number) => larger(memory, missing)) as WebAssembly.ImportValue,
+        ((missing: number) => larger(memory, outside!, missing)) as WebAssembly.ImportValue,
         broken,
       ),
     )
@@ -121,14 +144,17 @@ function isOverflow(error: unknown): boolean {
     return false
   }
 }
-/** 0 when there is no room. */
-function larger(memory: WebAssembly.Memory, missing: number): number {
-  try {
-    memory.grow(missing)
-    return 1
-  } catch {
-    return 0
+/** 0 when there is no room. Nobody counts this memory: what limits it is its maximum and the browser. */
+function larger(memory: WebAssembly.Memory, began: OutsideMemory, missing: number): number {
+  const add = (pages: number): boolean => {
+    try {
+      memory.grow(pages)
+      return true
+    } catch {
+      return false
+    }
   }
+  return growAhead(began, memory.buffer.byteLength / PAGE, missing, add) ? 1 : 0
 }
 function joined(lane: WebAssembly.Imports, own: Adapter["imports"] = {}): WebAssembly.Imports {
   for (const [module, imports] of Object.entries(own))
@@ -164,7 +190,7 @@ function begin(setup: RunnerSetup): void {
   if (version !== TABLES_VERSION) return postMessage({ otherBuild: true } satisfies RunnerLives)
   const lives = live(setup)
   takePageClock((question) => postMessage(question))
-  const guest = new Guest()
+  const guest = new LaneGuest()
   const caller = new Caller(lane, guest, { spins })
   port.onmessage = async ({ data }: MessageEvent<ToWaiting>) => {
     await lives

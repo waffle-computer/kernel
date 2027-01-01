@@ -4,11 +4,15 @@
  *
  * The check also finds a number that Rust has by hand although the list has it, by its name and value.
  *
- * Both files also have a checksum of all these numbers, and of what lanes need. The page compares its own with that of the module
+ * The limits that the C library reports go into a header in the same way, and the library copies that.
+ *
+ * Rust and the page also have a checksum of all these numbers, and of what lanes need. The page compares its own with that of the module
  * and of each Worker when it starts them, so one from another build is refused.
  */
 import { join, relative } from "node:path"
 import { Glob } from "bun"
+import { MAX_STRING, MAX_STRINGS } from "../kernel/abi/exec-request.ts"
+import { WINDOW_BYTES, WINDOW_START } from "../kernel/lane/layout.ts"
 import { BEHIND_LANES, NUMBERS, type Numbers, PLACES, RustType } from "./kernel-numbers.ts"
 
 const REPOSITORY = join(import.meta.dir, "../../..")
@@ -18,8 +22,10 @@ export const RUST = join(CRATES, "abi/src/layout.rs")
 const TYPESCRIPT = join(REPOSITORY, "packages/waffle/kernel/tables-version.ts")
 /** Only the page says what is broken, so this is a file of its own. */
 const PLACE_NAMES = join(REPOSITORY, "packages/waffle/kernel/page/own/broken-places.ts")
+/** For the C library, which copies it. */
+export const LIMITS = join(REPOSITORY, "packages/waffle/kernel/abi/generated/waffle_limits.h")
 const MADE = "// Made by packages/waffle/tooling/kernel-tables.ts. Do not edit."
-const LIMITS: Readonly<Record<RustType, readonly [number, number]>> = {
+const RANGES: Readonly<Record<RustType, readonly [number, number]>> = {
   i32: [-(2 ** 31), 2 ** 31 - 1],
   u32: [0, 2 ** 32 - 1],
   enum: [-(2 ** 31), 2 ** 31 - 1],
@@ -66,7 +72,7 @@ function refuseSharedWords(numbers: Numbers): void {
 }
 function moduleOf(numbers: Numbers): string {
   const { name, type, scale } = numbers
-  const [least, most] = LIMITS[type]
+  const [least, most] = RANGES[type]
   const isEnum = type === RustType.ENUM
   refuseSharedWords(numbers)
   const taken = new Set<string>()
@@ -95,6 +101,34 @@ function placeNames(): string {
   return `/** ${about} */\nexport const BROKEN_PLACES: ${type} = {\n${lines.join("\n")}\n}\n`
 }
 
+/** No file that is compiled for the kernel needs these, so they don't count for the checksum. */
+function limitsHeader(): string {
+  return `/* Made by packages/waffle/tooling/kernel-tables.ts. Do not edit. */
+#ifndef WAFFLE_LIMITS_H
+#define WAFFLE_LIMITS_H
+
+/*
+ * What the kernel takes when a program starts another one with a record of docs/host-abi.md, as the C library does for
+ * execve and posix_spawn. More is E2BIG.
+ *
+ * A program with a JavaScript adapter can hand over less. Its whole request has to fit into ${WINDOW_BYTES - WINDOW_START} bytes: the record, both
+ * lists with their null pointers, the path, the strings and all that posix_spawn adds. Each of them begins at a multiple of
+ * eight.
+ */
+
+/*
+ * The most bytes of the arguments and the environment together. Each string counts with its NUL and with four bytes for
+ * its pointer. The path of the program and the null pointers that end the two lists don't count.
+ */
+#define WAFFLE_ARG_MAX ${MAX_STRINGS}
+
+/* The most bytes of one of these strings with its NUL, without its pointer. */
+#define WAFFLE_ARG_STRING_MAX ${MAX_STRING}
+
+#endif
+`
+}
+
 /** What each file says, by its path. */
 export function kernelTables(
   numbers: readonly Numbers[] = NUMBERS,
@@ -108,6 +142,7 @@ export function kernelTables(
     [RUST, `${MADE}\n/// ${about}\npub const VERSION: i32 = ${checksum};\n${modules}\n`],
     [TYPESCRIPT, `${MADE}\n/** ${about} */\nexport const TABLES_VERSION = ${checksum}\n`],
     [PLACE_NAMES, `${MADE}\n${placeNames()}`],
+    [LIMITS, limitsHeader()],
   ])
 }
 export async function writeKernelTables(): Promise<void> {

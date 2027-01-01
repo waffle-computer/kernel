@@ -1,17 +1,18 @@
 //! Where a process works: `chdir` and `fchdir`. It has that directory open, so nobody gets the row while it works there.
-use crate::calls::{AT_CWD, Caller, Given, begin, node_of, staged_path, with_paths};
+use crate::calls::{
+    AFTER_THE_USUAL, AT_CWD, Caller, Given, begin, node_of, staged_path, with_paths,
+};
 use crate::ends::drop_file;
-use crate::files::{fill, find_goal, free_file};
+use crate::files::{fill, find_goal, free_descriptor, free_file};
 use crate::path::{Ending, Who};
 use crate::proc;
 use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, FileType, access, may, open_flag};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
-use ground::Cut;
 use ground::edit::{Edit, edit};
 use ground::free::Free;
-use ground::ids::{FileId, HandleId, Node};
+use ground::ids::{Fd, FileId, HandleId, Node};
 use ground::lock::Quiet;
 use ground::tables::files::{Descriptor, FileFlags};
 use ground::tables::global;
@@ -62,25 +63,45 @@ pub extern "C" fn fchdir(caller: u32, fd: i32) -> Answer {
 /// programs that it starts get both.
 #[unsafe(no_mangle)]
 pub extern "C" fn settle_in(caller: u32) -> Answer {
-    const AFTER_THE_USUAL: u32 = 3;
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
         work_in(edit, me, Node::ROOT)?;
-        let root = open_again(
-            edit,
-            me,
-            Node::ROOT,
-            OpenedBy::UNKNOWN,
-            open_flag::READ,
-            FileKind::Directory,
-            READABLE,
-        )?;
-        let place = me.process.fds().at(AFTER_THE_USUAL);
-        edit.set(place, Some(Descriptor::new(root, false).of_host()));
-        edit.set(me.process.fd_high(), AFTER_THE_USUAL + 1);
-        Ok::<_, Refusal>(())
+        have_root(edit, me)
     })
     .into()
+}
+/// A program begins that finds its files through the directories that the host has opened. Whoever has started it may have closed the
+/// root directory, or put a file of its own there.
+#[unsafe(no_mangle)]
+pub extern "C" fn open_root(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    edit(&mut outside, me.worker, |edit| have_root(edit, me)).into()
+}
+/// Libraries look for it from the first descriptor after the usual three on, up to the first number that is free. So unless they find
+/// it on that way, it comes to that number, and what the program was given stays where it is.
+#[inline(always)]
+fn have_root(edit: Edit, me: Caller) -> Result<(), Refusal> {
+    let high = me.process.fd_high();
+    let free = free_descriptor(edit.quiet(), me, AFTER_THE_USUAL);
+    if me.has_of_host(AFTER_THE_USUAL..free.map_or(high.get(), Fd::index)) {
+        return Ok(());
+    }
+    let place = free.ok_or(Errno::EMFILE)?;
+    let root = open_again(
+        edit,
+        me,
+        Node::ROOT,
+        OpenedBy::UNKNOWN,
+        open_flag::READ,
+        FileKind::Directory,
+        READABLE,
+    )?;
+    let root = Descriptor::new(root, false).of_host();
+    edit.set(me.place(place), Some(root));
+    if place.index() >= high.get() {
+        edit.set(high, place.index() + 1);
+    }
+    Ok(())
 }
 /// That takes the right to search the directory, not to list it.
 #[inline(always)]

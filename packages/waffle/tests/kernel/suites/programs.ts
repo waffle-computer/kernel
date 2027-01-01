@@ -154,6 +154,7 @@ async function leftOver(machine: Machine, time: CaseTime): Promise<string | unde
 }
 
 const suite: Suite = {
+  caseNames: async (wanted) => (await findCases(wanted)).map(({ name }) => name),
   about: "The cases of tests/programs: scripts, C programs and terminals, with the output of Linux",
   engines: Object.values(Engine),
   kernels: Object.values(Kernel),

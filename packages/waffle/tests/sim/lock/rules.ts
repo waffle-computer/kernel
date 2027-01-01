@@ -5,6 +5,7 @@ import { AtWork } from "./at-work.ts"
 import { Owners } from "./owners.ts"
 import { LockProperty } from "./properties.ts"
 import { Sleepers } from "./sleepers.ts"
+import { nameOf } from "./tables.ts"
 import { For, MICROSECONDS, Seen } from "./watch.ts"
 
 /** After this whoever sleeps for the lock looks by itself. */
@@ -29,6 +30,8 @@ export class LockRules {
     if (this.sleepers.hasSleptLong(note)) this.rules.always(LockProperty.WOKEN, true, "")
     if (kind === Seen.SLEEPS) this.sleeps(note)
     if (kind === Happened.MISSED) this.missed(note)
+    if (kind === Seen.UNSETTLED) this.unsettled(note)
+    if (kind === Seen.LOCK) this.rules.always(LockProperty.SETTLED, true, "")
     this.sleepers.add(note)
   }
   /** Its program says that it was told to stop, and never goes on. It would not be done if that were not so. */
@@ -48,6 +51,14 @@ export class LockRules {
       b <= PARK,
       "somebody sleeps for longer than planned, and whoever should wake it may be gone",
       detail,
+    )
+  }
+  private unsettled({ actor, a, b, step }: Note): void {
+    this.rules.always(
+      LockProperty.SETTLED,
+      false,
+      "nobody has the lock, and a change is not over",
+      `${nameOf(a)} is ${b} after actor ${actor} at step ${step}`,
     )
   }
   private missed(note: Note): void {

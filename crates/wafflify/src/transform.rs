@@ -248,9 +248,19 @@ pub struct TransformStats {
     /// Bodies over the cutoff that the rules allow none to be: one on the rewind path, a
     /// function outlined from a normal body, or a normal body whose input body was under it.
     pub cutoff_breaches: u32,
+    /// The largest of them.
+    pub largest_breach: Option<Breach>,
     /// Bodies over the cutoff in functions with more than 1,000 values (the most an engine
     /// accepts as a function's parameters), which are neither split nor outlined.
     pub wide_bodies_over_cutoff: u32,
+}
+
+/// A body over the optimizing tier's cutoff that the rules allow none to be. They order by size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Breach {
+    pub bytes: usize,
+    /// The input function that the body comes from.
+    pub function: u32,
 }
 
 impl TransformStats {
@@ -602,9 +612,9 @@ type Typed<B> = (u32, B);
 /// every normal body, which may call them.
 #[derive(Default)]
 struct Pending {
-    /// Every defined function's body, by position, its group of normal-path outlined functions,
+    /// Every defined function and its body, by position, its group of normal-path outlined functions,
     /// and whether the body may be over the optimizing tier's cutoff.
-    normal: Vec<(emit::Patched, Option<usize>, Allowance)>,
+    normal: Vec<(u32, emit::Patched, Option<usize>, Allowance)>,
     /// Each prologue's slot in the copies, the prologue, and its function's rewind-path group.
     prologues: Vec<(usize, emit::Prologue, Option<usize>)>,
     /// Each resume body's function, type and body, and its function's rewind-path group.
@@ -653,12 +663,15 @@ impl Allowance {
         Allowance::None
     }
 
-    /// Counts a body over the cutoff on `path` as exempt or as a breach.
-    fn count(self, stats: &mut TransformStats, path: usize) {
+    /// Counts a body of `function` over the cutoff on `path` as exempt or as a breach.
+    fn count(self, stats: &mut TransformStats, path: usize, body: Breach) {
         match (self, path) {
             (Allowance::Wide, _) => stats.wide_bodies_over_cutoff += 1,
             (Allowance::Input, NORMAL) => {}
-            _ => stats.cutoff_breaches += 1,
+            _ => {
+                stats.cutoff_breaches += 1;
+                stats.largest_breach = stats.largest_breach.max(Some(body));
+            }
         }
     }
 }
@@ -731,7 +744,7 @@ fn emit_code(
             if start {
                 sized.insert(remap.function(function), (normal.sized(), normal.widest));
             }
-            pending.normal.push((normal, None, allowance));
+            pending.normal.push((function, normal, None, allowance));
             sizing.push(if start {
                 Sizing::Initializer
             } else {
@@ -770,9 +783,8 @@ fn emit_code(
         let ty = module.function_types[function as usize];
         let Some(mut emitted) = emitted else {
             let allowance = Allowance::normal(input_bytes, false);
-            pending
-                .normal
-                .push((reencoded(remap, &body, None)?, None, allowance));
+            let normal = reencoded(remap, &body, None)?;
+            pending.normal.push((function, normal, None, allowance));
             closures.push(ClosureEntry {
                 final_func_idx: remap.function(function),
                 kind: ClosureKind::Untouched,
@@ -805,7 +817,7 @@ fn emit_code(
                 stats.copy_body_bytes += copy_bytes;
                 debug_assert!(copy.hints.is_empty());
                 let allowance = Allowance::rewind(emitted.wide);
-                measure_rewind_body(&mut stats, copy_bytes, allowance);
+                measure_rewind_body(&mut stats, (function, copy_bytes), allowance);
                 eager_copies.push(EagerCopy {
                     ordinal,
                     input_func: function,
@@ -873,7 +885,7 @@ fn emit_code(
         let allowance = Allowance::normal(input_bytes, emitted.wide);
         pending
             .normal
-            .push((emitted.function, normal_group, allowance));
+            .push((function, emitted.function, normal_group, allowance));
     }
     // Every layout exists by now, so eager copies sit right at `after_layouts()`, followed by
     // split resume bodies and outlined functions.
@@ -983,17 +995,18 @@ fn place(
         }
     }
     let first_of = |path: usize, group: Option<usize>| group.map_or(0, |group| first[path][group]);
-    for (normal, group, allowance) in pending.normal {
+    for (function, normal, group, allowance) in pending.normal {
         let bytes = normal.finish(first_of(NORMAL, group));
         stats.transformed_body_bytes += bytes.len();
-        measure_normal_body(stats, bytes.len(), allowance);
+        measure_normal_body(stats, (function, bytes.len()), allowance);
         section.raw(&bytes);
     }
     for (resume, (slot, prologue, group)) in (resume_base..).zip(pending.prologues) {
         let bytes = prologue.finish(resume, first_of(REWIND, group));
         stats.copy_body_bytes += bytes.len();
-        measure_rewind_body(stats, bytes.len(), Allowance::None);
-        eager_copies[slot].body = bytes;
+        let copy = &mut eager_copies[slot];
+        measure_rewind_body(stats, (copy.input_func, bytes.len()), Allowance::None);
+        copy.body = bytes;
     }
     let mut placed = Placed {
         bodies: Vec::new(),
@@ -1004,7 +1017,7 @@ fn place(
         stats.resume_bytes += body.body.byte_len();
         sized.insert(index, (body.sized(), body.widest));
         let bytes = finish(body, (index, first_of(REWIND, group)), copy_hints, stats);
-        measure_rewind_body(stats, bytes.len(), Allowance::None);
+        measure_rewind_body(stats, (function, bytes.len()), Allowance::None);
         placed.bodies.push((ty, bytes));
         placed.resumed.push(function);
     }
@@ -1014,7 +1027,7 @@ fn place(
                 let index = first + number;
                 sized.insert(index, (body.sized(), body.widest));
                 let bytes = finish(body, (index, *first), copy_hints, stats);
-                place_outlined(stats, path, bytes.len());
+                place_outlined(stats, path, (function, bytes.len()));
                 placed.bodies.push((ty, bytes));
                 placed.outlined.push((function, number));
             }
@@ -1025,17 +1038,17 @@ fn place(
     placed
 }
 
-/// Counts an outlined function on its path.
-fn place_outlined(stats: &mut TransformStats, path: usize, bytes: usize) {
+/// Counts a function outlined from `function` on its path.
+fn place_outlined(stats: &mut TransformStats, path: usize, (function, bytes): (u32, usize)) {
     if path == REWIND {
         stats.outlined_functions += 1;
         stats.outlined_bytes += bytes;
-        measure_rewind_body(stats, bytes, Allowance::None);
+        measure_rewind_body(stats, (function, bytes), Allowance::None);
         return;
     }
     stats.normal_outlined_functions += 1;
     stats.normal_outlined_bytes += bytes;
-    measure_normal_body(stats, bytes, Allowance::None);
+    measure_normal_body(stats, (function, bytes), Allowance::None);
 }
 
 /// A resume body or outlined function at `index`, with its calls of its function's outlined
@@ -1059,21 +1072,29 @@ pub fn over_cutoff(bytes: usize) -> bool {
     bytes > OPTIMIZING_TIER_MAX_BODY_BYTES as usize
 }
 
-/// Records one normal-path body's size against the optimizing tier's cutoff.
-fn measure_normal_body(stats: &mut TransformStats, bytes: usize, allowance: Allowance) {
+/// Records the size of one of `function`'s normal-path bodies against the optimizing tier's cutoff.
+fn measure_normal_body(
+    stats: &mut TransformStats,
+    (function, bytes): (u32, usize),
+    allowance: Allowance,
+) {
     stats.largest_normal_body_bytes = stats.largest_normal_body_bytes.max(bytes);
     if over_cutoff(bytes) {
         stats.normal_bodies_over_cutoff += 1;
-        allowance.count(stats, NORMAL);
+        allowance.count(stats, NORMAL, Breach { bytes, function });
     }
 }
 
-/// Records one rewind-path body's size against the optimizing tier's cutoff.
-fn measure_rewind_body(stats: &mut TransformStats, bytes: usize, allowance: Allowance) {
+/// Records the size of one of `function`'s rewind-path bodies against the optimizing tier's cutoff.
+fn measure_rewind_body(
+    stats: &mut TransformStats,
+    (function, bytes): (u32, usize),
+    allowance: Allowance,
+) {
     stats.largest_rewind_body_bytes = stats.largest_rewind_body_bytes.max(bytes);
     if over_cutoff(bytes) {
         stats.rewind_bodies_over_cutoff += 1;
-        allowance.count(stats, REWIND);
+        allowance.count(stats, REWIND, Breach { bytes, function });
     }
 }
 

@@ -21,6 +21,9 @@ export const isPlaywright = (engine: Engine): engine is PlaywrightEngine =>
 export const isBrowser = (engine: Engine): boolean =>
   isPlaywright(engine) || engine === Engine.Safari
 
+export const matchesCase = (name: string, wanted: readonly string[]): boolean =>
+  wanted.length === 0 || wanted.some((word) => name.includes(word))
+
 /** When CI should run a suite. */
 export const When = { Change: "change", Night: "night" } as const
 export type When = (typeof When)[keyof typeof When]
