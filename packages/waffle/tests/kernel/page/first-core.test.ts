@@ -10,7 +10,7 @@ import { BRIDGE_SECTION, BUILD_SECTION } from "../../../kernel/abi/module-shape.
 import { KERNEL_BUILD } from "../../../kernel/core/kernel-build.ts"
 import { compileForLanes } from "../../../kernel/core/load.ts"
 import { LANES_FILE } from "../../../kernel/core/source.ts"
-import { coreIn, System } from "../../../kernel/page/system.ts"
+import { coreIn, loadForLanes, System } from "../../../kernel/page/system.ts"
 import { withSection } from "../../../scripts/kernel-module.ts"
 import { fetchModule } from "../../../kernel/page/first-core.ts"
 import { programRows } from "../../../kernel/page/program-rows.ts"
@@ -24,6 +24,8 @@ const MANIFEST = "https://example.test/programs/manifest.json"
 const DISK = "https://example.test/disk-worker.js"
 const PROGRAM = "https://example.test/worker.js"
 const ADDRESS = "https://example.test/kernel.wasm"
+const LANES = "https://example.test/kernel-lanes.wasm"
+const OWN_LANES = new URL(`../../../kernel/core/${LANES_FILE}`, import.meta.url)
 /** A module with nothing in it. */
 const MODULE = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)
 const NO_SCRIPT = "no script for the start"
@@ -211,6 +213,34 @@ test("a module for lanes has to be of this build too", async () => {
   const lanes = await WebAssembly.compile(await kernelOfAnotherBuild(LANES_FILE))
   await expect(compileForLanes(async () => lanes)).rejects.toBeInstanceOf(WebAssembly.LinkError)
 })
+test("a module for lanes of no use is asked for past the cache the next time, also when it comes after their script has failed", async () => {
+  const came = Promise.withResolvers<WebAssembly.Module>()
+  const core = coreIn({ core: () => ADDRESS, laneCore: () => LANES }, async (...request) => {
+    const file = await fetchModule(...request)
+    came.resolve(file.module)
+    return file
+  })
+  const first = loadForLanes(core, () => Promise.reject(new TypeError(NO_SCRIPT)), {})
+  const failure = first.catch((error: unknown) => error)
+  await settled()
+  const [held, script] = asked
+  expect(held).toMatchObject({ address: LANES, cache: undefined })
+  // The page asks why the script didn't come.
+  script!.answer.resolve(new Response("", { status: 404 }))
+  expect(await failure).toMatchObject({
+    url: script!.address,
+    reason: Failure.OTHER_VERSION,
+    cause: { message: NO_SCRIPT },
+  })
+  held!.answer.resolve(new Response(await kernelOfAnotherBuild(LANES_FILE)))
+  await came.promise
+  await settled()
+  const next = loadForLanes(core, async () => "the script", {})
+  const again = asked.at(-1)!
+  expect(again).toMatchObject({ address: LANES, cache: FROM_SERVER })
+  again.answer.resolve(new Response(await Bun.file(OWN_LANES).bytes()))
+  expect(await next).toEqual(["the script", expect.any(WebAssembly.Module)])
+})
 test("a start that fails, or that nobody waits for, stops the request", async () => {
   const failing = starting(
     async () => ({ startMachine: () => Promise.reject(new Error(NO_SCRIPT)) }),
@@ -259,11 +289,10 @@ test("whoever waits hears of the pieces that come from then on, and can stop it"
 })
 test("another file is no business of the first one, and a second start asks by itself", async () => {
   const get = new FirstFiles().begin(fetchModule, ADDRESS)
-  const other = "https://example.test/kernel-lanes.wasm"
-  void get(other)
+  void get(LANES)
   void get(ADDRESS)
   void get(ADDRESS)
-  expect(asked.map(({ address }) => address)).toEqual([ADDRESS, other, ADDRESS])
+  expect(asked.map(({ address }) => address)).toEqual([ADDRESS, LANES, ADDRESS])
 })
 test("something else in the place of the module says that the page is older than the server", async () => {
   const get = new FirstFiles().begin(fetchModule, ADDRESS)

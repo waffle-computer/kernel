@@ -367,19 +367,27 @@ async function underPath(run: TestRun): Promise<void> {
     asked.policy = policy
     await page.reload()
   }
+  const start = (options?: RuntimeOptions) => ask(page, "start", { ...options, files: FILES })
+  /** Answers what is not right about the start that has to fail. */
+  const startWrongly = async (
+    wrong: Wrong,
+    options?: RuntimeOptions,
+  ): Promise<string | undefined> => {
+    await visitUnder(wrong.policy)
+    asked.wrong = wrong
+    const said = (await start(options)) ?? ""
+    asked.clear()
+    return said.includes(saysOf(page, wrong.file, wrong.says))
+      ? undefined
+      : `the start said ${said}`
+  }
   for (const { name, options, loads, out, wrong, policy, work } of chosen) {
-    const start = () => ask(page, "start", { ...options, files: FILES })
     const startAndWork = async (): Promise<string | undefined> => {
       asked.clear()
-      if (wrong) {
-        await visitUnder(wrong.policy)
-        asked.wrong = wrong
-        const said = (await start()) ?? ""
-        if (!said.includes(saysOf(page, wrong.file, wrong.says))) return `the start said ${said}`
-        asked.clear()
-      }
+      const other = wrong && (await startWrongly(wrong, options))
+      if (other) return other
       await visitUnder(policy)
-      const why = await start()
+      const why = await start(options)
       if (why !== undefined) return why
       const got = await work(page, run, asked)
       const missing = loads.filter((file) => !asked.here.includes(file))

@@ -59,7 +59,14 @@ import { LastCalls } from "./own/last-calls.ts"
 import { dismissAll, dismissLate, LAST_LOCK_MS } from "./own/last-lock.ts"
 import { PageFiles } from "./page-files.ts"
 import { besides, programRows } from "./program-rows.ts"
-import { fetchBytes, type fetchJson, type Load, loading, loadScript } from "./runtime-files.ts"
+import {
+  fetchBytes,
+  type fetchJson,
+  type HowToLoad,
+  type Load,
+  loading,
+  loadScript,
+} from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
 import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
@@ -259,6 +266,23 @@ const modulesOf =
   (core: CoreSource, load: Load, getModule = core.getModule): ModuleOf =>
   async (file) =>
     (await load(getModule, core.addressOf(file))).module
+/**
+ * The script and the module for programs behind lanes, side by side. The first failure of the two is the answer. A module of no use may
+ * come after that, and its own promise still says so, or the next try would get it from the browser's cache.
+ */
+export function loadForLanes<T>(
+  core: CoreSource,
+  getScript: () => Promise<T>,
+  how: HowToLoad,
+): Promise<[script: T, module: WebAssembly.Module]> {
+  const module = loading((load) => compileForLanes(modulesOf(core, load)), how).catch(
+    (cause: unknown) => {
+      // Outside a page the file was there, and only its compile failed.
+      throw loadFailure(core, cause, LANES_FILE)
+    },
+  )
+  return Promise.all([loadScript(getScript, import.meta.url, how), module])
+}
 /** What the page works on the tables with. */
 interface PageSide {
   readonly kernel: PageOwner
@@ -1008,18 +1032,12 @@ export class System {
       ended: signal,
     }
     try {
-      const get = () => import("./lanes.ts")
-      const [{ Lanes }, module] = await Promise.all([
-        loadScript(get, import.meta.url, how),
-        loading((load) => compileForLanes(modulesOf(core, load)), how),
-      ])
+      const [{ Lanes }, module] = await loadForLanes(core, () => import("./lanes.ts"), how)
       return new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
     } catch (error) {
       if (this.isEnding) throw this.givenUp
-      // Outside a page the file was there, and only its compile failed.
-      const failure = loadFailure(core, error, LANES_FILE)
-      this.tellFailure(failure)
-      throw failure
+      this.tellFailure(error)
+      throw error
     }
   }
   /** False when it could not be started. Whoever needs it still does after the pause. */

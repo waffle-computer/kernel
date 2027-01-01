@@ -1,6 +1,6 @@
 /**
  * Builds the kernel's core from `crates/kernel` and looks at what came out. `build-kernel-files.ts` puts what a page loads into the
- * package. The builds with pauses are only for tests.
+ * package. The builds with pauses are only for tests, and before them this brings the package's own up to date.
  *
  * bun scripts/build-kernel.ts DIRECTORY
  *
@@ -172,8 +172,13 @@ export function buildForPage(repository: string, out: string, build: string): vo
   const lanes = finishModule(LANES_FILE, compile(repository, "bridge", FOR_LANES), LANES)
   writeFileSync(join(out, LANES_FILE), ofBuild(lanes, build))
 }
-/** Which build the package's own modules are. `bun run prepare` makes those. */
+/** Brings the package's own modules up to date, as the tests do before they start, and answers which build those are. */
 function buildInPackage(root: string): string {
+  // A new number in TypeScript has to reach Rust first.
+  writeTables(root)
+  execFileSync(process.execPath, [join(root, "scripts/build-kernel-files.ts")], {
+    stdio: "inherit",
+  })
   const module = new WebAssembly.Module(readFileSync(join(root, "kernel/core", CORE_FILE)))
   const [section] = WebAssembly.Module.customSections(module, BUILD_SECTION)
   if (!section) throw new Error(`the package's ${CORE_FILE} doesn't say of which build it is`)
@@ -183,7 +188,6 @@ function buildInPackage(root: string): string {
 function buildKernel(root: string, out: string): void {
   const build = buildInPackage(root)
   const repository = resolve(root, "../..")
-  writeTables(root)
   const plain = join(out, "plain")
   buildForPage(repository, plain, build)
   // Never in a page: a second module on the same tables.
