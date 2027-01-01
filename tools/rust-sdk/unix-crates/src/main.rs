@@ -8,6 +8,7 @@ use walkdir::os::unix::DirEntryExt;
 mod children;
 mod events;
 mod posix;
+mod processors;
 
 fn clock() {
     // SAFETY: This command never starts another thread or holds environment pointers.
@@ -48,5 +49,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     posix::check()?;
     events::check()?;
     children::check()?;
-    walk()
+    walk()?;
+    // This starts threads, so no fork may follow.
+    processors::check();
+    Ok(())
 }

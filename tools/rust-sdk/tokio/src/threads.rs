@@ -51,7 +51,6 @@ async fn exchange() -> io::Result<()> {
 
 pub fn check() -> io::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
         .enable_all()
         .build()?
         .block_on(exchange())

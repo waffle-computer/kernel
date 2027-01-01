@@ -243,6 +243,7 @@ source notes list each change.
 | `tokio` 1.55.1                     | [its Unix implementation](../bun-patches.md#tokio-on-waffle)                |
 | `chrono` 0.4.46                    | [the Unix clock and local time zone](../bun-patches.md#chrono-on-unix)      |
 | `nix` 0.32.0                       | [Waffle's Unix calls and error numbers](../bun-patches.md#nix-on-waffle)    |
+| `num_cpus` 1.17.0                  | [the number of processors](../bun-patches.md#num_cpus-on-waffle)            |
 | `walkdir` 3.1.1                    | [Unix directory entries](../bun-patches.md#walkdir-on-waffle)               |
 
 Set `sdk` to the `root` that `installRustSdk` returned, or to the absolute
@@ -253,7 +254,7 @@ your Cargo workspace, stage the patches and update the affected entries in
 ```sh
 cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
 cargo +nightly-2026-09-15 fetch --locked
-for dep in backtrace@0.3.76 chrono@0.4.46 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 nix@0.32.0 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1 walkdir@3.1.1; do
+for dep in backtrace@0.3.76 chrono@0.4.46 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 nix@0.32.0 num_cpus@1.17.0 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1 walkdir@3.1.1; do
   cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
 done
 cargo +nightly-2026-09-15 build --locked --config "$cfg"
@@ -275,6 +276,14 @@ With its default features, `chrono` reads the clock through Rust's
 Use a POSIX rule such as `TZ=NPT-5:45` or install the named zone's file under
 `/usr/share/zoneinfo` in the guest. If the zone can't be read, Chrono falls
 back to UTC. The browser's time zone doesn't enter the calculation.
+
+### How many threads to start
+
+On the threads target, `std::thread::available_parallelism()`, `num_cpus` and
+`sysconf(_SC_NPROCESSORS_ONLN)` report the processors that the browser shows,
+16 at most. `rayon` and `tokio` start that many threads by default. A process
+can have 32 threads beside its first, so one pool of each fits. On the private
+target, which has no threads, Rust's function and `num_cpus` report 1.
 
 ### What nix supports
 
