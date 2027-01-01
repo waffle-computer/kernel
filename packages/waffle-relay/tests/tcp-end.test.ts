@@ -134,9 +134,9 @@ async function until(condition: () => boolean): Promise<void> {
   while (!condition()) await new Promise((resolve) => setTimeout(resolve, 1))
 }
 
-/** Waits until the client knows that the relay ended the connection. */
-const over = (writer: WritableStreamDefaultWriter<Uint8Array>) =>
-  writer.closed.then(
+/** Waits for the end of a stream's half: for a writer, until the client knows of the relay's end. */
+const over = (half: { readonly closed: Promise<unknown> }) =>
+  half.closed.then(
     () => "closed",
     (error: { code?: string }) => error.code,
   )
@@ -228,6 +228,17 @@ for (const [carrier, open] of Object.entries({ webtransport, websocket })) {
     await wire.relay.close()
   })
 
+  test(`${carrier}: the last byte of an ended connection ends the readable without another read`, async () => {
+    const wire = open()
+    const { writer, reader } = await connected(wire)
+    wire.send({ kind: "data", bytes: answer })
+    wire.end(Ending.TargetReset)
+    expect(await over(writer)).toBe("ECONNRESET")
+    expect((await reader.read()).value).toEqual(answer)
+    expect(await over(reader)).toBe("ECONNRESET")
+    await wire.relay.close()
+  })
+
   test(`${carrier}: a chunk that waits in the stream survives the target's reset`, async () => {
     const wire = open()
     const { stream, writer, reader } = await connected(wire)
@@ -306,7 +317,7 @@ for (const [carrier, open] of Object.entries({ webtransport, websocket })) {
       wire.end(Ending.TargetReset)
       expect(await writing).toBe("ECONNRESET")
       expect(await over(writer)).toBe("ECONNRESET")
-      return { stream, upload: new WeakRef(upload) }
+      return { stream, upload: new WeakRef(upload.buffer) }
     }
     const held: Awaited<ReturnType<typeof refused>>[] = []
     for (let count = 0; count < UPLOADS; count++) held.push(await refused())
