@@ -44,24 +44,28 @@ pub fn round_trip() {
 }
 
 fn metadata(fd: c_int) -> ino_t {
-    let time = timespec {
-        tv_sec: AFTER_2038,
-        tv_nsec: 123456789,
+    let accessed = timespec {
+        tv_sec: AFTER_2038 + 1,
+        tv_nsec: 999_999_999,
     };
-    let times = [
-        timespec {
-            tv_sec: 0,
-            tv_nsec: UTIME_OMIT,
-        },
-        time,
-    ];
+    let modified = timespec {
+        tv_sec: AFTER_2038,
+        tv_nsec: 123_456_789,
+    };
+    let keep = timespec {
+        tv_sec: 0,
+        tv_nsec: UTIME_OMIT,
+    };
     unsafe {
         assert_eq!(lseek(fd, POSITION, SEEK_SET), POSITION);
-        assert_eq!(futimens(fd, times.as_ptr()), 0);
+        assert_eq!(futimens(fd, [accessed, accessed].as_ptr()), 0);
+        assert_eq!(futimens(fd, [keep, modified].as_ptr()), 0);
         let mut metadata: stat = core::mem::zeroed();
         assert_eq!(fstat(fd, &mut metadata), 0);
-        assert_eq!(metadata.st_mtim.tv_sec, time.tv_sec);
-        assert_eq!(metadata.st_mtim.tv_nsec, time.tv_nsec);
+        assert_eq!(metadata.st_atime, accessed.tv_sec);
+        assert_eq!(metadata.st_atime_nsec, accessed.tv_nsec);
+        assert_eq!(metadata.st_mtime, modified.tv_sec);
+        assert_eq!(metadata.st_mtime_nsec, modified.tv_nsec);
         assert_eq!(metadata.st_mode, S_IFREG | MODE);
         assert_eq!(metadata.st_size, 0);
         assert!(check_file(fd, &metadata, POSITION, AFTER_2038));
@@ -152,8 +156,8 @@ fn temporary_file() {
         let mut st: stat = core::mem::zeroed();
         assert_eq!(fstat(fd, &mut st), 0);
         assert_eq!(st.st_size, 1);
-        assert_eq!(st.st_mtim.tv_sec, AFTER_2038);
-        assert_eq!(st.st_mtim.tv_nsec, 123456000);
+        assert_eq!(st.st_mtime, AFTER_2038);
+        assert_eq!(st.st_mtime_nsec, 123456000);
         let mut by_path: statvfs = core::mem::zeroed();
         assert_eq!(statvfs(path, &mut by_path), 0);
         assert!(by_path.f_bsize > 0 && by_path.f_frsize > 0);

@@ -9,6 +9,8 @@ import type * as asyncProgram from "./programs/async.ts"
 
 const program = await testProgram<typeof asyncProgram>("async")
 type AsyncProgram = typeof asyncProgram
+/** Far more than the engine takes to let go of a finished run. */
+const COLLECTED_MS = 20_000
 
 /** Run one call in a page of its own. */
 function inPage<Result>(task: (program: AsyncProgram) => Result) {
@@ -92,23 +94,35 @@ async function graphsAlive(): Promise<number> {
   Bun.gc(true)
   return heapStats().objectTypeCounts.ModuleGraph ?? 0
 }
+/** How many more than `before` stay. The engine can take many collections for that, so it gets time until there are fewer than `few`. */
+async function graphsKept(before: number, few: number): Promise<number> {
+  const end = performance.now() + COLLECTED_MS
+  for (;;) {
+    const kept = (await graphsAlive()) - before
+    if (kept < few || performance.now() > end) return kept
+  }
+}
 
-test("a run that is over keeps no program for a joined signal, and calls none of its listeners", async () => {
-  const runs = 20
-  let ran = 0
-  // A host that keeps the functions of a run doesn't keep the run.
-  const kept: unknown[] = []
-  const before = await graphsAlive()
-  for (let run = 0; run < runs; run += 1)
-    await inPage((page) => {
-      kept.push(AbortSignal.abort, AbortSignal.any, EventTarget.prototype.addEventListener)
-      page.joinInCircle(() => (ran += 1))
-    })
-  expect(ran).toBe(0)
-  // The collector may still see the last few.
-  expect((await graphsAlive()) - before).toBeLessThan(runs / 2)
-  expect(kept).toHaveLength(3 * runs)
-})
+test(
+  "a run that is over keeps no program for a joined signal, and calls none of its listeners",
+  async () => {
+    const runs = 20
+    let ran = 0
+    // A host that keeps the functions of a run doesn't keep the run.
+    const kept: unknown[] = []
+    const before = await graphsAlive()
+    for (let run = 0; run < runs; run += 1)
+      await inPage((page) => {
+        kept.push(AbortSignal.abort, AbortSignal.any, EventTarget.prototype.addEventListener)
+        page.joinInCircle(() => (ran += 1))
+      })
+    expect(ran).toBe(0)
+    // The collector may still see the last few.
+    expect(await graphsKept(before, runs / 2)).toBeLessThan(runs / 2)
+    expect(kept).toHaveLength(3 * runs)
+  },
+  2 * COLLECTED_MS,
+)
 
 test("the end of a run calls nothing of a program that waits for a joined signal", async () => {
   const ran: string[] = []
