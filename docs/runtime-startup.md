@@ -83,9 +83,9 @@ The next program with an adapter asks again, so a retry only has to run the prog
 
 ### A file for shared mappings
 
-Each program Worker downloads `exchange.wasm` before its first program with a `MAP_SHARED` mapping of a file goes on. It asks again once after a failed connection or a 5xx response. The download may take 45 seconds in all.
+Each program Worker downloads `exchange.wasm` before its first program with a `MAP_SHARED` mapping of a file goes on. It asks again once after a failed connection or a 5xx response. It also asks again once, past the browser's cache, if the answer was wrong: another HTTP error, something that is no WebAssembly, or a module of another build. So an old file that the browser has kept since the last version of your site does no harm. The download may take 45 seconds in all.
 
-If the file doesn't come, `mmap` fails with `EIO`, and `onError` gets a `RuntimeFileError` with the address. The same error comes only once in a runtime, however many programs try. The runtime goes on. If the server sent a module of another build, the `reason` is `OTHER_VERSION` and the `cause` says so. The next mapping downloads the file again, past the browser's cache, so a retry only has to run the program again.
+If the right file doesn't come then either, `mmap` fails with `EIO`, and `onError` gets a `RuntimeFileError` with the address. The same error comes only once in a runtime, however many programs try. The runtime goes on. If the server sent a module of another build, the `reason` is `OTHER_VERSION` and the `cause` says so. The next mapping downloads the file again, past the browser's cache, so a retry only has to run the program again.
 
 ### Other errors
 
