@@ -16,6 +16,7 @@ import {
 } from "../../../kernel/tables/store.ts"
 import { PLACES } from "../../../tooling/kernel-numbers.ts"
 import { LONG, stopClock } from "../world.ts"
+import { Folder } from "./away-folder.ts"
 import { stopped } from "./broken.ts"
 import { coreNamed } from "./builds.ts"
 import { CREATE, PAGE, pagesOf, Volume } from "./disk-volume.ts"
@@ -29,6 +30,7 @@ const DIRECTORY = "/few"
 const NAME = "a"
 const PATH = `${DIRECTORY}/${NAME}`
 const PAGES = 3
+const NAMES = 7
 /** Any place on the disk will do, and any page for a table. */
 const BLOCK = 77
 const SOME_PAGE = 5
@@ -264,6 +266,16 @@ const cases: Cases = {
     f.equal("pages in memory", pagesOf(disk.volume, PATH).length, 0)
     disk.loseFreePages()
     disk.stops(PLACES.FreePagesMissing, 0, () => disk.core.expectAside(disk.row(), 0, PAGES))
+  },
+  "the table of a directory has a name more or less than it counts"(f) {
+    for (const counted of [NAMES - 1, NAMES + 1]) {
+      const folder = new Folder(f, NAMES)
+      folder.letNamesGo()
+      folder.make()
+      folder.set(I.AWAY_COUNT, counted)
+      const { h, away } = folder.volume
+      stopped(f, h, PLACES.TornNameTable, folder.row, () => away.make(folder.row))
+    }
   },
   "names leave memory, and one of them has no file"(f) {
     const disk = new OnDisk(f)

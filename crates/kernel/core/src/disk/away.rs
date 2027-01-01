@@ -149,7 +149,11 @@ pub extern "C" fn away_there(caller: u32, inode: i32, file: u32, names: u32) -> 
         }
         let row = inode.row();
         let pages = first.bytes().word(PAGES * WORD);
-        if names != names_away(inode) || !has_room(pages, names) {
+        // Only this Worker changes how many these are. So a table that was made from another one shows here that the other one counts wrong.
+        if names != names_away(inode) {
+            ground::broken(ground::Place::TornNameTable, inode.number());
+        }
+        if !has_room(pages, names) {
             ground::trap();
         }
         edit.open(inode);

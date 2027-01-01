@@ -50,16 +50,18 @@ export class AwayInRust {
     const inode = at.inode + row * InodeField.WORDS
     if (!this.isDirectory(inode)) return 0
     const file = fileAt(w, at, row)
-    const absent = w[inode + InodeField.ABSENT]
-    const pages = pagesFor(w[inode + InodeField.COUNT]!, absent === Absent.SOME)
-    if (pages > AWAY_MOST_PAGES) return -Errno.NOMEM
+    const isAnew = w[inode + InodeField.ABSENT] === Absent.SOME
+    const count = w[inode + InodeField.COUNT]!
+    if (pagesFor(count, isAnew) > AWAY_MOST_PAGES) return -Errno.NOMEM
     // Before it takes any page: the tree may have to be read for this.
     const names = this.namesOf(inode, file)
     if (!names) return -Errno.IO
-    const first = this.take(pages)
+    const found = names.length / AWAY_WORDS
+    // A torn table can have more names than its directory. The core stops for that, but only when all of them have a place.
+    const first = this.take(pagesFor(Math.max(count, found), isAnew))
     if (first < 0) return first
     this.fill(first, names)
-    if (!this.core.awayThere(row, file, names.length / AWAY_WORDS)) this.core.giveAwayUp()
+    if (!this.core.awayThere(row, file, found)) this.core.giveAwayUp()
     return 0
   }
   /**
@@ -76,22 +78,22 @@ export class AwayInRust {
     const { w, index } = this.given
     const absent = w[inode + InodeField.ABSENT]
     if (absent === Absent.ALL) return hashesIn(index, file, w[inode + InodeField.COUNT]!)
-    const names = new Int32Array(
-      absent === Absent.SOME ? w[inode + InodeField.AWAY_COUNT]! * AWAY_WORDS : 0,
-    )
-    if (names.length > 0) this.copyNames(w[inode + InodeField.AWAY]!, names)
-    return names
+    if (absent !== Absent.SOME) return new Int32Array(0)
+    return this.namesIn(w[inode + InodeField.AWAY]!)
   }
-  /** Only this Worker changes a table, so it needs no lock to read one. */
-  private copyNames(numbers: number, names: Int32Array): void {
+  /** What is in a table, whatever its row counts. Only this Worker changes one, so it needs no lock to read it. */
+  private namesIn(numbers: number): Int32Array {
     const { w } = this.given
+    const pages = this.pagesAt(numbers)
+    const names = new Int32Array(pages.length * PAGE_WORDS)
     let to = 0
-    for (const page of this.pagesAt(numbers))
+    for (const page of pages)
       for (let place = page; place < page + PAGE_WORDS; place += AWAY_WORDS) {
         if (w[place + AWAY_COOKIE]! <= AWAY_EMPTY) continue
         names.set(w.subarray(place, place + AWAY_WORDS), to)
         to += AWAY_WORDS
       }
+    return names.subarray(0, to)
   }
   /** Where the pages of a table begin, in its order. */
   private pagesAt(numbers: number): Int32Array {
