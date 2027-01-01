@@ -21,6 +21,8 @@ import { inOne } from "../replies.ts"
 
 export const PATH = "/open/mapped"
 export const PIECE = StoreNotes.piece
+/** A page of a WebAssembly memory. */
+const MEMORY_PAGE = 65_536
 
 interface Exports {
   mapping_begin(caller: number, op: number, fd: number, from: bigint, ...args: number[]): number
@@ -105,7 +107,9 @@ export class File {
     this.program = host(h.world)
     this.page = host(newWorker(kernel.memory, at, PAGE_OWNER, tasks))
     const { api, caller, calls } = this.program
-    this.program.core.setMemoryPages(giveMemory(kernel, h.task.slot, PAGES, PAGES), PAGES)
+    // The mapping and its twin directly behind it.
+    const memory = Math.max(PAGES, Math.ceil((place + 2 * bytes) / MEMORY_PAGE))
+    this.program.core.setMemoryPages(giveMemory(kernel, h.task.slot, memory, memory), memory)
     this.map = api.mapping_begin(
       caller,
       Operation.Map,

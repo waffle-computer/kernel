@@ -1,14 +1,20 @@
 /** What the page's calls on mapped files need in a tab that nobody looks at. None of them may wait for a timer. */
 import { afterAll, afterEach, expect, test } from "bun:test"
+import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { chooseForFile } from "../../scene.ts"
 import { HiddenPage } from "../../page/hidden-page.ts"
+import { CREATE } from "../disk-volume.ts"
+import { File, PATH } from "../mapping-pages/file.ts"
+import { resize } from "../programs.ts"
 import { Aside, calls, errnoOf, filled } from "./aside.ts"
 import { coldFile, evict, HOME, PAGE, PART, REST, SIZE } from "./shared.ts"
 
 await chooseForFile(afterAll)
 /** Longer than the page looks by itself before it waits for somebody. */
 const USED_MS = 30
+/** More than three looks can fill: one fills 4 MiB. Each of its pages is a hole, so the disk is asked for nothing. */
+const LONG = 14 * 1024 * 1024
 
 let hidden: HiddenPage | undefined
 afterEach(() => {
@@ -62,5 +68,18 @@ test("a read fills a part whose contents are only on the disk", async () => {
   } finally {
     clearInterval(disk)
   }
+  a.file.free()
+})
+
+test("a read fills a long part and waits for nobody between two looks", async () => {
+  const h = new Hand(false)
+  const fd = h.open(PATH, CREATE)
+  expect(resize(h, fd, LONG)).toBe(0)
+  const a = new Aside(new File(h, fd, LONG))
+  const opened = await a.open()
+  const page = hide()
+  const into = filled(4, HOME)
+  expect(await page.secondsFor(() => opened.read(into, 0n))).toBe(0)
+  expect(into).toEqual(filled(4, 0))
   a.file.free()
 })
