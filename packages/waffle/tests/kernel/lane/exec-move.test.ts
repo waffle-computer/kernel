@@ -1,4 +1,4 @@
-/** A request to start a program goes ahead of its call, in pieces. The kernel's end finds behind the window what the program asked for. */
+/** A request to start a program goes into the window, or ahead of its call in pieces. The kernel's end finds there what the program asked for. */
 import { expect, test } from "bun:test"
 import { FileActionKind } from "../../../kernel/abi/calls.ts"
 import { MAX_STRINGS } from "../../../kernel/abi/exec-request.ts"
@@ -101,9 +101,16 @@ class Writer {
   }
 }
 const newKernel = (): WindowGuest => new WindowGuest(new SharedArrayBuffer(WINDOW_BYTES))
+type Bring = (kernel: WindowGuest, guest: Guest, at: number, size: number) => number
 /** Brings a request to the kernel's side of a lane. Answers where it is, or why there is none. */
-function bring(kernel: WindowGuest, guest: Guest, at: number, size: number): number {
-  const request = moveRequest(guest, at, size)
+const inWindow: Bring = (kernel, guest, at, size) => {
+  const request = moveRequest(guest, at, size, WINDOW_START, WINDOW_BYTES - WINDOW_START)
+  if (typeof request === "number") return request
+  kernel.bytes.set(request, WINDOW_START)
+  return WINDOW_START
+}
+const bring: Bring = (kernel, guest, at, size) => {
+  const request = moveRequest(guest, at, size, WINDOW_BYTES, AHEAD_BYTES)
   if (typeof request === "number") return request
   const most = WINDOW_BYTES - WINDOW_START
   for (let from = 0; from < request.length; from += most) {
@@ -114,9 +121,11 @@ function bring(kernel: WindowGuest, guest: Guest, at: number, size: number): num
   return WINDOW_BYTES
 }
 
-for (const [name, oneIn] of [
-  ["good requests", 0],
-  ["requests with bad addresses", 12],
+for (const [name, oneIn, brings] of [
+  ["good requests", 0, bring],
+  ["requests with bad addresses", 12, bring],
+  ["good requests in the window", 0, inWindow],
+  ["requests with bad addresses in the window", 12, inWindow],
 ] as const)
   test(`${name} arrive as they are read directly, and no byte is read twice`, () => {
     const guest = new ChangingGuest()
@@ -137,7 +146,7 @@ for (const [name, oneIn] of [
       // Two bad addresses may name the same bytes, and then a change between them is no mistake of the kernel.
       if (oneIn === 0) guest.change = flip
       guest.begin()
-      const moved = bring(kernel, guest, at, size)
+      const moved = brings(kernel, guest, at, size)
       const twice = Array.from(guest.twice)
       const arrived = moved < 0 ? moved : read(kernel, moved)
       if (oneIn === 0) expect([seed, twice]).toEqual([seed, []])

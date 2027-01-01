@@ -19,6 +19,7 @@ import { sleep } from "../tables/sleep.ts"
 import { moveRequest } from "./exec-move.ts"
 import { folderInPieces } from "./folders.ts"
 import {
+  AHEAD_BYTES,
   endsWaits,
   Flag,
   L,
@@ -476,8 +477,20 @@ export class Caller implements LaneCalls, Cut {
     }
     return spec as Readonly<Record<string, (index: number) => Import>>
   }
+  /** A request that fits into the window needs none of the room that all programs share, so it starts whatever others have sent. */
   private start(index: number, ptr: number, length: number): number {
-    const request = moveRequest(this.guest, ptr, length)
+    this.begin()
+    const request = moveRequest(this.guest, ptr, length, WINDOW_START, this.left)
+    if (request === -E2BIG) return this.startAhead(index, ptr, length)
+    if (typeof request === "number") return request
+    const at = this.room(request.length)
+    this.window.set(request, at)
+    this.put(0, at)
+    this.put(1, length)
+    return this.ask(index)
+  }
+  private startAhead(index: number, ptr: number, length: number): number {
+    const request = moveRequest(this.guest, ptr, length, WINDOW_BYTES, AHEAD_BYTES)
     if (typeof request === "number") return request
     const errno = this.sendAhead(request.length, false, (done, bytes) =>
       this.window.set(request.subarray(done, done + bytes), WINDOW_START),

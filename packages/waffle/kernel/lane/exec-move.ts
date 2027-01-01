@@ -1,11 +1,10 @@
 /**
- * Copies a request to start a program: the record that libc hands over and everything behind its pointers. It goes ahead of the call,
- * because it can be larger than the window, and the kernel's end reads it as it reads the memory of any other program.
+ * Copies a request to start a program: the record that libc hands over and everything behind its pointers. It goes into the window, or
+ * ahead of the call when it is larger, and the kernel's end reads it as it reads the memory of any other program.
  */
 import { FileActionKind } from "../abi/calls.ts"
 import { isRecord, MAX_STRING, MAX_STRINGS } from "../abi/exec-request.ts"
 import { E2BIG, EFAULT, Gathered, type GuestMemory } from "../abi/wire.ts"
-import { AHEAD_BYTES, WINDOW_BYTES } from "./layout.ts"
 
 const POINTER_BYTES = 4
 const RECORD_BYTES = 36
@@ -33,13 +32,22 @@ class Failure extends Error {
   }
 }
 
-/** Answers all bytes to send ahead, the record first, or a negative errno. */
-export function moveRequest(guest: GuestMemory, ptr: number, length: number): Uint8Array | number {
+/**
+ * Answers all bytes for the kernel, the record first, or a negative errno. They will be at `start` there, and more than `most` are
+ * too many.
+ */
+export function moveRequest(
+  guest: GuestMemory,
+  ptr: number,
+  length: number,
+  start: number,
+  most: number,
+): Uint8Array | number {
   const all = new Gathered()
   /** Where the next bytes are for the kernel. */
   const here = (): number => {
-    if (all.length > AHEAD_BYTES) throw new Failure(E2BIG)
-    return WINDOW_BYTES + all.length
+    if (all.length > most) throw new Failure(E2BIG)
+    return start + all.length
   }
   const placeFor = (size: number): number => {
     const at = here()
@@ -49,13 +57,13 @@ export function moveRequest(guest: GuestMemory, ptr: number, length: number): Ui
   }
   const put = (bytes: Uint8Array): number => {
     const at = placeFor(bytes.length)
-    all.bytes.set(bytes, at - WINDOW_BYTES)
+    all.bytes.set(bytes, at - start)
     return at
   }
   const tell = (at: number, words: readonly number[]): void => {
     const view = new DataView(all.bytes.buffer)
     for (const [i, word] of words.entries())
-      view.setUint32(at - WINDOW_BYTES + i * POINTER_BYTES, word, true)
+      view.setUint32(at - start + i * POINTER_BYTES, word, true)
   }
   const take = (at: number, size: number): DataView<ArrayBuffer> => {
     const record = guest.take(at, size)

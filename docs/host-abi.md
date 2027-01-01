@@ -986,8 +986,9 @@ Each argument or environment entry can take up to 128 KiB including its NUL. Tog
 and `envp` can take up to 2 MiB, counting the strings, their NULs and four bytes per string pointer.
 Exceeding either limit gives `-E2BIG`. A JSON request is not measured this way. For a
 [program with an adapter](guides/program-adapters.md) all that `spawn` adds counts too: its whole
-request can take up to 4 MiB. It gives `-ENOMEM` while such programs have too much on its way to the
-kernel, more than 16 MiB together.
+request can take up to 4 MiB. One of up to about 128 KiB always has room. A longer one gives `-ENOMEM`
+when the browser has no memory for it, or while such programs together have more than 16 MiB on its
+way to the kernel.
 
 C code finds both numbers in
 [`waffle_limits.h`](../packages/waffle/kernel/abi/generated/waffle_limits.h) as `WAFFLE_ARG_MAX` and
