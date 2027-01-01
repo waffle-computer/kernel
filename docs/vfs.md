@@ -131,6 +131,7 @@ await mounts.unmount(cache.id)
   Worker reads ahead by up to 64 names at a time. [Listing a directory](#directory-pages) works even when only a few
   of its names fit.
 - **What stays in memory.** Opening or watching a file keeps its name and the directories above it in memory.
+  A directory with a table and its parents also keep their rows, even when no program uses the directory.
   Unsaved changes also need room. If nothing more can leave, opening a saved file can fail with `ENOMEM` and
   creating one can fail with `ENOSPC`. Each directory table can track up to 196,608 names. All the tables together
   can use up to half the page cache. A lookup that needs more space for a table can fail with `ENOMEM` too.

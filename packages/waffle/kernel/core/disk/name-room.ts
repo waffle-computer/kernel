@@ -101,7 +101,7 @@ export class NameRoom {
     if (late || !this.given.isTreeCurrent()) return total <= tablePagesMost
     for (const [other, row] of this.here) {
       if (total <= tablePagesLimit) break
-      if (other === file || other === this.last || other === this.previous || row === keep) continue
+      if (other === file || other === this.last || other === this.previous) continue
       const size = this.pages(other, row)
       if (!size) continue
       if (!this.release(row, other, keep)) {
@@ -199,7 +199,7 @@ export class NameRoom {
     for (const [file, row] of this.here) {
       if (enough(free, target)) break
       const inode = this.directory(file, row)
-      if (!inode || row === keep) continue
+      if (!inode) continue
       const { w } = this.given
       if (w[inode + I.COUNT]! > this.large || w[inode + I.ABSENT] !== Absent.NONE) continue
       this.whole(row, file, keep, free)
@@ -210,7 +210,6 @@ export class NameRoom {
     const { w } = this.given
     for (const [file, row] of this.here) {
       if (enough(free, target)) break
-      if (row === keep) continue
       const inode = this.directory(file, row)
       if (!inode || w[inode + I.ABSENT] === Absent.ALL) {
         this.forget(file)
