@@ -239,7 +239,7 @@ program. A program that names `pre_exec` can't be
 the linker refuses it. The closures can
 call `libc::setsid`, take a terminal, change or close descriptors and return
 an error, which `spawn` then reports. What they write to memory stays in the
-child. The rules of Rust's documentation apply: another thread may hold a lock
+child, except in files that the program has mapped as shared. The rules of Rust's documentation apply: another thread may hold a lock
 that the closure wants. The [test
 program](../../tools/rust-sdk/process/src/bin/closures.rs) has these cases and
 prints the same text on Linux.
