@@ -37,10 +37,14 @@ async function started(more: { readonly adapter?: string } = {}) {
   const world = new World(toolBehaviours(tell))
   if (more.adapter) world.runtime.registerAdapter(more.adapter, "https://site.example/tool.js")
   const { runtime, image, programBytes } = world
-  const server = { answer: async () => RIGHT, loads: 0 }
+  const answer = async (_signal: AbortSignal): Promise<Uint8Array> => RIGHT
+  const server = { answer, loads: 0 }
   const prepared = await receiptOfTool()
   const [path, ...aliases] = TOOL_PATHS
-  const source = async (): Promise<Uint8Array> => (server.loads++, server.answer())
+  const source = async (signal: AbortSignal): Promise<Uint8Array> => (
+    server.loads++,
+    server.answer(signal)
+  )
   const pkg = { name: "tool", programs: [{ path, aliases, source, prepared, ...more }] }
   const installed = await installPrograms(runtime, [pkg])
   await world.exit(path)
@@ -107,6 +111,36 @@ for (const [what, copy] of [
     buffer.fill(0)
     expect(got).toEqual(RIGHT)
   })
+/** The tool runs without its file, and the package was asked for its bytes. */
+async function askedAgain(bytes: Uint8Array) {
+  const made = await started()
+  const heard: AbortSignal[] = []
+  await made.removeAll()
+  made.server.answer = async (signal) => {
+    heard.push(signal)
+    return bytes
+  }
+  const got = await made.get().catch(String)
+  return { ...made, got, heard }
+}
+const LEAVES = {
+  "the end of the runtime": ({ world }: Awaited<ReturnType<typeof started>>) =>
+    world.runtime.dispose(),
+  "an uninstall": ({ installed }: Awaited<ReturnType<typeof started>>) => installed.dispose(),
+} as const
+for (const [end, leave] of Object.entries(LEAVES))
+  test(`${end} ends the signal of a source that a fork has asked, also when that has answered long ago`, async () => {
+    const asked = await askedAgain(RIGHT)
+    expect(asked.got).toEqual(RIGHT)
+    expect(asked.heard.map(({ aborted }) => aborted)).toEqual([false])
+    await leave(asked)
+    expect(asked.heard.map(({ aborted }) => aborted)).toEqual([true])
+  })
+test("the signal of a source that a fork has asked ends when it has brought other bytes", async () => {
+  const { got, heard } = await askedAgain(wasmOf(SIZE, 2))
+  expect(got).toContain("is another one now")
+  expect(heard.map(({ aborted }) => aborted)).toEqual([true])
+})
 /** Two packages with the same program, each with its own file and its own way to load it. */
 const PATHS = ["/usr/bin/one", "/usr/bin/two"] as const
 async function twice() {
