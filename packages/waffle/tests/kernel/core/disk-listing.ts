@@ -69,7 +69,7 @@ function changes(all: ListedFolder, dice: Dice): void {
 function besideAList(f: Findings, looks: number): void {
   for (let seed = SEED; seed < SEED + SEEDS && f.wrong.length === 0; seed++) {
     const dice = new Dice(seed)
-    const all = new ListedFolder(f, 150, { limits: { looks }, dice })
+    const all = new ListedFolder(f, 150, { limits: { listedAtOnce: looks }, dice })
     let next = 0
     for (let step = 0; step < 300 && f.wrong.length === 0; step++) {
       if (dice.below(3) > 0) changes(all, dice)
@@ -86,7 +86,7 @@ function besideAList(f: Findings, looks: number): void {
 function whileItWaits(f: Findings, looks: number): void {
   for (let seed = SEED; seed < SEED + SEEDS && f.wrong.length === 0; seed++) {
     const dice = new Dice(seed)
-    const all = new ListedFolder(f, 300, { limits: { looks }, dice })
+    const all = new ListedFolder(f, 300, { limits: { listedAtOnce: looks }, dice })
     for (let i = 0; i < 100; i++) all.add(dice.below(KINDS.length), dice.below(200))
     all.meanwhile = () => {
       for (let i = 0; i < 5; i++) changes(all, dice)
@@ -278,7 +278,7 @@ const cases: Cases = {
   "names come and go while a long call waits": (f) => whileItWaits(f, 256),
   "the same with few names in each hold": (f) => whileItWaits(f, 3),
   "a name goes where the disk Worker looks at those in memory"(f) {
-    const all = new ListedFolder(f, 10, { limits: { looks: 4 } })
+    const all = new ListedFolder(f, 10, { limits: { listedAtOnce: 4 } })
     const names = Array.from({ length: 20 }, () => all.add())
     const { core } = all.folder.volume
     const { namesBehind } = core

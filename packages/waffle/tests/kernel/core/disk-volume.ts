@@ -3,7 +3,7 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { AwayInRust } from "../../../kernel/core/disk/away.ts"
 import { DiskCore, inRust, type Listed } from "../../../kernel/core/disk/disk.ts"
-import type { ListingLimits } from "../../../kernel/core/disk/listings.ts"
+import type { NameLimits } from "../../../kernel/core/disk/limits.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { MakeHelpers } from "../../../store/disk/helpers.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
@@ -85,7 +85,7 @@ export class Volume {
   private onLook: (() => void) | undefined
   private someone: Hand | undefined
   /** `limits` says how much is done in one hold of the lock. */
-  constructor(rows = ROWS, pages = PAGES, limits?: ListingLimits) {
+  constructor(rows = ROWS, pages = PAGES, limits?: Partial<NameLimits>) {
     const made: { disk: SharedDisk; core: Interrupted; away: AwayInRust }[] = []
     const open = (memory: SharedArrayBuffer, at: KernelLayout): void => {
       let core: Interrupted | undefined

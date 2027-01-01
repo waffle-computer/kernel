@@ -1,7 +1,7 @@
 /** A directory of which some names are only on the disk and others in memory, and a program that lists it. For `disk-listing.ts`. */
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import type { ListingLimits } from "../../../kernel/core/disk/listings.ts"
+import type { NameLimits } from "../../../kernel/core/disk/limits.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
 import { type P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
@@ -69,7 +69,7 @@ export class ListedFolder {
   constructor(
     readonly f: Findings,
     away: number,
-    { limits, pages, dice }: { limits?: ListingLimits; pages?: number; dice?: Dice } = {},
+    { limits, pages, dice }: { limits?: Partial<NameLimits>; pages?: number; dice?: Dice } = {},
   ) {
     this.folder = new Folder(f, 0, String, new Volume(undefined, pages, limits))
     for (let i = 0; i < away; i++) this.add(i % KINDS.length, dice?.below(200))

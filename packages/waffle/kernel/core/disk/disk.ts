@@ -15,7 +15,8 @@ import {
 } from "../area.ts"
 import { type CoreModules, type Imports, RustCore } from "../core.ts"
 import type { TableOwner } from "../host/table-owner.ts"
-import { type ListingLimits, LISTING_LIMITS, ListingsInRust } from "./listings.ts"
+import { ListingsInRust } from "./listings.ts"
+import { limitsFor, type NameLimits } from "./limits.ts"
 import { type FreeRows, NamesInRust } from "./names.ts"
 import { MemoryInRust } from "./memory.ts"
 import { PagesInRust } from "./pages.ts"
@@ -438,9 +439,10 @@ class ChangesInRust implements Changes {
 
 /** The helpers of a disk whose Worker has an instance of the module. */
 export const inRust =
-  (core: DiskCore, limits: ListingLimits = LISTING_LIMITS): MakeHelpers =>
+  (core: DiskCore, overrides?: Partial<NameLimits>): MakeHelpers =>
   (given) => {
     const memory = new MemoryInRust(core, given)
+    const limits = { ...limitsFor(given.at.pages), ...overrides }
     const names = new NamesInRust(core, given)
     const cache = new PagesInRust(core, given, memory)
     return {

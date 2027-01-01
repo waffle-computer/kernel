@@ -13,12 +13,7 @@ import { AREA, DIRENT, LISTED_NAME } from "../area.ts"
 import { ListedAs } from "../shared-numbers.ts"
 import type { DiskCore, Listing, NameSeen } from "./disk.ts"
 
-/** How much is done while this Worker has the lock. A test with few names has smaller numbers. */
-export interface ListingLimits {
-  /** So many names are looked at before others get it. */
-  readonly looks: number
-}
-export const LISTING_LIMITS: ListingLimits = { looks: 256 }
+import type { NameLimits } from "./limits.ts"
 
 /** Before the first name that is in memory. */
 const NONE: NameSeen = { entry: 0, cookie: 0 }
@@ -34,7 +29,7 @@ export class ListingsInRust implements Listings {
     private readonly core: DiskCore,
     private readonly given: Pick<Given, "w" | "at" | "index">,
     private readonly cache: Pick<PageCache, "hasRoom">,
-    private readonly limits: ListingLimits,
+    private readonly limits: NameLimits,
   ) {}
 
   answer(load: number, row: number, cookie: number): number {
@@ -53,7 +48,7 @@ export class ListingsInRust implements Listings {
 
   /** What the tree has of it, and behind that the names that it lacks. False when the directory has no table any more. */
   private compose({ cookie, ...listing }: Listing): boolean {
-    const { looks } = this.limits
+    const { listedAtOnce: looks } = this.limits
     for (let last = cookie; ;) {
       const links = linksBehind(this.given.index, listing.file, last, looks)
       if (!this.addSaved(listing, links)) return false
@@ -93,7 +88,7 @@ export class ListingsInRust implements Listings {
   /** A new name is always behind all others. So behind the last one that the tree has come those that are only in memory. */
   private addNew({ cookie, ...listing }: Omit<Listing, "load">): void {
     for (let seen = NONE, behind = cookie; this.filled <= ENOUGH;) {
-      const limits = { room: ENOUGH - this.filled, most: this.limits.looks }
+      const limits = { room: ENOUGH - this.filled, most: this.limits.listedAtOnce }
       const part = this.core.namesBehind({ ...listing, cookie: behind }, seen, limits)
       this.entries.set(part.entries, this.filled)
       this.filled += part.entries.length
