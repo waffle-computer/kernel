@@ -35,6 +35,9 @@ export class Owners {
     if (kind === Seen.MARK) this.mark(a, b)
     if (kind === Seen.LOCK) this.change(note)
   }
+  isMarked(number: number): boolean {
+    return this.told.has(number)
+  }
   isGone(actor: number): boolean {
     return this.gone.has(actor)
   }
@@ -57,7 +60,7 @@ export class Owners {
     if ((old & LOCK_OWNER) === (now & LOCK_OWNER)) return
     this.wasCutOff = false
     this.holder = now === 0 ? NOBODY : actor
-    this.isStopped = this.told.has(now & LOCK_NUMBER)
+    this.isStopped = this.isMarked(now & LOCK_NUMBER)
     if (now !== 0) this.checkName(actor, now & LOCK_OWNER, step)
   }
   private checkName(actor: number, name: number, step: number): void {

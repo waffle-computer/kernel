@@ -996,6 +996,14 @@ const threads: readonly Case[] = [
     "all of them had the first file or none: 1, and both came: 1",
   ),
   scene(
+    "a thread waits for the children of its group while another one moves the program to a group of its own",
+    "own-group",
+    "waitpid: the child of the old group 1, exited with 3",
+    "then the one of the new group: exited with 4",
+    "waitid: the child of the old group 1, exited with 3",
+    "then the one of the new group: exited with 4",
+  ),
+  scene(
     "a thread goes on after the first one has ended: it starts programs and hears of them",
     "leader-ended alone; echo status $?",
     "the first thread is over: 1",
