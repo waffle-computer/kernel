@@ -51,8 +51,10 @@ interface Sleeper {
 
 interface PageWait {
   nextLook(begin: number): Promise<void>
-  again<T>(work: () => T | undefined): Promise<T>
 }
+
+/** A call already found the lock busy on this wake. The others still check their own limits. */
+const stillTaken = new WeakSet<Promise<void>>()
 
 /**
  * Wait for a call that takes the lock by itself, as each in Rust does. When somebody else has it, the call has changed
@@ -65,12 +67,15 @@ export async function whenFree<T>(
   isPointless = (): boolean => false,
 ): Promise<T | undefined> {
   const begin = performance.now()
-  const look = (): { readonly answer: T | undefined } | undefined => {
-    const done = unlessTaken(call)
-    if (done) return done
-    return performance.now() - begin > limitMs || isPointless() ? { answer: undefined } : undefined
+  let done = unlessTaken(call)
+  while (!done) {
+    if (performance.now() - begin > limitMs || isPointless()) return undefined
+    const next = page.nextLook(begin)
+    await next
+    if (stillTaken.has(next)) continue
+    done = unlessTaken(call)
+    if (!done) stillTaken.add(next)
   }
-  const done = look() ?? (await page.again(look))
   return done.answer
 }
 
