@@ -42,6 +42,8 @@ row! {
         pair: [Own<u64>; 2] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
+        /// What JavaScript reads after a call with two answers, see `keep_more` in the core.
+        more: Own<u32> = MORE;
         /// Where the rest begins that the first step of a long `read` leaves to the others, and how many bytes that has. It is
         /// `NO_FILE` for what has no places.
         position: Own<f64> = POSITION;
@@ -123,11 +125,16 @@ impl Owner {
     /// What this instance of the module has to itself. An instance is made for one owner, and nobody else calls it.
     #[inline(always)]
     pub fn area(self) -> &'static Area {
-        // SAFETY: whoever makes the instance has put a whole area there.
-        unsafe { row_at(at::area(), 0) }
+        Area::own()
     }
 }
 impl Area {
+    /// The one of this instance.
+    #[inline(always)]
+    pub fn own() -> &'static Area {
+        // SAFETY: whoever makes the instance has put a whole area there.
+        unsafe { row_at(at::area(), 0) }
+    }
     /// Where bytes wait on their way between a program and the tables. The part beside the program names a place on it by its
     /// distance from the start. It never learns an address.
     #[inline(always)]
