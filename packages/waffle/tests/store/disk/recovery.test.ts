@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Clear, recoveryOf } from "../../../store/disk/loss.ts"
 import { NUMBERS_LEFT_OUT, type Later } from "../../../store/disk/segment-log.ts"
+import { Record } from "../../../store/log/records.ts"
 
 const group = 7
 const here = { group, segment: 1, at: 0, sum: 0 }
@@ -125,4 +126,15 @@ test("a torn record proves one missing commit and a previous loss stays until ac
   })
   expect(plan.highest).toBe(group + 1)
   expect(plan.loss).toBe(known)
+})
+
+test("a file of which only the removal is left behind a gap keeps its number", () => {
+  const removed = 5000
+  const words = new Int32Array([Record.DROP, removed])
+  const behind = { groups: [{ number: group + 2, words }], segments: new Set<number>(), seen: 0 }
+  const plan = recoveryOf({
+    ...start,
+    found: { ...found, hasGap: true, isCut: true, later: behind },
+  })
+  expect(plan.nextFile).toBe(removed + 1 + NUMBERS_LEFT_OUT)
 })

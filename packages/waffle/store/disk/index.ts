@@ -59,6 +59,8 @@ export class Index implements Changes {
 
   drop(file: number): void {
     const { tree } = this
+    // Behind a gap in the log, this can be the only record of the file.
+    this.nextFile = Math.max(this.nextFile, file + 1)
     // The inode goes last. Without it a search for the rest would begin in the node before this one, and the disk may not have that
     // any more. Nothing of this file is there, so that must not stop the volume.
     while (tree.seek(file, Item.INODE, 1)) {
