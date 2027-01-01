@@ -8,7 +8,7 @@ use crate::proc;
 use crate::stat::Head64;
 use crate::terminals::TerminalName;
 use crate::whole_path::TextBytes;
-use abi::layout::{Errno, FileKind, FileType, dentry_flag, mode_flag, store};
+use abi::layout::{Errno, FileKind, FileType, dentry_flag, dirent, mode_flag, store};
 use abi::{Answer, LongAnswer, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
@@ -24,14 +24,6 @@ use ground::word::Named;
 const HERE: i64 = 0;
 const ABOVE: i64 = 1;
 const OTHERS: i64 = 2;
-/// An entry as Preview 1 has it: where to go on behind it, the number of the file, how long the name is and the type. Then the name.
-pub mod dirent {
-    pub const GO_ON: u32 = 0;
-    pub const FILE: u32 = 8;
-    pub const NAME_BYTES: u32 = 16;
-    pub const TYPE: u32 = 20;
-    pub const NAME: u32 = 24;
-}
 /// Whole pieces are written, so up to so many bytes behind a name.
 const BEHIND: u32 = NamePiece::BYTES + Entry::NAME_BYTES;
 

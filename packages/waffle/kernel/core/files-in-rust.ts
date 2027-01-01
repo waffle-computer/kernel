@@ -13,7 +13,7 @@ import {
 } from "../tables/files.ts"
 import { type Layout, PAGE, WRITE_PAGES } from "../tables/store.ts"
 import type { Filling } from "../worker/task/unfinished.ts"
-import { AREA } from "./area.ts"
+import { AREA, DIRENT } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
 import {
   AS_ITSELF,
@@ -54,8 +54,6 @@ const FOR_PROGRAMS =
   OpenFlag.CREAT | OpenFlag.DIRECTORY | OpenFlag.EXCL | OpenFlag.TRUNC | OpenFlag.PATH
 const TIME_WORDS = 6
 const WORD_BYTES = 4
-/** An entry of a directory as `fd_readdir` gives it, in bytes: where the next one is found, then these. */
-const Entry = { INO: 8, LENGTH: 16, TYPE: 20, NAME: 24 } as const
 /** So much changes in one step of the kernel. */
 const stepBytes = (at: Layout): number => Math.min(WRITE_PAGES, at.pages >> 4) * PAGE
 /** What was seen is no longer there, so the page looks again. */
@@ -450,15 +448,15 @@ export class FilesInRust {
   private listed(bytes: number, each: DirSink): bigint | undefined {
     const { view, data } = this.core
     let next: bigint | undefined
-    for (let at = 0; at + Entry.NAME <= bytes;) {
+    for (let at = 0; at + DIRENT.NAME <= bytes;) {
       const from = data + at
-      const length = view.getUint32(from + Entry.LENGTH, true)
-      at += Entry.NAME + length
+      const length = view.getUint32(from + DIRENT.NAME_BYTES, true)
+      at += DIRENT.NAME + length
       if (at > bytes) break
-      next = view.getBigUint64(from, true)
-      const name = this.textAt(from + Entry.NAME, length)
-      const ino = Number(view.getBigUint64(from + Entry.INO, true))
-      const type = view.getUint8(from + Entry.TYPE)
+      next = view.getBigUint64(from + DIRENT.GO_ON, true)
+      const name = this.textAt(from + DIRENT.NAME, length)
+      const ino = Number(view.getBigUint64(from + DIRENT.FILE, true))
+      const type = view.getUint8(from + DIRENT.TYPE)
       // Nothing else has no number there.
       const shown = type === FileType.UNKNOWN ? FileType.FIFO : type
       if (!each(name, ino, shown, Number(next))) return undefined

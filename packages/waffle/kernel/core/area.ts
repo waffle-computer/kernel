@@ -180,6 +180,11 @@ export const FREE_ROWS = {
   WORDS: 2,
 } as const
 /**
+ * An entry of a directory as `fd_readdir` of Preview 1 gives it, in bytes: where to go on behind it, the number of the file, how long the
+ * name is, the type and the name. The next one follows without a gap.
+ */
+export const DIRENT = { GO_ON: 0, FILE: 8, NAME_BYTES: 16, TYPE: 20, NAME: 24 } as const
+/**
  * What `put_names` finds on the disk Worker's stage for each name, in words. The name follows, in whole words. For a file that has no
  * row yet, then come its inode as in `Saved`, the words of its row for the first pages, and its text.
  */

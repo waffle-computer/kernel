@@ -1,9 +1,9 @@
 //! What a directory of `/proc` has in it.
 use super::{About, Subject, above, is_seen, shapes};
-use crate::listing::{dirent, file_number, put_head};
+use crate::listing::{file_number, put_head};
 use crate::signals::rows_in_use;
 use abi::Numbered;
-use abi::layout::{Errno, FileType, ProcEntry};
+use abi::layout::{Errno, FileType, ProcEntry, dirent};
 use ground::Cut;
 use ground::ids::{Fd, Node, Owner, ProcId, Slot};
 use ground::lock::Quiet;

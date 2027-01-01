@@ -14,6 +14,7 @@ import { RebootCommand } from "../core/control/boot-types.ts"
 import {
   AREA,
   ASKED,
+  DIRENT,
   FREE_ROWS,
   GIVEN_NAME,
   KEPT,
@@ -554,6 +555,7 @@ const core: readonly Numbers[] = [
   fields("pages_expected", PAGES_EXPECTED),
   fields("free_rows", FREE_ROWS),
   fields("given_name", GIVEN_NAME),
+  unsigned("dirent", DIRENT),
   unsigned("disk_list", DiskList),
   states("Leaving", Leaving),
 ]
