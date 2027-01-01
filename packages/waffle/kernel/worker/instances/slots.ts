@@ -13,6 +13,7 @@
 import { PROGRAM_MAX_MEMORY_PAGES } from "../../../memory/shared-memory-limits.ts"
 import { GLOBAL_PREFIX, type OutsideMemory } from "../first-memory.ts"
 import { NONE } from "../../tables/layout.ts"
+import { isPackedModule } from "../packed.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf, weightOf } from "../program.ts"
 import { KeptBack, type Starter } from "./kept-back.ts"
 import type { MemoryBudget } from "./memory-budget.ts"
@@ -477,6 +478,8 @@ function differentGlobal(image: Image, fresh: Image): string | undefined {
     ({ exports }) => exports as unknown as Record<string, () => unknown>,
   ) as [Record<string, () => unknown>, Record<string, () => unknown>]
   const names = Object.keys(values).filter((name) => name.startsWith(GLOBAL_PREFIX))
+  // Whoever prepares a program here can ask for functions that show them. The build of a packed one leaves those out.
+  if (names.length === 0 && isPackedModule(image.program.module!)) return undefined
   if (names.length === 0) return "no globals to compare"
   const other = names.find((name) => !Object.is(values[name]!(), first[name]!()))
   return other && `${other} is ${String(values[other]!())} and not ${String(first[other]!())}`

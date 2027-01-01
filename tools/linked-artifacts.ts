@@ -144,7 +144,6 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     packageName: "waffle",
     commands: [
       "libc-process",
-      "process-groups",
       "tty-libc",
       "job-control-shell",
       "libc-posix-spawn-exec",
@@ -240,7 +239,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
   {
     id: "waffle-signal-controls",
     packageName: "waffle",
-    commands: ["signal-members", "s3-sleep-stock", "s3-sleep-waffle", "sigprocmask-only"],
+    commands: ["s3-sleep-stock", "s3-sleep-waffle", "sigprocmask-only"],
   },
   {
     id: "waffle-libc-sockets-pair-only",

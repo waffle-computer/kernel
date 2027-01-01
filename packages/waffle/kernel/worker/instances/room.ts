@@ -10,7 +10,6 @@ import { NONE, THREAD_OVER } from "../../tables/layout.ts"
 import type { Task } from "../task/task.ts"
 import { type Image, pagesOf, type Program, sizeOf, type Snapshot, weightOf } from "../program.ts"
 import { suits, wantedBy } from "../shared-images.ts"
-import { comesBack } from "./kept-back.ts"
 import type { Instances } from "./instances.ts"
 import type { Attempt, MemoryBudget, Waiting } from "./memory-budget.ts"
 
@@ -165,30 +164,21 @@ export class Room {
       return error
     }
   }
-  /** The same when another Worker starts it, which gets the instance there. See `keepBack`. */
+  /** The same when another Worker starts it, which gets the instance there. `keepBack` answers why too little can stay here for it. */
   toBecomeElsewhere(
     p: Task,
     program: Program,
     caller: Task,
     at: Waiting,
-    isStarting: () => boolean,
+    keepBack: () => unknown,
   ): number {
-    const attempt = this.noted(
-      () => this.refusalElsewhere(p, program) ?? this.keepBack(p, program, isStarting),
-    )
+    const attempt = this.noted(() => this.refusalElsewhere(p, program) ?? keepBack())
     return this.answered(program, this.budget.room(caller, at, attempt))
   }
   /** The same without waiting. Nobody could tell `p` there that the engine has none, so where that may be, the answer is no. */
   fitsElsewhere(p: Task, program: Program): boolean {
     const mayFail = this.instances.mayRefuse(program.first.pages)
     return !mayFail && this.refusalElsewhere(p, program) === undefined
-  }
-  /**
-   * Keeps back enough for the next `program` of `p`, which another Worker takes, for as long as it `isStarting`. Or answers why
-   * there is too little.
-   */
-  keepBack(p: Task, program: Program, isStarting: () => boolean): unknown {
-    return comesBack(program) ? this.instances.slots.keepBack(program, p, isStarting) : undefined
   }
   /** All Workers have one amount of memory together. With `hasLeft`, what `p` has goes when it becomes `program`. */
   private refusalElsewhere(p: Task, program: Program, hasLeft = true): unknown {
