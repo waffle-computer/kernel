@@ -253,21 +253,21 @@ test("a close finishing during the final file check does not imply unsaved chang
 test.each([
   { how: "has closed", last: FileState.CLOSED, isSaved: true },
   { how: "was cleared", last: FileState.CLEARED, isSaved: false },
-])("when the browser doesn't say whether the file is there, one that $how by then is saved: $isSaved", async ({
-  last,
-  isSaved,
-}) => {
-  const w = words()
-  const store = { w, at }
-  const isThere = (): Promise<boolean> => {
-    setFileState(w, last)
-    return new Promise(() => {})
-  }
-  const disk = await startMounted({ stuck: { ...FREE, isThere } })
-  letGo(w)
-  setFileState(w, FileState.CLOSING)
-  expect(await disk.close(store, 0)).toBe(isSaved)
-})
+])(
+  "when the browser doesn't say whether the file is there, one that $how by then is saved: $isSaved",
+  async ({ last, isSaved }) => {
+    const w = words()
+    const store = { w, at }
+    const isThere = (): Promise<boolean> => {
+      setFileState(w, last)
+      return new Promise(() => {})
+    }
+    const disk = await startMounted({ stuck: { ...FREE, isThere } })
+    letGo(w)
+    setFileState(w, FileState.CLOSING)
+    expect(await disk.close(store, 0)).toBe(isSaved)
+  },
+)
 /** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
 function noteFree(worker: QuietWorker) {
   const seen: boolean[] = []

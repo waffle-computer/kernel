@@ -146,7 +146,10 @@ export async function fetchedSource(
 /** The files in an archive, without the one folder that they are all in. */
 export async function fetchedArchive(
   archive: Remote,
-  { cache = SOURCE_CACHE, trees = join(BUILT, "test-source-trees") }: { cache?: string; trees?: string } = {},
+  {
+    cache = SOURCE_CACHE,
+    trees = join(BUILT, "test-source-trees"),
+  }: { cache?: string; trees?: string } = {},
 ): Promise<string> {
   const packed = await fetchedSource(archive, { cache })
   // The CI cache contains only the archive. Always unpack from checked bytes in a fresh checkout.

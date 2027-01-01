@@ -92,7 +92,9 @@ test("runs that unpack the same archive at once all get its files, and leave not
     const [cache, trees] = [join(folder, "cache"), join(folder, "trees")]
     await Bun.write(join(cache, `${hash}-library.tar.gz`), Bun.file(packed))
     const archive = { url: "http://127.0.0.1:1/library.tar.gz", sha256: hash }
-    const all = await Promise.all(Array.from({ length: 4 }, () => fetchedArchive(archive, { cache, trees })))
+    const all = await Promise.all(
+      Array.from({ length: 4 }, () => fetchedArchive(archive, { cache, trees })),
+    )
     expect(all).toEqual(Array(4).fill(join(trees, hash)))
     expect(await Bun.file(join(trees, hash, "main.c")).text()).toBe(SOURCE)
     expect(await readdir(trees)).toEqual([hash])
