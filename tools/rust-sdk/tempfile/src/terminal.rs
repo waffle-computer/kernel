@@ -44,22 +44,35 @@ fn open() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((main, user))
 }
 
+/// Reads until `bytes` is full. Linux hands terminal output over in the background, so one read
+/// can bring only the start of it.
+fn read_exact(terminal: &OwnedFd, bytes: &mut [u8]) -> io::Result<()> {
+    let mut filled = 0;
+    while filled < bytes.len() {
+        let count = read(terminal, &mut bytes[filled..])?;
+        assert_ne!(count, 0);
+        filled += count;
+    }
+    Ok(())
+}
+
 fn size_and_output() -> io::Result<()> {
     let (main, user) = open()?;
     tcsetwinsize(&main, SIZE)?;
     assert_eq!(tcgetwinsize(&user)?, SIZE);
 
     // Cooked output turns a newline into two bytes. Raw output leaves it alone.
-    let mut buffer = [0; 8];
     write(&user, b"a\n")?;
-    assert_eq!(read(&main, &mut buffer)?, 3);
-    assert_eq!(&buffer[..3], b"a\r\n");
+    let mut cooked = [0; 3];
+    read_exact(&main, &mut cooked)?;
+    assert_eq!(&cooked, b"a\r\n");
     let mut settings = tcgetattr(&user)?;
     settings.make_raw();
     tcsetattr(&user, OptionalActions::Now, &settings)?;
     write(&user, b"a\n")?;
-    assert_eq!(read(&main, &mut buffer)?, 2);
-    assert_eq!(&buffer[..2], b"a\n");
+    let mut raw = [0; 2];
+    read_exact(&main, &mut raw)?;
+    assert_eq!(&raw, b"a\n");
     Ok(())
 }
 
