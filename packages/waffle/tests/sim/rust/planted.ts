@@ -54,6 +54,13 @@ const freesTheLockAndTellsNobody = fault(
   "    if lock.swap(0) & store::LOCK_WAITERS != 0 {\n        lock.notify(1);\n    }\n",
   "    lock.store(0);\n",
 )
+export const keepsRetiredLock = fault(
+  "told-to-stop-and-keeps-the-lock",
+  FREE,
+  LOCK,
+  "        release_for(mine);\n",
+  "",
+)
 export const stopsAnotherOne = fault(
   "another-one-told-to-stop",
   LivesProperty.STOPPED,
@@ -139,7 +146,7 @@ const lives = [
     "        head().undo().put(0);\n",
   ),
   // Here too only that look finds it.
-  fault("told-to-stop-and-keeps-the-lock", FREE, LOCK, "        release_for(mine);\n", ""),
+  keepsRetiredLock,
   fault("refused-change-stays", WHOLE, UNDO, "        entry.word().put(entry.before.get());\n", ""),
   // Then a word that has changed twice says what it said in between.
   fault(
