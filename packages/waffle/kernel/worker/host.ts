@@ -1058,7 +1058,12 @@ export abstract class Host implements Lifecycle {
   }
   /** Or why there is too little. */
   private keepBack(p: Task, program: Program): unknown {
-    return this.room.keepBack(p, program, () => this.isStarting(p))
+    if (!this.takesBack(program)) return undefined
+    return this.slots.keepBack(program, p, () => this.isStarting(p))
+  }
+  /** Whether `program` comes back here when the Worker that takes it gets no memory, so that something has to be kept back for it. */
+  protected takesBack(program: Program): boolean {
+    return comesBack(program)
   }
   /** Whether the next program of `p` has not begun. It is on its way to another Worker, or waits here until it can. */
   private isStarting({ home, pid, starting }: Task): boolean {
@@ -1153,7 +1158,7 @@ export abstract class Host implements Lifecycle {
     const waits = hasAdapter
       ? 0
       : this.room.toBecomeElsewhere(p, program, this.calls.caller ?? p, start, () =>
-          this.isStarting(p),
+          this.keepBack(p, program),
         )
     if (waits !== 0) return waits
     const only = hasAdapter ? kernel.bell!.worker : this.onlyIn(p, program)
@@ -1267,9 +1272,9 @@ export abstract class Host implements Lifecycle {
     this.release(snapshot)
     return true
   }
-  /** The job says who has kept something back for the program. Nobody has for one with a shared memory, or from a file. */
+  /** The job says who has kept something back for the program, if anybody has. */
   private startJobOf(program: Program): JobKind {
-    if (!comesBack(program)) return START
+    if (!this.takesBack(program)) return START
     return { kind: Job.Exec, value: this.kernel.worker + 1, arena: 0, from: 0 }
   }
   /** Gives `p`, for which there is no room here, back to whoever has sent it with this `job`. False when nothing waits for it there. */
