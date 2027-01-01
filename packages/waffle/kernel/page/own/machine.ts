@@ -27,7 +27,7 @@ import { Zones } from "./zones.ts"
 export { furnished } from "./furnished.ts"
 
 /** What a system finds where it runs. */
-type Surroundings = Pick<SystemOptions, "core" | "sources" | "locks" | "firstPrograms">
+type Surroundings = Pick<SystemOptions, "core" | "sources" | "locks" | "firstPrograms" | "workers">
 
 export const startMachine: StartMachine = (_options, onError, life, supplies) =>
   startSystem(
