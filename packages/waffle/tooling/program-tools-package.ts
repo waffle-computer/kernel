@@ -68,6 +68,10 @@ export const programToolSources = [
   "program-symbols.ts",
   "rust-sdk/cache.ts",
   "rust-sdk/installation.ts",
+  "go-sdk/LICENSE",
+  "go-sdk/library.patch",
+  "go-sdk/README.md",
+  "go-sdk/sdk.ts",
 ] as const
 export const rustSdkBundle = "rust-sdk.tar.gz"
 /**
