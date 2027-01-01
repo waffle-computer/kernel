@@ -7,6 +7,7 @@ import { WafflifyMemoryError } from "../../../interrupt/wafflify.ts"
 import { WAFFLIFY_MAXIMUM_BYTES } from "../../../memory/wafflify-limits.ts"
 import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
 import { sh } from "./driver.ts"
+import { madeCopies, NO_MEMORY } from "./made-copies.ts"
 import { forkErrno, mayForkLater, NoForkFile } from "../../../kernel/worker/fork-errno.ts"
 import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
 import { engine, type Image, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
@@ -96,9 +97,23 @@ test("a fork is worth another try when memory was missing, but not when there ca
   const full = new WafflifyMemoryError("used all", size, size)
   const tooLarge = new WafflifyMemoryError("needs more", size, WAFFLIFY_MAXIMUM_BYTES + 1)
   expect([full, tooLarge].map(forkErrno)).toEqual([ENOMEM, ENOMEM])
-  const noMemory = [new RangeError("Out of memory"), "out of memory", new NoForkFile(ENOMEM), full]
+  const isTooLarge = Object.assign(new Error("allocation size overflow"), { name: "InternalError" })
+  const noMemory = [
+    new RangeError("Out of memory"),
+    "out of memory",
+    isTooLarge,
+    new NoForkFile(ENOMEM),
+    full,
+  ]
   expect(noMemory.map(mayForkLater)).toEqual(noMemory.map(() => true))
-  const others = [new NoForkFile(EIO), new WebAssembly.CompileError("refused"), tooLarge]
+  const ownStack = [
+    new RangeError("Maximum call stack size exceeded"),
+    new RangeError("Maximum call stack size exceeded."),
+    Object.assign(new Error("too much recursion"), { name: "InternalError" }),
+  ]
+  expect(ownStack.map(forkErrno)).toEqual(ownStack.map(() => ENOMEM))
+  const wrong = [new NoForkFile(EIO), new WebAssembly.CompileError("refused"), tooLarge]
+  const others = wrong.concat(ownStack)
   expect(others.map(mayForkLater)).toEqual(others.map(() => false))
 })
 testReleased("without room for its own copies a program hears that it can't fork", async () => {
@@ -205,6 +220,20 @@ testReleased("a fork is told in time when another Worker had no memory before", 
   await exhausted(host, 1)
   takeAllButOne(host)
   expect(await sh(host, STAYS)).toMatchObject(isTold)
+  engine.doing = doing
+  await goesOn(host)
+})
+noRoomTest("a fork is told in time when there was no memory for the tool before", async () => {
+  let tries = 0
+  const host = await bootOne({
+    companion: async (program) => {
+      if (++tries === 1) throw NO_MEMORY
+      return madeCopies(program)
+    },
+  })
+  takeAllButOne(host)
+  expect(await sh(host, STAYS)).toMatchObject(isTold)
+  expect(tries).toBe(2)
   engine.doing = doing
   await goesOn(host)
 })

@@ -3,34 +3,27 @@
  * instance at such a moment waits while all Workers give up what they only keep, and so does a fork.
  */
 import { expect, spyOn } from "bun:test"
-import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { G } from "../../../kernel/tables/layout.ts"
-import { companionOf } from "../../../kernel/worker/compile.ts"
+import { Head, IS_RETIRED } from "../../../kernel/tables/store.ts"
 import { ROOM_TRIES } from "../../../kernel/worker/instances/memory-budget.ts"
-import type { Copies, Forking } from "../../../kernel/worker/options.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { bootWith } from "../check.ts"
-import { RELEASE, WAFFLIFY } from "../places.ts"
+import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { sh } from "./driver.ts"
+import { madeCopies, NO_MEMORY } from "./made-copies.ts"
 
 const KILLED = 137
 /** What a shell ends with that can't fork. */
 const CANNOT_FORK = 2
 /** Once as it is, once when this Worker has given up what it keeps, and then after each wait for the others. */
 const MOST_TRIES = 2 + ROOM_TRIES
-const NO_MEMORY = new RangeError("WebAssembly.Memory(): could not allocate memory")
 const REFUSALS = [
   ["Chromium says it", NO_MEMORY],
   ["Firefox throws it", "out of memory"],
 ] as const
 
-async function makes({ bytes }: Forking): Promise<Copies> {
-  const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
-  const copies = companionOf(bytes(), (from) => synthesize(from).bytes)
-  return { module: await WebAssembly.compile(copies), hasAll: true }
-}
 interface Scene {
   readonly host: SuspendHost
   /** How often the copies were to be made, and what the page was told. */
@@ -42,7 +35,8 @@ interface Scene {
 /** A Worker that keeps an instance, in which nothing has forked yet. The engine refuses for as long as it `lacks` memory. */
 async function scene(
   refusal: unknown,
-  lacks: (tries: number, host: SuspendHost) => boolean,
+  lacks: (tries: number, host: SuspendHost) => boolean | Promise<boolean>,
+  onSaid = (): void => {},
 ): Promise<Scene> {
   let tries = 0
   const said: string[] = []
@@ -51,10 +45,13 @@ async function scene(
     () => `${RELEASE}/dash.wasm`,
     undefined,
     {
-      diagnostic: (text) => void said.push(text),
+      diagnostic: (text) => {
+        said.push(text)
+        onSaid()
+      },
       companion: async (program) => {
-        if (lacks(++tries, host)) throw refusal
-        return makes(program)
+        if (await lacks(++tries, host)) throw refusal
+        return madeCopies(program)
       },
     },
   )
@@ -68,6 +65,23 @@ async function scene(
 }
 const FORKS = "(echo child); echo after"
 const WORKS = { out: "child\nafter\n", err: "", status: 0 }
+/** A shell that forks after it has said its number. */
+async function forking(host: SuspendHost) {
+  const number = Promise.withResolvers<string>()
+  const ended = sh(host, `echo $$; ${FORKS}`, {
+    atOnce: true,
+    stdout: (bytes) => number.resolve(new TextDecoder().decode(bytes)),
+  })
+  return { pid: (await number.promise).trim(), ended }
+}
+/** Longer than the timer with which a Worker tidies up. */
+const TIDIED_MS = 10
+/** Tells this Worker to stop, as the page does, until the answer is called. */
+function toldToStop({ words, at, worker }: SuspendHost["kernel"]): () => void {
+  const mark = at.base + Head.RETIRED + worker + 1
+  Atomics.or(words, mark, IS_RETIRED)
+  return () => void Atomics.and(words, mark, ~IS_RETIRED)
+}
 
 testReleased.each(REFUSALS)(
   "a first fork goes on when this Worker gives up what it only keeps, as %s",
@@ -116,12 +130,7 @@ testReleased("nobody tries again once the program that forks is killed", async (
     if (count === 2) waits.resolve()
     return true
   })
-  const number = Promise.withResolvers<string>()
-  const ended = sh(host, `echo $$; ${FORKS}`, {
-    atOnce: true,
-    stdout: (bytes) => number.resolve(new TextDecoder().decode(bytes)),
-  })
-  const pid = (await number.promise).trim()
+  const { pid, ended } = await forking(host)
   await waits.promise
   await sh(host, `kill -9 ${pid}`)
   expect((await ended).status).toBe(KILLED)
@@ -133,3 +142,54 @@ testReleased("nobody tries again once the program that forks is killed", async (
   expect(said).toHaveLength(1)
   expect(auditKernel(host.kernel)).toEqual([])
 })
+testReleased(
+  "a tool that comes when nobody waits for it any more takes nothing from others",
+  async () => {
+    const waits = Promise.withResolvers<void>()
+    const lacking = Promise.withResolvers<boolean>()
+    const { host, tries, asked } = await scene(NO_MEMORY, (count) => {
+      if (count === 2) waits.resolve()
+      return count === 1 || lacking.promise
+    })
+    const left = spyOn(host.slots, "leftBehind")
+    const { pid, ended } = await forking(host)
+    await waits.promise
+    await sh(host, `kill -9 ${pid}`)
+    expect((await ended).status).toBe(KILLED)
+    lacking.resolve(false)
+    while (left.mock.calls.length < 2) await Bun.sleep(1)
+    // Whatever follows from it comes before the next turn.
+    await Bun.sleep(1)
+    expect([tries(), asked()]).toEqual([2, 0])
+    expect(await sh(host, FORKS)).toMatchObject(WORKS)
+    expect([tries(), asked()]).toEqual([3, 0])
+    expect(auditKernel(host.kernel)).toEqual([])
+  },
+)
+testReleased.each([
+  ["while it tries", true, 0],
+  ["while it waits for the others", false, 1],
+] as const)(
+  "a Worker that is told to stop %s asks nobody any more",
+  async (_when, isTrying, times) => {
+    let goOn = (): void => {}
+    const { host, tries, said } = await scene(
+      NO_MEMORY,
+      async (count, { kernel }) => {
+        // A Worker without work tidies up first. From then on nothing here changes the tables before the shell goes on.
+        if (count === 1) await Bun.sleep(TIDIED_MS)
+        if (count === 2 && isTrying) goOn = toldToStop(kernel)
+        return true
+      },
+      // The shell hears of it next, and that may change something again.
+      () => goOn(),
+    )
+    // The real call also wakes who waits in this Worker, and they would end by what they find.
+    const starve = spyOn(host.kernel, "starve").mockImplementation(() => {
+      if (!isTrying) goOn = toldToStop(host.kernel)
+    })
+    expect((await sh(host, FORKS)).status).toBe(CANNOT_FORK)
+    expect([tries(), starve.mock.calls.length]).toEqual([2, times])
+    expect(said).toHaveLength(1)
+  },
+)

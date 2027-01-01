@@ -5,8 +5,9 @@ import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { companionOf } from "../../../kernel/worker/compile.ts"
 import type { PackedProgram } from "../../../kernel/worker/pack.ts"
 import { sh } from "./driver.ts"
+import { NO_MEMORY } from "./made-copies.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
-import { engine } from "../../../kernel/worker/program.ts"
+import { type Compiled, engine } from "../../../kernel/worker/program.ts"
 import { Doing, G } from "../../../kernel/tables/layout.ts"
 import { type ForkList, packed } from "../packed.ts"
 import { RELEASE, SCRATCH, WAFFLIFY } from "../places.ts"
@@ -61,6 +62,12 @@ async function start(
   }
 }
 
+/** What another Worker that has compiled the program knows of it. */
+function known(host: SuspendHost): Compiled {
+  const { id, module, first, outside, again, shared, long, tables, fork } = host.programs.of(0)
+  return { id, module: module!, first, outside, again, shared, long, tables, fork }
+}
+
 testReleased(
   "what the program saved shows that a copy is missing, and nothing is forked before that is here",
   async () => {
@@ -103,9 +110,7 @@ testReleased(
     const reserve = host.forkReserve.bind(host)
     host.forkReserve = (p) => {
       const answer = reserve(p)
-      const { id, module, first, outside, again, shared, long, tables, fork } = p.image!.program
-      const known = { id, module: module!, first, outside, again, shared, long, tables, fork }
-      if (answer === 0) host.learn({ ...known, companions: all })
+      if (answer === 0) host.learn({ ...known(host), companions: all })
       return answer
     }
     expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
@@ -142,7 +147,7 @@ testReleased(
       foresees: false,
       companion: async (_program, at) => {
         asked.push(at)
-        if (at === 1) throw new RangeError("WebAssembly.Memory(): could not allocate memory")
+        if (at === 1) throw NO_MEMORY
         return { module: await WebAssembly.compile(split.copies[at]!), hasAll: false }
       },
     })
@@ -153,6 +158,33 @@ testReleased(
     )
     expect(asked).toEqual([0, 1])
     expect([exhausted(), host.counters.starved]).toEqual([before, 0])
+    // This Worker knows of it nevertheless: the next parent makes sure first that it can go on.
+    expect(host.instances.mayRefuse(1)).toBe(true)
+  },
+)
+testReleased(
+  "a fork that waits for one file goes on with the other when another Worker has the first",
+  async () => {
+    const asked: number[] = []
+    const said: string[] = []
+    const first = await WebAssembly.compile(split.copies[0]!)
+    const { host, run } = await start(split, {
+      diagnostic: (text) => void said.push(text),
+      companion: async (_program, at) => {
+        asked.push(at)
+        if (at === 1) return { module: await WebAssembly.compile(split.copies[1]!), hasAll: false }
+        // It comes while this Worker waits for the others to give up memory.
+        if (asked.length === 3)
+          setTimeout(() => host.learn({ ...known(host), companions: [first] }))
+        throw NO_MEMORY
+      },
+    })
+    // Bun shows no numbers of functions, so this fork needs both.
+    expect(await run("(echo a); :")).toMatchObject({ out: "a\n", status: 0 })
+    expect(asked).toEqual([0, 0, 0, 1])
+    expect(said).toEqual([])
+    expect(host.programs.of(0).isWhole).toBe(true)
+    expect(auditKernel(host.kernel)).toEqual([])
   },
 )
 testReleased("a stack that nobody can read before the fork needs all copies", async () => {
@@ -183,14 +215,13 @@ testReleased("copies made in the page are all that a program needs", async () =>
 testReleased("a Worker with the first file takes all copies from one that made them", async () => {
   const { host, asked, run } = await start(split, { foresees: false })
   await run("(echo a); :")
-  const { module, first, outside, again, shared, long, tables, fork } = host.programs.of(0)
   const all = await WebAssembly.compile(await allCopies())
-  const known = { id: 0, module: module!, first, outside, again, shared, long, tables }
-  host.learn({ ...known, fork: { ...fork!, files: 1 }, companions: [all] })
+  const before = known(host)
+  host.learn({ ...before, fork: { ...before.fork!, files: 1 }, companions: [all] })
   expect(host.programs.of(0).companions).toHaveLength(2)
   expect(host.programs.of(0).isWhole).toBe(true)
   // One that is behind has nothing for this Worker any more.
-  host.learn({ ...known, fork, companions: [all, all] })
+  host.learn({ ...before, companions: [all, all] })
   expect(host.programs.of(0).companions).toHaveLength(2)
   expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
   expect(asked).toEqual([0])
