@@ -6,10 +6,9 @@ use super::sessions::{WhenDeaf, in_foreground};
 use crate::calls::Caller;
 use crate::held::{Step, hold, keep};
 use crate::reads::NO_FILE;
-use crate::waits::{
-    look_again_at, wait_alone, wait_if_it_may, wait_in, wait_no_more, wake_waiters,
-};
+use crate::waits::{look_again_at, wait_alone, wait_if_it_may, wait_in, wait_no_more, wake_for};
 use abi::layout::{Errno, Master, control_character as key, local_flag, moved, ring};
+use abi::questions::Ready;
 use abi::times::{Milliseconds, Moment};
 use abi::{Refusal, Stop};
 use ground::ids::{FileId, Slot, TerminalId};
@@ -329,7 +328,7 @@ fn want(locked: Locked, row: &Terminal, least: u32) {
 fn pass_on(locked: Locked, row: &Terminal) {
     if !row.writer().is(None) {
         locked.set(row.writer(), None);
-        wake_waiters(locked, row.room_wait());
+        wake_for(locked, row.room_wait(), Ready::WRITE);
     }
 }
 
@@ -391,7 +390,7 @@ fn leave_terminal(locked: Locked, thread: Slot) {
         if terminal.reader().is(Some(thread)) {
             // There may be something to read that the others had to leave.
             locked.set(terminal.reader(), None);
-            wake_waiters(locked, terminal.read_wait());
+            wake_for(locked, terminal.read_wait(), Ready::READ);
         }
     }
 }

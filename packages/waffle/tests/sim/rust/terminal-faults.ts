@@ -140,8 +140,8 @@ const ofInput = [
     "page-not-told-of-an-echo",
     SCREEN,
     NOTES,
-    "    let arrived = row.line().arrived().get();\n    noting_ends(locked, terminal, || {\n        if !is_through(locked, terminal) {\n            terminal.note(locked);\n        }\n    });\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_waiters(locked, row.read_wait());\n    }\n    if row.master().is(Master::Program) {\n        wake_waiters(locked, row.master_wait());\n    }\n    show(locked, terminal);\n",
-    "    let arrived = row.line().arrived().get();\n    let is_echo = visible(row) == 0 && !is_stopped(row);\n    noting_ends(locked, terminal, || {\n        if !is_through(locked, terminal) {\n            terminal.note(locked);\n        }\n    });\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_waiters(locked, row.read_wait());\n    }\n    if row.master().is(Master::Program) {\n        wake_waiters(locked, row.master_wait());\n    }\n    if !is_echo {\n        show(locked, terminal);\n    }\n",
+    "    let arrived = row.line().arrived().get();\n    noting_ends(locked, terminal, || {\n        if !is_through(locked, terminal) {\n            terminal.note(locked);\n        }\n    });\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_for(locked, row.read_wait(), Ready::READ);\n    }\n    if row.master().is(Master::Program) {\n        wake_for(locked, row.master_wait(), Ready::WRITE);\n    }\n    show(locked, terminal);\n",
+    "    let arrived = row.line().arrived().get();\n    let is_echo = visible(row) == 0 && !is_stopped(row);\n    noting_ends(locked, terminal, || {\n        if !is_through(locked, terminal) {\n            terminal.note(locked);\n        }\n    });\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_for(locked, row.read_wait(), Ready::READ);\n    }\n    if row.master().is(Master::Program) {\n        wake_for(locked, row.master_wait(), Ready::WRITE);\n    }\n    if !is_echo {\n        show(locked, terminal);\n    }\n",
   ),
   fault(
     "nothing-shown-while-the-output-is-stopped",
@@ -297,7 +297,7 @@ const ofInput = [
     "reader-off-its-list-and-not-told",
     GOES_ON,
     SESSIONS,
-    "    // Somebody may have waited for a line that is theirs only now, or no longer.\n    wake_waiters(locked, row.read_wait());\n",
+    "    // Somebody may have waited for a line that is theirs only now, or no longer.\n    wake_for(locked, row.read_wait(), Ready::READ);\n",
     "    locked.set(&row.read_wait().waiting[0], 0);\n",
   ),
   // Somebody had taken the reader off the list and ended before it woke it.

@@ -13,6 +13,7 @@ import {
 } from "../../../kernel/worker/program-file.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
+import { makeWorld } from "../world.ts"
 import { BUFFER, Program } from "./program.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { EventProgram } from "./eventful-program.ts"
@@ -24,9 +25,11 @@ import {
   close,
   fillAt,
   fstat,
+  link,
   moved,
   open,
   openAs,
+  rename,
   Rights,
   setTimesOpen,
   unlink,
@@ -41,6 +44,10 @@ const PAGE_BLOCKS = 8
 /** Of the pages of a file so many have their places in the inode, and so many more in the first page of its map. */
 const [DIRECT, MAPPED] = [7, 1024]
 const HOLES = "/open/holes"
+const FIRST_NAME = "/open/first"
+const LONGEST_NAME = 255
+/** A small system, which is soon full. */
+const [PAGES, PROCESSES, FILES] = [256, 64, 200]
 /** The number of a device that nobody knows. */
 const NO_DRIVER = 1 << 20
 /** For `stat` of a link, and not of what it leads to. */
@@ -62,7 +69,33 @@ function interruptedClose(files: OpenPrograms, interruption: Error): OpenProgram
   }
 }
 
+/** Names until there is no room for another one, all of the same file. */
+function fillWithNames(h: Hand): number {
+  close(h, open(h, FIRST_NAME, Open.CREAT))
+  let count = 0
+  while (link(h, FIRST_NAME, `/open/${count}`) === 0) count++
+  return count
+}
+
 export const fileCases: Cases = {
+  "a file gets another name while no new one has room"(f) {
+    const h = new Hand(false).with(makeWorld(false, PAGES, PROCESSES, FILES))
+    const count = fillWithNames(h)
+    f.isTrue("there are names", count > FILES)
+    const longest = (letter: string): string => `/open/${letter.repeat(LONGEST_NAME)}`
+    f.equal("as short a one", rename(h, "/open/3", "/open/moved"), 0)
+    // It would take the rows that the next one needs.
+    f.equal("a longer one", rename(h, "/open/moved", longest("a")), Errno.NOSPC)
+    f.equal("the old one stays", rename(h, "/open/moved", "/open/3"), 0)
+    // The longest name takes five rows more than this one.
+    for (let name = 4; name < 9; name++) f.equal("unlink", unlink(h, `/open/${name}`), 0)
+    f.equal("a longer one with room", rename(h, "/open/3", longest("a")), 0)
+    f.equal("one too many", link(h, FIRST_NAME, "/open/too-many"), Errno.NOSPC)
+    f.equal("as long a one", rename(h, longest("a"), longest("b")), 0)
+    f.equal("a shorter one", rename(h, longest("b"), "/open/again"), 0)
+    f.equal("a new one for that", link(h, FIRST_NAME, "/open/one-more"), 0)
+    f.isWhole(h)
+  },
   "a named FIFO keeps the mode and times set through its open ends"(f) {
     const h = new Hand(false)
     makeFifo(h.world)

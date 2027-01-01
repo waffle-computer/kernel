@@ -8,9 +8,10 @@ use walkdir::os::unix::DirEntryExt;
 mod children;
 mod events;
 mod posix;
+mod processors;
 
 fn clock() {
-    // SAFETY: This command never starts another thread or holds environment pointers.
+    // SAFETY: No other thread runs before `processors::check`, and nothing holds environment pointers.
     unsafe { std::env::set_var("TZ", "NPT-5:45") };
     let now = Utc::now();
     assert_eq!(chrono::DateTime::<Utc>::from(SystemTime::from(now)), now);
@@ -48,5 +49,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     posix::check()?;
     events::check()?;
     children::check()?;
-    walk()
+    walk()?;
+    // This starts threads, so no fork may follow.
+    processors::check();
+    Ok(())
 }
