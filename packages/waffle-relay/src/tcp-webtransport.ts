@@ -44,6 +44,7 @@ export class WebTransportAttemptError extends Error {
 }
 export interface WebTransportAttempt {
   readonly opened: Promise<TcpStream>
+  /** Settles once the connection is over and nothing it received is left unread. */
   readonly closed: Promise<void>
 }
 interface ConnectOptions {
@@ -278,12 +279,8 @@ export class WebTransportCarrier {
       // An open connection keeps its reservation; closing it leaves an idle session cached.
       const held = lease
       this.ownCleanup(client.closed, false)
-      void client.closed
-        .finally(() => {
-          held.release(false)
-          finish()
-        })
-        .catch(() => {})
+      void client.closed.finally(() => held.release(false)).catch(() => {})
+      void client.released.then(finish, finish)
       void framed.readFrames(flow).catch(() => {})
       return client.stream
     } catch (error) {

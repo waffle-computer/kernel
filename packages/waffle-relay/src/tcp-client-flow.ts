@@ -13,9 +13,22 @@ export function clientFlow(
   let readController: ReadableStreamDefaultController<Uint8Array>
   let writeController: WritableStreamDefaultController
   const failure = () => (signal.aborted ? signal.reason : new RelayConnectError("ECONNRESET"))
-  const reset = () => flow.reset(failure(), 1)
+  const giveUp = () => flow.abort(failure(), 1)
   const abort = () => {
-    void reset().catch(() => {})
+    void giveUp().catch(() => {})
+  }
+  const lose = () => {
+    void flow.reset(failure(), 1).catch(() => {})
+  }
+  /**
+   * Ends the readable once the program has everything that arrived. An error drops the chunks a
+   * stream still queues, so then the read behind them ends it instead.
+   */
+  const endReader = () => {
+    if (readEnded || readController.desiredSize !== 0) return
+    readEnded = true
+    if (flow.endsInOrder) readController.close()
+    else readController.error(failure())
   }
   const write = async (bytes: Uint8Array) => {
     try {
@@ -57,16 +70,14 @@ export function clientFlow(
           controller.enqueue(bytes)
           flow.consume(bytes.length)
         } catch {
-          if (!readEnded) {
-            readEnded = true
-            controller.error(signal.aborted ? signal.reason : new RelayConnectError("ECONNRESET"))
-          }
+          if (readEnded) return
+          readEnded = true
+          controller.error(failure())
         }
       },
       cancel() {
         readEnded = true
-        if (!finRequested && !flow.state.localFin)
-          return flow.reset(new RelayConnectError("ECONNRESET"), 1)
+        if (!finRequested && !flow.state.localFin) return giveUp()
         discarding = true
         flow.fullClose()
         void discard()
@@ -83,28 +94,22 @@ export function clientFlow(
       },
       write,
       close: finish,
-      abort: reset,
+      abort: giveUp,
     },
     () => {
       finRequested = true
     },
   )
   signal.addEventListener("abort", abort, { once: true })
-  session?.addEventListener("abort", abort, { once: true })
-  if (signal.aborted || session?.aborted) abort()
-  void flow.done
-    .catch(() => {
-      const error = signal.aborted ? signal.reason : new RelayConnectError("ECONNRESET")
-      if (!readEnded) {
-        readEnded = true
-        readController.error(error)
-      }
-      writeController.error(error)
-    })
-    .finally(() => {
-      signal.removeEventListener("abort", abort)
-      session?.removeEventListener("abort", abort)
-    })
+  session?.addEventListener("abort", lose, { once: true })
+  if (session?.aborted) lose()
+  if (signal.aborted) abort()
+  void flow.done.catch(() => writeController.error(failure()))
+  // The signal can still give up what the program has not read, long after the carrier is gone.
+  void flow.released.then(endReader, endReader).finally(() => {
+    signal.removeEventListener("abort", abort)
+    session?.removeEventListener("abort", lose)
+  })
   const stream: TcpStream = {
     readable,
     writable,
@@ -113,7 +118,7 @@ export function clientFlow(
       return flow.counters
     },
   }
-  return { stream, closed: flow.closed }
+  return { stream, closed: flow.closed, released: flow.released }
 }
 
 class HalfCloseWriter extends WritableStreamDefaultWriter<Uint8Array> {

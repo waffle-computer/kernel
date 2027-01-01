@@ -336,8 +336,10 @@ export class TcpState {
       throw new TcpFailure("protocol")
     this.handed = addTotal(this.handed, bytes)
   }
+  /** Allowed after the close too: what arrived before it is still read. */
   consumed(bytes: number): void {
-    if (this.phase !== "open" || bytes <= 0 || bytes > this.queued) throw new TcpFailure("protocol")
+    if (this.phase === "opening" || bytes <= 0 || bytes > this.queued)
+      throw new TcpFailure("protocol")
     this.consumedBytes = addTotal(this.consumedBytes, bytes)
   }
   creditHanded(bytes: number): void {

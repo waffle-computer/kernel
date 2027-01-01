@@ -93,16 +93,8 @@ export class MessageTransport implements FrameTransport {
     this.ended = true
     clearTimeout(this.timer)
     this.detach()
-    if (code !== 1000 || !this.flow) {
-      const error = new Error("TCP carrier ended")
-      this.fault(error)
-    } else {
-      try {
-        this.flow.eof()
-      } catch (error) {
-        this.fault(error)
-      }
-    }
+    if (code === 1000 && this.flow) this.flow.eof()
+    else this.fault(new Error("TCP carrier ended"))
     this.closed.resolve()
   }
 }

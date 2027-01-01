@@ -62,7 +62,7 @@ export function openWebSocket(options: {
   const ws = (options.factory ?? browserWebSocket)(options.endpoint)
   let flow: TcpFlow | undefined
   const abort = () => {
-    if (flow) void flow.reset(options.signal.reason, 1)
+    if (flow) void flow.abort(options.signal.reason, 1)
     else {
       opened.reject(options.signal.reason)
       void transport.reset(1).then(complete.resolve, complete.reject)
@@ -78,7 +78,7 @@ export function openWebSocket(options: {
     flow = new TcpFlow(options.windowBytes, reply.window, transport)
     transport.attach(flow)
     const client = clientFlow(flow, reply.remote, options.signal)
-    void client.closed.then(complete.resolve, complete.reject)
+    void client.released.then(complete.resolve, complete.reject)
     opened.resolve(client.stream)
   })
   transport.setFault(() => {

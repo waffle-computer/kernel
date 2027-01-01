@@ -1,6 +1,7 @@
 import {
   DRAIN_MS,
   MAX_DATA_BYTES,
+  RelayConnectError,
   TcpFailure,
   TcpState,
   type TcpFrame,
@@ -19,7 +20,7 @@ export interface FrameTransport {
   reset(code: ResetCode, budget?: CleanupBudget): Promise<void>
 }
 class ByteStore {
-  private readonly bytes: Uint8Array
+  private bytes: Uint8Array
   private start = 0
   size = 0
   constructor(capacity: number) {
@@ -45,6 +46,11 @@ class ByteStore {
     if (length > this.size) throw new TcpFailure("protocol")
     this.start = (this.start + length) % this.bytes.length
     this.size -= length
+  }
+  clear(): void {
+    this.bytes = new Uint8Array(0)
+    this.start = 0
+    this.size = 0
   }
 }
 class FrameWriter {
@@ -159,14 +165,19 @@ function encodedLength(frame: TcpFrame, transport: FrameTransport["kind"]): numb
 export class TcpFlow {
   readonly state: TcpState
   readonly done: Promise<void>
+  /** Settles once the carrier is cleaned up. */
   readonly closed: Promise<void>
+  /** Settles once the carrier is cleaned up and the program has read what arrived or given it up. */
+  readonly released: Promise<void>
   private readonly complete = Promise.withResolvers<void>()
   private readonly cleanupComplete = Promise.withResolvers<void>()
+  private readonly emptied = Promise.withResolvers<void>()
   private readonly store: ByteStore
   private readonly writer: FrameWriter
   private wake: ReturnType<typeof Promise.withResolvers<void>> | undefined
   private error: unknown
   private terminal = false
+  private aborted = false
   private closing = false
   private discarded = 0
   private drain: ReturnType<typeof setTimeout> | undefined
@@ -189,7 +200,9 @@ export class TcpFlow {
     )
     this.done = this.complete.promise
     this.closed = this.cleanupComplete.promise
+    this.released = this.emptied.promise.then(() => this.closed)
     void this.closed.catch(() => {})
+    void this.released.catch(() => {})
     void this.done.catch(() => {})
   }
   get counters(): TcpFlowCounters {
@@ -212,7 +225,7 @@ export class TcpFlow {
       encodedSlotBytes: this.writer.encodedBytes,
       writeInFlight: this.writer.inFlight,
       discardedBytes: this.discarded,
-      failedReceiveBytes: this.terminal && this.error !== undefined ? state.queued : 0,
+      failedReceiveBytes: this.aborted ? state.queued : 0,
     }
   }
   startData(length: number): void {
@@ -234,6 +247,7 @@ export class TcpFlow {
     this.writer.kick()
     this.changed()
   }
+  /** What arrived comes first, then the end: `undefined` behind the remote FIN, or the error. */
   async read(): Promise<Uint8Array | undefined> {
     while (!this.store.size && !this.state.remoteFin && !this.terminal) {
       this.wake ??= Promise.withResolvers<void>()
@@ -241,8 +255,13 @@ export class TcpFlow {
       await waiting.promise
       if (this.wake === waiting) this.wake = undefined
     }
-    if (this.terminal) throw this.error
-    return this.store.size ? this.store.peek() : undefined
+    if (this.store.size) return this.store.peek()
+    if (this.endsInOrder) return undefined
+    throw this.error
+  }
+  /** Whether the remote FIN is what a reader gets behind the last byte. */
+  get endsInOrder(): boolean {
+    return this.state.remoteFin && !this.aborted
   }
   consume(bytes: number, discarded = false): void {
     this.store.consume(bytes)
@@ -250,6 +269,7 @@ export class TcpFlow {
     if (discarded) this.discarded += bytes
     this.writer.kick()
     this.changed()
+    this.settleStore()
   }
   async write(bytes: Uint8Array): Promise<void> {
     if (!(bytes instanceof Uint8Array)) throw new TypeError("TCP writes require bytes")
@@ -265,10 +285,25 @@ export class TcpFlow {
   fullClose(): void {
     this.startDrain()
   }
+  /**
+   * The relay ended the carrier in order. Behind both FINs and all credit that is the graceful
+   * close. Anywhere else the target's connection was reset, behind everything it had sent.
+   */
   eof(): void {
-    if (!this.state.remoteFin || this.state.handed !== this.state.creditApplied)
-      throw new TcpFailure("protocol")
+    const { localFin, remoteFin, handed, creditApplied } = this.state
+    if (localFin && remoteFin && handed === creditApplied) return
+    void this.reset(new RelayConnectError("ECONNRESET"), 1)
   }
+  /** The program gives the connection up: reads fail at once and what it has not read is freed. */
+  abort(error: unknown, code: ResetCode): Promise<void> {
+    const receipt = this.reset(error, code)
+    // Behind a graceful close there is nothing to give up, and reads go on ending in order.
+    this.aborted = this.resetReceipt !== undefined
+    this.store.clear()
+    this.settleStore()
+    return receipt
+  }
+  /** Ends the connection. What arrived before stays readable. */
   reset(error: unknown, code: ResetCode, budget?: CleanupBudget): Promise<void> {
     if (this.resetReceipt) return this.resetReceipt
     if (this.terminal) return Promise.resolve()
@@ -276,6 +311,7 @@ export class TcpFlow {
     this.error = error
     clearTimeout(this.drain)
     this.state.close()
+    this.settleStore()
     this.writer.stop(error)
     this.wake?.resolve()
     const selected = budget ?? this.drainBudget
@@ -327,14 +363,18 @@ export class TcpFlow {
           this.terminal = true
           clearTimeout(this.drain)
           this.state.close()
+          this.settleStore()
           this.complete.resolve()
           this.cleanupComplete.resolve()
         },
         (error) => this.reset(error, 1),
       )
   }
+  private settleStore(): void {
+    if (this.terminal && !this.store.size) this.emptied.resolve()
+  }
   private startDrain(): void {
-    if (this.drain) return
+    if (this.drain || this.terminal) return
     const end = performance.now() + DRAIN_MS
     this.drainBudget = {
       remaining() {
