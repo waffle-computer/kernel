@@ -29,8 +29,9 @@ const DIRECTORY = "/few"
 const NAME = "a"
 const PATH = `${DIRECTORY}/${NAME}`
 const PAGES = 3
-/** Any place on the disk will do. */
+/** Any place on the disk will do, and any page for a table. */
 const BLOCK = 77
+const SOME_PAGE = 5
 const NO_LISTS: Listed = { list: () => {} }
 
 /** A directory with one file, of which nothing is saved. */
@@ -102,6 +103,12 @@ class OnDisk {
     this.w[Head.PAGE_HIGH] = this.volume.at.pages
   }
 }
+/** A directory with an empty one in it. */
+class Folders extends OnDisk {
+  protected override fill(): void {
+    mkdir(this.volume.h, this.path)
+  }
+}
 /** The same in a volume that is only in memory. */
 class InMemory extends OnDisk {
   protected override fill(): void {
@@ -120,8 +127,7 @@ class InMemory extends OnDisk {
 }
 
 /** The names of the directory come, `field` of the file is `value` then, and nobody needs them any more. */
-function comesInVain(f: Findings, field: I, value: number): void {
-  const disk = new OnDisk(f)
+function comesInVain(f: Findings, field: I, value: number, disk = new OnDisk(f)): void {
   disk.save()
   const { core, disk: volume, h } = disk.volume
   const directory = disk.row(DIRECTORY)
@@ -148,6 +154,16 @@ const cases: Cases = {
     comesInVain(f, I.OPENS, 1),
   "a file that has come is given back while it has another name": (f) => comesInVain(f, I.NAMED, 2),
   "a file that has come is given back while its row is free": (f) => comesInVain(f, I.MODE, 0),
+  "a directory that has come is given back while it has a table": (f) =>
+    comesInVain(f, I.AWAY, SOME_PAGE, new Folders(f)),
+  "a directory ends that has a table"(f) {
+    const disk = new InMemory(f)
+    const path = `${DIRECTORY}/empty`
+    mkdir(disk.volume.h, path)
+    const row = disk.row(path)
+    disk.w[disk.volume.at.inode + row * I.WORDS + I.AWAY] = SOME_PAGE
+    disk.stops(PLACES.InodeStillInUse, row, () => disk.volume.h.world.root.rmdir(path))
+  },
   "a file ends that somebody has open"(f) {
     const disk = new OnDisk(f)
     const { world } = disk.volume.h

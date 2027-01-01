@@ -331,6 +331,7 @@ const files: readonly Numbers[] = [
   values("dentry_flag", store.DentryFlag),
   states("DiskState", store.DiskState),
   states("Durable", store.Durable),
+  states("Absent", store.Absent),
   states("FileType", FileType),
   // What the log and the tree on the disk say.
   unsigned("log_record", LogRecord),

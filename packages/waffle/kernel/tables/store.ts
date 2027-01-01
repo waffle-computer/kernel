@@ -338,15 +338,31 @@ export enum InodeField {
   DIRECT = 22,
   INDIRECT = 29,
   DOUBLE = 30,
-  /** Of a directory: 1 when it has names and none of them is in memory. Then nobody can say that a name does not exist. */
+  /** Of a directory: which of its names are only on the disk, as `Absent`. */
   ABSENT = DIRECT,
   /** Of a directory that was removed: the number of the one it was in. Its row keeps that until another file has it. */
   ABOVE = 23,
   /** Of a directory: the cookie of its next name. */
   COOKIE = 24,
+  /**
+   * Of a directory with `Absent.SOME`: the page with the numbers of those that its table of these names is in. Then how many names
+   * are in the table, and how many of its places are in use, with those that were given up.
+   */
+  AWAY = 25,
+  AWAY_COUNT = 26,
+  AWAY_USED = 27,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT = 31,
   WORDS = 32,
+}
+/** Which names of a directory are only on the disk. */
+export enum Absent {
+  /** All are in memory, so a name that is not there does not exist. */
+  NONE = 0,
+  /** All, and it has some. Nobody can say that a name does not exist. */
+  ALL = 1,
+  /** Those in its table, and no others. */
+  SOME = 2,
 }
 /** In `InodeField.FILE`: the disk has a record of it. */
 export const ON_DISK = 1 << 31

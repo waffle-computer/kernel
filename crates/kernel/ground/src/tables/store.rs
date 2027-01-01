@@ -1,7 +1,7 @@
 //! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
 //! a number which is cut to them stays inside the memory.
 use crate::abi::layout::{
-    DiskState, Durable, FileType, LoadState, ask, dentry, handle, head, inode, load, mount,
+    Absent, DiskState, Durable, FileType, LoadState, ask, dentry, handle, head, inode, load, mount,
     name_hash, overflow, page, store,
 };
 use crate::abi::stored::Stored;
@@ -52,9 +52,15 @@ row! {
         count: Word<u32> = COUNT;
         /// Its names are on disk.
         is_absent: Word<bool> = ABSENT;
+        absent: Word<Absent> = ABSENT;
         /// Of one that was removed: the number of the directory that it was in.
         above: Word<i32> = ABOVE;
         cookie: Word<i32> = COOKIE;
+        /// The table of those of its names that are only on the disk: the page with the numbers of its pages, how many names are in it, and
+        /// how many of its places are in use, with those that were given up.
+        away: Word<OrZero<PageId>> = AWAY;
+        away_count: Word<u32> = AWAY_COUNT;
+        away_used: Word<u32> = AWAY_USED;
 
         // Of everything else
 

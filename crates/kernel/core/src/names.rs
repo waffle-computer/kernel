@@ -874,10 +874,11 @@ fn forget(edit: Edit, inode: InodeId) {
     free_inode(edit, inode);
 }
 /// Its row can be another file's. Of a saved file the disk Worker comes here long after its end, and nobody may have opened it since.
+/// A directory has no table any more, whose pages nobody would give back.
 #[inline(always)]
 pub fn free_inode(edit: Edit, inode: InodeId) {
     let row = inode.row();
-    if !row.opens().is(0) {
+    if !row.opens().is(0) || !row.away().is(None) {
         ground::broken(ground::Place::InodeStillInUse, inode.number());
     }
     edit.set(row.next_free(), head().inode_free().get());

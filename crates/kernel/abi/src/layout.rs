@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1680850099;
+pub const VERSION: i32 = 1033259431;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -629,6 +629,9 @@ pub mod inode {
     pub const ABSENT: u32 = 88;
     pub const ABOVE: u32 = 92;
     pub const COOKIE: u32 = 96;
+    pub const AWAY: u32 = 100;
+    pub const AWAY_COUNT: u32 = 104;
+    pub const AWAY_USED: u32 = 108;
     pub const CUT: u32 = 124;
     pub const WORDS: u32 = 128;
 }
@@ -727,6 +730,11 @@ crate::numbered! { Durable
     No = 0,
     Disk = 1,
     Worker = 2,
+}
+crate::numbered! { Absent
+    None = 0,
+    All = 1,
+    Some = 2,
 }
 crate::numbered! { FileType
     Unknown = 0,

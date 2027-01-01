@@ -15,7 +15,9 @@ use crate::leaf::child_of;
 use crate::names::free_inode;
 use crate::pages::pages_of;
 use crate::path::Name;
-use abi::layout::{Errno, FileType, Leaving, dentry_flag, given_name, mode_flag, saved, store};
+use abi::layout::{
+    Absent, Errno, FileType, Leaving, dentry_flag, given_name, mode_flag, saved, store,
+};
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::bytes::Bytes;
@@ -460,7 +462,12 @@ fn may_go(entry: EntryId, keep: Option<InodeId>, keeps_programs: bool) -> bool {
         return false;
     }
     if mode.is(FileType::Dir) {
-        return row.count().is(0) || row.is_absent().get();
+        // One with a table has to give its pages back first.
+        return match row.absent().get() {
+            Some(Absent::None) => row.count().is(0),
+            Some(Absent::All) => true,
+            Some(Absent::Some) | None => false,
+        };
     }
     is_saved(row)
 }
@@ -510,8 +517,12 @@ fn loses_last_name(edit: Edit, child: InodeId) -> bool {
 #[inline(never)]
 fn free_file(edit: Edit, inode: InodeId) -> u32 {
     let row = inode.row();
-    let has_name = !row.mode().get().is(FileType::Dir) && !row.named().is(0);
-    if has_name || row.mode().is(Mode::FREE) {
+    let is_used = if row.mode().get().is(FileType::Dir) {
+        !row.away().is(None)
+    } else {
+        !row.named().is(0)
+    };
+    if is_used || row.mode().is(Mode::FREE) {
         ground::broken(ground::Place::InodeStillInUse, inode.number());
     }
     let text = Text::of(row);
