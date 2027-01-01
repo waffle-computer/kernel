@@ -10,14 +10,12 @@ import {
 } from "./tcp-protocol.js"
 import { deadline } from "./tcp-async.js"
 
-export interface CleanupBudget {
-  remaining(cap?: number): number
-}
 export interface FrameTransport {
   readonly kind: "webtransport" | "websocket"
   write(frame: TcpFrame, handoff: () => void): Promise<void>
   finish(): Promise<void>
-  reset(code: ResetCode, budget?: CleanupBudget): Promise<void>
+  /** Gives up the connection. What was written up to a FIN frame still reaches the relay. */
+  reset(code: ResetCode): Promise<void>
 }
 class ByteStore {
   private bytes: Uint8Array
@@ -179,7 +177,6 @@ export class TcpFlow {
   private closing = false
   private discarded = 0
   private drain: ReturnType<typeof setTimeout> | undefined
-  private drainBudget: CleanupBudget | undefined
   private resetReceipt: Promise<void> | undefined
   constructor(
     receiveWindow: number,
@@ -298,7 +295,7 @@ export class TcpFlow {
     return receipt
   }
   /** Ends the connection. What arrived before stays readable. */
-  reset(error: unknown, code: ResetCode, budget?: CleanupBudget): Promise<void> {
+  reset(error: unknown, code: ResetCode): Promise<void> {
     if (this.resetReceipt) return this.resetReceipt
     if (this.terminal) return Promise.resolve()
     this.terminal = true
@@ -308,21 +305,14 @@ export class TcpFlow {
     this.freeStore()
     this.writer.stop(error)
     this.wake?.resolve()
-    const selected = budget ?? this.drainBudget
     let receipt: Promise<void>
     try {
-      receipt = this.transport.reset(code, selected)
+      receipt = this.transport.reset(code)
     } catch (error) {
       receipt = Promise.reject(error)
     }
     void receipt.catch(() => {})
-    let ms = DRAIN_MS
-    try {
-      ms = (budget ?? this.drainBudget)?.remaining() ?? DRAIN_MS
-    } catch {
-      ms = 0
-    }
-    this.resetReceipt = deadline(receipt, ms).then(
+    this.resetReceipt = deadline(receipt, DRAIN_MS).then(
       () => {
         this.complete.reject(error)
         this.cleanupComplete.resolve()
@@ -370,15 +360,8 @@ export class TcpFlow {
   }
   private startDrain(): void {
     if (this.drain || this.terminal) return
-    const end = performance.now() + DRAIN_MS
-    this.drainBudget = {
-      remaining() {
-        return Math.max(0, end - performance.now())
-      },
-    }
     this.drain = setTimeout(
-      () =>
-        void this.reset(new Error("TCP drain timeout"), ResetCode.TargetReset, this.drainBudget),
+      () => void this.reset(new Error("TCP drain timeout"), ResetCode.TargetReset),
       DRAIN_MS,
     )
   }

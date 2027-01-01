@@ -1,4 +1,5 @@
 import {
+  DRAIN_MS,
   MAX_OPEN_BYTES,
   NORMAL_CLOSE,
   PROTOCOL_CLOSE,
@@ -9,7 +10,7 @@ import {
   type ResetCode,
   type TcpFrame,
 } from "./tcp-protocol.js"
-import type { FrameTransport, TcpFlow, CleanupBudget } from "./tcp-flow.js"
+import type { FrameTransport, TcpFlow } from "./tcp-flow.js"
 import type { ClientWebSocket } from "./tcp-websocket.js"
 
 function encodeMessage(frame: TcpFrame): Uint8Array<ArrayBuffer> {
@@ -57,16 +58,11 @@ export class MessageTransport implements FrameTransport {
     if (!this.ended) this.closeOnce(NORMAL_CLOSE)
     return this.closed.promise
   }
-  reset(code: ResetCode, budget?: CleanupBudget): Promise<void> {
+  /** The close frame goes behind everything written, so the relay reads all of it first. */
+  reset(code: ResetCode): Promise<void> {
     this.closeOnce(4000 + code)
     if (this.ended) return this.closed.promise
-    let remaining = 5000
-    try {
-      remaining = budget?.remaining() ?? 5000
-    } catch {
-      remaining = 0
-    }
-    if (this.ws.terminate) this.timer ??= setTimeout(() => this.forceEnd(), remaining)
+    if (this.ws.terminate) this.timer ??= setTimeout(() => this.forceEnd(), DRAIN_MS)
     return this.closed.promise
   }
   /** A socket that refuses to close may never report an end, so the refusal is its end. */

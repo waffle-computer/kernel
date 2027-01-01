@@ -1,10 +1,11 @@
 // How a connection ends for the program: what arrived before the end is read first. Every test runs
 // over a fake relay on both carriers, which ends a connection in the order the real one does.
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { createRelayConnect } from "../src/tcp-client.js"
 import { encodeStreamFrame } from "../src/tcp-frame-stream.js"
 import {
+  DRAIN_MS,
   OpenHeaderDecoder,
   encodeOpenHeader,
   frameCredit,
@@ -45,14 +46,24 @@ function encodeMessage(frame: TcpFrame): Uint8Array {
   return frame.kind === "credit" ? frameCredit(frame.bytes) : Uint8Array.of(1)
 }
 
-function websocket(): Wire {
+/** With `calls`, the socket answers no close, and lists how the client ends it. */
+function websocket(calls?: string[]): Wire {
   let events: WebSocketEvents | undefined
   const socket: ClientWebSocket = {
     bufferedAmount: 0,
     send(data) {
       if (typeof data === "string") queueMicrotask(() => events?.message(JSON.stringify(reply)))
     },
-    close: (code) => queueMicrotask(() => events?.close(code)),
+    close(code) {
+      if (calls) calls.push(`close ${code}`)
+      else queueMicrotask(() => events?.close(code))
+    },
+    ...(calls && {
+      terminate() {
+        calls.push("terminate")
+        events?.close(1006)
+      },
+    }),
     listen(value) {
       events = value
       queueMicrotask(() => value.open())
@@ -75,8 +86,15 @@ function websocket(): Wire {
   }
 }
 
-function webtransport(): Wire & { sendBytes(bytes: Uint8Array<ArrayBuffer>): void } {
+interface StreamWire extends Wire {
+  sendBytes(bytes: Uint8Array<ArrayBuffer>): void
+  /** How the client ended its own direction: a transport FIN or a RESET_STREAM. */
+  readonly uploadEnd: Promise<"fin" | "reset">
+}
+
+function webtransport(): StreamWire {
   let output: ReadableByteStreamController
+  const uploadEnd = Promise.withResolvers<"fin" | "reset">()
   /** The relay's answer to one open header. Later connections share the session. */
   const openStream = () => {
     let opened = false
@@ -93,6 +111,8 @@ function webtransport(): Wire & { sendBytes(bytes: Uint8Array<ArrayBuffer>): voi
         opened = true
         output.enqueue(encodeOpenHeader(reply) as Uint8Array<ArrayBuffer>)
       },
+      close: () => uploadEnd.resolve("fin"),
+      abort: () => uploadEnd.resolve("reset"),
     })
     return { readable, writable }
   }
@@ -114,6 +134,7 @@ function webtransport(): Wire & { sendBytes(bytes: Uint8Array<ArrayBuffer>): voi
     }),
     send: (frame) => output.enqueue(encodeStreamFrame(frame)),
     sendBytes: (bytes) => output.enqueue(bytes),
+    uploadEnd: uploadEnd.promise,
     end(how) {
       if (how === Ending.DrainExpired) output.error(new Error("RESET_STREAM 3"))
       else output.close()
@@ -355,4 +376,40 @@ test("webtransport: a stream that ends inside a frame gives the bytes before the
   expect(await over(writer)).toBe("ECONNRESET")
   expect(await rest(reader)).toEqual({ bytes: arrived, end: "ECONNRESET" })
   await wire.relay.close()
+})
+
+for (const [when, end] of [
+  ["before", "reset"],
+  ["after", "fin"],
+] as const)
+  test(`webtransport: a program that leaves ${when} closing its upload ends it with a ${end}`, async () => {
+    const wire = webtransport()
+    const program = new AbortController()
+    const { writer } = await connected(wire, program.signal)
+    await writer.write(answer)
+    if (when === "after") await writer.close()
+    program.abort(new Error("the program is gone"))
+    expect(await wire.uploadEnd).toBe(end)
+    await wire.relay.close()
+  })
+
+test("websocket: a relay that still reads the upload has the drain time again before the socket is torn down", async () => {
+  jest.useFakeTimers()
+  try {
+    const calls: string[] = []
+    const wire = websocket(calls)
+    const { writer, reader } = await connected(wire)
+    await writer.write(answer)
+    await writer.close()
+    void reader.cancel().catch(() => {})
+    jest.advanceTimersByTime(DRAIN_MS)
+    expect(calls).toEqual(["close 4001"])
+    jest.advanceTimersByTime(DRAIN_MS - 1)
+    expect(calls).toEqual(["close 4001"])
+    jest.advanceTimersByTime(1)
+    expect(calls).toEqual(["close 4001", "terminate"])
+    await wire.relay.close()
+  } finally {
+    jest.useRealTimers()
+  }
 })
