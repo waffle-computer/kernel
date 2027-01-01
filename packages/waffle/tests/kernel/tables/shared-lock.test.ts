@@ -61,6 +61,12 @@ test("a page that keeps the lock is found at the end of that turn, once for each
 })
 
 const HOLD_MS = 200
+const HANG_MS = 30_000
+
+/** Start past the eager period so both calls park from their first attempt. */
+function parkImmediately(page: SharedLock, words: Int32Array) {
+  return spyOn(page, "nextLook").mockImplementation(() => nextLook(words, -Infinity, false))
+}
 
 test("two page calls share one look per timeout while a Worker keeps the lock", async () => {
   const { page, words } = twoLocks()
@@ -73,19 +79,29 @@ test("two page calls share one look per timeout while a Worker keeps the lock", 
     worker.postMessage({ words, owner: OTHER_NUMBER })
     await held.promise
     using waits = spyOn(Atomics, "waitAsync")
-    const look = async (): Promise<void> => {
-      while (page.holder !== NO_HOLDER) await page.nextLook(-Infinity)
+    using slow = parkImmediately(page, words)
+    let attempts = 0
+    const take = (): true => {
+      attempts++
+      if (!page.tryTake()) throw new LockTaken()
+      page.drop()
+      return true
     }
-    const both = Promise.all([look(), look()])
+    const both = Promise.all([page.whenFree(take), page.whenFree(take)])
+    expect(slow).toHaveBeenCalledTimes(2)
     // A wake from a previous release arrives while the lock is taken again.
     const woken = Atomics.notify(words, Head.LOCK, 1)
     await Bun.sleep(HOLD_MS)
-    const looks = waits.mock.calls.length
-    const expired = waits.mock.results.filter(({ value }) => Bun.peek(value.value) === "timed-out")
+    const retries = attempts - 2
+    const parks = waits.mock.calls.length
+    const expired = waits.mock.results.filter(
+      (r) => r.type === "return" && r.value.async && Bun.peek(r.value.value) === "timed-out",
+    )
     worker.postMessage(null)
-    await both
-    // Each expired wait and the one wake allow one more look after the first.
-    expect(looks).toBe(1 + woken + expired.length)
+    expect(await both).toEqual([true, true])
+    // One retry per timeout or incoming wake. One park is still pending.
+    expect(retries).toBe(woken + expired.length)
+    expect(parks).toBe(retries + 1)
   } finally {
     worker.terminate()
   }
@@ -99,9 +115,9 @@ function wakePageFirst() {
   // Hold the first wait open through the release, even if the test thread is paused.
   const nativeWait = Atomics.waitAsync
   using wait = spyOn(Atomics, "waitAsync").mockImplementationOnce(() =>
-    nativeWait(words, Head.LOCK, other.mine | LOCK_WAITERS),
+    nativeWait(words, Head.LOCK, other.mine | LOCK_WAITERS, HANG_MS),
   )
-  using slow = spyOn(page, "nextLook").mockImplementation(() => nextLook(words, -Infinity, false))
+  using slow = parkImmediately(page, words)
   let stopped = false
   const busy = (): never => {
     throw new LockTaken()
@@ -109,7 +125,7 @@ function wakePageFirst() {
   const call = page.whenFree(busy, Infinity, () => stopped)
   expect(slow).toHaveBeenCalledTimes(1)
   expect(wait).toHaveBeenCalledTimes(1)
-  const sleeper = nativeWait(words, Head.LOCK, other.mine | LOCK_WAITERS, 30_000)
+  const sleeper = nativeWait(words, Head.LOCK, other.mine | LOCK_WAITERS, HANG_MS)
   other.drop()
   other.take()
   stopped = true
@@ -127,12 +143,12 @@ test("the page gives up after a wake and the next release wakes the sleeper", as
 test("the new holder releases during marking, so the page must pass the wake on", async () => {
   const { call, sleeper, words, other } = wakePageFirst()
   const swap = Atomics.compareExchange
-  using mark = spyOn(Atomics, "compareExchange").mockImplementationOnce((...args) => {
+  using mark = spyOn(Atomics, "compareExchange").mockImplementationOnce(() => {
     other.drop()
-    return swap(...args)
+    return swap(words, Head.LOCK, other.mine, other.mine | LOCK_WAITERS)
   })
   expect(await call).toBeUndefined()
-  expect(mark).toHaveBeenCalledTimes(1)
+  expect(mark).toHaveBeenCalledWith(words, Head.LOCK, other.mine, other.mine | LOCK_WAITERS)
   expect(words[Head.LOCK]).toBe(NO_HOLDER)
   expect(Atomics.notify(words, Head.LOCK)).toBe(0)
   expect(await sleeper.value).toBe("ok")
