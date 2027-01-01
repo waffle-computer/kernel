@@ -7,6 +7,7 @@ import { makeForPage } from "./page-terminals.ts"
 import { HostSignals } from "../host-signals.ts"
 import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
 import { requiredVolumes } from "./volume-calls.ts"
+import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { completed, selectedCore } from "../host-reply.ts"
@@ -339,6 +340,16 @@ const copies = (name: CopyStep, discarded = false): ((h: Hand) => void) =>
     if ((rows.sourceSlot(row) !== 0) !== (taking || discarded))
       throw new Error(`unexpected program contents after ${name}`)
   })
+
+/** A Worker that copies the second program into its file, and ends after the first step. */
+function fillFirstStep({ world, task }: Hand): void {
+  const row = world.rowOf(TOOL)
+  const file = new PageFileRows(world.kernel).identityOf(row)
+  const contents = { bytes: IMAGE.programs[1]!, source: standsFor(1) }
+  const filling = { row, file, program: NO_PROGRAM, first: 0 }
+  const next = (world.kernel.core as RustCore).bringStep(task.slot, filling, contents)
+  if (next <= 0) throw new Error(`no first step of several: ${next}`)
+}
 
 function copyArea({ world: { kernel, at } }: Hand): Uint8Array {
   const core = kernel.core as RustCore
@@ -1453,6 +1464,20 @@ const single: Readonly<Record<string, Stop>> = {
   "open a program of several steps to change it": {
     prepare: installs(1),
     call: withImage((h) => h.open(TOOL, { write: true })),
+    several: true,
+  },
+  "ask for room for a program that is there in part": {
+    prepare: withImage((h) => {
+      installs(0)(h)
+      h.open(TOOL, { write: true })
+      // Another one takes its place while it is open.
+      installs(1)(h)
+      fillFirstStep(h)
+    }),
+    call: (h) => {
+      const answer = (h.world.kernel.core as RustCore).hasRoom(h.task.slot, 0, PAGE)
+      if (answer !== 0) throw new Error(`no room: ${answer}`)
+    },
     several: true,
   },
   "read a program where it is": {

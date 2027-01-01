@@ -19,7 +19,7 @@ interface Written {
  * The range is for how long a page needs until its disk Worker asks for the sign. The time from the crash to the clear has no room: about
  * 25 ms more, and the files go after the last look at the folder was answered. A sign from the middle of the clear can't tell then.
  */
-const WHILE_IT_LISTS: Written = {
+const AFTER_ITS_LIST: Written = {
   times: { delay: 15, clear: 300, stop: 300 },
   waits: { 2: [60, 280, 5], 3: 160 },
 }
@@ -30,9 +30,9 @@ export const written: Readonly<Record<string, Written>> = {
     times: { delay: 15, clear: 300 },
     waits: { 0: [60, 105] },
   },
-  "makes-its-file-after-a-look-at-the-sign-alone": WHILE_IT_LISTS,
-  "a clear that takes the files while a disk Worker with a new sign lists the folder":
-    WHILE_IT_LISTS,
+  "makes-its-file-after-a-look-at-the-sign-alone": AFTER_ITS_LIST,
+  "a clear that takes the files after a disk Worker with a new sign has listed the folder":
+    AFTER_ITS_LIST,
   "a new tab that hears late who had the volume as it was opened": {
     times: { install: 700 },
     waits: { 0: 305 },
@@ -106,12 +106,12 @@ export const written: Readonly<Record<string, Written>> = {
     waits: { 0: [470, 515] },
   },
   "a clear while the disk Worker of a crashed page opens the volume": {
-    times: { delay: 15 },
+    times: { delay: 15, stop: 300 },
     waits: { 0: [280, 435, 5] },
   },
   "a second clear before a tab can say that the first one has broken the files": {
     times: { delay: 15, stop: 300 },
-    waits: { 0: 100, 1: 30, 2: [150, 305, 5], 3: 0, 5: 0, 6: 0 },
+    waits: { 0: [280, 435, 5] },
   },
   "a question from before a clear that is answered only after a new tab has made its file": {
     times: { delay: 15 },

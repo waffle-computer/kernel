@@ -19,6 +19,8 @@ import { freeIfLeft, retryIfHeld } from "./host/held.ts"
 import type { TableOwner } from "./host/table-owner.ts"
 import { Kind } from "../tables/kinds.ts"
 import { Errno, F, isStored, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../tables/memory.ts"
+import { Head, LoadField, LoadState } from "../tables/store.ts"
 import { type Stat, Time, OUTSIDE } from "../tables/files.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
 import type { Filling } from "../worker/task/unfinished.ts"
@@ -254,6 +256,15 @@ const never = ((): never => {
   throw new Error("no call of the page comes here")
 }) as WebAssembly.ImportValue
 
+/** A word of the store that the disk Worker changes from `seen`, and notifies then. */
+export interface Awaited {
+  readonly at: number
+  readonly seen: number
+}
+/** Which words the core keeps for the page's own steps, from the first one on. */
+const Asks = { BEFORE: 0, SAVE: (AREA.ASKED_SAVE - AREA.ASKED_BEFORE) / WORD_BYTES } as const
+const NO_TICKET = 0
+
 /** What comes with the first call. */
 interface Instance {
   readonly core: RustCore
@@ -278,8 +289,10 @@ export class PageCore {
   readonly data: number
   /** What the page says beside its calls, for the core. */
   private readonly said: Int32Array
-  /** How often the calls of this step have asked the disk Worker for something. */
-  private readonly askedBefore: Int32Array
+  /** How often the calls of this step have asked the disk Worker for something, and the ticket of the save that they wait for. */
+  private readonly asks: Int32Array
+  /** The store's words, so that `Head` counts from their start. */
+  private readonly w: Int32Array
   private instance: Instance | undefined
   /** The process of `PAGE_ITSELF`. */
   private itself: number | undefined
@@ -309,7 +322,8 @@ export class PageCore {
     this.data = room + ROOM.DATA
     const area = areaOf(modules, kernel.at, PAGE_OWNER)
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
-    this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
+    this.asks = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, Asks.SAVE + 1)
+    this.w = kernel.words.subarray(kernel.at.base)
     // The handlers of terminals and folders already forward to the current page core.
     kernel.mutex.onDropped ??= () => kernel.pageCore?.afterDrop?.()
   }
@@ -431,7 +445,22 @@ export class PageCore {
   }
   /** Grows when the disk Worker has to bring something else, or to save again. */
   get asked(): number {
-    return this.askedBefore[0]!
+    return this.asks[Asks.BEFORE]!
+  }
+  /**
+   * For what the disk Worker still owes this step, after a call has answered `BLOCK`. `undefined` when it owes nothing: it has answered
+   * by now, or the call waits for something else, or has to look again because somebody was faster.
+   */
+  get awaited(): Awaited | undefined {
+    const { asks, w, waiting } = this
+    for (const process of waiting) {
+      const at = Head.LOADS + (FIRST_PROCESS_LOAD + process) * LoadField.WORDS + LoadField.STATE
+      if (Atomics.load(w, at) === LoadState.ASKED) return { at, seen: LoadState.ASKED }
+    }
+    const ticket = asks[Asks.SAVE]!
+    const seen = Atomics.load(w, Head.SYNC_DONE)
+    const isSaved = ticket === NO_TICKET || ((seen - ticket) | 0) >= 0
+    return isSaved ? undefined : { at: Head.SYNC_DONE, seen }
   }
   /**
    * A step of the page is over, which may have made several calls. It makes all of them again until none has to wait. So what the
@@ -535,6 +564,13 @@ export class PageCore {
   /** The same about an open file. `EXDEV` for one of `/proc`, of which only the path can be told. */
   lookAtOpen(slot: number, fd: number, wants?: FactsText): Facts | number | undefined {
     return this.looking(slot, AS_ITSELF, (core, caller) => factsOfOpen(core, caller, fd, wants))
+  }
+  /** Whether an open file whose contents are elsewhere can get so many bytes, see `FilesInRust.hasRoom`. */
+  hasRoom(slot: number, fd: number, bytes: number): number | undefined {
+    const process = this.prepared(slot, AS_ITSELF)
+    if (process === undefined) return undefined
+    const answer = this.instance!.core.hasRoom(process, fd, bytes)
+    return answer === Answer.NEEDS ? this.askFor(process) : answer
   }
   private looking(
     slot: number,

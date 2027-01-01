@@ -86,11 +86,11 @@ fn park() {
 }
 
 fn main() -> io::Result<()> {
-    assert_eq!(thread::available_parallelism()?.get(), 1);
     let mode = std::env::args().nth(1).unwrap();
     let size = || std::env::args().nth(2).unwrap().parse().unwrap();
     match mode.as_str() {
         "joins" => joins()?,
+        "processors" => assert_eq!(thread::available_parallelism()?.get(), size()),
         "stacks" => stacks::check_live(size()),
         "recovery" => stacks::check_recovery(size())?,
         "wait" => thread::spawn(park).join().unwrap(),

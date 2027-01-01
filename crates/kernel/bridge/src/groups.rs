@@ -1,7 +1,7 @@
 //! Who a program is: the numbers of its process, its parent, its group and its session, and how it changes the last two.
 use crate::turns::{Call, Done, caller, finish, turns};
 use crate::{once_free, or_negative};
-use abi::Answer;
+use abi::{Answer, Failure};
 
 mod kernel {
     use abi::Answer;
@@ -38,6 +38,11 @@ pub extern "C" fn parent_process_id() -> Done {
 #[unsafe(export_name = "runtime_proc.getpgid")]
 pub extern "C" fn getpgid(pid: i32) -> Done {
     plain(Call::Group, || kernel::getpgid(caller(), pid))
+}
+/// The group of the caller as it is now.
+pub fn own_group() -> Result<i32, Failure> {
+    const OWN: i32 = 0;
+    once_free(|| kernel::getpgid(caller(), OWN)).map(|group| group as i32)
 }
 #[unsafe(export_name = "runtime_proc.getsid")]
 pub extern "C" fn getsid(pid: i32) -> Done {
