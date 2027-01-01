@@ -248,9 +248,9 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 - A call that adds something fails with the same cause: a write, a new file, or a truncate that makes a
   file longer. Deleting, shortening and `chmod` still work. So does renaming, as long as the tables in
   memory have room for one more name.
-- Those tables can fill up when programs go on changing names for a long time, after some thousand
-  changes. Then every call on a file whose directory isn't in memory fails with `ENOMEM`, also a delete,
-  until the disk takes a save.
+- Unsaved changes keep their [file and name rows](vfs.md#mounts) in memory. If changes fill the tables,
+  looking up a saved file that needs a free row can fail with `ENOMEM`, even to delete it. A successful
+  save lets the disk Worker make room again.
 - A [mapped file](guides/shared-memory-files.md) can be changed without any call, so programs don't hear
   that it has no room. Its changes are saved only as far as there are free blocks, and the rest stays in memory.
   A `sync()` or `fsync` fails with `ENOSPC` until all of it is saved. Other changes and deletions are saved all the same.

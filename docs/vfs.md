@@ -126,9 +126,14 @@ await mounts.unmount(cache.id)
   takes pages that say where its contents are, about one for each 4 MiB. The time zones in `/usr/share/zoneinfo` don't count.
 - **How many files.** A page can keep 8,192 files, directories and links in memory at once, with 16,384 rows for names.
   A directory on the root volume can have more names than that, even when the page has no persistent storage.
-  The disk Worker keeps a table of the names that have left memory and brings files back as programs look them up.
-  An open or watched file keeps its name and the directories above it in memory. When nothing more can leave,
-  opening a saved file can fail with `ENOMEM` and creating one can fail with `ENOSPC`.
+  When a directory no longer fits, the disk Worker keeps a table of its saved names that are out of memory. A lookup
+  can tell that a name is missing without reading the disk. When a program looks up files in directory order, the
+  Worker reads ahead by up to 64 names at a time. [Listing a directory](#directory-pages) works even when only a few
+  of its names fit.
+- **What stays in memory.** Opening or watching a file keeps its name and the directories above it in memory.
+  Unsaved changes also need room. If nothing more can leave, opening a saved file can fail with `ENOMEM` and
+  creating one can fail with `ENOSPC`. Each directory table can track up to 196,608 names. All the tables together
+  can use up to half the page cache. A lookup that needs more space for a table can fail with `ENOMEM` too.
 - **Memory mounts.** With a saved root, all memory mounts together can use 4,096 files, directories and links and 8,192 rows for
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
@@ -433,6 +438,8 @@ Start `fd_readdir` with cookie 0. Cookies 1 and 2 follow `.` and `..`.
 Later cookies identify the last name returned in that descriptor scope.
 The next page starts after that name, so inserting or removing an earlier
 entry does not shift the scan. A scan does not freeze the directory.
+A name created during the scan may be absent from the result. If the disk
+cannot supply the next part, the call fails with `EIO`.
 
 ## File link counts
 
