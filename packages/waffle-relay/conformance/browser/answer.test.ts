@@ -19,6 +19,8 @@ const WINDOW = 16384
 const LONG = 40_000
 /** Less than one client window, so all of it can wait in the client. */
 const SHORT = 10_000
+/** More than the relay's window, so a write of it waits for credit. */
+const UPLOAD = 1 << 20
 const ROW_MS = 120_000
 
 type Carrier = "webtransport" | "websocket"
@@ -45,6 +47,78 @@ function endTarget({ socket }: Accepted, end: TargetEnd): void {
   else socket.end()
 }
 
+/** In the page: counts the carriers' streams and sockets that ended, both directions of each. */
+function countEndedCarriers(): void {
+  const carriersSeen = { ended: 0 }
+  ;(window as any).answers = { carriersSeen }
+  const ended = () => void carriersSeen.ended++
+  window.WebSocket = class extends WebSocket {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      super(url, protocols)
+      this.addEventListener("close", ended)
+    }
+  }
+  if (typeof WebTransport !== "function") return
+  const create = WebTransport.prototype.createBidirectionalStream
+  WebTransport.prototype.createBidirectionalStream = async function () {
+    const stream = await create.call(this)
+    const reader = stream.readable.getReader()
+    const writer = stream.writable.getWriter()
+    void Promise.allSettled([reader.closed, writer.closed]).then(ended)
+    stream.readable.getReader = (() => reader) as typeof stream.readable.getReader
+    stream.writable.getWriter = () => writer
+    return stream
+  }
+}
+
+/** In the page: `read` checks the answer up to its end, or until `most` bytes came. */
+function makeReader(): void {
+  const { fillPayload, answers } = window as any
+  const wrongByte = (seed: number, offset: number, bytes: Uint8Array) => {
+    const expected: Uint8Array = fillPayload(seed, offset, new Uint8Array(bytes.length))
+    const at = bytes.findIndex((byte, index) => byte !== expected[index])
+    return at < 0 ? -1 : offset + at
+  }
+  answers.read = async (
+    { reader }: { reader: ReadableStreamDefaultReader<Uint8Array> },
+    seed: number,
+    most = Infinity,
+  ) => {
+    const got = { bytes: 0, mismatch: -1, end: "open" }
+    while (got.bytes < most) {
+      const next = await reader.read().catch((error) => String(error?.code ?? error))
+      if (typeof next === "string") return { ...got, end: next }
+      if (next.done) return { ...got, end: "eof" }
+      if (got.mismatch < 0) got.mismatch = wrongByte(seed, got.bytes, next.value)
+      got.bytes += next.value.length
+    }
+    return got
+  }
+}
+
+interface Connection {
+  readonly endpoint: string
+  readonly token: string
+  readonly host: string
+  readonly carrier: Carrier
+  readonly windowBytes: number
+}
+
+/** In the page: one connector of the published client, and `open` for a connection through it. */
+async function makeConnector({ endpoint, token, host, carrier, windowBytes }: Connection) {
+  const script = "/client.js"
+  const { createRelayConnect }: typeof import("../../src/tcp-client.ts") = await import(script)
+  const getToken = () => token
+  const relay = createRelayConnect({ endpoint, getToken, carriers: [carrier], windowBytes })
+  const open = async () => {
+    const stream = await relay.connect({ host, port: 9000 }, new AbortController().signal)
+    const writer = stream.writable.getWriter()
+    writer.closed.catch(() => {})
+    return { stream, writer, reader: stream.readable.getReader() }
+  }
+  Object.assign((window as any).answers, { relay, open })
+}
+
 interface World {
   readonly seed: number
   readonly page: Page
@@ -64,72 +138,42 @@ async function world(carrier: Carrier, length: number): Promise<World> {
     webtransport: path ? { advertisedUrl: path.url } : false,
   })
   if (path) path.to(server.ready.webtransport!.port)
-  await page.page.evaluate(
-    async ({ endpoint, token, host, carrier, windowBytes }) => {
-      // Counts the carriers' streams and sockets that the client has seen end, in both directions.
-      const carriersSeen = { ended: 0 }
-      const ended = () => void carriersSeen.ended++
-      window.WebSocket = class extends WebSocket {
-        constructor(url: string | URL, protocols?: string | string[]) {
-          super(url, protocols)
-          this.addEventListener("close", ended)
-        }
-      }
-      if (typeof WebTransport === "function") {
-        const create = WebTransport.prototype.createBidirectionalStream
-        WebTransport.prototype.createBidirectionalStream = async function () {
-          const stream = await create.call(this)
-          const reader = stream.readable.getReader()
-          const writer = stream.writable.getWriter()
-          void Promise.allSettled([reader.closed, writer.closed]).then(ended)
-          stream.readable.getReader = (() => reader) as typeof stream.readable.getReader
-          stream.writable.getWriter = () => writer
-          return stream
-        }
-      }
-      const script = "/client.js"
-      const { createRelayConnect }: typeof import("../../src/tcp-client.ts") = await import(script)
-      const relay = createRelayConnect({
-        endpoint,
-        getToken: () => token,
-        carriers: [carrier],
-        windowBytes,
-      })
-      const open = async () => {
-        const stream = await relay.connect({ host, port: 9000 }, new AbortController().signal)
-        const writer = stream.writable.getWriter()
-        writer.closed.catch(() => {})
-        return { stream, writer, reader: stream.readable.getReader() }
-      }
-      /** Reads to the end, or until `most` bytes came. */
-      const read = async (
-        { reader }: Awaited<ReturnType<typeof open>>,
-        seed: number,
-        most = Infinity,
-      ) => {
-        const fill = (window as any).fillPayload
-        let bytes = 0
-        let mismatch = -1
-        try {
-          while (bytes < most) {
-            const next = await reader.read()
-            if (next.done) return { bytes, mismatch, end: "eof" }
-            const expected: Uint8Array = fill(seed, bytes, new Uint8Array(next.value.length))
-            const at = next.value.findIndex((byte, index) => byte !== expected[index])
-            if (mismatch < 0 && at >= 0) mismatch = bytes + at
-            bytes += next.value.length
-          }
-          return { bytes, mismatch, end: "open" }
-        } catch (error: any) {
-          return { bytes, mismatch, end: String(error?.code ?? error) }
-        }
-      }
-      ;(window as any).answers = { relay, open, read, carriersSeen }
-    },
-    { endpoint: server.endpoint, token, host: HOST, carrier, windowBytes: WINDOW },
-  )
+  await page.page.evaluate(countEndedCarriers)
+  await page.page.evaluate(makeReader)
+  await page.page.evaluate(makeConnector, {
+    endpoint: server.endpoint,
+    token,
+    host: HOST,
+    carrier,
+    windowBytes: WINDOW,
+  })
   onTeardown(() => page.page.evaluate(() => (window as any).answers?.relay.close()))
   return { seed, page: page.page, server, destination, path }
+}
+
+/** Opens a connection for each round at once and asks for every answer. */
+const askAll = (page: Page) =>
+  page.evaluate(async (count) => {
+    const answers = (window as any).answers
+    answers.all = await Promise.all(Array.from({ length: count }, () => answers.open()))
+    for (const { writer } of answers.all) await writer.write(Uint8Array.of(1))
+  }, ROUNDS)
+
+/** Reads every answer that [`askAll`] asked for, then checks them and that nothing is left. */
+async function readAll(
+  context: { evidence(key: string, value: unknown): void },
+  { page, server, destination, seed }: World,
+  expected: Answer,
+): Promise<void> {
+  const answers = await page.evaluate((seed) => {
+    const { all, read } = (window as any).answers
+    return Promise.all(all.map((now: any) => read(now, seed)))
+  }, seed)
+  context.evidence("answers", answers)
+  expect(answers).toEqual(Array.from({ length: ROUNDS }, () => expected))
+  await page.evaluate(() => (window as any).answers.relay.close())
+  await expectClean(server, [destination])
+  await server.stop()
 }
 
 /** Opens the page's next connection and asks for the answer. Returns the target's side of it. */
@@ -232,10 +276,10 @@ for (const carrier of carriers)
           if (end === "reset") await connection.closed
           const before = connection.bytes
           await sendByte(page)
-          // The relay has met the target's end with the upload, or the target has the byte.
+          // The target has refused the byte, or taken it.
           await server.until(
             ({ flows }) =>
-              !flows[0] || flows[0].toTargetBytes === 1 || connection.bytes === before + 1,
+              !flows[0] || flows[0].refusedBytes === 1 || connection.bytes === before + 1,
           )
           return readAnswer(page, net.seed)
         })
@@ -302,38 +346,51 @@ for (const carrier of carriers)
     `published client forced to ${carrier}: a half-closed program that looks away for longer than the drain still gets the answer and its end`,
     async (context) => {
       const net = await world(carrier, SHORT)
-      const { page, server, destination, seed } = net
+      const { page, server, destination } = net
       context.carrier(carrier)
-      await page.evaluate(
-        async ([count, length]) => {
-          const answers = (window as any).answers
-          const connections = Array.from({ length: count }, () => answers.open())
-          answers.all = await Promise.all(connections)
-          for (const { writer } of answers.all) {
-            await writer.write(Uint8Array.of(1))
-            await writer.close()
-          }
-          const held = () =>
-            answers.all.every((now: any) => now.stream.counters.payloadReceived === length)
-          while (!held()) await new Promise((resolve) => setTimeout(resolve, 10))
-        },
-        [ROUNDS, SHORT] as const,
-      )
+      await askAll(page)
+      await page.evaluate(async (length) => {
+        const { all } = (window as any).answers
+        for (const { writer } of all) await writer.close()
+        const held = () => all.every((now: any) => now.stream.counters.payloadReceived === length)
+        while (!held()) await new Promise((resolve) => setTimeout(resolve, 10))
+      }, SHORT)
       for (const connection of destination.accepted) endTarget(connection, "close")
       // Nobody reads, so the relay waits out its drain and ends every connection.
       await server.until((now) => now.activeStreams === 0, 30_000)
       await untilOver(net)
-      const answers = await page.evaluate((seed) => {
-        const { all, read } = (window as any).answers
-        return Promise.all(all.map((now: any) => read(now, seed)))
-      }, seed)
-      context.evidence("answers", answers)
-      expect(answers).toEqual(
-        Array.from({ length: ROUNDS }, () => ({ bytes: SHORT, mismatch: -1, end: "eof" })),
-      )
-      await page.evaluate(() => (window as any).answers.relay.close())
-      await expectClean(server, [destination])
-      await server.stop()
+      await readAll(context, net, { bytes: SHORT, mismatch: -1, end: "eof" })
     },
     ROW_MS,
   )
+
+/** Answers that fill the client's window, so no credit is left when the target refuses more. */
+const fills = { exact: WINDOW, longer: LONG } as const
+for (const carrier of carriers)
+  for (const fill of ["exact", "longer"] as const)
+    row(
+      `g1.client.answer-written-first-${fill}-${carrier}`,
+      `published client forced to ${carrier}: a program that writes its whole upload before it reads fails and gets the first window of its answer`,
+      async (context) => {
+        const net = await world(carrier, fills[fill])
+        const { page, server, destination } = net
+        context.carrier(carrier)
+        await askAll(page)
+        await server.until(
+          ({ flows }) =>
+            flows.length === ROUNDS && flows.every((flow) => flow.targetReadBytes === WINDOW),
+        )
+        for (const connection of destination.accepted) endTarget(connection, "reset")
+        await Promise.all(destination.accepted.map((connection) => connection.closed))
+        const failures = await page.evaluate((length) => {
+          const upload = new Uint8Array(length)
+          const { all } = (window as any).answers
+          return Promise.all(
+            all.map(({ writer }: any) => writer.write(upload).catch((error: any) => error.code)),
+          )
+        }, UPLOAD)
+        expect(failures).toEqual(Array.from({ length: ROUNDS }, () => "ECONNRESET"))
+        await readAll(context, net, { bytes: WINDOW, mismatch: -1, end: "ECONNRESET" })
+      },
+      ROW_MS,
+    )

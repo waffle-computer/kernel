@@ -21,16 +21,17 @@ export async function udpPath(): Promise<UdpPath> {
   const clients = new Map<number, Socket>()
   let server = 0
   let losing = false
-  front.on("message", (bytes, from) => {
-    let back = clients.get(from.port)
-    if (!back) {
-      back = createSocket("udp4")
-      back.on("error", () => {})
-      back.on("message", (reply) => {
-        if (!losing) front.send(reply, from.port, LOOPBACK)
-      })
-      clients.set(from.port, back)
-    }
+  const connect = (port: number): Socket => {
+    const back = createSocket("udp4")
+    back.on("error", () => {})
+    back.on("message", (reply) => {
+      if (!losing) front.send(reply, port, LOOPBACK)
+    })
+    clients.set(port, back)
+    return back
+  }
+  front.on("message", (bytes, { port }) => {
+    const back = clients.get(port) ?? connect(port)
     back.send(bytes, server, LOOPBACK)
   })
   front.bind(0, LOOPBACK)
