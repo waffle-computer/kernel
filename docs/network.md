@@ -80,6 +80,9 @@ await runtime.run("/usr/bin/git", ["fetch"], {
   The address may also no longer belong to the name. If your policy allows
   names, resolve the name again and connect only if the address is in that
   answer and isn't private. The Waffle relay does this for each connection.
+  When a write to `writable` fails, the program still gets what `readable`
+  has, up to its end or its error, and only then hears that the connection
+  was reset. So when the connection is lost, end both.
 - `resolve(query, signal)` takes one DNS wire query and returns the reply
   bytes. The transaction ID and question must match. See
   [name resolution](host-abi.md#name-resolution).
