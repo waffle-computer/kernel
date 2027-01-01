@@ -133,6 +133,14 @@ export const clockCases = {
   "empty-file-is-emptied-in-one-millisecond": scene(turn(emptiesTwice), looks),
   /** Each says when it was made. */
   "times-of-every-change": scene(turn(makesFiles.concat(changesAll, sync)), looks),
+  /** One that only reads, and an update of the system that finds a user's own file at its path. */
+  "calls-that-change-nothing": scene(
+    turn(makesFiles.concat(sync)),
+    turn([
+      op(OpKind.READ, { path: `${FROM}/old` }),
+      op(OpKind.INSTALL, { path: `${FROM}/old`, length: 100 }),
+    ]),
+  ),
   /** The files are a day newer than the clock. They show what the clock says as soon as they change, and only then. */
   "times-of-every-change-on-an-old-clock": scene(
     madeWhenAhead(DAY_MS),

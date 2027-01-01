@@ -146,10 +146,10 @@ export class Model {
    * like that. One that is closed before never gets there, and then only this tab knows its time.
    */
   private lasting = 0n
-  /** Something may have taken a later time since then, and nothing that has a name shows it. */
-  private isLaterTaken = false
+  /** What the clock said when something may have taken a time that nothing with a name shows. */
+  private hiddenAt = 0n
   /** What was known before the call that is noted now. */
-  private before: Before = { clock: 0n, newest: 0n, isSaid: false }
+  private before: Before = { clock: 0n, newest: 0n, hiddenAt: 0n, isSaid: false }
   /** What that call has changed. */
   private readonly touched = new Map<number, Touch>()
   constructor(private readonly known: Known = { lastNode: 0, numbers: new Map() }) {
@@ -167,11 +167,12 @@ export class Model {
     other.newest = isForgotten ? this.lasting : this.newest
     other.isNewestSaid = this.isNewestSaid && !isForgotten
     other.lasting = this.lasting
-    other.isLaterTaken = this.isLaterTaken
+    other.hiddenAt = this.hiddenAt
     other.before = {
       clock: BigInt(ms) * NS_PER_MS,
       newest: other.newest,
-      isSaid: other.isNewestSaid && !this.isLaterTaken,
+      hiddenAt: this.hiddenAt,
+      isSaid: other.isNewestSaid,
     }
     return other
   }
@@ -371,16 +372,20 @@ export class Model {
     this.nodes.set(number, { ...old, ...fresh, ...part })
   }
 
-  /** The program closes the file that it keeps open. Without a name that is its end, and what it has goes with a time of its own. */
-  closesKept(): void {
-    if (!this.isNamed(this.kept)) this.takesTime()
+  /**
+   * The program closes the file that it keeps open, when the clock says `ms`. Without a name that is its end, and what it has goes
+   * with a time of its own.
+   */
+  closesKept(ms: number): void {
+    if (!this.isNamed(this.kept)) this.takesTime(ms)
   }
   private isNamed(number: number): boolean {
     return number === TOP_NODE || Array.from(this.names.values()).includes(number)
   }
-  /** A call may have taken a time that no file shows. */
-  takesTime(): void {
-    this.isLaterTaken = true
+  /** A call may have taken a time that no file shows, when the clock said `ms`. */
+  takesTime(ms: number): void {
+    const clock = BigInt(ms) * NS_PER_MS
+    if (clock > this.hiddenAt) this.hiddenAt = clock
   }
   keptOpen(path: string): void {
     this.kept = this.numberOf(path)
@@ -470,7 +475,6 @@ export class Model {
     if (facts.changed > this.newest) {
       this.newest = facts.changed
       this.isNewestSaid = true
-      this.isLaterTaken = false
     }
     if (facts.changed > this.lasting && this.isNamed(number)) this.lasting = facts.changed
     return wrong && `${path || "/"} ${wrong}`

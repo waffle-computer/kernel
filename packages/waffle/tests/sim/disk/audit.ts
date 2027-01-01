@@ -83,9 +83,7 @@ export function audit(
     world.always(DiskCheck.OPENS, false, "a volume does not open", mounted)
     return undefined
   }
-  const { found, top, group, lostSince, places } = mounted
-  const facts = new Map(found.map((entry) => [entry.path, entry.facts] as const))
-  if (top) facts.set(TOP, top)
+  const { found, facts, group, lostSince, places } = mounted
   const lacking = lackingIn(found)
   const unseen = places.filter(isOneOf(lacking, hidden))
   const heard = lackingBut(lacking, unseen)
@@ -205,12 +203,19 @@ export function linesOf(program: VolumeProgram, found: readonly FoundEntry[]): s
 
 interface Mounted {
   readonly found: readonly FoundEntry[]
-  /** What it says of the top directory. */
-  readonly top: Facts | undefined
+  /** What it says of each path, and of the top directory. */
+  readonly facts: ReadonlyMap<string, Facts>
   /** The number of the last commit. */
   readonly group: number
   readonly lostSince: number | undefined
   readonly places: readonly Place[]
+}
+export function factsIn(
+  found: readonly Pick<FoundEntry, "path" | "facts">[],
+  top: Facts | undefined,
+): ReadonlyMap<string, Facts> {
+  if (!top) throw new Error("the top directory has no times")
+  return new Map(found.map(({ path, facts }) => [path, facts] as const)).set(TOP, top)
 }
 function everything(
   program: VolumeProgram,
@@ -224,7 +229,7 @@ function everything(
     const found = all.map((entry) => (entry.errno === 0 ? entry : volume.readable(entry)))
     return {
       found,
-      top: volume.factsOf("/"),
+      facts: factsIn(found, volume.factsOf("/")),
       group,
       lostSince,
       places: volume.placesOf(all, blocks),

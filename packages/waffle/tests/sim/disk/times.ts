@@ -25,7 +25,9 @@ export interface Before {
   readonly clock: bigint
   /** The time of the latest change. */
   readonly newest: bigint
-  /** The volume has said that, and nothing has taken a time after it. */
+  /** What the clock said when something may have taken a later time that nobody has seen. */
+  readonly hiddenAt: bigint
+  /** The volume has said the time of the latest change, but for those that nobody has seen. */
   readonly isSaid: boolean
 }
 /** What a call has done to one file or directory. */
@@ -40,9 +42,9 @@ export type Touch = (typeof Touch)[keyof typeof Touch]
 
 export const timesOf = ({ changed, modified, contents, accessed }: Facts): string =>
   `${changed} ${modified} ${contents} ${accessed}`
-const isLater = (changed: bigint, { clock, newest, isSaid }: Before): boolean => {
-  const least = newest > clock ? newest : clock
-  const isSoon = !isSaid || changed - least < TOO_MANY_CHANGES
+const isLater = (changed: bigint, { clock, newest, hiddenAt, isSaid }: Before): boolean => {
+  const last = newest > hiddenAt ? newest : hiddenAt
+  const isSoon = !isSaid || changed - (last > clock ? last : clock) < TOO_MANY_CHANGES
   return changed > newest && changed >= clock && isSoon
 }
 /** Those that only a change of the contents renews. Nothing here sets the time of the last read. */

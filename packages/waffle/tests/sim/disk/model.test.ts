@@ -135,7 +135,7 @@ test("the end of an open file without a name takes a time that only the next cha
     model.learn("/b", { ...facts(EARLIER), number: 2 })
     model.keptOpen(PATH)
     loses(model)
-    model.closesKept()
+    model.closesKept(NOW + 1)
     return model
   }
   const emptiesOther = (model: Model, changed: bigint): string | undefined => {
@@ -143,8 +143,12 @@ test("the end of an open file without a name takes a time that only the next cha
     next.resized("/b", 0)
     return next.learn("/b", { ...facts(changed), number: 2, accessed: EARLIER })
   }
-  const closed = closing((model) => model.removed(PATH)).copy(NOW)
+  const closed = closing((model) => {
+    model.removed(PATH)
+    model.learn(TOP, { ...facts(EARLIER + 1n), number: 3, contents: 0n })
+  }).copy(NOW)
   expect(emptiesOther(closed, CLOCK + NS_PER_MS)).toBeUndefined()
+  expect(emptiesOther(closed, CLOCK + NS_PER_MS + 1_000n)).toContain(" changed at")
   expect(emptiesOther(closed, EARLIER)).toContain(" changed at")
   // With a name it goes on.
   expect(

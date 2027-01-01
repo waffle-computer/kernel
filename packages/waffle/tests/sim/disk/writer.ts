@@ -264,7 +264,11 @@ export class Writer {
     const wrote = volume.write(handle, new Uint8Array(0), op.at)
     if (wrote > 0) throw new Error(`write of no bytes answered ${wrote}`)
     if (wrote < 0) this.refused(describe(op), wrote)
-    if (!this.report.isOver()) this.ask(this.next(), [op.path])
+    this.leftAlone(op.path)
+  }
+  /** A call was right to change nothing. */
+  private leftAlone(path: string): void {
+    if (!this.report.isOver()) this.ask(this.next(), [path])
   }
 
   /** Read up to the end of what is asked for. What was read before a wait counts, as it does for a program. */
@@ -286,6 +290,7 @@ export class Writer {
       const isRight = Buffer.compare(found, expected.subarray(0, found.length)) === 0
       if (!isRight || (found.length === 0 && expected.length > 0))
         this.report.misread(`${describe(op)}: other bytes`)
+      if (found.length === 0) this.leftAlone(op.path)
       if (found.length === 0 || !isRight) return
       this.underway = { ...this.underway, done: done + found.length }
     }
@@ -341,8 +346,9 @@ export class Writer {
     if (result === undefined) return
     if (model.installs(path)) this.changed(op, result, (next) => next.installed(path, bytes, hash))
     else if (result < 0) this.refused(describe(op), result)
+    else this.leftAlone(path)
     // Without room for what it says of the new contents it gives up, and has taken its time by then.
-    if (result < 0) past.stateAt(past.latest).takesTime()
+    if (result < 0) past.stateAt(past.latest).takesTime(this.report.now())
   }
 
   /** The answer of a call that takes contents away. Without one, whoever made it was ended after the first step, and `leave` says what is there then. */
@@ -390,7 +396,7 @@ export class Writer {
   private keep(path: string): void {
     const { past, volume, kept } = this
     if (kept !== undefined) {
-      past.stateAt(past.latest).closesKept()
+      past.stateAt(past.latest).closesKept(this.report.now())
       volume.close(kept)
     }
     const handle = volume.open(path, FILE_MODE)
