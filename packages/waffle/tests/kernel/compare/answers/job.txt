@@ -235,6 +235,7 @@ let the other threads go on
   no Linux has checked this: `world.processes`
 
 forget a child
+  wakes root
   child 1: parent root → none
   no Linux has checked this: `world.processes`
 
