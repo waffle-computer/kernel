@@ -5,7 +5,7 @@
  */
 import { still } from "./still-date.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock } from "../../../kernel/abi/wire.ts"
+import { Clock, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { CommandReader } from "../../../kernel/tables/commands.ts"
 import { Flag, TimerFlag } from "../../../kernel/tables/events.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
@@ -14,7 +14,7 @@ import { forkChild } from "../processes.ts"
 import { coreNamed } from "./builds.ts"
 import { EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Findings, runCases } from "./findings.ts"
+import { type Case, type Findings, onWaits, runCases } from "./findings.ts"
 import { type Asked, atMoment, inTime, toRead } from "./polling.ts"
 import { Asleep, PROGRAM_PAGES, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -23,6 +23,8 @@ import { chooseCore } from "./version.ts"
 const APART_MS = 60_000
 const WAIT_MS = 5000
 const SHORT_MS = 5
+const INTERRUPT_MS = 2
+const RAN = 1
 /** More than a short wait takes, for each look at the clock. */
 const STEP_MS = 6
 const NS_PER_MS = 1e6
@@ -238,6 +240,39 @@ const cases: Readonly<Record<string, Case>> = {
           passed >= SHORT_MS - ROUNDING_MS,
         )
       }
+  },
+  "an interrupted nanosleep lasts the full time when the program sleeps for the rest"(f) {
+    // nanosleep uses a relative clock_nanosleep on REALTIME.
+    for (const clock of [Clock.REALTIME, Clock.MONOTONIC]) {
+      const { ahead, behind } = twoWorkers()
+      const { program } = behind
+      const { world, task } = program.h
+      world.by.setSignal(task, Signal.INT, SignalMode.HANDLE)
+      program.place.seat.dispatch = () =>
+        world.signals.claimSignal(task.slot) === Signal.INT ? RAN : 0
+      read(ahead)
+      const before = read(behind)
+      onWaits(program, () => {
+        time.at += INTERRUPT_MS
+        read(ahead)
+        world.signals.kill(task.pid, Signal.INT)
+        // Each look costs a millisecond here, but the other Worker is still far ahead.
+        time.step = 1
+      })
+      const answer = within(behind, (p) => p.sleep(clock, SHORT_MS, true))
+      time.step = 0
+      f.equal("interrupted", answer, -Errno.INTR)
+      const { left } = program
+      f.equal("milliseconds left", left, SHORT_MS - INTERRUPT_MS)
+      if (left === undefined) continue
+      waitsOut(behind, (p) => {
+        const result = p.sleep(clock, left, true)
+        f.equal("continued sleep", result, 0)
+        return result
+      })
+      const passed = read(behind) - before
+      f.isTrue(`slept only ${passed} ms on clock ${clock}`, passed >= SHORT_MS)
+    }
   },
   "no time at all is over at once"(f) {
     for (const [name, wait] of Object.entries(WAITS)) {
