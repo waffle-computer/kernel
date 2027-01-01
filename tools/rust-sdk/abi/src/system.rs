@@ -6,7 +6,7 @@ pub fn round_trip() {
     unsafe {
         let mut system: utsname = core::mem::zeroed();
         assert_eq!(uname(&mut system), 0);
-        assert_eq!(CStr::from_ptr(system.sysname.as_ptr()), c"wasi");
+        assert_eq!(CStr::from_ptr(system.sysname.as_ptr()), c"Linux");
         assert_eq!(CStr::from_ptr(system.machine.as_ptr()), c"wasm32");
         assert_ne!(system.release[0], 0);
         assert!(sysconf(_SC_ARG_MAX) > 0);

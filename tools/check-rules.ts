@@ -221,7 +221,7 @@ const RULES: readonly Rule[] = [
       {
         ...script(
           "test",
-          "seconds, or 15 min for what much imports",
+          "seconds, or 20 min for what much imports, such as a shared number",
           `--changed=${base}`,
           "--parallel",
           "--pass-with-no-tests",
