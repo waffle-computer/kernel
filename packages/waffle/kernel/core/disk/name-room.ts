@@ -6,12 +6,14 @@ import {
   Absent,
   AWAY_FIRST_PAGE,
   AWAY_PAGES,
+  END,
   fileAt,
   FIRST_VOLUME,
   Head,
   InodeField as I,
   PAGE_WORDS,
 } from "../../tables/store.ts"
+import { isDirty } from "../../tables/disk.ts"
 import { Leaving } from "../shared-numbers.ts"
 import { AwayInRust } from "./away.ts"
 import type { DiskCore, NameSeen } from "./disk.ts"
@@ -160,11 +162,19 @@ export class NameRoom {
     return spare
   }
 
+  private shortAfterSave = false
   tidy(): void {
-    this.makeRoom(this.extra)
+    this.shortAfterSave = !this.makeRoom(this.extra)
+  }
+  /** If even a save couldn't recover the reserve, open files may be
+   * keeping it. Don't write their contents again for every lookup. */
+  private savingHelps(): boolean {
+    const { w } = this.given
+    if (this.shortAfterSave) return Atomics.load(w, Head.DIRTY_DENTRIES) !== END
+    return isDirty(w)
   }
   /** `keep` is the directory that is coming whole, if any. */
-  makeRoom(wanted: FreeRows, keep = 0): boolean {
+  makeRoom(wanted: FreeRows, keep = 0, afterSave = true): boolean {
     if (enough(this.core.countFreeRows(wanted), wanted)) return true
     const most = {
       inodes: wanted.inodes + this.extra.inodes,
@@ -181,7 +191,11 @@ export class NameRoom {
       this.pass(free, keep ? wanted : most, keep, 0)
       if (before === this.evicted) break
     }
-    return enough(this.core.countFreeRows(wanted), wanted)
+    // The two names of a rename can displace each other even though each
+    // fits alone. A save releases the rows of unsaved removals.
+    const reserve = !afterSave && this.savingHelps()
+    const need = reserve ? most : wanted
+    return enough(this.core.countFreeRows(need), need)
   }
   /** All eligible small directories, in order. Tests also use this to make entire paths cold. */
   wholeDirectories(free: FreeRows, target: FreeRows, keep: number): void {

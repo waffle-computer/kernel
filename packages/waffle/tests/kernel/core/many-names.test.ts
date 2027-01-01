@@ -191,6 +191,65 @@ test("a rename can use the last row while a removed directory awaits a save", ()
   calls.check()
 })
 
+for (const removed of [58, 59])
+  test(`a rename saves ${removed} removals before its two names can push each other out`, () => {
+    const calls = cold((store) => {
+      folder(store, "/a", 100)
+      folder(store, "/b", 100)
+      folder(store, "/c", 0)
+      folder(store, "/d", 0)
+      folder(store, "/g", removed)
+    })
+    const { store } = calls.volume
+    for (let i = 0; i < removed; i++) expect(store.unlink(`/g/${i}`)).toBe(0)
+    calls.questions = 0
+    expect(store.rename("/a/0", "/b/1")).toBe(0)
+    expect(calls.questions).toBeLessThanOrEqual(MOST)
+    expect(store.stat("/a/0", true, newStat())).toBe(-Errno.NOENT)
+    expect(store.stat("/b/1", true, newStat())).toBe(0)
+    calls.check()
+  })
+
+test("a deep rename can free the rows held by unsaved files", () => {
+  const calls = cold((store) => {
+    folder(store, "/a", 3)
+    folder(store, "/b", 3)
+    for (const top of ["/c", "/d"]) {
+      for (const path of [top, top + "/0", top + "/0/0", top + "/0/0/0"]) folder(store, path, 0)
+      create(store, top + "/0/0/0/0")
+    }
+    folder(store, "/g", 0)
+  })
+  const { store } = calls.volume
+  for (let i = 0; i < 54; i++) create(store, `/g/${i}`)
+  calls.questions = 0
+  expect(store.rename("/c/0/0/0/0", "/d/0/0/0/0")).toBe(0)
+  expect(calls.questions).toBeLessThanOrEqual(MOST)
+  calls.check()
+})
+
+test("an open file that changes between lookups does not cause repeated saves for name rows", () => {
+  const { store, disk } = cold((store) => folder(store, "/large", 200), 56).volume
+  const writer = beside(store)
+  const handle = writer.open("/held/0", OpenFlag.WRITE, 0)
+  expect(handle).toBeGreaterThan(0)
+  const putDown = disk.putDown.bind(disk)
+  let saves = 0
+  disk.putDown = () => {
+    saves++
+    putDown()
+  }
+  store.onLoad = () => void disk.serveLoads()
+  for (let i = 0; i < 100; i++) {
+    expect(writer.write(handle, Uint8Array.of(i), 0)).toBe(1)
+    expect(store.stat(`/large/${2 * i}`, true, newStat())).toBe(0)
+  }
+  expect(saves).toBeLessThanOrEqual(1)
+  expect(writer.close(handle)).toBe(0)
+  expect(store.sync()).toBe(0)
+  expect(checkDisk(store, disk)).toEqual([])
+})
+
 test("a write below the source can finish while a rename waits for both paths", () => {
   const calls = cold((store) => {
     folder(store, "/a", 35)

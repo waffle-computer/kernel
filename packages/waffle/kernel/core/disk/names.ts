@@ -103,7 +103,7 @@ export class NamesInRust implements NameCache {
     const inode = at.inode + row * InodeField.WORDS
     const absent = w[inode + InodeField.ABSENT]
     this.room.asked(file, row)
-    if (first === LOAD_HASH) return this.byHash(row, file, hash)
+    if (first === LOAD_HASH) return this.byHash(row, file, hash, afterSave)
     if (absent !== Absent.ALL || !this.core.expectNames(row, file, { inodes: 0, entries: 0 }))
       return 0
     const late = first === LOAD_TABLE
@@ -126,14 +126,14 @@ export class NamesInRust implements NameCache {
   }
   /** The cookie distinguishes a name still on disk from another with the same hash
    * that was removed since the last save. Only this Worker moves names in the table. */
-  private byHash(row: number, file: number, hash: number): number {
+  private byHash(row: number, file: number, hash: number, afterSave: boolean): number {
     const cookies = this.core.findAway(row, file, hash)
     for (const cookie of cookies) {
       const entry = namedBy(this.given.index, file, cookie, hash)
       if (entry === undefined) return -Errno.IO
       if (entry === null) return this.core.putOneName(row, file, this.room.next(file), true)
       if (wordsFor(entry, 0) > this.core.stage.length) return -Errno.IO
-      const child = this.one(row, file, entry, ROOM_TRIES)
+      const child = this.one(row, file, entry, afterSave)
       if (child < 0) return child
       // A collision is not a sign that a program is reading in order.
       if (child > 0 && cookies.length === 1 && this.room.follows(file, cookie))
@@ -165,25 +165,26 @@ export class NamesInRust implements NameCache {
     for (const entry of away) {
       const rows = rowsOf(entry)
       if (spare.inodes === 0 || spare.entries < rows) break
-      if (this.one(row, file, entry, 0) <= 0) break
+      if (this.one(row, file, entry) <= 0) break
       this.room.follows(file, entry.cookie)
       spare.inodes--
       spare.entries -= rows
     }
   }
-  /** The file's row, zero when no longer wanted, or a negative errno. */
-  private one(row: number, file: number, entry: SavedEntry, retries: number): number {
-    for (let tries = 0; tries <= retries; tries++) {
+  /** The file's row, zero when no longer wanted, or a negative errno.
+   * Only a requested name has a save attempt and can make room. */
+  private one(row: number, file: number, entry: SavedEntry, afterSave?: boolean): number {
+    for (let tries = 0; tries <= ROOM_TRIES; tries++) {
       // A second link only needs a name. Making room for it may evict the file,
       // so find its row again on each try.
       const shared = this.rowOf(entry.file)
       putGiven(this.core.stage, 0, entry, shared ?? 0)
       const child = this.core.putOneName(row, file, this.room.next(file))
-      if (child === -Errno.NOSPC && tries < retries) {
+      if (child === -Errno.NOSPC && afterSave !== undefined && tries < ROOM_TRIES) {
         const wanted = shared
           ? { inodes: 0, entries: rowsOf(entry) - rowsFor(entry.text.length) }
           : { inodes: 1, entries: rowsOf(entry) }
-        if (!this.room.makeRoom(wanted)) return -Errno.NOSPC
+        if (!this.room.makeRoom(wanted, 0, afterSave)) return -Errno.NOSPC
         continue
       }
       if (child <= 0) return child
