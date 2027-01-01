@@ -69,8 +69,7 @@ export class Instances {
     )
     this.shared = new SharedImages(kernel, this.budget, options)
     kernel.onStarving = (isExhausted) => {
-      // The other Worker doesn't say how much it has asked for.
-      if (isExhausted) this.hasRefused(1)
+      if (isExhausted) this.hasRefused()
       this.slots.makeRoom(isExhausted)
     }
   }
@@ -80,7 +79,8 @@ export class Instances {
     this.kernel.helpStarving()
     return pages >= this.refused
   }
-  private hasRefused(pages: number): void {
+  /** The engine had no memory for so many pages. Without a number it doesn't say how many, so it may refuse any. */
+  hasRefused(pages = 1): void {
     this.refused = Math.min(this.refused, pages)
     this.refusedAt = performance.now()
   }

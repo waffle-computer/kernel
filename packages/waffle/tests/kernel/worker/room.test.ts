@@ -229,14 +229,14 @@ const always = (): boolean => true
 test("what takes its time is tried again once its own Worker has given up, and then the others do too", async () => {
   const { mine, other, budget } = scene()
   const { make } = making(() => mine.asked > 0)
-  expect(await budget.roomToMake(make, always)).toEqual({ tries: 2 })
+  expect(await budget.roomToMake(make, always, always)).toEqual({ tries: 2 })
   // The engine of the page is at its end, and another Worker may be the next that it refuses.
   for (let i = 0; i < 2; i++) other.kernel.helpStarving()
   expect([mine.asked, other.asked]).toEqual([1, 1])
 })
 test("what works the first time asks nobody", async () => {
   const { mine, other, budget } = scene()
-  expect(await budget.roomToMake(making(always).make, always)).toEqual({ tries: 1 })
+  expect(await budget.roomToMake(making(always).make, always, always)).toEqual({ tries: 1 })
   other.kernel.helpStarving()
   expect([mine.asked, other.asked]).toEqual([0, 0])
 })
@@ -247,7 +247,7 @@ test("it waits for the others as often as a call does, and then says what was wr
   let given = 0
   other.kernel.onStarving = () => given++
   const watch = setInterval(() => other.kernel.helpStarving(), 1)
-  const failed = await budget.roomToMake(make, always).catch((thrown: unknown) => thrown)
+  const failed = await budget.roomToMake(make, always, always).catch((thrown: unknown) => thrown)
   clearInterval(watch)
   expect(failed).toBe(error)
   expect([tries(), mine.asked]).toEqual([ROOM_TRIES + 2, ROOM_TRIES + 1])
@@ -256,14 +256,15 @@ test("it waits for the others as often as a call does, and then says what was wr
 test("it ends at once for another reason, or when nobody wants it after a wait", async () => {
   const { mine, budget } = scene()
   const { make, tries } = making(() => false)
-  const ends = (mayComeLater: () => boolean): Promise<unknown> =>
-    budget.roomToMake(make, mayComeLater).catch(String)
+  const ends = (isWanted: () => boolean, mayComeLater = always): Promise<unknown> =>
+    budget.roomToMake(make, isWanted, mayComeLater).catch(String)
+  expect(await ends(always, () => false)).toContain("Out of memory")
   expect(await ends(() => false)).toContain("Out of memory")
-  expect([tries(), mine.asked]).toEqual([1, 0])
+  expect([tries(), mine.asked]).toEqual([2, 0])
   // It is asked after each try and again after each wait, so the sixth time is after the second wait.
   let asked = 0
   expect(await ends(() => ++asked < 6)).toContain("Out of memory")
-  expect(tries()).toBe(1 + 3)
+  expect(tries()).toBe(2 + 3)
 })
 
 /** Why a program with threads that begins with so many pages can't get a memory. */

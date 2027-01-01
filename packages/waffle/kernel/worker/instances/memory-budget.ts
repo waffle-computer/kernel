@@ -265,23 +265,24 @@ export class MemoryBudget {
   }
   /**
    * The same for work that takes its time, and that several processes may wait for: what `make` makes, once the engine has memory for
-   * it. They share these rounds. After one that failed `mayComeLater` says whether another is worth it, and it is asked again after each
-   * wait, because meanwhile nobody may want it any more. Throws what the last one threw.
+   * it. They share these rounds. After one that failed `mayComeLater` says whether another is worth it. Each step takes its time, and
+   * once it is not `isWanted` any more nobody gives up something for it. Throws what the last one threw.
    */
   async roomToMake<Made extends object>(
     make: () => Promise<Made>,
+    isWanted: () => boolean,
     mayComeLater: (error: unknown) => boolean,
   ): Promise<Made> {
     for (let round = 0; ; round++) {
       const { made, error } = await tried(make)
       if (made !== undefined) {
         // As in `room`: what this Worker gave up was enough.
-        if (round === 1) this.kernel.starve(true)
+        if (round === 1 && isWanted()) this.kernel.starve(true)
         return made
       }
-      if (round > ROOM_TRIES || !mayComeLater(error)) throw error
+      if (round > ROOM_TRIES || !isWanted() || !mayComeLater(error)) throw error
       if (round > 0) await this.othersMakeRoom()
-      if (!mayComeLater(error)) throw error
+      if (!isWanted()) throw error
       this.giveUp(true)
     }
   }

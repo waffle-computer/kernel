@@ -254,9 +254,12 @@ export abstract class Host implements Lifecycle {
   private waitNoMore({ slot, awaited }: Task): void {
     if (!awaited?.work || !awaited.waiting.includes(slot)) return
     awaited.waiting = awaited.waiting.filter((other) => other !== slot)
-    if (awaited.waiting.length > 0) return
-    awaited.work.abort()
-    this.programs.endWork(awaited)
+    if (awaited.waiting.length === 0) this.cancelWork(awaited)
+  }
+  /** Nobody hears what comes of it. */
+  private cancelWork(program: Program): void {
+    program.work?.abort()
+    this.programs.endWork(program)
   }
   /** Does something for a program without waiting for it, one thing at a time, and wakes its `waiting` processes afterwards. */
   private async workOn<Made>(
@@ -743,6 +746,7 @@ export abstract class Host implements Lifecycle {
   protected abstract awaitCompanion(p: Task, program: Program): number
   protected loadCompanion(program: Program): void {
     const file = program.companions.length
+    const { mutex } = this.kernel
     const forking = {
       id: program.id,
       module: program.module!,
@@ -754,9 +758,10 @@ export abstract class Host implements Lifecycle {
         this.budget.roomToMake(
           () => this.makeCopies(forking, file, signal),
           // What is loaded ahead takes nothing from others. Who begins to wait meanwhile is a reason to go on.
-          (error) => !signal.aborted && program.waiting.length > 0 && mayForkLater(error),
+          () => !signal.aborted && program.waiting.length > 0 && !mutex.isRetired,
+          mayForkLater,
         ),
-      (copies) => this.gotCopies(program, copies, file),
+      (copies) => this.gotCopies(program, copies),
       (error) => this.noCompanion(program, error),
     )
   }
@@ -766,6 +771,10 @@ export abstract class Host implements Lifecycle {
       const copies = await this.options.companion(program, file, signal)
       isMade = copies.hasAll
       return copies
+    } catch (error) {
+      // The next one that it refuses could be a parent that waits for its child. That has to hear of it before it forks.
+      if (mayForkLater(error)) this.instances.hasRefused()
+      throw error
     } finally {
       // The tool had a memory for it, or perhaps had one.
       if (isMade) this.slots.leftBehind()
@@ -775,9 +784,7 @@ export abstract class Host implements Lifecycle {
   private bytesOf({ id, source }: Program): Uint8Array<ArrayBuffer> {
     return (source ?? this.image.bytesOf(id)).slice()
   }
-  private gotCopies(program: Program, { module: copies, hasAll }: Copies, file: number): void {
-    // Another Worker may have been faster.
-    if (program.companions.length > file) return
+  private gotCopies(program: Program, { module: copies, hasAll }: Copies): void {
     const all = program.companions.concat(copies)
     this.canFork(program, all, hasAll ? all.length : program.fork!.files)
     const { id, module, first, again, shared, long, tables, fork, outside, companions, source } =
@@ -810,10 +817,14 @@ export abstract class Host implements Lifecycle {
   private learnCopies(program: Program, { companions = [], fork }: Compiled): void {
     const { companions: own, isWhole } = program
     if (isWhole || !fork || companions.length === 0) return
-    if (companions.length > own.length) return this.canFork(program, companions, fork.files)
-    // The other one has made all of them, instead of the part that is here.
-    if (companions.length === fork.files)
-      this.canFork(program, own.concat(companions), own.length + companions.length)
+    const isMore = companions.length > own.length
+    // The other one may have made all of them, instead of the part that is here.
+    if (!isMore && companions.length !== fork.files) return
+    if (isMore) this.canFork(program, companions, fork.files)
+    else this.canFork(program, own.concat(companions), own.length + companions.length)
+    // What is under way here is for one of these. Whoever waits looks again what is still missing, and that has tries of its own.
+    this.cancelWork(program)
+    this.wakeWaiting(program)
   }
   /** `files`: with so many modules it has all copies. */
   private canFork(
