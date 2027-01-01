@@ -116,7 +116,8 @@ await mounts.unmount(cache.id)
   have made fails with `EACCES`. A second mount at the same place fails with `EBUSY`.
 - **`unmount(id)`** deletes all files of a `tmpfs`. It fails with `EBUSY` while a file or folder in it is open or mapped,
   while it is a program's current directory, and while another mount is in it. A file that is mapped with `mmap` counts until
-  the last program has unmapped it or ended, also when nobody has it open any more. The root can't be unmounted.
+  it has been let go, also when nobody has it open any more. That can be a moment after the last program has unmapped it or
+  ended, so `unmount` can still fail right after the end of a program and work a little later. The root can't be unmounted.
 - **`list()`** answers at once, with an empty list until the runtime has started. It names each mount by the path that it has
   now. After the runtime has lost its workspace, it throws.
 - **Limits.** `filesystemBudget.tmpfsBytes` is what all `tmpfs` mounts may have together, and `maxBytes` what one of them may
