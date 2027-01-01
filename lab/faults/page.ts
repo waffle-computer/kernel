@@ -12,6 +12,7 @@ const LOOK_MS = 5
 const at = (path: string): string => new URL(path, location.href).href
 const WORKER_OF = { [Helper.Disk]: at("/disk-worker.js"), [Helper.Lanes]: at("/lane-worker.js") }
 const Real = globalThis.Worker
+const { fetch: download } = globalThis
 const terminate = Real.prototype.terminate
 /** The word that silences each Worker, by its script. */
 const muzzles = new Map<string, Int32Array>()
@@ -34,6 +35,14 @@ const Watched = globalThis.Worker
 async function plain(): Promise<Uint8Array> {
   return new Uint8Array(await (await fetch("/plain.wasm")).arrayBuffer())
 }
+/** A server that says nothing, until nobody waits for it any more. */
+const unanswered = (_: RequestInfo | URL, { signal }: RequestInit = {}): Promise<Response> =>
+  new Promise((_, giveUp) => signal?.addEventListener("abort", () => giveUp(signal.reason)))
+/** The page loads the module of some programs. A Worker has that of the others in the program, or makes it with a tool from the page. */
+function cutOff(): Promise<void> {
+  globalThis.fetch = unanswered as typeof download
+  return inAllWorkers("cutOff")
+}
 async function inAllWorkers(op: string, ...args: readonly unknown[]): Promise<void> {
   await Promise.all(Array.from(current().remotes.keys(), (number) => current().call(op, args, undefined, number)))
 }
@@ -48,7 +57,7 @@ const page: Page & LatePlace = {
   bring: async (path, about) => current().call("put", [path, outsider(await plain(), about), about?.mode ?? PROGRAM_MODE]),
   write: (path, script) => current().call("put", [path, new TextEncoder().encode(script), PROGRAM_MODE]),
   async silence(helper) {
-    if (helper === Helper.ForkModule) return inAllWorkers("cutOff")
+    if (helper === Helper.ForkModule) return cutOff()
     const word = muzzles.get(WORKER_OF[helper])!
     Atomics.store(word, Word.SILENT, 1)
     // What it has begun it still finishes.
@@ -78,6 +87,7 @@ async function start(each: Case): Promise<void> {
   return each.late(page)
 }
 function putBack(): void {
+  globalThis.fetch = download
   globalThis.Worker = Watched
   Real.prototype.terminate = terminate
   for (const worker of kept?.splice(0) ?? []) terminate.call(worker)
