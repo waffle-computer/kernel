@@ -5,7 +5,8 @@
  */
 import type { FreeRows } from "../../../kernel/core/disk/names.ts"
 import { Leaving } from "../../../kernel/core/shared-numbers.ts"
-import { fileAt } from "../../../kernel/tables/store.ts"
+import { Making } from "../../../kernel/core/making.ts"
+import { fileAt, Head } from "../../../kernel/tables/store.ts"
 import { Errno } from "../../../kernel/tables/files.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
@@ -18,6 +19,8 @@ import { coreNamed } from "./builds.ts"
 import { atOnce, CREATE, differ, isLeftOutIn, isSaved, PAGE, Volume } from "./disk-volume.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
+import { standsFor } from "./image.ts"
+import { OwnPage } from "./own-page.ts"
 import {
   bytesOf,
   fillAt,
@@ -420,6 +423,37 @@ const cases: Cases = {
     f.isWhole(coming.volume.h)
     core.namesThere = namesThere
     coming.isAsBefore(f)
+  },
+  // The page goes through all rows when it looks for a file by its number, so it also comes to those that no path leads to yet.
+  "the page keeps no file whose names are still coming"(f) {
+    const coming = new Coming(f)
+    const { core, disk, h } = coming.volume
+    const late = { path: "/many/late", mode: 0o666, size: PAGE, source: standsFor(0) }
+    h.world.make([{ kind: Making.LATER, ...late }])
+    f.equal("the save with it", disk.commit(), 0)
+    const { files } = new OwnPage(h.world)
+    const number = files.identityOf(h.world.rowOf(late.path))
+    const row = coming.letManyGo(f)
+    const free = coming.free
+    const answers: number[] = []
+    core.between = () => {
+      for (let at = 1; at < files.w[Head.INODE_HIGH]!; at++)
+        if (files.identityOf(at) === number) answers.push(files.holdPending(at))
+    }
+    const { namesThere } = core
+    core.namesThere = (inode, file) => namesThere.call(core, inode, file + 1)
+    f.equal("the names of /many", disk.names.bring(row), 0)
+    core.between = undefined
+    core.namesThere = namesThere
+    f.isTrue("the page has seen it", answers.length > 0)
+    f.equal("what the page keeps", answers.filter((answer) => answer !== 0).join(), "")
+    hasRowsOf(f, coming.free, free)
+    f.isWhole(h)
+    f.equal("the names of /many again", disk.names.bring(row), 0)
+    const handle = files.holdPending(h.world.rowOf(late.path))
+    f.isTrue(`once they are there it does: ${handle}`, handle > 0)
+    f.equal("the close", files.close(handle), 0)
+    f.isWhole(h)
   },
   "a changed file stays when the last of its names is given back"(f) {
     const coming = new Coming(f)
