@@ -1136,6 +1136,35 @@ mod tests {
         assert_eq!(second, Ok("8.8.8.8:443".into()));
     }
 
+    /// The kernel keeps a name for two minutes, also when its answer lived shorter. So a name may come
+    /// with an address that was its own once.
+    #[tokio::test]
+    async fn an_old_name_opens_no_way_to_an_address_that_moved_or_is_private() {
+        let policy = policy(vec![pinned_entry("moved.example")]);
+        let zone = Zone::default()
+            .with("moved.example", &["8.8.8.8"], &[])
+            .with("moved.example", &["10.0.0.1"], &[])
+            .with("moved.example", &["10.0.0.1"], &[])
+            .with("moved.example", &["8.8.8.8", "10.0.0.1"], &[])
+            .with("moved.example", &["1.1.1.1"], &[]);
+        let names = ["moved.example"];
+        let refused = Err(TcpErrorCode::DestinationDenied);
+        let first = pin(&policy, &zone, any_dst(), "8.8.8.8", PORT, &names).await;
+        assert_eq!(first, Ok("8.8.8.8:443".into()));
+        // The name is private now: neither the address from before nor the new one is dialed.
+        let before = pin(&policy, &zone, any_dst(), "8.8.8.8", PORT, &names).await;
+        assert_eq!(before, refused);
+        let private = pin(&policy, &zone, any_dst(), "10.0.0.1", PORT, &names).await;
+        assert_eq!(private, refused);
+        // A mixed answer vouches for none of its addresses, and a public one only for its own.
+        let mixed = pin(&policy, &zone, any_dst(), "8.8.8.8", PORT, &names).await;
+        assert_eq!(mixed, refused);
+        let moved = pin(&policy, &zone, any_dst(), "8.8.8.8", PORT, &names).await;
+        assert_eq!(moved, refused);
+        // Each open asked again, for both families.
+        assert_eq!(zone.lookups(), 10);
+    }
+
     #[tokio::test]
     async fn literals_need_their_own_grant_and_a_public_address() {
         let policy = policy(vec![pinned_entry("8.8.8.8"), pinned_entry("10.0.0.1")]);

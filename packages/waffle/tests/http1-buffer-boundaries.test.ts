@@ -1,8 +1,11 @@
+import { Buffer } from "node:buffer"
 import { expect, test } from "bun:test"
 import { bufferKinds, callerSpan, withStrictDecoder } from "./fixtures/buffer-boundaries"
 import { ResponseParser, type ResponseHead } from "../browser/net/http1"
 
 const encode = (text: string) => new TextEncoder().encode(text)
+/** A head has one letter for each byte. */
+const lettersOf = (text: string) => Buffer.from(text).toString("latin1")
 function fixture() {
   const out = {
     head: null as ResponseHead | null,
@@ -28,10 +31,12 @@ function fixture() {
 }
 
 for (const kind of bufferKinds) {
-  test(`response parser decodes a full header from a selected ${kind} buffer span`, () => {
+  test(`response parser reads a full head and chunk from a selected ${kind} buffer span`, () => {
     const { parser, out } = fixture()
     const span = callerSpan(
-      encode("HTTP/1.1 201 Créé\r\nX-Name: 日本語\r\nContent-Length: 6\r\n\r\né🌍"),
+      encode(
+        "HTTP/1.1 201 Créé\r\nX-Name: 日本語\r\nTransfer-Encoding: chunked\r\n\r\n6\r\né🌍\r\n0\r\n\r\n",
+      ),
       kind,
     )
     withStrictDecoder((backings) => {
@@ -39,16 +44,16 @@ for (const kind of bufferKinds) {
       expect(out.errors).toEqual([])
       expect(out.head).toEqual({
         status: 201,
-        statusText: "Créé",
+        statusText: lettersOf("Créé"),
         headers: [
-          ["x-name", "日本語"],
-          ["content-length", "6"],
+          ["x-name", lettersOf("日本語")],
+          ["transfer-encoding", "chunked"],
         ],
       })
       expect(out.body).toEqual(Array.from(encode("é🌍")))
       expect(out.ended).toBe(1)
       expect(parser.done).toBe(true)
-      expect(backings).toHaveLength(1)
+      expect(backings).toHaveLength(2) // The chunk sizes.
       if (kind.startsWith("fixed")) expect(backings[0]).toBe(span.buffer)
       else expect(backings[0]).not.toBe(span.buffer)
     })
@@ -72,9 +77,9 @@ for (const kind of bufferKinds) {
       push("本語\r\nTransfer-Encoding: chunked\r\n\r\n")
       expect(out.head).toEqual({
         status: 201,
-        statusText: "Créé",
+        statusText: lettersOf("Créé"),
         headers: [
-          ["x-name", "日本語"],
+          ["x-name", lettersOf("日本語")],
           ["transfer-encoding", "chunked"],
         ],
       })
@@ -94,7 +99,7 @@ for (const kind of bufferKinds) {
       expect(parser.done).toBe(true)
       expect(out.ended).toBe(1)
       expect(out.body).toEqual(Array.from(encode("é🌍")))
-      expect(backings).toHaveLength(3) // Response head and two chunk sizes.
+      expect(backings).toHaveLength(2) // The chunk sizes.
     })
     parser.end()
     expect(out.ended).toBe(1)
