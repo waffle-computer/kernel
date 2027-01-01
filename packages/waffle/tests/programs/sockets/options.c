@@ -111,6 +111,30 @@ static void of_listener(void) {
   printf("SO_KEEPALIVE %d, ", number_of(taken, SOL_SOCKET, SO_KEEPALIVE));
   printf("the client: %d %d\n", number_of(client, IPPROTO_TCP, TCP_NODELAY), number_of(client, SOL_SOCKET, SO_KEEPALIVE));
 }
+/* Over a unix socket the one that is taken has none of these, whatever its listener has. */
+static void of_unix_listener(void) {
+  static const int times[] = {SO_RCVTIMEO, SO_SNDTIMEO};
+  int server = listening(nowhere("options", 7), 1);
+  struct linger linger = {1, 7};
+  struct timeval time;
+  set_number(server, SO_REUSEADDR, 1);
+  set_number(server, SO_KEEPALIVE, 1);
+  set_number(server, SO_BROADCAST, 1);
+  must(setsockopt(server, SOL_SOCKET, SO_LINGER, &linger, sizeof linger), "setsockopt");
+  for (int which = 0; which < 2; which++) set_time(server, times[which], 7000);
+  must(connected(nowhere("options", 7)), "connect");
+  int taken = must(accept(server, NULL, NULL), "accept");
+  socklen_t length = sizeof linger;
+  must(getsockopt(taken, SOL_SOCKET, SO_LINGER, &linger, &length), "getsockopt");
+  printf("taken: SO_REUSEADDR %d, SO_KEEPALIVE %d, ", number_of(taken, SOL_SOCKET, SO_REUSEADDR), number_of(taken, SOL_SOCKET, SO_KEEPALIVE));
+  printf("SO_BROADCAST %d, SO_LINGER %d %d, times", number_of(taken, SOL_SOCKET, SO_BROADCAST), linger.l_onoff, linger.l_linger);
+  for (int which = 0; which < 2; which++) {
+    length = sizeof time;
+    must(getsockopt(taken, SOL_SOCKET, times[which], &time, &length), "getsockopt");
+    printf(" %d", (int)time.tv_sec);
+  }
+  puts("");
+}
 /* A call for no bytes at all. */
 static void nothing(const char *kind) {
   int ends[2];
@@ -136,6 +160,7 @@ int main(int count, char **args) {
   if (strcmp(scene, "cut") == 0) cut_option();
   if (strcmp(scene, "facts") == 0) facts();
   if (strcmp(scene, "listener") == 0) of_listener();
+  if (strcmp(scene, "unix-listener") == 0) of_unix_listener();
   if (strcmp(scene, "nothing") == 0) nothing(args[2]);
   return 0;
 }

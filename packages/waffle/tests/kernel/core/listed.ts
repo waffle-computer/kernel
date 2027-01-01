@@ -212,6 +212,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   read_signals: ["let a signalfd read other signals"],
   epoll_control: [
     "watch a pipe that has something",
+    "watch a timer that comes due later, while somebody waits",
     "watch a full pipe, a timer and an epoll",
     "watch a timer that is due in another way",
     "watch one of three no more",
@@ -409,6 +410,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   stood_still: ["the last thread of a stopped program stands still"],
   create_host: ["a process of the page"],
   settle_in: ["the page's process begins in the root directory"],
+  open_root: ["a program begins that has lost the root directory"],
   open_program: ["open the file of a program"],
   keep_program: ["keep the open file of a program"],
   forget_program: ["close the open file of a program"],

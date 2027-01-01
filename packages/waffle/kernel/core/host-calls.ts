@@ -186,6 +186,7 @@ export interface KernelExports {
   fchdir(caller: number, fd: number): number
   getcwd(caller: number): number
   settle_in(caller: number): number
+  open_root(caller: number): number
   find_program(caller: number, bytes: number): number
   open_program(caller: number, bytes: number, ahead: number): number
   opened_program(caller: number, handle: number): number
@@ -807,6 +808,10 @@ export abstract class HostCalls {
   /** The page's process works in the root directory, and its programs find that at the first descriptor after the usual three. */
   settleIn(slot: number): number {
     return this.call("settle_in", this.caller(slot))
+  }
+  /** The program that begins finds the root directory among its descriptors. Answers 0, or why there is no room for it. */
+  openRoot(slot: number): number {
+    return this.call("open_root", this.caller(slot))
   }
   /** The program at a path, or a negative errno, or `BLOCK`. Another start may come between two retries of this one. */
   findProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number {

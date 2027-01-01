@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
 import { existsSync, readdirSync } from "node:fs"
 import { appendFile, copyFile, cp, mkdir, readFile, rm, symlink } from "node:fs/promises"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import {
   developmentSysroot,
   pinnedFixtureSysroot,
 } from "../../packages/waffle/scripts/fixture-sysroot.ts"
-import { startOwned } from "../../packages/waffle/scripts/owned-command.ts"
+import { startOwned, type OwnedResult } from "../../packages/waffle/scripts/owned-command.ts"
 import { DEFAULT_WASI_TARGET } from "../wasi-libc-install.ts"
 import { fingerprint, root } from "./cache.ts"
 import { commands, invoke, json, project, type Project } from "./external-project.ts"
@@ -80,6 +80,37 @@ async function race(caller: Project) {
   await rm(prefix, { recursive: true })
 }
 
+/** The libraries of a build. Cargo names each one after a hash of what went into it. */
+function libraries({ stdout }: OwnedResult) {
+  const events = stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+  const files: string[] = events.flatMap((event) => event.filenames ?? [])
+  return files
+    .filter((name) => name.endsWith(".rlib"))
+    .map((name) => basename(name))
+    .toSorted()
+}
+
+/** LTO orders a program's modules by these names, so they may not depend on where the SDK is. */
+async function checkLibraryNames(input: Project, moved: Project) {
+  const command = [json, "--target-dir"]
+  // Both have to end before the test's folder goes, also when one fails.
+  const builds = await Promise.allSettled([
+    invoke({ ...moved, env: input.env }, command.concat("here")).then(libraries),
+    invoke(moved, command.concat("there")).then(libraries),
+  ])
+  const failures = builds.flatMap((build) => (build.status === "rejected" ? [build.reason] : []))
+  if (failures.length > 0)
+    throw new AggregateError(failures, "A build of the SDK folder test failed")
+  const [names, others] = builds.flatMap((build) =>
+    build.status === "fulfilled" ? [build.value] : [],
+  )
+  assert.ok(names.some((name) => name.startsWith("libcore-")))
+  assert.deepEqual(others, names)
+}
+
 export async function checkCache(input: Project) {
   const { caller, sdk, physical, cache } = await isolate(input)
   const linkers = join(cache, "linkers")
@@ -97,6 +128,7 @@ export async function checkCache(input: Project) {
       ].map((item) => join(stage, item)),
     )
   const before = snapshot()
+  await checkLibraryNames(input, caller)
   assert.equal(commands(await invoke(caller, [json, "--frozen"]))[0].fresh, true)
   assert.ok(existsSync(join(slot, "waffle-clang")))
   const changes = [

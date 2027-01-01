@@ -30,6 +30,9 @@ import { keptFiles } from "../parts/kept-files/suite.ts"
 import { maskHostFaults } from "../parts/mask/faults.ts"
 import { maskSearchesOf } from "../parts/mask/orders.ts"
 import { mask } from "../parts/mask/suite.ts"
+import { openFileHostFaults } from "../parts/open-files/faults.ts"
+import { openFileSearchesOf } from "../parts/open-files/orders.ts"
+import { openFiles } from "../parts/open-files/suite.ts"
 import { pipeSearchesOf } from "../parts/pipe/orders.ts"
 import { pipe } from "../parts/pipe/suite.ts"
 import { socketSearchesOf } from "../parts/socket/orders.ts"
@@ -92,6 +95,7 @@ const epollInRust = inRust(epoll, RustFaults.EPOLL)
 const fifoInRust = inRust(fifo, RustFaults.FIFO.concat(fifoHostFaults))
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
+const openFilesInRust = inRust(openFiles, RustFaults.OPEN_FILES.concat(openFileHostFaults))
 const forkSignalsInRust = inRust(forkSignals, RustFaults.FORK_SIGNALS)
 export const socketInRust = inRust(socket, RustFaults.SOCKET)
 export const terminalInRust = inRust(
@@ -129,6 +133,7 @@ export const partSuitesInRust: readonly AnySuite[] = [
   fifoInRust,
   fileLocksInRust,
   keptFilesInRust,
+  openFilesInRust,
   forkSignalsInRust,
   socketInRust,
   terminalInRust,
@@ -158,6 +163,7 @@ export const partSearchesInRust = named({
   ...fifoSearchesOf(fifoInRust),
   ...fileLockSearchesOf(fileLocksInRust),
   ...keptFileSearchesOf(keptFilesInRust),
+  ...openFileSearchesOf(openFilesInRust),
   ...forkSignalSearchesOf(forkSignalsInRust),
   ...socketSearchesOf(socketInRust),
   ...terminalSearchesOf(terminalInRust),

@@ -8,6 +8,14 @@ export const DRAIN_MS = 5000
 /** Why a side resets the carrier. WebTransport sends the code itself, WebSocket closes with 4000 plus it. */
 export const ResetCode = { TargetReset: 1, IdleTimeout: 2, RelayLimit: 3, Shutdown: 4 } as const
 export type ResetCode = (typeof ResetCode)[keyof typeof ResetCode]
+/** The WebSocket close behind a complete exchange. */
+export const NORMAL_CLOSE = 1000
+/**
+ * The client's WebSocket close for a message that breaks the protocol: code 3, as on WebTransport.
+ * The relay itself closes with 1008, which a browser refuses from a page: that may give only 1000
+ * or 3000 to 4999.
+ */
+export const PROTOCOL_CLOSE = 4003
 
 export type TcpErrorCode =
   | "relay-auth"

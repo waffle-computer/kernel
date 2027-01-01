@@ -251,10 +251,7 @@ test("attach-binaries repairs incomplete draft uploads, publishes draft, verifie
       if (request.headers.get("Authorization") !== "Bearer test-token") {
         return new Response("unauthorized", { status: 401 })
       }
-      if (
-        request.method === "GET" &&
-        path === `/repos/waffle-computer/kernel/releases/${releaseId}`
-      ) {
+      if (request.method === "GET" && path === `/repos/waffle-computer/kernel/releases/${releaseId}`) {
         return Response.json({
           id: releaseId,
           tag_name: tag,

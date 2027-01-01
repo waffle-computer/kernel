@@ -64,7 +64,10 @@ export interface GuestMemory {
   readonly view: LentView
   /** Whether `length` bytes at `ptr` are inside the memory. */
   holds(ptr: number, length: number): boolean
-  /** Brings `view` and `bytes` to the size that the program has now, for a call that looks itself where they end. */
+  /**
+   * Brings `view` and `bytes` to the size that the program has now, for a call that looks itself where they end. Those of a program
+   * with an adapter go over all of its memory, and this changes nothing.
+   */
   follow(): void
   /** The path at `ptr`. One that is not all inside the memory is not read at all, also not the part that is there. */
   path(ptr: number, length: number): string | undefined

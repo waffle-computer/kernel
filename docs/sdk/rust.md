@@ -13,10 +13,17 @@ specification from the pinned compiler and checks it against that compiler's
 schema. Both specifications set `target_os = "waffle"` and include the
 `unix` and `wasm` target families.
 
-| Rust target                     | C sysroot               | Use                                                                                                              |
-| ------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `wasm32-unknown-waffle`         | `wasm32-wasip1`         | Single-threaded commands, including [continuation fork](../guides/threads-and-fork.md#resume-both-sides-of-fork) |
-| `wasm32-unknown-waffle-threads` | `wasm32-wasip1-threads` | Shared linear memory, atomics and `std::thread`                                                                  |
+| Rust target                     | C sysroot               | Use                                             |
+| ------------------------------- | ----------------------- | ----------------------------------------------- |
+| `wasm32-unknown-waffle`         | `wasm32-wasip1`         | Single-threaded commands                        |
+| `wasm32-unknown-waffle-threads` | `wasm32-wasip1-threads` | Shared linear memory, atomics and `std::thread` |
+
+`libc::fork`, `forkpty` and `daemon` work on both targets. A command that forks
+must be [prepared](../guides/threads-and-fork.md#resume-both-sides-of-fork).
+On the threads target the child has only the thread that called `fork`. As on
+Linux, another thread may have held a lock at that moment, so a child of a
+program with several threads should only make calls that are safe in a signal
+handler until `exec` or `_exit`.
 
 These are generated target files. Installing a stock target with `rustup`
 alone leaves out the Waffle libraries and linker settings.
@@ -234,17 +241,19 @@ source notes list each change.
 | `mio` 1.2.6                        | [`epoll` and an `eventfd` waker](../bun-patches.md#mio-on-epoll)            |
 | `socket2` 0.6.7                    | [Waffle's socket calls and options](../bun-patches.md#socket2-on-waffle)    |
 | `tokio` 1.55.1                     | [its Unix implementation](../bun-patches.md#tokio-on-waffle)                |
+| `chrono` 0.4.46                    | [the Unix clock and local time zone](../bun-patches.md#chrono-on-unix)      |
+| `nix` 0.32.0                       | [Waffle's Unix calls and error numbers](../bun-patches.md#nix-on-waffle)    |
+| `walkdir` 3.1.1                    | [Unix directory entries](../bun-patches.md#walkdir-on-waffle)               |
 
 Set `sdk` to the `root` that `installRustSdk` returned, or to the absolute
 path of the kernel checkout. From the root of
 your Cargo workspace, stage the patches and update the affected entries in
-`Cargo.lock`. This example assumes the project uses all eleven versions.
-Keep only the versions in your lockfile.
+`Cargo.lock`. Keep only the versions in your lockfile.
 
 ```sh
 cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
 cargo +nightly-2026-09-15 fetch --locked
-for dep in backtrace@0.3.76 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1; do
+for dep in backtrace@0.3.76 chrono@0.4.46 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 nix@0.32.0 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1 walkdir@3.1.1; do
   cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
 done
 cargo +nightly-2026-09-15 build --locked --config "$cfg"
@@ -258,6 +267,42 @@ version constraint before building. Pass the same `--config` to host and guest C
 commands. Each installation stages its own sources without editing the registry
 cache. Once the inputs are cached, use `ports.ts --offline` and build with
 `--frozen`.
+
+### Set the local time zone
+
+With its default features, `chrono` reads the clock through Rust's
+`SystemTime`. `Local` reads the guest's `TZ` or, when unset, `/etc/localtime`.
+Use a POSIX rule such as `TZ=NPT-5:45` or install the named zone's file under
+`/usr/share/zoneinfo` in the guest. If the zone can't be read, Chrono falls
+back to UTC. The browser's time zone doesn't enter the calculation.
+
+### What nix supports
+
+The SDK tests `nix` with `dir`, `env`, `event`, `feature`, `fs`, `hostname`,
+`inotify`, `ioctl`, `mman`, `poll`, `process`, `pthread`, `resource`, `signal`,
+`term`, `time`, `uio` and `user` on both targets. `pthread_kill` is available
+only on the threads target.
+
+Some of these features have less than on Linux, because Waffle or its C
+library lacks the rest:
+
+| Feature    | What is missing                                                                                             |
+| ---------- | ----------------------------------------------------------------------------------------------------------- |
+| `fs`       | `O_ASYNC`, `O_NDELAY` and `chroot`                                                                          |
+| `hostname` | `sethostname`                                                                                               |
+| `mman`     | `MAP_NORESERVE`, `MADV_FREE`, `mlockall`, `munlockall` and `mremap`. `mlock` and `munlock` return `ENOSYS`. |
+| `poll`     | `POLLRDBAND` and `POLLWRBAND`                                                                               |
+| `resource` | `getrusage`                                                                                                 |
+| `time`     | `clock_settime`, `timerfd` and CPU clocks                                                                   |
+
+Features for what Waffle lacks, such as `acct`, `mqueue`, `ptrace` and `syslog`,
+compile but add nothing.
+
+`nix::fcntl::posix_fallocate` returns `ENOSYS` on a regular file.
+The `socket` and `net` features don't compile. They require socket types and flags such as
+`SOCK_RAW` and `MSG_OOB` that Waffle lacks. The C library also lacks
+`if_nametoindex` and the link-layer address types, so `if-addrs` 0.16.0 doesn't build. Use
+`libc::getifaddrs` to list the guest's loopback addresses.
 
 ### What rustix supports
 
@@ -337,11 +382,50 @@ sysroot. Omit `-e normal,build` to include development dependencies.
 lint code selected only on the host. Only `cargo waffle build` verifies
 executable output.
 
+## Resolve a host name
+
+Use `std::net::ToSocketAddrs` for ordinary lookups. The runtime needs a
+DNS route for external names. Resolving a name grants no connection rights
+to the returned addresses. The [socket example](../../tools/rust-sdk/unix/src/bin/sockets.rs)
+also runs on loopback. For explicit IPv4-mapped IPv6 results, see the
+[`getaddrinfo` probe](../../tools/rust-sdk/abi/src/sockets.rs).
+
+## Start a child in its own group or session
+
+`std::process::Command` sets both with `process_group` and, on nightly with
+the `process_setsid` feature, `setsid`. In a new group or session the
+child's PID becomes the group ID, and the session ID for `setsid`.
+
+`exec` runs the closures of [`pre_exec`](https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html#tymethod.pre_exec)
+in the same process. `spawn`, `status` and `output` refuse a command that has
+one with an `Unsupported` error. The [command test](../../tools/rust-sdk/process/src/bin/commands.rs)
+shows each case with its answer on Linux.
+
+With `libc::posix_spawn`, set `POSIX_SPAWN_SETSID`, or `POSIX_SPAWN_SETPGROUP`
+with a group ID of zero, through `posix_spawnattr_setflags`. The
+[spawn example](../../tools/rust-sdk/process/src/spawn.rs) also sets the
+child's signal mask, swaps two descriptors and closes the higher ones
+with `posix_spawn_file_actions_addclosefrom_np`.
+
+## Watch a directory
+
+Use `libc::inotify_init1` with `libc::IN_CLOEXEC | libc::IN_NONBLOCK` to
+open a nonblocking watch descriptor. A relative path passed to
+`libc::inotify_add_watch` uses the working directory at registration.
+Changing directories afterward leaves the watch in place.
+
+Read whole events from the descriptor. Each `libc::inotify_event` header
+is followed by `len` bytes of name and padding. Match `IN_MOVED_FROM` and
+`IN_MOVED_TO` by their cookie, even across reads. The
+[watch test](../../tools/rust-sdk/abi/src/events.rs) shows registration,
+rename and removal.
+
 ## Troubleshooting
 
 - If the Rust compiler or sources are missing, run `bun "$sdk/tools/rust-sdk/install-nightly.ts"`. The SDK uses its pinned compiler even in a project with a toolchain file.
 - For a C SDK mismatch, check `VERSION` under `WASI_SDK_PATH`. To use local Waffle C builds, set `WAFFLE_DEV_SYSROOT` to the directory containing the two C target directories.
 - For a cold offline build, run the same build online once. Keep the SDK on a local filesystem that supports file locks and atomic rename.
+- To build offline from archived crates, name a [local registry](https://doc.rust-lang.org/cargo/reference/source-replacement.html#local-registry-sources) as the replacement for `crates-io` in `$CARGO_HOME/config.toml`. It needs the crates of four lockfiles: the program's, the SDK's `tools/rust-sdk/libc-source/Cargo.lock` and `tools/rust-sdk/ports/Cargo.lock`, and `lib/rustlib/src/rust/library/Cargo.lock` in the pinned nightly. For its own crates, the SDK reads only that config and only with `--offline` or `--frozen`.
 - Remove guest linker, CC, CXX, AR, RANLIB, CFLAGS, CXXFLAGS, CXXSTDLIB and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
@@ -381,9 +465,10 @@ mappings. Sending a file descriptor over a Unix socket with `SCM_RIGHTS`
 returns `ENOTSUP`. The test checks that the socket received no data and
 continues with the remaining ABI checks.
 
-The [lock test](../../tools/rust-sdk/locks.test.ts) runs one program on Linux
-and in both profiles. Mutexes, condition variables, fork handlers, thread
-signals and parking_lot_core must answer the same in each.
+The [lock test](../../tools/rust-sdk/locks.test.ts) runs its programs on
+Linux, on both targets and in both profiles. Mutexes, condition variables, fork
+handlers and parking_lot_core must answer the same in each. Thread signals and
+a fork in a thread run on Linux and on the threads target.
 
 The [call test](../../tools/rust-sdk/calls.test.ts) does the same for the
 environment, calendar times, user and group IDs, priorities and timers.
@@ -395,8 +480,8 @@ lists the network interfaces. `getifaddrs` returns only the loopback addresses.
 
 The [tempfile test](../../tools/rust-sdk/tempfile.test.ts) and the
 [pager test](../../tools/rust-sdk/pager.test.ts) build published crates with
-the SDK's patches and run them on Linux and in Waffle. The pager forks, so
-that test uses the single-threaded target.
+the SDK's patches and run them on Linux and in Waffle. The pager test
+forks on both targets.
 
 On Linux, the [parity test](../../tools/rust-sdk/linux-parity.test.ts)
 runs the same eight cases natively and in Waffle. It prints known differences
