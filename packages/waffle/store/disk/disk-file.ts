@@ -500,7 +500,12 @@ async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSig
 }
 async function listed(root: Directory): Promise<string[]> {
   const names: string[] = []
-  for await (const name of root.keys()) names.push(name)
+  try {
+    for await (const name of root.keys()) names.push(name)
+  } catch (error) {
+    // Firefox can refuse a folder from before a clear with `undefined`. That alone doesn't say that there was one.
+    throw error ?? new Error("the browser refused to list the site's folder, and gave no reason")
+  }
   return names
 }
 interface NamesNow {

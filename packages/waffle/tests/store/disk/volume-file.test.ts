@@ -282,6 +282,19 @@ test.each(TOLD)(
     await expect(opening).rejects.toThrow(says)
   },
 )
+test("a folder that Firefox refuses to list without an error is an error that says so, and no clear", async () => {
+  const storage = new FakeStorage()
+  const root = await VolumeFile.root(storage)
+  const refuses = { next: (): Promise<never> => Promise.reject() }
+  spyOn(root, "keys").mockReturnValue({ [Symbol.asyncIterator]: () => refuses })
+  const opening = openUnlessCleared(
+    () => VolumeFile.open("main", root, storage),
+    { root: Promise.resolve(root) },
+    storage,
+  )
+  await expect(opening).rejects.toThrow("the browser refused to list the site's folder")
+  await expect(opening).rejects.not.toBeInstanceOf(SiteCleared)
+})
 test("while the site's sign is there, nobody asks for its folder", async () => {
   const { file, asked } = await openWithSign(new FakeStorage())
   expect([await file.isSiteKept(), await file.isCurrent(), asked()]).toEqual([true, true, 0])

@@ -97,6 +97,12 @@ test("an error that has no word for itself in its stack still says what it is", 
     "NotReadableError: the disk\nread@worker.js:1:2",
   )
 })
+test.each([undefined, null, "no reason", { stack: 1 }])("%p can be thrown too", (thrown) => {
+  expect(troubleOf(thrown, "work")).toEqual({
+    errno: PageErrno.EIO,
+    message: `volume work: ${String(thrown)}`,
+  })
+})
 test("a start that fails ends its Worker, whatever was wrong", async () => {
   const failed = async (fail: (worker: QuietWorker) => void): Promise<unknown> => {
     const worker = new QuietWorker()
