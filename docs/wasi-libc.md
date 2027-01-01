@@ -257,7 +257,7 @@ delivery point. In a threaded program, `fork` in a handler fails with
   `setpriority` accepts zero for the caller. A negative nice value fails with `EACCES`
   and a positive one with `EPERM`. Both calls reject `PRIO_PGRP` and `PRIO_USER` with `ENOTSUP`.
 
-## Options, names and times
+## Options, names, letters and times
 
 - `getopt`, `getopt_long` and `getopt_long_only` move options ahead of operands, as with glibc. They stop at
   the first operand when `POSIXLY_CORRECT` is set or the option string starts with `+`.
@@ -265,6 +265,8 @@ delivery point. In a threaded program, `fork` in a handler fails with
   constructors run. Without arguments they are empty strings. The functions of `<err.h>` print that name.
 - `strftime` and `wcsftime` read a format as glibc does, with `%k`, `%l`, `%P`, the flags `-`, `_`, `0`, `^`
   and `#`, and a width for every letter.
+- `towupper(L'ß')` is `ß`, as with glibc, because `ẞ` is a byte longer in UTF-8. `fnmatch` with `FNM_CASEFOLD` and
+  `regcomp` with `REG_ICASE` match the two with each other.
 - A rule in `TZ` can change the clock at any hour from -167 to 167, as in `IST-2IDT,M3.4.4/26,M10.5.0`. Zone
   files of version 1 to 4 are read, without their leap seconds.
 

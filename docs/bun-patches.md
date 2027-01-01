@@ -1153,7 +1153,7 @@ the verified source archive and compares both modes with Linux.
 
 ## Start records and Linux answers in shared libc
 
-`waffle-computer/wasi-libc` (`waffle` branch, fork pull requests 81 to 103, pinned by `packages/waffle/scripts/wasi-libc.json`) against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; cloudlibc BSD-2-Clause; musl MIT).
+`waffle-computer/wasi-libc` (`waffle` branch, fork pull requests 81 to 103 and 105, pinned by `packages/waffle/scripts/wasi-libc.json`) against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; cloudlibc BSD-2-Clause; musl MIT).
 
 Adapted upstream files:
 
@@ -1172,6 +1172,7 @@ Adapted upstream files:
 - `libc-bottom-half/headers/public/__struct_dirent.h` and `cloudlibc/src/libc/dirent/{fdopendir,readdir,scandirat}.c`: `d_name` has 256 bytes on Preview 1. A longer name from another host still arrives whole.
 - `libc-top-half/musl/src/time/{strftime,wcsftime}.c` and `time_impl.h`: formats are read as glibc does, and what isn't known is copied.
 - `libc-top-half/musl/src/time/__tz.c`: a rule in `TZ` takes hours from -167 to 167, and zone files of version 4 are read.
+- `libc-top-half/musl/src/ctype/{casemap.h,iswlower.c}` and `src/regex/{fnmatch.c,tre.h}`: `ß` stays as it is in upper case. `fnmatch` and `regcomp` still match it with `ẞ` when case is ignored.
 - `libc-top-half/musl/src/misc/getopt.c`: one scanner for `getopt`, `getopt_long` and `getopt_long_only`, with glibc's order and messages. It replaces `getopt_long.c`.
 - `libc-top-half/musl/src/stdio/{__fdopen,stdin,stdout}.c` and `src/internal/stdio_impl.h`: buffers of 4,096 bytes instead of `BUFSIZ`.
 - `libc-top-half/musl/src/stdio/{__stdio_exit,__stdio_write,__stdout_write,__towrite,fclose,fflush,freopen,ofl,setvbuf}.c`: a full buffer goes out by itself, `stdout` looks for a terminal before its first output, and `fflush` keeps the unread input of a pipe. `__stdio_dispatch_write.c` is gone.
