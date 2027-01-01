@@ -2,6 +2,7 @@
  * How the kernel wakes. Every Worker sleeps for a word of its own, which counts how often somebody has called it, and the page has
  * such words too. Whoever calls changes the word first and then wakes whoever sleeps for it.
  */
+import { Head } from "../../../kernel/tables/store.ts"
 import { AT } from "../lock/tables.ts"
 import { LockWatch, wordOf } from "../lock/watch.ts"
 import { KernelRows as K } from "../../kernel/core.ts"
@@ -17,6 +18,10 @@ export enum Called {
 export const FIRST_OF_PART = 300
 
 const PAGE_WORDS: ReadonlySet<number> = new Set([K.G.ScreenWake, K.G.OverWake])
+/** The disk Worker sleeps for this one. Programs also change it without the lock, when they ask for a save. */
+export const DISK_WAKE = AT.base + Head.DISK_WAKE
+/** Nobody calls these again for whoever has ended in the middle of a call. */
+const NOT_AGAIN: ReadonlySet<number> = new Set(PAGE_WORDS).add(DISK_WAKE)
 const isField = (address: number, base: number, words: number, rows: number, field: number) =>
   address >= base && address < base + rows * words && (address - base) % words === field
 export const isCall = (address: number): boolean =>
@@ -68,11 +73,11 @@ export class Calls {
     )
   }
   /**
-   * The page has called every process and every Worker, in case this actor did not come to it. It looks at its own words again after a
-   * while.
+   * The page has called every process and every Worker with programs, in case this actor did not come to it. It looks at its own words
+   * again after a while. And whoever has asked for a save and ended needs none.
    */
   buried(actor: number): void {
     for (const [word, by] of this.cutShort)
-      if (by === actor && !PAGE_WORDS.has(word)) this.cutShort.delete(word)
+      if (by === actor && !NOT_AGAIN.has(word)) this.cutShort.delete(word)
   }
 }

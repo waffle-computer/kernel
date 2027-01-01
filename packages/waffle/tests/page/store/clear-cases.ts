@@ -290,7 +290,8 @@ async function clearedInLine(
   await clearing
   // Nobody waits for that answer: after a clear WebKit can open the new database and then never let anybody read it.
   if (isLate) await old.call("go")
-  await holder.call("order", Deed.UNLOCK, volume)
+  const hasWaited = await holder.call("order", Deed.UNLOCK, volume)
+  t.check("the start had to wait until after the clear", hasWaited === true, hasWaited)
   return { holder, old, opening }
 }
 const inLine: readonly PageCase[] = [

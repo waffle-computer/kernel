@@ -10,6 +10,13 @@ import { createHash } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
+/** Cargo writes the compiler's diagnosis straight to the terminal, unless Cargo itself is missing. */
+export function cargoHint(cause: unknown): string {
+  if (cause instanceof Error && "code" in cause && cause.code === "ENOENT")
+    return "Cargo was not found. Run bin/setup, or install Rust with rustup."
+  return "See Cargo's error above. If the linker `cc` or a target is missing, run bin/setup."
+}
+
 export interface BuiltWasm {
   /** What it is called in messages and in the key of CI's cache. */
   readonly name: string

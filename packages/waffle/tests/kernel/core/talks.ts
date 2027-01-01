@@ -349,14 +349,28 @@ const cases: Readonly<Record<string, Case>> = {
       const option = [OptionLevel.SOCKET, SocketOption.RCVTIMEO] as const
       return talker.net("setsockopt", one, ...option, VALUE, bytes)
     }
-    f.equal("a million microseconds", sets(0n, 1_000_000n), Errno.INVAL)
-    f.equal("less than none", sets(0n, -1n), Errno.INVAL)
-    f.equal("a second less than none", sets(-1n, 0n), Errno.INVAL)
+    f.equal("a million microseconds", sets(0n, 1_000_000n), NetErrno.DOM)
+    f.equal("less than none", sets(0n, -1n), NetErrno.DOM)
+    f.equal("both less than none", sets(-1n, -1n), NetErrno.DOM)
     f.equal("half of a time", sets(1n, 0n, TIMEVAL_BYTES / 2), Errno.INVAL)
     f.equal("the limit", talker.option(one, SocketOption.RCVTIMEO), 7)
     f.equal("the most microseconds", sets(1n, 999_999n), 0)
     f.equal("the new limit", talker.option(one, SocketOption.RCVTIMEO), 2)
     f.isWhole(h)
+  },
+  "a time limit below zero reads as none, and nobody waits"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [one] = talker.pair()
+    talker.limit(one, SocketOption.RCVTIMEO, 7000)
+    talker.limit(one, SocketOption.RCVTIMEO, -1000)
+    f.equal("the limit", talker.option(one, SocketOption.RCVTIMEO), 0)
+    talker.program.onPark = () => {
+      throw new Asleep("it waits")
+    }
+    f.equal("receive", talker.receive(one), Errno.AGAIN)
+    f.isWhole(h)
+    isInRust(f, h, "getsockopt", "setsockopt")
   },
   "connect waits for room at a listener that is full"(f) {
     const [h, client, server] = two(f)

@@ -1,0 +1,28 @@
+[workspace]
+
+[package]
+name = "network"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = "=0.2.191"
+socket2 = "0.6.7"
+tokio = { version = "1.55.1", features = [
+  "io-util",
+  "macros",
+  "net",
+  "process",
+  "rt",
+  "signal",
+  "time",
+] }
+
+# A program without threads has no worker threads and no blocking pool.
+[target.'cfg(not(all(target_os = "waffle", not(target_feature = "atomics"))))'.dependencies]
+tokio = { version = "1.55.1", features = ["fs", "io-std", "rt-multi-thread"] }
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ['cfg(target_os, values("waffle"))']

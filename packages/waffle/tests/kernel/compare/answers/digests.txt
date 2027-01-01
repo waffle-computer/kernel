@@ -998,6 +998,26 @@ what the program itself has opened is not the host's
   before: memory #2ec09d1b, files #5d528f88, processes #28b83f8e, rest #ebaeb23e
   after: calls #fe5b9f6e, memory #d41df58a
 
+what the program was given before the root of the host
+  before: memory #04432b5f, files #434a55c5, processes #80634eb1, rest #03ca4c1e
+  after: calls #767a44c9, memory #9314e893
+
+a program begins without the root of the host
+  before: memory #ad874570, files #eac19295, processes #9dbecd5e, rest #8b489f37
+  after: calls #1d041b24, memory #0273757d, files #63e3c795, processes #f4ebe22e, rest #6936ede3
+
+a program begins with a file where the root of the host was
+  before: memory #0d221975, files #082440cb, processes #0bfde249, rest #7957907c
+  after: calls #3e87b1df, memory #9314e893, files #3216744f, processes #843cb492, rest #e347251b
+
+a program begins with the root of the host
+  before: memory #44685b15, files #769da482, processes #184b53eb, rest #7957907c
+  after: calls #10daa87d, memory #0273757d
+
+a program begins with the root of the host behind a free number
+  before: memory #3bd3ac7f, files #34634f1e, processes #be4b605c, rest #8b489f37
+  after: calls #95815ad7, memory #0273757d, files #a25eadc0, processes #ce655ff7, rest #6936ede3
+
 what the host has opened, with a wrong pointer
   before: memory #e49dc97d, files #de7ee26a, processes #55226ec1, rest #13ad6913
   after: calls #024322e4

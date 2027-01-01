@@ -111,6 +111,7 @@ export {
 } from "./wasi-libc-install.ts"
 export { releaseDownload, type ReleaseDownloadOptions } from "./ci-release-download.ts"
 export { installRustSdk, type RustSdk, type RustSdkOptions } from "./rust-sdk/installation.ts"
+export { goArchive, goBuildEnvironment, installGo, overlayGo, type GoSdk } from "./go-sdk/sdk.ts"
 export {
   admittedMaximumPages,
   SHARED_MEMORY_MAX_PAGES,

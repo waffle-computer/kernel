@@ -17,6 +17,23 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 
 /** What was wrong once. */
 export const repairedCases: Readonly<Record<string, TabsInput>> = {
+  // Chromium keeps the folder and the locks, and the disk Worker's sign is from the middle of the clear.
+  "a clear that takes only the files while the disk Worker opens the volume": {
+    engine: Engine.StuckChromium,
+    tabs: [DESKTOP],
+    steps: [step(Act.WRITE, 0), step(Act.CLEAR, 0, REST_MS)],
+  },
+  // It asks at once, and is busy when the answer comes. The first tab has given the volume up by then, and had it last between two looks.
+  "a new tab that hears late who had the volume as it was opened": {
+    engine: Engine.Chromium,
+    tabs: [PHONE],
+    steps: [
+      step(Act.WRITE, 0),
+      step(Act.OPEN, 0, 0, 1),
+      step(Act.HIDE, 0),
+      step(Act.STALL, 1, REST_MS),
+    ],
+  },
   // Chromium never ends the disk Worker of the first tab, whose page is closed after the clear. Both new tabs come after that, and so close
   // together that each has a disk Worker in line. A tab that has followed the first one since before is another matter: it has none.
   "two new tabs after a clear that both start a disk Worker behind one that never ends": {
@@ -367,6 +384,8 @@ export const faultsAfterAClear: Readonly<Record<string, TabsInput>> = {
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const faultCases: Readonly<Record<string, TabsInput>> = {
+  "compares-only-the-folder":
+    repairedCases["a clear that takes only the files while the disk Worker opens the volume"]!,
   // The first tab is opened in the background, and its page is busy while it looks. The browser stops it as soon as it is not busy any more.
   "looks-at-the-volume-by-asking-for-it": {
     engine: Engine.Chromium,

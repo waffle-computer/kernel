@@ -92,7 +92,7 @@ export const Deed = {
   /** Has the file open until `RELEASE`, without the volume's lock. A tab that is just ending can do that. */
   HOLD: "hold",
   RELEASE: "release",
-  /** Has the volume's lock until `UNLOCK`. */
+  /** Has the volume's lock until `UNLOCK`, which says whether nobody has taken it away before. */
   LOCK: "lock",
   UNLOCK: "unlock",
   /** Has all locks of a disk Worker with the volume whose page and file are gone, for good. Chromium can leave one after a clear. */
