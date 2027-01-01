@@ -408,7 +408,7 @@ without awaiting them. Restore awaits only after the isolated and loaded link ru
   which no longer drops a reference to another port with the lock held. Then these go:
   `sent-ports.ts` with `safeHanding` and `outlive`, and `Connected.sent` in `runners.ts`;
   `handing.ts`, the options `handing` and `laneHanding`, `onGiven` with the message `waiting`,
-  `Runners.give`, and `take` and `isForWaiting` in `runner.ts`. `LaneHost.wayTo` becomes part of
+  `Runners.give`, and `taking` and `isForWaiting` in `runner.ts`. `LaneHost.wayTo` becomes part of
   `newRunner` again. The advice to keep a sent port goes from the
   [adapter guide](../docs/guides/program-adapters.md), with `sent` in its example, and from
   [Unix sockets](../docs/unix-sockets.md). The first two cases in `handing-cases.ts` lose their

@@ -1,6 +1,7 @@
 /** The files of the two programs, and what they do with them. */
 import type { HostCalls } from "../../../../kernel/core/host-calls.ts"
 import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
+import { longOf } from "../../../../kernel/core/reply.ts"
 import { offeredBy } from "../../rust/core.ts"
 import { ProgramInRust, stagePath } from "../../rust/program.ts"
 import { type Removes, removesOf } from "../../rust/removes.ts"
@@ -42,7 +43,7 @@ interface OtherCalls {
   /** `fchmod` */
   chmod_open(caller: number, fd: number, mode: number): number
   /** The first half of `sync`. The second one waits. */
-  save_all(caller: number): bigint
+  save_all(caller: number): number
 }
 export class Changes extends ProgramInRust {
   private readonly remove: (path: string) => number
@@ -67,7 +68,7 @@ export class Changes extends ProgramInRust {
   }
   private askForSave(): number {
     return this.onceFree(() => {
-      const ticket = this.others.save_all(this.caller)
+      const ticket = longOf(this.others.save_all(this.caller), this.core.more)
       this.isWaiting = ticket > 0n
       return this.isWaiting ? 0 : Number(ticket)
     })

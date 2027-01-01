@@ -78,12 +78,15 @@ function countMade(): void {
 }
 const readMade = (): number => (globalThis as unknown as Counted).madeForDisk
 
-/** From here on the page can't tell a Worker that it may touch the store. */
+/** From here on the page can't tell the next disk Worker that it may touch the store. */
 function holdGoAhead(): void {
   const { postMessage } = Worker.prototype
+  const disks = new WeakSet<Worker>()
   Worker.prototype.postMessage = function (this: Worker, message: unknown): void {
     const send = (): void => postMessage.call(this, message)
-    if (!Object.hasOwn(message as object, "goAhead")) return send()
+    // Only its setup has this.
+    if (Object.hasOwn(message as object, "memoryPages")) disks.add(this)
+    if (!disks.has(this) || !Object.hasOwn(message as object, "goAhead")) return send()
     ;(globalThis as Holding).goAhead = send
     Worker.prototype.postMessage = postMessage
   }

@@ -4,7 +4,14 @@
  * instances would write over each other's. The compiler decides whether there is any and not the source, so each build is
  * looked at. What this does not know, it refuses.
  */
-import { CUT_OFF, guarded, LIMITS_BYTES, THROWN } from "../kernel/abi/module-shape.ts"
+import {
+  CUT_OFF,
+  guarded,
+  KEEP_MORE,
+  LIMITS_BYTES,
+  THROWN,
+  WIDE,
+} from "../kernel/abi/module-shape.ts"
 import {
   WASM_FUNC_TYPE,
   WasmAtomic,
@@ -44,6 +51,8 @@ const named = (name: string): number[] => encoded(name.length).concat(Array.from
 const HEADER_BYTES = 8
 /** What `Drop` of the lock calls, see `crates/kernel/ground/src/lock.rs`. */
 const REFUSED = "refused"
+/** Where a module beside programs finds the calls of the kernel. */
+const KERNEL_SPACE = "kernel"
 const STACK = "__stack_pointer"
 
 class Reader {
@@ -109,15 +118,20 @@ function sectionsOf(bytes: Uint8Array): Section[] {
 interface Import {
   readonly kind: number
   readonly name: string
+  /** The number of its type, for a function. */
+  readonly type: number | undefined
 }
 function importOf(from: Reader): Import {
   const name = `${from.name()}.${from.name()}`
   const kind = from.byte()
-  if (kind === WasmImportKind.Function) from.number()
-  else if (kind === WasmImportKind.Global) from.skip(2)
+  if (kind === WasmImportKind.Function) return { kind, name, type: from.number() }
+  if (kind === WasmImportKind.Global) from.skip(2)
   else if (kind === WasmImportKind.Memory) skipLimits(from)
-  else throw new Error(`the module imports ${name}, and that is of a kind that it has no use for`)
-  return { kind, name }
+  else if (kind === WasmImportKind.Tag) {
+    from.skip(1)
+    from.skipNumber()
+  } else throw new Error(`the module imports ${name}, and that is of a kind that it has no use for`)
+  return { kind, name, type: undefined }
 }
 const HAS_MAXIMUM = 1
 function skipLimits(from: Reader): void {
@@ -292,7 +306,8 @@ export function finishModule(
   const imports = listOf(find(WasmSection.Import), importOf)
   const isAllowed = (one: string): boolean =>
     allowed.imports.includes(one) || allowed.imports.includes(`${one.slice(0, one.indexOf("."))}.*`)
-  for (const { name: one } of imports) {
+  for (const { kind, name: one } of imports) {
+    if (kind === WasmImportKind.Tag) refuse("exceptions")
     if (one.startsWith(`${REFUSED}.`)) refuse(`a path on which ${one.slice(REFUSED.length + 1)}`)
     if (!isAllowed(one)) refuse(`the import ${one}, which nobody has allowed`)
   }
@@ -329,12 +344,12 @@ function withoutCustom(bytes: Uint8Array, sections: readonly Section[]): Uint8Ar
   return new Uint8Array(Buffer.concat([bytes.subarray(0, HEADER_BYTES), ...kept]))
 }
 
-/** A section with this at the end of its list. */
-function withOneMore(section: Section, one: readonly number[]): Uint8Array {
+/** A section with these at the end of its list. */
+function withMore(section: Section, more: readonly (readonly number[])[]): Uint8Array {
   const { bytes, end, at } = section.body
   const from = new Reader(bytes, at, end)
-  const count = from.number() + 1
-  return sectionOf(section.id, encoded(count), bytes.subarray(from.at, end), one)
+  const count = from.number() + more.length
+  return sectionOf(section.id, encoded(count), bytes.subarray(from.at, end), ...more)
 }
 function sectionOf(id: number, ...parts: readonly ArrayLike<number>[]): Uint8Array {
   const body = Buffer.concat(parts.map((part) => Uint8Array.from(part)))
@@ -350,11 +365,40 @@ const exportOf = (from: Reader): Exported => ({
   kind: from.byte(),
   index: from.number(),
 })
-/** The results of a type, as bytes. */
-function resultsOf(from: Reader): readonly number[] {
+/** The types of what a function takes and answers, as bytes. */
+interface Signature {
+  readonly params: readonly number[]
+  readonly results: readonly number[]
+}
+function signatureOf(from: Reader): Signature {
   if (from.byte() !== WASM_FUNC_TYPE) throw new Error("the module has a type that is no function's")
-  from.skip(from.number())
-  return Array.from({ length: from.number() }, () => from.byte())
+  const listed = (): number[] => Array.from({ length: from.number() }, () => from.byte())
+  const params = listed()
+  return { params, results: listed() }
+}
+type Find = (id: number) => Section
+/** Finds the sections that a module must have, to read each from its start. */
+const finderIn =
+  (module: Uint8Array, sections: readonly Section[]): Find =>
+  (id) => {
+    const found = sections.find((section) => section.id === id)
+    if (!found) throw new Error("the module offers no calls")
+    return { ...found, body: new Reader(module, found.body.at, found.body.end) }
+  }
+interface Functions {
+  readonly types: readonly Signature[]
+  /** Which type each function has. Those that the module imports come first. */
+  readonly typeOf: readonly number[]
+  /** The number of the first one of its own. */
+  readonly first: number
+}
+function functionsOf(find: Find): Functions {
+  const imported = listOf(find(WasmSection.Import), importOf).flatMap(({ type }) => type ?? [])
+  return {
+    types: listOf(find(WasmSection.Type), signatureOf),
+    typeOf: imported.concat(listOf(find(WasmSection.Function), (from) => from.number())),
+    first: imported.length,
+  }
 }
 /** Goes over the variables of a function, and answers where its instructions begin. */
 function skipLocals(body: Reader): number {
@@ -371,16 +415,8 @@ function skipLocals(body: Reader): number {
  */
 export function withNet(module: Uint8Array): Uint8Array {
   const sections = sectionsOf(module)
-  const find = (id: number): Section => {
-    const found = sections.find((section) => section.id === id)
-    if (!found) throw new Error("the module offers no calls")
-    return { ...found, body: new Reader(module, found.body.at, found.body.end) }
-  }
-  const types = listOf(find(WasmSection.Type), resultsOf)
-  const typeOf = listOf(find(WasmSection.Function), (from) => from.number())
-  const first = listOf(find(WasmSection.Import), importOf).filter(
-    ({ kind }) => kind === WasmImportKind.Function,
-  ).length
+  const find = finderIn(module, sections)
+  const { types, typeOf, first } = functionsOf(find)
   const offered = listOf(find(WasmSection.Export), exportOf).filter(
     ({ kind }) => kind === WasmImportKind.Function,
   )
@@ -393,7 +429,7 @@ export function withNet(module: Uint8Array): Uint8Array {
     const whole = module.subarray(body.at, body.end)
     const own = index++
     if (!calls.has(own)) return Buffer.concat([numberOf(whole.length), whole])
-    const [result, ...others] = types[typeOf[own - first]!]!
+    const [result, ...others] = types[typeOf[own]!]!.results
     if (result === undefined || others.length > 0)
       throw new Error("a call has one result, as the program knows it")
     const locals = module.subarray(body.at, skipLocals(body))
@@ -406,12 +442,129 @@ export function withNet(module: Uint8Array): Uint8Array {
   const [space, name] = THROWN
   const thrown = named(space).concat(named(name), WasmImportKind.Tag, 0, encoded(types.length))
   const changed: Readonly<Record<number, () => Uint8Array>> = {
-    [WasmSection.Type]: () => withOneMore(find(WasmSection.Type), tag),
-    [WasmSection.Import]: () => withOneMore(find(WasmSection.Import), thrown),
+    [WasmSection.Type]: () => withMore(find(WasmSection.Type), [tag]),
+    [WasmSection.Import]: () => withMore(find(WasmSection.Import), [thrown]),
     [WasmSection.Code]: () => sectionOf(WasmSection.Code, numberOf(bodies.length), ...bodies),
   }
+  return withChanged(module, sections, changed)
+}
+/** The module with these sections in the place of its own. */
+function withChanged(
+  module: Uint8Array,
+  sections: readonly Section[],
+  changed: Readonly<Record<number, () => Uint8Array>>,
+): Uint8Array {
   const parts = sections.map(
     ({ id, start, body }) => changed[id]?.() ?? module.subarray(start, body.end),
   )
   return Buffer.concat([module.subarray(0, HEADER_BYTES), ...parts])
+}
+
+/** A function that a module offers, and the types of what it takes and answers. */
+interface Offered extends Exported, Signature {}
+function offeredBy(find: Find): readonly Offered[] {
+  const { types, typeOf } = functionsOf(find)
+  return listOf(find(WasmSection.Export), exportOf)
+    .filter(({ kind }) => kind === WasmImportKind.Function)
+    .map((one) => ({ ...one, ...types[typeOf[one.index]!]! }))
+}
+const isWide = ({ results }: Signature): boolean => results.includes(WasmValType.I64)
+/** Refuses a module that offers JavaScript a function which answers with an i64. `forJavaScript` says what goes wrong then. */
+export function mustSuitJavaScript(file: string, module: Uint8Array): void {
+  const unsafe = offeredBy(finderIn(module, sectionsOf(module)))
+    .filter((one) => isWide(one) && !one.name.startsWith(WIDE))
+    .map(({ name }) => name)
+  if (unsafe.length > 0)
+    throw new Error(
+      `${file} answers with an i64, and Firefox may run such a call of JavaScript twice: ${unsafe.join(", ")}`,
+    )
+}
+
+const HALF = 32
+/** `i64.shr_s`. Not in `WasmOp`, because every change of that file has pages prepare their programs again. */
+const I64_SHR_S = 0x87
+/** Calls the function with the same arguments, keeps the lower half of its answer, and answers the upper one. */
+function halved({ index, params }: Offered, keep: number): readonly number[] {
+  const answer = encoded(params.length)
+  const code: number[] = [1, 1, WasmValType.I64].concat(
+    params.flatMap((_, i) => [WasmOp.LocalGet, ...encoded(i)]),
+    [WasmOp.Call, ...encoded(index)],
+    [WasmOp.LocalTee, ...answer, WasmOp.I32WrapI64, WasmOp.Call, ...encoded(keep)],
+    [WasmOp.LocalGet, ...answer, WasmOp.I64Const, HALF, I64_SHR_S, WasmOp.I32WrapI64],
+    WasmOp.End,
+  )
+  return encoded(code.length).concat(code)
+}
+/**
+ * Gives each function that answers with an i64 a second version for JavaScript. That one answers with the upper half, and
+ * `RustCore.more` has the lower one after it. The function itself is for the modules beside programs, and its name says so, see `WIDE`.
+ * One that has an i64 among several answers is only for those.
+ *
+ * JavaScript must never call a function that answers with an i64. Firefox can throw the compiled code of the caller away while the
+ * function runs, as when it collects garbage. After any other function the caller goes on behind the call. After this kind it goes
+ * on in front of it and makes the call once more, and nobody hears the first answer: bytes that were read are gone, and bytes that
+ * were written are there twice. The code that makes the BigInt is where Firefox would go on, and not the call. (Firefox 162,
+ * `emitCallWasmFunction` in `js/src/jit/WarpCacheIRTranspiler.cpp`.)
+ */
+export function forJavaScript(module: Uint8Array): Uint8Array {
+  const sections = sectionsOf(module)
+  const find = finderIn(module, sections)
+  const offered = offeredBy(find)
+  if (!offered.some(isWide)) return module
+  const wide = offered.filter((one) => isWide(one) && one.results.length === 1)
+  const keeper = offered.find(({ name }) => name === KEEP_MORE)
+  if (!keeper) throw new Error(`the module answers with an i64 and has no ${KEEP_MORE}`)
+  const { types, typeOf } = functionsOf(find)
+  const shapes = Map.groupBy(wide, ({ params }) => params.join())
+  const numbers = new Map(Array.from(shapes.keys(), (shape, i) => [shape, types.length + i]))
+  const made = Array.from(shapes.values(), ([one]) =>
+    [WASM_FUNC_TYPE, ...encoded(one!.params.length)].concat(one!.params, 1, WasmValType.I32),
+  )
+  const names = new Map(offered.filter(isWide).map(({ name }) => [name, WIDE + name]))
+  const kept = listOf(find(WasmSection.Export), exportOf).map(({ name, kind, index }) =>
+    named(names.get(name) ?? name).concat(kind, encoded(index)),
+  )
+  const halves = wide.map(({ name }, i) =>
+    named(name).concat(WasmImportKind.Function, encoded(typeOf.length + i)),
+  )
+  return withChanged(module, sections, {
+    [WasmSection.Type]: () => withMore(find(WasmSection.Type), made),
+    [WasmSection.Function]: () =>
+      withMore(
+        find(WasmSection.Function),
+        wide.map(({ params }) => encoded(numbers.get(params.join())!)),
+      ),
+    [WasmSection.Export]: () =>
+      sectionOf(WasmSection.Export, encoded(kept.length + halves.length), ...kept, ...halves),
+    [WasmSection.Code]: () =>
+      withMore(
+        find(WasmSection.Code),
+        wide.map((one) => halved(one, keeper.index)),
+      ),
+  })
+}
+/** Asks for each function of the kernel that has an i64 in its answer by the name that it has for other modules, see `forJavaScript`. */
+export function besideKernel(module: Uint8Array): Uint8Array {
+  const sections = sectionsOf(module)
+  const find = finderIn(module, sections)
+  const { types } = functionsOf(find)
+  const { body } = find(WasmSection.Import)
+  const count = body.number()
+  const imports = Array.from({ length: count }, () => {
+    const start = body.at
+    const [space, name] = [body.name(), body.name()]
+    const from = body.at
+    const isFunction = body.byte() === WasmImportKind.Function
+    const type = isFunction ? types[body.number()] : undefined
+    body.at = start
+    importOf(body)
+    if (space !== KERNEL_SPACE || !type || !isWide(type)) return module.subarray(start, body.at)
+    return Buffer.concat([
+      Uint8Array.from(named(space).concat(named(WIDE + name))),
+      module.subarray(from, body.at),
+    ])
+  })
+  return withChanged(module, sections, {
+    [WasmSection.Import]: () => sectionOf(WasmSection.Import, encoded(count), ...imports),
+  })
 }

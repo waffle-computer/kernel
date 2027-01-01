@@ -12,8 +12,8 @@ import type {
   Connection,
   FromLaneWorker,
   LaneSetup,
-  RunnerLives,
   RunnerSetup,
+  RunnerWord,
   ToLaneWorker,
 } from "../../../kernel/lane/messages.ts"
 import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
@@ -27,11 +27,12 @@ import { urlOf } from "../../../kernel/page/runtime-files.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { holdLock, isTaken, type Locks } from "../../../store/disk/web-locks.ts"
+import { holdLock, type Locks } from "../../../store/disk/web-locks.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { newStat } from "../../../kernel/tables/files.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
 import { versionOf } from "../../../kernel/worker/task/program-facts.ts"
+import type { GoAhead } from "../../../kernel/worker/start/seen.ts"
 import { buildOf, Core } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
@@ -70,17 +71,24 @@ class SiteWorker extends PlayedWorker {
   readonly heard: unknown[] = []
   /** What moved here with the first of these. */
   moved: readonly Transferable[] = []
+  /** What the page has found when it looked for this one's lock. */
+  readonly answers: boolean[] = []
   /** Ends one for a program. A script that computes can go on until then, although the page has ended it. */
   die = async (): Promise<void> => {}
   constructor(readonly url: string) {
     super()
     workers.push(this)
   }
-  override postMessage(message?: object, moved: readonly Transferable[] = []): void {
+  override postMessage(message: object = {}, moved: readonly Transferable[] = []): void {
     super.postMessage(message)
+    if ("goAhead" in message) return this.hearAnswer(message as GoAhead)
     if (this.heard.length === 0) this.moved = moved
     this.heard.push(message)
-    if (message && "setup" in message) queueMicrotask(() => this.answer())
+    if ("setup" in message) queueMicrotask(() => this.answer())
+  }
+  private hearAnswer({ goAhead }: GoAhead): void {
+    this.answers.push(goAhead)
+    if (!goAhead) queueMicrotask(() => this.say({ otherLocks: true }))
   }
   private answer(): void {
     if (isMute) return
@@ -90,15 +98,16 @@ class SiteWorker extends PlayedWorker {
     if (notLinked !== undefined) return this.say({ notLinked })
     this.say(isCleared ? { otherLocks: true } : { ready: true })
   }
-  say(data: FromLaneWorker | RunnerLives): void {
+  say(data: FromLaneWorker | RunnerWord): void {
     this.onmessage!({ data })
   }
   /** What one for a program does first. */
   async live(locks: Locks): Promise<void> {
-    const { lockName, pageLock } = this.heard[0] as RunnerSetup
+    const { lockName } = this.heard[0] as RunnerSetup
     const giveBack = await holdLock(locks, lockName)
     this.die = () => giveBack().then(settle)
-    this.say((await isTaken(locks, pageLock)) ? { lives: true } : { otherLocks: true })
+    this.say({ here: true })
+    await settle()
   }
 }
 const urlOfFile = (file: string): string => urlOf(file).href
@@ -858,45 +867,36 @@ test("a Worker that is ended before it says anything leaves no clock behind", as
   expect(made).toBeGreaterThan(0)
   expect(left).toBe(0)
 })
-test("a program starts although the page had lost its lock for a moment", async () => {
+test("a Worker starts without a question about the page's lock, so it does while the page is without it", async () => {
   const { programs, locks, give, reloads } = await connecting()
   want(0)
   const worker = lastOf(RUNNER)
   await give(0)
-  const { pageLock } = worker.heard[0] as RunnerSetup
-  for (let time = 0; time < 2; time++) {
-    await locks.request(pageLock, { steal: true }, () => {})
-    worker.say({ otherLocks: true })
-    await settle()
+  expect(programs.length).toBe(0)
+  const [pageLock] = (worker.heard[0] as RunnerSetup).lockName.split("-lane-")
+  const asked: string[] = []
+  const { request } = locks
+  locks.request = (name, options, use) => {
+    asked.push(name)
+    return request.call(locks, name, options, use) as ReturnType<typeof use> as never
   }
-  expect(worker.heard.slice(1)).toEqual([{ again: true }, { again: true }])
-  expect([worker.isEnded, programs.length, reloads]).toEqual([false, 0, []])
+  await request.call(locks, pageLock!, { steal: true }, () => {})
   await worker.live(locks)
-  await settle()
-  expect([worker.isEnded, programs.length, worker.heard.length]).toEqual([false, 1, 4])
+  expect([worker.isEnded, worker.answers, programs.length, reloads]).toEqual([false, [true], 1, []])
+  // The page itself takes its lock again.
+  expect(asked.filter((name) => name === pageLock).length).toBe(1)
 })
-test("a Worker that looks again and still doesn't see the page's lock is refused, when the page has had it since", async () => {
-  const { locks, reloads } = await connecting()
-  want(0)
-  const worker = lastOf(RUNNER)
-  await locks.request((worker.heard[0] as RunnerSetup).pageLock, { steal: true }, () => {})
-  for (const isEnded of [false, true]) {
-    worker.say({ otherLocks: true })
-    await settle()
-    expect([worker.isEnded, worker.heard.length]).toEqual([isEnded, 2])
-  }
-  expect(reloads.length).toBe(1)
-})
-test("a Worker that has ended before the page knows whether to refuse it is not mixed up with the next one of its number", async () => {
+test("a Worker that has ended before the page has looked for its lock is not mixed up with the next one of its number", async () => {
   const { reloads } = await connecting()
   want(0)
-  lastOf(RUNNER).say({ otherLocks: true })
+  const first = lastOf(RUNNER)
+  first.say({ here: true })
   lastOf(LANE_WORKER).say({ spent: 0 })
   const { heard } = lastOf(LANE_WORKER)
   heard.length = 0
   want(0)
   await settle()
-  expect(reloads.length).toBe(1)
+  expect([first.answers, lastOf(RUNNER).answers, reloads]).toEqual([[], [], []])
   expect([lastOf(RUNNER).isEnded, heard]).toEqual([false, []])
 })
 test("a program that ends its own Worker is over, and `ended` says so", async () => {

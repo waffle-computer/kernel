@@ -17,6 +17,21 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 
 /** What was wrong once. */
 export const repairedCases: Readonly<Record<string, TabsInput>> = {
+  // The first page is busy, so the second tab's disk Worker waits in line for the volume. It gets that when the first page has crashed, and
+  // its sign is from the middle of the clear. The files go while it lists the folder. If it makes its file after that, in the folder from
+  // before, the browser refuses the site's files to the third tab.
+  "a clear that takes the files while a disk Worker with a new sign lists the folder": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, 1000),
+      step(Act.STALL, 0, 0, 1),
+      step(Act.OPEN, 0, 170, 1),
+      step(Act.CRASH, 0, 160),
+      step(Act.CLEAR, 0, REST_MS),
+      step(Act.OPEN, 0, REST_MS, 1),
+    ],
+  },
   // Chromium keeps the folder and the locks, and the disk Worker's sign is from the middle of the clear.
   "a clear that takes only the files while the disk Worker opens the volume": {
     engine: Engine.StuckChromium,
@@ -384,6 +399,10 @@ export const faultsAfterAClear: Readonly<Record<string, TabsInput>> = {
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const faultCases: Readonly<Record<string, TabsInput>> = {
+  "makes-its-file-after-a-look-at-the-sign-alone":
+    repairedCases[
+      "a clear that takes the files while a disk Worker with a new sign lists the folder"
+    ]!,
   "compares-only-the-folder":
     repairedCases["a clear that takes only the files while the disk Worker opens the volume"]!,
   // The first tab is opened in the background, and its page is busy while it looks. The browser stops it as soon as it is not busy any more.
@@ -404,6 +423,17 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
       step(Act.WRITE, 0, REST_MS),
       step(Act.KEEP, 0, REST_MS),
       step(Act.CRASH_DISK, 1, REST_MS),
+    ],
+  },
+  // The browser stops the first tab with the volume, and a new one waits for it.
+  "says-nothing-of-a-silent-leader": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.SUSPEND, 0, 1500),
+      step(Act.OPEN, 0, 2 * REST_MS, 1),
+      step(Act.SHOW, 0, REST_MS),
     ],
   },
   // The same page of the first tab is kept. Another one is hidden while it starts, and is busy for longer than its disk Worker lives.
