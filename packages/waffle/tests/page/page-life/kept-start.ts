@@ -14,6 +14,12 @@ const SCRIPTS: Readonly<Record<Starting, string>> = {
   [Starting.Disk]: "/disk-worker.js",
 }
 const STANDS = "stands before its first lock"
+/** How far a Worker is that stands, in the memory that it shares with its page. */
+enum Stand {
+  Stands,
+  MayGoOn,
+  HasAsked,
+}
 const DONE = "/tmp/done"
 const WRITES = `echo first >/work/first; sync; : >${DONE}`
 /** Computes until the other program is through. The page starts another Worker when one of these has to wait for its turn. */
@@ -22,15 +28,15 @@ const BUSY = `until test -e ${DONE}; do :; done`
 const scriptURL = (script: string): string =>
   URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
 
-/** Says so when it asks for its first lock, and then stands until `stopped` is set. */
-function standingWorker(script: string, stopped: Int32Array, tell: () => void): Worker {
+/** Says so when it asks for its first lock, and then stands until it may go on. */
+function standingWorker(script: string, stand: Int32Array, tell: () => void): Worker {
   // Before the kernel's own script, which must not hear the first message.
-  const stand = scriptURL(`
-    let stopped
+  const before = scriptURL(`
+    let stand
     addEventListener("message", (event) => {
-      if (!("stopped" in event.data)) return
+      if (!("stand" in event.data)) return
       event.stopImmediatePropagation()
-      stopped = event.data.stopped
+      stand = event.data.stand
     })
     const { request } = LockManager.prototype
     LockManager.prototype.request = async function (...given) {
@@ -38,11 +44,13 @@ function standingWorker(script: string, stopped: Int32Array, tell: () => void): 
       // Chromium looks up once for each Worker whether it may have locks. The browser could stop this one before it has that answer.
       await request.call(this, "asked-" + crypto.randomUUID(), () => undefined)
       postMessage(${JSON.stringify(STANDS)})
-      Atomics.wait(stopped, 0, 0)
-      return request.apply(this, given)
+      Atomics.wait(stand, 0, ${Stand.Stands})
+      const answer = request.apply(this, given)
+      Atomics.store(stand, 0, ${Stand.HasAsked})
+      return answer
     }`)
   const url = scriptURL(`
-    import ${JSON.stringify(stand)}
+    import ${JSON.stringify(before)}
     import ${JSON.stringify(new URL(script, location.href).href)}`)
   const worker = new Worker(url, { type: "module" })
   // The kernel listens only after this, and must not hear a word that it doesn't know.
@@ -51,7 +59,7 @@ function standingWorker(script: string, stopped: Int32Array, tell: () => void): 
     event.stopImmediatePropagation()
     tell()
   })
-  worker.postMessage({ stopped })
+  worker.postMessage({ stand })
   return worker
 }
 
@@ -61,16 +69,22 @@ interface Started {
   readonly program: Promise<string>
 }
 let started: Started | undefined
+/** The Worker asks now, and this waits until it has. A page that somebody goes back to sooner could not be ended by that any more. */
+function goOn(stand: Int32Array): void {
+  Atomics.store(stand, 0, Stand.MayGoOn)
+  Atomics.notify(stand, 0)
+  while (Atomics.load(stand, 0) !== Stand.HasAsked);
+}
 /** Until one of the Workers stands. It goes on when the browser begins to stop this page. */
 async function start({ volume, starting }: StartPlan): Promise<Started> {
-  const stopped = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const stand = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   const stands = Promise.withResolvers<void>()
   let made = 0
   const source = (): Worker => {
     // Without the first Worker for programs a runtime isn't ready, and a page that is left before that gives the start up.
     const isFirst = starting === Starting.Program && made++ === 0
     if (isFirst) return new Worker(SCRIPTS[starting], { type: "module" })
-    return standingWorker(SCRIPTS[starting], stopped, stands.resolve)
+    return standingWorker(SCRIPTS[starting], stand, stands.resolve)
   }
   const runtime = createRuntime(inVolume(volume, { workers: { [starting]: source } }))
   if (starting === Starting.Program) {
@@ -79,8 +93,7 @@ async function start({ volume, starting }: StartPlan): Promise<Started> {
   }
   await stands.promise
   noteStop(() => {
-    Atomics.store(stopped, 0, 1)
-    Atomics.notify(stopped, 0)
+    goOn(stand)
     return "while a Worker starts"
   })
   return { runtime, program: sh(runtime, WRITES) }
