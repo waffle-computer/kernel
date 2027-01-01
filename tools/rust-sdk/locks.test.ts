@@ -21,11 +21,10 @@ const decoder = new TextDecoder()
 type Case = readonly [bin: string, ...args: string[]]
 const locks: Case = ["locks", "locks"]
 const threads: Case = ["locks", "threads"]
-/** Only the single-threaded profile declares fork. */
 const atfork: Case = ["atfork"]
 
 function casesOn(target: WasiTarget): readonly Case[] {
-  return target === WASI_THREADS_TARGET ? [locks, threads] : [locks, atfork]
+  return target === WASI_THREADS_TARGET ? [locks, threads, atfork] : [locks, atfork]
 }
 
 const linux = new Map<Case, string>()

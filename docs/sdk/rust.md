@@ -13,10 +13,15 @@ specification from the pinned compiler and checks it against that compiler's
 schema. Both specifications set `target_os = "waffle"` and include the
 `unix` and `wasm` target families.
 
-| Rust target                     | C sysroot               | Use                                                                                                              |
-| ------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `wasm32-unknown-waffle`         | `wasm32-wasip1`         | Single-threaded commands, including [continuation fork](../guides/threads-and-fork.md#resume-both-sides-of-fork) |
-| `wasm32-unknown-waffle-threads` | `wasm32-wasip1-threads` | Shared linear memory, atomics and `std::thread`                                                                  |
+| Rust target                     | C sysroot               | Use                                             |
+| ------------------------------- | ----------------------- | ----------------------------------------------- |
+| `wasm32-unknown-waffle`         | `wasm32-wasip1`         | Single-threaded commands                        |
+| `wasm32-unknown-waffle-threads` | `wasm32-wasip1-threads` | Shared linear memory, atomics and `std::thread` |
+
+`libc::fork` and `libc::forkpty` work on both targets. A command that forks
+must be [prepared](../guides/threads-and-fork.md#resume-both-sides-of-fork).
+On the threads target the child gets only the thread that called `fork`, and
+it can't start threads or fork again until it replaces itself with `exec`.
 
 These are generated target files. Installing a stock target with `rustup`
 alone leaves out the Waffle libraries and linker settings.
@@ -315,12 +320,19 @@ to the returned addresses. The [socket example](../../tools/rust-sdk/unix/src/bi
 also runs on loopback. For explicit IPv4-mapped IPv6 results, see the
 [`getaddrinfo` probe](../../tools/rust-sdk/abi/src/sockets.rs).
 
-## Start a child in a new session
+## Start a child in its own group or session
 
-Use `libc::posix_spawnattr_setflags` with `libc::POSIX_SPAWN_SETSID` before
-calling `libc::posix_spawn`. The child's PID becomes its session ID and
-process group ID. To keep the parent's session and start a new group,
-use `libc::POSIX_SPAWN_SETPGROUP` with a group ID of zero instead. The
+`std::process::Command` sets both with `process_group` and, on nightly with
+the `process_setsid` feature, `setsid`. In a new group or session the
+child's PID becomes the group ID, and the session ID for `setsid`.
+
+`exec` runs the closures of [`pre_exec`](https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html#tymethod.pre_exec)
+in the same process. `spawn`, `status` and `output` refuse a command that has
+one with an `Unsupported` error. The [command test](../../tools/rust-sdk/process/src/bin/commands.rs)
+shows each case with its answer on Linux.
+
+With `libc::posix_spawn`, set `POSIX_SPAWN_SETSID`, or `POSIX_SPAWN_SETPGROUP`
+with a group ID of zero, through `posix_spawnattr_setflags`. The
 [spawn example](../../tools/rust-sdk/process/src/spawn.rs) also sets the
 child's signal mask, swaps two descriptors and closes the higher ones
 with `posix_spawn_file_actions_addclosefrom_np`.
@@ -396,8 +408,8 @@ lists the network interfaces. `getifaddrs` returns only the loopback addresses.
 
 The [tempfile test](../../tools/rust-sdk/tempfile.test.ts) and the
 [pager test](../../tools/rust-sdk/pager.test.ts) build published crates with
-the SDK's patches and run them on Linux and in Waffle. The pager forks, so
-that test uses the single-threaded target.
+the SDK's patches and run them on Linux and in Waffle. The pager test
+forks on both targets.
 
 On Linux, the [parity test](../../tools/rust-sdk/linux-parity.test.ts)
 runs the same eight cases natively and in Waffle. It prints known differences

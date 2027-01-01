@@ -43,8 +43,7 @@ export const RUST_PARITY_MODES = {
 } as const
 export type RustParityMode = keyof typeof RUST_PARITY_MODES
 
-// The pty fixture's forked children need the continuation-fork profile, which the shared
-// threads target the Rust crate builds for does not have.
+// The Rust crate leaves out the pty fixture's forked children.
 const FORK_ONLY_LINE = /^(login_tty|forkpty|daemon)[ :]/
 
 /** The lines the Rust crate prints in `mode`: its C fixture's, without the forked children. */
