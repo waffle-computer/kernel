@@ -249,7 +249,7 @@ wrote is lost then. It stays in memory, and the runtime tries again:
   file longer. Deleting, shortening and `chmod` still work. So does renaming, as long as the tables in
   memory have room for one more name.
 - Unsaved changes keep their [file and name rows](vfs.md#mounts) in memory. If changes fill the tables,
-  looking up a saved file that needs a free row can fail with `ENOMEM`, even to delete it. A successful
+  looking up a saved file that needs a free row can fail with the same cause, even to delete it. A successful
   save lets the disk Worker make room again.
 - A [mapped file](guides/shared-memory-files.md) can be changed without any call, so programs don't hear
   that it has no room. Its changes are saved only as far as there are free blocks, and the rest stays in memory.

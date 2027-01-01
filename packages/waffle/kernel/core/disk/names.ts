@@ -135,9 +135,7 @@ export class NamesInRust implements NameCache {
       if (wordsFor(entry, 0) > this.core.stage.length) return -Errno.IO
       const child = this.one(row, file, entry, afterSave)
       if (child < 0) return child
-      // A collision is not a sign that a program is reading in order.
-      if (child > 0 && cookies.length === 1 && this.room.follows(file, cookie))
-        this.neighbours(row, file, cookie, child)
+      if (child > 0 && this.room.follows(file, cookie)) this.neighbours(row, file, cookie, child)
     }
     return 0
   }

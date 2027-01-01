@@ -160,7 +160,7 @@ export class NameRoom {
     if (enough(spare, wanted) || !this.given.isTreeCurrent()) return spare
     const inode = this.directory(file, row)
     const { w } = this.given
-    if (!inode || w[inode + I.ABSENT] !== Absent.SOME) return spare
+    if (!inode) return spare
     if (w[inode + I.COUNT]! - w[inode + I.AWAY_COUNT]! < this.extra.inodes) return spare
     const most = Math.min(this.limits.atOnce, wanted.inodes)
     const { next, made } = this.core.letSomeGo(

@@ -4,7 +4,7 @@ import { AWAY_MOST_PAGES } from "../../tables/store.ts"
 export interface NameLimits {
   readonly atOnce: number
   readonly listedAtOnce: number
-  /** Additional names to read after a lookup, if their rows are free. */
+  /** Extra names per lookup, using spare rows or older names of this directory. */
   readonly neighbours: number
   /** Data pages in one table, a power of two. */
   readonly tablePages: number

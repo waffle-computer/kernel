@@ -127,9 +127,9 @@ await mounts.unmount(cache.id)
 - **How many files.** A page can keep 8,192 files, directories and links in memory at once, with 16,384 rows for names.
   A directory on the root volume can have more names than that, even when the page has no persistent storage.
   When a directory no longer fits, the disk Worker keeps a table of its saved names that are out of memory. A lookup
-  can tell that a name is missing without reading the disk. When a program looks up files in directory order, the
-  Worker reads ahead by up to 64 names at a time. [Listing a directory](#directory-pages) works even when only a few
-  of its names fit.
+  can tell that a name is missing without reading the disk. When a program looks up names in the order they were
+  created, without gaps, the Worker can read ahead by up to 64 names at a time.
+  [Listing a directory](#directory-pages) works even when only a few of its names fit.
 - **What stays in memory.** Opening or watching a file keeps its name and the directories above it in memory.
   A directory with a table and its parents also keep their rows, even when no program uses the directory.
   Unsaved changes also need room. If nothing more can leave, opening a saved file can fail with `ENOMEM` and
