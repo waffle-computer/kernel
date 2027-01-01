@@ -90,7 +90,9 @@ const IN_BOTH: readonly string[] = [
   storeFile("web-locks.ts"),
   storeFile("../database.ts"),
 ]
-export async function buildTabs(mutant?: Mutant): Promise<Programs & { readonly fingerprint: string }> {
+export async function buildTabs(
+  mutant?: Mutant,
+): Promise<Programs & { readonly fingerprint: string }> {
   const isIn = (files: readonly string[]): boolean =>
     mutant !== undefined && files.includes(mutant.file)
   const isInDisk = isIn(IN_DISK)

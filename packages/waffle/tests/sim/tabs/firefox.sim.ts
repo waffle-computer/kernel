@@ -41,14 +41,23 @@ const hasSaved = (site: Site): boolean => record(site).length > 0
 
 function checkLoss(world: World, tab: Tab): void {
   const error = tab.state.error as { code?: string } | undefined
-  world.always(Rule.TELLS_WHY, tab.hasEnded && error?.code === VfsErrorCode.OwnerLost, LOST, tab.describe())
+  world.always(
+    Rule.TELLS_WHY,
+    tab.hasEnded && error?.code === VfsErrorCode.OwnerLost,
+    LOST,
+    tab.describe(),
+  )
 }
 
 /** This tab writes to the empty site. A second one must read that record before making its own. */
 async function saveAndRead(site: Site, world: World, fresh = open(site, "fresh")): Promise<void> {
   await site.pause(REST_MS)
   const [saved, builds] = record(site)
-  world.always(Rule.SAVES_ALL, fresh.isReady && hasSaved(site) && builds === 0, "the new volume starts empty and saves")
+  world.always(
+    Rule.SAVES_ALL,
+    fresh.isReady && hasSaved(site) && builds === 0,
+    "the new volume starts empty and saves",
+  )
   await site.close(fresh)
   const reader = open(site, "reader")
   await site.pause(REST_MS)
@@ -66,7 +75,11 @@ async function cleared(site: Site, world: World, leader: Tab): Promise<void> {
 async function idle(site: Site, world: World, sinceOpen = 1500): Promise<void> {
   const leader = open(site, "idle")
   await site.pause(sinceOpen)
-  world.always(Rule.OLD_ENDS, leader.isReady && leader.holder?.missed !== undefined, "the leader sleeps with the file")
+  world.always(
+    Rule.OLD_ENDS,
+    leader.isReady && leader.holder?.missed !== undefined,
+    "the leader sleeps with the file",
+  )
   site.clear()
   await cleared(site, world, leader)
 }
@@ -80,17 +93,26 @@ async function saving(site: Site, world: World): Promise<void> {
     Atomics.add(w, Head.SYNC_WANT, 1)
     site.write(leader)
   }
-  const answered = (): boolean => Atomics.load(w, Head.SYNC_DONE) === Atomics.load(w, Head.SYNC_WANT)
+  const answered = (): boolean =>
+    Atomics.load(w, Head.SYNC_DONE) === Atomics.load(w, Head.SYNC_WANT)
   const succeeded = (): boolean => answered() && Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
   sync()
   await site.pause(600)
-  world.always(Rule.SAVES_ALL, succeeded() && leader.savedChanges === leader.changes, "the first save succeeds")
+  world.always(
+    Rule.SAVES_ALL,
+    succeeded() && leader.savedChanges === leader.changes,
+    "the first save succeeds",
+  )
   sync()
   await site.pause(30)
   world.always(Rule.SAVES_ALL, leader.isSaving && leader.leads, "the leader is saving")
   site.clear()
   await site.pause(150)
-  world.always(Rule.SAVES_ALL, site.browser.isClearing && leader.isFileOpen && !answered(), "the write holds up the clear")
+  world.always(
+    Rule.SAVES_ALL,
+    site.browser.isClearing && leader.isFileOpen && !answered(),
+    "the write holds up the clear",
+  )
   await site.pause(300)
   world.always(Rule.SAVES_ALL, !succeeded(), "the save in doubt is not acknowledged")
   await cleared(site, world, leader)
@@ -122,10 +144,18 @@ function inLine(knowsSign: boolean): Play {
     void locks.request(`volume:${WORKSPACE}`, {}, keep)
     const waiting = open(site, "waiting")
     await site.pause(100)
-    world.always(Rule.SETTLES, waiting.isDiskInLine && hasSaved(site), "the start is in line behind a saved volume")
+    world.always(
+      Rule.SETTLES,
+      waiting.isDiskInLine && hasSaved(site),
+      "the start is in line behind a saved volume",
+    )
     site.clear()
     await site.pause(100)
-    world.always(Rule.SETTLES, !site.browser.isClearing && waiting.isDiskInLine, "the lock survives the clear")
+    world.always(
+      Rule.SETTLES,
+      !site.browser.isClearing && waiting.isDiskInLine,
+      "the lock survives the clear",
+    )
     release.resolve()
     if (!knowsSign) return saveAndRead(site, world, waiting)
     await cleared(site, world, waiting)
@@ -146,7 +176,11 @@ async function twice(site: Site, world: World): Promise<void> {
   for (const name of ["first", "second"]) {
     const leader = open(site, name)
     await site.pause(REST_MS)
-    world.always(Rule.SAVES_ALL, leader.isReady && hasSaved(site), "the leader saved before the clear")
+    world.always(
+      Rule.SAVES_ALL,
+      leader.isReady && hasSaved(site),
+      "the leader saved before the clear",
+    )
     site.clear()
     await site.pause(REST_MS)
     checkLoss(world, leader)
@@ -175,7 +209,8 @@ const histories: Record<string, History> = {
       // It fails only once the page has ended.
       void lookAgain().catch(() => undefined)
 `,
-      replace: "      current = undefined\n      void isThere(SITE_SIGN, LIMIT_MS, databases).then(doubt)\n",
+      replace:
+        "      current = undefined\n      void isThere(SITE_SIGN, LIMIT_MS, databases).then(doubt)\n",
     },
   },
   "a Worker asleep before the page has its first connection": {
@@ -206,7 +241,11 @@ class Refusing extends WrittenTimes {
   }
 }
 const right = await buildTabs()
-async function run({ play, times = {}, refuses }: History, fault?: Mutant, engine: Engine = Engine.Firefox) {
+async function run(
+  { play, times = {}, refuses }: History,
+  fault?: Mutant,
+  engine: Engine = Engine.Firefox,
+) {
   const programs = fault ? await buildTabs(fault) : right
   const { fingerprint } = programs
   const run = async (world: World): Promise<void> => {

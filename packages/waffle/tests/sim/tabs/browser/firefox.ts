@@ -30,7 +30,12 @@ export class FirefoxStorage {
   open(client: string, ask: Task): void {
     const ms = TIMES_MS.sign[this.world.pick("sign", TIMES_MS.sign.length)]!
     if (!ms) return ask()
-    this.world.perform({ kind: "open database", queue: `open:${client}`, delay: ms * TICKS_PER_MS, run: ask })
+    this.world.perform({
+      kind: "open database",
+      queue: `open:${client}`,
+      delay: ms * TICKS_PER_MS,
+      run: ask,
+    })
   }
 
   /**

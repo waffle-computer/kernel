@@ -88,7 +88,10 @@ export class SiteDatabases {
   private readonly connections = new Map<Connection, string>()
   /** What waits for the end of a clear. */
   private waiting: (() => void)[] | undefined
-  constructor(private readonly post: Post, private readonly firefox?: FirefoxStorage) {}
+  constructor(
+    private readonly post: Post,
+    private readonly firefox?: FirefoxStorage,
+  ) {}
 
   /** During a Firefox clear only old transactions and close events can still reach their clients. */
   private ask(client: string, answer: () => void): void {

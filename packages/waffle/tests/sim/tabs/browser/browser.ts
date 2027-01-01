@@ -132,7 +132,10 @@ export class Browser {
     private readonly news: FileNews,
   ) {
     if (engine === Engine.Firefox) this.firefox = new FirefoxStorage(world)
-    this.databases = new SiteDatabases((client, run) => this.post(client, run, "database"), this.firefox)
+    this.databases = new SiteDatabases(
+      (client, run) => this.post(client, run, "database"),
+      this.firefox,
+    )
     this.origin = new Origin({
       post: (client, run, why) => this.post(client, run, why),
     })
@@ -398,12 +401,13 @@ export class Browser {
   clear(onGone: () => void): void {
     if (this.databases.isClearing) return
     this.databases.beginClear()
-    const finish = (): void => this.world.schedule("clear", this.pause("clear"), () => {
-      this.clearFiles()
-      onGone()
-      this.databases.endClear()
-      this.firefox?.end()
-    })
+    const finish = (): void =>
+      this.world.schedule("clear", this.pause("clear"), () => {
+        this.clearFiles()
+        onGone()
+        this.databases.endClear()
+        this.firefox?.end()
+      })
     if (!this.firefox) return finish()
     this.firefox.begin(
       (client, run) => this.post(client, run, "close files"),

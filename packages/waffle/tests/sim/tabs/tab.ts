@@ -158,7 +158,9 @@ export class Tab {
   }
   get hasLocks(): boolean {
     const { locks, workers } = this.page
-    return locks.entries(this.name) > 0 || workers.some(({ actor }) => locks.entries(actor.name) > 0)
+    return (
+      locks.entries(this.name) > 0 || workers.some(({ actor }) => locks.entries(actor.name) > 0)
+    )
   }
   /** The disk Worker that has the volume's lock. */
   get holder(): Worker | undefined {
