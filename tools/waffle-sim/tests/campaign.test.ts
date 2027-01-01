@@ -168,7 +168,7 @@ test("a failure with a stack in its error replays in a fresh process", async () 
   const report = await campaign({ mutant: "stack-in-error", seeds: [1n], requireCoverage: false })
   const { violation, trace, minimized } = report.failures[0]!
   expect(violation.cause).toBe("scenario: Error: no memory")
-  expect(violation.detail).toMatch(/^during event \d+\n.*\n? +at .*program\.invalid/)
+  expect(violation.detail).toMatch(/^during event \d+\nError$/)
   const replays = [trace, minimized].map((path) =>
     runInWorker(MAIN, { kind: JobKind.REPLAY, path }),
   )
@@ -200,6 +200,15 @@ test("a campaign fails when a share does not finish, and names the seed", async 
   const report = await campaign({ mutant: "endless-add", seeds: [1n], stallMs: 1_500 })
   expect(report.problems[0]).toContain("during seed 0x0000000000000001, so the process was stopped")
   expect(report.failures).toEqual([])
+})
+
+test("a campaign names the seed when the simulator itself fails", async () => {
+  const main = join(import.meta.dir, "suites", "bad-input.ts")
+  const report = await campaign({ main, seeds: [1n, 2n], requireCoverage: false })
+  expect(report.runs).toEqual([])
+  expect(report.problems[0]).toStartWith(
+    "share 1 of 1: during seed 0x0000000000000001: Error: the simulator cannot make this input",
+  )
 })
 
 test("a campaign fails when a process ends badly after its last report", async () => {

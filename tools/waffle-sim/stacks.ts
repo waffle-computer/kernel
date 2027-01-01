@@ -1,93 +1,59 @@
-import { resolve, sep } from "node:path"
-
-/**
- * Stands in for the address of a program, which is another one in each process, and for `import.meta.url`, which has paths of this
- * machine.
- */
+/** Stands in for `import.meta.url`, which has paths of this machine. */
 export const PROGRAM_URL = "https://program.invalid/main.js"
-/** A program is loaded from memory. */
-const FROM_MEMORY = "blob:"
-const CHECKOUT = resolve(import.meta.dir, "..", "..") + sep
-/** Of every program that was loaded. A module still names its address after the bytes there are gone. */
-const addresses = new Set<string>()
-export const rememberProgram = (address: string): void => void addresses.add(address)
-/** Whether the engine has written into it where something is, in this process or on this machine. */
-export function namesPlaces(text: string): boolean {
-  if (text.includes(CHECKOUT)) return true
-  if (!text.includes(FROM_MEMORY)) return false
-  for (const address of addresses) if (text.includes(address)) return true
-  return false
-}
-/** As in a new process. */
-const FRAMES_MOST = 10
 
-/** What the program itself was doing. Below that is the simulator, with paths of this machine, and whoever has called it. */
-function stackOfProgram(error: Error, frames: readonly NodeJS.CallSite[]): string {
-  const own = frames.filter((frame) => frame.getFileName()?.startsWith(FROM_MEMORY))
-  return [String(error)].concat(own.map(placeOf)).join("\n    at ")
-}
-function placeOf(frame: NodeJS.CallSite): string {
-  const name = frame.getFunctionName()
-  const shown = name === null || name === "" ? "<anonymous>" : name
-  return `${shown} (${PROGRAM_URL}:${frame.getLineNumber()}:${frame.getColumnNumber()})`
+function refusedLimit(): never {
+  throw new Error("The errors of a simulated program have no frames, so it cannot set their number")
 }
 
 /**
- * A program can read the stack of an error, and send it to somebody. So while `run` goes on, a stack is the same in each process and on
- * every machine. The engine asks when somebody reads it for the first time, or when a collection finds a function of the stack gone. Then
- * it doesn't ask, and writes the whole stack itself: see `ErrorName`. An error that nobody has asked before the end of the run has its
- * whole stack, too. All programs of a run share the limit of its length, as they share `Error`, and the next run starts without theirs.
+ * A stack says where a program is loaded, which is another address in each process, and who has called it, with paths of this machine.
+ * The engine writes it when somebody reads it for the first time, or in a garbage collection that finds one of its functions gone. So it
+ * would also depend on when that comes. But the engine keeps no stack for any error while the limit of its length is not a number, and
+ * then it has nothing to write. Somebody who looks for a fault of the simulator itself can take this out of `IN_RUN` to see where it is,
+ * but then the hash of a run says nothing.
  */
-export async function withStacksOfPrograms<T>(run: () => Promise<T>): Promise<T> {
-  const { prepareStackTrace, stackTraceLimit } = Error
-  Object.assign(Error, { prepareStackTrace: stackOfProgram, stackTraceLimit: FRAMES_MOST })
+const NO_FRAMES: PropertyDescriptor = { configurable: true, get: () => 0, set: refusedLimit }
+
+function giveStack(target: object, value: unknown): void {
+  Object.defineProperty(target, "stack", { configurable: true, value, writable: true })
+}
+/** As in Firefox, `stack` is on the prototype. In all browsers it is a text. */
+const STACK_WITHOUT_FRAMES: PropertyDescriptor = {
+  configurable: true,
+  get(this: Error) {
+    return String(this)
+  },
+  set(this: Error, value: unknown) {
+    giveStack(this, value)
+  },
+}
+
+/** The engine's own does not look at the limit. */
+const captureStackTrace = (target: object): void => giveStack(target, String(target))
+
+const IN_RUN: readonly (readonly [object, string, PropertyDescriptor])[] = [
+  [Error, "stackTraceLimit", NO_FRAMES],
+  [Error, "captureStackTrace", { configurable: true, value: captureStackTrace, writable: true }],
+  [Error.prototype, "stack", STACK_WITHOUT_FRAMES],
+]
+
+function restore(owner: object, name: string, before: PropertyDescriptor | undefined): void {
+  if (before) Object.defineProperty(owner, name, before)
+  else Reflect.deleteProperty(owner, name)
+}
+
+/**
+ * While `run` goes on, no error that is made has frames in its stack: not those of the programs, of the engine or of the simulator. One
+ * from before keeps what it has.
+ */
+export async function withoutFrames<T>(run: () => Promise<T>): Promise<T> {
+  const before = IN_RUN.map(
+    ([owner, name]) => [owner, name, Object.getOwnPropertyDescriptor(owner, name)] as const,
+  )
+  for (const [owner, name, descriptor] of IN_RUN) Object.defineProperty(owner, name, descriptor)
   try {
     return await run()
   } finally {
-    Object.assign(Error, { prepareStackTrace, stackTraceLimit })
-  }
-}
-
-/**
- * A collection between the making of an error and the first look at its stack would decide what a program reads there. So these read it as
- * they make an error. The engine makes some errors itself, and nobody can be there first: see `UnrepeatableTextError`.
- */
-const ErrorName = {
-  ERROR: "Error",
-  AGGREGATE: "AggregateError",
-  RANGE: "RangeError",
-  SYNTAX: "SyntaxError",
-  TYPE: "TypeError",
-} as const
-type ErrorName = (typeof ErrorName)[keyof typeof ErrorName]
-type ErrorConstructors = Readonly<Record<ErrorName, Function>>
-
-function readingItsStack(constructor: Function): Function {
-  const make = (given: unknown[], as: Function): object => {
-    const error = Reflect.construct(constructor, given, as) as Error
-    void error.stack
-    return error
-  }
-  return new Proxy(constructor, {
-    apply: (_, __, given) => make(given, constructor),
-    construct: (_, given, as) => make(given, as),
-  })
-}
-const constructorsWith = (change: (constructor: Function) => Function): ErrorConstructors =>
-  Object.fromEntries(
-    Object.values(ErrorName).map((name) => [name, change(Reflect.get(globalThis, name))]),
-  ) as unknown as ErrorConstructors
-/** For a thread, where the engine writes every stack and no trace keeps one. */
-export const engineErrors = constructorsWith((constructor) => constructor)
-export const errorsWithStacks = constructorsWith(readingItsStack)
-
-/** What a trace would say is another text in each process, so no other run could repeat it. */
-export class UnrepeatableTextError extends Error {
-  override readonly name = "UnrepeatableTextError"
-
-  constructor(text: string) {
-    super(
-      `A trace would name a place of this process or this machine. A collection came before the first look at the stack of an error that the engine or the simulator has made: ${text}`,
-    )
+    for (const entry of before) restore(...entry)
   }
 }
