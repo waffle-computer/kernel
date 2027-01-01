@@ -185,6 +185,16 @@ export class Instances {
       throw error
     }
   }
+  /** Gives one that is reserved the copies that it lacks. When the engine has no room for them, it is of no use and can't be kept. */
+  getsCopies(image: Image): boolean {
+    try {
+      makeForkable(image)
+      return true
+    } catch {
+      image.spoiled = true
+      return false
+    }
+  }
   /** A new one, in the `memory` that another program has left or in one of its own. */
   private made(program: Program, memory: WebAssembly.Memory | undefined): Image {
     const { first } = program

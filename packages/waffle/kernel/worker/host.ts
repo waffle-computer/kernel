@@ -250,7 +250,7 @@ export abstract class Host implements Lifecycle {
     p.awaited = program
     return this.kernel.blockUntil(p.slot)
   }
-  /** It has ended. When nobody else waits for the program, what is under way for it may never come to an end, so the next one begins anew. */
+  /** It has ended or goes on. When nobody else waits for the program, what is under way for it may never come to an end, so the next one begins anew. */
   private waitNoMore({ slot, awaited }: Task): void {
     if (!awaited?.work || !awaited.waiting.includes(slot)) return
     awaited.waiting = awaited.waiting.filter((other) => other !== slot)
@@ -604,7 +604,7 @@ export abstract class Host implements Lifecycle {
     if (p.preparing) this.giveUp(p, p.preparing)
     this.endStarts(p)
     this.room.drop(p)
-    if (p.awaited) this.waitNoMore(p)
+    this.waitNoMore(p)
     this.tasks.delete(p.slot)
     this.kernel.changes.setLoad(this.tasks.size)
     this.kernel.end(p.slot, p.over!)
@@ -670,23 +670,30 @@ export abstract class Host implements Lifecycle {
 
   forkReserve(p: Task): number {
     const result = this.mayFork(p)
-    if (result !== BLOCK) p.callers = undefined
+    if (result === BLOCK) return result
+    p.callers = undefined
+    // A Worker that asks for memory wakes it too, and then it may hear something else than what it has waited for.
+    this.waitNoMore(p)
     return result
   }
   private mayFork(p: Task): number {
-    if (this.kernel.isFull) return -EAGAIN
     const image = p.image!
     const { program } = image
+    // First, because whatever this fork hears, the next one must not hear of it.
+    const failure = this.takeForkFailure(program, p)
+    if (this.kernel.isFull) return -EAGAIN
     // Its stack is not under this call any more when the call is made again after a wait.
     if (!program.isWhole) p.callers ??= this.lookAtStack(image)
-    const failure = this.takeForkFailure(program, p)
     const isCovered = this.coversCallers(program, p)
     if (!isCovered) return failure === 0 ? this.awaitCompanion(p, program) : -failure
-    const errno = this.lendsMemory(p) ? 0 : this.room.toFork(p, image, this.forksApart(p))
+    const errno = this.roomToFork(p, image)
     if (errno !== 0) return errno
     if (this.getsCopies(image)) return 0
     this.room.drop(p)
     return -ENOMEM
+  }
+  protected roomToFork(p: Task, image: Image): number {
+    return this.lendsMemory(p) ? 0 : this.room.toFork(p, image, this.forksApart(p))
   }
   /** Its next child borrows its memory. One of a signal handler, or beside other threads, always gets its own, see `copyApart`. */
   private lendsMemory(p: Task): boolean {
@@ -886,7 +893,7 @@ export abstract class Host implements Lifecycle {
     this.kernel.changes.forgetChild(child.slot)
     this.finish(child)
   }
-  private forkFailed(image: Image, parent: Task, result: number): void {
+  protected forkFailed(image: Image, parent: Task, result: number): void {
     this.room.drop(parent)
     parent.forkResult = result
     rewind(image, arenaOf(image), parent.entry, this.entrance)

@@ -919,13 +919,20 @@ export class SuspendHost extends Host {
   }
   /**
    * The stack that `image` has saved needs copies that are not here, and the look before the fork did not see it. Nothing
-   * is forked yet, but the program itself needs them to go on as well, so it waits here. Answers what runs next.
+   * is forked yet, but the program itself needs them to go on as well, so it waits here. Meanwhile the engine may have refused a
+   * memory, so it asks for its room once more, while it can still hear that there is none. Answers what runs next.
    */
   private async waitForCopies(image: Image): Promise<Image | undefined> {
     const p = image.place.seat.proc
     this.counters.unforeseen++
     const isWhole = await this.bringCopies(p, image.program)
-    if (isWhole && this.getsCopies(image)) return this.left(image, undefined)
+    const canGoOn = isWhole && this.getsCopies(image)
+    const errno = canGoOn ? await this.repeat(p, () => this.roomToFork(p, image)) : BLOCK
+    if (errno === 0) return this.left(image, undefined)
+    if (errno !== BLOCK) {
+      this.forkFailed(image, p, errno)
+      return image
+    }
     if (!this.calls.gone(p)) p.over = signaled(Signal.KILL)
     image.spoiled = true
     return this.left(image, LEAVE)
