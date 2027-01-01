@@ -87,7 +87,7 @@ export async function openPrograms(options: ProgramsOptions = {}): Promise<Progr
     wanted: (page, number, init) => {
       told = page
       runners[number] = init.lane
-      wanted?.(page, number, init)
+      return wanted?.(page, number, init)
     },
   }
   const hold = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
