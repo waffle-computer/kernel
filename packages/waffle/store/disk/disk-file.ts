@@ -231,7 +231,8 @@ export class VolumeFile implements DiskFile {
     storage = siteStorage(),
     sign?: SiteSign,
   ): Promise<VolumeFile> {
-    const known = await pathIn(volume, root, storage, sign)
+    const look: FolderAsk = { storage, root, sign, since: Date.now() }
+    const known = await pathIn(volume, look)
     const path = known ?? `${volume}.${crypto.randomUUID()}`
     // Also when it is known: in Chromium 159 a look for a file that a clear has taken breaks the site's files at another moment.
     const entry = await root.getFileHandle(path, { create: true })
@@ -239,7 +240,7 @@ export class VolumeFile implements DiskFile {
     try {
       // Chromium 161 also makes a file for a folder from before a clear, beside the one of a new tab. Nobody removes it, because the new
       // tab may have found it and saved its files there. While it is empty, `choosePath` passes over it.
-      if (file.getSize() === 0) await stopIfMoved(storage, root, sign)
+      if (file.getSize() === 0) await stopIfMoved(look)
       return file
     } catch (error) {
       // The mount retries a lost handle by opening the same file again.
@@ -256,7 +257,7 @@ export class VolumeFile implements DiskFile {
     storage = siteStorage(),
     sign?: SiteSign,
   ): Promise<VolumeFile | undefined> {
-    const path = await pathIn(volume, root, storage, sign)
+    const path = await pathIn(volume, { storage, root, sign, since: Date.now() })
     if (path === undefined) return undefined
     const entry = await root.getFileHandle(path)
     return new VolumeFile(storage, root, path, await openHandle(entry, { sign }), sign)
@@ -488,49 +489,55 @@ export function folderLook(volume: string, first: FirstLook, storage = siteStora
 /** Asks the sign before the folder: somebody else can have a file from before a clear open, see `stopIfCleared`. */
 async function namesFirst(first: FirstLook, storage: SiteStorage): Promise<readonly string[]> {
   const [root, sign] = await Promise.all([first.root, first.sign])
-  await stopIfCleared(sign?.isFound ? sign : undefined)
-  return (await namesNow(root, storage, sign)).names
+  await stopIfCleared(foundOf(sign))
+  return namesNow({ storage, root, sign, since: Date.now() })
 }
 
-/** Before an empty file counts. No start waits here for a sign that is late. The folder tells then, and beside a sign that is young. */
-async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSign): Promise<void> {
-  const found = sign?.isFound ? sign : undefined
-  await stopIfCleared(found)
-  if (!found?.isOld && !(await isSameRoot(storage, root))) throw new SiteCleared()
+/** What tells whoever works in the site's folder of a clear. */
+interface FolderAsk {
+  readonly storage: SiteStorage
+  readonly root: Directory
+  readonly sign: SiteSign | undefined
+  /** `Date.now()` before the root was compared for the first time. */
+  readonly since: number
+}
+/** No start waits for a sign that is late. */
+const foundOf = (sign: SiteSign | undefined): SiteSign | undefined =>
+  sign?.isFound ? sign : undefined
+/**
+ * Before the folder is listed, before a file is looked up, made or opened, and before an empty one counts. The folder tells while there is
+ * no sign, and beside one that was young when this began: that can be from the middle of a clear which takes the files of this root, and
+ * it doesn't tell of that however old it gets meanwhile.
+ */
+async function stopIfMoved({ storage, root, sign, since }: FolderAsk): Promise<void> {
+  await stopIfCleared(foundOf(sign))
+  if (sign?.wasOldAt(since)) return
+  if (!(await isSameRoot(storage, root))) throw new SiteCleared()
+  // A clear can come after that answer, and then a sign from before it tells. It may have been found only now.
+  await stopIfCleared(foundOf(sign))
 }
 async function listed(root: Directory): Promise<string[]> {
   const names: string[] = []
   for await (const name of root.keys()) names.push(name)
   return names
 }
-interface NamesNow {
-  readonly names: readonly string[]
-  /** The site's sign, if it was found by then. */
-  readonly found: SiteSign | undefined
-}
-async function namesNow(root: Directory, storage: SiteStorage, sign?: SiteSign): Promise<NamesNow> {
-  if (!(await isSameRoot(storage, root))) throw new SiteCleared()
-  // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
-  const found = sign?.isFound ? sign : undefined
-  await stopIfCleared(found)
-  return { names: await listed(root), found }
+async function namesNow(look: FolderAsk): Promise<readonly string[]> {
+  if (!(await isSameRoot(look.storage, look.root))) throw new SiteCleared()
+  // A clear can come after that answer, and again while the folder is being listed. In the middle of one, Chromium 159 still says that the
+  // folder is the same, and a listing right after that breaks the site's files. It answers the next question only when the clear is over.
+  await stopIfMoved(look)
+  return listed(look.root)
 }
 /**
  * Whoever waited for the lock through a clear may hold another lock than a new tab does. Rejects when an older version has saved a
  * workspace of this name and there is no volume.
  */
-async function pathIn(
-  volume: string,
-  root: Directory,
-  storage: SiteStorage,
-  sign?: SiteSign,
-): Promise<string | undefined> {
-  const { names, found } = await namesNow(root, storage, sign)
-  const { own, older } = namesOf(volume, names)
-  const path = await choosePath(own, root)
-  await stopIfCleared(found)
-  if (path === undefined)
-    await refuseOlder(volume, root, older, () => stopIfMoved(storage, root, sign))
+async function pathIn(volume: string, look: FolderAsk): Promise<string | undefined> {
+  const { own, older } = namesOf(volume, await namesNow(look))
+  const path = await choosePath(own, look)
+  // The next step makes or opens the file. A sign from the middle of a clear is still there when the files go.
+  await stopIfMoved(look)
+  if (path === undefined) await refuseOlder(volume, look.root, older, () => stopIfMoved(look))
   return path
 }
 interface Names {
@@ -551,9 +558,10 @@ async function sizeOf(name: string, root: Directory): Promise<number> {
  * A start that went on after a clear can have left an empty file beside the volume's own. Two that have something in them can both be
  * somebody's work, so this says so and chooses none.
  */
-async function choosePath(names: readonly string[], root: Directory): Promise<string | undefined> {
+async function choosePath(names: readonly string[], look: FolderAsk): Promise<string | undefined> {
   if (names.length < 2) return names[0]
-  const sizes = await Promise.all(names.map((name) => sizeOf(name, root)))
+  await stopIfMoved(look)
+  const sizes = await Promise.all(names.map((name) => sizeOf(name, look.root)))
   const filled = names.filter((_, i) => sizes[i]! > 0)
   if (filled.length > 1)
     throw new Error(`this volume has more than one file with data: ${filled.join(", ")}`)

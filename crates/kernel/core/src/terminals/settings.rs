@@ -111,8 +111,27 @@ impl Control<'_> {
                 Some(_) => Ok(Some(0)),
                 None => Err(Errno::EINVAL.into()),
             },
+            request::TCFLSH => {
+                self.flush_master()?;
+                Ok(Some(0))
+            }
+            // Only settings, which both sides share, wait for the foreground.
+            request::TCSBRK => Ok(Some(0)),
             _ => Ok(None),
         }
+    }
+    /// The input of this side is what the program has printed, and its output is what was typed.
+    #[inline(always)]
+    fn flush_master(self) -> Result<(), Errno> {
+        let what = Flush::from_number(self.arg).ok_or(Errno::EINVAL)?;
+        if what != Flush::Output {
+            line::flush(self.locked, self.terminal, Flush::Output);
+        }
+        if what != Flush::Input {
+            line::drop_waiting(self.locked, self.row);
+        }
+        go_on(self.locked, self.terminal);
+        Ok(())
     }
     /// The same for the other side.
     #[inline(always)]
