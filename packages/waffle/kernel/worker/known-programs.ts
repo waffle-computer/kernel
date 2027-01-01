@@ -50,8 +50,12 @@ export class KnownPrograms {
     const program = this.inFiles.has(key) ? this.in(key) : undefined
     return program?.module || program?.failure ? program : undefined
   }
-  /** A stranger that was refused may be one of those by now that the page vouches for. A saved workspace can have a copy of a program that the page installs later. */
+  /**
+   * A stranger that was refused may be one of those by now that the page vouches for. A saved workspace can have a copy of a program
+   * that the page installs later. That changes nothing for one with imports that no program may have.
+   */
   private reviewed(program: Program): Program {
+    if (program.importsAllowed === false) return program
     if (program.failure && this.image.vouched.count > program.vouched) program.failure = 0
     return program
   }

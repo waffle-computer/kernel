@@ -41,11 +41,7 @@ const QUIET: ReadonlySet<string> = new Set([
 ])
 const NO_RESULT: ReadonlySet<string> = new Set(["wasi_snapshot_preview1.proc_exit"])
 /** Their shapes leave out what they write through pointers inside of what they are given. */
-const DEEP: ReadonlySet<string> = new Set([
-  "runtime_proc.exec",
-  "runtime_proc.spawn",
-  "runtime_proc.poll",
-])
+const DEEP: ReadonlySet<string> = new Set(["runtime_proc.exec", "runtime_proc.spawn"])
 const LISTS: ReadonlySet<string> = new Set([
   "wasi_snapshot_preview1.fd_read",
   "wasi_snapshot_preview1.fd_pread",

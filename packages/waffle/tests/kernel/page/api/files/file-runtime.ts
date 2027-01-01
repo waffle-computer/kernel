@@ -134,6 +134,7 @@ export async function fileRuntime({
     dropGraphics: () => {},
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
+    offerBytes: () => () => Promise.resolve(),
     remember: () => {},
     packedProblem: () => undefined,
     openLanes: () => Promise.reject(new Error("no program can start here")),

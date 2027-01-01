@@ -92,7 +92,7 @@ test("each return leaves the program with the turn of its last In", async () => 
   const rig = await Rig.started()
   const turns = [rig.program.note_turn.value]
   for (let i = 0; i < 3; i++) {
-    await rig.call("interrupted")
+    await rig.call("start_status", 0)
     turns.push(rig.program.note_turn.value)
   }
   expect(turns).toEqual([2, 3, 4, 5])
@@ -530,7 +530,7 @@ test("such a program asks the kernel in Wasm, before each call and after it", as
     throw new Error("A call needs no JavaScript for this")
   }
   expect(await rig.call("getpid")).toBeGreaterThan(0)
-  expect(await rig.call("interrupted")).toBe(0)
+  expect(await rig.call("start_status", 0)).toBe(0)
   expect(await rig.call("clock_time_get", Clock.MONOTONIC, 0n, OUT)).toBe(0)
   expect(await rig.call("sched_yield")).toBe(0)
   expect(await rig.move("fd_write", to, PRIVATE, 4)).toBe(0)

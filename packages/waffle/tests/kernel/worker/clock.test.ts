@@ -50,7 +50,8 @@ function scene() {
     options: {},
     mayQueue: () => true,
     missed: () => {},
-    room: { leave: () => {}, keepBack: () => undefined },
+    room: { leave: () => {} },
+    slots: { keepBack: () => undefined },
     instances: { give: () => {} },
     mappings: { departs: () => undefined },
   }

@@ -61,7 +61,7 @@ export function workerWith(build: Bind) {
       ...own,
       companion,
       mappings: (worker) => mappedWorker(worker.core, worker, load),
-      share: (compiled) => post({ compiled }),
+      share: (compiled, bytes) => post({ compiled, bytes }),
       shareFile: (compiledFile) => post({ compiledFile }),
       want: (asked) => post({ asked }),
       shareMemory: (shared) => post({ shared }),

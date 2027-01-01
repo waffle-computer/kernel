@@ -57,7 +57,7 @@ const CALLS: readonly GuestImport[] = [
   { module: WASI, name: "sched_yield" },
   { module: PROC, name: "pipe2" },
   { module: PROC, name: "getpid" },
-  { module: PROC, name: "interrupted" },
+  { module: PROC, name: "start_status" },
   { module: PROC, name: "__waffle_wait32" },
   { module: PROC, name: "__waffle_wait64" },
   { module: PROC, name: ATOMIC },

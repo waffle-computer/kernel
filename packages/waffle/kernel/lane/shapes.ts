@@ -134,18 +134,9 @@ const PROC: Readonly<Record<string, string>> = {
   // At most so much. The request says what the last one is, see `REQUEST_BYTES`, so it has code of its own at the program's end.
   tty_ioctl: "i i *60",
   waitid: "i i i *32",
-  exec_access: "s s",
-  inherited_fd: "i",
-  interrupted: "",
   itimer_get: "i *32",
   itimer_set: "i *32 *32",
-  job_of: "i",
-  kill_job: "i i",
-  pipe: "*8",
-  // The released programs wait for one thing at a time.
-  poll: "*16 i i *16",
   signal_pending: "*8",
-  wait_job: "i i *8",
   epoll_create1: "i",
   epoll_ctl: "i i i *16",
   epoll_pwait: "i b16@5 I *8 *4",

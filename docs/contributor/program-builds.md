@@ -298,5 +298,5 @@ bun run test:tools
 bun run test:program-sdk
 ```
 
-See [Program releases](../program-release.md) for the `waffle-program-release/5` catalog format and
+See [Program releases](../program-release.md) for the `waffle-program-release/6` catalog format and
 publication pipeline in `waffle-computer/build-recipes`.

@@ -104,7 +104,7 @@ bun tools/wafflify-companions.ts programs
 The first command records every program that the crate's tests build a companion for.
 The second builds each of them whole, cut short and with changed bytes, and fails when
 too few of the whole ones get a companion. The third does the same for the released
-dash, Bash and git.
+Bash and git, as they were before their build packed them.
 
 `node packages/waffle/scripts/build-wafflify.ts` builds both into
 `packages/waffle/interrupt`, with one codegen unit for `wafflify.wasm`. To

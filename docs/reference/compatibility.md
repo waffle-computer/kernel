@@ -37,8 +37,9 @@ Build a C, C++ or Rust program again with the C library that this kernel pins if
 - Its build didn't [prepare](../contributor/program-builds.md#prepare-a-program-for-distribution) it.
 
 Such a program doesn't start. A shell says `cannot execute binary file: Exec format error`, and a page gets
-`start-failed` with `ENOEXEC`. The old library asks the kernel for two calls that it no longer has. The new one
-uses [`runtime_fs.mmap_shared`](../host-abi.md#shared-mappings) instead.
+`start-failed` with `ENOEXEC`. The console names one of the two calls that the kernel no longer has:
+`unsupported import runtime_fs.mmap_shared_attach` or `runtime_fs.mmap_shared_detach`. The new library uses
+[`runtime_fs.mmap_shared`](../host-abi.md#shared-mappings) instead.
 
 A prepared program starts also with the old library, and its private mappings work. It can't map a file
 as shared and writable. For that, build it again as well. None of the programs in `programs-v0.0.44` is affected.
@@ -59,7 +60,7 @@ qualified together or rebuild with the matching sysroot and
 
 The program release pipeline in
 [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) distributes
-versioned `waffle-program-release/5` catalogs and payloads under
+versioned `waffle-program-release/6` catalogs and payloads under
 `https://packages.waffleos.dev/v1/program-releases/<tag>/`. Pin the catalog SHA-256 and match
 `runtime.waffleHostInterface` and `wafflify.revision` against your `@waffle-os/runtime` version.
 See [program distribution](../adr/010-package-distribution.md) and
