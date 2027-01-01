@@ -29,22 +29,32 @@ fn rejects_missing_or_misaligned_room_and_private_memory() {
     assert!(process(&common::module("(module (memory 64))"), &private).is_err());
 }
 
-#[test]
-fn reservation_fits_the_initial_thread_and_every_sibling_exactly() {
-    // This workspace is also distributed without kernel sources. Compare the two
-    // sides here, without adding a production dependency on the kernel.
-    let layout = include_str!("../../kernel/abi/src/layout.rs");
-    let limit = layout
+/// A number of the kernel's `StoreNotes`, such as `room: 32 << 10,`.
+fn of_the_kernel(name: &str) -> u32 {
+    let contract =
+        include_str!("../../../packages/waffle/kernel/shared-memory/exchange/contract.ts");
+    let value = contract
         .lines()
         .find_map(|line| {
             line.trim()
-                .strip_prefix("pub const MAX_THREADS: i32 = ")?
-                .strip_suffix(';')?
-                .parse::<u32>()
-                .ok()
+                .strip_prefix(name)?
+                .strip_prefix(": ")?
+                .strip_suffix(',')
         })
         .unwrap();
-    let required = 16 + (1 << 20) + (1 + limit) * (32 << 10);
+    let (number, shift) = value.split_once(" << ").unwrap_or((value, "0"));
+    number.parse::<u32>().unwrap() << shift.parse::<u32>().unwrap()
+}
+
+#[test]
+fn reservation_is_exactly_what_the_kernel_uses_for_any_number_of_threads() {
+    // This workspace is also distributed without kernel sources. Compare the two
+    // sides here, without adding a production dependency on the kernel. Threads that
+    // find all rooms taken have theirs elsewhere, so MAX_THREADS has no part in this.
+    let rooms = of_the_kernel("rooms") * of_the_kernel("room");
+    let required = of_the_kernel("header") + of_the_kernel("bytes") + rooms;
+    // Every program that is linked for it has reserved this much.
+    assert_eq!(required, 2_129_936);
     let guest = common::module(r#"(module (import "env" "memory" (memory 64 64 shared)))"#);
     let mut opts = options();
     let exact = 64 * AREA - required;

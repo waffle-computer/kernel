@@ -9,6 +9,9 @@ interface Stretch {
   readonly end: number
 }
 
+/** Of the header only the bounds. Which rooms there are comes from what was saved, as the rooms themselves do. */
+const BOUNDS_BYTES = 8
+
 /** The copies, their twins and the notes that belong to the memory and not to who runs in it. */
 export function sharedStretches(
   { exports }: Pick<MappedImage, "exports">,
@@ -23,7 +26,10 @@ export function sharedStretches(
   const { store_notes } = exports as Partial<NotedProgram>
   if (!store_notes) return copies
   const notes = store_notes.value >>> 0
-  return copies.concat({ from: notes - StoreNotes.header, end: notes + StoreNotes.bytes })
+  return copies.concat(
+    { from: notes + StoreNotes.low, end: notes + StoreNotes.low + BOUNDS_BYTES },
+    { from: notes, end: notes + StoreNotes.bytes },
+  )
 }
 
 /**

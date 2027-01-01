@@ -182,7 +182,7 @@ console.log("14 scalar and vector stores, 3 bulk operations, 66 address atomics 
 
 // All instances borrow one memory. Keep every slot live while the others write.
 const shared = new WebAssembly.Memory({ initial: 64, maximum: 65536, shared: true })
-const threads = Array.from({ length: StoreNotes.threads }, (_, i) => {
+const threads = Array.from({ length: StoreNotes.rooms }, (_, i) => {
   const { exports } = new WebAssembly.Instance(program, {
     env: { memory: shared },
     runtime_proc: {

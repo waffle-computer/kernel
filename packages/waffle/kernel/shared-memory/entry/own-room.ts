@@ -4,6 +4,14 @@ import { StoreNotes } from "../exchange/contract.ts"
 
 const TAG_LONGS = 2
 
+/** A page more for the program, which never hears of it. Answers its address. Throws a `RangeError` when the program can't grow. */
+export function newPage(guest: Guest, grow: (pages: number) => number): number {
+  const pages = grow(1)
+  if (pages < 0) throw new RangeError("no room for the exchange in the program's memory")
+  guest.follow()
+  return pages * PAGE_BYTES
+}
+
 /**
  * The room for an exchange in a program without notes, which keeps none itself. Its memory grows by a page that it never hears
  * of, and the page has a tag behind the room. An instance can go from one process to another. So before the same thread or the
@@ -21,10 +29,7 @@ export class OwnRoom {
   /** Where it is. It throws a `RangeError` when the program can't grow. */
   take(): number {
     if (this.at !== undefined && this.isMine(this.at)) return this.at
-    const pages = this.grow(1)
-    if (pages < 0) throw new RangeError("no room for the exchange in the program's memory")
-    this.guest.follow()
-    this.at = pages * PAGE_BYTES
+    this.at = newPage(this.guest, this.grow)
     this.tagOf(this.at).set(this.tag)
     return this.at
   }

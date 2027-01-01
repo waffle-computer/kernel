@@ -11,8 +11,11 @@ export const { piece, batch } = StoreNotes
 export const page = PAGE_BYTES
 export const turn = 7
 export const first = page + StoreNotes.header
-const end = first + StoreNotes.bytes + StoreNotes.room * StoreNotes.threads
+const end = first + StoreNotes.bytes + StoreNotes.room * StoreNotes.rooms
 export const copy = Math.ceil(end / page) * page
+
+/** The address of a reserved room. */
+export const roomAt = (room: number): number => first + StoreNotes.bytes + room * StoreNotes.room
 
 export function programAt(address: number): NotedProgram {
   return {
@@ -48,9 +51,8 @@ export function scene(bytes = page, at = copy, base = first) {
   size.words[0] = pages
   guest.bind(memory, size)
   const program = programAt(base)
-  const thread = StoreNotes.threads - 1
-  const room = base + StoreNotes.bytes + thread * StoreNotes.room
-  const run = bind(guest, { program, thread })
+  const room = base + StoreNotes.bytes + (StoreNotes.rooms - 1) * StoreNotes.room
+  const run = bind(guest, { program, room })
   const state = { seen: 0n, brought: turn, alone: false }
   const map: Mapping = { copy: at, twin, bytes, ...state }
   const notes = new Uint32Array(

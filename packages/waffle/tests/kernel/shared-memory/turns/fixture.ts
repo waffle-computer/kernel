@@ -29,7 +29,7 @@ import { Operation, PAGE, partAt, READ, WRITE } from "../../core/mapping-fixture
 import { giveMemory } from "../../given-memory.ts"
 import { programTask } from "../../processes.ts"
 import { AT_CWD, makeWorld, newWorker, OTHER, WORKER, type World } from "../../world.ts"
-import { bind, copy as COPY, first, piece, programAt } from "../fixture.ts"
+import { bind, copy as COPY, first, piece, programAt, roomAt } from "../fixture.ts"
 
 export { PAGE, piece }
 export const PAGES = 64
@@ -373,7 +373,7 @@ export class Thread {
       guest,
       notes: hasNotes ? this.program.store_notes.value : 0,
       run: watched(
-        bind(guest, hasNotes ? { program: this.program, thread: room } : { room: PAGE }),
+        bind(guest, hasNotes ? { program: this.program, room: roomAt(room) } : { room: PAGE }),
         this.alone,
       ),
       homes: {

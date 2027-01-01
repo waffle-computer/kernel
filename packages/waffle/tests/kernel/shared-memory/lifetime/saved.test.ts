@@ -24,11 +24,12 @@ const saved = (ranges: SavedMemory["ranges"]): SavedMemory => ({
   ranges,
 })
 
-test("a copy, its twin and the notes with their header belong to the memory", () => {
+test("a copy, its twin and the notes with their bounds belong to the memory, but not which rooms there are", () => {
   expect(sharedStretches(noted, [row(MapFlag.Filled)])).toEqual([
     { from: COPY, end: COPY + PAGE },
     { from: TWIN, end: TWIN + PAGE },
-    { from: NOTES - StoreNotes.header, end: NOTES + StoreNotes.bytes },
+    { from: NOTES + StoreNotes.low, end: NOTES + StoreNotes.high + 4 },
+    { from: NOTES, end: NOTES + StoreNotes.bytes },
   ])
 })
 test("one that can only be read has no twin, and a program may have no notes", () => {

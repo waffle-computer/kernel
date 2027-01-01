@@ -5,6 +5,7 @@ import { EXCHANGE_VALUES } from "../../../../kernel/shared-memory/exchange/contr
 import { loadExchange } from "../../../../kernel/shared-memory/exchange/exchange.ts"
 import type { ThreadOptions } from "../../../../kernel/shared-memory/turns/part.ts"
 import { chooseForFile } from "../../scene.ts"
+import { roomAt } from "../fixture.ts"
 import { AT, PAGE, run, System, type Thread } from "./fixture.ts"
 
 await chooseForFile(afterAll)
@@ -75,7 +76,7 @@ class Moments {
     const happen = (): void => this.happen()
     return {
       ...given,
-      run: looking(guest, { program, thread: 0 }),
+      run: looking(guest, { program, room: roomAt(0) }),
       core: {
         kernel: core.kernel,
         stage: core.stage,
