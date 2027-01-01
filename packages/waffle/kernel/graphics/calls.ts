@@ -9,6 +9,7 @@ import { LogicalAppend } from "../../browser/gpu/transport.ts"
 import { EBUSY, EINVAL, EPIPE } from "../../core/control/errno.ts"
 import type { BLOCK } from "../abi/calls.ts"
 import type { NO_DEADLINE, Seat } from "../abi/placement.ts"
+import type { RustCore } from "../core/core.ts"
 import type { Guest } from "../abi/wire.ts"
 import { rethrowStackExhaustion } from "../../proc/intrinsics/core.ts"
 import type { WorkerKernel as Kernel } from "../worker/task/binding.ts"
@@ -41,7 +42,11 @@ export type AllNoted = WeakMap<Asker, Noted>
 export interface Caller {
   readonly seat: Pick<Seat<Asker>, "proc" | "deadline">
   readonly guest: Guest
-  readonly calls: { readonly kernel: Kernel; tick(proc: Asker): number }
+  readonly calls: {
+    readonly kernel: Kernel
+    readonly core: Pick<RustCore, "waitNow">
+    tick(proc: Asker): number
+  }
   readonly page: Questions
   readonly noted: AllNoted
   readonly BLOCK: typeof BLOCK
@@ -176,13 +181,13 @@ export function completions(
   if (connection === BLOCK) return BLOCK
   if (typeof connection === "number") return readEnds(caller, connection)
   if (seat.deadline === NO_DEADLINE)
-    seat.deadline = ns < 0 ? Infinity : performance.now() + ns / NS_PER_MS
+    seat.deadline = ns < 0 ? Infinity : calls.core.waitNow() + ns / NS_PER_MS
   const asleep = calls.kernel.blockUntil(proc.slot)
   const seen = connection.replies.sequence()
   const isTurn = reading?.turn !== undefined || connection.tryRead()
   if (!isTurn && !reading) return readEnds(caller, -EBUSY)
   const result = isTurn ? connection.drain(guest.bytes.subarray(ptr, ptr + length)) : 0
-  if (result === 0 && performance.now() < seat.deadline) {
+  if (result === 0 && calls.core.waitNow() < seat.deadline) {
     // While its handlers ran, another thread has begun to read. That one is first then.
     if (isTurn) connection.readers.add(proc.slot, seen)
     else connection.turns.add(proc.slot, ReaderLock.held)

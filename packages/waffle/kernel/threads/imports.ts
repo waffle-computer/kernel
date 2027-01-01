@@ -1,5 +1,5 @@
 /** The imports that a program with threads needs beside those of `abi/imports.ts`, as far as the host makes them. */
-import { timeOf } from "../abi/clocks.ts"
+import { wallNow } from "../../store/clock.ts"
 import type { Placement, Seat } from "../abi/placement.ts"
 import { Clock, clockErrno, type GuestMemory, writeNs } from "../abi/wire.ts"
 import type { WorkerCalls } from "../worker/task/binding.ts"
@@ -15,7 +15,7 @@ type Make = () => WebAssembly.ImportValue
 export function threadImports(
   seat: Seat<Task>,
   guest: GuestMemory,
-  calls: Pick<WorkerCalls, "cpuTime" | "spawnThread">,
+  calls: Pick<WorkerCalls, "core" | "cpuTime" | "spawnThread">,
   placement: Placement<Task>,
 ): Readonly<Record<string, Make>> {
   const plain =
@@ -23,15 +23,15 @@ export function threadImports(
     () =>
       placement.plain(seat, call as WebAssembly.ImportValue, signature)
 
+  const read = (which: number): number => {
+    if (which === Clock.REALTIME) return wallNow()
+    if (which === Clock.MONOTONIC) return calls.core.moment()
+    return calls.cpuTime(seat.proc, which === Clock.PROCESS_CPU)
+  }
   function clock(which: number, _precision: bigint, out: number): number {
     const errno = clockErrno(guest, which, out)
     if (errno !== 0) return errno
-    const cpu = which === Clock.PROCESS_CPU || which === Clock.THREAD_CPU
-    writeNs(
-      guest.view,
-      out >>> 0,
-      cpu ? calls.cpuTime(seat.proc, which === Clock.PROCESS_CPU) : timeOf(which),
-    )
+    writeNs(guest.view, out >>> 0, read(which))
     return 0
   }
   return {

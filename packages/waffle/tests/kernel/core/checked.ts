@@ -230,7 +230,7 @@ export class CheckedCore extends TimedCore {
     this.mustBeFree("now")
     return super.now()
   }
-  protected override moment(): number {
+  override moment(): number {
     this.mustBeFree("moment")
     return this.readMoment()
   }

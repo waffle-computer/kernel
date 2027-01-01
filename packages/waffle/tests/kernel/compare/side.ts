@@ -101,7 +101,7 @@ const PROCESSES = 48
 /** Files in memory at the same time. */
 const ROWS = 512
 /** Counters that say how much work it was, and nothing about the system. */
-const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
+const COUNTERS = [G.Told, G.Told + 1, G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 
 /**
  * How often a thread was woken, what its call on a terminal keeps for the next step, which list the call has joined, and which signals of

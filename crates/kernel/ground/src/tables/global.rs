@@ -2,6 +2,7 @@
 use super::files::WaitList;
 use super::memory_groups::{Loss, RunnerId};
 use super::processes::{Pid, Status};
+use crate::abi::times::Moment;
 use crate::at;
 use crate::ids::{FileId, PipeId, Slot};
 use crate::layout::{Over, global};
@@ -38,6 +39,8 @@ unsafe fn fixed<T: Field>(place: u32) -> &'static T {
 globals! {
     /// When the system began, on the clock that nobody can set. The page says it before anything runs.
     began: Word<f64> = BEGAN;
+    /// The latest moment that the clock has told anybody, see `clock.rs` of the core.
+    told: Word<Moment> = TOLD;
     /// The number that the next process gets, or 0 before the first.
     next_pid: Word<Pid> = NEXT_PID;
     /// The numbers have begun again, so each has to be looked for.

@@ -65,6 +65,7 @@ const WITHOUT_LOCK: Reasons = {
   "memories::set_memory_pages":
     "only the program that has the memory says how much of it is its own",
   "memories::grow_memory": "the same, and it looks again when another thread was faster",
+  "clock::tell": "the latest moment that anybody was told, which only grows, each time in one step",
   "memories::starve": "it only counts how often somebody has asked",
   "workers::be_ready": "a Worker that begins, which nobody has given anything yet",
   "workers::set_idle": "a hint, and the swap leaves a Worker alone that was told to stop",

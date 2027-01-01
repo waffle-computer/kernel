@@ -29,7 +29,10 @@ const DATE_ERROR_MS = 1
 const within = (value: number, least: number, most: number): number =>
   Math.min(Math.max(value, least), most)
 
-/** Milliseconds that all agents of a page count alike. It never goes back, and nobody can set it. */
+/**
+ * Milliseconds that all agents of a page count alike, to within some microseconds. It never goes back in one agent, and nobody can
+ * set it. What programs in different Workers are told goes through `RustCore.moment`, so that it never goes back between them either.
+ */
 export const sharedNow = (): number => origin + now()
 /** A moment of the shared clock on `now`. */
 export const ofShared = (moment: number): number => moment - origin

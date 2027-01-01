@@ -79,6 +79,7 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [PROC, "thread_exit"],
   [WASI, "fd_readdir"],
   [PROC, "clock_nanosleep"],
+  [WASI, "clock_time_get"],
   [WASI, "poll_oneoff"],
   [PROC, "ppoll"],
   [PROC, "tty_openpt"],
@@ -559,6 +560,12 @@ export class Program {
   }
   waitid(kind: number, id: number, options: number): number | undefined {
     return this.call(PROC, "waitid", kind, id, options, OUT)
+  }
+  /** What the clock says, in nanoseconds. */
+  clock(clock: Clock): bigint {
+    const errno = this.call(WASI, "clock_time_get", clock, 0n, TIME)
+    if (errno !== 0) throw new Error(`clock ${clock}: errno ${errno}`)
+    return this.view.getBigInt64(TIME, true)
   }
   /** Until a time of the clock, or with `isLong` for so many milliseconds. */
   sleep(clock: Clock, milliseconds: number, isLong: boolean): number | undefined {

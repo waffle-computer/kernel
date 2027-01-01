@@ -389,7 +389,7 @@ export class LaneCore {
         this.now.done = 0
         return done
       }),
-      now: as(() => performance.now()),
+      now: as(() => core.waitNow()),
       of_shared: as(ofShared),
       of_wall: as(ofWall),
       wait_for_lock: as(() => core.around.awaitLock()),

@@ -34,6 +34,7 @@ const SYSTEM = fieldsOf(
     "ProcHigh",
     "Marks",
     "Idle",
+    "Told",
     "DiskWait",
     "LoadAt",
     "LoadRan",

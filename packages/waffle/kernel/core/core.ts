@@ -1,5 +1,5 @@
 /** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
-import { ofWall, sharedNow, toShared } from "../../store/clock.ts"
+import { ofShared, ofWall, sharedNow, toShared } from "../../store/clock.ts"
 import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import { G } from "../tables/layout.ts"
@@ -138,6 +138,7 @@ export interface Around {
 interface AtOnce {
   version(): number
   file_over(caller: number): void
+  tell(own: number): number
 }
 /** What the core needs of a `SystemImage`. */
 export interface Programs {
@@ -254,9 +255,20 @@ export class RustCore extends HostCalls {
   protected now(): number {
     return Date.now()
   }
-  /** On the clock of the times in the tables, which nobody sets. Those of files are on the other one. */
-  protected moment(): number {
-    return sharedNow()
+  /**
+   * On the clock of the times in the tables, which nobody sets. Those of files are on the other one. It is never before a moment that
+   * another Worker was told earlier, see `clock.rs`.
+   */
+  moment(): number {
+    return this.atOnce.tell(sharedNow())
+  }
+  /**
+   * From when a wait counts, and what says whether it is over, on this Worker's own clock. A program can have read a moment that this Worker's own
+   * clock has not reached. What it waits for from there would otherwise end too early, by as much as the two clocks are apart.
+   */
+  waitNow(): number {
+    const own = performance.now()
+    return Math.max(own, ofShared(this.atOnce.tell(toShared(own))))
   }
   protected woken(slot: number): void {
     this.around.onWake?.(slot)

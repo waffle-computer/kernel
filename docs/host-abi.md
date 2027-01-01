@@ -433,7 +433,13 @@ no process, without changing the output. Invalid output spans return `EFAULT` (2
 clock reports a resolution of one millisecond. Poll clock subscriptions accept only 0 and 1;
 other clocks produce events with `EINVAL`.
 
-Workers synchronize their monotonic clocks with the page on startup.
+Workers synchronize their monotonic clocks with the page on startup, to within some
+microseconds. The kernel hides what is left of the difference, as Linux does between
+processors: no thread or process reads a MONOTONIC time from before one that another has
+read already. Two readings can be equal. A wait for a length of time counts from the last
+time that anybody has read. Programs with a JavaScript adapter are the exception. Their
+Worker has no access to the kernel's memory, so they read its own clock, and only their own
+readings are in order.
 Use MONOTONIC for elapsed time and REALTIME for calendar time. The latter
 tracks adjustments to the computer's clock. Neither guarantees that a
 suspended tab will run at a deadline.
