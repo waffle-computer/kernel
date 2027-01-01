@@ -6,6 +6,13 @@ import { Crate } from "./crates.ts"
 const { ENDS, CALLS } = Crate
 const clearNews = "return me.set(child.row().news(), ChildNews::None);"
 const sendChildSignal = "    send(me, parent, Signal::CHLD);\n"
+/** Also for a reader at a terminal. */
+export const neverWokenAgain = fault(
+  ...Fault.RESUME,
+  Crate.SIGNALS,
+  "    wake_threads(me, home);\n    tell_parent(me, row, ChildNews::Continued, Signal::CONT);\n",
+  "    tell_parent(me, row, ChildNews::Continued, Signal::CONT);\n",
+)
 export const familyFaults = [
   fault(...Fault.REPEAT, ENDS, clearNews, "return;"),
   fault(...Fault.NEWS, Crate.SIGNALS, sendChildSignal, ""),
@@ -22,12 +29,7 @@ export const familyFaults = [
     "    if news != ChildNews::Continued { send(me, parent, Signal::CHLD); }\n",
   ),
   fault(...Fault.ADOPT, ENDS, "            tell_parent_of_end(me, other);\n", ""),
-  fault(
-    ...Fault.RESUME,
-    Crate.SIGNALS,
-    "    wake_threads(me, home);\n    tell_parent(me, row, ChildNews::Continued, Signal::CONT);\n",
-    "    tell_parent(me, row, ChildNews::Continued, Signal::CONT);\n",
-  ),
+  neverWokenAgain,
   fault(...Fault.WAKE, ENDS, "    wake_threads(me, parent);\n", ""),
   fault(...Fault.STATUS, ENDS, "child.status.number()", "0"),
   fault(...Fault.COLLECT, ENDS, "!wait.keeps", "false"),
