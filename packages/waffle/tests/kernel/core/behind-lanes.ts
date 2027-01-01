@@ -20,7 +20,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
 import { P } from "../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../lock-keeper.ts"
-import { AT_CWD, OTHER, WORKER } from "../world.ts"
+import { AT_CWD, makeWorld, OTHER, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { childOf } from "./relatives.ts"
@@ -74,8 +74,10 @@ export class Lanes {
   private readonly rust: LaneCore
   private late: Promise<number> | undefined
   private other: Rival | undefined
-  constructor(durable = false) {
+  /** With so many pages in the cache, or the few of the other tests. */
+  constructor(durable = false, pages?: number) {
     this.h = new Hand(durable)
+    if (pages !== undefined) this.h.with(makeWorld(durable, pages))
     const { kernel, calls } = this.h.world
     const core = kernel.core as unknown as RustCore
     const waits = promisedWaits(calls as Calls<Task>, (p) => this.wait(p))

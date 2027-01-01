@@ -4,8 +4,8 @@ import { Guest } from "../../../kernel/abi/wire.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
 import type { LaneBuffers } from "../../../kernel/lane/layout.ts"
 
-const MEMORY_PAGES = 16
-const [IOVEC, OUT, BYTES] = [64, 96, 65536]
+const WASM_PAGE = 65536
+const [IOVEC, OUT, BYTES] = [64, 96, WASM_PAGE]
 const WASI = "wasi_snapshot_preview1"
 /** The imports of the program, in the order that its lane knows them by. */
 export const WANTED = ["fd_write", "fd_fdstat_get"].map((name) => ({ module: WASI, name }))
@@ -21,7 +21,7 @@ export type Written = readonly [errno: number, bytes: number]
 if (!Bun.isMainThread)
   self.onmessage = ({ data: { lane, fd, byte, bytes } }: MessageEvent<Writing>) => {
     const guest = new Guest()
-    guest.bind(new WebAssembly.Memory({ initial: MEMORY_PAGES }))
+    guest.bind(new WebAssembly.Memory({ initial: Math.ceil((BYTES + bytes) / WASM_PAGE) }))
     const imports = new Caller(lane, guest).imports(WANTED, NO_STRINGS, NO_STRINGS)
     guest.bytes.fill(byte, BYTES, BYTES + bytes)
     guest.view.setUint32(IOVEC, BYTES, true)
