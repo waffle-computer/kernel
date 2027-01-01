@@ -144,6 +144,7 @@ function borrow(context: Context<PipePlan>, host: Host): void {
     found.set(own)
     note(N.BORROWED, found.filter((byte) => byte !== MINE).length)
     host.releaseBlocks(first, bytes)
+    note(N.RELEASED)
   }
 }
 
@@ -200,6 +201,7 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [ROW + K.I.State, Saw.STATE],
   [ROW + K.I.Bytes, Saw.BYTES],
   [ROW + K.I.Writers, Saw.WRITERS],
+  [ROW + K.I.Need, Saw.NEED],
 ])
 class PipeWatch extends CallWatch {
   /** Also from whoever undoes a change, with an atomic store for each word. */

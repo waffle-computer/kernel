@@ -73,6 +73,16 @@ export const pipeFaults = [
     "need == 0 || least < need",
     "need == 0 || least > need",
   ),
+  {
+    ...fault(
+      "writer-not-called-when-blocks-come-back",
+      WAITS,
+      PIPES,
+      "        told = wake_also(me, row.write_wait(), Ready::WRITE, told);\n",
+      "",
+    ),
+    expectedCause: "a writer sleeps although there is room",
+  },
   // In the second step of a long read. The first one never waits with bytes in hand.
   fault(
     "reader-waits-until-all-is-there",

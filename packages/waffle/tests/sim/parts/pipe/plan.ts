@@ -70,6 +70,8 @@ export enum N {
   /** The page begins to end the process of the one that has ended, and is through with that. */
   BURIES = 11,
   BURIED = 12,
+  /** The call that gives the borrowed blocks back has returned. */
+  RELEASED = 13,
 }
 /** What the simulator saw of the pipe's row. Each was `a` and is `b`. */
 export enum Saw {
@@ -83,6 +85,8 @@ export enum Saw {
   WRITERS = FIRST_OF_PART + 5,
   /** Which Worker has a block on loan for a long write, or `NOBODY`. Only the core in Rust lends them. */
   LOAN = FIRST_OF_PART + 6,
+  /** How much room the pipe is asked to tell writers about. */
+  NEED = FIRST_OF_PART + 7,
 }
 
 export const letterOf = (writer: number, count: number): number =>

@@ -69,17 +69,32 @@ const [FIRST_MS, SECOND_MS, BLOCK_MS, READER_MS] = [1, 3, 2, 6] as const
  * more byte moves all of that to it, while the long write still waits.
  */
 class Growing extends LockOrders<PipePlan> {
-  *all(): Generator<Case<PipePlan>> {
+  private whileBorrowed(shortMs: number): Pause[] {
     this.look([])
     const asks = this.noted(BORROWER, N.ASKS)!
-    const pauses: readonly Pause[] = [
+    return [
       [BORROWER, this.givesBack(BORROWER, asks.step)!.own + 1, BLOCK_MS],
-      [SHORT, this.accessesOf(SHORT)[0]!.own, FIRST_MS],
+      [SHORT, this.accessesOf(SHORT)[0]!.own, shortMs],
     ]
+  }
+  *all(): Generator<Case<PipePlan>> {
+    const pauses = this.whileBorrowed(FIRST_MS)
     this.look([], { pauses })
     const second = this.notes.filter((note) => note.actor === READER && note.kind === N.GOT)[1]!
     for (const { own, step } of this.accessesOf(READER))
       if (step <= second.step) yield this.standing(pauses.concat([[READER, own, READER_MS]]))
+  }
+  /**
+   * The long writer fills the small ring and sleeps. Let the short one grow it after the borrower unlocks but before it calls
+   * the long writer. The last reader leaves later so even a writer that missed the call can finish.
+   */
+  beforeCall(): Case<PipePlan> {
+    const pauses = this.whileBorrowed(SECOND_MS)
+    pauses.push([READER, this.accessesOf(READER)[0]!.own, READER_MS])
+    this.look([], { pauses })
+    const borrowed = this.noted(BORROWER, N.BORROWED)!
+    pauses.push([BORROWER, this.givesBack(BORROWER, borrowed.step)!.own + 1, BLOCK_MS])
+    return this.caseWith([], { pauses })
   }
   /** The short writer also waits between its writes. */
   private standing(pauses: readonly Pause[]): Case<PipePlan> {
@@ -182,6 +197,9 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
   "a-pipe-that-grows": searchOf(suite, [GROWN], (runner) =>
     new Growing(runner, suite, lending, BORROWER).all(),
   ),
+  "a-pipe-that-grows-before-the-call": searchOf(suite, [GROWN], (runner) => [
+    new Growing(runner, suite, { ...lending, leavesAfter: 1 }, BORROWER).beforeCall(),
+  ]),
   // An empty pipe begins anew. The writer comes when somebody has read the byte before its bytes.
   "every-end-of-a-new-beginning": everyEndOf(suite, {
     plans: [{ ...plan, writes: [[ONE_STEP], [1]], ends: LONG }],

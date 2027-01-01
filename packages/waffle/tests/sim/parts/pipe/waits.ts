@@ -13,7 +13,7 @@ import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { rowOf } from "../tables.ts"
-import { N, type PipePlan, processesOf, readerOf, Saw, slotOf } from "./plan.ts"
+import { borrowerOf, N, type PipePlan, processesOf, readerOf, Saw, slotOf } from "./plan.ts"
 
 export const WAITS = "pipe.waits"
 /** Somebody found nothing for it and was called before it slept, so it looked again. */
@@ -67,6 +67,11 @@ export class Waits {
         this.left.add(this.plan.ends!)
         this.busy.delete(this.plan.ends!)
         return void this.busy.delete(actor)
+      case Saw.NEED:
+        // Returning blocks clears the request under the lock. The borrower calls the writers after it unlocks.
+        if (b === 0 && this.plan.borrows > 0 && actor === borrowerOf(this.plan))
+          this.busy.add(actor)
+        return
       case Saw.BLOCK:
         this.block = b
         return void this.busy.add(actor)
@@ -76,6 +81,7 @@ export class Waits {
       case N.WROTE:
       case N.GOT:
       case N.BORROWED:
+      case N.RELEASED:
       case N.REFUSED:
         return void this.busy.delete(actor)
     }
