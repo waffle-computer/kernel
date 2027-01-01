@@ -2,14 +2,15 @@ import { expect, test } from "bun:test"
 import { EXCHANGE_VALUES, StoreNotes } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { loadExchange } from "../../../kernel/shared-memory/exchange/exchange.ts"
 import { Guest } from "../../../kernel/abi/guest.ts"
-import { bind, copy, first, page, piece, programAt, scene, turn } from "./fixture.ts"
+import { bind, copy, first, page, piece, programAt, roomAt, scene, turn } from "./fixture.ts"
 
-test("validate the recipe and all thread rooms before using them", () => {
-  const { guest, program } = scene()
-  for (const thread of [-1, 0.5, StoreNotes.threads])
-    expect(() => bind(guest, { program, thread })).toThrow(RangeError)
+test("validate the recipe and the room before using them", () => {
+  const { guest, program, data } = scene()
+  const taken = [first - StoreNotes.header, first, roomAt(0) - 16, roomAt(StoreNotes.rooms) - 16]
+  for (const room of taken.concat(roomAt(0) + 8, -16, copy + 8, data.length))
+    expect(() => bind(guest, { program, room })).toThrow(RangeError)
   for (const at of [0, StoreNotes.header, first + 1, copy])
-    expect(() => bind(guest, { program: programAt(at), thread: 0 })).toThrow(RangeError)
+    expect(() => bind(guest, { program: programAt(at), room: roomAt(0) })).toThrow(RangeError)
   for (const room of [3, -16, guest.bytes.length - StoreNotes.room + 16])
     expect(() => bind(guest, { room })).toThrow(RangeError)
   const privateGuest = new Guest()
@@ -41,6 +42,27 @@ test("reject partial pages, overlapping ranges and hidden backing before selecti
   }
   expect(file.brings).toBe(0n)
   expect(data[twin]).toBe(0)
+})
+
+test("a mapping lies neither over the notes nor over a room elsewhere", () => {
+  const { guest, program, map, file, twin } = scene()
+  const own = { from: twin, end: twin + page }
+  const [other, before] = [copy, first - StoreNotes.header]
+  for (const room of [own.from, own.end - StoreNotes.room]) {
+    const run = bind(guest, { program, room })
+    run.setTurn(turn)
+    for (const over of [{ twin }, { copy: twin, twin: other }, { twin: before }]) {
+      const bad = { ...map, ...over }
+      expect(() => run.hasStores(bad)).toThrow(RangeError)
+      expect(() => run.exchange(bad, file)).toThrow(RangeError)
+      expect(() => run.fill(bad, file)).toThrow(RangeError)
+    }
+    // The same memory is free for whoever has a reserved room.
+    expect(run.hasStores({ ...map, twin: 0 })).toBe(false)
+  }
+  const reserved = bind(guest, { program, room: roomAt(1) })
+  reserved.setTurn(turn)
+  expect(reserved.hasStores(map)).toBe(false)
 })
 
 test("the held part contains exactly the data and one u64 per piece", () => {

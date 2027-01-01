@@ -1,11 +1,23 @@
 import { expect, test } from "bun:test"
 import { StoreNotes } from "../../../kernel/shared-memory/exchange/contract.ts"
-import { batch, bind, copy, fileOf, first, page, piece, programAt, scene, turn } from "./fixture.ts"
+import {
+  batch,
+  bind,
+  copy,
+  fileOf,
+  first,
+  page,
+  piece,
+  programAt,
+  roomAt,
+  scene,
+  turn,
+} from "./fixture.ts"
 
 test("each thread notes kernel writes with the turn after re-entry, including the last piece", () => {
   const { run, notes, program, guest, map, room, data } = scene()
   const sibling = programAt(first)
-  const other = bind(guest, { program: sibling, thread: 0 })
+  const other = bind(guest, { program: sibling, room: roomAt(0) })
   other.setTurn(turn - 1)
   other.note(copy, 1)
   run.setTurn(turn + 1)

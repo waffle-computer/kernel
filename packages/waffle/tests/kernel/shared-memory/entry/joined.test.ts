@@ -74,6 +74,7 @@ const PAGE = 65536
 const PAGES = copy / PAGE + 8
 /** With a page for the exchanges of each of two threads that have no notes. */
 const MOST_PAGES = PAGES + 2
+const ALL_RESERVED = (1n << BigInt(StoreNotes.rooms)) - 1n
 const [LIST, OUT, DATA] = [256, 512, 1024]
 const COPY = copy
 const TWIN = copy + PAGE
@@ -416,7 +417,10 @@ class Program {
     await this.occupy(lender!)
   }
 
+  /** Whether the program may have no more memory. */
+  isFull = false
   private grow(more: number): number {
+    if (this.isFull) return -1
     const had = this.memory.grow(more)
     this.pages[0]! += more
     return had
@@ -441,6 +445,10 @@ class Program {
     }
   }
 
+  /** Which rooms the threads of the program have. */
+  get rooms(): BigUint64Array {
+    return new BigUint64Array(this.memory.buffer, first - StoreNotes.header + 8, 1)
+  }
   /** As its compiled code stores: the note first. */
   store(at: number, value: number): void {
     const { store_notes, note_turn } = this.notes
@@ -660,11 +668,98 @@ test("a thread sees what its sibling maps, and both store there with rooms of th
   await c.end()
   expect(await b.call("sched_yield")).toBe(0)
   expect(a.load(COPY + 80)).toBe(3)
-  const rooms = new BigUint64Array(a.memory.buffer, first - StoreNotes.header, 2)
-  expect(rooms[1]).toBe(3n)
+  expect(a.rooms[0]).toBe(3n)
   await b.end()
   await a.end()
-  expect(rooms[1]).toBe(0n)
+  expect(a.rooms[0]).toBe(0n)
+  expect(system.errors).toEqual([])
+})
+
+/** A program of two threads, where nobody has a reserved room for them any more, and one that has mapped the same file. */
+async function crowded() {
+  const system = new System()
+  const a = await system.program()
+  const b = await system.thread(a)
+  const c = await system.program()
+  expect(await c.map(c.open())).toBe(0)
+  a.rooms[0] = ALL_RESERVED
+  return { system, a, b, c }
+}
+
+test("threads that find all reserved rooms taken share a new page, the first in mmap and the second in another call", async () => {
+  const { system, a, b, c } = await crowded()
+  expect(await a.map(a.open())).toBe(0)
+  expect(a.pages[0]).toBe(PAGES + 1)
+  a.store(COPY + 4, 1)
+  b.store(COPY + 40_000, 2)
+  expect(await b.call("sched_yield")).toBe(0)
+  expect(await a.call("sched_yield")).toBe(0)
+  expect(await c.call("sched_yield")).toBe(0)
+  expect([c.load(COPY + 4), c.load(COPY + 40_000)]).toEqual([1, 2])
+  c.store(COPY + 80, 3)
+  await c.end()
+  expect(await b.call("sched_yield")).toBe(0)
+  expect(a.load(COPY + 80)).toBe(3)
+  expect(a.pages[0]).toBe(PAGES + 1)
+  await b.end()
+  await a.end()
+  expect(system.errors).toEqual([])
+})
+
+test("the next thread gets the page of one that is over", async () => {
+  const { system, a, b, c } = await crowded()
+  expect(await a.map(a.open())).toBe(0)
+  for (let thread = b, i = 1; i < 6; i++) {
+    thread.store(COPY + 4 * i, i)
+    expect(await thread.call("sched_yield")).toBe(0)
+    await thread.end()
+    expect(a.pages[0]).toBe(PAGES + 1)
+    thread = await system.thread(a)
+  }
+  expect(await c.call("sched_yield")).toBe(0)
+  expect([1, 2, 3, 4, 5].map((i) => c.load(COPY + 4 * i))).toEqual([1, 2, 3, 4, 5])
+  expect(system.errors).toEqual([])
+})
+
+test("without memory for a room mmap says so, and the program goes on", async () => {
+  const { system, a } = await crowded()
+  a.isFull = true
+  const fd = a.open()
+  expect(await a.map(fd)).toBe(Errno.NOMEM)
+  expect([a.task.over, a.maps, a.pages[0]]).toEqual([undefined, 0, PAGES])
+  expect(await a.call("sched_yield")).toBe(0)
+  a.isFull = false
+  expect(await a.map(fd)).toBe(0)
+  expect(a.maps).toBe(1)
+  expect(system.errors).toEqual([])
+})
+
+test("without memory for a room a thread that meets what its sibling has mapped is killed, as one without memory for its stack is", async () => {
+  const { system, a, b } = await crowded()
+  expect(await a.map(a.open())).toBe(0)
+  // It gets the other half of the page.
+  await system.thread(a)
+  b.isFull = true
+  await expect(b.call("sched_yield")).rejects.toBe(LEAVE)
+  expect(b.task.over).toBe(Signal.KILL)
+})
+
+test("a child that has its parent's memory begins with all rooms free, and the parent with its own pages", async () => {
+  const system = new System()
+  const a = await system.program()
+  // As if threads of it had come and gone, and one had been cut off.
+  a.rooms[0] = ALL_RESERVED
+  expect(await a.map(a.open())).toBe(0)
+  expect(a.pages[0]).toBe(PAGES + 1)
+  const others = a.rooms[0]! >> BigInt(StoreNotes.rooms)
+  await a.lends()
+  expect(a.rooms[0]).toBe((others << BigInt(StoreNotes.rooms)) | 1n)
+  a.task.over = 0
+  expect(await a.isOver()).toBe(0)
+  a.rooms[0]! |= ALL_RESERVED
+  await a.givesBack()
+  expect(a.rooms[0]).toBe((others << BigInt(StoreNotes.rooms)) | 1n)
+  expect(a.pages[0]).toBe(PAGES + 1)
   expect(system.errors).toEqual([])
 })
 

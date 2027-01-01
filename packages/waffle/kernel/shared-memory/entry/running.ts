@@ -15,6 +15,7 @@ export class Running {
   private canStore = false
   /** It is in a call that began with bringing its stores to the files, and has not run since. */
   private hasPublished = false
+  /** The address of its room for exchanges, when it has to give that back. */
   room = NO_ROOM
 
   constructor(

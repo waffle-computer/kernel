@@ -5,7 +5,7 @@ import { LazyExchange } from "../../../../kernel/shared-memory/entry/lazy.ts"
 import { NO_ROOM, NoteHeader } from "../../../../kernel/shared-memory/entry/notes.ts"
 import { OwnRoom } from "../../../../kernel/shared-memory/entry/own-room.ts"
 import { busyOver } from "../../../../kernel/shared-memory/entry/waiting.ts"
-import { bind, copy, fileOf, first, page, programAt, scene } from "../fixture.ts"
+import { bind, copy, fileOf, first, page, programAt, roomAt, scene } from "../fixture.ts"
 
 const MEMORY = 3
 const memory = (): WebAssembly.Memory =>
@@ -26,19 +26,25 @@ test("the bounds take in every mapping, also at the end of the address space", (
   expect(header.mapped).toBeUndefined()
 })
 
-test("each thread has a room of its own, and a copy of a program begins with none taken", () => {
+test("each thread has a reserved room of its own, as long as there are some", () => {
   const shared = memory()
   const header = new NoteHeader(shared, first)
   const sibling = new NoteHeader(shared, first)
-  const rooms = Array.from({ length: StoreNotes.threads }, (_, i) =>
-    (i % 2 ? header : sibling).takeRoom(false),
+  const [others, linked]: [number, number[]] = [2 ** 31 - 1, []]
+  header.addOther(others, (before) => linked.push(before))
+  const rooms = Array.from({ length: StoreNotes.rooms }, (_, i) =>
+    (i % 2 ? header : sibling).takeRoom(),
   )
-  expect(rooms).toEqual(Array.from({ length: StoreNotes.threads }, (_, i) => i))
-  expect(header.takeRoom(false)).toBe(NO_ROOM)
-  sibling.giveRoom(7)
-  expect(header.takeRoom(false)).toBe(7)
-  expect(header.takeRoom(true)).toBe(0)
-  expect(header.takeRoom(false)).toBe(1)
+  expect(rooms).toEqual(Array.from({ length: StoreNotes.rooms }, (_, i) => roomAt(i)))
+  expect(header.takeRoom()).toBe(NO_ROOM)
+  expect(sibling.giveRoom(roomAt(7))).toBe(true)
+  for (const at of [roomAt(-1), roomAt(StoreNotes.rooms), copy])
+    expect(sibling.giveRoom(at)).toBe(false)
+  expect(header.takeRoom()).toBe(roomAt(7))
+  header.addOther(5, (before) => linked.push(before))
+  expect([header.others, linked]).toEqual([5, [0, others]])
+  header.beginWith(4)
+  expect([header.others, header.takeRoom()]).toEqual([4, roomAt(0)])
 })
 
 test("the exchange comes with the first mapping, and a thread has no buffer before that", async () => {
@@ -55,7 +61,7 @@ test("the exchange comes with the first mapping, and a thread has no buffer befo
   const lazy = new LazyExchange({ load, buffers, hasMaps }, guest, {
     memory: MEMORY,
     program,
-    roomOf: () => ({ program, thread: 0 }),
+    roomOf: () => ({ program, room: roomAt(0) }),
   })
   lazy.run.setTurn(9)
   expect(program.note_turn.value).toBe(9)
@@ -91,7 +97,7 @@ test("an exchange gets the turn from before it came, and each one after that", a
     buffers: { get: () => undefined, request: () => Promise.resolve(0) },
     hasMaps: () => true,
   }
-  const owner = { memory: MEMORY, program, roomOf: () => ({ program, thread: 0 }) }
+  const owner = { memory: MEMORY, program, roomOf: () => ({ program, room: roomAt(0) }) }
   const lazy = new LazyExchange(host, guest, owner)
   lazy.run.setTurn(8)
   lazy.run.setTurn(9)

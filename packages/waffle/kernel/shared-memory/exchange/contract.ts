@@ -8,11 +8,13 @@ export const StoreNotes = {
   low: -16,
   high: -12,
   bytes: 1 << 20,
-  threads: 33,
+  rooms: 33,
   room: 32 << 10,
   piece: 1 << 14,
   batch: 1024,
+  // Within a room. No exchange uses what is between spare and staged.
   fileNotes: 4096,
+  spare: 12288,
   staged: 16384,
 } as const
 
@@ -27,6 +29,7 @@ export const EXCHANGE_VALUES = { file: EXCHANGE_FILE, layout: StoreNotes, absent
 export type ExchangeValues = typeof EXCHANGE_VALUES
 
 /** Recipe address + header = store_notes. Room i starts at store_notes + bytes + i * room.
+ * A thread that finds them all taken has its room elsewhere in the program's memory.
  * Bounds are inclusive. A zero high means no mappings. Set note_turn to the thread's
  * current turn at each entry and also whenever a call returns to the program, because
  * the turn can move during the call. A store noted with an older turn can be missed.

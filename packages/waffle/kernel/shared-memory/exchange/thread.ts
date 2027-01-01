@@ -22,22 +22,30 @@ export interface Mapping extends Selection {
   readonly alone: boolean
 }
 
-export type Workspace =
-  | { readonly program: NotedProgram; readonly thread: number }
-  | { readonly room: number }
+/** The room is an address, and only this thread uses it. Without `program` nobody notes what is stored. */
+export interface Workspace {
+  readonly room: number
+  readonly program?: NotedProgram
+}
+interface Area {
+  readonly from: number
+  readonly end: number
+}
+const isApart = (one: Area, other: Area): boolean => one.end <= other.from || one.from >= other.end
 
-function workspace(space: Workspace, { layout, absent }: ExchangeValues) {
-  if ("room" in space)
-    return { notes: absent, room: space.room, start: space.room, size: layout.room }
-  const { program, thread } = space
-  if (!Number.isInteger(thread) || thread < 0 || thread >= layout.threads)
-    throw new RangeError("No exchange room for this thread")
+/** Where no mapping may lie: the room, and all that is reserved for notes and rooms. */
+function areasOf({ room, program }: Workspace, { layout }: ExchangeValues): readonly Area[] {
+  const own = { from: room, end: room + layout.room }
+  if (!program) return [own]
   const notes = program.store_notes.value >>> 0
-  const start = notes - layout.header
-  if (start <= 0) throw new RangeError("Missing store note header")
-  const room = notes + layout.bytes + thread * layout.room
-  const size = layout.header + layout.bytes + layout.threads * layout.room
-  return { notes, room, start, size }
+  const from = notes - layout.header
+  if (from <= 0) throw new RangeError("Missing store note header")
+  const rooms = notes + layout.bytes
+  const reserved = { from, end: rooms + layout.rooms * layout.room }
+  if (isApart(own, reserved)) return [reserved, own]
+  if (own.from < rooms || own.end > reserved.end)
+    throw new RangeError("Exchange room over the store notes")
+  return [reserved]
 }
 
 function fits(at: number, bytes: number, limit: number, alignment: number): boolean {
@@ -47,22 +55,28 @@ function fits(at: number, bytes: number, limit: number, alignment: number): bool
 export function threadOf(guest: Guest, space: Workspace, loops: Exchange, values: ExchangeValues) {
   const { memory } = guest
   const { layout, absent } = values
-  const { notes, room, start, size } = workspace(space, values)
-  const turn = "program" in space ? space.program.note_turn : undefined
+  const { room, program } = space
+  const areas = areasOf(space, values)
+  const notes = program ? program.store_notes.value >>> 0 : absent
+  const turn = program?.note_turn
   // Kept here, because the program can write its own word.
   let entered = 0
-  if (!fits(start, size, guest.bytes.length, VECTOR))
+  const { length } = guest.bytes
+  const isWhole = areas.every(({ from, end }) => fits(from, end - from, length, VECTOR))
+  if (!isWhole || !fits(room, layout.room, length, VECTOR))
     throw new RangeError("Invalid exchange workspace")
+  const last = Math.max(...areas.map(({ end }) => end))
 
   function limit(): number {
     const end = guest.bytes.length
-    if (guest.memory !== memory || end < start + size)
+    if (guest.memory !== memory || end < last)
       throw new RangeError("Exchange workspace left the program")
     return end
   }
 
   function mapped(at: number, length: number, end: number): boolean {
-    return fits(at, length, end, PAGE_BYTES) && (at + length <= start || at >= start + size)
+    const range = { from: at, end: at + length }
+    return fits(at, length, end, PAGE_BYTES) && areas.every((area) => isApart(range, area))
   }
 
   function piecesOf({ copy, twin, bytes }: MappingRange): number {
@@ -96,13 +110,13 @@ export function threadOf(guest: Guest, space: Workspace, loops: Exchange, values
     const pieces = piecesOf(mapping)
     const { copy, twin, brought } = mapping
     if (twin === absent) return false
-    const last = newest()
+    const until = newest()
     for (let first = 0; first < pieces; first += layout.batch) {
       const offset = first * layout.piece
       const count = Math.min(pieces - first, layout.batch)
       const own = copy + offset
       const other = twin + offset
-      if (loops.pick(own, other, notes, room, count, brought, last, UNSEEN, NO_NEWS)) return true
+      if (loops.pick(own, other, notes, room, count, brought, until, UNSEEN, NO_NEWS)) return true
     }
     return false
   }

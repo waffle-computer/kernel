@@ -20,6 +20,7 @@ import { ATOMIC, type Crossing, crossingOf, MMAP_SHARED, type Range } from "./cr
 import { LazyExchange } from "./lazy.ts"
 import { NO_ROOM, NoteHeader } from "./notes.ts"
 import { OwnRoom } from "./own-room.ts"
+import { Rooms } from "./rooms.ts"
 import { Missing, Running } from "./running.ts"
 import { atomicShim, bounded, type Bounded, MOST_ARGUMENTS, type Ports } from "./shims.ts"
 import { finished, finishedAsleep, type Pending, pendingImport } from "./waiting.ts"
@@ -97,6 +98,8 @@ export interface EnteredThread {
 export class ProgramEntry {
   private image: EntryImage | undefined
   private header: NoteHeader | undefined
+  /** Only with notes. */
+  private rooms: Rooms | undefined
   private ownRoom: OwnRoom | undefined
   private running: Running | undefined
   /** An exchange or `mapping_work` waits inside of a call. The thread is in meanwhile, and runs nothing. */
@@ -253,9 +256,10 @@ export class ProgramEntry {
 
   connect(image: EntryImage): void {
     this.image = image
-    this.ownRoom = new OwnRoom(this.guest, image.exports.__waffle_grow)
-    const notes = image.exports.store_notes
+    const { __waffle_grow: grow, store_notes: notes } = image.exports
+    this.ownRoom = new OwnRoom(this.guest, grow)
     this.header = notes && new NoteHeader(this.guest.memory, notes.value >>> 0)
+    this.rooms = this.header && new Rooms(this.guest, this.header, grow)
   }
 
   /** `proc` is the next one that runs here. */
@@ -266,7 +270,8 @@ export class ProgramEntry {
     const { store_notes, note_turn } = this.image.exports
     const program = store_notes && note_turn && { store_notes, note_turn }
     const caller = host.caller(proc.slot)
-    const roomOf = (): Workspace => this.roomFor(running, proc)
+    if (!host.kernel.hasThreads(proc.slot)) this.rooms?.empty()
+    const roomOf = (): Workspace => this.roomFor(running)
     const exchange = new LazyExchange(host, guest, { memory, program, roomOf })
     const turns = host.turns({
       caller,
@@ -324,18 +329,16 @@ export class ProgramEntry {
     this.written = []
   }
 
-  private roomFor(running: Running, { slot }: Task): Workspace {
-    const { image, header, host } = this
-    const { store_notes, note_turn } = image!.exports
-    if (!header || !store_notes || !note_turn) return { room: this.ownRoom!.take() }
-    const thread = header.takeRoom(!host.kernel.hasThreads(slot))
-    if (thread === NO_ROOM) throw new Error("No thread of the program has given its room back")
-    running.room = thread
-    return { program: { store_notes, note_turn }, thread }
+  private roomFor(running: Running): Workspace {
+    const { store_notes, note_turn } = this.image!.exports
+    if (!this.rooms || !store_notes || !note_turn) return { room: this.ownRoom!.take() }
+    // An earlier try can have failed after this.
+    if (running.room === NO_ROOM) running.room = this.rooms.take()
+    return { program: { store_notes, note_turn }, room: running.room }
   }
   /** It won't run here any more. */
   private drop(running: Running): void {
-    if (running.room !== NO_ROOM) this.header!.giveRoom(running.room)
+    if (running.room !== NO_ROOM) this.rooms!.give(running.room)
     running.room = NO_ROOM
     if (this.running !== running) return
     this.running = undefined
