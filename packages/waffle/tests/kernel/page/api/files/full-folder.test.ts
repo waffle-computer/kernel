@@ -2,6 +2,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { chooseForFile } from "../../../scene.ts"
+import { optionsFor } from "../late-files/reader.ts"
 import { endAll, start } from "../rooted/product.ts"
 import { Disk, errnoOf } from "./file-runtime.ts"
 
@@ -26,6 +27,10 @@ test.each([Disk.NONE, Disk.CALM])(
     await fill((number) => `/work/${number}`)
     expect(long).toBeGreaterThan(ROWS / 2)
     expect(await make("/work/one-more")).toBe(Errno.ENOSPC)
+    const root = await filesystem.root("/work")
+    expect(await errnoOf(root.createPending("one-more", await optionsFor("text")))).toBe(
+      Errno.ENOSPC,
+    )
     await filesystem.move(nameOf("0"), nameOf("moved"))
     await filesystem.move(nameOf("moved"), nameOf("again"))
     expect(await filesystem.readText(nameOf("again"))).toBe("")

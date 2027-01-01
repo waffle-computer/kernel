@@ -48,9 +48,37 @@ fn has_zero(name: &Bytes) -> bool {
 /// Such a part of the rows stays free then for the names of a directory that is only on the disk. Without them, nothing in it can be
 /// deleted, and only that gives the disk room.
 const SPARED: u32 = 16;
-/// The rows of the longest name. A name that comes without another one leaving stays away from the last ones. A change can't take a row
-/// that it frees itself, so without these a file couldn't get another name while all are in use.
+/// The rows of the longest name. A change can't take a row that it frees itself. So whatever needs more rows than it frees leaves these
+/// to those that don't, and a file can get another name that is as long while all others are in use.
 const FOR_A_MOVE: u32 = 1 + LONGEST_NAME.div_ceil(NamePiece::BYTES);
+
+/// What else happens to the rows of names.
+#[derive(Clone, Copy)]
+pub enum Beside {
+    Nothing,
+    /// So many rows of other names in the same volume are free after the change.
+    Leaving(u32),
+    /// A system begins, and needs the name for that. It may have the last row.
+    Beginning,
+}
+impl Beside {
+    #[inline(always)]
+    fn leaving(self) -> u32 {
+        match self {
+            Beside::Leaving(rows) => rows,
+            Beside::Nothing | Beside::Beginning => 0,
+        }
+    }
+    /// How many rows have to stay free while the name takes `rows`.
+    #[inline(always)]
+    fn spared(self, rows: u32) -> u32 {
+        match self {
+            Beside::Beginning => 0,
+            _ if rows <= self.leaving() => 0,
+            _ => FOR_A_MOVE.saturating_sub(self.leaving()),
+        }
+    }
+}
 
 /// A name that a directory does not have yet, and the row for it.
 #[derive(Clone, Copy)]
@@ -60,15 +88,14 @@ pub struct NewEntry {
     entry: Free<EntryId>,
 }
 impl NewEntry {
-    /// Looks whether there is room for it, and for a text of `text` bytes that the same change puts into rows of this table. So many
-    /// rows of other names in this volume are `leaving` in that change.
+    /// Looks whether there is room for it, and for a text of `text` bytes that the same change puts into rows of this table.
     #[inline(always)]
     pub fn plan(
         edit: Edit,
         parent: InodeId,
         name: Name<'static>,
         text: u32,
-        leaving: u32,
+        beside: Beside,
     ) -> Result<NewEntry, Refusal> {
         let (quiet, volume) = (edit.quiet(), parent.row().volume().get());
         if parent.row().cookie().get() > store::LAST_COOKIE || is_crowded(bucket(parent, name.hash))
@@ -76,16 +103,14 @@ impl NewEntry {
             return Err(Errno::ENOSPC.into());
         }
         let rows = rows_for_name(name.text.len()) + pieces(text);
-        if !may_have::<EntryId>(volume, rows, leaving) {
+        if !may_have::<EntryId>(volume, rows, beside.leaving()) {
             return Err(Errno::ENOSPC.into());
         }
         // Only a move comes here while the disk takes nothing more. Its old name keeps a row until the disk has heard of it.
         let spared = if lacks_room(volume) {
             EntryId::count() / SPARED
-        } else if leaving == 0 {
-            FOR_A_MOVE
         } else {
-            0
+            beside.spared(rows)
         };
         if !has_free::<EntryId>(quiet, rows + spared) {
             return Err(no_room(edit, volume, 0));

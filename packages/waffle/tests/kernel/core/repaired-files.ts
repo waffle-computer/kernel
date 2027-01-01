@@ -82,16 +82,18 @@ export const fileCases: Cases = {
     const h = new Hand(false).with(makeWorld(false, PAGES, PROCESSES, FILES))
     const count = fillWithNames(h)
     f.isTrue("there are names", count > FILES)
-    const longest = `/open/${"n".repeat(LONGEST_NAME)}`
-    for (const [from, to] of [
-      ["/open/3", "/open/moved"],
-      ["/open/moved", longest],
-      [longest, "/open/again"],
-    ] as const)
-      f.equal(`from ${from} to ${to}`, rename(h, from, to), 0)
-    f.equal("a name goes", unlink(h, "/open/again"), 0)
-    f.equal("a new one for that", link(h, FIRST_NAME, "/open/one-more"), 0)
+    const longest = (letter: string): string => `/open/${letter.repeat(LONGEST_NAME)}`
+    f.equal("as short a one", rename(h, "/open/3", "/open/moved"), 0)
+    // It would take the rows that the next one needs.
+    f.equal("a longer one", rename(h, "/open/moved", longest("a")), Errno.NOSPC)
+    f.equal("the old one stays", rename(h, "/open/moved", "/open/3"), 0)
+    // The longest name takes five rows more than this one.
+    for (let name = 4; name < 9; name++) f.equal("unlink", unlink(h, `/open/${name}`), 0)
+    f.equal("a longer one with room", rename(h, "/open/3", longest("a")), 0)
     f.equal("one too many", link(h, FIRST_NAME, "/open/too-many"), Errno.NOSPC)
+    f.equal("as long a one", rename(h, longest("a"), longest("b")), 0)
+    f.equal("a shorter one", rename(h, longest("b"), "/open/again"), 0)
+    f.equal("a new one for that", link(h, FIRST_NAME, "/open/one-more"), 0)
     f.isWhole(h)
   },
   "a named FIFO keeps the mode and times set through its open ends"(f) {
