@@ -10,7 +10,7 @@ import { DISK_OWNER, HOME, W, WORKER_BASE } from "../../../kernel/tables/layout.
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
 import type { GoAhead } from "../../../kernel/worker/start/seen.ts"
-import { buildOf, Core } from "../core/builds.ts"
+import { buildOf, Core, modulesFor } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { memoryFor } from "../page/api/memory.ts"
 import { ADAPTER, type Done, FREE, LOADED, LOOK, OWN } from "./unseen-worker.ts"
@@ -19,6 +19,8 @@ const at = kernelLayout({ pages: 256, processes: 64 })
 const BIRTH = 1
 /** In the areas of the Workers. One that links its core clears its own first. */
 const LEFT_OVER = 0xa5
+// In every run: the real scripts have nothing of what the other builds import.
+const plain = await modulesFor(Core.RUST, coreFile, at)
 const module = await WebAssembly.compile(await buildOf(Core.RUST, coreFile)(LANES_FILE))
 const lanes: LaneSetup = { spare: 0, awaitsFirst: false, adapters: [], module }
 /** What a Worker for one program gets over its port. */
@@ -67,7 +69,7 @@ function wordsOf(made: Worker): () => Promise<unknown> {
 }
 /** One that has its locks and waits for the page. */
 async function startUnseen(path: string, ask: (setup: object) => Asked, locks: number) {
-  const { memory, core } = memoryFor(at)
+  const { memory, core } = memoryFor(at, plain)
   new Int32Array(memory)[WORKER_BASE + HOME * W.WORDS + W.Birth] = BIRTH
   for (const owner of [HOME, DISK_OWNER]) areaOf(core, at, owner).fill(LEFT_OVER)
   const made = new Worker(new URL("unseen-worker.ts", import.meta.url))
