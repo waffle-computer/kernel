@@ -22,6 +22,7 @@ import { coreFile } from "./files.ts"
 import { answerAll, type Case, type Findings, runCases } from "./findings.ts"
 import { programOf, standsFor } from "./image.ts"
 import { OwnPage } from "./own-page.ts"
+import { queueClose } from "./queued-close.ts"
 import { chooseCore } from "./version.ts"
 
 const PAGE = 4096
@@ -209,6 +210,23 @@ const cases: Record<string, Case> = {
     f.equal("a file that waits no longer", files.hold(it.row, standsFor(FIRST)), 0)
     f.equal("the end", rust.close(handle), 0)
     f.equal("the row afterwards", it.modeOf(it.row), 0)
+    f.isWhole(it.h)
+  },
+  // The last close and the freeing are two changes. A program can have asked for the contents before both, and the page hears it then.
+  "the page keeps no file that waits to be freed"(f) {
+    const it = new Waiting()
+    const { files } = it.page
+    const before = it.pagesLeft
+    const handle = files.hold(it.row, standsFor(FIRST))
+    f.isTrue(`the handle: ${handle}`, handle > 0)
+    f.equal("unlink", it.other.root.unlink(PATH), 0)
+    queueClose(it.page, handle)
+    f.equal("the file that waits to be freed", it.other.store[Head.DYING], it.row)
+    f.isTrue("it still says what it waited for", it.isWaiting)
+    f.equal("the page keeps it", files.hold(it.row, standsFor(FIRST)), 0)
+    it.other.kernel.core!.reap()
+    f.equal("the row afterwards", it.modeOf(it.row), 0)
+    f.equal("free pages", it.pagesLeft, before)
     f.isWhole(it.h)
   },
   "the page can hold a pending file again after freeing a descriptor"(f) {
