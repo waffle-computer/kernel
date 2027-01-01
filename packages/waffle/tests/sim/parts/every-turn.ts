@@ -10,7 +10,7 @@ import {
   type ThreadRunner,
   type ThreadSuite,
 } from "../engine.ts"
-import { type Reaches, Scripted, type Search, searchOf } from "../lock/scripted.ts"
+import { type Reaches, Scripted, type Search, searchInParts } from "../lock/scripted.ts"
 
 type Script = readonly Switch[]
 const LOOKS: ReadonlySet<number> = new Set([Op.READ, Op.LOAD, Op.WAIT, Op.READ_MANY])
@@ -74,32 +74,48 @@ export class EveryTurn<Plan> extends Scripted<Plan> {
     for (const script of this.twoTurnsOf(plan, one, other)) yield this.caseWith(script, { plan })
   }
 }
+/** A plan, and what at least one of its own orders must have come to. */
+interface Turn<Plan> {
+  readonly plan: Plan
+  readonly reaches: Reaches
+}
 interface Turns<Plan> {
-  readonly plans: readonly [Plan, ...Plan[]]
+  readonly turns: readonly Turn<Plan>[]
   /** Who goes first, and who comes in between. */
   readonly first: number
   readonly other: number
-  /** What at least one of the orders must have come to. */
-  readonly reaches: Reaches
 }
+/** Each of these plans has to come to the same. */
+export const allReach = <Plan>(
+  plans: readonly Plan[],
+  ...reaches: Reaches
+): readonly Turn<Plan>[] => plans.map((plan) => ({ plan, reaches }))
+
 /** One of the two goes on in the middle of the other one's calls. */
 export const everyTurnOf = <Plan>(
   suite: ThreadSuite<Plan>,
-  { plans, first, other, reaches }: Turns<Plan>,
+  { turns, first, other }: Turns<Plan>,
 ): Search =>
-  searchOf(suite, reaches, function* (runner: ThreadRunner<Plan>) {
-    const turns = new EveryTurn(runner, suite, plans[0], first)
-    for (const plan of plans) yield* turns.turnsOf(plan, first, other)
-  })
+  searchInParts(
+    suite,
+    turns.map(({ plan, reaches }) => ({
+      reaches,
+      casesOf: (runner) => new EveryTurn(runner, suite, plan, first).turnsOf(plan, first, other),
+    })),
+  )
 /** The same, and then the first one goes on in the middle of that. There are a lot more of these. */
 export const everyTwoTurnsOf = <Plan>(
   suite: ThreadSuite<Plan>,
-  { plans, first, other, reaches }: Turns<Plan>,
+  { turns, first, other }: Turns<Plan>,
 ): Search =>
-  searchOf(suite, reaches, function* (runner: ThreadRunner<Plan>) {
-    const turns = new EveryTurn(runner, suite, plans[0], first)
-    for (const plan of plans) {
-      yield* turns.turnsOf(plan, first, other)
-      yield* turns.bothOf(plan, first, other)
-    }
-  })
+  searchInParts(
+    suite,
+    turns.map(({ plan, reaches }) => ({
+      reaches,
+      *casesOf(runner) {
+        const orders = new EveryTurn(runner, suite, plan, first)
+        yield* orders.turnsOf(plan, first, other)
+        yield* orders.bothOf(plan, first, other)
+      },
+    })),
+  )

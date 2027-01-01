@@ -96,7 +96,7 @@ const fifoInRust = inRust(fifo, RustFaults.FIFO.concat(fifoHostFaults))
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 const openFilesInRust = inRust(openFiles, RustFaults.OPEN_FILES.concat(openFileHostFaults))
-const forkSignalsInRust = inRust(forkSignals, RustFaults.FORK_SIGNALS)
+export const forkSignalsInRust = inRust(forkSignals, RustFaults.FORK_SIGNALS)
 export const socketInRust = inRust(socket, RustFaults.SOCKET)
 export const terminalInRust = inRust(
   terminal,
