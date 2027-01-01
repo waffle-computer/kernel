@@ -320,7 +320,7 @@ under MIT. `build.rs` names the Waffle target alongside the other OS aliases.
 - `src/sys/signal.rs` selects the 31 signals in Waffle's headers and `sigsuspend`. `src/sys/pthread.rs` has `pthread_kill` only with atomics.
 - `src/sys/termios.rs` uses the line discipline byte, baud rates and all input, output and local flags in Waffle's `termios.h`. nix drops a flag it doesn't name when a program reads and writes the settings back.
 - `src/sys/wait.rs` offers `waitid` and its flags. `src/sys/mod.rs` and `src/sys/ioctl` select `epoll`, `eventfd`, `signalfd`, `inotify` and Linux's `ioctl` macros.
-- `src/time.rs`, `src/sys/mman.rs`, `src/sys/resource.rs` and `src/lib.rs` leave out what Waffle's C library doesn't have or always refuses: `clock_settime`, `mlockall`, `munlockall`, `MAP_NORESERVE`, `MADV_FREE`, `getrusage` and `syslog`.
+- `src/time.rs`, `src/sys/mman.rs`, `src/sys/resource.rs` and `src/lib.rs` leave out what Waffle's C library doesn't have or always refuses: `clock_settime`, `mlockall`, `munlockall`, `MAP_NORESERVE`, `MADV_FREE`, `getrusage` and `syslog`. A clock ID is an address in Waffle's C library, so `ClockId` has no order and no number to print.
 
 ## Walkdir on Waffle
 

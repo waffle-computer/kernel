@@ -985,7 +985,15 @@
      target_os = "freebsd",
 --- a/nix-0.32.0/src/time.rs
 +++ b/nix-0.32.0/src/time.rs
-@@ -46,5 +46,6 @@
+@@ -11,5 +11,6 @@
+ ///
+ /// Newtype pattern around [`libc::clockid_t`].
+-#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
++#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
++#[cfg_attr(not(waffle), derive(Ord, PartialOrd))]
+ pub struct ClockId(clockid_t);
+
+@@ -46,5 +47,6 @@
          target_os = "watchos",
          target_os = "redox",
 -        target_os = "hermit"
@@ -993,13 +1001,19 @@
 +        waffle
      )))]
      pub fn set_time(self, timespec: TimeSpec) -> Result<()> {
-@@ -63,4 +64,5 @@
+@@ -63,4 +65,5 @@
          target_os = "fuchsia",
          target_os = "openbsd",
 +        waffle,
      ))]
      /// Starts at zero when the kernel boots and increments monotonically in SI seconds while the
-@@ -226,5 +228,6 @@
+@@ -190,4 +193,5 @@
+ }
+
++#[cfg(not(waffle))]
+ impl std::fmt::Display for ClockId {
+     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+@@ -226,5 +230,6 @@
      target_os = "watchos",
      target_os = "redox",
 -    target_os = "hermit"
@@ -1007,7 +1021,7 @@
 +    waffle
  )))]
  pub fn clock_settime(clock_id: ClockId, timespec: TimeSpec) -> Result<()> {
-@@ -257,5 +260,6 @@
+@@ -257,5 +262,6 @@
      target_os = "netbsd",
      target_os = "hurd",
 -    target_os = "aix"
@@ -1015,7 +1029,7 @@
 +    waffle
  ))]
  libc_bitflags! {
-@@ -283,5 +287,6 @@
+@@ -283,5 +289,6 @@
      target_os = "netbsd",
      target_os = "hurd",
 -    target_os = "aix"
