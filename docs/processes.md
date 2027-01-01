@@ -76,8 +76,10 @@ Use `fcntl(F_SETFL)` to change `O_NONBLOCK` afterwards.
 
 A pipe is writable, for `poll` and `epoll`, while a write of `PIPE_BUF` (4096) bytes goes in whole.
 With less room a nonblocking write of that size fails with `EAGAIN`, and only a shorter one may still
-go in. An `EPOLLET` watch of a write end reports once when a full pipe gets that much room. For an
-`EPOLLET` watch of the read end, a write refused with `EAGAIN` is no new event, while on Linux it is.
+go in. An `EPOLLET` watch of a write end reports once when a full pipe gets that much room. A local
+stream socket has the same rule, while on Linux its watch also reports after reads when there was room
+all along. For an `EPOLLET` watch of the read end, a write refused with `EAGAIN` is no new event, while
+on Linux it is.
 
 A blocking write waits until every byte is in, on pipes, FIFOs, terminals and stream sockets, as on
 Linux. It returns a smaller count only when something ended it after some bytes went in: a signal
