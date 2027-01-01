@@ -40,22 +40,27 @@ fn exits() -> nix::Result<()> {
 
 /// Another process sees exactly the bytes before the file position that this one has locked.
 fn record_lock() -> nix::Result<()> {
-    let path = std::env::temp_dir().join(format!("record-lock-{}", std::process::id()));
-    let mut file = File::create(&path).unwrap();
-    file.seek(SeekFrom::Start(8)).unwrap();
-    // SAFETY: lockf takes numbers.
-    let lock = |command, length| Errno::result(unsafe { lockf(file.as_raw_fd(), command, length) });
-    lock(F_TLOCK, -4)?;
-    assert_eq!(lock(F_TEST, -4), Ok(0));
+    let path = "record-lock";
+    let file = File::create_new(path).unwrap();
+    fs::remove_file(path).unwrap();
+    // The processes share the position, so every call sets it.
+    let at = |position, command, length| {
+        (&file).seek(SeekFrom::Start(position)).unwrap();
+        // SAFETY: lockf takes numbers.
+        Errno::result(unsafe { lockf(file.as_raw_fd(), command, length) })
+    };
+    at(8, F_TLOCK, -4)?;
+    assert_eq!(at(8, F_TEST, -4), Ok(0));
     let child = start(|| {
-        assert_eq!(lock(F_TEST, 1), Ok(0));
-        assert_eq!(lock(F_TEST, -1), Err(Errno::EACCES));
+        assert_eq!(at(3, F_TEST, 1), Ok(0));
+        assert_eq!(at(4, F_TEST, 1), Err(Errno::EACCES));
+        assert_eq!(at(7, F_TEST, 1), Err(Errno::EACCES));
+        assert_eq!(at(8, F_TEST, 1), Ok(0));
     })?;
     assert_eq!(waitpid(child, None)?, WaitStatus::Exited(child, STATUS));
-    lock(F_ULOCK, -4)?;
-    let child = start(|| assert_eq!(lock(F_TEST, -4), Ok(0)))?;
+    at(8, F_ULOCK, -4)?;
+    let child = start(|| assert_eq!(at(8, F_TEST, -4), Ok(0)))?;
     assert_eq!(waitpid(child, None)?, WaitStatus::Exited(child, STATUS));
-    fs::remove_file(path).unwrap();
     Ok(())
 }
 
