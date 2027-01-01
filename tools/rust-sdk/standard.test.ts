@@ -266,6 +266,12 @@ workload(
 const FORK_CALL = "fork_call"
 // A weak name that nothing defines gets a stub, which the linker calls undefined_weak:<name>.
 const FORK_CODE = /^(?!undefined_weak:).*(__waffle_fork_|spawn_with_fork|run_child|do_exec)/
+// The SDK links libc's fork() for every program, and with threads it brings these along.
+const FORK_HOOKS = [
+  "__waffle_fork_handler",
+  "__waffle_fork_on_longjmp",
+  "__waffle_fork_thread_return",
+]
 
 /** What a linked program has of the way that runs closures: the kernel's call and functions. */
 function forkParts(bytes: Uint8Array<ArrayBuffer>) {
@@ -275,7 +281,7 @@ function forkParts(bytes: Uint8Array<ArrayBuffer>) {
   expect(functions).not.toBeEmpty()
   return {
     call: imports.includes(FORK_CALL),
-    functions: functions.filter((name) => FORK_CODE.test(name)),
+    functions: functions.filter((name) => FORK_CODE.test(name) && !FORK_HOOKS.includes(name)),
   }
 }
 
