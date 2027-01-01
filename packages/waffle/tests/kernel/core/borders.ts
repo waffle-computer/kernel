@@ -84,7 +84,7 @@ import { CheckedCore, TimedCore } from "./checked.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { ColdFile } from "./cold-file.ts"
-import { type Case, type Findings, runCases, sleepsAfter } from "./findings.ts"
+import { type Case, type Findings, onWaits, runCases, sleepsAfter } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
 import { LAST_CLOSE_CASES } from "./last-close.ts"
 import { OUTSIDE_CASES } from "./outside-changes.ts"
@@ -1093,6 +1093,30 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("asked for", first.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
     })
     f.equal("its wait", other.waitid(WaitId.ALL, 0, WaitOption.EXITED), -Errno.CHILD)
+    f.isWhole(h)
+  },
+  "the group of a wait is the one that the caller was in when it began"(f) {
+    const h = new Hand(false)
+    const { kernel, by } = h.world
+    const parent = childOf(h, h.task)
+    const other = new Program(h)
+    other.by = secondThread(h, parent)
+    const [old, next] = [childOf(h, parent), childOf(h, parent)]
+    const before = kernel.proc(parent.slot, P.Group)
+    const waits = onWaits(
+      other,
+      () => {
+        by.setGroup(parent, 0, 0)
+        f.isTrue("another group", kernel.proc(parent.slot, P.Group) !== before)
+        by.setGroup(parent, next.pid, parent.pid)
+        // It isn't in the group that somebody waits for any more.
+        h.world.processes.end(next.slot, exited(1))
+      },
+      () => h.world.processes.end(old.slot, exited(2)),
+    )
+    f.equal("its wait", other.waitid(WaitId.PGID, 0, WaitOption.EXITED), 0)
+    f.equal("who has ended", other.moved, old.pid)
+    f.equal("times that it slept", waits(), 2)
     f.isWhole(h)
   },
   "a parent hears that a program has stopped when no thread of it runs"(f) {
