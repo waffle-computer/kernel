@@ -96,7 +96,14 @@ selects that directory. The kernel applies file actions once before resolving a 
 A slash in the name bypasses search. If the kernel denies access to a candidate and the
 remaining candidates are missing, the call returns `EACCES`.
 
-`execvp` searches the caller's `PATH` in libc and calls `execve` for each candidate.
+`execvp`, `execvpe` and `execlp` search the caller's `PATH` in libc and call `execve` for each candidate.
+A file that the kernel refuses with `ENOEXEC`, such as a script without a `#!` line, starts with `/bin/sh`,
+as with glibc. The shell's arguments are listed on the stack: about 15,000 fit into the default 64 KiB, and
+a longer list fails with `E2BIG`. `execv`, `execve`, `posix_spawn` and `posix_spawnp` return `ENOEXEC`.
+
+`sysconf(_SC_ARG_MAX)` is [what the kernel takes](host-abi.md#start-records) for the arguments and the
+environment of a new program, 2 MiB. `<limits.h>` has no `ARG_MAX`, as with glibc, and `<sys/param.h>` has
+no `NCARGS`.
 
 `getpid` and `getppid` report the process and parent IDs. Use
 [process groups](host-abi.md#process-groups-and-sessions) to manage a
@@ -107,6 +114,8 @@ Inspect the status with `WIFEXITED` before `WEXITSTATUS`, or `WIFSIGNALED`
 before `WTERMSIG`. With `WNOHANG`, `waitpid` returns 0 if a matching child
 exists but has no report. `waitid` clears `si_pid` in that case.
 Use `WNOWAIT` with `waitid` to inspect the status without consuming it.
+`waitpid`, `wait3` and `wait4` take `__WALL`, which changes nothing here. `__WNOTHREAD` works only without
+threads, and `__WCLONE` fails with `EINVAL`.
 
 GNU and BSD builds also expose `wait3` and `wait4`. They include the child's
 CPU time and that of descendants it reaped. A failed `posix_spawn` leaves no
@@ -237,11 +246,27 @@ delivery point. In a threaded program, `fork` in a handler fails with
   `waffle-process.o`. `_SC_CHILD_MAX` reads the soft limit of `RLIMIT_NPROC`, and `_SC_PHYS_PAGES` and
   `_SC_AVPHYS_PAGES` read `sysinfo`. Without the object these are -1. `_SC_THREAD_KEYS_MAX` is 128.
   `_SC_RTSIG_MAX`, `_SC_MINSIGSTKSZ` and `_SC_SIGSTKSZ` are -1.
+- With `waffle-locks.o`, `lockf` sets the same record locks as `fcntl`, from the current position. Without it
+  both fail with `ENOTSUP`.
+- `struct dirent` has `char d_name[256]`, so a record of `readdir` can be copied as a whole struct.
+- `pathconf` and `fpathconf` answer with constants and don't look at the file. There is no largest transfer
+  size, and `_PC_LINK_MAX` is 127, as glibc says for a tmpfs.
 - `<malloc.h>` declares `memalign`, as does `<stdlib.h>` under `_GNU_SOURCE` or `_BSD_SOURCE`.
 - `getpriority(PRIO_PROCESS, 0)` returns the caller's fixed nice value of zero.
   With `waffle-process.o` the caller can also pass its own PID or thread ID.
   `setpriority` accepts zero for the caller. A negative nice value fails with `EACCES`
   and a positive one with `EPERM`. Both calls reject `PRIO_PGRP` and `PRIO_USER` with `ENOTSUP`.
+
+## Options, names and times
+
+- `getopt`, `getopt_long` and `getopt_long_only` move options ahead of operands, as with glibc. They stop at
+  the first operand when `POSIXLY_CORRECT` is set or the option string starts with `+`.
+- `program_invocation_name`, `program_invocation_short_name` and `__progname` are set before the program's
+  constructors run. Without arguments they are empty strings. The functions of `<err.h>` print that name.
+- `strftime` and `wcsftime` read a format as glibc does, with `%k`, `%l`, `%P`, the flags `-`, `_`, `0`, `^`
+  and `#`, and a width for every letter.
+- A rule in `TZ` can change the clock at any hour from -167 to 167, as in `IST-2IDT,M3.4.4/26,M10.5.0`. Zone
+  files of version 1 to 4 are read, without their leap seconds.
 
 ## Build and link
 
@@ -291,6 +316,8 @@ Local receipts identify each tree.
 A `main(int argc, char *argv[])` defined in a static archive is linked, as on Linux. A long double
 conversion (`%Lf` and the rest) in the default `printf` or `scanf` family writes a message naming
 `-lc-printscan-long-double` to stderr and aborts, instead of printing nothing.
+
+`fopen`, `fdopen`, `stdin` and `stdout` have buffers of 4,096 bytes, as on Linux. `BUFSIZ` is still 1,024.
 
 Stderr is unbuffered. `setvbuf(stderr, NULL, _IOLBF, size)` gives it a line buffer and `_IOFBF` a full one,
 as in glibc, when the call comes before any output. Each write to the descriptor then carries a whole

@@ -177,8 +177,8 @@ and Waffle. It also checks where Waffle refuses a call:
 - `setpriority` accepts only zero. A negative value fails with `EACCES`, a positive one with `EPERM`. `PRIO_PGRP` and `PRIO_USER` fail with `ENOTSUP`.
 - `ITIMER_VIRTUAL` and `ITIMER_PROF` fail with `ENOTSUP`.
 
-The `F_LOCK` family of constants comes from `fcntl.h`. The pinned C library has no `lockf`,
-so the bindings do not declare it. Use `fcntl` with `F_SETLK` or `flock`.
+The `F_LOCK` family of constants comes from `fcntl.h`. The bindings do not declare `lockf`, which the C
+library has since `waffle-v0.4.36`. Use `fcntl` with `F_SETLK` or `flock`.
 
 ## Entropy for Unix Wasm
 
@@ -1153,7 +1153,7 @@ the verified source archive and compares both modes with Linux.
 
 ## Start records and Linux answers in shared libc
 
-`waffle-computer/wasi-libc` (`waffle` branch, fork pull requests 81 to 93, pinned by `packages/waffle/scripts/wasi-libc.json`) against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; cloudlibc BSD-2-Clause; musl MIT).
+`waffle-computer/wasi-libc` (`waffle` branch, fork pull requests 81 to 100, 102 and 103, pinned by `packages/waffle/scripts/wasi-libc.json`) against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; cloudlibc BSD-2-Clause; musl MIT).
 
 Adapted upstream files:
 
@@ -1167,11 +1167,24 @@ Adapted upstream files:
 - `libc-bottom-half/clocks/{clock,times,getrusage}.c`: count the CPU time of the process instead of the time since its start. `times` counts 100 ticks a second.
 - `libc-top-half/musl/src/conf/sysconf.c`: in a program with `waffle-process.o`, `_SC_PHYS_PAGES` and `_SC_AVPHYS_PAGES` come from `runtime_fs.sysinfo` and `_SC_CHILD_MAX` from `RLIMIT_NPROC`. Without the object they are -1. `_SC_THREAD_KEYS_MAX` is 128 in both links. `_SC_MINSIGSTKSZ` and `_SC_SIGSTKSZ` are -1. Upstream returned internal numbers of its table for the page counts and stack sizes.
 - `libc-top-half/CMakeLists.txt`: builds `clock_getcpuclockid.c` and installs musl's unchanged `<sys/inotify.h>`.
+- `libc-top-half/musl/src/misc/lockf.c` and `musl/include/{fcntl,unistd}.h`: `lockf` for Preview 1. `F_TEST` leaves out musl's comparison with `getpid()`, because `F_GETLK` never reports the caller's own lock.
+- `libc-top-half/musl/src/legacy/err.c`, `src/internal/libc.c` and `include/{stdlib,unistd}.h`: the functions of `<err.h>` are linked and keep the caller's `errno`. `qsort_r` and `getdomainname` are declared.
+- `libc-bottom-half/headers/public/__struct_dirent.h` and `cloudlibc/src/libc/dirent/{fdopendir,readdir,scandirat}.c`: `d_name` has 256 bytes on Preview 1. A longer name from another host still arrives whole.
+- `libc-top-half/musl/src/time/{strftime,wcsftime}.c` and `time_impl.h`: formats are read as glibc does, and what isn't known is copied.
+- `libc-top-half/musl/src/time/__tz.c`: a rule in `TZ` takes hours from -167 to 167, and zone files of version 4 are read.
+- `libc-top-half/musl/src/misc/getopt.c`: one scanner for `getopt`, `getopt_long` and `getopt_long_only`, with glibc's order and messages. It replaces `getopt_long.c`.
+- `libc-top-half/musl/src/stdio/{__fdopen,stdin,stdout}.c` and `src/internal/stdio_impl.h`: buffers of 4,096 bytes instead of `BUFSIZ`.
+- `libc-top-half/musl/src/conf/{fpathconf,sysconf}.c` and `include/{limits,sys/param}.h`: glibc's answers for transfer sizes and links, and the kernel's limit for `_SC_ARG_MAX`. `ARG_MAX` and `NCARGS` are gone.
+- `libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c`: `__wasilibc_nocwd_openat_nomode` creates files with 0666 and the umask.
 
 Original Waffle code:
 
 - `libc-bottom-half/headers/private/wasi/waffle_start.h`: the records that `execve` and `posix_spawn` hand to the kernel ([contract](host-abi.md#start-records)). They replace JSON.
 - `libc-bottom-half/sources/waffle-inotify.c`: the four calls of `<sys/inotify.h>` over `runtime_fs.inotify_*`.
+- `libc-bottom-half/headers/private/wasi/waffle_limits.h`: a copy of this repository's [`waffle_limits.h`](../packages/waffle/kernel/abi/generated/waffle_limits.h).
+- `libc-bottom-half/sources/{command-args,progname,__main_void}.c` and `headers/private/wasi/command-args.h`: read the arguments once and set the program's name before its constructors run.
+- `libc-bottom-half/sources/waffle-process.c`: `execvp`, `execvpe` and `execlp` give a file without a known format to `/bin/sh`.
+- `libc-bottom-half/sources/{waffle-process,waffle-signal-ops}.c`: the waits take `__WALL`, `waitid` refuses unknown options, and `raise(0)` returns 0.
 - `libc-bottom-half/sources/waffle-process.c`: `wait3` and `wait4` report the time that `runtime_proc.waitid` gives with `WUSAGE`.
 - `libc-bottom-half/clocks/children-time.h` and `libc-bottom-half/sources/waffle-process.c`: `times` and `getrusage(RUSAGE_CHILDREN)` ask `runtime_proc.children_cpu_time` for the time of the children that were waited for.
 - `libc-bottom-half/cloudlibc/src/libc/time/CLOCK_{PROCESS,THREAD}_CPUTIME_ID.c`: the two clocks.
