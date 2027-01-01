@@ -5,6 +5,7 @@ import {
   ENTRY,
   GLOBAL_PREFIX,
   MAIN,
+  PAGE_LIMIT,
   type SizeCall,
   THREAD,
   THREAD_ENTRY,
@@ -26,13 +27,7 @@ import {
   VOID,
 } from "../wasm-code.ts"
 import { type Code, replaceCode } from "./rewrite-code.ts"
-import {
-  type Changeable,
-  exportedFunction,
-  type Module,
-  MUTABLE,
-  PAGE_LIMIT,
-} from "./wasm-module.ts"
+import { type Changeable, exportedFunction, type Module, MUTABLE } from "./wasm-module.ts"
 
 export const NO_LOCALS = 0
 const FUNCTION_TYPE = 0x60

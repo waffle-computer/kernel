@@ -1,4 +1,5 @@
 /** Programs that fault, overflow, grow and never stop, and what others notice of it. */
+import { NONE } from "../../../kernel/tables/layout.ts"
 import type { MemoryLimits } from "../../../kernel/tables/process.ts"
 import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
@@ -47,10 +48,10 @@ const STANDSTILL_MS = 20
  */
 const RESTS = 10
 /**
- * Whoever grows by this holds half as much again. There is room for that and for one saved copy of this size beside some shells,
- * but not for two copies.
+ * More than a third of all. A program that has grown by this and a saved copy of it fit beside some shells. A second copy never does,
+ * also when the program got no more than it asked for.
  */
-const THIRD = 1250
+const THIRD = 1400
 /** The shared memory that programs with threads have used is never given back, and has a little less. */
 const SHARED = 64
 /** What a large program could have beside that. A shell is too much then. */
@@ -165,30 +166,59 @@ async function repeats(page: KernelPage, way: string, how: string): Promise<stri
   if (isRight && failed.length === 0 && wrong.length === 0) return undefined
   return JSON.stringify({ out, err, status, told, failed, wrong })
 }
-/** Jobs in the background begin in Workers of their own, also right after somebody was refused. */
+/**
+ * Jobs in the background begin in Workers of their own, also right after somebody was refused. A job stays where it begins, and that
+ * is beside its shell when no other Worker is free at that moment. So all Workers are free first, and until the jobs are there the
+ * test starts nothing else. They are free again when the jobs are over.
+ */
 async function spreads(page: KernelPage, way: string): Promise<string | undefined> {
   await bootLittle(page, way)
-  await page.sh(TOO_LARGE)
-  const jobs = page.sh("./x 2>/dev/null; for i in 1 2 3; do guest spin & echo $!; done >pids; wait")
-  const workers = await workersOf(page, JOBS)
-  await page.sh("kill -9 $(cat pids)")
-  await jobs
+  await page.sh(`${TOO_LARGE}; guest`)
+  const wrong = await together(page, way)
   await page.boot(WAYS[way])
-  return workers.size === JOBS ? undefined : `they are in ${Array.from(workers).join(" and ")}`
+  return wrong
 }
-/** In which Workers the processes in the file `pids` are, once each of so many has one of its own or that takes too long. */
-async function workersOf(page: KernelPage, count: number): Promise<ReadonlySet<string>> {
+async function together(page: KernelPage, way: string): Promise<string | undefined> {
+  const before = await stillTaken(page, way)
+  if (before) return `before the jobs ${before}`
+  await page.call("begin", "./x 2>/dev/null; for i in 1 2 3; do guest spin & echo $!; done; wait")
+  const workers = await soon(
+    () => workersOf(page),
+    ({ size }) => size === JOBS,
+  )
+  const where = await page.call<string>("whereabouts")
+  await page.sh(`kill -9 ${(await pidsOf(page)).join(" ")}`)
+  if (workers.size !== JOBS) return `they are in ${Array.from(workers).join(" and ")}\n${where}`
+  const after = await stillTaken(page, way)
+  return after && `after the jobs ${after}`
+}
+/** Waits until every Worker is free to start `guest`, and tells how many are when that takes too long. */
+async function stillTaken(page: KernelPage, way: string): Promise<string | undefined> {
+  const { workers } = WAYS[way]!
+  const free = await soon(
+    () => page.call<number>("freeFor", "guest"),
+    (count) => count === workers,
+  )
+  if (free === workers) return undefined
+  return `only ${free} of ${workers} Workers are free\n${await page.call<string>("whereabouts")}`
+}
+/** What `look` finds once it `isRight`, or in the end. */
+async function soon<T>(look: () => Promise<T>, isRight: (found: T) => boolean): Promise<T> {
   const end = performance.now() + MOST_WAIT_MS
   for (;;) {
-    const { out } = await page.sh("cat pids")
-    const where = await page.call<string>("whereabouts")
-    const found = out.match(/\d+/g) ?? []
-    const workers = new Set(
-      found.map((pid) => new RegExp(`Pid ${pid},.*? Worker (-?\\d+)`).exec(where)?.[1] ?? "none"),
-    )
-    if (workers.size === count || performance.now() > end) return workers
+    const found = await look()
+    if (isRight(found) || performance.now() > end) return found
     await Bun.sleep(LOOK_MS)
   }
+}
+/** The numbers of the jobs that have begun. The page has what their shell prints, so no command is needed for that. */
+const pidsOf = async (page: KernelPage): Promise<readonly string[]> =>
+  (await page.call<string>("printed")).match(/\d+(?=\n)/g) ?? []
+/** In which Workers they are. One that waits for a Worker or is over is in none. */
+async function workersOf(page: KernelPage): Promise<ReadonlySet<number>> {
+  const pids = await pidsOf(page)
+  const workers = await Promise.all(pids.map((pid) => page.call<number>("workerOf", Number(pid))))
+  return new Set(workers.filter((worker) => worker !== NONE))
 }
 /** The child of a signal handler has a memory of its own. Nothing is left of it, also when somebody was refused before. */
 async function forksInHandler(page: KernelPage, way: string): Promise<string | undefined> {

@@ -244,8 +244,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   rules look through the files: when one with a name was changed, there has to be a note, and else there may be
   none. In `disk-rest/orders.ts` a program ends or stands still before each access of a change while the disk
   Worker looks or sleeps, or in a `sync`. Another program changes something after that, or nobody does. In two lists
-  the page is left, and a file loses its name while the page looks what to note. It can miss the change when it has
-  read the directory before that and the file after it, which is a known fault.
+  the page is left, and a file loses its name while the page looks what to note. The page must leave a note even
+  when it reads the directory before the removal and the file's link count afterwards.
 
 Some things do not happen in these suites yet:
 
@@ -301,9 +301,9 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
 `a?.b[i]`, `a[i] += 1` or a default. Without an `a`, `a?.b[i]` reads neither the field nor `i`, as in the language.
 Some forms can't be rewritten, such as `a[i] ||= 1`, `a?.b.c[i]` and `const { 5: x } = a`, and are refused when
-the program is built. A `DataView` on shared memory offers only `getUint32` of a whole word, at an address
-that is a multiple of four and with `true` for little-endian. That is one step, like a read of an `Int32Array`. Its other
-reads and all its writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
+the program is built. A `DataView` on shared memory offers only `getUint32`, `getBigInt64` and `setFloat64`, at an
+address that is a multiple of the size and with `true` for little-endian. Each is one step, like an access to a typed array. Its
+other reads and writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
 half done. Nobody ends between the two, and nobody's code is cut off there, as in a browser. `copyWithin`,
 and `set` from shared memory to shared memory, first read in two steps and then write in two. Other functions
 that go through a whole array, such as `indexOf` and `Object.values`, are refused when they run. Other ways
@@ -552,7 +552,7 @@ receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 | `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build.                        |
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                                                 |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                                               |
-| `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                                         |
+| `tools/go-sdk/`, `tools/rust-sdk/` and `tools/wayland-sdk/` | Guest toolchains and conformance tests.                                                                                         |
 | `tools/waffle-sim/`                                   | The [simulator](#simulate-crashes-from-a-seed), and in `origin/` the browser models unit tests share.                           |
 | `site/`                                               | The landing page. It has its own `package.json` and [README](../site/README.md).                                                |
 | `docs/`                                               | These docs. [The index](README.md) maps them by kind.                                                                           |
@@ -659,13 +659,13 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts and the kernel's `kernel.wasm` and `kernel-lanes.wasm`, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` downloads `wafflify.wasm`, `wafflify-prepare.wasm` and the kernel's `kernel.wasm` and `kernel-lanes.wasm` from the CI run that `qualify` accepted, which can be the parent's, and checks that they were built from the inputs of the release commit. It builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
 6. `attach-binaries` downloads the verified binary assets by ID, uploads missing or incomplete assets via the GitHub REST API, verifies every asset digest, and publishes the `@waffle-os/relay@<version>` draft release.
 
-To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If the cache entry of `wafflify.wasm` or of the kernel's core was evicted, dispatch `ci.yml` on current `main` (or rerun the original Main CI producer run if the inputs of that module changed since the release commit, as those of the core often do, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
+To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. GitHub keeps the modules that CI makes on `main` for 90 days. If `pack` says that they are gone and the CI run that it names began less than 30 days ago, re-run the job **Shared CI artifacts** of that run, wait until the whole run has passed, and then use **Re-run all jobs** on the original Release run, so that `qualify` accepts the new attempt. GitHub repeats no older run, and `qualify` would accept the same one again. Then merge a change with a changeset, wait until Main CI has passed for it, and release the next version. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
 
 From a clean checkout, pack and verify candidate archives without publishing:
 

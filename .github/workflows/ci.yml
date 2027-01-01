@@ -188,6 +188,7 @@ jobs:
               - "packages/waffle/tests/{kernel,sim,store}/**"
               # `bun run sim` also has suites for the core in Rust, which it builds.
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
+              - "packages/waffle/tooling/built-wasm.ts"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -200,6 +201,7 @@ jobs:
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
+              - ".github/actions/main-cache/**"
               - ".github/actions/relay-cargo-cache/**"
               - "tools/ci-*.ts"
               - "package.json"
@@ -225,6 +227,7 @@ jobs:
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
+              - ".github/actions/main-cache/**"
               - ".github/actions/relay-cargo-cache/**"
               - "tools/ci-*.ts"
               - "packages/waffle-relay/server/**"
@@ -253,6 +256,7 @@ jobs:
               - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
               - ".github/actions/kernel-wasm/**"
               - ".github/actions/setup-tools/**"
+              - ".github/actions/main-cache/**"
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - "package.json"
@@ -274,6 +278,7 @@ jobs:
               - "tools/fixtures/{linked-paths,stock-locks,stock-process,threaded-fork-roots,working-directory}.c"
               - "tools/tsconfig.kernel-tools.json"
               - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-companion-check,wafflify-companions,threads-guest-module,wafflify-fork-fixture,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
+              - "tools/go-sdk/sdk.ts"
               - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,pack,pack.test,preparation,release,release.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
               - "tools/rust-sdk/{cache,installation}.ts"
               - "tools/waffle-process.cfg"
@@ -317,6 +322,7 @@ jobs:
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
+              - ".github/actions/main-cache/**"
               - "tools/ci-*.ts"
               - "packages/waffle/build.ts"
               - "packages/waffle/prepare.ts"
@@ -360,6 +366,7 @@ jobs:
               - "packages/waffle/cmake/**"
               - "tools/wasi-libc-install.ts"
               - "tools/wasi-cxx-sysroot-outputs.txt"
+              - "tools/go-sdk/sdk.ts"
               - "tools/program-build-tools.ts"
               - "tools/waffle-process.cfg"
               - "tools/program-preparation.ts"
@@ -385,6 +392,7 @@ jobs:
               - "packages/waffle/tests/**"
               - "packages/waffle/testing/**"
             libc:
+              - "tools/go-sdk/**"
               - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
               # The packaged Rust SDK carries the license.
@@ -399,6 +407,7 @@ jobs:
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
+              - ".github/actions/main-cache/**"
               - "tools/ci-*.ts"
               - "tools/program-build-tools.ts"
               - "tools/waffle-process.cfg"
@@ -496,6 +505,7 @@ jobs:
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
+              - ".github/actions/main-cache/**"
               - "tools/ci-*.ts"
               - ".github/workflows/release.yml"
               - ".github/actions/wafflify-wasm/**"
@@ -532,6 +542,8 @@ jobs:
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
+              - ".github/actions/main-cache/**"
+              - "tools/go-sdk/sdk.ts"
               - "tools/ci-*.ts"
               - "package.json"
               - "bun.lock"
@@ -691,7 +703,8 @@ jobs:
             packages/waffle/interrupt/wafflify.sha256
             packages/waffle/interrupt/wafflify.input-hash
           if-no-files-found: error
-          retention-days: 7
+          # A release may take them from a run on main that is weeks old, when nothing was merged since.
+          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
       - name: Build the kernel's core on a cache miss
         if: steps.kernel-artifact.outputs.cache-hit != 'true'
         run: node packages/waffle/scripts/build-kernel-files.ts
@@ -707,7 +720,8 @@ jobs:
             packages/waffle/kernel/core/kernel.sha256
             packages/waffle/kernel/core/kernel.input-hash
           if-no-files-found: error
-          retention-days: 7
+          # A release may take them from a run on main that is weeks old, when nothing was merged since.
+          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
       - uses: ./.github/actions/relay-cargo-cache
         if: steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true'
         with:
@@ -806,7 +820,7 @@ jobs:
         run: bun tools/ci-changeset-check.ts "$BASE_SHA" "$HEAD_SHA"
       - name: Cache Bun package downloads
         id: bun-cache
-        uses: actions/cache@v4
+        uses: ./.github/actions/main-cache
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
@@ -1078,7 +1092,7 @@ jobs:
       - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
-      - uses: actions/cache@v4
+      - uses: ./.github/actions/main-cache
         id: sdk
         with:
           path: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
@@ -1094,7 +1108,7 @@ jobs:
           rm wasi-sdk.tar.gz
       - uses: ./.github/actions/program-optimizer
       - name: Cache Rust toolchain and Cargo registry for wafflify CLI
-        uses: actions/cache@v4
+        uses: ./.github/actions/main-cache
         with:
           path: |
             ~/.rustup/toolchains
@@ -1271,7 +1285,7 @@ jobs:
       - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
-      - uses: actions/cache@v4
+      - uses: ./.github/actions/main-cache
         id: sdk
         if: needs.artifacts.outputs.need_browser_wasi_sdk == 'true'
         with:
@@ -1289,7 +1303,7 @@ jobs:
       - name: Cache Rust threads toolchain for browser fixtures
         id: browser-rust-cache
         if: needs.artifacts.outputs.browser == 'true'
-        uses: actions/cache@v4
+        uses: ./.github/actions/main-cache
         with:
           path: |
             ~/.rustup/toolchains
@@ -1408,7 +1422,7 @@ jobs:
           test -s "$browsers"
           . /etc/os-release
           echo "key=${RUNNER_OS:?}-${RUNNER_ARCH:?}-${ID:?}${VERSION_ID:?}-playwright-v1-$(sha256sum "$browsers" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: ./.github/actions/main-cache
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.playwright-cache.outputs.key }}
@@ -1514,7 +1528,7 @@ jobs:
     name: Rust SDK
     needs: artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc == 'true'
     steps:
       - uses: actions/checkout@v4
@@ -1547,7 +1561,7 @@ jobs:
           tar -xzf wasi-sdk.tar.gz
           rm wasi-sdk.tar.gz
       - name: Cache Rust SDK toolchain and Cargo inputs
-        uses: actions/cache@v4
+        uses: ./.github/actions/main-cache
         with:
           path: |
             ~/.rustup/toolchains
@@ -1578,6 +1592,10 @@ jobs:
         run: |
           bun tools/rust-sdk/install-nightly.ts
           bun run test:rust-sdk
+      - uses: ./.github/actions/program-optimizer
+      - name: Run Go programs and Go's own file tests with the Go SDK
+        timeout-minutes: 8
+        run: bun run test:go-sdk
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1665,7 +1683,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/wafflify-wasm
       - name: Cache Rust toolchain, Cargo registry and wafflify builds
-        uses: actions/cache@v4
+        uses: ./.github/actions/main-cache
         with:
           path: |
             ~/.rustup/toolchains
@@ -1730,7 +1748,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Cache Rust toolchain, Cargo registry and the core's builds
         if: matrix.half != 'simulator'
-        uses: actions/cache@v4
+        uses: ./.github/actions/main-cache
         with: &core-cache
           path: |
             ~/.rustup/toolchains

@@ -252,14 +252,19 @@ impl Try {
         }
         talk_to(me, row, address);
         let new = child.row();
-        let marks = there.marks().get().without(Marks::OF_LISTENER);
-        me.set(
-            new.marks(),
-            marks.set_to(Marks::PEER_IPV4, address.is_ipv4()),
-        );
-        me.set(new.receive_limit(), there.receive_limit().get());
-        me.set(new.send_limit(), there.send_limit().get());
-        me.set(new.linger(), there.linger().get());
+        // As on Linux only a connection by TCP has these options of its listener. Linux also hands on `SO_PASSCRED` of a Unix one, which isn't here.
+        if address.is_unix() {
+            me.set(new.marks(), Marks::NONE);
+        } else {
+            let marks = there.marks().get().without(Marks::OF_LISTENER);
+            me.set(
+                new.marks(),
+                marks.set_to(Marks::PEER_IPV4, address.is_ipv4()),
+            );
+            me.set(new.receive_limit(), there.receive_limit().get());
+            me.set(new.send_limit(), there.send_limit().get());
+            me.set(new.linger(), there.linger().get());
+        }
         me.set(new.peer_port(), row.port().get());
         if is_out {
             me.set(new.port(), address.port());

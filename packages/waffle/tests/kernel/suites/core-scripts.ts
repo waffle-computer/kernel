@@ -201,6 +201,7 @@ async function runScript(run: TestRun): Promise<void> {
   })
 }
 const suite: Suite = {
+  caseNames: () => PARTS.keys(),
   about:
     "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules, long writes and renewals of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
   engines: [Engine.Bun],
