@@ -1562,10 +1562,10 @@ index 0000000..7b1765f
 +}
 diff --git a/src/new/waffle/mod.rs b/src/new/waffle/mod.rs
 new file mode 100644
-index 0000000..305b78c
+index 0000000..88b7c9d
 --- /dev/null
 +++ b/src/new/waffle/mod.rs
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,117 @@
 +//! The wasm32 Waffle command ABI.
 +
 +pub use crate::new::common::wasi_libc::*;
@@ -1672,6 +1672,7 @@ index 0000000..305b78c
 +    pub fn pipe(fds: *mut c_int) -> c_int;
 +    pub fn pipe2(fds: *mut c_int, flags: c_int) -> c_int;
 +    pub fn flock(fd: c_int, operation: c_int) -> c_int;
++    pub fn lockf(fd: c_int, cmd: c_int, len: off_t) -> c_int;
 +    pub fn fchdir(fd: c_int) -> c_int;
 +    pub fn fchmodat(fd: c_int, path: *const c_char, mode: mode_t, flags: c_int) -> c_int;
 +    pub fn chown(path: *const c_char, uid: uid_t, gid: gid_t) -> c_int;

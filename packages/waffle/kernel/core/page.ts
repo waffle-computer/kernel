@@ -29,7 +29,6 @@ import { type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
 import { type Contents, notDone } from "./host-calls.ts"
-import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
 import { areaOf, pagesIn, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
@@ -191,18 +190,18 @@ export interface PageCalls {
 export type PageCall = (calls: PageCalls, core: RustCore, slot: number) => number
 /**
  * Calls of the module about the bytes of a file. The part beside a program copies these between its memory and the stage, or into
- * the pages of a long write. The page has them in an array, so it does that itself, and they move once less. The upper half of an
- * answer is a number of `Answer` or a negative errno, and the lower one how many bytes it is.
+ * the pages of a long write. The page has them in an array, so it does that itself, and they move once less. Each answers a number of
+ * `Answer` or a negative errno, and how many bytes it is in `more`.
  */
 interface ByteCalls {
-  read_at(caller: number, fd: number, place: number, bytes: number, how: number): bigint
-  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
-  write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  read_at(caller: number, fd: number, place: number, bytes: number, how: number): number
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
+  write_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
 }
 /** In the place of a place: where the open file is. That moves on with what is written. */
 export const AT_POSITION = -1
-/** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
-const COUNT_BITS = 31
+/** Above these bits is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
+const COUNT = 0x7fff_ffff
 /** A path that does not leave the directory where it begins, see `core/src/rooted.rs`. */
 export interface Rooted {
   /** Bits of `PathHow`. */
@@ -681,15 +680,14 @@ export class PageCore {
   private move(
     slot: number,
     beside: Beside,
-    call: (calls: ByteCalls, caller: number) => bigint,
+    call: (calls: ByteCalls, caller: number) => number,
   ): number | undefined {
     const process = this.prepared(slot, beside)
     if (process === undefined) return undefined
     const { core } = this.instance!
     const caller = core.caller(process)
     for (;;) {
-      const reply = core.whole(() => call(core.kernel as unknown as ByteCalls, caller))
-      const answer = answerOf(reply)
+      const answer = core.whole(() => call(core.kernel as unknown as ByteCalls, caller))
       if (answer === Answer.BUSY) {
         this.waiting.add(process)
         core.around.awaitLock()
@@ -700,7 +698,7 @@ export class PageCore {
         return BLOCK
       }
       if (answer === Answer.NOT_HERE || answer === Answer.NEEDS) return undefined
-      return answer < 0 ? answer : Number(BigInt.asUintN(COUNT_BITS, reply))
+      return answer < 0 ? answer : core.more & COUNT
     }
   }
   /**
