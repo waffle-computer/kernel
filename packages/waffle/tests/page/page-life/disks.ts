@@ -26,11 +26,11 @@ export const Room = {
   HOLDS: 4,
 } as const
 /** The words that the page and the disk Worker share. */
-const [ROOM, WAITS, WORDS] = [0, 1, 2]
+const [ROOM, CALLS, WORDS] = [0, 1, 2]
 export const noRoom = (): Int32Array =>
   new Int32Array(new SharedArrayBuffer(WORDS * Int32Array.BYTES_PER_ELEMENT))
-/** The Worker waits in a way that lets it hear messages. The kernel's tables only know its other sleep. */
-export const isListening = (room: Int32Array): boolean => Atomics.load(room, WAITS) > 0
+/** The Worker waits for a call of the browser's storage. */
+export const isInCall = (room: Int32Array): boolean => Atomics.load(room, CALLS) > 0
 /** Refuses everything from the marked text on, as long as `room` says so. The Worker sleeps between its jobs and hears no message then, so it looks there. */
 export function fullForNow(room: Int32Array): Worker {
   const worker = changedDisk(
@@ -43,22 +43,24 @@ export function fullForNow(room: Int32Array): Worker {
       if (Atomics.compareExchange(self.room, ${ROOM}, ${Room.HOLDS_THE_NEXT}, ${Room.HOLDS}) === ${Room.HOLDS_THE_NEXT})
         Atomics.wait(self.room, ${ROOM}, ${Room.HOLDS})
       throw new DOMException("full", "QuotaExceededError")
+    }
+    for (const name of ["read", "write", "truncate", "getSize", "flush", "close"]) {
+      const call = prototype[name]
+      prototype[name] = function (...args) {
+        Atomics.add(self.room, ${CALLS}, 1)
+        try {
+          return call.apply(this, args)
+        } finally {
+          Atomics.sub(self.room, ${CALLS}, 1)
+        }
+      }
     }`,
     `
     addEventListener("message", (event) => {
       if (!event.data.room) return
       event.stopImmediatePropagation()
       self.room = event.data.room
-    })
-    const { waitAsync } = Atomics
-    Atomics.waitAsync = (...args) => {
-      const wait = waitAsync.apply(Atomics, args)
-      const { room } = self
-      if (!wait.async || !room) return wait
-      Atomics.add(room, ${WAITS}, 1)
-      wait.value.then(() => Atomics.sub(room, ${WAITS}, 1))
-      return wait
-    }`,
+    })`,
   )
   worker.postMessage({ room })
   return worker
