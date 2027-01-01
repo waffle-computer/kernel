@@ -66,7 +66,7 @@ async function world(carrier: Carrier, length: number): Promise<World> {
   if (path) path.to(server.ready.webtransport!.port)
   await page.page.evaluate(
     async ({ endpoint, token, host, carrier, windowBytes }) => {
-      // Counts the carriers' streams and sockets whose end the browser has shown to the client.
+      // Counts the carriers' streams and sockets that the client has seen end, in both directions.
       const carriersSeen = { ended: 0 }
       const ended = () => void carriersSeen.ended++
       window.WebSocket = class extends WebSocket {
@@ -80,8 +80,10 @@ async function world(carrier: Carrier, length: number): Promise<World> {
         WebTransport.prototype.createBidirectionalStream = async function () {
           const stream = await create.call(this)
           const reader = stream.readable.getReader()
-          reader.closed.then(ended, ended)
+          const writer = stream.writable.getWriter()
+          void Promise.allSettled([reader.closed, writer.closed]).then(ended)
           stream.readable.getReader = (() => reader) as typeof stream.readable.getReader
+          stream.writable.getWriter = () => writer
           return stream
         }
       }
