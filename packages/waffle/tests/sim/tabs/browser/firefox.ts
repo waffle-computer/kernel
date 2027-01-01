@@ -4,6 +4,8 @@ import { TIMES_MS } from "../times.ts"
 
 type Task = () => void
 type Post = (client: string, run: Task) => void
+/** Whether a question about files that a clear has overtaken is refused, or waits for the end of the clear. */
+export const REFUSES = "Firefox refuses a question about files"
 
 export class FirefoxStorage {
   /** Each file manager owes CloseAll a reply, including a Worker that has parked its file. */
@@ -13,12 +15,12 @@ export class FirefoxStorage {
 
   constructor(private readonly world: World) {}
 
-  /** A clear can overtake a question that is already on its way. Check again on delivery. */
-  request(post: (answer: Task) => void, answer: Task): void {
+  /** A clear can overtake a question that is already on its way. Then it waits like every later one, unless `refuses` ends it. */
+  request(post: (answer: Task) => void, answer: Task, refuses = (): boolean => false): void {
     const send = (): void => post(deliver)
     const deliver = (): void => {
-      if (this.waiting) this.waiting.push(send)
-      else answer()
+      if (!this.waiting) return answer()
+      if (!refuses()) this.waiting.push(send)
     }
     if (this.waiting) this.waiting.push(send)
     else send()
@@ -31,8 +33,25 @@ export class FirefoxStorage {
     this.world.perform({ kind: "open database", queue: `open:${client}`, delay: ms * TICKS_PER_MS, run: ask })
   }
 
-  used(client: OpfsClient): void {
-    this.users.add(client)
+  /**
+   * A question about the folder or a file. What is under way when the client's file manager closes is refused with `undefined`, and with
+   * `AbortError` when the manager was only being opened for it: `RejectCallback` in dom/fs/child/FileSystemRequestHandler.cpp and
+   * `CloseAllReceived` in FileSystemBackgroundRequestHandler.cpp.
+   */
+  askFiles(client: OpfsClient, post: (answer: Task) => void): Promise<void> {
+    const isOpen = this.users.has(client)
+    return new Promise((resolve, reject) => {
+      const answer = (): void => {
+        this.users.add(client)
+        resolve()
+      }
+      const refuses = (): boolean => {
+        const isRefused = this.world.pick(REFUSES, 2) === 1
+        if (isRefused) reject(isOpen ? undefined : new DOMException("a clear began", "AbortError"))
+        return isRefused
+      }
+      this.request(post, answer, refuses)
+    })
   }
 
   /** A pending transaction can end without either a completion or an abort event. The connection still gets close. */
@@ -40,11 +59,6 @@ export class FirefoxStorage {
     const silent = this.world.pick("Firefox drops a transaction reply", 2) === 0
     if (silent) this.world.note("the transaction gets no answer")
     return silent
-  }
-
-  /** An old folder still compares equal. Sometimes Firefox rejects its listing without even an error. */
-  refusesListing(): boolean {
-    return this.world.pick("Firefox refuses an old listing", 2) === 1
   }
 
   begin(post: Post, closed: (name: string) => void, finish: Task): void {

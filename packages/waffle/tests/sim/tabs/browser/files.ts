@@ -2,13 +2,13 @@
 import type { Directory, DiskFile } from "../../../../store/disk/disk-file.ts"
 import type { Folder } from "../../../../store/older-workspace.ts"
 import { type FakeOpfsDirectory, type OpfsClient, type Origin } from "../../engine.ts"
-import type { FirefoxStorage } from "./firefox.ts"
 
 export interface Reach {
-  readonly firefox?: Pick<FirefoxStorage, "refusesListing"> | undefined
+  /** Compares folders without asking the browser, by names that a clear leaves as they were. A file from before a clear isn't found. */
+  readonly isFirefox?: boolean
   readonly origin: Origin
   readonly client: OpfsClient
-  /** Resolves in a later turn of the client. */
+  /** Settles in a later turn of the client. */
   answer(): Promise<void>
   /**
    * A question of this client about its folder or its file has broken all of the site's files. `isInTime`: when it was
@@ -43,15 +43,11 @@ class SiteDirectory implements Directory {
     this.version = reach.origin.filesVersion
   }
   async isSameEntry(other: Directory): Promise<boolean> {
-    await this.reach.answer()
+    if (!this.reach.isFirefox) await this.reach.answer()
     return this.inside.isSameEntry((other as SiteDirectory).inside)
   }
   async *keys(): AsyncIterable<string> {
-    const entries = await this.ask(() => {
-      if (!this.isCurrent && this.reach.firefox?.refusesListing()) return Promise.reject()
-      return Array.fromAsync(this.inside.values())
-    })
-    for (const { name } of entries) yield name
+    for (const { name } of await this.ask(() => Array.fromAsync(this.inside.values()))) yield name
   }
   async getFileHandle(name: string, options?: { create?: boolean }): Promise<object> {
     const entry = await this.ask(() => this.inside.getFileHandle(name, options))
@@ -59,7 +55,7 @@ class SiteDirectory implements Directory {
     return {
       createSyncAccessHandle: async () => {
         const handle = await this.ask(() => {
-          if (this.reach.firefox && version !== this.reach.origin.filesVersion)
+          if (this.reach.isFirefox && version !== this.reach.origin.filesVersion)
             return Promise.reject(new DOMException("Entry not found", "NotFoundError"))
           return entry.createSyncAccessHandle()
         })

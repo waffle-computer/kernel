@@ -5,6 +5,7 @@ import { NO_ERROR } from "../../../store/disk/head-values.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { type Mutant, runCase, Verdict, type World } from "../engine.ts"
 import { Engine } from "./browser/browser.ts"
+import { REFUSES } from "./browser/firefox.ts"
 import { TabsRule as Rule } from "./names.ts"
 import { WORKSPACE } from "./protocol.ts"
 import { Site } from "./site.ts"
@@ -23,15 +24,20 @@ type Play = (site: Site, world: World) => Promise<void>
 interface History {
   readonly play: Play
   readonly times?: Times
+  /** Firefox refuses each question about files that the clear overtakes. Otherwise they wait. */
+  readonly refuses?: boolean
   readonly fault?: Mutant
 }
 
 const open = (site: Site, name: string): Tab => site.openTab({ ...DESKTOP, name }, false)
-const record = ({ browser: { origin } }: Site): Int32Array => {
-  const path = origin.opfs.names().find((path) => path.startsWith(`${WORKSPACE}.`))
-  const bytes = path && origin.opfs.peekFile(path)
-  return bytes ? new Int32Array(bytes.buffer, bytes.byteOffset, bytes.length / Int32Array.BYTES_PER_ELEMENT) : new Int32Array()
+/** What is in the volume's file. Empty without a file, or before the first save. */
+function record({ browser }: Site): Int32Array {
+  const { opfs } = browser.origin
+  const path = opfs.names().find((path) => path.startsWith(`${WORKSPACE}.`))
+  const bytes = path === undefined ? undefined : opfs.peekFile(path)
+  return new Int32Array(bytes?.buffer ?? 0)
 }
+const hasSaved = (site: Site): boolean => record(site).length > 0
 
 function checkLoss(world: World, tab: Tab): void {
   const error = tab.state.error as { code?: string } | undefined
@@ -42,7 +48,7 @@ function checkLoss(world: World, tab: Tab): void {
 async function saveAndRead(site: Site, world: World, fresh = open(site, "fresh")): Promise<void> {
   await site.pause(REST_MS)
   const [saved, builds] = record(site)
-  world.always(Rule.SAVES_ALL, fresh.isReady && !!saved && builds === 0, "the new volume starts empty and saves")
+  world.always(Rule.SAVES_ALL, fresh.isReady && hasSaved(site) && builds === 0, "the new volume starts empty and saves")
   await site.close(fresh)
   const reader = open(site, "reader")
   await site.pause(REST_MS)
@@ -52,7 +58,7 @@ async function saveAndRead(site: Site, world: World, fresh = open(site, "fresh")
 
 async function cleared(site: Site, world: World, leader: Tab): Promise<void> {
   await site.pause(REST_MS)
-  world.always(Rule.OLD_ENDS, !site.browser.isClearing && !record(site).length, CLEAR_ENDS)
+  world.always(Rule.OLD_ENDS, !site.browser.isClearing && !hasSaved(site), CLEAR_ENDS)
   checkLoss(world, leader)
   await saveAndRead(site, world)
 }
@@ -60,7 +66,7 @@ async function cleared(site: Site, world: World, leader: Tab): Promise<void> {
 async function idle(site: Site, world: World, sinceOpen = 1500): Promise<void> {
   const leader = open(site, "idle")
   await site.pause(sinceOpen)
-  world.always(Rule.OLD_ENDS, leader.isReady && !!leader.holder?.missed, "the leader sleeps with the file")
+  world.always(Rule.OLD_ENDS, leader.isReady && leader.holder?.missed !== undefined, "the leader sleeps with the file")
   site.clear()
   await cleared(site, world, leader)
 }
@@ -116,7 +122,7 @@ function inLine(knowsSign: boolean): Play {
     void locks.request(`volume:${WORKSPACE}`, {}, keep)
     const waiting = open(site, "waiting")
     await site.pause(100)
-    world.always(Rule.SETTLES, waiting.isDiskInLine && !!record(site).length, "the start is in line behind a saved volume")
+    world.always(Rule.SETTLES, waiting.isDiskInLine && hasSaved(site), "the start is in line behind a saved volume")
     site.clear()
     await site.pause(100)
     world.always(Rule.SETTLES, !site.browser.isClearing && waiting.isDiskInLine, "the lock survives the clear")
@@ -126,11 +132,21 @@ function inLine(knowsSign: boolean): Play {
   }
 }
 
+/** The sign isn't there yet, so nothing tells that the site was cleared. */
+async function refused(site: Site, world: World): Promise<void> {
+  const start = open(site, "refused")
+  await site.pause(60)
+  site.clear()
+  await site.pause(REST_MS)
+  world.always(Rule.SETTLES, start.hasEnded, "a start ends when its question is refused")
+  await saveAndRead(site, world)
+}
+
 async function twice(site: Site, world: World): Promise<void> {
   for (const name of ["first", "second"]) {
     const leader = open(site, name)
     await site.pause(REST_MS)
-    world.always(Rule.SAVES_ALL, leader.isReady && !!record(site).length, "the leader saved before the clear")
+    world.always(Rule.SAVES_ALL, leader.isReady && hasSaved(site), "the leader saved before the clear")
     site.clear()
     await site.pause(REST_MS)
     checkLoss(world, leader)
@@ -143,6 +159,11 @@ const histories: Record<string, History> = {
   "a save in a synchronous file call": { play: saving, times: { work: 400, delay: 2, clear: 300 } },
   "a start in line with the old sign": { play: inLine(true), times: { delay: 2 } },
   "a start in line without the old sign": { play: inLine(false), times: { delay: 2, sign: 600 } },
+  "a start that asks for the folder's files": {
+    play: refused,
+    times: { delay: 15, sign: 600 },
+    refuses: true,
+  },
   "a fresh leader between two clears": { play: twice },
   "a Worker asleep with an open file": {
     play: idle,
@@ -179,8 +200,13 @@ const histories: Record<string, History> = {
   },
 }
 
+class Refusing extends WrittenTimes {
+  override pick(stream: string, options: number): number {
+    return stream === REFUSES ? 1 : super.pick(stream, options)
+  }
+}
 const right = await buildTabs()
-async function run({ play, times }: History, fault?: Mutant, engine: Engine = Engine.Firefox) {
+async function run({ play, times = {}, refuses }: History, fault?: Mutant, engine: Engine = Engine.Firefox) {
   const programs = fault ? await buildTabs(fault) : right
   const { fingerprint } = programs
   const run = async (world: World): Promise<void> => {
@@ -191,7 +217,7 @@ async function run({ play, times }: History, fault?: Mutant, engine: Engine = En
   }
   return runCase(
     { suite: tabsSuite, prepared: { fingerprint, run }, mutant: fault?.name },
-    { seed: 0n, input: {}, decisions: new WrittenTimes(times ?? {}) },
+    { seed: 0n, input: {}, decisions: refuses ? new Refusing(times) : new WrittenTimes(times) },
   )
 }
 

@@ -30,7 +30,11 @@ export const Engine = {
   StuckChromium: "stuck-chromium",
   /** A clear closes all files and leaves the locks alone. A page that is stopped loses its locks, and its Workers keep theirs. */
   WebKit: "webkit",
-  /** Database connections end first. The browser waits for each file manager before deleting the site. */
+  /**
+   * A clear ends the connections to the databases first. Then the browser waits until each page and Worker has closed its files, and only
+   * then deletes everything at once. The locks stay, and a folder from before the clear counts as the same one. All of it is in
+   * its source, and the locks were seen in 162.
+   */
   Firefox: "firefox",
 } as const
 export type Engine = (typeof Engine)[keyof typeof Engine]
@@ -147,6 +151,7 @@ export class Browser {
     const { actor } = to
     if (!actor.alive) return
     const hear = (): void => {
+      // It can be asleep again. In Firefox a file that closes then would let the clear go on too early.
       if (to.missed) to.missed.push(this.firefox ? hear : run)
       else run()
     }
@@ -183,12 +188,7 @@ export class Browser {
   }
   private fileAnswer(files: OpfsClient): Promise<void> {
     const post = (run: () => void): void => this.post(files.name, run, "file")
-    const { firefox } = this
-    if (!firefox) return new Promise(post)
-    return new Promise((resolve) => firefox.request(post, () => {
-      firefox.used(files)
-      resolve()
-    }))
+    return this.firefox?.askFiles(files, post) ?? new Promise(post)
   }
   private navigatorOf({ actor, files, bind }: Client): object {
     const { origin } = this
@@ -213,7 +213,7 @@ export class Browser {
       storage: storageOf({
         origin,
         client: files,
-        firefox: this.firefox,
+        isFirefox: this.firefox !== undefined,
         answer: () => this.fileAnswer(files),
         breaks: (isInTime) => void (this.isBrokenByChance = isInTime),
         deletes: (isInTime) => this.news.deletes(name, isInTime),

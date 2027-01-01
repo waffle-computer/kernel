@@ -129,18 +129,15 @@ test("a tab remembers nothing of a disk Worker that it has replaced", () => {
   expect(tab.isRefusedByChance).toBeUndefined()
 })
 
-test("Firefox keeps the same root but can refuse the old listing with no error", async () => {
+test("in Firefox the folder stays the same through a clear, and a file from before it isn't found", async () => {
   const origin = new Origin()
-  const firefox = { refusesListing: () => true }
-  const storage = storageOf(reachOf(origin, "disk", { firefox })) as SiteStorage
+  const storage = storageOf(reachOf(origin, "disk", { isFirefox: true })) as SiteStorage
   const old = await storage.getDirectory()
   const file = (await old.getFileHandle(FILE, { create: true })) as Openable
   origin.clearKeepingLocks()
   const fresh = await storage.getDirectory()
   expect(await old.isSameEntry(fresh)).toBe(true)
   await fresh.getFileHandle("new", { create: true })
-  const listing = await Promise.allSettled([Array.fromAsync(old.keys())])
-  expect(listing).toEqual([{ status: "rejected", reason: undefined }])
-  expect(await Array.fromAsync(fresh.keys())).toEqual(["new"])
+  expect(await Array.fromAsync(old.keys())).toEqual(["new"])
   await expect(file.createSyncAccessHandle()).rejects.toMatchObject({ name: "NotFoundError" })
 })
