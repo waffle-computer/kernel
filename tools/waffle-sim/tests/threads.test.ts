@@ -346,6 +346,7 @@ test("a watch hears of stores that change a word, also of those that a copy make
   for (const seed of seeds)
     expect(play(Scene.STORED, seed).heard).toEqual([
       [Heard.STORED, 1, 0, 7],
+      [Heard.READ, 1, 7, 0],
       [Heard.STORED, 1, 7, 8],
       [Heard.CHANGED, 2, 0, 5],
       // `set`, then `fill`, and then `copyWithin`.
@@ -355,10 +356,12 @@ test("a watch hears of stores that change a word, also of those that a copy make
     ])
 })
 
-test("a watch hears of loads, of sleeps, of those that did not begin, and of wakes", () => {
+test("a watch hears of loads and reads, of sleeps, of those that did not begin, and of wakes", () => {
   const { heard } = play(Scene.HEARD)
   expect(heard).toEqual([
     [Heard.LOADED, 4, 0, 0],
+    // Not of the byte that is read after it.
+    [Heard.READ, 4, 0, 0],
     [Heard.STAYS_AWAKE, 4, 0, 0],
     [Heard.SLEEPS, 4, 2, 0],
     [Heard.WAKES, 4, 0, 0],

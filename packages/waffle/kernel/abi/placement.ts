@@ -128,6 +128,11 @@ export interface BlockingImport {
   /** Never blocks. It answers `BLOCK`, and is made again with the same arguments after the wait. */
   readonly call: SystemCall
   /**
+   * Takes the place of `call` where a program's stack can be put aside. That always happens then, and the call runs on a stack of
+   * its own, so a program whose stack is nearly full can't cut it off in the middle.
+   */
+  readonly apart?: (a: number) => Promise<number>
+  /**
    * Whether the handlers that are due run before the call is made, because it would hold their signals back. Elsewhere a
    * signal interrupts a program, so one that has come is handled before the next call. Nothing interrupts a Worker. A
    * program that is stopped goes on first.
@@ -608,6 +613,18 @@ export function jspiPlacement<P>(
     return rest(seat.proc).then(() => result)
   }
   const renew = renewBudget(calls, budget, meteredCalls || ENDLESS)
+  /** All of a call that runs `apart`. Its end is that of every other call. */
+  async function aside(
+    seat: Seat<P>,
+    spec: BlockingImport,
+    apart: (a: number) => Promise<number>,
+    a: number,
+  ): Promise<number> {
+    // From here on this isn't the program's stack.
+    await undefined
+    const result = await apart(a).catch((error: unknown) => endThrown(seat, error))
+    return finish(seat, spec, result, a, 0, 0, 0, 0)
+  }
   function metered(
     seat: Seat<P>,
     call: WebAssembly.ImportValue,
@@ -637,8 +654,12 @@ export function jspiPlacement<P>(
         "i",
       ),
     blocking(seat, spec) {
-      const { call, holdsBack } = spec
+      const { call, holdsBack, apart } = spec
       const signature = signatureOf(spec)
+      if (apart) {
+        const handOver = (a: number): void => waiter.handOver(() => aside(seat, spec, apart, a))
+        return gate(signature, () => SLOW, handOver, waiter.wait, seat.broken, spec.isVoid)
+      }
       // Nothing else runs in this Worker before what is left of the call takes it.
       let first = 0
       const once: SystemCall = (a, b, c, d, e) => {

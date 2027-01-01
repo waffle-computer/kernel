@@ -1,8 +1,9 @@
 # Run threads and start child processes
 
 Use pthreads for workers that share a heap. Use `posix_spawn` when the
-child should start another executable. Choose a fork profile at link time
-if the child must run code from the caller first.
+child should start another executable. If the child must run code from the
+caller first, choose a fork profile at link time or start the child in a
+function of its own.
 
 ## Start a pthread and join it
 
@@ -138,3 +139,32 @@ the shared-memory initializer. Only the caller resumes in the child.
 Follow the [pre-exec restrictions](../host-abi.md#continuation-fork).
 Use `posix_spawn` to start another executable without copying the calling image.
 The child must open its own graphics connection.
+
+The child can start threads and fork again. A lock that another thread held
+during the fork stays locked in the child, so call only async-signal-safe
+functions before `exec`.
+
+## Start a child in a function
+
+A program with threads can also ask the kernel for a child that begins in a
+function, with [`runtime_proc.fork_call`](../host-abi.md#a-child-that-begins-in-a-function).
+The child gets a copy of the memory. It can call `setsid`, `dup2` or `chdir`
+and then `exec`. The call needs neither the fork object nor the
+continuation transform. It works in a program that Wafflify has never seen.
+
+The child doesn't return from the caller's function, so it can't take the
+place of `fork` in code that goes on after the call on both sides.
+
+## What a fork does to the other threads
+
+In a program with threads, two things
+[differ from Linux](../host-abi.md#how-a-fork-beside-threads-differs-from-linux),
+for `fork` and for `fork_call`:
+
+- All threads of the program stand still while the kernel copies the memory.
+  A large heap makes that longer.
+- A thread that computes without calling the kernel delays the start until its
+  next call or its next checkpoint in a loop.
+
+Start children early, before the heap grows, or use `posix_spawn`, which
+copies nothing.

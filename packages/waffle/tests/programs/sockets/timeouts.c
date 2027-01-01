@@ -95,6 +95,84 @@ static void of_listener(void) {
   char what;
   printf("one that was taken: %s\n", comes(taken, 0) ? "?" : answer(recv(taken, &what, 1, 0)));
 }
+/* Whatever is no time leaves the one before. A time below zero is taken, and reads back as none. */
+static void unusual(void) {
+  static const struct timeval times[] = {{0, -1}, {0, 1000000}, {-1, -1}, {-1, 1000000}, {-1, 0}, {-7, 999999}};
+  static const int options[] = {SO_RCVTIMEO, SO_SNDTIMEO};
+  int ends[2];
+  connection("unix", ends);
+  for (int which = 0; which < 2; which++) {
+    printf("%s:", which == 0 ? "SO_RCVTIMEO" : "SO_SNDTIMEO");
+    for (size_t at = 0; at < sizeof times / sizeof *times; at++) {
+      set_time(ends[0], options[which], 7000);
+      printf(" %s", answer(setsockopt(ends[0], SOL_SOCKET, options[which], &times[at], sizeof times[at])));
+      struct timeval now = {99, 99};
+      socklen_t length = sizeof now;
+      must(getsockopt(ends[0], SOL_SOCKET, options[which], &now, &length), "getsockopt");
+      printf(" %d+%d%s", (int)now.tv_sec, (int)now.tv_usec, at + 1 < sizeof times / sizeof *times ? "," : "\n");
+    }
+  }
+}
+static void set_below_zero(int fd, int option) {
+  struct timeval time = {-1, 0};
+  must(setsockopt(fd, SOL_SOCKET, option, &time, sizeof time), "setsockopt");
+}
+/* With a time below zero no call waits. Each of these would wait for ever if it were like no time. */
+static void below_zero(void) {
+  int ends[2];
+  char some[8];
+  connection("unix", ends);
+  set_below_zero(ends[0], SO_RCVTIMEO);
+  set_below_zero(ends[0], SO_SNDTIMEO);
+  printf("receive: %s, read: %s, ", answer(recv(ends[0], some, 1, 0)), answer(read(ends[0], some, 1)));
+  send_all(ends[1], "abc", 3);
+  printf("a part of all: %s, ", answer(recv(ends[0], some, sizeof some, MSG_WAITALL)));
+  fill_up(ends[0], 0);
+  printf("send: %s, ", answer(send(ends[0], "x", 1, 0)));
+  printf("write: %s\n", answer(write(ends[0], "x", 1)));
+  int port = socket_of(AF_INET, SOCK_DGRAM);
+  must(bind_to(port, here(0)), "bind");
+  set_below_zero(port, SO_RCVTIMEO);
+  printf("a datagram: %s, ", answer(recv(port, some, 1, 0)));
+  int server = listening(here(0), 1);
+  set_below_zero(server, SO_RCVTIMEO);
+  printf("accept: %s, ", answer(accept(server, NULL, NULL)));
+  must(connected(name_of(server)), "connect");
+  must(waits_for(server, POLLIN, PATIENCE_MS), "poll");
+  int taken = must(accept(server, NULL, NULL), "accept");
+  printf("one that was taken: %s, ", answer(recv(taken, some, 1, 0)));
+  int over = listening(nowhere("over", 4), 1);
+  set_below_zero(over, SO_RCVTIMEO);
+  must(shutdown(over, SHUT_RD), "shutdown");
+  printf("accept when nobody will come: %s\n", answer(accept(over, NULL, NULL)));
+  int full = listening(nowhere("full", 4), 0);
+  must(connected(nowhere("full", 4)), "connect");
+  int late = socket_of(AF_UNIX, SOCK_STREAM);
+  set_below_zero(late, SO_SNDTIMEO);
+  printf("connect to a full one: %s, ", answer(connect_to(late, nowhere("full", 4))));
+  int busy = listening(here(0), 0);
+  must(connected(name_of(busy)), "connect");
+  int client = socket_of(AF_INET, SOCK_STREAM);
+  set_below_zero(client, SO_SNDTIMEO);
+  printf("over TCP: %s, ", answer(connect_to(client, name_of(busy))));
+  printf("once more: %s, ", answer(connect_to(client, name_of(busy))));
+  int silent = socket_of(AF_INET, SOCK_STREAM), refused = socket_of(AF_INET, SOCK_STREAM);
+  must(bind_to(silent, here(0)), "bind");
+  set_below_zero(refused, SO_SNDTIMEO);
+  printf("to nobody: %s, ", answer(connect_to(refused, name_of(silent))));
+  waits_for(refused, POLLOUT, PATIENCE_MS);
+  printf("then: %s\n", answer(connect_to(refused, name_of(silent))));
+  /* Zero is for ever again. */
+  set_time(ends[0], SO_RCVTIMEO, 0);
+  pid_t child = must(fork(), "fork");
+  if (child == 0) {
+    rest(AT_REST_MS);
+    tell(ends[1], 'x');
+    _exit(0);
+  }
+  printf("without a limit: %s, ", answer(recv(ends[0], some, 1, 0)));
+  puts(end_of(child));
+}
 
 int main(int count, char **args) {
   begin();
@@ -103,5 +181,7 @@ int main(int count, char **args) {
   if (strcmp(scene, "nothing") == 0) nothing_in_time();
   if (strcmp(scene, "without") == 0) without_waiting();
   if (strcmp(scene, "listener") == 0) of_listener();
+  if (strcmp(scene, "unusual") == 0) unusual();
+  if (strcmp(scene, "below-zero") == 0) below_zero();
   return 0;
 }

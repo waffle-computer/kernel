@@ -17,7 +17,7 @@ export class Scripted<Plan> {
   constructor(
     protected readonly runner: ThreadRunner<Plan>,
     private readonly suite: ThreadSuite<Plan>,
-    private readonly plan: Plan,
+    protected readonly plan: Plan,
     private readonly first: number,
   ) {}
   protected caseWith(switches: readonly Switch[], more: Partial<Case<Plan>> = {}): Case<Plan> {

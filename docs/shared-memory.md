@@ -28,7 +28,7 @@ How much memory a program with shared memory can have depends on what it begins 
 - A program that begins with more than 3.75 GiB does not start.
 
 If the page's budget or the browser has no room for a large program's maximum, the
-program runs with its initial size as the maximum and can't grow. The page's console
+program starts with its initial size as the maximum and can't grow. The page's console
 says so. If the initial size doesn't fit either, the program does not start. A start
 by the page fails with `ENOMEM`. `exec` and `posix_spawn` give `ENOMEM` when the
 page's budget is used up or all 32 shared memories are in use. If the browser refuses
@@ -44,6 +44,21 @@ has filled 3.75 GiB, 256 MiB are left for new memories until the page is reloade
 with `ENOMEM` if the budget, the 4 GiB or the 32 memories have no room for that. The
 reservation ends when the child calls `exec` or exits before its parent needed it.
 `vfork` in such a program is the C library's `fork`. `posix_spawn` reserves nothing for the parent.
+
+The second memory of a large program has the program's maximum if there is room for that.
+If not, the runtime asks for the next power of two above the size that the program has when
+it forks, and then for exactly that size. With 272 MiB and a maximum of 1 GiB it asks for
+1 GiB, 512 MiB and 272 MiB. It leaves out a power of two that isn't below the maximum. The
+child, or the parent when it goes on there, can grow to what it got. If a free memory is
+large enough for the fork, the runtime may use that one, even if it has less than the maximum.
+
+So a program that grows between two forks can use one memory for its children again and
+again, also when there is no room for its maximum twice. The price is room for others:
+
+- Fewer children fit at the same time. One that needs 272 MiB can hold a memory of 512 MiB
+  until it calls `exec` or exits.
+- The memory stays reserved after that. Once the program has grown past 512 MiB, that memory
+  is too small for its next child, and the room it takes can be missing for a new one.
 
 The full maximum counts against the page's budget before the memory is made. On WebKit,
 Waffle reserves another 64 pages (4 MiB) so an instance can

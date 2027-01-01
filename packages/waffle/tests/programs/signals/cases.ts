@@ -210,7 +210,6 @@ const cases: readonly Case[] = fatal.concat(everySignal, childFlags, groupForks,
     name: "a handler keeps out of the locals of a function that it interrupts",
     script: "keeps-locals",
     out: lines("locals: kept", "locals aligned to 128: kept"),
-    fails: { new: "the C library's dispatcher writes right below the stack pointer" },
   },
   {
     name: "a handler that jumps out leaves the stack as deep as it was",

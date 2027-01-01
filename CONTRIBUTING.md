@@ -10,6 +10,14 @@ works on something that doesn't fit. [How Waffle works](docs/concepts.md) and
 You need Linux (x64 or arm64) or a Mac with Apple silicon, and about 8 GB of free disk space. On Windows,
 use WSL. Some tests only run on Linux x64, and `bin/check` says which it leaves to CI.
 
+A few packages have to come from your system. On Debian and Ubuntu:
+
+```sh
+sudo apt-get install -y build-essential curl git jq python3 unzip xz-utils zip bubblewrap uidmap
+```
+
+On a Mac, `xcode-select --install` and `brew install jq python3 coreutils`. Then:
+
 ```sh
 git clone https://github.com/waffle-computer/kernel.git
 cd kernel
@@ -17,8 +25,8 @@ bin/setup
 ```
 
 `bin/setup` takes about three minutes. It downloads the tools in the versions that CI has, builds the
-kernel's core and gets the programs that tests start. It doesn't ask for root. When something from
-your system is missing, such as a C compiler, it names the packages to install and stops.
+kernel's core and gets the programs that tests start. It doesn't ask for root. When a command that
+it needs from your system is missing, it names the package and stops.
 
 Rust comes with rustup, which `bin/setup` installs when you have none. Nothing is added to your `PATH`.
 `bin/run COMMAND` runs a command with these tools.
@@ -35,8 +43,10 @@ Rust comes with rustup, which `bin/setup` installs when you have none. Nothing i
 | `packages/waffle-relay/`                    | The relay to the outside network                           |
 | `docs/`, `site/`                            | Documentation and the landing page                         |
 
-[Development](docs/development.md) has the full list and the longer explanations. A repaired bug needs
-a test that fails without the repair. For the kernel, let Linux say what is right:
+[Development](docs/development.md) has the full list and the longer explanations. Numbers that Rust and
+TypeScript share, such as those of errors, are written in TypeScript only. The builds copy them. The lists
+of errors come together in `errnos()` in `packages/waffle/tooling/kernel-numbers.ts`, which also says where a new one
+goes. A repaired bug needs a test that fails without the repair. For the kernel, let Linux say what is right:
 
 ```sh
 bin/run bun run test:kernel programs linux,bun new pipes/
@@ -62,7 +72,8 @@ long checks, which takes hours. Those in browsers need `bin/setup --browsers` fi
 
 - If the change reaches people who use the packages, describe it for them with `bin/run bunx changeset`
   and choose `patch`. Otherwise run `bin/run bunx changeset --empty`. `bin/check` says when one is missing.
-- `bin/run bun run --cwd packages/waffle format` formats your files.
+- `bin/run bun run --cwd packages/waffle format` formats TypeScript and Markdown, and
+  `bin/run cargo fmt --all --manifest-path crates/kernel/Cargo.toml` the kernel's core.
 - Write the title as a plain sentence that says what changes, such as "Let `kill` reach a stopped process".
 - Say what was wrong, what you changed, and how you tried it.
 
