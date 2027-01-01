@@ -1,4 +1,5 @@
 /** Programs that fault, overflow, grow and never stop, and what others notice of it. */
+import { NONE } from "../../../kernel/tables/layout.ts"
 import type { MemoryLimits } from "../../../kernel/tables/process.ts"
 import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
@@ -179,16 +180,17 @@ async function spreads(page: KernelPage, way: string): Promise<string | undefine
 }
 async function together(page: KernelPage, way: string): Promise<string | undefined> {
   const before = await stillTaken(page, way)
-  if (before) return `${before} before the jobs`
+  if (before) return `before the jobs ${before}`
   await page.call("begin", "./x 2>/dev/null; for i in 1 2 3; do guest spin & echo $!; done; wait")
   const workers = await soon(
     () => workersOf(page),
     ({ size }) => size === JOBS,
   )
+  const where = await page.call<string>("whereabouts")
   await page.sh(`kill -9 ${(await pidsOf(page)).join(" ")}`)
-  if (workers.size !== JOBS) return `they are in ${Array.from(workers).join(" and ")}`
+  if (workers.size !== JOBS) return `they are in ${Array.from(workers).join(" and ")}\n${where}`
   const after = await stillTaken(page, way)
-  return after && `${after} after the jobs`
+  return after && `after the jobs ${after}`
 }
 /** Waits until every Worker is free to start `guest`, and tells how many are when that takes too long. */
 async function stillTaken(page: KernelPage, way: string): Promise<string | undefined> {
@@ -197,7 +199,8 @@ async function stillTaken(page: KernelPage, way: string): Promise<string | undef
     () => page.call<number>("freeFor", "guest"),
     (count) => count === workers,
   )
-  return free === workers ? undefined : `only ${free} of ${workers} Workers are free`
+  if (free === workers) return undefined
+  return `only ${free} of ${workers} Workers are free\n${await page.call<string>("whereabouts")}`
 }
 /** What `look` finds once it `isRight`, or in the end. */
 async function soon<T>(look: () => Promise<T>, isRight: (found: T) => boolean): Promise<T> {
@@ -211,10 +214,11 @@ async function soon<T>(look: () => Promise<T>, isRight: (found: T) => boolean): 
 /** The numbers of the jobs that have begun. The page has what their shell prints, so no command is needed for that. */
 const pidsOf = async (page: KernelPage): Promise<readonly string[]> =>
   (await page.call<string>("printed")).match(/\d+(?=\n)/g) ?? []
-/** In which Workers they are. */
+/** In which Workers they are. One that waits for a Worker or is over is in none. */
 async function workersOf(page: KernelPage): Promise<ReadonlySet<number>> {
   const pids = await pidsOf(page)
-  return new Set(await Promise.all(pids.map((pid) => page.call<number>("workerOf", Number(pid)))))
+  const workers = await Promise.all(pids.map((pid) => page.call<number>("workerOf", Number(pid))))
+  return new Set(workers.filter((worker) => worker !== NONE))
 }
 /** The child of a signal handler has a memory of its own. Nothing is left of it, also when somebody was refused before. */
 async function forksInHandler(page: KernelPage, way: string): Promise<string | undefined> {
