@@ -1,28 +1,36 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, mock, test } from "bun:test"
 import { createRelayConnect } from "../src/tcp-client.js"
 import { frameCredit, parseFrame } from "../src/tcp-protocol.js"
-import { PlayedWebSocket } from "./played-websocket.js"
+import { PlayedWebSocket, refusal, terminations, type AdapterFaults } from "./played-websocket.js"
 
 const target = { host: "db.example", port: 80 }
 const RESET_CLOSE = 4001
 const PROTOCOL_CLOSE = 4003
+const CONNECT_MS = 20
+/** How long the client waits for a socket's end before it terminates the socket. */
+const CLOSE_WAIT_MS = 5000
 const ACCEPTED = JSON.stringify({
   v: 1,
   ok: true,
   remote: { address: "8.8.8.8", port: 80, family: "IPv4" },
   window: 16384,
 })
+const FIN = Uint8Array.of(1)
 /** A frame of no known type. */
 const BROKEN = Uint8Array.of(9)
 
-function fixture(reply: string | null = ACCEPTED, refusal?: Error) {
-  const socket = new PlayedWebSocket(reply, refusal)
+afterEach(() => {
+  jest.useRealTimers()
+})
+
+function fixture(reply: string | null = ACCEPTED, faults?: AdapterFaults) {
+  const socket = new PlayedWebSocket(reply, faults)
   const relay = createRelayConnect({
     endpoint: "https://relay.example/",
     getToken: () => "fixture",
     windowBytes: 16384,
     webSocket: () => socket,
-    connectTimeoutMs: 20,
+    connectTimeoutMs: CONNECT_MS,
   })
   return { relay, socket }
 }
@@ -105,25 +113,89 @@ test("a broken frame ends the stream and its socket", async () => {
   expect(run.socket.detached).toBe(1)
 })
 test("a socket that refuses every close holds nothing up", async () => {
-  const refusal = new Error("The adapter cannot close")
-  const silent = fixture(null, refusal)
+  const silent = fixture(null, { refusal })
   const waiting = silent.relay.connect(target, new AbortController().signal)
   await expect(waiting).rejects.toHaveProperty("code", "ETIMEDOUT")
   await silent.relay.close()
 
-  const stranger = fixture("<!doctype html>", refusal)
+  const stranger = fixture("<!doctype html>", { refusal })
   const opening = stranger.relay.connect(target, new AbortController().signal)
   await expect(opening).rejects.toHaveProperty("code", "ENETUNREACH")
   await stranger.relay.close()
 
-  const broken = fixture(ACCEPTED, refusal)
+  const broken = fixture(ACCEPTED, { refusal })
   const stream = await broken.relay.connect(target, new AbortController().signal)
   const read = stream.readable.getReader().read()
   broken.socket.receive(BROKEN)
   await expect(read).rejects.toHaveProperty("code", "ECONNRESET")
   await broken.relay.close()
-  const sockets = [silent.socket, stranger.socket, broken.socket]
-  expect(sockets.flatMap((socket) => socket.uncaught)).toEqual([])
+  for (const { socket } of [silent, stranger, broken])
+    expect({ uncaught: socket.uncaught, detached: socket.detached }).toEqual({
+      uncaught: [],
+      detached: 1,
+    })
+})
+test("a connection ends cleanly on a socket that refuses its last close", async () => {
+  const unhandled: unknown[] = []
+  const track = (reason: unknown) => unhandled.push(reason)
+  process.on("unhandledRejection", track)
+  try {
+    const run = fixture(ACCEPTED, { refusal })
+    const stream = await run.relay.connect(target, new AbortController().signal)
+    const end = stream.readable.getReader().read()
+    await stream.writable.getWriter().close()
+    run.socket.receive(FIN)
+    expect((await end).done).toBe(true)
+    // The runtime has reported unhandled rejections by the next turn.
+    await new Promise((resolve) => setImmediate(resolve))
+    expect({ unhandled, uncaught: run.socket.uncaught }).toEqual({ unhandled: [], uncaught: [] })
+    expect(run.socket.detached).toBe(1)
+    await run.relay.close()
+  } finally {
+    process.off("unhandledRejection", track)
+  }
+})
+for (const way of ["readable.cancel", "writable.abort"] as const)
+  test(`${way}() succeeds on a socket that refuses to close`, async () => {
+    const run = fixture(ACCEPTED, { refusal })
+    const stream = await run.relay.connect(target, new AbortController().signal)
+    const givingUp = way === "readable.cancel" ? stream.readable.cancel() : stream.writable.abort()
+    expect(await givingUp.catch((error: Error) => error.message)).toBeUndefined()
+    expect(run.socket.detached).toBe(1)
+    await run.relay.close()
+  })
+for (const [what, terminate] of Object.entries(terminations))
+  test(`a socket that refuses to close and has ${what} is let go of once, at once`, async () => {
+    const terminated = mock(terminate)
+    const run = fixture(ACCEPTED, { refusal, terminate: terminate && terminated })
+    const stream = await run.relay.connect(target, new AbortController().signal)
+    jest.useFakeTimers()
+    const read = stream.readable.getReader().read()
+    run.socket.receive(BROKEN)
+    expect(run.socket.detached).toBe(1)
+    expect(await read.catch((error: { code: string }) => error.code)).toBe("ECONNRESET")
+    await stream.writable.abort().catch(() => {})
+    await run.relay.close()
+    await run.relay.close()
+    expect(run.socket.uncaught).toEqual([])
+    expect(run.socket.detached).toBe(1)
+    expect(terminated).toHaveBeenCalledTimes(terminate ? 1 : 0)
+    expect(jest.getTimerCount()).toBe(0)
+  })
+test("a terminate that throws in the end holds nothing up", async () => {
+  const terminate = mock(terminations["a terminate that throws"])
+  const run = fixture(null, { isSilent: true, terminate })
+  jest.useFakeTimers()
+  const opening = run.relay.connect(target, new AbortController().signal)
+  const failure = opening.catch((error: { code: string }) => error.code)
+  await run.socket.asked
+  jest.advanceTimersByTime(CONNECT_MS)
+  expect(await failure).toBe("ETIMEDOUT")
+  expect(terminate).not.toHaveBeenCalled()
+  jest.advanceTimersByTime(CLOSE_WAIT_MS)
+  await run.relay.close()
+  expect(terminate).toHaveBeenCalledTimes(1)
+  expect(run.socket.detached).toBe(1)
 })
 test("opening timeout cleans up the carrier before close resolves", async () => {
   const run = fixture(null)
@@ -148,6 +220,7 @@ test("failed open reply is final and simultaneous FIN/reset settles once", async
   const writer = stream.writable.getWriter()
   await writer.close()
   run.socket.receive(new Uint8Array([1]))
+  expect(run.socket.uncaught).toEqual([])
   run.relay.revoke()
   await run.relay.close()
   expect(run.socket.detached).toBe(1)

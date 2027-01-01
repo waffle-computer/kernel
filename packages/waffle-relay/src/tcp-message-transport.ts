@@ -55,26 +55,43 @@ export class MessageTransport implements FrameTransport {
     return this.closed.promise
   }
   reset(code: ResetCode, budget?: CleanupBudget): Promise<void> {
-    if (this.ended) return this.closed.promise
     this.closeOnce(4000 + code)
+    if (this.ended) return this.closed.promise
     let remaining = 5000
     try {
       remaining = budget?.remaining() ?? 5000
     } catch {
       remaining = 0
     }
-    if (this.ws.terminate) this.timer ??= setTimeout(() => this.ws.terminate!(), remaining)
+    if (this.ws.terminate) this.timer ??= setTimeout(() => this.forceEnd(), remaining)
     return this.closed.promise
   }
-  /** A socket that refuses to close may never report an end, so nothing waits for one. */
+  /** A socket that refuses to close may never report an end, so the refusal is its end. */
   private closeOnce(code: number): void {
     if (this.closeRequested || this.ended) return
     this.closeRequested = true
     try {
       this.ws.close(code)
-    } catch (error) {
-      this.closed.reject(error)
+    } catch {
+      this.letGo()
+      this.forceEnd()
     }
+  }
+  /** Ends the socket at once where the adapter can. If that fails too, nothing else ends it. */
+  private forceEnd(): void {
+    try {
+      this.ws.terminate?.()
+    } catch {
+      this.letGo()
+    }
+  }
+  /** Nothing more is heard from the socket or waited for. */
+  private letGo(): void {
+    if (this.ended) return
+    this.ended = true
+    clearTimeout(this.timer)
+    this.detach()
+    this.closed.resolve()
   }
   private message(value: unknown): void {
     try {
@@ -96,9 +113,7 @@ export class MessageTransport implements FrameTransport {
   }
   private end(code: number): void {
     if (this.ended) return
-    this.ended = true
-    clearTimeout(this.timer)
-    this.detach()
+    this.letGo()
     if (code !== 1000 || !this.flow) {
       const error = new Error("TCP carrier ended")
       this.fault(error)
@@ -109,6 +124,5 @@ export class MessageTransport implements FrameTransport {
         this.fault(error)
       }
     }
-    this.closed.resolve()
   }
 }

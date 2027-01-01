@@ -6,6 +6,25 @@ const NORMAL_CLOSE = 1000
 /** Besides 1000, a page may give only these codes. */
 const [FIRST_OWN_CLOSE, LAST_OWN_CLOSE] = [3000, 4999]
 
+/** What a trusted adapter may do that a page's own WebSocket does not. */
+export interface AdapterFaults {
+  /** Every close throws this. */
+  readonly refusal?: Error
+  /** A close is taken and never reported. */
+  readonly isSilent?: boolean
+  readonly terminate?: () => void
+}
+
+export const refusal = new Error("The adapter cannot close")
+/** What an adapter that refuses to close may have beside that. */
+export const terminations = {
+  "no terminate": undefined,
+  "a terminate": () => {},
+  "a terminate that throws": () => {
+    throw new Error("The adapter cannot terminate")
+  },
+}
+
 export class PlayedWebSocket implements ClientWebSocket {
   bufferedAmount = 0
   /** What the client sent, its open first. */
@@ -15,26 +34,33 @@ export class PlayedWebSocket implements ClientWebSocket {
   /** What a browser would report as uncaught errors of the page. */
   readonly uncaught: unknown[] = []
   detached = 0
+  readonly terminate: (() => void) | undefined
+  readonly #asked = Promise.withResolvers<void>()
+  /** Settles when the client has sent its open. */
+  readonly asked = this.#asked.promise
   #events: WebSocketEvents | undefined
 
-  /** The relay answers the open with `reply`, if there is one. Every close throws `refusal`. */
+  /** The relay answers the open with `reply`, if there is one. */
   constructor(
     private readonly reply: string | null,
-    private readonly refusal?: Error,
-  ) {}
+    private readonly faults: AdapterFaults = {},
+  ) {
+    this.terminate = faults.terminate
+  }
 
   send(data: string | Uint8Array<ArrayBuffer>): void {
     this.frames.push(data)
+    this.#asked.resolve()
     if (typeof data === "string" && this.reply !== null)
       queueMicrotask(() => this.receive(this.reply))
   }
 
   close(code: number): void {
-    if (this.refusal) throw this.refusal
+    if (this.faults.refusal) throw this.faults.refusal
     if (code !== NORMAL_CLOSE && (code < FIRST_OWN_CLOSE || code > LAST_OWN_CLOSE))
       throw new DOMException(`A page may not close with ${code}`, "InvalidAccessError")
     this.closes.push(code)
-    queueMicrotask(() => this.drop(code))
+    if (!this.faults.isSilent) queueMicrotask(() => this.drop(code))
   }
 
   listen(events: WebSocketEvents): () => void {
@@ -53,6 +79,11 @@ export class PlayedWebSocket implements ClientWebSocket {
     } catch (error) {
       this.uncaught.push(error)
     }
+  }
+
+  /** The adapter reports an error. */
+  fail(): void {
+    this.#events?.error()
   }
 
   /** The carrier is gone, with this close code. */

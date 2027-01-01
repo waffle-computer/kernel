@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, mock, test } from "bun:test"
 import { createRelayConnect } from "../src/tcp-client.js"
 import { RelayConnectError } from "../src/tcp-protocol.js"
 import {
@@ -10,15 +10,27 @@ import {
   encodeDatagram,
   parseInbound,
 } from "../src/udp-protocol.js"
-import { HIGH_WATER_BYTES } from "../src/udp-websocket.js"
-import { PlayedWebSocket } from "./played-websocket.js"
+import { HIGH_WATER_BYTES, type UdpAssociation } from "../src/udp-websocket.js"
+import { PlayedWebSocket, refusal, terminations, type AdapterFaults } from "./played-websocket.js"
 
 const OK = JSON.stringify({ v: 1, ok: true })
 const PROTOCOL_CLOSE = 4003
+const RESET = "ECONNRESET" as const
+/** How long the client waits for a socket's end before it terminates the socket. */
+const CLOSE_WAIT_MS = 5000
+
+afterEach(() => {
+  jest.useRealTimers()
+})
+
+interface Open {
+  readonly association: UdpAssociation
+  readonly socket: PlayedWebSocket
+}
 
 /** A relay client whose every carrier is one played WebSocket answering the open with `reply`. */
-function fixture(reply: string | null = OK, refusal?: Error) {
-  const socket = new PlayedWebSocket(reply, refusal)
+function fixture(reply: string | null = OK, faults?: AdapterFaults) {
+  const socket = new PlayedWebSocket(reply, faults)
   const urls: string[] = []
   const relay = createRelayConnect({
     endpoint: "https://relay.example/",
@@ -109,6 +121,7 @@ test("datagrams cross both ways with their peers", async () => {
     ),
   )
   run.socket.receive(inbound(UdpFamily.V4, [93, 184, 216, 34], 7, payload).buffer)
+  expect(run.socket.uncaught).toEqual([])
   expect(received).toEqual([[{ address: "93.184.216.34", port: 7, family: "IPv4" }, payload]])
   association.close()
   await run.relay.close()
@@ -157,38 +170,81 @@ test("an answer that is not the relay's ends the open and its socket", async () 
   expect(run.socket.closes).toEqual([PROTOCOL_CLOSE])
 })
 
-test("a handler that throws ends the association and its socket", async () => {
-  const run = fixture()
-  const association = await run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
-  association.onDatagram(() => {
+const failingHandlers = {
+  "an error of its own": () => {
     throw new Error("The program fails")
+  },
+  "the client's error for a wrong target": (association: UdpAssociation) => {
+    association.trySend({ host: "2001:db8::1", port: 7 }, new Uint8Array(0))
+  },
+}
+for (const [what, handle] of Object.entries(failingHandlers))
+  test(`a handler that throws ${what} ends the association and its socket`, async () => {
+    const run = fixture()
+    const association = await run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+    association.onDatagram(() => handle(association))
+    run.socket.receive(EMPTY_DATAGRAM)
+    expect(run.socket.uncaught).toEqual([])
+    expect(await association.closed).toMatchObject({ code: "ECONNRESET" })
+    await run.relay.close()
+    expect(run.socket.closes).toEqual([PROTOCOL_CLOSE])
   })
-  run.socket.receive(EMPTY_DATAGRAM)
-  expect(run.socket.uncaught).toEqual([])
-  expect(await association.closed).toMatchObject({ code: "ECONNRESET" })
-  await run.relay.close()
-  expect(run.socket.closes).toEqual([PROTOCOL_CLOSE])
-})
 
 test("a socket that refuses every close holds nothing up", async () => {
-  const refusal = new Error("The adapter cannot close")
-  const silent = fixture(null, refusal)
+  const silent = fixture(null, { refusal })
   const opening = silent.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
   await expect(opening).rejects.toMatchObject({ code: "ETIMEDOUT" })
   await silent.relay.close()
 
-  const broken = fixture(OK, refusal)
+  const broken = fixture(OK, { refusal })
   const first = await broken.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
   broken.socket.receive(new Uint8Array(0))
   expect(await first.closed).toMatchObject({ code: "ECONNRESET" })
   await broken.relay.close()
 
-  const closing = fixture(OK, refusal)
+  const closing = fixture(OK, { refusal })
   const second = await closing.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
   second.close()
   expect(await second.closed).toBeUndefined()
   await closing.relay.close()
   expect(silent.socket.uncaught.concat(broken.socket.uncaught)).toEqual([])
+})
+
+/** What ends an open association, and the failure it ends with. */
+const endings = {
+  "a close": { end: ({ association }: Open) => association.close(), code: undefined },
+  "a broken frame": { end: ({ socket }: Open) => socket.receive(new Uint8Array(0)), code: RESET },
+  "an error": { end: ({ socket }: Open) => socket.fail(), code: RESET },
+}
+for (const [what, terminate] of Object.entries(terminations))
+  for (const [cause, { end, code }] of Object.entries(endings))
+    test(`after ${cause}, a socket that refuses to close and has ${what} is let go of once`, async () => {
+      const terminated = mock(terminate)
+      const run = fixture(OK, { refusal, terminate: terminate && terminated })
+      const association = await run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+      jest.useFakeTimers()
+      end({ association, socket: run.socket })
+      expect(run.socket.detached).toBe(1)
+      association.close()
+      expect((await association.closed)?.code).toBe(code)
+      await run.relay.close()
+      expect(run.socket.uncaught).toEqual([])
+      expect(run.socket.detached).toBe(1)
+      expect(terminated).toHaveBeenCalledTimes(terminate ? 1 : 0)
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+test("a terminate that throws in the end holds nothing up", async () => {
+  const terminate = mock(terminations["a terminate that throws"])
+  const run = fixture(OK, { isSilent: true, terminate })
+  const association = await run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+  jest.useFakeTimers()
+  association.close()
+  expect(terminate).not.toHaveBeenCalled()
+  jest.advanceTimersByTime(CLOSE_WAIT_MS)
+  await run.relay.close()
+  expect(terminate).toHaveBeenCalledTimes(1)
+  expect(run.socket.detached).toBe(1)
 })
 
 test("the relay sees why a client gave up, over a real socket", async () => {

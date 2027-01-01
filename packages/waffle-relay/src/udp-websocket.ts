@@ -72,8 +72,8 @@ class WebSocketAssociation implements UdpAssociation {
   readonly #family: UdpFamily
   #phase: Phase = "opening"
   #handler: ((from: UdpPeer, bytes: Uint8Array) => void) | undefined
-  #closing = false
-  #terminate: ReturnType<typeof setTimeout> | undefined
+  #released = false
+  #timer: ReturnType<typeof setTimeout> | undefined
 
   constructor(options: UdpOpenOptions) {
     this.#signal = options.signal
@@ -136,8 +136,9 @@ class WebSocketAssociation implements UdpAssociation {
       if (this.#phase === "opening") return this.#reply(data)
       if (this.#phase === "open") this.#datagram(data)
     } catch (error) {
-      // A refusal reply carries its own code; anything else broke the protocol.
-      if (error instanceof RelayConnectError) this.#closeWith(NORMAL_CLOSE, error)
+      // A refusal of the open carries its own code; anything else broke the protocol.
+      const isRefusal = this.#phase === "opening" && error instanceof RelayConnectError
+      if (isRefusal) this.#closeWith(NORMAL_CLOSE, error)
       else this.#closeWith(PROTOCOL_CLOSE, new RelayConnectError("ECONNRESET"))
     }
   }
@@ -163,10 +164,9 @@ class WebSocketAssociation implements UdpAssociation {
       this.opened.reject(failure ?? new RelayConnectError("ECONNRESET"))
     this.#phase = "closed"
     this.#ended.resolve(failure)
-    if (this.#closing) return
-    this.#closing = true
-    this.#closeCarrier(code)
-    if (this.#ws.terminate) this.#terminate = setTimeout(() => this.#ws.terminate!(), CLOSE_WAIT_MS)
+    if (!this.#closeCarrier(code)) return this.#forceEnd()
+    if (this.#released || !this.#ws.terminate) return
+    this.#timer = setTimeout(() => this.#forceEnd(), CLOSE_WAIT_MS)
   }
 
   #fail(failure: RelayConnectError): void {
@@ -174,26 +174,46 @@ class WebSocketAssociation implements UdpAssociation {
     if (this.#phase === "opening") this.opened.reject(failure)
     this.#phase = "closed"
     this.#ended.resolve(failure)
-    this.#closing = true
-    this.#ws.terminate?.()
+    this.#forceEnd()
     this.#closeCarrier(NORMAL_CLOSE)
   }
 
-  /** A socket that refuses to close may never report an end, so nothing waits for one. */
-  #closeCarrier(code: number): void {
+  /**
+   * Whether the carrier took the close. One that refuses may never report an end, so the refusal
+   * is its end.
+   */
+  #closeCarrier(code: number): boolean {
     try {
       this.#ws.close(code)
+      return true
     } catch {
-      this.finished.resolve()
+      this.#letGo()
+      return false
     }
+  }
+
+  /** Ends the carrier at once where the adapter can. If that fails too, nothing else ends it. */
+  #forceEnd(): void {
+    try {
+      this.#ws.terminate?.()
+    } catch {
+      this.#letGo()
+    }
+  }
+
+  /** Nothing more is heard from the carrier or waited for. */
+  #letGo(): void {
+    if (this.#released) return
+    this.#released = true
+    clearTimeout(this.#timer)
+    this.#detach()
+    this.#signal.removeEventListener("abort", this.#abort)
+    this.finished.resolve()
   }
 
   /** The carrier closed. A clean close after open ends the association without a failure. */
   #end(code: number): void {
-    clearTimeout(this.#terminate)
-    this.#detach()
-    this.#signal.removeEventListener("abort", this.#abort)
-    this.finished.resolve()
+    this.#letGo()
     if (this.#phase === "closed") return
     const clean = this.#phase === "open" && code === NORMAL_CLOSE
     const failure = clean ? undefined : new RelayConnectError(this.#lostCode())
