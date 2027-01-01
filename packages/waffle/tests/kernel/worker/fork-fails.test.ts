@@ -3,9 +3,11 @@ import { selectedCore } from "../host-reply.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { ContinuationAbi } from "../../../interrupt/continuation-abi.ts"
+import { WafflifyMemoryError } from "../../../interrupt/wafflify.ts"
+import { WAFFLIFY_MAXIMUM_BYTES } from "../../../memory/wafflify-limits.ts"
 import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
 import { sh } from "./driver.ts"
-import { forkErrno } from "../../../kernel/worker/fork-errno.ts"
+import { forkErrno, mayForkLater, NoForkFile } from "../../../kernel/worker/fork-errno.ts"
 import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
 import { engine, type Image, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -87,6 +89,17 @@ test("each engine says in its own way that it has no memory for a fork", () => {
   for (const error of [new RangeError("Out of memory"), isTooLarge, "out of memory"])
     expect(forkErrno(error)).toBe(ENOMEM)
   expect(forkErrno(new Error("something else"))).toBe(EIO)
+})
+test("a fork is worth another try when memory was missing, but not when there can never be enough", () => {
+  const size = 1 << 20
+  // Its memory could not grow, and a program for which it would need more than it may ever have.
+  const full = new WafflifyMemoryError("used all", size, size)
+  const tooLarge = new WafflifyMemoryError("needs more", size, WAFFLIFY_MAXIMUM_BYTES + 1)
+  expect([full, tooLarge].map(forkErrno)).toEqual([ENOMEM, ENOMEM])
+  const noMemory = [new RangeError("Out of memory"), "out of memory", new NoForkFile(ENOMEM), full]
+  expect(noMemory.map(mayForkLater)).toEqual(noMemory.map(() => true))
+  const others = [new NoForkFile(EIO), new WebAssembly.CompileError("refused"), tooLarge]
+  expect(others.map(mayForkLater)).toEqual(others.map(() => false))
 })
 testReleased("without room for its own copies a program hears that it can't fork", async () => {
   const host = await bootOne()

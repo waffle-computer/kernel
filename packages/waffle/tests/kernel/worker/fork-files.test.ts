@@ -7,7 +7,7 @@ import type { PackedProgram } from "../../../kernel/worker/pack.ts"
 import { sh } from "./driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { engine } from "../../../kernel/worker/program.ts"
-import { Doing } from "../../../kernel/tables/layout.ts"
+import { Doing, G } from "../../../kernel/tables/layout.ts"
 import { type ForkList, packed } from "../packed.ts"
 import { RELEASE, SCRATCH, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
@@ -134,6 +134,27 @@ testReleased("a program that forks often gets all copies, and does not wait for 
   expect(asked).toEqual([0, 1])
   expect(host.programs.of(0).isWhole).toBe(true)
 })
+testReleased(
+  "copies for which there is no memory ahead of time take nothing from others",
+  async () => {
+    const asked: number[] = []
+    const { host, run } = await start(split, {
+      foresees: false,
+      companion: async (_program, at) => {
+        asked.push(at)
+        if (at === 1) throw new RangeError("WebAssembly.Memory(): could not allocate memory")
+        return { module: await WebAssembly.compile(split.copies[at]!), hasAll: false }
+      },
+    })
+    const exhausted = (): number => Atomics.load(host.kernel.words, G.Exhausted)
+    const before = exhausted()
+    expect((await run("i=0; while [ $i -lt 110 ]; do (:); i=$((i+1)); done; echo $i")).out).toBe(
+      "110\n",
+    )
+    expect(asked).toEqual([0, 1])
+    expect([exhausted(), host.counters.starved]).toEqual([before, 0])
+  },
+)
 testReleased("a stack that nobody can read before the fork needs all copies", async () => {
   // Bun shows no numbers of functions, so this kernel cannot know which ones are there.
   const { host, asked, run } = await start(split)
