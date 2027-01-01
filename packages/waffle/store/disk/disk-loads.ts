@@ -224,8 +224,11 @@ export class DiskLoads {
     // Another part of a directory is another place. For pages the count gets smaller with each try.
     const question = [at, ino, first, first === LOAD_LIST || aboutNames(first) ? count : 0]
     const isAgain = question.every((word, i) => word === this.endedAt[i])
-    // Throws when the file has ended before, as by the commit that was to make room. That says nothing about this place.
-    this.source.file.getSize()
+    // A loss during the preceding save says nothing about this place. Always
+    // check before a retry. For a fresh hash lookup the tree can already have
+    // everything, and an open handle records whether the save lost it.
+    const { file } = this.source
+    if (first !== LOAD_HASH || isAgain || file.isLost !== false) file.getSize()
     try {
       const errno =
         first === LOAD_LIST ? this.list(at, ino, count) : this.bring(ino, first, count, saved)

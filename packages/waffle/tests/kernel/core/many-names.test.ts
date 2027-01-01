@@ -286,6 +286,30 @@ for (const [projects, modules] of [
     calls.check()
   })
 
+test("an open disk with the name in its tree answers a hash without asking the device for its size", () => {
+  class OpenFile extends MemoryFile {
+    isLost = false
+    sizes = 0
+    override getSize(): number {
+      this.sizes++
+      return super.getSize()
+    }
+  }
+  const file = new OpenFile()
+  const seed = mounted(file, { ...FEW, inodes: 512 }).store
+  folder(seed, "/large", 200)
+  expect(seed.sync()).toBe(0)
+  const calls = new Calls(mounted(file, FEW))
+  const { store } = calls.volume
+  expect(store.stat("/large/0", true, newStat())).toBe(0)
+  const sizes = file.sizes
+  calls.questions = 0
+  for (let i = 1; i <= 20; i++) expect(store.stat(`/large/${i * 3}`, true, newStat())).toBe(0)
+  expect(calls.questions).toBe(20)
+  expect(file.sizes).toBe(sizes)
+  calls.check()
+})
+
 test("missing names in a large directory need no disk question", () => {
   const calls = cold((store) => folder(store, "/many", 400))
   const { store } = calls.volume

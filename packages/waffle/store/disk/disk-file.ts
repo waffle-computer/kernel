@@ -18,6 +18,8 @@ import { SITE_CLEARED, type SiteSign } from "./site-sign.ts"
  *   thing: a flush covers only what was written through the same open file.
  */
 export interface DiskFile {
+  /** When known, whether a call on this handle has already reported its loss. */
+  readonly isLost?: boolean
   read(into: Uint8Array, options: { at: number }): number
   write(from: Uint8Array, options: { at: number }): number
   flush(): void
