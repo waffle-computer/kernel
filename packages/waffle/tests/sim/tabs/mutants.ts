@@ -475,8 +475,8 @@ export const mutants: readonly SuiteMutant[] = [
     // A clear came after it had compared the folder. Listed then, the old one breaks the site's files for everybody.
     name: "lists-the-folder-without-one-more-look",
     file: storeFile("disk-file.ts"),
-    find: "  await stopIfMoved(storage, root, sign)\n  return listed(root)\n",
-    replace: "  return listed(root)\n",
+    find: "  await stopIfMoved(look)\n  return listed(look.root)\n",
+    replace: "  return listed(look.root)\n",
     caughtBy: Rule.TELLS_WHY,
   },
   {
@@ -484,8 +484,8 @@ export const mutants: readonly SuiteMutant[] = [
     // file breaks the site's files for everybody.
     name: "makes-its-file-after-a-look-at-the-sign-alone",
     file: storeFile("disk-file.ts"),
-    find: "  await stopIfMoved(storage, root, sign)\n  if (path",
-    replace: "  await stopIfCleared(sign?.isFound ? sign : undefined)\n  if (path",
+    find: "  await stopIfMoved(look)\n  if (path",
+    replace: "  await stopIfCleared(foundOf(look.sign))\n  if (path",
     caughtBy: Rule.TELLS_WHY,
   },
   {
