@@ -177,9 +177,15 @@ export function buildForPage(repository: string, out: string, build: string): vo
 function buildInPackage(root: string): string {
   // A new number in TypeScript has to reach Rust first.
   writeTables(root)
-  execFileSync(process.execPath, [join(root, "scripts/build-kernel-files.ts")], {
-    stdio: "inherit",
-  })
+  try {
+    execFileSync(process.execPath, [join(root, "scripts/build-kernel-files.ts")], {
+      stdio: "inherit",
+    })
+  } catch (cause) {
+    throw new Error("The package's own modules come first and were not built. See the error above.", {
+      cause,
+    })
+  }
   const module = new WebAssembly.Module(readFileSync(join(root, "kernel/core", CORE_FILE)))
   const [section] = WebAssembly.Module.customSections(module, BUILD_SECTION)
   if (!section) throw new Error(`the package's ${CORE_FILE} doesn't say of which build it is`)

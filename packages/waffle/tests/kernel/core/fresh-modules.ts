@@ -81,10 +81,13 @@ function startBeforeBuild(): void {
   const runner = bun(["tests/kernel/run.ts"])
   check("the runner starts before any build", runner.code === USAGE && isBuilt(), runner)
   forgetBuild()
-  // It builds before it does anything else. This Cargo only leaves a note that it was asked.
   const asked = join(scratch, "asked")
   const cargo = join(tools, "cargo")
   mkdirSync(tools)
+  const bare = bun(["scripts/build-kernel.ts", modules], { PATH: tools })
+  const isTold = bare.code !== 0 && bare.said.includes("Cargo was not found. Run bin/setup")
+  check("without Cargo the build says what to install", isTold && !isBuilt(), bare)
+  // The writer builds before it does anything else. This Cargo only leaves a note that it was asked.
   writeFileSync(cargo, `#!/bin/sh\n: >'${asked}'\nexit 1\n`, { mode: 0o755 })
   const writer = bun(["tests/kernel/compare/write-answers.ts", ONE_CASE], {
     PATH: `${tools}:${process.env.PATH}`,
