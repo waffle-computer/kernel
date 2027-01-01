@@ -1,7 +1,7 @@
 /** Who hears of a change while another tab has the volume. */
 import { expect, test } from "bun:test"
 import { ThreadRunner } from "../engine.ts"
-import { wholeChanges } from "../parts/disk-rest/orders.ts"
+import { lostRemovals, wholeChanges } from "../parts/disk-rest/orders.ts"
 import { RestMoment } from "../parts/disk-rest/properties.ts"
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
@@ -45,6 +45,21 @@ test("a program that ends when its change is whole takes nothing back", async ()
       expect(coverage.sometimes).toHaveProperty([RestMoment.MIDDLE])
       expect(coverage.sometimes).not.toHaveProperty([RestMoment.TAKEN_BACK])
     }
+  } finally {
+    runner.close()
+  }
+})
+test("a program that ends before its file has lost the name removes nothing", async () => {
+  const runner = await ThreadRunner.open(diskRestInRust)
+  try {
+    const hasRemoved = Array.from(lostRemovals(runner, diskRestInRust), (one, i) => {
+      const { violation, coverage } = runner.runCase(BigInt(i), one)
+      expect(violation).toBeUndefined()
+      return RestMoment.REMOVED in coverage.sometimes
+    })
+    const first = hasRemoved.indexOf(true)
+    expect(first).toBeGreaterThan(0)
+    expect(hasRemoved.slice(first)).not.toContain(false)
   } finally {
     runner.close()
   }

@@ -5,7 +5,7 @@ import { LockOrders } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"
 import { AT } from "../../lock/tables.ts"
 import { everyEndOf } from "../every-end.ts"
-import { everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
+import { allReach, everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
 import { BEGAN_ANEW, TAKEN_BACK } from "./beginnings.ts"
 import { borrowerOf, N, ONE_STEP, type PipePlan, readerOf } from "./plan.ts"
 import { GROWN, IN_VAIN, OVERTAKEN, PipeMoment } from "./rules.ts"
@@ -21,10 +21,9 @@ const planFor = (writes: readonly number[]): PipePlan => ({
 const plan = planFor([])
 /** The reader goes first, so it finds nothing and is about to sleep when the byte comes, or the end. */
 const turns = {
-  plans: [plan, planFor([1])],
+  turns: allReach([plan, planFor([1])], PipeMoment.EMPTY, PipeMoment.EARLY),
   first: readerOf(plan, 0),
   other: 0,
-  reaches: [PipeMoment.EMPTY, PipeMoment.EARLY],
 } as const
 
 const [LONG, SHORT] = [0, 1] as const
@@ -150,22 +149,23 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
   "every-turn-of-a-pipe": everyTurnOf(suite, turns),
   "every-two-turns-of-a-pipe": everyTwoTurnsOf(suite, turns),
   "every-turn-of-a-loan": everyTurnOf(suite, {
-    plans: [lending, { ...lending, borrows: 2 }],
+    turns: allReach([lending, { ...lending, borrows: 2 }], PipeMoment.LENT),
     first: BORROWER,
     other: LONG,
-    reaches: [PipeMoment.LENT],
   }),
   "every-turn-of-the-last-reader": everyTurnOf(suite, {
-    plans: [leaving, { ...leaving, leavesAfter: 1 }],
+    turns: allReach(
+      [leaving, { ...leaving, leavesAfter: 1 }],
+      PipeMoment.UNREAD,
+      PipeMoment.DROPPED,
+    ),
     first: LONG,
     other: readerOf(leaving, 0),
-    reaches: [PipeMoment.UNREAD, PipeMoment.DROPPED],
   }),
   "every-turn-of-a-write-that-tries": everyTurnOf(suite, {
-    plans: [trying],
+    turns: allReach([trying], TriesMoment.NO_ROOM, TriesMoment.PART),
     first: LONG,
     other: readerOf(trying, 0),
-    reaches: [TriesMoment.NO_ROOM, TriesMoment.PART],
   }),
   "every-end-of-a-write": everyEndOf(suite, {
     plans: [dying],
