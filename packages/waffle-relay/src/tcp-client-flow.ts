@@ -1,5 +1,5 @@
 import type { TcpFlow } from "./tcp-flow.js"
-import { RelayConnectError, type TcpRemote, type TcpStream } from "./tcp-protocol.js"
+import { RelayConnectError, ResetCode, type TcpRemote, type TcpStream } from "./tcp-protocol.js"
 
 export function clientFlow(
   flow: TcpFlow,
@@ -13,22 +13,32 @@ export function clientFlow(
   let readController: ReadableStreamDefaultController<Uint8Array>
   let writeController: WritableStreamDefaultController
   const failure = () => (signal.aborted ? signal.reason : new RelayConnectError("ECONNRESET"))
-  const giveUp = () => flow.abort(failure(), 1)
+  const failReader = () => {
+    if (readEnded) return
+    readEnded = true
+    readController.error(failure())
+  }
+  /** Reads end at once, and what the program has not read is freed. */
+  const giveUp = () => {
+    failReader()
+    return flow.abort(failure(), ResetCode.TargetReset)
+  }
   const abort = () => {
     void giveUp().catch(() => {})
   }
   const lose = () => {
-    void flow.reset(failure(), 1).catch(() => {})
+    void flow.reset(failure(), ResetCode.TargetReset).catch(() => {})
   }
   /**
-   * Ends the readable once the program has everything that arrived. An error drops the chunks a
-   * stream still queues, so then the read behind them ends it instead.
+   * Ends the readable once the program has everything that arrived. The stream keeps a chunk of its
+   * own when a reader lets go during a read. An error would drop that chunk, so the read behind it
+   * ends the readable instead.
    */
   const endReader = () => {
-    if (readEnded || readController.desiredSize !== 0) return
+    if (readEnded || !flow.exhausted || readController.desiredSize !== 0) return
+    if (!flow.state.remoteFin) return failReader()
     readEnded = true
-    if (flow.endsInOrder) readController.close()
-    else readController.error(failure())
+    readController.close()
   }
   const write = async (bytes: Uint8Array) => {
     try {
@@ -69,10 +79,9 @@ export function clientFlow(
           }
           controller.enqueue(bytes)
           flow.consume(bytes.length)
+          endReader()
         } catch {
-          if (readEnded) return
-          readEnded = true
-          controller.error(failure())
+          failReader()
         }
       },
       cancel() {
@@ -105,8 +114,9 @@ export function clientFlow(
   if (session?.aborted) lose()
   if (signal.aborted) abort()
   void flow.done.catch(() => writeController.error(failure()))
-  // The signal can still give up what the program has not read, long after the carrier is gone.
-  void flow.released.then(endReader, endReader).finally(() => {
+  // From here on the connection is over. What it received belongs to the readable alone, as a
+  // socket's receive buffer does, so nothing else may keep it or take it back.
+  void flow.closed.then(endReader, endReader).finally(() => {
     signal.removeEventListener("abort", abort)
     session?.removeEventListener("abort", lose)
   })
@@ -118,7 +128,7 @@ export function clientFlow(
       return flow.counters
     },
   }
-  return { stream, closed: flow.closed, released: flow.released }
+  return { stream, closed: flow.closed }
 }
 
 class HalfCloseWriter extends WritableStreamDefaultWriter<Uint8Array> {

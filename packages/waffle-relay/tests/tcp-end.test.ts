@@ -1,6 +1,7 @@
 // How a connection ends for the program: what arrived before the end is read first. Every test runs
 // over a fake relay on both carriers, which ends a connection in the order the real one does.
 import { expect, test } from "bun:test"
+import { getEventListeners } from "node:events"
 import { createRelayConnect } from "../src/tcp-client.js"
 import { encodeStreamFrame } from "../src/tcp-frame-stream.js"
 import {
@@ -14,6 +15,9 @@ import {
 import type { ClientWebSocket, WebSocketEvents } from "../src/tcp-websocket.js"
 
 const WINDOW = 16384
+const UPLOADS = 12
+/** Uploads that the collector may miss. */
+const MISSED = 2
 const target = { host: "echo.example", port: 80 }
 const remote = { address: "8.8.8.8", port: 80, family: "IPv4" } as const
 const reply = { v: 1, ok: true, remote, window: WINDOW } as const
@@ -73,22 +77,25 @@ function websocket(): Wire {
 
 function webtransport(): Wire & { sendBytes(bytes: Uint8Array<ArrayBuffer>): void } {
   let output: ReadableByteStreamController
-  let opened = false
-  const header = new OpenHeaderDecoder()
-  const readable = new ReadableStream<Uint8Array>({
-    type: "bytes",
-    start(controller) {
-      output = controller as ReadableByteStreamController
-    },
-  })
-  const writable = new WritableStream<Uint8Array>({
-    write(bytes) {
-      if (!opened && header.push(bytes)) {
+  /** The relay's answer to one open header. Later connections share the session. */
+  const openStream = () => {
+    let opened = false
+    const header = new OpenHeaderDecoder()
+    const readable = new ReadableStream<Uint8Array>({
+      type: "bytes",
+      start(controller) {
+        output = controller as ReadableByteStreamController
+      },
+    })
+    const writable = new WritableStream<Uint8Array>({
+      write(bytes) {
+        if (opened || !header.push(bytes)) return
         opened = true
         output.enqueue(encodeOpenHeader(reply) as Uint8Array<ArrayBuffer>)
-      }
-    },
-  })
+      },
+    })
+    return { readable, writable }
+  }
   const closed = Promise.withResolvers<void>()
   const discovery = { v: 1, webtransport: { url: "https://127.0.0.1:4433/v1/tcp/wt" } }
   return {
@@ -100,7 +107,7 @@ function webtransport(): Wire & { sendBytes(bytes: Uint8Array<ArrayBuffer>): voi
       webTransport: () => ({
         ready: Promise.resolve(),
         closed: closed.promise,
-        createBidirectionalStream: async () => ({ readable, writable }),
+        createBidirectionalStream: async () => openStream(),
         close: () => closed.resolve(),
       }),
       fetch: Object.assign(async () => Response.json(discovery), { preconnect: () => {} }),
@@ -146,6 +153,25 @@ async function rest(reader: ReadableStreamDefaultReader<Uint8Array>) {
   } catch (error) {
     return { bytes: Uint8Array.from(bytes), end: (error as { code?: string }).code ?? error }
   }
+}
+
+/** Leaves `bytes` in the stream's own queue: its reader lets go while a read waits for them. */
+async function queueInStream(wire: Wire, stream: TcpStream, bytes: Uint8Array): Promise<void> {
+  const reader = stream.readable.getReader()
+  void reader.read().catch(() => {})
+  reader.releaseLock()
+  wire.send({ kind: "data", bytes })
+  await until(() => stream.counters.consumerReleased === bytes.length)
+}
+
+/** Waits until all but a few of `held` are collected. The collector may miss some. */
+async function collected(held: readonly WeakRef<object>[]): Promise<boolean> {
+  const left = () => held.filter((entry) => entry.deref() !== undefined).length
+  for (let tries = 0; tries < 50 && left() > MISSED; tries++) {
+    await Bun.sleep(1)
+    Bun.gc(true)
+  }
+  return left() <= MISSED
 }
 
 async function connected(wire: Wire, signal = new AbortController().signal) {
@@ -205,41 +231,95 @@ for (const [carrier, open] of Object.entries({ webtransport, websocket })) {
   test(`${carrier}: a chunk that waits in the stream survives the target's reset`, async () => {
     const wire = open()
     const { stream, writer, reader } = await connected(wire)
-    void reader.read().catch(() => {})
     reader.releaseLock()
-    wire.send({ kind: "data", bytes: answer })
-    await until(() => stream.counters.consumerReleased === answer.length)
+    await queueInStream(wire, stream, answer.slice(0, 7000))
+    wire.send({ kind: "data", bytes: answer.slice(7000) })
     wire.end(Ending.TargetReset)
     expect(await over(writer)).toBe("ECONNRESET")
-    await new Promise((resolve) => setTimeout(resolve, 1))
-    const next = stream.readable.getReader()
-    expect(await rest(next)).toEqual({ bytes: answer, end: "ECONNRESET" })
+    expect(await rest(stream.readable.getReader())).toEqual({ bytes: answer, end: "ECONNRESET" })
     await wire.relay.close()
   })
 
-  for (const way of ["signal", "revoke", "close", "cancel"] as const)
-    test(`${carrier}: ${way} gives up an answer that outlived its connection`, async () => {
-      const wire = open()
-      const abort = new AbortController()
-      const reason = new Error("the program is done")
-      const { stream, writer, reader } = await connected(wire, abort.signal)
-      sendAnswer(wire)
-      wire.end(Ending.TargetReset)
-      expect(await over(writer)).toBe("ECONNRESET")
-      expect(stream.counters.receiveQueuedBytes).toBe(answer.length)
-      expect(stream.counters.failedReceiveBytes).toBe(0)
+  for (const way of ["signal", "revoke", "close"] as const) {
+    const reason = new Error("the program is done")
+    const giveUp = async (wire: Wire, abort: AbortController) => {
       if (way === "signal") abort.abort(reason)
       if (way === "revoke") wire.relay.revoke()
       if (way === "close") await wire.relay.close()
-      if (way === "cancel") await reader.cancel()
-      expect(stream.counters.failedReceiveBytes).toBe(answer.length)
-      const { bytes, end } = await rest(reader)
+    }
+
+    test(`${carrier}: ${way} ends the reads of an open connection at once`, async () => {
+      const wire = open()
+      const abort = new AbortController()
+      const { stream, reader } = await connected(wire, abort.signal)
+      reader.releaseLock()
+      await queueInStream(wire, stream, answer)
+      // The credit for the chunk in the stream is back, so a whole window can follow it.
+      const refill = new Uint8Array(WINDOW)
+      wire.send({ kind: "data", bytes: refill })
+      await received(stream, answer.length + refill.length)
+      await giveUp(wire, abort)
+      expect(stream.counters.failedReceiveBytes).toBe(refill.length)
+      const { bytes, end } = await rest(stream.readable.getReader())
       expect(bytes.length).toBe(0)
-      expect(end).toBe(
-        { signal: reason, revoke: "ECONNRESET", close: "ECONNRESET", cancel: "eof" }[way],
-      )
+      expect(end).toBe(way === "signal" ? reason : "ECONNRESET")
       await wire.relay.close()
     })
+
+    test(`${carrier}: ${way} leaves the program what an ended connection received`, async () => {
+      const wire = open()
+      const abort = new AbortController()
+      const { writer, reader } = await connected(wire, abort.signal)
+      sendAnswer(wire)
+      wire.end(Ending.TargetReset)
+      expect(await over(writer)).toBe("ECONNRESET")
+      await giveUp(wire, abort)
+      expect(await rest(reader)).toEqual({ bytes: answer, end: "ECONNRESET" })
+      await wire.relay.close()
+    })
+  }
+
+  test(`${carrier}: cancel frees an answer that outlived its connection`, async () => {
+    const wire = open()
+    const { stream, writer, reader } = await connected(wire)
+    sendAnswer(wire)
+    wire.end(Ending.TargetReset)
+    expect(await over(writer)).toBe("ECONNRESET")
+    expect(stream.counters.receiveQueuedBytes).toBe(answer.length)
+    expect(stream.counters.failedReceiveBytes).toBe(0)
+    await reader.cancel()
+    expect(stream.counters.failedReceiveBytes).toBe(answer.length)
+    expect(await rest(reader)).toEqual({ bytes: new Uint8Array(), end: "eof" })
+    await wire.relay.close()
+  })
+
+  test(`${carrier}: nothing keeps refused uploads and answers that nobody reads`, async () => {
+    const wire = open()
+    const { signal } = new AbortController()
+    /** The program holds the stream of a refused upload, and nothing else of it. */
+    const refused = async () => {
+      const upload = new Uint8Array(4 * WINDOW)
+      const { stream, writer } = await connected(wire, signal)
+      const writing = writer.write(upload).catch((error: { code?: string }) => error.code)
+      await until(() => stream.counters.sendOutstandingBytes === WINDOW)
+      sendAnswer(wire)
+      wire.end(Ending.TargetReset)
+      expect(await writing).toBe("ECONNRESET")
+      expect(await over(writer)).toBe("ECONNRESET")
+      return { stream, upload: new WeakRef(upload) }
+    }
+    const held: Awaited<ReturnType<typeof refused>>[] = []
+    for (let count = 0; count < UPLOADS; count++) held.push(await refused())
+    // Each connection listens until its carrier is cleaned up, which the writer hears of first.
+    await until(() => getEventListeners(signal, "abort").length === 0)
+    expect(await collected(held.map(({ upload }) => upload))).toBe(true)
+    expect(held.every(({ stream }) => stream.counters.receiveQueuedBytes === answer.length)).toBe(
+      true,
+    )
+    const readables = held.splice(0).map(({ stream }) => new WeakRef(stream.readable))
+    expect(await collected(readables)).toBe(true)
+    await wire.relay.close()
+  })
 }
 
 test("webtransport: a stream that ends inside a frame gives the bytes before the end", async () => {

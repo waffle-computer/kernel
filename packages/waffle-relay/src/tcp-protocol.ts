@@ -5,6 +5,9 @@ export const MAX_PIN_NAMES = 2
 export const MAX_DATA_BYTES = 65536
 export const WINDOW_BYTES = 262144
 export const DRAIN_MS = 5000
+/** Why a side resets the carrier. WebTransport sends the code itself, WebSocket closes with 4000 plus it. */
+export const ResetCode = { TargetReset: 1, IdleTimeout: 2, RelayLimit: 3, Shutdown: 4 } as const
+export type ResetCode = (typeof ResetCode)[keyof typeof ResetCode]
 
 export type TcpErrorCode =
   | "relay-auth"

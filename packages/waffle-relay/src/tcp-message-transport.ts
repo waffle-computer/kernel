@@ -4,11 +4,11 @@ import {
   frameCredit,
   frameData,
   parseFrame,
+  type ResetCode,
   type TcpFrame,
 } from "./tcp-protocol.js"
 import type { FrameTransport, TcpFlow, CleanupBudget } from "./tcp-flow.js"
 import type { ClientWebSocket } from "./tcp-websocket.js"
-import type { ResetCode } from "./tcp-byte-channel.js"
 
 function encodeMessage(frame: TcpFrame): Uint8Array<ArrayBuffer> {
   if (frame.kind === "data") return frameData(frame.bytes)
