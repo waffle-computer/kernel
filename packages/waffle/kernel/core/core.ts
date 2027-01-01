@@ -1,5 +1,5 @@
 /** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
-import { ofShared, ofWall, toShared } from "../../store/clock.ts"
+import { ofWall, sharedNow, toShared } from "../../store/clock.ts"
 import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import { G } from "../tables/layout.ts"
@@ -266,19 +266,16 @@ export class RustCore extends HostCalls {
    * another Worker was told earlier, see `clock.rs`.
    */
   moment(): number {
-    // By the same function as waits, so that the two can be compared.
-    return this.atOnce.tell(toShared(performance.now()))
+    return this.atOnce.tell(sharedNow())
   }
   /**
    * From when a wait counts, and what says whether it is over, on this Worker's own clock. A program can have read a moment that this
    * clock has not reached. What it waits for from there would otherwise end too early, by as much as the two clocks are apart.
    */
   waitNow(): number {
-    const own = performance.now()
-    const shared = toShared(own)
-    const told = this.atOnce.tell(shared)
-    // Without the way there and back, which rounds.
-    return told > shared ? ofShared(told) : own
+    const shared = sharedNow()
+    const behind = this.atOnce.tell(shared) - shared
+    return performance.now() + behind
   }
   protected woken(slot: number): void {
     this.around.onWake?.(slot)
