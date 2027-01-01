@@ -1,6 +1,11 @@
 /** Calls of the C library that answer as with glibc. Every line is what Linux prints. */
 import { type Case, lines } from "../case.ts"
 
+const TIMES = 20
+const again = (command: string): string =>
+  `n=0; while [ $n -lt ${TIMES} ]; do ${command}; echo " $?"; n=$((n + 1)); done`
+const everyTime = (line: string): string => lines(...Array.from({ length: TIMES }, () => line))
+
 const cases: readonly Case[] = [
   {
     name: "lockf sees and waits for a lock of another process",
@@ -73,6 +78,22 @@ const cases: readonly Case[] = [
     script: 'chmod +x plain; PATH=$PWD:$PATH answers start plain; answers "start as it is" ./plain',
     status: 98,
     out: lines("a shell with 2 arguments: one, two words", "execl: Exec format error"),
+  },
+  {
+    name: "exit ends a program while another thread reads a file",
+    files: { input: "a line of the file\n".repeat(700) },
+    script: again("exits reads input"),
+    out: everyTime("reads, then exit 7"),
+  },
+  {
+    name: "exit ends a program while another thread writes a file",
+    script: again("exits writes output"),
+    out: everyTime("writes, then exit 7"),
+  },
+  {
+    name: "exit waits for a thread that reads stdin",
+    script: '{ sleep 1; echo late; } | { exits waits; echo " $?"; }',
+    out: lines("waits, then exit 7"),
   },
 ]
 export default cases
