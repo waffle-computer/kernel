@@ -1592,6 +1592,7 @@ jobs:
         run: |
           bun tools/rust-sdk/install-nightly.ts
           bun run test:rust-sdk
+      - uses: ./.github/actions/program-optimizer
       - name: Run Go programs and Go's own file tests with the Go SDK
         timeout-minutes: 8
         run: bun run test:go-sdk
