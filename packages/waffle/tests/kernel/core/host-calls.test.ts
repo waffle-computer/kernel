@@ -32,6 +32,7 @@ class Unknowing extends HostCalls {
     wait_into: () => 0,
     abandon: () => void this.abandoned++,
   }
+  readonly more = 0
   readonly worker = 0
   protected readonly words = Int32Array.of(Answer.NOT_HERE, 0, 0)
   readonly stage = new Uint8Array(1024)

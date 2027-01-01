@@ -11,7 +11,7 @@ import { KERNEL_BUILD } from "../../../kernel/core/kernel-build.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import { buildPauses, compile, coreForPage, KERNEL } from "../../../scripts/build-kernel.ts"
-import { finishModule } from "../../../scripts/kernel-module.ts"
+import { finishModule, forJavaScript } from "../../../scripts/kernel-module.ts"
 import { AREAS } from "../../kernel/core/builds.ts"
 import type { Mutant } from "../engine.ts"
 import { AT } from "../lock/tables.ts"
@@ -113,8 +113,9 @@ function build(all: Sources, folder: string): void {
     // Only for what it refuses: a planted fault can make a function use a stack, and there is none.
     finishModule(name, compiled, KERNEL)
     writeFileSync(plain, compiled)
-    const made = [plain, join(folder, `${name}.wasm`), join(folder, `${name}.json`), "loads"]
-    execFileSync(tool, made, { stdio: "inherit" })
+    const paused = join(folder, `${name}.wasm`)
+    execFileSync(tool, [plain, paused, join(folder, `${name}.json`), "loads"], { stdio: "inherit" })
+    for (const file of [plain, paused]) writeFileSync(file, forJavaScript(readFileSync(file)))
   }
   for (const rest of ["target", "crates"]) rmSync(join(folder, rest), { recursive: true })
   writeFileSync(join(folder, DONE), "")
