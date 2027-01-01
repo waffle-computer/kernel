@@ -23,6 +23,7 @@ async function contract(run: TestRun): Promise<void> {
     })
 }
 const suite: Suite = {
+  caseNames: () => ALL_PARTS.map(({ name }) => name),
   about: "The calls on the kernel's tables, and Workers that end in them",
   engines: [Engine.Bun, ...PAGES],
   kernels: ONLY_NEW,
