@@ -164,6 +164,16 @@ async function queueInStream(wire: Wire, stream: TcpStream, bytes: Uint8Array): 
   await until(() => stream.counters.consumerReleased === bytes.length)
 }
 
+/** An upload that knows the views which the client made of it. */
+class Upload extends Uint8Array<ArrayBuffer> {
+  readonly views: WeakRef<object>[] = []
+  override subarray(begin?: number, end?: number): Uint8Array<ArrayBuffer> {
+    const view = super.subarray(begin, end)
+    this.views.push(new WeakRef(view))
+    return view
+  }
+}
+
 /** Waits until all but a few of `held` are collected. The collector may miss some. */
 async function collected(held: readonly WeakRef<object>[]): Promise<boolean> {
   const left = () => held.filter((entry) => entry.deref() !== undefined).length
@@ -309,7 +319,7 @@ for (const [carrier, open] of Object.entries({ webtransport, websocket })) {
     const { signal } = new AbortController()
     /** The program holds the stream of a refused upload, and nothing else of it. */
     const refused = async () => {
-      const upload = new Uint8Array(4 * WINDOW)
+      const upload = new Upload(4 * WINDOW)
       const { stream, writer } = await connected(wire, signal)
       const writing = writer.write(upload).catch((error: { code?: string }) => error.code)
       await until(() => stream.counters.sendOutstandingBytes === WINDOW)
@@ -317,13 +327,13 @@ for (const [carrier, open] of Object.entries({ webtransport, websocket })) {
       wire.end(Ending.TargetReset)
       expect(await writing).toBe("ECONNRESET")
       expect(await over(writer)).toBe("ECONNRESET")
-      return { stream, upload: new WeakRef(upload.buffer) }
+      return { stream, views: upload.views }
     }
     const held: Awaited<ReturnType<typeof refused>>[] = []
     for (let count = 0; count < UPLOADS; count++) held.push(await refused())
     // Each connection listens until its carrier is cleaned up, which the writer hears of first.
     await until(() => getEventListeners(signal, "abort").length === 0)
-    expect(await collected(held.map(({ upload }) => upload))).toBe(true)
+    expect(await collected(held.flatMap(({ views }) => views))).toBe(true)
     expect(held.every(({ stream }) => stream.counters.receiveQueuedBytes === answer.length)).toBe(
       true,
     )
