@@ -2,7 +2,13 @@
 import { expect, test } from "bun:test"
 import { E2BIG, EFAULT, Gathered } from "../../../kernel/abi/wire.ts"
 import { WindowGuest } from "../../../kernel/lane/window-guest.ts"
-import { AHEAD_BYTES, WINDOW_BYTES, WINDOW_START } from "../../../kernel/lane/layout.ts"
+import { AheadRoom } from "../../../kernel/lane/ahead-room.ts"
+import {
+  AHEAD_BYTES,
+  WINDOW_BYTES,
+  WINDOW_START,
+  WRITE_BYTES,
+} from "../../../kernel/lane/layout.ts"
 
 const TEXT = "behind"
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
@@ -19,7 +25,7 @@ function send(guest: WindowGuest, text: string): void {
     [4, all.length],
   ] as const) {
     guest.bytes.set(all.subarray(from, end), WINDOW_START)
-    guest.send(from, end - from, all.length, WINDOW_START)
+    guest.send(from, end - from, all.length, WINDOW_START, false)
   }
 }
 const textAt = (guest: WindowGuest, at: number): string | number => {
@@ -64,5 +70,78 @@ test("a program that sends more than it says, or too much, gets an exception", (
     [0, 1, AHEAD_BYTES + 1],
     [0, 1, -1],
   ] as const)
-    expect(() => guest.send(at, bytes, total, WINDOW_START)).toThrow(RangeError)
+    expect(() => guest.send(at, bytes, total, WINDOW_START, false)).toThrow(RangeError)
+})
+
+const newGuest = (room: AheadRoom): WindowGuest =>
+  new WindowGuest(new SharedArrayBuffer(WINDOW_BYTES), room)
+/** The first bytes of a write of 1 MiB, or of a request of 4 MiB. */
+const writes = (guest: WindowGuest): boolean => guest.send(0, 8, WRITE_BYTES, WINDOW_START, true)
+const requests = (guest: WindowGuest): boolean => guest.send(0, 8, AHEAD_BYTES, WINDOW_START, false)
+/** How many more writes find room now. They all end again. */
+function writesLeft(room: AheadRoom): number {
+  const guests: WindowGuest[] = []
+  for (let guest = newGuest(room); writes(guest); guest = newGuest(room)) guests.push(guest)
+  for (const guest of guests) guest.end()
+  return guests.length
+}
+const ROOM = (3 * AHEAD_BYTES) / WRITE_BYTES
+
+test("writes of every length share one buffer, and a program finds nothing of an earlier one there", () => {
+  const room = new AheadRoom()
+  const [first, second] = [newGuest(room), newGuest(room)]
+  first.bytes.fill(1)
+  for (let at = 0; at < WRITE_BYTES; at += 65536)
+    first.send(at, 65536, WRITE_BYTES, WINDOW_START, true)
+  const { buffer } = first.part(WINDOW_BYTES, WRITE_BYTES)!
+  first.forget()
+  const total = WRITE_BYTES / 2
+  second.bytes.fill(2)
+  second.send(0, 10, total, WINDOW_START, true)
+  expect(second.part(WINDOW_BYTES, 10)).toEqual(new Uint8Array(10).fill(2))
+  expect(second.part(WINDOW_BYTES, 10)!.buffer).toBe(buffer)
+  for (const bytes of [11, total, WRITE_BYTES])
+    expect([second.part(WINDOW_BYTES, bytes), second.take(WINDOW_BYTES, bytes)]).toEqual([
+      undefined,
+      undefined,
+    ])
+  expect(second.addString(new Gathered(), WINDOW_BYTES, total)).toBe(-EFAULT)
+  // Nor can it leave some out, and have the others count.
+  expect(() => second.send(20, 10, total, WINDOW_START, true)).toThrow(RangeError)
+})
+test("all programs together have a limit, and a request still finds room when no write does", () => {
+  const room = new AheadRoom()
+  const guests = Array.from({ length: ROOM }, () => newGuest(room))
+  expect(guests.map(writes)).toEqual(Array(ROOM).fill(true))
+  const [late, starts] = [newGuest(room), newGuest(room)]
+  expect(writes(late)).toBe(false)
+  expect(late.part(WINDOW_BYTES, 1)).toBeUndefined()
+  expect(requests(starts)).toBe(true)
+  expect(requests(late)).toBe(false)
+  starts.forget()
+  guests[0]!.forget()
+  expect(writes(late)).toBe(true)
+  for (const guest of guests.concat(late)) guest.end()
+  expect(writesLeft(room)).toBe(ROOM)
+})
+test("what calls keep while their handlers run counts too, until they or the program are over", () => {
+  const room = new AheadRoom()
+  const guest = newGuest(room)
+  const inside = [0, 1, 2].map(() => {
+    expect(writes(guest)).toBe(true)
+    return guest.putAside()
+  })
+  expect(writesLeft(room)).toBe(ROOM - 3)
+  // The innermost handler has sent something as well, and jumps out.
+  writes(guest)
+  inside.pop()!()
+  expect(writesLeft(room)).toBe(ROOM - 3)
+  guest.forget()
+  expect(writesLeft(room)).toBe(ROOM - 2)
+  guest.end()
+  expect(writesLeft(room)).toBe(ROOM)
+  // A handler that comes back after that gives nothing back twice.
+  inside.pop()!()
+  guest.forget()
+  expect(writesLeft(room)).toBe(ROOM)
 })

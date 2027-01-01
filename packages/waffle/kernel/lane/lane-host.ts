@@ -53,6 +53,7 @@ import {
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
 import type { RefusedStart, RunnerInit, RunnerLost, Starting } from "./messages.ts"
+import { AheadRoom } from "./ahead-room.ts"
 import { WindowGuest } from "./window-guest.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
@@ -219,6 +220,7 @@ export class LaneHost extends Host {
   private readonly supplies = new Map<number, Supply>()
   /** The numbers of those that no file has any more. */
   private readonly unused = new Set<number>()
+  private readonly aheadRoom = new AheadRoom()
   /** There are fewer spare Workers than there should be, until a pause is over at this time. */
   private shortUntil = Infinity
   private nextRunner = 0
@@ -653,9 +655,11 @@ export class LaneHost extends Host {
   }
   /** The call that gets these bytes comes later, and ends that. */
   private takeAhead(runner: Runner): void {
-    const [at, bytes, total] = [0, 1, 2].map((i) => runner.words[L.Args + i * WORDS_PER_ARGUMENT]!)
-    runner.guest!.send(at!, bytes!, total!, WINDOW_START)
-    this.reply(runner, Reply.Done, 0)
+    const [at, bytes, total, isWrite] = [0, 1, 2, 3].map(
+      (i) => runner.words[L.Args + i * WORDS_PER_ARGUMENT]!,
+    )
+    const hasRoom = runner.guest!.send(at!, bytes!, total!, WINDOW_START, isWrite === 1)
+    this.reply(runner, Reply.Done, hasRoom ? 0 : ENOMEM)
   }
   /** The call that waits for the innermost handler is over. It says so in a microtask, and then the program's new call is made. */
   private dropCall(runner: Runner): void {
@@ -748,6 +752,7 @@ export class LaneHost extends Host {
     runner.moving = false
     this.conclude(p, runner.seat ? causeOf(runner.seat, error) : error)
     runner.task = undefined
+    runner.guest?.end()
     this.waiting.delete(p.slot)
     this.reply(runner, Reply.Gone, 0)
     this.letGo(runner)
@@ -878,7 +883,7 @@ export class LaneHost extends Host {
   }
   private assign(runner: Runner, { p, program, path }: Ready, adapter: NumberedAdapter): void {
     const wanted = program.wanted.concat(ALWAYS)
-    const guest = new WindowGuest(runner.lane.window)
+    const guest = new WindowGuest(runner.lane.window, this.aheadRoom)
     const { seat, imports } = answeredHere(wanted, this.calls, this.placement, guest)
     seat.proc = p
     this.rust.join(imports, seat, guest)

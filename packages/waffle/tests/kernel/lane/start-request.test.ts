@@ -18,6 +18,7 @@ const PAGES = 16
 const OUTSIDE = PAGES * 65536 - 4
 const E2BIG = 1
 const EFAULT = 21
+const ENOMEM = 48
 const PID = 42
 /** The words of the record: a path, arguments, an environment, and four more that may be 0. */
 const RECORD_WORDS = 7
@@ -28,7 +29,7 @@ const A = 97
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
 
-async function lane() {
+async function lane(ahead = 0) {
   const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: PAGES }))
   const buffers = makeLane(makeBell())
@@ -43,7 +44,7 @@ async function lane() {
   worker.postMessage({
     lane: buffers,
     asked,
-    answers: [{ result: 0 }, { result: PID }],
+    answers: [{ result: ahead }, { result: PID }],
   } satisfies Scripted)
   await ready.promise
   let free = TEXTS
@@ -93,6 +94,12 @@ test("texts that are too long together are refused, and the next request is righ
   expect(start(text(1), half, half)).toBe(-E2BIG)
   expect(wasAsked()).toBe(false)
   expect(start(text(1), [text(9)], [])).toBe(PID)
+})
+test("a request that finds no room is refused", async () => {
+  const { asked, text, start } = await lane(ENOMEM)
+  expect(start(text(1), [text(9)], [])).toBe(-ENOMEM)
+  // It is no write, which could do without.
+  expect(asked[4]).toBe(0)
 })
 test("a text outside the memory is a wrong address", async () => {
   const { text, start, wasAsked } = await lane()

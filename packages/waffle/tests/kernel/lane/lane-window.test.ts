@@ -27,6 +27,7 @@ const OUTSIDE = PAGES * 65536 - 4
 const EAGAIN = 6
 const EPIPE = 64
 const EFAULT = 21
+const ENOMEM = 48
 const MSG_WAITALL = 2
 const MSG_DONTWAIT = 0x40
 const MSG_NOSIGNAL = 0x4000
@@ -283,6 +284,22 @@ test("a write to a file that is larger than the window sends its bytes ahead and
   expect(askedOf(2).slice(0, 3)).toEqual([most, rest, all])
   const list = askedOf(3)[1]!
   expect([0, 4].map((at) => caller.view.getUint32(list + at, true))).toEqual([WINDOW_BYTES, all])
+})
+test("a write that finds no room ahead goes in pieces", async () => {
+  const [largest, rest] = [WINDOW_BYTES - 24, 200_000]
+  const moved = (value: number): ScriptedAnswer => ({ result: 0, number: { argument: 3, value } })
+  const { guest, call, askedOf } = await lane(
+    { result: 0, number: { argument: 1, value: REGULAR_FILE } },
+    { result: ENOMEM },
+    moved(largest),
+    moved(largest),
+    moved(rest - largest),
+  )
+  guest.view.setUint32(IOVEC, BUFFER, true)
+  guest.view.setUint32(IOVEC + 4, largest + rest, true)
+  expect(call(WASI, "fd_write", FD, IOVEC, 1, MOVED)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(largest + rest)
+  expect(askedOf(1).slice(2, 4)).toEqual([largest + rest, 1])
 })
 test("a large message whose count has no place is not sent at all", async () => {
   const { call, askedOf } = await lane({ result: 0 })

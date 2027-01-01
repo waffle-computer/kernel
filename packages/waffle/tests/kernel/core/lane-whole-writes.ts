@@ -56,7 +56,8 @@ async function writeBehind(
   worker.onmessage = ({ data }: MessageEvent<Written>) => void (written = data)
   worker.postMessage({ lane, ...asked } satisfies Writing)
   const begun = performance.now()
-  const reply = (): void => {
+  const reply = (result: number): void => {
+    words[L.Result] = result
     words[L.Reply] = Reply.Done
     Atomics.store(words, L.Turn, Turn.Program)
     Atomics.notify(words, L.Turn)
@@ -68,8 +69,8 @@ async function writeBehind(
     if (Atomics.load(words, L.Turn) !== Turn.Kernel) continue
     if (words[L.Import] === Special.Ahead) {
       const [at, count, total] = [0, 1, 2].map((i) => words[L.Args + i * WORDS_PER_ARGUMENT]!)
-      behind.guest.send(at!, count!, total!, WINDOW_START)
-      reply()
+      behind.guest.send(at!, count!, total!, WINDOW_START, true)
+      reply(0)
       continue
     }
     const { name } = WANTED[words[L.Import]!]!
@@ -77,9 +78,9 @@ async function writeBehind(
       const at = L.Args + i * WORDS_PER_ARGUMENT
       return isWide ? wide[at / WORDS_PER_ARGUMENT]! : words[at]!
     })
-    words[L.Result] = await lanes.through(behind.call(WASI, name, ...args))
+    const result = await lanes.through(behind.call(WASI, name, ...args))
     if (name === "fd_write") await between()
-    reply()
+    reply(result)
   }
   worker.terminate()
   return written
@@ -144,10 +145,8 @@ const CASES: Cases = {
     f.equal("the file", await besideOther(f, STEP, true), whole(STEP))
   },
   async "an append that is larger than a step lets others write between two of them"(f) {
-    // The first step ends with a page, behind the line that was there when it began.
-    const first = STEP - LINE.length
-    const rest = `${first} a, 20 b, ${STEP + LARGE - first} a, 10 b`
-    f.equal("the file", await besideOther(f, STEP + LARGE, true), `20 b, ${rest}`)
+    const file = `20 b, ${STEP} a, 30 b, ${LARGE} a, 10 b`
+    f.equal("the file", await besideOther(f, STEP + LARGE, true), file)
   },
   async "a write at a shared position that fits into the window stays whole"(f) {
     f.equal("the file", await besideOther(f, SMALL, false), whole(SMALL))

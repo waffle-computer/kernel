@@ -109,7 +109,7 @@ function bring(kernel: WindowGuest, guest: Guest, at: number, size: number): num
   for (let from = 0; from < request.length; from += most) {
     const piece = request.subarray(from, from + most)
     kernel.bytes.set(piece, WINDOW_START)
-    kernel.send(from, piece.length, request.length, WINDOW_START)
+    kernel.send(from, piece.length, request.length, WINDOW_START, false)
   }
   return WINDOW_BYTES
 }
