@@ -5,5 +5,5 @@
 #include <setjmp.h>
 #include <signal.h>
 /* As many as the kernel lets a process have beside its first one. */
-#define WAFFLE_MAX_PROCESS_THREADS 32
+#define WAFFLE_MAX_PROCESS_THREADS 128
 #include "../../pthread-conformance/slots.c"

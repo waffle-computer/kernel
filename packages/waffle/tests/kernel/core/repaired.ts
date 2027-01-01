@@ -73,6 +73,8 @@ import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
 import { auditWatches } from "../audit/watches.ts"
 
+/** Rows for all but the threads of one process. */
+const OTHER_ROWS = 64
 const FIRST_THREAD = 1
 /** Which of the first processes belong to somebody else than root, and the one that is number 1 where there is one. */
 const [FIRST, OWNER, STRANGER] = [0, 1, 3]
@@ -339,7 +341,7 @@ const cases: Cases = {
     f.isWhole(h)
   },
   "a thread that has made its last call leaves its place to another one"(f) {
-    const h = new Hand(false)
+    const h = new Hand(false, MAX_THREADS + OTHER_ROWS)
     const { task, world } = h
     let last = NONE
     for (let i = 0; i < MAX_THREADS; i++) last = thread(h, task, true)
