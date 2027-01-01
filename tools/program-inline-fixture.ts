@@ -5,6 +5,7 @@ import {
   WasmImportKind,
   WasmOp,
   WasmSection,
+  WasmValType,
 } from "./wasm-format.ts"
 import {
   functionNameMap,
@@ -21,6 +22,9 @@ const STORES_PER_LOOP = 25
 /** Where the stores start, so that every offset takes the same number of bytes. */
 const FIRST_OFFSET = 16_384
 const ALIGN_LOG2 = 2
+/** The one import, which comes before the program's own functions. */
+const YIELD = 0
+const FIRST_OWN = 1
 
 /** `(i32.store offset=N (i32.const 0) (i32.const V))`: three IR nodes, no two of them alike. */
 function store(index: number): number[] {
@@ -50,23 +54,37 @@ function largeBody(first: number, stores: number): number[] {
   )
 }
 
-/** `_start` is the only caller of `parts` functions, which have about 96,000 bytes together. */
+/** `_start` is the only caller of `parts` functions, which have about 96,000 bytes together. It calls an import first,
+ * so a function's index in the program isn't its place among the bodies. */
 export function singleCallerFixture(parts = 2): Uint8Array {
   const indices = Array.from({ length: parts }, (_, index) => index)
   const stores = STORES / parts
-  const start = functionBody(indices.flatMap((index) => [WasmOp.Call, index + 1]))
+  const calls = indices.flatMap((index) => [WasmOp.Call, FIRST_OWN + 1 + index])
+  const start = functionBody([WasmOp.Call, YIELD, WasmOp.Drop].concat(calls))
   const names = ["_start"].concat(indices.map((index) => `part${index}`))
   return Uint8Array.from(
     header.concat(
-      section(WasmSection.Type, vector([[WASM_FUNC_TYPE, 0, 0]])),
+      section(
+        WasmSection.Type,
+        vector([
+          [WASM_FUNC_TYPE, 0, 0],
+          [WASM_FUNC_TYPE, 0, 1, WasmValType.I32],
+        ]),
+      ),
+      section(
+        WasmSection.Import,
+        vector([
+          text("wasi_snapshot_preview1").concat(text("sched_yield"), [WasmImportKind.Function, 1]),
+        ]),
+      ),
       section(WasmSection.Function, vector(names.map(() => [0]))),
       section(WasmSection.Memory, [1, 1, 1].concat(u32(4096))),
-      section(WasmSection.Export, vector([text("_start").concat([WasmImportKind.Function, 0])])),
+      section(WasmSection.Export, vector([text("_start").concat([WasmImportKind.Function, FIRST_OWN])])),
       section(
         WasmSection.Code,
         vector([start].concat(indices.map((index) => largeBody(index * stores, stores)))),
       ),
-      nameSection([[1, functionNameMap(names.map((name, index) => [index, name]))]]),
+      nameSection([[1, functionNameMap(names.map((name, index) => [FIRST_OWN + index, name]))]]),
     ),
   )
 }

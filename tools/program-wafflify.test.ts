@@ -147,7 +147,7 @@ test("a build can keep smaller functions out of their only caller", () => {
     const { receipt, bytes } = staged(directory, parts, { oneCallerInlineMaxNodes })
     validateProgramDerivation(receipt, bytes, undefined, undefined, wafflifyPreparation)
     const refusal =
-      /function 0 `_start` has a body of \d{6} bytes, over the .* of 100000 bytes .*`oneCallerInlineMaxNodes` of stageProgram/
+      /function 1 `_start` has a body of \d{6} bytes, over the .* of 100000 bytes .*`oneCallerInlineMaxNodes` of stageProgram/
     assert.throws(() => staged(directory, parts), refusal)
   })
 })
@@ -156,8 +156,8 @@ test("both Wafflify backends name the function they refuse, when its name is kno
   const named = singleCallerFixture(1)
   const stripped = stripWasmNames(named)
   for (const backend of [wafflifyPreparation, await loadWafflifyPreparation()]) {
-    assert.throws(() => backend.prepare(stripped, named), /function 1 `part0` has a body of/)
-    assert.throws(() => backend.prepare(stripped), /function 1 has a body of/)
+    assert.throws(() => backend.prepare(stripped, named), /function 2 `part0` has a body of/)
+    assert.throws(() => backend.prepare(stripped), /function 2 has a body of/)
   }
 })
 
