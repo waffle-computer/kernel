@@ -68,6 +68,8 @@ export interface ReadyLine {
 export interface FlowDiagnostics {
   /** Upload bytes admitted and not yet written to the target (group 6, A2). */
   readonly toTargetBytes: number
+  /** Upload bytes the target refused; dropped and never credited (group 1). */
+  readonly refusedBytes: number
   /** Download bytes handed to the carrier and not yet credited by the client (group 6, A4). */
   readonly toClientBytes: number
   /** Target bytes read and not yet handed to the carrier (group 6, A4). */

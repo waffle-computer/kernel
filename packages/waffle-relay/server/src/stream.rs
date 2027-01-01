@@ -9,8 +9,11 @@
 //!
 //! What the target sent before its end reaches the client before that end does. A write the target
 //! refuses ends only the upload: the pump drops it and reads the target to its end under the
-//! client's credit, and only then ends the stream as a target reset. The idle limit, shutdown and
-//! the loss of the client end the stream at once.
+//! client's credit, and only then ends the stream as a target reset. A client that only writes
+//! never learns of the refusal, because it gets no credit for more. So the pump looks for the
+//! target's end without credit too, and once the client has returned none for [`DRAIN`] it ends the
+//! stream where it stands. The idle limit, shutdown and the loss of the client end the stream at
+//! once.
 //!
 //! A [`Carrier`] supplies only what differs between WebSocket messages and WebTransport byte
 //! streams: how input frames arrive, how a reply and a frame are written, and the bytes in front of
@@ -38,9 +41,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::{BufMut, Bytes, BytesMut};
 use socket2::{SockRef, TcpKeepalive};
-use tokio::io::AsyncWrite;
 #[cfg(target_os = "linux")]
 use tokio::io::Interest;
+use tokio::io::{AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::Sleep;
 use tokio_util::sync::WaitForCancellationFutureOwned;
@@ -477,6 +480,8 @@ pub struct Inbox {
     upload_closed: bool,
     /// Payload arrived since the pump last looked, which resets the idle timer.
     active: bool,
+    /// Credit arrived since the pump last looked.
+    credited: bool,
 }
 
 impl Inbox {
@@ -486,6 +491,7 @@ impl Inbox {
             upload_closed: false,
             state,
             active: false,
+            credited: false,
         }
     }
 
@@ -526,7 +532,17 @@ impl Inbox {
     }
 
     pub fn credit(&mut self, credit: u32) -> Result<(), End> {
+        self.credited = true;
         self.state.apply_credit(credit).map_err(|_| PROTOCOL)
+    }
+
+    /// Uncredited upload bytes, as those still held for the target and those it refused.
+    fn uncredited(&self) -> (u64, u64) {
+        let queued = self.state.queued();
+        if self.upload_closed {
+            return (0, queued);
+        }
+        (queued, 0)
     }
 }
 
@@ -783,7 +799,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
         if self.reading != Reading::Open || credit == 0 {
             // No read can follow until credit returns: a stalled stream keeps no read buffer.
             self.read_buffer = BytesMut::new();
-            return Poll::Pending;
+            return self.poll_target_end(cx);
         }
         let limit = credit.min(MAX_DATA_BYTES as u64) as usize;
         loop {
@@ -821,6 +837,24 @@ impl<'a, C: Carrier> Pump<'a, C> {
         }
     }
 
+    /// Looks for the target's end without credit, and so without taking payload. Only a refused
+    /// write calls for it. Nothing more arrives behind one, so payload that is there waits for the
+    /// client's credit and not for the target.
+    fn poll_target_end(&mut self, cx: &mut Context<'_>) -> Poll<Step> {
+        if self.reading != Reading::Open || !self.refused() {
+            return Poll::Pending;
+        }
+        match ready!(self.target.poll_peek(cx, &mut ReadBuf::new(&mut [0]))) {
+            Ok(0) => Poll::Ready(Step::TargetEof),
+            Ok(_) => Poll::Pending,
+            Err(_) => Poll::Ready(Step::TargetReadFailed),
+        }
+    }
+
+    fn refused(&self) -> bool {
+        matches!(self.writing, Writing::Reset { .. })
+    }
+
     /// The largest DATA payload this stream can send: 64 KiB, or the client's whole send window
     /// when that is smaller.
     fn frame_capacity(&self) -> usize {
@@ -833,6 +867,9 @@ impl<'a, C: Carrier> Pump<'a, C> {
                 received?;
                 if std::mem::take(&mut self.inbox.active) {
                     self.activity();
+                }
+                if std::mem::take(&mut self.inbox.credited) && self.refused() {
+                    self.restart_drain();
                 }
                 self.start_drain();
                 Ok(())
@@ -866,6 +903,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
                 Ok(())
             }
             Step::Idle => Err(IDLE_TIMEOUT),
+            Step::DrainExpired if self.refused() => Err(TARGET_RESET),
             Step::DrainExpired => Err(DRAIN_EXPIRED),
             Step::Shutdown => Err(SHUTDOWN),
         }
@@ -882,7 +920,8 @@ impl<'a, C: Carrier> Pump<'a, C> {
 
     /// Gives up the upload and leaves the target's half to be read to its end. A reset behind the
     /// target's own FIN is a broken pipe; any other is not. The socket's own report, when the
-    /// failed call left it there, says more than the call's error.
+    /// failed call left it there, says more than the call's error. From here on the client has
+    /// [`DRAIN`] to return credit, and again after each credit.
     fn upload_failed(&mut self, error: io::Error) {
         let cause = self.target.take_error().ok().flatten().unwrap_or(error);
         self.writing = Writing::Reset {
@@ -890,6 +929,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
         };
         self.target_written = 0;
         self.inbox.close_upload();
+        self.restart_drain();
     }
 
     fn activity(&mut self) {
@@ -903,8 +943,12 @@ impl<'a, C: Carrier> Pump<'a, C> {
     fn start_drain(&mut self) {
         let state = &self.inbox.state;
         if self.drain.is_none() && state.local_fin && state.remote_fin {
-            self.drain = Some(Box::pin(tokio::time::sleep(DRAIN)));
+            self.restart_drain();
         }
+    }
+
+    fn restart_drain(&mut self) {
+        self.drain = Some(Box::pin(tokio::time::sleep(DRAIN)));
     }
 
     fn publish(&self) {
@@ -913,7 +957,9 @@ impl<'a, C: Carrier> Pump<'a, C> {
         let set = |counter: &std::sync::atomic::AtomicU64, value: u64| {
             counter.store(value, Ordering::Relaxed);
         };
-        set(&counters.to_target, state.queued());
+        let (held, refused) = self.inbox.uncredited();
+        set(&counters.to_target, held);
+        set(&counters.refused, refused);
         set(&counters.to_client, state.handed - state.credit_applied);
         let buffered = self
             .pending
