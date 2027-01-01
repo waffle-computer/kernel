@@ -42,6 +42,7 @@ async function written(run: TestRun): Promise<void> {
   if (!inPage) await saveReached()
 }
 const suite: Suite = {
+  caseNames: () => CASES.keys(),
   about: "Calls whose answers are written down, also stopped at each step",
   engines: [Engine.Bun, ...PAGES],
   kernels: ONLY_NEW,

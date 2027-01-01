@@ -41,7 +41,7 @@ export const siteOf = (kernel: Kernel): Site => (kernel === Kernel.New ? Site.Ne
 type Entries = Readonly<Record<string, string>>
 const TERMINALS = join(LAB, "terminals")
 const ADAPTER_FILES: Entries = Object.fromEntries(
-  ["nothing", "scripts"].map((name) => [
+  ["nothing", "scripts", "heap"].map((name) => [
     `${ADAPTERS}/${name}.js`,
     join(HOSTS, `../adapters/${name}.ts`),
   ]),

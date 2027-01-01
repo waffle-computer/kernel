@@ -153,6 +153,9 @@ export class TaskCalls {
   forkResume(p: Task): number {
     return p.forkResult
   }
+  forkCall(p: Task, record: number): Promise<number> {
+    return this.lifecycle.forkCall(p, record)
+  }
   /** Another thread, which begins with `argument`. Answers its number. */
   spawnThread(p: Task, argument: number): number {
     return this.lifecycle.spawnThread(p, argument)

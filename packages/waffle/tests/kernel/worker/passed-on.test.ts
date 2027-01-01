@@ -89,8 +89,8 @@ const EMPTY = [Op.LOOP, VOID].concat(
   [Op.BR_IF, 0, Op.END],
 )
 const FILL = constant(0).concat(constant(0x55), SIZE, Op.MISC, Misc.MEMORY_FILL, 0)
-// The warm sort grows from 21 pages to 72. Bound the memory so growth ahead cannot
-// turn that request into a larger allocation, or hide a failed grow.
+// The warm sort grows from 21 pages to 72. Each program may have only what it asks for, so growth ahead cannot turn that into a
+// larger memory, or hide a failed grow.
 const INITIAL = 21
 const SORT_GROWTH = 51
 const TOO_LARGE = 65
@@ -106,7 +106,7 @@ function growing(pages: number, after: readonly number[]): Uint8Array<ArrayBuffe
   )
   return build({
     pages: INITIAL,
-    most: INITIAL + TOO_LARGE,
+    most: INITIAL + pages,
     functions: [{ locals: [I32], export: "_start", code }],
   })
 }

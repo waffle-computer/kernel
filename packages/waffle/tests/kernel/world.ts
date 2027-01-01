@@ -259,6 +259,7 @@ export const idle: Lifecycle = {
   spawn: () => 0,
   leaveSpawn: () => {},
   forkReserve: () => 0,
+  forkCall: async () => 0,
   spawnThread: () => 0,
   cpuTime: () => 0,
   tick: () => 0,

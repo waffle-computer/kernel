@@ -33,8 +33,8 @@ import { ENTRY, startFunction } from "./start-function.ts"
 
 /** The section with the names of functions, by their numbers. */
 const NAMES = "name"
-/** Without this import no program forks. */
-const FORK = "fork_reserve"
+/** Without one of these imports no program forks. */
+const FORKS: ReadonlySet<string> = new Set(["fork_reserve", "fork_call"])
 const FUNCTION_TYPE = 0x60
 const FUNCTIONS = 0
 const HAS_MAXIMUM = 1
@@ -47,9 +47,9 @@ export async function mergeLinked(source: LinkPlanSource): Promise<Uint8Array<Ar
   const plan = checkLinkPlan(source)
   const { core } = plan
   if (core.profile.pie) invalid(core.id, "this core runs only in a memory group")
-  // The copy would go on in the middle of the core, and nobody has prepared what the program begins with for that.
+  // The child would run in a new instance without `_start`, which alone says where the libraries lie.
   for (const { id, profile } of [core].concat(plan.libraries))
-    if (profile.functionImports.some((entry) => entry.name === FORK))
+    if (profile.functionImports.some((entry) => FORKS.has(entry.name)))
       invalid(id, "a program with libraries cannot fork")
   await Promise.all([core].concat(plan.libraries).map(accept))
   return join(plan)
