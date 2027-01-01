@@ -1,4 +1,4 @@
-import { join, parse, resolve } from "node:path"
+import { isAbsolute, join, parse, sep } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 
 interface Vendoring {
@@ -14,11 +14,14 @@ interface Vendoring {
   readonly signal?: AbortSignal
 }
 
-/** A relative home counts from the caller's folder, wherever Cargo runs. */
+/**
+ * A relative home counts from the caller's folder, wherever Cargo runs. The path isn't shortened:
+ * `..` after a symbolic link leads somewhere else than without the link.
+ */
 function withAbsoluteHomes(env: NodeJS.ProcessEnv) {
   const homes = ["CARGO_HOME", "RUSTUP_HOME"].flatMap((key) => {
     const path = env[key]
-    return path ? [[key, resolve(path)]] : []
+    return path && !isAbsolute(path) ? [[key, process.cwd() + sep + path]] : []
   })
   return { ...env, ...Object.fromEntries(homes) }
 }
