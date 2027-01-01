@@ -46,7 +46,8 @@ const FRAMES_AHEAD = 256
 const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
 /**
  * A program that begins to wait starts the next one on its own stack, and that one may do the same. Firefox had no stack left after
- * about 120 of them. More than these begin once all of them wait.
+ * about 120 of them. When this many lie on each other, the last one starts the others one after the other, and a microtask takes
+ * what is left.
  */
 export const MOST_ON_TOP = 16
 
