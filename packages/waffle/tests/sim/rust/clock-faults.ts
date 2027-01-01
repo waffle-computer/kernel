@@ -297,36 +297,26 @@ export const clockFaults: readonly DiskDefect[] = [
     "    forget_source(edit, inode);\n    dirty_inode(edit, inode);\n",
     "    forget_source(edit, inode);\n    edit.set(inode.row().modified(), ground::tables::store::head().latest().get() + 1);\n    dirty_inode(edit, inode);\n",
   ),
-  // The next two are about a time that no later change shows.
+  // The next two change a time that no later change shows.
   clockFault(
     "read-says-when-it-was",
     "calls-that-change-nothing",
     READS,
-    "            reader.look_at(me, position, bytes)\n        } else {\n            lock::with_hot(",
-    `            let ms = host::now(outside);
-            let _ = ground::edit::edit(outside, me.worker, |edit| {
-                edit.open(reader.inode);
-                edit.set(reader.inode.row().accessed(), ms as i64 * 1_000_000);
-                Ok::<u32, Refusal>(0)
-            });
-            reader.look_at(me, position, bytes)
-        } else {
-            lock::with_hot(`,
+    "        let copied = self.copy(me.area().stage(), position, bytes);\n",
+    "        let copied = (self.row.accessed().without_lock().put(head().latest().get() + 1), self.copy(me.area().stage(), position, bytes)).1;\n",
   ),
   clockFault(
     "update-touches-the-file-of-a-user",
     "calls-that-change-nothing",
     MAKING,
-    "                self.lead_elsewhere(there, order.text)\n            }\n            _ => Ok(()),\n",
-    `                self.lead_elsewhere(there, order.text)
-            }
-            Making::Later => {
-                self.edit.open(there);
-                self.edit.set(row.accessed(), self.ms as i64 * 1_000_000);
-                Ok(())
-            }
-            _ => Ok(()),
-`,
+    "mode.is(FileType::Link) && row.modified().is(0)",
+    `if order.kind == Making::Later && mode.is(FileType::File) && !is_of_image {
+            self.edit.open(there);
+            self.edit.set(row.accessed(), self.ms as i64 * 1_000_000);
+            false
+        } else {
+            mode.is(FileType::Link) && row.modified().is(0)
+        }`,
   ),
   savedFault(
     "mount-takes-one-time-for-the-other",
