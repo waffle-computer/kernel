@@ -385,9 +385,14 @@ const cases: Cases = {
     for (let i = 0; i < 5; i++) f.equal(`unlink ${i}`, unlink(h, `${DIRECTORY}/${i}`), 0)
     f.equal("rmdir", rmdir(h, DIRECTORY), 0)
     f.equal("the save", disk.commit(), 0)
-    const fd = h.open("/file", CREATE)
-    f.equal("its row", h.look("/file").ino, folder.row)
-    f.equal("writing", fillAt(h, fd, 0, DIRECT_PAGES * PAGE), 0)
+    // The rows of the files that were in it are free too, and one of those can come first. In a used row a file has another number.
+    const paths = Array.from({ length: 10 }, (_, i) => `/file${i}`)
+    const path = paths.find((each) => {
+      h.world.five.close(h.open(each, CREATE))
+      return h.world.rowOf(each) === folder.row
+    })
+    if (path === undefined) return f.equal("a file with its row", path, "any")
+    f.equal("writing", fillAt(h, h.open(path, { write: true }), 0, DIRECT_PAGES * PAGE), 0)
     const { free } = folder
     const page = folder.word(I.ABSENT)
     // Any page can be its first one, also those with the numbers that mean something for a directory.
