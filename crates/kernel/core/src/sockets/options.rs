@@ -70,7 +70,11 @@ pub extern "C" fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer 
         let value = match named {
             Named::Mark(mark) => row.marks().get().has(mark) as i32,
             Named::Limit(limit) => {
-                let time = limit.get();
+                // As on Linux nobody can tell a socket that never waits from one without a limit.
+                let time = match limit.get() {
+                    Socket::NEVER_WAITS => 0,
+                    time => time,
+                };
                 to.put_long(0, (time / 1000) as u64);
                 to.put_long(8, (time % 1000 * 1000) as u64);
                 return Ok(Length(TIMEVAL_BYTES));
@@ -158,8 +162,8 @@ fn change(me: Locked, row: &Socket, named: Named, bytes: u32) -> Result<(), Errn
         }
         Named::Limit(_) if bytes != TIMEVAL_BYTES => return Err(Errno::EINVAL),
         Named::Limit(limit) => {
-            let time = milliseconds(value.long(0) as i64, value.long(8) as i64);
-            me.set(limit, time.ok_or(Errno::EINVAL)?);
+            let time = milliseconds(value.long(0) as i64, value.long(8) as i64)?;
+            me.set(limit, time);
             return Ok(());
         }
         Named::Other(SocketOption::Sndbuf | SocketOption::Rcvbuf) => return Ok(()),
@@ -175,12 +179,15 @@ fn change(me: Locked, row: &Socket, named: Named, bytes: u32) -> Result<(), Errn
     me.set(row.marks(), marks);
     Ok(())
 }
-/// Nothing when it is no time.
+/// The limit that a program gives. As on Linux a time below zero is none at all, and only the microseconds can be wrong.
 #[inline(always)]
-fn milliseconds(seconds: i64, micros: i64) -> Option<u32> {
-    if seconds < 0 || !(0..1_000_000).contains(&micros) {
-        return None;
+fn milliseconds(seconds: i64, micros: i64) -> Result<u32, Errno> {
+    if !(0..1_000_000).contains(&micros) {
+        return Err(Errno::EDOM);
+    }
+    if seconds < 0 {
+        return Ok(Socket::NEVER_WAITS);
     }
     let whole = seconds.min(LONGEST_LIMIT) * 1000 + (micros + 999) / 1000;
-    Some(whole.min(LONGEST_LIMIT) as u32)
+    Ok(whole.min(LONGEST_LIMIT) as u32)
 }

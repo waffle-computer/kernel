@@ -1,5 +1,0 @@
----
-"@waffle-os/runtime": patch
----
-
-A page writing a file in several steps no longer leaves gaps when the disk cache can fit only part of a write.

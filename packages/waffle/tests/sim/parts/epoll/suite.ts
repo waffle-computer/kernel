@@ -21,7 +21,13 @@ export const epoll: Recipe<EpollPlan> = {
   name: "epoll",
   program: join(import.meta.dir, "epoll-program.ts"),
   always: Object.values<string>(EpollProperty).concat(
-    [PartProperty.TABLES, PartProperty.ALONE, PartProperty.FREE, PartProperty.CALLED],
+    [
+      PartProperty.TABLES,
+      PartProperty.ALONE,
+      PartProperty.FREE,
+      PartProperty.SETTLED,
+      PartProperty.CALLED,
+    ],
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(EpollMoment),
