@@ -5,6 +5,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { P as Proc, PROC_BASE, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import {
+  Head,
   InodeField as I,
   MountField,
   PageField as P,
@@ -28,10 +29,11 @@ import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { PLACES } from "../../../tooling/kernel-numbers.ts"
 import { stopClock } from "../world.ts"
-import { stopped } from "./broken.ts"
+import { opened, stopped } from "./broken.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, fileRow, runCases, whileCopying } from "./findings.ts"
+import { type Cases, fileRow, type Findings, runCases, whileCopying } from "./findings.ts"
+import { mountOutside, openInFolder } from "./outside.ts"
 import { BUFFER, Program } from "./program.ts"
 import { mkdir, rename } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
@@ -65,7 +67,58 @@ function setInode(h: Hand, path: string, field: I, value: number): number {
   return row
 }
 
+/** A file in memory only, so its row is free as soon as it has no name. */
+const IN_MEMORY = `${MOUNTED}/a`
+function withFile(): { h: Hand; row: number; word: (field: I) => number } {
+  const { h } = mounted()
+  h.world.root.put(IN_MEMORY, new Uint8Array(1))
+  const row = fileRow(h, IN_MEMORY)
+  return { h, row, word: (field) => h.world.at.inode + row * I.WORDS + field }
+}
+/** The next file gets this row. */
+function freed(f: Findings): ReturnType<typeof withFile> {
+  const it = withFile()
+  const { root, store } = it.h.world
+  f.equal("unlink", root.unlink(IN_MEMORY), 0)
+  f.equal("the first free row", store[Head.INODE_FREE], it.row)
+  return it
+}
+/** The row is on the list of those that wait to be freed. */
+function reaped(f: Findings, { h, row }: ReturnType<typeof withFile>): void {
+  h.world.store[Head.DYING] = row
+  stopped(f, h, PLACES.InodeStillInUse, row, () => coreOf(h).reap())
+}
+
 const cases: Cases = {
+  "a file is to be freed that has a name": (f) => reaped(f, withFile()),
+  "a file is to be freed that is free already": (f) => reaped(f, freed(f)),
+  "a new file gets a row that another one has"(f) {
+    const { h, row, word } = freed(f)
+    h.world.store[word(I.MODE)] = 1
+    stopped(f, h, PLACES.InodeNotFree, row, () => h.open(IN_MEMORY, { flags: Open.CREAT }))
+  },
+  "a new file gets a row that somebody has open"(f) {
+    const { h, row, word } = freed(f)
+    h.world.store[word(I.OPENS)] = 1
+    stopped(f, h, PLACES.InodeNotFree, row, () => h.open(IN_MEMORY, { flags: Open.CREAT }))
+  },
+  "an open file gets a handle that another one has"(f) {
+    const { h } = withFile()
+    const fd = h.open(IN_MEMORY)
+    const { handle, node, inode, words } = opened(h, fd)
+    f.equal("the close", h.world.five.close(fd), 0)
+    f.equal("the first free handle", h.world.store[Head.HANDLE_FREE], handle)
+    words[node] = inode
+    stopped(f, h, PLACES.HandleNotFree, handle, () => h.open(IN_MEMORY))
+  },
+  "a handle is to be freed that is free already"(f) {
+    const h = new Hand(false)
+    const fd = 5
+    openInFolder(h.world, mountOutside(h.world), { fd })
+    const { handle, node, words } = opened(h, fd)
+    words[node] = 0
+    stopped(f, h, PLACES.HandleWithoutNode, handle, () => h.world.five.close(fd))
+  },
   "a directory that is mounted on has no parent"(f) {
     const h = new Hand(false)
     mkdir(h, MOUNTED)

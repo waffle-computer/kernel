@@ -874,6 +874,13 @@ export async function loadWafflifyPreparation() {
   return preparationContract(preparingRuntime, await loadWafflify()).wafflifyPreparation
 }
 
+/** The tables that a program makes larger, found as the kernel finds them. */
+function growingTables(program: Uint8Array): ReadonlySet<number> {
+  const kernel: { growingTables(program: Uint8Array): ReadonlySet<number> } =
+    runtimeRequire()("./kernel/worker/pack.js")
+  return kernel.growingTables(program)
+}
+
 /** Loads what a program's preparation is wrapped with, so that `stageProgram` also does what a page
  * would do before the program's first start and its first `fork`. */
 export async function loadProgramPacking() {
@@ -987,6 +994,8 @@ export function stageProgram(
         destination: candidate,
         producerReceipt,
         level: options.optimizationLevel,
+        memoryMaximumPages: verification.privateMaximumPages,
+        growingTables,
         ...(continuation || verification.profile === VerificationMode.Shared
           ? { verifyInput: verify }
           : {}),
@@ -1504,7 +1513,7 @@ function guestDisassembler(path: string, sdk?: string): Disassemble {
 }
 
 /** The hook that a program has when the kernel keeps its working directory. */
-const GETCWD_IMPORT = "getcwd"
+export const GETCWD_IMPORT = "getcwd"
 
 /**
  * The `runtime_fs` imports of Waffle's libc profile. Only `waffle-process.o` defines the hooks
@@ -1538,6 +1547,9 @@ export const waffleLibcProfileImports: ReadonlySet<string> = new Set([
   "sem_post",
   "sem_getvalue",
   "sync",
+  "path_statfs",
+  "fd_statfs",
+  "sysinfo",
 ])
 
 const retiredRuntimeFsImports: ReadonlySet<string> = new Set([

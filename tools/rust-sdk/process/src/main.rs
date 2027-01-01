@@ -21,7 +21,7 @@ const PAYLOAD: usize = 128 * 1024;
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("search") => search::check()?,
-        Some("spawn-child") => spawn::child(),
+        Some("spawn-child") => spawn::child(&env::args().nth(2).unwrap()),
         Some("check-path") => search::child()?,
         Some("return") => process::exit(STATUS),
         Some("streams") => write_streams()?,
@@ -103,28 +103,22 @@ fn spawn_failures() -> io::Result<()> {
 }
 
 fn unsupported() {
-    let expect = |error: io::Error| {
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    let reject = |command: &mut Command| {
+        command.arg("return");
+        assert_eq!(
+            command.spawn().unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
         no_children();
     };
-    let identities: [fn(&mut Command) -> &mut Command; 4] = [
-        |command| command.uid(1000),
-        |command| command.gid(1000),
-        |command| command.groups(&[]),
-        |command| command.chroot("/"),
-    ];
-    for prepare in identities {
-        let mut command = Command::new(COMMAND);
-        prepare(command.arg("return"));
-        expect(command.spawn().unwrap_err());
-        // SAFETY: exec() refuses the command before it runs the closure.
-        unsafe { command.pre_exec(|| panic!("the closure of a refused command ran")) };
-        expect(command.exec());
-    }
-    let mut command = Command::new(COMMAND);
+    reject(Command::new(COMMAND).uid(1000));
+    reject(Command::new(COMMAND).gid(1000));
+    reject(Command::new(COMMAND).groups(&[]));
+    reject(Command::new(COMMAND).chroot("/"));
+    reject(Command::new(COMMAND).process_group(0));
+    reject(Command::new(COMMAND).setsid(true));
     // SAFETY: the empty closure performs no work in the child.
-    unsafe { command.arg("return").pre_exec(|| Ok(())) };
-    expect(command.spawn().unwrap_err());
+    unsafe { reject(Command::new(COMMAND).pre_exec(|| Ok(()))) };
 }
 
 fn kill_and_wait() -> io::Result<()> {

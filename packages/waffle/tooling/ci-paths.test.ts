@@ -22,6 +22,7 @@ import "./kernel-shares.test.ts"
 import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
 import { recordName } from "../../../tools/ci-same-tree.ts"
 import {
+  filterPatterns,
   filters,
   isMapping as isRecord,
   isSelected,
@@ -774,7 +775,12 @@ test("shared workflow inputs select the gates that consume them", () => {
       expect(isSelected(name, path), `${name}: ${path}`).toBe(true)
   }
   expect(isSelected("program_sdk", "tools/program-wasi-command.ts")).toBe(true)
-  for (const runner of ["tools/program-wasi-kernel.ts", "tools/program-wasi-kernel.test.ts"])
+  for (const runner of [
+    "tools/program-wasi-kernel.ts",
+    "tools/program-wasi-kernel.test.ts",
+    "tools/program-wasi-links.ts",
+    "tools/program-wasi-paths.ts",
+  ])
     expect(isSelected("program_sdk", runner), runner).toBe(true)
   const generator = "packages/waffle/tests/kernel/page/api/streams/threaded-generator.c"
   for (const job of ["program_sdk", "browser", "kernel_core"])
@@ -1289,7 +1295,7 @@ test("a change to what the packaged Rust SDK holds or its suites import runs the
   const inputs = importClosure(rustSdkInputs.concat(RUST_SDK_SUITES))
   // The closure follows links, so the packaged paths are checked by their own names too.
   const read = rustSdkInputs.concat(inputs, "docs/sdk/rust.md")
-  expect(read.filter((path) => !selected("libc", path))).toEqual([])
+  expect(read.filter((path) => !isSelected("libc", path))).toEqual([])
   // Few of the kernel's tests reach the SDK, so the filter names each one and no others.
   const isKernelTest = (path: string) => path.startsWith("packages/waffle/tests/kernel/")
   expect(filterPatterns("libc").filter(isKernelTest).toSorted()).toEqual(
@@ -1608,7 +1614,9 @@ test("program-smoke runs for SDK and runtime inputs", () => {
     "tools/program-wafflify.test.ts",
     "packages/waffle/tests/kernel/guests/forks/two-ways.c",
     "tools/wasi-artifact-fixture.ts",
+    "tools/fixtures/linked-paths.c",
     "tools/fixtures/stock-locks.c",
+    "tools/fixtures/working-directory.c",
     "tools/tsconfig.kernel-tools.json",
     ".github/workflows/release.yml",
     "tools/stage-wafflify-release.ts",
