@@ -2,6 +2,11 @@
 import type { Facts } from "./volume-program.ts"
 
 export const NS_PER_MS = 1_000_000n
+/**
+ * So many changes are more than one call makes, each a nanosecond later than the one before. A long file that goes away takes several. With
+ * the right core no call of a search came further than 2.
+ */
+const TOO_MANY_CHANGES = 100n
 /** The core compares a clock with the latest change without these bits, which are about 4.3 s. */
 const CLOCK_STEP_BITS = 32n
 /** Whether a clock is so far behind a change that the core takes it for one that was put back. */
@@ -37,8 +42,7 @@ export const timesOf = ({ changed, modified, contents, accessed }: Facts): strin
   `${changed} ${modified} ${contents} ${accessed}`
 const isLater = (changed: bigint, { clock, newest, isSaid }: Before): boolean => {
   const least = newest > clock ? newest : clock
-  // A call can make several changes, each a nanosecond later than the one before.
-  const isSoon = !isSaid || changed - least < NS_PER_MS
+  const isSoon = !isSaid || changed - least < TOO_MANY_CHANGES
   return changed > newest && changed >= clock && isSoon
 }
 /** Those that only a change of the contents renews. Nothing here sets the time of the last read. */

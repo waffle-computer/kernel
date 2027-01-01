@@ -58,7 +58,8 @@ test("after the clock was put back the modified time is what the clock says, and
 test("a change comes after all others, not before the clock, and not long after both", () => {
   expect(emptied(facts(EARLIER), facts(CLOCK))).toBeUndefined()
   expect(emptied(facts(EARLIER), facts(EARLIER + 1n))).toStartWith(TOO_EARLY)
-  expect(emptied(facts(EARLIER), facts(CLOCK + NS_PER_MS))).toStartWith(TOO_EARLY)
+  expect(emptied(facts(EARLIER), facts(CLOCK + 2n))).toBeUndefined()
+  expect(emptied(facts(EARLIER), facts(CLOCK + 1_000n))).toStartWith(TOO_EARLY)
   expect(emptied(facts(LATER, CLOCK), facts(LATER, CLOCK))).toStartWith(TOO_EARLY)
   expect(emptied(facts(LATER, CLOCK), facts(CLOCK))).toStartWith(TOO_EARLY)
 })

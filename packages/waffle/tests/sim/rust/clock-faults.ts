@@ -32,6 +32,7 @@ const {
 
 /** What programs hear. */
 const SHOWN = "if is_put_back { clock } else { latest }"
+const NEXT_TIME = "if clock > last { clock } else { last + 1 }"
 const IS_PUT_BACK = "(last >> 32) - (clock >> 32) > 1"
 /** Both times of a directory whose names have changed. */
 const OF_DIRECTORY =
@@ -75,17 +76,24 @@ export const clockFaults: readonly DiskDefect[] = [
     "(last >> 32) - (clock >> 32) > 3",
   ),
   clockFault(
+    "next-change-is-a-microsecond-later",
+    "times-of-every-change-on-an-old-clock",
+    INODES,
+    NEXT_TIME,
+    "if clock > last { clock } else { last + 1_000 }",
+  ),
+  clockFault(
     "two-changes-have-one-time",
     "times-of-every-change",
     INODES,
-    "if clock > last { clock } else { last + 1 }",
+    NEXT_TIME,
     "if clock > last { clock } else { last }",
   ),
   clockFault(
     "times-do-not-follow-the-clock",
     "times-of-every-change",
     INODES,
-    "if clock > last { clock } else { last + 1 }",
+    NEXT_TIME,
     "last + 1",
   ),
   clockFault(
