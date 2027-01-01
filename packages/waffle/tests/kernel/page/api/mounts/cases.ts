@@ -4,7 +4,7 @@ import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import type { PageCase } from "../case.ts"
 import { errnoOf, inOwn, saved } from "../files/cases.ts"
 import { openBeside, sh } from "../life/in-page.ts"
-import { until, withRuntime } from "../life/tools.ts"
+import { inStep, STEP_MS, until, withRuntime } from "../life/tools.ts"
 
 const MIB = 1024 * 1024
 const decoder = new TextDecoder()
@@ -137,6 +137,7 @@ export const mountCases: readonly PageCase[] = [
     // The socket on the disk shows that the first page has saved what its service made.
     name: "a service listens again in /run after its page was closed without an end",
     right: [true, "/run/service.sock: listens\n/work/service.sock: Address in use\n"],
+    limitMs: 4 * STEP_MS,
     async got({ runtime }) {
       await runtime.dispose()
       const options = saved()
@@ -146,12 +147,16 @@ export const mountCases: readonly PageCase[] = [
       // It ends with its page, and nobody hears of that.
       void sh(theirs, service).catch(() => undefined)
       const { filesystem } = theirs
-      const isReady = await until(async () => (await filesystem.stat("/work/ready")) !== undefined)
-      await filesystem.writeFileDurable("/work/saved", "")
+      await inStep("the first page's start", filesystem.ready())
+      const isThere = async (): Promise<boolean> =>
+        (await filesystem.stat("/work/ready")) !== undefined
+      const isReady = await inStep("the first page's service", until(isThere, STEP_MS))
+      await inStep("the first page's save", filesystem.writeFileDurable("/work/saved", ""))
       other.close()
       const next: RuntimeOptions = { ...options, workspaceOwnership: { onBusy: "wait" } }
       const again = "service /run/service.sock /work/service.sock"
-      return withRuntime(next, async (own) => [isReady, await sh(own, again)])
+      const answer = withRuntime(next, async (own) => [isReady, await sh(own, again)])
+      return inStep("the next page", answer)
     },
   },
   {

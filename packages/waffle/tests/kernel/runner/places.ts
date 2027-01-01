@@ -144,14 +144,27 @@ export async function fetchedSource(
 }
 
 /** The files in an archive, without the one folder that they are all in. */
-export async function fetchedArchive(archive: Remote): Promise<string> {
-  const packed = await fetchedSource(archive)
+export async function fetchedArchive(
+  archive: Remote,
+  {
+    cache = SOURCE_CACHE,
+    trees = join(BUILT, "test-source-trees"),
+  }: { cache?: string; trees?: string } = {},
+): Promise<string> {
+  const packed = await fetchedSource(archive, { cache })
   // The CI cache contains only the archive. Always unpack from checked bytes in a fresh checkout.
-  const folder = join(BUILT, "test-source-trees", archive.sha256)
+  const folder = join(trees, archive.sha256)
   if (existsSync(folder)) return folder
-  const early = `${folder}.${process.pid}`
-  await mkdir(early, { recursive: true })
-  await Bun.$`tar -xzf ${packed} --strip-components=1 -C ${early}`.quiet()
-  await rename(early, folder)
+  const early = `${folder}.${crypto.randomUUID()}`
+  try {
+    await mkdir(early, { recursive: true })
+    await Bun.$`tar -xzf ${packed} --strip-components=1 -C ${early}`.quiet()
+    await rename(early, folder)
+  } catch (error) {
+    // Another run in this checkout can have been quicker, and its files are the same.
+    if (!existsSync(folder)) throw error
+  } finally {
+    await rm(early, { recursive: true, force: true })
+  }
   return folder
 }
