@@ -1,3 +1,4 @@
+use crate::macros::{assert_same_set, set_of};
 use core::ffi::CStr;
 use core::ptr;
 use libc::*;
@@ -79,9 +80,7 @@ fn find(dir: *mut DIR, ino: ino_t) -> bool {
         if entry.is_null() {
             return false;
         }
-        // The C flexible member extends past Rust's zero-length d_name.
-        let field: *const [c_char; 0] = unsafe { ptr::addr_of!((*entry).d_name) };
-        let name = unsafe { CStr::from_ptr(field.cast()) };
+        let name = unsafe { CStr::from_ptr(ptr::addr_of!((*entry).d_name).cast()) };
         if name == NAME {
             return unsafe { (*entry).d_ino == ino && (*entry).d_type == DT_REG };
         }
@@ -107,24 +106,26 @@ fn descriptors(fd: c_int) {
         let mut byte = 0u8;
         assert_eq!(read(reader, (&raw mut byte).cast(), 1), -1);
         assert_eq!(*__errno_location(), EAGAIN);
-        assert_eq!(close(writer), 0);
-        let mut ready = core::mem::zeroed();
-        FD_SET(reader, &mut ready);
         let now = timespec {
             tv_sec: 0,
             tv_nsec: 0,
         };
-        assert_eq!(
+        let select = |ready: &mut fd_set| {
             pselect(
                 reader + 1,
-                &mut ready,
+                ready,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 &now,
-                ptr::null()
-            ),
-            1
-        );
+                ptr::null(),
+            )
+        };
+        let mut ready = set_of([reader]);
+        assert_eq!(select(&mut ready), 0);
+        assert_same_set(&ready, &set_of([]));
+        assert_eq!(close(writer), 0);
+        ready = set_of([reader]);
+        assert_eq!(select(&mut ready), 1);
         assert!(FD_ISSET(reader, &ready));
         let mut pfd = pollfd {
             fd: reader,

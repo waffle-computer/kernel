@@ -1,5 +1,5 @@
 /** The files that the page loads for `fork`: one request for all who wait, and an answer whatever becomes of it. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
 import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
 import { ForkFiles, type ForkFilesOptions } from "../../../kernel/page/fork/files.ts"
@@ -142,6 +142,23 @@ for (const [who, leave] of [
     expect(told).toEqual([])
     expect(await ask().answer).toHaveProperty("module")
   })
+
+test("a tool for which the page had no memory is not loaded past the browser's cache", async () => {
+  const { ask, told } = scene(right, right)
+  const loads = spyOn(globalThis, "fetch")
+  const compiles = spyOn(WebAssembly, "compileStreaming").mockRejectedValueOnce(
+    new RangeError("WebAssembly.compileStreaming(): Out of memory"),
+  )
+  try {
+    expect(await ask().answer).toEqual({ errno: ENOMEM })
+    expect(await ask().answer).toHaveProperty("module")
+    expect(loads.mock.calls.map(([, request]) => request?.cache)).toEqual(["default", "default"])
+  } finally {
+    compiles.mockRestore()
+    loads.mockRestore()
+  }
+  expect(told).toEqual([])
+})
 
 /** A browser that has no memory for a module on its way. */
 const refuses = (answer: ForkFileAnswer): void => {

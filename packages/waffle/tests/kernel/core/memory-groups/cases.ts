@@ -22,7 +22,7 @@ import {
 import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
 import { HOST, memoryWord, rowAt, rowsOf, rowWord } from "./table.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
-import { FIRST, halvesOf, MEMBERS, NOW, ROWS, SECOND, Workers } from "./workers.ts"
+import { FIRST, MEMBERS, NOW, ROWS, SECOND, Workers } from "./workers.ts"
 
 type Equal = (what: string, got: unknown, want: unknown) => void
 type Case = (play: Play, equal: Equal, code: WebAssembly.Module) => void
@@ -103,11 +103,14 @@ export const CASES: Readonly<Record<string, Case>> = {
     for (let step = 0; step < 4; step++)
       equal(
         "a write",
-        halvesOf(calls.write(caller, to, -1, STAGE_BYTES, Step.MORE))[1],
+        play.workers.both(caller, calls.write(caller, to, -1, STAGE_BYTES, Step.MORE))[1],
         STAGE_BYTES,
       )
     const read = (): number =>
-      halvesOf(calls.read(caller, from, 4 * STAGE_BYTES, Step.MORE | Step.IN_PLACE))[1]
+      play.workers.both(
+        caller,
+        calls.read(caller, from, 4 * STAGE_BYTES, Step.MORE | Step.IN_PLACE),
+      )[1]
     equal("alone", read(), 4 * STAGE_BYTES)
     play.begin(ONE)
     equal("in a group", read(), STAGE_BYTES)
@@ -134,7 +137,7 @@ export const CASES: Readonly<Record<string, Case>> = {
   "the numbers of runners begin again"(play, equal) {
     play.workers.words[GroupsHead.Runners] = -2
     const [calls, caller] = play.workers.by(ONE)
-    const numbers = [0, 1, 2].map(() => halvesOf(calls.new_runner(caller))[1])
+    const numbers = [0, 1, 2].map(() => play.workers.both(caller, calls.new_runner(caller))[1])
     equal("they are", numbers.join(), [2 ** 32 - 1, 1, 2].join())
   },
   "pages go behind the own ones, and others begin elsewhere"(play, equal) {
@@ -255,7 +258,7 @@ export const CASES: Readonly<Record<string, Case>> = {
     group(play, ONE, TWO, FAR)
     const area = play.create(ONE, 1000)
     const [calls, caller] = play.workers.by(ONE)
-    equal("without a topic", halvesOf(calls.publish_area(caller, area, 0, 0))[0], -INVAL)
+    equal("without a topic", calls.publish_area(caller, area, 0, 0), -INVAL)
     equal("without a hold", play.publish(TWO, area), -BADF)
     const token = play.publish(ONE, area, 0xffff_fff0, 0xffff_ffff)
     const other = play.publish(ONE, area, 7)

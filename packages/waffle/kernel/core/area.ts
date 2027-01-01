@@ -13,6 +13,8 @@ const OUT = 0
 /** How long the child has run that `wait` tells of. It comes behind the four words of its answer. */
 const CHILD_TIME = OUT + 16
 const FENCE = 56
+/** The lower half of the last answer that JavaScript has got, see `RustCore.more`. */
+const MORE = FENCE + 4
 /** Bytes on their way between a program and the tables, in the place of the paths: no call has both. */
 const STAGE_BYTES = 8192
 /** A page datagram must fit on the stage in a single call. */
@@ -50,10 +52,10 @@ const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGN
 const WAKES_BESIDE = WAKES + MASK_WORDS * 4
 /** Which watchers of the page, a bit for each `Inotify`. */
 const WAKES_WATCHERS = WAKES_BESIDE + 4
-/** Whether any of these is there. */
-const ANY_WAKES = WAKES_WATCHERS + (MAX_INOTIFY / 32) * 4
+/** Behind which word of `WAKES` there are none, and 0 only when none of all these is there. */
+const WAKES_END = WAKES_WATCHERS + (MAX_INOTIFY / 32) * 4
 /** Where the last step of a read left the position of its file, eight bytes. */
-const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
+const POSITION = Math.ceil((WAKES_END + 4) / 8) * 8
 /** How long the text on the stage is. */
 const TEXT_END = POSITION + 8
 /** How much text of links was read that no program has paid for yet. */
@@ -290,7 +292,7 @@ export const AREA = {
   WAKES,
   WAKES_BESIDE,
   WAKES_WATCHERS,
-  ANY_WAKES,
+  WAKES_END,
   POSITION,
   TEXT_END,
   LINKED,
@@ -340,6 +342,7 @@ export const AREA = {
   OUT,
   CHILD_TIME,
   FENCE,
+  MORE,
   PATHS,
   KEPT: KEPT_AT,
   KEPT_BITS,

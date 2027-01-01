@@ -756,7 +756,7 @@ function askDisk({ core }: Looks, asked: number): void {
   })
 }
 interface AsksDisk {
-  ask_disk(caller: number, asked: number): bigint
+  ask_disk(caller: number, asked: number): number
 }
 
 const isChecked = process.env.LAB_CORE === Core.CHECKED

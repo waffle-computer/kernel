@@ -89,8 +89,9 @@ class StartedWorker extends PlayedWorker {
   /** A disk Worker has a lock as long as it lives, and says that it is there. */
   lives(): DiskSetup {
     const setup = this.told[0] as DiskSetup
-    void locks.request(lifeLock(setup.life), {}, () => this.gone.promise)
-    this.says({ here: true })
+    const lockName = lifeLock(setup.life)
+    void locks.request(lockName, {}, () => this.gone.promise)
+    this.says({ here: true, lockName })
     return setup
   }
   mounts(): void {

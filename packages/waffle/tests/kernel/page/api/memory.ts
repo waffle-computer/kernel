@@ -18,8 +18,9 @@ export interface TestMemory {
   readonly memory: SharedArrayBuffer
   readonly core: CoreModules
 }
-export function memoryFor(at: KernelLayout): TestMemory {
-  const core = { ...compiled, ...newTables(at, AREAS) }
+/** `modules`: those of another build, for whoever can't link the one that this run has. */
+export function memoryFor(at: KernelLayout, modules = compiled): TestMemory {
+  const core = { ...modules, ...newTables(at, AREAS) }
   const memory = wordsOf(core)
   // Whoever plays a program on it needs the same tables.
   memories.set(memory, core)

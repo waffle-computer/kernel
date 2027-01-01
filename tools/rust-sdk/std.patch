@@ -788,7 +788,7 @@ index dfbfc2b..b8a56f6 100644
      target_os = "motor",
      target_os = "vexos",
 diff --git a/std/src/sys/thread/unix.rs b/std/src/sys/thread/unix.rs
-index b7908de..0825992 100644
+index b7908de..7b51f53 100644
 --- a/std/src/sys/thread/unix.rs
 +++ b/std/src/sys/thread/unix.rs
 @@ -6,6 +6,7 @@
@@ -818,11 +818,19 @@ index b7908de..0825992 100644
 
  pub fn available_parallelism() -> io::Result<NonZero<usize>> {
      cfg_select! {
-+        target_os = "waffle" => Ok(NonZero::<usize>::MIN),
++        all(target_os = "waffle", not(target_feature = "atomics")) => Ok(NonZero::<usize>::MIN),
          any(
              target_os = "android",
              target_os = "emscripten",
-@@ -565,6 +568,7 @@ pub fn sleep(dur: Duration) {
+@@ -166,6 +169,7 @@ pub fn available_parallelism() -> io::Result<NonZero<usize>> {
+             target_os = "cygwin",
+             target_os = "redox",
+             target_os = "wasi",
++            target_os = "waffle",
+         ) => {
+             #[allow(unused_assignments)]
+             #[allow(unused_mut)]
+@@ -565,6 +569,7 @@ pub fn sleep(dur: Duration) {
              target_os = "hurd",
              target_os = "vxworks",
              target_os = "wasi",
@@ -830,7 +838,7 @@ index b7908de..0825992 100644
          ) => {
              // POSIX specifies that `nanosleep` uses CLOCK_REALTIME, but is not
              // affected by clock adjustments. The timing of `sleep` however should
-@@ -668,6 +672,7 @@ pub fn sleep(dur: Duration) {
+@@ -668,6 +673,7 @@ pub fn sleep(dur: Duration) {
      target_os = "hurd",
      target_os = "vxworks",
      target_os = "wasi",

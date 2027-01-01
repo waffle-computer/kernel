@@ -33,7 +33,6 @@ export async function eraseCorrupt(
     erase: true,
     name: file,
     life: pageLock.name,
-    pageLock: pageLock.name,
     handoffTimeoutMs: HANDOFF_MS,
     programs: oneInEach(rows.flatMap(pathsOf)),
   }
@@ -53,7 +52,7 @@ export async function eraseCorrupt(
     await Promise.all([pageLock.held, within(FIRST_LOOK_MS, watching)])
     // The browser may have taken the lock away and the page asked for it again meanwhile.
     await pageLock.held
-    const disk = await startOwnDisk(setup, pageLock, {
+    const disk = await startOwnDisk(setup, {
       source,
       signal: cleared.signal,
       onGoAhead: worker.resolve,

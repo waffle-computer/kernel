@@ -19,6 +19,8 @@ import { freeIfLeft, retryIfHeld } from "./host/held.ts"
 import type { TableOwner } from "./host/table-owner.ts"
 import { Kind } from "../tables/kinds.ts"
 import { Errno, F, isStored, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../tables/memory.ts"
+import { Head, LoadField, LoadState } from "../tables/store.ts"
 import { type Stat, Time, OUTSIDE } from "../tables/files.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
 import type { Filling } from "../worker/task/unfinished.ts"
@@ -27,7 +29,6 @@ import { type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
 import { type Contents, notDone } from "./host-calls.ts"
-import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
 import { areaOf, pagesIn, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
@@ -189,18 +190,18 @@ export interface PageCalls {
 export type PageCall = (calls: PageCalls, core: RustCore, slot: number) => number
 /**
  * Calls of the module about the bytes of a file. The part beside a program copies these between its memory and the stage, or into
- * the pages of a long write. The page has them in an array, so it does that itself, and they move once less. The upper half of an
- * answer is a number of `Answer` or a negative errno, and the lower one how many bytes it is.
+ * the pages of a long write. The page has them in an array, so it does that itself, and they move once less. Each answers a number of
+ * `Answer` or a negative errno, and how many bytes it is in `more`.
  */
 interface ByteCalls {
-  read_at(caller: number, fd: number, place: number, bytes: number, how: number): bigint
-  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
-  write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  read_at(caller: number, fd: number, place: number, bytes: number, how: number): number
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
+  write_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
 }
 /** In the place of a place: where the open file is. That moves on with what is written. */
 export const AT_POSITION = -1
-/** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
-const COUNT_BITS = 31
+/** Above these bits is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
+const COUNT = 0x7fff_ffff
 /** A path that does not leave the directory where it begins, see `core/src/rooted.rs`. */
 export interface Rooted {
   /** Bits of `PathHow`. */
@@ -255,6 +256,15 @@ const never = ((): never => {
   throw new Error("no call of the page comes here")
 }) as WebAssembly.ImportValue
 
+/** A word of the store that the disk Worker changes from `seen`, and notifies then. */
+export interface Awaited {
+  readonly at: number
+  readonly seen: number
+}
+/** Which words the core keeps for the page's own steps, from the first one on. */
+const Asks = { BEFORE: 0, SAVE: (AREA.ASKED_SAVE - AREA.ASKED_BEFORE) / WORD_BYTES } as const
+const NO_TICKET = 0
+
 /** What comes with the first call. */
 interface Instance {
   readonly core: RustCore
@@ -279,8 +289,10 @@ export class PageCore {
   readonly data: number
   /** What the page says beside its calls, for the core. */
   private readonly said: Int32Array
-  /** How often the calls of this step have asked the disk Worker for something. */
-  private readonly askedBefore: Int32Array
+  /** How often the calls of this step have asked the disk Worker for something, and the ticket of the save that they wait for. */
+  private readonly asks: Int32Array
+  /** The store's words, so that `Head` counts from their start. */
+  private readonly w: Int32Array
   private instance: Instance | undefined
   /** The process of `PAGE_ITSELF`. */
   private itself: number | undefined
@@ -310,7 +322,8 @@ export class PageCore {
     this.data = room + ROOM.DATA
     const area = areaOf(modules, kernel.at, PAGE_OWNER)
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
-    this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
+    this.asks = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, Asks.SAVE + 1)
+    this.w = kernel.words.subarray(kernel.at.base)
     // The handlers of terminals and folders already forward to the current page core.
     kernel.mutex.onDropped ??= () => kernel.pageCore?.afterDrop?.()
   }
@@ -432,7 +445,22 @@ export class PageCore {
   }
   /** Grows when the disk Worker has to bring something else, or to save again. */
   get asked(): number {
-    return this.askedBefore[0]!
+    return this.asks[Asks.BEFORE]!
+  }
+  /**
+   * For what the disk Worker still owes this step, after a call has answered `BLOCK`. `undefined` when it owes nothing: it has answered
+   * by now, or the call waits for something else, or has to look again because somebody was faster.
+   */
+  get awaited(): Awaited | undefined {
+    const { asks, w, waiting } = this
+    for (const process of waiting) {
+      const at = Head.LOADS + (FIRST_PROCESS_LOAD + process) * LoadField.WORDS + LoadField.STATE
+      if (Atomics.load(w, at) === LoadState.ASKED) return { at, seen: LoadState.ASKED }
+    }
+    const ticket = asks[Asks.SAVE]!
+    const seen = Atomics.load(w, Head.SYNC_DONE)
+    const isSaved = ticket === NO_TICKET || ((seen - ticket) | 0) >= 0
+    return isSaved ? undefined : { at: Head.SYNC_DONE, seen }
   }
   /**
    * A step of the page is over, which may have made several calls. It makes all of them again until none has to wait. So what the
@@ -536,6 +564,13 @@ export class PageCore {
   /** The same about an open file. `EXDEV` for one of `/proc`, of which only the path can be told. */
   lookAtOpen(slot: number, fd: number, wants?: FactsText): Facts | number | undefined {
     return this.looking(slot, AS_ITSELF, (core, caller) => factsOfOpen(core, caller, fd, wants))
+  }
+  /** Whether an open file whose contents are elsewhere can get so many bytes, see `FilesInRust.hasRoom`. */
+  hasRoom(slot: number, fd: number, bytes: number): number | undefined {
+    const process = this.prepared(slot, AS_ITSELF)
+    if (process === undefined) return undefined
+    const answer = this.instance!.core.hasRoom(process, fd, bytes)
+    return answer === Answer.NEEDS ? this.askFor(process) : answer
   }
   private looking(
     slot: number,
@@ -645,15 +680,14 @@ export class PageCore {
   private move(
     slot: number,
     beside: Beside,
-    call: (calls: ByteCalls, caller: number) => bigint,
+    call: (calls: ByteCalls, caller: number) => number,
   ): number | undefined {
     const process = this.prepared(slot, beside)
     if (process === undefined) return undefined
     const { core } = this.instance!
     const caller = core.caller(process)
     for (;;) {
-      const reply = core.whole(() => call(core.kernel as unknown as ByteCalls, caller))
-      const answer = answerOf(reply)
+      const answer = core.whole(() => call(core.kernel as unknown as ByteCalls, caller))
       if (answer === Answer.BUSY) {
         this.waiting.add(process)
         core.around.awaitLock()
@@ -664,7 +698,7 @@ export class PageCore {
         return BLOCK
       }
       if (answer === Answer.NOT_HERE || answer === Answer.NEEDS) return undefined
-      return answer < 0 ? answer : Number(BigInt.asUintN(COUNT_BITS, reply))
+      return answer < 0 ? answer : core.more & COUNT
     }
   }
   /**
