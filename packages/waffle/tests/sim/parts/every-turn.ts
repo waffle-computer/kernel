@@ -2,14 +2,7 @@
  * Lists of orders in which one actor goes on in the middle of another one's calls, and that one in the middle of its own. Most
  * races need no more changes than these two, and seeds hardly ever come to both when only a few accesses lie between.
  */
-import {
-  type Access,
-  type Case,
-  Op,
-  type Switch,
-  type ThreadRunner,
-  type ThreadSuite,
-} from "../engine.ts"
+import { type Access, type Case, Op, type Switch, type ThreadSuite } from "../engine.ts"
 import { type Reaches, Scripted, type Search, searchInParts } from "../lock/scripted.ts"
 
 type Script = readonly Switch[]
