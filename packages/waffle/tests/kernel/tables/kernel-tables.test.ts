@@ -1,9 +1,11 @@
 /** Whether a number of the kernel's tables can differ between Rust and TypeScript without anybody noticing. */
 import { expect, test } from "bun:test"
+import { MAX_STRING, MAX_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import type * as lane from "../../../kernel/lane/layout.ts"
 import type { Shape } from "../../../kernel/lane/shapes.ts"
 import {
   kernelTables,
+  LIMITS,
   RUST,
   staleKernelTables,
   writtenTwice,
@@ -26,8 +28,15 @@ const versionOf = (
 ): string | undefined =>
   /VERSION: i32 = (-?\d+)/.exec(kernelTables(numbers, behindLanes).get(RUST)!)?.[1]
 
-test("Rust has the numbers of TypeScript", async () => {
+test("Rust and the header for C have the numbers of TypeScript", async () => {
   expect(await staleKernelTables()).toEqual([])
+})
+test("the header for C names the limits that the kernel checks", async () => {
+  const defined = (await Bun.file(LIMITS).text()).matchAll(/^#define (\w+) (\d+)$/gm)
+  expect(Array.from(defined, ([, name, value]) => [name, Number(value)])).toEqual([
+    ["WAFFLE_ARG_MAX", MAX_STRINGS],
+    ["WAFFLE_ARG_STRING_MAX", MAX_STRING],
+  ])
 })
 test("every changed number changes the version of the tables", () => {
   const [first, ...rest] = NUMBERS as [Numbers, ...Numbers[]]

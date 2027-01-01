@@ -1,0 +1,30 @@
+spawn, nothing: parent's group, parent's session, moved false, input "", value ""
+spawn, own group: own group, parent's session, moved false, input "", value ""
+spawn, session: own group, own session, moved false, input "", value ""
+spawn, session taken back: parent's group, parent's session, moved false, input "", value ""
+spawn, own group and session: EPERM
+spawn, no such group: EPERM
+spawn, negative group: EINVAL
+spawn, own group, missing directory: ENOENT
+spawn, own group, missing program: ENOENT
+spawn, session, missing program: ENOENT
+spawn, own group and the rest: own group, parent's session, moved true, input "input", value "command"
+spawn, session and the rest: own group, own session, moved true, input "input", value "command"
+spawn, joined group: joined group, parent's session, moved false, input "", value ""
+spawn, joined group and session: EPERM
+exec, own group: own group, parent's session, moved false, input "", value ""
+exec, joined group: joined group, parent's session, moved false, input "", value ""
+exec, session: own group, own session, moved false, input "", value ""
+exec, own group and session: EPERM: own group, parent's session, moved false
+exec, joined group and session: own group, own session, moved false, input "", value ""
+exec, closures: first closure
+second closure
+parent's group, parent's session, moved false, input "", value "command"
+same process
+exec, closure after the other steps: own group, own session, moved true, input "input", default SIGPIPE true
+own group, own session, moved true, input "", value ""
+exec, failing closure: refused: own group, parent's session, moved true
+exec, closure before a missing program: closure ran
+ENOENT: parent's group, parent's session, moved false
+exec, closure changes environment and directory: parent's group, parent's session, moved true, input "", value "closure"
+spawn, group of another session: EPERM

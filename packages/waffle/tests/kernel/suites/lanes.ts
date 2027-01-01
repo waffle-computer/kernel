@@ -63,6 +63,10 @@ const brought = (bytes: Uint8Array): string => `cp /usr/bin/clear x; ${print(byt
 /** What `env` goes on as, and `starts` starts, has threads and comes from outside, so it has no lane. */
 const GOES_ON: Script = [`${brought(joins)}; env ./x; echo $?; rm x`, `${JOINED}\n`]
 const STARTS: Script = [`${brought(joins)}; starts ./x; rm x`, `exit ${JOINED}\n`]
+/** What `heap.c` prints. Only behind a lane can it see how often the engine has made its memory larger. */
+const HEAP = ["the last pages: 4096", "ENOMEM: 1", "right behind the end: EFAULT"]
+  .map((line) => `${line}\n`)
+  .join("")
 interface Part {
   /** The programs that run behind a lane. */
   readonly lanes: readonly string[]
@@ -83,6 +87,15 @@ const PARTS: Readonly<Record<string, Part>> = {
     needNewLibrary: { exec: EXEC_CASES, vfork: VFORK_CASES, starter: STARTER_CASES },
   },
   scripts: { lanes: ["jsguest"], groups: { scripts: LANE_CASES } },
+  heap: {
+    lanes: ["heap-lane"],
+    groups: {
+      heap: [
+        ["heap", HEAP],
+        ["heap-lane", `${HEAP}the adapter's bytes in each block: 1\ngrown at most 40 times: 1\n`],
+      ],
+    },
+  },
   calls: { lanes: ["jsguest", "costs-lane"], groups: { calls: CALL_CASES } },
   attacks: {
     lanes: ["jsguest"],
@@ -164,9 +177,16 @@ const suite: Suite = {
   site: (_kernel, part) => (part === FIRST || part === STRANGERS ? Site.Late : Site.New),
   compares: (wanted) => (wanted.includes(COSTS) ? costSides(wanted) : []),
   guests: async () =>
-    kernelGuests(...USUAL, "jsguest", "jsnamed", "costs", "costs-lane", "late").concat(
-      cPrograms(await findCases([`${AREA}/`, `${FOREIGN}/`])),
-    ),
+    kernelGuests(
+      ...USUAL,
+      "jsguest",
+      "jsnamed",
+      "costs",
+      "costs-lane",
+      "late",
+      "heap",
+      "heap-lane",
+    ).concat(cPrograms(await findCases([`${AREA}/`, `${FOREIGN}/`]))),
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
