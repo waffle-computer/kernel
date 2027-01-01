@@ -169,7 +169,10 @@ export class ThreadRunner<Plan> implements Runner {
     const end = { end: verdict, events: steps, at: clock, accesses, violation: said, coverage }
     const trace = new TraceWriter(expected)
     trace.begin(subject)
-    for (const event of events) trace.event(event)
+    // The subject's names for words and notes run only now, and what they say is a part of the trace.
+    withoutFramesNow(() => {
+      for (const event of events) trace.event(event)
+    })
     trace.end(end)
     // Without the events, so that it is the same whether they were written down or not. The end has a hash of them.
     const hash = sha256(canonical([subject, end]))

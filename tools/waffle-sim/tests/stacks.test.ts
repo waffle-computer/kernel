@@ -58,11 +58,8 @@ test("errors are as in a browser, apart from the frames", async () => {
 test("a program that sets the number of frames hears that it cannot", async () => {
   const { violation } = await simulate(async (world) => {
     const page = world.spawn("page", errors)
-    await world
-      .call(page, "limit", ({ setLimit }) => setLimit(5))
-      .catch((error: Error) => {
-        expect(error.message).toContain("it cannot set their number")
-      })
+    const refusal = await failureOf(world.call(page, "limit", ({ setLimit }) => setLimit(5)))
+    expect(String(refusal)).toContain("it cannot set their number")
     const local = new Error("of the scenario")
     expect(local.stack).toBe("Error: of the scenario")
   })

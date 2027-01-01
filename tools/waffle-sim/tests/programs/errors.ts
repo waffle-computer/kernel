@@ -10,9 +10,9 @@ const TRAP = Uint8Array.from(
     [0x0a, 0x05, 0x01, 0x03, 0x00, 0x00, 0x0b],
   ].flat(),
 )
-function trap(): void {
-  const { exports } = new WebAssembly.Instance(new WebAssembly.Module(TRAP))
-  ;(exports as { readonly trap: () => void }).trap()
+// Made here, so that a module that does not load is no error of a trap.
+const { trap } = new WebAssembly.Instance(new WebAssembly.Module(TRAP)).exports as {
+  readonly trap: () => void
 }
 const again = (): number => again() + 1
 

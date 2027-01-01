@@ -33,6 +33,8 @@ export const subject: Subject<null> = {
     words[me + 1] = observed()
     note(words[0]!)
   },
+  nameOf: (_, address) => `${address} ${failing.map(textOf).join(" ")}`,
+  noteOf: () => failing.map(textOf).join(" "),
   check(rules, { memories }) {
     const all = Array.from(new Int32Array(memories[0]!)).concat(observed())
     const isSame = all.every((number) => number === all[0])

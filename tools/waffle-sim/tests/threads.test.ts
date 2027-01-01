@@ -16,6 +16,7 @@ import { formatTrace, parseTrace, type TraceEnd } from "../trace.ts"
 import { Op } from "../threads/realm.ts"
 import { runInWorker } from "../worker-process.ts"
 import type { GatePlan } from "./programs/gate.ts"
+import { Observed } from "./programs/thread-errors.ts"
 import { forms, TOUCHED } from "./programs/forms.ts"
 import { Heard, Place, Queue, Scene, type ScenePlan, TIMES } from "./programs/scenes.ts"
 import { gate, gateWithAStack, gateWithOneError } from "./suites/gate.ts"
@@ -102,6 +103,23 @@ test("what a thread reads of an error of the engine is the same number in each p
   expect(first.problems).toEqual([])
   expect(first.failures).toEqual([])
   expect(second.runs).toEqual(first.runs)
+})
+
+test("what a subject reads of such an error while the trace is written has no frames either", async () => {
+  const { program } = threadErrors
+  const fails = {
+    name: "fails",
+    file: program,
+    find: "Observed.SAME, isSame,",
+    replace: "Observed.SAME, false,",
+  }
+  const runner = await ThreadRunner.open({ ...threadErrors, changes: [fails] })
+  const { violation, lines } = await runner.runSeed(1n)
+  runner.close()
+  expect(violation?.property).toBe(Observed.SAME)
+  const said = lines.filter((line) => line.includes("InvalidCharacterError"))
+  expect(said.length).toBeGreaterThan(2)
+  expect(said.filter((line) => line.includes("blob:"))).toEqual([])
 })
 
 test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name }) => name))(
