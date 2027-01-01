@@ -241,17 +241,19 @@ source notes list each change.
 | `mio` 1.2.6                        | [`epoll` and an `eventfd` waker](../bun-patches.md#mio-on-epoll)            |
 | `socket2` 0.6.7                    | [Waffle's socket calls and options](../bun-patches.md#socket2-on-waffle)    |
 | `tokio` 1.55.1                     | [its Unix implementation](../bun-patches.md#tokio-on-waffle)                |
+| `chrono` 0.4.46                    | [the Unix clock and local time zone](../bun-patches.md#chrono-on-unix)      |
+| `nix` 0.32.0                       | [Waffle's Unix calls and error numbers](../bun-patches.md#nix-on-waffle)    |
+| `walkdir` 3.1.1                    | [Unix directory entries](../bun-patches.md#walkdir-on-waffle)               |
 
 Set `sdk` to the `root` that `installRustSdk` returned, or to the absolute
 path of the kernel checkout. From the root of
 your Cargo workspace, stage the patches and update the affected entries in
-`Cargo.lock`. This example assumes the project uses all eleven versions.
-Keep only the versions in your lockfile.
+`Cargo.lock`. Keep only the versions in your lockfile.
 
 ```sh
 cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
 cargo +nightly-2026-09-15 fetch --locked
-for dep in backtrace@0.3.76 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1; do
+for dep in backtrace@0.3.76 chrono@0.4.46 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 nix@0.32.0 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1 walkdir@3.1.1; do
   cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
 done
 cargo +nightly-2026-09-15 build --locked --config "$cfg"
@@ -265,6 +267,28 @@ version constraint before building. Pass the same `--config` to host and guest C
 commands. Each installation stages its own sources without editing the registry
 cache. Once the inputs are cached, use `ports.ts --offline` and build with
 `--frozen`.
+
+### Set the local time zone
+
+With its default features, `chrono` reads the clock through Rust's
+`SystemTime`. `Local` reads the guest's `TZ` or, when unset, `/etc/localtime`.
+Use a POSIX rule such as `TZ=NPT-5:45` or install the named zone's file under
+`/usr/share/zoneinfo` in the guest. If the zone can't be read, Chrono falls
+back to UTC. The browser's time zone doesn't enter the calculation.
+
+### What nix supports
+
+The SDK tests `nix` with `dir`, `env`, `feature`, `fs`, `hostname`, `poll`,
+`process`, `pthread`, `signal`, `term`, `uio` and `user` on both targets.
+`fork` and `forkpty` are available only on the private target.
+`pthread_kill` is available only on the threads target. Neither target
+has `chroot`, `sethostname`, `O_ASYNC`, `O_NDELAY`, `POLLRDBAND` or `POLLWRBAND`.
+
+`nix::fcntl::posix_fallocate` returns `ENOSYS` on a regular file.
+The `socket` and `net` features require socket types and flags such as
+`SOCK_RAW` and `MSG_OOB` that Waffle lacks. The C library also lacks
+`if_nametoindex` and the link-layer address types, so `if-addrs` 0.16.0 doesn't build. Use
+`libc::getifaddrs` to list the guest's loopback addresses.
 
 ### What rustix supports
 

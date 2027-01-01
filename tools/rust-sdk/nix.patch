@@ -1,0 +1,665 @@
+--- a/nix-0.32.0/build.rs
++++ b/nix-0.32.0/build.rs
+@@ -13,4 +13,5 @@
+         openbsd: { target_os = "openbsd" },
+         solaris: { target_os = "solaris" },
++        waffle: { target_os = "waffle" },
+         watchos: { target_os = "watchos" },
+         tvos: { target_os = "tvos" },
+--- a/nix-0.32.0/src/errno.rs
++++ b/nix-0.32.0/src/errno.rs
+@@ -32,4 +32,5 @@
+                         target_os = "redox",
+                         target_os = "dragonfly",
++                        waffle,
+                         target_os = "fuchsia",
+                         target_os = "hurd",
+@@ -214,5 +215,5 @@
+         EACCES => "Permission denied",
+         EFAULT => "Bad address",
+-        #[cfg(not(target_os = "haiku"))]
++        #[cfg(not(any(target_os = "haiku", waffle)))]
+         ENOTBLK => "Block device required",
+         EBUSY => "Device or resource busy",
+@@ -251,7 +252,7 @@
+         ENOPROTOOPT => "Protocol not available",
+         EPROTONOSUPPORT => "Protocol not supported",
+-        #[cfg(not(target_os = "haiku"))]
++        #[cfg(not(any(target_os = "haiku", waffle)))]
+         ESOCKTNOSUPPORT => "Socket type not supported",
+-        #[cfg(not(target_os = "haiku"))]
++        #[cfg(not(any(target_os = "haiku", waffle)))]
+         EPFNOSUPPORT => "Protocol family not supported",
+         #[cfg(not(target_os = "haiku"))]
+@@ -267,9 +268,11 @@
+         EISCONN => "Transport endpoint is already connected",
+         ENOTCONN => "Transport endpoint is not connected",
++        #[cfg(not(waffle))]
+         ESHUTDOWN => "Cannot send after transport endpoint shutdown",
+-        #[cfg(not(target_os = "haiku"))]
++        #[cfg(not(any(target_os = "haiku", waffle)))]
+         ETOOMANYREFS => "Too many references: cannot splice",
+         ETIMEDOUT => "Connection timed out",
+         ECONNREFUSED => "Connection refused",
++        #[cfg(not(waffle))]
+         EHOSTDOWN => "Host is down",
+         EHOSTUNREACH => "No route to host",
+@@ -487,4 +490,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             solarish,
+@@ -523,4 +527,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             solarish,
+@@ -533,4 +538,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             solarish,
+@@ -550,4 +556,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             target_os = "aix",
+@@ -562,4 +569,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             target_os = "aix",
+@@ -646,4 +654,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             solarish,
+@@ -694,4 +703,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             target_os = "fuchsia",
+@@ -738,4 +748,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             target_os = "fuchsia",
+@@ -764,4 +775,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             solarish,
+@@ -802,4 +814,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             target_os = "aix",
+@@ -815,4 +828,5 @@
+
+         #[cfg(any(
++            waffle,
+             linux_android,
+             target_os = "aix",
+@@ -859,5 +873,5 @@
+         ENOLINK => "Link has been severed",
+
+-        #[cfg(target_os = "freebsd")]
++        #[cfg(any(target_os = "freebsd", waffle))]
+         ENOTCAPABLE => "Capabilities insufficient",
+
+@@ -912,4 +926,5 @@
+
+         #[cfg(any(
++            waffle,
+             bsd,
+             target_os = "aix",
+@@ -2963,5 +2978,5 @@
+ }
+
+-#[cfg(target_os = "haiku")]
++#[cfg(any(target_os = "haiku", waffle))]
+ mod consts {
+     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -3023,4 +3038,5 @@
+         EISCONN = libc::EISCONN,
+         ENOTCONN = libc::ENOTCONN,
++        #[cfg(target_os = "haiku")]
+         ESHUTDOWN = libc::ESHUTDOWN,
+         ETIMEDOUT = libc::ETIMEDOUT,
+@@ -3028,4 +3044,5 @@
+         ELOOP = libc::ELOOP,
+         ENAMETOOLONG = libc::ENAMETOOLONG,
++        #[cfg(target_os = "haiku")]
+         EHOSTDOWN = libc::EHOSTDOWN,
+         EHOSTUNREACH = libc::EHOSTUNREACH,
+@@ -3040,8 +3057,17 @@
+         ECANCELED = libc::ECANCELED,
+         EILSEQ = libc::EILSEQ,
++        #[cfg(target_os = "haiku")]
+         ENOATTR = libc::ENOATTR,
+         EBADMSG = libc::EBADMSG,
+         EMULTIHOP = libc::EMULTIHOP,
+         ENOLINK = libc::ENOLINK,
++        #[cfg(waffle)]
++        EAFNOSUPPORT = libc::EAFNOSUPPORT,
++        #[cfg(waffle)]
++        ENOTRECOVERABLE = libc::ENOTRECOVERABLE,
++        #[cfg(waffle)]
++        EOWNERDEAD = libc::EOWNERDEAD,
++        #[cfg(waffle)]
++        ENOTCAPABLE = libc::ENOTCAPABLE,
+         EPROTO = libc::EPROTO,
+     }
+@@ -3114,4 +3140,5 @@
+             libc::EISCONN => EISCONN,
+             libc::ENOTCONN => ENOTCONN,
++            #[cfg(target_os = "haiku")]
+             libc::ESHUTDOWN => ESHUTDOWN,
+             libc::ETIMEDOUT => ETIMEDOUT,
+@@ -3119,4 +3146,5 @@
+             libc::ELOOP => ELOOP,
+             libc::ENAMETOOLONG => ENAMETOOLONG,
++            #[cfg(target_os = "haiku")]
+             libc::EHOSTDOWN => EHOSTDOWN,
+             libc::EHOSTUNREACH => EHOSTUNREACH,
+@@ -3131,8 +3159,17 @@
+             libc::ECANCELED => ECANCELED,
+             libc::EILSEQ => EILSEQ,
++            #[cfg(target_os = "haiku")]
+             libc::ENOATTR => ENOATTR,
+             libc::EBADMSG => EBADMSG,
+             libc::EMULTIHOP => EMULTIHOP,
+             libc::ENOLINK => ENOLINK,
++            #[cfg(waffle)]
++            libc::EAFNOSUPPORT => EAFNOSUPPORT,
++            #[cfg(waffle)]
++            libc::ENOTRECOVERABLE => ENOTRECOVERABLE,
++            #[cfg(waffle)]
++            libc::EOWNERDEAD => EOWNERDEAD,
++            #[cfg(waffle)]
++            libc::ENOTCAPABLE => ENOTCAPABLE,
+             libc::EPROTO => EPROTO,
+             _ => UnknownErrno,
+--- a/nix-0.32.0/src/dir.rs
++++ b/nix-0.32.0/src/dir.rs
+@@ -295,5 +295,5 @@
+         cfg_if! {
+             if #[cfg(any(target_os = "aix",
+-                         target_os = "emscripten",
++                         waffle, target_os = "emscripten",
+                          target_os = "fuchsia",
+                          target_os = "haiku",
+--- a/nix-0.32.0/src/env.rs
++++ b/nix-0.32.0/src/env.rs
+@@ -45,5 +45,5 @@
+                      target_os = "wasi",
+                      target_env = "uclibc",
+-                     target_os = "emscripten"))] {
++                     waffle, target_os = "emscripten"))] {
+             let ret = unsafe { libc::clearenv() };
+         } else {
+--- a/nix-0.32.0/src/fcntl.rs
++++ b/nix-0.32.0/src/fcntl.rs
+@@ -35,5 +35,5 @@
+     target_os = "emscripten",
+     target_os = "fuchsia",
+-    target_os = "wasi",
++    waffle, target_os = "wasi",
+     target_env = "uclibc",
+     target_os = "freebsd"
+@@ -128,4 +128,5 @@
+         #[cfg(not(any(
+             solarish,
++            waffle,
+             target_os = "aix",
+             target_os = "haiku",
+@@ -150,10 +151,10 @@
+         O_DIRECTORY;
+         /// Implicitly follow each `write()` with an `fdatasync()`.
+-        #[cfg(any(linux_android, apple_targets, target_os = "freebsd", netbsdlike))]
++        #[cfg(any(waffle, linux_android, apple_targets, target_os = "freebsd", netbsdlike))]
+         O_DSYNC;
+         /// Error out if a file was not created.
+         O_EXCL;
+         /// Open for execute only.
+-        #[cfg(target_os = "freebsd")]
++        #[cfg(any(waffle, target_os = "freebsd"))]
+         O_EXEC;
+         /// Open with an exclusive file lock.
+@@ -175,5 +176,5 @@
+         O_NOCTTY;
+         /// Same as `O_NONBLOCK`.
+-        #[cfg(not(any(target_os = "redox", target_os = "haiku", target_os = "cygwin")))]
++        #[cfg(not(any(target_os = "redox", target_os = "haiku", target_os = "cygwin", waffle)))]
+         O_NDELAY;
+         /// `open()` will fail if the given path is a symbolic link.
+@@ -187,5 +188,5 @@
+         ///
+         /// The file itself is not opened and other file operations will fail.
+-        #[cfg(any(linux_android, target_os = "redox", target_os = "freebsd", target_os = "fuchsia"))]
++        #[cfg(any(waffle, linux_android, target_os = "redox", target_os = "freebsd", target_os = "fuchsia"))]
+         O_PATH;
+         /// Only allow reading.
+@@ -198,5 +199,5 @@
+         O_RDWR;
+         /// Similar to `O_DSYNC` but applies to `read`s instead.
+-        #[cfg(any(target_os = "linux", netbsdlike))]
++        #[cfg(any(waffle, target_os = "linux", netbsdlike))]
+         O_RSYNC;
+         /// Open directory for search only. Skip search permission checks on
+@@ -210,5 +211,5 @@
+             target_os = "emscripten",
+             target_os = "aix",
+-            target_os = "wasi"
++            waffle, target_os = "wasi"
+         ))]
+         O_SEARCH;
+@@ -1549,5 +1550,5 @@
+     target_os = "emscripten",
+     target_os = "fuchsia",
+-    target_os = "wasi",
++    waffle, target_os = "wasi",
+     target_env = "uclibc",
+     target_os = "freebsd"
+@@ -1615,5 +1616,5 @@
+     target_os = "emscripten",
+     target_os = "fuchsia",
+-    target_os = "wasi",
++    waffle, target_os = "wasi",
+ ))]
+ pub fn posix_fallocate<Fd: std::os::fd::AsFd>(
+--- a/nix-0.32.0/src/features.rs
++++ b/nix-0.32.0/src/features.rs
+@@ -105,4 +105,5 @@
+         target_os = "redox",        // Since 1-july-2020
+         target_os = "cygwin",
++        waffle,
+ ))]
+ mod os {
+--- a/nix-0.32.0/src/poll.rs
++++ b/nix-0.32.0/src/poll.rs
+@@ -147,8 +147,8 @@
+         POLLWRNORM;
+         /// Priority band data can be read (generally unused on Linux).
+-        #[cfg(not(target_os = "redox"))]
++        #[cfg(not(any(target_os = "redox", waffle)))]
+         POLLRDBAND;
+         /// Priority data may be written.
+-        #[cfg(not(target_os = "redox"))]
++        #[cfg(not(any(target_os = "redox", waffle)))]
+         POLLWRBAND;
+         /// Error condition (only returned in
+--- a/nix-0.32.0/src/pty.rs
++++ b/nix-0.32.0/src/pty.rs
+@@ -349,4 +349,5 @@
+ /// * [Linux](https://man7.org/linux/man-pages/man3/forkpty.3.html)
+ #[cfg(not(target_os = "aix"))]
++#[cfg(not(all(waffle, target_feature = "atomics")))]
+ pub unsafe fn forkpty<'a, 'b, T: Into<Option<&'a Winsize>>, U: Into<Option<&'b Termios>>>(
+     winsize: T,
+--- a/nix-0.32.0/src/sys/pthread.rs
++++ b/nix-0.32.0/src/sys/pthread.rs
+@@ -1,7 +1,7 @@
+ //! Low level threading primitives
+
+-#[cfg(not(target_os = "redox"))]
++#[cfg(not(any(target_os = "redox", all(waffle, not(target_feature = "atomics")))))]
+ use crate::errno::Errno;
+-#[cfg(not(target_os = "redox"))]
++#[cfg(not(any(target_os = "redox", all(waffle, not(target_feature = "atomics")))))]
+ use crate::Result;
+ use libc::{self, pthread_t};
+@@ -30,5 +30,5 @@
+ /// [`pthread_kill(3)`]: https://pubs.opengroup.org/onlinepubs/9699919799/functions/pthread_kill.html
+ #[allow(clippy::not_unsafe_ptr_arg_deref)]
+-#[cfg(not(target_os = "redox"))]
++#[cfg(not(any(target_os = "redox", all(waffle, not(target_feature = "atomics")))))]
+ pub fn pthread_kill<T>(thread: Pthread, signal: T) -> Result<()>
+     where T: Into<Option<crate::sys::signal::Signal>>
+--- a/nix-0.32.0/src/sys/termios.rs
++++ b/nix-0.32.0/src/sys/termios.rs
+@@ -167,5 +167,5 @@
+     pub control_chars: [libc::cc_t; NCCS],
+     /// Line discipline (see `termios.c_line` documentation)
+-    #[cfg(linux_android)]
++    #[cfg(any(linux_android, waffle))]
+     pub line_discipline: libc::cc_t,
+     /// Line discipline (see `termios.c_line` documentation)
+@@ -187,5 +187,5 @@
+             termios.c_lflag = self.local_flags.bits();
+             termios.c_cc = self.control_chars;
+-            #[cfg(any(linux_android, target_os = "haiku"))]
++            #[cfg(any(linux_android, waffle, target_os = "haiku"))]
+             {
+                 termios.c_line = self.line_discipline;
+@@ -209,5 +209,5 @@
+             termios.c_lflag = self.local_flags.bits();
+             termios.c_cc = self.control_chars;
+-            #[cfg(any(linux_android, target_os = "haiku"))]
++            #[cfg(any(linux_android, waffle, target_os = "haiku"))]
+             {
+                 termios.c_line = self.line_discipline;
+@@ -225,5 +225,5 @@
+         self.local_flags = LocalFlags::from_bits_truncate(termios.c_lflag);
+         self.control_chars = termios.c_cc;
+-        #[cfg(any(linux_android, target_os = "haiku"))]
++        #[cfg(any(linux_android, waffle, target_os = "haiku"))]
+         {
+             self.line_discipline = termios.c_line;
+@@ -241,5 +241,5 @@
+             local_flags: LocalFlags::from_bits_truncate(termios.c_lflag),
+             control_chars: termios.c_cc,
+-            #[cfg(any(linux_android, target_os = "haiku"))]
++            #[cfg(any(linux_android, waffle, target_os = "haiku"))]
+             line_discipline: termios.c_line,
+         }
+@@ -304,33 +304,33 @@
+         #[cfg(solarish)]
+         B307200,
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   solarish,
+                   target_os = "freebsd",
+                   target_os = "netbsd"))]
+         B460800,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B500000,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B576000,
+-        #[cfg(any(linux_android,
++        #[cfg(any(linux_android, waffle,
+                   solarish,
+                   target_os = "freebsd",
+                   target_os = "netbsd"))]
+         B921600,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B1000000,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B1152000,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B1500000,
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         B2000000,
+-        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
++        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
+         B2500000,
+-        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
++        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
+         B3000000,
+-        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
++        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
+         B3500000,
+-        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
++        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "sparc64"))))]
+         B4000000,
+     }
+@@ -491,5 +491,5 @@
+         #[cfg(not(any(target_os = "redox", target_os = "haiku")))]
+         IMAXBEL;
+-        #[cfg(any(linux_android, apple_targets))]
++        #[cfg(any(linux_android, waffle, apple_targets))]
+         IUTF8;
+     }
+@@ -645,13 +645,13 @@
+         #[cfg(not(any(target_os = "redox", target_os = "aix")))]
+         CRTSCTS;
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         CBAUD;
+-        #[cfg(any(target_os = "android", all(target_os = "linux", not(target_arch = "mips"))))]
++        #[cfg(any(waffle, target_os = "android", all(target_os = "linux", not(target_arch = "mips"))))]
+         CMSPAR;
+-        #[cfg(any(target_os = "android",
++        #[cfg(any(waffle, target_os = "android",
+                   all(target_os = "linux",
+                       not(any(target_arch = "powerpc", target_arch = "powerpc64")))))]
+         CIBAUD;
+-        #[cfg(linux_android)]
++        #[cfg(any(linux_android, waffle))]
+         CBAUDEX;
+         #[cfg(bsd)]
+--- a/nix-0.32.0/src/sys/signal.rs
++++ b/nix-0.32.0/src/sys/signal.rs
+@@ -62,5 +62,5 @@
+         SIGTERM,
+         /// Stack fault (obsolete)
+-        #[cfg(all(any(linux_android, target_os = "emscripten",
++        #[cfg(all(any(linux_android, waffle, target_os = "emscripten",
+                       target_os = "fuchsia"),
+                   not(any(target_arch = "mips",
+@@ -98,5 +98,5 @@
+         #[cfg(not(target_os = "haiku"))]
+         SIGIO,
+-        #[cfg(any(linux_android, target_os = "emscripten",
++        #[cfg(any(linux_android, waffle, target_os = "emscripten",
+                   target_os = "fuchsia", target_os = "aix"))]
+         /// Power failure imminent.
+@@ -104,10 +104,10 @@
+         /// Bad system call
+         SIGSYS,
+-        #[cfg(not(any(linux_android, target_os = "emscripten",
++        #[cfg(not(any(linux_android, waffle, target_os = "emscripten",
+                       target_os = "fuchsia",
+                       target_os = "redox", target_os = "haiku")))]
+         /// Emulator trap
+         SIGEMT,
+-        #[cfg(not(any(linux_android, target_os = "emscripten",
++        #[cfg(not(any(linux_android, waffle, target_os = "emscripten",
+                       target_os = "fuchsia", target_os = "redox",
+                       target_os = "haiku", target_os = "aix",
+@@ -142,5 +142,5 @@
+                 any(
+                     linux_android,
+-                    target_os = "emscripten",
++                    waffle, target_os = "emscripten",
+                     target_os = "fuchsia",
+                 ),
+@@ -171,5 +171,5 @@
+             #[cfg(any(
+                 linux_android,
+-                target_os = "emscripten",
++                waffle, target_os = "emscripten",
+                 target_os = "fuchsia",
+             ))]
+@@ -178,5 +178,5 @@
+             #[cfg(not(any(
+                 linux_android,
+-                target_os = "emscripten",
++                waffle, target_os = "emscripten",
+                 target_os = "fuchsia",
+                 target_os = "redox",
+@@ -186,5 +186,5 @@
+             #[cfg(not(any(
+                 linux_android,
+-                target_os = "emscripten",
++                waffle, target_os = "emscripten",
+                 target_os = "fuchsia",
+                 target_os = "redox",
+@@ -227,5 +227,5 @@
+                 any(
+                     linux_android,
+-                    target_os = "emscripten",
++                    waffle, target_os = "emscripten",
+                     target_os = "fuchsia",
+                 ),
+@@ -256,5 +256,5 @@
+             #[cfg(any(
+                 linux_android,
+-                target_os = "emscripten",
++                waffle, target_os = "emscripten",
+                 target_os = "fuchsia",
+                 target_os = "aix",
+@@ -264,5 +264,5 @@
+             #[cfg(not(any(
+                 linux_android,
+-                target_os = "emscripten",
++                waffle, target_os = "emscripten",
+                 target_os = "fuchsia",
+                 target_os = "redox",
+@@ -272,5 +272,5 @@
+             #[cfg(not(any(
+                 linux_android,
+-                target_os = "emscripten",
++                waffle, target_os = "emscripten",
+                 target_os = "fuchsia",
+                 target_os = "redox",
+@@ -319,5 +319,5 @@
+ ];
+ #[cfg(all(
+-    any(linux_android, target_os = "emscripten", target_os = "fuchsia"),
++    any(linux_android, waffle, target_os = "emscripten", target_os = "fuchsia"),
+     not(any(
+         target_arch = "mips",
+@@ -337,5 +337,5 @@
+ ];
+ #[cfg(all(
+-    any(linux_android, target_os = "emscripten", target_os = "fuchsia"),
++    any(linux_android, waffle, target_os = "emscripten", target_os = "fuchsia"),
+     any(
+         target_arch = "mips",
+@@ -373,5 +373,5 @@
+     linux_android,
+     target_os = "fuchsia",
+-    target_os = "emscripten",
++    waffle, target_os = "emscripten",
+     target_os = "aix",
+     target_os = "redox",
+@@ -611,5 +611,6 @@
+         target_os = "hurd",
+         target_os = "aix",
+-        target_os = "fuchsia"
++        target_os = "fuchsia",
++        waffle
+     ))]
+     #[doc(alias("sigsuspend"))]
+--- a/nix-0.32.0/src/unistd.rs
++++ b/nix-0.32.0/src/unistd.rs
+@@ -15,4 +15,5 @@
+     target_os = "emscripten",
+     target_os = "fuchsia",
++    waffle,
+     target_os = "hurd",
+     target_os = "redox",
+@@ -286,4 +287,5 @@
+ /// [async-signal-safe]: https://man7.org/linux/man-pages/man7/signal-safety.7.html
+ #[inline]
++#[cfg(not(all(waffle, target_feature = "atomics")))]
+ pub unsafe fn fork() -> Result<ForkResult> {
+     use self::ForkResult::*;
+@@ -671,4 +673,5 @@
+     target_os = "freebsd",
+     target_os = "fuchsia",
++    waffle,
+     target_os = "hurd",
+     target_os = "linux"
+@@ -710,4 +713,5 @@
+     target_os = "freebsd",
+     target_os = "fuchsia",
++    waffle,
+     target_os = "hurd",
+     target_os = "linux"
+@@ -1302,5 +1306,5 @@
+ /// will be returned if the name is not valid or the current process does not
+ /// have permissions to update the host name.
+-#[cfg(not(target_os = "redox"))]
++#[cfg(not(any(target_os = "redox", waffle)))]
+ pub fn sethostname<S: AsRef<OsStr>>(name: S) -> Result<()> {
+     // Handle some differences in type of the len arg across platforms.
+@@ -1510,4 +1514,5 @@
+     solarish,
+     target_os = "emscripten",
++    waffle,
+     target_os = "hurd",
+     target_os = "redox",
+@@ -1674,5 +1679,5 @@
+ /// Change a process's root directory
+ #[inline]
+-#[cfg(not(target_os = "fuchsia"))]
++#[cfg(not(any(target_os = "fuchsia", waffle)))]
+ pub fn chroot<P: ?Sized + NixPath>(path: &P) -> Result<()> {
+     let res =
+@@ -1735,4 +1740,5 @@
+     target_os = "emscripten",
+     target_os = "fuchsia",
++    waffle,
+     target_os = "aix",
+     target_os = "hurd",
+@@ -3532,5 +3538,5 @@
+         solarish,
+         target_os = "aix",
+-        target_os = "fuchsia",
++        waffle, target_os = "fuchsia",
+         target_os = "haiku",
+         target_os = "hurd",
+@@ -3544,5 +3550,5 @@
+         solarish,
+         target_os = "aix",
+-        target_os = "fuchsia",
++        waffle, target_os = "fuchsia",
+         target_os = "haiku",
+         target_os = "hurd",
+@@ -3556,5 +3562,5 @@
+         solarish,
+         target_os = "aix",
+-        target_os = "fuchsia",
++        waffle, target_os = "fuchsia",
+         target_os = "haiku",
+         target_os = "hurd",
+@@ -3611,5 +3617,5 @@
+                     solarish,
+                     target_os = "aix",
+-                    target_os = "fuchsia",
++                    waffle, target_os = "fuchsia",
+                     target_os = "haiku",
+                     target_os = "hurd",
+@@ -3623,5 +3629,5 @@
+                     solarish,
+                     target_os = "aix",
+-                    target_os = "fuchsia",
++                    waffle, target_os = "fuchsia",
+                     target_os = "haiku",
+                     target_os = "hurd",
+@@ -3634,5 +3640,5 @@
+                     solarish,
+                     target_os = "aix",
+-                    target_os = "fuchsia",
++                    waffle, target_os = "fuchsia",
+                     target_os = "haiku",
+                     target_os = "hurd",
+@@ -3677,5 +3683,5 @@
+                 solarish,
+                 target_os = "aix",
+-                target_os = "fuchsia",
++                waffle, target_os = "fuchsia",
+                 target_os = "haiku",
+                 target_os = "hurd",
+@@ -3688,5 +3694,5 @@
+                 solarish,
+                 target_os = "aix",
+-                target_os = "fuchsia",
++                waffle, target_os = "fuchsia",
+                 target_os = "haiku",
+                 target_os = "hurd",
+@@ -3699,5 +3705,5 @@
+                 solarish,
+                 target_os = "aix",
+-                target_os = "fuchsia",
++                waffle, target_os = "fuchsia",
+                 target_os = "haiku",
+                 target_os = "hurd",
