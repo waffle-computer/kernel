@@ -3,11 +3,13 @@ import { TOML, YAML } from "bun"
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import { releaseArtifacts } from "../../../tools/ci-release-artifacts.ts"
 import type { BuiltWasm } from "../tooling/built-wasm.ts"
 import { KERNEL, WAFFLIFY } from "../tooling/program-tools-package.ts"
 
 interface Step {
   id?: string
+  env?: Record<string, string>
   uses?: string
   if?: string
   run?: string
@@ -110,7 +112,10 @@ test("the producers have the toolchain that the repository pins", () => {
   const rust = exactlyOne(producer, (step) => step.with?.targets === wasm)
   expect(rust.with?.toolchain).toBe(toolchain.toolchain.channel)
   expect(rust.if).toBe(HANDOFFS.map(misses).join(" || "))
-  const rustCache = exactlyOne(jobs.wafflify!.steps, (step) => step.uses === "actions/cache@v4")
+  const rustCache = exactlyOne(
+    jobs.wafflify!.steps,
+    (step) => step.uses === "./.github/actions/main-cache",
+  )
   for (const member of ["wafflify", "wafflify-cli", "wafflify-wasm"])
     expect(rustCache.with?.key).toContain(`crates/${member}/**`)
 })
@@ -173,12 +178,16 @@ describe.each(HANDOFFS)("$built.name", (handoff) => {
   })
 
   test("is what CI has checked in a release, which never builds it anew", () => {
-    const restore = cache(releasePack, handoff)
-    expect(restore.uses).toMatch(/^actions\/cache\/restore@[a-f0-9]{40}$/)
-    expect(restore.with?.["fail-on-cache-miss"]).toBe(true)
+    const fetched = exactlyOne(
+      releasePack,
+      (step) => step.run === "node tools/ci-release-artifacts.ts",
+    )
+    expect(fetched.if).toBeUndefined()
+    expect(fetched.env).toEqual({ CI_RUN: "${{ needs.qualify.outputs.ci_run }}" })
+    expect(releaseArtifacts).toContainEqual({ name: artifact, built: handoff.built })
     const check = exactlyOne(releasePack, (step) => step.run?.trim() === verifies(handoff))
     expect(check.if).toBeUndefined()
-    expect(releasePack.indexOf(check)).toBeGreaterThan(releasePack.indexOf(restore))
+    expect(releasePack.indexOf(check)).toBeGreaterThan(releasePack.indexOf(fetched))
     const installRoot = releasePack.findIndex((step) => step.run?.startsWith("bun install"))
     expect(releasePack.indexOf(check)).toBeLessThan(installRoot)
     const packStep = exactlyOne(
@@ -191,4 +200,17 @@ describe.each(HANDOFFS)("$built.name", (handoff) => {
     for (const [name, job] of Object.entries(releaseJobs))
       expect(job.steps.some(isBuild), name).toBe(false)
   })
+})
+
+// GitHub drops what was read least recently once the repository's caches are too large, and a release can't wait for that.
+test("a release needs nothing from the cache", () => {
+  const downloads = ["~/.bun/install/cache", "~/.cargo/registry", "~/.cargo/git"]
+  const caches = Object.values(releaseJobs)
+    .flatMap((job) => job.steps)
+    .filter((step) => step.uses?.startsWith("actions/cache"))
+  expect(caches.length).toBeGreaterThan(0)
+  for (const { with: entry } of caches) {
+    expect(entry).not.toHaveProperty("fail-on-cache-miss")
+    for (const path of String(entry?.path).trim().split("\n")) expect(downloads).toContain(path)
+  }
 })
