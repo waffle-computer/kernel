@@ -364,9 +364,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, childFlags, groupForks,
   {
     name: "what the first thread sends itself while a second one starts a program goes with it",
     script: Array<string>(5).fill("exec-by-thread raises").join("; "),
-    out: lines(
-      ...Array<string>(5).fill("the new program has: TERM 0, TSTP 0\nit goes on"),
-    ),
+    out: lines(...Array<string>(5).fill("the new program has: TERM 0, TSTP 0\nit goes on")),
   },
   {
     name: "a signal that waits for the process and for the thread that starts a program comes twice to the new one",
