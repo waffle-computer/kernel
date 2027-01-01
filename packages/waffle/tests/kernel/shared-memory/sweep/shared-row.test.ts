@@ -9,7 +9,7 @@ import type { Steps } from "../../../../kernel/shared-memory/sweep/steps.ts"
 import { mappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
 import { LOAD_ROOM } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
-import { type Alone, PAGE, PIECE, type Scene } from "./fixture.ts"
+import { type Alone, PAGE, PIECE, type Scene, STORE_PAGE } from "./fixture.ts"
 import { OTHER, PATH, Stored } from "./stored.ts"
 
 await chooseForFile(afterAll)
@@ -70,24 +70,45 @@ test("msync hears no error of a file that another one in this Worker saves", asy
   await scene.isBack()
 })
 
-test("who needs little room hears nothing of somebody who needs more than there is", () => {
-  const stored = new Stored()
-  scene = stored.scene
-  const { core, caller } = scene
+/** Asks in the row of this Worker, as after a call that lacks so many pages from `first` on. */
+function questions({ core, caller }: Scene) {
   const calls = core.kernel as unknown as Alone
   const needs = new Int32Array(
     core.stage.buffer,
     core.stage.byteOffset - AREA.STAGE + AREA.NEED_OF,
     3,
   )
-  const askForRoom = (pages: number): bigint => {
-    needs.set([NO_FILE, LOAD_ROOM, pages])
-    return calls.ask_disk_alone(caller, 0)
+  return {
+    ask(file: number, first: number, pages: number): bigint {
+      needs.set([file, first, pages])
+      return calls.ask_disk_alone(caller, 0)
+    },
+    hear: (ticket: bigint): number => calls.is_brought_alone(caller, ticket),
   }
-  const little = askForRoom(1)
+}
+
+test("who needs little room hears nothing of somebody who needs more than there is", () => {
+  const stored = new Stored()
+  scene = stored.scene
+  const { ask, hear } = questions(scene)
+  const little = ask(NO_FILE, LOAD_ROOM, 1)
   stored.disk.serveLoads()
-  const much = askForRoom(stored.volume.at.pages + 1)
+  const much = ask(NO_FILE, LOAD_ROOM, stored.volume.at.pages + 1)
   stored.disk.serveLoads()
-  expect(calls.is_brought_alone(caller, little)).toBe(IS_THERE)
-  expect(calls.is_brought_alone(caller, much)).toBe(-ENOSPC)
+  expect(hear(little)).toBe(IS_THERE)
+  expect(hear(much)).toBe(-ENOSPC)
+})
+
+test("who needs one page of a file hears no error of another page of it", async () => {
+  const stored = new Stored()
+  scene = stored.scene
+  await stored.cold(PAGE)
+  const file = scene.world.rowOf(PATH)
+  const { ask, hear } = questions(scene)
+  const first = ask(file, 0, 1)
+  stored.disk.serveLoads()
+  const later = ask(file, COLD_AT / STORE_PAGE, 1)
+  answerWithFailure(stored)
+  expect(hear(first)).toBe(IS_THERE)
+  expect(hear(later)).toBe(-EIO)
 })
