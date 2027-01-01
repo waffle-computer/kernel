@@ -27,7 +27,7 @@ and `runtime_net` lists with what the kernel answers: the exports of the Rust br
 imports that TypeScript still supplies beside it. The graphics, audio and media imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `children_cpu_time`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `pidfd_open`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`, `exec_access`, `job_of`, `pipe`, `wait_job`, `kill_job`, `poll`, `interrupted`, `inherited_fd`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `fork_call`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `children_cpu_time`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `pidfd_open`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`, `exec_access`, `job_of`, `pipe`, `wait_job`, `kill_job`, `poll`, `interrupted`, `inherited_fd`
 - `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `fd_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
 - `runtime_shm`: none yet
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -334,8 +334,8 @@ returns `-EIO` to every program that waited for it, and the next `fork` loads it
 
 A pthread can also fork. The child has separate memory. Only the caller resumes in the child, as its main thread, with its own signal mask. No signal is
 pending there, except those that the process group got while the call was under way, as on Linux. Until successful `exec`, use only async-signal-safe operations and end with
-`exec` or `_exit`. The kernel refuses thread creation and another continuation fork, including
-after failed `exec`. If the restored pthread routine returns or the caller invokes
+`exec` or `_exit`. The kernel lets the child start threads and fork again, also
+after failed `exec`. But a lock that another thread held during the fork stays locked in the child. If the restored pthread routine returns or the caller invokes
 `pthread_exit`, libc calls `_Exit(0)` immediately. It skips copied cleanup handlers,
 thread destructors, stream flushing and join notifications. This also applies inside a
 cleanup handler or destructor that forked. Explicit `_exit` preserves the requested status.
@@ -351,6 +351,57 @@ with `-pthread`, libc refuses a `fork` in a handler with `ENOSYS`.
 
 A command needs the continuation transform to resume a fork. Importing the
 functions alone does not prepare it. See [threads and fork](guides/threads-and-fork.md).
+
+In a program with threads, `fork` differs from Linux in [two ways](#how-a-fork-beside-threads-differs-from-linux).
+
+### A child that begins in a function
+
+```text
+runtime_proc.fork_call(record: i32) -> i32
+
+record (16 bytes, little-endian)
+offset  0: i32 stack         stack pointer
+offset  4: i32 tls_base      base of the thread-local data
+offset  8: i32 start_func    function that the child calls
+offset 12: i32 start_arg     its argument
+```
+
+`fork_call` starts a child in a copy of the caller's memory. The child doesn't go on where the caller was. It begins
+as `wasi_thread_start(1, record)`, the export in which threads begin too. So nobody has to save a call stack,
+and the program needs no continuation transform and no receipt. A program that Wafflify never saw can use the call.
+The kernel passes `record` on without reading it. The layout above is what libc's `wasi_thread_start` reads.
+
+The parent gets the child's PID as soon as the memory is copied. It never waits for the child. The child is a new
+process with one thread. It has the parent's descriptors, directory, signal mask and thread-local data, and
+can call `exec`, fork in both ways and start threads. When `wasi_thread_start` returns, the child exits with
+status 0.
+
+Signals need the same care as in `fork`. Enter the critical section with `signal(0, 6)` before the call. The child
+inherits it, so each side leaves it with `signal(0, 8)`.
+
+The call returns a negative errno when there is no child. Nothing is left of the attempt.
+
+| Result | Reason |
+| --- | --- |
+| `-EAGAIN` | There is no room for another process. Or a signal waits that ends the caller as soon as it leaves the critical section. |
+| `-ENOMEM` | There is no room for another memory. At the page's limit for shared memories, 4 GiB together, this answer comes at once, even when another program is about to end. The kernel waits a moment for a memory that may still come free: one that is reserved for another program or was given back just now, room below the 8 GiB of all programs together, or memory that the browser refused. |
+| `-ENOSYS` | The caller is in a signal handler, or the program doesn't export `wasi_thread_start`. A program in a memory group would get it too, but this release [has none](#memory-group-imports). |
+
+A program with [merged libraries](guides/link-libraries.md) can't fork in either way. The linker refuses both
+imports. In a program that the kernel [doesn't trust](architecture.md#which-programs-the-kernel-trusts), the child can
+use `fork_call` again but can't start threads.
+
+### How a fork beside threads differs from Linux
+
+Both `fork` and `fork_call` copy the memory at once. Linux copies a page only when somebody writes to it. A
+program can see two differences:
+
+- **All threads of the program stand still during the copy.** On Linux the other threads go on.
+  When the program starts the next child at once, a thread that hasn't woken yet stands still for that copy too.
+- **A thread that computes without calling the kernel delays the start.** The copy begins when that thread
+  makes its next call or reaches its next checkpoint in a loop. Linux doesn't wait for it.
+  One of the page's own programs that nobody has [prepared](#stop-polling) has no checkpoints. If a thread there
+  computes or sleeps in `memory.atomic.wait32`, the start waits until its next call, however long that takes.
 
 ## Booted PID 1 systems, `sync(2)` and `reboot(2)`
 
@@ -2123,11 +2174,11 @@ bytes copied. `setsockopt` takes a byte count by value.
 | --- | --- |
 | `SO_TYPE` 3, `SO_ACCEPTCONN` 30, `SO_PROTOCOL` 38, `SO_DOMAIN` 39 | Read only. |
 | `SO_ERROR` 4 | Reading clears the pending error. |
-| `SO_PEERCRED` 17 | Read only on all socket types. Three 32-bit words, peer PID, zero, zero. The last two words do not identify the peer's user or group. |
+| `SO_PEERCRED` 17 | Read only on all socket types. Three 32-bit words, the peer's PID, user and group. Without a Unix peer they are 0, -1 and -1. |
 | `SO_REUSEADDR` 2, `SO_BROADCAST` 6, `SO_KEEPALIVE` 9 | Set zero or nonzero. Reading returns 0 or 1. Setting the broadcast bit does not grant network access. |
 | `SO_SNDBUF` 7, `SO_RCVBUF` 8 | Setters succeed without changing the reported 65,536 bytes. |
 | `SO_LINGER` 13 | Two words, enabled and seconds. Enabled with zero seconds requests reset on close. |
-| `SO_RCVTIMEO` 20, `SO_SNDTIMEO` 21 | Two i64 values, seconds and microseconds. Supply exactly 16 bytes. Zero disables the timeout. |
+| `SO_RCVTIMEO` 20, `SO_SNDTIMEO` 21 | Two i64 values, seconds and microseconds. Supply exactly 16 bytes. Zero disables the timeout. Microseconds outside 0 to 999,999 give `EDOM`. With seconds below zero, the calls that the option limits never wait, as with `O_NONBLOCK`, and it reads back as zero. |
 
 `TCP_NODELAY` (level 6, option 1) applies to TCP. Set `IPV6_V6ONLY`
 (level 41, option 26) before binding an IPv6 port. Unix streams

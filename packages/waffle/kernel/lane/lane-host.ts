@@ -907,6 +907,9 @@ export class LaneHost extends Host {
   protected override mustLeave(): boolean {
     return true
   }
+  forkCall(): never {
+    return this.enter()
+  }
   protected started(): never {
     return this.enter()
   }
