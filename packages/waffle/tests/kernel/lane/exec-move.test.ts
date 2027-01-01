@@ -5,7 +5,7 @@ import { MAX_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { readAnyExec, readAnySpawn } from "../../../kernel/abi/today/exec-json.ts"
 import { E2BIG, Guest } from "../../../kernel/abi/wire.ts"
 import { moveRequest } from "../../../kernel/lane/exec-move.ts"
-import { LaneGuest } from "../../../kernel/lane/lane-guest.ts"
+import { WindowGuest } from "../../../kernel/lane/window-guest.ts"
 import { AHEAD_BYTES, WINDOW_BYTES, WINDOW_START } from "../../../kernel/lane/layout.ts"
 import { ChangingGuest, flip } from "../abi/changing.ts"
 
@@ -100,9 +100,9 @@ class Writer {
     return this.words([path, argv, envp, search, actions, mask, defaults, flags, group])
   }
 }
-const newKernel = (): LaneGuest => new LaneGuest(new SharedArrayBuffer(WINDOW_BYTES))
+const newKernel = (): WindowGuest => new WindowGuest(new SharedArrayBuffer(WINDOW_BYTES))
 /** Brings a request to the kernel's side of a lane. Answers where it is, or why there is none. */
-function bring(kernel: LaneGuest, guest: Guest, at: number, size: number): number {
+function bring(kernel: WindowGuest, guest: Guest, at: number, size: number): number {
   const request = moveRequest(guest, at, size)
   if (typeof request === "number") return request
   const most = WINDOW_BYTES - WINDOW_START

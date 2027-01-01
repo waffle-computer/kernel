@@ -1,18 +1,18 @@
 /** What a program sends ahead of a call is behind the window for that call, and nowhere for any other one. */
 import { expect, test } from "bun:test"
 import { E2BIG, EFAULT, Gathered } from "../../../kernel/abi/wire.ts"
-import { LaneGuest } from "../../../kernel/lane/lane-guest.ts"
+import { WindowGuest } from "../../../kernel/lane/window-guest.ts"
 import { AHEAD_BYTES, WINDOW_BYTES, WINDOW_START } from "../../../kernel/lane/layout.ts"
 
 const TEXT = "behind"
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
 /** A program that has sent this text with its NUL, in two pieces. */
-function sent(text = TEXT): LaneGuest {
-  const guest = new LaneGuest(new SharedArrayBuffer(WINDOW_BYTES))
+function sent(text = TEXT): WindowGuest {
+  const guest = new WindowGuest(new SharedArrayBuffer(WINDOW_BYTES))
   send(guest, text)
   return guest
 }
-function send(guest: LaneGuest, text: string): void {
+function send(guest: WindowGuest, text: string): void {
   const all = bytesOf(`${text}\0`)
   for (const [from, end] of [
     [0, 4],
@@ -22,7 +22,7 @@ function send(guest: LaneGuest, text: string): void {
     guest.send(from, end - from, all.length, WINDOW_START)
   }
 }
-const textAt = (guest: LaneGuest, at: number): string | number => {
+const textAt = (guest: WindowGuest, at: number): string | number => {
   const into = new Gathered()
   const errno = guest.addString(into, at, 100)
   return errno < 0 ? errno : new TextDecoder().decode(into.bytes.subarray(0, into.length - 1))

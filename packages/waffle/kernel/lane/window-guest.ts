@@ -8,7 +8,7 @@ import { AHEAD_BYTES, WINDOW_BYTES } from "./layout.ts"
 
 const NOTHING = new Uint8Array(0)
 
-export class LaneGuest extends Guest implements Note {
+export class WindowGuest extends Guest implements Note {
   private readonly behind = new Guest()
   private ahead = NOTHING
 

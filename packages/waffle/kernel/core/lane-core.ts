@@ -32,7 +32,7 @@ import { EINTR, MOST_PIECES } from "../abi/wire.ts"
 import type { WorkerCalls } from "../worker/task/binding.ts"
 import { PIPE_BUF } from "../tables/layout.ts"
 import type { Task } from "../worker/task/task.ts"
-import type { LaneGuest } from "../lane/lane-guest.ts"
+import type { WindowGuest } from "../lane/window-guest.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
 import {
   type Args,
@@ -67,7 +67,7 @@ interface Lane {
   readonly seat: Seat<Task>
   readonly window: Bytes
   /** The window too, and what the program has sent ahead of a call. */
-  readonly guest: LaneGuest
+  readonly guest: WindowGuest
   /** Runs the handlers that are due, waits while the program is stopped, and throws when it has ended. */
   readonly called: BlockingImport
   /** The same for a call that is over, with its result as the argument. The program gets that before its handlers run. */
@@ -226,7 +226,7 @@ export class LaneCore {
   }
 
   /** Puts the calls that the module has into the imports of a program. The ones that were there make what it leaves to them. */
-  join(imports: WebAssembly.Imports, seat: Seat<Task>, guest: LaneGuest): void {
+  join(imports: WebAssembly.Imports, seat: Seat<Task>, guest: WindowGuest): void {
     const { calls } = this
     const lane: Lane = {
       seat,

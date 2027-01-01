@@ -52,7 +52,7 @@ import {
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
 import type { RefusedStart, RunnerInit, RunnerLost, Starting } from "./messages.ts"
-import { LaneGuest } from "./lane-guest.ts"
+import { WindowGuest } from "./window-guest.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
 /** Longest sleep while a program is being compiled here. */
@@ -144,7 +144,7 @@ class Runner {
   adapter = NO_ADAPTER
   seat: Seat<Task> | undefined
   /** What its program shows of its memory. */
-  guest: LaneGuest | undefined
+  guest: WindowGuest | undefined
   /** Its program counts as running, so a stop is only reported once this Worker takes that back. */
   runs = false
   /** The wake word of its process, as the program last heard of it. */
@@ -868,7 +868,7 @@ export class LaneHost extends Host {
   }
   private assign(runner: Runner, { p, program, path }: Ready, adapter: NumberedAdapter): void {
     const wanted = program.wanted.concat(ALWAYS)
-    const guest = new LaneGuest(runner.lane.window)
+    const guest = new WindowGuest(runner.lane.window)
     const { seat, imports } = answeredHere(wanted, this.calls, this.placement, guest)
     seat.proc = p
     this.rust.join(imports, seat, guest)
