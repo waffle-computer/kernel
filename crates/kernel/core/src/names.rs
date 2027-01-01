@@ -3,7 +3,7 @@
 use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, can_be_path, with_paths};
 use crate::create::{make_named, runs_as_group};
-use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
+use crate::entries::{Beside, NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
 use crate::files::{find_goal, is_leaving};
 use crate::inodes::{Times, dirty_inode, hand_back, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, child_of, entry_by, entry_of};
@@ -360,7 +360,7 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
         }
-        let entry = NewEntry::plan(edit, parent, name, 0, 0)?;
+        let entry = NewEntry::plan(edit, parent, name, 0, Beside::Nothing)?;
         edit.open_names(Names::Come, inode, parent);
         let name = entry.give(edit, inode);
         let times = Times::take(quiet, ms);
@@ -509,7 +509,7 @@ fn move_name(
             is_empty(old)?;
         }
         let leaving = rows_of(entry) + over.map_or(0, |(there, _)| rows_of(there));
-        let new = NewEntry::plan(edit, to, name, 0, leaving)?;
+        let new = NewEntry::plan(edit, to, name, 0, Beside::Leaving(leaving))?;
 
         edit.open_names(Names::Move, from, to);
         edit.open(inode);

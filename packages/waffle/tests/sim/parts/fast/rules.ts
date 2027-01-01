@@ -1,6 +1,7 @@
 /** What must hold for calls that take the lock by themselves, while one of those who make them is ended. */
 import { IS_RETIRED } from "../../../../kernel/tables/store.ts"
 import { NONE } from "../../../../kernel/tables/layout.ts"
+import { LockProperty } from "../../lock/properties.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { PartRules } from "../rules.ts"
@@ -91,6 +92,12 @@ class Story {
     )
   }
   private tidiesUp({ actor, step }: Note): void {
+    this.rules.always(
+      LockProperty.FREE,
+      this.parts.lock.owners.holder !== actor,
+      "a Worker finished tidying up with the lock still taken",
+      `actor ${actor} at step ${step}`,
+    )
     this.rules.always(
       FastProperty.STOPPED,
       !this.askedInVain.has(actor),

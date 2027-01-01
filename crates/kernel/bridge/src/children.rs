@@ -1,4 +1,5 @@
 //! `pipe2`, `waitid`, which may have to wait for a child, and how long children have run.
+use crate::groups::own_group;
 use crate::program::{Span, bad_address, take_long};
 use crate::turns::{Call, Done, caller, finish, turns};
 use crate::waits::{Handled, Tries};
@@ -76,6 +77,12 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Result<u32, Failure> {
     };
     let Some(how) = asked(options) else {
         return Err(Errno::EINVAL.into());
+    };
+    // Another thread can move the process to another group while this one waits. As on Linux, that changes nothing for the wait.
+    let id = if kind == WaitId::Pgid as i32 && id == 0 {
+        own_group()?
+    } else {
+        id
     };
     let tries = Tries::new(Handled::Restarts).for_child();
     let (mut status, mut uid, mut time) = (0, 0, 0);

@@ -1,6 +1,6 @@
 //! `pidfd_open`: a descriptor that stands for a process, whatever becomes of its number, and is ready once the process has ended.
 use crate::signals::rows_in_use;
-use crate::waits::wake_waiters;
+use crate::waits::wake_for;
 use abi::layout::{Errno, Life, ProcessState};
 use abi::questions::Ready;
 use ground::free::Fresh;
@@ -57,6 +57,12 @@ pub fn tell_of_life(me: Locked, pid: Pid, life: Life) {
 }
 #[inline(never)]
 fn tell_all(me: Locked, pid: Pid, life: Life) {
+    // When it is gone, that is the end of the file too.
+    let news = if life == Life::Gone {
+        Ready::HANGUP
+    } else {
+        Ready::READ
+    };
     for file in ProcessFileId::first(ProcessFileId::MOST) {
         let row = file.row();
         // A later process may have the number of one that is gone.
@@ -67,7 +73,7 @@ fn tell_all(me: Locked, pid: Pid, life: Life) {
         };
         if hears && row.pid().is(pid) {
             me.set(row.life(), life);
-            wake_waiters(me, row.wait());
+            wake_for(me, row.wait(), news);
         }
     }
 }

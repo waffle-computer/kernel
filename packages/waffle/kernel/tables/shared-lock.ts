@@ -272,7 +272,7 @@ export class SharedLock {
     return whenFree(this, call, limitMs, isPointless)
   }
   nextLook(begin: number): Promise<void> {
-    return nextLook(this.words, begin)
+    return nextLook(this.words, begin, this.mayPark)
   }
   again<T>(work: () => T | undefined): Promise<T> {
     return again(this, work)

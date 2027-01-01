@@ -330,6 +330,11 @@ class LooseVolume {
     this.laterFiles = volume.laterFiles
     if (!this.expect(LATER, areKept, "commits after a gap are gone, and nobody has said so"))
       return false
+    // A later cut can leave a record that accounts for a previously forgotten number.
+    if (forgotten.size > 0) {
+      const next = program.nextNumber(plainFile(medium))
+      for (const number of forgotten) if (number < next) forgotten.delete(number)
+    }
     if (later.length === 0) return true
     world.sometimes(OrderWitness.RESCUED)
     const missing = row.slice(index + 1).flatMap((state) => state.numbers())

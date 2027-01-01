@@ -1,4 +1,5 @@
 /** Watching files from the page, for `runtime.filesystem.watch`. All watches of a page share one queue. */
+import { decodePathBytes } from "../../core/path-bytes.ts"
 import type { WatchesInRust } from "../core.ts"
 import type { Scheduler } from "../core/host/scheduler.ts"
 import { Change, Bit, Event, EVENT_BYTES } from "../tables/watches.ts"
@@ -21,7 +22,8 @@ const WANTED = RENAMES | Change.WRITTEN | Change.ATTRIBUTES
 const CHUNK = 65536
 /** From the place of a byte to that of its word. */
 const WORD_SHIFT = 2
-const decoder = new TextDecoder()
+/** Behind a name, up to the next event. */
+const PADDING = /\0+$/
 
 interface Watcher extends WatchOptions {
   readonly events: WatchEvent[]
@@ -143,8 +145,8 @@ export class PageWatches {
       const mask = words[(at >> WORD_SHIFT) + Event.Mask]!
       const bytes = words[(at >> WORD_SHIFT) + Event.NameBytes]!
       const from = at + EVENT_BYTES
-      const name =
-        bytes === 0 ? null : decoder.decode(buffer.subarray(from, from + bytes)).replace(/\0+$/, "")
+      const padded = buffer.subarray(from, from + bytes)
+      const name = bytes === 0 ? null : decodePathBytes(padded).replace(PADDING, "")
       this.note(words[at >> WORD_SHIFT]!, mask, name)
       at = from + bytes
     }

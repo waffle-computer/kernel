@@ -18,6 +18,8 @@ const { ENDS } = TerminalProperty
 const OVER: ReadonlySet<number> = new Set([N.DONE, N.FAILED, N.KILLED, N.ENDS])
 /** Each try of a call at the terminal says so. */
 export const CALLS: ReadonlySet<number> = new Set([N.WRITES, N.READS, N.ASKS])
+/** These say nothing of whether a program still has the terminal open. */
+const NO_USE: ReadonlySet<number> = new Set([N.SENDS, N.RETURNED])
 const NEVER = Infinity
 /** Signals that end nobody. */
 const GOES_ON_AFTER: ReadonlySet<number> = new Set([Signal.STOP, Signal.CONT])
@@ -87,7 +89,7 @@ export class Ends {
     const lasts = Array.from(this.notes.values(), (notes) => {
       const end = notes.findIndex(({ kind }) => kind === N.ENDS)
       const own = end < 0 ? notes : notes.slice(0, end)
-      return own.findLast(({ kind }) => N[kind] !== undefined && kind !== N.SENDS)?.step ?? 0
+      return own.findLast(({ kind }) => N[kind] !== undefined && !NO_USE.has(kind))?.step ?? 0
     })
     return Math.max(0, ...lasts)
   }

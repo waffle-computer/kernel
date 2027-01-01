@@ -7,7 +7,7 @@
 //! second one is that of the source before, if the file had any. A source alone is never so long that it has two.
 use crate::entries::free_pieces;
 use crate::inodes::dirty_inode;
-use crate::pages::{cut_pages, most_named};
+use crate::pages::{cut_pages, has_pages, most_named};
 use abi::layout::FileType;
 use ground::edit::Edit;
 use ground::ids::{EntryId, InodeId};
@@ -30,6 +30,17 @@ pub fn behind_source(file: InodeId) -> Option<&'static Word<OrZero<EntryId>>> {
 pub fn finish(edit: Edit, file: InodeId) {
     let has_former = behind_source(file).is_some_and(|behind| !behind.is(None));
     if has_former {
+        drop_former(edit, file, most_named(file.row()));
+        edit.savepoint();
+    }
+}
+/// Takes away what nobody sees of a file whose contents are elsewhere, before it gets others. These pages may be from before, or from a
+/// fill that was cut short: one that goes on finds them gone, and begins again. They take room until then, which the new contents can
+/// have. What came before in this hold can't be taken back then.
+#[inline(always)]
+pub fn drop_unseen(edit: Edit, file: InodeId) {
+    let has_unseen = behind_source(file).is_some() && has_pages(file.row());
+    if has_unseen {
         drop_former(edit, file, most_named(file.row()));
         edit.savepoint();
     }

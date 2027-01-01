@@ -55,7 +55,7 @@ export class Sockets {
   private takesEffect(made: Committed, note: Note, party: Party, call: Call): void {
     const result = call.look(call.hasWaited)
     call.seen = result
-    if (this.isOnlyLoan(made, note)) return void (call.isLeftOut = true)
+    if (this.isOnlyLoan(made, note, result)) return void (call.isLeftOut = true)
     if (result.comes === Comes.WAITS) return void (call.hasWaited = true)
     call.isLeftOut = this.isNothing(made, call.does, result)
     if (call.isLeftOut) return
@@ -90,11 +90,26 @@ export class Sockets {
     result.change()
     call.answer = bytes
   }
-  /** Its Worker has only got a block for the bytes, or has given it back with nothing sent. The call goes on after both. */
-  private isOnlyLoan({ lent, moved, returned }: Committed, { actor }: Note): boolean {
+  /**
+   * Its Worker has only got a block for the bytes, or has given it back with nothing sent. The call goes on after both. Nobody else
+   * writes there, so the block goes back only when the connection takes nothing any more.
+   */
+  private isOnlyLoan(
+    { lent, moved, returned }: Committed,
+    { actor, step }: Note,
+    { comes }: Result,
+  ): boolean {
     if (moved.size > 0) return false
     const isInVain = returned.includes(actor)
-    if (isInVain) this.rules.sometimes(IN_VAIN)
+    if (isInVain) {
+      this.rules.sometimes(IN_VAIN)
+      this.rules.always(
+        Property.BYTES,
+        comes !== Comes.MOVES,
+        "a block went back although the connection could take its bytes",
+        `by actor ${actor} at step ${step}`,
+      )
+    }
     return isInVain || lent.includes(actor)
   }
   /** Whether nothing of what a call comes to is in its change. It has only noted that it waits then. */
