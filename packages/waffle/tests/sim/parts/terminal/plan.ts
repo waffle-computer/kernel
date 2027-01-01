@@ -175,6 +175,8 @@ export enum N {
   /** The page is about to ask for another size, or to look after its terminals. Whatever it was doing before that is over. */
   RESIZES = 29,
   LOOKS = 30,
+  /** A call of this Worker has come back, so it has told everybody by now. Nothing else says so when the Worker ends right after it. */
+  RETURNED = 31,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {
