@@ -92,7 +92,7 @@ export class Instances {
   get(program: Program, p: Task, pages = 0): Image {
     program.runs++
     try {
-      return program.shared ? this.firstOnShared(program, p, pages) : this.own(program, pages)
+      return program.shared ? this.firstOnShared(program, p, pages) : this.own(program, p, pages)
     } catch (error) {
       // That run is still to come.
       program.runs--
@@ -131,12 +131,12 @@ export class Instances {
     if (!image) this.references.set(program, (image = this.make(program)))
     return image
   }
-  private own(program: Program, pages: number): Image {
-    const kept = this.slots.take(program)
+  private own(program: Program, p: Task, pages: number): Image {
+    const kept = this.slots.take(program, p)
     if (kept) return this.forSaved(kept, pages)
     const asked = this.askEngine(program, pages)
     if (asked) return asked
-    return this.newFor(program, pages, this.slots.takeMemory(program))
+    return this.newFor(program, pages, this.slots.takeMemory(program, p))
   }
   private newFor(program: Program, pages: number, memory?: WebAssembly.Memory): Image {
     if (pages > 0) this.checkRoomFor(program, pages, memory)

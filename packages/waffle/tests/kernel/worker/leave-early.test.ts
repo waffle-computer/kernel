@@ -1,9 +1,11 @@
 /** A forked process whose next program is not compiled yet: its parent goes on in the instance that they share. */
 import { WorkerJobs } from "../worker-jobs.ts"
-import { expect } from "bun:test"
+import { afterAll, afterEach, beforeAll, expect } from "bun:test"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "./driver.ts"
 import { limitMemories } from "./fork-scene.ts"
+import { fullEngine } from "./full-engine.ts"
+import type { SlotLimits } from "../../../kernel/worker/instances/slots.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -23,7 +25,18 @@ interface Given {
   readonly hasRoomThen?: boolean
   /** The page's limit has room for no more shared memory. */
   readonly isFull?: boolean
+  /** From the moment that `cat` is asked for, the engine has no memory left. This is what its Worker keeps. */
+  readonly withoutMemory?: SlotLimits
 }
+/** Takes all memory as soon as somebody asks for `cat`. */
+class LastChanceHost extends SuspendHost {
+  override exec(...given: Parameters<SuspendHost["exec"]>): number {
+    const [, { executable }] = given
+    if (executable.endsWith("/cat")) engine.isFull = true
+    return super.exec(...given)
+  }
+}
+const engine = fullEngine({ beforeAll, afterEach, afterAll })
 class RoomyHost extends SuspendHost {
   override exec(...given: Parameters<SuspendHost["exec"]>): number {
     new WorkerJobs(this.kernel).setRoom(1)
@@ -50,7 +63,10 @@ function failCopyOnce(image: SystemImage, name: string): void {
 }
 
 /** Runs a script on a new kernel where something else happens when `cat` is compiled. */
-async function run(script: string, { prepare, instead, hasRoomThen, isFull }: Given = {}) {
+async function run(
+  script: string,
+  { prepare, instead, hasRoomThen, isFull, withoutMemory }: Given = {},
+) {
   const rows = await releasedPrograms(RELEASE)
   const admission = { admitter: () => Promise.reject(new Error("no program comes from outside")) }
   const host = await bootReleased({
@@ -59,6 +75,7 @@ async function run(script: string, { prepare, instead, hasRoomThen, isFull }: Gi
     ...(hasRoomThen
       ? { Host: RoomyHost, spread: Spread.BUSY }
       : { spread: Spread.NONE, sliceMs: Infinity }),
+    ...(withoutMemory && { Host: LastChanceHost, kept: withoutMemory }),
     compile: (id, source, checked, signal) =>
       instead && rows[id]?.id === "cat"
         ? instead(signal)
@@ -89,6 +106,18 @@ testReleased("it stays when its program may need more than the page has", async 
   })
   // So the shell's child could still hear that there is none.
   expect(out).toBe("126\n")
+})
+const KEPT: SlotLimits = { slots: 12, pages: 480, grown: 64 }
+testReleased("without more memory it begins in what its Worker has kept", async () => {
+  // The shell is idle once, and an empty memory is made ahead.
+  const { out } = await run("sleep 0.1; cat </dev/null; echo $?", { withoutMemory: KEPT })
+  expect(out).toBe("0\n")
+})
+testReleased("and when nothing is kept, only the shell's child ends", async () => {
+  const { out } = await run("cat </dev/null; echo $?", {
+    withoutMemory: { ...KEPT, slots: 0, pages: 0, own: 0 },
+  })
+  expect(out).toBe("137\n")
 })
 testReleased("the process can be killed while its program is compiled", async () => {
   let isGivenUp = false

@@ -7,7 +7,7 @@
 #include <signal.h>
 #include <spawn.h>
 
-enum { MOST = 24, HOLD = 10, BEGUN = 11, TRIES = 2000, ROUNDS = 200 };
+enum { MOST = 24, HOLD = 10, BEGUN = 11, TRIES = 2000, ROUNDS = 200, AT_ONCE = 6 };
 enum { RUNS = 'r', WORKS = 0, VANISHED = -1 };
 extern char **environ;
 static char *const stays[] = {"no-memory", "stays", NULL};
@@ -99,6 +99,31 @@ static int fill(int way, int most) {
   if (wrong) printf("%s: %d of %d that ran ended badly\n", ways[way].name, wrong, count);
   return answer;
 }
+static int is_one_gone(int count) {
+  for (int at = 0; at < count; at++)
+    if (waitpid(alive[at], NULL, WNOHANG) == alive[at]) return 1;
+  return 0;
+}
+/* How many of these say that they run. They stay, so none may end before. */
+static int running(int count) {
+  struct pollfd told = {begun[0], POLLIN, 0};
+  int ran = 0;
+  while (ran < count)
+    if (poll(&told, 1, 5) > 0) ran += hear(begun[0]) == RUNS;
+    else if (is_one_gone(count)) break;
+  return ran;
+}
+/* Each of them runs, or whoever starts it hears that it can't. */
+static void spawn_at_once(void) {
+  int count = 0;
+  for (int tries = 0; tries < AT_ONCE; tries++)
+    if (posix_spawn(&alive[count], path_of("no-memory"), NULL, NULL, stays, environ) == 0) count++;
+  int ran = running(count);
+  let_go();
+  printf("several at once: %s\n", ran == count ? "right" : "one of them is gone");
+  if (ran == count)
+    for (int at = 0; at < count; at++) end_of(alive[at]);
+}
 static void say(int way, int answer) {
   if (answer == VANISHED) printf("%s: it says that all is well, and the program is gone\n", ways[way].name);
   else printf("%s: %s\n", ways[way].name, answer == WORKS || answer == ENOMEM ? "right" : error_name(answer));
@@ -138,6 +163,7 @@ int main(int count, char **args) {
   /* A page may have what a fork needs already. */
   say(FORK, fill(FORK, MOST));
   say(EXEC, fill(EXEC, 1));
+  spawn_at_once();
   puts("refused");
   for (int way = 0; way < WAYS; way++) works_again(way);
   return 0;

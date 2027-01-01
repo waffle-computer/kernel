@@ -97,7 +97,7 @@ pub extern "C" fn send_job(
         let to = To::from_number(to);
         if let To::Only(worker) = to {
             set_job(locked, me.slot, request, me.thread);
-            place_in(locked, me.slot, worker);
+            place_there(locked, me.slot, Some(worker), now);
             return Ok(true);
         }
         let memory = job_memory(me.thread, request.kind, request.from);

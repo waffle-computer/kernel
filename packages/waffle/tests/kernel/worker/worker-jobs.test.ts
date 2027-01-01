@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import { G, Job, NONE, P, W, WORKER_BASE, WorkerState } from "../../../kernel/tables/layout.ts"
+import { selectedCore } from "../host-reply.ts"
 import { chooseForFile } from "../scene.ts"
 import { START } from "../core/relatives.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
@@ -89,6 +90,22 @@ test("a job addressed to one Worker bypasses the queue", () => {
   expect(other.kernel.takeJob(slot)).toEqual(START)
   other.jobs.finishJob(slot)
   expect(kernel.proc(slot, P.Job)).toBe(Job.None)
+})
+
+test("a job for a Worker that is gone waits in the queue for another one", () => {
+  const { kernel, jobs, at, tasks, seat } = makeWorld()
+  jobs.begin()
+  const other = newWorker(kernel.memory, at, OTHER, tasks)
+  other.jobs.begin()
+  const stamp = kernel.restingSince(OTHER)
+  expect(jobs.retire(OTHER, stamp)).toBe(true)
+  const { slot } = seat.proc
+  expect(selectedCore(kernel).sendJob(slot, OTHER, START)).toBe(true)
+  expect(jobs.queued).toBe(1)
+  jobs.addModule(START.module, START.kind)
+  expect(jobs.nextJob()).toBe(slot)
+  expect(kernel.takeJob(slot)).toEqual(START)
+  jobs.finishJob(slot)
 })
 
 test("a job that needs an idle Worker waits only when queuing is allowed", () => {
