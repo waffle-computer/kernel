@@ -138,7 +138,7 @@ export const clockCases = {
     turn([
       op(OpKind.WRITE, { length: BLOCK }),
       sync,
-      op(OpKind.READ),
+      op(OpKind.READ, { at: 100, length: 10 }),
       op(OpKind.INSTALL, { length: 100 }),
     ]),
   ),

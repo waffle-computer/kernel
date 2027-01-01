@@ -297,13 +297,13 @@ export const clockFaults: readonly DiskDefect[] = [
     "    forget_source(edit, inode);\n    dirty_inode(edit, inode);\n",
     "    forget_source(edit, inode);\n    edit.set(inode.row().modified(), ground::tables::store::head().latest().get() + 1);\n    dirty_inode(edit, inode);\n",
   ),
-  // The next two change a time that no later change shows.
+  // The next two change a time that no later change shows. A mount reads each file from its start, which would show the first one too early.
   clockFault(
-    "read-says-when-it-was",
+    "read-of-a-part-says-when-it-was",
     "calls-that-change-nothing",
     READS,
     "        let copied = self.copy(me.area().stage(), position, bytes);\n",
-    "        let copied = (self.row.accessed().without_lock().put(head().latest().get() + 1), self.copy(me.area().stage(), position, bytes)).1;\n",
+    "        let copied = (if position > 0.0 { self.row.accessed().without_lock().put(head().latest().get() + 1) }, self.copy(me.area().stage(), position, bytes)).1;\n",
   ),
   clockFault(
     "update-touches-the-file-of-a-user",
