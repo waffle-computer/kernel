@@ -1,12 +1,12 @@
 /** What a page hears from its disk Worker, and how long it waits for it at the end. */
-import { expect, spyOn, test } from "bun:test"
+import { expect, mock, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { errorOf, SavesLost } from "../../../../kernel/page/disk-errors.ts"
 import { progressTeller, ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { lossOf } from "../../../../kernel/page/loss.ts"
-import { OtherBuild } from "../../../../kernel/page/needs-reload.ts"
-import { OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
+import { OtherBuild, OtherLocks } from "../../../../kernel/page/needs-reload.ts"
+import { TookTooLong } from "../../../../kernel/page/start-limit.ts"
 import type { StuckVolume } from "../../../../kernel/page/stuck-volume.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
@@ -27,7 +27,7 @@ import { Errno } from "../../../../kernel/tables/files.ts"
 import { memoryFor } from "../api/memory.ts"
 import { LoopFile } from "../../../store/disk-day.ts"
 import { playTime } from "../../../store/disk/played-time.ts"
-import { mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-worker.ts"
+import { HERE, mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-worker.ts"
 
 const NEVER = 60_000
 /** Longer than the page needs to begin its wait. */
@@ -117,7 +117,7 @@ test("a start that fails ends its Worker, whatever was wrong", async () => {
   }
   const trouble = { code: "WORKSPACE_BUSY", message: "taken" } as const
   expect(await failed((worker) => worker.say({ trouble }))).toMatchObject(trouble)
-  expect(await failed((worker) => worker.say({ otherLocks: true }))).toBe(OTHER_LOCKS)
+  expect(await failed((worker) => worker.say({ otherLocks: true }))).toEqual(new OtherLocks())
   const old = await failed((worker) => worker.say({ otherBuild: true }))
   expect(old).toEqual(new OtherBuild("the disk Worker"))
   const broken = await failed((worker) => worker.onerror!({ message: "no script" }))
@@ -180,12 +180,35 @@ test("once the volume is open, the start doesn't wait for the end of its Worker 
     return new Promise(() => {})
   }
   const starting = startQuiet(worker, { whenGone })
-  worker.say({ here: true })
+  worker.say(HERE)
   while (!over) await Bun.sleep(1)
   expect(over.aborted).toBe(false)
   worker.say({ ready: 1, lostSince: undefined })
   await starting
   expect(over.aborted).toBe(true)
+})
+
+test("a Worker whose lock the page can't see gets no permission, and is refused once it says that it lives", async () => {
+  const worker = new QuietWorker()
+  const onGoAhead = mock()
+  const starting = reasonOf(startQuiet(worker, { isSeen: async () => false, onGoAhead }))
+  worker.say(HERE)
+  while (worker.told.length < 2) await Bun.sleep(1)
+  expect(worker.told.slice(1)).toEqual([{ goAhead: false }])
+  expect(worker.isEnded).toBe(false)
+  worker.say({ otherLocks: true })
+  expect(await starting).toEqual(new OtherLocks())
+  expect([worker.isEnded, onGoAhead.mock.calls]).toEqual([true, []])
+})
+test("one that has ended before the page looks for its lock is given up like any that says nothing", async () => {
+  using time = playTime()
+  const worker = new QuietWorker()
+  const startLimit = { limitMs: LIMIT_MS }
+  const starting = reasonOf(startQuiet(worker, { isSeen: async () => false, startLimit }))
+  worker.say(HERE)
+  await time.pass(2 * LIMIT_MS)
+  expect(await starting).toBeInstanceOf(TookTooLong)
+  expect(worker.isEnded).toBe(true)
 })
 
 test("an erasing Worker that goes silent after startup is ended", async () => {
@@ -195,13 +218,12 @@ test("an erasing Worker that goes silent after startup is ended", async () => {
     erase: true,
     name: "broken",
     life: "life",
-    pageLock: "page",
     handoffTimeoutMs: LIMIT_MS,
     programs: [],
   } as const
   const startLimit = { limitMs: LIMIT_MS }
   const starting = reasonOf(startQuiet(worker, { startLimit }, setup))
-  worker.say({ here: true })
+  worker.say(HERE)
   // It takes several times the limit while the Worker is still making progress.
   const step = (3 * LIMIT_MS) / 4
   await time.pass(step)

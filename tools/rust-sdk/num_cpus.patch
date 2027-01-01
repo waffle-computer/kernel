@@ -1,0 +1,25 @@
+--- a/num_cpus-1.17.0/Cargo.toml
++++ b/num_cpus-1.17.0/Cargo.toml
+@@ -45,2 +45,6 @@
+ [target.'cfg(target_os = "hermit")'.dependencies.hermit-abi]
+ version = "0.5.0"
++
++[lints.rust.unexpected_cfgs]
++level = "warn"
++check-cfg = ['cfg(target_os, values("waffle"))']
+--- a/num_cpus-1.17.0/src/lib.rs
++++ b/num_cpus-1.17.0/src/lib.rs
+@@ -359,5 +359,6 @@
+     target_os = "solaris",
+     target_os = "illumos",
+-    target_os = "fuchsia")
++    target_os = "fuchsia",
++    all(target_os = "waffle", target_feature = "atomics"))
+ )]
+ fn get_num_cpus() -> usize {
+@@ -448,4 +449,5 @@
+     target_os = "haiku",
+     target_os = "hermit",
++    all(target_os = "waffle", target_feature = "atomics"),
+     windows,
+ )))]

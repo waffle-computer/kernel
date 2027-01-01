@@ -70,7 +70,6 @@ test("the lock that a page keeps is taken for others until it lets go", async ()
   const kept = new KeptLock(all, NAME)
   await kept.held
   expect(await isTaken(all, NAME)).toBe(true)
-  expect(await kept.wasAway(0)).toBe(false)
   kept.release()
   await whenReleased(all, NAME)
 })

@@ -62,9 +62,11 @@ export class Room {
     if (program.shared) this.kernel.changes.useMemory(p.slot)
     return image
   }
+  /** A saved program needs all of its copies, and some may have come since `p` reserved the instance. Those need no new memory. */
   private hasFor(p: Task, program: Program, pages: number): boolean {
     const image = this.reserved.get(p)
-    return image?.program === program && sizeOf(image) >= pages
+    if (image?.program !== program || sizeOf(image) < pages) return false
+    return pages === 0 || this.instances.getsCopies(image)
   }
   has(p: Task): boolean {
     return this.reserved.has(p)

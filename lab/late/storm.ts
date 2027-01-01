@@ -27,8 +27,8 @@ const decoder = new TextDecoder()
 const pick = (below: number): number => Math.floor(Math.random() * below)
 /** Every line names the file, so a mixture of two shows. */
 function textOf(id: number): Uint8Array {
-  const line = `file ${id} `.padEnd(31, ".") + "\n"
-  return new TextEncoder().encode(line.repeat(1 + ((id * 37) % 11) * (PAGE / 32) * (id % 5 === 0 ? 60 : 1)))
+  const count = 1 + ((id * 37) % 11) * (PAGE / 32) * (id % 5 === 0 ? 60 : 1)
+  return new TextEncoder().encode(Array.from({ length: count }, (_, at) => `file ${id} `.padEnd(20, ".") + String(at).padStart(11, ".") + "\n").join(""))
 }
 
 export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
@@ -139,6 +139,9 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
     if (out === "" && err.includes("I/O error")) return void counts.refused++
     const id = Number(/^file (\d+) /.exec(out)?.[1])
     if (status === 0 && out === decoder.decode(textOf(id))) return void counts.whole++
+    const numbers = out.split("\n").slice(0, -1).map((line) => Number(/\d+$/.exec(line)?.[0]))
+    const jumps = numbers.flatMap((n, at) => (at > 0 && n !== numbers[at - 1]! + 1 ? [`${numbers[at - 1]}>${n} at byte ${at * 32}`] : []))
+    failures.push(`GAPS ${jumps.slice(0, 5).join(", ")}, last ${numbers.at(-1)}, wanted ${decoder.decode(textOf(id)).length} bytes`)
     failures.push(`${path}: status ${status}, ${out.length} bytes that begin with ${JSON.stringify(out.slice(0, 40))}, ${JSON.stringify(err)}`)
   }
   await Promise.all(Array.from({ length: READERS }, reading).concat(replacing(), killing(), mounting())).catch((error: unknown) => failures.push(String((error as Error).stack ?? error)))

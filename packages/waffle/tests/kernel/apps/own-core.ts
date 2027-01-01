@@ -3,7 +3,7 @@ import { type Around, type CoreModules, RustCore } from "../../../kernel/core/co
 import { bindWorker } from "../../../kernel/core/host/bind.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import type { Binding } from "../../../kernel/worker/task/binding.ts"
-import type { WorkerSetup } from "../../../kernel/worker/join.ts"
+import type { WorkerSetup } from "../../../kernel/worker/start/join.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
 

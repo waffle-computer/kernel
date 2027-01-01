@@ -7,7 +7,6 @@ import {
   M,
   MAX_FDS,
   MAX_MEMORIES,
-  MAX_THREADS,
   MEMORY_BASE,
   MemoryState,
   NONE,
@@ -107,7 +106,7 @@ export function auditThreads({ words, at }: KernelTables, wrong: string[]): void
     }
     if (words[row + P.Home] !== slot) continue
     let listed = 0
-    for (let thread = next(slot); thread !== NONE && listed <= MAX_THREADS; thread = next(thread))
+    for (let thread = next(slot); thread !== NONE && listed < at.processes; thread = next(thread))
       listed++
     if (words[row + P.Threads] !== threads[slot] || listed !== threads[slot])
       wrong.push(
