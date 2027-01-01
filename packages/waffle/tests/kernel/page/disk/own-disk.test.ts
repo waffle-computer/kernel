@@ -98,8 +98,8 @@ test("an error that has no word for itself in its stack still says what it is", 
   )
 })
 test.each([
-  { thrown: undefined, says: "undefined" },
-  { thrown: null, says: "null" },
+  { thrown: undefined, says: "the browser refused the site's files and gave no reason" },
+  { thrown: null, says: "the browser refused the site's files and gave no reason" },
   { thrown: "no reason", says: "no reason" },
   { thrown: { stack: 1 }, says: "[object Object]" },
 ])("$thrown can be thrown too", ({ thrown, says }) => {

@@ -38,10 +38,13 @@ export function troubleOf(error: unknown, volume?: string): DiskTrouble {
 }
 export const nameOf = (error: unknown): string =>
   String((error as Partial<Error> | undefined)?.name)
-/** Nobody expected it, so where it came from helps. Only Chromium says there what it is, too. Anything can be thrown, also nothing. */
+/** Firefox can end any question about files with `undefined`. A clear is one cause of that, but this alone doesn't prove one. */
+const NO_REASON = "the browser refused the site's files and gave no reason"
+/** Nobody expected it, so where it came from helps. Only Chromium says there what it is, too. Anything can be thrown. */
 function storyOf(error: unknown): string {
+  if (error === undefined || error === null) return NO_REASON
   const what = String(error)
-  const stack = (error as Partial<Error> | undefined)?.stack
+  const { stack } = error as Partial<Error>
   if (typeof stack !== "string") return what
   return stack.startsWith(what) ? stack : `${what}\n${stack}`.trimEnd()
 }
