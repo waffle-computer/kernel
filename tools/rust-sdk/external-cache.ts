@@ -95,16 +95,18 @@ function libraries({ stdout }: OwnedResult) {
 
 /** LTO orders a program's modules by these names, so they may not depend on where the SDK is. */
 async function checkLibraryNames(input: Project, moved: Project) {
-  const build = [json, "--target-dir"]
+  const command = [json, "--target-dir"]
   // Both have to end before the test's folder goes, also when one fails.
   const builds = await Promise.allSettled([
-    invoke({ ...moved, env: input.env }, build.concat("here")),
-    invoke(moved, build.concat("there")),
+    invoke({ ...moved, env: input.env }, command.concat("here")).then(libraries),
+    invoke(moved, command.concat("there")).then(libraries),
   ])
-  const [names, others] = builds.map((result) => {
-    if (result.status === "rejected") throw result.reason
-    return libraries(result.value)
-  })
+  const failures = builds.flatMap((build) => (build.status === "rejected" ? [build.reason] : []))
+  if (failures.length > 0)
+    throw new AggregateError(failures, "A build of the SDK folder test failed")
+  const [names, others] = builds.flatMap((build) =>
+    build.status === "fulfilled" ? [build.value] : [],
+  )
   assert.ok(names.some((name) => name.startsWith("libcore-")))
   assert.deepEqual(others, names)
 }
