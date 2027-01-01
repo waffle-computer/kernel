@@ -215,6 +215,9 @@ fn stamp(now: Moment) -> i32 {
 
 /// The Worker with the lowest number that has nothing to do and all that the job needs, so that those which the page has added last
 /// have the least to do and can go again. Never `own`, which wants to give it away.
+///
+/// A Worker says without the lock that it has nothing to do, so it may say that while somebody gives it a process. Until it has taken
+/// that one, it gets no other.
 fn idle_worker(
     own: Owner,
     program: Option<ProgramId>,
@@ -226,6 +229,7 @@ fn idle_worker(
             && worker.row().state().is(WorkerState::Idle)
             && knows(worker, program, kind)
             && has_memory(worker, memory)
+            && given_to(worker).is_none()
     })
 }
 #[inline(always)]
@@ -290,6 +294,9 @@ pub extern "C" fn next_job(caller: u32, may_queue: i32, now: Moment) -> Answer {
     }
     lock::with(&mut outside, me.worker, |locked| {
         let given = given_to(worker);
+        if given.is_some() {
+            make_busy(locked, worker);
+        }
         if given.is_some() || may_queue == 0 {
             return Ok::<_, Refusal>(given);
         }
@@ -297,21 +304,24 @@ pub extern "C" fn next_job(caller: u32, may_queue: i32, now: Moment) -> Answer {
     })
     .into()
 }
+fn make_busy(me: Locked, worker: WorkerId) {
+    let state = worker.row().state();
+    if state.is(WorkerState::Idle) {
+        me.set(state, WorkerState::Busy);
+    }
+}
 #[inline(always)]
 fn take_queued(me: Locked, worker: WorkerId, now: i32) -> Option<Slot> {
     // One that has not begun would count as idle from then on. And the page marks a Worker before it ends it.
     if !is_there(worker) {
         return None;
     }
-    let state = worker.row().state();
     let slot = queued_for(worker, now)?;
     let row = slot.row();
     me.set(row.state(), ProcessState::Running);
     me.set(row.worker(), Lives::In(worker));
     me.add(global::queued(), -1);
-    if state.is(WorkerState::Idle) {
-        me.set(state, WorkerState::Busy);
-    }
+    make_busy(me, worker);
     Some(slot)
 }
 /// Also without the lock, and then it is only a hint.
