@@ -15,6 +15,8 @@ import { connectRequestAdapter } from "./preview-host-reference"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+/** As a host has them that read the browser's bytes. */
+const lettersOf = (text: string) => Buffer.from(text).toString("latin1")
 const origin = "https://preview.example.test"
 
 function socketRequest(url = origin, headers: [string, string][] = []): PreviewSocketRequest {
@@ -652,12 +654,12 @@ test("W10 authenticated wire headers preserve Origin, Cookie, duplicates and rep
   }
 })
 
-test("a Cookie with Japanese text reaches the server as UTF-8 over HTTP and upgrades", async () => {
+test("a Cookie with the bytes of Japanese text reaches the server unchanged over HTTP and upgrades", async () => {
   const cookie = Buffer.from(
     "436f6f6b69653a206e616d653de697a5e69cac3b20653dc3a90d0a", // "Cookie: name=日本; e=é\r\n"
     "hex",
   )
-  const headers: [string, string][] = [["Cookie", "name=日本; e=é"]]
+  const headers: [string, string][] = [["Cookie", lettersOf("name=日本; e=é")]]
   const f = fixture("HTTP/1.1 204 No Content\r\n\r\n")
   const host = await f.router.bindHost({ port: 3137 })
   try {
@@ -686,10 +688,11 @@ test("wire header syntax validation rejects injection and non-HTTP bytes before 
     for (const headers of [
       [["bad name", "value"]],
       [["x-test", "line\r\ninjected: yes"]],
-      [["cookie", "日本\u0000"]],
-      [["cookie", "日本\r"]],
-      [["cookie", "日本\ninjected: yes"]],
-      [["cookie", "日本\u007f"]],
+      [["cookie", lettersOf("日本") + "\u0000"]],
+      [["cookie", lettersOf("日本") + "\r"]],
+      [["cookie", lettersOf("日本") + "\ninjected: yes"]],
+      [["cookie", lettersOf("日本") + "\u007f"]],
+      [["cookie", "日本"]],
       [["x-test", "wide\u0100"]],
     ] satisfies [string, string][][]) {
       const messages = await wireHTTP(host, headers)
