@@ -35,7 +35,6 @@ import { Ctl } from "../../../kernel/tables/events.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Domain, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
-import { WIDE } from "../../../kernel/abi/module-shape.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
@@ -59,6 +58,7 @@ import { copyCrates, CRATES, REPOSITORY } from "./planted.ts"
 import { atMoment, inTime, putQuestions, toRead } from "./polling.ts"
 import { makeFarApart, resize } from "./programs.ts"
 import { childOf } from "./relatives.ts"
+import { nameForWasm } from "./replies.ts"
 import type { Site } from "./sim.ts"
 import { inet } from "./socket-steps.ts"
 import { chooseCore } from "./version.ts"
@@ -437,7 +437,8 @@ class Room {
    */
   private writes(): Imports[string] {
     type Made = (...args: Args) => bigint
-    const made = (name: string) => this.core.kernel[`${WIDE}${name}`] as unknown as Made
+    const { kernel } = this.core
+    const made = (name: string) => kernel[nameForWasm(kernel, name)] as unknown as Made
     const [list, write, rest] = [made("list"), made("write"), made("rest")]
     const some = (bytes: number): number =>
       this.way.isWhole || bytes > LONG_BYTES ? bytes : Math.min(bytes, SHORT)
@@ -479,7 +480,10 @@ class Room {
       rest: (caller: number) => (this.left > 0 ? BigInt(this.left) : rest(caller)),
     }
     return Object.fromEntries(
-      Object.entries(calls).map(([name, call]) => [WIDE + name, call as WebAssembly.ImportValue]),
+      Object.entries(calls).map(([name, call]) => [
+        nameForWasm(kernel, name),
+        call as WebAssembly.ImportValue,
+      ]),
     )
   }
 

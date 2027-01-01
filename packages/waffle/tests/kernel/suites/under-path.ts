@@ -228,6 +228,22 @@ async function afterWrongExchange(
   asked.wrong = undefined
   return mapping(page)
 }
+/** The browser has kept something else from before the server had the right file. No Worker knows that yet, and the first one asks for it. */
+async function whenKept(
+  page: TestPage,
+  asked: Asked,
+  answer: NonNullable<Wrong["answer"]>,
+): Promise<Output> {
+  asked.wrong = { file: EXCHANGE, answer, says: "" }
+  await page.evaluate(
+    async (file) => void (await (await fetch(file, { cache: "reload" })).arrayBuffer()),
+    EXCHANGE,
+  )
+  asked.wrong = undefined
+  const got = await mapping(page)
+  const why = unlike([asked.wrongTimes, asked.timesOf(EXCHANGE)], [1, 1])
+  return why ? { out: got.out, err: `${got.err}the server was asked: ${why}` } : got
+}
 const saysOf = ({ url }: TestPage, file: string, says: string): string =>
   `Could not load ${new URL(PAGE.slice(1) + file, url).href}: ${says}`
 const CASES: readonly Case[] = [
@@ -335,6 +351,21 @@ const CASES: readonly Case[] = [
       const other = await kernelOfAnotherBuild(EXCHANGE_FILE)
       const answer = () => kept(other, WASM_TYPE)
       return afterWrongExchange(page, asked, { answer, says: OTHER_VERSION })
+    },
+  },
+  {
+    name: "a program that maps a file, when the browser has kept that there is nothing for it",
+    loads: [EXCHANGE],
+    out: MAPPED,
+    work: (page, _run, asked) => whenKept(page, asked, lost),
+  },
+  {
+    name: "a program that maps a file, when the browser has kept what that needs of another build",
+    loads: [EXCHANGE],
+    out: MAPPED,
+    async work(page, _run, asked) {
+      const other = await kernelOfAnotherBuild(EXCHANGE_FILE)
+      return whenKept(page, asked, () => kept(other, WASM_TYPE))
     },
   },
   {
