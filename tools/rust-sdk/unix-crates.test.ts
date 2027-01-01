@@ -12,6 +12,7 @@ walkdir tree
 walkdir tree/link
 walkdir tree/sub
 walkdir tree/sub/file
+rayon 499500
 `
 }
 
@@ -22,7 +23,13 @@ describe("chrono, nix and walkdir use Unix clocks, descriptors and directories",
       () =>
         checkPorts({
           directory: "unix-crates",
-          ports: ["chrono@0.4.46", "nix@0.32.0", "tokio@1.55.1", "walkdir@3.1.1"],
+          ports: [
+            "chrono@0.4.46",
+            "nix@0.32.0",
+            "num_cpus@1.17.0",
+            "tokio@1.55.1",
+            "walkdir@3.1.1",
+          ],
           host: output("ok"),
           guest: output("ENOSYS"),
           threads,

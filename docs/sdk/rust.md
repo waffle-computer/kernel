@@ -243,6 +243,7 @@ source notes list each change.
 | `tokio` 1.55.1                     | [its Unix implementation](../bun-patches.md#tokio-on-waffle)                |
 | `chrono` 0.4.46                    | [the Unix clock and local time zone](../bun-patches.md#chrono-on-unix)      |
 | `nix` 0.32.0                       | [Waffle's Unix calls and error numbers](../bun-patches.md#nix-on-waffle)    |
+| `num_cpus` 1.17.0                  | [the number of processors](../bun-patches.md#num_cpus-on-waffle)            |
 | `walkdir` 3.1.1                    | [Unix directory entries](../bun-patches.md#walkdir-on-waffle)               |
 
 Set `sdk` to the `root` that `installRustSdk` returned, or to the absolute
@@ -253,7 +254,7 @@ your Cargo workspace, stage the patches and update the affected entries in
 ```sh
 cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
 cargo +nightly-2026-09-15 fetch --locked
-for dep in backtrace@0.3.76 chrono@0.4.46 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 nix@0.32.0 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1 walkdir@3.1.1; do
+for dep in backtrace@0.3.76 chrono@0.4.46 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 nix@0.32.0 num_cpus@1.17.0 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1 walkdir@3.1.1; do
   cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
 done
 cargo +nightly-2026-09-15 build --locked --config "$cfg"
@@ -275,6 +276,22 @@ With its default features, `chrono` reads the clock through Rust's
 Use a POSIX rule such as `TZ=NPT-5:45` or install the named zone's file under
 `/usr/share/zoneinfo` in the guest. If the zone can't be read, Chrono falls
 back to UTC. The browser's time zone doesn't enter the calculation.
+
+### How many threads to start
+
+On the threads target, `std::thread::available_parallelism()`, `num_cpus` and
+`sysconf(_SC_NPROCESSORS_ONLN)` report the processors that the browser shows,
+16 at most. `rayon` and tokio's multi-threaded runtime start that many workers
+by default. On the private target, which has no threads, Rust's function and
+`num_cpus` report 1.
+
+A process can have 32 threads beside its first. Memory ends sooner: by default,
+each Rust thread takes 1 MiB for its stack, and the whole program has 32 MiB. Sixteen
+workers leave less than half of that for data, and two such pools don't fit. A
+program that needs more memory or uses both crates should set smaller pools with
+`ThreadPoolBuilder::num_threads` and `Builder::worker_threads`. Leave room for
+the threads that tokio adds for files and names, which
+`Builder::max_blocking_threads` limits.
 
 ### What nix supports
 
@@ -425,6 +442,7 @@ rename and removal.
 - If the Rust compiler or sources are missing, run `bun "$sdk/tools/rust-sdk/install-nightly.ts"`. The SDK uses its pinned compiler even in a project with a toolchain file.
 - For a C SDK mismatch, check `VERSION` under `WASI_SDK_PATH`. To use local Waffle C builds, set `WAFFLE_DEV_SYSROOT` to the directory containing the two C target directories.
 - For a cold offline build, run the same build online once. Keep the SDK on a local filesystem that supports file locks and atomic rename.
+- To build offline from archived crates, name a [local registry](https://doc.rust-lang.org/cargo/reference/source-replacement.html#local-registry-sources) as the replacement for `crates-io` in `$CARGO_HOME/config.toml`. It needs the crates of four lockfiles: the program's, the SDK's `tools/rust-sdk/libc-source/Cargo.lock` and `tools/rust-sdk/ports/Cargo.lock`, and `lib/rustlib/src/rust/library/Cargo.lock` in the pinned nightly. For its own crates, the SDK reads only that config and only with `--offline` or `--frozen`.
 - Remove guest linker, CC, CXX, AR, RANLIB, CFLAGS, CXXFLAGS, CXXSTDLIB and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 

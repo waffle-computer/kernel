@@ -8,6 +8,7 @@ use ground::edit::{Edit, Names, edit};
 use ground::ids::{HandleId, InodeId, Node, Owner, Slot};
 use ground::lock::{self, Locked, Outside};
 use ground::say;
+use ground::tables::area::Area;
 use ground::tables::global;
 use ground::tables::store::{Mode, head};
 use ground::text::Text;
@@ -268,6 +269,11 @@ pub extern "C" fn processes(caller: u32) -> Reply {
         Ok::<u32, Refusal>(text.bytes())
     })
     .into()
+}
+/// As the one in `core/src/calls.rs`, for the answer of `processes`.
+#[unsafe(no_mangle)]
+pub extern "C" fn keep_more(more: u32) {
+    Area::own().more().put(more);
 }
 /// A text whose two parts say that they are longer than any can be. Answers how long all of it is.
 #[unsafe(no_mangle)]

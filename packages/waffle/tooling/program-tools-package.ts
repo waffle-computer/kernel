@@ -115,6 +115,7 @@ export const rustSdkSources = [
   "tools/rust-sdk/metadata.ts",
   "tools/rust-sdk/mio.patch",
   "tools/rust-sdk/nix.patch",
+  "tools/rust-sdk/num_cpus.patch",
   "tools/rust-sdk/options.ts",
   "tools/rust-sdk/platform.ts",
   "tools/rust-sdk/ports.ts",
@@ -128,6 +129,7 @@ export const rustSdkSources = [
   "tools/rust-sdk/stop-signal.ts",
   "tools/rust-sdk/target.ts",
   "tools/rust-sdk/tokio.patch",
+  "tools/rust-sdk/vendor.ts",
   "tools/rust-sdk/walkdir.patch",
 ] as const
 

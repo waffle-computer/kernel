@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import type { CommandResult } from "../../packages/waffle/index.ts"
+import { processors } from "../../packages/waffle/kernel/abi/processors.ts"
 import { MAX_THREADS } from "../../packages/waffle/kernel/tables/layout.ts"
 import { ProcessExitKind, Signal } from "../../packages/waffle/proc/types.ts"
 import { RrType } from "../../packages/waffle/tests/dns-lab.ts"
@@ -127,6 +128,7 @@ workload(
     const path = "/bin/threads"
     const cases = [
       ["joins"],
+      ["processors", String(processors())],
       ["stacks", String(MAX_THREADS)],
       ["recovery", String(PROGRAM_MAX_MEMORY_BYTES)],
     ] as const

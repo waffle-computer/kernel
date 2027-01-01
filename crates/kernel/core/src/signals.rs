@@ -234,7 +234,13 @@ fn send_to(me: Locked, slot: Slot, signal: Signal, keeps: &Word<SignalSet>) {
     me.wake(slot);
     // Only SIGKILL acts on a process that is stopped. All else waits until it goes on.
     let acts = !caught && !blocked && row.critical().is(0) && process.stopped().is(None);
-    if signal == Signal::KILL || acts {
+    let ends = signal == Signal::KILL || acts && !STOPS.has(signal);
+    // While the threads leave for the next program, only what is for one of them comes here. As on Linux it goes with that thread,
+    // unless it ends them all. It can't wait: the row of the first thread is that of the next program.
+    if !process.after().is(Job::None) && !ends {
+        return;
+    }
+    if ends || acts {
         return act(me, home, signal);
     }
     keep(me, keeps, signal);

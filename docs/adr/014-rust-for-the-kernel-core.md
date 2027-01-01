@@ -43,6 +43,9 @@ Workers, making instances and memories, suspending a program, timers, the disk a
 - **No state outside the tables.** The instances of all Workers share one memory, so a module may have no data, no stack in
   memory and no variables but the few registers that are named. The compiler decides whether there are any, so
   `packages/waffle/scripts/kernel-module.ts` looks at every build and refuses one that has them.
+- **No 64-bit answer for JavaScript.** Firefox can make a call to a Wasm function twice when that answers with an i64. So the
+  same tool gives each such function a second version, which answers with the upper half and keeps the lower one for the next
+  line of JavaScript, and refuses a module that offers JavaScript anything else. Only other modules call the function itself.
 - **No allocation and no dependencies.** The crates use neither `std` nor `alloc`. `unsafe` stays in the files that touch
   memory or offer a call.
 - **Every change can be undone.** A call writes each old value to a list in the tables before it changes it. When a Worker
