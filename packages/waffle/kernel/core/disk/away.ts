@@ -42,8 +42,8 @@ export class AwayInRust {
 
   /**
    * Gives the directory in `row` a table of its names that are only on the disk, or a new one that has more room. The tree has to have
-   * everything that was taken from memory. 0, also when there is no such directory any more, or -errno: `ENOMEM` when the cache has no
-   * room for it, or when it has too many names for any table.
+   * everything that was taken from memory. 0, also when there is no such directory any more, or -errno: `ENOSPC` when the cache has no
+   * room for it now, and `ENOMEM` when it has too many names for any table.
    */
   make(row: number): number {
     const { w, at } = this.given
@@ -110,7 +110,7 @@ export class AwayInRust {
       const first = this.core.expectAway(pages)
       if (first !== -Errno.NOSPC) return first
     }
-    return -Errno.NOMEM
+    return -Errno.NOSPC
   }
   private fill(numbers: number, names: Int32Array): void {
     const { w } = this.given

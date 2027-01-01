@@ -319,7 +319,7 @@ const cases: Cases = {
     while (fill());
     const { free } = folder
     f.isTrue(`no room for a table in ${free} pages`, free < LARGE_TABLE)
-    f.equal("a table beside changed pages", folder.makeFor(MANY), -Errno.NOMEM)
+    f.equal("a table beside changed pages", folder.makeFor(MANY), -Errno.NOSPC)
     f.equal("free pages", folder.free, free)
     f.equal("the core says the same", core.expectAway(LARGE_TABLE), -Errno.NOSPC)
     f.isWhole(h)
@@ -363,7 +363,7 @@ const cases: Cases = {
       return true
     }
     const taken = new AwayInRust(core, { w: folder.w, at, index: disk.index }, { hasRoom })
-    f.equal("a table", taken.make(folder.row), -Errno.NOMEM)
+    f.equal("a table", taken.make(folder.row), -Errno.NOSPC)
     f.isTrue("it has tried more than once", tries > 1)
     folder.w[Head.PAGES_LEFT] = free
     folder.isRight("without a table")
