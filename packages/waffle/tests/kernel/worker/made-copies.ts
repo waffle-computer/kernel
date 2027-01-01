@@ -9,6 +9,6 @@ export const NO_MEMORY = new RangeError("WebAssembly.Memory(): could not allocat
 
 export async function madeCopies({ bytes }: Pick<Forking, "bytes">): Promise<Copies> {
   const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
-  const copies = companionOf(bytes(), (from) => synthesize(from).bytes)
+  const copies = companionOf(bytes()!, (from) => synthesize(from).bytes)
   return { module: await WebAssembly.compile(copies), hasAll: true }
 }

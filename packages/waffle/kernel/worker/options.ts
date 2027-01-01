@@ -27,6 +27,8 @@ export interface Forking {
   readonly module: WebAssembly.Module
   /** A copy of its file, which only the way without the build's files needs. The page has it when the system image doesn't. */
   readonly bytes: () => Uint8Array<ArrayBuffer> | undefined
+  /** What the page has brought instead. Without memory the copies are made again, and a package should not bring this each time. */
+  brought?: Uint8Array
 }
 export interface Copies {
   readonly module: WebAssembly.Module
