@@ -4,11 +4,11 @@ import { createHash } from "node:crypto"
 import type { PreparedReceipt } from "../packages/waffle/programs/index.ts"
 
 export const SMOKE_RELEASE = {
-  schema: "waffle-program-release/6",
-  tag: "programs-v0.0.44",
-  assetBase: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.44/",
-  catalogUrl: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.44/catalog.json",
-  catalogSha256: "a8d255a274309d5576f2d3cf4b16a0281745ba388882907fed644adb7d293e88",
+  schema: "waffle-program-release/7",
+  tag: "programs-v0.0.45",
+  assetBase: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/",
+  catalogUrl: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json",
+  catalogSha256: "0000000000000000000000000000000000000000000000000000000000000000",
   hostInterface: 11,
   catalogMaxBytes: 16 * 1024 * 1024,
 } as const

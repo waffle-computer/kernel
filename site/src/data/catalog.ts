@@ -1,8 +1,8 @@
 import { BUILD_RECIPES_URL, GITHUB, PROJECTS } from "../home"
 import relay from "../../../packages/waffle-relay/package.json"
 
-// 46 coreutils + 2 findutils + grep + 2 ripgrep + sed, built in waffle-computer/build-recipes.
-export const baseCount = 52
+// 46 coreutils + 2 findutils + grep + 2 ripgrep, built in waffle-computer/build-recipes.
+export const baseCount = 51
 
 const Group = {
   Base: "base",
@@ -43,7 +43,7 @@ function recipe(
   }
 }
 
-// Program recipes live in waffle-computer/build-recipes and publish waffle-program-release/6
+// Program recipes live in waffle-computer/build-recipes and publish waffle-program-release/7
 // releases to packages.waffleos.dev. Archives carry full third-party notices.
 const packages: readonly Entry[] = [
   recipe(
@@ -69,14 +69,7 @@ const packages: readonly Entry[] = [
   ),
   recipe(Group.Base, "@waffle-os/grep", "grep", "MIT AND BSD-2-Clause", "FreeBSD grep"),
   recipe(Group.Base, "@waffle-os/ripgrep", "ripgrep", "MIT", "Recursive search with rg"),
-  recipe(Group.Base, "@waffle-os/sed", "sed", "MIT", "Stream editing with uutils sed"),
-  recipe(
-    Group.Wasi,
-    "@waffle-os/git-wasi",
-    "git-wasi",
-    "GPL-2.0-only",
-    "Git 2.56.0 for WASI",
-  ),
+  recipe(Group.Wasi, "@waffle-os/git-wasi", "git-wasi", "GPL-2.0-only", "Git 2.56.0 for WASI"),
   recipe(
     Group.Wasi,
     "@waffle-os/python",
@@ -92,7 +85,14 @@ const packages: readonly Entry[] = [
     "@waffle-os/diffutils",
     "diffutils",
     "MIT AND GPL-3.0-or-later",
-    "GNU diff and cmp",
+    "GNU diff, cmp, diff3 and sdiff",
+  ),
+  recipe(
+    Group.Wasi,
+    "@waffle-os/sed",
+    "sed",
+    "MIT AND GPL-3.0-or-later",
+    "Stream editing with GNU sed",
   ),
   {
     name: relay.name,

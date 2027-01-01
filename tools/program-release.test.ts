@@ -59,10 +59,11 @@ test("SMOKE_RELEASE pins an exact 64-hex catalog digest on packages.waffleos.dev
   )
 })
 
-test("fetchPinnedCatalog rejects a correctly hashed catalog with the old payload schema", async () => {
+/** What the reader says to a catalog of this version whose bytes are those that somebody asked for. */
+function readCatalogOf(schema: string) {
   const bytes = new TextEncoder().encode(
     JSON.stringify({
-      schema: "waffle-program-release/4",
+      schema,
       tag: SMOKE_RELEASE.tag,
       assetBase: SMOKE_RELEASE.assetBase,
       runtime: { waffleHostInterface: SMOKE_RELEASE.hostInterface },
@@ -70,8 +71,11 @@ test("fetchPinnedCatalog rejects a correctly hashed catalog with the old payload
     }),
   )
   const fetchImpl = (async () => new Response(bytes)) as unknown as typeof fetch
-  await assert.rejects(
-    fetchPinnedCatalog({ fetchImpl, sha256: sha256Hex(bytes) }),
-    /catalog schema/,
-  )
+  return fetchPinnedCatalog({ fetchImpl, sha256: sha256Hex(bytes) })
+}
+
+test("fetchPinnedCatalog takes a catalog of version 7 and refuses the version before", async () => {
+  const { schema } = await readCatalogOf("waffle-program-release/7")
+  assert.equal(schema, SMOKE_RELEASE.schema)
+  await assert.rejects(readCatalogOf("waffle-program-release/6"), /catalog schema/)
 })

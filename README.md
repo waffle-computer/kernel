@@ -119,24 +119,30 @@ Compile upstream or custom guests targeting Waffle's sysroot and host ABI:
 
 ## Upstream userland and ecosystem
 
-Upstream Unix tools are built to `wasm32-wasip1` in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) and published as versioned `waffle-program-release/6` catalogs under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm ([Program releases](docs/program-release.md)). `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
+Upstream Unix tools are built to `wasm32-wasip1` in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) and published as versioned `waffle-program-release/7` catalogs under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm ([Program releases](docs/program-release.md)). `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
 
 The table lists program families from the build recipes. The [version matrix](docs/reference/compatibility.md) explains how to match programs to a runtime.
 
 | Package | Commands / role | Upstream source | License |
 | --- | --- | --- | --- |
-| `@waffle-os/base` | 52 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`) | Permissive utility bundle | MIT (permissive dependencies) |
+| `@waffle-os/base` | 51 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`) | Permissive utility bundle | MIT (permissive dependencies) |
 | `@waffle-os/coreutils` | 46 utilities, such as `cat`, `cp`, `date`, `dd`, `env`, `ls`, `sort`, `tr`, `which`, `clear` and 9 checksum tools | uutils coreutils, ncurses `clear`, Waffle `which` | `MIT AND X11-distribute-modifications-variant` |
 | `@waffle-os/findutils` | `find`, `xargs` | uutils findutils | `MIT` |
 | `@waffle-os/grep` | `grep` | FreeBSD `grep` | `MIT AND BSD-2-Clause` |
 | `@waffle-os/ripgrep` | `rg`, `rg-threads` | ripgrep | `MIT` (plus upstream notices) |
-| `@waffle-os/sed` | `sed` | uutils sed | `MIT` |
 | `@waffle-os/git-wasi` | `git` (WASI) | Upstream Git 2.56.0 (`NO_PTHREADS`) | `GPL-2.0-only` |
 | `@waffle-os/python` | `python` (single archive with stdlib and `os.fork()`) | CPython 3.15.2 | `MIT AND PSF-2.0` |
 | `@waffle-os/awk` | `awk` | The One True Awk | `LicenseRef-Lucent-One-True-Awk` |
 | `@waffle-os/jq` | `jq` | jq 1.8.2 + Oniguruma | `MIT` (plus upstream notices) |
 | `@waffle-os/tar` | `tar` | libarchive `bsdtar` + zlib | `MIT` (plus upstream notices) |
-| `@waffle-os/diffutils` | `diff`, `cmp` (opt-in) | GNU diffutils | `MIT AND GPL-3.0-or-later` |
+| `@waffle-os/diffutils` | `diff`, `cmp`, `diff3`, `sdiff` (opt-in) | GNU diffutils | `MIT AND GPL-3.0-or-later` |
+| `@waffle-os/sed`, `@waffle-os/gzip`, `@waffle-os/patch` | `sed`, `gzip`, `gunzip`, `zcat`, `patch` (opt-in) | The GNU programs | `MIT AND GPL-3.0-or-later` (plus upstream notices) |
+| `@waffle-os/less` | `less` (opt-in) | less with ncurses | `GPL-3.0-or-later` (plus upstream notices) |
+| `@waffle-os/util-linux` | `column`, `rev` (opt-in) | util-linux | `GPL-2.0-or-later` (plus upstream notices) |
+| `@waffle-os/libarchive` | `unzip` | libarchive `bsdunzip` | `MIT` (plus upstream notices) |
+| `@waffle-os/sqlite3` | `sqlite3` | SQLite | `blessing` (public domain) |
+| `@waffle-os/file` | `file` | file with its database | `MIT` (plus upstream notices) |
+| `@waffle-os/tree`, `@waffle-os/binutils` | `tree`, `strings` (opt-in) | tree and GNU Binutils | `GPL-2.0-or-later`, `GPL-3.0-or-later` (plus upstream notices) |
 | `@waffle-os/relay` | Outbound TCP/UDP relay client | Waffle relay transport | `MIT` |
 
 Check the notices and effective SPDX expression in the exact archive you distribute, plus the source adaptation ledger in [docs/bun-patches.md](docs/bun-patches.md).
@@ -165,4 +171,4 @@ Read [Programs and userland](docs/programs.md) and [Runtime, program and sysroot
 
 ## License
 
-The runtime is [MIT](LICENSE). Program packages declare their own licenses. `@waffle-os/git-wasi` (`GPL-2.0-only`) and `@waffle-os/diffutils` (`MIT AND GPL-3.0-or-later`) are GPL programs that Waffle runs as processes. Copied or adapted upstream code is documented in [docs/bun-patches.md](docs/bun-patches.md) with third-party notices in [LICENSES/](LICENSES/). Report security issues through [SECURITY.md](SECURITY.md).
+The runtime is [MIT](LICENSE). Program packages declare their own licenses. Some of them, such as `@waffle-os/git-wasi` (`GPL-2.0-only`) and `@waffle-os/sed` (`MIT AND GPL-3.0-or-later`), are GPL programs that Waffle runs as processes. Copied or adapted upstream code is documented in [docs/bun-patches.md](docs/bun-patches.md) with third-party notices in [LICENSES/](LICENSES/). Report security issues through [SECURITY.md](SECURITY.md).

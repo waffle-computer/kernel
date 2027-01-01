@@ -33,19 +33,28 @@ available by name. [Choose individual programs or preload](guides/configure-prog
 when the page needs only part of a family.
 
 The base command set in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes)
-contains 52 commands: `coreutils` contributes 46 (including threaded `dd`), and the
-other base families provide `find`, `xargs`, `grep`, `rg`, `rg-threads` and `sed`. The
+contains 51 commands: `coreutils` contributes 46 (including threaded `dd`), and the
+other base families provide `find`, `xargs`, `grep`, `rg` and `rg-threads`. The shell group adds
+`/bin/sh` and the other programs that ordinary scripts call, some of them under the GPL. A release's
+catalog [names the families of both](program-release.md#release-format-waffle-program-release7). The
 packages on npm are [older and don't run on the current runtime](status.md).
 
-| Optional family    | Execution and dependencies                                                   |
-| ------------------ | ---------------------------------------------------------------------------- |
-| `git-wasi`         | Upstream Git 2.56.0 built with `NO_PTHREADS`. GPL-2.0-only. |
-| `python`           | CPython 3.15.2 with its standard library in one archive.                     |
-| `awk`, `jq`, `tar` | WASI builds of One True Awk, jq and libarchive's bsdtar.                     |
-| `diffutils`        | GNU `diff` and `cmp`. GPL-3.0-or-later.                                      |
+| Optional family            | Group | What it has                                                                                  |
+| -------------------------- | ----- | -------------------------------------------------------------------------------------------- |
+| `dash`, `bash`             | Shell | `/bin/sh` and GNU Bash. GPL.                                                                 |
+| `awk`, `tar`               | Shell | One True Awk and libarchive's bsdtar.                                                        |
+| `sed`, `gzip`, `patch`     | Shell | The GNU programs. GPL-3.0-or-later.                                                          |
+| `diffutils`                | Shell | GNU `diff`, `cmp`, `diff3` and `sdiff`. GPL-3.0-or-later.                                    |
+| `less`                     | Shell | The pager and its `lessecho`. GPL-3.0-or-later.                                              |
+| `libarchive`               | Shell | `unzip`.                                                                                     |
+| `util-linux`               | Shell | `column` and `rev`. GPL-2.0-or-later.                                                        |
+| `git-wasi`                 |       | Upstream Git 2.56.0 built with `NO_PTHREADS`. GPL-2.0-only.                                  |
+| `python`                   |       | CPython 3.15.2 with its standard library in one archive.                                     |
+| `jq`, `sqlite3`            |       | jq and the SQLite shell.                                                                     |
+| `file`, `tree`, `binutils` |       | `file` with its database, `tree`, and GNU `strings`. `tree` and `strings` are under the GPL. |
 
 Upstream recipes live in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes)
-and publish `waffle-program-release/6` catalogs to `packages.waffleos.dev/v1/program-releases/`.
+and publish `waffle-program-release/7` catalogs to `packages.waffleos.dev/v1/program-releases/`.
 `@waffle-os/relay` provides [network transport](network.md), outside the command set.
 
 ## Distribution and licenses
