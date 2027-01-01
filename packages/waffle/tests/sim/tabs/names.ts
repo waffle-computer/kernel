@@ -76,3 +76,6 @@ export const TabsExcuse = {
   DELETED_FILES: "excused.a-question-from-before-a-clear-deletes-the-new-files",
 } as const
 export type TabsExcuse = (typeof TabsExcuse)[keyof typeof TabsExcuse]
+
+/** In the trace when a clear has taken the site's files. */
+export const FILES_GONE = { gone: "files" } as const

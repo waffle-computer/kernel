@@ -8,6 +8,8 @@ import { newSeat, promisedWaits, type Seat } from "../../../kernel/abi/placement
 import { Clock, ENOSYS, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
+import type { Offers } from "../../../kernel/core/host-calls.ts"
+import { WIDE } from "../../../kernel/abi/module-shape.ts"
 import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
@@ -88,16 +90,18 @@ export class Lanes {
     const watched = Object.create(core, { kernel: { value: this.watch(core.kernel) } }) as RustCore
     this.rust = new LaneCore(watched, module, calls, waits, { note, take: () => this.take() })
   }
-  private watch(kernel: WebAssembly.Exports): WebAssembly.Exports {
+  private watch(kernel: Offers): Offers {
     const watched = WATCHED.map((name) => {
-      const make = kernel[name] as (...args: Args) => bigint
-      const tells = (...args: Args): bigint => {
+      // The module for lanes calls this one, when there are two.
+      const offered = WIDE + name in kernel ? WIDE + name : name
+      const make = kernel[offered] as unknown as (...args: Args) => bigint | number
+      const tells = (...args: Args): bigint | number => {
         this.onCall(name)
         return make(...args)
       }
-      return [name, tells] as const
+      return [offered, tells] as const
     })
-    return { ...kernel, ...Object.fromEntries(watched) }
+    return { ...kernel, ...Object.fromEntries(watched) } as Offers
   }
   /** Only for a case that asks: from then on whoever waits for the lock needs it to be there. */
   get rival(): Rival {
