@@ -41,11 +41,15 @@ test("its bytes are behind the window, and none follow them", () => {
 })
 test("the calls of a handler have their own, and then the first ones are there again", () => {
   const guest = sent()
+  guest.forget()
+  send(guest, TEXT)
   const bringBack = guest.putAside()
   expect(guest.part(WINDOW_BYTES, 1)).toBeUndefined()
-  send(guest, "another")
-  expect(textAt(guest, WINDOW_BYTES)).toBe("another")
-  guest.forget()
+  for (const text of [TEXT.toUpperCase(), "another"]) {
+    send(guest, text)
+    expect(textAt(guest, WINDOW_BYTES)).toBe(text)
+    guest.forget()
+  }
   bringBack()
   expect(textAt(guest, WINDOW_BYTES)).toBe(TEXT)
   guest.forget()

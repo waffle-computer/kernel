@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -16,11 +17,23 @@ static int fail(const char *what, int error) {
   printf("%s: %s\n", what, strerror(error));
   return 1;
 }
+/* Comes back once both programs are here. */
+static int meet(void) {
+  struct stat here = {0};
+  int fd = open("here", O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (fd < 0 || write(fd, "x", 1) != 1) return fail("here", errno);
+  while (here.st_size < 2) {
+    if (fstat(fd, &here) != 0) return fail("fstat", errno);
+    usleep(100);
+  }
+  return 0;
+}
 /* Many records of one letter. */
 static int append(const char *path, char letter) {
   int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
   if (fd < 0) return fail(path, errno);
   memset(record, letter, sizeof record);
+  if (meet() != 0) return 1;
   for (int i = 0; i < ROUNDS; i++)
     if (write(fd, record, sizeof record) != RECORD) return fail("write", errno);
   return 0;

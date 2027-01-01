@@ -75,7 +75,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "large appends of two programs are whole",
-    script: "large append log a & large append log b & wait; large look log; rm log",
+    script: "large append log a & large append log b & wait; large look log; rm log here",
     out: lines("24 records, 0 torn"),
   },
   {

@@ -11,6 +11,8 @@ const NOTHING = new Uint8Array(0)
 export class WindowGuest extends Guest implements Note {
   private readonly behind = new Guest()
   private ahead = NOTHING
+  /** The ones before. A program that writes as much again needs no new ones, which would cost more than to copy them. */
+  private last = NOTHING
 
   constructor(window: SharedArrayBuffer) {
     super()
@@ -24,18 +26,21 @@ export class WindowGuest extends Guest implements Note {
   /** Whatever a program says here, this only throws, and then the program is over. */
   send(at: number, bytes: number, total: number, from: number): void {
     if (total >>> 0 > AHEAD_BYTES) throw new RangeError(`${total} bytes ahead`)
-    if (at === 0) this.keep(new Uint8Array(total))
+    if (at === 0) this.keep(this.last.length === total ? this.last : new Uint8Array(total))
     this.ahead.set(this.bytes.subarray(from, from + bytes), at)
   }
 
   /** The calls of a handler have bytes of their own. */
   putAside(): () => void {
     const { ahead } = this
-    this.forget()
+    this.keep(NOTHING)
+    this.last = NOTHING
     return () => this.keep(ahead)
   }
   forget(): void {
-    if (this.ahead !== NOTHING) this.keep(NOTHING)
+    if (this.ahead === NOTHING) return
+    this.last = this.ahead
+    this.keep(NOTHING)
   }
 
   override part(ptr: number, length: number): Uint8Array<ArrayBufferLike> | undefined {

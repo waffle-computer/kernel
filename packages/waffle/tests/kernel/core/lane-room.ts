@@ -799,8 +799,8 @@ class Room {
     try {
       answer = this.exports[call]!(...args)
     } catch (error) {
-      // Without the limit an address may lie outside of all memory. The pause before it has told that.
-      if (!this.strays.has(this.now)) this.errors.push(`${call}(${args}): ${String(error)}`)
+      // The program ends, where the pause before it hasn't told of the address already.
+      this.stray(`${call}(${args}): ${String(error)}`)
     }
     this.letGo()
     this.forget()
