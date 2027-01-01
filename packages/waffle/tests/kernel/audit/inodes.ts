@@ -158,7 +158,8 @@ export function checkInodes(store: Tables, lists: Lists, tree: Tree, say: Say) {
     // Whoever has it open would find another file there, or none.
     const holders = Math.max(w[r + I.OPENS]!, opens.get(ino) ?? 0)
     const isGoing = w[r + I.MODE] === 0 || lists.dying.has(ino)
-    if (isGoing && holders > 0) say(`inode ${ino} is free or about to be, and ${holders} have it open`)
+    if (isGoing && holders > 0)
+      say(`inode ${ino} is free or about to be, and ${holders} have it open`)
     if (w[r + I.MODE] === 0) {
       if (!freeInodes.has(ino) && !dirtyInodes.has(ino)) say(`inode ${ino} lost`)
       // Whoever gets the row for a new file counts on that. A link has its text in the first of these places.
