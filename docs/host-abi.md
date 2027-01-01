@@ -384,7 +384,7 @@ The call returns a negative errno when there is no child. Nothing is left of the
 | Result | Reason |
 | --- | --- |
 | `-EAGAIN` | There is no room for another process. Or a signal waits that ends the caller as soon as it leaves the critical section. |
-| `-ENOMEM` | There is no room for another memory. At the page's limit for shared memories, 4 GiB together, this answer comes at once, even when another program is about to end. The kernel waits a moment for a memory that may still come free: one that is reserved for another program or was given back just now, room below the 8 GiB of all programs together, or memory that the browser refused. |
+| `-ENOMEM` | There is no room for another memory. At the page's limit for shared memories, 4 GiB together, this answer comes at once, even when another program is about to end. The kernel waits a moment for a memory that may still come free: one that is reserved for another program or was given back just now, room below the 8 GiB of all programs together, or memory that the browser refused. But if the browser refuses the child's memory in the middle of the copy, the answer comes at once. |
 | `-ENOSYS` | The caller is in a signal handler, or the program doesn't export `wasi_thread_start`. A program in a memory group would get it too, but this release [has none](#memory-group-imports). |
 
 A program with [merged libraries](guides/link-libraries.md) can't fork in either way. The linker refuses both
