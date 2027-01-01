@@ -1,4 +1,4 @@
-/* Locks on files, and FIFOs. The same program runs on Linux: cc file.c && ./a.out DIRECTORY */
+/* Locks on files, and FIFOs. The same program runs on Linux: cc file-locks.c && ./a.out DIRECTORY */
 #include "test.h"
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -307,5 +307,5 @@ int main(int argc, char **argv) {
   whole_files();
   fifos();
   open_that_ends();
-  return finish("file");
+  return finish("file-locks");
 }

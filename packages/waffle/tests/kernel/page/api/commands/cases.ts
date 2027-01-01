@@ -1,7 +1,7 @@
 /** Commands with the real programs, in a real browser. */
 import { DASH, ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
 
-const TREE = "/usr/bin/tree"
+const TREE = "/usr/bin/command-tree"
 const KILLS = 60
 const READERS = 30
 const COMMANDS = 30
@@ -21,7 +21,7 @@ const failed = (code: number, error: string): object => ({
 const encoder = new TextEncoder()
 type Spawned = ReturnType<Place["runtime"]["spawn"]>
 
-/** Settled when the program has printed something, which `tree` does when its first process is over. */
+/** Settled when the program has printed something, which `command-tree` does when its first process is over. */
 async function onceItRuns(
   { runtime }: Place,
   path: string,
