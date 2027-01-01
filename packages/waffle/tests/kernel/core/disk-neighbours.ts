@@ -1,5 +1,5 @@
-/** A lookup can bring the following names along, but only on the same terms as
- * the first one, and only if nobody has to leave for them. */
+/** Consecutive lookups may bring more names into spare rows or exchange
+ * older names of this directory for them. Other directories keep their rows. */
 import type { NamesInRust } from "../../../kernel/core/disk/names.ts"
 import { LOAD_HASH } from "../../../kernel/tables/store.ts"
 import { Unreadable } from "../../../store/disk/disk-file.ts"
@@ -7,7 +7,7 @@ import { Item } from "../../../store/disk/items.ts"
 import { DIRECTORY, Folder } from "./away-folder.ts"
 import { CREATE, Volume } from "./disk-volume.ts"
 import type { Cases, Findings } from "./findings.ts"
-import { rename, unlink } from "./programs.ts"
+import { link, rename, unlink } from "./programs.ts"
 
 function cold(f: Findings, count: number, volume?: Volume) {
   const folder = new Folder(f, count, String, volume)
@@ -20,7 +20,62 @@ function cold(f: Findings, count: number, volume?: Volume) {
   return { folder, bring, cookies }
 }
 
+function failedRead(f: Findings, error: Error): void {
+  const { folder, bring, cookies } = cold(f, 7)
+  f.equal("the first name", bring(0), 0)
+  const { tree } = folder.volume.disk.index
+  const scan = tree.scanFile.bind(tree)
+  let reads = 0
+  tree.scanFile = (file, kind, arg, visit) => {
+    if (kind === Item.INODE && ++reads === 3) throw error
+    scan(file, kind, arg, visit)
+  }
+  f.equal("the request", bring(1), 0)
+  tree.scanFile = scan
+  f.isTrue("the failed read was tried", reads >= 3)
+  f.isTrue("the incomplete batch stayed away", folder.table!.names.has(cookies[2]!))
+  f.isTrue("the unreadable name stayed away", folder.table!.names.has(cookies[3]!))
+  f.equal("the next name is still readable", bring(2), 0)
+  f.equal("asked for it later", bring(3), 0)
+  f.isTrue("no further read-ahead", folder.table!.names.has(cookies[4]!))
+  folder.isRight("after the failed read")
+  const { room } = folder.volume.disk.names as NamesInRust
+  room.forget(folder.file)
+  f.equal("a first lookup after forgetting the directory", bring(4), 0)
+  f.equal("its next name", bring(5), 0)
+  f.isTrue("reading ahead again", folder.names.has(cookies[6]!))
+  folder.isRight("after reading ahead again")
+}
+
+/** With 256 file rows a batch can bring four neighbours. Leave room
+ * for only three above the reserve, first in one table, then the other. */
+function lastThree(f: Findings, links: boolean): void {
+  const { folder, bring } = cold(f, 10, new Volume(256))
+  const { h, core } = folder.volume
+  const free = () => core.countFreeRows({ inodes: 256, entries: 512 })
+  h.world.five.close(h.open("/file", CREATE))
+  const reserve = links ? 64 : 32
+  const remaining = (): number => (links ? free().entries : free().inodes)
+  const taken = remaining() - reserve - 5
+  for (let i = 0; i < taken; i++) {
+    if (links) f.equal("another link", link(h, "/file", `/other${i}`), 0)
+    else h.world.five.close(h.open(`/other${i}`, CREATE))
+  }
+  f.equal("the first name", bring(0), 0)
+  f.equal("room for the request and three more", remaining(), reserve + 4)
+  f.equal("the next name", bring(1), 0)
+  f.equal("three neighbours", folder.names.size, 5)
+  f.equal("the whole reserve", remaining(), reserve)
+  folder.isRight("after taking just the spare rows")
+}
+
 export const neighbourCases: Cases = {
+  "each neighbour uses a file row above the reserve"(f) {
+    lastThree(f, false)
+  },
+  "each neighbour uses a name row above the reserve"(f) {
+    lastThree(f, true)
+  },
   "a second consecutive lookup brings up to 64 neighbours, including overlapping reads"(f) {
     const { folder, bring, cookies } = cold(f, 100)
     const { disk } = folder.volume
@@ -71,30 +126,10 @@ export const neighbourCases: Cases = {
     folder.isRight("after an exchange")
   },
   "a read error for a neighbour does not refuse the requested name"(f) {
-    const { folder, bring, cookies } = cold(f, 7)
-    f.equal("the first name", bring(0), 0)
-    const { tree } = folder.volume.disk.index
-    const scan = tree.scanFile.bind(tree)
-    let reads = 0
-    tree.scanFile = (file, kind, arg, visit) => {
-      if (kind === Item.INODE && ++reads === 3) throw new Unreadable(0, "one bad block")
-      scan(file, kind, arg, visit)
-    }
-    f.equal("the request", bring(1), 0)
-    tree.scanFile = scan
-    f.isTrue("the failed read was tried", reads >= 3)
-    f.isTrue("the incomplete batch stayed away", folder.table!.names.has(cookies[2]!))
-    f.isTrue("the unreadable name stayed away", folder.table!.names.has(cookies[3]!))
-    f.equal("the next name is still readable", bring(2), 0)
-    f.equal("asked for it later", bring(3), 0)
-    f.isTrue("no further read-ahead", folder.table!.names.has(cookies[4]!))
-    folder.isRight("after the failed read")
-    const { room } = folder.volume.disk.names as NamesInRust
-    room.forget(folder.file)
-    f.equal("a first lookup after forgetting the directory", bring(4), 0)
-    f.equal("its next name", bring(5), 0)
-    f.isTrue("reading ahead again", folder.names.has(cookies[6]!))
-    folder.isRight("after reading ahead again")
+    failedRead(f, new Unreadable(0, "one bad block"))
+  },
+  "an unexpected error during read-ahead does not end the disk Worker"(f) {
+    failedRead(f, new Error("unexpected failure reading a neighbour"))
   },
   "a neighbour removed, renamed or replaced after the question cannot come again"(f) {
     const folder = new Folder(f, 8)

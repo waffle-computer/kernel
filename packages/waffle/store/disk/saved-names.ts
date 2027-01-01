@@ -4,7 +4,7 @@ import { AWAY_COOKIE, AWAY_HASH, AWAY_WORDS, DIRECT_PAGES } from "../../kernel/t
 import { FileType, SOURCE_WORDS } from "../../kernel/tables/files.ts"
 import { Saved, SavedName, TYPE_SHIFT } from "../log/records.ts"
 import { Damaged } from "./damage.ts"
-import { HandleLost, isMissing } from "./disk-file.ts"
+import { HandleLost } from "./disk-file.ts"
 import type { Index } from "./index.ts"
 import { eachPlace, Item } from "./items.ts"
 
@@ -124,9 +124,8 @@ export function following(
 ): SavedEntry[] | undefined {
   try {
     return linksBehind(index, directory, cookie, most).map((link) => entryOf(index, link))
-  } catch (error) {
-    if (error instanceof HandleLost || isMissing(error)) return undefined
-    throw error
+  } catch {
+    return undefined
   }
 }
 
