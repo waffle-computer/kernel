@@ -13,6 +13,7 @@ import {
   stageProgram,
   stagedProgramFiles,
   validatePreparedProgram,
+  waffleLibcProfileImports,
   wasiBuildConfiguration,
   wasiSysrootCommand,
 } from "./program-build-tools.ts"
@@ -32,6 +33,7 @@ import {
   stockRuntimeFs,
   stockRuntimeNet,
 } from "./program-wasi-command.ts"
+import { StockPaths } from "./program-wasi-paths.ts"
 
 const repoRoot = resolve(import.meta.dirname, "..")
 const recipe = { root: repoRoot, waffle: resolve(repoRoot, "packages/waffle") }
@@ -61,11 +63,7 @@ test("the command harness answers every kernel import libc.a and waffle-process.
     writeFileSync(main, "int main(void) { return 0; }\n")
     // Link separately: libc.a includes alternative stock definitions of dup and pipe.
     const archive = resolve(config.sysroot, "lib", config.target, "libc.a")
-    const groups = [
-      [config.processObject],
-      ["-Wl,--whole-archive", archive, "-Wl,--no-whole-archive"],
-    ]
-    const linked = groups.flatMap((objects) => {
+    const importsWith = (objects: readonly string[]) => {
       execFileSync(
         config.linker,
         [
@@ -76,7 +74,11 @@ test("the command harness answers every kernel import libc.a and waffle-process.
         ].concat(objects, "-o", output),
       )
       return WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(output)))
-    })
+    }
+    const profile = importsWith([config.processObject])
+    const linked = profile.concat(
+      importsWith(["-Wl,--whole-archive", archive, "-Wl,--no-whole-archive"]),
+    )
     const importsOf = (module: string) =>
       Array.from(
         new Set(linked.filter((entry) => entry.module === module).map((entry) => entry.name)),
@@ -91,13 +93,19 @@ test("the command harness answers every kernel import libc.a and waffle-process.
       "runtime_proc imports a command can link but the harness does not answer",
     )
     const filesystem = stockRuntimeFs(
-      () => assert.fail("no Preview 1 call while listing imports"),
-      memory,
+      new StockPaths(() => assert.fail("no Preview 1 call while listing imports"), memory),
     )
     assert.deepEqual(
       importsOf(RUNTIME_FS).filter((name) => !Object.hasOwn(filesystem, name)),
       [],
       "runtime_fs imports a command can link but the harness does not answer",
+    )
+    assert.deepEqual(
+      profile
+        .filter(({ module, name }) => module === RUNTIME_FS && !waffleLibcProfileImports.has(name))
+        .map(({ name }) => name),
+      [],
+      "runtime_fs imports of Waffle's libc profile that the check of stock programs does not know",
     )
     const timers = imports.filter((name) => TIMER_IMPORTS.includes(name))
     assert.deepEqual(timers.toSorted(), TIMER_IMPORTS.toSorted(), "libc.a's timer imports")
@@ -192,8 +200,10 @@ int main(void) {
       .filter((entry) => entry.module === RUNTIME_FS)
       .map((entry) => entry.name)
     const answered = stockRuntimeFs(
-      () => assert.fail("no Preview 1 call while listing imports"),
-      () => new WebAssembly.Memory({ initial: 1 }),
+      new StockPaths(
+        () => assert.fail("no Preview 1 call while listing imports"),
+        () => new WebAssembly.Memory({ initial: 1 }),
+      ),
     )
     assert.ok(imports.includes("path_truncate"), "expected the profile to link path_truncate")
     assert.deepEqual(

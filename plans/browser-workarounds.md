@@ -138,7 +138,7 @@ while the underlying behavior persists.
 - **Evidence.** Reproduced on the Linux PC with Playwright WebKit 27.2, Chromium 156.0.8078.4,
   and Firefox 157.0. Reuse immediately after `Worker.terminate()` let a busy Wasm guest write
   into a sibling's pages on all three engines. The Linux release and Playwright package version
-  are unknown for this record. C4D2 iPhone Simulator Safari 26.5 on iOS 26.5
+  are unknown for this record. iPhone Simulator Safari 26.5 on iOS 26.5
   (WebContent 8624.2.5.10.4) reproduced the busy writes in 24 of 24 no-gate controls.
   Its terminated untimed sleepers held their Web Lock past the 30-second cap in 3 of 3 runs.
   The matched Linux WebKit sleepers released it in 3 of 3 runs. A Bun 1.4.4 Linux control stopped
@@ -323,7 +323,8 @@ without awaiting them. Restore awaits only after the isolated and loaded link ru
   same-navigation fix. With the route disabled, run the retained fresh-context COOP stress
   control and complete serial suite. Preserve isolation checks, real response and abort
   outcomes, and the missing-arrival control.
-  [Navigation removal procedure](../.internal/webkit-navigation.md#remove-after-the-official-engine-fix).
+  Then remove the WebKit branch of the helper, and replace the check of the admission order with a
+  test of the repaired navigation. `browser-navigation-browser-runner.ts` checks the rest.
 
 ## Shared memory grows while thread Workers start or stop
 

@@ -23,6 +23,8 @@ export interface WasmImport extends WasmFunctionImport {
   readonly kind: number
   /** Only of a memory. */
   readonly limits: WasmLimits | undefined
+  /** Only of a function: the index of its type in the type section. */
+  readonly type: number | undefined
 }
 
 /** The magic number and version that open every module. */
@@ -87,27 +89,32 @@ function readLimits(cursor: Cursor): WasmLimits {
   return { initial, maximum, isShared: (flags & LIMITS_SHARED) !== 0 }
 }
 
-/** Passes what an import says about its type, and answers a memory's limits. */
-function readDescriptor(cursor: Cursor, kind: number, format: WasmFormat): WasmLimits | undefined {
+const untyped = { limits: undefined, type: undefined }
+
+/** Passes what an import says about its type, and answers a memory's limits or a function's type. */
+function readDescriptor(
+  cursor: Cursor,
+  kind: number,
+  format: WasmFormat,
+): Pick<WasmImport, "limits" | "type"> {
   const { WasmImportKind } = format
   switch (kind) {
     case WasmImportKind.Function:
-      cursor.leb()
-      return undefined
+      return { limits: undefined, type: cursor.leb() }
     case WasmImportKind.Table:
       skipValueType(cursor, format)
       readLimits(cursor)
-      return undefined
+      return untyped
     case WasmImportKind.Memory:
-      return readLimits(cursor)
+      return { limits: readLimits(cursor), type: undefined }
     case WasmImportKind.Global:
       skipValueType(cursor, format)
       cursor.byte()
-      return undefined
+      return untyped
     case WasmImportKind.Tag:
       cursor.byte()
       cursor.leb()
-      return undefined
+      return untyped
     default:
       assert.fail(`Unknown WebAssembly import kind ${kind}`)
   }
@@ -124,7 +131,7 @@ function importSection(
     const name = section.text()
     assert.notEqual(module, forbiddenModule, `Unexpected import ${module}.${name}`)
     const kind = section.byte()
-    imports.push({ module, name, kind, limits: readDescriptor(section, kind, format) })
+    imports.push({ module, name, kind, ...readDescriptor(section, kind, format) })
   }
   assert.ok(section.done, "Trailing WebAssembly import section bytes")
   return imports

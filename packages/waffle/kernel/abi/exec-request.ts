@@ -62,7 +62,10 @@ enum ActionField {
 const POINTER_BYTES = 4
 /** The longest name of one file. */
 const NAME_MAX = 255
-/** Linux's limits: one string with its NUL, and both lists with a pointer for each string. */
+/**
+ * Linux's limits: one string with its NUL, and both lists with a pointer for each string. The C library gets them from
+ * `generated/waffle_limits.h`, which `tooling/kernel-tables.ts` makes.
+ */
 export const MAX_STRING = 0x20000
 export const MAX_STRINGS = 0x200000
 /** One more would be a list that leads back to itself. */

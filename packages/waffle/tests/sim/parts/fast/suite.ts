@@ -51,7 +51,13 @@ export const fastCalls: Recipe<FastPlan> = {
   name: "fast-calls",
   program: join(import.meta.dir, "fast-program.ts"),
   always: Object.values<string>(FastProperty).concat(
-    [PartProperty.TABLES, LockProperty.ALONE, LockProperty.FREE, LockProperty.WOKEN],
+    [
+      PartProperty.TABLES,
+      LockProperty.ALONE,
+      LockProperty.FREE,
+      LockProperty.SETTLED,
+      LockProperty.WOKEN,
+    ],
     Object.values(ThreadProperty),
   ),
   sometimes: [FROM_STOPPED, HEARD, ...Object.values(BY_ITSELF)],

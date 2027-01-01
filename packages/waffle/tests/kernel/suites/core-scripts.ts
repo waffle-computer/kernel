@@ -143,6 +143,15 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["thrown", Core.RUST],
   // Only this build stops at each step.
   ["half-ended", Core.CHECKED],
+  // A file and its name, two names at once, contents, and a long write that is whole several times. All its calls take minutes.
+  [
+    "repaired-twice",
+    Core.CHECKED,
+    "make a file",
+    "rename a directory",
+    "ftruncate to less",
+    "write into a new file",
+  ],
   ["proc-linux", Core.CHECKED],
   ["proc-linux", Core.RUST],
   ["proc-later", Core.CHECKED],
@@ -192,6 +201,7 @@ async function runScript(run: TestRun): Promise<void> {
   })
 }
 const suite: Suite = {
+  caseNames: () => PARTS.keys(),
   about:
     "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules, long writes and renewals of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
   engines: [Engine.Bun],
