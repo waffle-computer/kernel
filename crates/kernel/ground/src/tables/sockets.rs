@@ -7,7 +7,8 @@ use crate::bytes::Bytes;
 use crate::ids::{PipeId, SocketId};
 use crate::rows::{piece, row, row_at};
 use crate::tables::files::WaitList;
-use crate::tables::processes::Pid;
+use crate::tables::passing::PassedId;
+use crate::tables::processes::{Gid, Pid, Uid};
 use crate::tables::store::Mode;
 use crate::word::{Named, OrZero, Word};
 
@@ -45,7 +46,7 @@ row! {
         backlog: Word<u32> = BACKLOG;
         /// The other side of a connection, as long as it is there.
         peer: Word<OrZero<SocketId>> = PEER;
-        /// How many milliseconds a call waits at most, or 0 for as long as it takes.
+        /// How many milliseconds a call waits at most, 0 for as long as it takes, or `Socket::NEVER_WAITS`.
         receive_limit: Word<u32> = RECEIVE_LIMIT;
         send_limit: Word<u32> = SEND_LIMIT;
         /// Which of its programs that process ran then, as its `Process::executed`. It stays, whatever the process does later.
@@ -66,6 +67,16 @@ row! {
         accessed: Word<i64> = ACCESSED;
         modified: Word<i64> = MODIFIED;
         changed: Word<i64> = CHANGED;
+        /// Its queue of files, which came with bytes of `incoming`.
+        first_passed: Word<OrZero<PassedId>> = FIRST_PASSED;
+        last_passed: Word<OrZero<PassedId>> = LAST_PASSED;
+        /// In how many rows of such queues it is itself.
+        in_flight: Word<u32> = IN_FLIGHT;
+        /// How many sockets have it as their peer. A closed one stays `Gone` until the last of them lets go.
+        peers: Word<u32> = PEERS;
+        /// Who made the other side, beside `peer_pid`. A listener has its own.
+        peer_user: Word<Uid> = PEER_USER;
+        peer_group: Word<Gid> = PEER_GROUP;
     }
 }
 const _: () = assert!(feature::SOCKET_BASE % 2 == 0);
@@ -77,6 +88,8 @@ impl SocketId {
     }
 }
 impl Socket {
+    /// The limit of a socket whose calls don't wait at all. No time that a program gives is as long.
+    pub const NEVER_WAITS: u32 = u32::MAX;
     /// Everything but the first word, which says whether anybody has it.
     #[inline(always)]
     pub(crate) fn all_but_state(&self) -> &Bytes {
@@ -205,21 +218,27 @@ impl Network {
     /// The number of the newest listener or gateway. None is used twice.
     #[inline(always)]
     pub fn number() -> &'static Word<i32> {
-        Network::word(network::NUMBER)
+        Network::word::<_, { network::NUMBER }>()
     }
     /// Counts up when a server begins or ends to listen, for the page.
     #[inline(always)]
     pub fn listeners() -> &'static Word<i32> {
-        Network::word(network::LISTENERS)
+        Network::word::<_, { network::LISTENERS }>()
     }
     /// Where the next search for a free port begins, or 0 before the first.
     #[inline(always)]
     pub fn next_port() -> &'static Word<u32> {
-        Network::word(network::NEXT_PORT)
+        Network::word::<_, { network::NEXT_PORT }>()
     }
+    /// The word that begins at the byte `PLACE` of them. A place where none can begin is refused when the core is built.
     #[inline(always)]
-    fn word<T: Stored<Bits = i32>>(place: u32) -> &'static Word<T> {
-        // SAFETY: every memory has these words there, and `place` is one of them.
-        unsafe { row_at(feature::NETWORK_BASE as u32 * WORD + place, 0) }
+    pub(super) fn word<T: Stored<Bits = i32>, const PLACE: u32>() -> &'static Word<T> {
+        const {
+            assert!((PLACE as usize).is_multiple_of(align_of::<Word<T>>()));
+            assert!(PLACE <= network::WORDS - size_of::<Word<T>>() as u32);
+        };
+        // SAFETY: every memory has `network::WORDS` bytes there, from a whole word on. By the checks all of this one is in them,
+        // and aligned.
+        unsafe { row_at(feature::NETWORK_BASE as u32 * WORD + PLACE, 0) }
     }
 }

@@ -19,7 +19,7 @@ import { queueClose } from "./queued-close.ts"
 import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
 import { socketRows } from "../../../kernel/sockets/listening.ts"
 import type { Arrived } from "../../../kernel/sockets/tables.ts"
-import { Errno, NONE, P, USER } from "../../../kernel/tables/layout.ts"
+import { Errno, F, NONE, P, USER } from "../../../kernel/tables/layout.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { socketWord } from "./gateways.ts"
@@ -309,8 +309,45 @@ export const PAGE_SOCKET_CASES: Cases = {
     f.equal("whether it is gone before", meeting.look(fd).isGone, false)
     endProcess(kernel, slot, 0)
     const isThere = kernel.find(pid) !== NONE
-    f.equal("who it was", whoOf(), isThere ? known : [pid, IMAGE, NOBODY, NOBODY, 0].join())
+    f.equal("who it was", whoOf(), isThere ? known : [pid, IMAGE, 1000, 100, 0].join())
     f.equal("whether it is gone", meeting.look(fd).isGone, true)
+  },
+  "nobody is at the other end of a socket that has not been told of one"(f) {
+    const meeting = new Meeting(f)
+    const { h, page, program } = meeting
+    const { kernel } = h.world
+    const isNobody = (what: string, fd: number): void => {
+      const { pid, image, uid, gid, gateway } = meeting.look(fd)
+      f.equal(what, [pid, image, uid, gid, gateway].join(), [0, 0, NOBODY, NOBODY, 0].join())
+    }
+    const server = serverOf(h, program.listener(inet(PORT)))
+    const mine = meeting.open(STREAM, false)
+    isNobody("not connected yet", mine)
+    f.equal("the page's connect", page.dial(mine, HERE, server), 0)
+    isNobody("connected to a server of TCP", mine)
+    const refused = meeting.open(STREAM, false)
+    const none = { ...HERE, port: PORT + 1 }
+    f.equal("no server", page.dial(refused, none, server), -NetErrno.CONNREFUSED)
+    isNobody("refused", refused)
+    const listener = meeting.open(STREAM, true)
+    f.equal("the page's bind", page.bind(listener, PORT + 2), 0)
+    f.equal("the page's listen", page.listen(listener, 1), 0)
+    isNobody("a listener of TCP", listener)
+    setProcessWord(kernel, h.task.slot, P.Uid, 1000)
+    const client = program.socket()
+    f.equal("the program's connect", program.connect(client, inet(PORT + 2)), 0)
+    const known = here(page.accept(listener))
+    f.equal("somebody is known", meeting.look(known).uid, 1000)
+    const rowOf = (fd: number): number => kernel.fileWord(kernel.file(meeting.slot, fd), F.Target)
+    const row = rowOf(known)
+    meeting.closes(client)
+    f.equal("the page's close", h.world.processes.close(meeting.slot, known), 0)
+    // The lowest free row comes first, and there are few below it.
+    const next = Array.from({ length: MANY }, () => meeting.open(STREAM, false))
+    const again = next.find((fd) => rowOf(fd) === row)
+    if (again === undefined) throw new Error("the row was not used again")
+    isNobody("a row that is used again", again)
+    f.isWhole(h)
   },
   "datagrams come whole or cut, with whoever sent them"(f) {
     const meeting = new Meeting(f)

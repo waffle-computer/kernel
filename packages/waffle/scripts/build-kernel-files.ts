@@ -20,6 +20,9 @@ export const PRODUCER: Producer = {
       "crates/kernel/.cargo/config.toml",
       "crates/kernel/Cargo.toml",
       "crates/kernel/Cargo.lock",
+      "crates/kernel/exchange/Cargo.toml",
+      "crates/kernel/exchange/Cargo.lock",
+      "packages/waffle/kernel/shared-memory/exchange/contract.ts",
       "packages/waffle/kernel/abi/module-shape.ts",
       "packages/waffle/kernel/core/source.ts",
       "packages/waffle/memory/wasm-format.ts",
@@ -29,6 +32,7 @@ export const PRODUCER: Producer = {
       "packages/waffle/tooling/built-wasm.ts",
       "packages/waffle/tooling/program-tools-package.ts",
     ].concat(
+      filesBelow(repository, "crates/kernel/exchange/src", ".rs"),
       CRATES.flatMap((crate) => filesBelow(repository, `crates/kernel/${crate}`, ".rs", ".toml")),
     ),
   make: (root, repository) => buildForPage(repository, join(root, KERNEL.folder)),

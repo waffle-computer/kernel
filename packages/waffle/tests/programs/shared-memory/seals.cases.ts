@@ -138,4 +138,4 @@ const cases: readonly Case[] = [
     ),
   },
 ]
-export default cases.map(notYet)
+export default cases.map((one) => (one.fails ? one : notYet(one)))

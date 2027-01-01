@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test"
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import {
   type BlockingImport,
+  causeOf,
   Jspi,
   jspiPlacement,
   newSeat,
   parkPlacement,
   Restart,
 } from "../../../kernel/abi/placement.ts"
+import { SLOW } from "../../../kernel/abi/gate.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 
 interface Proc {
@@ -165,6 +167,67 @@ test("a call that is done at once needs no stack that can be put aside", () => {
   expect(call(2, 3, 0, 0, 0)).toBe(5)
 })
 
+describe("a call that runs apart", () => {
+  const apartWith = (answer: () => Promise<number>): BlockingImport => ({
+    arity: 1,
+    restart: Restart.NOINTR,
+    interrupted: never,
+    call: never,
+    apart: answer,
+  })
+  test("begins only once its program has been put aside, and gets the argument", async () => {
+    const steps: string[] = []
+    const seat = newSeat<Proc>({ name: "a" })
+    const answer = async (a?: number): Promise<number> => {
+      steps.push("call")
+      return a! + 1
+    }
+    const result = run(jspiPlacement<Proc>(quiet, atOnce).blocking(seat, apartWith(answer)))(41)
+    steps.push("aside")
+    expect(await result).toBe(42)
+    expect(steps).toEqual(["aside", "call"])
+  })
+  test("ends with its program", async () => {
+    const { blocking } = jspiPlacement<Proc>(quiet, atOnce)
+    const seat = newSeat<Proc>({ name: "a" })
+    const leaves = run(
+      blocking(
+        seat,
+        apartWith(async () => GONE),
+      ),
+    )(0)
+    await expect(leaves).rejects.toBe(LEAVE)
+  })
+  test("leaves nothing of itself when it fails", async () => {
+    const seat = newSeat<Proc>({ name: "a" })
+    const left: string[] = []
+    const [forget, leave] = ["forget", "leave"].map((name) => () => void left.push(name))
+    seat.notes.push({ putAside: () => () => {}, forget: forget!, leave: leave! })
+    const failure = new Error("no kernel should fail")
+    const { blocking } = jspiPlacement<Proc>(quiet, atOnce)
+    const fails = run(
+      blocking(
+        seat,
+        apartWith(() => Promise.reject(failure)),
+      ),
+    )(0)
+    const thrown = await Promise.resolve(fails).catch((error: unknown) => error)
+    expect(causeOf(seat, thrown)).toBe(failure)
+    expect(left).toEqual(["forget", "leave"])
+  })
+  test("runs the handler of a signal that came meanwhile, and keeps its answer", async () => {
+    const { signal, seat, calls } = oneSignal({ name: "a" })
+    const { blocking } = jspiPlacement<Proc>(calls, atOnce)
+    let handled = -1
+    const answer = async (): Promise<number> => {
+      handled = signal.handled
+      return 7
+    }
+    expect(await run(blocking(seat, apartWith(answer)))(0)).toBe(7)
+    expect([handled, signal.handled]).toEqual([0, 1])
+  })
+})
+
 test("a handler ends a call that seldom waits, and one that may be made again goes on", async () => {
   const CUT = -27
   const results = [Restart.SYS, Restart.NOINTR].map((restart) => {
@@ -319,6 +382,29 @@ describe.each(["placement", "parked"] as const)("a quiet call that waits, %s", (
     const call = begins[kind](placements[kind].blocking(seat, twice({ isQuiet })))
     await expect((async () => call(0, 0))()).rejects.toBe(LEAVE)
     expect(did).toEqual({ asked: 0, waits: 1, ticks: 0 })
+  })
+})
+describe.each(["placement", "parked"] as const)("a call that keeps its turn, %s", (kind) => {
+  const answers = { call: () => 5 }
+  test.each([
+    ["at once", 0, answers],
+    ["at once, after a quick try", 0, { ...answers, quick: () => SLOW }],
+    ["after a wait", 1, {}],
+  ])("goes on with its answer %s, and the next call rests", async (_when, slept, more) => {
+    let [looks, waits] = [0, 0]
+    // Its turn is over, or it is stopped.
+    const calls = { ...quiet, spent: () => ++looks > 0 } as Calls<Proc>
+    const seat = newSeat<Proc>({ name: "a" })
+    const placement = {
+      placement: jspiPlacement<Proc>(calls, async () => void waits++),
+      parked: parkPlacement<Proc>(calls, () => void waits++),
+    }[kind]
+    const make = (spec: BlockingImport): unknown =>
+      begins[kind](placement.blocking(seat, spec))(0, 5)
+    expect(await make(once(0, { ...more, keepsTurn: true }))).toBe(5)
+    expect([looks, waits]).toEqual([0, slept])
+    expect(await make(once(0, answers))).toBe(5)
+    expect(looks).toBeGreaterThan(0)
   })
 })
 describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s", (kind) => {

@@ -186,6 +186,7 @@ jobs:
           path: |
             packages/waffle/kernel/core/kernel.wasm
             packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/exchange.wasm
             packages/waffle/kernel/core/kernel.sha256
             packages/waffle/kernel/core/kernel.input-hash
           key: ${{ steps.kernel-key.outputs.key }}

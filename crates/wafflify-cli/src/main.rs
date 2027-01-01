@@ -29,8 +29,8 @@ use std::process::ExitCode;
 use wafflify::abi::{self, Mode};
 use wafflify::interrupt::{self, InterruptOptions, InterruptStats, Policy, Profile};
 use wafflify::{
-    Analysis, AnalyzeOptions, ClosureRow, MAX_INPUT_BYTES, ProcessOptions, TransformOptions,
-    TransformStats,
+    Analysis, AnalyzeOptions, Breach, ClosureRow, MAX_INPUT_BYTES, ProcessOptions,
+    TransformOptions, TransformStats,
 };
 use wafflify_cli::{check_cutoff, receipt_json};
 use wasmparser::Validator;
@@ -41,7 +41,7 @@ const USAGE: &str = "usage:
                      [--split-copies-above <bytes>] [--outline-above <bytes>]
                      [--compact-captures-up-to <bytes>] [--allow-over-cutoff]
   wafflify process <in.wasm> -o <out.wasm> --json [--receipt <out.json>]
-    [--profile ordinary|supervised-thread] [--interval <n>] [--policy circles|countdown|entry]
+    [--profile ordinary|supervised-thread] [--store-notes address] [--interval <n>] [--policy circles|countdown|entry]
     [--no-record-helpers] [--split-copies-above <bytes>] [--outline-above <bytes>]
     [--compact-captures-up-to <bytes>] [--allow-over-cutoff]
   wafflify validate <in.wasm>... --json
@@ -105,6 +105,7 @@ fn parse_process(rest: &[String]) -> Result<Command, String> {
 fn production(transform: &TransformOptions, interrupt: &InterruptOptions) -> bool {
     let production = InterruptOptions {
         profile: interrupt.profile,
+        store_notes: interrupt.store_notes,
         ..InterruptOptions::default()
     };
     *transform == TransformOptions::default() && *interrupt == production
@@ -126,6 +127,7 @@ fn interrupt_flag(
             let name = value()?;
             options.policy = Policy::from_name(name).ok_or(format!("unknown policy {name}"))?;
         }
+        "--store-notes" => options.store_notes = Some(byte_count(flag, Some(value()?))?),
         "--interval" => {
             let interval = value()?;
             options.interval = interval
@@ -329,11 +331,7 @@ fn transform(args: &TransformArgs) -> Result<Value, String> {
     let transformed = wafflify::transform(&bytes, &args.options)
         .map_err(|error| format!("{}: {error}", args.input))?;
     let stats = &transformed.stats;
-    let largest = format!(
-        "largest rewind body {} bytes, largest normal body {} bytes",
-        stats.largest_rewind_body_bytes, stats.largest_normal_body_bytes
-    );
-    cutoff_gate(args, stats.cutoff_breaches, &largest)?;
+    cutoff_gate(args, stats.cutoff_breaches, stats.largest_breach)?;
     std::fs::write(&args.output, &transformed.bytes)
         .map_err(|error| format!("{}: {error}", args.output))?;
     let mut value = stats_json(stats, &args.options);
@@ -351,8 +349,7 @@ fn process(args: &ProcessArgs) -> Result<Value, String> {
     };
     let processed = wafflify::process(&bytes, &options)
         .map_err(|error| format!("{}: {error}", module.input))?;
-    let largest = format!("largest body {} bytes", processed.largest_body_bytes);
-    cutoff_gate(module, processed.cutoff_breaches, &largest)?;
+    cutoff_gate(module, processed.cutoff_breaches, processed.largest_breach)?;
     std::fs::write(&module.output, &processed.bytes)
         .map_err(|error| format!("{}: {error}", module.output))?;
     if let Some(path) = &args.receipt {
@@ -389,8 +386,8 @@ fn interrupt_json(stats: &InterruptStats, options: &InterruptOptions) -> Value {
 }
 
 /// Refuses a module with `breaches` bodies that break the optimizing tier's cutoff rules, unless
-/// the arguments allow it. `largest` names the largest bodies.
-fn cutoff_gate(args: &TransformArgs, breaches: u32, largest: &str) -> Result<(), String> {
+/// the arguments allow it.
+fn cutoff_gate(args: &TransformArgs, breaches: u32, largest: Option<Breach>) -> Result<(), String> {
     if args.allow_over_cutoff {
         return Ok(());
     }

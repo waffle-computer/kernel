@@ -68,6 +68,10 @@ export const programToolSources = [
   "program-symbols.ts",
   "rust-sdk/cache.ts",
   "rust-sdk/installation.ts",
+  "go-sdk/LICENSE",
+  "go-sdk/library.patch",
+  "go-sdk/README.md",
+  "go-sdk/sdk.ts",
 ] as const
 export const rustSdkBundle = "rust-sdk.tar.gz"
 /**
@@ -117,9 +121,11 @@ export const rustSdkSources = [
   "tools/rust-sdk/ports/src/lib.rs",
   "tools/rust-sdk/requirements.ts",
   "tools/rust-sdk/rustix.patch",
+  "tools/rust-sdk/socket2.patch",
   "tools/rust-sdk/std.patch",
   "tools/rust-sdk/stop-signal.ts",
   "tools/rust-sdk/target.ts",
+  "tools/rust-sdk/tokio.patch",
 ] as const
 
 /** Only a checkout of this repository tracks these. The package and an installation of it have no Rust sources. */
@@ -252,13 +258,15 @@ const KERNEL_ASSETS = {
   core: "kernel.wasm",
   /** `LANES_FILE` there. */
   lanes: "kernel-lanes.wasm",
+  /** `EXCHANGE_FILE` in `kernel/shared-memory/exchange/contract.ts`. */
+  exchange: "exchange.wasm",
   checksums: "kernel.sha256",
   inputHash: "kernel.input-hash",
 } as const
 export const KERNEL: BuiltWasm = {
   name: "Kernel",
   folder: "kernel/core",
-  modules: [KERNEL_ASSETS.core, KERNEL_ASSETS.lanes],
+  modules: [KERNEL_ASSETS.core, KERNEL_ASSETS.lanes, KERNEL_ASSETS.exchange],
   checksums: KERNEL_ASSETS.checksums,
   inputHash: KERNEL_ASSETS.inputHash,
 }

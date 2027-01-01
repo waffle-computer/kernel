@@ -6,6 +6,7 @@ import { Crate } from "./crates.ts"
 const { PROCESSES, SIGNALS, SPAWNS } = Crate
 const { CHILD, GOES_ON } = ForkProperty
 const forks = `        let slot = make_child(locked, me)?;
+        crate::mappings::fork::inherit(locked, me, slot)?;
         be_born(Some(me.slot), slot, now);
         Ok::<Slot, Refusal>(slot)
     })
@@ -33,6 +34,7 @@ ${call}        let since = (shared.get(), meanwhile.get());
         locked.set(shared, since.0);
         locked.set(meanwhile, since.1);
         let slot = made?;
+        crate::mappings::fork::inherit(locked, me, slot)?;
         be_born(Some(me.slot), slot, now);
         Ok::<Slot, Refusal>(slot)
     })

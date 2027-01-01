@@ -236,6 +236,7 @@ fn is_busy(quiet: Quiet, volume: VolumeId) -> bool {
         slot.row()
             .cuts()
             .get()
+            .inode()
             .is_some_and(|inode| is_in(inode, volume))
     };
     is_open

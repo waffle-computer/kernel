@@ -188,6 +188,7 @@ jobs:
               - "packages/waffle/tests/{kernel,sim,store}/**"
               # `bun run sim` also has suites for the core in Rust, which it builds.
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
+              - "packages/waffle/tooling/built-wasm.ts"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -274,6 +275,7 @@ jobs:
               - "tools/fixtures/{linked-paths,stock-locks,stock-process,threaded-fork-roots,working-directory}.c"
               - "tools/tsconfig.kernel-tools.json"
               - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-companion-check,wafflify-companions,threads-guest-module,wafflify-fork-fixture,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
+              - "tools/go-sdk/sdk.ts"
               - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,pack,pack.test,preparation,release,release.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
               - "tools/rust-sdk/{cache,installation}.ts"
               - "tools/waffle-process.cfg"
@@ -360,6 +362,7 @@ jobs:
               - "packages/waffle/cmake/**"
               - "tools/wasi-libc-install.ts"
               - "tools/wasi-cxx-sysroot-outputs.txt"
+              - "tools/go-sdk/sdk.ts"
               - "tools/program-build-tools.ts"
               - "tools/waffle-process.cfg"
               - "tools/program-preparation.ts"
@@ -385,6 +388,7 @@ jobs:
               - "packages/waffle/tests/**"
               - "packages/waffle/testing/**"
             libc:
+              - "tools/go-sdk/**"
               - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
               # The packaged Rust SDK carries the license.
@@ -532,6 +536,7 @@ jobs:
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
+              - "tools/go-sdk/sdk.ts"
               - "tools/ci-*.ts"
               - "package.json"
               - "bun.lock"
@@ -656,6 +661,7 @@ jobs:
           path: |
             packages/waffle/kernel/core/kernel.wasm
             packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/exchange.wasm
             packages/waffle/kernel/core/kernel.sha256
             packages/waffle/kernel/core/kernel.input-hash
           key: ${{ steps.kernel-key.outputs.key }}
@@ -704,6 +710,7 @@ jobs:
           path: |
             packages/waffle/kernel/core/kernel.wasm
             packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/exchange.wasm
             packages/waffle/kernel/core/kernel.sha256
             packages/waffle/kernel/core/kernel.input-hash
           if-no-files-found: error
@@ -1514,7 +1521,7 @@ jobs:
     name: Rust SDK
     needs: artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc == 'true'
     steps:
       - uses: actions/checkout@v4
@@ -1578,6 +1585,9 @@ jobs:
         run: |
           bun tools/rust-sdk/install-nightly.ts
           bun run test:rust-sdk
+      - name: Run Go programs and Go's own file tests with the Go SDK
+        timeout-minutes: 8
+        run: bun run test:go-sdk
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1737,8 +1747,9 @@ jobs:
             ~/.cargo/registry
             crates/kernel/target
             crates/kernel/pauses/target
-          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**') }}
-          restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-
+            crates/kernel/exchange/target
+          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'crates/kernel/exchange/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'crates/kernel/exchange/Cargo.lock', 'rust-toolchain.toml') }}-
       # It may be the first to end, and has none of the core's builds to save.
       - name: Restore Rust toolchain, Cargo registry and the core's builds
         if: matrix.half == 'simulator'
@@ -1760,6 +1771,9 @@ jobs:
       - name: Format and lint the core
         if: matrix.half == 'programs'
         run: crates/kernel/check.sh
+      - name: Try the exchange module on shared guest memories
+        if: matrix.half == 'programs'
+        run: cargo test --locked --manifest-path crates/kernel/exchange/Cargo.toml
       - name: Build the core and look at what came out
         if: matrix.half != 'simulator'
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
@@ -1801,6 +1815,11 @@ jobs:
         run: |
           LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/tabs \
             ./tests/kernel/abi/emptied-file.test.ts ./tests/kernel/compare/written.test.ts ./tests/kernel/core/recorded-steps.test.ts \
+            ./tests/kernel/core/mapping-buffers.test.ts ./tests/kernel/core/mapping-lifecycle.test.ts \
+            ./tests/kernel/core/mapping-group-limits.test.ts ./tests/kernel/core/mapping-group-loss.test.ts \
+            ./tests/kernel/core/mapping-group-turns.test.ts ./tests/kernel/core/mapping-files ./tests/kernel/core/mapping-pages \
+            ./tests/kernel/core/mapping-publication ./tests/kernel/core/mapping-streams ./tests/kernel/shared-memory \
+            ./tests/kernel/page/api/pixels ./tests/kernel/page/own/network ./tests/kernel/page/exit-proof.test.ts \
             ./tests/kernel/page/image-renewal.test.ts \
             ./tests/kernel/page/lock-recovery.test.ts ./tests/kernel/page/retired-lock.test.ts \
             ./tests/kernel/page/selected-owner.test.ts ./tests/kernel/page/table-owner.test.ts \

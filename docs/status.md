@@ -8,10 +8,15 @@ before installing programs. Back up files with the app that wrote them
 
 ## Supported calls
 
-This release does not support shared memory between programs, file descriptors in socket messages or `readRects`.
-Threads of one program can share memory. Unix stream sockets carry bytes.
-The filesystem methods `openReadFileHandle`, `closeReadFileHandle`, `readRects`
-and `createReadRectsPort` reject.
+Programs can share the bytes of a file with [`mmap(MAP_SHARED)`](guides/shared-memory-files.md).
+A program needs a C library that calls `runtime_fs.mmap_shared` for this. The
+pinned one doesn't yet, so programs built with it can't map files.
+The page and its local services can already
+[read rectangles](guides/shared-memory-files.md#read-changed-rectangles) from a file.
+
+Programs share no linear memory with each other. The `runtime_shm` imports
+return `ENOSYS`. Threads of one program can share memory. Unix stream sockets
+carry bytes and open files.
 
 Some public types describe calls that are still unavailable. Passing an
 unsupported option can throw even before the runtime returns.
@@ -26,13 +31,13 @@ specific to the operation.
 | `run()` and commands with input, output and error streams | The options `audio` and `media` of a command |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                          |
 | `boot()` with its console, further terminals, `graphics`, `result` and `forceStop()`                                                         |                                                                                          |
-| Whole files by path, directories and file watches                                                                       | `mounts.bind()`, `noexec` of `tmpfs`, `maxBytes` of the root, `detach` of a mount in use |
+| Whole files by path, directories, file watches, and rectangles of an image in a file                                                         | `mounts.bind()`, `noexec` of `tmpfs`, `maxBytes` of the root, `detach` of a mount in use |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks, replaced files and files that wait for their contents | In a rooted folder: `replaceContent`, `watch`, `rename` with `exchange` and `FileStage.seal()` |
-| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Memory groups and shared file mappings              |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Memory groups, and a released C library that maps files shared                           |
 | Programs of a core and libraries, with [`linkedSource()`](guides/link-libraries.md)                                                          |                                                                                          |
 | Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for several tabs          |                                                                                          |
 | `runtime.display()`: surfaces, and the graphics card for programs through graphics sessions | `runtime.audio()` and `runtime.media()`: sound, and the browser's coders for sound and video |
-| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `graphicsEligible` of a local listener                      |
+| `network().listenLocal()` with bytes, open files, pipes, the connecting image's generation and `graphicsEligible`                            | File modes of a local listener                                                           |
 | `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                          |
 | `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           |                                                                                          |
 | Option `networkEgress` of a command: its programs reach other computers over TCP and find their names                                        | Datagrams to other computers                                                             |

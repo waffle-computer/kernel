@@ -1,14 +1,25 @@
 /** Compares the tables of two systems, or of one before and after a call. Only numbers: nothing here belongs to a core. */
 import {
+  MAX_MEMORY_OBJECTS,
+  MAX_PASSED_FILES,
+  MEMORY_MAP_BASE,
+  MEMORY_OBJECT_BASE,
+  MemoryObject,
+  PASSED_FILE_BASE,
+  UNUSED_BASE,
+} from "../../kernel/tables/regions.ts"
+import {
   COMPUTED,
   DentryField as D,
   Head,
   InodeField as I,
   type Layout,
+  ModeFlag,
   PAGE_WORDS,
   PageField,
   PageState,
 } from "../../kernel/tables/store.ts"
+import { TYPE_SHIFT } from "../../store/log/records.ts"
 import { FileType } from "../../kernel/tables/files.ts"
 import {
   HandleField as H,
@@ -26,18 +37,23 @@ import {
   FileKind,
   G,
   I as Pipe,
+  M,
+  MAX_MEMORIES,
   MAX_TERMINALS,
+  MEMORY_BASE,
+  MemoryState,
   MOST_PROCS,
   P,
   PIPE_BASE,
   PROC_BASE,
   ProcState,
+  QUEUE_BASE,
   T,
   WORD_BYTES,
   WORKER_BASE,
 } from "../../kernel/tables/layout.ts"
 import { Kind } from "../../kernel/tables/kinds.ts"
-import { MAX_SOCKETS, Socket } from "../../kernel/tables/rows.ts"
+import { MAX_SOCKETS, PassedFile, Socket } from "../../kernel/tables/rows.ts"
 import { SocketState } from "../../kernel/tables/sockets.ts"
 import { Y as TerminalRow } from "../../kernel/tables/terminal.ts"
 import { STARTED_FIELDS } from "../../kernel/tables/commands.ts"
@@ -46,7 +62,6 @@ import type { World } from "./world.ts"
 
 const { Fifo, FIFO_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } = features
 const MOST = 12
-const AFTER_TERMINALS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
 const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
 export interface Tables {
@@ -150,6 +165,13 @@ const isNeighbourOfNone = (table: Int32Array, row: number, field: number): boole
   table[row + features.Watch.IsReady] === 0
 /** Rows of what programs wait for like files. */
 const FEATURES: readonly Feature[] = [
+  {
+    name: "memory object",
+    first: MEMORY_OBJECT_BASE,
+    words: MemoryObject.WORDS,
+    count: MAX_MEMORY_OBJECTS,
+    state: MemoryObject.Kind,
+  },
   {
     name: "eventfd",
     first: features.EVENT_BASE,
@@ -316,6 +338,16 @@ export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
     const ino = store[row + H.INODE]!
     // Of a file of `/proc` this word says how far somebody has read.
     if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
+  }
+}
+/**
+ * Whether a cut looks for pages behind the end. A file can have this mark and no such page, so it depends on the way to the same files.
+ * `audit/inodes.ts` says so when one lacks it, and `core/reserved-pages.ts` has the cases.
+ */
+export function clearReservedMarks({ at, store }: Tables): void {
+  for (let row = 1; row < store[Head.INODE_HIGH]!; row++) {
+    const mode = at.inode + row * I.WORDS + I.MODE
+    if (store[mode]! >>> TYPE_SHIFT === FileType.FILE) store[mode]! &= ~ModeFlag.RESERVED
   }
 }
 /** The mode of a new socket counts as zero. Changes and the TCP queue stay visible. */
@@ -592,9 +624,19 @@ export function rulesFor(
     {
       name: "memories",
       of: "kernel",
-      from: AFTER_TERMINALS,
+      from: MEMORY_BASE,
+      rows: MAX_MEMORIES,
+      words: M.WORDS,
+      // A new row begins with a turn. The rest of a free row stays as it was.
+      idle: [M.Turn],
+      isFree: (table, row) => table[row + M.State] === MemoryState.None,
+    },
+    {
+      name: "queue",
+      of: "kernel",
+      from: QUEUE_BASE,
       rows: 1,
-      words: COMMAND_BASE - AFTER_TERMINALS,
+      words: COMMAND_BASE - QUEUE_BASE,
     },
     {
       name: "command",
@@ -670,7 +712,30 @@ export function rulesFor(
       of: "kernel",
       from: features.PROCESS_FILES_OPEN,
       rows: 1,
-      words: PROC_BASE - features.PROCESS_FILES_OPEN,
+      words: MEMORY_OBJECT_BASE - features.PROCESS_FILES_OPEN,
+    },
+    {
+      name: "after the memory objects",
+      of: "kernel",
+      from: MEMORY_MAP_BASE,
+      rows: 1,
+      words: PASSED_FILE_BASE - MEMORY_MAP_BASE,
+    },
+    {
+      name: "passed file",
+      of: "kernel",
+      from: PASSED_FILE_BASE,
+      rows: MAX_PASSED_FILES,
+      words: PassedFile.WORDS,
+      idle: [PassedFile.Next, PassedFile.From, PassedFile.Until],
+      isFree: (table, row) => table[row + PassedFile.File] === 0,
+    },
+    {
+      name: "after the passed files",
+      of: "kernel",
+      from: UNUSED_BASE,
+      rows: 1,
+      words: PROC_BASE - UNUSED_BASE,
     },
     {
       name: "watch on a file",

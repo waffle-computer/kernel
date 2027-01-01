@@ -12,6 +12,8 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { BRIDGE_SECTION } from "../kernel/abi/module-shape.ts"
 import { CORE_FILE, LANES_FILE } from "../kernel/core/source.ts"
+import { EXCHANGE_FILE } from "../kernel/shared-memory/exchange/contract.ts"
+import { cargoHint } from "../tooling/built-wasm.ts"
 import {
   type Allowed,
   finishModule,
@@ -102,7 +104,7 @@ export function compile(
     })
   } catch (cause) {
     throw new Error(
-      `The kernel's core was not built. When the linker says that the initial memory is too small, the module has data of its own: a static, a text, or an array that is looked up. Without a Rust toolchain, install the pinned one and run rustup target add ${TARGET}.`,
+      `The kernel's core was not built. ${cargoHint(cause)} When the linker says that the initial memory is too small, the module has data of its own: a static, a text, or an array that is looked up.`,
       { cause },
     )
   }
@@ -167,6 +169,17 @@ export function buildForPage(repository: string, out: string): void {
   // No program could catch what is thrown here, and the Worker of the lanes needs the exception itself. So it has no net.
   const lanes = finishModule(LANES_FILE, compile(repository, "bridge", FOR_LANES), LANES)
   writeFileSync(join(out, LANES_FILE), lanes)
+  // The native generator emits the entire file on stdout. Running beside the crates would target Wasm.
+  const manifest = join(CRATES, "exchange/Cargo.toml")
+  const exchange = execFileSync(
+    "cargo",
+    ["run", "--locked", "--release", "--manifest-path", manifest],
+    {
+      cwd: repository,
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  )
+  writeFileSync(join(out, EXCHANGE_FILE), exchange)
 }
 /** Makes the three builds in `out`. */
 function buildKernel(root: string, out: string): void {
@@ -193,12 +206,15 @@ function buildKernel(root: string, out: string): void {
     pause(tool, second, join(folder, "checks"), options)
     const paused = join(folder, CORE_FILE)
     writeFileSync(paused, withSection(readFileSync(paused), BRIDGE_SECTION, bridge))
-    copyFileSync(join(plain, LANES_FILE), join(folder, LANES_FILE))
+    for (const file of [LANES_FILE, EXCHANGE_FILE])
+      copyFileSync(join(plain, file), join(folder, file))
   }
 }
 
 if (import.meta.main) {
-  const [out] = process.argv.slice(2)
-  if (!out) throw new Error("bun scripts/build-kernel.ts DIRECTORY")
-  buildKernel(resolve(import.meta.dir, ".."), resolve(out))
+  const [out, ...extra] = process.argv.slice(2)
+  if (!out || out.startsWith("-") || extra.length > 0) {
+    console.error("Usage: bun scripts/build-kernel.ts DIRECTORY")
+    process.exitCode = 1
+  } else buildKernel(resolve(import.meta.dir, ".."), resolve(out))
 }

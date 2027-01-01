@@ -17,7 +17,7 @@ Use the same target for headers, archives, libc and the final link. The `wasm32-
 
 The [WASI SDK](https://github.com/WebAssembly/wasi-sdk/blob/5a0bf653a1a06e1c18867567c5937006d3394a69/cmake/wasi-sdk-sysroot.cmake#L265-L272) selects `-pthread` by target. Waffle's C build configuration does the same. The keyboard, listener and roundtrip tests each link against the same target they compile for. This catches an accidental dependency on the threaded libc.
 
-[Weston](https://gitlab.freedesktop.org/wayland/weston/-/blob/98bca6c281526815dc76e6b6dc1dce3c06ea14a5/clients/simple-shm.c#L259) and the cursor theme loader write through shared mappings. They are build fixtures. The runtime cannot pass file descriptors in messages or share those mappings between programs.
+[Weston](https://gitlab.freedesktop.org/wayland/weston/-/blob/98bca6c281526815dc76e6b6dc1dce3c06ea14a5/clients/simple-shm.c#L259) and the cursor theme loader write through shared mappings. They are build fixtures. The runtime cannot share those mappings between programs.
 
 The Rust SDK already uses the repository's sysroot recipes and guest verifier. The C SDK uses those same pins and keeps the scanner, generated headers and per-target static libraries in `.build/wayland-sdk`. The host owns compilation. Waffle owns sockets, memory and signals. Only the test peer understands Wayland on the host.
 

@@ -11,6 +11,7 @@ import {
   ROOT_INO,
   type Stat,
 } from "../tables/files.ts"
+import { type Layout, PAGE, WRITE_PAGES } from "../tables/store.ts"
 import type { Filling } from "../worker/task/unfinished.ts"
 import { AREA } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
@@ -26,6 +27,7 @@ import {
 import type { Facts } from "./facts-in-rust.ts"
 import { FactsText } from "./facts.ts"
 import { ActsAs, PageErrno, PathHow } from "./shared-numbers.ts"
+import { Memfd, MEMFD_NAME_MAX } from "../tables/regions.ts"
 
 /** What a program learns about a file. It gets three times, and not the one of the contents. */
 export type FileFacts = Pick<
@@ -52,10 +54,10 @@ const FOR_PROGRAMS =
   OpenFlag.CREAT | OpenFlag.DIRECTORY | OpenFlag.EXCL | OpenFlag.TRUNC | OpenFlag.PATH
 const TIME_WORDS = 6
 const WORD_BYTES = 4
-/** Where a list of pieces is, behind the count that the call answers. */
-const LIST_AT = 16
 /** An entry of a directory as `fd_readdir` gives it, in bytes: where the next one is found, then these. */
 const Entry = { INO: 8, LENGTH: 16, TYPE: 20, NAME: 24 } as const
+/** So much changes in one step of the kernel. */
+const stepBytes = (at: Layout): number => Math.min(WRITE_PAGES, at.pages >> 4) * PAGE
 /** What was seen is no longer there, so the page looks again. */
 export const orAgain = (errno: number): number =>
   errno === -Errno.AGAIN || errno === -Errno.NOENT ? BLOCK : errno
@@ -205,6 +207,52 @@ export class FilesInRust {
     this.opened.set(handle, own)
     return handle
   }
+  /**
+   * Gives the page a sealed read-only descriptor at offset zero. The caller owns the
+   * bytes until this finishes and supplies the same retry loop as PageFiles.patient.
+   * Each step can be repeated without opening another descriptor or moving the offset.
+   */
+  async createMemfd(
+    bytes: Uint8Array,
+    name: Uint8Array,
+    step: (work: () => number) => Promise<number>,
+  ): Promise<number> {
+    const { core, slot } = this
+    if (name.length > MEMFD_NAME_MAX) return -Errno.INVAL
+    const fd = await step(() => {
+      core.bytes.set(name, core.path)
+      return (
+        this.counted(AS_ITSELF, ({ runtime_fs }) =>
+          runtime_fs.memfd_create(core.path, name.length, Memfd.ALLOW_SEALING, core.answer),
+        ) ?? -Errno.NOSYS
+      )
+    })
+    if (fd < 0) return fd
+    let finished = false
+    try {
+      let offset = 0
+      while (offset < bytes.length) {
+        const count = await step(
+          () => this.populate({ slot, fd }, bytes.subarray(offset), offset) ?? -Errno.NOSYS,
+        )
+        if (count <= 0) return count || -Errno.IO
+        offset += count
+      }
+      const result = await step(
+        () => core.make(slot, (_, host, process) => host.finishMemfd(process, fd)) ?? -Errno.NOSYS,
+      )
+      if (result < 0) return result
+      finished = true
+      return fd
+    } finally {
+      if (!finished)
+        await step(
+          () =>
+            core.make(slot, (calls) => calls.wasi_snapshot_preview1.fd_close(fd)) ?? -Errno.NOSYS,
+        )
+    }
+  }
+
   /** `undefined` for a file that is not open through this. */
   descriptorOf(handle: number): Descriptor | undefined {
     return this.opened.get(handle)
@@ -230,6 +278,13 @@ export class FilesInRust {
   }
   over(): void {
     this.core.over()
+  }
+  /** See `PageCore.waitsForOthers`, and `putAside` for a step that lets others come first. */
+  get waitsForOthers(): boolean {
+    return this.core.waitsForOthers
+  }
+  putAside(): () => void {
+    return this.core.putAside()
   }
   mustBeWhole(): void {
     this.core.kernel.broken.mustBeWhole()
@@ -310,7 +365,8 @@ export class FilesInRust {
     return errno === undefined || errno < 0 ? errno : count
   }
   /**
-   * What it answers for has become part of the file in one change. That is all, up to 4 MiB, unless few pages are left. With `seen` only while the file is still as it was then. Without a place it goes to where
+   * What it answers for has become part of the file in one change. That is all, up to 4 MiB, unless few pages are left or a program has
+   * mapped a part of the file. With `seen` only while the file is still as it was then. Without a place it goes to where
    * the open file is, and that moves with it.
    */
   write(
@@ -319,28 +375,39 @@ export class FilesInRust {
     place: number = AT_POSITION,
     seen?: Stat,
   ): number | undefined {
-    const { core } = this
     const own = this.opened.get(handle)
     if (!own) return undefined
-    const { slot, fd } = own
+    return this.populate(own, from, place, seen)
+  }
+  private populate(
+    { slot, fd }: Descriptor,
+    from: Uint8Array,
+    place: number,
+    seen?: Stat,
+  ): number | undefined {
+    const { core } = this
     const beside = whileAs(seen)
     if (from.length > AREA.STAGE_BYTES) {
       const count = core.writeLong(slot, fd, from, place, beside)
       if (count !== undefined) return count
     }
-    const part = from.subarray(0, AREA.STAGE_BYTES)
-    const list = core.answer + LIST_AT
-    core.bytes.set(part, core.data)
-    core.view.setUint32(list, core.data, true)
-    core.view.setUint32(list + WORD_BYTES, part.length, true)
-    return this.counted(
-      beside,
-      ({ wasi_snapshot_preview1: wasi }) =>
-        place === AT_POSITION
-          ? wasi.fd_write(fd, list, 1, core.answer)
-          : wasi.fd_pwrite(fd, list, 1, BigInt(place), core.answer),
-      slot,
+    return core.write(slot, fd, from.subarray(0, AREA.STAGE_BYTES), place, beside)
+  }
+  /**
+   * Takes what the holes in `bytes` of an open file from `from` on need, and leaves its contents as they are. Answers for how many
+   * bytes. These are all, or without room none. With `seen` only while the file is still as it was then. That is one step of the
+   * kernel, because each step changes the time of the file, so it can be for fewer.
+   */
+  reserve(handle: number, from: number, bytes: number, seen?: Stat): number | undefined {
+    const own = this.opened.get(handle)
+    if (!own) return undefined
+    const count = seen ? Math.min(bytes, stepBytes(this.core.kernel.at)) : bytes
+    const errno = this.ended(
+      whileAs(seen),
+      ({ wasi_snapshot_preview1: wasi }) => wasi.fd_allocate(own.fd, BigInt(from), BigInt(count)),
+      own.slot,
     )
+    return errno === 0 ? count : errno
   }
   /** Moves the position, and answers where it is now. */
   seek(handle: number, offset: number, whence: number): number | undefined {
@@ -359,11 +426,7 @@ export class FilesInRust {
   truncate(handle: number, bytes: number, seen?: Stat): number | undefined {
     const own = this.opened.get(handle)
     if (!own) return undefined
-    return this.ended(
-      whileAs(seen),
-      ({ wasi_snapshot_preview1: wasi }) => wasi.fd_filestat_set_size(own.fd, BigInt(bytes)),
-      own.slot,
-    )
+    return this.core.truncate(own.slot, own.fd, bytes, whileAs(seen))
   }
   /** Tells `each` of the entries after `after`, which is a cookie or 0, until it is full. */
   readdir(handle: number, after: number, each: DirSink): number | undefined {

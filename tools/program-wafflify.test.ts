@@ -23,18 +23,29 @@ import {
   WasmImportModule,
   WasmValType,
 } from "../packages/waffle/memory/wasm-format.ts"
-import { guestModule } from "./threads-guest-module.ts"
+import { guestModule, i32 } from "./threads-guest-module.ts"
 import { cappedWasiFixture } from "./wasi-artifact-fixture.ts"
 import {
+  createWafflifyPreparation,
   loadWafflifyPreparation,
+  runtimeBuildInputs,
   validatePreparedProgram,
   stagedProgramFiles,
   stageProgram,
+  type StageProgramOptions,
+  stripWasmNames,
 } from "./program-build-tools.ts"
 import { programBytesIdentity, validateProgramDerivation } from "./program-derivation.ts"
 import { linkForkingProgram } from "./program-fork-fixture.ts"
 import { singleCallerFixture } from "./program-inline-fixture.ts"
-import { exportedFunctions, namedWasiFixture } from "./program-symbols-fixture.ts"
+import {
+  exportedFunctions,
+  header,
+  namedWasiFixture,
+  section,
+  text,
+  u32,
+} from "./program-symbols-fixture.ts"
 import { preparedReference, type WafflifyProcessOperation } from "./program-preparation.ts"
 import {
   assertPreparedRevisions,
@@ -63,10 +74,14 @@ function scratch<T>(run: (directory: string) => T): T {
   }
 }
 
+interface StagedOptions extends Pick<StageProgramOptions, "emitSymbols" | "oneCallerInlineMaxNodes"> {
+  readonly continuation?: boolean
+}
+
 function staged(
   directory: string,
   input: Uint8Array,
-  { emitSymbols = false, continuation = false } = {},
+  { continuation = false, ...options }: StagedOptions = {},
 ) {
   const source = resolve(directory, "input.wasm")
   const output = resolve(directory, "dist/program.wasm")
@@ -74,8 +89,8 @@ function staged(
   writeFileSync(source, input)
   const verification = continuation ? { forkProfile: ContinuationAbi.fork_profile } : {}
   const receipt = stageProgram(source, output, verification, undefined, {
+    ...options,
     prepare: wafflifyPreparation,
-    emitSymbols,
   })
   const [optimized, strip, step] = receipt.operations
   assert.ok(optimized && strip && step && receipt.operations.length === 3)
@@ -131,6 +146,28 @@ test("staging keeps large functions out of their only caller", () => {
     const { bytes } = staged(directory, singleCallerFixture())
     assert.ok(bytes.length > OPTIMIZING_TIER_BYTES, "one merged body would cross the cutoff")
   })
+})
+
+test("a build can keep smaller functions out of their only caller", () => {
+  scratch((directory) => {
+    // Each part is below the usual limit, and together they make one body over the cutoff.
+    const parts = singleCallerFixture(12)
+    const oneCallerInlineMaxNodes = 1_000
+    const { receipt, bytes } = staged(directory, parts, { oneCallerInlineMaxNodes })
+    validateProgramDerivation(receipt, bytes, undefined, undefined, wafflifyPreparation)
+    const refusal =
+      /function 1 `_start` has a body of \d{6} bytes, over the .* of 100000 bytes .*`oneCallerInlineMaxNodes` of stageProgram/
+    assert.throws(() => staged(directory, parts), refusal)
+  })
+})
+
+test("both Wafflify backends name the function they refuse, when its name is known", async () => {
+  const named = singleCallerFixture(1)
+  const stripped = stripWasmNames(named)
+  for (const backend of [wafflifyPreparation, await loadWafflifyPreparation()]) {
+    assert.throws(() => backend.prepare(stripped, named), /function 2 `part0` has a body of/)
+    assert.throws(() => backend.prepare(stripped), /function 2 has a body of/)
+  }
 })
 
 test("staging prepares the stripped program and publishes its receipt module", () => {
@@ -325,6 +362,146 @@ test("Wasm and CLI staging publish interchangeable programs, symbols and receipt
         readFileSync(resolve(dirname(native.output), file)),
       )
   })
+})
+
+test("a store note recipe produces the native bytes and identifies its added import", async () => {
+  const guest = guestModule({
+    initialPages: 64,
+    imports: [{ module: WasiThreads.Module, name: WasiThreads.Spawn, params: [WasmValType.I32] }],
+  })
+  const storeNotes = 65536
+  const recipe = await loadWafflifyPreparation({ storeNotes })
+  const { bytes, operation } = recipe.prepare(guest)
+  assert.equal(operation.storeNotes, storeNotes)
+  assert.equal(operation.revision, WAFFLIFY_REVISION)
+  const imports = preparedImportsOf({ operations: [operation] })
+  assert.equal(imports.at(-1), "__waffle_atomic")
+  recipe.validate({ ...operation }, bytes)
+  assert.throws(
+    () => recipe.validate({ ...operation, storeNotes: undefined }, bytes),
+    /atomic import/,
+  )
+  scratch((directory) => {
+    const source = resolve(directory, "shared.wasm")
+    const output = resolve(directory, "noted.wasm")
+    writeFileSync(source, guest)
+    execFileSync(wafflifyExecutable(), [
+      "process",
+      source,
+      "-o",
+      output,
+      "--json",
+      "--profile",
+      InterruptProfile.Supervised,
+      "--store-notes",
+      String(storeNotes),
+    ])
+    assert.deepEqual(new Uint8Array(readFileSync(output)), bytes)
+  })
+  await assert.rejects(loadWafflifyPreparation({ storeNotes: 2 ** 32 }), /reservation/)
+})
+
+const firstReservation = { storeNotes: 65536 }
+const secondReservation = { storeNotes: 131072 }
+
+test("store note cache keys separate reservations and preserve the ordinary key", () => {
+  const ordinary = wafflifyCacheIdentity()
+  const first = wafflifyCacheIdentity(firstReservation)
+  const second = wafflifyCacheIdentity(secondReservation)
+  assert.notEqual(JSON.stringify(first), JSON.stringify(second))
+  assert.deepEqual(first, { ...ordinary, ...firstReservation })
+  assert.deepEqual(second, { ...ordinary, ...secondReservation })
+  assert.deepEqual(runtimeBuildInputs(firstReservation), {
+    ...runtimeBuildInputs(),
+    ...firstReservation,
+  })
+  assert.throws(() => wafflifyCacheIdentity({ storeNotes: 0 }), /reservation/)
+})
+
+test("a store note recipe refuses a valid build made for another reservation", async () => {
+  const guest = guestModule({
+    initialPages: 64,
+    mutableI32s: 3,
+    imports: [{ module: WasiThreads.Module, name: WasiThreads.Spawn, params: [WasmValType.I32] }],
+  })
+  const first = await loadWafflifyPreparation(firstReservation)
+  const second = await loadWafflifyPreparation(secondReservation)
+  const { operation, bytes } = first.prepare(guest)
+  const other = second.prepare(guest)
+  assert.notDeepEqual(operation.output, other.operation.output)
+  first.validate({ ...operation }, bytes)
+  second.validate({ ...other.operation }, other.bytes)
+  assert.throws(() => second.validate({ ...operation }, bytes), /recipe/)
+  assert.throws(() => wafflifyPreparation.validate({ ...operation }, bytes), /recipe/)
+  assert.throws(() => second.validate({ ...operation, ...secondReservation }, bytes), /store_notes/)
+  const external = createWafflifyPreparation((_input, _profile, address) => {
+    assert.equal(address, secondReservation.storeNotes)
+    return { wasm: bytes, receipt: operation.receipt }
+  }, secondReservation)
+  assert.throws(() => external.prepare(guest), /store_notes/)
+})
+
+/** A shared command with no pthread entry. Its initial memory need never be allocated. */
+function sharedCommand(pages: number) {
+  const memory = text("env").concat(text("memory"), [2, 3], u32(pages), u32(pages))
+  return Uint8Array.from(
+    header.concat(
+      section(1, [1, 0x60, 0, 0]),
+      section(2, [1].concat(memory)),
+      section(3, [1, 0]),
+      section(7, [1].concat(text("_start"), [0, 0])),
+      section(10, [1, 2, 0, 0x0b]),
+      section(0, text("target_features").concat([1, 0x2b], text("atomics"))),
+    ),
+  )
+}
+
+test("offline store note validation binds the recorded address to the exported global", async () => {
+  const prepare = await loadWafflifyPreparation(firstReservation)
+  scratch((directory) => {
+    const source = resolve(directory, "command.wasm")
+    const path = resolve(directory, "shared.wasm")
+    writeFileSync(source, sharedCommand(64))
+    const verification = { sharedMemory: true, sharedMemoryMaximumPages: 64 }
+    stageProgram(source, path, verification, undefined, { prepare })
+    const derivation = JSON.parse(readFileSync(resolve(directory, "shared-program.json"), "utf8"))
+    const bytes = readFileSync(path)
+    const { imports } = validatePreparedProgram(derivation, bytes)
+    assert.equal(imports.at(-1), "__waffle_atomic")
+    const step = derivation.operations.at(-1)
+    assert.equal(step.storeNotes, firstReservation.storeNotes)
+    step.storeNotes = secondReservation.storeNotes
+    assert.throws(() => validatePreparedProgram(derivation, bytes), /store_notes/)
+    step.storeNotes = true
+    assert.throws(() => validatePreparedProgram(derivation, bytes), /reservation/)
+    assert.throws(() => preparedImportsOf(derivation), /reservation/)
+  })
+})
+
+test("store note validation requires an immutable global with the exported name", async () => {
+  const recipe = await loadWafflifyPreparation(firstReservation)
+  const { operation, bytes } = recipe.prepare(sharedCommand(64))
+  const changed = Buffer.from(bytes)
+  const initializer = Buffer.from([0x7f, 0].concat(i32(firstReservation.storeNotes + 16), 0x0b))
+  const offset = changed.indexOf(initializer)
+  assert.ok(offset >= 0)
+  changed[offset + 1] = 1
+  assert.ok(WebAssembly.validate(changed))
+  assert.throws(() => recipe.validate({ ...operation }, changed), /store_notes must be immutable/)
+  const renamed = Buffer.from(bytes)
+  const exported = renamed.indexOf("store_notes")
+  assert.ok(exported >= 0)
+  renamed.write("other_notes", exported)
+  assert.ok(WebAssembly.validate(renamed))
+  assert.throws(() => recipe.validate({ ...operation }, renamed), /Missing store_notes export/)
+})
+
+test("store note addresses above 2 GiB stay unsigned", async () => {
+  const high = { storeNotes: 0x8000_0000 }
+  const recipe = await loadWafflifyPreparation(high)
+  const { operation, bytes } = recipe.prepare(sharedCommand(33_000))
+  assert.equal(operation.storeNotes, high.storeNotes)
+  recipe.validate({ ...operation }, bytes)
 })
 
 test("release refuses a packed program prepared under another wafflify revision", () => {

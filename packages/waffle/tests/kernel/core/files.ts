@@ -1,6 +1,6 @@
 /** The package owns the plain core. Instrumented test builds also include their store maps. */
 import { join } from "node:path"
-import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { type BytesOf, CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { CORE_MODULES } from "../places.ts"
 import type { Imports } from "../../../kernel/core/core.ts"
 import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
@@ -20,6 +20,11 @@ function modulePath(path: string): string {
 }
 export const coreFile = async (path: string): Promise<Uint8Array<ArrayBuffer>> =>
   Bun.file(modulePath(path)).bytes()
+const planted = process.env.PLANTED_MODULES
+/** The core with a fault when `planted-faults.ts` has built one, and else the same. */
+export const coreToTest: BytesOf = planted
+  ? async (path) => Bun.file(join(planted, path)).bytes()
+  : coreFile
 /** The parts beside programs, for tests that play the kernel or the host themselves. */
 export const bridgesAlone = (): ReturnType<typeof compileCore> =>
   compileCore(modulesFrom(buildOf(Core.RUST, coreFile)))

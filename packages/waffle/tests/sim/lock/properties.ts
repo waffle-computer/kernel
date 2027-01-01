@@ -9,6 +9,8 @@ export const LockProperty = {
   LIMITED: "lock.limited",
   /** Nobody keeps the lock who was told to stop or whose call has broken down, and in the end nobody has it. */
   FREE: "lock.free",
+  /** While nobody has the lock no change is half done, and no reader is kept waiting for one. */
+  SETTLED: "lock.settled",
 } as const
 /** A rare state: somebody took the lock from one that was told to stop. */
 export const FROM_STOPPED = "lock.taken-from-stopped"

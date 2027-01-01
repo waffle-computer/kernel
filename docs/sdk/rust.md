@@ -13,10 +13,17 @@ specification from the pinned compiler and checks it against that compiler's
 schema. Both specifications set `target_os = "waffle"` and include the
 `unix` and `wasm` target families.
 
-| Rust target                     | C sysroot               | Use                                                                                                              |
-| ------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `wasm32-unknown-waffle`         | `wasm32-wasip1`         | Single-threaded commands, including [continuation fork](../guides/threads-and-fork.md#resume-both-sides-of-fork) |
-| `wasm32-unknown-waffle-threads` | `wasm32-wasip1-threads` | Shared linear memory, atomics and `std::thread`                                                                  |
+| Rust target                     | C sysroot               | Use                                             |
+| ------------------------------- | ----------------------- | ----------------------------------------------- |
+| `wasm32-unknown-waffle`         | `wasm32-wasip1`         | Single-threaded commands                        |
+| `wasm32-unknown-waffle-threads` | `wasm32-wasip1-threads` | Shared linear memory, atomics and `std::thread` |
+
+`libc::fork`, `forkpty` and `daemon` work on both targets. A command that forks
+must be [prepared](../guides/threads-and-fork.md#resume-both-sides-of-fork).
+On the threads target the child has only the thread that called `fork`. As on
+Linux, another thread may have held a lock at that moment, so a child of a
+program with several threads should only make calls that are safe in a signal
+handler until `exec` or `_exit`.
 
 These are generated target files. Installing a stock target with `rustup`
 alone leaves out the Waffle libraries and linker settings.
@@ -231,18 +238,20 @@ source notes list each change.
 | `errno` 0.2.8 or 0.3.14            | [libc's `__errno_location`](../bun-patches.md#errno-for-unix-wasm)          |
 | `rustix` 1.1.4                     | [its libc backend and Waffle's constants](../bun-patches.md#rustix-on-libc) |
 | `backtrace` 0.3.76                 | [its empty backend, without frames](../bun-patches.md#empty-backtraces)     |
-| `mio` 1.2.4                        | [`epoll` and an `eventfd` waker](../bun-patches.md#mio-on-epoll)            |
+| `mio` 1.2.6                        | [`epoll` and an `eventfd` waker](../bun-patches.md#mio-on-epoll)            |
+| `socket2` 0.6.7                    | [Waffle's socket calls and options](../bun-patches.md#socket2-on-waffle)    |
+| `tokio` 1.55.1                     | [its Unix implementation](../bun-patches.md#tokio-on-waffle)                |
 
 Set `sdk` to the `root` that `installRustSdk` returned, or to the absolute
 path of the kernel checkout. From the root of
 your Cargo workspace, stage the patches and update the affected entries in
-`Cargo.lock`. This example assumes the project uses all nine versions.
+`Cargo.lock`. This example assumes the project uses all eleven versions.
 Keep only the versions in your lockfile.
 
 ```sh
 cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
 cargo +nightly-2026-09-15 fetch --locked
-for dep in backtrace@0.3.76 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.4 rustix@1.1.4; do
+for dep in backtrace@0.3.76 errno@0.2.8 errno@0.3.14 filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 mio@1.2.6 rustix@1.1.4 socket2@0.6.7 tokio@1.55.1; do
   cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
 done
 cargo +nightly-2026-09-15 build --locked --config "$cfg"
@@ -277,18 +286,46 @@ Error numbers differ from Linux too. Compare with names such as
 
 ### Use tokio
 
-`mio` 1.2.4 serves `tokio` 1.51 to 1.54. Later releases require a newer `mio`.
-On Wasm, `tokio` refuses its `rt-multi-thread`, `signal`, `process`, `fs` and
-`io-std` features unless you set `tokio_unstable`. The SDK owns `RUSTFLAGS`, so
-set the flag for that one package.
+`tokio` 1.55.1 works with its `net`, `process`, `signal`, `io-util`, `time`,
+`sync` and `macros` features on both targets, without `tokio_unstable`.
+These need threads, so build for `wasm32-unknown-waffle-threads`:
+
+- `rt-multi-thread`. The private target refuses it at compile time.
+- `fs`, `io-std`, `spawn_blocking` and connecting to a name such as `localhost:80`, because they use `tokio`'s blocking threads. They compile on the private target. There most of these calls panic, which ends the program, and writes to `tokio`'s standard output, standard error and `File` return an error. Use `std` for files and standard streams there, and connect to a numeric address.
+
+`#[tokio::main]` starts worker threads when `rt-multi-thread` is on. Use
+`#[tokio::main(flavor = "current_thread")]` on the private target.
+
+The loop above selects packages that your lockfile already has at the patched
+version. Move another version of `tokio`, `mio` or `socket2` there first:
 
 ```sh
-cargo waffle build --target wasm32-unknown-waffle-threads --config "$cfg" -Zprofile-rustflags \
-  --config 'profile.dev.package.tokio.rustflags=["--cfg","tokio_unstable"]'
+cargo +nightly-2026-09-15 update -p tokio --precise 1.55.1
 ```
 
-Use `profile.release` for a release build. The `net` feature doesn't compile
-yet because `tokio` leaves out `socket2` on Wasm.
+If a requirement such as `~1.51` holds `tokio` back, change it in
+`Cargo.toml` before that.
+
+TCP listeners and clients, UDP between programs on [the same runtime's
+network](../network.md) and Unix stream sockets behave as on Linux.
+`UnixDatagram` compiles, but the kernel refuses to create one with `ENOTSUP`.
+The kernel also doesn't know these socket options, and setting them through `tokio` or
+`socket2` returns `ENOPROTOOPT`:
+
+- `SO_REUSEPORT`
+- the keepalive time, interval and retry count. Turning keepalive on and off works.
+- the time to live, the type of service and the IPv6 traffic class
+- multicast groups and loops
+
+A server that treats these as optional keeps running. The C library has no
+numbers for raw sockets, sequenced packets, ICMPv6 and out-of-band data, so
+`socket2` leaves out `Type::RAW`, `Type::SEQPACKET`, `Protocol::ICMPV6`,
+`send_out_of_band` and `recv_out_of_band`. A socket with `Protocol::ICMPV4`
+is refused with `EPROTONOSUPPORT`. [The socket ABI](../host-abi.md#socket-options) lists every
+option the kernel has.
+
+`tokio::signal` receives [signals 1 to 31](../processes.md#signals-and-cooperative-interruption).
+It accepts a real-time signal too, but the kernel never delivers one, and `raise` fails with `ENOSYS`.
 
 ## Inspect dependencies and lint the guest
 
@@ -306,6 +343,44 @@ sysroot. Omit `-e normal,build` to include development dependencies.
 `--cpp` when the guest needs C++ headers. Run `cargo clippy` separately to
 lint code selected only on the host. Only `cargo waffle build` verifies
 executable output.
+
+## Resolve a host name
+
+Use `std::net::ToSocketAddrs` for ordinary lookups. The runtime needs a
+DNS route for external names. Resolving a name grants no connection rights
+to the returned addresses. The [socket example](../../tools/rust-sdk/unix/src/bin/sockets.rs)
+also runs on loopback. For explicit IPv4-mapped IPv6 results, see the
+[`getaddrinfo` probe](../../tools/rust-sdk/abi/src/sockets.rs).
+
+## Start a child in its own group or session
+
+`std::process::Command` sets both with `process_group` and, on nightly with
+the `process_setsid` feature, `setsid`. In a new group or session the
+child's PID becomes the group ID, and the session ID for `setsid`.
+
+`exec` runs the closures of [`pre_exec`](https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html#tymethod.pre_exec)
+in the same process. `spawn`, `status` and `output` refuse a command that has
+one with an `Unsupported` error. The [command test](../../tools/rust-sdk/process/src/bin/commands.rs)
+shows each case with its answer on Linux.
+
+With `libc::posix_spawn`, set `POSIX_SPAWN_SETSID`, or `POSIX_SPAWN_SETPGROUP`
+with a group ID of zero, through `posix_spawnattr_setflags`. The
+[spawn example](../../tools/rust-sdk/process/src/spawn.rs) also sets the
+child's signal mask, swaps two descriptors and closes the higher ones
+with `posix_spawn_file_actions_addclosefrom_np`.
+
+## Watch a directory
+
+Use `libc::inotify_init1` with `libc::IN_CLOEXEC | libc::IN_NONBLOCK` to
+open a nonblocking watch descriptor. A relative path passed to
+`libc::inotify_add_watch` uses the working directory at registration.
+Changing directories afterward leaves the watch in place.
+
+Read whole events from the descriptor. Each `libc::inotify_event` header
+is followed by `len` bytes of name and padding. Match `IN_MOVED_FROM` and
+`IN_MOVED_TO` by their cookie, even across reads. The
+[watch test](../../tools/rust-sdk/abi/src/events.rs) shows registration,
+rename and removal.
 
 ## Troubleshooting
 
@@ -365,8 +440,8 @@ lists the network interfaces. `getifaddrs` returns only the loopback addresses.
 
 The [tempfile test](../../tools/rust-sdk/tempfile.test.ts) and the
 [pager test](../../tools/rust-sdk/pager.test.ts) build published crates with
-the SDK's patches and run them on Linux and in Waffle. The pager forks, so
-that test uses the single-threaded target.
+the SDK's patches and run them on Linux and in Waffle. The pager test
+forks on both targets.
 
 On Linux, the [parity test](../../tools/rust-sdk/linux-parity.test.ts)
 runs the same eight cases natively and in Waffle. It prints known differences

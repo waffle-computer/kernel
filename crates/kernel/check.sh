@@ -9,3 +9,6 @@ cargo clippy --locked --workspace -- -D warnings
 cd ../..
 cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check
 cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
+# The module that programs exchange shared memory with.
+cargo fmt --manifest-path crates/kernel/exchange/Cargo.toml -- --check
+cargo clippy --locked --manifest-path crates/kernel/exchange/Cargo.toml --all-targets -- -D warnings

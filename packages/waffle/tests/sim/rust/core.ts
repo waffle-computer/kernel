@@ -124,6 +124,11 @@ export function useRust(kernel: WorkerInRust, wasm: WasmContext): void {
   kernel.attach(newCore(kernel, wasm, modulesWith(wasm.codes.core!.module, wasm)))
 }
 
+/** For the disk Worker, whose area has to be free. */
+export function diskCoreInRust(kernel: TableOwner, wasm: WasmContext): RustCore {
+  onlyWaits(kernel)
+  return newCore(kernel, wasm, modulesWith(wasm.codes.core!.module, wasm))
+}
 export function pageInRust(
   memory: SharedArrayBuffer,
   at: KernelLayout,

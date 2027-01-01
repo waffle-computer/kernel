@@ -52,6 +52,7 @@ function scene() {
     missed: () => {},
     room: { leave: () => {} },
     instances: { give: () => {} },
+    mappings: { threadIn: () => undefined },
   }
   const counted = (): number => kernel.proc(program.slot, P.Cpu)
   return { here, there, program, image, parts, counted }

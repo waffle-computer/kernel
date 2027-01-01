@@ -1,13 +1,13 @@
 /* A program draws a window in shared memory, and the one that shows it gets the file through a socket. */
 #define _GNU_SOURCE
-#include <pthread.h>
+#define WAFFLE_SHARED_MAPPINGS
 #include <signal.h>
 #include <stdint.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 
 #include "other.h"
-/* `<pthread.h>` is here only so that it gets a memory that others can map, and `fork(` because the runner looks for it. */
+/* The runner looks for `fork(` in this file. */
 #define FRAMES 60
 #define BUFFERS 2
 

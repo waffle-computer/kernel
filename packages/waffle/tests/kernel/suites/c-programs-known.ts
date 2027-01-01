@@ -4,7 +4,6 @@ import type { Plan } from "../runner/plan.ts"
 
 type Reasons = Readonly<Record<string, string>>
 const NAMED = "named semaphores are not there yet"
-const MEMFD = "`memfd_create` is not there yet"
 /** The program fails on a real Linux too, because it was written for a system that can do less. */
 const LESS = "the test wants an error where Linux has none: "
 
@@ -44,8 +43,6 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
       "`/proc/uptime` begins with the system, and the clock for it with the page",
     "linux/libc-fork-start-command":
       "the test reads what today's kernel alone says about a failed `execve`",
-    "linux/libc-linux-events": MEMFD,
-    "linux/libc-memfd-seals": MEMFD,
     "linux/libc-mmap-shared": "shared memory of files is not there yet",
     "linux/libc-process":
       "it hands on every descriptor by its number, and wants those left out that close with `exec`",

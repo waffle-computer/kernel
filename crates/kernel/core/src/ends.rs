@@ -2,7 +2,7 @@
 use crate::alarms::pass_alarm_on;
 use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin, is_stored};
-use crate::cuts::end_cut;
+use crate::cuts::{drop_charged, end_cut};
 use crate::epoll;
 use crate::exec::go_on;
 use crate::fifos;
@@ -12,6 +12,7 @@ use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
 use crate::locks;
 use crate::long_times::{add_time, time_of};
+use crate::mappings::turns::take_back;
 use crate::memories::{free_kept, free_memory};
 use crate::memory_groups::{self, Writer};
 use crate::names::use_less;
@@ -45,6 +46,10 @@ use ground::word::{OrZero, Word};
 /// another program. Answers whether nobody is there to start that one.
 #[unsafe(no_mangle)]
 pub extern "C" fn end(caller: u32, status: i32, now: Moment) -> Answer {
+    // In steps of its own. What a lost Worker had is dropped by whoever buries it.
+    if let Err(refusal) = drop_charged(caller) {
+        return Err::<(), _>(refusal).into();
+    }
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         // A second exit names a vacant slot. Only a live thread must belong to its process.
@@ -83,6 +88,11 @@ pub fn drop_file(me: Locked, file: FileId) {
     me.add_hot(row.refs(), -1);
     if row.refs().is(0) {
         close_file(me, file, behind);
+        return;
+    }
+    // Those that are left may all be messages.
+    if matches!(behind, Behind::Socket) {
+        sockets::lost_holder(me, file);
     }
 }
 /// Closes an open file that nobody has any more. A Worker was lost before it was through with that.
@@ -90,12 +100,12 @@ pub fn close_orphan(me: Locked, file: FileId) {
     if !global::locks().is(0) {
         locks::closed(me, file);
     }
-    match Behind::of(file.row().kind().get()) {
+    let behind = Behind::of(file.row().kind().get());
+    // A file from a message loses its last holder before its watches, also one in the store.
+    empty(me, file, &behind);
+    match behind {
         Behind::Store => drop_stored(me, file),
-        behind => {
-            empty(me, file, &behind);
-            close_apart(me, file, behind);
-        }
+        other => close_apart(me, file, other),
     }
 }
 // Not inlined, because the compiler would make one store of the last ones of both arms, and that one would have no line of its own.
@@ -231,6 +241,7 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     end_cut(me, row);
     // Its process may go on with another program, and that waits for nobody.
     locks::stop_waiting(me, slot);
+    stop_waiting(me, row);
     if is_over {
         return finish(me, home);
     }
@@ -238,7 +249,6 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     if status != Status::THREAD_OVER {
         dismiss(me, home, status, Reason::Leaving);
     }
-    stop_waiting(me, row);
     me.set(row.active(), false);
     pass_on(me, home, SignalSet::ALL.without(row.blocked().get()));
     let still = process.still();
@@ -327,6 +337,7 @@ fn finish(me: Locked, home: Slot) {
 }
 /// The row stays, because it is also the one of the process.
 fn leave_first(me: Locked, row: &Process, status: Status) {
+    end_turn(me, row);
     me.set(row.first_left(), Left::FirstThread);
     me.set(row.worker(), Lives::Nowhere);
     pass_alarm_on(me, row.home().get());
@@ -335,8 +346,16 @@ fn leave_first(me: Locked, row: &Process, status: Status) {
         me.set(row.blocked(), SignalSet::ALL);
     }
 }
+/// It stores nothing more in the memory of its process, which goes on. A thread that was lost may still, and ends its process with it.
+fn end_turn(me: Locked, row: &Process) {
+    if !memory_groups::has_writer(row, None) {
+        take_back(me, row);
+    }
+}
 fn drop_thread(me: Locked, slot: Slot) {
     let row = slot.row();
+    // As long as it still has its home, which says in which memory it is counted.
+    end_turn(me, row);
     let home = row.home().get();
     let process = home.row();
     pass_alarm_on(me, slot);
@@ -394,6 +413,7 @@ fn is_reason(row: &Process, why: Reason) -> bool {
 pub fn end_process(me: Locked, slot: Slot, status: Status) {
     let row = slot.row();
     unqueue(me, row);
+    crate::mappings::lifecycle::detach(me, row);
     finish_closing(me, row);
     for fd in 0..row.fd_high().get() {
         let place = row.fds().at(fd);

@@ -62,8 +62,9 @@ export class Answers {
   }
 
   /** Tell every sync up to number `want` how the last save went. Before it says that a write was refused, the browser was asked. */
-  tell(want: number, isWritten: boolean): number {
-    const { w, errno } = this
+  tell(want: number, isWritten: boolean, unsaved: number = NO_ERROR): number {
+    const { w } = this
+    const errno = this.errno || unsaved
     const isWaitedFor = want !== Atomics.load(w, Head.SYNC_DONE)
     // A program may not have read yet that its own sync went well. It must not hear of a later save that no sync asked for.
     if (w[Head.FAILED] === 0 && (isWaitedFor || errno === NO_ERROR))

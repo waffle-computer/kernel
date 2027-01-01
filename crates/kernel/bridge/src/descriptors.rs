@@ -13,6 +13,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn close(caller: u32, fd: i32) -> Answer;
+        pub safe fn undo_open(caller: u32, fd: i32) -> Answer;
         pub safe fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i32) -> Answer;
         pub safe fn closes_with_exec(caller: u32, fd: i32) -> Answer;
         pub safe fn close_with_exec(caller: u32, fd: i32, closes: i32) -> Answer;
@@ -39,6 +40,12 @@ pub extern "C" fn fd_close(fd: i32) -> Done {
     turns(0);
     let closed = and_reap(once_free(|| kernel::close(caller(), fd)));
     finish(Call::Close, 0, errno_of(closed))
+}
+/// The `open` that has put its file there fails after all. While the thread still keeps that file, which closes with it.
+#[cold]
+#[inline(never)]
+pub fn take_back(fd: i32) {
+    let _ = once_free(|| kernel::undo_open(caller(), fd));
 }
 #[unsafe(export_name = "runtime_proc.dup")]
 pub extern "C" fn dup_lowest(fd: i32) -> Done {
@@ -149,29 +156,43 @@ pub extern "C" fn fd_advise(fd: i32, _from: i64, length: i64, advice: u32) -> Do
 
 const ROOT: u8 = b'/';
 const ROOT_BYTES: u32 = size_of_val(&ROOT) as u32;
-/// What kind of thing the host has opened, which is always a directory, and how long its name is.
+/// What kind of thing the host has opened, which is always a directory, and how long its name is. A descriptor that the program was
+/// given has no name and is of another kind. Preview 1 knows only directories, so that kind is our own, and a library has to look at
+/// it. Those that do go on to the next number then.
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_prestat_get")]
 pub extern "C" fn fd_prestat_get(fd: i32, out: u32) -> Done {
     const OF_DIRECTORY: u64 = 0;
-    let told = told_of_host(fd, out, size_of::<u64>() as u32)
-        .map(|out| out.put_long::<0>(OF_DIRECTORY | u64::from(ROOT_BYTES) << u32::BITS));
+    const OF_ANOTHER_KIND: u64 = 1;
+    let told = name_bytes(fd).and_then(|bytes| {
+        let kind = if bytes > 0 {
+            OF_DIRECTORY
+        } else {
+            OF_ANOTHER_KIND
+        };
+        let out = Span::of(out, size_of::<u64>() as u32).ok_or(Errno::EFAULT)?;
+        out.put_long::<0>(kind | u64::from(bytes) << u32::BITS);
+        Ok(())
+    });
     finish(Call::OfHost, 0, errno_of(told))
 }
 /// As much of the name as there is room for.
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_prestat_dir_name")]
 pub extern "C" fn fd_prestat_dir_name(fd: i32, to: u32, room: u32) -> Done {
-    let bytes = room.min(ROOT_BYTES);
-    let told = told_of_host(fd, to, bytes).map(|to| {
+    let told = name_bytes(fd).and_then(|bytes| {
+        let bytes = bytes.min(room);
+        let to = Span::of(to, bytes).ok_or(Errno::EFAULT)?;
         if bytes > 0 {
             to.put_byte::<0>(u32::from(ROOT));
         }
+        Ok(())
     });
     finish(Call::NameOfHost, 0, errno_of(told))
 }
-/// Where the answer goes, when the host has opened this. Its name is the root's.
+/// How long the name is under which the host has opened this. That is always the root's, and 0 for a descriptor before it that the
+/// program was given.
 #[inline(always)]
-fn told_of_host(fd: i32, out: u32, bytes: u32) -> Result<Span, Failure> {
+fn name_bytes(fd: i32) -> Result<u32, Failure> {
     turns(0);
-    once_free(|| kernel::is_of_host(caller(), fd))?;
-    Span::of(out, bytes).ok_or(Errno::EFAULT.into())
+    let is_of_host = once_free(|| kernel::is_of_host(caller(), fd))?;
+    Ok(if is_of_host == 0 { 0 } else { ROOT_BYTES })
 }

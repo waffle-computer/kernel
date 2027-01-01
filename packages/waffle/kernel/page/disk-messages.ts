@@ -98,6 +98,7 @@ export type TellStage = (stage: RuntimeStartupStage, detail?: StorageErrorDetail
 export const TELL_EVERY_MS = 100
 /** To the page. */
 export type FromDisk =
+  | import("../shared-memory/delivery/disk.ts").FromDisk
   /** It holds its Web Lock, which tells its end from now on. It has not touched the store yet. */
   | { readonly here: true }
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }

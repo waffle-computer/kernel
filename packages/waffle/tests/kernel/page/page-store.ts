@@ -27,9 +27,10 @@ export function pageTables(
   tables: TestMemory,
   lastCalls = NO_END,
   bell?: BellOf,
+  step?: () => void,
 ) {
   const { memory } = tables
-  const page = new PageOwner(memory, at, bell, (owner) => pageCore(owner, tables.core))
+  const page = new PageOwner(memory, at, bell, (owner) => pageCore(owner, tables.core, step))
   page.broken.errorOf = brokenTable
   const core = page.page
   const files = new PageFiles(core.files, lastCalls)

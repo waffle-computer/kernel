@@ -113,7 +113,7 @@ export class DiskCore {
   private readonly said: Int32Array
   private readonly pages: number
   /** `core` is an instance with the number of the disk Worker. */
-  constructor(private readonly core: RustCore) {
+  constructor(readonly core: RustCore) {
     const { modules, around, worker, kernel } = core
     this.calls = kernel as unknown as DiskCalls
     this.caller = core.caller(0)
@@ -361,6 +361,7 @@ export const inRust =
 
 /** What the disk Worker does in the tables that programs use too. */
 export interface DiskParts {
+  readonly core: RustCore
   readonly make: MakeHelpers
   /** Wakes everybody who waits for the disk. */
   readonly answered: () => void
@@ -380,6 +381,6 @@ export function diskFrom(
     // A host-side unlock must serve the same terminal notes as an unlock inside Rust.
     around.mutex.onDropped = () => instance.lookAfter()
     const core = new DiskCore(instance)
-    return { make: inRust(core), answered: () => core.answered() }
+    return { core: instance, make: inRust(core), answered: () => core.answered() }
   }
 }

@@ -51,6 +51,7 @@ export interface Lifecycle {
   /** A signal has ended the `spawn` that this process waited in. */
   leaveSpawn(p: Task): void
   forkReserve(p: Task): number
+  forkCall(p: Task, record: number): Promise<number>
   spawnThread(p: Task, argument: number): number
   cpuTime(p: Task, all: boolean): number
   /** Whether the program has had its turn. */
@@ -99,8 +100,9 @@ function openAt(
   { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN },
   by: Unfinished,
 ): number {
-  // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
-  calls.close(p, fd)
+  // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough. The next tries of the same action must
+  // leave it alone: by then it can be the file that this one has opened.
+  if (!calls.core.isEmptying(by)) calls.close(p, fd)
   const follow = (oflags & LibcOpen.NOFOLLOW) === 0
   const flags = openFlagsOf(oflags)
   const access = accessOfFlags(oflags)

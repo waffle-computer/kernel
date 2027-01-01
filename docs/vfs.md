@@ -229,7 +229,8 @@ several changes, one after another:
 
 - a new file, which is there without contents first,
 - contents of more than 256 KiB,
-- contents that are shorter than the old ones.
+- contents that are shorter than the old ones,
+- a file that a program has mapped with `MAP_SHARED`, now or earlier.
 
 Between two of them:
 
@@ -239,6 +240,8 @@ Between two of them:
 - The disk can save the file as it is at that moment. When the tab closes or crashes then, the file stays like that.
   So it does when `dispose()` ends a write that hangs for more than five seconds, and that call then fails.
   `writeFileDurable` doesn't prevent it either: it only says when everything is saved.
+- The disk can turn out to be full. Then `writeFile` fails, and a file that was there before can have new bytes followed by
+  old ones.
 
 To replace a file at once, use [`replaceFile`](#replacing-a-file) of a rooted folder. Or write the contents to a new name in
 the same directory and `move` that over the old name.

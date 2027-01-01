@@ -520,7 +520,7 @@ export function rustTables({ modules, ...built }: BuiltCore, check: Check, at: K
       return diskStart({ ...tables, core: all }, (_, kernel) => () => {
         onlyWaits(kernel)
         const disk = new DiskCore(new PausingCore(all, kernel, built.planted, onUnlocked))
-        return { make: inRust(disk), answered: () => disk.answered() }
+        return { core: disk.core, make: inRust(disk), answered: () => disk.answered() }
       }).begin()
     },
     callsWith: (disk: Answering, owner: number = PAGE_OWNER) =>

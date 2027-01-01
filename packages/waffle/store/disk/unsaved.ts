@@ -1,5 +1,6 @@
 /** Whether anything would be lost if a store's memory went now. */
 import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/tables/store.ts"
+import { filesWithUnsavedParts } from "../../kernel/tables/part-rows.ts"
 import { settledNsAt } from "../time.ts"
 import { Failed, Flag, NO_ERROR } from "./head-values.ts"
 import { onlyBelow } from "./only-below.ts"
@@ -16,23 +17,31 @@ export interface StoreWords {
 }
 
 /**
- * Programs have changed something that the disk doesn't have. Every write changes its file, and every change of a name its
- * directory, so the list of inodes shows all of it. But a list that isn't empty doesn't say yet that something is lost: deleted
- * files are freed in steps after the save that has the deletion, and each step is a change too. So a file without a name doesn't
- * count, because it is gone with its programs.
+ * Programs have changed something that the disk doesn't have. It is in the files, or in a mapped file only in the buffer that its programs
+ * share.
+ *
+ * Every write changes its file, and every change of a name its directory, so the list of inodes shows all of it. But a list that isn't
+ * empty doesn't say yet that something is lost: deleted files are freed in steps after the save that has the deletion, and each step is a
+ * change too. So a file without a name doesn't count, because it is gone with its programs.
  *
  * It takes no lock. While programs or a save go on, the answer is that of one moment or of the next. What is unsaved stays so at each
- * step of the changes that follow: a change that takes a file's last name puts the directory into the list first.
+ * step of the changes that follow: a change that takes a file's last name puts the directory into the list first, and whoever copies a
+ * buffer puts the bytes into the file before the buffer has nothing more. So the buffers come before the list.
  *
- * A save takes everything out of the list, and what programs change meanwhile comes into it again. So "nothing" is only said of a list
- * that no save has touched during the look. A save says that it goes on before it touches the list, and counts itself before it says
- * that it is over. So the look sees one that ends in the middle of it, begins there or does both.
+ * A save takes everything out of the list, and what programs change meanwhile comes into it again, or into a buffer. So "nothing" is only
+ * said when no save has touched the list during the look. A save says that it goes on before it touches the list, and counts itself
+ * before it says that it is over. So the look sees one that ends in the middle of it, begins there or does both.
  */
-export function hasUnsaved(store: StoreWords): boolean {
+export const hasUnsaved = (store: StoreWords): boolean => isUnsaved(store, true)
+/** The same without the buffers. */
+export const hasUnsavedInFiles = (store: StoreWords): boolean => isUnsaved(store, false)
+
+function isUnsaved(store: StoreWords, countsBuffers: boolean): boolean {
   const { w } = store
   for (;;) {
     const saves = Atomics.load(w, Head.COMMITS)
     if (isOnItsWay(w)) return true
+    if (countsBuffers && filesWithUnsavedParts(store).length > 0) return true
     const first = Atomics.load(w, Head.DIRTY_INODES)
     if (isAnyNamed(store, first)) return true
     // Another one in front can be the directory of a file that has just lost its name.
@@ -59,7 +68,18 @@ const isOnItsWay = (w: Int32Array): boolean => Atomics.load(w, Head.COMMITTING) 
 const isCommitInDoubt = (w: Int32Array): boolean =>
   Atomics.load(w, Head.FAILED) === (Failed.IN_DOUBT as number)
 /** The disk may not have what a save has taken out of the list. Only the disk Worker changes the answer. */
-export const isSaveOpen = (w: Int32Array): boolean => isOnItsWay(w) || isCommitInDoubt(w)
+const isSaveOpen = (w: Int32Array): boolean => isOnItsWay(w) || isCommitInDoubt(w)
+/** What the list doesn't show: a save that isn't over, or bytes that only a buffer has. Whoever needs the list as well asks this first. */
+export const isUnsavedUnlisted = (store: StoreWords): boolean =>
+  isSaveOpen(store.w) || filesWithUnsavedParts(store).length > 0
+
+/** A mapped file has bytes that none of its pages has. `emptied` doesn't count, as in `lastChange`. No time of the file says this. */
+export function hasUnsavedInBuffers(store: StoreWords, emptied: string): boolean {
+  const files = filesWithUnsavedParts(store)
+  if (files.length === 0) return false
+  const isThrownAway = onlyBelow(store, emptied)
+  return files.some((ino) => !isThrownAway(ino))
+}
 
 /** Nothing is unsaved, and the disk has refused nothing. A name that the last save could not write is in no list any more. */
 export const isAllKept = (store: StoreWords): boolean =>

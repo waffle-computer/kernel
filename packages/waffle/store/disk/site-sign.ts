@@ -30,7 +30,7 @@ export interface Sign {
 /**
  * For how long from `now` on this sign is not enough, or 0. A clear can delete the databases before the files. Whoever starts in
  * between makes a new sign beside the old file, and hears nothing when that goes too. So until such a clear must be over, the site's
- * folder has to tell.
+ * folder has to tell, and whether the file is still in it.
  */
 export const youthLeft = ({ madeAt }: Pick<Sign, "madeAt">, now = Date.now()): number =>
   Math.min(Math.max(0, madeAt + CLEAR_MOST_MS - now), CLEAR_MOST_MS)

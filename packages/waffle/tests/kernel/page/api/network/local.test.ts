@@ -10,7 +10,6 @@ import {
   ECONNRESET,
   EINVAL,
   ENOENT,
-  ENOTSUP,
 } from "../../../../../core/control/errno.ts"
 import { KernelError } from "../../../../../kernel/tables/kernel-error.ts"
 import {
@@ -22,7 +21,7 @@ import {
 import { Outside } from "../../../../../kernel/sockets/outside.ts"
 import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
-import { socketsAtWork } from "../../sockets.ts"
+import { socketsAtWork, socketsInUse } from "../../sockets.ts"
 import { fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, processes, start, textOf } from "../rooted/product.ts"
 import { Program, type Stream } from "./program.ts"
@@ -238,17 +237,26 @@ test("a program that goes away is heard of by whoever waits for its bytes or for
   expect(errno !== 0 || data!.length === 0).toBe(true)
 })
 
+/** One more than Linux takes with one message. */
+const TOO_MANY = Array.from({ length: 254 }, () => "1")
 const wrong: Record<string, readonly [errno: number, wish: Wish]> = {
   "no bytes": [EINVAL, { op: LocalOp.Send, client: 1, data: new Uint8Array(0) }],
   "too many bytes": [EINVAL, { op: LocalOp.Send, client: 1, data: new Uint8Array(ROOM + 1) }],
-  "a file": [ENOTSUP, { op: LocalOp.Send, client: 1, data: bytesOf("x"), handles: ["1"] }],
+  "a file that nobody has": [
+    EBADF,
+    { op: LocalOp.Send, client: 1, data: bytesOf("x"), handles: ["1"] },
+  ],
+  "more files than one message can have": [
+    EINVAL,
+    { op: LocalOp.Send, client: 1, data: bytesOf("x"), handles: TOO_MANY },
+  ],
   "a receive of nothing": [EINVAL, { op: LocalOp.Receive, client: 1, length: 0, capacity: 0 }],
   "room for less than no files": [
     EINVAL,
     { op: LocalOp.Receive, client: 1, length: 1, capacity: -1 },
   ],
   "nobody's number": [EBADF, { op: LocalOp.Close, client: 2 }],
-  "a pipe": [ENOTSUP, { op: LocalOp.CreatePipe }],
+  "a pipe that nobody has": [EBADF, { op: LocalOp.ReadPipe, handle: "1", maxBytes: 1 }],
 }
 test("a wrong request is refused, and the next one works", async () => {
   const { service, client, stream } = await pair()
@@ -403,10 +411,13 @@ test("the end of the runtime ends every listener, also one that is on its way", 
   })
   await Promise.all([runtime.dispose(), late.catch(() => {})])
   expect(left).toEqual([undefined, undefined, "Error: Runtime is disposed"])
-  // The program is over too, so nobody can read any more that its connection has ended.
-  expect(socketsAtWork(all.beside.world.kernel)).toBe(0)
+  const { kernel } = all.beside.world
+  // The program is told to end too, so it reads nothing any more. This thread plays it, and until it leaves it has its socket.
+  expect(socketsAtWork(kernel)).toBe(0)
   // With the core in Rust, the one of the page that asks for files is left.
   expect(processes(all)).toBe(1)
+  program.end()
+  expect(socketsInUse(kernel)).toBe(0)
   expect(await runtime.network().catch(String)).toBe("Error: Runtime is disposed")
 })
 test("the runtime ends also when a Worker keeps the kernel's lock for good", async () => {

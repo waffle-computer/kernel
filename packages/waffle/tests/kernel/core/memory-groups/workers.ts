@@ -54,6 +54,7 @@ type ProcessCalls = Pick<
   | "create_host"
   | "fork"
   | "spawn_child"
+  | "prepare_exec"
   | "replace"
   | "finish_job"
   | "end"
@@ -69,6 +70,7 @@ type ProcessCalls = Pick<
 >
 /** What the module offers for groups, and what else these tests need. */
 export interface GroupCalls extends ProcessCalls {
+  abandon(caller: number, now: number): void
   kill(caller: number, pid: number, signal: number): number
   pipe(caller: number, flags: number): number
   read(caller: number, fd: number, bytes: number, how: number): bigint
@@ -247,8 +249,26 @@ export class Workers {
   repair(worker: number): void {
     const [page, caller] = this.page
     page.take_over(caller, worker)
+    this.isOver()
+  }
+  /** Only a call of the page was cut off, and the page goes on. It takes back itself what that left half done. */
+  abandon(): void {
+    const [page, caller] = this.page
+    page.abandon(caller, NOW)
+    this.isOver()
+  }
+  private isOver(): void {
     if (this.words[this.at.base + Head.LOCK] !== 0) throw new Error("the lock is still taken")
     if (this.words[this.at.base + Head.UNDO] !== 0) throw new Error("something is left to undo")
+  }
+  /** The same for a test that goes on with this Worker. Its programs may trust their memories again, which `repair` tells them not to. */
+  undo(worker: number): void {
+    const { words } = this
+    const rows = Array.from({ length: MAX_MEMORIES }, (_, memory) => MEMORY_BASE + memory * M.WORDS)
+    const trust = rows.flatMap((row) => [row + M.Lost, row + M.Torn])
+    const before = trust.map((word) => words[word]!)
+    this.repair(worker)
+    for (const [i, word] of trust.entries()) words[word] = before[i]!
   }
   /** After that: its programs end, and another Worker gets its number. That one has every memory, because the page sends them. */
   bury(worker: number): number {
@@ -284,11 +304,18 @@ const IN_HEAD: ReadonlySet<number> = new Set([
 const IN_FREE_PROCESS: ReadonlySet<number> = new Set([P.State, P.HeldBy, MemberField.Runner])
 /** Whoever is woken once too often looks and sleeps again. And whoever takes over a lock says that the Worker which had it is gone. */
 const IN_WORKER: ReadonlySet<number> = new Set([W.Wake, W.Woken, W.Woken + 1, W.State])
+/** Whoever takes over says of the memories of that Worker that it may still write there, and that a call of it is torn. */
+const IN_MEMORY: ReadonlySet<number> = new Set([M.Lost, M.Lost + 1, M.Torn])
+const isFreeMemory = (rows: Int32Array, row: number): boolean =>
+  rows[row + M.State] === MemoryState.None
 const IN_FREE_ROW: ReadonlySet<number> = new Set([GroupRow.UsedFor, GroupRow.Times])
 /** For each of the parts that `save` keeps, in the same order. */
 const MAY_DIFFER: readonly (undefined | ((part: Int32Array, at: number) => boolean))[] = [
   (_, at) => IN_HEAD.has(at),
-  undefined,
+  (rows, at) => {
+    const field = at % M.WORDS
+    return IN_MEMORY.has(field) || (field === M.Turn && isFreeMemory(rows, at - field))
+  },
   (rows, at) => {
     const field = at % P.WORDS
     if (field === P.Wake) return true

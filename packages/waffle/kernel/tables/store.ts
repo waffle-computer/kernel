@@ -1,6 +1,6 @@
 /**
  * All file state in one stretch of fixed shared memory, addressed as 32-bit words from its start:
- * header | undo log | hash buckets | inodes | dentries | handles | rows that stay | page table | 4 KiB pages.
+ * header | undo log | hash buckets | inodes | dentries | handles | backing losses | rows that stay | page table | 4 KiB pages.
  * Index 0 of every table is unused, so 0 means "none" in every link.
  *
  * Enums, because Bun puts their numbers into the code. The fields of an object would be loads at run time.
@@ -405,8 +405,15 @@ export const PERMISSIONS = 0xfff
 export enum ModeFlag {
   /** On a directory: a name that is not here may still come. */
   NAMES_COME = 0x8000,
+  /** On a regular file: look in memoryObjects first. Never saved. */
+  MEMORY_OBJECT = NAMES_COME,
   /** On a directory: what is not here may be computed. Only the root of such a volume is an inode. */
   NAMES_COMPUTED = 0x4000,
+  /**
+   * On a regular file: it may have pages behind its end, and a cut looks for them. Without it, it has none but those of its contents
+   * before a renewal that isn't over. Never saved.
+   */
+  RESERVED = NAMES_COMPUTED,
   /** On a file: the page made it for a program of its own, and nobody has written to it since. So the page may change it, whether its contents are here or not. */
   OF_IMAGE = 0x2000,
   /** On a directory: the tables know nothing of what is in it, and a path that gets there goes on elsewhere, see `Outside`. Only the root of such a volume is an inode. */
@@ -546,6 +553,8 @@ export const WRITE_PAGES = 64
 export const LONG_WRITE_PAGES = 1024
 /** Places in its map that one step looks at, when most of them are holes. */
 export const STEP_LOOKS = 16384
+/** A counter per inode slot. Only a change that can remove backing invalidates an allocation in progress. */
+export const INODE_LOSS_WORDS = 1
 
 export interface Sizes {
   readonly inodes: number
@@ -565,6 +574,7 @@ export interface Layout extends Sizes {
   readonly inode: number
   readonly dentry: number
   readonly handle: number
+  readonly losses: number
   /**
    * One bit for each inode's row. Such a row must not leave memory, though nobody has the file open: somebody outside of
    * the store knows the file by its row, as those who watch it do.
@@ -588,7 +598,9 @@ export function layoutOf(sizes: Sizes, base = 0): Layout {
   const inode = hash + buckets
   const dentry = inode + sizes.inodes * InodeField.WORDS
   const handle = dentry + sizes.dentries * DentryField.WORDS
-  const stays = handle + sizes.handles * HandleField.WORDS
+  const losses = handle + sizes.handles * HandleField.WORDS
+  const stays =
+    losses + Math.ceil((sizes.inodes * INODE_LOSS_WORDS) / PageField.WORDS) * PageField.WORDS
   const pageTable = stays + Math.ceil(sizes.inodes / (BITS * PageField.WORDS)) * PageField.WORDS
   const end = pageTable + sizes.pages * PageField.WORDS
   const page = Math.ceil(end / PAGE_WORDS) * PAGE_WORDS
@@ -601,6 +613,7 @@ export function layoutOf(sizes: Sizes, base = 0): Layout {
     inode,
     dentry,
     handle,
+    losses,
     stays,
     pageTable,
     page,

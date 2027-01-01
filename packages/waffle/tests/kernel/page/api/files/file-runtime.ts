@@ -7,6 +7,7 @@ import { installImage, loadImage, SystemImage } from "../../../../../kernel/late
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Life } from "../../../../../kernel/page/api/page.ts"
+import { readWithoutMappings } from "../../page-reads.ts"
 import { pageTables } from "../../page-store.ts"
 import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
@@ -119,6 +120,7 @@ export async function fileRuntime({
   const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const { runtime, life, lastCalls, supplies, resolve } = startLater(options)
   const { page: kernel, files, core, beside } = pageTables(at, { memory, core: modules }, lastCalls)
+  readWithoutMappings(core)
   const image = await toolImage(tool)
   await installImage(files, image)
   const pending = new Pending(kernel, files, supplies, fillOnPage(files))

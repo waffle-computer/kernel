@@ -10,7 +10,7 @@ import type { PageInRust } from "./page-in-rust.ts"
 export const CORE_FILE = "kernel.wasm"
 /** The small module for programs behind lanes, which a page loads with the first of them. */
 export const LANES_FILE = "kernel-lanes.wasm"
-/** Gets `CORE_FILE` or `LANES_FILE`. A page and a process have different ways. */
+/** Gets the bytes of one module. A page and a process have different ways. */
 export type BytesOf = (file: string) => Promise<BufferSource>
 /** Gets one of them compiled. */
 export type ModuleOf = (file: string) => Promise<WebAssembly.Module>

@@ -1,4 +1,5 @@
 /** Messages that are larger than the window. The lane takes `PIECE_BYTES` of them at a time. */
+import { Message } from "../abi/socket-wire.ts"
 import { EFAULT, type GuestMemory } from "../abi/wire.ts"
 import { PIECE_BYTES } from "./layout.ts"
 
@@ -11,23 +12,20 @@ enum Argument {
 }
 /** How much was moved is a number of this size. */
 const COUNT_BYTES = 4
-/** How `runtime_net` has these flags. */
-enum Message {
-  PEEK = 1,
-  WAITALL = 2,
-  DONTWAIT = 0x40,
-  NOSIGNAL = 0x4000,
-}
 /** The kernel takes each piece for a call of its own, so between two of them somebody has to look at this. */
 export interface Cut {
   /** A handler that ends waits has run since the first piece. */
   isCut: boolean
+  /** The number that the last call has told where this argument points to, also when the program has left out the pointer. */
+  written(argument: number): number
 }
 interface Transfer {
   /** The argument that points to how much was moved. */
   readonly moved: number
   /** The one that says how many descriptors go with the message. Only the first piece has them. */
   readonly descriptors?: number
+  /** The arguments that point to what the call tells about descriptors that came. */
+  readonly came?: { readonly flags: number; readonly count: number }
   readonly isSend?: boolean
 }
 const TRANSFERS: Readonly<Record<string, Transfer>> = {
@@ -36,7 +34,7 @@ const TRANSFERS: Readonly<Record<string, Transfer>> = {
   "runtime_net.sendmsg": { moved: 8, isSend: true, descriptors: 7 },
   "runtime_net.recv": { moved: 4 },
   "runtime_net.recvfrom": { moved: 6 },
-  "runtime_net.recvmsg": { moved: 8 },
+  "runtime_net.recvmsg": { moved: 8, came: { flags: 9, count: 10 } },
 }
 
 /**
@@ -46,6 +44,14 @@ const TRANSFERS: Readonly<Record<string, Transfer>> = {
 const isWhole = ({ isSend }: Transfer, length: number, flags: number): boolean =>
   length <= PIECE_BYTES ||
   (!isSend && (flags & (Message.WAITALL | Message.PEEK)) !== Message.WAITALL)
+
+/**
+ * As on Linux, a receive ends behind the bytes that descriptors came with. Another piece would write over how many these are,
+ * and the program would never close them.
+ */
+const haveFilesCome = (cut: Cut, { came }: Transfer): boolean =>
+  came !== undefined &&
+  (cut.written(came.count) !== 0 || (cut.written(came.flags) & Message.CTRUNC) !== 0)
 
 /** `call` as it is, or made as often as a large message needs. */
 export function inPieces(guest: GuestMemory, cut: Cut, key: string, call: Call): Call {
@@ -79,14 +85,15 @@ function moveAll(
     const errno = call(...args)
     // As for every call that has moved something, the error is for the next one.
     if (errno !== 0 && done === 0) return errno
-    const moved = errno === 0 ? guest.take(at, COUNT_BYTES)!.getUint32(0, true) : 0
+    const moved = errno === 0 ? cut.written(transfer.moved) : 0
     done += moved
-    if (moved < bytes) break
+    if (moved < bytes || haveFilesCome(cut, transfer)) break
     if (transfer.isSend) args[Argument.Flags]! |= Message.NOSIGNAL
     // On Linux such a call goes on until it would have to wait, and then answers with what it has moved.
     if (cut.isCut) args[Argument.Flags]! |= Message.DONTWAIT
     if (transfer.descriptors) args[transfer.descriptors] = 0
   }
-  guest.view.setUint32(at, done, true)
+  // The kernel takes an address of 0 for a program that doesn't want to know.
+  if (at !== 0) guest.view.setUint32(at, done, true)
   return 0
 }

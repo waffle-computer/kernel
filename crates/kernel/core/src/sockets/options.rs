@@ -70,7 +70,11 @@ pub extern "C" fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer 
         let value = match named {
             Named::Mark(mark) => row.marks().get().has(mark) as i32,
             Named::Limit(limit) => {
-                let time = limit.get();
+                // As on Linux nobody can tell a socket that never waits from one without a limit.
+                let time = match limit.get() {
+                    Socket::NEVER_WAITS => 0,
+                    time => time,
+                };
                 to.put_long(0, (time / 1000) as u64);
                 to.put_long(8, (time % 1000 * 1000) as u64);
                 return Ok(Length(TIMEVAL_BYTES));
@@ -89,24 +93,24 @@ pub extern "C" fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer 
     })
     .into()
 }
-
-/// TCP records a process for the gateway, but only Unix sockets have peer credentials.
+/// The process, the user and the group. As on Linux only Unix sockets have them, and only once they listen or are connected.
+/// TCP notes the process too, for the gateway.
 #[inline(always)]
 fn peer_credentials(row: &Socket, to: &Bytes) -> Length {
-    const NO_PEER: Pid = Pid(0);
-    const UNKNOWN_ID: u32 = u32::MAX;
+    const NOBODY: Pid = Pid(0);
+    const UNKNOWN: u32 = u32::MAX;
     let pid = row.peer_pid().get();
-    let (pid, uid, gid) = if row.domain().is(Domain::Unix) && pid != NO_PEER {
-        (pid, Uid::PROGRAMS.0 as u32, Gid::PROGRAMS.0 as u32)
+    let (pid, uid, gid) = if row.domain().is(Domain::Unix) && pid != NOBODY {
+        let (Uid(uid), Gid(gid)) = (row.peer_user().get(), row.peer_group().get());
+        (pid, uid as u32, gid as u32)
     } else {
-        (NO_PEER, UNKNOWN_ID, UNKNOWN_ID)
+        (NOBODY, UNKNOWN, UNKNOWN)
     };
     to.put_word(0, pid.0 as u32);
     to.put_word(WORD, uid);
     to.put_word(2 * WORD, gid);
     Length(3 * WORD)
 }
-
 #[inline(always)]
 fn value_of(me: Locked, row: &Socket, option: SocketOption) -> Option<i32> {
     let is_stream = row.kind().is(SocketType::Stream);
@@ -158,8 +162,8 @@ fn change(me: Locked, row: &Socket, named: Named, bytes: u32) -> Result<(), Errn
         }
         Named::Limit(_) if bytes != TIMEVAL_BYTES => return Err(Errno::EINVAL),
         Named::Limit(limit) => {
-            let time = milliseconds(value.long(0) as i64, value.long(8) as i64);
-            me.set(limit, time.ok_or(Errno::EINVAL)?);
+            let time = milliseconds(value.long(0) as i64, value.long(8) as i64)?;
+            me.set(limit, time);
             return Ok(());
         }
         Named::Other(SocketOption::Sndbuf | SocketOption::Rcvbuf) => return Ok(()),
@@ -175,12 +179,15 @@ fn change(me: Locked, row: &Socket, named: Named, bytes: u32) -> Result<(), Errn
     me.set(row.marks(), marks);
     Ok(())
 }
-/// Nothing when it is no time.
+/// The limit that a program gives. As on Linux a time below zero is none at all, and only the microseconds can be wrong.
 #[inline(always)]
-fn milliseconds(seconds: i64, micros: i64) -> Option<u32> {
-    if seconds < 0 || !(0..1_000_000).contains(&micros) {
-        return None;
+fn milliseconds(seconds: i64, micros: i64) -> Result<u32, Errno> {
+    if !(0..1_000_000).contains(&micros) {
+        return Err(Errno::EDOM);
+    }
+    if seconds < 0 {
+        return Ok(Socket::NEVER_WAITS);
     }
     let whole = seconds.min(LONGEST_LIMIT) * 1000 + (micros + 999) / 1000;
-    Some(whole.min(LONGEST_LIMIT) as u32)
+    Ok(whole.min(LONGEST_LIMIT) as u32)
 }

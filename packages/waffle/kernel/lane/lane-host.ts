@@ -33,6 +33,7 @@ import { answeredHere, type Program } from "../worker/program.ts"
 import type { ProgramFile } from "../worker/program-file.ts"
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { SystemImage } from "../late/system-image.ts"
+import { mappedFiles } from "../mapped-files.ts"
 import { Turns } from "../worker/turns.ts"
 import { WorkerStarts } from "../worker-starts.ts"
 import type { NumberedAdapter } from "./adapters.ts"
@@ -136,6 +137,7 @@ class Runner {
   /** The calls that wait for the program's signal handlers, the innermost last. */
   readonly handling: Handling[] = []
   task: Task | undefined
+  program: Program | undefined
   /** The path that its program was started by, for reports. */
   path = ""
   /** The number of the one that its program has or will have. Its Worker loads no other, because each can change the realm. */
@@ -257,10 +259,9 @@ export class LaneHost extends Host {
       this.late = answer
       return WAITS
     }
-    this.rust = new own.LaneCore(this.core, own.module, this.calls, waits, {
-      note,
-      take: () => this.takeLate(),
-    })
+    const later = { note, take: () => this.takeLate() }
+    const files = mappedFiles(this.core)
+    this.rust = new own.LaneCore(this.core, own.module, this.calls, waits, later, files)
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -589,7 +590,7 @@ export class LaneHost extends Host {
   private begins(runner: Runner, p: Task): boolean {
     runner.began = true
     if (runner.words[L.Import] !== Special.Begins) return false
-    this.hasBegun(p.slot)
+    this.hasBegun(p.slot, runner.program!)
     return true
   }
   private refused(runner: Runner, p: Task): void {
@@ -866,6 +867,7 @@ export class LaneHost extends Host {
       return flags
     }
     runner.task = p
+    runner.program = program
     runner.path = path
     runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {
@@ -904,6 +906,9 @@ export class LaneHost extends Host {
   /** No program runs in this Worker. */
   protected override mustLeave(): boolean {
     return true
+  }
+  forkCall(): never {
+    return this.enter()
   }
   protected started(): never {
     return this.enter()

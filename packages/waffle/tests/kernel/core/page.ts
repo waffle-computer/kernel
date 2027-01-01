@@ -11,10 +11,12 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
+import { Memfd } from "../../../kernel/tables/regions.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import {
+  AS_ITSELF,
   BYTES_AT_ONCE,
   FROM_ROOT,
   PAGE_ITSELF,
@@ -43,9 +45,11 @@ import {
   Access,
   Errno,
   F,
+  FILE_BASE,
   G,
   I as Pipe,
   MAX_TERMINALS,
+  NONE,
   P,
   PAGE_OWNER,
   PIPE_BASE,
@@ -81,7 +85,7 @@ import {
   type Stat,
 } from "../../../kernel/tables/files.ts"
 import { LockKeeper } from "../lock-keeper.ts"
-import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+import { copyOf, differences, nextDifference, restore, tablesOf } from "../compared-tables.ts"
 import { type Answer, Ended, Program } from "../compare/program.ts"
 import { ownFacts, storedFacts, storedFile, theirFacts } from "./page-facts.ts"
 import { FileRows } from "./file-rows.ts"
@@ -102,6 +106,7 @@ import { NearDisk } from "../late/near-disk.ts"
 import { TimedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
+import { allocationCases } from "./page-allocation.ts"
 import { PAGE_PIPE_CASES } from "./page-pipes.ts"
 import {
   LOCAL,
@@ -128,18 +133,25 @@ import { childOf } from "./relatives.ts"
 import { chooseCore, memories } from "./version.ts"
 import { isOpen, terminalWord } from "./page-terminals.ts"
 import { afterDrain, checkTerminal, freshTerminal } from "./terminal-rows.ts"
-import { createHost, endProcess, tryCreateHost } from "../processes.ts"
+import { createHost, endProcess, setProcessWord, tryCreateHost } from "../processes.ts"
 import { auditEpolls } from "../audit/epolls.ts"
 import { auditWatches } from "../audit/watches.ts"
 
 /** More calls of a program that the page can make. */
 interface Calls extends PageCalls {
+  readonly runtime_fs: PageCalls["runtime_fs"] & {
+    fd_add_seals(fd: number, seals: number): number
+  }
   readonly runtime_proc: PageCalls["runtime_proc"] & {
     pipe2(out: number, flags: number): number
   }
   readonly wasi_snapshot_preview1: PageCalls["wasi_snapshot_preview1"] & {
+    fd_allocate(fd: number, offset: bigint, length: bigint): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
   }
+}
+interface Undoing {
+  undo_open(caller: number, fd: number): number
 }
 const [RIGHT_READ, RIGHT_WRITE] = [0x2n, 0x40n]
 const MODE = 0o644
@@ -183,6 +195,18 @@ class Page {
     const answer = this.ask(call)
     if (answer === undefined) throw new Error("no answer")
     return answer
+  }
+  allocate(fd: number, offset: number, length: number): number | undefined {
+    return this.core.make(this.slot, (calls) =>
+      (calls as Calls).wasi_snapshot_preview1.fd_allocate(fd, BigInt(offset), BigInt(length)),
+    )
+  }
+  makeMemfd(): number {
+    const { core } = this
+    const bytes = core.putPath("file for the page")
+    return this.make(({ runtime_fs }) =>
+      runtime_fs.memfd_create(core.path, bytes, Memfd.ALLOW_SEALING, core.answer),
+    )
   }
   open(path: string, flags = 0, writes = false): number {
     const { core } = this
@@ -726,6 +750,7 @@ const stops: Readonly<Record<string, Stop>> = {
 
 /** These stop a call in the middle, which only the build for tests can. */
 const NEEDS_STEPS = new Set([
+  "a page memfd interrupted at each store",
   "another one goes on where the page stopped",
   "the page goes on where its call was cut off",
   "a write that finds the lock taken after a part says how much went in",
@@ -768,9 +793,15 @@ function goOnAfterEach(
     equal(`the tables after step ${steps}`, broken(h.world).slice(0, 3).join("; "), "")
     // How much was ever taken back is counted, and stays.
     live.kernel[G.WordsUndone] = old.kernel[G.WordsUndone]!
-    const [notOld, notDone] = [old, done].map((tables) =>
-      differences(live, tables, true).filter((text) => !wakes || !isWake(text)),
-    )
+    const [notOld, notDone] = [old, done].map((tables) => {
+      const changes = differences(live, tables, true).filter((text) => !wakes || !isWake(text))
+      // This table is private. A stopped
+      // Rust edit must restore it together with the pages it described.
+      const { losses, stays } = live.at
+      const word = nextDifference(live.store, tables.store, losses, stays)
+      if (word < stays) changes.push(`backing losses at inode ${word - losses}`)
+      return changes
+    })
     const isWhole = several || notOld!.length === 0 || notDone!.length === 0
     if (!isWhole)
       equal(`the change after step ${steps}`, notOld!.concat("or", notDone!).join("; "), "")
@@ -1104,9 +1135,134 @@ const twoParts = (first: number, second: number): Uint8Array =>
   new Uint8Array(first + second).fill(OLD, 0, first).fill(NEW, first)
 const [OLD, NEW] = [7, 8] as const
 
+const withMemfd = before((page) => works(page.makeMemfd()))
+const memoryStops: Readonly<Record<string, Stop>> = {
+  "create a memfd": { prepare: makeSlot, call: onPage((page) => works(page.makeMemfd())) },
+  "add a seal": {
+    prepare: withMemfd,
+    call: onPage(({ core, slot }) =>
+      core.make(slot, (calls) => (calls as Calls).runtime_fs.fd_add_seals(0, 2)),
+    ),
+  },
+  "allocate pages of a memfd": {
+    prepare: withMemfd,
+    call: onPage(({ core, slot }) =>
+      core.make(slot, (calls) =>
+        (calls as Calls).wasi_snapshot_preview1.fd_allocate(0, 0n, 32769n),
+      ),
+    ),
+  },
+  "cut a memfd and invalidate its reservations": {
+    prepare: before((page) => {
+      works(page.makeMemfd())
+      const errno = page.allocate(0, 0, PAGE * 2)
+      if (errno !== 0) throw new Error(`allocation: ${errno}`)
+    }),
+    call: onPage(({ core, slot }) => {
+      const errno = core.truncate(slot, 0, 1, AS_ITSELF)
+      if (errno !== 0) throw new Error(`shrink: ${errno}`)
+    }),
+  },
+  "undo a batch after losing room to another file": {
+    prepare: before((page, h) => {
+      h.world.root.mount("/open", 18, 0o777)
+      works(page.open("/open/first", Open.CREAT, true))
+      works(h.open("/open/second", { flags: Open.CREAT, write: true }))
+    }),
+    call: (h) => {
+      const page = new Page(h.world, slot)
+      const { core } = h.world.kernel
+      if (!(core instanceof TimedCore)) throw new Error("missing allocation clock")
+      core.afterFirstStep(() => {
+        const world = h.world
+        const errno = writes(h.with(h.other), 0, 1)
+        h.with(world)
+        if (errno !== 0) throw new Error(`competing write: ${errno}`)
+      })
+      const errno = page.allocate(0, 0, 17 * PAGE)
+      if (errno !== Errno.NOSPC) throw new Error(`allocation: ${errno}`)
+    },
+    several: true,
+  },
+  "seal a page descriptor": {
+    prepare: withMemfd,
+    call: onPage(({ core, slot }) =>
+      core.make(slot, (_, host, process) => host.finishMemfd(process, 0)!),
+    ),
+  },
+  // As after the first step of an open that empties a long file: the thread has the file too.
+  "take back the descriptor of an open that fails": {
+    prepare: before((page, { world: { kernel } }) => {
+      works(page.open("/open/a"))
+      const file = kernel.file(page.slot, 0)
+      setProcessWord(kernel, page.slot, P.Uses, file + 1)
+      kernel.words[FILE_BASE + file * F.WORDS + F.Refs]! += 1
+    }),
+    call: onPage(({ core, slot }) => {
+      const errno = core.make(slot, (_, host, process) => {
+        const { undo_open } = host.kernel as unknown as Undoing
+        return undo_open(host.caller(process), 0)
+      })
+      if (errno !== 0 || core.kernel.file(slot, 0) !== NONE)
+        throw new Error(`the descriptor stays: ${errno}`)
+    }),
+  },
+  "close the last memfd": {
+    prepare: withMemfd,
+    call: onPage((page) => page.close(0)),
+    several: true,
+  },
+}
 const cases: Readonly<Record<string, Case>> = {
+  "a page memfd allocation over the tmpfs limit leaves size and space unchanged"(f) {
+    const h = new Hand(false)
+    const { world } = h
+    const page = pageOf(world, pageProcess(world))
+    const path = "/open/reserved"
+    world.root.mount("/open", 70, 0o777)
+    const fd = page.open(path, Open.CREAT, true)
+    f.isTrue("new file", fd >= 0)
+    const before = h.head(Head.PAGES_LEFT)
+    const result = page.allocate(fd, 0, 80 * PAGE)
+    f.equal("insufficient room", result, Errno.NOSPC)
+    f.equal("no partial length", world.root.look(path).size, 0)
+    f.equal("no pages lost", h.head(Head.PAGES_LEFT), before)
+    f.equal("close", page.close(fd), 0)
+    f.isWhole(h)
+  },
+  "a page memfd interrupted at each store"(f) {
+    for (const [name, stop] of Object.entries(memoryStops)) {
+      const tried = tryAll(name, { ...stop, worker: PAGE_OWNER }, false, Fate.ENDS, () => [])
+      f.wrong.push(...tried.bad)
+      f.isTrue(name, tried.steps > 0)
+      const cuts = goOnAfterEach((what, ...both) => f.equal(name + " " + what, ...both), stop)
+      f.isTrue(name, cuts > 0)
+      console.log(name, tried.steps, cuts)
+    }
+  },
+  ...allocationCases((world) => pageOf(world, pageProcess(world))),
   ...PAGE_SOCKET_CASES,
   ...PAGE_PIPE_CASES,
+  async "a page memfd starts at zero and only permits reads"(f) {
+    const { world } = new Hand(false)
+    const page = pageOf(world, PAGE_ITSELF)
+    const { core, files } = page
+    const step = async (work: () => number): Promise<number> => work()
+    const bytes = new Uint8Array(BYTES_AT_ONCE + 3).fill(7)
+    const name = new TextEncoder().encode("transfer")
+    const fd = await files.createMemfd(bytes, name, step)
+    f.isTrue("created", fd >= 0)
+    f.equal("read from zero", page.read(fd), BYTES_AT_ONCE)
+    f.equal("first byte", core.bytes[core.data], bytes[0])
+    f.equal("tail", page.read(fd), 3)
+    f.equal("write", page.write(fd, 1), -Errno.BADF)
+    const errno = core.make(PAGE_ITSELF, ({ runtime_fs }) =>
+      runtime_fs.fd_get_seals(fd, core.answer),
+    )
+    f.equal("get seals", errno, 0)
+    f.equal("seal, shrink, grow and write", core.view.getUint32(core.answer, true), 15)
+    f.equal("close", page.close(fd), 0)
+  },
   "stat says the same to the page as to a program"(f) {
     const { world } = new Hand(false)
     world.root.mkfifo(NAMED_PIPE, 0o644)
@@ -2221,6 +2377,6 @@ const cases: Readonly<Record<string, Case>> = {
 
 stopClock()
 await chooseCore(process.env.LAB_CORE, coreFile)
-if (NEEDS_STEPS.size !== 5 || Array.from(NEEDS_STEPS).some((name) => !Object.hasOwn(cases, name)))
-  throw new Error("only the five named interruption cases can be left out")
+if (NEEDS_STEPS.size !== 6 || Array.from(NEEDS_STEPS).some((name) => !Object.hasOwn(cases, name)))
+  throw new Error("only the six named interruption cases can be left out")
 await runCases(cases, (name) => NEEDS_STEPS.has(name) && !answering.isStepped)

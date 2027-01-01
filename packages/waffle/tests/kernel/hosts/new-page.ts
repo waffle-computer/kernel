@@ -23,6 +23,7 @@ import { fetchedPrograms } from "./programs.ts"
 import { pythonModules } from "./python.ts"
 import { Talk } from "./talk.ts"
 import { auditSystem } from "../audit/kernel.ts"
+import { mountSharedMemory } from "./shared-memory.ts"
 
 const statusOf = ({ code, signal }: ExitStatus): number => (signal ? SIGNALLED + signal : code)
 /** What the kernel's Worker answers about a new terminal. */
@@ -36,6 +37,7 @@ class NewMachine implements Machine {
   private hasPython = false
   async boot(): Promise<void> {
     await ops.boot!({ guests: [], volume: `cases${volumes++}` } as never)
+    await mountSharedMemory(current().files)
     screens()
     if (this.hasPython) await this.addPython()
   }

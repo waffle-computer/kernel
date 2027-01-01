@@ -39,6 +39,7 @@ import {
   openAs,
   read,
   readAt,
+  rename,
   Rights,
   seek,
   setTimes,
@@ -878,6 +879,35 @@ function cutWhileReplaced(
       bad.push(`${what}, at step ${step}: it goes on to TypeScript`)
   })
 }
+/** Whoever opens a path gets one of the two files, and empties no other one. */
+function openWhileReplaced(flags: number, bad: string[]): string {
+  const h = new Hand(false)
+  for (const [path, kind] of [
+    [PATH, Kind.Old],
+    [THIRD, Kind.New],
+  ] as const) {
+    fill(h, path, text(kind, SHORT))
+    h.chmod(path, 0o666)
+  }
+  // The Worker of the call stops at each step, so the looks are from another one.
+  const unstopped = new Hand(false).with(h.world)
+  const [first, second] = [PATH, THIRD].map((path) => unstopped.look(path).ino)
+  const act = (other: Hand): void => {
+    if (rename(other, THIRD, PATH) !== 0) throw new Error("it keeps its name")
+  }
+  const name = `open a path with flags ${flags} while another file takes its name`
+  return atEachStep(name, h, OWN, act, (step) => {
+    const program = new Program(h)
+    const errno = program.open(PATH, Rights.BOTH, 0, flags)
+    if (errno !== 0) return void bad.push(`${name}, at step ${step}: errno ${errno}`)
+    const { ino, size } = unstopped.look(PATH)
+    if (ino !== first && ino !== second) bad.push(`${name}, at step ${step}: a third file`)
+    if (fstat(h, program.opened!) !== 0) bad.push(`${name}, at step ${step}: it isn't open`)
+    // The second one is still whole when the first one was opened and then lost its name.
+    const isWhole = size === SHORT || (size === 0 && flags === Open.TRUNC)
+    if (!isWhole) bad.push(`${name}, at step ${step}: ${size} bytes`)
+  })
+}
 /** Either file can answer. */
 function switchKind(use: string, bad: string[]): string {
   const h = new Hand(false)
@@ -1003,6 +1033,7 @@ export function between(): PartResult {
     said.push(preadWhileRestricted(false, wanted, bad), preadWhileRestricted(true, wanted, bad))
   said.push(addWhileReplaced(bad), lookWhileChanged(bad), lookWhileClosed(bad))
   for (const use of Object.keys(changes)) said.push(switchKind(use, bad))
+  for (const flags of [0, Open.TRUNC]) said.push(openWhileReplaced(flags, bad))
   said.push(emptyWhileReplaced(bad), seekTogether(bad), ...closeTogether(bad))
   for (const first of Object.keys(firsts))
     said.push(useWhileReplaced("read", first, bad), useWhileReplaced("write", first, bad))

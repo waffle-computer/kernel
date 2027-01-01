@@ -17,8 +17,8 @@ with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 Start with [build and link](#build-and-link). See [process calls](#process-calls)
 for search paths, waits and descriptor flags.
 
-The socket library handles bytes. Passing file descriptors in socket
-messages is unavailable. A send with descriptors fails with `ENOTSUP`.
+Over a Unix stream `sendmsg` and `recvmsg` carry bytes and
+[open files](unix-sockets.md#open-files-in-messages).
 
 ## Inherited descriptors
 
@@ -34,7 +34,7 @@ Direct WASI calls bypass those updates. See [the host ABI](host-abi.md#libc-prof
 
 ## Why libc must be rebuilt
 
-Unchanged wasi-libc stops preopen discovery at the first `BADF` from `fd_prestat_get`. An inherited fd 3 therefore prevents it from discovering root at fd 4. Waffle cannot fix a precompiled third-party scanner without lying about descriptors or translating guest fd numbers. Ordinary unmodified binaries still work when their preopens precede every non-preopen; fd-3 inheritance requires rebuilding the guest scanner.
+Unchanged wasi-libc resolves every path itself, against the root it finds among its descriptors. Waffle gives such a program that root [however it was started](host-abi.md#the-root-preopen), also with an inherited fd 3. Its working directory begins at `/`, whatever the working directory of its parent is. Link with Waffle libc for a program that begins where its parent is.
 
 ## Choose a fork profile
 

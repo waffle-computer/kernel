@@ -3,9 +3,10 @@
 use crate::asks::source_of;
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin, bytes_at, changed, handle_of, kind_of};
 use crate::entries::free_pieces;
-use crate::held::{Step, keep, opened};
+use crate::held::{Step, hold, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::{ends_before, stop_of};
+use crate::mappings::access::{self, Source};
 use crate::needs::Need;
 use crate::notices::tell_open;
 use crate::pages::{
@@ -37,6 +38,7 @@ use ground::word::Named;
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
+    access::begin_step(me.area());
     let (step, spot) = (Step(how), Spot(place));
     let is_alone = me.is_alone();
     let file = match opened(me, fd, step) {
@@ -318,6 +320,10 @@ fn write_file(
         let target = target_of(Some(edit.quiet()), me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
         let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
+        // One comparison, because every short write makes it. A count never has the bit of a part.
+        if count != bytes | step.part_bit() {
+            keep_for_rest(edit, me.number(), fd, step);
+        }
         Ok(count | target.to_save())
     });
     let halt = match written {
@@ -325,10 +331,24 @@ fn write_file(
         // The page puts a file in place of another one with a single write, and what was there has to stay when that fails.
         Err(Stopped::Room(_)) if me.worker == Owner::PAGE => Errno::ENOSPC.into(),
         // The prefix needs no more pages than the first attempt found.
-        Err(Stopped::Room(fewer)) => return write(me.number(), fd, spot.0, fewer, step.0),
+        Err(Stopped::Room(fewer)) => {
+            access::once_more(me.area());
+            return write(me.number(), fd, spot.0, fewer, step.of_a_part().0);
+        }
         Err(Stopped::Halt(halt)) => halt,
     };
     Err::<u32, Stop>(wait_to_write(halt, outside, me, fd, spot, step)).into()
+}
+/// The write has more steps, and all of them are for the file of this one. Not inlined: with this in it, a short write that is done at
+/// once takes longer.
+#[cold]
+#[inline(never)]
+fn keep_for_rest(edit: Edit, caller: u32, fd: i32, step: Step) {
+    let me = Caller::of(caller);
+    // This edit has found it already.
+    if let Ok(file) = opened(me, fd, step) {
+        hold(*edit, me, file);
+    }
 }
 /// A read can return the prefix it has seen. A writer must keep both ends of a
 /// partial overwrite together, or another writer can get between them.
@@ -466,10 +486,12 @@ fn write_from(
     }
     let size = row.size().get();
     let start = start_of(handle, inode, spot);
+    crate::memory_files::seals::allow_write(edit.quiet(), inode, start + from.len() as f64)?;
     let count = fitting(start, from.len());
     if count == 0 {
         return Err(Errno::EFBIG.into());
     }
+    let route = access::write(edit, me, inode, start, count)?;
     let spared = Spared::by(edit, from.len().div_ceil(PAGE_BYTES));
     edit.open(inode);
     let cleared = if start > size {
@@ -477,7 +499,13 @@ fn write_from(
     } else {
         None
     };
-    let replaced = copy_in(edit, inode, from.part(0, count), start, size, spared)?;
+    let (count, replaced) = match route {
+        Source::Pages(count) => {
+            let replaced = copy_in(edit, inode, from.part(0, count), start, size, spared)?;
+            (count, replaced)
+        }
+        Source::Home(count) => (count, Replaced::NONE),
+    };
     replaced.before(cleared).end(edit);
     let end = start + count as f64;
     if spot.is_position() {
@@ -578,6 +606,21 @@ fn copy_in(
     }
     Ok(replaced)
 }
+/// Fills page `index` of a file up to the end of the file, as a write within that page does.
+#[inline(always)]
+pub fn write_page(edit: Edit, inode: InodeId, index: u32, from: &Bytes) -> Result<(), Halt> {
+    let start = f64::from(index) * f64::from(PAGE_BYTES);
+    let size = inode.row().size().get();
+    match copy_in(edit, inode, from, start, size, Spared::by(edit, 1)) {
+        Ok(replaced) => {
+            replaced.end(edit);
+            Ok(())
+        }
+        Err(Stopped::Halt(halt)) => Err(halt),
+        // Only a write of several pages can be short of room after a part of it.
+        Err(Stopped::Room(_)) => ground::trap(),
+    }
+}
 /// The page that was at a place before, if `page` is there now instead.
 #[inline(always)]
 fn replaced_by(page: PageId, old: Place) -> Option<PageId> {
@@ -587,8 +630,9 @@ fn replaced_by(page: PageId, old: Place) -> Option<PageId> {
     }
 }
 /// Bytes past the end of a file mean nothing: a write that was cut short may have left some there. So a file that grows past
-/// `size` without writing right behind it clears the rest of its last page first, up to `until`. Answers the page that a new
-/// one has replaced.
+/// `size` without writing right behind it clears the rest of its last page first, up to `until`. If a part covers that place,
+/// what a write has goes into the home later, and nothing covers the page until then. So all the rest of it is cleared. Answers
+/// the page that a new one has replaced.
 #[inline(always)]
 pub fn clear_past_end(
     edit: Edit,
@@ -603,12 +647,21 @@ pub fn clear_past_end(
     };
     let index = page_index(size);
     let offset = page_offset(size, index);
+    if offset == 0 {
+        return Ok(None);
+    }
     let old = place_of(inode.row(), index);
-    if offset == 0 || old == Place::Hole {
+    if old == Place::Hole {
         return Ok(None);
     }
     let page = page_to_write(edit, inode, index, EXTENT, spared).unpack()?;
-    let count = ((until - size) as u32).min(PAGE_BYTES - offset);
+    let rest = PAGE_BYTES - offset;
+    let is_mapped = access::mapped(edit.quiet(), inode, size as u64)?;
+    let count = if is_mapped {
+        rest
+    } else {
+        rest.min((until - size) as u32)
+    };
     page.bytes().part(offset, count).clear();
     Ok(replaced_by(page, old))
 }
@@ -619,6 +672,7 @@ pub fn clear_past_end(
 #[unsafe(no_mangle)]
 pub extern "C" fn truncate(caller: u32, fd: i32, size: i64, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
+    access::begin_step(me.area());
     resize_open(&mut outside, me, fd, size, Step(how)).into()
 }
 #[inline(always)]
@@ -643,7 +697,7 @@ fn resize_open(
             return Ok(false);
         }
         let Target { handle, inode, .. } = target_of(Some(edit.quiet()), me, fd, step)?;
-        let is_more_left = resize_far(edit, me.process, inode, size, ms)?;
+        let is_more_left = access::resize(edit, me.number(), inode, size, ms).unpack()?;
         keep(*edit, me, file, step);
         // Once for the whole call.
         if !is_more_left {
@@ -651,6 +705,9 @@ fn resize_open(
         }
         Ok(is_more_left)
     });
+    if step.is_later() {
+        access::goes_on(me.area());
+    }
     match resized {
         Ok(is_more_left) => Ok(is_more_left as u32),
         Err(halt) => Err(stop_of(halt, outside, me, fd, step)),
@@ -667,8 +724,8 @@ fn cut_on(edit: Edit, me: Caller, file: FileId, size: f64, ms: f64) -> Result<bo
     let handle = file.row().open_handle(quiet);
     let inode = bytes_at(Some(quiet), handle)?;
     let row = inode.row();
-    let has_more = row.aux().is(0) && row.size().get() > size;
-    let is_more_left = has_more && resize(edit, me.process, inode, size, ms)?;
+    let has_more = row.aux().is(0) && row.size().get() >= size;
+    let is_more_left = has_more && access::resize(edit, me.number(), inode, size, ms).unpack()?;
     if !is_more_left {
         tell_open(*edit, told::WRITTEN, inode, handle);
     }
@@ -710,6 +767,7 @@ pub fn size_of_file(size: i64) -> Result<f64, Errno> {
 #[inline(always)]
 pub fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
     let row = inode.row();
+    crate::memory_files::seals::allow_size(edit.quiet(), inode, size)?;
     if size == 0.0 {
         return Ok(empty(edit, inode, ms, Some(by)) > 0);
     }
@@ -730,9 +788,11 @@ pub fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> R
             give_back(edit, page);
         }
     }
-    let is_more_left = left > wanted;
-    let size = if is_more_left {
-        left as f64 * PAGE_BYTES as f64
+    // A longer length is public now, and others may append. Another cut would take that away. Pages that an allocation has reserved
+    // behind it have only zeros, and stay charged until a truncate or the last release.
+    let is_more_left = left > wanted && size <= old;
+    let size = if is_more_left && size < old {
+        old.min(left as f64 * PAGE_BYTES as f64)
     } else {
         size
     };
@@ -767,8 +827,9 @@ pub fn empty(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
     if source_of(inode).is_some() {
         forget_source(edit, inode);
     }
-    let left = cut_pages(edit, inode, pages_of(inode.row().size().get()), 0);
-    let size = left as f64 * PAGE_BYTES as f64;
+    let old = inode.row().size().get();
+    let left = cut_pages(edit, inode, pages_of(old), 0);
+    let size = old.min(left as f64 * PAGE_BYTES as f64);
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), by);
     left
 }

@@ -9,6 +9,8 @@ export enum SocketState {
   DEAD = 5,
   /** It has its pipes, and whoever holds the way to other computers has not said yet whether it is connected. */
   CONNECTING = 6,
+  /** Closed, and another one still has it as its peer. It has nothing left but its name. */
+  GONE = 7,
 }
 
 export enum Domain {
@@ -38,6 +40,7 @@ export enum NetErrno {
   CONNREFUSED = 14,
   CONNRESET = 15,
   DESTADDRREQ = 17,
+  DOM = 18,
   INPROGRESS = 26,
   ISCONN = 30,
   MSGSIZE = 35,
