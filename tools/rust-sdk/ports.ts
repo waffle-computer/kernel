@@ -82,7 +82,11 @@ async function populate(directory: string, revision: string, supply: Vendor, sig
 
 export async function stagePorts(root: string, signal: AbortSignal, supply: Vendor) {
   const revision = fingerprint(ports, [lock].concat(patches))
-  const key = fingerprint(revision, [import.meta.path, join(source, "Cargo.toml")])
+  const key = fingerprint(revision, [
+    import.meta.path,
+    join(import.meta.dir, "vendor.ts"),
+    join(source, "Cargo.toml"),
+  ])
   const destination = join(root, "ports", key)
   await publish({
     destination,

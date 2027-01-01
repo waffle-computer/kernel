@@ -1,3 +1,4 @@
+import { join, parse } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 
 interface Vendoring {
@@ -14,14 +15,17 @@ interface Vendoring {
 }
 
 /**
- * Copies the crates of a lockfile. Offline, they may come from an archive that Cargo's config names
- * instead of crates.io. Online they don't: a project around the SDK may have such a config for its
- * own crates, which lacks the SDK's.
+ * Copies the crates of a lockfile. Offline, they may come from an archive that the config in
+ * Cargo's home names instead of crates.io. Cargo also reads the config of every folder above the
+ * one it runs in, and a project around the SDK may replace crates.io with its own crates only. So
+ * it runs in the root folder then.
  */
 export async function vendorCrates(options: Vendoring) {
+  const { project, env, signal } = options
   const args = options.cargo.concat("vendor", "--locked", "--quiet")
+  args.push("--manifest-path", join(project, "Cargo.toml"))
   if (options.hasVersionedDirs) args.push("--versioned-dirs")
   if (options.offline) args.push("--offline", "--respect-source-config")
-  const { project: cwd, env, signal } = options
+  const cwd = options.offline ? parse(project).root : project
   await runOwned(args.concat(options.directory), { cwd, env, signal })
 }
