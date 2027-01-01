@@ -272,6 +272,14 @@ export const socketFaults: readonly SuiteMutant[] = [
     "pipe.filter(|pipe| !pipe.row().readers().is(0))",
     "pipe",
   ),
+  // The bytes then go over the stage, so nothing is lost but the shorter way.
+  fault(
+    "block-refused-that-is-not-full",
+    BYTES,
+    LENT,
+    "bytes > 0 && held(pipe.row()) == 0",
+    "bytes >= BlockId::BYTES && held(pipe.row()) == 0",
+  ),
   fault(
     "given-block-stays-with-its-writer",
     LEFT,
