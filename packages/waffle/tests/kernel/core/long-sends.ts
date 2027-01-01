@@ -94,7 +94,7 @@ const wordOnStage = ({ stage }: RustCore, at: number): number =>
   new DataView(stage.buffer, stage.byteOffset).getUint32(at * WORD_BYTES, true)
 /** The first half of such a write, as the part beside a program calls it. */
 interface TakesBlock {
-  take_block(caller: number, fd: number, bytes: number, how: number, forSockets: number): bigint
+  take_block(caller: number, fd: number, bytes: number, how: number, forSockets: number): number
 }
 /** The second half. */
 interface FinishesWrite {
@@ -304,7 +304,8 @@ const cases: Cases = {
     const core = pair.there.kernel.core as RustCore
     const { take_block } = core.kernel as unknown as TakesBlock
     const taken = take_block(core.caller(two.by!.slot), to, LONG, Step.MORE, 1)
-    f.equal("a block for a send", taken, 0n)
+    f.equal("a block for a send", taken, Answer.DONE)
+    f.equal("its bytes", core.more, 0)
     f.equal("the blocks", blocksOf(pair), 0)
   },
   "a long write takes a list of pieces, and short ones go over the stage"(f) {
