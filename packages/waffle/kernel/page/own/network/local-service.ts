@@ -5,6 +5,7 @@
  */
 import { EAGAIN, EBADF, ECANCELED, EINVAL } from "../../../../core/control/errno.ts"
 import { MessageChannelConstructor } from "../../../../proc/intrinsics/channels.ts"
+import { FILES_PER_MESSAGE } from "../../../abi/socket-wire.ts"
 import type { Image } from "../../../graphics/messages.ts"
 import type { Connection, Outside } from "../../../sockets/outside.ts"
 import { LocalOp, type LocalSocketEvent, type LocalSocketRequest } from "../../types/network.ts"
@@ -13,9 +14,6 @@ import type { ListenerFiles } from "./service/files.ts"
 import { MOST_BYTES } from "./service/input.ts"
 import { type Received, receiveInto, sendWith } from "./service/messages.ts"
 import { type FileAnswer, type FileRequest, FileRequests } from "./service/requests.ts"
-
-/** As in Linux: one message has no more files. */
-const MOST_FILES = 253
 
 type Request<Op extends LocalSocketRequest["op"]> = LocalSocketRequest & { readonly op: Op }
 type Send = Request<typeof LocalOp.Send>
@@ -148,7 +146,7 @@ export class LocalService {
   }
   /** No bytes when the program has sent its last ones. */
   private received({ connection }: Client, { length, capacity }: Receive): Promise<Answer> {
-    return receiveInto(this.parts.files, connection, length, Math.min(capacity, MOST_FILES))
+    return receiveInto(this.parts.files, connection, length, Math.min(capacity, FILES_PER_MESSAGE))
   }
 
   private reply(id: number, errno: number, answer: Answer = {}): void {
@@ -177,7 +175,7 @@ const isCount = (count: number): boolean =>
 /** An errno, or 0. */
 function wrongSend({ data, handles = [] }: Send): number {
   if (!(data instanceof Uint8Array) || !isCount(data.length)) return EINVAL
-  return Array.isArray(handles) && handles.length <= MOST_FILES ? 0 : EINVAL
+  return Array.isArray(handles) && handles.length <= FILES_PER_MESSAGE ? 0 : EINVAL
 }
 function wrongReceive({ length, capacity }: Receive): number {
   return isCount(length) && Number.isInteger(capacity) && capacity >= 0 ? 0 : EINVAL

@@ -3,11 +3,10 @@ import { EINVAL } from "../../../../../core/control/errno.ts"
 import { isCanonicalPath } from "../../../../../core/path-bytes.ts"
 import { toStore } from "../../files/paths.ts"
 import { KernelError } from "../../../../tables/kernel-error.ts"
+import { MEMFD_NAME_MAX } from "../../../../tables/regions.ts"
 
 /** The most that one read or write of a pipe, or one message, may bring or take. */
 export const MOST_BYTES = 65_536
-/** As in Linux, where six more bytes say that it is a memfd. */
-const LONGEST_MEMFD_NAME = 249
 /** What programs see of one that the service has given no name. */
 const DEFAULT_MEMFD_NAME = "host"
 /** One name in a directory. */
@@ -32,8 +31,7 @@ export function memfdBytes(data: Uint8Array): Uint8Array<ArrayBuffer> {
 export function memfdName(name: unknown = DEFAULT_MEMFD_NAME): Uint8Array<ArrayBuffer> {
   if (typeof name !== "string") throw wrong("name for a file in memory")
   const bytes = new TextEncoder().encode(name)
-  if (bytes.length > LONGEST_MEMFD_NAME || bytes.includes(0))
-    throw wrong("name for a file in memory")
+  if (bytes.length > MEMFD_NAME_MAX || bytes.includes(0)) throw wrong("name for a file in memory")
   return bytes
 }
 /** As the store has it. It is one name in the directory, and no way out of that. */
