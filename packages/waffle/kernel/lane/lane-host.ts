@@ -136,6 +136,7 @@ class Runner {
   /** The calls that wait for the program's signal handlers, the innermost last. */
   readonly handling: Handling[] = []
   task: Task | undefined
+  program: Program | undefined
   /** The path that its program was started by, for reports. */
   path = ""
   /** The number of the one that its program has or will have. Its Worker loads no other, because each can change the realm. */
@@ -589,7 +590,7 @@ export class LaneHost extends Host {
   private begins(runner: Runner, p: Task): boolean {
     runner.began = true
     if (runner.words[L.Import] !== Special.Begins) return false
-    this.hasBegun(p.slot)
+    this.hasBegun(p.slot, runner.program!)
     return true
   }
   private refused(runner: Runner, p: Task): void {
@@ -866,6 +867,7 @@ export class LaneHost extends Host {
       return flags
     }
     runner.task = p
+    runner.program = program
     runner.path = path
     runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {
@@ -904,6 +906,9 @@ export class LaneHost extends Host {
   /** No program runs in this Worker. */
   protected override mustLeave(): boolean {
     return true
+  }
+  forkCall(): never {
+    return this.enter()
   }
   protected started(): never {
     return this.enter()

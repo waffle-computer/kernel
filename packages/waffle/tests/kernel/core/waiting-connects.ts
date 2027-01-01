@@ -124,6 +124,19 @@ export const waitingConnects: Cases = {
     f.equal("retry", client.connect(fd, HERE), 0)
     f.isWhole(h)
   },
+  "waiting connect goes on when its limit goes below zero meanwhile"(f) {
+    const [h, client, server] = two(f)
+    const listener = full(server)
+    const fd = client.socket()
+    const waits = onWaits(
+      client,
+      () => client.limit(fd, SocketOption.SNDTIMEO, -1000),
+      () => f.equal("accept", server.accept(listener), 0),
+    )
+    f.equal("connect", client.connect(fd, HERE), 0)
+    f.equal("waits", waits(), 2)
+    f.isWhole(h)
+  },
   "waiting connect interrupted by a handler": (f) => afterCallerLeaves(f, false),
   "waiting connect survives thread exit and slot reuse": (f) => afterCallerLeaves(f, true),
 }

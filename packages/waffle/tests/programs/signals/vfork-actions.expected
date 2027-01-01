@@ -1,0 +1,5 @@
+it exits: exited with 0, its parent's handler ran 1 time, SIGTERM is ignored: 1
+it starts a program: exited with 0, its parent's handler ran 1 time, SIGTERM is ignored: 1
+it finds no program: exited with 0, its parent's handler ran 1 time, SIGTERM is ignored: 1
+it is killed: ended by 9, its parent's handler ran 1 time, SIGTERM is ignored: 1
+a child with a child: exited with 0, its handler ran 1 time, its parent's 1

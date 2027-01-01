@@ -79,8 +79,8 @@ export type PackageProgram = {
     }
   | {
       /** Called on first exec, not at install, and again only after a failure. It may prepare
-       * files the program needs before returning its Wasm bytes. `signal` is aborted when the program
-       * is uninstalled or the runtime ends. From then on nobody waits for the answer, and the
+       * files the program needs before returning its Wasm bytes. `signal` is aborted when this load
+       * fails, when the program is uninstalled or when the runtime ends. From then on nobody waits for the answer, and the
        * package's `dispose` may run, so stop there and leave nothing behind. */
       readonly launch?: ProgramLaunch
       readonly source: (signal: AbortSignal) => Promise<Uint8Array>
