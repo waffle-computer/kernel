@@ -45,7 +45,9 @@ import { chooseCore } from "./version.ts"
 /** More than two pages of a table can have. */
 const NAMES = 900
 const MOST_IN_PAGE = (AWAY_PLACES * AWAY_FULL) / AWAY_FULL_OF
-/** A quarter of the pages of the volume, and as many names as fit into them. */
+/** So many pages have room for the largest table twice. */
+const LARGE_CACHE = 4096
+/** A quarter of the pages of the usual volume, and as many names as fit into them. */
 const LARGE_TABLE = 64
 const MANY = LARGE_TABLE * MOST_IN_PAGE
 
@@ -273,8 +275,7 @@ const cases: Cases = {
     isSaved(f, folder.volume)
   },
   "one save frees several removed directories, and their tables have a quarter of the cache"(f) {
-    const pages = 4096
-    const volume = new Volume(undefined, pages)
+    const volume = new Volume(undefined, LARGE_CACHE)
     const { h, disk } = volume
     // Each has a page more, with the numbers of the others.
     const tables = [512, 256, 128, 64, 32, 16, 4, 2, 1].map(
@@ -284,7 +285,7 @@ const cases: Cases = {
     f.equal("the save before", disk.commit(), 0)
     const free = h.head(Head.PAGES_LEFT)
     for (const [path, size] of tables) emptyTable(f, volume, path, size)
-    f.equal("a quarter of the cache", free - h.head(Head.PAGES_LEFT), pages / 4)
+    f.equal("a quarter of the cache", free - h.head(Head.PAGES_LEFT), LARGE_CACHE / 4)
     f.isWhole(h)
     for (const [path] of tables) f.equal(path, rmdir(h, path), 0)
     f.isWhole(h)
@@ -292,6 +293,19 @@ const cases: Cases = {
     f.equal("free pages", h.head(Head.PAGES_LEFT), free)
     f.isWhole(h)
     isSaved(f, volume)
+  },
+  "the largest table takes the place of another one"(f) {
+    const volume = new Volume(undefined, LARGE_CACHE)
+    const { h, disk } = volume
+    mkdir(h, "/largest")
+    f.equal("the save before", disk.commit(), 0)
+    const free = h.head(Head.PAGES_LEFT)
+    for (let time = 1; time <= 2; time++) {
+      emptyTable(f, volume, "/largest", AWAY_MOST_PAGES)
+      const taken = free - h.head(Head.PAGES_LEFT)
+      f.equal(`pages of table ${time}`, taken, AWAY_MOST_PAGES + AWAY_FIRST_PAGE)
+      f.isWhole(h)
+    }
   },
   "saved pages leave the cache for a table, and changed ones don't"(f) {
     const folder = new Folder(f, NAMES)
