@@ -3,6 +3,9 @@
  * prints, unless a note says otherwise.
  */
 import { type Case, lines, Shell } from "../case.ts"
+
+/** In Bun the new kernel has no Worker that could map a file, as it has none for threads. */
+const MAPS_FILES = true
 /** What a descriptor says that is open on a link itself. */
 const ON_LINK =
   "a link, the same 1, read ELOOP, as a folder ENOTDIR, only the name ok, which has it too 1, access ok"
@@ -798,7 +801,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
-      fails: { new: "shared mappings are missing" },
+      threads: MAPS_FILES,
     },
     {
       name: "and when it starts another program",
@@ -811,7 +814,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
-      fails: { new: "shared mappings are missing" },
+      threads: MAPS_FILES,
     },
     {
       name: "the same for a file of `shm_open`",
@@ -824,7 +827,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
-      fails: { new: "shared mappings are missing" },
+      threads: MAPS_FILES,
     },
     {
       name: "a file in memory that is sealed against growing keeps its size",

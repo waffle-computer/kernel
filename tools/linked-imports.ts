@@ -78,10 +78,10 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["libc-mmap-shared"],
     {
       runtime_fs:
-        "fd_add_seals fd_get_seals fd_lock memfd_create mmap_shared nprocessors path_open_mode",
+        "fd_add_seals fd_get_seals fd_lock memfd_create mmap_shared nprocessors path_open_mode sysinfo",
       runtime_proc: "fd_cloexec fd_dup prlimit process_id signal",
       wasi_snapshot_preview1:
-        "clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_set_size fd_pread fd_seek fd_write path_open path_unlink_file proc_exit sched_yield",
+        "clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_set_size fd_pread fd_seek fd_write path_open path_unlink_file proc_exit",
     },
   ],
   [

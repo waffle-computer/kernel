@@ -1919,15 +1919,31 @@ prevents `ftruncate` or `posix_fallocate`. Adding `F_SEAL_WRITE` fails with `EBU
 
 `runtime_fs.mmap_shared` serves both read-only and writable `MAP_SHARED` requests.
 The guest imports shared `env.memory` even when it has no pthread entry. A private
-linear memory gets `ENOTSUP`. Libc handles `MAP_PRIVATE` locally. For an anonymous
-shared mapping it creates a memfd, sizes it, maps it and closes the descriptor.
+linear memory gets `ENOTSUP`, also for a descriptor that isn't open. Libc handles
+`MAP_PRIVATE` locally. For an anonymous shared mapping it asks with `fd = -1` first.
+Unless the answer is `ENOTSUP`, it creates a memfd, sizes it, maps it and closes the
+descriptor. If the first answer to an `mmap` is `ENOTSUP`, libc gives a reader a
+[private copy](guides/shared-memory-files.md#when-a-file-cant-be-shared) instead, and
+an anonymous mapping private memory.
 
 Lengths are positive multiples of 64 KiB after libc rounds them up. The file offset
 is a nonnegative multiple of 64 KiB. Protection bits are read (`1`) and write (`2`).
-Zero and other bits are invalid. A mapping needs a readable regular file. A writable
-mapping also needs write access and must respect the file's seals. The shared
-buffers behind a mapping [count against the page's budget](shared-memory.md#what-is-charged).
+Zero and other bits are invalid. As on Linux, the kernel looks at the rights of the
+descriptor before the kind of file:
+
+1. A descriptor without read access gives `EACCES`. So does one without write access
+   for a writable mapping.
+2. What isn't a regular file gives `ENODEV`. A file or directory in a
+   [folder of the computer](guides/node-host.md#use-a-linux-directory) gives `ENOTSUP`,
+   because its bytes aren't in the kernel's store.
+3. A range behind the largest file that the store can hold gives `EOVERFLOW`.
+4. A writable mapping of a file that is sealed against writing gives `EPERM`.
+
+The shared buffers behind a mapping [count against the page's budget](shared-memory.md#what-is-charged).
 Without room for them the call gives `ENOMEM`.
+
+A program whose C library asks for the two calls that came before this one
+[has to be built again](reference/compatibility.md#mapped-files-and-libc).
 
 | `op`        | Request                                                                                             |
 | ----------- | --------------------------------------------------------------------------------------------------- |

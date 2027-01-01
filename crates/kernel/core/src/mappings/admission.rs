@@ -1,7 +1,7 @@
 //! Both halves resolve the descriptor or the old address under the lock.
 //! Only the second half acquires ownership. A stale sizing answer can never
 //! authorize a write or move the end of a guest allocation.
-use super::ranges::{self, Range, Space};
+use super::ranges::{self, Range, Space, Window};
 use super::{gate, part_of, parts, protection, turns};
 use crate::asks;
 use crate::calls::{Caller, begin};
@@ -81,7 +81,7 @@ impl Request {
             inode,
             file: Some(file),
             previous: Some(first),
-            request: Range::new(offset, length)?,
+            request: Window::new(offset, length)?.in_store()?,
             may_write,
         })
     }
@@ -91,16 +91,21 @@ impl Request {
         if self.old != 0 || self.old_length != 0 {
             return Err(Errno::EINVAL.into());
         }
-        let request = Range::new(self.offset, self.length)?;
+        let window = Window::new(self.offset, self.length)?;
         let open = me.file(self.fd)?;
-        if !matches!(open.kind().get(), Some(FileKind::Regular | FileKind::Image)) {
-            return Err(Errno::ENODEV.into());
-        }
+        // As on Linux, the rights come before the question whether anybody can map it.
         let access = open.flags().get();
         let write = self.prot & PROT_WRITE != 0;
         if !access.may_read() || write && !access.may_write() {
             return Err(Errno::EACCES.into());
         }
+        match open.kind().get() {
+            Some(FileKind::Regular | FileKind::Image) => {}
+            // Its bytes are only on the computer. The C library can copy them for a reader.
+            Some(FileKind::Folder) => return Err(Errno::ENOTSUP.into()),
+            _ => return Err(Errno::ENODEV.into()),
+        }
+        let request = window.in_store()?;
         let Node::Stored(inode) = open.open_handle(quiet).open_node(quiet) else {
             return Err(Errno::ENODEV.into());
         };

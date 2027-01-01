@@ -12,7 +12,7 @@ with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 | `waffle-main-envp.o`                    | Add at the final command link only for a three-argument `main(argc, argv, envp)`                                                                                                                                                          |
 | `waffle-locks.o`                        | Advisory byte-range locks                                                                                                                                                                                                                 |
 | `waffle-sockets.o`                      | TCP, loopback UDP and [Unix byte streams](unix-sockets.md)                                                                                                                                                                                |
-| `libwasi-emulated-mman.a`               | Private mappings. See [file sharing limits](vfs.md#shared-memory-files)                                                                                                                                                           |
+| `libwasi-emulated-mman.a`               | `mmap` for private memory and for [files that programs share](guides/shared-memory-files.md)                                                                                                                                                         |
 
 Start with [build and link](#build-and-link). See [process calls](#process-calls)
 for search paths, waits and descriptor flags.

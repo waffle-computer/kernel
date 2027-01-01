@@ -71,7 +71,7 @@ Inspect `exit.error`:
 | `ENOTDIR` | A path component is a file. Check the executable and interpreter paths. |
 | `ELOOP` | Resolve the symlink loop before retrying. |
 | `EAGAIN` | Check process and launch capacity. Reap children before retrying. |
-| `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                         |
+| `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes. A program that calls `mmap` may need [a build with the new C library](reference/compatibility.md#mapped-files-and-libc). |
 | `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` or `registerProgram` gets the reason. |
 | `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                   |
 | `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage). |
@@ -147,7 +147,7 @@ Another version of Waffle saved the workspace, and this one can't read it. The d
 
 The program and runtime may come from different releases. Check the
 [host interface](host-abi.md#compatibility) of each package. Rebuild the
-command with the matching sysroot. With `waffle-process.o`, libc uses `runtime_fs.getcwd` and `runtime_fs.chdir`. A program that imports `runtime_fs.cwd_route` was built with Waffle libc 0.4.34 or older.
+command with the matching sysroot. With `waffle-process.o`, libc uses `runtime_fs.getcwd` and `runtime_fs.chdir`. A program that imports `runtime_fs.cwd_route` was built with Waffle libc 0.4.34 or older. One that calls `mmap` and was built with 0.4.20 to 0.4.37 asks for two calls that the kernel no longer has. [Build it again](reference/compatibility.md#mapped-files-and-libc).
 
 ## OPFS fails to open
 

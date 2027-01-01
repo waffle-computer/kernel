@@ -43,7 +43,6 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
       "`/proc/uptime` begins with the system, and the clock for it with the page",
     "linux/libc-fork-start-command":
       "the test reads what today's kernel alone says about a failed `execve`",
-    "linux/libc-mmap-shared": "shared memory of files is not there yet",
     "linux/libc-process":
       "it hands on every descriptor by its number, and wants those left out that close with `exec`",
     "linux/libc-resource-limits":

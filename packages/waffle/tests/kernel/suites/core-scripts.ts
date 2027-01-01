@@ -54,6 +54,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["reserved-pages", Core.RUST],
   // It builds the core with each of its faults.
   ["reserved-faults", Core.RUST],
+  ["mapping-admission-faults", Core.RUST],
   ["mapping-futex", Core.CHECKED],
   ["mapping-futex", Core.RUST],
   ["mapping-brought", Core.CHECKED],

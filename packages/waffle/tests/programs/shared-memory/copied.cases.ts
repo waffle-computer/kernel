@@ -1,6 +1,6 @@
 /** `fork_call` of a program that has a file mapped. On Linux the same program forks. */
 import { type Case, lines } from "../case.ts"
-import { notYet } from "./not-yet.ts"
+import { mapsFiles } from "./maps-files.ts"
 
 const ONE = [
   "the child finds what its parent stored last, and 2 of its own",
@@ -13,4 +13,4 @@ const copied: Case = {
   out: lines(...ONE, ...ONE, "and the thread beside it goes on", NONE_MISSES, "status 0"),
 }
 
-export default [notYet(copied)]
+export default [mapsFiles(copied)]
