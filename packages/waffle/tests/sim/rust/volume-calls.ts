@@ -263,7 +263,7 @@ class AsksOfProgram {
   private count = 0
   private isDue = false
   /** An ended program had this row before, and has asked something that is not answered yet. */
-  private isOfAnother = false
+  isOfAnother = false
   private readonly words: Int32Array
   constructor(
     { memory, at }: Tables,
@@ -377,7 +377,8 @@ export class CallsInRust implements Calls {
   private made<T>(name: string, call: () => T | undefined, waitsForRoom = false): T | number {
     for (let asks = 0; asks < ASKS_MOST; asks++) {
       const refusal = this.asks?.hear() ?? 0
-      const answer = refusal === 0 ? this.watch.made(name, () => call() ?? leave(name)) : refusal
+      const answer =
+        refusal === 0 ? this.watch.made(name, () => call() ?? this.putOff(name)) : refusal
       if (answer !== BLOCK) {
         this.over()
         return answer
@@ -392,6 +393,10 @@ export class CallsInRust implements Calls {
     return this.watch.made(name, () => {
       throw new Error("it asks the disk Worker without end")
     })
+  }
+  /** A call about bytes waits first for what an ended program has asked in this row. No other call may be left to TypeScript. */
+  private putOff(name: string): typeof BLOCK {
+    return this.asks?.isOfAnother ? BLOCK : leave(name)
   }
   /** What the last call needs. False when that comes later. */
   private bring(waitsForRoom: boolean): boolean {
