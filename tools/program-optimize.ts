@@ -15,7 +15,12 @@ import {
 } from "node:fs"
 import { delimiter, dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { WasmCustomSection, WasmJsKind, WasmSection, WasmValType } from "./wasm-format.ts"
+import * as wasmFormat from "./wasm-format.ts"
+import { PROGRAM_MAX_MEMORY_PAGES } from "./shared-memory-limits.ts"
+import { BinaryReader, type FunctionSignature, readFunctionTypes } from "./program-fork-wasm.ts"
+import { wasmImports } from "./wasm-function-imports.ts"
+
+const { WasmCustomSection, WasmJsKind, WasmSection, WasmValType } = wasmFormat
 
 export const programOptimizer = {
   version: "wasm-opt version 133 (version_133)",
@@ -101,6 +106,13 @@ export interface ProgramOptimization {
   readonly producerReceipt?: string
   /** `Size` when omitted. */
   readonly level?: ProgramOptimizationLevel
+  /** For a memory that the program defines without a maximum. The program ceiling when omitted. */
+  readonly memoryMaximumPages?: number
+  /**
+   * The numbers of the tables that a program makes larger. It is asked only about a program with a
+   * table without a maximum, which is refused when this is omitted.
+   */
+  readonly growingTables?: (program: Uint8Array) => ReadonlySet<number>
 }
 
 export interface OptimizerOptions {
@@ -243,7 +255,89 @@ function retainTargetFeatures(before: ReturnType<typeof inspectInput>, output: U
 
 // Table limits count entries. A table of length SIG_IGN ends one slot below SIG_IGN.
 const firstSignalSentinel = 0xffff_fffe
-const table32WithMaximum = 1
+/** The flags of 32-bit limits that nobody shares. */
+const LimitsFlags = { NoMaximum: 0, Maximum: 1 } as const
+
+function skipTableType(reader: Reader) {
+  const type = reader.take(1)[0]
+  assert.ok(
+    type === WasmValType.FuncRef || type === WasmValType.ExternRef,
+    "Unsupported static command table type",
+  )
+}
+
+/** The bytes of a table or memory section in which every entry has a maximum, or the section as it is when none lacks one. */
+function sectionWithMaximums(
+  { kind, bytes, raw }: ReturnType<typeof sections>[number],
+  maximumFor: (minimum: number, index: number) => number,
+): Uint8Array {
+  const reader = new Reader(bytes)
+  const count = reader.integer()
+  const entries: Uint8Array[] = [integer(count)]
+  let isChanged = false
+  for (let index = 0; index < count; index++) {
+    const start = reader.offset
+    if (kind === WasmSection.Table) skipTableType(reader)
+    const limits = reader.offset
+    const flags = reader.integer()
+    const minimum = reader.integer()
+    if (flags & LimitsFlags.Maximum) reader.integer()
+    if (flags !== LimitsFlags.NoMaximum) {
+      entries.push(bytes.subarray(start, reader.offset))
+      continue
+    }
+    isChanged = true
+    const bounded = [LimitsFlags.Maximum, minimum, maximumFor(minimum, index)].map(integer)
+    entries.push(bytes.subarray(start, limits), Buffer.concat(bounded))
+  }
+  if (!isChanged) return raw
+  const payload = Buffer.concat(entries)
+  return Buffer.concat([integer(kind), integer(payload.length), payload])
+}
+
+const unknownGrowth = () =>
+  assert.fail("A table has no maximum, and nothing tells whether the program grows it")
+
+/**
+ * The program with the maximums that wasm-ld writes and Go's linker leaves out. A table gets its
+ * minimum, so it can't grow into the signal sentinels. One that the program makes larger is
+ * refused, because only its producer knows how large it may become. A memory gets
+ * `memoryMaximumPages`, which the packed program then asks the kernel for. Maximums that are there
+ * stay, and a program that has them all is returned as it is.
+ */
+function withMaximums(
+  program: Uint8Array<ArrayBuffer>,
+  {
+    memoryMaximumPages = PROGRAM_MAX_MEMORY_PAGES,
+    growingTables = unknownGrowth,
+  }: Pick<ProgramOptimization, "memoryMaximumPages" | "growingTables">,
+) {
+  let growing: ReadonlySet<number> | undefined
+  const tableMaximum = (minimum: number, index: number) => {
+    growing ??= growingTables(program)
+    assert.ok(
+      !growing.has(index),
+      `The program grows table ${index}, which has no maximum. Declare a maximum for it when you build the program.`,
+    )
+    return minimum
+  }
+  const memoryMaximum = (minimum: number) => {
+    assert.ok(
+      minimum <= memoryMaximumPages,
+      `The program starts with ${minimum} pages of memory, more than its maximum of ${memoryMaximumPages}`,
+    )
+    return memoryMaximumPages
+  }
+  const before = sections(program)
+  const after = before.map((section) => {
+    if (section.kind === WasmSection.Table) return sectionWithMaximums(section, tableMaximum)
+    if (section.kind === WasmSection.Memory) return sectionWithMaximums(section, memoryMaximum)
+    return section.raw
+  })
+  if (after.every((raw, index) => raw === before[index]!.raw)) return program
+  const header: Uint8Array[] = [program.subarray(0, 8)]
+  return Buffer.concat(header.concat(after))
+}
 
 export function verifyCommandTables(
   bytes: Uint8Array,
@@ -259,14 +353,10 @@ export function verifyCommandTables(
   const reader = new Reader(tables.bytes)
   const count = reader.integer()
   for (let index = 0; index < count; index++) {
-    const type = reader.take(1)[0]
-    assert.ok(
-      type === WasmValType.FuncRef || type === WasmValType.ExternRef,
-      "Unsupported static command table type",
-    )
+    skipTableType(reader)
     assert.equal(
       reader.integer(),
-      table32WithMaximum,
+      LimitsFlags.Maximum,
       "Expected a bounded table32 for signal sentinels",
     )
     reader.integer() // The engine already checked that the minimum fits the maximum.
@@ -274,8 +364,52 @@ export function verifyCommandTables(
   }
 }
 
-function inspectInput(bytes: Uint8Array<ArrayBuffer>) {
-  const module = new WebAssembly.Module(bytes)
+/** A value type as its bytes. That of a typed reference has a second number, for what it refers to. */
+function valueType(section: BinaryReader): readonly number[] {
+  const type = section.byte()
+  const isTyped = type === WasmValType.Ref || type === WasmValType.RefNull
+  return isTyped ? [type, section.integer()] : [type]
+}
+
+/** The function types of the module by index. */
+function functionTypes(metadata: ReturnType<typeof sections>) {
+  const section = metadata.find(({ kind }) => kind === WasmSection.Type)
+  return section ? readFunctionTypes("program", new BinaryReader(section.bytes), valueType) : []
+}
+
+/**
+ * What the program asks its host for. Linkers may list a function once for each package that
+ * declares it, and wasm-opt merges these, so functions are compared by name and type and not by
+ * their number or order. A name has one type: the host has one function for it. All other imports
+ * are compared by order, name and kind, and not by type.
+ */
+function requestedImports(
+  bytes: Uint8Array,
+  module: WebAssembly.Module,
+  metadata: ReturnType<typeof sections>,
+) {
+  const types = functionTypes(metadata)
+  const functions = new Map<string, FunctionSignature<readonly number[]>>()
+  for (const { module: from, name, type } of wasmImports(bytes, wasmFormat)) {
+    if (type === undefined) continue
+    // Both names can have dots, so the text for people doesn't tell two imports apart.
+    const key = JSON.stringify([from, name])
+    const signature = types[type]
+    assert.ok(signature !== undefined, `Missing type of program import ${from}.${name}`)
+    assert.deepEqual(
+      functions.get(key) ?? signature,
+      signature,
+      `Program imports ${from}.${name} with different types`,
+    )
+    functions.set(key, signature)
+  }
+  const others = WebAssembly.Module.imports(module).filter(
+    ({ kind }) => kind !== WasmJsKind.Function,
+  )
+  return { functions, others }
+}
+
+function inspectInput(bytes: Uint8Array<ArrayBuffer>, module = new WebAssembly.Module(bytes)) {
   const metadata = sections(bytes)
   const relocatable = metadata.find(
     (section) => section.name === WasmCustomSection.Linking || section.name.startsWith("reloc."),
@@ -283,16 +417,12 @@ function inspectInput(bytes: Uint8Array<ArrayBuffer>) {
   assert.ok(!relocatable, "Relocatable objects must be linked before program optimization")
   verifyCommandTables(bytes, module, metadata)
   targetFeatures(metadata)
-  return { module, metadata }
+  return { module, metadata, imports: requestedImports(bytes, module, metadata) }
 }
 
 function verifyStructure(before: ReturnType<typeof inspectInput>, bytes: Uint8Array<ArrayBuffer>) {
   const after = inspectInput(bytes)
-  assert.deepEqual(
-    WebAssembly.Module.imports(after.module),
-    WebAssembly.Module.imports(before.module),
-    "Optimizer changed program imports",
-  )
+  assert.deepEqual(after.imports, before.imports, "Optimizer changed program imports")
   assert.deepEqual(
     WebAssembly.Module.exports(after.module),
     WebAssembly.Module.exports(before.module),
@@ -390,7 +520,10 @@ export function optimizeProgram(program: ProgramOptimization, options: Optimizer
   const destination = resolve(program.destination)
   assertSeparateSource(source, destination)
   const input = readFileSync(source)
-  const before = inspectInput(input)
+  const module = new WebAssembly.Module(input)
+  const bounded = withMaximums(input, program)
+  // Maximums change nothing else, so the module still tells the imports and exports.
+  const before = inspectInput(bounded, module)
   const optimizer = tool(options)
   const producerReceipt =
     program.producerReceipt === undefined ? null : identity(readFileSync(program.producerReceipt))
@@ -398,20 +531,20 @@ export function optimizeProgram(program: ProgramOptimization, options: Optimizer
   try {
     const stagedInput = resolve(scratch, "input.wasm")
     const optimized = resolve(scratch, "optimized.wasm")
-    writeFileSync(stagedInput, input, { flag: "wx" })
+    writeFileSync(stagedInput, bounded, { flag: "wx" })
     if (program.verifyInput) {
       program.verifyInput(stagedInput)
       assert.equal(
         sha256(readFileSync(stagedInput)),
-        sha256(input),
+        sha256(bounded),
         "Verifier changed optimizer input",
       )
     }
-    optimizer.execute(
-      optimizer.executable,
-      [stagedInput].concat(flags, ["-o", optimized]),
-      { env: optimizer.env, stdio: "pipe", timeout },
-    )
+    optimizer.execute(optimizer.executable, [stagedInput].concat(flags, ["-o", optimized]), {
+      env: optimizer.env,
+      stdio: "pipe",
+      timeout,
+    })
     const output = retainTargetFeatures(before, readFileSync(optimized))
     writeFileSync(optimized, output)
     const after = verifyStructure(before, output)

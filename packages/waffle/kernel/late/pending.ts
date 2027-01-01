@@ -54,7 +54,10 @@ interface Download {
   handle: number
   /** Whoever has it open without a name still waits for its contents. */
   hadName: boolean
-  /** Its supplier has answered, or somebody else was faster. Nothing is on its way any more that could be stopped. */
+  /**
+   * Its supplier has answered, somebody else was faster, or it was stopped. Except after an answer the supplier can still be working,
+   * but this download takes nothing from it any more.
+   */
   isAnswered: boolean
   waiting: Waiter[]
 }
