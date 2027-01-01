@@ -208,7 +208,7 @@ const LET_GO_AND_ENDED: TerminalPlan = {
   ...LINES[Line.AFTER],
   ends: [{ program: 0, afterMs: 45, marked: true }],
 }
-/** What the sender does after that. Without another call it says nothing more until the page ends its Worker as well. */
+/** What the sender does after that. Without another call it only says that the last one has returned, and then the page ends its Worker as well. */
 const AFTERWARDS = [
   ["sends nothing more", 0, LET_GO_AND_ENDED],
   [
