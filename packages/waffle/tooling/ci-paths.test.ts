@@ -837,7 +837,8 @@ test("release workflow isolates qualify, pack, publish, tag, build-binaries and 
     "github.repository == 'waffle-computer/kernel' && github.ref == 'refs/heads/main'",
   )
   expect(qualifyJob.permissions).toEqual({ actions: "read", contents: "read" })
-  expect(packJob.permissions).toEqual({ contents: "read" })
+  // It downloads from another run.
+  expect(packJob.permissions).toEqual({ actions: "read", contents: "read" })
   expect(packJob.needs).toBe("qualify")
   expect(packJob.if).toBe("needs.qualify.outputs.publish == 'true'")
   expect(publishJob.permissions).toEqual({ "id-token": "write" })
@@ -942,7 +943,7 @@ test("release qualify verifies the plan via integrity-pinned standards CLI and g
   expect(unchanged.exitCode).toBe(0)
   expect(unchanged.outputs).toBe("publish=false")
 
-  const changed = runPlan({
+  const released = {
     verdict: "pass",
     versionChanged: true,
     headCommit: head,
@@ -967,13 +968,29 @@ test("release qualify verifies the plan via integrity-pinned standards CLI and g
         requireGitHead: true,
       },
     ],
-  })
+  }
+  const parent = { runId: 7, attempt: 2, full: true }
+  const changed = runPlan({ ...released, ciProof: { parent } })
   expect(changed.exitCode).toBe(0)
   expect(changed.outputs).toContain("publish=true")
   expect(changed.outputs).toContain("version=0.0.184")
   expect(changed.outputs).toContain(`expected_commit=${head}`)
   expect(changed.outputs).toContain("expected_repository=waffle-computer/kernel")
   expect(changed.outputs).toContain('"deferRelease":true')
+
+  // The release takes its modules from the run that proves the commit: its parent's, unless only its own was a full one.
+  expect(changed.outputs).toContain('ci_run={"runId":7,"attempt":2}')
+  const own = { runId: 8, attempt: 1, full: true }
+  expect(runPlan({ ...released, ciProof: { current: own } }).outputs).toContain(
+    'ci_run={"runId":8,"attempt":1}',
+  )
+  const short = { ...own, full: false }
+  expect(runPlan({ ...released, ciProof: { parent, current: short } }).outputs).toContain(
+    'ci_run={"runId":7,"attempt":2}',
+  )
+  for (const ciProof of [null, { current: short }])
+    expect(runPlan({ ...released, ciProof }).exitCode).not.toBe(0)
+  expect(record(qualifyJob.outputs).ci_run).toBe("${{ steps.plan.outputs.ci_run }}")
 
   const failed = runPlan({ verdict: "findings", diagnostics: ["push CI failed"] }, 1)
   expect(failed.exitCode).toBe(1)
@@ -1075,7 +1092,7 @@ test("browser selects runners, shared controls and guest fixtures", () => {
 test("the WebKit job builds and checks the Rust sysroot bundle, cached by its inputs", () => {
   const browser = "needs.artifacts.outputs.browser == 'true'"
   const toolchain = record(browserWebkitSteps.find((step) => step.id === "browser-rust-cache"))
-  expect(toolchain.uses).toBe("actions/cache@v4")
+  expect(toolchain.uses).toBe("./.github/actions/main-cache")
   expect(toolchain.if).toBe(browser)
   expect(String(record(toolchain.with).key)).toContain("'rust-toolchain.toml'")
   const bundle = record(browserWebkitSteps.find((step) => step.id === "rust-sysroot-fixtures"))
@@ -1553,7 +1570,9 @@ test("site inputs select the Chromium smoke check against the build core already
 
 test("Bun cache, workspace install and package checks run once in order", () => {
   const bunCaches = coreSteps.filter(
-    (step) => step.uses === "actions/cache@v4" && record(step.with).path === "~/.bun/install/cache",
+    (step) =>
+      step.uses === "./.github/actions/main-cache" &&
+      record(step.with).path === "~/.bun/install/cache",
   )
   expect(bunCaches).toHaveLength(1)
   expect(record(bunCaches[0]?.with).key).toBe(
@@ -1594,11 +1613,8 @@ test("Bun cache, workspace install and package checks run once in order", () => 
   )
   expect(smokeBunRestore).toHaveLength(1)
   expect(
-    programSmokeSteps.filter(
-      (step) =>
-        step.uses === "actions/cache@v4" && record(step.with).path === "~/.bun/install/cache",
-    ),
-  ).toHaveLength(0)
+    programSmokeSteps.filter((step) => record(step.with ?? {}).path === "~/.bun/install/cache"),
+  ).toHaveLength(1)
   const smokeInstall = programSmokeSteps.findIndex(
     (step) => step.run === "bun install --frozen-lockfile --ignore-scripts",
   )
@@ -2010,7 +2026,7 @@ test("each check of the job for the kernel's core runs in one of its parts, afte
         .includes(".cargo"),
     )
   const [saved] = cachesOf("calls")
-  expect(saved?.uses).toBe("actions/cache@v4")
+  expect(saved?.uses).toBe("./.github/actions/main-cache")
   expect(cachesOf("simulator")).toEqual([
     expect.objectContaining({ uses: "actions/cache/restore@v4", with: saved?.with }),
   ])
@@ -2111,6 +2127,7 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     "packages/waffle/tooling/kernel-numbers.ts",
     ".github/actions/ubuntu-main-archive/action.yml",
     ".github/actions/kernel-wasm/action.yml",
+    ".github/actions/main-cache/action.yml",
     ".github/actions/playwright-browsers/action.yml",
   )
   for (const path of inputs) expect(existsSync(join(repositoryRoot, path)), path).toBe(true)
@@ -2283,6 +2300,7 @@ test("every path filter is read by the CI selection", () => {
 
 import "../../../tools/ci-main-base.test.ts"
 import "../../../tools/ci-same-tree.test.ts"
+import "../../../tools/ci-release-artifacts.test.ts"
 import "../../../tools/ci-release-coverage.test.ts"
 import "../../../tools/ci-release-download.test.ts"
 import "../../../tools/ci-cache-save.test.ts"

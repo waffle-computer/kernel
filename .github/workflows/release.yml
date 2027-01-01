@@ -33,6 +33,7 @@ jobs:
       tag_plan: ${{ steps.plan.outputs.tag_plan }}
       expected_commit: ${{ steps.plan.outputs.expected_commit }}
       expected_repository: ${{ steps.plan.outputs.expected_repository }}
+      ci_run: ${{ steps.plan.outputs.ci_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,13 +116,16 @@ jobs:
             elif .versionChanged == true and (.packages | length > 0) then
               (
                 (.packages | map(.version) | unique) as $versions |
+                (.ciProof | [.parent, .current] | map(select(.full == true))) as $runs |
                 if ($versions | length) != 1 then error("Expected one shared release version")
+                elif ($runs | length) != 1 then error("Expected one CI run as proof")
                 else
                   "version=\($versions[0])",
                   "expected_packages=\(.packages | map({name, version, directory, requireGitHead}) | tojson)",
                   "tag_plan=\(.packages | map({name, version, primaryTag, extraTags, deferRelease, requireGitHead}) | tojson)",
                   "expected_commit=\(.headCommit)",
                   "expected_repository=\(.repository)",
+                  "ci_run=\($runs[0] | {runId, attempt} | tojson)",
                   "publish=true"
                 end
               )
@@ -135,6 +139,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
+      actions: read
       contents: read
     outputs:
       artifact-id: ${{ steps.upload-npm.outputs.artifact-id }}
@@ -156,40 +161,17 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
           node-release: "26.14.0-46561881984"
 
-      - name: Identify Wafflify Wasm inputs
-        id: wafflify-key
-        run: node packages/waffle/scripts/build-wafflify.ts --cache-key >> "$GITHUB_OUTPUT"
-
-      - name: Restore the exact Wafflify Wasm verified by CI
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            packages/waffle/interrupt/wafflify.wasm
-            packages/waffle/interrupt/wafflify-prepare.wasm
-            packages/waffle/interrupt/wafflify.sha256
-            packages/waffle/interrupt/wafflify.input-hash
-          key: ${{ steps.wafflify-key.outputs.key }}
-          fail-on-cache-miss: true
+      # The run that `qualify` has accepted, which may be that of the parent. The two checks after this step compare what the
+      # files were made of with this commit.
+      - name: Get the modules that CI has tested
+        env:
+          CI_RUN: ${{ needs.qualify.outputs.ci_run }}
+        run: node tools/ci-release-artifacts.ts
 
       - name: Verify Wafflify Wasm before packaging
         run: |
           node packages/waffle/scripts/build-wafflify.ts --verify
           echo 'WAFFLE_WAFFLIFY_PREBUILT=1' >> "$GITHUB_ENV"
-
-      - name: Identify the inputs of the kernel's core
-        id: kernel-key
-        run: node packages/waffle/scripts/build-kernel-files.ts --cache-key >> "$GITHUB_OUTPUT"
-
-      - name: Restore the exact kernel core verified by CI
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            packages/waffle/kernel/core/kernel.wasm
-            packages/waffle/kernel/core/kernel-lanes.wasm
-            packages/waffle/kernel/core/kernel.sha256
-            packages/waffle/kernel/core/kernel-build.ts
-          key: ${{ steps.kernel-key.outputs.key }}
-          fail-on-cache-miss: true
 
       - name: Verify the kernel's core before packaging
         run: |
