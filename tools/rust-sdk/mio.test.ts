@@ -9,7 +9,7 @@ describe("mio reports every terminal key, pipe, socket and wake through epoll", 
       () =>
         checkPorts({
           directory: "mio",
-          ports: ["mio@1.2.4"],
+          ports: ["mio@1.2.6"],
           host: "mio ok\n",
           guest: "mio ok\n",
           threads,

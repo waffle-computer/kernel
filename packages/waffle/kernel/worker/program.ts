@@ -12,6 +12,7 @@ import {
   Ask,
   type FirstMemory,
   type OutsideMemory,
+  PAGE,
   RESET,
   SIZE_CALLS,
   SizeCall,
@@ -23,7 +24,7 @@ import { wantedBy } from "../abi/wanted.ts"
 const COMPANION = ContinuationAbi.companion
 export const Mode = ContinuationAbi.modes
 const RED_ZONE = 128
-export const PAGE = 65536
+export { PAGE }
 
 export interface Exports {
   readonly memory: WebAssembly.Memory
@@ -116,6 +117,8 @@ export class Program {
   waiting: number[] = []
   /** It asks which descriptors it began with. */
   asksInherited = false
+  /** It finds its files through the directories that are open when it starts. Our C library leaves its paths to the kernel. */
+  asksFolders = false
   /** Whether it has all of its copies. */
   get isWhole(): boolean {
     return this.companions.length >= (this.fork?.files ?? 1)
@@ -225,7 +228,9 @@ export function adopt(
   { module, first, again, shared, long, tables, fork, outside }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
-  program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
+  const asks = (call: string): boolean => program.wanted.some(({ name }) => name === call)
+  program.asksInherited = asks("inherited_fd")
+  program.asksFolders = asks("fd_prestat_get") && !asks("cwd_route")
   program.first = first
   program.again = again
   program.shared = shared

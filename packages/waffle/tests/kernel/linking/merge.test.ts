@@ -165,9 +165,10 @@ test("a program that forks is refused", async () => {
   await expect(merged(core({ forks: true }))).rejects.toThrow(
     "link core: a program with libraries cannot fork",
   )
-  await expect(merged(core(), [library({ asks: "fork_reserve" })])).rejects.toThrow(
-    "link library 0: a program with libraries cannot fork",
-  )
+  for (const asks of ["fork_reserve", "fork_call"])
+    await expect(merged(core(), [library({ asks })])).rejects.toThrow(
+      "link library 0: a program with libraries cannot fork",
+    )
 })
 test("a part that is cut off anywhere is refused", async () => {
   const cuts = (whole: Merged): Merged[] =>

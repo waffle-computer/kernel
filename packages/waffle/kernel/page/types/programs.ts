@@ -82,9 +82,9 @@ export type PackageProgram = {
        * program forks, if its files were changed or deleted and the copies of its functions for
        * `fork` haven't all been loaded. It has to bring the same bytes then, or that `fork` fails
        * with `EIO`. It may prepare files the program needs before returning its Wasm bytes.
-       * `signal` is aborted when the program is uninstalled, when the `signal` of
-       * `installPrograms` is, or when the runtime ends. From then on nobody waits for the answer or
-       * asks again, and the package's `dispose` may run, so stop there and leave nothing behind. */
+       * `signal` is aborted when this load fails, when the program is uninstalled, when the `signal`
+       * of `installPrograms` is, or when the runtime ends. From then on nobody waits for the answer,
+       * and the package's `dispose` may run, so stop there and leave nothing behind. */
       readonly launch?: ProgramLaunch
       readonly source: (signal: AbortSignal) => Promise<Uint8Array>
       /** The receipt of a module the build already prepared with `wafflify process`. */
