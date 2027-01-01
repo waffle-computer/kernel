@@ -17,9 +17,9 @@ const JS = "/usr/bin/js"
 /** Longer than a program whose Worker was ended could go on: Chromium gives a script that computes two seconds. */
 const SETTLE_MS = 300
 /** A page that waits without a turn of its event loop gives up after this. */
-const PATIENCE_MS = 20_000
+export const PATIENCE_MS = 20_000
 /** Long enough for a start that needs nothing from the page. */
-const BUSY_MS = 800
+export const BUSY_MS = 800
 /** Seconds, and longer than that. */
 const LASTS_S = 3
 /** So many programs are ended, one after the other. Nearly all of them are in the middle of a call then, see `SLOW_ANSWERS`. */
@@ -29,11 +29,11 @@ const LONG_FILE_KB = 640
 /** Long enough for a program that has just begun to come to its reads. */
 const READS_BY_MS = 50
 /** The words of a buffer that a case shares with its programs. */
-const Word = { Go: 0, Done: 1, Answer: 2, COUNT: 4 } as const
-const sharedWords = (): Int32Array =>
+export const Word = { Go: 0, Done: 1, Answer: 2, COUNT: 4 } as const
+export const sharedWords = (): Int32Array =>
   new Int32Array(new SharedArrayBuffer(Word.COUNT * Int32Array.BYTES_PER_ELEMENT))
 /** Keeps the page from its event loop, as a long task does. */
-function block(ms: number, isOver: () => boolean = () => false): void {
+export function block(ms: number, isOver: () => boolean = () => false): void {
   const end = performance.now() + ms
   while (!isOver() && performance.now() < end);
 }
@@ -174,25 +174,30 @@ class LostLock {
   }
 }
 
+/** So long a port that went on to a program stays here after its end, see `kernel/lane/sent-ports.ts`. */
+const KEPT_MS = 1000
 /** As the guide has it: a program and its own child can send each other whatever a port takes. */
 class Family {
-  private readonly programs = new Map<number, ConnectedProgram>()
+  private readonly programs = new Map<number, { program: ConnectedProgram; sent: MessagePort[] }>()
   /** Who sent something to whom. */
   readonly passed: (readonly [from: number, to: number])[] = []
   readonly connect: Connect = (program) => {
     const { programs } = this
     const { pid, parentPid, process, port, ended } = program
-    programs.set(pid, program)
+    const sent: MessagePort[] = []
+    programs.set(pid, { program, sent })
     ended.addEventListener("abort", () => {
       port.close()
-      if (programs.get(pid) === program) programs.delete(pid)
+      if (programs.get(pid)?.program === program) programs.delete(pid)
+      setTimeout(() => sent.splice(0), KEPT_MS)
     })
     port.onmessage = ({ data, ports }: MessageEvent<{ to: number; message?: unknown }>) => {
       const child = programs.get(data.to)
-      if (data.to === 0) return programs.get(parentPid)?.port.postMessage(pid)
-      if (child?.parent !== process) return
+      if (data.to === 0) return programs.get(parentPid)?.program.port.postMessage(pid)
+      if (child?.program.parent !== process) return
       this.passed.push([pid, data.to])
-      child.port.postMessage(data.message, [...ports])
+      child.program.port.postMessage(data.message, [...ports])
+      child.sent.push(...ports)
     }
   }
 }

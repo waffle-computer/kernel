@@ -169,6 +169,9 @@ function leave(end: () => never): void {
   }
 }
 const tellPage = (message: RunnerWord | ClockQuestion): void => postMessage(message)
+type Take = (given: ToWaiting) => Promise<void>
+/** What the page passes on can come before this Worker has its lock. It waits for this, as it would on a port. */
+const taking = Promise.withResolvers<Take>()
 async function begin({ version, lockName, lane, port, spins }: RunnerSetup): Promise<void> {
   // It would take the words of its lane for others.
   if (version !== TABLES_VERSION) return tellPage({ otherBuild: true })
@@ -178,16 +181,27 @@ async function begin({ version, lockName, lane, port, spins }: RunnerSetup): Pro
   const seen = isSeen(tellPage)
   const guest = new LaneGuest()
   const caller = new Caller(lane, guest, { spins })
-  port.onmessage = async ({ data }: MessageEvent<ToWaiting>) => {
+  const take: Take = async (given) => {
     // No program begins before the page can see that this Worker lives, for the program could end it.
     if (!(await seen)) return
-    if (!("ahead" in data)) return run(caller, guest, data)
+    if (!("ahead" in given)) return run(caller, guest, given)
     // The start tells when it fails again.
-    ahead = makerAt(data.ahead).catch(() => undefined)
+    ahead = makerAt(given.ahead).catch(() => undefined)
   }
+  taking.resolve(take)
+  if (port) port.onmessage = ({ data }: MessageEvent<ToWaiting>) => void take(data)
 }
-onmessage = ({ data }: MessageEvent<ToRunner>) => {
+const isForWaiting = (data: ToRunner): data is ToWaiting => "ahead" in data || "module" in data
+/**
+ * This is no `onmessage`, because an adapter that is loaded ahead may set one of its own before the program comes. All that the page
+ * sends is for this file, so the adapter hears nothing of it. What a script dispatches here itself is not from the page.
+ */
+addEventListener("message", (event: MessageEvent<ToRunner>) => {
+  if (!event.isTrusted) return
+  event.stopImmediatePropagation()
+  const { data } = event
   if ("lane" in data) begin(data).catch(reportError)
   else if ("goAhead" in data) hearAnswer(data)
+  else if (isForWaiting(data)) void taking.promise.then((take) => take(data))
   else connection.resolve(data)
-}
+})

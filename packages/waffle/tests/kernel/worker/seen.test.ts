@@ -2,6 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
+import { Handing } from "../../../kernel/lane/handing.ts"
 import type { ToWaiting } from "../../../kernel/lane/lane-host.ts"
 import { type LaneBuffers, makeBell, makeLane } from "../../../kernel/lane/layout.ts"
 import type { LaneSetup } from "../../../kernel/lane/messages.ts"
@@ -22,8 +23,9 @@ const LEFT_OVER = 0xa5
 // In every run: the real scripts have nothing of what the other builds import.
 const plain = await modulesFor(Core.RUST, coreFile, at)
 const module = await WebAssembly.compile(await buildOf(Core.RUST, coreFile)(LANES_FILE))
-const lanes: LaneSetup = { spare: 0, awaitsFirst: false, adapters: [], module }
-/** What a Worker for one program gets over its port. */
+const handing = Handing.Port
+const lanes: LaneSetup = { spare: 0, awaitsFirst: false, handing, adapters: [], module }
+/** What a Worker for one program waits for. */
 const PROGRAM = [
   { ahead: ADAPTER },
   { name: "one", adapter: { number: 1, url: ADAPTER, connects: false } },
@@ -38,12 +40,18 @@ interface Asked {
   readonly lane?: LaneBuffers
   /** Where its program comes from. */
   readonly port?: MessagePort
+  /** Or the page passes it on, right behind the setup. */
+  readonly passedOn?: readonly ToWaiting[]
 }
 const inTables = (setup: object): Asked => ({ setup: { setup, lanes } })
 function inLane(setup: object): Asked {
   const lane = makeLane(makeBell())
   const { port1: port, port2 } = new MessageChannel()
   return { setup: { ...setup, lane, port: port2 }, lane, port }
+}
+function inLaneOverPage(setup: object): Asked {
+  const lane = makeLane(makeBell())
+  return { setup: { ...setup, lane }, lane, passedOn: PROGRAM }
 }
 const inErasure = (setup: object): Asked => ({
   setup: { ...setup, erase: true, programs: [], handoffTimeoutMs: 0 },
@@ -53,6 +61,7 @@ const WORKERS = [
   ["runs programs", "worker/worker.ts", inTables, 1],
   ["answers lanes", "lane/worker.ts", inTables, 1],
   ["runs one program", "lane/runner.ts", inLane, 1],
+  ["runs one program that the page passes on", "lane/runner.ts", inLaneOverPage, 1],
   ["has the disk", "page/disk-worker.ts", (setup: object): Asked => ({ setup }), 2],
   ["erases a volume", "page/disk-worker.ts", inErasure, 2],
 ] as const
@@ -83,12 +92,13 @@ async function startUnseen(path: string, ask: (setup: object) => Asked, locks: n
   const image = { entries: [], bytes: new SharedArrayBuffer(0) }
   const known = { known: [], knownFiles: [], memories: [] }
   const all = { version: TABLES_VERSION, memory, at, core, options: { core }, image }
-  const { setup, lane, port } = ask({ ...all, ...known, ...own })
+  const { setup, lane, port, passedOn = [] } = ask({ ...all, ...known, ...own })
   const shared = [memory].concat(lane ? [lane.control, lane.window, lane.bell] : [])
   const before = shared.map((buffer) => new Uint8Array(buffer).slice())
   const isTouched = (): boolean =>
     shared.some((buffer, i) => Buffer.compare(before[i]!, new Uint8Array(buffer)) !== 0)
   made.postMessage(setup, "port" in setup ? [setup.port as MessagePort] : [])
+  for (const message of passedOn) made.postMessage(message)
 
   const isDone = (word: unknown): word is Done =>
     typeof word === "object" && word !== null && "locks" in word

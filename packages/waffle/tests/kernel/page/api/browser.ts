@@ -5,6 +5,7 @@ import { lateProgramCases } from "../../../page/page-life/late-cases.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { aheadCases } from "./adapters/ahead-cases.ts"
 import { adapterCases } from "./adapters/cases.ts"
+import { handingCases } from "./adapters/handing-cases.ts"
 import { portCases } from "./adapters/port-cases.ts"
 import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
@@ -53,7 +54,7 @@ import "../../../page/page-life/stopped.ts"
 import "../../../page/page-life/stuck.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
-  adapters: adapterCases.concat(portCases, aheadCases),
+  adapters: adapterCases.concat(portCases, aheadCases, handingCases),
   boot: bootCases.concat(bootEndCases),
   catalog: catalogCases.concat(partsCases, copiesCases, rememberedCases),
   commands: commandCases,

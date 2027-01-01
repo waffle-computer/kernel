@@ -19,6 +19,7 @@ import type { Areas } from "../core/tables.ts"
 import { compileForLanes, type Gates, loadModules } from "../core/load.ts"
 import { fetchModule, unusable } from "./first-core.ts"
 import { PageInRust, PageOwner } from "../core/page-in-rust.ts"
+import type { Handing } from "../lane/handing.ts"
 import { makeBell } from "../lane/layout.ts"
 import {
   type FromLaneWorker,
@@ -153,6 +154,8 @@ export interface SystemOptions extends Sizes {
   readonly runners?: number
   /** Tries before an end of a lane goes to sleep. */
   readonly laneSpins?: number
+  /** How programs with an adapter get to their Workers. Otherwise what is safe in this browser. */
+  readonly laneHanding?: Handing
   /** Test programs to add to the released ones. */
   readonly guests?: readonly string[]
   /** Brings files and names that programs want and that are not there yet. */
@@ -1021,7 +1024,8 @@ export class System {
   /** No Worker has failed when a file is missing, so the others start without a pause. */
   private async loadLanes(): Promise<Lanes> {
     const { kernel, bell, options, startLimit, locks, pageLock } = this
-    const { core, counted, runners: spare, laneSpins: spins, onError = console.error } = options
+    const { core, counted, runners: spare, laneSpins: spins, laneHanding: handing } = options
+    const { onError = console.error } = options
     const { adapted } = new SystemImage(this.image)
     const { signal } = this.ended
     const how = { signal, startLimit }
@@ -1036,7 +1040,7 @@ export class System {
     }
     try {
       const [{ Lanes }, module] = await loadForLanes(core, () => import("./lanes.ts"), how)
-      return new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
+      return new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, handing, onError })
     } catch (error) {
       if (this.isEnding) throw this.givenUp
       this.tellFailure(error)
