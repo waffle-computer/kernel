@@ -93,8 +93,9 @@ It gets the child's PID, or -1 with `errno` set on failure.
 The child runs `int child(void *argument)` in a copy of the parent's memory and exits with the
 function's return value. Only the calling thread survives in the copy, with its thread-local data.
 The same `pthread_atfork` handlers run as for `fork()`. In a signal handler the call fails with
-`ENOSYS`. If another thread holds the list of open streams or the `syslog` lock, libc retries
-up to 1,000 times, a millisecond apart, before returning `EAGAIN`. Other waits have no time limit.
+`ENOSYS`. If another thread holds the list of open streams or the `syslog` lock, changes or syncs a
+shared mapping, or is in `mremap`, libc retries up to 1,000 times, a millisecond apart, before
+returning `EAGAIN`. Other waits have no time limit.
 
 The call needs no continuation transform. For a page's own program with other threads, still
 prepare the program with Wafflify so the kernel can stop those threads for the copy. Otherwise

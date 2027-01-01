@@ -307,7 +307,8 @@ when a later page can run a saved copy.
 A recipe can pass `{ storeNotes: address }` to `loadWafflifyPreparation` or use
 `wafflify process --profile supervised-thread --store-notes ADDRESS`. This requires
 a shared imported `env.memory` and a host that implements the mapped atomic import.
-Without the option the output has no notes.
+Without the option the output has no notes, and its atomic instructions in a
+mapping change only the process's own copy.
 
 Reserve a zeroed, 16-byte-aligned region of 2,129,936 bytes at a positive byte
 address in initial memory. Keep it outside the stack, static data and heap. For

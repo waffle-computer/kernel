@@ -44,9 +44,11 @@ Use the `wasm32-wasip1-threads` sysroot for its atomics support. Compile with
 Add `-pthread` for a client that starts threads. The
 [Wayland SDK](../sdk/wayland.md) shows both link configurations.
 
-For a client that maps large files, also reserve space for [store notes](../host-abi.md#store-notes-for-shared-mappings)
-when linking. They tell the kernel where the client has written. Without them it compares the whole
-mapping each time. For example, with a 1 MiB stack, use
+If a client uses atomic instructions, mutexes or semaphores in a mapping, or maps large files, also
+reserve space for [store notes](../host-abi.md#store-notes-for-shared-mappings) when linking.
+Without them an atomic instruction changes only the process's own copy, so two processes can take
+the same mutex at once. Notes also tell the kernel where the client has written. Without them it
+compares the whole mapping each time. For example, with a 1 MiB stack, use
 `-Wl,--stack-first,-z,stack-size=1048576,--global-base=4194304` and prepare the
 linked Wasm with `loadWafflifyPreparation({ storeNotes: 1048576 })`.
 Keep the receipt with the prepared program.
@@ -89,8 +91,8 @@ second buffer to track changes. A `pread` can see a store before `munmap`.
 To hand off a complete frame, signal the reader through a pipe after drawing
 and wait for its reply before reusing the buffer. Plain stores alone do not
 guarantee immediate visibility in a different copy, even in the same process.
-The other copy sees them after both sides have made a call, a barrier or an
-atomic instruction on mapped memory.
+The other copy sees them after both sides have made a call. In clients with
+store notes, a barrier or an atomic instruction on mapped memory does the same.
 
 Mappings of the same range with the same access in one process can share a
 copy, and then they have the same address.
@@ -98,7 +100,8 @@ copy, and then they have the same address.
 The thread id in the C library is [local to the program](../host-abi.md#threaded-program-imports).
 A recursive or error-checking mutex with `PTHREAD_PROCESS_SHARED` can
 therefore take an owner in another process for the caller. Use a normal
-mutex or a semaphore between processes.
+mutex or a semaphore between processes, and prepare each of them with store
+notes.
 
 To grow a buffer, extend the file with `ftruncate`, then call `mremap` on the
 whole mapping with `MREMAP_MAYMOVE`. Use the returned address on success.
