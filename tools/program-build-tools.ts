@@ -111,7 +111,14 @@ export {
 } from "./wasi-libc-install.ts"
 export { releaseDownload, type ReleaseDownloadOptions } from "./ci-release-download.ts"
 export { installRustSdk, type RustSdk, type RustSdkOptions } from "./rust-sdk/installation.ts"
-export { goArchive, goBuildEnvironment, installGo, overlayGo, type GoSdk } from "./go-sdk/sdk.ts"
+export {
+  GO_MAXIMUM_PAGES,
+  goArchive,
+  goBuildEnvironment,
+  installGo,
+  overlayGo,
+  type GoSdk,
+} from "./go-sdk/sdk.ts"
 export {
   admittedMaximumPages,
   SHARED_MEMORY_MAX_PAGES,
@@ -922,6 +929,11 @@ export interface StageProgramOptions {
   readonly optimizerTimeoutMs?: number
   /** The level `wasm-opt` runs at for this program. `ProgramOptimizationLevel.Size` when omitted. */
   readonly optimizationLevel?: ProgramOptimizationLevel
+  /**
+   * The most IR nodes of a function that `wasm-opt` inlines into its only caller, from 0 to 10,000,
+   * which it is when omitted. Lower it when Wafflify refuses a function that `wasm-opt` made too large.
+   */
+  readonly oneCallerInlineMaxNodes?: number
   /** Omit generated TypeScript reference modules for JSON-only publications when false. */
   readonly emitReferences?: boolean
   /** Also publish `<name>-symbols.json` and, by default, its TypeScript reference. */
@@ -995,6 +1007,7 @@ export function stageProgram(
         destination: candidate,
         producerReceipt,
         level: options.optimizationLevel,
+        oneCallerInlineMaxNodes: options.oneCallerInlineMaxNodes,
         memoryMaximumPages: verification.privateMaximumPages,
         growingTables,
         ...(continuation || verification.profile === VerificationMode.Shared

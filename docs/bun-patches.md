@@ -111,7 +111,7 @@ The SDK stages [rust-lang/libc 0.2.191](https://github.com/rust-lang/libc/tree/c
 
 Waffle declares `stat` in `src/new/waffle/fs.rs` with the flat `st_atime`, `st_mtime`, `st_ctime` and `*_nsec` fields that libc uses on Linux. C stores each time in a `struct timespec` (`st_atim.tv_sec`, `st_atim.tv_nsec`), so the offsets, widths and padding stay the same. WASI keeps the upstream struct with nested fields in `src/wasi/mod.rs`. The ABI probe compares every public field with its C member on both profiles.
 
-The shared module includes the `sysconf` keys and file advice constants. Waffle adds principal and group lookups, unnamed semaphores, system identification, process calls and filesystem bindings. The ABI probe compares prototypes against both installed header sets. With [Waffle libc 0.4.25](https://github.com/waffle-computer/wasi-libc/tree/bdb12702e3ed58bf59914b63a56aa5a22ec3e2ac), it also compares C and Rust function addresses, constants, and layouts for `getgroups`, `getlogin`, `getlogin_r`, `cmsghdr`/`CMSG_*`/`SCM_RIGHTS`/`SO_PEERCRED`, `memfd_create`, `F_GET_SEALS`/`F_ADD_SEALS`, `shm_open`/`shm_unlink`, `PIPE_BUF`, `TIOCSCTTY`, `id_t`/`idtype_t`/`P_*`/`CLD_*`/`waitid`/`siginfo_t::si_{pid,uid,status}`, `ppoll`, `mkostemp`, `gettid`, and `mmap`/`munmap`/`mprotect`/`msync`/`madvise`/`posix_madvise`/`mlock`/`munlock` (`MS_*`, `MADV_*`, `POSIX_MADV_*`). Both profiles report one group with ID 1000 and the login name `user`. With [Waffle libc 0.4.28](https://github.com/waffle-computer/wasi-libc/tree/181ccf73a49db6114074b711c67a7dd2c3fa6cef), it also compares `O_PATH`, `statfs`/`fstatfs` and the filesystem magics, `sysinfo`, `getrandom`/`GRND_*`, the `mount` calls with `MS_*`/`MNT_*`, `SIGRTMIN`/`SIGRTMAX`, `sigval`/`SI_*`/`si_value`, the `sigwait` family, `syscall`, and the pseudoterminal calls with `TIOCGPTN`, `TIOCSPTLCK` and `TIOCGPTLCK`. With [Waffle libc 0.4.29](https://github.com/waffle-computer/wasi-libc/tree/fbce162c0a2bdf9e49fa2ae509133925e0d15012), it also compares `getrlimit`, `setrlimit`, `prlimit` and the `RLIMIT_*` and `RLIM_SAVED_*` constants, the `sched_*` calls with `sched_param` and the `SCHED_*` policies, the `pthread_*` scheduling calls and attributes, including contention scope and `pthread_getconcurrency`/`pthread_setconcurrency`, `memalign`, and `popen`/`pclose` with the calls that read and write their stream. `sigqueue` is a Rust wrapper because C passes `union sigval` by reference on wasm32. `fork`, `forkpty` and `daemon` are declared only without the `atomics` target feature. Both `statvfs` calls report the mounted filesystem.
+The shared module includes the `sysconf` keys and file advice constants. Waffle adds principal and group lookups, unnamed semaphores, system identification, process calls and filesystem bindings. The ABI probe compares prototypes against both installed header sets. With [Waffle libc 0.4.25](https://github.com/waffle-computer/wasi-libc/tree/bdb12702e3ed58bf59914b63a56aa5a22ec3e2ac), it also compares C and Rust function addresses, constants, and layouts for `getgroups`, `getlogin`, `getlogin_r`, `cmsghdr`/`CMSG_*`/`SCM_RIGHTS`/`SO_PEERCRED`, `memfd_create`, `F_GET_SEALS`/`F_ADD_SEALS`, `shm_open`/`shm_unlink`, `PIPE_BUF`, `TIOCSCTTY`, `id_t`/`idtype_t`/`P_*`/`CLD_*`/`waitid`/`siginfo_t::si_{pid,uid,status}`, `ppoll`, `mkostemp`, `gettid`, and `mmap`/`munmap`/`mprotect`/`msync`/`madvise`/`posix_madvise`/`mlock`/`munlock` (`MS_*`, `MADV_*`, `POSIX_MADV_*`). Both profiles report one group with ID 1000 and the login name `user`. With [Waffle libc 0.4.28](https://github.com/waffle-computer/wasi-libc/tree/181ccf73a49db6114074b711c67a7dd2c3fa6cef), it also compares `O_PATH`, `statfs`/`fstatfs` and the filesystem magics, `sysinfo`, `getrandom`/`GRND_*`, the `mount` calls with `MS_*`/`MNT_*`, `SIGRTMIN`/`SIGRTMAX`, `sigval`/`SI_*`/`si_value`, the `sigwait` family, `syscall`, and the pseudoterminal calls with `TIOCGPTN`, `TIOCSPTLCK` and `TIOCGPTLCK`. With [Waffle libc 0.4.29](https://github.com/waffle-computer/wasi-libc/tree/fbce162c0a2bdf9e49fa2ae509133925e0d15012), it also compares `getrlimit`, `setrlimit`, `prlimit` and the `RLIMIT_*` and `RLIM_SAVED_*` constants, the `sched_*` calls with `sched_param` and the `SCHED_*` policies, the `pthread_*` scheduling calls and attributes, including contention scope and `pthread_getconcurrency`/`pthread_setconcurrency`, `memalign`, and `popen`/`pclose` with the calls that read and write their stream. `sigqueue` is a Rust wrapper because C passes `union sigval` by reference on wasm32. Both `statvfs` calls report the mounted filesystem.
 
 The SDK's `src/new/waffle/terminal.rs` exposes the terminal API from [Waffle libc 0.4.17](https://github.com/waffle-computer/wasi-libc/tree/5dfbf82247a5ab6d2428806e1390fb716061601a/libc-top-half/musl). Its types and constants follow `include/termios.h` and `arch/generic/bits/termios.h`. The terminal name, foreground process group and pseudoterminal calls follow `include/unistd.h` and `include/pty.h`. The ABI probe checks both installed profiles and sends a carriage return through a pseudoterminal in raw mode.
 
@@ -123,6 +123,12 @@ The bindings in `src/new/waffle` expose `posix_spawn_file_actions_addclosefrom_n
 [`spawn.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include/spawn.h).
 `posix_spawn` starts the child in a session or a process group of its own when a program sets
 `POSIX_SPAWN_SETSID` or `POSIX_SPAWN_SETPGROUP`.
+
+The Rust declarations in `src/new/waffle/events.rs` follow
+[`sys/inotify.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include/sys/inotify.h).
+The C wrapper translates `IN_CLOEXEC` and `IN_NONBLOCK` from file flags to
+kernel flags. The ABI probe checks the event header and reads both halves
+of a rename separately to verify their shared cookie.
 
 The network bindings in `src/new/waffle/net.rs` follow the headers of
 [Waffle libc 0.4.35](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include).
@@ -315,9 +321,12 @@ is original.
 
 [Go 1.27.5](https://github.com/golang/go/tree/go1.27.5) uses the [BSD-3-Clause license](../tools/go-sdk/LICENSE).
 The [Go SDK](../tools/go-sdk/README.md) compiles programs with the official toolchain and
-replaces `internal/syscall/unix/at_wasip1.go`, `os/stat_wasip1.go`, `syscall/fs_wasip1.go` and
-`syscall/syscall_wasip1.go` through Go's `-overlay` flag. The changes call `runtime_fs` for modes,
-creation modes, `umask` and the current folder, and leave `..` in paths to the kernel. A Go program that the SDK builds contains them. `tests/go-tests.patch`
+replaces `internal/syscall/unix/at_wasip1.go`, `os/stat_wasip1.go`, `runtime/fds_nonunix.go`,
+`syscall/fs_wasip1.go`, `syscall/syscall_wasip1.go` and `time/zoneinfo_wasip1.go` through Go's
+`-overlay` flag. The changes call `runtime_fs` for modes, creation modes, `umask` and the current
+folder, and leave `..` in paths to the kernel. Two files do what Go's own code does on Unix:
+`runtime/fds_nonunix.go` opens `/dev/null` for closed standard descriptors as `runtime/fds_unix.go`
+does, and `time/zoneinfo_wasip1.go` is `time/zoneinfo_unix.go` with another build tag. A Go program that the SDK builds contains them. `tests/go-tests.patch`
 only takes out lines of Go's tests that skip rights and paths on WASI, and nothing that ships contains it.
 
 ## Device number macros

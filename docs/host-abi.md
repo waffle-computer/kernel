@@ -971,7 +971,15 @@ wait, so another thread cannot change them. A bad pointer gives `-EFAULT`. A pro
 
 Each argument or environment entry can take up to 128 KiB including its NUL. Together, `argv`
 and `envp` can take up to 2 MiB, counting the strings, their NULs and four bytes per string pointer.
-Exceeding either limit gives `-E2BIG`.
+Exceeding either limit gives `-E2BIG`. A JSON request is not measured this way. A
+[program with an adapter](guides/program-adapters.md) can hand over less: its whole request has to fit
+into 131,064 bytes, which is 128 KiB without the first eight. That is the record, both lists with their
+null pointers, the path, the strings and all that `spawn` adds, each at a multiple of eight.
+
+C code finds both numbers in
+[`waffle_limits.h`](../packages/waffle/kernel/abi/generated/waffle_limits.h) as `WAFFLE_ARG_MAX` and
+`WAFFLE_ARG_STRING_MAX`. That header is made from the constants that the kernel checks, and a test
+keeps it up to date. Take the numbers from there and not from this page.
 
 `RESETIDS` has no effect. Requesting both a new group and a session
 gives `-EPERM`. A negative group gives `-EINVAL`. The child begins its
@@ -2072,7 +2080,8 @@ is `1` (`STREAM`) or `2` (`DGRAM`) with optional `SOCK_CLOEXEC` (`0x2000`) and `
 For `accept4`, pass a **nonzero** `out_fd_ptr` to receive the u32
 descriptor. At address zero the call still accepts the connection
 but skips the descriptor write. Set `SOCK_CLOEXEC` and `SOCK_NONBLOCK`
-in `accept4` independently of the listener's flags.
+in `accept4` independently of the listener's flags. A TCP connection has the
+options of its listener, and a Unix one starts without them.
 
 The runtime has 1,024 socket slots. A pair needs two.
 Socket table exhaustion gives `ENFILE`. `socketpair` takes only Unix streams and ignores

@@ -12,7 +12,7 @@ import {
   rustProcessLink,
   wasiBuildConfiguration,
 } from "../program-build-tools.ts"
-import { readWasiLibcPin, WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
+import { readWasiLibcPin } from "../wasi-libc-install.ts"
 import { fingerprint, inventory, publish, root } from "./cache.ts"
 import type { Project } from "./cargo.ts"
 import { buildInputs, cmakeToolchain, processClocks } from "./inputs.ts"
@@ -96,7 +96,7 @@ export async function linkEnvironment(project: Project, link: Link) {
   const ranlib = join(config.sdk, "bin/llvm-ranlib")
   let cxxflags: string[] | undefined
   const companion: Record<string, string> = {}
-  if (target !== WASI_THREADS_TARGET) args.push(join(lib, "waffle-continuation-fork.o"))
+  args.push(join(lib, "waffle-continuation-fork.o"))
   if (cpp) {
     const keys = cppVariables(stem.replaceAll("-", "_"))
     common.push(processClocks)
@@ -111,10 +111,12 @@ export async function linkEnvironment(project: Project, link: Link) {
       join(lib, "libwasi-emulated-process-clocks.a"),
     )
   }
-  const rustflags = args
+  const linkArgs = args
     .filter((arg) => !link.omitSockets || arg !== config.socketsObject)
-    .map((arg) => `-Clink-arg=${arg === config.processObject ? rustProcessLink : physical(arg)}`)
-  const env = cargoCommandEnvironment(project.env, "", { ...config, rustflags }, stem)
+    .map((arg) => (arg === config.processObject ? rustProcessLink : physical(arg)))
+  // Cargo puts a hash of its Rust flags into every crate's file name, and LTO orders modules by that name.
+  // These arguments hold absolute paths, so the linker gets them without Cargo.
+  const env = cargoCommandEnvironment(project.env, "", { ...config, rustflags: [] }, stem)
   if (project.env.CARGO_TARGET_DIR === undefined) delete env.CARGO_TARGET_DIR
   else env.CARGO_TARGET_DIR = project.env.CARGO_TARGET_DIR
   const names = cargoTargetVariables(stem)
@@ -135,7 +137,7 @@ export async function linkEnvironment(project: Project, link: Link) {
     recipe: config.identity,
     tools,
     companion,
-    rustflags,
+    linkArgs,
     cflags,
     files,
   }
@@ -153,6 +155,7 @@ export async function linkEnvironment(project: Project, link: Link) {
     WAFFLE_CLANG: config.linker,
     WAFFLE_C_TARGET: target,
     WAFFLE_LINK_PROFILE: link.profile,
+    WAFFLE_LINK_ARGS: linkArgs.join("\x1f"),
     WAFFLE_LIBC_SOURCE: project.sdk.libc,
   }
   return {
@@ -163,7 +166,7 @@ export async function linkEnvironment(project: Project, link: Link) {
         installed,
         linker: driver,
         tools,
-        rustflags,
+        linkArgs,
         cflags,
         cxxflags,
       }),

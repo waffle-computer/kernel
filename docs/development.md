@@ -251,8 +251,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   rules look through the files: when one with a name was changed, there has to be a note, and else there may be
   none. In `disk-rest/orders.ts` a program ends or stands still before each access of a change while the disk
   Worker looks or sleeps, or in a `sync`. Another program changes something after that, or nobody does. In two lists
-  the page is left, and a file loses its name while the page looks what to note. It can miss the change when it has
-  read the directory before that and the file after it, which is a known fault.
+  the page is left, and a file loses its name while the page looks what to note. The page must leave a note even
+  when it reads the directory before the removal and the file's link count afterwards.
 
 Some things do not happen in these suites yet:
 
@@ -668,13 +668,13 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts and the kernel's `kernel.wasm` and `kernel-lanes.wasm`, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` downloads `wafflify.wasm`, `wafflify-prepare.wasm` and the kernel's `kernel.wasm` and `kernel-lanes.wasm` from the CI run that `qualify` accepted, which can be the parent's, and checks that they were built from the inputs of the release commit. It builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
 6. `attach-binaries` downloads the verified binary assets by ID, uploads missing or incomplete assets via the GitHub REST API, verifies every asset digest, and publishes the `@waffle-os/relay@<version>` draft release.
 
-To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If the cache entry of `wafflify.wasm` or of the kernel's core was evicted, dispatch `ci.yml` on current `main` (or rerun the original Main CI producer run if the inputs of that module changed since the release commit, as those of the core often do, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
+To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. GitHub keeps the modules that CI makes on `main` for 90 days. If `pack` says that they are gone and the CI run that it names began less than 30 days ago, re-run the job **Shared CI artifacts** of that run, wait until the whole run has passed, and then use **Re-run all jobs** on the original Release run, so that `qualify` accepts the new attempt. GitHub repeats no older run, and `qualify` would accept the same one again. Then merge a change with a changeset, wait until Main CI has passed for it, and release the next version. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
 
 From a clean checkout, pack and verify candidate archives without publishing:
 
