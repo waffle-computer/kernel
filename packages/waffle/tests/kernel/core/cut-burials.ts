@@ -181,6 +181,9 @@ const BETWEEN: Readonly<Record<string, (calls: GroupCalls, caller: number) => nu
   "another Worker is told to stop": (calls, caller) => calls.condemn(caller, THIRD, NOW),
   "another Worker is buried": (calls, caller) => calls.bury(caller, THIRD, NOW),
 }
+/** Whoever looks without the lock sees that a program is to come, however far its start is. */
+const isToCome = (workers: Workers): boolean =>
+  workers.of(CHILD, P.After) !== Job.None || workers.of(CHILD, P.Job) !== Job.None
 /** A Worker is lost at any store while its thread leaves for the next program, or for good. Whoever comes first finishes that. */
 function loseEverywhere(
   prepare: () => Workers,
@@ -196,6 +199,7 @@ function loseEverywhere(
       workers.restore(start)
       isLost = workers.stopAt(step, () => calls.end(own, 0, NOW))
       if (!isLost) break
+      if (check === goesOn) ok(isToCome(workers), `no program is to come at ${step}`)
       workers.repair(SECOND)
       // The Worker still lived when it got the next program, so that one is lost with it.
       const hasBegun =

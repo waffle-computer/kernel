@@ -1,5 +1,57 @@
 # @waffle-os/relay
 
+## 0.0.214
+
+### Patch Changes
+
+- 83ae272: In a browser the relay client lets go of its WebSocket when it gets a message it cannot accept. It used to close with code 1008, which a browser refuses from a page, so the socket stayed open. After a wrong answer to a TCP open, `connect` held on until its deadline and the connector's `close()` did not settle. On an open TCP stream, reads and writes did not fail. On UDP the connector's `close()` did not settle either, also after an `onDatagram` handler threw. The client now closes with 4003. This also holds for a handler that throws a `RelayConnectError`, which used to close with 1000. If a socket adapter's `close` or `terminate` throws, the client takes that for the end of the socket.
+- Updated dependencies [08e70de]
+- Updated dependencies [4db419f]
+- Updated dependencies [85b93bf]
+- Updated dependencies [b870bea]
+- Updated dependencies [269b6c0]
+- Updated dependencies [4a189d5]
+- Updated dependencies [1724ec6]
+- Updated dependencies [9e736f8]
+- Updated dependencies [e177b3a]
+- Updated dependencies [08e70de]
+- Updated dependencies [13eb93e]
+- Updated dependencies [89fc2e5]
+- Updated dependencies [979d018]
+- Updated dependencies [56af6cf]
+- Updated dependencies [b8eaa0c]
+- Updated dependencies [e95c7c2]
+- Updated dependencies [465ae3a]
+- Updated dependencies [a1ba403]
+- Updated dependencies [2726d94]
+- Updated dependencies [85b93bf]
+- Updated dependencies [859bd79]
+- Updated dependencies [85b93bf]
+- Updated dependencies [b3a1168]
+- Updated dependencies [c2648aa]
+- Updated dependencies [a5f165c]
+- Updated dependencies [c172a46]
+- Updated dependencies [ebdc85e]
+- Updated dependencies [87e5a26]
+- Updated dependencies [08e70de]
+- Updated dependencies [08e70de]
+- Updated dependencies [49b7617]
+- Updated dependencies [dfd97d3]
+- Updated dependencies [6024c6c]
+- Updated dependencies [ef69aec]
+- Updated dependencies [c208cdb]
+- Updated dependencies [6788e7d]
+- Updated dependencies [5c34d58]
+- Updated dependencies [8b81d8b]
+- Updated dependencies [f76836d]
+- Updated dependencies [67f1f61]
+- Updated dependencies [a04e4fb]
+- Updated dependencies [976a95c]
+- Updated dependencies [08e70de]
+- Updated dependencies [0e9cc27]
+- Updated dependencies [395a7b7]
+  - @waffle-os/runtime@0.0.214
+
 ## 0.0.213
 
 ### Patch Changes

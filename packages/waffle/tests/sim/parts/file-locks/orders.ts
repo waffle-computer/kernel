@@ -52,10 +52,13 @@ const turnsFor = (gives: readonly Request[]): FileLocksPlan => ({
 
 export const fileLockSearchesOf = (suite: ThreadSuite<FileLocksPlan>) => ({
   "every-turn-of-two-file-locks": everyTurnOf(suite, {
-    plans: [turnsFor([request(LockMode.NONE, 0, 0)]), turnsFor([])],
+    turns: [
+      { plan: turnsFor([request(LockMode.NONE, 0, 0)]), reaches: [FileLocksMoment.WAITED] },
+      // Only here each of them keeps what the other one wants.
+      { plan: turnsFor([]), reaches: [FileLocksMoment.WAITED, FileLocksMoment.CIRCLE] },
+    ],
     first: VICTIM,
     other: WAITER,
-    reaches: [FileLocksMoment.WAITED, FileLocksMoment.CIRCLE],
   }),
   "every-end-of-a-lock-change": searchOf(
     suite,

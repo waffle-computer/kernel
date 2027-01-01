@@ -107,14 +107,16 @@ const EXPECTED = lines(
   "a program was refused: 1",
   "fork: right",
   "exec: right",
+  "several at once: right",
   "refused",
   "spawn again: ok",
   "fork again: ok",
   "exec again: ok",
 )
-async function withoutMemory(page: KernelPage): Promise<string | undefined> {
+/** `script` runs the program, and says how it ended. */
+async function withoutMemory(page: KernelPage, script: string): Promise<string | undefined> {
   await page.boot()
-  await page.call("begin", "exec /tests/processes/no-memory")
+  await page.call("begin", script)
   await printed(page, /^(ready|status .*)$/m)
   await takes(page, GREEDY_HOG)
   try {
@@ -178,7 +180,12 @@ const CASES = [
   },
   {
     name: "without memory nothing starts and nobody ends, and later all goes on",
-    play: withoutMemory,
+    play: (page: KernelPage) => withoutMemory(page, "exec /tests/processes/no-memory"),
+    engines: LIMITED,
+  },
+  {
+    name: "nor in the background, where other Workers start the programs",
+    play: (page: KernelPage) => withoutMemory(page, "/tests/processes/no-memory & wait $!"),
     engines: LIMITED,
   },
 ]

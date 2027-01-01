@@ -83,6 +83,24 @@ export function turn(ops: Turn["ops"], part: Partial<Turn> = {}): Turn {
   return { ...PLAIN_TURN, ops, ...part }
 }
 
+/** A trace has room for each object only once, so requests that are used twice become two. */
+export function scenario(engine: Engine, ...turns: readonly Turn[]): DiskInput {
+  const everything = { calls: null, faultKinds: null, ends: null }
+  const plain = {
+    pages: 256,
+    filled: 0,
+    names: 0,
+    isPacked: false,
+    isForgetful: false,
+    harms: 0,
+    loose: 0,
+    tabs: 3,
+    inTurns: false,
+    old: 0,
+  }
+  return JSON.parse(JSON.stringify({ ...plain, ...everything, engine, turns })) as DiskInput
+}
+
 const BLOCKS_AT_ONCE = 16
 
 /** The folder that every mount empties. */

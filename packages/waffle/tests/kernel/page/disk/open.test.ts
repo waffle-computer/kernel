@@ -603,6 +603,15 @@ test("a volume whose names can't be read is a disk that failed", async () => {
   site.listingFails = new Named("NotReadableError")
   expect(await codeOf(openIn(site, 0, () => {}))).toBe(Errno.EIO)
 })
+test("a folder that Firefox refuses to list without an error is a disk that failed, and no clear", async () => {
+  const site = new Site()
+  const refuses = { next: (): Promise<never> => Promise.reject() }
+  spyOn(site, "keys").mockReturnValue({ [Symbol.asyncIterator]: () => refuses })
+  const reason = await reasonOf(openIn(site, 0, () => {}))
+  expect(reason).toBeInstanceOf(DiskRefusal)
+  const message = "volume one: the browser refused the site's files and gave no reason"
+  expect((reason as DiskRefusal).trouble).toEqual({ errno: Errno.EIO, message })
+})
 test("a new file that can't be opened has no other owner, so the browser's storage is broken", async () => {
   const { told, tell } = toldStages()
   const broken = new Site(Array.from({ length: 1000 }, () => LOST))

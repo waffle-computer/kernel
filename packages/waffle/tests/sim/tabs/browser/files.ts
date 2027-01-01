@@ -4,10 +4,14 @@ import type { Folder } from "../../../../store/older-workspace.ts"
 import { type FakeOpfsDirectory, type OpfsClient, type Origin } from "../../engine.ts"
 
 export interface Reach {
+  /** Compares folders without asking the browser, by names that a clear leaves as they were. A file from before a clear isn't found. */
+  readonly isFirefox?: boolean
   readonly origin: Origin
   readonly client: OpfsClient
-  /** Resolves in a later turn of the client. */
+  /** Settles in a later turn of the client. */
   answer(): Promise<void>
+  /** In Firefox: a clear has taken the file that the client found. */
+  lacks(error: DOMException): void
   /**
    * A question of this client about its folder or its file has broken all of the site's files. `isInTime`: when it was
    * asked, its folder was still the site's. A clear came before the answer, and nobody can take a question back.
@@ -20,7 +24,7 @@ export interface Reach {
   /** The client has the site's own file open now. */
   opened(): void
   closed(): void
-  /** The client is about to write this to the site's own file. */
+  /** The client is about to write this to the site's own file. In Firefox it has written it. */
   writes(bytes: Uint8Array, before: Uint8Array): void
 }
 
@@ -41,7 +45,7 @@ class SiteDirectory implements Directory {
     this.version = reach.origin.filesVersion
   }
   async isSameEntry(other: Directory): Promise<boolean> {
-    await this.reach.answer()
+    if (!this.reach.isFirefox) await this.reach.answer()
     return this.inside.isSameEntry((other as SiteDirectory).inside)
   }
   async *keys(): AsyncIterable<string> {
@@ -49,14 +53,24 @@ class SiteDirectory implements Directory {
   }
   async getFileHandle(name: string, options?: { create?: boolean }): Promise<object> {
     const entry = await this.ask(() => this.inside.getFileHandle(name, options))
+    const version = this.reach.origin.filesVersion
     return {
       createSyncAccessHandle: async () => {
-        const handle = await this.ask(() => entry.createSyncAccessHandle())
+        const handle = await this.ask(() => {
+          if (this.reach.isFirefox && version !== this.reach.origin.filesVersion)
+            return this.lacksFile()
+          return entry.createSyncAccessHandle()
+        })
         this.reach.opened()
         return this.watched(handle as unknown as DiskFile, name)
       },
       getFile: () => this.ask(() => entry.getFile()),
     }
+  }
+  private lacksFile(): Promise<never> {
+    const error = new DOMException("Entry not found", "NotFoundError")
+    this.reach.lacks(error)
+    return Promise.reject(error)
   }
   /** Its folder is still the site's. */
   private get isCurrent(): boolean {
@@ -92,8 +106,10 @@ class SiteDirectory implements Directory {
       read: (into, options) => handle.read(into, options),
       write(from, options) {
         const before = opfs.peekFile(name)
+        // In Firefox a clear closes the handle while its file is still there, so a refused write would count as a save.
+        const count = reach.isFirefox ? handle.write(from, options) : undefined
         if (before) reach.writes(from, before)
-        return handle.write(from, options)
+        return count ?? handle.write(from, options)
       },
       flush: () => handle.flush(),
       getSize: () => handle.getSize(),

@@ -7,7 +7,6 @@ import {
   type GlobalName,
   type SimulatedName,
 } from "./allowlist.ts"
-import { decodeBase64 } from "./engine-errors.ts"
 import type { ActorHost } from "./host.ts"
 import { SimMessageEvent, SimMessagePort, structuredCloneFor, type Channels } from "./ports.ts"
 import type { ProgramGlobals } from "./program.ts"
@@ -169,7 +168,6 @@ export function globalsFor(
     URL: urlConstructor(),
     WeakRef: StrongRef,
     WebAssembly: webAssembly(),
-    atob: decodeBase64,
     clearInterval: timers.clear,
     clearTimeout: timers.clear,
     console: consoleFor(actor),

@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { createRelayConnect } from "../src/tcp-client.js"
 import { createNodeFetch } from "../src/node-fetch.js"
 import type { RelayFetch } from "../src/tcp-protocol.js"
+import { CONNECT_MS, expectConnectTimeout } from "./client-deadline.js"
 
 const query = new Uint8Array(29).fill(1)
 const answer = new Uint8Array(45).fill(2)
@@ -10,7 +11,7 @@ function dnsResponse(body: BodyInit | null, status = 200, type = "application/dn
   return new Response(body, { status, headers: { "content-type": type } })
 }
 
-function relay(fetch: RelayFetch, connectTimeoutMs = 1000) {
+function relay(fetch: RelayFetch, connectTimeoutMs?: number) {
   return createRelayConnect({
     endpoint: "https://relay.example/",
     getToken: () => "secret-token",
@@ -116,9 +117,18 @@ test("abort, the deadline and revocation end a pending exchange", async () => {
   expect(await pending.catch((error: unknown) => error)).toBe(reason)
   await aborted.close()
 
-  const slow = relay(hang, 20)
-  expect(await failure(slow.resolve(query, new AbortController().signal))).toBe("ETIMEDOUT")
-  await slow.close()
+  const asked = Promise.withResolvers<void>()
+  const slow = relay((url, init) => {
+    asked.resolve()
+    return hang(url, init)
+  }, CONNECT_MS)
+  jest.useFakeTimers()
+  try {
+    await expectConnectTimeout(asked.promise, slow.resolve(query, new AbortController().signal))
+  } finally {
+    jest.useRealTimers()
+    await slow.close()
+  }
 
   const revoked = relay(hang)
   const inflight = revoked.resolve(query, new AbortController().signal)

@@ -83,13 +83,26 @@ export class MemoryBudget {
   empty(maximum: number | undefined, most: number): WebAssembly.Memory | undefined {
     if (this.memories >= most || !this.reserveIn(this.mostFor(1), 1)) return undefined
     try {
+      return this.makeEmpty(maximum)
+    } catch {
+      return undefined
+    }
+  }
+  /** The same for a program that can't do without. Throws when there is no room. */
+  emptyFor(maximum: number | undefined): WebAssembly.Memory {
+    this.need(1, this.mostFor(1))
+    return this.makeEmpty(maximum)
+  }
+  /** Its page counts already. */
+  private makeEmpty(maximum: number | undefined): WebAssembly.Memory {
+    try {
       const limits = maximum === undefined ? { initial: 1 } : { initial: 1, maximum }
       const memory = new WebAssembly.Memory(limits)
       this.countMemories(1)
       return memory
-    } catch {
+    } catch (error) {
       this.count(-1)
-      return undefined
+      throw error
     }
   }
   /** The same in a `memory` that another program has left. That counts already, and goes when nothing comes of it. */

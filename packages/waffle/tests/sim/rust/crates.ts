@@ -11,6 +11,7 @@ export const Crate = {
   BRIDGE: join(CRATES, "bridge/src/lib.rs"),
   BURIAL: join(CRATES, "core/src/burial.rs"),
   CALLS: join(CRATES, "core/src/calls.rs"),
+  CREATE: join(CRATES, "core/src/create.rs"),
   DISK_CACHE: join(CRATES, "core/src/disk/cache.rs"),
   DISK_NAMES: join(CRATES, "core/src/disk/names.rs"),
   DISK_PAGES: join(CRATES, "core/src/disk/pages.rs"),

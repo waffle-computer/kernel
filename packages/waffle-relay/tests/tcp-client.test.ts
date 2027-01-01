@@ -8,11 +8,11 @@ import {
   terminations,
   type AdapterFaults,
 } from "./played-websocket.js"
+import { CONNECT_MS, expectConnectTimeout } from "./client-deadline.js"
 
 const target = { host: "db.example", port: 80 }
 const RESET_CLOSE = 4001
 const PROTOCOL_CLOSE = 4003
-const CONNECT_MS = 20
 /** How long the client waits for a socket's end before it terminates the socket. */
 const CLOSE_WAIT_MS = 5000
 const ACCEPTED = JSON.stringify({
@@ -29,17 +29,30 @@ afterEach(() => {
   jest.useRealTimers()
 })
 
-function fixture(reply: string | null = ACCEPTED, faults?: AdapterFaults, token = "fixture") {
+function fixture(
+  reply: string | null = ACCEPTED,
+  faults?: AdapterFaults,
+  options: { token?: string; connectTimeoutMs?: number } = {},
+) {
   const socket = new PlayedWebSocket(reply, faults)
   const relay = createRelayConnect({
     endpoint: "https://relay.example/",
-    getToken: () => token,
+    getToken: () => options.token ?? "fixture",
     windowBytes: 16384,
     webSocket: () => socket,
-    connectTimeoutMs: CONNECT_MS,
+    connectTimeoutMs: options.connectTimeoutMs,
   })
   return { relay, socket }
 }
+
+async function timedOutOpen(faults?: AdapterFaults) {
+  const run = fixture(null, faults, { connectTimeoutMs: CONNECT_MS })
+  jest.useFakeTimers()
+  const opening = run.relay.connect(target, new AbortController().signal)
+  await expectConnectTimeout(run.socket.asked, opening)
+  return run
+}
+
 test("client admits no payload until the one successful open, then waits for credit", async () => {
   const run = fixture()
   try {
@@ -50,7 +63,7 @@ test("client admits no payload until the one successful open, then waits for cre
     const write = writer.write(new Uint8Array(32768)).then(() => {
       completed = true
     })
-    await new Promise((resolve) => setTimeout(resolve, 1))
+    await new Promise((resolve) => setImmediate(resolve))
     expect(completed).toBe(false)
     expect(stream.counters.sendOutstandingBytes).toBe(16384)
     run.socket.receive(frameCredit(16384))
@@ -91,7 +104,7 @@ test("receive queue withholds credit until an actual read and rejects data after
 test("pre-reply carrier loss is final in N2 and no established connection reconnects", async () => {
   const run = fixture(null)
   const opening = run.relay.connect(target, new AbortController().signal)
-  await new Promise((resolve) => setTimeout(resolve, 1))
+  await run.socket.asked
   run.socket.drop(1006)
   await expect(opening).rejects.toHaveProperty("code", "ENETUNREACH")
   await run.relay.close()
@@ -119,10 +132,9 @@ test("a broken frame ends the stream and its socket", async () => {
   expect(run.socket.detached).toBe(1)
 })
 test("a socket that refuses every close holds nothing up", async () => {
-  const silent = fixture(null, { refusal })
-  const waiting = silent.relay.connect(target, new AbortController().signal)
-  await expect(waiting).rejects.toHaveProperty("code", "ETIMEDOUT")
+  const silent = await timedOutOpen({ refusal })
   await silent.relay.close()
+  jest.useRealTimers()
 
   const stranger = fixture("<!doctype html>", { refusal })
   const opening = stranger.relay.connect(target, new AbortController().signal)
@@ -189,7 +201,7 @@ for (const [what, terminate] of Object.entries(terminations))
     expect(jest.getTimerCount()).toBe(0)
   })
 test("an open socket that refuses to close is let go of, also before listen has returned", async () => {
-  const run = fixture(null, { refusal, isOpen: true }, LONG_TOKEN)
+  const run = fixture(null, { refusal, isOpen: true }, { token: LONG_TOKEN })
   const opening = run.relay.connect(target, new AbortController().signal)
   await expect(opening).rejects.toHaveProperty("code", "EACCES")
   await run.relay.close()
@@ -197,13 +209,7 @@ test("an open socket that refuses to close is let go of, also before listen has 
 })
 test("a terminate that throws in the end holds nothing up", async () => {
   const terminate = mock(terminations["a terminate that throws"])
-  const run = fixture(null, { isSilent: true, terminate })
-  jest.useFakeTimers()
-  const opening = run.relay.connect(target, new AbortController().signal)
-  const failure = opening.catch((error: { code: string }) => error.code)
-  await run.socket.asked
-  jest.advanceTimersByTime(CONNECT_MS)
-  expect(await failure).toBe("ETIMEDOUT")
+  const run = await timedOutOpen({ isSilent: true, terminate })
   expect(terminate).not.toHaveBeenCalled()
   jest.advanceTimersByTime(CLOSE_WAIT_MS)
   await run.relay.close()
@@ -211,11 +217,7 @@ test("a terminate that throws in the end holds nothing up", async () => {
   expect(run.socket.detached).toBe(1)
 })
 test("opening timeout cleans up the carrier before close resolves", async () => {
-  const run = fixture(null)
-  await expect(run.relay.connect(target, new AbortController().signal)).rejects.toHaveProperty(
-    "code",
-    "ETIMEDOUT",
-  )
+  const run = await timedOutOpen()
   await run.relay.close()
   expect(run.socket.detached).toBe(1)
   expect(run.socket.closes).toEqual([RESET_CLOSE])

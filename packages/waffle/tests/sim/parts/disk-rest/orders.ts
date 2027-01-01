@@ -13,7 +13,7 @@ const LATER_MS = 40
 const FIRST_MS = 10
 /** The page hears only when what a lost program has left is put right. */
 const LATE_MS = 5
-/** Its removal takes less than half of one, and it begins at once. */
+/** The second program's removal takes less than half of one, and it begins at once. */
 const STANDS_MS = 2
 const MICROSECONDS = 1000
 const at = (afterMs: number, ...acts: Act[]): Writer => ({ acts, afterMs })
@@ -124,6 +124,13 @@ export const wholeChanges = (
   runner: ThreadRunner<RestPlan>,
   suite: ThreadSuite<RestPlan>,
 ): Iterable<Case<RestPlan>> => new RestOrders(runner, suite, lost(Act.WRITE), FIRST).endsWhole()
+const LEFT_WITH_A_LOST_REMOVAL: RestPlan = { ...LEFT_WITH_A_REMOVAL, ends: [1] }
+/** A program ends before each access of a removal while a page is left. The first of them come before the name goes. */
+export const lostRemovals = (
+  runner: ThreadRunner<RestPlan>,
+  suite: ThreadSuite<RestPlan>,
+): Iterable<Case<RestPlan>> =>
+  new RestOrders(runner, suite, LEFT_WITH_A_LOST_REMOVAL, FIRST).leavesToALostOne()
 
 export function restSearchesOf(suite: ThreadSuite<RestPlan>) {
   const parts = (plans: readonly RestPlan[], make: Make) =>
@@ -199,7 +206,7 @@ export function restSearchesOf(suite: ThreadSuite<RestPlan>) {
     "every-end-of-a-program-as-a-page-is-left": searchOf(
       suite,
       [Moment.LEFT, Moment.REMOVED],
-      ...parts([{ ...LEFT_WITH_A_REMOVAL, ends: [1] }], (orders) => orders.leavesToALostOne()),
+      ...parts([LEFT_WITH_A_LOST_REMOVAL], (orders) => orders.leavesToALostOne()),
     ),
   } satisfies Record<string, Search>
 }

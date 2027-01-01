@@ -68,10 +68,10 @@ async function hashesElsewhere(
 }
 
 /**
- * The first `count` seeds find nothing. Together they make every check and reach every rare state.
- * Another process gets the same from the first of them.
+ * The first `count` seeds find nothing. Together they make every check and reach every rare state, except those in `written`, for
+ * which the suite has a history of their own. Another process gets the same from the first of them.
  */
-export function testSeeds(suite: AnySuite, count: number): void {
+export function testSeeds(suite: AnySuite, count: number, written: readonly string[] = []): void {
   test(
     `${count} seeds of ${suite.name} find nothing`,
     async () => {
@@ -102,7 +102,8 @@ export function testSeeds(suite: AnySuite, count: number): void {
       for (const [name, seeds] of Array.from(reached).filter(([name]) => isKnown(name)))
         console.log(`  met ${name} with ${seeds} of them`)
       expect(suite.always.filter((name) => !checked.has(name))).toEqual([])
-      expect(suite.sometimes.filter((name) => !reached.has(name))).toEqual([])
+      const isMissing = (name: string): boolean => !reached.has(name) && !written.includes(name)
+      expect(suite.sometimes.filter(isMissing)).toEqual([])
       expect(await hashesElsewhere(suite, first)).toEqual(hashes.slice(0, again))
     },
     HANG_MS,

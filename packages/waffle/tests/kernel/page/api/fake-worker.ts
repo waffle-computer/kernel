@@ -28,6 +28,7 @@ import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memor
 import { notStarted } from "../../../../kernel/abi/child-status.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
+import { ProgramBytes } from "../../../../kernel/page/fork/program-bytes.ts"
 import type { World } from "../../world.ts"
 import { type Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
 import { pageTables } from "../page-store.ts"
@@ -294,6 +295,7 @@ export interface Made {
   readonly sent: readonly number[]
   /** Whom programs ask for files that come later. */
   readonly pending: Pending
+  readonly programBytes: ProgramBytes
   /** Where the page says that files of copies for `fork` are, by the number of the program. */
   readonly placed: readonly (readonly [number, readonly string[]])[]
   /** The hashes of the programs that later pages will know. */
@@ -370,6 +372,7 @@ export function makeRuntime(
   worker.bring = bring
   const lanes = new FakeLanes(image)
   const compiled: string[] = []
+  const programBytes = new ProgramBytes()
   const placed: (readonly [number, readonly string[]])[] = []
   const remembered: string[] = []
   const machine: Machine = {
@@ -386,6 +389,7 @@ export function makeRuntime(
       await Bun.sleep(1)
     },
     placeCopies: (...given) => void placed.push(given),
+    offerBytes: (...given) => programBytes.offer(...given),
     remember: ({ source }) => void remembered.push(hexOf(source)),
     packedProblem,
     stop: () => {
@@ -405,6 +409,7 @@ export function makeRuntime(
     sent,
     pending,
     placed,
+    programBytes,
     remembered,
     started: worker.started,
     get forkAnswer() {
