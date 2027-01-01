@@ -1,6 +1,6 @@
 /** The lock of the tables can't be used wrongly without a word: the disk Worker and the owner of the tables still take it here. */
 import { expect, spyOn, test } from "bun:test"
-import { NO_HOLDER } from "../../../kernel/tables/lock.ts"
+import { LockTaken, nextLook, NO_HOLDER } from "../../../kernel/tables/lock.ts"
 import { Head, layoutOf, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { LOCK_MISUSED, LockMisused, SharedLock } from "../../../kernel/tables/shared-lock.ts"
 
@@ -91,14 +91,49 @@ test("two page calls share one look per timeout while a Worker keeps the lock", 
   }
 })
 
-test("a page that gives up after a wake leaves the new holder marked", async () => {
+/** A release wakes the page first. The same Worker takes the lock again before that wake arrives. */
+function wakePageFirst() {
   const { page, words, other } = twoLocks()
   page.mayPark = false
   other.take()
-  const next = page.nextLook(-Infinity)
+  // Hold the first wait open through the release, even if the test thread is paused.
+  const nativeWait = Atomics.waitAsync
+  using wait = spyOn(Atomics, "waitAsync").mockImplementationOnce(() =>
+    nativeWait(words, Head.LOCK, other.mine | LOCK_WAITERS),
+  )
+  using slow = spyOn(page, "nextLook").mockImplementation(() => nextLook(words, -Infinity, false))
+  let stopped = false
+  const busy = (): never => {
+    throw new LockTaken()
+  }
+  const call = page.whenFree(busy, Infinity, () => stopped)
+  expect(slow).toHaveBeenCalledTimes(1)
+  expect(wait).toHaveBeenCalledTimes(1)
+  const sleeper = nativeWait(words, Head.LOCK, other.mine | LOCK_WAITERS, 30_000)
   other.drop()
   other.take()
-  await next
+  stopped = true
+  return { call, sleeper, words, other }
+}
+
+test("the page gives up after a wake and the next release wakes the sleeper", async () => {
+  const { call, sleeper, words, other } = wakePageFirst()
+  expect(await call).toBeUndefined()
   expect(words[Head.LOCK]).toBe(other.mine | LOCK_WAITERS)
   other.drop()
+  expect(await sleeper.value).toBe("ok")
+})
+
+test("the new holder releases during marking, so the page must pass the wake on", async () => {
+  const { call, sleeper, words, other } = wakePageFirst()
+  const swap = Atomics.compareExchange
+  using mark = spyOn(Atomics, "compareExchange").mockImplementationOnce((...args) => {
+    other.drop()
+    return swap(...args)
+  })
+  expect(await call).toBeUndefined()
+  expect(mark).toHaveBeenCalledTimes(1)
+  expect(words[Head.LOCK]).toBe(NO_HOLDER)
+  expect(Atomics.notify(words, Head.LOCK)).toBe(0)
+  expect(await sleeper.value).toBe("ok")
 })
