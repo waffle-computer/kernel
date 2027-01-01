@@ -154,3 +154,8 @@ test("a letter that is no byte is refused, and never cut to a line end", async (
   const { request } = await dispatched([["x-a", "plain"]], OK)
   expect(request).toContain("x-a: plain\r\n")
 })
+
+test("a one-line server whose head has no carriage return is shown", async () => {
+  for (const head of ["HTTP/1.1 200 OK\n\n", "HTTP/1.1 200 OK\r\n\n"])
+    expect(await fetched(bytesOf(`${head}hello`))).toMatchObject({ status: 200, body: "hello" })
+})

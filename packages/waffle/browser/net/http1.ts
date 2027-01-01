@@ -7,6 +7,10 @@ const decoder = new TextDecoder()
 /** `String.fromCharCode` takes so many at once in every engine. */
 const LETTERS_AT_ONCE = 4096
 const LAST_BYTE = 0xff
+const LF = 10
+const CR = 13
+/** A line of a head may end without its CR, as RFC 9112 (2.2) allows and browsers take it. A CR alone ends none. */
+const HEAD_LINE_END = /\r?\n/
 
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 const HTTP_FIELD_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/
@@ -194,6 +198,9 @@ const MAX_HEAD_BYTES = 64 * 1024
 const MAX_CHUNK_LINE_BYTES = 8 * 1024
 const MAX_TRAILER_BYTES = 64 * 1024
 const MIN_STORE_BYTES = 128
+const CRLF_BYTES = 2
+/** The LF of the last line, and a blank line. */
+const HEAD_END_BYTES = 3
 const EMPTY = new Uint8Array(0)
 
 /** Incremental HTTP/1.1 response parser. Feed it with `push`, then `end` when the connection closes. */
@@ -346,11 +353,12 @@ export class ResponseParser {
     }
   }
 
-  private metadataEnd(limit: number, delimiterBytes = 2): number {
+  /** What `find` gives for the unfinished metadata, or -1 when more bytes are needed. */
+  private metadataEnd(limit: number, find: typeof indexOfCrlf, delimiterBytes: number): number {
     const bytes = this.pending.subarray(0, limit)
     // Resume after bytes already searched; a delimiter may straddle the previous end.
     const from = Math.max(0, this.scanned - delimiterBytes + 1)
-    const end = delimiterBytes === 4 ? indexOfCrlfCrlf(bytes, from) : indexOfCrlf(bytes, from)
+    const end = find(bytes, from)
     if (end >= 0) return end
     this.scanned = bytes.length
     if (this.pending.length > limit) throw new Error(`${this.state} metadata limit exceeded`)
@@ -358,11 +366,12 @@ export class ResponseParser {
   }
 
   private parseHead(): boolean {
-    const end = this.metadataEnd(MAX_HEAD_BYTES, 4)
+    const end = this.metadataEnd(MAX_HEAD_BYTES, endOfHead, HEAD_END_BYTES)
     if (end < 0) return false
-    const text = lettersOf(this.pending.subarray(0, end))
-    this.consume(end + 4)
-    const [statusLine = "", ...headerLines] = text.split("\r\n")
+    const lines = lettersOf(this.pending.subarray(0, end)).split(HEAD_LINE_END)
+    this.consume(end)
+    // The blank line, and what is after its end.
+    const [statusLine = "", ...headerLines] = lines.slice(0, -2)
     const match = /^HTTP\/1\.[01] (\d{3})(?: (.*))?$/.exec(statusLine)
     if (!match) throw new Error(`malformed status line: ${JSON.stringify(statusLine.slice(0, 80))}`)
     const status = Number(match[1])
@@ -414,7 +423,7 @@ export class ResponseParser {
   }
 
   private parseChunkSize(): boolean {
-    const eol = this.metadataEnd(MAX_CHUNK_LINE_BYTES)
+    const eol = this.metadataEnd(MAX_CHUNK_LINE_BYTES, indexOfCrlf, CRLF_BYTES)
     if (eol < 0) return false
     const line = decoder.decode(this.pending.subarray(0, eol))
     this.consume(eol + 2)
@@ -429,7 +438,7 @@ export class ResponseParser {
 
   private skipCrlf(): boolean {
     if (this.pending.length < 2) return false
-    if (this.pending[0] !== 13 || this.pending[1] !== 10)
+    if (this.pending[0] !== CR || this.pending[1] !== LF)
       throw new Error("bad chunk terminator: expected CRLF")
     this.consume(2)
     this.state = ParserState.ChunkSize
@@ -437,7 +446,7 @@ export class ResponseParser {
   }
 
   private skipTrailers(): boolean {
-    const eol = this.metadataEnd(MAX_TRAILER_BYTES - this.trailerBytes)
+    const eol = this.metadataEnd(MAX_TRAILER_BYTES - this.trailerBytes, indexOfCrlf, CRLF_BYTES)
     if (eol < 0) return false
     this.trailerBytes += eol + 2
     this.consume(eol + 2)
@@ -474,14 +483,15 @@ function isSpecialBacking(buffer: ArrayBufferLike): boolean {
 }
 
 function indexOfCrlf(bytes: Uint8Array, from: number): number {
-  for (let i = from; i + 1 < bytes.length; i++) if (bytes[i] === 13 && bytes[i + 1] === 10) return i
+  for (let i = from; i + 1 < bytes.length; i++) if (bytes[i] === CR && bytes[i + 1] === LF) return i
   return -1
 }
 
-function indexOfCrlfCrlf(bytes: Uint8Array, from: number): number {
-  for (let i = from; i + 3 < bytes.length; i++) {
-    if (bytes[i] === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10)
-      return i
+/** Where the body begins: after the first blank line. */
+function endOfHead(bytes: Uint8Array, from: number): number {
+  for (let lf = bytes.indexOf(LF, from); lf >= 0; lf = bytes.indexOf(LF, lf + 1)) {
+    const blank = bytes[lf + 1] === CR ? lf + 2 : lf + 1
+    if (bytes[blank] === LF) return blank + 1
   }
   return -1
 }

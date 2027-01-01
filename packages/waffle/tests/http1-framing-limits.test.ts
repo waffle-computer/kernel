@@ -419,3 +419,70 @@ for (const item of fragmentedMetadata) {
     expect(f.ended).toBe(1)
   })
 }
+
+const LF_HEADS = [
+  ["no line has a carriage return", "HTTP/1.1 200 OK\nX-A: b\nX-C: d\n\n"],
+  ["only the blank line has none", "HTTP/1.1 200 OK\r\nX-A: b\r\nX-C: d\r\n\n"],
+  ["only the blank line has one", "HTTP/1.1 200 OK\nX-A: b\nX-C: d\n\r\n"],
+  ["the lines are mixed", "HTTP/1.1 200 OK\nX-A: b\r\nX-C: d\n\r\n"],
+] as const
+
+for (const [what, text] of LF_HEADS) {
+  test(`a head is read when ${what}, whole and in two pieces at every byte`, () => {
+    const bytes = encoder.encode(text + "\n\nhello")
+    for (let cut = 0; cut < bytes.length; cut++) {
+      const f = fixture()
+      f.parser.push(bytes.subarray(0, cut))
+      f.parser.push(bytes.subarray(cut))
+      f.parser.end()
+      expect(f.errors).toEqual([])
+      const headers = [
+        ["x-a", "b"],
+        ["x-c", "d"],
+      ]
+      expect(f.heads).toEqual([{ status: 200, statusText: "OK", headers } as ResponseHead])
+      // Line ends after the head are the body's.
+      expect(Buffer.concat(f.chunks).toString()).toBe("\n\nhello")
+      expect(f.ended).toBe(1)
+    }
+  })
+}
+
+test("a head without a header line ends at its blank line", () => {
+  for (const text of ["HTTP/1.1 200 OK\n\nhi", "HTTP/1.1 200 OK\r\n\nhi"]) {
+    const f = fixture()
+    pushBytewise(f, text)
+    f.parser.end()
+    expect(f.errors).toEqual([])
+    expect(f.heads).toEqual([{ status: 200, statusText: "OK", headers: [] }])
+    expect(Buffer.concat(f.chunks).toString()).toBe("hi")
+  }
+})
+
+test("a carriage return alone ends no line of a head", () => {
+  for (const text of [
+    "HTTP/1.1 200 OK\rX-A: b\n\n",
+    "HTTP/1.1 200 OK\nX-A: b\rX-C: d\n\n",
+    "HTTP/1.1 200 OK\nX-A: b\r\r\n\n",
+  ]) {
+    const f = fixture()
+    push(f, text)
+    failed(f, "malformed")
+    expect(f.heads).toEqual([])
+  }
+})
+
+test("a second answer behind the first is never read, and chunks keep their strict line ends", () => {
+  const second = "HTTP/1.1 201 Created\nContent-Length: 1\n\nx"
+  const sized = fixture()
+  push(sized, "HTTP/1.1 200 OK\nContent-Length: 2\n\nok" + second)
+  const open = fixture()
+  push(open, "HTTP/1.1 200 OK\n\n" + second)
+  open.parser.end()
+  expect(sized.heads.concat(open.heads).map(({ status }) => status)).toEqual([200, 200])
+  expect(Buffer.concat(sized.chunks).toString()).toBe("ok")
+  expect(Buffer.concat(open.chunks).toString()).toBe(second)
+  const cut = fixture()
+  push(cut, chunked + "1\r\nx\n0\r\n\r\n")
+  expect(cut.errors).toEqual(["bad chunk terminator: expected CRLF"])
+})
