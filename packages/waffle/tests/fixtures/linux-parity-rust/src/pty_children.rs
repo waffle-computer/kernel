@@ -8,7 +8,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::ptr;
 
-/// What `daemon` runs in. A forked child can't fork again on Waffle when the program has threads.
+/// What `daemon` runs in, because it ends its caller.
 pub const DAEMON_CALLER: &str = "daemon-caller";
 
 const NO_LOGIN: c_int = 2;
