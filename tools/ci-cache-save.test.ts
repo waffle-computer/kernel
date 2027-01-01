@@ -357,7 +357,7 @@ test("workflow and job env may not name the release cache", () => {
 })
 
 // GitHub keeps 10 GB for the whole repository and drops what was read least recently. A pull request's own copies of large
-// entries have pushed out what main needs. So it may save only these, which have 46 MB together (January 2027). What is
+// entries have pushed out what main needs. So it may save only these, which have 48 MB together (January 2027). What is
 // missing here has to go through `main-cache`, which restores everywhere and saves only on main.
 const savedByPullRequests = [
   "packages/waffle/interrupt/wafflify.wasm", // 0.7 MB
