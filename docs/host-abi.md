@@ -2009,7 +2009,9 @@ an unsupported type with `ENOTSUP` and a protocol mismatch with
 Sends accept `MSG_DONTWAIT` (`0x40`) and `MSG_NOSIGNAL` (`0x4000`).
 Receives also accept `MSG_PEEK` (1), `MSG_WAITALL` (2), `MSG_TRUNC`
 (`0x20`) and `MSG_CMSG_CLOEXEC` (`0x40000000`). Unknown bits give
-`ENOTSUP`. Lengths and flag outputs are u32 words. Advance by the actual
+`ENOTSUP`. `MSG_PEEK | MSG_WAITALL` doesn't wait for the whole length: it
+returns what is there, as POSIX allows, where Linux waits on a TCP socket.
+Lengths and flag outputs are u32 words. Advance by the actual
 count on short stream transfers. Blocking calls can return `EINTR` before
 progress. Untimed socket waits can restart with `SA_RESTART`. With a
 socket timeout a handler can interrupt the wait even with `SA_RESTART`.
