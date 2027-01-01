@@ -148,6 +148,27 @@ async function firstFork(page: KernelPage, tool: HeldTool): Promise<string | und
     await givesBack(page)
   }
 }
+/** In so many loops at once, one after the other. Chromium has room for about 124 memories. */
+const AT_ONCE = 4
+const STARTS = 150
+const loopOf = (command: string): string => `(i=0; refused=0
+  while [ $i -lt ${STARTS} ]; do ${command} || refused=$((refused+1)); i=$((i+1)); done 2>/dev/null
+  echo "$i starts, $refused refused") &`
+/** Other programs need memory beside them. */
+const START_MANY = Array<string>(AT_ONCE)
+  .fill(loopOf(`jsguest -e "os.exit(0)"`))
+  .concat(loopOf(`[ "$(echo all | cat | cat | cat)" = all ]`), "wait")
+  .join("\n")
+/**
+ * Each program with an adapter has a Worker and a memory of its own, and both go with it. These stand still at their end, and Chromium
+ * lets such a Worker go on for two seconds.
+ */
+async function manyAdapters(page: KernelPage): Promise<string | undefined> {
+  await page.boot({ workers: 4, runners: 4, host: { lanes: ["jsguest"] } })
+  const { out } = await page.sh(START_MANY)
+  const wanted = `${STARTS} starts, 0 refused\n`.repeat(AT_ONCE + 1)
+  return out === wanted ? undefined : `it said:\n${out}`
+}
 async function withLittle(page: KernelPage): Promise<string | undefined> {
   await page.boot({ host: { memory: LITTLE } })
   const { out } = await page.sh(`/tests/processes/try ${WIDE}; echo hello | cat`)
@@ -169,6 +190,10 @@ const CASES = [
     name: "a first fork gets the memory that Workers only keep or have let go",
     play: firstFork,
     engines: LIMITED,
+  },
+  {
+    name: "programs with adapters start hundreds of times, four at once",
+    play: manyAdapters,
   },
   {
     name: "a program whose memory may have 3.75 GiB works above 2 GiB",
@@ -198,7 +223,7 @@ const suite: Suite = {
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  guests: () => kernelGuests(...USUAL, "forker").concat(programs),
+  guests: () => kernelGuests(...USUAL, "forker", "jsguest").concat(programs),
   async run(run: TestRun) {
     const tool = new HeldTool()
     const page = await KernelPage.open(run, { respond: tool.respond })
