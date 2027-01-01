@@ -21,6 +21,11 @@ import { mkdir } from "./programs.ts"
 export const ABOVE = "/above"
 export const DIRECTORY = `${ABOVE}/large`
 
+const LETTERS = "abcdefghijklmnopqrstuvwxyz"
+/** A name of so many bytes, and another one for each length. */
+export const nameOf = (bytes: number): string =>
+  Array.from({ length: bytes }, (_, i) => LETTERS[(i * 7 + bytes) % LETTERS.length]).join("")
+
 /** A saved directory with so many empty files. */
 export class Folder {
   readonly volume: Volume
@@ -31,13 +36,13 @@ export class Folder {
   constructor(
     readonly f: Findings,
     count: number,
-    pages?: number,
+    nameAt: (i: number) => string = String,
   ) {
-    this.volume = new Volume(undefined, pages)
+    this.volume = new Volume()
     const { h, disk } = this.volume
     mkdir(h, ABOVE)
     mkdir(h, DIRECTORY)
-    for (let i = 0; i < count; i++) h.world.five.close(h.open(`${DIRECTORY}/${i}`, CREATE))
+    for (let i = 0; i < count; i++) h.world.five.close(h.open(`${DIRECTORY}/${nameAt(i)}`, CREATE))
     f.equal("the save before", disk.commit(), 0)
     this.row = h.look(DIRECTORY).ino
     this.file = fileAt(this.w, this.volume.at, this.row)

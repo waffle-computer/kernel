@@ -34,7 +34,7 @@ import { endDisk, repair } from "../../../../../lab/combined/core/stops.ts"
 import { checkDisk } from "../audit/disk.ts"
 import { copyInto, copyOf, differences, restore, type Tables } from "../compared-tables.ts"
 import { broken, newWorker, OTHER, stopClock } from "../world.ts"
-import { DIRECTORY, Folder, shownCookies } from "./away-folder.ts"
+import { DIRECTORY, Folder, nameOf, shownCookies } from "./away-folder.ts"
 import { coreNamed } from "./builds.ts"
 import { Dice } from "./dice.ts"
 import { atOnce, CREATE, differ, isLeftOutIn, isSaved, lines, PAGE, Volume } from "./disk-volume.ts"
@@ -46,6 +46,8 @@ import { chooseCore } from "./version.ts"
 /** More than two pages of a table can have. */
 const NAMES = 900
 const MOST_IN_PAGE = (AWAY_PLACES * AWAY_FULL) / AWAY_FULL_OF
+/** The longest name has so many bytes. */
+const NAME_MAX = 255
 /** So many pages have room for the largest table twice. */
 const LARGE_CACHE = 4096
 /** A quarter of the pages of the usual volume, and as many names as fit into them. */
@@ -244,6 +246,15 @@ const cases: Cases = {
     isSaved(f, volume)
     folder.letNamesGo()
     f.equal("the directory above goes now", folder.letAboveGo(), Leaving.Gone)
+  },
+  "names of every length are found in a table"(f) {
+    const folder = new Folder(f, NAME_MAX, (i) => nameOf(i + 1))
+    const { names } = folder
+    f.equal("names", names.size, NAME_MAX)
+    folder.letNamesGo()
+    folder.make()
+    for (const [cookie, hash] of names) f.equal(`name ${cookie}`, folder.find(hash), `${cookie}`)
+    folder.isRight("with a table")
   },
   "a directory that is whole gets an empty table, and keeps it while it has names in memory"(f) {
     const folder = new Folder(f, 5)
