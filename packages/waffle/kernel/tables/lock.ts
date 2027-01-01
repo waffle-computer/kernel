@@ -1,5 +1,5 @@
 import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_WAITERS } from "./store.ts"
-import { waitOnPage } from "../events/page-waits.ts"
+import { waitOnPage } from "./page-wait.ts"
 import { nextTurn, sleep } from "./sleep.ts"
 /** So long a page looks again whenever it has nothing else to do. Whoever still has the lock then may have been ended with it. */
 const EAGER_MS = 10
@@ -92,6 +92,8 @@ export async function nextLook(words: Int32Array, begin: number, mayPark: boolea
   const marked = noteWaiter(words)
   if (performance.now() - begin < EAGER_MS) return nextTurn()
   if (mayPark) return new Promise((resolve) => setTimeout(resolve))
+  // It is free, or has just changed hands. Nobody knows of this page, so nobody would wake it.
+  if (marked === NO_HOLDER) return nextTurn()
   const waiting = waitOnPage(words, Head.LOCK, marked, PAGE_PARK_MS)
   // Others may change the word all the time, and the page has more to do than this.
   if (!waiting.async) return nextTurn()

@@ -1,5 +1,6 @@
 /** The words of the shared tables that the page looks after. The tables are the truth, and a changed word only says "look again". */
-import { lookLater, waitOnPage } from "../../events/page-waits.ts"
+import { lookLater } from "../../events/page-waits.ts"
+import { waitOnPage } from "../../tables/page-wait.ts"
 import { tell } from "./callbacks.ts"
 
 const FIRST_LOOK_MS = 4

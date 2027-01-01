@@ -40,15 +40,19 @@ export class HiddenPage {
     globalThis.document = this.before
     this.second()
   }
-  /** How many seconds a page has to be hidden until this call is over. While `isComing`, it gets all the time that it wants. */
+  /** How many seconds a page has to be hidden until this call is over. While `isComing`, it gets all the time that it wants. Rejects as the call does. */
   async secondsFor(call: () => Promise<unknown>, isComing = (): boolean => false): Promise<number> {
     let isOver = false
     const over = (): void => void (isOver = true)
-    call().then(over, over)
+    const work = call()
+    work.then(over, over)
     for (let seconds = 0; seconds <= MOST_SECONDS; seconds++) {
       for (let quiet = 0; quiet < QUIET_LOOKS && !isOver; quiet = isComing() ? 0 : quiet + 1)
         await pause(1)
-      if (isOver) return seconds
+      if (isOver) {
+        await work
+        return seconds
+      }
       this.second()
     }
     return Infinity

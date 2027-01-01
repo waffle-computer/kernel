@@ -1,8 +1,9 @@
 /** What the page's calls need in a tab that nobody looks at. None of them may wait for a timer. */
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import { installImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
+import { nextLook } from "../../../kernel/tables/lock.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { FileState, Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import { letGo, setFileState } from "../../../store/disk/disk-hold.ts"
@@ -88,6 +89,11 @@ test("control: a save", async () => {
   await filesystem.writeFile("/work/note", "text")
   expect(await secondsFor(() => filesystem.sync())).toBe(0)
 })
+test("control: a call that fails", async () => {
+  const { secondsFor } = await world()
+  const failing = secondsFor(() => Promise.reject(new Error("as it has to"))).catch(String)
+  expect(await failing).toBe("Error: as it has to")
+})
 test("a file that is only on the disk", async () => {
   const { filesystem, near, secondsFor } = await world()
   await filesystem.writeFile("/work/project.zip", new Uint8Array(2 * MIB).fill(7))
@@ -117,11 +123,15 @@ test("a file in memory, behind one that comes from the disk", async () => {
   await filesystem.sync()
   near.forget()
   await filesystem.writeFile("/tmp/hot", "text")
-  const seconds = await secondsFor(() => {
-    void filesystem.readFile("/work/project.zip")
-    return filesystem.readText("/tmp/hot")
+  let cold: Promise<Uint8Array | undefined> | undefined
+  let hot: string | undefined
+  const seconds = await secondsFor(async () => {
+    cold = filesystem.readFile("/work/project.zip")
+    hot = await filesystem.readText("/tmp/hot")
   })
   expect(seconds).toBe(0)
+  expect(hot).toBe("text")
+  expect((await cold)?.length).toBe(2 * MIB)
 })
 test("the names in many directories that are only on the disk", async () => {
   const { filesystem, near, secondsFor } = await world()
@@ -175,4 +185,14 @@ test("a file call that finds the lock taken for a while", async () => {
   lock.drop()
   expect(await page.secondsFor(() => call)).toBe(0)
   expect(await call).toBe(0)
+})
+test("a lock that is free again before the page can wait for it", async () => {
+  const words = new Int32Array(
+    new SharedArrayBuffer((Head.LOCK + 1) * Int32Array.BYTES_PER_ELEMENT),
+  )
+  const page = hide()
+  // Whoever had it is done, so nobody would wake the page.
+  using waits = spyOn(Atomics, "waitAsync")
+  expect(await page.secondsFor(() => nextLook(words, -Infinity, false))).toBe(0)
+  expect(waits).not.toHaveBeenCalled()
 })
