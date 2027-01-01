@@ -22,7 +22,7 @@ export interface Reach {
   /** The client has the site's own file open now. */
   opened(): void
   closed(): void
-  /** The client wrote this to the site's own file. */
+  /** The client is about to write this to the site's own file. In Firefox it has written it. */
   writes(bytes: Uint8Array, before: Uint8Array): void
 }
 
@@ -99,9 +99,10 @@ class SiteDirectory implements Directory {
       read: (into, options) => handle.read(into, options),
       write(from, options) {
         const before = opfs.peekFile(name)
-        const count = handle.write(from, options)
+        // In Firefox a clear closes the handle while its file is still there, so a refused write would count as a save.
+        const count = reach.isFirefox ? handle.write(from, options) : undefined
         if (before) reach.writes(from, before)
-        return count
+        return count ?? handle.write(from, options)
       },
       flush: () => handle.flush(),
       getSize: () => handle.getSize(),
