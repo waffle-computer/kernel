@@ -121,8 +121,7 @@ export class PageBuffers {
   }
 
   private async publish(part: number, pieces: number, target?: Recipient): Promise<number> {
-    let buffer = this.allocate(pieces)
-    if (!buffer && (await this.makeRoom())) buffer = this.allocate(pieces)
+    const buffer = this.allocate(pieces) ?? (await this.allocateLater(pieces))
     if (!buffer) {
       const answer = await this.table.change(part, BufferAction.Refuse)
       return answer === Answer.DONE ? Errno.NOMEM : -answer
@@ -151,12 +150,28 @@ export class PageBuffers {
     }
   }
 
-  private async makeRoom(): Promise<boolean> {
-    for (const [part, home] of Array.from(this.homes)) {
+  /**
+   * The same as others go, as long as there are some. It waits only for those that are there now, so it ends, however often programs map
+   * and unmap something meanwhile.
+   */
+  private async allocateLater(pieces: number): Promise<SharedArrayBuffer | undefined> {
+    const homes = new Map(this.homes)
+    while (await this.makeRoom(homes)) {
+      const buffer = this.allocate(pieces)
+      if (buffer) return buffer
+    }
+    return undefined
+  }
+
+  /** Until one of `homes` has gone, which then isn't among them any more. False when none of them goes. */
+  private async makeRoom(homes: Map<number, SharedArrayBuffer>): Promise<boolean> {
+    for (const [part, home] of homes) {
       const { state } = await this.table.read(part)
-      if (home !== this.get(part)) return true
-      if (state !== PartState.Leaving) continue
-      await this.queue(part, () => this.retire(part))
+      if (state === PartState.Leaving && home === this.get(part))
+        await this.queue(part, () => this.retire(part))
+      // That can fail, and then it is still there.
+      if (home === this.get(part)) continue
+      homes.delete(part)
       return true
     }
     return false

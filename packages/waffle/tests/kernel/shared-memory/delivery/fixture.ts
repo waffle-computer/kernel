@@ -38,13 +38,19 @@ interface Begun {
   readonly part: number
   readonly first: number
 }
-/** A process with a memory asks for one page of an open file. Its part has no buffer yet. */
-export function beginPart(core: RustCore, slot: number, fd: number, offset = 0): Begun {
+/** A process with a memory asks for some of an open file. Its part has no buffer yet. */
+export function beginPart(
+  core: RustCore,
+  slot: number,
+  fd: number,
+  offset = 0,
+  length = PAGE,
+): Begun {
   const { kernel } = core
   if (!hasAdmission(kernel)) throw new Error("missing admission")
   const caller = core.caller(slot)
   const copy = PAGE + offset
-  const place = [PAGE, READ, 0, 0, copy, 0, PAGE]
+  const place = [length, READ, 0, 0, copy, 0, length]
   const first = kernel.mapping_begin(caller, Operation.Map, fd, BigInt(offset), ...place)
   expect(first).toBeGreaterThan(0)
   const calls = new MappingCalls(core)
@@ -72,7 +78,12 @@ export class Scene {
   readonly fd: number
 
   constructor(
-    { stored = false, budget = SIZE, counted = true } = {},
+    {
+      stored = false,
+      budget = SIZE,
+      counted = true,
+      pageCore = (own: RustCore): RustCore => own,
+    } = {},
     allocator?: ReservationAllocator,
     world = makeWorld(stored),
   ) {
@@ -102,7 +113,7 @@ export class Scene {
     })
     this.ledger = new SharedMemoryLedger(platform, allocator)
     const ledger = counted ? this.ledger.openRuntime(platform) : undefined
-    this.page = new PageBuffers({ ready: this.agent }, ledger, {
+    this.page = new PageBuffers({ ready: pageCore(this.agent) }, ledger, {
       all: () => this.recipients.values(),
       current: (target) => this.recipients.get(target.number) === target,
       wake: (owner) => {
@@ -137,8 +148,8 @@ export class Scene {
     return { local, target, messages }
   }
 
-  begin(offset = 0): Begun {
-    const begun = beginPart(this.core, this.world.seat.proc.slot, this.fd, offset)
+  begin(offset = 0, length = PAGE): Begun {
+    const begun = beginPart(this.core, this.world.seat.proc.slot, this.fd, offset, length)
     expect(this.state(begun.part)).toBe(PartState.Asked)
     return begun
   }

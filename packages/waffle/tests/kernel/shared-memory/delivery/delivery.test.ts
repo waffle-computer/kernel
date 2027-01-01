@@ -1,8 +1,15 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { Busy, MappingCalls, PartState } from "../../../../kernel/shared-memory/calls.ts"
+import {
+  BufferAction,
+  Busy,
+  MappingCalls,
+  PartState,
+} from "../../../../kernel/shared-memory/calls.ts"
 import type { FromPage } from "../../../../kernel/shared-memory/delivery/mail.ts"
+import type { WorkerBuffers } from "../../../../kernel/shared-memory/delivery/worker.ts"
 import { DISK_OWNER, Errno, LANES } from "../../../../kernel/tables/layout.ts"
 import { PAGE } from "../../core/mapping-fixture.ts"
+import type { RustCore } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Scene, SIZE } from "./fixture.ts"
 
@@ -77,6 +84,63 @@ test("the last drop makes room for exactly one retry of a refused charge", async
   scene.rollback(b)
   scene.page.leaving(b.part)
   await scene.freed(b.part)
+})
+
+/** A Worker that hears only in a later turn that it has to drop something. */
+function dropsLater(message: FromPage, local: WorkerBuffers): void {
+  if ("forgetPart" in message) setTimeout(() => local.receive(message))
+  else local.receive(message)
+}
+
+test("a large part waits for as many others to go as it needs", async () => {
+  scene = new Scene({ budget: 2 * SIZE })
+  const { local } = scene.join(scene.core.worker, dropsLater)
+  const leaving = [scene.begin(), scene.begin(PAGE)]
+  for (const { part } of leaving) expect(await local.request(part)).toBe(0)
+  for (const begun of leaving) scene.rollback(begun)
+  const large = scene.begin(2 * PAGE, 2 * PAGE)
+  expect(await local.request(large.part)).toBe(0)
+  expect(local.get(large.part)?.byteLength).toBe(2 * SIZE)
+  expect(leaving.map(({ part }) => scene.state(part))).toEqual([PartState.None, PartState.None])
+  scene.rollback(large)
+  scene.page.leaving(large.part)
+  await scene.freed(large.part)
+  expect(scene.errors).toEqual([])
+})
+
+type Free = (caller: number, part: number, action: BufferAction, owner: number) => number
+/** The same core, whose `mapping_buffer` throws when it is to free this part. */
+function neverFrees(own: RustCore, stuck: () => number): RustCore {
+  const { mapping_buffer } = own.kernel as unknown as { mapping_buffer: Free }
+  const free: Free = (caller, part, action, owner) => {
+    if (action === BufferAction.Free && part === stuck()) throw new Error("the call fails")
+    return mapping_buffer(caller, part, action, owner)
+  }
+  return Object.create(own, { kernel: { value: { ...own.kernel, mapping_buffer: free } } })
+}
+
+test("a part that fails to go is passed over, and alone it makes no room", async () => {
+  let stuck = 0
+  scene = new Scene({
+    budget: 2 * SIZE,
+    pageCore: (own) => neverFrees(own, () => stuck),
+  })
+  const { local } = scene.join(scene.core.worker, dropsLater)
+  const [first, second] = [scene.begin(), scene.begin(PAGE)]
+  for (const { part } of [first, second]) expect(await local.request(part)).toBe(0)
+  stuck = first.part
+  for (const begun of [first, second]) scene.rollback(begun)
+  const next = scene.begin(2 * PAGE)
+  expect(await local.request(next.part)).toBe(0)
+  const last = scene.begin(3 * PAGE)
+  expect(await local.request(last.part)).toBe(Errno.NOMEM)
+  expect(scene.state(first.part)).toBe(PartState.Leaving)
+  expect(scene.errors.length).toBeGreaterThan(0)
+  stuck = 0
+  for (const begun of [next, last]) scene.rollback(begun)
+  for (const { part } of [first, next, last]) scene.page.leaving(part)
+  for (const { part } of [first, next, last]) expect(await scene.page.request(part)).not.toBe(0)
+  await scene.freed(first.part)
 })
 
 for (const config of [{ budget: SIZE - 1 }, { counted: false }]) {
