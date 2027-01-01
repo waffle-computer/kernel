@@ -9,6 +9,7 @@ import { Errno, FileType } from "../../tables/files.ts"
 import { spread } from "../../tables/name-hash.ts"
 import {
   Absent,
+  ANSWER_PAGES,
   AWAY_COOKIE,
   AWAY_EMPTY,
   AWAY_FIRST_PAGE,
@@ -21,6 +22,7 @@ import {
   AWAY_WORDS,
   fileAt,
   FIRST_VOLUME,
+  Head,
   InodeField,
   PAGE_WORDS,
 } from "../../tables/store.ts"
@@ -108,11 +110,15 @@ export class AwayInRust {
   /** Takes pages for a table. Answers the one that has the numbers of the others, or -errno. */
   private take(pages: number): number {
     for (let tries = 0; tries < ROOM_TRIES; tries++) {
-      if (!this.cache.hasRoom(AWAY_FIRST_PAGE + pages)) break
+      if (!this.cache.hasRoom(AWAY_FIRST_PAGE + pages + this.keptMissing)) break
       const first = this.core.expectAway(pages)
       if (first !== -Errno.NOSPC) return first
     }
     return -Errno.NOSPC
+  }
+  /** With the first table of all come the pages that are kept for answers. */
+  private get keptMissing(): number {
+    return this.given.w[Head.ANSWERS_KEPT] === 0 ? ANSWER_PAGES : 0
   }
   private fill(numbers: number, names: Int32Array): void {
     const { w } = this.given

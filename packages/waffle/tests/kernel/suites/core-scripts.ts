@@ -110,6 +110,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["disk-names", Core.RUST],
   ["disk-away", Core.CHECKED],
   ["disk-away", Core.RUST],
+  ["disk-listing", Core.CHECKED],
+  ["disk-listing", Core.RUST],
   // And the Worker of a real page, in threads of their own.
   ["full-disk", Core.RUST],
   ["idle-disk", Core.CHECKED],

@@ -11,10 +11,12 @@ use ground::lock::{self, Outside};
 use ground::tables::files::mask_words;
 use ground::tables::global;
 
+mod answers;
 mod aside;
 mod away;
 mod cache;
 mod kept;
+mod listings;
 mod lost;
 mod names;
 mod pages;
@@ -22,6 +24,7 @@ mod records;
 mod take;
 mod unsaved;
 
+pub use answers::{Part, answer_to};
 pub use kept::{answer_over, keep_pages, pages_over, pages_unneeded};
 pub use names::is_coming;
 

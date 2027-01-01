@@ -8,13 +8,14 @@
 //! that were given up.
 //!
 //! The pages belong to the directory. Whoever frees its row ends its table first.
+use super::answers::{kept_missing, table_gone, table_there};
 use super::cache::{inode_at, is_still};
 use super::{Done, WORD, begin};
 use abi::layout::{Absent, Errno, FileType, Leaving, map_page, store};
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::edit::{Edit, edit};
-use ground::held_pages::{Unused, first_for_table, hold_for_table, hold_none_for_table};
+use ground::held_pages::{HeldPage, Unused, first_for_table, hold_for_table, hold_none_for_table};
 use ground::ids::{InodeId, PageId};
 use ground::lock::{self, Locked};
 use ground::tables::store::{PAGE_WORDS, Place, spread};
@@ -46,7 +47,7 @@ impl Spot {
 }
 
 #[derive(Clone, Copy)]
-struct Table {
+pub struct Table {
     directory: InodeId,
     /// The page with the numbers of the others, and how many those are.
     numbers: PageId,
@@ -97,6 +98,11 @@ impl Table {
         // It never gets that full.
         self.is_torn();
     }
+    /// Whether this name is only on the disk.
+    #[inline(always)]
+    pub fn has(self, hash: u32, cookie: i32) -> bool {
+        !self.search(hash, |spot| spot.cookie.is(cookie)).is_empty()
+    }
 }
 /// Whether so many places in use are not too many.
 #[inline(always)]
@@ -110,8 +116,8 @@ fn is_directory(inode: InodeId, file: u32) -> bool {
 
 // A new table
 
-/// Takes `pages` free pages for a table, and one that has their numbers. Answers which one that is, or `ENOSPC` when there are fewer.
-/// What was in the others before is still there.
+/// Takes `pages` free pages for a table, and one that has their numbers. With the first table come those that are kept for answers, see
+/// `answers`. Answers the one with the numbers, or `ENOSPC` when there are fewer. What was in the others before is still there.
 #[unsafe(no_mangle)]
 pub extern "C" fn expect_away(caller: u32, pages: u32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -122,14 +128,14 @@ pub extern "C" fn expect_away(caller: u32, pages: u32) -> Answer {
         if first_for_table(locked).is_some() {
             ground::trap();
         }
-        let numbers = hold_for_table(locked, FIRST_PAGE + pages).ok_or(Errno::ENOSPC)?;
+        let count = FIRST_PAGE + pages + kept_missing(locked.quiet());
+        let numbers = hold_for_table(locked, count).ok_or(Errno::ENOSPC)?;
         numbers.bytes().put_word(PAGES * WORD, pages);
         let mut next = numbers.next();
-        let mut at = FIRST_PAGE;
-        while let Some(page) = next {
+        for at in FIRST_PAGE..FIRST_PAGE + pages {
+            let page = taken(next);
             numbers.bytes().put_word(at * WORD, page.number());
             next = page.next();
-            at += 1;
         }
         Ok::<_, Refusal>(Done(numbers.number()))
     })
@@ -161,13 +167,15 @@ pub extern "C" fn away_there(caller: u32, inode: i32, file: u32, names: u32) -> 
         free_pages(edit, inode);
         let numbers = first.give_to(*edit, inode, map_page::AWAY as u32, 0, None);
         let mut next = first.next();
-        let mut index = map_page::AWAY - FIRST_PAGE as i32;
-        while let Some(page) = next {
+        for at in FIRST_PAGE..FIRST_PAGE + pages {
+            let page = taken(next);
             next = page.next();
-            page.give_to(*edit, inode, index as u32, 0, None);
-            index -= 1;
+            page.give_to(*edit, inode, (map_page::AWAY - at as i32) as u32, 0, None);
         }
         hold_none_for_table(*edit);
+        if row.away().is(None) {
+            table_there(*edit, next);
+        }
         edit.set(row.away(), Some(numbers));
         edit.set(row.away_count(), names);
         edit.set(row.away_used(), names);
@@ -175,6 +183,11 @@ pub extern "C" fn away_there(caller: u32, inode: i32, file: u32, names: u32) -> 
         Ok(true)
     })
     .into()
+}
+/// The next page of those that were taken.
+#[inline(always)]
+fn taken(next: Option<HeldPage>) -> HeldPage {
+    next.unwrap_or_else(|| ground::broken(ground::Place::HeldPagesMissing, 0))
 }
 /// How many of its names are only on the disk.
 #[inline(always)]
@@ -238,6 +251,7 @@ pub fn lose_table(edit: Edit, directory: InodeId) {
     };
     edit.open(directory);
     free_pages(edit, directory);
+    table_gone(*edit);
     edit.set(row.away(), None);
     edit.set(row.away_count(), 0);
     edit.set(row.away_used(), 0);
@@ -316,7 +330,7 @@ pub extern "C" fn find_away(caller: u32, inode: i32, file: u32, hash: u32) -> An
     .into()
 }
 #[inline(always)]
-fn table_of(locked: Locked, inode: InodeId, file: u32) -> Option<Table> {
+pub fn table_of(locked: Locked, inode: InodeId, file: u32) -> Option<Table> {
     if !is_directory(inode, file) {
         return None;
     }

@@ -28,7 +28,6 @@ export const nameOf = (bytes: number): string =>
 
 /** A saved directory with so many empty files. */
 export class Folder {
-  readonly volume: Volume
   readonly row: number
   readonly file: number
   /** Whatever is in the volume when all of it is in memory. */
@@ -37,8 +36,8 @@ export class Folder {
     readonly f: Findings,
     count: number,
     nameAt: (i: number) => string = String,
+    readonly volume = new Volume(),
   ) {
-    this.volume = new Volume()
     const { h, disk } = this.volume
     mkdir(h, ABOVE)
     mkdir(h, DIRECTORY)

@@ -2,7 +2,8 @@
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { AwayInRust } from "../../../kernel/core/disk/away.ts"
-import { DiskCore, type Listed } from "../../../kernel/core/disk/disk.ts"
+import { DiskCore, inRust, type Listed } from "../../../kernel/core/disk/disk.ts"
+import type { ListingLimits } from "../../../kernel/core/disk/listings.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { MakeHelpers } from "../../../store/disk/helpers.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
@@ -83,7 +84,8 @@ export class Volume {
   private onStep: (() => void) | undefined
   private onLook: (() => void) | undefined
   private someone: Hand | undefined
-  constructor(rows = ROWS, pages = PAGES) {
+  /** `limits` says how much is done in one hold of the lock. */
+  constructor(rows = ROWS, pages = PAGES, limits?: ListingLimits) {
     const made: { disk: SharedDisk; core: Interrupted; away: AwayInRust }[] = []
     const open = (memory: SharedArrayBuffer, at: KernelLayout): void => {
       let core: Interrupted | undefined
@@ -95,7 +97,7 @@ export class Volume {
       const ours = core
       let away: AwayInRust | undefined
       const make: MakeHelpers = (given) => {
-        const helpers = side.make(given)
+        const helpers = inRust(ours, limits)(given)
         away = new AwayInRust(ours, given, helpers.cache)
         return helpers
       }

@@ -4,9 +4,18 @@
  */
 import type { Changes, MakeHelpers } from "../../../store/disk/helpers.ts"
 import type { Copy } from "../../tables/disk.ts"
-import { AREA, FREE_ROWS, PAGES_EXPECTED, PAGES_GONE, TAKEN_PART } from "../area.ts"
+import {
+  AREA,
+  FREE_ROWS,
+  LISTED_NAME,
+  NAMES_LOOKED,
+  PAGES_EXPECTED,
+  PAGES_GONE,
+  TAKEN_PART,
+} from "../area.ts"
 import { type CoreModules, type Imports, RustCore } from "../core.ts"
 import type { TableOwner } from "../host/table-owner.ts"
+import { type ListingLimits, LISTING_LIMITS, ListingsInRust } from "./listings.ts"
 import { type FreeRows, NamesInRust } from "./names.ts"
 import { MemoryInRust } from "./memory.ts"
 import { PagesInRust } from "./pages.ts"
@@ -62,6 +71,19 @@ interface DiskCalls {
   find_away(caller: number, inode: number, file: number, hash: number): number
   add_away(caller: number, inode: number, file: number, hash: number, cookie: number): number
   remove_away(caller: number, inode: number, file: number, hash: number, cookie: number): number
+  which_are_listed(caller: number, inode: number, file: number, count: number): number
+  names_behind(
+    caller: number,
+    inode: number,
+    file: number,
+    cookie: number,
+    from: number,
+    seen: number,
+    room: number,
+    most: number,
+  ): number
+  put_answer(caller: number, load: number, bytes: number): number
+  take_answers_back(caller: number): number
 }
 /** Whoever has to know on which lists the disk Worker has a file. */
 export type Listed = Pick<NamesInRust, "list">
@@ -98,6 +120,33 @@ export interface PagesExpected {
   /** The page of the file's map that has to be there before, as `MapPage`, or 0. */
   readonly map: number
 }
+/** The name of a directory at which a look at those in memory was last. */
+export interface NameSeen {
+  readonly entry: number
+  readonly cookie: number
+}
+/** Who has asked for what in a directory. */
+export interface Listing {
+  /** The row of `LOADS` with the question. */
+  readonly load: number
+  /** The row of the directory, and its number on the disk. */
+  readonly row: number
+  readonly file: number
+  /** What is behind this one. */
+  readonly cookie: number
+}
+/** A name that the tree has. */
+interface NameListed {
+  readonly hash: number
+  readonly cookie: number
+}
+/** Names of a directory that are in memory. */
+interface NamesBehind {
+  /** As `fd_readdir` gives them, on the stage until the next call. */
+  readonly entries: Uint8Array
+  readonly last: NameSeen
+  readonly isOver: boolean
+}
 /** What a part of a save took. */
 interface Part {
   readonly records: Int32Array
@@ -109,6 +158,7 @@ export class DiskCore {
   private readonly caller: number
   /** What a call is given, and the longer part of what it answers. */
   readonly stage: Int32Array
+  private readonly stageBytes: Uint8Array
   /** What a call says about the stage. */
   private readonly said: Int32Array
   private readonly pages: number
@@ -120,6 +170,7 @@ export class DiskCore {
     this.pages = around.at.pages
     const { buffer, byteOffset } = areaOf(modules, around.at, worker)
     this.stage = new Int32Array(buffer, byteOffset + AREA.DISK_STAGE, STAGE_WORDS)
+    this.stageBytes = new Uint8Array(buffer, this.stage.byteOffset, AREA.DISK_STAGE_BYTES)
     this.said = new Int32Array(buffer, byteOffset + AREA.OUT, TAKEN_PART.WORDS)
   }
   /** Makes a call again until it has got the lock. One that fails gives it back. */
@@ -316,6 +367,46 @@ export class DiskCore {
   removeAway(inode: number, file: number, hash: number, cookie: number): boolean {
     return this.made(() => this.calls.remove_away(this.caller, inode, file, hash, cookie)) !== 0
   }
+
+  /**
+   * What a listing shows of these names that the tree has, on the stage as `LISTED_NAME`. False when the directory has no table any
+   * more.
+   */
+  whichAreListed(inode: number, file: number, names: readonly NameListed[]): boolean {
+    for (const [i, { hash, cookie }] of names.entries()) {
+      const at = i * LISTED_NAME.WORDS
+      this.stage[at + LISTED_NAME.HASH] = hash
+      this.stage[at + LISTED_NAME.COOKIE] = cookie
+    }
+    const { length } = names
+    return this.made(() => this.calls.which_are_listed(this.caller, inode, file, length)) !== 0
+  }
+  /** Names behind `cookie` that are in memory, from the one behind `seen` on. It looks at `most`, or until these are more than `room` bytes. */
+  namesBehind(
+    { row, file, cookie }: Omit<Listing, "load">,
+    seen: NameSeen,
+    { room, most }: { readonly room: number; readonly most: number },
+  ): NamesBehind {
+    const { entry, cookie: last } = seen
+    const bytes = this.made(() =>
+      this.calls.names_behind(this.caller, row, file, cookie, entry, last, room, most),
+    )
+    const { said } = this
+    return {
+      entries: this.stageBytes.subarray(0, bytes),
+      last: { entry: said[NAMES_LOOKED.ENTRY]!, cookie: said[NAMES_LOOKED.COOKIE]! },
+      isOver: said[NAMES_LOOKED.IS_OVER] !== 0,
+    }
+  }
+  /** These entries are the answer to the question in this row of `LOADS`. False when there is no page for them now. */
+  putAnswer(load: number, entries: Uint8Array): boolean {
+    this.stageBytes.set(entries)
+    return this.made(() => this.calls.put_answer(this.caller, load, entries.length)) !== 0
+  }
+  /** The pages of answers that nobody waits for are free again. Answers how many others will be, once those who wait have read them. */
+  takeAnswersBack(): number {
+    return this.made(() => this.calls.take_answers_back(this.caller))
+  }
 }
 type PageWords = readonly [page: number, file: number, index: number]
 
@@ -347,15 +438,17 @@ class ChangesInRust implements Changes {
 
 /** The helpers of a disk whose Worker has an instance of the module. */
 export const inRust =
-  (core: DiskCore): MakeHelpers =>
+  (core: DiskCore, limits: ListingLimits = LISTING_LIMITS): MakeHelpers =>
   (given) => {
     const memory = new MemoryInRust(core, given)
     const names = new NamesInRust(core, given)
+    const cache = new PagesInRust(core, given, memory)
     return {
       changes: new ChangesInRust(core, names),
       names,
-      cache: new PagesInRust(core, given, memory),
+      cache,
       memory,
+      listings: new ListingsInRust(core, given, cache, limits),
     }
   }
 

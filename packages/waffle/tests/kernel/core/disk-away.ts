@@ -12,6 +12,7 @@ import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import { hashOf, spread } from "../../../kernel/tables/name-hash.ts"
 import {
   Absent,
+  ANSWER_PAGES,
   AWAY_COOKIE,
   AWAY_EMPTY,
   AWAY_FIRST_PAGE,
@@ -46,6 +47,8 @@ import { chooseCore } from "./version.ts"
 /** More than two pages of a table can have. */
 const NAMES = 900
 const MOST_IN_PAGE = (AWAY_PLACES * AWAY_FULL) / AWAY_FULL_OF
+/** So many pages come with the first table beside those with its names: the one with their numbers, and those that are kept for answers. */
+const BESIDE = AWAY_FIRST_PAGE + ANSWER_PAGES
 /** The longest name has so many bytes. */
 const NAME_MAX = 255
 /** So many pages have room for the largest table twice. */
@@ -227,14 +230,14 @@ const cases: Cases = {
     f.equal("it says so", folder.word(I.ABSENT), Absent.SOME)
     const pages = folder.table!.pages.length
     f.equal("pages of the table", pages, 2 ** Math.ceil(Math.log2(NAMES / MOST_IN_PAGE)))
-    f.equal("free pages", folder.free, free - pages - AWAY_FIRST_PAGE)
+    f.equal("free pages", folder.free, free - pages - BESIDE)
     folder.isRight("with a table")
     for (const [cookie, hash] of names)
       f.isTrue(`name ${cookie}`, folder.find(hash).split(" ").includes(String(cookie)))
     f.equal("a name that isn't there", folder.find(hashOf(Int32Array.of(0x7a7a7a), 3)), "")
     folder.letPagesGo()
     folder.isRight("after room was made")
-    f.equal("free pages then", folder.free, free - pages - AWAY_FIRST_PAGE)
+    f.equal("free pages then", folder.free, free - pages - BESIDE)
     f.equal("the directory above", folder.letAboveGo(), Leaving.Stays)
 
     f.equal("the table goes", folder.letTableGo(), Leaving.Gone)
@@ -289,8 +292,8 @@ const cases: Cases = {
   "one save frees several removed directories, and their tables have a quarter of the cache"(f) {
     const volume = new Volume(undefined, LARGE_CACHE)
     const { h, disk } = volume
-    // Each has a page more, with the numbers of the others.
-    const tables = [512, 256, 128, 64, 32, 16, 4, 2, 1].map(
+    // Each has a page more, with the numbers of the others. With the first one come those that are kept for answers.
+    const tables = [512, 256, 128, 64, 32, 16, 4, 1].map(
       (size) => [`/removed${size}`, size] as const,
     )
     for (const [path] of tables) mkdir(h, path)
@@ -315,7 +318,7 @@ const cases: Cases = {
     for (let time = 1; time <= 2; time++) {
       emptyTable(f, volume, "/largest", AWAY_MOST_PAGES)
       const taken = free - h.head(Head.PAGES_LEFT)
-      f.equal(`pages of table ${time}`, taken, AWAY_MOST_PAGES + AWAY_FIRST_PAGE)
+      f.equal(`pages of table ${time}`, taken, AWAY_MOST_PAGES + BESIDE)
       f.isWhole(h)
     }
   },
@@ -421,7 +424,7 @@ const cases: Cases = {
     folder.letNamesGo()
     const { free } = folder
     f.isTrue("pages for a table", folder.volume.core.expectAway(4) > 0)
-    f.equal("they are taken", folder.free, free - 4 - AWAY_FIRST_PAGE)
+    f.equal("they are taken", folder.free, free - 4 - BESIDE)
     f.isWhole(folder.volume.h)
     endDisk(folder.volume.h.world)
     f.equal("they are free", folder.free, free)

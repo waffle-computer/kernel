@@ -41,6 +41,7 @@ export class PagesInRust implements PageCache {
     this.keepsSome = false
     const { pages } = this.given.at
     if (this.free >= Math.max(Math.floor(pages / FEW), wanted)) return
+    this.keepsSome = this.answersStay()
     this.memory.makeRoom()
     const enough = Math.floor(pages / ENOUGH)
     // One in use gets a second chance.
@@ -51,6 +52,10 @@ export class PagesInRust implements PageCache {
       seen += looked.seen
       this.keepsSome ||= looked.kept > 0
     }
+  }
+  /** Answers to those who list a directory have pages too. Those that nobody waits for leave. Only this Worker ever puts one there. */
+  private answersStay(): boolean {
+    return this.given.w[Head.ANSWERS_FIRST] !== 0 && this.core.takeAnswersBack() > 0
   }
   /** Whether that many pages are free, after some have left. */
   hasRoom(pages: number): boolean {

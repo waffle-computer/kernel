@@ -165,6 +165,8 @@ const FILLS: Reasons = {
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
+  "disk::answers::lay_out":
+    "a page that answers no question until it says which one, and that comes after this",
   "entries::put_words": "a part of a name that is free until its last word",
   "notices::last_names::first_block": "a block that is nobody's until the tables name it",
   "notices::last_names::keep":

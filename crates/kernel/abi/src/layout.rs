@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1654406905;
+pub const VERSION: i32 = 353160514;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -622,6 +622,8 @@ pub mod head {
     pub const PAGES: u32 = 100;
     pub const NEXT_FILE: u32 = 104;
     pub const AWAY_FIRST: u32 = 108;
+    pub const ANSWERS_FIRST: u32 = 124;
+    pub const ANSWERS_KEPT: u32 = 172;
     pub const MOVED: u32 = 192;
     pub const LATEST_SAVED: u32 = 240;
     pub const WATCHED: u32 = 248;
@@ -880,6 +882,11 @@ pub mod name_hash {
     pub const BUCKET: u32 = 2246822519;
 }
 pub mod store {
+    pub const ANSWER_BYTES: i32 = 1;
+    pub const ANSWER_ENTRIES: i32 = 4;
+    pub const ANSWER_LOAD: i32 = 0;
+    pub const ANSWER_PAGES: i32 = 3;
+    pub const ANSWER_TABLES: i32 = 2;
     pub const AWAY_COOKIE: i32 = 1;
     pub const AWAY_EMPTY: i32 = 0;
     pub const AWAY_FIRST_PAGE: i32 = 1;
@@ -904,6 +911,7 @@ pub mod store {
     pub const IS_RETIRED: i32 = 1;
     pub const LAST_COOKIE: i32 = 2147483646;
     pub const LAST_FILE: i32 = 2147483646;
+    pub const LOAD_LIST: i32 = -3;
     pub const LOAD_NAMES: i32 = -1;
     pub const LOAD_ROOM: i32 = -2;
     pub const LOCK_NUMBER: i32 = 255;
@@ -2218,6 +2226,23 @@ pub mod dirent {
     pub const NAME_BYTES: u32 = 16;
     pub const TYPE: u32 = 20;
     pub const NAME: u32 = 24;
+}
+pub mod listed_name {
+    pub const HASH: u32 = 0;
+    pub const COOKIE: u32 = 4;
+    pub const FILE: u32 = 0;
+    pub const TYPE: u32 = 4;
+    pub const WORDS: u32 = 8;
+}
+pub mod listed_as {
+    pub const LEFT_OUT: i32 = 0;
+    pub const SAVED: i32 = -1;
+}
+pub mod names_looked {
+    pub const ENTRY: u32 = 0;
+    pub const COOKIE: u32 = 4;
+    pub const IS_OVER: u32 = 8;
+    pub const WORDS: u32 = 12;
 }
 pub mod disk_list {
     pub const NONE: u32 = 0;

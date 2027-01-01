@@ -316,6 +316,8 @@ class Room {
   private hadPart = false
   /** The disk was asked once the call had the part. */
   private asksAfterPart = false
+  /** The disk can't bring the second step of a list. */
+  private isCutShort = false
   /** The next write is behind the end of a file with mapped parts, and somebody has to get the room in front of it ready. */
   private gap: Gap = Gap.None
   private hasGap = false
@@ -431,7 +433,7 @@ class Room {
   /**
    * The kernel's, but a call on the file that may have several steps gets only a part of each one out, as into a pipe that is nearly
    * full or on a full disk. Without the limit a list may have gigabytes, and all of those go at once. The names of a directory come in
-   * several steps too, and the disk has none for the second one when the list begins at `SOME_NAMES`. A read for no bytes is right,
+   * several steps too, and the second one has none when the list begins at `SOME_NAMES`. A read for no bytes is right,
    * while the kernel's own one always refuses it or waits.
    */
   private writes(): Imports[string] {
@@ -448,7 +450,8 @@ class Room {
     const calls = {
       list: (caller: number, fd: number, from: bigint, room: number) => {
         if (from === SOME_NAMES) return (NO_MORE << 32n) | BigInt(BYTES)
-        return from === NO_MORE ? BigInt(Answer.NEEDS) : list(caller, fd, from, room)
+        if (from === NO_MORE) return this.isCutShort ? BigInt(Answer.NEEDS) : 0n
+        return list(caller, fd, from, room)
       },
       ask_disk: () => {
         this.asksAfterPart = this.hadPart
@@ -1007,16 +1010,23 @@ class Room {
     this.behind = 0
     this.apart.value = 0
   }
-  /** A list whose second step the disk can't bring. The program gets the names of the first one, and how many bytes they have. */
-  private cutShort(call: string): string {
+  /** A list in two steps. When the disk can't bring the second one, the program hears that, and not how many bytes it has so far. */
+  private inSteps(call: string): string {
     const right = this.rightsOf(call)[0]!
     const { args } = right
     const out = args.length - 1
-    this.now = `${call}: argument ${out} when the list is cut short`
-    this.view.setUint32(OUT, 0, true)
-    for (const at of addressesFor(BYTES_OF_COUNT).concat(OUT))
+    const list = (at: number): number | undefined =>
       this.make(call, right, args.with(out - 1, SOME_NAMES).with(out, at))
+    this.now = `${call}: argument ${out} after two steps`
+    this.view.setUint32(OUT, 0, true)
+    for (const at of addressesFor(BYTES_OF_COUNT).concat(OUT)) list(at)
     if (this.view.getUint32(OUT, true) !== BYTES) this.errors.push(`${call} loses its first names`)
+    this.view.setUint32(OUT, 0, true)
+    this.isCutShort = true
+    const errno = list(OUT)
+    this.isCutShort = false
+    if (errno !== Errno.IO || this.view.getUint32(OUT, true) !== 0)
+      this.errors.push(`${call} says ${errno} when the disk can't bring the rest`)
     return this.now
   }
   /** A read of one piece that is empty. It asks the file all the same. */
@@ -1108,7 +1118,7 @@ class Room {
     for (const call of WRITES) addresses.add(this.saved(call))
     for (const call of MESSAGES) this.inParts(call)
     for (const call of WRITES) for (const address of this.behindGap(call)) addresses.add(address)
-    addresses.add(this.cutShort(LIST_NAMES))
+    addresses.add(this.inSteps(LIST_NAMES))
     addresses.add(this.emptied(READ))
     this.way = SHORT_WAY
     for (const call of EMPTIES) this.withPart(call)

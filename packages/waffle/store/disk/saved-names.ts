@@ -12,15 +12,17 @@ const NAME_BYTES = (1 << TYPE_SHIFT) - 1
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 const NO_TEXT = new Int32Array(0)
 
-interface SavedLink {
+export interface SavedLink {
   readonly file: number
+  /** As in `FileType`. */
+  readonly type: number
   readonly cookie: number
   /** In bytes. */
   readonly length: number
   readonly name: Int32Array
 }
 /** What the tree has of a file, but not where all of its pages are. */
-export interface SavedEntry extends SavedLink {
+export interface SavedEntry extends Omit<SavedLink, "type"> {
   /** As in `Saved`. */
   readonly inode: Int32Array
   /** Where the first pages are, as its row in memory says it. */
@@ -71,17 +73,27 @@ function readHashes({ tree }: Index, directory: number, hashes: Int32Array): num
   })
   return count
 }
-function linksIn({ tree }: Index, directory: number): SavedLink[] {
+const linksIn = (index: Index, directory: number): SavedLink[] =>
+  linksBehind(index, directory, 0, Infinity)
+/** The next `most` names of a directory behind this cookie, and nothing of their files. Throws as `readNames`. */
+export function linksBehind(
+  { tree }: Index,
+  directory: number,
+  cookie: number,
+  most: number,
+): SavedLink[] {
   const links: SavedLink[] = []
-  tree.scanFile(directory, Item.NAME, 0, (_, kind, cookie, words, at, length) => {
+  tree.scanFile(directory, Item.NAME, cookie + 1, (_, kind, cookie, words, at, length) => {
     if (kind !== Item.NAME) return false
+    const typeAndLength = words[at + SavedName.LENGTH]!
     links.push({
       file: words[at + SavedName.CHILD]!,
+      type: typeAndLength >>> TYPE_SHIFT,
       cookie,
-      length: words[at + SavedName.LENGTH]! & NAME_BYTES,
+      length: typeAndLength & NAME_BYTES,
       name: words.slice(at + SavedName.NAME, at + length),
     })
-    return true
+    return links.length < most
   })
   return links
 }

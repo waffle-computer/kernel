@@ -466,6 +466,9 @@ row! {
         held: [Word<OrZero<PageId>>; Owner::MOST.next_power_of_two() as usize] = HELD;
         /// The first one that the disk Worker has taken for the table of a directory, which it fills now.
         away_first: Word<OrZero<PageId>> = AWAY_FIRST;
+        /// The first ones with what it has answered to those who list a directory, and the first that is kept for that.
+        answers_first: Word<OrZero<PageId>> = ANSWERS_FIRST;
+        answers_kept: Word<OrZero<PageId>> = ANSWERS_KEPT;
         /// The names of a directory that have come from the disk so far. No path leads to them yet, but they have rows, so each of these
         /// words is written down before it changes. Should the disk Worker be lost, somebody else can give them back.
         coming_first: Word<OrZero<EntryId>> = COMING_FIRST;

@@ -584,9 +584,9 @@ export class Program {
   endThread(): number | undefined {
     return this.call(PROC, "thread_exit")
   }
-  /** Lists names into the buffer. `moved` says how many bytes they take. */
-  readdir(fd: number): number | undefined {
-    return this.call(WASI, "fd_readdir", fd, BUFFER, PAGE - BUFFER, 0n, OUT)
+  /** Lists names into the buffer, those behind `cookie`. `moved` says how many bytes they take. */
+  readdir(fd: number, bytes = PAGE - BUFFER, cookie = 0): number | undefined {
+    return this.call(WASI, "fd_readdir", fd, BUFFER, bytes, BigInt(cookie), OUT)
   }
   startThread(argument: number): number | undefined {
     return this.call("wasi", "thread-spawn", argument)

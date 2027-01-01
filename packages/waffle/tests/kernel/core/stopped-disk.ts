@@ -18,6 +18,7 @@ import {
   DIRECT_PAGES,
   DiskState,
   fileAt,
+  FIRST_COOKIE,
   InodeField,
   NAME_LENGTH,
   PAGE,
@@ -29,8 +30,10 @@ import { eachRecord, Saved, SavedName } from "../../../store/log/records.ts"
 import type { Copy } from "../../../kernel/tables/disk.ts"
 import { hashOf, spread } from "../../../kernel/tables/name-hash.ts"
 import { DISK_OWNER, P } from "../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import type { Tables } from "../compared-tables.ts"
 import { LONG, newWorker, OTHER, type World } from "../world.ts"
+import { entriesOf as shownAs } from "./listed-names.ts"
 import {
   fillAt,
   link,
@@ -319,6 +322,13 @@ function withTable(h: Hand): void {
   isTable(beside(h))
 }
 
+/** The question of the first process. It waits for nothing, so whatever it gets is over at once. */
+const ASKED = FIRST_PROCESS_LOAD
+/** What a listing shows, in two pages. */
+const ENTRIES = shownAs(
+  Array.from({ length: 50 }, (_, i) => ({ cookie: FIRST_COOKIE + i, file: 1, name: LONG })),
+)
+
 /** The first process waits for a page of its file that only the disk has. */
 export function awaitDisk(h: Hand): void {
   const { files, by } = h.world
@@ -540,6 +550,24 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
     prepare: withTable,
     call: (h) =>
       expect("the table", coreOf(h.world).letAwayGo(cold.inode, cold.file), Leaving.Gone),
+    worker,
+  },
+  "somebody gets an answer to a listing": {
+    prepare: withTable,
+    call: (h) => expect("room for it", coreOf(h.world).putAnswer(ASKED, ENTRIES), true),
+    // As with the pages for a table.
+    several: true,
+    worker,
+  },
+  "nobody waits for the answers to two listings any more": {
+    prepare(h) {
+      withTable(h)
+      const disk = beside(h)
+      for (const load of [ASKED, ASKED + 1])
+        expect("room for it", disk.putAnswer(load, ENTRIES), true)
+    },
+    call: (h) => expect("answers that stay", coreOf(h.world).takeAnswersBack(), 0),
+    several: true,
     worker,
   },
   "a save frees a directory with a table": {

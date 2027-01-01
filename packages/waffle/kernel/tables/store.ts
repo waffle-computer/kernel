@@ -85,6 +85,13 @@ export enum Head {
    * follow by `PageField.AGAIN`. They are not among those of `HELD`, so that it can let other pages go meanwhile.
    */
   AWAY_FIRST = 27,
+  /** The first page with what the disk Worker has answered to those who list a directory with a table. The others follow in the same way. */
+  ANSWERS_FIRST = 31,
+  /**
+   * The first of `ANSWER_PAGES` that are kept for such an answer as long as any directory has a table, or 0. So a directory can also be
+   * listed when no page is free.
+   */
+  ANSWERS_KEPT = 43,
   /**
    * Odd while a name goes away or moves, or who may search a directory changes. As long as it stays the same, a path
    * that led somewhere still leads there for the same user. New names leave it alone. In a cache line of its own.
@@ -238,6 +245,8 @@ export enum MountState {
 export const LOAD_NAMES = -1
 /** In place of the first page: what is needed are that many free pages, as `COUNT`, for a file in memory. */
 export const LOAD_ROOM = -2
+/** In place of the first page: what is needed is what comes behind this cookie, as `COUNT`, when this directory with a table is listed. */
+export const LOAD_LIST = -3
 /** Room in memory is made this many times for one call, because others may take it first. After that it counts as full. */
 export const ROOM_TRIES = 64
 /** So many lost places are worth a look through all of them, when they are also this part of those in use. */
@@ -387,6 +396,17 @@ export const AWAY_GIVEN_UP = -1
 /** At most so many of so many places are in use. */
 export const AWAY_FULL = 3
 export const AWAY_FULL_OF = 4
+/**
+ * A page with a part of an answer begins with the row of `LOADS` whose question it answers, or 0 while it is kept for the next one. Then
+ * come how many bytes of entries are in it, and in the first one that is kept how many directories have a table. The entries are as
+ * `fd_readdir` gives them, and none goes over the end of a page.
+ */
+export const ANSWER_LOAD = 0
+export const ANSWER_BYTES = 1
+export const ANSWER_TABLES = 2
+export const ANSWER_ENTRIES = 4
+/** So many pages have room for the longest answer: all that one step of a listing takes, and the entry that goes over the end of that. */
+export const ANSWER_PAGES = 3
 /** In `InodeField.FILE`: the disk has a record of it. */
 export const ON_DISK = 1 << 31
 export const LAST_FILE = 0x7ffffffe
@@ -501,7 +521,7 @@ export enum PageField {
   PLACE = 4,
   /** Above 0 when it was used again after it came: then it stays once when others leave memory. Only a hint, set without the lock. */
   USED = 5,
-  /** Next page of the list `PAGE_AGAIN`, or of one that begins in `Head.HELD` or `Head.AWAY_FIRST`. */
+  /** Next page of the list `PAGE_AGAIN`, or of one of those that Workers have taken, such as `Head.HELD` and `Head.AWAY_FIRST`. */
   AGAIN = 6,
   WORDS = 8,
 }

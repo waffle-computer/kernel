@@ -58,12 +58,12 @@ fn list(fd: i32, to: u32, room: u32, mut cookie: i64, out: u32) -> Here<u32> {
         let listed = starts.find(|fd, _| {
             crate::onward::on_file(fd, kernel::list(caller(), fd, cookie, room - done)).result()
         })?;
-        let (next, bytes) = match listed {
-            Ok(listed) => ((listed >> u32::BITS) as i64, listed as u32),
-            // The program has the names before that.
-            Err(_) if done > 0 => (0, 0),
+        // Also when there are names before that. To the program those alone would look like all that the directory has.
+        let listed = match listed {
+            Ok(listed) => listed,
             Err(failure) => return Some(Err(failure)),
         };
+        let (next, bytes) = ((listed >> u32::BITS) as i64, listed as u32);
         left.fill_next(bytes);
         done += bytes;
         if next == 0 || bytes == 0 {

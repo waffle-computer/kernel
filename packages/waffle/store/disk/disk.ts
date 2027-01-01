@@ -164,6 +164,7 @@ export class SharedDisk {
       file: this.space.file,
       cache: this.cache,
       names: this.names,
+      listings: helpers.listings,
       load: (ino, first, count) => this.load(ino, first, count),
       updateTree: (ino) => this.updateTree(ino),
       trim: () => this.index.tree.trim(NODES_KEPT),

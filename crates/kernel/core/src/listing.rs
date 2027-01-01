@@ -1,6 +1,7 @@
 //! What a directory has in it, and what a link says. Both go over the stage.
 use crate::attributes::is_link;
 use crate::calls::{AT_CWD, Behind, Caller, Given, begin, with_paths};
+use crate::disk::{Part, answer_over, answer_to};
 use crate::files::find_goal;
 use crate::needs::Need;
 use crate::path::{Miss, above, lay_out_link, size_of_link};
@@ -8,13 +9,13 @@ use crate::proc;
 use crate::stat::Head64;
 use crate::terminals::TerminalName;
 use crate::whole_path::TextBytes;
-use abi::layout::{Errno, FileKind, FileType, dentry_flag, dirent, mode_flag, store};
+use abi::layout::{Absent, Errno, FileKind, FileType, dentry_flag, dirent, mode_flag, store};
 use abi::{Answer, LongAnswer, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::ids::{EntryId, InodeId, Node, ProcId};
 use ground::lock::{self, Locked, Quiet};
-use ground::tables::area::{STAGE_BYTES, Side};
+use ground::tables::area::{Area, STAGE_BYTES, Side};
 use ground::tables::store::{Entry, Handle, Inode, NamePiece};
 use ground::word::Named;
 
@@ -76,14 +77,21 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
         Node::Stored(directory) => directory,
     };
     let row = directory.row();
-    if row.is_absent().get() {
-        return Err(Need::Names(directory).note(me.area()));
-    }
     // It has no name any more, so not even `.` and `..` are in it, as on Linux.
     if row.links().is(0) {
         return Ok(0);
     }
-    let handle = handle.row();
+    let last = cookie.clamp(OTHERS, i32::MAX as i64) as i32;
+    let answer = match row.absent().get() {
+        Some(Absent::None) => None,
+        Some(Absent::Some) => {
+            let Some(answer) = answer_to(locked.quiet(), me, directory, last) else {
+                return Err(Need::Listing(directory, last).note(me.area()));
+            };
+            Some(answer)
+        }
+        Some(Absent::All) | None => return Err(Need::Names(directory).note(me.area())),
+    };
     let mut list = List {
         stage: me.area().stage(),
         aside: me.area().aside(),
@@ -99,27 +107,31 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
             return Ok(list.bytes as u64);
         }
     }
-    let mut last = cookie.clamp(OTHERS, i32::MAX as i64) as i32;
-    let mut next = first_behind(directory, handle, last);
-    let mut listed = None;
-    let more = loop {
-        let Some(entry) = next else {
-            break 0;
-        };
-        let shown = Shown::of(entry.row());
-        match shown.map_or(Added::Whole, |shown| list.add(entry.row(), shown)) {
-            Added::Whole => {}
-            Added::Cut => break 0,
-            Added::Nothing => break last,
-        }
-        listed = Some(entry);
-        last = entry.row().cookie().get();
-        next = entry.row().next().get();
-    };
-    if let Some(entry) = listed {
-        locked.set(handle.dir_at(), entry.word());
+    if let Some(answer) = answer {
+        let listed = list_answer(me.area(), answer, last, list.bytes, room);
+        answer_over(me.slot);
+        return Ok(listed);
     }
-    Ok((more as u64) << u32::BITS | list.bytes as u64)
+    let more = list.add_names(locked, directory, handle.row(), last);
+    Ok(packed(more, list.bytes))
+}
+/// Where to go on, and how many bytes there are.
+#[inline(always)]
+fn packed(more: i32, bytes: u32) -> u64 {
+    (more as u64) << u32::BITS | bytes as u64
+}
+/// Puts the names behind `last` from what the disk Worker has answered onto the stage, behind these `bytes`. Answers as `list` does. Not
+/// inlined, because nearly every directory is whole in memory.
+#[inline(never)]
+fn list_answer(area: &'static Area, first: Part, last: i32, bytes: u32, room: u32) -> u64 {
+    let mut list = List {
+        stage: area.stage(),
+        aside: area.aside(),
+        bytes,
+        room,
+    };
+    let more = list.add_answer(first, last);
+    packed(more, list.bytes)
 }
 /// The first entry behind `cookie`: from where this open file was last, if that still is in the directory, or from the start.
 #[inline(always)]
@@ -154,6 +166,62 @@ enum Added {
     Nothing,
 }
 impl List {
+    /// The names behind `last`, all of which are in memory. Answers where to go on, or 0.
+    #[inline(always)]
+    fn add_names(
+        &mut self,
+        locked: Locked,
+        directory: InodeId,
+        handle: &Handle,
+        mut last: i32,
+    ) -> i32 {
+        let mut next = first_behind(directory, handle, last);
+        let mut listed = None;
+        let more = loop {
+            let Some(entry) = next else {
+                break 0;
+            };
+            let added = match Shown::of(entry.row()) {
+                Some(shown) => self.add(entry.row(), shown),
+                None => Added::Whole,
+            };
+            match added {
+                Added::Whole => {}
+                Added::Cut => break 0,
+                Added::Nothing => break last,
+            }
+            listed = Some(entry);
+            last = entry.row().cookie().get();
+            next = entry.row().next().get();
+        };
+        if let Some(entry) = listed {
+            locked.set(handle.dir_at(), entry.word());
+        }
+        more
+    }
+    /// The same from what the disk Worker has answered. That ends with the last name of the directory, or has more than the stage has
+    /// room for.
+    #[inline(always)]
+    fn add_answer(&mut self, first: Part, mut last: i32) -> i32 {
+        let mut part = Some(first);
+        while let Some(here) = part {
+            let entries = here.entries();
+            let mut at = 0;
+            while at < entries.len() {
+                let bytes = dirent::NAME + entries.word(at + dirent::NAME_BYTES);
+                let entry = entries.part(at, bytes);
+                match self.add_laid_out(entry) {
+                    Added::Whole => {}
+                    Added::Cut => return 0,
+                    Added::Nothing => return last,
+                }
+                last = entry.long(dirent::GO_ON) as i32;
+                at += bytes;
+            }
+            part = here.next();
+        }
+        0
+    }
     /// Whether all of it had room.
     #[inline(always)]
     fn add_dots(&mut self, name: &[u8], inode: InodeId, next: i64) -> bool {
@@ -177,6 +245,17 @@ impl List {
         lay_out(self.aside, row, shown);
         self.add_part(bytes)
     }
+    #[inline(always)]
+    fn add_laid_out(&mut self, entry: &Bytes) -> Added {
+        let bytes = entry.len();
+        if self.bytes + bytes <= self.room.min(STAGE_BYTES) {
+            self.stage.part(self.bytes, bytes).take(entry);
+            self.bytes += bytes;
+            return Added::Whole;
+        }
+        self.aside.part(0, bytes).take(entry);
+        self.add_part(bytes)
+    }
     /// The entry that lies aside, or what there is room for.
     #[inline(always)]
     fn add_part(&mut self, bytes: u32) -> Added {
@@ -198,14 +277,21 @@ impl List {
 }
 /// What an entry says about its file.
 #[derive(Clone, Copy)]
-struct Shown {
-    file: i32,
-    kind: FileType,
+pub struct Shown {
+    pub file: i32,
+    pub kind: FileType,
 }
 impl Shown {
+    /// Without a file, what says why there is none.
+    pub const fn in_place_of_file(file: i32) -> Shown {
+        Shown {
+            file,
+            kind: FileType::Unknown,
+        }
+    }
     /// Nothing for a name that isn't there, as those of terminals that nobody has made. All others have a file.
     #[inline(always)]
-    fn of(row: &Entry) -> Option<Shown> {
+    pub fn of(row: &Entry) -> Option<Shown> {
         let inode = row.child().get()?;
         let kind = match inode.row().mode().get().kind() {
             // Preview 1 has no number for one.
@@ -227,6 +313,13 @@ impl Shown {
             kind: FileType::Char,
         })
     }
+}
+/// Puts an entry at a place on the disk Worker's stage. Answers how long it is.
+#[inline(always)]
+pub fn put_entry(stage: &Bytes, at: u32, row: &Entry, shown: Shown) -> u32 {
+    let bytes = dirent::NAME + row.name_bytes();
+    lay_out(stage.part(at, bytes + BEHIND), row, shown);
+    bytes
 }
 #[inline(always)]
 fn lay_out(to: &Bytes, row: &Entry, Shown { file, kind }: Shown) {

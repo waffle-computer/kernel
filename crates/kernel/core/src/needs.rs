@@ -25,6 +25,8 @@ use ground::word::Named;
 pub enum Need {
     /// All names of a directory.
     Names(InodeId),
+    /// What a listing of this directory shows behind this cookie. Not all of its names are in memory.
+    Listing(InodeId, i32),
     /// This page of a file.
     Page(InodeId, u32),
     /// So many pages from this one on.
@@ -46,7 +48,8 @@ const SAVE: i32 = i32::MIN;
 const PREVIOUS: i32 = SAVE + 1;
 pub const MAPPING: i32 = PREVIOUS + 1;
 pub const TRANSFER: i32 = MAPPING + 1;
-/// Beside the count of pages that are needed together. Nobody asks for so many.
+/// Beside the count of pages that are needed together. Nobody asks for so many. What is no page of a file has other numbers there, and
+/// those can have this bit too.
 const TOGETHER_BIT: u32 = 1 << 31;
 impl Need {
     /// Only a request for space or a save can be satisfied by freeing a closed file.
@@ -60,6 +63,7 @@ impl Need {
     pub fn note(self, area: &Area) -> Refusal {
         let (of, first, count) = match self {
             Need::Names(directory) => (Some(directory), store::LOAD_NAMES, 0),
+            Need::Listing(directory, cookie) => (Some(directory), store::LOAD_LIST, cookie as u32),
             Need::Page(inode, page) => (Some(inode), page as i32, 1),
             Need::Pages(inode, first, count) => (Some(inode), first as i32, count),
             Need::Together(inode, first, count) => {
@@ -96,7 +100,7 @@ const NAMES_AT: u32 = 16;
 const MOST_NAMES: u32 = 4096;
 #[inline(always)]
 fn is_about_names(first: i32) -> bool {
-    first == store::LOAD_NAMES
+    matches!(first, store::LOAD_NAMES | store::LOAD_LIST)
 }
 #[inline(always)]
 fn one_more(first: i32) -> u32 {
@@ -186,23 +190,28 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
         area.asked_save().put(ticket);
         return Ok(saved(ticket));
     }
-    let (of, first, count) = (area.need_of().get(), first as u32, area.need_count().get());
+    let (of, count) = (area.need_of().get(), area.need_count().get());
+    let is_together = first >= 0 && count & TOGETHER_BIT != 0;
+    let count = if is_together {
+        count & !TOGETHER_BIT
+    } else {
+        count
+    };
+    // Another name of the same directory is another question. For pages the count gets smaller with each try.
+    let is_same = !is_about_names(first) || row.count().is(count);
+    let first = first as u32;
     // Only the page retries a thread's call from the start. Other threads and Worker requests consume their own replies
     // in is_brought and is_brought_alone, so any completed reply here belongs to an earlier call.
-    if matches!(requester, Requester::Thread) && me.worker == Owner::PAGE {
+    if is_same && matches!(requester, Requester::Thread) && me.worker == Owner::PAGE {
         refused(row, of, first)?;
     }
-    put_question(row, of, first, count & !TOGETHER_BIT);
+    put_question(row, of, first, count);
     // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
     wake_disk();
-    let what = if count & TOGETHER_BIT != 0 {
-        TOGETHER
-    } else {
-        OWN
-    };
+    let what = if is_together { TOGETHER } else { OWN };
     Ok(match requester {
         Requester::Thread => what,
         Requester::Worker => what | question(row),
@@ -318,17 +327,21 @@ fn wait_for(outside: &mut Outside, me: Caller, what: u64) -> Result<u32, Stop> {
         }
     }
     // The pages have to stay until the call has the lock, so the answer does too. Whoever needs pages lets go of its file when its call
-    // is over, and of this with it.
-    if site.is_some() && row.errno().is(0) {
+    // is over, and of this with it. The page needs no site for that, but what a listing shows is only there as long as the answer.
+    let is_read_later =
+        me.worker == Owner::PAGE && what & SAVED == 0 && row.first().is(store::LOAD_LIST as u32);
+    if (site.is_some() || is_read_later) && row.errno().is(0) {
         return Ok(0);
     }
     outcome_of(row, what)?;
     Ok(0)
 }
-/// Which pages stay for a thread that has asked for some of a file.
+/// Which pages stay for a thread that has asked for some of a file, or for what a listing shows.
 #[inline(always)]
 fn site_for(me: Caller, row: &Load, what: u64) -> Option<WaitSite> {
-    if me.worker == Owner::PAGE || (row.first().get() as i32) < 0 {
+    let first = row.first().get() as i32;
+    let has_pages = first >= 0 || first == store::LOAD_LIST;
+    if me.worker == Owner::PAGE || !has_pages {
         return None;
     }
     match what {

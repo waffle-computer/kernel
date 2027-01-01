@@ -1,4 +1,4 @@
-/** What the disk Worker does in the tables that programs use too, in four parts that need each other. */
+/** What the disk Worker does in the tables that programs use too, in five parts that need each other. */
 import type { Copy } from "../../kernel/tables/disk.ts"
 import type { Layout } from "../../kernel/tables/store.ts"
 import type { MemoryPlaces } from "../cache/memory-places.ts"
@@ -63,10 +63,19 @@ export interface MemoryPages {
   /** Looks through some places for lost ones, if there are enough of them. False when there is nothing to do. */
   step(): boolean
 }
+/** What a listing shows of a directory of which only some names are in memory. */
+export interface Listings {
+  /**
+   * Answers the question in the row `load` of `LOADS`: what is behind this cookie in the directory in `row`. 0, or -errno. `ENOSPC` only
+   * while the pages for that have answers that others still have to read.
+   */
+  answer(load: number, row: number, cookie: number): number
+}
 export interface Helpers {
   readonly changes: Changes
   readonly names: NameCache
   readonly cache: PageCache
   readonly memory: MemoryPages
+  readonly listings: Listings
 }
 export type MakeHelpers = (given: Given) => Helpers

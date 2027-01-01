@@ -56,6 +56,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   away_there: ["a directory gets a table", "a directory gets another table"],
   give_away_up: ["nobody needs the pages for a table"],
   let_away_go: ["a directory loses its table"],
+  put_answer: ["somebody gets an answer to a listing"],
+  take_answers_back: ["nobody waits for the answers to two listings any more"],
   open: [
     "open a file",
     "make a file",
@@ -516,6 +518,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   expect_names: "it only looks",
   count_free_rows: "it only counts",
   find_away: "it only looks",
+  which_are_listed: "it only looks",
+  names_behind: "it only looks",
   one_more_asked: "it only reads what the last call of this Worker needed",
   take_long: "bytes from the stage",
   asked_over: "the question of the thread, which only its own Worker writes",

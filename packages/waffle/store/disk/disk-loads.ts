@@ -2,6 +2,7 @@ import { Errno } from "../../kernel/tables/files.ts"
 import {
   Head,
   type Layout,
+  LOAD_LIST,
   LOAD_NAMES,
   LOAD_ROOM,
   LoadField,
@@ -28,6 +29,7 @@ export interface LoadSource {
   readonly file: DiskFile
   readonly cache: Helpers["cache"]
   readonly names: Helpers["names"]
+  readonly listings: Helpers["listings"]
   /** Some of `count` pages, from the first one that is not in memory on. */
   load(ino: number, first: number, count: number): number
   /** Give the tree everything that was taken from memory. False when the disk lacks what that needs, and this file is among the changes. */
@@ -107,15 +109,19 @@ export class DiskLoads {
       if (Atomics.load(this.w, at + LoadField.STATE) !== LoadState.ASKED) continue
       const errno = this.loadOrWait(at, mayCommit)
       if (errno !== -Errno.NOSPC) this.answer(at, errno)
-      else if (this.source.cache.keepsSome) this.firstLeft = at
+      else if (this.keepsSome(at)) this.firstLeft = at
       else if (mayCommit) this.answer(at, errno)
     }
   }
+  /** Whether others keep the room that this question needs. A listing has pages of its own, so nothing else ever keeps it waiting. */
+  private keepsSome(at: number): boolean {
+    return this.w[at + LoadField.FIRST] === LOAD_LIST || this.source.cache.keepsSome
+  }
   /** As `loadFor`. When pages stay for others and there is no room, whoever has had its turn wakes this Worker from now on. */
   private loadOrWait(at: number, mayCommit: boolean): number {
-    const { w, source } = this
+    const { w } = this
     const errno = this.loadFor(at, mayCommit)
-    if (errno !== -Errno.NOSPC || !source.cache.keepsSome) return errno
+    if (errno !== -Errno.NOSPC || !this.keepsSome(at)) return errno
     if (w[Head.ROOM_AWAITED] !== Flag.DOWN) return errno
     Atomics.store(w, Head.ROOM_AWAITED, Flag.UP)
     // Somebody may have had its turn just before that.
@@ -134,6 +140,14 @@ export class DiskLoads {
     const { source } = this
     if (!source.updateTree(ino)) return -Errno.IO
     return first === LOAD_NAMES ? source.names.bring(ino) : source.load(ino, first, count)
+  }
+  /** What is behind a cookie in this directory, for the question in the row at `at`. */
+  private list(at: number, ino: number, cookie: number): number {
+    const { source } = this
+    if (!source.updateTree(ino)) return -Errno.IO
+    const errno = source.listings.answer((at - Head.LOADS) / LoadField.WORDS, ino, cookie)
+    source.trim()
+    return errno
   }
   private bring(ino: number, first: number, count: number): number {
     const { cache } = this.source
@@ -173,18 +187,20 @@ export class DiskLoads {
       w[at + LoadField.FIRST]!,
       w[at + LoadField.COUNT]!,
     ]
-    const isAgain = [at, ino, first].every((word, i) => word === this.endedAt[i])
+    // Another part of a directory is another place. For pages the count gets smaller with each try.
+    const question = [at, ino, first, first === LOAD_LIST ? count : 0]
+    const isAgain = question.every((word, i) => word === this.endedAt[i])
     // Throws when the file has ended before, as by the commit that was to make room. That says nothing about this place.
     this.source.file.getSize()
     try {
-      const errno = this.bring(ino, first, count)
+      const errno = first === LOAD_LIST ? this.list(at, ino, count) : this.bring(ino, first, count)
       // This place can be read. If the file ends here once more, that is another story.
       if (isAgain) this.endedAt = []
       return errno
     } catch (error) {
       if (!(error instanceof HandleLost)) throw error
       // When the same one ends it twice in a row, the disk cannot read this place, and everybody else has to go on.
-      this.endedAt = [at, ino, first]
+      this.endedAt = question
       if (isAgain) this.answer(at, -Errno.IO)
       throw error
     }
