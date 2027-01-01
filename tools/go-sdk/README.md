@@ -65,7 +65,7 @@ import that only the overlay adds:
 | `os.Chmod`, `File.Chmod`, `Root.Chmod`                                            | change the mode                                          |
 | `os.OpenFile`, `os.WriteFile`, `os.Mkdir`, `os.MkdirAll`, `os.CreateTemp`, `Root` | create with that mode, less the process's `umask`        |
 | `syscall.Umask`                                                                   | change the `umask` and return the former one             |
-| `os.Getwd`, `os.Chdir`, every relative path                                       | name the current folder, and change it                   |
+| `os.Getwd`, `os.Chdir`                                                            | name the current folder, and change it                   |
 
 A call that the kernel refuses returns the kernel's error.
 
@@ -78,9 +78,9 @@ of the text first, so `os.Chmod("link/../file", 0o600)` would change another fil
 
 The current folder is the kernel's too, and a program needs no `PWD`. As on Linux, `os.Getwd` returns
 `PWD` when that names the current folder, through a link for example, and the kernel's name
-otherwise. When another program moves the folder, relative paths follow it. When it has been
-removed, they fail with `ENOENT` until the program changes to another folder. That includes `.` and
-`..`, which still work on Linux. Absolute paths always work.
+otherwise. A relative path starts at the folder itself and not at its name. So it stays right when
+another program moves the folder, and it works when a folder above may not be searched. Opening a
+file is the exception, [see below](#what-doesnt).
 
 ## What doesn't
 
@@ -89,6 +89,15 @@ except for rights, `umask`, paths and the current folder:
 
 - `os.Chown`, `os.Lchown`, `File.Chown` and `Root.Chown` fail with `ENOSYS`. The kernel has
   no call that changes an owner.
+- Everything that opens a file or a folder (`os.Open`, `os.Create`, `os.ReadFile`, `os.WriteFile`,
+  `os.ReadDir`, `os.OpenRoot`, `os.RemoveAll`) asks for the name of the current folder first and
+  then opens the whole path. This is Go's own code for WASI. With a relative path it differs from
+  Linux in four cases:
+  - It fails with `EACCES` when a folder above the current one may not be searched.
+  - It fails with `ENAMETOOLONG` when the whole path is longer than about 4,096 bytes.
+  - It fails with `ENOENT` when the current folder has been removed, also for `.` and `..`.
+  - While another program moves the current folder and gives its name to another one, the file can
+    be opened or created in that other folder. Once the move is over, the path is right again.
 - `File.Chdir` changes to the path that the folder was opened with. When the folder has moved
   since, that is another folder or none.
 - `os/exec`, `os.Pipe` and `os.StartProcess` fail. A program can't start another one.
@@ -106,11 +115,12 @@ bun test tools/go-sdk/sdk.test.ts   # the checks above, without a toolchain
 bun run test:go-sdk                 # builds and runs programs
 ```
 
-`test:go-sdk` runs two programs with the overlay and without it, and compares their output with
-recordings from Linux: [one that uses every call about rights](tests/rights/main.go), and
+`test:go-sdk` runs three programs with the overlay and without it, and compares their output with
+recordings from Linux: [one that uses every call about rights](tests/rights/main.go),
 [one that starts with a missing, an old and a wrong `PWD`](tests/folder/main.go) and then changes,
-moves and removes its folder. It then runs Go's own tests of `os`, `syscall`, `internal/syscall/unix` and
-`io/fs`. [`go-tests.patch`](tests/go-tests.patch) takes out the lines that skip the tests of
+moves and removes its folder, and
+[one that works where the path of its folder doesn't lead](tests/relative/main.go). It then runs
+Go's own tests of `os`, `syscall`, `internal/syscall/unix` and `io/fs`. [`go-tests.patch`](tests/go-tests.patch) takes out the lines that skip the tests of
 rights and paths on WASI.
 
 ## Take a new version of Go
@@ -121,4 +131,4 @@ rights and paths on WASI.
 3. Read what changed. Update `library.patch` where it no longer applies, then the SHA-256
    of the originals.
 4. Update `tests/go-tests.patch` the same way. On Linux, `GO_SDK_RECORD=1 bun run test:go-sdk`
-   records both programs again with the new Go. Look at what changed, then run both tests.
+   records the three programs again with the new Go. Look at what changed, then run both tests.
