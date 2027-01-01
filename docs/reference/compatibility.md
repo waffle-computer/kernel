@@ -60,7 +60,7 @@ never makes the call: `exec_access`, `inherited_fd`, `interrupted`, `job_of`, `k
 cannot compile app: CompileError: unsupported import runtime_proc.job_of
 ```
 
-Mostly the import comes from Waffle libc 0.4.34 or older. Build the program again with the
+Waffle libc 0.4.34 and older can bring in `job_of` and `poll`. Build the program again with the
 [pinned libc](../wasi-libc.md), and prepare it again. If your own code imports one of the calls, use a
 call from the [import index](../host-abi.md#import-index) instead. In C, `posix_spawnp` and `waitpid`
 run a child, `execvp` replaces the current program, and `pipe2` makes a pipe.
@@ -69,24 +69,33 @@ No program of `@@PROGRAMS@@` imports any of them.
 
 ## Update an app from 0.0.212
 
-Programs have to be [prepared again](../contributor/program-builds.md#build-programs-for-one-version-of-the-runtime),
-and workspaces [have to be moved](#move-an-existing-workspace). In the app itself:
+[Prepare again](../contributor/program-builds.md#build-programs-for-one-version-of-the-runtime) each program
+that you ship prepared. Saved workspaces [have to be moved](#move-an-existing-workspace). In the app itself:
 
-- `createRuntime()` throws a `TypeError` for an option that it doesn't have. These are gone:
-  `onProcessAdmission`, `observeOperations`, `hostIdentity`, `processHost`, and `fs`, `preview1`,
-  `notification` and `processOwner` of `workers`. It also throws for `memoryGroups` and for `launcher`
-  of `programs`, which aren't built yet.
+- These options are gone: `onProcessAdmission`, `observeOperations`, `hostIdentity`, `processHost`, and
+  `fs`, `opfsIo`, `preview1`, `notification` and `processOwner` of `workers`. `createRuntime()` throws a
+  `TypeError` if one of them is set.
+- An app that gave `workers.fs` and `workers.opfsIo` removes both. The runtime then starts its own disk
+  Worker. If the page has to make that one itself, pass it as [`workers.disk`](../guides/bundlers.md#without-vite).
+- `memoryGroups`, `launcher` of `programs`, and `media` and `audioWorklet` of `workers` aren't built yet.
+  `createRuntime()` throws `NotBuiltYet` if one of them is set.
+- In Node and Bun leave out `workers`. `nodeWorkers()` is gone, and the runtime starts its own threads.
 - `registerAdapter()` takes [the address of a module](../guides/program-adapters.md) instead of a
   function, and works only on a page.
-- A package's program has no `argv0` any more. Each program gets the `argv` that it is started with.
+- Leave out `argv0` of a package's program. Each program gets the `argv` that it is started with.
 - `linkedSource()` [replaces `prepareLinkPlan`](../guides/link-libraries.md#coming-from-preparelinkplan).
-- `filesystem.sync()` replaces `flush()` and `drain()`.
-- `joinWorkspace()` with `lease.serve()` shares terminals between tabs. `connectRuntimeView()` and
-  `createViewPort()` are gone.
-- Of `workspaces`, only `eraseCorrupt()` is left. Name the one workspace of a runtime with
+- In place of `filesystem.flush()`, call `sync()`. Nothing replaces `filesystem.drain()`, which also waited for
+  reads under way. First await the operations that have to finish, then call `sync()`.
+- `connectRuntimeView()` and `createViewPort()` are gone. Another tab can show terminals
+  through `joinWorkspace()` and [`lease.serve()`](../guides/runtime-views.md), which 0.0.212 has too. Its
+  `output` now carries frames instead of bytes. Nothing replaces a view of a folder or a picture.
+- The object `workspaces` has only `eraseCorrupt()` left. A runtime opens its workspace with
   `filesystem: { storage: "opfs", name }`.
-- `runtime.processes()`, `registerHostAdapter()`, `nodeWorkers()`, `network().createHelper()`,
-  `display.grant()`, host commands and cooperative modules are gone.
+- A rooted folder no longer has `stageTree()`, `publishTree()`, `unpublishTree()` and `statMany()`.
+- `network().createHelper()` is gone. The option `networkEgress` of a command gives its programs a way out.
+- Also gone: `processes()`, `registerHostAdapter()`, `retainConsumer()`, `operationDiagnostics()`, `identities`
+  and `hostIdentity` of the runtime, `display().grant()`, packages with a `command` that runs on the page, and
+  modules registered with `cooperative: true`.
 
 [Release status](../status.md) lists the package entries that are gone and the calls that aren't built yet.
 
