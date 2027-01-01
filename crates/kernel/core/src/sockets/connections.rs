@@ -251,7 +251,7 @@ impl Try {
         }
         talk_to(me, row, address);
         let new = child.row();
-        // As on Linux only a connection by TCP has these options of its listener. `SO_PASSCRED`, which isn't here, is for both.
+        // As on Linux only a connection by TCP has these options of its listener. Linux also hands on `SO_PASSCRED` of a Unix one, which isn't here.
         if address.is_unix() {
             me.set(new.marks(), Marks::NONE);
         } else {
