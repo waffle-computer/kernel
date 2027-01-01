@@ -2174,7 +2174,7 @@ bytes copied. `setsockopt` takes a byte count by value.
 | --- | --- |
 | `SO_TYPE` 3, `SO_ACCEPTCONN` 30, `SO_PROTOCOL` 38, `SO_DOMAIN` 39 | Read only. |
 | `SO_ERROR` 4 | Reading clears the pending error. |
-| `SO_PEERCRED` 17 | Read only on all socket types. Three 32-bit words, peer PID, zero, zero. The last two words do not identify the peer's user or group. |
+| `SO_PEERCRED` 17 | Read only on all socket types. Three 32-bit words, the peer's PID, user and group. Without a Unix peer they are 0, -1 and -1. |
 | `SO_REUSEADDR` 2, `SO_BROADCAST` 6, `SO_KEEPALIVE` 9 | Set zero or nonzero. Reading returns 0 or 1. Setting the broadcast bit does not grant network access. |
 | `SO_SNDBUF` 7, `SO_RCVBUF` 8 | Setters succeed without changing the reported 65,536 bytes. |
 | `SO_LINGER` 13 | Two words, enabled and seconds. Enabled with zero seconds requests reset on close. |
