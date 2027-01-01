@@ -16,7 +16,7 @@ import type { ClientWebSocket, WebSocketEvents } from "../src/tcp-websocket.js"
 
 const WINDOW = 16384
 const UPLOADS = 12
-/** Uploads that the collector may miss. */
+/** What the collector may miss. */
 const MISSED = 2
 const target = { host: "echo.example", port: 80 }
 const remote = { address: "8.8.8.8", port: 80, family: "IPv4" } as const
@@ -165,7 +165,7 @@ async function queueInStream(wire: Wire, stream: TcpStream, bytes: Uint8Array): 
 }
 
 /** An upload that knows the views which the client made of it. */
-class Upload extends Uint8Array<ArrayBuffer> {
+class Upload extends Uint8Array {
   readonly views: WeakRef<object>[] = []
   override subarray(begin?: number, end?: number): Uint8Array<ArrayBuffer> {
     const view = super.subarray(begin, end)
@@ -322,7 +322,9 @@ for (const [carrier, open] of Object.entries({ webtransport, websocket })) {
       const upload = new Upload(4 * WINDOW)
       const { stream, writer } = await connected(wire, signal)
       const writing = writer.write(upload).catch((error: { code?: string }) => error.code)
-      await until(() => stream.counters.sendOutstandingBytes === WINDOW)
+      // The first window is on its way, and the client holds the rest until there is credit.
+      await until(() => upload.views.length === 2)
+      expect(stream.counters.sendOutstandingBytes).toBe(WINDOW)
       sendAnswer(wire)
       wire.end(Ending.TargetReset)
       expect(await writing).toBe("ECONNRESET")
