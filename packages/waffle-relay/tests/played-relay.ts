@@ -133,3 +133,24 @@ export const received = (stream: TcpStream, bytes: number) =>
 export async function until(condition: () => boolean): Promise<void> {
   while (!condition()) await new Promise((resolve) => setTimeout(resolve, 1))
 }
+
+/** Waits for the end of a stream's half: for a writer, until the client knows of the relay's end. */
+export const over = (half: { readonly closed: Promise<unknown> }) =>
+  half.closed.then(
+    () => "closed",
+    (error: { code?: string }) => error.code,
+  )
+
+/** Everything `reader` still gets, and how it ends. */
+export async function rest(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  const bytes: number[] = []
+  try {
+    for (;;) {
+      const next = await reader.read()
+      if (next.done) return { bytes: Uint8Array.from(bytes), end: "eof" }
+      bytes.push(...next.value)
+    }
+  } catch (error) {
+    return { bytes: Uint8Array.from(bytes), end: (error as { code?: string }).code ?? error }
+  }
+}

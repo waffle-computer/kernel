@@ -38,9 +38,14 @@ export type ConnectErrorCode =
 /**
  * V8 keeps the functions on an error's stack, and all they reach, until `stack` is first read. Ours
  * are made inside a connection's functions, so whoever kept the error would keep what it received.
+ * This holds with the default formatter. A program's own `Error.prepareStackTrace` may keep them.
  */
 export function formatStack(error: Error): void {
-  void error.stack
+  try {
+    void error.stack
+  } catch {
+    // The program's formatter has thrown. The connection must still end, with our own error.
+  }
 }
 export class RelayConnectError extends Error {
   constructor(readonly code: ConnectErrorCode) {

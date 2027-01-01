@@ -8,7 +8,9 @@ import {
   Ending,
   WINDOW,
   answer,
+  over,
   received,
+  rest,
   sendAnswer,
   target,
   until,
@@ -20,27 +22,6 @@ import {
 const UPLOADS = 12
 /** What the collector may miss. */
 const MISSED = 2
-
-/** Waits for the end of a stream's half: for a writer, until the client knows of the relay's end. */
-const over = (half: { readonly closed: Promise<unknown> }) =>
-  half.closed.then(
-    () => "closed",
-    (error: { code?: string }) => error.code,
-  )
-
-/** Everything `reader` still gets, and how it ends. */
-async function rest(reader: ReadableStreamDefaultReader<Uint8Array>) {
-  const bytes: number[] = []
-  try {
-    for (;;) {
-      const next = await reader.read()
-      if (next.done) return { bytes: Uint8Array.from(bytes), end: "eof" }
-      bytes.push(...next.value)
-    }
-  } catch (error) {
-    return { bytes: Uint8Array.from(bytes), end: (error as { code?: string }).code ?? error }
-  }
-}
 
 /** Leaves `bytes` in the stream's own queue: its reader lets go while a read waits for them. */
 async function queueInStream(wire: Wire, stream: TcpStream, bytes: Uint8Array): Promise<void> {
