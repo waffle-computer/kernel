@@ -6,4 +6,4 @@ When the page reads, lists or writes files that are only on the disk, or finds t
 
 `writeFile` that finds no room in memory leaves a program of the system and a file whose contents are still to come as they were. A watch tells names that are no UTF-8 as `listFiles` does.
 
-When two threads call `exec` at once, the arguments of the slower one are freed at once. While there is no room for a new name, a file can still get another one that needs no more room than its old one.
+When two threads call `exec` at once, the arguments of the slower one are freed at once. While new names find no room, a file can still get another one that needs no more room than its old one, unless a folder that came back from the disk has taken the last of it.

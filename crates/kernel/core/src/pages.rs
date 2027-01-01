@@ -718,6 +718,13 @@ pub fn cut_pages(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
     drop_maps(edit, inode, left);
     left
 }
+/// Whether the file has any page, in memory or on the disk.
+#[inline(always)]
+pub fn has_pages(row: &Inode) -> bool {
+    row.direct().iter().any(|place| !place.is(Place::Hole))
+        || row.indirect().get() != Place::Hole
+        || row.double().get() != Place::Hole
+}
 /// Behind the last page that the map of a file can name, as far as it goes now. Its size says less when it isn't that of these pages.
 #[inline(always)]
 pub fn most_named(row: &Inode) -> u32 {

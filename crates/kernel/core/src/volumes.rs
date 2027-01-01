@@ -5,6 +5,7 @@ use crate::held::Step;
 use crate::inodes::has_disk_worker;
 use crate::pages::{has_room_for, left_in_memory, pages_left};
 use crate::path::{Ending, Nameless};
+use crate::renewals::drop_unseen;
 use crate::room::with_room;
 use crate::shares::{left_of, most_of};
 use crate::stat::Head64;
@@ -214,13 +215,15 @@ fn room_of(quiet: Quiet, file: FileId) -> Result<Room, Refusal> {
 }
 
 /// Refuses what writing `size` bytes to this open file would be refused for, while its contents are elsewhere. The first change gives
-/// those up, so the page asks this before it. A wait for a save is part of the answer, as for a write.
+/// those up, so the page asks this before it. Pages that the file has all the same go here already: nobody sees them, and they would
+/// count twice. A wait for a save is part of the answer, as for a write.
 #[unsafe(no_mangle)]
 pub extern "C" fn has_room(caller: u32, fd: i32, size: f64) -> Answer {
     const ONLY: Step = Step(0);
     let (me, mut outside) = begin(caller);
     with_room::<false, _, _>(&mut outside, me.worker, |edit| {
         let Target { inode, .. } = target_of(Some(edit.quiet()), me, fd, ONLY)?;
+        drop_unseen(edit, inode);
         has_room_for(edit, inode.row().volume().get(), size)
     })
     .into()

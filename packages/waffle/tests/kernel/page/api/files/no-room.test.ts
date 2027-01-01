@@ -1,5 +1,7 @@
 /** `writeFile` where there is hardly any room: whether it finds that, and otherwise what the file has afterwards. */
 import { afterAll, afterEach, expect, test } from "bun:test"
+import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
+import { newStat, Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { Head, PAGE } from "../../../../../kernel/tables/store.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
@@ -43,10 +45,10 @@ test("a file that awaits its contents still awaits them", async () => {
 const DONE = { answer: undefined }
 const pagesOf = (count: number): Uint8Array<ArrayBuffer> => new Uint8Array(count * PAGE)
 /** A file in this folder whose contents are still to come. */
-async function pendingIn({ filesystem }: FileRuntime, folder: string) {
+async function pendingIn({ filesystem }: FileRuntime, folder: string, text = TOOL) {
   await filesystem.mkdirp(folder)
   const root = await filesystem.root(folder)
-  await root.createPending("late", await optionsFor(TOOL))
+  await root.createPending("late", await optionsFor(text))
   return {
     write: (pages: number) => errnoOf(filesystem.writeFile(`${folder}/late`, pagesOf(pages))),
     isPending: async () => (await root.stat("late")).pending === true,
@@ -113,3 +115,46 @@ test("a saved file may be larger than all files in memory", async () => {
   const late = await pendingIn(all, "/work")
   expect(await late.write(FEW * 4)).toEqual(DONE)
 })
+
+/** With 512 pages one step of a fill has 32. So the first one of `HALF_FILLED` fits into `LIMIT`, and the second doesn't. */
+const [LIMIT, HALF_FILLED] = [36, 40]
+/** Whoever wanted to read `late` has brought only its first pages. */
+async function halfFilledIn(all: FileRuntime, folder: string) {
+  const { files } = all
+  const text = "x".repeat(HALF_FILLED * PAGE)
+  const late = await pendingIn(all, folder, text)
+  const stat = newStat()
+  const places = files.inRust.placesOf(files)
+  expect(await places.patient(() => places.stat(`${folder}/late`, true, stat))).toBe(0)
+  const filled = await fillOnPage(files)(stat.row, stat.source.slice(), bytesOf(text))
+  expect(filled).toBe(-StoreErrno.NOSPC)
+  expect(await late.isPending()).toBe(true)
+  return late
+}
+/** Without the page for the map of the file, which counts only in a mounted volume. */
+const ROOM = { "/small": LIMIT - 1, "/run/app": LIMIT - 1, "/work": LIMIT } as const
+type Folder = keyof typeof ROOM
+async function startWithLimit(folder: Folder): Promise<FileRuntime> {
+  const maxBytes = LIMIT * PAGE
+  const isMount = folder === "/small"
+  const options = isMount ? {} : { filesystemBudget: { tmpfsBytes: maxBytes } }
+  const all = await start({ pages: 512, options })
+  if (!isMount) return all
+  await all.runtime.mounts.mount({ at: folder, type: "tmpfs", maxBytes, createMountPoint: true })
+  return all
+}
+const folders = Object.keys(ROOM) as Folder[]
+test.each(folders)("what half of a file has is room for its new contents in %s", async (folder) => {
+  const late = await halfFilledIn(await startWithLimit(folder), folder)
+  expect(await late.write(20)).toEqual(DONE)
+  expect(await late.isPending()).toBe(false)
+})
+test.each(folders)(
+  "a page more than ever fits is refused in %s, and then what fits goes in",
+  async (folder) => {
+    const late = await halfFilledIn(await startWithLimit(folder), folder)
+    expect(await late.write(ROOM[folder] + 1)).toBe(Errno.ENOSPC)
+    expect(await late.isPending()).toBe(true)
+    expect(await late.write(ROOM[folder])).toEqual(DONE)
+  },
+)

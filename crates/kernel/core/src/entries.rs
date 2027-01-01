@@ -49,7 +49,8 @@ fn has_zero(name: &Bytes) -> bool {
 /// deleted, and only that gives the disk room.
 const SPARED: u32 = 16;
 /// The rows of the longest name. A change can't take a row that it frees itself. So whatever needs more rows than it frees leaves these
-/// to those that don't, and a file can get another name that is as long while all others are in use.
+/// to those that don't, and a file can get another name that is as long while all others are in use. Names that come back from the disk
+/// leave none: with such a folder there can be too few for that.
 const FOR_A_MOVE: u32 = 1 + LONGEST_NAME.div_ceil(NamePiece::BYTES);
 
 /// What else happens to the rows of names.

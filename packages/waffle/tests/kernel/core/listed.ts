@@ -302,6 +302,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   write_nothing: ["take the name of a process away"],
   take_to_fill: ["take pages for a program that somebody changes"],
   fill: ["copy a program into its file", "open a program of several steps to change it"],
+  has_room: ["ask for room for a program that is there in part"],
   keep_waiting: ["keep a file that waits for the page"],
   give_pages_back: ["what an exception has left of a long write"],
   truncate: [
@@ -472,7 +473,6 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   getcwd: "it only looks",
   facts_of: "it only looks",
   facts_of_open: "it only looks",
-  has_room: "it only looks, but for the files that it frees as every write does",
   version: "a number of the build",
   staged: "an address",
   put: "bytes for the stage, which is the Worker's own",
