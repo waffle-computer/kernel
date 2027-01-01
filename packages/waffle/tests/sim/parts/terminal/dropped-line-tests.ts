@@ -10,28 +10,34 @@ import { SOON } from "./idle.ts"
 import { actorFor, Asks, Mode, N, PAGE, Saw, shellOf, type TerminalPlan } from "./plan.ts"
 import { TerminalProperty } from "./properties.ts"
 
-const LETTERS = 3
+export const LETTERS = 3
 const ASKS_MS = 20
 const NEXT_LINE_MS = 100
-const SHUTS_MS = 300
+export const SHUTS_MS = 300
 /** Longer than a late wake may take. */
-const HOLDS_MS = (5 * SOON) / MICROSECONDS
-const planWith = (firstMs: number): TerminalPlan => ({
+export const HOLDS_MS = (5 * SOON) / MICROSECONDS
+/** One reader, and nothing that happens to it. */
+export const ALONE: TerminalPlan = {
   isChecked: false,
   writers: [],
   reads: true,
   groups: [0],
   mode: Mode.LINES,
   holdsBack: false,
+  asks: [],
+  types: [],
+  sends: [],
+  ends: [],
+  mortals: [],
+  sizes: [],
+}
+const planWith = (firstMs: number): TerminalPlan => ({
+  ...ALONE,
   asks: [{ afterMs: ASKS_MS, what: Asks.FRESH, value: Mode.LINES }],
   types: [
     { afterMs: firstMs, letters: LETTERS },
     { afterMs: NEXT_LINE_MS, letters: LETTERS },
   ],
-  sends: [],
-  ends: [],
-  mortals: [],
-  sizes: [],
   shutsAfterMs: SHUTS_MS,
 })
 const READER = actorFor(0)
@@ -80,6 +86,12 @@ class LineDroppedAndNext extends LockOrders<TerminalPlan> {
 
 /** The fault that leaves out the wake for new keys. */
 export const NOT_TOLD = "reader-not-told-of-new-keys"
+/** The one that leaves it to whoever changes something next. */
+export const NEXT_CHANGE = "reader-told-with-the-next-change"
+export const TOO_LATE = {
+  property: TerminalProperty.GOES_ON,
+  cause: "there were keys for a reader that waited, and nobody told it",
+}
 
 export async function violationOf(
   suite: ThreadSuite<TerminalPlan>,
@@ -107,10 +119,7 @@ export function testDroppedLine(suite: ThreadSuite<TerminalPlan>): void {
       })
       expect(violation).toBeUndefined()
       const lost = await violationOf(suite, NOT_TOLD, () => one)
-      expect(lost.violation).toMatchObject({
-        property: TerminalProperty.GOES_ON,
-        cause: "there were keys for a reader that waited, and nobody told it",
-      })
+      expect(lost.violation).toMatchObject(TOO_LATE)
     },
     HANG_MS,
   )

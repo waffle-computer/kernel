@@ -60,6 +60,7 @@ export class Starting {
   /** While it waits for room for the program's memory. */
   rounds: Rounds | undefined
   private found: Program | undefined
+  private isKeptBack = false
   /** Which of the names it is at. */
   private at = 0
   /** How many scripts were on the way from there. */
@@ -101,6 +102,14 @@ export class Starting {
   /** What to start, once that is certain. While it is compiled it can turn out to be a copy of another one. */
   get program(): Program | undefined {
     return this.found?.toRun
+  }
+  /** This Worker keeps enough back for the program to begin here after all. */
+  get canComeBack(): boolean {
+    return this.isKeptBack
+  }
+  /** Notes whether it does. */
+  keepsBack(isEnough: boolean): void {
+    this.isKeptBack = isEnough
   }
   /** Goes on with the interpreter that a script names in `head`. Answers 0, or why it can't. */
   interpret(head: Uint8Array): number {

@@ -13,8 +13,8 @@ export const pipeFaults = [
     "block-taken-back-with-bytes-in-it",
     ORDER,
     PIPES,
-    "row.is_used().get() && held(row) == 0",
-    "row.is_used().get()",
+    "row.block().get().filter(|_| held(row) == 0)",
+    "row.block().get()",
   ),
   fault(
     "moved-to-a-block-only-up-to-the-end-of-the-ring",
@@ -41,8 +41,8 @@ export const pipeFaults = [
     "block-given-back-and-still-used",
     PartProperty.TABLES,
     PIPES,
-    "        free_block(me, block);\n        me.set(row.block(), None);\n        me.set(row.bytes(), SMALL_BYTES);\n",
-    "        free_block(me, block);\n",
+    "        me.add(global::blocks(), -1);\n        me.set(row.block(), None);\n        me.set(row.bytes(), SMALL_BYTES);\n",
+    "        me.add(global::blocks(), -1);\n",
   ),
   fault(
     "no-block-taken-back-from-an-empty-pipe",
@@ -56,8 +56,8 @@ export const pipeFaults = [
     "reader-called-only-when-there-is-much",
     WAITS,
     PIPES,
-    "    me.add_hot(row.head(), count as i32);\n    wake_waiters(me, row.read_wait());\n",
-    "    me.add_hot(row.head(), count as i32);\n    let now = held(row);\n    if now >= PIPE_BUF || row.bytes().get() - now < PIPE_BUF {\n        wake_waiters(me, row.read_wait());\n    }\n",
+    "    me.add_hot(row.head(), count as i32);\n    wake_for(me, row.read_wait(), Ready::READ);\n",
+    "    me.add_hot(row.head(), count as i32);\n    let now = held(row);\n    if now >= PIPE_BUF || row.bytes().get() - now < PIPE_BUF {\n        wake_for(me, row.read_wait(), Ready::READ);\n    }\n",
   ),
   fault(
     "writer-called-only-when-all-is-read",
@@ -248,7 +248,7 @@ export const pipeFaults = [
     "block-given-and-no-reader-called",
     WAITS,
     LENT,
-    "    wake_waiters(me, row.read_wait());\n",
+    "    wake_for(me, row.read_wait(), Ready::READ);\n",
     "",
   ),
   fault(

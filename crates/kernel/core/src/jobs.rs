@@ -3,7 +3,7 @@
 use crate::calls::begin;
 use crate::ends::drop_from;
 use crate::memories::{has_bit, has_memory, memory_of, put_bit};
-use crate::pipes::allocate;
+use crate::pipes::{allocate, count_freed};
 use crate::signals::rows_in_use;
 use abi::layout::{Errno, Job, ProcessState, WorkerState, job_for};
 use abi::times::Moment;
@@ -97,7 +97,7 @@ pub extern "C" fn send_job(
         let to = To::from_number(to);
         if let To::Only(worker) = to {
             set_job(locked, me.slot, request, me.thread);
-            place_in(locked, me.slot, worker);
+            place_there(locked, me.slot, Some(worker), now);
             return Ok(true);
         }
         let memory = job_memory(me.thread, request.kind, request.from);
@@ -171,8 +171,7 @@ fn place_job(me: Locked, slot: Slot, now: Moment, found: Option<WorkerId>) {
 /// A program with an adapter is different: only the Worker for lanes can start it, whether that is there or not. It goes there as any
 /// other start of such a program does. After its burial the next one takes what it finds.
 pub fn place_there(me: Locked, slot: Slot, only: Option<WorkerId>, now: Moment) {
-    match only.filter(|&only| only == WorkerId::LANES || !only.row().state().is(WorkerState::Dead))
-    {
+    match only.filter(|&only| only == WorkerId::LANES || is_there(only)) {
         Some(only) => place_in(me, slot, only),
         None => place(me, slot, now),
     }
@@ -361,7 +360,7 @@ pub fn free_job_blocks(me: Locked, first: BlockId, bytes: u32) {
         me.set(block.owner(), None);
         count += 1;
     }
-    me.add(global::blocks(), -count);
+    count_freed(me, count);
 }
 /// Blocks for what a job of the caller needs. They return with the job, or with the caller. The first of them and one more, or 0
 /// when there are not so many behind each other.

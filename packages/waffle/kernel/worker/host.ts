@@ -66,6 +66,7 @@ import { pack, packState, unpack, unpackState } from "./hand-over.ts"
 import { compileAhead, type Lent, type ProgramFile, worked } from "./program-file.ts"
 import { KnownPrograms } from "./known-programs.ts"
 import { ProgramFinder, Starting } from "./starting.ts"
+import { comesBack } from "./instances/kept-back.ts"
 import { Instances } from "./instances/instances.ts"
 import type { MemoryBudget, Waiting } from "./instances/memory-budget.ts"
 import { reasonOf } from "./instances/refusal.ts"
@@ -115,6 +116,7 @@ export abstract class Host implements Lifecycle {
     turns: 0,
     sent: 0,
     moved: 0,
+    returned: 0,
     taken: 0,
     takenMs: 0,
     takenMostMs: 0,
@@ -428,7 +430,10 @@ export abstract class Host implements Lifecycle {
     const program = p.next!
     if (!keepsFile(program)) this.closeFile(p.slot)
     const at: Waiting = { rounds: undefined }
-    const errno = this.room.toGoOn(p, program, at)
+    return this.launched(p, program, at, this.room.toGoOn(p, program, at))
+  }
+  /** `errno` is what `Room.toGoOn` has just answered. */
+  private launched(p: Task, program: Program, at: Waiting, errno: number): Image | undefined {
     if (errno === BLOCK) return this.launchWithRoom(p, program, at)
     if (errno !== 0) return this.notLaunched(p, -errno)
     return this.startIn(this.room.take(p, program)!, p)
@@ -1021,7 +1026,13 @@ export abstract class Host implements Lifecycle {
     // The Worker that answers lanes compiles it.
     if (start.hasAdapter) return this.startApart(p, start, program)
     const early = this.earlyImage(p, program)
-    if (early) return this.finder.checkWhole(program, early) || this.become(p, start, program)
+    if (early) {
+      const refused = this.finder.checkWhole(program, early)
+      if (refused) return refused
+      // Even when there is nothing. While it waited here for the compiler, its parent would need a memory too, and end without one.
+      this.keepBack(p, program)
+      return this.become(p, start, program)
+    }
     const waits = this.prepared(p, start, program)
     if (waits !== 0) return waits
     const next = start.program!
@@ -1031,8 +1042,31 @@ export abstract class Host implements Lifecycle {
   }
   /** 0 when there is room for `program`, here or where it starts, or `BLOCK`. Whoever asks can still hear that there is none. */
   private makeRoom(p: Task, start: Starting, program: Program): number {
-    const leaves = this.isTaken(p, program) && this.room.fitsElsewhere(p, program)
-    return leaves ? 0 : this.room.toBecome(p, program, this.calls.caller ?? p, start)
+    const canComeBack =
+      this.isTaken(p, program) &&
+      this.room.fitsElsewhere(p, program) &&
+      this.canComeBack(p, program)
+    start.keepsBack(canComeBack)
+    return canComeBack ? 0 : this.room.toBecome(p, program, this.calls.caller ?? p, start)
+  }
+  /** Whether enough is kept back here for `program` to begin after all when the Worker that takes `p` gets no memory. */
+  private canComeBack(p: Task, program: Program): boolean {
+    return this.keepBack(p, program) === undefined
+  }
+  /** Or why there is too little. */
+  private keepBack(p: Task, program: Program): unknown {
+    return this.room.keepBack(p, program, () => this.isStarting(p))
+  }
+  /** Whether the next program of `p` has not begun. It is on its way to another Worker, or waits here until it can. */
+  private isStarting({ home, pid, starting }: Task): boolean {
+    const { kernel } = this
+    if (kernel.proc(home, P.Pid) !== pid) return false
+    const state: ProcState = kernel.proc(home, P.State)
+    const isThere = state === ProcState.Running || state === ProcState.Ready
+    if (!isThere) return false
+    if (starting || this.tasks.get(home)?.next) return true
+    // The core sets the job before it clears the other.
+    return kernel.proc(home, P.After) !== Job.None || kernel.proc(home, P.Job) !== Job.None
   }
   /** Whether another Worker takes `p` to start `program` there. */
   private isTaken(p: Task, program: Program): boolean {
@@ -1061,7 +1095,7 @@ export abstract class Host implements Lifecycle {
   private startsApart(p: Task, program: Program): boolean {
     return this.kernel.hasThreads(p.slot) || this.mustLeave(p, program) || keepsFile(program)
   }
-  private become(p: Task, { request, name }: Starting, program: Program): number {
+  private become(p: Task, { request, name, canComeBack }: Starting, program: Program): number {
     this.counters.execs++
     this.files.questions.forget(p.slot)
     p.argv = request.argv
@@ -1077,7 +1111,7 @@ export abstract class Host implements Lifecycle {
     if (p.image) this.returnMemory(p.image, p)
     const stays = this.room.has(p)
     if (!stays && program.module) this.room.makeWay(p, program)
-    if (stays || program.id === NONE || !this.goesAway(p) || !this.send(p, program))
+    if (stays || program.id === NONE || !this.goesAway(p) || !this.send(p, program, canComeBack))
       p.next = program
     return GONE
   }
@@ -1114,7 +1148,9 @@ export abstract class Host implements Lifecycle {
     // What a program behind a lane has doesn't count.
     const waits = hasAdapter
       ? 0
-      : this.room.toBecomeElsewhere(p, program, this.calls.caller ?? p, start)
+      : this.room.toBecomeElsewhere(p, program, this.calls.caller ?? p, start, () =>
+          this.isStarting(p),
+        )
     if (waits !== 0) return waits
     const only = hasAdapter ? kernel.bell!.worker : this.onlyIn(p, program)
     // The next program goes on with the time that this thread has run until now.
@@ -1128,7 +1164,9 @@ export abstract class Host implements Lifecycle {
     // The Worker of a program with an adapter can't take it from the tables, where the core keeps the path of the file.
     const strings = pack(argv, environ, hasAdapter ? path : "")
     // Until the process has the file and these, they belong to the thread that asks, and end with its Worker.
-    const job = this.request(p, p.slot, module, START, strings)
+    // For one with an adapter nothing is kept back here, though it can have a number.
+    const kind = hasAdapter ? START : this.startJobOf(program)
+    const job = this.request(p, p.slot, module, kind, strings)
     if (!job) {
       kernel.releaseFiles(p.slot)
       return -ENOMEM
@@ -1194,14 +1232,15 @@ export abstract class Host implements Lifecycle {
     return kind === FileKind.PipeRead || kind === FileKind.PipeWrite
   }
   /** Let another Worker start the program of `p`. False when it stays here. */
-  private send(p: Task, program: Program): boolean {
+  private send(p: Task, program: Program, canComeBack = this.canComeBack(p, program)): boolean {
+    if (!canComeBack) return false
     // Afterwards its row may only be written where it is then.
     this.stopClock(p)
     p.moved = this.handOver(
       p,
       program,
       this.mayQueue(p, program, Job.Exec),
-      START,
+      this.startJobOf(program),
       pack(p.argv, p.environ),
     )
     if (p.moved) this.counters.sent++
@@ -1226,6 +1265,24 @@ export abstract class Host implements Lifecycle {
     this.counters.moved++
     this.forgetTask(p)
     this.release(snapshot)
+    return true
+  }
+  /** The job says who has kept something back for the program. Nobody has for one with a shared memory, or from a file. */
+  private startJobOf(program: Program): JobKind {
+    if (!comesBack(program)) return START
+    return { kind: Job.Exec, value: this.kernel.worker + 1, arena: 0, from: 0 }
+  }
+  /** Gives `p`, for which there is no room here, back to whoever has sent it with this `job`. False when nothing waits for it there. */
+  private giveBackJob(p: Task, job: JobRequest): boolean {
+    const { kernel } = this
+    const sender = job.value - 1
+    if (sender === NONE || sender === kernel.worker) return false
+    this.stopClock(p)
+    this.standStill(p)
+    kernel.giveJob(p.slot, sender, { ...job, value: START.value })
+    p.moved = true
+    this.forgetTask(p)
+    this.counters.returned++
     return true
   }
   private handOver(
@@ -1330,14 +1387,14 @@ export abstract class Host implements Lifecycle {
     const data = unpackState(kernel.data(job.block, job.bytes), task)
     if (job.kind === Job.Exec) {
       const [argv, environ] = unpack(data)
-      kernel.changes.finishJob(slot)
       task.argv = argv
       task.environ = environ
       task.next = program
       // It may have been one of several threads before.
       task.entry = undefined
+      if (!file && program.module) return this.launchSent(task, program, job)
+      kernel.changes.finishJob(slot)
       if (file) return this.startFile(task, program, file)
-      if (program.module) return this.launch(task)
       return this.bringFor(task, program, job.kind, (errno) =>
         this.startCompiled(task, program, errno),
       )
@@ -1361,6 +1418,16 @@ export abstract class Host implements Lifecycle {
     rewind(image, job.arena, task.entry, this.entrance)
     kernel.changes.finishJob(slot)
     return image
+  }
+  /** As `launch`, for a program that another Worker has sent with this `job`. */
+  private launchSent(p: Task, program: Program, job: JobRequest): Image | undefined {
+    this.closeFile(p.slot)
+    const at: Waiting = { rounds: undefined }
+    const errno = this.room.toGoOn(p, program, at)
+    if (errno === BLOCK && this.giveBackJob(p, job)) return undefined
+    // The other Worker keeps something back for as long as `p` has this.
+    this.kernel.changes.finishJob(p.slot)
+    return this.launched(p, program, at, errno)
   }
   private keep(program: Program, saved: Snapshot, at: Waiting): undefined {
     return this.goOnWithRoom(program, this.copied(saved), at)
