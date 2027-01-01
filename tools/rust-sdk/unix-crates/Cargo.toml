@@ -26,4 +26,6 @@ nix = { version = "0.32.0", features = [
   "uio",
   "user",
 ] }
+num_cpus = "1.17.0"
+rayon = "1.11.0"
 walkdir = "3.1.1"

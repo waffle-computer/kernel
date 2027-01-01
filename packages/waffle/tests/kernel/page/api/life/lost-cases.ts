@@ -300,12 +300,13 @@ export const lostCases: readonly PageCase[] = [
       await place.runtime.dispose()
       const lines = "/work/lines"
       const check = `[ -s ${lines} ] && ! grep -v '^line$' ${lines} >/dev/null && echo whole`
-      const said = await withBreakable(async (runtime, { failures, tell }) => {
-        await sh(runtime, "true")
+      const said = await withBreakable(async (runtime, breakable) => {
+        // Start the writer as the first command so it has Worker 0 to itself.
         const busy = spawn(runtime, ["-c", `while :; do echo line >>${lines}; done`])
-        await sleep(200)
-        tell(0, Order.Close)
-        return [await endOf(busy.result), await sh(runtime, check), failures]
+        const wrote = async () => ((await runtime.filesystem.stat(lines))?.size ?? 0) > 0
+        if (!(await until(wrote))) throw new Error("the writer did not write a line")
+        await tellBusyWorker(breakable, Order.Close)
+        return [await endOf(busy.result), await sh(runtime, check), breakable.failures]
       }, inVolume("lost-files"))
       const [end, whole, failures] = said
       return [end, whole, await printed("lost-files", check), failures]
@@ -330,7 +331,7 @@ export const lostCases: readonly PageCase[] = [
   },
   {
     name: "a Worker that breaks down and goes on is reported, and its programs go on",
-    right: ["through\n", 1, true, {}],
+    right: [["through\n"], 1, true, {}],
     async got(place) {
       await place.runtime.dispose()
       const said: unknown[] = []
@@ -338,11 +339,13 @@ export const lostCases: readonly PageCase[] = [
         withBreakable(async (runtime, breakable) => {
           const { failures } = breakable
           await sh(runtime, "true")
-          const busy = spawn(runtime, WAIT)
+          const { results } = await runInEach([0], WAIT, runtime, breakable)
           await tellBusyWorker(breakable, Order.Throw)
-          await until(async () => failures.length > 0)
-          await sh(runtime, `echo >${GO}`)
-          said.push(textOf((await busy.result).stdout.bytes), failures.length)
+          if (!(await until(() => failures.length > 0))) throw new Error("no error from Worker 0")
+          await runtime.filesystem.writeFile(GO, "")
+          // Any of the waiting shells could be in Worker 0. Check them all.
+          const outputs = (await Promise.all(results)).map(({ stdout }) => textOf(stdout.bytes))
+          said.push(Array.from(new Set(outputs)), failures.length)
           said.push(failures[0]!.includes("broken on purpose"))
         }),
       )

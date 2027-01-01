@@ -1,6 +1,6 @@
 //! A new file, directory or link under a name.
 use crate::calls::Caller;
-use crate::entries::{NewEntry, may_add, pieces, put_pieces};
+use crate::entries::{Beside, NewEntry, may_add, pieces, put_pieces};
 use crate::inodes::{Times, dirty_inode, lacks_room, no_room, touch_directory};
 use crate::names::new_name;
 use crate::notices::{By, tell};
@@ -172,11 +172,11 @@ impl NewFile {
         let inode = NewInode::plan(edit, parent.row().volume().get())?;
         Ok(NewFile {
             parent,
-            entry: NewEntry::plan(edit, parent, name, text, 0)?,
+            entry: NewEntry::plan(edit, parent, name, text, Beside::Nothing)?,
             inode,
         })
     }
-    /// The same for what a system begins with. A full disk is no reason to refuse that.
+    /// The same for a list of the page. A full disk is no reason to refuse that.
     #[inline(always)]
     pub fn plan_without_room(
         edit: Edit,
@@ -184,12 +184,13 @@ impl NewFile {
         parent: InodeId,
         name: Name<'static>,
         text: u32,
+        beside: Beside,
     ) -> Result<NewFile, Refusal> {
         may_add(who, parent, name)?;
         let inode = NewInode::plan_without_room(edit, parent.row().volume().get())?;
         Ok(NewFile {
             parent,
-            entry: NewEntry::plan(edit, parent, name, text, 0)?,
+            entry: NewEntry::plan(edit, parent, name, text, beside)?,
             inode,
         })
     }

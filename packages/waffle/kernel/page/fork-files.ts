@@ -185,9 +185,10 @@ class SharedFile {
     }
   }
   private failed(error: unknown): void {
-    this.bypassCache = true
     this.loading = undefined
     const isMemory = outOfMemory(error)
+    // Without memory the answer was right. Whoever asks again soon should not have to load it again.
+    if (!isMemory) this.bypassCache = true
     try {
       if (!isMemory) this.options.onError(error)
     } finally {

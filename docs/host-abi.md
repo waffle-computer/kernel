@@ -749,6 +749,19 @@ delivered every line. Linux retained a later part of the echo, while Waffle reta
 Waffle processes input in order. If unread input fills the slave queue, a restart key behind
 that input waits for a read or flush. Linux can look ahead for flow keys.
 
+A program that types may look late or never. So the last 4 KiB of the ring are kept for its echo:
+slave writes wait once 28 KiB are unread, and what is typed still shows behind that. Once the echo
+has filled those 4 KiB too, input goes on and further echo is left out. Linux keeps as much. The page
+always looks, so output there can take the whole ring, and a key waits for room, so nothing is
+missing on the screen.
+
+Input that nobody has read stays when `ICANON` is cleared and set again. The line that was being
+typed then counts as finished, and further keys wait until there is room behind it.
+
+`tcflush` counts from the side that calls it. On the master `TCIFLUSH` discards what the program has
+printed, and `TCOFLUSH` the typed bytes that the terminal has not taken yet. What it has taken stays
+readable for the program, as on Linux.
+
 ### Job control
 
 Job control on controlling terminals follows POSIX semantics:
@@ -776,8 +789,8 @@ Job control on controlling terminals follows POSIX semantics:
 - Background writes when `TOSTOP` is set, and background mutating terminal ioctls (`TCSETS*`,
   `TCFLSH`, `TCSBRK`, `TCXONC`, `TIOCSPGRP`), return `-EIO` for an orphaned process group and
   otherwise deliver `SIGTTOU` to the caller's process group (proceeding directly if `SIGTTOU` is
-  ignored or blocked). `TIOCSPGRP` of an orphaned process group returns `-ENOTTY` instead, as on
-  Linux.
+  ignored or blocked). On the master only `TCSETS*` does so, because both sides share the settings.
+  `TIOCSPGRP` of an orphaned process group returns `-ENOTTY` instead, as on Linux.
 - Closing the last PTY master sends `SIGHUP` and `SIGCONT` to the session leader. When the leader
   exits, the former foreground group gets both signals. Acquiring another controlling terminal
   clears the saved group. If the leader exits with a PTY still attached, its foreground group
@@ -1602,8 +1615,7 @@ runtime_fs.fd_add_seals(fd: u32, seals: u32) -> errno
 The five `sem_*` imports are in [Named semaphores](#named-semaphores).
 
 `nprocessors` writes the kernel's CPU count as a little-endian u32. The kernel reports the host's
-`navigator.hardwareConcurrency`, from one to sixteen processors: half the per-process limit of 32
-secondary pthreads, regardless of current occupancy. Both
+`navigator.hardwareConcurrency`, from one to sixteen processors, regardless of current occupancy. Both
 `sysconf(_SC_NPROCESSORS_ONLN)` and `sysconf(_SC_NPROCESSORS_CONF)` use this count.
 `uname_release` writes `6.18.0-waffle` followed by a NUL. It returns `ERANGE` if
 the buffer cannot hold both. Each call checks its entire output span first and returns
@@ -1870,8 +1882,15 @@ Threads share the process's descriptors and memory. Each has a
 
 ### Thread limits
 
-A process can have 32 secondary threads in addition to its main thread.
-The per-user limit below also applies.
+A process can have 128 secondary threads in addition to its main thread. With
+all of them alive, `pthread_create` fails with `EAGAIN` until one has ended.
+This limit doesn't keep the process from calling `fork`.
+
+All processes and threads of a page share a table of 320 rows. Programs can't
+take the last 8, which are for commands that the page starts. When no other row
+is free, `pthread_create`, `fork` and `posix_spawn` fail with `EAGAIN`. A thread
+gives its row back after it has ended. A child that has ended keeps its row until
+its parent waits for it, as on Linux. The per-user limit below also applies.
 
 ### When a thread ends
 

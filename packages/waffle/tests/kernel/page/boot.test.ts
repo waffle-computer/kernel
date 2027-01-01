@@ -196,7 +196,6 @@ test("a page without a volume that is given up while its disk Worker starts make
   const system = await needingWorker()
   const stopped = system.stop()
   await Bun.sleep(QUIET_MS)
-  // It says so because the lock of the page is free.
   workers[1]!.onmessage!({ data: { otherLocks: true } })
   await stopped
   await Bun.sleep(QUIET_MS)

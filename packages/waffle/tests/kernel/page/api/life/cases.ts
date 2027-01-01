@@ -1,5 +1,5 @@
 /** How a runtime starts and ends in a real browser, and what is left of it. Each case has runtimes of its own, one after the other. */
-import { waitOnPage } from "../../../../../kernel/events/page-waits.ts"
+import { waitOnPage } from "../../../../../kernel/tables/page-wait.ts"
 import { Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
