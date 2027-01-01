@@ -17,14 +17,17 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 
 /** What was wrong once. */
 export const repairedCases: Readonly<Record<string, TabsInput>> = {
-  // The second tab's disk Worker waits for the volume of the first one, and its sign is from the middle of the clear. The files go while it
-  // lists the folder. If it makes its file after that, in the folder from before, the browser refuses the site's files to the third tab.
+  // The first page is busy, so the second tab's disk Worker waits in line for the volume. It gets that when the first page has crashed, and
+  // its sign is from the middle of the clear. The files go while it lists the folder. If it makes its file after that, in the folder from
+  // before, the browser refuses the site's files to the third tab.
   "a clear that takes the files while a disk Worker with a new sign lists the folder": {
     engine: Engine.Chromium,
-    tabs: [PHONE],
+    tabs: [DESKTOP],
     steps: [
-      step(Act.WRITE, 0),
-      step(Act.SWITCH, 0, 0, 1),
+      step(Act.WRITE, 0, 1000),
+      step(Act.STALL, 0, 0, 1),
+      step(Act.OPEN, 0, 170, 1),
+      step(Act.CRASH, 0, 160),
       step(Act.CLEAR, 0, REST_MS),
       step(Act.OPEN, 0, REST_MS, 1),
     ],
