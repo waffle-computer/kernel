@@ -29,6 +29,7 @@ export const RUST_SDK_SUITES = [
   "tempfile",
   "mio",
   "tokio",
+  "unix-crates",
   "pager",
   "package",
 ].map((suite) => `tools/rust-sdk/${suite}.test.ts`)
