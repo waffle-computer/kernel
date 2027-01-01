@@ -1,138 +1,25 @@
 // How a connection ends for the program: what arrived before the end is read first. Every test runs
-// over a fake relay on both carriers, which ends a connection in the order the real one does.
+// over a fake relay on both carriers.
 import { expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
-import { createRelayConnect } from "../src/tcp-client.js"
 import { encodeStreamFrame } from "../src/tcp-frame-stream.js"
+import type { TcpStream } from "../src/tcp-protocol.js"
 import {
-  OpenHeaderDecoder,
-  encodeOpenHeader,
-  frameCredit,
-  frameData,
-  type TcpFrame,
-  type TcpStream,
-} from "../src/tcp-protocol.js"
-import type { ClientWebSocket, WebSocketEvents } from "../src/tcp-websocket.js"
+  Ending,
+  WINDOW,
+  answer,
+  received,
+  sendAnswer,
+  target,
+  until,
+  websocket,
+  webtransport,
+  type Wire,
+} from "./played-relay.js"
 
-const WINDOW = 16384
 const UPLOADS = 12
 /** What the collector may miss. */
 const MISSED = 2
-const target = { host: "echo.example", port: 80 }
-const remote = { address: "8.8.8.8", port: 80, family: "IPv4" } as const
-const reply = { v: 1, ok: true, remote, window: WINDOW } as const
-/** How the relay ends a carrier, as WebSocket close codes and WebTransport stream endings. */
-enum Ending {
-  Graceful,
-  TargetReset,
-  DrainExpired,
-}
-const closeCode = {
-  [Ending.Graceful]: 1000,
-  [Ending.TargetReset]: 4001,
-  [Ending.DrainExpired]: 4003,
-}
-
-/** The relay's side of one open connection. */
-interface Wire {
-  readonly relay: ReturnType<typeof createRelayConnect>
-  send(frame: TcpFrame): void
-  end(how: Ending): void
-}
-
-function encodeMessage(frame: TcpFrame): Uint8Array {
-  if (frame.kind === "data") return frameData(frame.bytes)
-  return frame.kind === "credit" ? frameCredit(frame.bytes) : Uint8Array.of(1)
-}
-
-function websocket(): Wire {
-  let events: WebSocketEvents | undefined
-  const socket: ClientWebSocket = {
-    bufferedAmount: 0,
-    send(data) {
-      if (typeof data === "string") queueMicrotask(() => events?.message(JSON.stringify(reply)))
-    },
-    close: (code) => queueMicrotask(() => events?.close(code)),
-    listen(value) {
-      events = value
-      queueMicrotask(() => value.open())
-      return () => {
-        events = undefined
-      }
-    },
-  }
-  return {
-    relay: createRelayConnect({
-      endpoint: "https://relay.example/",
-      getToken: () => "fixture",
-      carriers: ["websocket"],
-      windowBytes: WINDOW,
-      webSocket: () => socket,
-    }),
-    send: (frame) => events!.message(encodeMessage(frame)),
-    // The client may have closed first, and its close and the relay's cross.
-    end: (how) => events?.close(closeCode[how]),
-  }
-}
-
-function webtransport(): Wire & { sendBytes(bytes: Uint8Array<ArrayBuffer>): void } {
-  let output: ReadableByteStreamController
-  /** The relay's answer to one open header. Later connections share the session. */
-  const openStream = () => {
-    let opened = false
-    const header = new OpenHeaderDecoder()
-    const readable = new ReadableStream<Uint8Array>({
-      type: "bytes",
-      start(controller) {
-        output = controller as ReadableByteStreamController
-      },
-    })
-    const writable = new WritableStream<Uint8Array>({
-      write(bytes) {
-        if (opened || !header.push(bytes)) return
-        opened = true
-        output.enqueue(encodeOpenHeader(reply) as Uint8Array<ArrayBuffer>)
-      },
-    })
-    return { readable, writable }
-  }
-  const closed = Promise.withResolvers<void>()
-  const discovery = { v: 1, webtransport: { url: "https://127.0.0.1:4433/v1/tcp/wt" } }
-  return {
-    relay: createRelayConnect({
-      endpoint: "https://relay.example/",
-      getToken: () => "fixture",
-      carriers: ["webtransport"],
-      windowBytes: WINDOW,
-      webTransport: () => ({
-        ready: Promise.resolve(),
-        closed: closed.promise,
-        createBidirectionalStream: async () => openStream(),
-        close: () => closed.resolve(),
-      }),
-      fetch: Object.assign(async () => Response.json(discovery), { preconnect: () => {} }),
-    }),
-    send: (frame) => output.enqueue(encodeStreamFrame(frame)),
-    sendBytes: (bytes) => output.enqueue(bytes),
-    end(how) {
-      if (how === Ending.DrainExpired) output.error(new Error("RESET_STREAM 3"))
-      else output.close()
-    },
-  }
-}
-
-const answer = Uint8Array.from({ length: 10_000 }, (_, index) => index % 251)
-/** The answer as the relay forwards it: one frame for each read from the target. */
-function sendAnswer(wire: Wire): void {
-  wire.send({ kind: "data", bytes: answer.slice(0, 7000) })
-  wire.send({ kind: "data", bytes: answer.slice(7000) })
-}
-
-const received = (stream: TcpStream, bytes: number) =>
-  until(() => stream.counters.payloadReceived === bytes)
-async function until(condition: () => boolean): Promise<void> {
-  while (!condition()) await new Promise((resolve) => setTimeout(resolve, 1))
-}
 
 /** Waits for the end of a stream's half: for a writer, until the client knows of the relay's end. */
 const over = (half: { readonly closed: Promise<unknown> }) =>

@@ -35,10 +35,18 @@ export type ConnectErrorCode =
   | "EHOSTUNREACH"
   | "ENETUNREACH"
   | "ECONNRESET"
+/**
+ * V8 keeps the functions on an error's stack, and all they reach, until `stack` is first read. Ours
+ * are made inside a connection's functions, so whoever kept the error would keep what it received.
+ */
+export function formatStack(error: Error): void {
+  void error.stack
+}
 export class RelayConnectError extends Error {
   constructor(readonly code: ConnectErrorCode) {
     super(code)
     this.name = "RelayConnectError"
+    formatStack(this)
   }
 }
 /** The relay client's HTTP transport: `fetch`, or a trusted host adapter that sets Origin. */
