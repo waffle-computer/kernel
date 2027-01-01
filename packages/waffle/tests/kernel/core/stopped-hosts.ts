@@ -22,6 +22,7 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import {
   F,
+  FD_PREOPEN,
   FileKind,
   G,
   I,
@@ -365,11 +366,25 @@ function begins({ task: { slot }, world: { kernel, words } }: Hand): void {
   completed(selectedCore(kernel).hasBegun(slot), "say that the program has begun")
   if (words[APP_BASE + App.Begins] !== 0) throw new Error("the program still begins")
 }
+const hasRoot = (kernel: Scheduler, slot: number): boolean =>
+  Array.from({ length: kernel.fdHigh(slot) }, (_, fd) => kernel.fdWord(slot, fd)).some(
+    (word) => (word & FD_PREOPEN) !== 0,
+  )
 const PAGES: Readonly<Record<string, Stop>> = {
   "a process of the page": { call: (h) => createHost(h.world.kernel) },
   "the page's process begins in the root directory": {
     prepare: (h) => void (host = createHost(h.world.kernel)),
     call: settleIn,
+  },
+  "a program begins that has lost the root directory": {
+    prepare: ({ task, world: { kernel } }) => {
+      if (hasRoot(kernel, task.slot)) throw new Error("it has the root directory already")
+    },
+    call: ({ task, world: { kernel } }) => {
+      const answer = selectedCore(kernel).openRoot(task.slot)
+      if (answer !== 0) throw new Error(`no root directory: ${answer}`)
+      if (!hasRoot(kernel, task.slot)) throw new Error("the program finds no root directory")
+    },
   },
   "several pipes of the page": {
     worker: PAGE_OWNER,

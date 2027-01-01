@@ -410,6 +410,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   stood_still: ["the last thread of a stopped program stands still"],
   create_host: ["a process of the page"],
   settle_in: ["the page's process begins in the root directory"],
+  open_root: ["a program begins that has lost the root directory"],
   open_program: ["open the file of a program"],
   keep_program: ["keep the open file of a program"],
   forget_program: ["close the open file of a program"],

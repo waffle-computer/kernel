@@ -14,6 +14,7 @@ use abi::layout::{Errno, FileKind, FileType, Job, VERSION, area, broken, caller,
 use abi::times::{Milliseconds, Moment};
 use abi::{Answer, LED, ON_STAGE, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
+use core::ops::Range;
 use ground::ids::{Fd, FileId, HandleId, InodeId, Node, Owner, Slot, WorkerId};
 use ground::lock::{self, Outside, Quiet};
 use ground::packed::Packed;
@@ -25,6 +26,8 @@ use ground::word::{OrZero, Word};
 use ground::{Cut, Place};
 
 pub use abi::start::AT_CWD;
+/// The first descriptor behind the program's input, output and errors. Libraries look for what the host has opened from here on.
+pub const AFTER_THE_USUAL: u32 = 3;
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]
@@ -101,6 +104,14 @@ impl Caller {
     #[inline(always)]
     pub fn descriptor(self, fd: i32) -> Option<Descriptor> {
         Fd::from_program(fd).and_then(|fd| self.place(fd).get())
+    }
+    /// Whether the host has opened one of these.
+    #[inline(always)]
+    pub fn has_of_host(self, mut fds: Range<u32>) -> bool {
+        fds.any(|fd| {
+            let descriptor = self.place(Fd::at(fd)).get();
+            descriptor.is_some_and(Descriptor::is_of_host)
+        })
     }
     /// The file at `fd`, for a call that does something with it. What `O_PATH` opened is only a name.
     #[inline(always)]
