@@ -18,7 +18,7 @@ schema. Both specifications set `target_os = "waffle"` and include the
 | `wasm32-unknown-waffle`         | `wasm32-wasip1`         | Single-threaded commands                        |
 | `wasm32-unknown-waffle-threads` | `wasm32-wasip1-threads` | Shared linear memory, atomics and `std::thread` |
 
-`libc::fork` and `libc::forkpty` work on both targets. A command that forks
+`libc::fork`, `forkpty` and `daemon` work on both targets. A command that forks
 must be [prepared](../guides/threads-and-fork.md#resume-both-sides-of-fork).
 On the threads target the child gets only the thread that called `fork`, and
 it can't start threads or fork again until it replaces itself with `exec`.

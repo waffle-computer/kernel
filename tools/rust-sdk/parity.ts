@@ -43,15 +43,9 @@ export const RUST_PARITY_MODES = {
 } as const
 export type RustParityMode = keyof typeof RUST_PARITY_MODES
 
-// The Rust crate leaves out the pty fixture's forked children.
-const FORK_ONLY_LINE = /^(login_tty|forkpty|daemon)[ :]/
-
-/** The lines the Rust crate prints in `mode`: its C fixture's, without the forked children. */
+/** The lines of the C fixture, which the Rust crate prints in `mode` too. */
 export function rustParityExpected(mode: RustParityMode): string {
   return readFileSync(join(FIXTURES, `${RUST_PARITY_MODES[mode].fixture}.expected`), "utf8")
-    .split("\n")
-    .filter((line) => !FORK_ONLY_LINE.test(line))
-    .join("\n")
 }
 
 // knownFor reads only these two fields of the C runner's plan.

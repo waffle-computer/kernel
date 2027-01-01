@@ -1897,10 +1897,10 @@ index 0000000..eacb6f7
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..9435c2e
+index 0000000..5411a94
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,303 @@
 +use crate::prelude::*;
 +use crate::{pid_t, timespec, uid_t};
 +
@@ -2178,7 +2178,6 @@ index 0000000..9435c2e
 +    pub fn __libc_current_sigrtmax() -> c_int;
 +    // Every number fails with ENOSYS.
 +    pub fn syscall(num: c_long, ...) -> c_long;
-+    #[cfg(not(target_feature = "atomics"))]
 +    pub fn daemon(nochdir: c_int, noclose: c_int) -> c_int;
 +    pub fn sigaction(sig: c_int, act: *const sigaction, old: *mut sigaction) -> c_int;
 +    pub fn sigemptyset(set: *mut sigset_t) -> c_int;
