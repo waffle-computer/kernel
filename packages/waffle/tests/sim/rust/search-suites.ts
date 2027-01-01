@@ -7,6 +7,7 @@ import { searchSuite, type SearchOptions } from "../disk/search/suite.ts"
 import { turnSearches } from "../disk/search/turns.ts"
 import type { Suite } from "../engine.ts"
 import { coreOfPage, isInRust } from "./build.ts"
+import { RustCheck } from "./call-watch.ts"
 import { nameFaults } from "./name-faults.ts"
 import { RUST_CHANGES } from "./planted.ts"
 import { SUFFIX } from "./suffix.ts"
@@ -36,6 +37,7 @@ export const turnsInRust = [
 ] as const
 export const namesInRust = inRust({
   ...namesSearch,
+  checks: namesSearch.checks.concat(Object.values(RustCheck)),
   mutants: nameMutants.concat(nameFaults),
 })
 const fixed: readonly Suite[] = [fixedInRust, leftOutInRust, namesInRust]

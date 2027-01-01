@@ -1,10 +1,12 @@
 /** A volume with two programs and its disk Worker, all in one thread. Whoever drives it decides who has a turn, and when the disk answers. */
 import { Errno, FileType, newStat, OpenFlag } from "../../../../kernel/tables/files.ts"
 import { PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
+import type { KernelLayout } from "../../../../kernel/tables/memory.ts"
 import { Head, type Sizes } from "../../../../kernel/tables/store.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
 import { check } from "../../../kernel/audit/store.ts"
+import { auditWatches } from "../../../kernel/audit/watches.ts"
 import { checkDisk } from "../../../kernel/audit/disk.ts"
 import type { Tables } from "../../../kernel/audit/tables.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
@@ -51,7 +53,7 @@ export function useRust(core: BuiltCore, check: Check): void {
 
 export class NamesVolume implements Tables, Answering {
   readonly memory: Tables["memory"]
-  readonly at: Tables["at"]
+  readonly at: KernelLayout
   readonly w: Int32Array
   readonly disk: SharedDisk
   readonly programs: readonly CallsInRust[]
@@ -131,7 +133,9 @@ export class NamesVolume implements Tables, Answering {
 
   /** Every broken rule in memory, on the disk and between the two. */
   problems(): readonly string[] {
-    return check(this).concat(checkDisk(this, this.disk))
+    const { memory, at } = this
+    const watches = auditWatches({ words: new Int32Array(memory), at })
+    return check(this).concat(checkDisk(this, this.disk), watches)
   }
   /** Every name that is in two places or in none. */
   namesAtOdds(): readonly string[] {

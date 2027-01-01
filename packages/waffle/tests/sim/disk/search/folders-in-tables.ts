@@ -1,6 +1,5 @@
 /** What the tables and the tree say of the names in each folder, for `namesAtOdds`. */
 import { volumeIn } from "../../../../kernel/tables/mounts.ts"
-import { hashOf } from "../../../../kernel/tables/name-hash.ts"
 import { FileType } from "../../../../kernel/tables/files.ts"
 import {
   DentryField as D,
@@ -15,13 +14,7 @@ import { readNames } from "../../../../store/disk/saved-names.ts"
 import { TYPE_SHIFT } from "../../../../store/log/records.ts"
 import { nameReader } from "../../../kernel/audit/names.ts"
 import type { Tables } from "../../../kernel/audit/tables.ts"
-import {
-  type Away,
-  AwayKind,
-  type FolderNames,
-  type NameInMemory,
-  type NameOnDisk,
-} from "./names-at-odds.ts"
+import type { FolderNames, NameInMemory } from "./names-at-odds.ts"
 
 /** The folders of the disk's volume that have a row and a name. */
 export function* foldersIn(
@@ -35,22 +28,25 @@ export function* foldersIn(
     const isFolder = w[inode + I.MODE]! >>> TYPE_SHIFT === FileType.DIR
     if (!isFolder || volumeIn(w, at, row) !== FIRST_VOLUME || w[inode + I.NLINK] === 0) continue
     const folder = fileAt(w, at, row)
+    const onDisk = onDiskIn(disk, folder)
     yield {
       folder,
-      onDisk: onDiskIn(disk, folder),
+      count: w[inode + I.COUNT]!,
+      onDisk,
       inMemory: inMemoryOf(tables, inode),
       removed: removed.get(row) ?? new Set(),
-      away: awayOf(tables, inode),
+      // All of them or none.
+      away: new Set(w[inode + I.ABSENT] === 0 ? [] : onDisk.keys()),
     }
   }
 }
 
-function onDiskIn({ index }: Pick<SharedDisk, "index">, folder: number): Map<number, NameOnDisk> {
+function onDiskIn({ index }: Pick<SharedDisk, "index">, folder: number): Map<number, string> {
   const names = readNames(index, folder).map(({ cookie, name, length }) => {
     const text = String.fromCharCode(
       ...new Uint8Array(name.buffer, name.byteOffset, name.byteLength).subarray(0, length),
     )
-    return [cookie, { name: text, hash: hashOf(name, length) }] as const
+    return [cookie, text] as const
   })
   return new Map(names)
 }
@@ -76,8 +72,4 @@ function removedIn({ w, at }: Tables): ReadonlyMap<number, ReadonlySet<number>> 
     removed.set(parent, cookies.add(w[entry + D.COOKIE]!))
   }
   return removed
-}
-function awayOf({ w }: Tables, inode: number): Away {
-  if (w[inode + I.ABSENT] === 0) return { kind: AwayKind.NONE }
-  return { kind: AwayKind.ALL, count: w[inode + I.COUNT]! }
 }

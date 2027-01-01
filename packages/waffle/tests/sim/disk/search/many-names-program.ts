@@ -350,12 +350,13 @@ class ManyNames implements Judge {
     this.referee.sometimes(witness)
   }
   private mustBeWhole(volume: NamesVolume): void {
-    this.referee.checked(NamesCheck.WHOLE)
-    const [bad] = volume.problems()
-    if (bad !== undefined) fails(NamesCheck.WHOLE, "an audit finds something", bad)
+    // First what says the most. The audits find some of it too, in other words.
     this.referee.checked(NamesCheck.ONCE)
     const [odd] = volume.namesAtOdds()
     if (odd !== undefined) fails(NamesCheck.ONCE, "a name is in two places or in none", odd)
+    this.referee.checked(NamesCheck.WHOLE)
+    const [bad] = volume.problems()
+    if (bad !== undefined) fails(NamesCheck.WHOLE, "an audit finds something", bad)
   }
   private lookAround(): void {
     this.mustBeWhole(this.volume)

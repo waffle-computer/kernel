@@ -1,12 +1,14 @@
 import { NamesCheck } from "../disk/search/checks.ts"
 import type { SearchMutant } from "../disk/search/suite.ts"
+import { RustCheck } from "./call-watch.ts"
 import { Crate } from "./crates.ts"
 
 /** How names leave memory, and how a folder is listed. Two programs in folders that don't fit together find these. */
 export const nameFaults: readonly SearchMutant[] = [
   {
+    // Its row is free then, so nobody can read from the file any more.
     name: "folder-with-an-open-file-leaves",
-    caughtBy: NamesCheck.REPLIES,
+    caughtBy: RustCheck.MAKES,
     file: Crate.DISK_NAMES,
     find: "row.opens().is(0)",
     replace: "true",
