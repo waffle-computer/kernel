@@ -278,12 +278,20 @@ async function volumeIsTaken({ tab }: Bench): Promise<string | undefined> {
     ["WORKSPACE_BUSY", undefined, undefined, undefined],
   )
 }
+/**
+ * Two programs that wait for the same file begin together, and then they share a Worker. So the shell is there before, and the
+ * second one finds the first at work.
+ */
+async function twoLoops(tab: TestPage): Promise<void> {
+  await tab.evaluate(say, "true")
+  await tab.evaluate(loop, undefined)
+  await tab.evaluate(loop, undefined)
+}
 const secondIsHeld = (bench: Bench): Promise<string | undefined> =>
   held(bench, PROGRAMS, 2, async () => {
     const { tab, server } = bench
     await tab.evaluate(begin, {})
-    await tab.evaluate(loop, undefined)
-    await tab.evaluate(loop, undefined)
+    await twoLoops(tab)
     await server.whenAsked(PROGRAMS, 2)
     const stopped = await tab.evaluate(killed, "sleep 1000")
     return unlike([stopped, await tab.evaluate(end, undefined)], ["kill", undefined])
@@ -356,8 +364,7 @@ async function serverIsSlow({ tab, server }: Bench): Promise<string | undefined>
 async function secondFailsOnce({ tab, server }: Bench): Promise<string | undefined> {
   server.answer(PROGRAMS, (asked) => (asked === 2 ? new Response("", { status: 503 }) : undefined))
   await tab.evaluate(begin, {})
-  await tab.evaluate(loop, undefined)
-  await tab.evaluate(loop, undefined)
+  await twoLoops(tab)
   await server.whenAsked(PROGRAMS, 2)
   let said = ""
   await untilObserved(async () => {
