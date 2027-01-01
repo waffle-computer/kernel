@@ -69,6 +69,8 @@ function looksUntilAwake(f: Findings, bytes: number): number {
   const wake = (): number => h.world.kernel.proc(h.task.slot, P.Wake)
   let looks = 0
   writer.onPark = () => {
+    // A write that doesn't fit at once sleeps again.
+    if (looks > 0) return void looker.readText(master, PRINTS)
     const before = wake()
     while (wake() === before) {
       if (looks * PIECE >= PRINTS) throw new Asleep("nobody has woken it")

@@ -90,7 +90,7 @@ mod memory {
     /// window. They have the addresses behind it. JavaScript has them, and looks whether the program has sent so many.
     #[inline(always)]
     pub fn is_ahead(at: u32, bytes: u32) -> bool {
-        bytes > 0 && at >= WINDOW_BYTES && at as u64 + bytes as u64 <= WINDOW_BYTES as u64 + AHEAD_BYTES as u64
+        bytes > 0 && at >= WINDOW_BYTES && at as u64 + bytes as u64 <= (WINDOW_BYTES + AHEAD_BYTES) as u64
     }
 }
 
