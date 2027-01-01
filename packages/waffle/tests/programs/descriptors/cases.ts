@@ -157,7 +157,12 @@ const first: readonly Case[] = [
   {
     name: "`FIONREAD` says how much of a file is behind the position",
     script: "flags unread",
-    out: lines("at the start: ok, 6", "after a seek of the copy: ok, 4", "at the end: ok, 0"),
+    out: lines(
+      "at the start: ok, 6",
+      "after a seek of the copy: ok, 4",
+      "at the end: ok, 0",
+      "in a file that was made longer: ok, 4",
+    ),
   },
   {
     name: "`O_SYNC` stays with the descriptor",
