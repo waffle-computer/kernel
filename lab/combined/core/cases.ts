@@ -41,8 +41,9 @@ export class Hand {
   world: World
   /** Another Worker. What it changes, the one under test can only learn from the tables. */
   readonly other: World
-  constructor(readonly durable: boolean) {
-    this.world = makeWorld(durable)
+  /** `processes`: rows for processes and threads, when a case needs more than others. */
+  constructor(readonly durable: boolean, processes?: number) {
+    this.world = makeWorld(durable, undefined, processes)
     const { kernel: { memory }, at, tasks } = this.world
     this.other = newWorker(memory, at, OTHER, tasks)
   }
