@@ -1206,6 +1206,23 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
+  "a Ctrl-C of the page comes through behind keys whose echo finds no room, and throws them away"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    h.world.by.expectSessionLeader(h.task)
+    const page = pageSide(h.world.kernel)
+    const fd = pageTerminal(h, true)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+    program.list([BUFFER, OUT_RING])
+    f.equal("write", program.write(fd), 0)
+    f.equal("the page types", page.type(FIRST, new TextEncoder().encode("lost\x03kept\r")), 10)
+    f.equal("the signal", h.world.signals.claimSignal(h.task.slot), Signal.INT)
+    f.equal("read", program.readText(fd), "kept\n")
+    f.isWhole(h)
+    isInRust(f, h)
+  },
 }
 
 stopClock()
