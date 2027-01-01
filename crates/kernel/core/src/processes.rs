@@ -3,7 +3,7 @@ use crate::calls::{Caller, begin};
 use crate::limits;
 use crate::memory_groups::group_of;
 use crate::proc;
-use crate::signals::{for_child, rows_in_use, will_end};
+use crate::signals::{for_child, rows_in_use, wake_threads, will_end};
 use abi::layout::{Errno, Over, ProcessState, kept_rows, kernel};
 use abi::{Answer, Refusal};
 use ground::Cut;
@@ -129,12 +129,16 @@ pub fn refer(me: Locked, file: Option<FileId>) {
         me.add(file.row().refs(), 1);
     }
 }
-/// Its parent will never ask for it.
+/// Its parent will never ask for it. Another thread of that may wait for a child by now, and this may have been the last one.
 #[unsafe(no_mangle)]
 pub extern "C" fn forget_child(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        let parent = me.thread.parent().get();
         locked.set(me.thread.parent(), None);
+        if let Some(parent) = parent {
+            wake_threads(locked, parent);
+        }
         Ok::<_, Refusal>(())
     })
     .into()
