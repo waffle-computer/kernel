@@ -138,7 +138,7 @@ function showsAgain(f: Findings): void {
 /** The terminal takes no more of what is printed. The keys go on, and show behind it. */
 function showsBehind(f: Findings): void {
   const { h, parent, reader, master, slave } = begin(f, settings(true, true))
-  const printed = "x".repeat(RINGS.out - RINGS.echo)
+  const printed = "x".repeat(PRINTS)
   f.equal("print", reader.writeText(slave, printed), 0)
   f.equal("type", parent.writeText(master, "ab\x7fc\n"), 0)
   f.equal("read it", reader.readText(slave), "ac\n")
