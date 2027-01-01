@@ -73,9 +73,12 @@ export function namesIn(programs: Programs, path: string): string[] | number {
   const directory = programs.open(path, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
   if (directory < 0) return directory
   const names: string[] = []
-  const errno = programs.readdir(directory, 0, (name) => names.push(name) > 0)
+  const part = (after: number): number =>
+    programs.readdir(directory, after, (name) => names.push(name) > 0)
+  let next = part(0)
+  while (next > 0) next = part(next)
   programs.close(directory)
-  return errno < 0 ? errno : names
+  return next < 0 ? next : names
 }
 
 const makerOn = ({ memory }: TestMemory): MakeHelpers => diskSide(memory, AT).make

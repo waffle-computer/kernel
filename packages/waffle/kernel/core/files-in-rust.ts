@@ -34,7 +34,7 @@ export type FileFacts = Pick<
   Stat,
   "ino" | "volume" | "type" | "mode" | "uid" | "gid" | "nlink" | "size" | "times"
 >
-/** Receives directory entries. Returns false when it is full: that entry is offered again. */
+/** Receives directory entries. Returns false when it wants no more after this one. */
 export type DirSink = (name: string, ino: number, type: number, cookie: number) => boolean
 /** Where `path_filestat_ext` puts them, in bytes. */
 const At = {
@@ -426,40 +426,40 @@ export class FilesInRust {
     if (!own) return undefined
     return this.core.truncate(own.slot, own.fd, bytes, whileAs(seen))
   }
-  /** Tells `each` of the entries after `after`, which is a cookie or 0, until it is full. */
+  /**
+   * Tells `each` of the entries behind `after`, which is a cookie or 0, as many as one call gives. Answers behind which cookie there are
+   * more, or 0 after the last one and when `each` wants no more. That call may have to wait for the disk, and nothing was told then.
+   */
   readdir(handle: number, after: number, each: DirSink): number | undefined {
     const { core } = this
     const own = this.opened.get(handle)
     if (!own) return undefined
-    for (let cookie: bigint | undefined = BigInt(after); ;) {
-      const from: bigint = cookie
-      const count = this.counted(
-        AS_ITSELF,
-        ({ wasi_snapshot_preview1: wasi }) =>
-          wasi.fd_readdir(own.fd, core.data, AREA.STAGE_BYTES, from, core.answer),
-        own.slot,
-      )
-      if (count === undefined || count < 0) return count
-      cookie = this.listed(count, each)
-      if (cookie === undefined || count < AREA.STAGE_BYTES) return 0
-    }
+    const count = this.counted(
+      AS_ITSELF,
+      ({ wasi_snapshot_preview1: wasi }) =>
+        wasi.fd_readdir(own.fd, core.data, AREA.STAGE_BYTES, BigInt(after), core.answer),
+      own.slot,
+    )
+    if (count === undefined || count < 0) return count
+    const next = this.listed(count, each)
+    return count < AREA.STAGE_BYTES ? 0 : next
   }
-  /** Tells of the whole entries, and answers where the next one is found. Nothing when there is none, or nobody wants more. */
-  private listed(bytes: number, each: DirSink): bigint | undefined {
+  /** Tells of the whole entries, and answers the cookie of the last one. 0 when there is none, or nobody wants more. */
+  private listed(bytes: number, each: DirSink): number {
     const { view, data } = this.core
-    let next: bigint | undefined
+    let next = 0
     for (let at = 0; at + DIRENT.NAME <= bytes;) {
       const from = data + at
       const length = view.getUint32(from + DIRENT.NAME_BYTES, true)
       at += DIRENT.NAME + length
       if (at > bytes) break
-      next = view.getBigUint64(from + DIRENT.GO_ON, true)
+      next = Number(view.getBigUint64(from + DIRENT.GO_ON, true))
       const name = this.textAt(from + DIRENT.NAME, length)
       const ino = Number(view.getBigUint64(from + DIRENT.FILE, true))
       const type = view.getUint8(from + DIRENT.TYPE)
       // Nothing else has no number there.
       const shown = type === FileType.UNKNOWN ? FileType.FIFO : type
-      if (!each(name, ino, shown, Number(next))) return undefined
+      if (!each(name, ino, shown, next)) return 0
     }
     return next
   }

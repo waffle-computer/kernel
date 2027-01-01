@@ -411,8 +411,9 @@ for (const [way, remove] of Object.entries(WAYS))
     expect(system.write(`${HERE}/file`, bytesOf("kept"))).toBe(4)
     expect(system.mkdir(`${TREE}/first`)).toBe(0)
     let names = 0
-    aroundListing(all.files, (read) => {
-      for (const enough = Math.min(names + 300, MOST_NAMES); names < enough; names++)
+    aroundListing(all.files, (read, isFirst) => {
+      const more = isFirst ? 300 : 0
+      for (const enough = Math.min(names + more, MOST_NAMES); names < enough; names++)
         expect(system.link(`${HERE}/file`, `${TREE}/${names}`)).toBe(0)
       return read()
     })

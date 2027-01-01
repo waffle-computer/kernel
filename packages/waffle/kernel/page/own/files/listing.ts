@@ -5,16 +5,12 @@ export interface Listed {
   readonly ino: number
   readonly type: number
 }
-/** The names in an open directory, in the order in which they were made, and all of one step. `name` is only for an error. */
+/** The names in an open directory, in the order in which they were made. `name` is only for an error, and the rest as in `Steps.list`. */
 export async function namesIn(steps: Steps, handle: number, name: string): Promise<Listed[]> {
-  let all: Listed[] = []
-  const add = (each: string, ino: number, type: number): boolean => {
+  const all: Listed[] = []
+  await steps.list(handle, name, (each, ino, type) => {
     if (each !== "." && each !== "..") all.push({ name: each, ino, type })
     return true
-  }
-  await steps.step(name, () => {
-    all = []
-    return steps.files.readdir(handle, 0, add)
   })
   return all
 }

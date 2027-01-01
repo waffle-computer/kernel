@@ -134,7 +134,7 @@ export class Places {
     path: string,
     seen: StoreStat,
   ): Promise<readonly string[] | undefined> {
-    const { files, steps } = this
+    const { steps } = this
     const flags = OpenFlag.DIRECTORY | OpenFlag.READ | OpenFlag.NOFOLLOW
     const handle = await steps.call((rust, acts) => rust.open(path, flags, 0, { acts }))
     if (
@@ -145,13 +145,10 @@ export class Places {
       return undefined
     return steps.using(must(handle, path), path, async () => {
       if (!isSameFile(await steps.statOpen(handle, path), seen)) return undefined
-      let names: string[] = []
-      await steps.step(path, () => {
-        names = []
-        return files.readdir(handle, 0, (name, _ino, type) => {
-          if (type === FileType.DIR && name !== "." && name !== "..") names.push(name)
-          return true
-        })
+      const names: string[] = []
+      await steps.list(handle, path, (name, _ino, type) => {
+        if (type === FileType.DIR && name !== "." && name !== "..") names.push(name)
+        return true
       })
       return names
     })

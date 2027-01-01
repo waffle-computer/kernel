@@ -43,11 +43,14 @@ export function aroundSteps(files: PageFiles, around: (step: () => number) => nu
   const patient = files.patient.bind(files)
   files.patient = (step) => patient(() => around(step))
 }
-/** Around each time the page reads the names in a directory. */
-export function aroundListing(files: PageFiles, around: Around): void {
+/** Around each part of the names in a directory that the page reads. `isFirst`: it begins with the first of them. */
+export function aroundListing(
+  files: PageFiles,
+  around: (read: () => number | undefined, isFirst: boolean) => number | undefined,
+): void {
   const reader = files.inRust!
   const readdir = reader.readdir.bind(reader)
-  reader.readdir = (...given) => around(() => readdir(...given))
+  reader.readdir = (handle, after, each) => around(() => readdir(handle, after, each), after === 0)
 }
 /** Around each look. The changes come between two of them. */
 export function aroundLooks(files: PageFiles, around: Around): void {

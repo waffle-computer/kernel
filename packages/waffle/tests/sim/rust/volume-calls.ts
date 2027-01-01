@@ -458,14 +458,12 @@ class CallsInRust implements Calls {
     return found.size
   }
   names(handle: number): string[] | number {
-    return this.made<string[] | number>("readdir", () => {
-      const names: string[] = []
-      const result = this.files.readdir(handle, 0, (name) => {
-        names.push(name)
-        return true
-      })
-      return result === 0 ? names : result
-    })
+    const names: string[] = []
+    const part = (after: number): number =>
+      this.made("readdir", () => this.files.readdir(handle, after, (name) => names.push(name) > 0))
+    let next = part(0)
+    while (next > 0) next = part(next)
+    return next === 0 ? names : next
   }
   /** The answer is what a program hears. The page looks once more, for what only it hears, and both have to say the same. */
   stat(path: string, into: Stat): number {

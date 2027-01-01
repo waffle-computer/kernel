@@ -673,12 +673,11 @@ const cases: Cases = {
       const flags = OpenFlag.READ | OpenFlag.DIRECTORY
       const handle = page.rust.open(name, flags, 0, { acts: ActsAs.Itself })!
       const got: string[] = []
-      const errno = page.rust.readdir(
-        handle,
-        0,
-        (...entry) => got.push(entry.slice(0, 3).join()) > 0,
-      )
-      f.equal(`${name}: the list`, errno, 0)
+      const part = (after: number): number =>
+        page.rust.readdir(handle, after, (...entry) => got.push(entry.slice(0, 3).join()) > 0)!
+      let next = part(0)
+      while (next > 0) next = part(next)
+      f.equal(`${name}: the list`, next, 0)
       const fd = h.open(name)
       const listed = by.list(task, fd)
       by.close(task, fd)

@@ -270,14 +270,15 @@ class SavedFiles {
     return bytes
   }
   private namesIn(path: string): string[] {
-    let names: string[] = []
-    const list = (handle: number): number =>
-      this.count(`list ${path}`, () => {
-        names = []
-        return this.files.readdir(handle, 0, (name) => names.push(name) > 0)
-      })
-    const ended = this.whileOpen(path, OpenFlag.READ | OpenFlag.DIRECTORY, list)
-    if (ended !== 0) throw new Error(`list ${path}: ${ended}`)
+    const names: string[] = []
+    const list = (handle: number): void => {
+      const part = (after: number): number =>
+        this.count(`list ${path} behind ${after}`, () =>
+          this.files.readdir(handle, after, (name) => names.push(name) > 0),
+        )
+      for (let next = part(0); next > 0;) next = part(next)
+    }
+    this.whileOpen(path, OpenFlag.READ | OpenFlag.DIRECTORY, list)
     for (const itself of [".", ".."])
       if (!names.includes(itself)) throw new Error(`${path} has no ${itself}`)
     return names.filter((name) => name !== "." && name !== "..").toSorted()
