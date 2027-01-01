@@ -3,7 +3,7 @@ import { HostSignals } from "../host-signals.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { createHost, startFor, setProcessWord, endProcess, forkChild } from "../processes.ts"
-import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
 import { L, makeBell, makeLane, Reply, Turn } from "../../../kernel/lane/layout.ts"
@@ -20,6 +20,7 @@ import { LANES, G, HOME, NONE, P, ProcState, Signal } from "../../../kernel/tabl
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { fetchModule } from "../../../kernel/page/first-core.ts"
 import { urlOf } from "../../../kernel/page/runtime-files.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
@@ -102,6 +103,10 @@ class SiteWorker extends PlayedWorker {
     await settle()
   }
 }
+const urlOfFile = (file: string): string => urlOf(file).href
+/** What the page has asked its server for. */
+const fetched = (): readonly Parameters<typeof fetch>[] =>
+  (fetch as unknown as Mock<typeof fetch>).mock.calls
 /** Microtasks and played locks. */
 const settle = (): Promise<void> => Bun.sleep(5)
 const those = (url: string): SiteWorker[] => workers.filter((worker) => worker.url === url)
@@ -242,27 +247,28 @@ test("when it can't start, whoever needs it and `onError` hear why, and the next
   expect(those(LANE_WORKER).length).toBe(2)
 })
 test("a module for lanes from another build is dropped, and the next program asks past the browser's cache", async () => {
-  const caches: (RequestCache | undefined)[] = []
   const errors: unknown[] = []
-  const source = sourceOf(buildOf(Core.RUST, coreFile))
+  const address = urlOf(LANES_FILE).href
   const { system } = await boot({
     core: {
-      ...source,
-      getModule(address, signal, onPiece, cache) {
-        if (address === LANES_FILE) caches.push(cache)
-        return source.getModule(address, signal, onPiece, cache)
-      },
+      ...sourceOf(buildOf(Core.RUST, coreFile)),
+      addressOf: urlOfFile,
+      getModule: fetchModule,
     },
     onError: (error) => void errors.push(error),
   })
+  const caches = (): unknown[] =>
+    fetched().flatMap(([url, how]) =>
+      url instanceof URL && url.href === address ? [how?.cache] : [],
+    )
   notLinked = "room.start is not there"
   const tries = [system.openLanes(), system.openLanes()]
   const failures = await Promise.all(tries.map((each) => each.catch((error: unknown) => error)))
   // Both waited for the same try.
-  expect(caches).toEqual([undefined])
+  expect(caches()).toEqual([undefined])
   expect(failures[0]).toBeInstanceOf(RuntimeFileError)
   expect(failures[0]).toMatchObject({
-    url: urlOf(LANES_FILE).href,
+    url: address,
     reason: RuntimeFileFailure.OTHER_VERSION,
     cause: { message: notLinked },
   })
@@ -271,7 +277,7 @@ test("a module for lanes from another build is dropped, and the next program ask
   notLinked = undefined
   const [one, other] = await Promise.all([system.openLanes(), system.openLanes()])
   expect(other).toBe(one)
-  expect(caches).toEqual([undefined, "reload"])
+  expect(caches()).toEqual([undefined, "reload"])
   expect(those(LANE_WORKER).length).toBe(2)
   expect(errors.length).toBe(1)
 })

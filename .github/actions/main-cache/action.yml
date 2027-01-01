@@ -1,0 +1,35 @@
+name: Cache written by main
+description: Restore a large cache in every run, and save it only in runs on main
+inputs:
+  path:
+    description: Files and folders to restore and save
+    required: true
+  key:
+    description: Exact key of the entry
+    required: true
+  restore-keys:
+    description: Beginnings of the keys to fall back to
+    default: ""
+outputs:
+  cache-hit:
+    description: Whether the entry of the exact key was restored
+    value: ${{ steps.main.outputs.cache-hit || steps.other.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    # A pull request can read what main saved, and nobody else can read what a pull request saved. A copy for each of them
+    # only pushes main's entries out of the repository's 10 GB.
+    - id: main
+      if: github.ref == 'refs/heads/main'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys }}
+    - id: other
+      if: github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys }}
