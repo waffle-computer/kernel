@@ -286,15 +286,14 @@ only on the threads target.
 Some of these features have less than on Linux, because Waffle or its C
 library lacks the rest:
 
-| Feature    | What is missing                                                     |
-| ---------- | ------------------------------------------------------------------- |
-| `fs`       | `O_ASYNC` and `O_NDELAY`                                            |
-| `hostname` | `sethostname`                                                       |
-| `mman`     | `MAP_NORESERVE`, `MADV_FREE`, `mlockall`, `munlockall` and `mremap` |
-| `poll`     | `POLLRDBAND` and `POLLWRBAND`                                       |
-| `resource` | `getrusage`                                                         |
-| `time`     | `clock_settime`, `timerfd` and CPU clocks                           |
-| `user`     | `chroot`                                                            |
+| Feature    | What is missing                                                                                             |
+| ---------- | ----------------------------------------------------------------------------------------------------------- |
+| `fs`       | `O_ASYNC`, `O_NDELAY` and `chroot`                                                                          |
+| `hostname` | `sethostname`                                                                                               |
+| `mman`     | `MAP_NORESERVE`, `MADV_FREE`, `mlockall`, `munlockall` and `mremap`. `mlock` and `munlock` return `ENOSYS`. |
+| `poll`     | `POLLRDBAND` and `POLLWRBAND`                                                                               |
+| `resource` | `getrusage`                                                                                                 |
+| `time`     | `clock_settime`, `timerfd` and CPU clocks                                                                   |
 
 Features for what Waffle lacks, such as `acct`, `mqueue`, `ptrace` and `syslog`,
 compile but add nothing.
