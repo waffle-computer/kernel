@@ -25,7 +25,7 @@ import { actorFor, N as Terminal, PAGE, Saw as Read } from "../parts/terminal/pl
 import { HANG_MS } from "../seed-tests.ts"
 import { Happened } from "../threads.ts"
 import { CutAfterShutdown, HeldDuringCleanup, LETTERS, READER, SHELL } from "./cleanup-orders.ts"
-import { keepsWhatItWaitedFor } from "./planted.ts"
+import { keepsRetiredLock, keepsWhatItWaitedFor } from "./planted.ts"
 import { fastCallsInRust, socketInRust, terminalInRust } from "./suites.ts"
 
 async function withRunner<Plan>(
@@ -81,6 +81,27 @@ test.each(cuts)(
       expect(page.held()).toBe(true)
       page.drop()
       expect(words[Head.LOCK]).toBe(0)
+    }),
+  HANG_MS,
+)
+
+const keepsLock = { ...fastCallsInRust, changes: fastCallsInRust.changes.concat(keepsRetiredLock) }
+test.each([
+  { suite: fastCallsInRust, releases: true },
+  { suite: keepsLock, releases: false },
+])(
+  "a Worker ended after its last win finishes cleanup (releases the lock: $releases)",
+  ({ suite, releases }) =>
+    withRunner(suite, (runner) => {
+      const one = CutAfterShutdown.alone(runner, suite).ended()
+      const outcome = runner.lab.run(one)
+      const kinds = outcome.notes.filter(({ actor }) => actor === VICTIM).map(({ kind }) => kind)
+      expect(kinds).toContain(Happened.CUT_OFF)
+      expect(kinds).toContain(Fast.TIDIED)
+      expect(kinds).toContain(Happened.DIED)
+      const { violation } = judge(runner.lab, outcome)
+      if (releases) expect(violation).toBeUndefined()
+      else expect(violation?.property).toBe(LockProperty.FREE)
     }),
   HANG_MS,
 )

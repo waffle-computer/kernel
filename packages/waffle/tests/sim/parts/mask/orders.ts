@@ -1,7 +1,7 @@
 /** Somebody sends a signal while a thread changes what it holds back: each goes on in the middle of the other one's call. */
 import type { Case, ThreadSuite } from "../../engine.ts"
 import { searchOf } from "../../lock/scripted.ts"
-import { EveryTurn, everyTwoTurnsOf } from "../every-turn.ts"
+import { allReach, EveryTurn, everyTwoTurnsOf } from "../every-turn.ts"
 import { type MaskPlan, N, Role } from "./plan.ts"
 import { MaskMoment } from "./rules.ts"
 
@@ -41,10 +41,13 @@ const alone = planFor(false, false)
 /** The thread goes first, so its calls are over before the signal comes, unless the other one is let in between. */
 export const maskSearchesOf = (suite: ThreadSuite<MaskPlan>) => ({
   "every-turn-of-a-mask-change": everyTwoTurnsOf(suite, {
-    plans: [alone, planFor(true, false), planFor(false, true), planFor(true, true)],
+    turns: allReach(
+      [alone, planFor(true, false), planFor(false, true), planFor(true, true)],
+      MaskMoment.WAITED,
+      MaskMoment.AT_ONCE,
+    ),
     first: Role.HOLDER,
     other: Role.SENDER,
-    reaches: [MaskMoment.WAITED, MaskMoment.AT_ONCE],
   }),
   "sent-while-it-is-held-back": searchOf(suite, [MaskMoment.WAITED], (runner) =>
     new WhileHeld(runner, suite, alone, Role.HOLDER).all(alone),

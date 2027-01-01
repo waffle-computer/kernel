@@ -3,7 +3,7 @@ import { BLOCK_BYTES, PIPE_BUF } from "../../../../kernel/tables/layout.ts"
 import type { ThreadSuite } from "../../engine.ts"
 import { AT } from "../../lock/tables.ts"
 import { everyEndOf } from "../every-end.ts"
-import { everyTurnOf } from "../every-turn.ts"
+import { allReach, everyTurnOf } from "../every-turn.ts"
 import { Shut } from "./model.ts"
 import { Do, MOST_CONNECTIONS, type Side, type SocketPlan, type Step } from "./plan.ts"
 import { CLEARED, IN_VAIN, SocketMoment as Moment } from "./properties.ts"
@@ -99,53 +99,73 @@ const [sending, sendingPort] = both({
 })
 /** The others go before the one that ends. */
 const LATE_MS = 2
+const ENDS_LISTENER = [Moment.FULL, Moment.DROPPED, Moment.REFUSED] as const
 
 export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
   "every-turn-of-a-connection": everyTurnOf(suite, {
-    plans: both({}),
+    turns: allReach<SocketPlan>(both({}), Moment.EMPTY),
     first: SERVER,
     other: CLIENT,
-    reaches: [Moment.EMPTY],
   }),
   "every-turn-at-a-full-queue": everyTurnOf(suite, {
-    plans: [
-      waiting,
-      { ...waiting, servers: [{ listens: 1, sides: [] }] },
-      { ...waiting, isLocal: false, servers: [{ listens: 1, sides: [] }] },
+    turns: [
+      { plan: waiting, reaches: [Moment.FULL] },
+      ...allReach<SocketPlan>(
+        [
+          { ...waiting, servers: [{ listens: 1, sides: [] }] },
+          { ...waiting, isLocal: false, servers: [{ listens: 1, sides: [] }] },
+        ],
+        Moment.FULL,
+        Moment.LONGER,
+      ),
     ],
     first: CLIENT,
     other: SERVER,
-    reaches: [Moment.FULL, Moment.LONGER],
   }),
   "every-turn-of-a-listener-that-ends": everyTurnOf(suite, {
-    plans: [closing, closingPort, { ...closing, servers: [stops] }],
+    turns: [
+      ...allReach<SocketPlan>([closing, closingPort], ...ENDS_LISTENER),
+      {
+        plan: { ...closing, servers: [stops] },
+        reaches: [...ENDS_LISTENER, Moment.STOPPED],
+      },
+    ],
     first: CLIENT,
     other: SERVER,
-    reaches: [Moment.FULL, Moment.DROPPED, Moment.STOPPED, Moment.REFUSED],
   }),
   "every-turn-of-two-at-a-listener": everyTurnOf(suite, {
-    plans: [stopping, stoppingPort],
+    turns: allReach<SocketPlan>([stopping, stoppingPort], Moment.EMPTY, Moment.STOPPED),
     first: SERVER,
     other: CLIENT,
-    reaches: [Moment.EMPTY, Moment.STOPPED],
   }),
   "every-turn-of-a-hang-up": everyTurnOf(suite, {
-    plans: [cutOff, cutOffPort, deaf],
+    turns: allReach<SocketPlan>(
+      [cutOff, cutOffPort, deaf],
+      Moment.SILENT,
+      Moment.CROWDED,
+      Moment.RESET,
+    ),
     first: SERVER,
     other: CLIENT,
-    reaches: [Moment.SILENT, Moment.CROWDED, Moment.RESET],
   }),
   "every-turn-of-a-long-write": everyTurnOf(suite, {
-    plans: [gone, gonePort, unread, filled, stuck],
+    turns: [
+      ...allReach<SocketPlan>(
+        [gone, gonePort, unread],
+        IN_VAIN,
+        Moment.THROUGH_BLOCK,
+        Moment.RESET,
+      ),
+      { plan: filled, reaches: [Moment.THROUGH_BLOCK, Moment.CROWDED] },
+      { plan: stuck, reaches: [Moment.THROUGH_BLOCK, Moment.CROWDED, Moment.RESET] },
+    ],
     first: SERVER,
     other: CLIENT,
-    reaches: [IN_VAIN, Moment.THROUGH_BLOCK, Moment.CROWDED, Moment.RESET],
   }),
   "every-turn-of-the-last-bytes": everyTurnOf(suite, {
-    plans: [halfClosed, halfClosedPort],
+    turns: allReach<SocketPlan>([halfClosed, halfClosedPort], Moment.SILENT, Moment.END),
     first: SERVER,
     other: CLIENT,
-    reaches: [Moment.SILENT, Moment.END],
   }),
   "every-end-of-a-connect": everyEndOf(suite, {
     // The last client can disappear while reserving its second connection.
