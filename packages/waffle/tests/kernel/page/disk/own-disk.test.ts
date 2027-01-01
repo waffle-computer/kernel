@@ -276,7 +276,12 @@ const SILENT = (): Promise<boolean> => new Promise(() => {})
 const REFUSED = (): Promise<boolean> => Promise.reject(new DOMException("no", "InvalidStateError"))
 test.each([
   { how: "has closed", last: FileState.CLOSED, answer: SILENT, isSaved: true },
-  { how: "has closed while the question was refused", last: FileState.CLOSED, answer: REFUSED, isSaved: true },
+  {
+    how: "has closed while the question was refused",
+    last: FileState.CLOSED,
+    answer: REFUSED,
+    isSaved: true,
+  },
   { how: "was cleared", last: FileState.CLEARED, answer: SILENT, isSaved: false },
 ])(
   "when the browser doesn't say whether the file is there, one that $how by then is saved: $isSaved",
