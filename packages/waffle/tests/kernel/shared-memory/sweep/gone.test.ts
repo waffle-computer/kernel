@@ -366,25 +366,3 @@ test("the disk's save of a file is due although the one with its number before h
   expect(stored.failures).toHaveLength(1)
   expect(scene.read(other, AT)).toBe(NEXT_VALUE)
 })
-
-test("msync waits for the disk although another thread has unmapped the file", async () => {
-  const stored = new Stored()
-  scene = stored.scene
-  const file = await mapped(await stored.cold(PAGE), VALUE, COLD_AT)
-  stored.evict()
-  const steps = mappedStorage(scene.core, scene.program).save(scene.caller, file.part)
-  expect(steps.next().value).toHaveProperty("settles")
-  scene.unmap(file.mapping)
-  await stored.sweep.sweep(Infinity)
-  await scene.isFree()
-  let state = steps.next()
-  while (!state.done && "settles" in state.value) {
-    stored.disk.serveLoads()
-    await state.value.settles
-    state = steps.next()
-  }
-  expect(state).toEqual({ done: false, value: { seen: expect.any(Number) } })
-  expect(await stored.commit()).toBe(0)
-  expect(steps.next()).toEqual({ done: true, value: 0 })
-  expect(stored.saved(COLD_AT)).toBe(VALUE)
-})

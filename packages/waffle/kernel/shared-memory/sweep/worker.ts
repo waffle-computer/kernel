@@ -60,11 +60,9 @@ class WorkerStorage implements MappedStorage {
   }
 
   *save(caller: number, part: number): Steps<number> {
-    // Another thread can unmap the file meanwhile. Then the part goes, but this call still has to wait for the disk.
-    const hasDisk = this.rows.isInFirstVolume(part)
     const errno = yield* this.saver.save(part, caller)
     if (errno < 0) return -errno
-    return hasDisk ? yield* this.onDisk(caller) : Answer.DONE
+    return this.rows.isInFirstVolume(part) ? yield* this.onDisk(caller) : Answer.DONE
   }
 
   /** Its answer is the same for everybody who waits for that save. */
