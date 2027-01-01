@@ -18,6 +18,7 @@ export class LazyExchange {
   /** The last one, for an exchange that comes later. */
   private turn: number | undefined
   private coming: Promise<void> | undefined
+  private hasLeft = false
   readonly run: ExchangeBinding
   readonly homes: { get(part: number): SharedArrayBuffer | undefined }
 
@@ -42,7 +43,7 @@ export class LazyExchange {
     return this.bound !== undefined
   }
 
-  /** Rejects when the module can't be had. The next one tries again. */
+  /** Rejects when the module can't be had, or comes too late. The next one tries again. */
   ready(): Promise<void> {
     if (this.bound) return Promise.resolve()
     this.coming ??= this.host
@@ -52,7 +53,14 @@ export class LazyExchange {
     return this.coming
   }
 
+  /** The thread is gone for good. From now on its memory can belong to another program. */
+  leave(): void {
+    this.hasLeft = true
+  }
+
   private bind(bind: Binder): void {
+    // Finding the room already writes into the memory.
+    if (this.hasLeft) throw new Error("The exchange came after its thread had left")
     const bound = bind(this.guest, this.owner.roomOf())
     if (this.turn !== undefined) bound.setTurn(this.turn)
     this.bound = bound

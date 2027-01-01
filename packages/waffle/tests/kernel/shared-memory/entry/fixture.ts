@@ -87,6 +87,10 @@ export class Rig {
   readonly task: Task = this.world.seat.proc
   thread: EnteredThread | undefined
   loads = 0
+  /** What the exchange waits for on its way here. */
+  loading: Promise<unknown> | undefined
+  /** How often the program was asked for one page more. */
+  grown = 0
   entries = 0
   isCaptured = false
   /** The program sleeps until something wakes it, and not only for a moment. */
@@ -142,7 +146,13 @@ export class Rig {
     this.place.seat.proc = task
     this.place.beside!.enter(task.slot)
     this.place.entry?.connect({
-      exports: { ...(hasNotes && this.program), __waffle_grow: () => PAGES - 1 },
+      exports: {
+        ...(hasNotes && this.program),
+        __waffle_grow: () => {
+          this.grown++
+          return PAGES - 1
+        },
+      },
       isCaptured: () => this.isCaptured,
     })
     if (isMapped) this.map()
@@ -184,7 +194,7 @@ export class Rig {
       },
       load: () => {
         this.loads++
-        return Promise.resolve(bind)
+        return this.loading?.then(() => bind) ?? Promise.resolve(bind)
       },
       turns: (options) => this.turnsOf(options),
       signalOf: (error) => (error === this.fault && error ? 9 : undefined),
