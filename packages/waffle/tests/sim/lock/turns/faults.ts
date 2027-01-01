@@ -90,8 +90,15 @@ export const turnsHostFaults = [
     "page-asks-and-the-lock-does-not-say-so",
     TurnProperty.ASKED,
     WAIT,
-    "  noteWaiter(words)\n  if (performance.now() - begin < EAGER_MS)",
-    "  if (performance.now() - begin < EAGER_MS)",
+    "  const marked = noteWaiter(words)\n  if (performance.now() - begin < EAGER_MS)",
+    "  const marked = Atomics.load(words, Head.LOCK)\n  if (performance.now() - begin < EAGER_MS)",
+  ),
+  fault(
+    "page-is-woken-and-tells-nobody-else",
+    WOKEN,
+    WAIT,
+    '  if (outcome === "ok") Atomics.notify(words, Head.LOCK, 1)\n',
+    "",
   ),
   silentRecovery,
 ]
