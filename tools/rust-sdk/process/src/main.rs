@@ -21,7 +21,7 @@ const PAYLOAD: usize = 128 * 1024;
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("search") => search::check()?,
-        Some("spawn-child") => spawn::child(),
+        Some("spawn-child") => spawn::child(&env::args().nth(2).unwrap()),
         Some("check-path") => search::child()?,
         Some("return") => process::exit(STATUS),
         Some("streams") => write_streams()?,
