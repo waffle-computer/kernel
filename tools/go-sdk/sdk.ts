@@ -1,5 +1,5 @@
 // Go programs that see and keep the rights of files: the official toolchain, and an overlay that
-// replaces four files of its standard library while it compiles. See README.md.
+// replaces six files of its standard library while it compiles. See README.md.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
@@ -48,10 +48,19 @@ export const GO_PIN: GoPin = {
     "internal/syscall/unix/at_wasip1.go":
       "868a5e396d581b849050bd3d5ac9a67185aff58f233466999d057261f8ebefe7",
     "os/stat_wasip1.go": "a6aef5a50d684c4d092dc18a64a5a1b3fbf43785f8b999bf3f3d97efc528ca1a",
+    "runtime/fds_nonunix.go": "f662698bfb09b33d344c46db013d1cf1b5ebef9a48e4b54a6a2735c199a3c6ee",
     "syscall/fs_wasip1.go": "5cf5a98b3361c2d839e084b183366849cd276c9585620f04cc3c75e35a371448",
     "syscall/syscall_wasip1.go": "2017243455e2f7f62bdd0c36040be61af3989b5d96ab81d115d24228657ed1b1",
+    "time/zoneinfo_wasip1.go": "c40d93c1c35037105c24c5c33316b8c45966be401d797053aabc73f92de8729a",
   },
 }
+
+/**
+ * How many pages a Go program may have at most: 3.75 GiB, for `privateMaximumPages` of
+ * `stageProgram`. Go collects garbage late, so a program often has several times what it uses. Only
+ * the pages that it takes need memory, because no browser reserves an unshared memory's maximum.
+ */
+export const GO_MAXIMUM_PAGES = 61_440
 
 /** The changes to the files of `GO_PIN.library`. */
 const LIBRARY_PATCH = join(import.meta.dirname, "library.patch")
@@ -160,7 +169,7 @@ function checkLibrary(goroot: string, pin: GoPin): void {
 
 /**
  * Prepares the overlay for a Go that is there already. Fails for another version than the pinned
- * one, and when one of the four originals has other bytes.
+ * one, and when one of the originals has other bytes.
  */
 export async function overlayGo(options: {
   readonly goroot: string
