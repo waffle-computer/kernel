@@ -23,7 +23,7 @@ const storage = {
   },
 }
 const locks: Locks = {
-  // All are free. So this is no Worker of the page that has asked for it, and that is where it stops.
+  // All are free, and nobody else sees which of them this Worker has.
   async request<T>(
     name: string,
     _: LockOptions,

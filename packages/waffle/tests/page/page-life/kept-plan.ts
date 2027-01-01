@@ -1,4 +1,16 @@
-/** What the suite and its page agree on for a page that is left in the middle of a save, see `kept.ts`. */
+/** What the suite and its page agree on for a page that is left, see `kept.ts` and `kept-start.ts`. */
+
+/** The page that somebody goes on to. From the first of these the way leads back at once. */
+export const Elsewhere = { GoesBack: "?after-kept-page", Stays: "?instead-of-kept-page" } as const
+export type Elsewhere = (typeof Elsewhere)[keyof typeof Elsewhere]
+/** Which Worker is only just starting when the page is left, as `createRuntime` calls it. */
+export const Starting = { Program: "program", Disk: "disk" } as const
+export type Starting = (typeof Starting)[keyof typeof Starting]
+export interface StartPlan {
+  readonly volume: string
+  readonly starting: Starting
+  readonly where: Elsewhere
+}
 
 /** What a page does once somebody has gone back to it. */
 export const Next = {
