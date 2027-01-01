@@ -342,19 +342,17 @@ class ManyNames implements Judge {
   /** Whether the disk or the tables have too little room for the call, and it says which of the two. */
   private mayLack(errno: number, expected: Expected): boolean {
     const { programs, caller, volume, file, mounted, referee } = this
-    const isFull = file.isDiskFull || volume.isRefusing
     const isOfDisk = errno === -Errno.NOSPC
-    if (isOfDisk && isFull && expected.grows) return true
-    // A full disk, or a row for a new file that nobody can make free, is no lack of memory.
-    const mayBeOfDisk = isFull || expected.makesIn !== undefined
-    if (isOfDisk ? !mayBeOfDisk : errno !== -Errno.NOMEM) return false
+    if (!isOfDisk && errno !== -Errno.NOMEM) return false
     const { meanwhile } = caller!
+    const isFull = file.isDiskFull || volume.isRefusing
     const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(meanwhile.kept))
     const unsaved = isFull ? Array.from(this.unsaved) : []
     const whole = unsaved.concat(Array.from(meanwhile.needed))
-    if (hasRows(expected, { kept, whole, mounted })) return false
+    if (hasRows(expected, { kept, whole, mounted })) return isOfDisk && isFull && !!expected.grows
     referee.sometimes(NamesWitness.TOO_MANY)
-    return true
+    // A full disk, or a row for a new file that nobody can make free, is no lack of memory.
+    return !isOfDisk || isFull || expected.makesIn !== undefined
   }
   /** The top of the volume in memory, when there is one. */
   private get mounted(): FolderNode | undefined {

@@ -32,8 +32,8 @@ export const nameMutants: readonly SearchMutant[] = [
     name: "names-come-only-with-rows-to-spare",
     caughtBy: NamesCheck.REPLIES,
     file: NAMES,
-    find: "this.letSomeGo(free, most, keep));\n    return this.hasRoom(wanted)\n",
-    replace: "this.letSomeGo(free, most, keep));\n    return this.hasRoom(most)\n",
+    find: "this.makeRoom({ inodes: names.length, entries: wanted }, row)",
+    replace: "this.makeRoom({ inodes: names.length + 4, entries: wanted }, row)",
   },
   {
     // It has names that are gone, and lacks those that came meanwhile.
