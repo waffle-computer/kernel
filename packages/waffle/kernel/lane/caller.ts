@@ -190,6 +190,8 @@ export class Caller implements LaneCalls, Cut {
     const flags = this.run()
     this.window.set(kept)
     this.top = top
+    // The last call of a handler leaves its own here. The program has them already, and their places hold other bytes now.
+    this.results.length = 0
     this.results.push(...results)
     this.isCut = isCut || endsWaits(flags)
     return flags

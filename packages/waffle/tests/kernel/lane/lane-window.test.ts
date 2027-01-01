@@ -34,6 +34,9 @@ const UNTOUCHED = 1
 const OLD = 9
 /** Where `recvmsg` puts descriptors, and what the program has there before. */
 const [FILES, MOST_FILES, NO_FILE] = [108, 8, -1]
+/** Where a signal handler keeps what its own calls tell it, and what it writes there when it has read that. */
+const [OWN_COUNT, OWN_FILES, OWN_FILE_COUNT, OWN_BYTES, OWN_ROOM] = [0x800, 0x808, 0x810, 0x900, 16]
+const READ = 42
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
 
@@ -51,6 +54,7 @@ async function lane(...answers: ScriptedAnswer[]) {
     { module: WASI, name: "fd_write" },
     { module: WASI, name: "fd_fdstat_get" },
     { module: WASI, name: "poll_oneoff" },
+    { module: WASI, name: "sched_yield" },
   ])
   const imports = caller.imports(wanted, NO_STRINGS, NO_STRINGS)
   const asked = new Int32Array(
@@ -191,7 +195,7 @@ for (const [name, flags, waits] of [
 ] as const)
   test(`a handler runs between two pieces of a message: ${name}`, async () => {
     const { guest, caller, call, askedOf } = await lane(
-      { result: 0, number: { argument: 4, value: PIECE_BYTES }, afterHandlers: true },
+      { result: 0, number: { argument: 4, value: PIECE_BYTES }, handlers: [] },
       { result: EAGAIN },
     )
     caller.dispatch = () => flags
@@ -201,11 +205,132 @@ for (const [name, flags, waits] of [
   })
 test("a handler of an earlier call does not count", async () => {
   const moved = { result: 0, number: { argument: 4, value: PIECE_BYTES } }
-  const { caller, call, askedOf } = await lane({ ...moved, afterHandlers: true }, moved, moved)
+  const { caller, call, askedOf } = await lane({ ...moved, handlers: [] }, moved, moved)
   caller.dispatch = () => Handled.RAN
   expect(call(NET, "send", FD, BUFFER, PIECE_BYTES, 0, MOVED)).toBe(0)
   expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, MOVED)).toBe(0)
   expect(askedOf(2)[3]).toBe(Message.NOSIGNAL)
+})
+for (const place of [MOVED, 0])
+  test(`a handler sends something itself between two pieces of a message whose length goes to ${place}`, async () => {
+    const moved = (value: number, handlers?: ScriptedAnswer[]): ScriptedAnswer => ({
+      result: 0,
+      takes: value,
+      number: { argument: 4, value },
+      handlers,
+    })
+    const own = { result: 0, number: { argument: 4, value: 1 } }
+    const { guest, caller, call, sent } = await lane(moved(PIECE_BYTES, [own]), moved(5))
+    const message = Uint8Array.from({ length: PIECE_BYTES + 5 }, (_, i) => (i % 251) + 1)
+    guest.bytes.set(message, BUFFER)
+    caller.dispatch = () => {
+      expect(call(NET, "send", FD + 1, OWN_BYTES, 1, 0, OWN_COUNT)).toBe(0)
+      return Handled.RAN | Handled.RESTARTS
+    }
+    expect(call(NET, "send", FD, BUFFER, message.length, 0, place)).toBe(0)
+    expect(Buffer.compare(sent, message)).toBe(0)
+    const told = place === 0 ? UNTOUCHED * 0x01010101 : message.length
+    expect(guest.view.getUint32(place, true)).toBe(told)
+    expect(guest.view.getUint32(OWN_COUNT, true)).toBe(1)
+  })
+test("a handler receives descriptors itself between two pieces of a message that brings some", async () => {
+  const piece = (bytes: number, file: number, count: number): ScriptedAnswer => ({
+    result: 0,
+    bytes: { argument: 1, count: bytes },
+    number: { argument: 8, value: bytes },
+    others: [
+      { argument: 6, value: file },
+      { argument: 9, value: 0 },
+      { argument: 10, value: count },
+    ],
+  })
+  const own = piece(1, FD + 2, 1)
+  const first = { ...piece(PIECE_BYTES, NO_FILE, 0), handlers: [own] }
+  const { guest, caller, call, filled } = await lane(first, piece(PIECE_BYTES, FD + 1, 1))
+  const [FLAGS, COUNT] = [100, 104]
+  // The handler asks for an address too, so its numbers have other places in the window than those of the call that waits.
+  const ownPlaces = [ADDRESS, LENGTH, OWN_FILES, 1, OWN_COUNT, 0, OWN_FILE_COUNT] as const
+  guest.view.setUint32(LENGTH, 16, true)
+  caller.dispatch = () => {
+    expect(call(NET, "recvmsg", FD, OWN_BYTES, OWN_ROOM, 0, ...ownPlaces)).toBe(0)
+    return Handled.RAN | Handled.RESTARTS
+  }
+  const places = [0, 0, FILES, 1, MOVED, FLAGS, COUNT] as const
+  expect(call(NET, "recvmsg", FD, BUFFER, PIECE_BYTES * 3, Message.WAITALL, ...places)).toBe(0)
+  const told = (...all: number[]): number[] => all.map((at) => guest.view.getInt32(at, true))
+  expect(told(MOVED, FLAGS, COUNT, FILES)).toEqual([PIECE_BYTES * 2, 0, 1, FD + 1])
+  expect(filled(BUFFER, PIECE_BYTES * 3)).toBe(PIECE_BYTES * 2)
+  expect(told(OWN_COUNT, OWN_FILE_COUNT, OWN_FILES)).toEqual([1, 1, FD + 2])
+  expect(filled(OWN_BYTES, OWN_ROOM)).toBe(1)
+})
+/** A receive of 100 bytes, and a handler that receives 4 itself and then writes over them and over their number. */
+async function receiveInHandler(end: Partial<ScriptedAnswer>, ...later: ScriptedAnswer[]) {
+  const came = (count: number): ScriptedAnswer => ({
+    result: 0,
+    bytes: { argument: 1, count },
+    number: { argument: 4, value: count },
+  })
+  const all = await lane({ ...came(100), handlers: [came(4)], ...end }, ...later)
+  const { guest, call } = all
+  const inHandler = (): void => {
+    expect(call(NET, "recv", FD + 1, OWN_BYTES, OWN_ROOM, 0, OWN_COUNT)).toBe(0)
+    expect(guest.view.getUint32(OWN_COUNT, true)).toBe(4)
+    guest.view.setUint32(OWN_COUNT, READ, true)
+    guest.bytes.fill(READ, OWN_BYTES, OWN_BYTES + OWN_ROOM)
+  }
+  const expectOwnAsLeft = (): void => {
+    expect(guest.view.getUint32(OWN_COUNT, true)).toBe(READ)
+    const own = Array.from(guest.bytes.subarray(OWN_BYTES, OWN_BYTES + OWN_ROOM))
+    expect(own).toEqual(Array(OWN_ROOM).fill(READ))
+  }
+  const receive = (): number => call(NET, "recv", FD, BUFFER, 100, 0, MOVED)
+  return { ...all, inHandler, expectOwnAsLeft, receive }
+}
+test("what a handler has received is copied once", async () => {
+  const { guest, caller, filled, inHandler, expectOwnAsLeft, receive } = await receiveInHandler({})
+  caller.dispatch = () => {
+    inHandler()
+    return Handled.RAN | Handled.RESTARTS
+  }
+  expect(receive()).toBe(0)
+  expect([guest.view.getUint32(MOVED, true), filled(BUFFER, 100)]).toEqual([100, 100])
+  expectOwnAsLeft()
+})
+test("a handler that jumps out leaves nothing to copy, and the next message is whole", async () => {
+  const moved = (value: number): ScriptedAnswer => ({ result: 0, number: { argument: 4, value } })
+  const { guest, caller, call, filled, inHandler, expectOwnAsLeft, receive } =
+    await receiveInHandler({ isLeft: true }, { result: 0 }, moved(PIECE_BYTES), moved(5))
+  const jump = new Error("jump")
+  caller.dispatch = () => {
+    inHandler()
+    throw jump
+  }
+  expect(receive).toThrow(jump)
+  expect(filled(BUFFER, 100)).toBe(0)
+  expect(call(WASI, "sched_yield")).toBe(0)
+  expectOwnAsLeft()
+  expect(call(NET, "send", FD, BUFFER, PIECE_BYTES + 5, 0, MOVED)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES + 5)
+  expectOwnAsLeft()
+})
+test("a program that ends in a handler gets nothing of the call that waited", async () => {
+  const { guest, caller, call } = await lane({
+    result: 0,
+    bytes: { argument: 1, count: 100 },
+    number: { argument: 4, value: 100 },
+    handlers: [{ result: 0, number: { argument: 4, value: 1 }, isGone: true }],
+    isLeft: true,
+  })
+  caller.dispatch = () => call(NET, "send", FD + 1, OWN_BYTES, 1, 0, OWN_COUNT)
+  const before = guest.bytes.slice()
+  let thrown: unknown
+  try {
+    call(NET, "recv", FD, BUFFER, 100, 0, MOVED)
+  } catch (error) {
+    thrown = error
+  }
+  expect(caller.isOver(thrown)).toBe(true)
+  expect(Buffer.compare(guest.bytes, before)).toBe(0)
 })
 for (const [name, kind, isWhole] of [
   ["to a pipe ends with its part", NO_KIND, false],
@@ -215,7 +340,7 @@ for (const [name, kind, isWhole] of [
     // Beside the bytes, the window has their address, their length and how many were moved.
     const [largest, rest] = [WINDOW_BYTES - 24, 100]
     const { guest, caller, call } = await lane(
-      { result: 0, number: { argument: 3, value: largest }, afterHandlers: true },
+      { result: 0, number: { argument: 3, value: largest }, handlers: [] },
       { result: 0, number: { argument: 1, value: kind } },
       { result: 0, number: { argument: 3, value: rest } },
     )
