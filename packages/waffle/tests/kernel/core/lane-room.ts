@@ -754,7 +754,8 @@ class Room {
   private numbers(): void {
     const { view } = this
     view.setBigUint64(NUMBERS, 1n, true)
-    view.setBigUint64(NUMBERS + 8, 0n, true)
+    // `struct itimerval` is the longest of them, and has all 32 bytes.
+    for (const at of [8, 16, 24]) view.setBigUint64(NUMBERS + at, 0n, true)
     for (const at of [NEXT, NEXT + 8]) view.setBigUint64(at, 0n, true)
     view.setBigUint64(INFO, SENT, true)
     view.setUint32(EVENT, Ready.In, true)
