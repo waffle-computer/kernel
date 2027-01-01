@@ -2,7 +2,7 @@
 //!
 //! A change never writes into a page that a reader could still need as it was: it puts a new one in its place. Only a change
 //! within one page is made where it is.
-use crate::inodes::{has_disk_worker, is_kept, no_room};
+use crate::inodes::{has_disk_worker, is_kept, lacks_room, no_room};
 use crate::needs::Need;
 use crate::reads::mark_used;
 use crate::saves::had_changes;
@@ -323,7 +323,7 @@ fn take_page(
     let is_in_memory = volume != store::FIRST_VOLUME;
     let is_map = name < 0;
     if !replaces {
-        if is_in_memory && is_volume_full(volume, is_map) {
+        if is_in_memory && is_volume_full(volume, 1, is_map.into()) {
             return Err(Errno::ENOSPC.into());
         }
         if is_memory_spent(volume, 0) {
@@ -374,16 +374,52 @@ fn first_mount_maps() -> &'static Word<i32> {
 fn has_own_room(volume: i32) -> bool {
     !mount(volume).own_room().is(0)
 }
-/// Whether a volume in memory has as many pages as it may, or all of them together have. No disk can help then.
+/// Whether a volume in memory may not have so many `pages` more, of which `maps` are of the map, or all of them together may not. No disk
+/// can help then.
 #[inline(always)]
-fn is_volume_full(volume: i32, is_map: bool) -> bool {
-    let is_over = |volume: i32| {
-        let row = mount(volume);
-        row.pages().get() >= row.limit().get()
-    };
-    is_over(volume)
-        || !has_own_room(volume) && is_over(store::FIRST_VOLUME)
-        || is_map && first_mount_maps().get() >= page_count() as i32 / store::MEMORY_PARTS
+fn is_volume_full(volume: i32, pages: i32, maps: i32) -> bool {
+    left_of(volume) < pages
+        || !has_own_room(volume) && left_of(store::FIRST_VOLUME) < pages
+        || maps > 0 && first_mount_maps().get() + maps > page_count() as i32 / store::MEMORY_PARTS
+}
+/// How many pages of the map lead to the first `pages` of a file.
+#[inline(always)]
+fn maps_of(pages: u32) -> u32 {
+    let mapped = pages.saturating_sub(DIRECT);
+    if mapped <= PAGE_WORDS {
+        return (mapped > 0).into();
+    }
+    // The first one, the one that leads to the others, and those.
+    2 + (mapped - PAGE_WORDS).div_ceil(PAGE_WORDS)
+}
+/// Refuses what all writes of `size` bytes to a file without any pages would be refused for. Whether a disk takes them, nobody knows
+/// before, unless it has just refused others.
+#[inline(always)]
+pub fn has_room_for(edit: Edit, volume: i32, size: f64) -> Result<(), Refusal> {
+    if size == 0.0 {
+        return Ok(());
+    }
+    if lacks_room(volume) {
+        return Err(no_room(edit, volume, 0));
+    }
+    if size > LARGEST {
+        return Err(Errno::EFBIG.into());
+    }
+    let pages = pages_of(size);
+    let is_first = volume == store::FIRST_VOLUME;
+    // Those of the first volume are not counted.
+    let maps = if is_first { 0 } else { maps_of(pages) as i32 };
+    let all = pages as i32 + maps;
+    if is_first && !head().durable().is(Durable::Worker) {
+        return Ok(());
+    }
+    if is_volume_full(volume, all, maps) {
+        return Err(Errno::ENOSPC.into());
+    }
+    if is_memory_spent(volume, all - 1) {
+        return Err(after_a_save(edit));
+    }
+    Ok(())
 }
 /// How many pages more the files of a volume may have. On the disk nobody knows before.
 #[inline(always)]

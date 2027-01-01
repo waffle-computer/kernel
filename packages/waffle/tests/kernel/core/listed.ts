@@ -471,6 +471,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   getcwd: "it only looks",
   facts_of: "it only looks",
   facts_of_open: "it only looks",
+  has_room: "it only looks, but for the files that it frees as every write does",
   version: "a number of the build",
   staged: "an address",
   put: "bytes for the stage, which is the Worker's own",

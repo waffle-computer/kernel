@@ -1,7 +1,7 @@
 /** The files as the page uses them. It waits for the lock and for the disk in its own way. */
 import { Whence } from "../abi/wire.ts"
 import type { DirSink, PageFilesInRust } from "../core.ts"
-import { DiskState, Durable, FIRST_VOLUME, Head } from "../tables/store.ts"
+import { DiskState, Durable, Head } from "../tables/store.ts"
 import { Errno, type Stat } from "../tables/files.ts"
 import type { KernelLayout } from "../tables/memory.ts"
 import type { SharedLock } from "../tables/shared-lock.ts"
@@ -38,10 +38,6 @@ export class PageFiles {
   }
   get isDurable(): boolean {
     return this.w[Head.DURABLE] === Durable.DISK
-  }
-  /** Whether pages of this volume leave memory with a save. Only then it is known how much room deleted files have left. */
-  isSaved(volume: number): boolean {
-    return volume === FIRST_VOLUME && this.w[Head.DURABLE] !== Durable.NO
   }
   askSync(): number {
     const { w } = this

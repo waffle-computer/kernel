@@ -90,7 +90,6 @@ export interface PageCalls {
       mode: number,
       out: number,
     ): number
-    fd_statfs(fd: number, out: number, bytes: number): number
     inotify_init1(flags: number): number
     inotify_add_watch(fd: number, path: number, pathBytes: number, mask: number): number
     inotify_rm_watch(fd: number, number: number): number
@@ -566,6 +565,13 @@ export class PageCore {
   /** The same about an open file. `EXDEV` for one of `/proc`, of which only the path can be told. */
   lookAtOpen(slot: number, fd: number, wants?: FactsText): Facts | number | undefined {
     return this.looking(slot, AS_ITSELF, (core, caller) => factsOfOpen(core, caller, fd, wants))
+  }
+  /** Whether an open file whose contents are elsewhere can get so many bytes, see `FilesInRust.hasRoom`. */
+  hasRoom(slot: number, fd: number, bytes: number): number | undefined {
+    const process = this.prepared(slot, AS_ITSELF)
+    if (process === undefined) return undefined
+    const answer = this.instance!.core.hasRoom(process, fd, bytes)
+    return answer === Answer.NEEDS ? this.askFor(process) : answer
   }
   private looking(
     slot: number,

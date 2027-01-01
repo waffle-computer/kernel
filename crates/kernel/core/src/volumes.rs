@@ -1,11 +1,14 @@
 //! `statfs`: on what kind of file system a file is, and how much room there is.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
 use crate::files::find_goal;
+use crate::held::Step;
 use crate::inodes::has_disk_worker;
-use crate::pages::{left_in_memory, pages_left};
+use crate::pages::{has_room_for, left_in_memory, pages_left};
 use crate::path::{Ending, Nameless};
+use crate::room::with_room;
 use crate::shares::{left_of, most_of};
 use crate::stat::Head64;
+use crate::writes::{Target, target_of};
 use abi::layout::{Durable, Errno, store};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
@@ -208,4 +211,17 @@ fn room_of(quiet: Quiet, file: FileId) -> Result<Room, Refusal> {
         Behind::Folder => return Err(Refusal::Outside),
         Behind::Elsewhere => file.broken(ground::Place::InvalidOpenFileKind),
     })
+}
+
+/// Refuses what writing `size` bytes to this open file would be refused for, while its contents are elsewhere. The first change gives
+/// those up, so the page asks this before it. A wait for a save is part of the answer, as for a write.
+#[unsafe(no_mangle)]
+pub extern "C" fn has_room(caller: u32, fd: i32, size: f64) -> Answer {
+    const ONLY: Step = Step(0);
+    let (me, mut outside) = begin(caller);
+    with_room::<false, _, _>(&mut outside, me.worker, |edit| {
+        let Target { inode, .. } = target_of(Some(edit.quiet()), me, fd, ONLY)?;
+        has_room_for(edit, inode.row().volume().get(), size)
+    })
+    .into()
 }
