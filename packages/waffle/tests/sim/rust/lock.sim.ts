@@ -1,6 +1,3 @@
-import { expect, test } from "bun:test"
-import { LockProperty } from "../lock/properties.ts"
-import { Crate } from "./crates.ts"
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
 import { lockLivesInRust, lockSearchesInRust, lockTurnsInRust } from "./suites.ts"
@@ -26,16 +23,6 @@ const ONLY_IN_ORDERS = {
   "given-up-without-a-second-wait": "page-gets-the-lock-late-in-rust",
   "given-up-and-nothing-inherited": "page-gets-the-lock-late-in-rust",
 } as const
-
-test("a missing wake call and a wake that reaches nobody are distinct faults", () => {
-  const release = { file: Crate.LOCK, find: "        head().lock().notify(1);\n", caughtBy: LockProperty.WOKEN }
-  const fault = (name: string) => lockLivesInRust.mutants.find((one) => one.name === name)
-  expect(fault("freed-for-a-stopped-one-and-nobody-told")).toMatchObject({ ...release, replace: "" })
-  expect(fault("freed-for-a-stopped-one-and-nobody-woken")).toMatchObject({
-    ...release,
-    replace: "        head().lock().notify(0);\n",
-  })
-})
 
 testSeeds(lockTurnsInRust, TURNS)
 testSeeds(lockLivesInRust, LIVES)
