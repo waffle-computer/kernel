@@ -492,6 +492,11 @@ export const PLACES = {
   WaitListOutsideTables: 24,
   WatchWithoutBlock: 25,
   HeldPagesMissing: 26,
+  InodeStillInUse: 27,
+  InodeNotFree: 28,
+  HandleNotFree: 29,
+  FreeInode: 30,
+  UnfinishedInode: 31,
 } as const
 
 const core: readonly Numbers[] = [

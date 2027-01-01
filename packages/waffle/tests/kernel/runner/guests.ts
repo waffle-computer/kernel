@@ -57,13 +57,16 @@ interface Need {
 const NEEDS: readonly Need[] = [
   { when: /./, flags: [], objects: ["waffle-process.o", "waffle-sockets.o", "waffle-locks.o"] },
   {
-    when: /\bfork\s*\(/,
+    when: /\bv?fork\s*\(/,
     flags: ["-D_WAFFLE_CONTINUATION_FORK"],
     objects: ["waffle-continuation-fork.o"],
   },
-  { when: /<signal\.h>|\bfork\s*\(/, flags: ["-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"] },
   {
-    when: /<sys\/times\.h>|\bclock\s*\(/,
+    when: /<signal\.h>|\bv?fork\s*\(/,
+    flags: ["-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"],
+  },
+  {
+    when: /<sys\/times\.h>|\b(?:clock|getrusage)\s*\(/,
     flags: ["-D_WASI_EMULATED_PROCESS_CLOCKS", "-lwasi-emulated-process-clocks"],
   },
   { when: /<sys\/mman\.h>/, flags: ["-D_WASI_EMULATED_MMAN", "-lwasi-emulated-mman"] },
