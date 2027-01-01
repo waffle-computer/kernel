@@ -15,6 +15,7 @@ import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../../scene.ts"
 import { AFTER } from "./beside.ts"
 import { PAGE, STORE_PAGE } from "./fixture.ts"
 import { isWhole, Loop, slowClock } from "./loop.ts"
+import { inOne } from "../../core/replies.ts"
 
 await chooseForFile(afterAll)
 
@@ -192,7 +193,7 @@ class Asker {
     this.question = Head.LOADS + (FIRST_PROCESS_LOAD + slot) * LoadField.WORDS
   }
   private get calls(): Questions {
-    return this.core.kernel as unknown as Questions
+    return inOne(this.core) as unknown as Questions
   }
   private asks(of: number, first: number, count: number): bigint {
     setNeed(this.core, of, first, count)

@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -950698871;
+pub const VERSION: i32 = -45544616;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -500,7 +500,7 @@ pub mod kernel {
     pub const MAX_PROGRAMS: i32 = 1024;
     pub const MAX_SIGNAL: i32 = 31;
     pub const MAX_TERMINALS: i32 = 32;
-    pub const MAX_THREADS: i32 = 32;
+    pub const MAX_THREADS: i32 = 128;
     pub const MAX_WORKERS: i32 = 64;
     pub const MEMORY_BASE: i32 = 128558;
     pub const MODULE_BASE: i32 = 201776;
@@ -1073,6 +1073,7 @@ pub mod ring {
     pub const RAW: u32 = 8192;
     pub const READ: u32 = 16384;
     pub const OUT: u32 = 32768;
+    pub const ECHO: u32 = 4096;
     pub const LINES: u32 = 1024;
     pub const READABLE: u32 = 12288;
     pub const LINE: u32 = 4096;
@@ -1974,7 +1975,7 @@ pub mod area {
     pub const WAKES: u32 = 90304;
     pub const WAKES_BESIDE: u32 = 90432;
     pub const WAKES_WATCHERS: u32 = 90436;
-    pub const ANY_WAKES: u32 = 90468;
+    pub const WAKES_END: u32 = 90468;
     pub const POSITION: u32 = 90472;
     pub const TEXT_END: u32 = 90480;
     pub const LINKED: u32 = 90484;
@@ -2027,6 +2028,7 @@ pub mod area {
     pub const OUT: u32 = 0;
     pub const CHILD_TIME: u32 = 16;
     pub const FENCE: u32 = 56;
+    pub const MORE: u32 = 60;
     pub const PATHS: u32 = 64;
     pub const KEPT: u32 = 8384;
     pub const KEPT_BITS: u32 = 9;

@@ -1,5 +1,5 @@
 import { isOutOfStack } from "../../core/host-calls.ts"
-import { answerOf, valueOf } from "../../core/reply.ts"
+import { longOf } from "../../core/reply.ts"
 import { Answer, type RustCore } from "../../core.ts"
 import { Condemned } from "../../tables/process.ts"
 import { workerBuffers } from "../delivery/worker.ts"
@@ -25,8 +25,10 @@ const SAVED = 1n << 32n
 const NOTHING_TO_WAIT_FOR = 0n
 
 interface Saves {
-  save_all(caller: number): bigint
-  is_brought(caller: number, ticket: bigint): bigint
+  /** One number in two halves, see `longOf`. */
+  save_all(caller: number): number
+  /** What to wait for comes in `RustCore.more`. */
+  is_brought(caller: number, ticket: bigint): number
 }
 
 const storages = new WeakMap<RustCore, MappedStorage>()
@@ -67,19 +69,20 @@ class WorkerStorage implements MappedStorage {
 
   /** Its answer is the same for everybody who waits for that save. */
   private *onDisk(caller: number): Steps<number> {
-    const calls = this.core.kernel as unknown as Saves
-    let asked = calls.save_all(caller)
+    const { core } = this
+    const calls = core.kernel as unknown as Saves
+    const ask = (): bigint => longOf(calls.save_all(caller), core.more)
+    let asked = ask()
     while (asked === BigInt(Answer.BUSY)) {
-      yield* lockWait(this.core)
-      asked = calls.save_all(caller)
+      yield* lockWait(core)
+      asked = ask()
     }
     if (asked < 0n) return Number(-asked)
     if (asked === NOTHING_TO_WAIT_FOR) return Answer.DONE
     for (;;) {
-      const reply = this.core.whole(() => calls.is_brought(caller, SAVED | asked))
-      const answer = answerOf(reply)
-      if (answer === Answer.NOT_YET) yield { seen: valueOf(reply) | 0 }
-      else if (answer === Answer.BUSY) yield* lockWait(this.core)
+      const answer = core.whole(() => calls.is_brought(caller, SAVED | asked))
+      if (answer === Answer.NOT_YET) yield { seen: core.more | 0 }
+      else if (answer === Answer.BUSY) yield* lockWait(core)
       else return Math.abs(answer)
     }
   }

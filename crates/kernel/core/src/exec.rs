@@ -7,7 +7,7 @@ use crate::jobs::{Request, place_there, set_job};
 use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
 use crate::proc;
-use crate::signals::settle;
+use crate::signals::{change, settle};
 use abi::layout::{Job, Left, LongTime, kernel};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
@@ -99,9 +99,9 @@ pub extern "C" fn replace(
         locked.set(process.after_in(), only);
         locked.set(process.after_mask(), own.blocked().get());
         set_time(locked, process, LongTime::Exec, time_of(own, LongTime::Cpu));
-        // The program goes on as this thread, so what waits for it alone goes with it. For all others it is lost.
-        let waiting = process.shared().get().and(own.pending().get());
-        locked.set(process.shared(), waiting);
+        // The program goes on as this thread, in the row of the process, so what waits for it alone goes there. For all others it is
+        // lost, also for the first thread, which takes no signal any more. Beside it the same one can wait for the process.
+        change(locked, process.pending(), own.pending().get());
         name_program(locked.quiet(), me.worker, home, path_bytes, argument_bytes);
         dismiss(locked, home, Status::NONE, Reason::Leaving);
         Ok(true)
@@ -125,8 +125,6 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);
     me.set(row.kill(), None);
-    // `replace` has put the own ones of the thread that goes on to those of the process.
-    me.set(row.pending(), SignalSet::NONE);
     me.set(row.blocked(), row.after_mask().get());
     me.set(row.thread(), kernel::MAIN_THREAD);
     // What waited for a handler of the program before has none now.

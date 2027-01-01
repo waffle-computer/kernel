@@ -4,7 +4,7 @@ import { EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { Access, Open } from "../../../../kernel/abi/wire.ts"
 import { AS_ITSELF, AT_POSITION } from "../../../../kernel/core/page.ts"
-import { valueOf } from "../../../../kernel/core/reply.ts"
+import { valueOf } from "../replies.ts"
 import { Answer, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { Busy, Pages } from "../../../../kernel/shared-memory/calls.ts"
@@ -112,7 +112,7 @@ for (const place of [PAGE + 10, 3 * PAGE, PART - 4, PART, PART + PAGE + 1]) {
 
 test("a write of the page behind a gap moves the position once", () => {
   const p = new PageSide(short())
-  const seek = p.page.needed.kernel.seek as (...given: (number | bigint)[]) => bigint
+  const seek = p.page.needed.kernel.seek as (...given: (number | bigint)[]) => number
   seek(p.page.needed.caller(p.slot), p.fd, BigInt(3 * PAGE), 0)
   p.file.busy(Busy.Take)
   expect(p.page.write(p.slot, p.fd, BYTES, AT_POSITION, AS_ITSELF)).toBe(BLOCK)
@@ -184,14 +184,14 @@ for (const [what, change] of Object.entries(changes)) {
 test("a write behind a gap that somebody changes meanwhile gets the new one ready", () => {
   const p = new PageSide(short())
   const { core, caller, calls } = p.file.program
-  const { truncate } = core.kernel as unknown as Record<string, (...given: unknown[]) => bigint>
+  const { truncate } = core.kernel as unknown as Record<string, (...given: unknown[]) => number>
   let isFirst = true
   const made = watch(p.page.needed, (action) => {
     if (action !== Action.Ready || !isFirst) return
     isFirst = false
     // Shorter within the part is one step.
     expect(calls.call("mapping_busy", caller, p.file.part, Busy.Take)).toBe(Answer.DONE)
-    expect(truncate!(caller, p.file.fd, 5n, Step.WHOLE)).toBe(0n)
+    expect([truncate!(caller, p.file.fd, 5n, Step.WHOLE), core.more]).toEqual([0, 0])
     p.file.home.fill(HOME, 5)
     expect(calls.call("mapping_busy", caller, p.file.part, Busy.Release)).toBe(Answer.DONE)
   })
@@ -268,9 +268,10 @@ test("a write that takes fewer bytes than its gap is ready for keeps no page of 
     let isReady = false
     watch(core, (action) => void (isReady = action === Action.Ready))
     const { kernel } = core
-    const { write } = kernel as unknown as FileCalls
+    type Write = (...words: Parameters<FileCalls["write"]>) => number
+    const write = kernel.write as unknown as Write
     // As when the part has become shorter meanwhile.
-    const shorter: FileCalls["write"] = (caller, fd, from, bytes, step) =>
+    const shorter: Write = (caller, fd, from, bytes, step) =>
       write(caller, fd, from, isReady ? BYTES.length : bytes, step)
     Object.assign(core, { kernel: { ...kernel, write: shorter } })
     expect(p.page.write(p.slot, p.fd, all(ready, 7), 3 * PAGE, AS_ITSELF)).toBe(BYTES.length)

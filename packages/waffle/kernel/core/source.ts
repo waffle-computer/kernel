@@ -18,12 +18,11 @@ export type ModuleOf = (file: string) => Promise<WebAssembly.Module>
 export interface Compiling {
   readonly module: Promise<WebAssembly.Module>
 }
-/** Gets the file at an address. `onPiece` is called for whatever comes of it, and `cache` is as for `fetch`. */
+/** Gets the file at an address. `onPiece` is called for whatever comes of it. */
 export type GetModule = (
   address: string,
   signal?: AbortSignal,
   onPiece?: () => void,
-  cache?: RequestCache,
 ) => Promise<Compiling>
 
 /** Where the page gets the core's files, and what it makes of them. A page, a process and a test each have their own. */

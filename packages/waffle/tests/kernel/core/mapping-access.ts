@@ -11,7 +11,7 @@ import {
   MemoryObjectKind,
   MemoryPart,
 } from "../../../kernel/tables/regions.ts"
-import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
+import { answerOf, inOne, valueOf } from "./replies.ts"
 import { Answer, NEEDS_MORE, OpenHow, Step } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, F, M, MEMORY_BASE, P } from "../../../kernel/tables/layout.ts"
 import { ModeFlag, InodeField } from "../../../kernel/tables/store.ts"
@@ -79,7 +79,7 @@ class File {
     const { core } = this.h.world.kernel
     if (!(core instanceof TimedCore)) throw new Error("missing Rust core")
     this.core = core
-    this.calls = core.kernel as unknown as FileCalls
+    this.calls = inOne(core) as unknown as FileCalls
     this.area = new DataView(core.stage.buffer, core.stage.byteOffset - AREA.STAGE, AREA.BYTES)
     this.caller = core.caller(this.h.task.slot)
     this.fd = this.calls.memfd_create(this.caller, 0, Memfd.ALLOW_SEALING)
@@ -281,7 +281,7 @@ const cases: Cases = {
     const slot = pageProcess(page)
     const { core } = page.kernel
     if (!(core instanceof TimedCore)) throw new Error("missing Rust page")
-    const calls = core.kernel as unknown as FileCalls
+    const calls = inOne(core) as unknown as FileCalls
     const caller = core.caller(slot)
     const fd = calls.memfd_create(caller, 0, Memfd.ALLOW_SEALING)
     f.isTrue("page file", fd >= 0)

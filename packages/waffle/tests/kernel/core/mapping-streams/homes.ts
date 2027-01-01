@@ -2,7 +2,9 @@
  * can say who uses a part, and do something wherever the call lets go of the lock. */
 import { strict as assert } from "node:assert"
 import type { Hand } from "../../../../../../lab/combined/core/cases.ts"
+import { WIDE } from "../../../../kernel/abi/module-shape.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
+import type { Offers } from "../../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../../kernel/core/shared-numbers.ts"
 import { Busy, type MappingCalls, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { FileTransfer } from "../../../../kernel/shared-memory/transfer.ts"
@@ -83,9 +85,10 @@ export class Homes {
     core.waitsOf = waitsOf
   }
 
-  private watched(kernel: WebAssembly.Exports): WebAssembly.Exports {
+  private watched(kernel: Offers): Offers {
     const calls = WATCHED.map((name) => {
-      const call = kernel[name] as unknown as Call
+      const offered = WIDE + name in kernel ? WIDE + name : name
+      const call = (kernel as unknown as Record<string, Call>)[offered]!
       assert.equal(typeof call, "function", name)
       const watched: Call = (...args) => {
         this.log.push(name)
@@ -93,9 +96,9 @@ export class Homes {
         this.after(name)
         return answer
       }
-      return [name, watched] as const
+      return [offered, watched] as const
     })
-    return { ...kernel, ...(Object.fromEntries(calls) as unknown as WebAssembly.Exports) }
+    return { ...kernel, ...Object.fromEntries(calls) } as Offers
   }
 
   private imports() {

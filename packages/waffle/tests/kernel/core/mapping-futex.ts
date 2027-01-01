@@ -327,6 +327,19 @@ const cases: Record<string, (s: Scene) => void> = {
     equal(s.calls.leave_wait(s.caller), WaitResult.Woken)
     s.clear()
   },
+  "a wake for all who wait for a word of a file leaves a private wait at the same number"(s) {
+    s.workers.put(B, P.Home, A)
+    s.workers.put(A, P.NextThread, B + 1)
+    s.workers.put(A, P.Threads, 1)
+    s.enter(A, AT, PART)
+    s.enter(B, WORD, 0)
+    equal(s.wake(A, AT, -1), 1)
+    equal(s.calls.leave_wait(s.caller), WaitResult.Woken)
+    equal(s.workers.of(B, P.Futex), Futex.Waiting)
+    equal(s.wake(A, WORD, -1), 1)
+    equal(s.peer.leave_wait(s.there), WaitResult.Woken)
+    s.clear()
+  },
   "a handler that resumes the call registers the new mapping"(s) {
     let sleeps = 0
     const { run, loads } = program(s, () => {

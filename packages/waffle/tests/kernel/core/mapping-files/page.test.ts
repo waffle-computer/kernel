@@ -101,7 +101,7 @@ function withLateLock(p: PageSide): { take(isTaken: boolean): void } {
   const core = p.page.needed
   // With a second descriptor the position belongs to both, so moving it needs the lock.
   expect(core.dup(p.slot, p.fd, 0, false, false)).toBeGreaterThan(p.fd)
-  const seek = core.kernel.seek as (...given: unknown[]) => bigint
+  const seek = core.kernel.seek as (...given: unknown[]) => number
   let isTaken = true
   const kernel = {
     ...core.kernel,
@@ -247,9 +247,9 @@ test("the page empties a long mapped file at once", () => {
   const p = new PageSide(file)
   const core = p.page.needed
   const { kernel } = core
-  const { truncate } = kernel as unknown as Record<string, (...words: unknown[]) => bigint>
+  const { truncate } = kernel as unknown as Record<string, (...words: unknown[]) => number>
   let calls = 0
-  const counted = (...words: unknown[]): bigint => {
+  const counted = (...words: unknown[]): number => {
     calls++
     return truncate!(...words)
   }
@@ -463,8 +463,8 @@ test("a visit sees a cut that came while it waited", async () => {
   const held = p.visit(100, 4)
   await tick()
   const { h, fd, program } = p.file
-  const truncate = program.core.kernel.truncate as (...given: (number | bigint)[]) => bigint
-  expect(Number(truncate(program.caller, fd, 50n, 1) >> 32n)).not.toBe(Answer.BUSY)
+  const truncate = program.core.kernel.truncate as (...given: (number | bigint)[]) => number
+  expect(truncate(program.caller, fd, 50n, 1)).not.toBe(Answer.BUSY)
   expect(h.look(PATH).size).toBe(50)
   p.file.busy(Busy.Release)
   expect((await visit).size).toBe(SIZE)

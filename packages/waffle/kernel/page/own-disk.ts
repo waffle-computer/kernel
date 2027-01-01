@@ -18,6 +18,7 @@ import { FileState, Head } from "../tables/store.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script/error.ts"
+import type { GoAhead } from "../worker/start/seen.ts"
 import type { CountedMemory } from "./memory/counted-memory.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import {
@@ -25,14 +26,13 @@ import {
   type EraseSetup,
   type FoundVolume,
   type FromDisk,
-  type GoAhead,
   type MemorySetup,
   type OwnDiskSetup,
   TELL_EVERY_MS,
   type TellStage,
 } from "./disk-messages.ts"
 import { siteCleared } from "./site-cleared.ts"
-import { OtherBuild } from "./needs-reload.ts"
+import { OtherBuild, OtherLocks } from "./needs-reload.ts"
 import { StartClock, type StartLimit, TookTooLong, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
@@ -56,6 +56,8 @@ export interface DiskHooks {
   readonly onGoAhead?: ((sign: Promise<Sign>) => void) | undefined
   /** For its first word. The volume may be taken for much longer. */
   readonly startLimit?: StartLimit
+  /** Whether the page finds the Worker's own lock taken. One that has other Web Locks holds it where the page can't see it. */
+  readonly isSeen: (lockName: string) => Promise<boolean>
   /** Wait for the lifetime lock after the Worker has spoken or the page has ended it. */
   readonly whenGone: (over: AbortSignal) => Promise<void>
   /** A test plays the browser. */
@@ -63,8 +65,6 @@ export interface DiskHooks {
 }
 /** Nobody knows why, so it is a failure of the storage like any other. */
 export const diskEnded = (): Error => new VfsErrnoError(Errno.EIO, "the disk Worker has ended")
-/** Says that this page can't tell whether the Worker lives. */
-export const OTHER_LOCKS = Symbol("other locks")
 
 export class OwnDisk {
   /** What the Worker has said about its end. */
@@ -95,7 +95,7 @@ export class OwnDisk {
     worker.onerror = (event) =>
       this.opened.reject(new Error(`disk Worker: ${reasonOf(hooks.source, event)}`))
   }
-  /** Settled when the volume is mounted, or erased. Rejects with why it can't be, or with `OTHER_LOCKS`, once the Worker is ended. */
+  /** Settled when the volume is mounted, or erased. Rejects with why it can't be, once the Worker is ended. */
   static async start(
     setup: OwnDiskSetup | MemorySetup | EraseSetup,
     hooks: DiskHooks,
@@ -152,16 +152,21 @@ export class OwnDisk {
   private hear(data: FromDisk): void {
     if ("bufferNews" in data) return
     this.erasing?.moved()
-    if ("here" in data) this.here.resolve()
+    if ("here" in data) this.look(data.lockName).catch(this.opened.reject)
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
     else if ("sign" in data) this.hearSign(data.sign)
     else if ("moved" in data) this.movedAt = performance.now()
     else if ("otherBuild" in data) this.opened.reject(new OtherBuild("the disk Worker"))
-    else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
+    else if ("otherLocks" in data) this.opened.reject(new OtherLocks())
     else if ("trouble" in data) this.fail(data.trouble)
     else if ("erased" in data) this.opened.resolve()
     else if ("inDoubtSince" in data) this.hooks.onError(new SavesLost(data.inDoubtSince, true))
     else this.open(data)
+  }
+  /** One that has ended since doesn't answer, and `start` waits no longer for it than for one that says nothing at all. */
+  private async look(lockName: string): Promise<void> {
+    if (await this.hooks.isSeen(lockName)) return this.here.resolve()
+    this.worker.postMessage({ goAhead: false } satisfies GoAhead)
   }
   /** The Worker may have waited for it before it closes the file, and the close then gets as much time as any other. */
   private hearSign(sign: Sign): void {

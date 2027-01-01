@@ -24,7 +24,6 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
-import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
@@ -297,7 +296,7 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
 }
 /** The calls of the Rust module that a program doesn't make by itself. */
 interface Halves {
-  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
   give_pages_back(caller: number): number
   take_to_fill(caller: number, ...filling: Filling): number
   fill(caller: number, ...filling: Filling): number
@@ -1413,13 +1412,10 @@ const single: Readonly<Record<string, Stop>> = {
   [INTERRUPTED_WRITE]: {
     prepare: (h) => {
       const fd = openAt(h, "/open/a", 0)
-      const reply = inRust(h, ({ take_pages }, caller) => take_pages(caller, fd, 0, LONG_WRITE, 0))
-      if (
-        typeof reply !== "bigint" ||
-        answerOf(reply) !== Answer.DONE ||
-        valueOf(reply) !== LONG_WRITE
-      )
-        throw new Error(`could not stage a long write: ${reply}`)
+      const answer = inRust(h, ({ take_pages }, caller) => take_pages(caller, fd, 0, LONG_WRITE, 0))
+      const { more } = selectedCore(h.world.kernel)
+      if (answer !== Answer.DONE || more !== LONG_WRITE)
+        throw new Error(`could not stage a long write: ${answer}, ${more}`)
       if (h.head(Head.HELD + h.world.kernel.worker) === 0) throw new Error("no pages were held")
     },
     call: (h) => {
@@ -1824,7 +1820,11 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.processes.releaseThreads(h.task.slot),
     wakes: true,
   },
-  "forget a child": { prepare: aChild, call: (h) => h.world.processes.forgetChild(LAST.at) },
+  "forget a child": {
+    prepare: aChild,
+    call: (h) => h.world.processes.forgetChild(LAST.at),
+    wakes: true,
+  },
   "keep room for a memory": {
     call: ({ world: { kernel }, task }) =>
       memoryCalls(kernel).expectKept(task.slot, needs({ pages: 7, tables: 2 }), ALL_ROOM),

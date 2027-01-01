@@ -11,6 +11,14 @@ import { KERNEL } from "../tooling/program-tools-package.ts"
 import { buildForPage } from "./build-kernel.ts"
 
 const CRATES = ["abi", "bridge", "core", "ground"]
+/** So many digits tell two builds apart. Every page loads them. */
+const BUILD_DIGITS = 16
+const buildOf = (inputs: string): string => inputs.slice(0, BUILD_DIGITS)
+const stampOf = (inputs: string): string =>
+  `// Made by packages/waffle/scripts/build-kernel-files.ts. Do not edit.
+/** Stands for all that the modules beside this file were built from. Each of them has it too. */
+export const KERNEL_BUILD = "${buildOf(inputs)}"
+`
 
 export const PRODUCER: Producer = {
   built: KERNEL,
@@ -35,7 +43,9 @@ export const PRODUCER: Producer = {
       filesBelow(repository, "crates/kernel/exchange/src", ".rs"),
       CRATES.flatMap((crate) => filesBelow(repository, `crates/kernel/${crate}`, ".rs", ".toml")),
     ),
-  make: (root, repository) => buildForPage(repository, join(root, KERNEL.folder)),
+  make: (root, repository, inputs) =>
+    buildForPage(repository, join(root, KERNEL.folder), buildOf(inputs)),
+  stampOf,
 }
 
 // CI uses the runner's Node before tool setup, as for Wafflify.

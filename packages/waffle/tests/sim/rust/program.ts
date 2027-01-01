@@ -6,7 +6,7 @@ import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
 import { PROGRAM } from "../../../kernel/core/area.ts"
-import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
+import { longOf } from "../../../kernel/core/reply.ts"
 import { Answer, Claimed, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import { type Ctl, EVENT_BYTES as EPOLL_EVENT_BYTES } from "../../../kernel/tables/events.ts"
 import type { LockKind, LockMode } from "../../../kernel/tables/file-locks.ts"
@@ -15,25 +15,28 @@ import { PIPE_BUF } from "../../../kernel/tables/layout.ts"
 import { untilWoken } from "../parts/tables.ts"
 import { onceFree } from "./core.ts"
 
-/** What `bridge` calls for a program. The answer has two numbers in it, see `answerOf`. */
+/** What `bridge` calls for a program. Where an answer has two numbers in it, this is the first, and `HostCalls.more` the second. */
 export interface ProgramExports {
-  read(caller: number, fd: number, bytes: number, how: number): bigint
+  read(caller: number, fd: number, bytes: number, how: number): number
   /** Takes out what a long read has shown, and answers 1, or 0 when somebody else has read it meanwhile. */
   finish_read(caller: number, fd: number, tail: number, bytes: number, how: number): number
-  write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  write(caller: number, fd: number, place: number, bytes: number, how: number): number
   /** Lends a block for a long write into an empty pipe, and answers for how many bytes. 0 when they go over the stage. */
-  take_block(caller: number, fd: number, bytes: number, how: number, forSockets: number): bigint
+  take_block(caller: number, fd: number, bytes: number, how: number, forSockets: number): number
   /** Gives it to the pipe, and answers 1, or 0 when somebody else has written meanwhile. */
   finish_write(caller: number, fd: number, block: number, bytes: number, how: number): number
   /** How a long write into a file begins. */
-  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
   /** For the Worker itself. Both answer where in memory they have written what they know, or a negative errno. */
   open_program(caller: number, pathBytes: number, ahead: number): number
   opened_program(caller: number, handle: number): number
   /** The second number says whether there is more to do. */
-  truncate(caller: number, fd: number, size: bigint, how: number): bigint
-  /** How many bytes are left for the next steps of a long read, which says to each of them where in a file it is. */
-  rest(caller: number): bigint
+  truncate(caller: number, fd: number, size: bigint, how: number): number
+  /**
+   * How many bytes are left for the next steps of a long read, which says to each of them where in a file it is. One long number, see
+   * `longOf`.
+   */
+  rest(caller: number): number
   lock(
     caller: number,
     fd: number,
@@ -44,7 +47,7 @@ export interface ProgramExports {
     start: bigint,
     length: bigint,
     how: number,
-  ): bigint
+  ): number
   /** One number, because it never waits. */
   epoll_control(
     caller: number,
@@ -54,14 +57,14 @@ export interface ProgramExports {
     events: number,
     data: bigint,
   ): number
-  epoll_wait(caller: number, epoll: number, most: number, how: number): bigint
+  epoll_wait(caller: number, epoll: number, most: number, how: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   close(caller: number, fd: number): number
   /** Without the lock. It says `BUSY` when that is not enough, and then `set_mask` does it. */
-  mask(caller: number, how: MaskChange, signals: number): bigint
+  mask(caller: number, how: MaskChange, signals: number): number
   /** Answers 0 or 1. */
   is_called(caller: number): number
-  pause(caller: number, how: number): bigint
+  pause(caller: number, how: number): number
   /** Where in memory it has written its answer: two numbers as in a reply, and then who has sent the signal. */
   take_signal_into(caller: number, signals: number, how: number): number
   kill(caller: number, pid: number, signal: number): number
@@ -143,18 +146,17 @@ export class ProgramInRust {
     return this.kernel.words[address / Int32Array.BYTES_PER_ELEMENT + PROGRAM.HANDLE]!
   }
   /** Makes one step of a call until it is over. Its answer, or an errno below 0. */
-  protected step(how: number, make: (how: number) => bigint): number {
+  protected step(how: number, make: (how: number) => number): number {
     this.isKept ||= (how & Step.MORE) !== 0
     for (let now = how; ;) {
-      const reply = make(now)
-      const answer = answerOf(reply)
-      if (answer === Answer.DONE) return valueOf(reply)
+      const answer = make(now)
+      if (answer === Answer.DONE) return this.core.more
       if (answer === Answer.BUSY) {
         this.kernel.awaitLock()
         continue
       }
       if (answer !== Answer.NOT_YET) return answer
-      this.kernel.parkedAt = valueOf(reply) | 0
+      this.kernel.parkedAt = this.core.more | 0
       untilWoken(this.kernel, this.slot)
       this.woken()
       this.isKept = true
@@ -195,7 +197,7 @@ export class ProgramInRust {
       }
       if (!isShown) into.set(core.stage.subarray(0, came), done)
       const isLong = came === core.stage.length && wanted > came
-      if (done === 0 && isLong) isNoFile(Number(calls.rest(caller)))
+      if (done === 0 && isLong) isNoFile(Number(longOf(calls.rest(caller), core.more)))
       done += came
       if (isShown || came < Math.min(wanted, core.stage.length) || done === into.length) return done
     }
@@ -221,7 +223,7 @@ export class ProgramInRust {
     const length = bytes.length > PIPE_BUF ? Step.MORE : Step.WHOLE
     const left = bytes.subarray(sent, sent + core.stage.length)
     if (sent === 0 && bytes.length > left.length)
-      isNoFile(answerOf(calls.take_pages(caller, fd, AT_POSITION, bytes.length, length)))
+      isNoFile(calls.take_pages(caller, fd, AT_POSITION, bytes.length, length))
     // When the stage is full, the core hears of all that is still to come.
     const wanted = left.length === core.stage.length ? bytes.length - sent : left.length
     const how = sent > 0 ? length | Step.LATER : length
@@ -313,7 +315,7 @@ export class ProgramInRust {
    */
   changeMask(how: MaskChange, signals: number, isDone: () => boolean): boolean {
     const { core, calls, caller, slot } = this
-    const answer = answerOf(calls.mask(caller, how, signals))
+    const answer = calls.mask(caller, how, signals)
     if (answer === Answer.DONE) return false
     if (answer !== Answer.BUSY) throw new Error(`the core in Rust answers ${answer} to a mask`)
     if (isDone()) return true
@@ -330,7 +332,8 @@ export class ProgramInRust {
   }
   /** As `pause` and `nanosleep` wait: only a signal ends it. */
   untilCalled(): void {
-    this.kernel.parkedAt = valueOf(this.calls.pause(this.caller, 0)) | 0
+    this.calls.pause(this.caller, 0)
+    this.kernel.parkedAt = this.core.more | 0
     if (!this.isCalled()) untilWoken(this.kernel, this.slot)
   }
   /** As `sigwait` waits: takes the next of these signals, although the thread holds it back. Answers the signal. */

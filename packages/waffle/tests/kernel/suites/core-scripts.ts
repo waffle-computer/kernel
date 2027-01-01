@@ -22,6 +22,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   // These two stop a Worker at every step.
   ...checkedShares("mapping-resize", 6),
   ...checkedShares("mapping-checks/stops", 4),
+  // It makes all builds in a clean checkout, and some of them again.
+  ["fresh-modules", Core.RUST],
   // It builds the part for lanes, with and without its limit.
   ["lane-room", Core.RUST],
   ["lane-calls", Core.RUST],
@@ -177,6 +179,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["process-files", Core.RUST],
   ["terminal-waits", Core.CHECKED],
   ["terminal-waits", Core.RUST],
+  ["terminal-input", Core.CHECKED],
+  ["terminal-input", Core.RUST],
   ["terminal-names", Core.CHECKED],
   ["terminal-names", Core.RUST],
   ["times", Core.RUST],
@@ -258,7 +262,7 @@ async function runScript(run: TestRun): Promise<void> {
 const suite: Suite = {
   caseNames: () => PARTS.keys(),
   about:
-    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, files in messages, watched files, those of the page, rules, long writes and renewals of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
+    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, files in messages, watched files, those of the page, rules, long writes and renewals of files, `/proc`, volumes, names that the disk has, a second module, what its build refuses, and builds after an edit",
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Array.from(PARTS.keys()),

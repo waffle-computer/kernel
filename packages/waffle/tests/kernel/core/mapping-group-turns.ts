@@ -153,16 +153,16 @@ function cutBurial(): number {
   const { workers, words, base, calls, caller, turn, counts, other } = group()
   equal(turn(Turn.In), INITIAL)
   equal(other.turn(Turn.In), INITIAL)
-  same(said(calls, caller), [-Errno.AGAIN, 0])
-  same(said(calls, caller, Step.AGAIN), [Answer.DONE, 0])
+  same(said(workers, calls, caller), [-Errno.AGAIN, 0])
+  same(said(workers, calls, caller, Step.AGAIN), [Answer.DONE, 0])
   const [page, agent] = workers.page
   equal(page.condemn(agent, SECOND, NOW), 0)
   same(counts(), [2, 0])
   equal(words[base + M.Torn], 0)
-  const seen = asleep(calls, caller)
+  const seen = asleep(workers, calls, caller)
   equal(workers.of(HOME, P.Wake), seen)
   // A wake for something else opens nothing.
-  same(said(calls, caller, Step.AGAIN), [Answer.NOT_YET, seen])
+  same(said(workers, calls, caller, Step.AGAIN), [Answer.NOT_YET, seen])
   workers.repair(SECOND)
   const act = (): void => void page.bury(agent, SECOND, NOW)
   const steps = everyStop(workers, PAGE_OWNER, act, (step) => {
@@ -173,7 +173,7 @@ function cutBurial(): number {
   })
   act()
   same(counts(), [1, 0])
-  same(said(calls, caller, Step.AGAIN), [Answer.DONE, 0])
+  same(said(workers, calls, caller, Step.AGAIN), [Answer.DONE, 0])
   different(workers.of(HOME, P.Wake), seen)
   return steps
 }
@@ -194,7 +194,7 @@ function cutLoss(): number {
   })
   bury()
   equal(words[base + M.Torn], 1)
-  same(said(calls, caller), [-Errno.INTR, 0])
+  same(said(workers, calls, caller), [-Errno.INTR, 0])
   return steps
 }
 

@@ -27,7 +27,7 @@ import {
 import { buildOf, Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { HOST, memoryWord } from "./memory-groups/table.ts"
-import { FIRST, type GroupCalls, halvesOf, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
+import { FIRST, type GroupCalls, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
 const code = await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
@@ -507,7 +507,7 @@ test("loss of a group member keeps the surviving member's maps torn until final 
 test("the last group writer holds its maps until the runner is gone", () => {
   const { calls, parent, workers, words, memory, file, original } = scene()
   expect(calls.open_group(parent)).toBe(0)
-  const [answer, runner] = halvesOf(calls.new_runner(parent))
+  const [answer, runner] = workers.both(parent, calls.new_runner(parent))
   expect(answer).toBe(0)
   expect(runner).toBeGreaterThan(0)
   expect(calls.place_pages(parent, runner, 1)).toBeGreaterThan(0)

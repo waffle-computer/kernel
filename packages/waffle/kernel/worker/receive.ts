@@ -7,8 +7,9 @@ import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
 import { loadGraphicsWith } from "../graphics/imports.ts"
 import { page } from "../graphics/questions.ts"
-import { type Bind, join, Refusal, type WorkerSetup } from "./join.ts"
+import { type Bind, join, Refusal, type WorkerSetup } from "./start/join.ts"
 import { KeptText } from "./kept-text.ts"
+import { hearAnswer } from "./start/seen.ts"
 import { companion } from "./companion.ts"
 import { type Admission, compile } from "./compile.ts"
 import { tellFailures } from "./failures.ts"
@@ -46,7 +47,6 @@ export function workerWith(build: Bind) {
     const { image, options, known, knownFiles, memories } = setup
     const joined = await join(setup, build)
     if (joined === Refusal.OtherBuild) post({ otherBuild: true })
-    if (joined === Refusal.OtherLocks) post({ otherLocks: true })
     if (typeof joined === "string") return false
     admission = admissionBy(setup.admission)
     const bring = exchangeLoader(setup.folder)
@@ -108,6 +108,7 @@ export function workerWith(build: Bind) {
     }
     if ("home" in data || "forgetPart" in data || "answeredPart" in data)
       return workerBuffers(host.core).receive(data)
+    if ("goAhead" in data) return hearAnswer(data)
     if ("id" in data) return serve(data.id, ops[data.op as keyof typeof ops], data.args)
     if ("graphics" in data) return page.hear(data)
     if ("forkFile" in data) return takeForkFile(data)

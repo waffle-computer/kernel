@@ -9,6 +9,8 @@ import { onlyBelow } from "./only-below.ts"
 const NOT_LISTED = 0
 /** In `InodeField.NLINK`: a file that is gone with whoever has it open. */
 const NAMELESS = 0
+/** Head.MOVED is odd while a name can disappear. */
+const MOVING = 1
 
 /** The memory of a store, and where its tables are. */
 export interface StoreWords {
@@ -109,6 +111,7 @@ export interface LastChange {
  */
 export function lastChange(store: StoreWords, emptied: string): LastChange {
   const { w, at } = store
+  const moved = Atomics.load(w, Head.MOVED)
   const isThrownAway = onlyBelow(store, emptied)
   let time = 0n
   let onceSaved = 0n
@@ -121,6 +124,13 @@ export function lastChange(store: StoreWords, emptied: string): LastChange {
     if (changed <= time || w[inode + InodeField.NLINK] === 0 || isThrownAway(ino)) continue
     time = changed
     isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== NOT_LISTED
+  }
+  // An unlink can come after we read the directory but before either link check, or even free the file's row.
+  // The page cannot wait for stable names. In doubt, note the store's latest change, even if it was temporary.
+  if ((moved & MOVING) !== 0 || Atomics.load(w, Head.MOVED) !== moved) {
+    time = settledNsAt(w, Head.LATEST)
+    onceSaved = time
+    isDirty = true
   }
   return {
     time,

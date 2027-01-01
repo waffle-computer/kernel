@@ -261,7 +261,7 @@ test("Playwright cache key comes from the resolved browser revisions and OS rele
   expect(cacheKeyCommand("browser-parallel")).toBe(cacheKeyCommand("browser-webkit"))
   const expectations: readonly [(typeof browserJobNames)[number], string, string][] = [
     ["browser-parallel", parallelBrowsers, "actions/cache/restore@v4"],
-    ["browser-webkit", fullBrowsers, "actions/cache@v4"],
+    ["browser-webkit", fullBrowsers, "./.github/actions/main-cache"],
   ]
   for (const [name, browsers, cacheAction] of expectations) {
     const steps = browserSteps(name)

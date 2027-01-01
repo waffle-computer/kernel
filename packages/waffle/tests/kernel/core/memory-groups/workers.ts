@@ -1,7 +1,9 @@
 /** Two Workers and the page with the module on one set of small tables. Each can be stopped before any of its stores. */
 import type { KernelExports } from "../../../../kernel/core/host-calls.ts"
+import { AREA } from "../../../../kernel/core/area.ts"
+import { longOf } from "../../../../kernel/core/reply.ts"
 import { Answer, Caller } from "../../../../kernel/core/shared-numbers.ts"
-import { addressesOf, newTables, type Tables } from "../../../../kernel/core/tables.ts"
+import { addressesOf, areaOf, newTables, type Tables } from "../../../../kernel/core/tables.ts"
 import {
   GroupRow,
   GroupsHead,
@@ -73,20 +75,20 @@ export interface GroupCalls extends ProcessCalls {
   abandon(caller: number, now: number): void
   kill(caller: number, pid: number, signal: number): number
   pipe(caller: number, flags: number): number
-  read(caller: number, fd: number, bytes: number, how: number): bigint
-  write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  read(caller: number, fd: number, bytes: number, how: number): number
+  write(caller: number, fd: number, place: number, bytes: number, how: number): number
   be_ready(caller: number): void
   open_group(caller: number): number
-  new_runner(caller: number): bigint
+  new_runner(caller: number): number
   place_pages(caller: number, runner: number, pages: number): number
   grow_pages(caller: number, pages: number): number
   runner_gone(caller: number, runner: number, now: number): number
-  create_area(caller: number, bytes: number, align: number): bigint
+  create_area(caller: number, bytes: number, align: number): number
   attach_area(caller: number, handle: number): number
   detach_area(caller: number, handle: number): number
   pin_area(caller: number, handle: number): number
   unpin_area(caller: number, handle: number): number
-  publish_area(caller: number, handle: number, topic: number, meta: number): bigint
+  publish_area(caller: number, handle: number, topic: number, meta: number): number
   open_publication(caller: number, token: number, topic: number): readonly number[]
   withdraw_area(caller: number, token: number): number
   enter_wait(caller: number, address: number): number
@@ -115,6 +117,7 @@ export class Workers {
     rows: 64,
   })
   readonly words: Int32Array
+  private readonly tables: Tables
   private readonly calls: ReadonlyMap<number, GroupCalls>
   /** How many more stores the Worker makes before it stops. */
   left = Infinity
@@ -122,6 +125,7 @@ export class Workers {
   constructor(module: WebAssembly.Module, groups: GroupTable = { rows: ROWS, members: MEMBERS }) {
     const tables = newTables(this.at, AREAS, groups.rows > 0 ? groups : undefined)
     this.words = new Int32Array(tables.tables.buffer)
+    this.tables = tables
     this.calls = new Map(
       BOTH.concat(PAGE_OWNER).map((worker) => [worker, this.start(module, tables, worker)]),
     )
@@ -185,6 +189,15 @@ export class Workers {
   /** The calls of a Worker, and who calls: the process `slot`, where it runs now or would begin. */
   by(slot: number, worker = this.whereIs(slot)): readonly [GroupCalls, number] {
     return [this.calls.get(worker)!, slot | (worker << Caller.SLOT_BITS)]
+  }
+  /** What a call has answered, and the second number that it has left for this caller. */
+  both(caller: number, answer: number): readonly [number, number] {
+    const { buffer, byteOffset } = areaOf(this.tables, this.at, caller >>> Caller.SLOT_BITS)
+    return [answer, new DataView(buffer, byteOffset).getUint32(AREA.MORE, true)]
+  }
+  /** An answer of 64 bits, where both halves are one number that a test can count with. */
+  long(caller: number, answer: number): number {
+    return Number(longOf(...this.both(caller, answer)))
   }
   whereIs(slot: number): number {
     const worker = this.of(slot, P.Worker)
@@ -328,11 +341,5 @@ const MAY_DIFFER: readonly (undefined | ((part: Int32Array, at: number) => boole
   },
   (rows, at) => at % F.WORDS !== F.Kind && rows[at - (at % F.WORDS) + F.Kind] === FileKind.Free,
   (rows, at) => at % I.WORDS !== I.State && rows[at - (at % I.WORDS) + I.State] === 0,
-]
-const VALUE_BITS = 32n
-/** The two halves of an answer: what the call says, and one more number. */
-export const halvesOf = (reply: bigint): readonly [number, number] => [
-  Number(BigInt.asIntN(32, reply >> VALUE_BITS)),
-  Number(BigInt.asUintN(32, reply)),
 ]
 export const isDone = (answer: number): boolean => answer >= Answer.DONE

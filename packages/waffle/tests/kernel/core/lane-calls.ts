@@ -33,6 +33,7 @@ import {
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
+import { RINGS } from "../../../kernel/tables/terminal.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
@@ -130,8 +131,8 @@ const [STATFS_BYTES, SYSINFO_BYTES] = [88, 64]
 /** Times this, a byte is a word that has it four times. */
 const EACH_BYTE = 0x01010101
 const PIPE_BYTES = 65536
-/** So much a terminal keeps that nobody has seen yet. */
-const SCREEN_BYTES = 32_768
+/** So much a program can print that nobody has seen yet. */
+const SCREEN_BYTES = RINGS.out - RINGS.echo
 /** What one step of a read brings. */
 const STEP = AREA.STAGE_BYTES
 const WASM_PAGE = 65536

@@ -2,7 +2,7 @@
  * file, or the first one is gone. */
 import { Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
+import { answerOf, valueOf } from "./replies.ts"
 import { Step } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
 import { PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"

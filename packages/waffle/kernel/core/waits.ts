@@ -61,12 +61,13 @@ export function seeToAlarm({ kernel }: WorkerCalls, p: Task): void {
   p.alarm = alarmOf(kernel, p.slot)
 }
 const interrupted = (): number => EINTR
-/** The bridge ignores the result at the end of a call, but needs it before a masked wait. */
+/** The bridge ignores the result at the end of a call, but needs it before a masked wait. Neither is that of the call. */
 export function handlerCheck(seat: Seat<Task>, calls: WorkerCalls): BlockingImport {
   return {
     arity: 0,
     restart: Restart.NOINTR,
     interrupted,
+    isInside: true,
     call: () => (calls.gone(seat.proc) ? GONE : 0),
     settled: (result, _restarts, _a, _b, cancelled) => (cancelled ? EINTR : result),
   }

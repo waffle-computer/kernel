@@ -18,6 +18,7 @@ import { chooseForFile } from "../scene.ts"
 import { newWorker, type World, WORKER } from "../world.ts"
 import { CREATE, PAGE, pagesOf, Volume } from "./disk-volume.ts"
 import { bytesOf, close, fillText, readAt, resize, writeAt } from "./programs.ts"
+import { inOne } from "./replies.ts"
 
 await chooseForFile(afterAll)
 const PATH = "/open/home"
@@ -92,10 +93,11 @@ function hasTransfers(api: WebAssembly.Exports): api is WebAssembly.Exports & Tr
 }
 
 function worker({ kernel: { core }, seat }: World) {
-  if (!(core instanceof RustCore) || !hasTransfers(core.kernel))
-    throw new Error("missing Rust transfers")
+  if (!(core instanceof RustCore)) throw new Error("missing Rust core")
+  const kernel = inOne(core)
+  if (!hasTransfers(kernel)) throw new Error("missing Rust transfers")
   const caller = core.caller(seat.proc.slot)
-  const { kernel, stage } = core
+  const { stage } = core
   const slots = new BigUint64Array(stage.buffer, stage.byteOffset, Slot.Stored + 1)
   return { caller, kernel, stage, slots }
 }

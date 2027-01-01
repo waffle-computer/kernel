@@ -5,6 +5,7 @@ import type { VfsErrorCode } from "../../vfs/shared/error-code.ts"
 import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
 import type { Sign } from "../../store/disk/site-sign.ts"
 import type { BellOf } from "../tables/process.ts"
+import type { Here, OtherLocksSaid } from "../worker/start/seen.ts"
 import type { CoreModules } from "../core.ts"
 import type { KernelLayout } from "../tables/memory.ts"
 
@@ -13,9 +14,7 @@ interface Setup {
   readonly version: number
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
-  /** A Web Lock that the page has. */
-  readonly pageLock: string
-  /** A random text. This Worker holds the Web Lock of that name as long as it lives, and the page waits for it. */
+  /** A random text. The page has the Web Lock of that name, and this Worker has `lifeLock` of it as long as it lives. */
   readonly life: string
   /** All files in memory may have so many pages together, in the cache and with this Worker. */
   readonly memoryPages: number
@@ -66,14 +65,9 @@ export interface OwnDiskSetup extends DiskSetup {
 }
 
 /** For a Worker that erases a volume that nobody can open any more, and does nothing else. */
-export interface EraseSetup extends Pick<DiskSetup, "name" | "pageLock" | "life">, NeededNames {
+export interface EraseSetup extends Pick<DiskSetup, "name" | "life">, NeededNames {
   readonly erase: true
   readonly handoffTimeoutMs: number
-}
-
-/** What the page answers to `here`. A page that has given this Worker up doesn't, and may have started another one. */
-export interface GoAhead {
-  readonly goAhead: true
 }
 
 /** The volume as it was when the disk Worker opened it. */
@@ -96,11 +90,15 @@ export type TellStage = (stage: RuntimeStartupStage, detail?: StorageErrorDetail
 
 /** The disk Worker says `moved` no more often than that. So for so long after one the page can't know whether the disk goes on. */
 export const TELL_EVERY_MS = 100
+/** The disk Worker has its locks. */
+export interface DiskHere extends Here {
+  /** The one that no other Worker has ever had, see `holdLife`. */
+  readonly lockName: string
+}
 /** To the page. */
 export type FromDisk =
   | import("../shared-memory/delivery/disk.ts").FromDisk
-  /** It holds its Web Lock, which tells its end from now on. It has not touched the store yet. */
-  | { readonly here: true }
+  | DiskHere
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
   /**
    * `lostSince`: commits that were saved after this time are missing, in ms since 1970. `isInDoubt`: they may be, but the device cannot
@@ -122,5 +120,4 @@ export type FromDisk =
   | { readonly trouble: DiskTrouble }
   /** This Worker's script and the page have other tables. */
   | { readonly otherBuild: true }
-  /** This Worker has other Web Locks than the page. */
-  | { readonly otherLocks: true }
+  | OtherLocksSaid

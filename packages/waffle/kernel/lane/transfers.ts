@@ -3,7 +3,8 @@ import { Message } from "../abi/socket-wire.ts"
 import { EFAULT, type GuestMemory } from "../abi/wire.ts"
 import { PIECE_BYTES } from "./layout.ts"
 
-type Call = (...args: number[]) => number
+/** `tell` runs as soon as the call is over and its results are in the program's memory, before any handler can change them. */
+type Call = (args: number[], tell?: (errno: number) => void) => number
 /** The arguments that all calls for messages begin with, behind the descriptor. */
 enum Argument {
   Bytes = 1,
@@ -54,15 +55,20 @@ const haveFilesCome = (cut: Cut, { came }: Transfer): boolean =>
   (cut.written(came.count) !== 0 || (cut.written(came.flags) & Message.CTRUNC) !== 0)
 
 /** `call` as it is, or made as often as a large message needs. */
-export function inPieces(guest: GuestMemory, cut: Cut, key: string, call: Call): Call {
+export function inPieces(
+  guest: GuestMemory,
+  cut: Cut,
+  key: string,
+  call: Call,
+): (...args: number[]) => number {
   const transfer = TRANSFERS[key]
-  if (!transfer) return call
+  if (!transfer) return (...args) => call(args)
   return (...args) => {
     const length = args[Argument.Length]! >>> 0
     const from = args[Argument.Bytes]! >>> 0
     // The kernel says what is wrong with a message that is not in memory.
     if (isWhole(transfer, length, args[Argument.Flags]!) || !guest.holds(from, length))
-      return call(...args)
+      return call(args)
     cut.isCut = false
     return moveAll(guest, cut, transfer, call, args)
   }
@@ -78,22 +84,29 @@ function moveAll(
   const at = args[transfer.moved]! >>> 0
   if (!guest.holds(at, COUNT_BYTES)) return EFAULT
   let done = 0
+  let moved = 0
+  let haveFiles = false
+  // A handler that runs behind it makes calls of its own, and then the lane has what those have told.
+  const tell = (errno: number): void => {
+    moved = errno === 0 ? cut.written(transfer.moved) : 0
+    haveFiles = errno === 0 && haveFilesCome(cut, transfer)
+    done += moved
+    // The kernel takes an address of 0 for a program that doesn't want to know.
+    if (at !== 0 && (errno === 0 || done > 0)) guest.view.setUint32(at, done, true)
+  }
   while (done < length) {
     const bytes = Math.min(length - done, PIECE_BYTES)
     args[Argument.Bytes] = from + done
     args[Argument.Length] = bytes
-    const errno = call(...args)
+    moved = 0
+    const errno = call(args, tell)
     // As for every call that has moved something, the error is for the next one.
     if (errno !== 0 && done === 0) return errno
-    const moved = errno === 0 ? cut.written(transfer.moved) : 0
-    done += moved
-    if (moved < bytes || haveFilesCome(cut, transfer)) break
+    if (moved < bytes || haveFiles) break
     if (transfer.isSend) args[Argument.Flags]! |= Message.NOSIGNAL
     // On Linux such a call goes on until it would have to wait, and then answers with what it has moved.
     if (cut.isCut) args[Argument.Flags]! |= Message.DONTWAIT
     if (transfer.descriptors) args[transfer.descriptors] = 0
   }
-  // The kernel takes an address of 0 for a program that doesn't want to know.
-  if (at !== 0) guest.view.setUint32(at, done, true)
   return 0
 }

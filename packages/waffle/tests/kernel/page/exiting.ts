@@ -3,7 +3,8 @@ import type { DiskSetup, MemorySetup } from "../../../kernel/page/disk-messages.
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import type { RunnerSetup } from "../../../kernel/lane/messages.ts"
 import type { System } from "../../../kernel/page/system.ts"
-import type { WorkerSetup } from "../../../kernel/worker/join.ts"
+import type { WorkerSetup } from "../../../kernel/worker/start/join.ts"
+import type { GoAhead } from "../../../kernel/worker/start/seen.ts"
 import { Durable, END, FileState, Head } from "../../../kernel/tables/store.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
@@ -38,10 +39,13 @@ export class LingeringWorker extends PlayedWorker {
   birth = 0
   /** What one for a program with an adapter was sent. */
   runner: RunnerSetup | undefined
+  /** Whether the page saw its lock, once the page has said so. */
+  goAhead: boolean | undefined
   constructor(private readonly onSetup: OnSetup) {
     super()
   }
   override postMessage(message?: unknown): void {
+    if (hasKey(message, "goAhead")) this.goAhead = (message as GoAhead).goAhead
     if (hasKey(message, "lane")) this.runner = message as RunnerSetup
     if (!hasKey(message, "setup")) return super.postMessage(message)
     if (this.onSetup === OnSetup.Throw) throw new RangeError(NO_MEMORY)
@@ -63,21 +67,27 @@ export class LingeringWorker extends PlayedWorker {
 export class SavingDisk extends PlayedWorker {
   /** The name of the system that it is for. */
   systemName = ""
+  /** Whether the page saw its lock, once the page has said so. */
+  goAhead: boolean | undefined
   protected setup: DiskSetup | MemorySetup | undefined
   constructor(private readonly onSetup: OnSetup = OnSetup.Ready) {
     super()
   }
   override postMessage(message?: unknown): void {
-    if (hasKey(message, "goAhead"))
-      return this.onSetup === OnSetup.Mounting ? undefined : this.mount()
+    if (hasKey(message, "goAhead")) {
+      this.goAhead = (message as GoAhead).goAhead
+      if (this.goAhead && this.onSetup !== OnSetup.Mounting) this.mount()
+      return
+    }
     // It may answer when it has let go, and only hears of the buffers of mapped files.
     if (this.setup) return
     if (this.onSetup === OnSetup.Throw) throw new RangeError(NO_MEMORY)
     this.setup = message as DiskSetup | MemorySetup
     this.systemName = this.setup.life
     if (this.onSetup === OnSetup.Late) return
-    super.postMessage({ setup: { lockName: lifeLock(this.systemName) } })
-    if (this.onSetup !== OnSetup.Silent) this.onmessage!({ data: { here: true } })
+    const lockName = lifeLock(this.systemName)
+    super.postMessage({ setup: { lockName } })
+    if (this.onSetup !== OnSetup.Silent) this.onmessage!({ data: { here: true, lockName } })
   }
   override terminate(): void {
     this.isEnded = true

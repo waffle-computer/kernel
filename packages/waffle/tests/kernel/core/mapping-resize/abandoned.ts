@@ -1,7 +1,7 @@
 /** A call that changes the length of a mapped file never comes back from a wait between two of its steps. Its state was in the program,
  * so the kernel has to find by itself what the call has charged. */
 import { strict as assert } from "node:assert"
-import { answerOf, valueOf } from "../../../../kernel/core/reply.ts"
+import { answerOf, valueOf } from "../replies.ts"
 import { Access } from "../../../../kernel/abi/wire.ts"
 import { Answer, OpenHow, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Errno, P, PAGE_OWNER, THREAD_OVER } from "../../../../kernel/tables/layout.ts"

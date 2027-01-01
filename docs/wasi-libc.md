@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.35](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632)
+[Waffle libc 0.4.36](https://github.com/waffle-computer/wasi-libc/tree/2119e38bf445578379f81158baea4ff2e072c18c)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice                   | What it enables                                                                                                                                                                                                                           |
@@ -63,7 +63,7 @@ when it interrupts the point's wait. A call that has completed returns its resul
 acts at the next point, and `PTHREAD_CANCEL_ASYNCHRONOUS` also acts only at points. A canceled
 thread runs its cleanup handlers and thread-specific destructors, and `pthread_join` returns
 `PTHREAD_CANCELED`. Canceling another thread, like `pthread_kill`, needs `waffle-process.o`; without
-it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632#readme)
+it both return `ENOSYS`. The [libc README](https://github.com/waffle-computer/wasi-libc/tree/2119e38bf445578379f81158baea4ff2e072c18c#readme)
 lists every point.
 
 Every thread runs as `SCHED_OTHER` at priority 0, because a program cannot change how a browser
@@ -96,7 +96,14 @@ selects that directory. The kernel applies file actions once before resolving a 
 A slash in the name bypasses search. If the kernel denies access to a candidate and the
 remaining candidates are missing, the call returns `EACCES`.
 
-`execvp` searches the caller's `PATH` in libc and calls `execve` for each candidate.
+`execvp`, `execvpe` and `execlp` search the caller's `PATH` in libc and call `execve` for each candidate.
+A file that the kernel refuses with `ENOEXEC`, such as a script without a `#!` line, starts with `/bin/sh`,
+as with glibc. The shell's arguments are listed on the stack: about 15,000 fit into the default 64 KiB, and
+a longer list fails with `E2BIG`. `execv`, `execve`, `posix_spawn` and `posix_spawnp` return `ENOEXEC`.
+
+`sysconf(_SC_ARG_MAX)` is [what the kernel takes](host-abi.md#start-records) for the arguments and the
+environment of a new program, 2 MiB. `<limits.h>` has no `ARG_MAX`, as with glibc, and `<sys/param.h>` has
+no `NCARGS`.
 
 `getpid` and `getppid` report the process and parent IDs. Use
 [process groups](host-abi.md#process-groups-and-sessions) to manage a
@@ -107,6 +114,8 @@ Inspect the status with `WIFEXITED` before `WEXITSTATUS`, or `WIFSIGNALED`
 before `WTERMSIG`. With `WNOHANG`, `waitpid` returns 0 if a matching child
 exists but has no report. `waitid` clears `si_pid` in that case.
 Use `WNOWAIT` with `waitid` to inspect the status without consuming it.
+`waitpid`, `wait3` and `wait4` take `__WALL`, which changes nothing here. `__WNOTHREAD` works only without
+threads, and `__WCLONE` fails with `EINVAL`.
 
 GNU and BSD builds also expose `wait3` and `wait4`. They include the child's
 CPU time and that of descendants it reaped. A failed `posix_spawn` leaves no
@@ -237,11 +246,29 @@ delivery point. In a threaded program, `fork` in a handler fails with
   `waffle-process.o`. `_SC_CHILD_MAX` reads the soft limit of `RLIMIT_NPROC`, and `_SC_PHYS_PAGES` and
   `_SC_AVPHYS_PAGES` read `sysinfo`. Without the object these are -1. `_SC_THREAD_KEYS_MAX` is 128.
   `_SC_RTSIG_MAX`, `_SC_MINSIGSTKSZ` and `_SC_SIGSTKSZ` are -1.
+- With `waffle-locks.o`, `lockf` sets the same record locks as `fcntl`, from the current position. Without it
+  both fail with `ENOTSUP`.
+- `struct dirent` has `char d_name[256]`, so a record of `readdir` can be copied as a whole struct.
+- `pathconf` and `fpathconf` answer with constants and don't look at the file. There is no largest transfer
+  size, and `_PC_LINK_MAX` is 127, as glibc says for a tmpfs.
 - `<malloc.h>` declares `memalign`, as does `<stdlib.h>` under `_GNU_SOURCE` or `_BSD_SOURCE`.
 - `getpriority(PRIO_PROCESS, 0)` returns the caller's fixed nice value of zero.
   With `waffle-process.o` the caller can also pass its own PID or thread ID.
   `setpriority` accepts zero for the caller. A negative nice value fails with `EACCES`
   and a positive one with `EPERM`. Both calls reject `PRIO_PGRP` and `PRIO_USER` with `ENOTSUP`.
+
+## Options, names, letters and times
+
+- `getopt`, `getopt_long` and `getopt_long_only` move options ahead of operands, as with glibc. They stop at
+  the first operand when `POSIXLY_CORRECT` is set or the option string starts with `+`.
+- `program_invocation_name`, `program_invocation_short_name` and `__progname` are set before the program's
+  constructors run. Without arguments they are empty strings. The functions of `<err.h>` print that name.
+- `strftime` and `wcsftime` read a format as glibc does, with `%k`, `%l`, `%P`, the flags `-`, `_`, `0`, `^`
+  and `#`, and a width for every letter.
+- `towupper(L'ß')` is `ß`, as with glibc, because `ẞ` is a byte longer in UTF-8. `fnmatch` with `FNM_CASEFOLD` and
+  `regcomp` with `REG_ICASE` match the two with each other.
+- A rule in `TZ` can change the clock at any hour from -167 to 167, as in `IST-2IDT,M3.4.4/26,M10.5.0`. Zone
+  files of version 1 to 4 are read, without their leap seconds.
 
 ## Build and link
 
@@ -291,6 +318,14 @@ Local receipts identify each tree.
 A `main(int argc, char *argv[])` defined in a static archive is linked, as on Linux. A long double
 conversion (`%Lf` and the rest) in the default `printf` or `scanf` family writes a message naming
 `-lc-printscan-long-double` to stderr and aborts, instead of printing nothing.
+
+`fopen`, `fdopen`, `stdin` and `stdout` have buffers of 4,096 bytes, as on Linux. `BUFSIZ` is still 1,024.
+A full buffer goes out by itself, so several programs can write to one pipe without cutting each other's
+pieces. Only a single call that brings more than a buffer writes more at once. `stdout` is line buffered on
+a terminal and fully buffered elsewhere, from its first line on.
+
+`fflush` moves a file back to where the program stopped reading. On a pipe, a socket or a terminal it
+returns 0 and keeps the input that was read ahead. `fclose` and `freopen` drop it.
 
 Stderr is unbuffered. `setvbuf(stderr, NULL, _IOLBF, size)` gives it a line buffer and `_IOFBF` a full one,
 as in glibc, when the call comes before any output. Each write to the descriptor then carries a whole

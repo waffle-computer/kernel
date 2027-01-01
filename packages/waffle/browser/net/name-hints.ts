@@ -9,6 +9,11 @@ import type { NetworkEgress } from "./outbound.js"
 export const HINT_NAMES_PER_ADDRESS = 2
 /** Addresses one egress record keeps; the least recently used goes first. */
 export const HINT_ADDRESSES = 4096
+/**
+ * A name stays for at least so long, also when its answer lives shorter or not at all: a program connects after it has
+ * looked up, and some keep the address for a minute. Linux never asks for the lifetime in `connect`.
+ */
+export const LEAST_HINT_SECONDS = 120
 const MS_PER_SECOND = 1000
 const MAPPED_V4_PREFIX = "::ffff:"
 
@@ -28,42 +33,51 @@ function hintKey(address: string): string {
   return mapped.includes(".") ? mapped : lower
 }
 
-/** Drops `names`' expired entries. */
-function prune(names: Map<string, number>, now: number): void {
-  for (const [name, expires] of names) if (expires <= now) names.delete(name)
+/** When a name ends, in milliseconds of the clock. */
+interface Life {
+  /** The DNS lifetime of its answer is over. */
+  readonly valid: number
+  /** It is no hint any more. Never before `valid`. */
+  readonly kept: number
+}
+
+function lifeOf(ttlSeconds: number, now: number): Life {
+  const kept = Math.max(ttlSeconds, LEAST_HINT_SECONDS)
+  return { valid: now + ttlSeconds * MS_PER_SECOND, kept: now + kept * MS_PER_SECOND }
+}
+
+/** Drops the names that are kept no longer. */
+function prune(names: Map<string, Life>, now: number): void {
+  for (const [name, { kept }] of names) if (kept <= now) names.delete(name)
+}
+
+/** Which name makes room for `newest`: one whose answer is no longer valid, else the oldest. */
+function leastUseful(names: Map<string, Life>, newest: string, now: number): string {
+  const others = Array.from(names).filter(([name]) => name !== newest)
+  const [name] = others.find(([, { valid }]) => valid <= now) ?? others[0]!
+  return name
 }
 
 /**
- * One record's hints. Each address maps its names to their expiry. Map order is recency: a name
+ * One record's hints. Each address maps its names to their ends. Map order is recency: a name
  * moves to the end when an answer names it, and an address when it is written or read.
  */
 class HintSet {
-  readonly #addresses = new Map<string, Map<string, number>>()
+  readonly #addresses = new Map<string, Map<string, Life>>()
 
-  learn(name: string, address: string, expires: number, now: number): void {
+  learn(name: string, address: string, life: Life, now: number): void {
     const key = hintKey(address)
-    const names = this.#addresses.get(key) ?? new Map<string, number>()
+    const names = this.#addresses.get(key) ?? new Map<string, Life>()
     this.#addresses.delete(key)
     this.#addresses.set(key, names)
     names.delete(name)
-    names.set(name, expires)
+    names.set(name, life)
     prune(names, now)
-    for (const oldest of names.keys()) {
-      if (names.size <= HINT_NAMES_PER_ADDRESS) break
-      names.delete(oldest)
-    }
+    if (names.size > HINT_NAMES_PER_ADDRESS) names.delete(leastUseful(names, name, now))
     for (const oldest of this.#addresses.keys()) {
       if (this.#addresses.size <= HINT_ADDRESSES) break
       this.#addresses.delete(oldest)
     }
-  }
-
-  /** Drops `name` from `address` without touching recency; a set left empty goes. */
-  forget(name: string, address: string): void {
-    const key = hintKey(address)
-    const names = this.#addresses.get(key)
-    if (!names?.delete(name) || names.size > 0) return
-    this.#addresses.delete(key)
   }
 
   names(address: string, now: number): readonly string[] | undefined {
@@ -94,23 +108,20 @@ export class NameHints {
   constructor(private readonly now: () => number = () => performance.now()) {}
 
   /**
-   * `egress` received `answers` for `name`. Each name expires `ttlSeconds` after now; a later
-   * answer sets its expiry again from that answer's TTL, and reading a hint never renews it. A
-   * TTL of zero expires the name at once: it removes an existing hint and adds nothing.
+   * `egress` received `answers` for `name`. It stays for `ttlSeconds` after now, and for
+   * `LEAST_HINT_SECONDS` if that is longer. A later answer sets its end again from that answer's
+   * TTL, and reading a hint never renews it.
    */
   learn(egress: NetworkEgress, name: string, answers: readonly AddressAnswer[]): void {
+    if (answers.length === 0) return
     const now = this.now()
-    const known = this.#records.get(egress)
-    for (const answer of answers) if (answer.ttlSeconds <= 0) known?.forget(name, answer.address)
-    const live = answers.filter((answer) => answer.ttlSeconds > 0)
-    if (live.length === 0) return
-    const set = known ?? new HintSet()
+    const set = this.#records.get(egress) ?? new HintSet()
     this.#records.set(egress, set)
-    for (const answer of live)
-      set.learn(name, answer.address, now + answer.ttlSeconds * MS_PER_SECOND, now)
+    for (const { address, ttlSeconds } of answers)
+      set.learn(name, address, lifeOf(ttlSeconds, now), now)
   }
 
-  /** The live names `egress` has for `address`, the most recent first, or undefined. */
+  /** The names `egress` keeps for `address`, the most recent first, or undefined. */
   names(egress: NetworkEgress | undefined, address: string): readonly string[] | undefined {
     if (!egress) return undefined
     return this.#records.get(egress)?.names(address, this.now())

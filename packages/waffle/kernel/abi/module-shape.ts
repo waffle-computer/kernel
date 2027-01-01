@@ -5,9 +5,18 @@
 
 /** The custom section of `CORE_FILE` with the small module beside programs, because each file that a page asks for delays its start. */
 export const BRIDGE_SECTION = "bridge"
+/** The custom section of each file that says of which build it is, see `mustBeOurs` in `kernel/core/load.ts`. */
+export const BUILD_SECTION = "build"
 /** What the module beside a program has for a call that broke down, and the import that says what an exception is. */
 export const CUT_OFF = "cut_off"
 export const THROWN = ["turns", "thrown"] as const
+/**
+ * In front of the name of a function that answers with an i64. Only other modules may call it, because JavaScript in Firefox can run
+ * such a function twice, see `forJavaScript` in `scripts/kernel-module.ts`. What JavaScript calls has the name without this.
+ */
+export const WIDE = "wide:"
+/** What keeps the lower half of such an answer for JavaScript. */
+export const KEEP_MORE = "keep_more"
 /** A memory of one page or more that no thread shares, as a module says it. The page is written so that it has `LIMITS_BYTES`. */
 export const ALONE = /* @__PURE__ */ Uint8Array.of(0x00, 0x81, 0x80, 0x80, 0x00)
 /** What says that a memory is shared, and has one page to 65,536. `scripts/kernel-module.ts` looks that it is that long. */

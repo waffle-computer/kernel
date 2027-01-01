@@ -12,6 +12,7 @@ import { PAGE, partAt } from "../mapping-fixture.ts"
 import { resize } from "../programs.ts"
 import { MemoryPart } from "../../../../kernel/tables/regions.ts"
 import { nsAt } from "../../../../store/time.ts"
+import { inOne } from "../replies.ts"
 
 export const SET_USER = 0o4000
 export const PROGRAM = 0o755
@@ -32,7 +33,7 @@ interface Calls {
   write(caller: number, fd: number, from: number, bytes: number, step: number): bigint
 }
 export type Host = File["program"]
-export const callsOf = ({ core }: Host): Calls => core.kernel as unknown as Calls
+export const callsOf = ({ core }: Host): Calls => inOne(core) as unknown as Calls
 
 /** A full part of one file, as the image had it, with room for a program's copy of it. */
 export class Mapped extends File {

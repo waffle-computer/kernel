@@ -3,7 +3,7 @@ import { EAGAIN, EBADF, EINTR, EIO, ENOMEM } from "../../../../core/control/errn
 import { BLOCK, FileActionKind } from "../../../../kernel/abi/calls.ts"
 import { Access, Open, Resource } from "../../../../kernel/abi/wire.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
-import { answerOf } from "../../../../kernel/core/reply.ts"
+import { answerOf } from "../replies.ts"
 import { Answer, NEEDS_MORE, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { act as actIn, LibcOpen } from "../../../../kernel/worker/task/spawn.ts"
 import { P } from "../../../../kernel/tables/layout.ts"
@@ -252,7 +252,10 @@ for (const [how, failure] of Object.entries(failures))
     const order: string[] = []
     const { calls } = parts
     const call = calls.call.bind(calls)
-    const { mapping_busy } = core.kernel as Record<string, (...words: number[]) => number>
+    const { mapping_busy } = core.kernel as unknown as Record<
+      string,
+      (...words: number[]) => number
+    >
     const kernel = {
       ...core.kernel,
       mapping_busy: (...words: number[]) => {
@@ -503,7 +506,7 @@ function longToEmpty(): { p: Program; size: number; next: number } {
   const next = h.open(PATH)
   expect(h.world.five.close(next)).toBe(0)
   const { kernel } = core
-  const { mapping_busy } = kernel as Record<string, (...words: number[]) => number>
+  const { mapping_busy } = kernel as unknown as Record<string, (...words: number[]) => number>
   const taken = (...words: number[]): number => {
     Object.assign(core, { kernel })
     const answer = mapping_busy!(...words)

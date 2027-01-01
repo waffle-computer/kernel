@@ -40,8 +40,11 @@ export const MAX_TERMINALS = 32
 export const MAX_PROGRAMS = 1024
 /** Shared Wasm memories for programs with threads. An engine may never give one back, so they are used again. */
 export const MAX_MEMORIES = 32
-/** Threads of one process beside its first. */
-export const MAX_THREADS = 32
+/**
+ * Threads of one process beside its first. Each has a row of the process table, so this is only here so that one program can't take
+ * them all, as `max_threads_per_proc` is in FreeBSD. A page has room for two programs with so many, see `kernelLayout`.
+ */
+export const MAX_THREADS = 128
 /**
  * What only the page may take when programs have taken everything else, so that it can still start one that ends them.
  * FreeBSD keeps its last ten processes for the superuser in the same way.

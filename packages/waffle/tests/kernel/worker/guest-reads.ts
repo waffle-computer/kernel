@@ -42,6 +42,7 @@ import {
   WasmValType,
 } from "../../../memory/wasm-format.ts"
 import { ChangingGuest, flip } from "../abi/changing.ts"
+import { plainName } from "../core/files.ts"
 import type { World } from "../world.ts"
 
 // The module with a call to the test behind each load
@@ -174,7 +175,7 @@ class Watching {
     const count = reader.u32()
     const from = reader.position
     for (let left = count; left > 0; left--) {
-      const name = `${reader.name()}.${reader.name()}`
+      const name = `${reader.name()}.${plainName(reader.name())}`
       const kind = reader.byte()
       if (kind === WasmImportKind.Function) this.calls.push(name)
       this.skipImport(reader, kind)

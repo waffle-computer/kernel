@@ -44,6 +44,12 @@ const AT_ONCE_BYTES = 256 * 1024
 const FRAMES_AHEAD = 256
 /** Throws at once when the stack is nearly full, and not in the middle of what follows. */
 const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
+/**
+ * A program that begins to wait starts the next one on its own stack, and that one may do the same. Firefox had no stack left after
+ * about 120 of them. When this many lie on each other, the last one starts the others one after the other, and a microtask takes
+ * what is left.
+ */
+export const MOST_ON_TOP = 16
 
 /** How many slices one turn of the event loop has room for. After that a program that begins is turned away. */
 const MOST_SLICES = 4
@@ -101,6 +107,8 @@ export class SuspendHost extends Host {
   private stoppedAt = 0
   /** A program follows one that has just ended. */
   private inSameTurn = false
+  /** How many programs that begin to wait are looking for others at this moment, each on the stack of the one before. */
+  private onTop = 0
   private timerTurn = performance.now()
   private readonly turns = new Turns(() => this.turn())
   private readonly listener: WakeListener
@@ -386,10 +394,21 @@ export class SuspendHost extends Host {
       p.goesOnAt = deadlineOf(p)
       p.deadline = Infinity
       if (this.kernel.proc(p.slot, P.Wake) !== seen) this.wake(p)
-      // What this may start and wake would run on the rest of this program's stack.
-      if (this.listener.called || this.kernel.queued > 0) tryStack(FRAMES_AHEAD)
-      this.look()
+      this.lookOnTop()
     })
+  }
+  /** What this may start and wake runs on the rest of the stack of a program that begins to wait. */
+  private lookOnTop(): void {
+    const isNeeded = this.listener.called || this.kernel.queued > 0
+    if (isNeeded) tryStack(FRAMES_AHEAD)
+    if (isNeeded && this.onTop >= MOST_ON_TOP)
+      return queueMicrotask(() => this.holding(() => this.lookInSameTurn()))
+    this.onTop++
+    try {
+      this.look()
+    } finally {
+      this.onTop--
+    }
   }
   /**
    * Whether the parents that lent `image` wait as well when its program needs room. They would need room themselves, and end
@@ -456,11 +475,16 @@ export class SuspendHost extends Host {
    */
   private takeNext(): void {
     queueMicrotask(() => {
-      if (this.active > 0) return
-      this.inSameTurn = true
-      this.look()
-      this.inSameTurn = false
+      if (this.active === 0) this.lookInSameTurn()
     })
+  }
+  private lookInSameTurn(): void {
+    this.inSameTurn = true
+    try {
+      this.look()
+    } finally {
+      this.inSameTurn = false
+    }
   }
   /** One timer for all pauses: a script makes thousands of them, and nearly all are short. */
   private restLater(ms: number): void {
@@ -941,13 +965,20 @@ export class SuspendHost extends Host {
   }
   /**
    * The stack that `image` has saved needs copies that are not here, and the look before the fork did not see it. Nothing
-   * is forked yet, but the program itself needs them to go on as well, so it waits here. Answers what runs next.
+   * is forked yet, but the program itself needs them to go on as well, so it waits here. Meanwhile the engine may have refused a
+   * memory, so it asks for its room once more, while it can still hear that there is none. Answers what runs next.
    */
   private async waitForCopies(image: Image): Promise<Image | undefined> {
     const p = image.place.seat.proc
     this.counters.unforeseen++
     const isWhole = await this.bringCopies(p, image.program)
-    if (isWhole && this.getsCopies(image)) return this.left(image, undefined)
+    const canGoOn = isWhole && this.getsCopies(image)
+    const errno = canGoOn ? await this.repeat(p, () => this.roomToFork(p, image)) : BLOCK
+    if (errno === 0) return this.left(image, undefined)
+    if (errno !== BLOCK) {
+      this.forkFailed(image, p, errno)
+      return image
+    }
     if (!this.calls.gone(p)) p.over = signaled(Signal.KILL)
     image.spoiled = true
     return this.left(image, LEAVE)

@@ -55,7 +55,7 @@ function lostIn(w: Int32Array, { loss }: SharedDisk): Lost | undefined {
 /** One system's whole life. How it stands with the file is in `Head.FILE_STATE`, also when the mount is over. */
 async function mount(setup: DiskSetup): Promise<void> {
   if (setup.version !== TABLES_VERSION) throw new OtherBuild("the disk Worker")
-  if (!(await isTaken(navigator.locks, setup.pageLock)))
+  if (!(await isTaken(navigator.locks, setup.life)))
     throw new Error("this Worker and its page do not have the same locks")
   await holdLife(setup.life)
   const { kernel, begin } = diskStart(setup)

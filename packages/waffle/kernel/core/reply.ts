@@ -1,9 +1,8 @@
-/** Two numbers that a call of the module answers in one, as `Reply` in `crates/kernel/abi`. */
-const HALF = 32
-/** The first is one of `Answer` or a negative errno. */
-export const answerOf = (reply: bigint): number => Number(reply >> BigInt(HALF))
-/** The other is what comes with it. */
-export const valueOf = (reply: bigint): number => Number(BigInt.asUintN(HALF, reply))
-/** One that has only the first, or is a small result that comes with `DONE`. */
-export const replyOf = (answer: number): bigint =>
-  answer < 0 ? BigInt(answer) << BigInt(HALF) : BigInt(answer)
+/**
+ * What a call answers that has two numbers, or one of 64 bits, as `Reply` and `LongAnswer` in `crates/kernel/abi`. JavaScript gets the
+ * upper half from the call and the lower one from `RustCore.more`, see `forJavaScript` in `scripts/kernel-module.ts` for why.
+ */
+const HALF = 32n
+/** Both halves as one number. `lower` has no sign. */
+export const longOf = (upper: number, lower: number): bigint =>
+  (BigInt(upper) << HALF) | BigInt(lower)

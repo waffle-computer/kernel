@@ -51,8 +51,10 @@ async function lane(...answers: ScriptedAnswer[]) {
     { module: FS, name: "getcwd" },
     { module: PROC, name: "not_yet" },
     { module: PROC, name: "tty_ioctl" },
+    { module: WASI, name: "fd_read" },
     { module: WASI, name: "fd_write" },
     { module: WASI, name: "fd_fdstat_get" },
+    { module: WASI, name: "fd_readdir" },
     { module: WASI, name: "poll_oneoff" },
     { module: WASI, name: "sched_yield" },
   ])
@@ -67,8 +69,8 @@ async function lane(...answers: ScriptedAnswer[]) {
   worker.onmessage = ready.resolve
   worker.postMessage({ lane: buffers, asked, sent, answers } satisfies Scripted)
   await ready.promise
-  const call = (module: string, name: string, ...args: number[]): number =>
-    (imports[module]![name] as unknown as (...args: number[]) => number)(...args)
+  const call = (module: string, name: string, ...args: (number | bigint)[]): number =>
+    (imports[module]![name] as unknown as (...args: (number | bigint)[]) => number)(...args)
   const askedOf = (index: number): number[] =>
     Array.from(asked.subarray(index * ASKED_WORDS + 1, (index + 1) * ASKED_WORDS))
   const filled = (at: number, bytes: number): number =>
@@ -184,6 +186,77 @@ for (const [name, argument, rest] of [
       expect(Buffer.compare(sent, message)).toBe(0)
       expect(guest.view.getUint32(0, true)).toBe(word)
     })
+const COUNT = 10
+/** A read that gets `COUNT` bytes. */
+interface Read {
+  readonly answer: Pick<ScriptedAnswer, "bytes" | "number">
+  readonly args: readonly [module: string, name: string, ...args: number[]]
+}
+const READS: Readonly<Record<string, Read>> = {
+  recv: {
+    answer: { bytes: { argument: 1, count: COUNT }, number: { argument: 4, value: COUNT } },
+    args: [NET, "recv", FD, BUFFER, 100, 0, MOVED],
+  },
+  // Its piece begins behind the count, and behind the address and the length of the piece.
+  fd_read: {
+    answer: {
+      bytes: { argument: 1, skip: 8, count: COUNT },
+      number: { argument: 3, value: COUNT },
+    },
+    args: [WASI, "fd_read", FD, IOVEC, 1, MOVED],
+  },
+}
+for (const [name, { answer, args }] of Object.entries(READS)) {
+  const read = async (when: Partial<ScriptedAnswer>) => {
+    const { guest, caller, call, filled } = await lane({ result: 0, ...answer, ...when })
+    guest.view.setUint32(IOVEC, BUFFER, true)
+    guest.view.setUint32(IOVEC + 4, 100, true)
+    guest.view.setUint32(MOVED, 0, true)
+    const seen = (): number[] => [filled(BUFFER, COUNT), guest.view.getUint32(MOVED, true)]
+    const ask = (): number => call(...args)
+    return { guest, caller, seen, ask }
+  }
+  test(`${name}: a handler that runs before a finished call returns finds its results`, async () => {
+    const { caller, seen, ask } = await read({ afterHandlers: true })
+    let inHandler: number[] = []
+    caller.dispatch = () => {
+      inHandler = seen()
+      return Handled.RAN
+    }
+    expect(ask()).toBe(0)
+    expect([inHandler, seen()]).toEqual([
+      [COUNT, COUNT],
+      [COUNT, COUNT],
+    ])
+  })
+  test(`${name}: what a handler changes of the results stays, and a handler that jumps out leaves them there`, async () => {
+    for (const jumps of [false, true]) {
+      const { guest, caller, seen, ask } = await read({ afterHandlers: true })
+      caller.dispatch = () => {
+        if (jumps) throw new Error("jumps")
+        guest.view.setUint32(MOVED, 1, true)
+        return Handled.RAN
+      }
+      if (jumps) expect(ask).toThrow("jumps")
+      else expect(ask()).toBe(0)
+      expect(seen()).toEqual([COUNT, jumps ? COUNT : 1])
+      worker?.terminate()
+    }
+  })
+  test(`${name}: a handler that runs while the call still waits finds nothing`, async () => {
+    const { caller, seen, ask } = await read({ amidHandlers: true })
+    let inHandler: number[] = []
+    caller.dispatch = () => {
+      inHandler = seen()
+      return Handled.RAN
+    }
+    expect(ask()).toBe(0)
+    expect([inHandler, seen()]).toEqual([
+      [0, 0],
+      [COUNT, COUNT],
+    ])
+  })
+}
 for (const [name, flags, waits] of [
   ["without SA_RESTART it may not wait", Handled.RAN, Message.DONTWAIT],
   ["with SA_RESTART it goes on as before", Handled.RAN | Handled.RESTARTS, 0],
@@ -195,7 +268,7 @@ for (const [name, flags, waits] of [
 ] as const)
   test(`a handler runs between two pieces of a message: ${name}`, async () => {
     const { guest, caller, call, askedOf } = await lane(
-      { result: 0, number: { argument: 4, value: PIECE_BYTES }, handlers: [] },
+      { result: 0, number: { argument: 4, value: PIECE_BYTES }, afterHandlers: true },
       { result: EAGAIN },
     )
     caller.dispatch = () => flags
@@ -203,9 +276,46 @@ for (const [name, flags, waits] of [
     expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES)
     expect(askedOf(1)[3]).toBe(Message.NOSIGNAL | waits)
   })
+/** A handler looks at the count of a call in pieces, and then writes another number there. */
+function looksAndWrites({ guest, caller }: Awaited<ReturnType<typeof lane>>): number[] {
+  const seen: number[] = []
+  caller.dispatch = () => {
+    seen.push(guest.view.getUint32(MOVED, true))
+    guest.view.setUint32(MOVED, 1, true)
+    return Handled.RAN | Handled.RESTARTS
+  }
+  return seen
+}
+test("a handler after each piece of a message finds what all of them have moved, and can't change what goes next", async () => {
+  const moved = (value: number): ScriptedAnswer => ({
+    result: 0,
+    number: { argument: 4, value },
+    afterHandlers: true,
+  })
+  const here = await lane(moved(PIECE_BYTES), moved(PIECE_BYTES), moved(5))
+  const seen = looksAndWrites(here)
+  expect(here.call(NET, "send", FD, BUFFER, PIECE_BYTES * 2 + 5, 0, MOVED)).toBe(0)
+  expect(seen).toEqual([PIECE_BYTES, PIECE_BYTES * 2, PIECE_BYTES * 2 + 5])
+  const from = [0, 1, 2].map((piece) => here.askedOf(piece)[2])
+  expect(from).toEqual([PIECE_BYTES, PIECE_BYTES, 5])
+  // As for a call in one piece, what the last handler has written stays.
+  expect(here.guest.view.getUint32(MOVED, true)).toBe(1)
+})
+test("a handler between two pieces of a listing can't change where it goes on", async () => {
+  const got = (value: number): ScriptedAnswer => ({ result: 0, number: { argument: 4, value } })
+  const here = await lane({ ...got(PIECE_BYTES), afterHandlers: true }, got(10))
+  const seen = looksAndWrites(here)
+  const room = PIECE_BYTES + 100
+  expect(here.call(WASI, "fd_readdir", FD, BUFFER, room, 0n, MOVED)).toBe(0)
+  // All of them are zeros, so these are entries without names. The last one is cut off.
+  const whole = PIECE_BYTES - (PIECE_BYTES % 24)
+  expect(seen).toEqual([whole])
+  expect(here.askedOf(1)[2]).toBe(room - whole)
+  expect(here.guest.view.getUint32(MOVED, true)).toBe(whole + 10)
+})
 test("a handler of an earlier call does not count", async () => {
   const moved = { result: 0, number: { argument: 4, value: PIECE_BYTES } }
-  const { caller, call, askedOf } = await lane({ ...moved, handlers: [] }, moved, moved)
+  const { caller, call, askedOf } = await lane({ ...moved, afterHandlers: true }, moved, moved)
   caller.dispatch = () => Handled.RAN
   expect(call(NET, "send", FD, BUFFER, PIECE_BYTES, 0, MOVED)).toBe(0)
   expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, MOVED)).toBe(0)
@@ -217,6 +327,7 @@ for (const place of [MOVED, 0])
       result: 0,
       takes: value,
       number: { argument: 4, value },
+      afterHandlers: handlers !== undefined,
       handlers,
     })
     const own = { result: 0, number: { argument: 4, value: 1 } }
@@ -245,7 +356,7 @@ test("a handler receives descriptors itself between two pieces of a message that
     ],
   })
   const own = piece(1, FD + 2, 1)
-  const first = { ...piece(PIECE_BYTES, NO_FILE, 0), handlers: [own] }
+  const first = { ...piece(PIECE_BYTES, NO_FILE, 0), afterHandlers: true, handlers: [own] }
   const { guest, caller, call, filled } = await lane(first, piece(PIECE_BYTES, FD + 1, 1))
   const [FLAGS, COUNT] = [100, 104]
   // The handler asks for an address too, so its numbers have other places in the window than those of the call that waits.
@@ -263,14 +374,15 @@ test("a handler receives descriptors itself between two pieces of a message that
   expect(told(OWN_COUNT, OWN_FILE_COUNT, OWN_FILES)).toEqual([1, 1, FD + 2])
   expect(filled(OWN_BYTES, OWN_ROOM)).toBe(1)
 })
-/** A receive of 100 bytes, and a handler that receives 4 itself and then writes over them and over their number. */
+/** A receive of 100 bytes that waits, and a handler that receives 4 itself and then writes over them and over their number. */
 async function receiveInHandler(end: Partial<ScriptedAnswer>, ...later: ScriptedAnswer[]) {
   const came = (count: number): ScriptedAnswer => ({
     result: 0,
     bytes: { argument: 1, count },
     number: { argument: 4, value: count },
   })
-  const all = await lane({ ...came(100), handlers: [came(4)], ...end }, ...later)
+  const waits = { ...came(100), amidHandlers: true, handlers: [came(4)], ...end }
+  const all = await lane(waits, ...later)
   const { guest, call } = all
   const inHandler = (): void => {
     expect(call(NET, "recv", FD + 1, OWN_BYTES, OWN_ROOM, 0, OWN_COUNT)).toBe(0)
@@ -286,16 +398,21 @@ async function receiveInHandler(end: Partial<ScriptedAnswer>, ...later: Scripted
   const receive = (): number => call(NET, "recv", FD, BUFFER, 100, 0, MOVED)
   return { ...all, inHandler, expectOwnAsLeft, receive }
 }
-test("what a handler has received is copied once", async () => {
-  const { guest, caller, filled, inHandler, expectOwnAsLeft, receive } = await receiveInHandler({})
-  caller.dispatch = () => {
-    inHandler()
-    return Handled.RAN | Handled.RESTARTS
-  }
-  expect(receive()).toBe(0)
-  expect([guest.view.getUint32(MOVED, true), filled(BUFFER, 100)]).toEqual([100, 100])
-  expectOwnAsLeft()
-})
+for (const [when, end] of [
+  ["while another call waits", {}],
+  ["once another call is over", { amidHandlers: false, afterHandlers: true }],
+] as const)
+  test(`what a handler has received ${when} is copied once`, async () => {
+    const { guest, caller, filled, inHandler, expectOwnAsLeft, receive } =
+      await receiveInHandler(end)
+    caller.dispatch = () => {
+      inHandler()
+      return Handled.RAN | Handled.RESTARTS
+    }
+    expect(receive()).toBe(0)
+    expect([guest.view.getUint32(MOVED, true), filled(BUFFER, 100)]).toEqual([100, 100])
+    expectOwnAsLeft()
+  })
 test("a handler that jumps out leaves nothing to copy, and the next message is whole", async () => {
   const moved = (value: number): ScriptedAnswer => ({ result: 0, number: { argument: 4, value } })
   const { guest, caller, call, filled, inHandler, expectOwnAsLeft, receive } =
@@ -318,6 +435,7 @@ test("a program that ends in a handler gets nothing of the call that waited", as
     result: 0,
     bytes: { argument: 1, count: 100 },
     number: { argument: 4, value: 100 },
+    amidHandlers: true,
     handlers: [{ result: 0, number: { argument: 4, value: 1 }, isGone: true }],
     isLeft: true,
   })
@@ -340,7 +458,7 @@ for (const [name, kind, isWhole] of [
     // Beside the bytes, the window has their address, their length and how many were moved.
     const [largest, rest] = [WINDOW_BYTES - 24, 100]
     const { guest, caller, call } = await lane(
-      { result: 0, number: { argument: 3, value: largest }, handlers: [] },
+      { result: 0, number: { argument: 3, value: largest }, afterHandlers: true },
       { result: 0, number: { argument: 1, value: kind } },
       { result: 0, number: { argument: 3, value: rest } },
     )

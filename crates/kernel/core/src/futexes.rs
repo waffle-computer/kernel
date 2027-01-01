@@ -168,18 +168,68 @@ pub extern "C" fn wake_at(caller: u32, address: u32, count: u32) -> Answer {
         let file = mapped.map(|key| key.file);
         let at = mapped.map_or(address, |key| key.word);
         let counts = Counts::of(me.process, file);
-        let most = count.min(counts.waiters.get());
-        for woken in 0..most {
+        let waiters = counts.waiters.get();
+        if waiters == 0 {
+            return Ok(Woken(0));
+        }
+        if count >= waiters {
+            return Ok(Woken(wake_each(locked, home, file, at, &counts)));
+        }
+        for woken in 0..count {
             let Some(slot) = next_waiter(locked.quiet(), home, file, at) else {
                 return Ok(Woken(woken));
             };
-            locked.set_hot(slot.row().futex(), Futex::Woken);
-            counts.remove(locked, slot.row());
-            locked.wake(slot);
+            wake_waiter(locked, slot, &counts);
         }
-        Ok(Woken(most))
+        Ok(Woken(count))
     })
     .into()
+}
+#[inline(always)]
+fn wake_waiter(me: Locked, slot: Slot, counts: &Counts) {
+    me.set_hot(slot.row().futex(), Futex::Woken);
+    counts.remove(me, slot.row());
+    me.wake(slot);
+}
+/// Wakes all that wait for `address`. Nobody is left out, so nobody has to be the first, and one walk over the threads is enough. A
+/// search for each would be as many walks as there are waiters, with the lock.
+fn wake_each(
+    me: Locked,
+    home: Slot,
+    file: Option<MemoryObjectId>,
+    address: u32,
+    counts: &Counts,
+) -> u32 {
+    if file.is_some() {
+        return wake_those(me, rows_in_use(me.quiet()), file, address, counts);
+    }
+    let memory = group_of(home.row());
+    if memory.is_none() {
+        return wake_those(me, threads_of(me.quiet(), home), None, address, counts);
+    }
+    // No member has a second thread.
+    let members = rows_in_use(me.quiet()).filter(|slot| slot.row().memory().get() == memory);
+    wake_those(me, members, None, address, counts)
+}
+#[inline(always)]
+fn wake_those(
+    me: Locked,
+    all: impl Iterator<Item = Slot>,
+    file: Option<MemoryObjectId>,
+    address: u32,
+    counts: &Counts,
+) -> u32 {
+    let mut woken = 0;
+    for slot in all.filter(|slot| is_waiting(slot.row(), file, address)) {
+        wake_waiter(me, slot, counts);
+        woken += 1;
+    }
+    woken
+}
+/// `address` is one of its own memory, or the place of a word in `file`. Both can be the same number.
+#[inline(always)]
+fn is_waiting(row: &Process, file: Option<MemoryObjectId>, address: u32) -> bool {
+    row.futex().is(Futex::Waiting) && row.futex_at().is(address) && row.futex_in().is(file)
 }
 fn next_waiter(
     quiet: Quiet,
@@ -204,10 +254,7 @@ fn first_of(
     file: Option<MemoryObjectId>,
     address: u32,
 ) -> Option<Slot> {
-    let waiting = all.filter(|slot| {
-        let row = slot.row();
-        row.futex().is(Futex::Waiting) && row.futex_at().is(address) && row.futex_in().is(file)
-    });
+    let waiting = all.filter(|slot| is_waiting(slot.row(), file, address));
     let turn = |slot: Slot| slot.row().futex_turn().get();
     // The turns go around, so the difference says which was first.
     let is_before = |one, other| (turn(one).wrapping_sub(turn(other)) as i32) < 0;

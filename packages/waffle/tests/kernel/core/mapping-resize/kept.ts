@@ -1,7 +1,7 @@
 /** One word of a thread says which file a call of several steps is changing, and what owns that: a `truncate` by its name that has cut a
  * part, or a resize that has charged pages. These cases have both, or two of the second kind. */
 import { Open } from "../../../../kernel/abi/wire.ts"
-import { valueOf } from "../../../../kernel/core/reply.ts"
+import { valueOf } from "../replies.ts"
 import { Step } from "../../../../kernel/core/shared-numbers.ts"
 import { PAGE, PAGE_WORDS, STEP_LOOKS, STEP_PAGES } from "../../../../kernel/tables/store.ts"
 import { endProcess } from "../../processes.ts"

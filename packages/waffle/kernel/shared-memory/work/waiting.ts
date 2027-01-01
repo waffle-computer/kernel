@@ -13,7 +13,7 @@ import { EINTR } from "../../abi/wire.ts"
 import { P } from "../../tables/layout.ts"
 import { type Task } from "../../worker/task/task.ts"
 import { busyAt } from "../../tables/regions.ts"
-import { answerOf, valueOf } from "../../core/reply.ts"
+import { longOf } from "../../core/reply.ts"
 import type { RustCore } from "../../core/core.ts"
 import { Answer } from "../../core/shared-numbers.ts"
 import { RECHECK_MS } from "../delivery/mail.ts"
@@ -27,8 +27,10 @@ type Pacing = Pick<Placement<Task>, "renew">
 type Begin = (a: number, b: number, c: number, d: number, e: number) => Steps<number>
 
 interface DiskCalls {
-  ask_disk(caller: number, asked: number): bigint
-  is_brought(caller: number, what: bigint): bigint
+  /** One number in two halves, see `longOf`. */
+  ask_disk(caller: number, asked: number): number
+  /** What to wait for comes in `RustCore.more`. */
+  is_brought(caller: number, what: bigint): number
   file_over(caller: number): void
 }
 const diskOf = (core: RustCore): DiskCalls => core.kernel as unknown as DiskCalls
@@ -45,15 +47,14 @@ export function locked({ around }: Pick<RustCore, "around">, attempt: () => numb
 
 /** Asks for what the last call has missed, before another call can overwrite the note of that. */
 export const askDisk = (core: RustCore, caller: number, asked: number): bigint =>
-  core.whole(() => diskOf(core).ask_disk(caller, asked))
+  core.whole(() => longOf(diskOf(core).ask_disk(caller, asked), core.more))
 
 /** Waits for what `askDisk` has asked for. 0 or an errno. */
 export function* brought(core: RustCore, caller: number, ticket: bigint): Steps<number> {
   if (ticket < 0n) return -Number(ticket)
   for (;;) {
-    const reply = core.whole(() => diskOf(core).is_brought(caller, ticket))
-    const answer = answerOf(reply)
-    if (answer === Answer.NOT_YET) yield { seen: valueOf(reply) | 0 }
+    const answer = core.whole(() => diskOf(core).is_brought(caller, ticket))
+    if (answer === Answer.NOT_YET) yield { seen: core.more | 0 }
     else if (answer === Answer.BUSY) core.around.awaitLock()
     else return Math.abs(answer)
   }

@@ -1,6 +1,6 @@
 /** Hold a program's first batch while a second fd_allocate passes it. */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
+import { answerOf, inOne, valueOf } from "./replies.ts"
 import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { DISK_OWNER, Errno } from "../../../kernel/tables/layout.ts"
@@ -38,7 +38,7 @@ export function firstBatch(f: Findings, h: Hand, fd: number, size: number): () =
   const { core } = h.world.kernel
   if (!(core instanceof TimedCore)) throw new Error("missing program core")
   const caller = core.caller(h.task.slot)
-  const kernel = core.kernel as unknown as Allocator
+  const kernel = inOne(core) as unknown as Allocator
   const length = BigInt(size)
   const reply = kernel.allocate(caller, fd, 0n, length, 0, Step.MORE, 0n, 0n, 0, 0n)
   const cursor = valueOf(reply)

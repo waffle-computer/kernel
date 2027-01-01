@@ -242,10 +242,10 @@ test("an append goes to the end that the file has after the wait", () => {
   const fd = program.opened!
   const waits = homes.inUse(() => {
     const { core, caller } = page
-    const write = core.kernel.write as unknown as (...args: number[]) => bigint
+    const write = core.kernel.write as unknown as (...args: number[]) => number
     file.busy(Busy.Take, page)
     core.stage.fill(7, 0, 3)
-    const answer = Number(write(caller, fd, -1, 3, Step.WHOLE) >> 32n)
+    const answer = write(caller, fd, -1, 3, Step.WHOLE)
     expect(answer).toBe(Answer.DONE)
     new FileTransfer(core.stage).finish(answer, file.part, heldPart(file), true)
     file.busy(Busy.Release, page)

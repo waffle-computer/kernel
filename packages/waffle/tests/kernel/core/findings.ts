@@ -12,6 +12,8 @@ import { Asleep, type Program } from "./program.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
 const MOST_SHOWN = 60
+/** Nobody waits for longer in a test. Whoever would sleep longer than this counts as asleep for ever. */
+const HANG_MS = 10_000
 /** A value in one line, and no more of a long text than its start. */
 function shown(value: unknown): string {
   if (typeof value !== "string") return String(value)
@@ -100,6 +102,25 @@ export function onWaits(
     if (kernel.proc(slot, P.Wake) === before) throw new Error(`nobody has ended wait ${waits}`)
   }
   return () => waits
+}
+
+/**
+ * The wait of a program runs `act` once. From then on it sleeps as in a Worker: until somebody wakes it, or until the moment at which
+ * it said that it would look again. When neither comes the call answers `undefined`.
+ */
+export function sleepsAfter(program: Program, act: () => void): void {
+  const { kernel } = program.h.world
+  const task = program.by ?? program.h.task
+  let isDone = false
+  program.onPark = () => {
+    const { deadline } = task
+    const before = kernel.proc(task.slot, P.Wake)
+    if (!isDone) act()
+    isDone = true
+    if (kernel.proc(task.slot, P.Wake) !== before) return
+    if (deadline > performance.now() + HANG_MS) throw new Asleep("nobody wakes it")
+    while (performance.now() < deadline) continue
+  }
 }
 
 /**

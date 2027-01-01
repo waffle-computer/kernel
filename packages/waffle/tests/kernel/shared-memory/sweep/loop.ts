@@ -20,6 +20,7 @@ import { setAside, setSomeAside } from "../../../store/full-device.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { type Mapping, PAGE, PIECE, STORE_PAGE, until } from "./fixture.ts"
 import { readerOf, Stored } from "./stored.ts"
+import { inOne } from "../../core/replies.ts"
 
 /** Three times the pages that the volume keeps in memory. */
 export const LARGE = 48 * PAGE
@@ -296,7 +297,7 @@ export class Loop {
   /** `fsync` asks. 0 when there is nothing to wait for. */
   ask(): number {
     const { core, caller } = this.scene
-    return Number((core.kernel as unknown as Saves).save_all(caller))
+    return Number((inOne(core) as unknown as Saves).save_all(caller))
   }
   /** And hears its errno. */
   async hears(ticket: number): Promise<number> {
