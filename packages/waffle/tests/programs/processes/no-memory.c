@@ -12,7 +12,7 @@ enum { RUNS = 'r', WORKS = 0, VANISHED = -1 };
 extern char **environ;
 static char *const stays[] = {"no-memory", "stays", NULL};
 static int hold[2], begun[2], orders[2];
-static pid_t alive[MOST], candidate;
+static pid_t alive[MOST + ROUNDS], candidate;
 
 /* They stay until the first process lets go of `hold`. So each needs a memory of its own. */
 static void stay(void) {
@@ -155,9 +155,10 @@ int main(int count, char **args) {
   let_go();
   begin_candidate();
   puts("ready");
-  /* Until the memory is gone, there is always room for one more. */
+  /* Until the memory is gone, there is always room for one more. The kernel may keep the instances of those that ran together,
+   * so each round starts one more than the last, and that one needs a new memory. */
   int answer = WORKS;
-  for (int round = 0; round < ROUNDS && answer == WORKS; round++) answer = fill(SPAWN, MOST);
+  for (int round = 0; round < ROUNDS && answer == WORKS; round++) answer = fill(SPAWN, MOST + round);
   say(SPAWN, answer);
   printf("a program was refused: %d\n", answer != WORKS);
   /* A page may have what a fork needs already. */

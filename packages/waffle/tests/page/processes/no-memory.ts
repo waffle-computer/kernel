@@ -128,14 +128,21 @@ async function withoutMemory(page: KernelPage, script: string): Promise<string |
   // What the kernel tells the page comes behind that.
   return said.startsWith(`${EXPECTED}status 0`) ? undefined : `it said:\n${said}`
 }
-/** Their Workers keep the instance of the first one, and let go that of the second, which is too large. Neither forks. */
-const LEFT_BEHIND = ["exec cat </dev/null", `exec ${WIDE}`]
+/** In pages of 64 KiB. No Worker keeps an instance that has grown so much. */
+const TOO_MUCH_GROWTH = 128
+/** Their Workers keep the instance of the first one, and let go that of the second. Neither forks. */
+const LEFT_BEHIND = ["exec cat </dev/null", `exec memory grow ${TOO_MUCH_GROWTH}`]
+const SAID = ["", "zeros\n"]
 /** All that is left when the tool comes is what Workers only keep, and what their engines have not collected yet. */
 async function firstFork(page: KernelPage, tool: HeldTool): Promise<string | undefined> {
   await page.boot()
   const { isAsked, comes } = tool.hold()
   try {
-    await Promise.all(LEFT_BEHIND.concat(LEFT_BEHIND, LEFT_BEHIND).map((script) => page.sh(script)))
+    const before = await Promise.all(
+      LEFT_BEHIND.concat(LEFT_BEHIND, LEFT_BEHIND).map((script) => page.sh(script)),
+    )
+    const wrong = before.find(({ out }, i) => out !== SAID[i % SAID.length])
+    if (wrong) return `a program before it said:\n${wrong.out}`
     const ended = page.sh("exec /usr/bin/forker")
     const early = await Promise.race([isAsked, ended])
     if (early) return `it did not ask the server for the tool:\n${early.out}`
