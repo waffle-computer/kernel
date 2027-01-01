@@ -1176,7 +1176,11 @@ The host side is original Waffle code: the kernel computes readiness in `crates/
 
 Adapted upstream file:
 
-- `libc-bottom-half/mman/mman.c`: implements `msync`, `madvise`, `posix_madvise`, `mlock`, and `munlock` in `libwasi-emulated-mman.a`. `msync` validates flags, alignment, and mapped ranges, returning `ENOTSUP` for writable `MAP_SHARED` file views or `MS_INVALIDATE` on shared file mappings. `madvise` validates hints and mapped ranges, zeros private anonymous mappings on `MADV_DONTNEED`, and returns `ENOTSUP` for `MADV_DONTNEED` on file-backed mappings. `posix_madvise` validates hints and mapped ranges, preserves bytes and `errno`, and returns error numbers directly. `mlock` and `munlock` return `-1` with `ENOSYS`.
+- `libc-bottom-half/mman/mman.c`: private mappings still take memory from `posix_memalign` and read their file once. `MAP_SHARED` asks the kernel through `runtime_fs.mmap_shared`. When nothing can be shared, a reader gets a private copy, and a writable mapping of a file fails. The file also implements `mremap`, `msync`, `madvise`, `posix_madvise`, `mlock` and `munlock`. `msync` validates flags, alignment and mapped ranges, exchanges the changes of shared mappings, and answers `ENOTSUP` to `MS_INVALIDATE` on a private copy of a shared file. `madvise` zeros private anonymous mappings on `MADV_DONTNEED` and returns `ENOTSUP` for file-backed ones. `posix_madvise` preserves bytes and `errno`, and returns error numbers directly. `mlock` and `munlock` return `-1` with `ENOSYS`.
+
+Original Waffle code:
+
+- `libc-bottom-half/mman/shared.h` and `libc-bottom-half/mman/unmap.h` keep the requests and copies of shared mappings and call the kernel.
 
 ## Load averages, interfaces and nice values
 

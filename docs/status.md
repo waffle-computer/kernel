@@ -9,8 +9,8 @@ before installing programs. Back up files with the app that wrote them
 ## Supported calls
 
 Programs can share the bytes of a file with [`mmap(MAP_SHARED)`](guides/shared-memory-files.md).
-A program needs a C library that calls `runtime_fs.mmap_shared` for this. The
-pinned one doesn't yet, so programs built with it can't map files.
+A program that calls `mmap` and was built with an older C library of Waffle may not start any more:
+`Exec format error`. [Build it again](reference/compatibility.md#mapped-files-and-libc) with the new one.
 The page and its local services can already
 [read rectangles](guides/shared-memory-files.md#read-changed-rectangles) from a file.
 
@@ -33,7 +33,7 @@ specific to the operation.
 | `boot()` with its console, further terminals, `graphics`, `result` and `forceStop()`                                                         |                                                                                          |
 | Whole files by path, directories, file watches, and rectangles of an image in a file                                                         | `mounts.bind()`, `noexec` of `tmpfs`, `maxBytes` of the root, `detach` of a mount in use |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks, replaced files and files that wait for their contents | In a rooted folder: `replaceContent`, `watch`, `rename` with `exchange` and `FileStage.seal()` |
-| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Memory groups, and a released C library that maps files shared                           |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Memory groups                                                                            |
 | Programs of a core and libraries, with [`linkedSource()`](guides/link-libraries.md)                                                          |                                                                                          |
 | Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for several tabs          |                                                                                          |
 | `runtime.display()`: surfaces, and the graphics card for programs through graphics sessions | `runtime.audio()` and `runtime.media()`: sound, and the browser's coders for sound and video |

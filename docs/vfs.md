@@ -457,8 +457,7 @@ at 2.
 ## Shared-memory files
 
 `/dev/shm` holds ordinary files in memory. Programs can share a file by
-name and use `read` and `write`. They cannot map the same file into their
-heaps. See [file sharing limits](guides/shared-memory-files.md).
+name, use `read` and `write`, and [map it](guides/shared-memory-files.md) as shared.
 
 ## Workspace leases
 

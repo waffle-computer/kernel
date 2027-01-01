@@ -22,6 +22,19 @@ There `MAP_SHARED` does less than on Linux:
 - `MAP_SHARED | MAP_ANON` in a process with private memory is private too. After a
   `fork`, parent and child don't see each other's stores.
 
+## What a mapping costs
+
+- A writable mapping takes twice its size in the program's memory: the copy that the program
+  uses, and a second one that shows what has changed. This is also true for
+  `MAP_SHARED | MAP_ANON`, where the kernel's file comes on top. With a maximum of 1 GiB,
+  a mapping of 600 MiB fails with `ENOMEM`.
+- All processes together can map about 512 files at the same time. The kernel has 1,024 rows for files and their
+  mapped parts, and a newly mapped file takes two. The next `mmap` fails with `ENOMEM`.
+- A mapping needs memory for every part of the file that it touches, in the length in which a process
+  first mapped that part. If one process has mapped 1 GiB in one piece, another one that maps its
+  first 64 KiB needs 1 GiB too, or gets `ENOMEM`. Map large files in pieces when other processes need
+  only some of them.
+
 ## Build a client
 
 Use the `wasm32-wasip1-threads` sysroot for its atomics support. Compile with
@@ -30,8 +43,9 @@ Use the `wasm32-wasip1-threads` sysroot for its atomics support. Compile with
 Add `-pthread` for a client that starts threads. The
 [Wayland SDK](../sdk/wayland.md) shows both link configurations.
 
-Reserve space for [store notes](../host-abi.md#store-notes-for-shared-mappings)
-when linking the client. For example, with a 1 MiB stack, use
+For a client that maps large files, also reserve space for [store notes](../host-abi.md#store-notes-for-shared-mappings)
+when linking. They tell the kernel where the client has written. Without them it compares the whole
+mapping each time. For example, with a 1 MiB stack, use
 `-Wl,--stack-first,-z,stack-size=1048576,--global-base=4194304` and prepare the
 linked Wasm with `loadWafflifyPreparation({ storeNotes: 1048576 })`.
 Keep the receipt with the prepared program.

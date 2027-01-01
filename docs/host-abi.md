@@ -1935,6 +1935,9 @@ mapping also needs write access and must respect the file's seals. The shared
 buffers behind a mapping [count against the page's budget](shared-memory.md#what-is-charged).
 Without room for them the call gives `ENOMEM`.
 
+A program whose C library asks for the two calls that came before this one
+[has to be built again](reference/compatibility.md#mapped-files-and-libc).
+
 | `op`        | Request                                                                                             |
 | ----------- | --------------------------------------------------------------------------------------------------- |
 | `1` Map     | `fd`, `offset`, `length` and `prot` describe the new mapping. Both old fields are zero.             |
