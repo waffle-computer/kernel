@@ -296,10 +296,11 @@ library lacks the rest:
 | `time`     | `clock_settime`, `timerfd` and CPU clocks                           |
 | `user`     | `chroot`                                                            |
 
-The `acct` and `syslog` features compile but add nothing.
+Features for what Waffle lacks, such as `acct`, `mqueue`, `ptrace` and `syslog`,
+compile but add nothing.
 
 `nix::fcntl::posix_fallocate` returns `ENOSYS` on a regular file.
-The `socket` and `net` features require socket types and flags such as
+The `socket` and `net` features don't compile. They require socket types and flags such as
 `SOCK_RAW` and `MSG_OOB` that Waffle lacks. The C library also lacks
 `if_nametoindex` and the link-layer address types, so `if-addrs` 0.16.0 doesn't build. Use
 `libc::getifaddrs` to list the guest's loopback addresses.
