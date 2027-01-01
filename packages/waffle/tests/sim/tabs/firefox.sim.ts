@@ -262,7 +262,7 @@ interface Trouble {
   readonly slowSigns?: number
   /** A question that a clear overtakes waits for the end of the clear. Otherwise each is refused. */
   readonly waits?: boolean
-  /** The tab is hidden and seen again at once. Its runtime may end for that, so only what the page says at its end is left to judge. */
+  /** The tab is hidden and seen again while it starts. Its runtime may end for that, so only what the page says at its end is left to judge. */
   readonly blinks?: boolean
 }
 class Troubled extends WrittenTimes {
@@ -283,7 +283,10 @@ async function startIn(programs: Built, trouble: Trouble) {
   let isLate = false
   const play: Play = async (site, world) => {
     const start = open(site, "start")
-    if (trouble.blinks) await Promise.all([site.hide(start), site.show(start)])
+    if (trouble.blinks) {
+      await site.pause(BEFORE_ITS_QUESTIONS_MS)
+      await Promise.all([site.hide(start), site.show(start)])
+    }
     let now = 0
     for (const clearAt of trouble.clearsAt) {
       await site.pause(clearAt - now)
