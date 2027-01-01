@@ -15,7 +15,7 @@ import { FlowCall, Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { ASKED_WORDS, FILL, type Scripted, type ScriptedAnswer } from "./scripted-end.ts"
 
 const NET = "runtime_net"
-const NAMES = ["accept4", "recv", "recvmsg", "send", "sendmsg", "not_yet"]
+const NAMES = ["accept4", "recv", "recvfrom", "recvmsg", "send", "sendmsg", "not_yet"]
 const FS = "runtime_fs"
 const PROC = "runtime_proc"
 const WASI = "wasi_snapshot_preview1"
@@ -30,6 +30,10 @@ const EFAULT = 21
 /** What `fd_fdstat_get` says of a pipe is no kind at all. */
 const [NO_KIND, REGULAR_FILE] = [0, 4]
 const UNTOUCHED = 1
+/** What an earlier call has left in the window. */
+const OLD = 9
+/** Where `recvmsg` puts descriptors, and what the program has there before. */
+const [FILES, MOST_FILES, NO_FILE] = [108, 8, -1]
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
 
@@ -41,6 +45,7 @@ async function lane(...answers: ScriptedAnswer[]) {
   const caller = new Caller(buffers, guest)
   const wanted = NAMES.map((name) => ({ module: NET, name })).concat([
     { module: FS, name: "not_yet" },
+    { module: FS, name: "getcwd" },
     { module: PROC, name: "not_yet" },
     { module: PROC, name: "tty_ioctl" },
     { module: WASI, name: "fd_write" },
@@ -74,6 +79,47 @@ test("only what a call has received is copied", async () => {
   expect(call(NET, "recv", FD, BUFFER, 100, 0, MOVED)).toBe(0)
   expect(guest.view.getUint32(MOVED, true)).toBe(10)
   expect([filled(BUFFER, 10), filled(BUFFER, 100)]).toEqual([10, 10])
+})
+for (const [name, moved, rest] of [
+  ["recv", 4, []],
+  ["recvfrom", 6, [0, 0, 0, 0]],
+  ["recvmsg", 8, [0, 0, 0, 0, 0, 0, 0]],
+] as const)
+  test(`${name} without a place for the length copies only what has come`, async () => {
+    const { guest, caller, call } = await lane({
+      result: 0,
+      bytes: { argument: 1, count: 10 },
+      number: { argument: moved, value: 10 },
+    })
+    caller.window.fill(OLD)
+    expect(call(NET, name, FD, BUFFER, 100, 0, ...rest, 0)).toBe(0)
+    const came = Array.from(guest.bytes.subarray(BUFFER, BUFFER + 100))
+    expect(came).toEqual(Array(10).fill(FILL).concat(Array(90).fill(UNTOUCHED)))
+    expect(guest.view.getUint32(0, true)).toBe(UNTOUCHED * 0x01010101)
+  })
+for (const count of [1, 0])
+  test(`a receive without a place for their number tells only the descriptors that came: ${count}`, async () => {
+    const { guest, caller, call } = await lane({
+      result: 0,
+      number: { argument: 8, value: 1 },
+      others: [
+        { argument: 10, value: count },
+        { argument: 6, value: count === 1 ? FD : OLD },
+      ],
+    })
+    caller.window.fill(OLD)
+    const files = new Int32Array(guest.bytes.buffer, FILES, MOST_FILES).fill(NO_FILE)
+    const places = [0, 0, FILES, MOST_FILES, MOVED, 0, 0] as const
+    expect(call(NET, "recvmsg", FD, BUFFER, 1, 0, ...places)).toBe(0)
+    expect(Array.from(files)).toEqual([
+      count === 1 ? FD : NO_FILE,
+      ...Array<number>(MOST_FILES - 1).fill(NO_FILE),
+    ])
+  })
+test("another call without a place for its length is the kernel's to refuse", async () => {
+  const { call, askedOf } = await lane({ result: EFAULT })
+  expect(call(FS, "getcwd", BUFFER, 100, 0)).toBe(EFAULT)
+  expect(askedOf(0)[2]).toBe(0)
 })
 test("a call that fails changes no buffer", async () => {
   const { call, filled } = await lane({ result: EPIPE, bytes: { argument: 1, count: 100 } })
@@ -196,7 +242,7 @@ test("a receive that waits for all goes on until all is there or the other side 
   expect(filled(BUFFER, PIECE_BYTES * 3)).toBe(PIECE_BYTES + 3)
 })
 test("a receive that waits for all ends behind the bytes that descriptors came with", async () => {
-  const [FLAGS, COUNT, FILES] = [100, 104, 108]
+  const [FLAGS, COUNT] = [100, 104]
   const piece = (flags: number, count: number): ScriptedAnswer => ({
     result: 0,
     number: { argument: 8, value: PIECE_BYTES },
@@ -217,6 +263,35 @@ test("a receive that waits for all ends behind the bytes that descriptors came w
   expect(receive()).toBe(0)
   expect(told()).toEqual([PIECE_BYTES * 2, Message.CTRUNC, 0])
   expect(askedOf(3)[2]).toBe(PIECE_BYTES)
+})
+test("so it does when the program has no place for their number", async () => {
+  const piece = (count: number, file: number): ScriptedAnswer => ({
+    result: 0,
+    number: { argument: 8, value: PIECE_BYTES },
+    others: [
+      { argument: 10, value: count },
+      { argument: 6, value: file },
+    ],
+  })
+  const { guest, call, askedOf } = await lane(piece(1, FD), piece(1, FD + 1))
+  const places = [0, 0, FILES, MOST_FILES, MOVED, 0, 0] as const
+  expect(call(NET, "recvmsg", FD, BUFFER, PIECE_BYTES * 2, Message.WAITALL, ...places)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES)
+  expect(guest.view.getInt32(FILES, true)).toBe(FD)
+  expect(askedOf(1)).toEqual(Array(ASKED_WORDS - 1).fill(0))
+})
+test("a receive that waits for all goes on without a place for the length", async () => {
+  const piece = (count: number): ScriptedAnswer => ({
+    result: 0,
+    bytes: { argument: 1, count },
+    number: { argument: 4, value: count },
+  })
+  const { guest, caller, call, filled } = await lane(piece(PIECE_BYTES), piece(3))
+  caller.window.fill(OLD)
+  expect(call(NET, "recv", FD, BUFFER, PIECE_BYTES * 3, Message.WAITALL, 0)).toBe(0)
+  expect(filled(BUFFER, PIECE_BYTES * 3)).toBe(PIECE_BYTES + 3)
+  expect(guest.bytes[BUFFER + PIECE_BYTES + 3]).toBe(UNTOUCHED)
+  expect(guest.view.getUint32(0, true)).toBe(UNTOUCHED * 0x01010101)
 })
 test("only the first piece of a long message takes descriptors along", async () => {
   const sent = { result: 0, number: { argument: 8, value: PIECE_BYTES } }

@@ -86,6 +86,7 @@ type Place = (moved: number, done: number) => void
 
 /** Something that the kernel writes for the program. */
 interface Result {
+  readonly argument: number
   readonly ptr: number
   readonly at: number
   readonly bytes: number
@@ -267,10 +268,11 @@ export class Caller implements LaneCalls, Cut {
     if (at === 0) return false
     this.guest.copyTo(this.window, at, ptr, bytes)
     this.put(i, at)
-    if (writes) this.results.push({ ptr, at, bytes, ifRight: false, filled: 0, size: 1 })
+    if (writes)
+      this.results.push({ argument: i, ptr, at, bytes, ifRight: false, filled: 0, size: 1 })
     return true
   }
-  private passPartial({ at: i, bytes: size, filled }: Part, args: Args): void {
+  private passPartial({ at: i, bytes: size, filled, mayOmit }: Part, args: Args): void {
     const ptr = (args[i] as number) >>> 0
     const count = (args[i + 1] as number) >>> 0
     if (!this.guest.holds(ptr, count * size)) {
@@ -278,14 +280,16 @@ export class Caller implements LaneCalls, Cut {
       this.put(i + 1, count)
       return
     }
+    const slot = L.Args + filled * WORDS_PER_ARGUMENT
+    if (mayOmit && this.words[slot] === 0) this.put(filled, this.room(LENGTH_BYTES))
     const most = Math.floor(Math.min(this.left, PIECE_BYTES) / size)
     const offered = Math.min(count, most)
     const bytes = offered * size
     const at = this.room(bytes)
     this.put(i, at)
     this.put(i + 1, offered)
-    const place = this.words[L.Args + filled * WORDS_PER_ARGUMENT]!
-    this.results.push({ ptr, at, bytes, ifRight: true, filled: place, size })
+    const place = this.words[slot]!
+    this.results.push({ argument: i, ptr, at, bytes, ifRight: true, filled: place, size })
   }
   /** The length is read once. What the kernel finds in the window is how much of the program's memory it may fill. */
   private passSized(i: number, ptr: number, lengthAt: number): void {
@@ -310,8 +314,9 @@ export class Caller implements LaneCalls, Cut {
     this.view.setUint32(place, bytes, true)
     this.put(i, at)
     this.put(i + 1, place)
-    if (isHeld) this.results.push({ ptr, at, bytes, ifRight: true, filled: place, size: 1 })
-    const length = { ptr: lengthAt, at: place, bytes: LENGTH_BYTES, ifRight: true }
+    if (isHeld)
+      this.results.push({ argument: i, ptr, at, bytes, ifRight: true, filled: place, size: 1 })
+    const length = { argument: i + 1, ptr: lengthAt, at: place, bytes: LENGTH_BYTES, ifRight: true }
     this.results.push({ ...length, filled: 0, size: 1 })
   }
   private finish(result: number): void {
@@ -320,6 +325,10 @@ export class Caller implements LaneCalls, Cut {
       const used = filled === 0 ? bytes : this.view.getUint32(filled, true) * size
       this.guest.bytes.set(this.window.subarray(at, at + Math.min(bytes, used)), ptr)
     }
+  }
+  written(argument: number): number {
+    const filled = this.results.find((result) => result.argument === argument)?.filled ?? 0
+    return filled === 0 ? 0 : this.view.getUint32(filled, true)
   }
   call(name: string, ...args: Args): number {
     const index = this.places.get(name)

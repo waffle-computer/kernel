@@ -1,23 +1,11 @@
 /** Requests to a terminal that come from behind a lane. Some name a place in the program's memory, and others only have a number. */
 import { afterEach, expect, test } from "bun:test"
-import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
-import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { wantedBy } from "../../../kernel/abi/wanted.ts"
-import { Guest } from "../../../kernel/abi/wire.ts"
-import { Caller } from "../../../kernel/lane/caller.ts"
-import type { ToWaiting } from "../../../kernel/lane/lane-host.ts"
-import { ALWAYS } from "../../../kernel/lane/shapes.ts"
-import { Errno, exited, Signal, signaled } from "../../../kernel/tables/layout.ts"
+import { Errno, Signal, signaled } from "../../../kernel/tables/layout.ts"
 import { FlowCall, Flush, Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
-import { auditKernel } from "../audit/kernel.ts"
 import { build } from "../worker/module.ts"
-import { type Lanes, openLanes } from "./lane-page.ts"
+import { closeLanes, HANG_MS, type Played, played as playedLane } from "./lane-played.ts"
 
-const HANG_MS = 20_000
-const LANE = "/usr/bin/lane"
-/** How the program ends when nothing has ended it before. */
-const SEVEN = 7
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 const imported = (module: string, name: string, count: number) => ({
@@ -42,22 +30,15 @@ const [OUT, LIST, TEXT] = [64, 72, 128]
 const WINSIZE_BYTES = 8
 const [ROWS, COLUMNS] = [7, 70]
 
-let lanes: Lanes | undefined
-afterEach(() => lanes?.close())
+afterEach(closeLanes)
 
 /** The calls of a program, with the results that it gets. */
 class Program {
-  private readonly imports: ReturnType<Caller["imports"]>
-  constructor(
-    readonly guest: Guest,
-    caller: Caller,
-    module: WebAssembly.Module,
-  ) {
-    guest.bind(new WebAssembly.Memory({ initial: 1 }))
-    this.imports = caller.imports(wantedBy(module).concat(ALWAYS), NO_STRINGS, NO_STRINGS)
-  }
-  private call(module: string, name: string, ...args: number[]): number {
-    return (this.imports[module]![name] as unknown as (...args: number[]) => number)(...args)
+  readonly guest: Played["guest"]
+  private readonly call: Played["call"]
+  constructor({ guest, call }: Played) {
+    this.guest = guest
+    this.call = call
   }
   /** The engine gives an import its numbers with a sign. */
   ioctl(fd: number, request: Ioctl, argument: number): number {
@@ -90,42 +71,8 @@ class Program {
     return [master, end]
   }
 }
-/** A page starts a program behind a lane, whose Worker this thread plays. It leads a session, and ends with `status`. */
-async function played(run: (program: Program) => void, status = exited(SEVEN)): Promise<void> {
-  let wrong: unknown
-  lanes = await openLanes({ lane: PROGRAM }, ["lane"], {
-    wanted: (_, _number, { lane, port }) => {
-      port.onmessage = ({ data }: MessageEvent<ToWaiting>) => {
-        if ("ahead" in data) return
-        const guest = new Guest()
-        const caller = new Caller(lane, guest)
-        const program = new Program(guest, caller, data.module)
-        try {
-          caller.begins()
-          run(program)
-          caller.end(0, SEVEN)
-        } catch (error) {
-          if (error === LEAVE) return
-          wrong = error
-          leave(caller)
-        }
-      }
-    },
-  })
-  const pid = lanes.start(LANE)
-  const ended = await lanes.ended()
-  if (wrong) throw wrong
-  expect(ended).toEqual([pid, status])
-  expect(auditKernel(lanes.kernel)).toEqual([])
-}
-/** It has found something wrong, and its command still has to end. */
-function leave(caller: Caller): void {
-  try {
-    caller.end(0, 0)
-  } catch (error) {
-    if (error !== LEAVE) throw error
-  }
-}
+const played = (run: (program: Program) => void, status?: number): Promise<void> =>
+  playedLane(PROGRAM, (own) => run(new Program(own)), status)
 
 test(
   "openpty gives the leader of a session no terminal, so its end hangs nobody up",
