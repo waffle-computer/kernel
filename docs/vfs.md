@@ -123,8 +123,15 @@ await mounts.unmount(cache.id)
   root, the files of the root count too, see [Without storage](storage.md#without-storage). A file of more than 28 KiB also
   takes pages that say where its contents are, about one for each 4 MiB. The time zones in `/usr/share/zoneinfo` don't count.
 - **How many files.** A page can keep 8,192 files, directories and links in memory at once, with 16,384 rows for names.
-  Saved directories can leave memory to make room. An open file keeps the names in its directory and every parent directory
-  in memory together. If they don't fit, opening a saved file can fail with `ENOMEM` and creating one can fail with `ENOSPC`.
+  Saved directories can leave memory to make room. An open or watched file keeps the names in its directory and every parent
+  directory in memory together. If they don't fit, opening a saved file can fail with `ENOMEM` and creating one can fail with
+  `ENOSPC`.
+- **Files in one directory.** A directory has either all its names in memory or none, so one directory can have about 8,000
+  files, also on a saved disk. The exact number depends on what else is in memory. Once the tables are full and nothing can
+  leave memory, creating another file fails with `ENOSPC`. `@mui/icons-material` 9.6.0 has 43,008 files in one directory, so it
+  can't be installed. `@tabler/icons-react` 3.65.0 has 7,188 files in `dist/esm/icons`. One open or watched file in another
+  directory with 1,000 files can leave too little room to bring those icons back from the disk. Looking one up then fails with
+  `ENOMEM`.
 - **Memory mounts.** With a saved root, all memory mounts together can use 4,096 files, directories and links and 8,192 rows for
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
@@ -174,8 +181,8 @@ the system. `rename`, `unlink` and `replaceFile` change only the name in that ca
 
 ### Open files and locks
 
-The page's process can have 1,024 files open at once. Each rooted folder has
-its own limit of 1,024. An open beyond that limit fails with `EMFILE`.
+The page's process can have at most 1,024 files open at once. All rooted folders of a
+runtime together can have at most another 1,024. An open beyond that limit fails with `EMFILE`.
 Close files as you finish with them. Closing the folder leaves those files open.
 
 `open` answers with an `OpenFile`. Its duplicates share one position, like the descriptors of `dup`, and calls that use the

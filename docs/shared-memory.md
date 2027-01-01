@@ -126,10 +126,13 @@ allocation. `snapshot()` reports reservations, not resident memory.
 Private program heaps do not appear there.
 
 Startup can fail with `SharedMemoryAdmissionError` when the system's own
-buffers do not fit. A running program can already have received shared
-memory by the time the page learns about it. If that reservation exceeds
-the declaration, `onError` reports the problem and the program can keep
-running. Do not treat this option as a hard limit on guest memory.
+buffers do not fit. A program that has no room for its shared memory does
+not start. If something else takes the room at the same moment, the program
+can already have its memory. It then keeps running, and `onError` reports the problem.
+Do not treat this option as a hard limit on guest memory.
+
+`check(plan)` is an estimate for a new memory. It doesn't know whether the browser has room, or
+whether the program can use the memory of one that has ended.
 
 ### Memory of finished programs
 
