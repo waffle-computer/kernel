@@ -17,7 +17,7 @@ export interface OwnSize {
   readonly value: number
 }
 const NO_BYTES = new Uint8Array(0)
-export const PAGE = 65536
+const PAGE = 65536
 
 /**
  * A part of a program's memory. A call may write there, or lend it to the kernel, which fills it or reads it once. What is

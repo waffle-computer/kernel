@@ -12,6 +12,7 @@ import {
   Ask,
   type FirstMemory,
   type OutsideMemory,
+  PAGE,
   RESET,
   SIZE_CALLS,
   SizeCall,
@@ -23,7 +24,7 @@ import { wantedBy } from "../abi/wanted.ts"
 const COMPANION = ContinuationAbi.companion
 export const Mode = ContinuationAbi.modes
 const RED_ZONE = 128
-export const PAGE = 65536
+export { PAGE }
 
 export interface Exports {
   readonly memory: WebAssembly.Memory

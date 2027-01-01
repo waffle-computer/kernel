@@ -271,20 +271,20 @@ test("a memory that grows by single pages reaches its maximum in few steps, and 
   expect(grow(1)).toBe(false)
   expect(kernel.memoryHeld()).toBe(1000)
 })
-test("what the engine refuses ahead counts no more, and the program gets what it needs", () => {
+test("what the engine refuses ahead counts no more, and the program still grows in few steps", () => {
   const { kernel, budget: counted } = budget(true)
   const { has, growTo, grow } = growing(counted, 4, 1000, 500)
-  growTo(500)
+  expect(growTo(500)).toBeLessThan(30)
   expect([has(), kernel.memoryHeld()]).toEqual([500, 500])
   expect(grow(1)).toBe(false)
   expect(kernel.memoryHeld()).toBe(500)
 })
-test("a program that fits gets its memory when there is no room for its maximum", () => {
+test("so does one for which the page has less room than its maximum", () => {
   const { kernel, budget: counted, share } = budget(true)
   const room = 700
   share(LIMITS.pages - LIMITS.spare - room)
   const { has, growTo, grow } = growing(counted, 4, 1000)
-  growTo(room)
+  expect(growTo(room)).toBeLessThan(30)
   expect([has(), kernel.memoryHeld()]).toEqual([room, room])
   expect(grow(1)).toBe(false)
   expect(kernel.memoryHeld()).toBe(room)
