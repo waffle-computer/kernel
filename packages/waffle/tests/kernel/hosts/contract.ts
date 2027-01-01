@@ -10,6 +10,7 @@ import { cutOff, stopped } from "../core/stopped.ts"
 import { FILES } from "../core/together-files.ts"
 import { SHARED } from "../core/together-shared.ts"
 import { TERMINALS } from "../core/together-terminals.ts"
+import { manyThreads } from "../core/together-threads.ts"
 import { type Subject, together } from "../core/together.ts"
 import { chooseCore } from "../core/version.ts"
 import { walks } from "../core/walks.ts"
@@ -32,6 +33,7 @@ const Kind = {
   Files: "files",
   Terminals: "terminals",
   Shared: "shared",
+  Threads: "threads",
 } as const
 /** What the random programs are about. */
 const SUBJECTS: ReadonlyMap<string, Subject | undefined> = new Map([
@@ -58,6 +60,7 @@ const TRIED: Readonly<Record<Core, readonly string[]>> = {
       spread(kind),
     ),
     spread(Kind.Shared, FEW_SHARES),
+    spread(Kind.Threads, FEW_SHARES),
   ),
   [Core.LOADS]: spread(Kind.Elsewhere).concat(Kind.Between, Kind.Walks),
 }
@@ -76,6 +79,7 @@ export async function tryPart({ core, part }: Part, bytesOf: BytesOf): Promise<P
   if (kind !== undefined && SUBJECTS.has(kind)) {
     return together(share * SEEDS + 1, SEEDS, STEPS, { core, bytesOf }, false, SUBJECTS.get(kind))
   }
+  if (kind === Kind.Threads) return manyThreads(share * SEEDS + 1, SEEDS, STEPS, { core, bytesOf })
   await chooseCore(core, bytesOf)
   if (part === Kind.Arguments) return invalidArguments()
   if (kind === Kind.Noted) return noted()
