@@ -38,7 +38,11 @@ const ONE = new Uint8Array(1)
 const PIECE = new Uint8Array(STEP)
 /** Several times what a connection holds. */
 const MUCH = 32 * STEP
-const ANSWER = Uint8Array.from({ length: MUCH / 2 + 1 }, (_, place) => place * 31)
+/** No two pieces of it are the same, so one that comes twice is noticed. */
+const ANSWER = Uint8Array.from(
+  { length: MUCH / 2 + 1 },
+  (_, place) => (place * 31) ^ (place >> 8) ^ (place >> 16),
+)
 /** At least so often the page looks by itself whether there is room for a piece that waits. */
 const LOOK_MS = 250
 /** So much longer than the limit a connection in which nothing moves is over. */

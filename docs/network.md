@@ -83,8 +83,10 @@ await runtime.run("/usr/bin/git", ["fetch"], {
   When a write to `writable` fails, the program still gets what `readable`
   has. If `readable` then ends with an error, that leaves one pending
   `ECONNRESET`. A write takes it, a read behind the last byte, or `SO_ERROR`.
-  If `readable` closes, the program reads the end, and its later writes fail
-  with `EPIPE`. So when the connection is lost, end `readable` with an error.
+  If `readable` closes, the program reads the end. A write right after that can
+  still succeed and is dropped. Once Waffle has closed its side of the socket,
+  writes fail with `EPIPE`. So when the connection is lost, end `readable` with
+  an error.
   After the failed write, Waffle resets the connection when for ten seconds no
   bytes come and the program makes no room for the next piece. A piece of up to
   4,096 bytes needs room for all of it. The program keeps what is in its socket,
