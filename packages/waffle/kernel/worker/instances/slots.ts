@@ -11,7 +11,7 @@
  * else to do also makes a few empty ones, and the first commands that somebody types need not wait for that.
  */
 import { PROGRAM_MAX_MEMORY_PAGES } from "../../../memory/shared-memory-limits.ts"
-import { GLOBAL_PREFIX, type OutsideMemory } from "../first-memory.ts"
+import { GLOBAL_PREFIX, type OutsideMemory, PAGE_LIMIT } from "../first-memory.ts"
 import { NONE } from "../../tables/layout.ts"
 import { isPackedModule } from "../packed.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf, weightOf } from "../program.ts"
@@ -295,12 +295,17 @@ export class Slots {
       throw new Error(`${image.program.name} is not free`)
     const left = this.without(image)
     const { program, spoiled } = image
-    const isTooLarge = sizeOf(image) > program.first.pages + this.most.grown
-    if (spoiled || !program.again || isTooLarge || this.most.slots === 0) return this.drop(image)
+    const mayNotStay = spoiled || !program.again || this.isTooLarge(image)
+    if (mayNotStay || this.most.slots === 0) return this.drop(image)
     image.used = true
     this.idle.push(image)
     this.pages += weightOf(image)
     this.shrinkBeside(left)
+  }
+  private isTooLarge(image: Image): boolean {
+    const size = sizeOf(image)
+    // The address behind the last page is 0 for `__waffle_clear` then, and it would clear nothing.
+    return size >= PAGE_LIMIT || size > image.program.first.pages + this.most.grown
   }
   /** A program runs in `image` from now on. What is kept for others makes way for it. */
   runs(image: Image): void {
