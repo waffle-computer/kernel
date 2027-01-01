@@ -349,10 +349,14 @@ export class Caller implements LaneCalls, Cut {
 
   private shaped(index: number, key: string, { parts }: Shape): Import {
     if (parts.length === 0) return () => this.ask(index)
-    const call = (...args: Args): number => {
+    const call = (args: Args, tell?: (errno: number) => void): number => {
       this.begin()
       for (const part of parts) if (!this.place(part, args)) return failureOf(key, E2BIG)
-      return this.pull(index)
+      if (!tell) return this.pull(index)
+      return this.ask(index, (result) => {
+        this.finish(result)
+        tell(result)
+      })
     }
     if (key === READDIR) return folderInPieces(this.guest, call) as Import
     return inPieces(this.guest, this, key, call) as Import
