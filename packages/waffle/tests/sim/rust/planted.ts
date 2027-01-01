@@ -7,6 +7,7 @@ import { TurnProperty } from "../lock/turns/properties.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { Crate } from "./crates.ts"
 import { diskFaults } from "./disk-faults.ts"
+import { diskRestFaults } from "./disk-rest-faults.ts"
 import { epollFaults } from "./epoll-faults.ts"
 import { familyFaults } from "./family-faults.ts"
 import { fastFaults } from "./fast-faults.ts"
@@ -15,6 +16,7 @@ import { fileLockFaults } from "./file-lock-faults.ts"
 import { forkSignalFaults } from "./fork-signal-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
 import { maskFaults } from "./mask-faults.ts"
+import { openFileFaults } from "./open-file-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
 import { socketFaults } from "./socket-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
@@ -248,7 +250,7 @@ const lives = [
   // What the disk Worker leaves when it ends in the middle of a change.
   fault(
     "names-stay-closed",
-    LivesProperty.CLEARED,
+    LockProperty.SETTLED,
     UNDO,
     "entry.before.get().wrapping_add(2)",
     "entry.before.get().wrapping_add(1)",
@@ -256,7 +258,7 @@ const lives = [
   // The change was whole, and only readers were not let in yet.
   fault(
     "names-of-a-finished-change-stay-closed",
-    LivesProperty.CLEARED,
+    LockProperty.SETTLED,
     UNDO,
     "            word.store(word.get().wrapping_add(1));\n",
     "",
@@ -323,6 +325,7 @@ export const RustFaults = {
   PIPE: pipeFaults,
   EPOLL: epollFaults,
   KEPT_FILES: keptFileFaults,
+  OPEN_FILES: openFileFaults,
   FIFO: fifoFaults,
   FILE_LOCKS: fileLockFaults,
   SOCKET: socketFaults,
@@ -331,6 +334,7 @@ export const RustFaults = {
   FORK_SIGNALS: forkSignalFaults,
   FAMILIES: familyFaults,
   DISK: diskFaults,
+  DISK_REST: diskRestFaults,
 } as const
 /** Each of them once. */
 export const RUST_FAULTS: readonly SuiteMutant[] = Array.from(

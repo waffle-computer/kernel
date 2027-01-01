@@ -2,25 +2,14 @@
 #include "common.h"
 #include <pthread.h>
 #include <time.h>
-#ifdef __wasi__
-#include <wasi/api.h>
-#endif
 
 enum { MINE_MS = 100, FIRST_MS = 600 };
 static const char *self;
 
 static long used_ms(int is_thread) {
-#ifdef __wasi__
-  /* `clock_gettime` of this C library tells the time that has passed. */
-  __wasi_timestamp_t now = 0;
-  if (__wasi_clock_time_get(is_thread ? __WASI_CLOCKID_THREAD_CPUTIME_ID : __WASI_CLOCKID_PROCESS_CPUTIME_ID, 1, &now) != 0)
-    give_up("clock_time_get");
-  return (long)(now / MS_NS);
-#else
   struct timespec now;
   sure(clock_gettime(is_thread ? CLOCK_THREAD_CPUTIME_ID : CLOCK_PROCESS_CPUTIME_ID, &now), "clock_gettime");
   return now.tv_sec * 1000 + now.tv_nsec / MS_NS;
-#endif
 }
 static void work(int ms) {
   while (used_ms(1) < ms) {}

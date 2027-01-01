@@ -210,7 +210,7 @@ export class Instances {
   /** The first instance of a process on a shared memory. With `pages` the caller puts a program into it. */
   private firstOnShared(program: Program, p: Task, pages: number): Image {
     const size = neededFor(program, pages)
-    const { memory, isNew } = this.shared.memoryFor(program, p.home, size)
+    const { memory, isNew } = this.shared.memoryFor(program, p.home, size, pages > 0)
     // The program may say how large its memory is at least, and the engine compares.
     const had = Math.min(this.shared.grow(memory.number, size), size)
     const image = this.onShared(program, memory, true)

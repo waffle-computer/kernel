@@ -31,6 +31,8 @@ export interface Suite {
   site?(kernel: Kernel, part: string): Site
   /** The commits this suite compares, in order. All browsers share the builds. */
   compares?(wanted: readonly string[]): readonly string[]
+  /** Case names available before a build. A suite may narrow the search to the requested words. */
+  caseNames?(wanted: readonly string[]): Iterable<string> | Promise<Iterable<string>>
   /** The C programs that it needs, when only cases with one of these words are wanted. */
   guests?(wanted: readonly string[]): readonly Guest[] | Promise<readonly Guest[]>
   /** Makes more into the folder of the run, once and before all parts. */

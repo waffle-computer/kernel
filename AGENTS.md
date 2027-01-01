@@ -1,10 +1,9 @@
 # Waffle
 
 Waffle is the browser runtime for WebAssembly programs. The page owns one `createRuntime()`
-instance and guests borrow its capabilities; never create a second runtime. `bun-wasm` and
-`bash-web` consume Waffle as an exact commit-pinned Git dependency and list `waffle` in Bun's
-`trustedDependencies`, so installation runs `prepare` and emits the Node entry points. Keep
-source-only consumers and the generated Node exports working together.
+instance and guests borrow its capabilities; never create a second runtime. Others install it from npm
+as `@waffle-os/runtime` (ADR 010): Bun and browsers load its TypeScript, and Node the entry points that
+`prepare` makes. Keep both working together.
 
 ## Where things live
 
@@ -12,12 +11,12 @@ source-only consumers and the generated Node exports working together.
   process or worker code.
 - Read `docs/host-abi.md` before changing anything a guest can call.
 - Read `docs/private-authority.md` before passing a runtime value into guest-reachable code.
-- `plans/` holds owned follow-up work. `.internal/` holds working notes. Neither is user
-  documentation, and public docs never link to them.
+- `CONTRIBUTING.md` has the two commands to set up and to check a change.
+- `plans/` holds follow-up work. It is no user documentation, and public docs never link to it.
 
 ## Kernel scope
 
-Waffle is a full kernel that a whole operating system can be built on (owner, 2026-11-16). It
+Waffle is a full kernel that a whole operating system can be built on. It
 provides processes, threads, pipes, the filesystem, the network, and the other operating-system
 primitives programs need.
 
@@ -34,9 +33,7 @@ primitives programs need.
 
 ## Rules
 
-- Work in an exclusive worktree. Never edit, build or test the shared checkout. Each run
-  owns teardown of its processes and scratch. The owner's machine paths are in
-  `.internal/owner-machine.md`.
+- Whatever starts processes or writes scratch files also ends and removes them, after a failure too.
 - New code is TypeScript, with these explicitly authorized Rust exceptions:
   - the native relay server binary in `packages/waffle-relay/server/` (ADR 007), which never
     enters browser bundles, the npm package or a consumer's install;
@@ -74,7 +71,7 @@ primitives programs need.
   revision, local changes and reasons. Distinguish original adapters.
 - Change matching consumers together. Write no old-shape fallbacks, version-skew paths or
   compatibility negotiation. Feature PRs do not bump versions; bump the patch once at release or consumer pin update.
-- Do not open GitHub issues. Fix findings in scope, or record them in the owning plan.
+- Fix what you find within the scope of your change. Name the rest in the pull request.
 - Source files and the landing site link to `docs/host-abi.md`, `docs/runtime-startup.md`,
   `docs/private-authority.md`, `docs/bun-patches.md`, `docs/getting-started.md` and
   `docs/architecture.md`. Keep those paths. Before moving any doc, run
@@ -100,25 +97,13 @@ primitives programs need.
 
 ## Verify
 
-Run from the exclusive worktree:
+`bin/setup` gets the tools, and `bin/check` runs what the change needs. `bin/run COMMAND` runs one
+command with the same tools. `bin/check --plan` shows the commands, and `bin/run bun run size` what a
+page loads. Say in the pull request what you ran and what you left to CI.
 
-```sh
-bun install --frozen-lockfile
-bun install --cwd site --frozen-lockfile
-bun run prepare:package
-bun run quality
-bun run test
-bun run size
-```
+`bin/run bun run --cwd packages/waffle format` fixes Markdown formatting in `docs/`. Markdown files in
+the root are not formatter inputs.
 
-`bun run --cwd packages/waffle format` fixes Markdown formatting in `docs/`. `README.md` and `AGENTS.md` are not
-formatter inputs.
-
-The kernel's own tests are `bun tests/kernel/run.ts change browsers new`, run in `packages/waffle`.
-They need Playwright's three browser engines and wasi-sdk 35 in `WASI_SDK_PATH`. Set
-`STORAGE_SCRATCH_ROOT` to a verified data-drive scratch directory; the runner owns its browser and
-profile cleanup. `packages/waffle/tests/kernel/README.md` lists the suites.
-Do not duplicate another agent's substantial browser workload without coordinating.
-
-On the owner's PC, run substantial builds and suites through the heavy runner described in
-`.internal/owner-machine.md`.
+`packages/waffle/tests/kernel/README.md` lists the kernel's suites. For those in browsers, run
+`bin/setup --browsers` once. `STORAGE_SCRATCH_ROOT` names another folder for their profiles. The
+runner removes them.

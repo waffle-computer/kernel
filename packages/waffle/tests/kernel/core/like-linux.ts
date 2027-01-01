@@ -290,6 +290,14 @@ const cases = {
       () => f.equal("send", talker.send(other, ONE), 0),
     )
     talker.receives(one, ONE, 100)
+    talker.limit(one, SocketOption.RCVTIMEO, 0)
+    onWaits(
+      talker,
+      () => talker.limit(one, SocketOption.RCVTIMEO, -1000),
+      () => f.equal("send", talker.send(other, ONE), 0),
+    )
+    talker.receives(one, ONE, 100)
+    f.equal("the next one", talker.receive(one), Errno.AGAIN)
     f.isWhole(h)
   },
   "a call after a part of a send hears of the reset, and the next one of the broken connection"(f) {
