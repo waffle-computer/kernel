@@ -705,10 +705,13 @@ fn pages_from(first: u32, position: f64, bytes: u32) -> u32 {
 }
 /// How many pages more the disk brings with the `wanted` ones from `first` on, so that the next reads need not wait for it.
 ///
-/// As in Linux, the pages in memory right before the missing one tell how the file is read (`page_cache_sync_ra`). Whoever goes through
-/// it has left many there, and asks for as many again, so the number doubles with each question. The file needs no word for its readers,
-/// and several of them don't disturb each other. A read at any place mostly finds none or one there, and gets only its own. Linux asks
-/// for `wanted` more than that, which costs reads of a few pages at any place more than it gives the others.
+/// The pages in memory right before the missing one tell how the file is read. Whoever goes through it has left many there, and asks
+/// for as many again, so the number doubles with each question. The file needs no word for its readers, and several of them don't
+/// disturb each other. Linux does this for a miss that its state of the open file doesn't explain (`page_cache_sync_ra`). It asks for
+/// `wanted` more than that, which costs reads of a few pages at any place more than it gives the others.
+///
+/// A read at any place mostly finds none or one there, and gets only its own. But whoever reads many parts of a file, each in a row,
+/// gets up to as many pages behind each part as it has, and may never want them.
 #[inline(always)]
 fn ahead(row: &Inode, first: u32, wanted: u32) -> u32 {
     /// The disk Worker brings no more at once.
