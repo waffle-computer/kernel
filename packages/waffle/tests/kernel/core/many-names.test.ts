@@ -228,11 +228,38 @@ test("a deep rename can free the rows held by unsaved files", () => {
   calls.check()
 })
 
+for (const change of ["write", "chmod"] as const)
+  test(`a rename can save files changed by ${change} after a save while open`, () => {
+    const calls = cold((store) => {
+      folder(store, "/a", 100)
+      folder(store, "/b", 100)
+      folder(store, "/held", 58)
+    })
+    const { store } = calls.volume
+    const handles = Array.from({ length: 58 }, (_, i) =>
+      store.open(`/held/${i}`, OpenFlag.WRITE, 0),
+    )
+    expect(handles.every((fd) => fd > 0)).toBe(true)
+    expect(store.write(handles[0]!, Uint8Array.of(1), 0)).toBe(1)
+    expect(store.sync()).toBe(0)
+    for (const [i, fd] of handles.entries()) {
+      if (change === "write") expect(store.write(fd, Uint8Array.of(2), 0)).toBe(1)
+      else expect(store.chmod(`/held/${i}`, 0o600)).toBe(0)
+      expect(store.close(fd)).toBe(0)
+    }
+    calls.questions = 0
+    expect(store.rename("/a/0", "/b/1")).toBe(0)
+    expect(store.stat("/a/0", true, newStat())).toBe(-Errno.NOENT)
+    expect(store.stat("/b/1", true, newStat())).toBe(0)
+    calls.check()
+  })
+
 test("an open file that changes between lookups does not cause repeated saves for name rows", () => {
   const { store, disk } = cold((store) => folder(store, "/large", 200), 56).volume
   const writer = beside(store)
   const handle = writer.open("/held/0", OpenFlag.WRITE, 0)
   expect(handle).toBeGreaterThan(0)
+  const before = disk.names.evicted
   const putDown = disk.putDown.bind(disk)
   let saves = 0
   disk.putDown = () => {
@@ -244,7 +271,7 @@ test("an open file that changes between lookups does not cause repeated saves fo
     expect(writer.write(handle, Uint8Array.of(i), 0)).toBe(1)
     expect(store.stat(`/large/${2 * i}`, true, newStat())).toBe(0)
   }
-  expect(saves).toBeLessThanOrEqual(1)
+  expect(saves).toBeLessThanOrEqual(1 + Math.floor((disk.names.evicted - before) / 32))
   expect(writer.close(handle)).toBe(0)
   expect(store.sync()).toBe(0)
   expect(checkDisk(store, disk)).toEqual([])

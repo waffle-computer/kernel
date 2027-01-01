@@ -6,7 +6,6 @@ import {
   Absent,
   AWAY_FIRST_PAGE,
   AWAY_PAGES,
-  END,
   fileAt,
   FIRST_VOLUME,
   Head,
@@ -22,6 +21,8 @@ import type { FreeRows } from "./names.ts"
 
 const FIRST: NameSeen = { entry: 0, cookie: 0 }
 const ENOUGH = 8
+/** Don't keep saving an open writer's changes while the same rows stay pinned. */
+const RETRY_AFTER = 32
 const enough = (free: FreeRows, wanted: FreeRows): boolean =>
   free.inodes >= wanted.inodes && free.entries >= wanted.entries
 const missing = (free: FreeRows, wanted: FreeRows): FreeRows => ({
@@ -162,16 +163,11 @@ export class NameRoom {
     return spare
   }
 
-  private shortAfterSave = false
+  private nextReserveTry = 0
   tidy(): void {
-    this.shortAfterSave = !this.makeRoom(this.extra)
-  }
-  /** If even a save couldn't recover the reserve, open files may be
-   * keeping it. Don't write their contents again for every lookup. */
-  private savingHelps(): boolean {
-    const { w } = this.given
-    if (this.shortAfterSave) return Atomics.load(w, Head.DIRTY_DENTRIES) !== END
-    return isDirty(w)
+    // If a save couldn't recover the reserve, allow another attempt after
+    // more names have moved. A closed file may have changed without a rename.
+    this.nextReserveTry = this.makeRoom(this.extra) ? 0 : this.evicted + RETRY_AFTER
   }
   /** `keep` is the directory that is coming whole, if any. */
   makeRoom(wanted: FreeRows, keep = 0, afterSave = true): boolean {
@@ -193,7 +189,7 @@ export class NameRoom {
     }
     // The two names of a rename can displace each other even though each
     // fits alone. A save releases the rows of unsaved removals.
-    const reserve = !afterSave && this.savingHelps()
+    const reserve = !afterSave && this.evicted >= this.nextReserveTry && isDirty(this.given.w)
     const need = reserve ? most : wanted
     return enough(this.core.countFreeRows(need), need)
   }
