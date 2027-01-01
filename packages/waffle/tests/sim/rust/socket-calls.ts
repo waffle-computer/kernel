@@ -13,9 +13,9 @@ interface SocketExports {
   /** The address is on the stage. If it is a relative path, that starts at `start`. */
   bind(caller: number, fd: number, bytes: number, start: number): number
   listen(caller: number, fd: number, backlog: number): number
-  connect(caller: number, fd: number, bytes: number, how: number, start: number): bigint
+  connect(caller: number, fd: number, bytes: number, how: number, start: number): number
   /** A descriptor, and above it how long the address of the other side is, which is on the stage. */
-  accept(caller: number, fd: number, ways: number, how: number): bigint
+  accept(caller: number, fd: number, ways: number, how: number): number
   shutdown(caller: number, fd: number, how: number): number
 }
 const DESCRIPTOR = 0xffff

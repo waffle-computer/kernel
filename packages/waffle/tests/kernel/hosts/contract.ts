@@ -4,6 +4,7 @@ import type { BytesOf } from "../core.ts"
 import { invalidArguments } from "../core/invalid-arguments.ts"
 import { between } from "../core/between.ts"
 import { Core } from "../core/builds.ts"
+import { madeOnce } from "../core/made-once.ts"
 import { elsewhere } from "../core/elsewhere.ts"
 import { noted } from "../core/noted.ts"
 import { cutOff, stopped } from "../core/stopped.ts"
@@ -24,6 +25,7 @@ export interface Part {
 const Kind = {
   Arguments: "invalid arguments",
   Noted: "noted",
+  MadeOnce: "made once",
   Between: "between",
   Elsewhere: "elsewhere",
   Walks: "walks",
@@ -52,7 +54,11 @@ const spread = (kind: string, among = SHARES): string[] =>
   Array.from({ length: among }, (_, at) => `${kind} ${at + 1}`)
 /** What each build is tried with. The one that a page gets has no place where it could be stopped. */
 const TRIED: Readonly<Record<Core, readonly string[]>> = {
-  [Core.RUST]: PARTS.filter((part) => !part.startsWith("stops")).concat(Kind.Noted, Kind.Arguments),
+  [Core.RUST]: PARTS.filter((part) => !part.startsWith("stops")).concat(
+    Kind.Noted,
+    Kind.Arguments,
+    Kind.MadeOnce,
+  ),
   [Core.CHECKED]: PARTS.concat(
     Kind.Noted,
     Kind.Arguments,
@@ -83,6 +89,7 @@ export async function tryPart({ core, part }: Part, bytesOf: BytesOf): Promise<P
   await chooseCore(core, bytesOf)
   if (part === Kind.Arguments) return invalidArguments()
   if (kind === Kind.Noted) return noted()
+  if (part === Kind.MadeOnce) return madeOnce()
   if (kind === Kind.Between) return between()
   if (kind === Kind.Elsewhere) return elsewhere(share, SHARES)
   if (kind === Kind.Walks) return walks()

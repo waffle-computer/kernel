@@ -1,6 +1,6 @@
 import { MAX_WORKERS, NO_BIRTH } from "../../tables/layout.ts"
 import type { Binding } from "../../worker/task/binding.ts"
-import type { WorkerSetup } from "../../worker/join.ts"
+import type { WorkerSetup } from "../../worker/start/join.ts"
 import type { Around, RustCore } from "../core.ts"
 import { RustCalls } from "./rust-calls.ts"
 import { WorkerFiles } from "./worker-files.ts"

@@ -25,6 +25,7 @@ import { brokenCases } from "./life/broken-cases.ts"
 import { lifeCases } from "./life/cases.ts"
 import { diskCases } from "./life/linked-disk.ts"
 import { endCases } from "./life/end-cases.ts"
+import { foreignCases } from "./life/foreign-cases.ts"
 import { leftCases } from "./life/left-cases.ts"
 import { lostCases } from "./life/lost-cases.ts"
 import { nameCases } from "./life/names-cases.ts"
@@ -48,6 +49,7 @@ import "./tabs/in-page.ts"
 import "../../../page/page-life/cleared-end.ts"
 import "../../../page/page-life/disk.ts"
 import "../../../page/page-life/kept.ts"
+import "../../../page/page-life/kept-start.ts"
 import "../../../page/page-life/stopped.ts"
 import "../../../page/page-life/stuck.ts"
 
@@ -66,6 +68,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
     brokenCases,
     diskCases,
     endCases,
+    foreignCases,
     leftCases,
     lostCases,
     nameCases,

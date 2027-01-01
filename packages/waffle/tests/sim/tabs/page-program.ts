@@ -117,7 +117,6 @@ async function startMachine(
     core: NO_CORE,
     name: plan.volume!,
     life,
-    pageLock: life,
     memoryPages: 0,
   }
   const watchEnd = new AbortController()
@@ -139,7 +138,6 @@ async function startMachine(
     const { onBusy, reloadGraceMs, handoffTimeoutMs } = plan
     const own = await startOwnDisk(
       { ...setup, programs: [], patience: { onBusy, reloadGraceMs, handoffTimeoutMs } },
-      pageLock,
       { source: startDisk, tellStage, onError, signal },
     )
     words = w

@@ -8,7 +8,8 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
-import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
+import type { RustCore } from "../core.ts"
+import { ActsAs, Answer } from "../../../kernel/core/shared-numbers.ts"
 import {
   FIRST_VOLUME,
   InodeField,
@@ -25,7 +26,7 @@ import { MemoryFile } from "../../store/memory-file.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
-import { OpenFlag } from "../../../kernel/tables/files.ts"
+import { OpenFlag, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { newWorker, OTHER, stopClock, WORKER, type World, worldOn } from "../world.ts"
@@ -54,6 +55,8 @@ interface Sizes {
   readonly cache: number
   /** The file is in a volume in memory, which may have so many. Otherwise it is on the disk. */
   readonly limit?: number
+  /** Nothing is saved, and all files together may have so many pages. */
+  readonly budget?: number
   /** Of the program's memory, for its longest write. */
   readonly bytes?: number
 }
@@ -74,11 +77,12 @@ class Scene {
   private salt = 0
   constructor(
     private readonly f: Findings,
-    { cache, limit, bytes = 4 * WASM_PAGE }: Sizes,
+    { cache, limit, budget, bytes = 4 * WASM_PAGE }: Sizes,
   ) {
     const disks: NearDisk[] = []
     const world = worldOn(
-      (memory, at) => void disks.push(new NearDisk(memory, at, false, this.disk)),
+      (memory, at) =>
+        void disks.push(new NearDisk(memory, at, false, this.disk, budget, budget !== undefined)),
       { pages: cache },
     )
     this.near = disks[0]!
@@ -156,6 +160,11 @@ class Scene {
     }
     isInRust(f, h, "fd_write", "fd_pwrite")
     return count
+  }
+  /** What the page hears when it asks whether so many bytes can take the place of contents that are elsewhere. */
+  hasRoom(bytes: number, fd = this.fds[Way.PLACE]): number {
+    const { h } = this
+    return (h.world.kernel.core as RustCore).hasRoom(h.task.slot, fd, bytes)
   }
   /** Writes that and expects that all of it goes in, or only the first `count` bytes. */
   write(way: Way, place: number, length: number, count = length): void {
@@ -705,6 +714,78 @@ const cases: Cases = {
         scene.check(what)
         scene.end()
       }
+  },
+  "whether new contents have room is what their write finds"(f) {
+    for (let limit = DIRECT - 1; limit < DIRECT + 4; limit++)
+      for (let pages = limit - 2; pages < limit + 2; pages++) {
+        const scene = new Scene(f, { cache: 256, limit })
+        const bytes = scene.bytes(pages * PAGE)
+        const answer = scene.hasRoom(bytes.length)
+        const isWhole = scene.call(scene.program, Way.PLACE, 0, bytes) === bytes.length
+        f.equal(`${pages} pages where there are ${limit}`, answer, isWhole ? 0 : -Errno.NOSPC)
+        scene.end()
+      }
+  },
+  "the map of a long file takes room too, and there is only so much for maps"(f) {
+    const ONE_MAP = DIRECT + IN_MAP
+    const CACHE = 256
+    // Maps stay in the cache, and have half of it at the most.
+    const MOST_MAPS = CACHE / 2
+    /** The first map, the one that leads to the others, and those. */
+    const WITH_MOST = ONE_MAP + (MOST_MAPS - 2) * IN_MAP
+    for (const [limit, pages, answer] of [
+      [ONE_MAP + 1, ONE_MAP, 0],
+      [ONE_MAP, ONE_MAP, -Errno.NOSPC],
+      [ONE_MAP + 4, ONE_MAP + 1, 0],
+      [ONE_MAP + 3, ONE_MAP + 1, -Errno.NOSPC],
+      [2 * WITH_MOST, WITH_MOST, 0],
+      [2 * WITH_MOST, WITH_MOST + 1, -Errno.NOSPC],
+    ] as const) {
+      const scene = new Scene(f, { cache: CACHE, limit })
+      f.equal(`${pages} pages where there are ${limit}`, scene.hasRoom(pages * PAGE), answer)
+      scene.end()
+    }
+  },
+  "on a disk nobody knows how much room there is until it has refused something"(f) {
+    const scene = new Scene(f, { cache: 64 })
+    const { w } = scene.h.world.files
+    f.equal("nothing", scene.hasRoom(0), 0)
+    f.equal("much", scene.hasRoom(2 ** 32), 0)
+    f.equal("more than any file", scene.hasRoom(2 ** 33), -StoreErrno.FBIG)
+    f.equal("no open file", scene.hasRoom(0, 99), -Errno.BADF)
+    w[Head.FULL] = Errno.NOSPC
+    f.equal("on a full disk", scene.hasRoom(1), Answer.NEEDS)
+    f.equal("nothing on a full disk", scene.hasRoom(0), 0)
+    w[Head.FULL] = 0
+    scene.end()
+  },
+  "a save shows how much room there is again in memory, and nobody asks for one that can't help"(
+    f,
+  ) {
+    const BUDGET = 64
+    const WRITTEN = 5
+    const scene = new Scene(f, { cache: 256, budget: BUDGET })
+    const { disk } = scene.near
+    const most = (): number => {
+      let pages = 1
+      while (scene.hasRoom(pages * PAGE) === 0) pages++
+      return pages - 1
+    }
+    disk.commit()
+    const before = most()
+    f.isTrue("there is room", before > WRITTEN)
+    scene.write(Way.PLACE, 0, WRITTEN * PAGE)
+    f.equal("room beside what is written", most(), before - WRITTEN)
+    f.equal("a save could help", scene.hasRoom(before * PAGE), Answer.NEEDS)
+    f.equal("none could", scene.hasRoom((BUDGET + 1) * PAGE), -Errno.NOSPC)
+    disk.commit()
+    f.equal("it didn't", scene.hasRoom(before * PAGE), -Errno.NOSPC)
+    scene.cut(0)
+    f.equal("another one could", scene.hasRoom(before * PAGE), Answer.NEEDS)
+    disk.commit()
+    f.equal("it did", scene.hasRoom(before * PAGE), 0)
+    scene.check("afterwards")
+    scene.end()
   },
   "a Worker that is lost at any step of such a write leaves all of it in the file, or nothing"(f) {
     const SIZE = 4 * PAGE + 1000

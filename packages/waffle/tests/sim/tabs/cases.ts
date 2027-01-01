@@ -1,7 +1,7 @@
 /** Short histories of what was wrong once, and of what a person would try first. */
 import { Act, type Step, type TabsInput } from "./acts.ts"
 import { Engine } from "./browser/browser.ts"
-import { LATE_QUESTION, TabsExcuse as Excuse } from "./names.ts"
+import { FILES_GONE, LATE_QUESTION, TabsExcuse as Excuse } from "./names.ts"
 
 const PHONE = { parks: true, isNewer: false, startsHidden: false } as const
 const DESKTOP = { ...PHONE, parks: false } as const
@@ -17,6 +17,21 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 
 /** What was wrong once. */
 export const repairedCases: Readonly<Record<string, TabsInput>> = {
+  // The first page is busy, so the second tab's disk Worker waits in line for the volume. It gets that when the first page has crashed, and
+  // its sign is from the middle of the clear. The files go when it has listed the folder and asks for its sign once more. If it then makes
+  // its file, in the folder from before, the browser refuses the site's files to the third tab.
+  "a clear that takes the files after a disk Worker with a new sign has listed the folder": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, 1000),
+      step(Act.STALL, 0, 0, 1),
+      step(Act.OPEN, 0, 170, 1),
+      step(Act.CRASH, 0, 160),
+      step(Act.CLEAR, 0, REST_MS),
+      step(Act.OPEN, 0, REST_MS, 1),
+    ],
+  },
   // Chromium keeps the folder and the locks, and the disk Worker's sign is from the middle of the clear.
   "a clear that takes only the files while the disk Worker opens the volume": {
     engine: Engine.StuckChromium,
@@ -295,9 +310,15 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
   },
 }
 
+/** Something that the trace of a run says, or a part of it. */
+export type Fact = Readonly<Record<string, string | boolean>>
 interface ExcusedCase {
   readonly input: TabsInput
   readonly excuse: Excuse
+  /** The tab that is excused. */
+  readonly who: string
+  /** What has to come before that, in this order and in one run. The same exception can have other reasons too. */
+  readonly after: readonly Fact[]
 }
 /**
  * The first tab is stopped while its disk Worker opens the volume. The site is cleared and loaded anew, and the new tab makes its file. Then
@@ -318,41 +339,56 @@ export const excusedCases = {
   // The disk takes longer for one save than the page may stand still, and the clear gives its Worker something to ask after that.
   "a tab that is stopped when its disk Worker is just done with a save": {
     excuse: Excuse.JUST_SAVED,
+    who: "a#1",
+    after: [{ act: Act.KEEP }, FILES_GONE, { freeze: "a-disk#1" }],
     input: {
       engine: Engine.Chromium,
       tabs: [DESKTOP],
       steps: [step(Act.PUBLISH, 0, 190), step(Act.KEEP, 0, 150), step(Act.CLEAR, 0, REST_MS)],
     },
   },
-  // The page of the second tab is gone, but not yet its disk Worker. That one breaks Chromium's files for the site.
+  // The page is gone, but not yet its disk Worker. That one breaks Chromium's files for the site, and the next tab is refused them.
   "a clear while the disk Worker of a crashed page opens the volume": {
     excuse: Excuse.BROKEN_FILES,
+    who: "a#2",
+    after: [
+      { act: Act.CRASH },
+      FILES_GONE,
+      { breaks: "a-disk#1", isInTime: true },
+      { refused: "a-disk#2" },
+    ],
     input: {
       engine: Engine.Chromium,
-      tabs: [DESKTOP, DESKTOP],
-      steps: [step(Act.PUBLISH, 1, 50), step(Act.CRASH, 1, 3), step(Act.CLEAR, 0, REST_MS, 2)],
+      tabs: [DESKTOP],
+      steps: [step(Act.PUBLISH, 0), step(Act.CRASH, 0, 3), step(Act.CLEAR, 0, REST_MS, 2)],
     },
   },
-  // The second tab's disk Worker breaks the files by such a question, and a new tab is refused them. Before that one can say so, the second
+  // The old tab's disk Worker breaks the files by such a question, and a new tab is refused them. Before that one can say so, the second
   // clear is over.
   "a second clear before a tab can say that the first one has broken the files": {
     excuse: Excuse.BROKEN_FILES,
+    who: "a#2",
+    after: [
+      FILES_GONE,
+      { breaks: "a-disk#1", isInTime: true },
+      { refused: "a-disk#2" },
+      FILES_GONE,
+    ],
     input: {
       engine: Engine.Chromium,
-      tabs: [PHONE, DESKTOP],
-      steps: [
-        step(Act.BLINK, 0, 60, 2),
-        step(Act.CRASH_DISK, 2, 3, 2),
-        step(Act.SHOW, 1, 3, 3),
-        step(Act.OPEN, 2, 3, 2),
-        step(Act.CRASH, 0, 0, 5),
-        step(Act.CLEAR, 1, 150),
-        step(Act.CLEAR, 1, 3),
-      ],
+      tabs: [DESKTOP],
+      steps: [step(Act.PUBLISH, 0), step(Act.CLEAR, 0, 980, 2), step(Act.CLEAR, 0, REST_MS)],
     },
   },
   "a question from before a clear that is answered only after a new tab has made its file": {
     excuse: Excuse.DELETED_FILES,
+    who: "a#1",
+    after: [
+      { freeze: "a-disk#1" },
+      FILES_GONE,
+      { thaw: "a-disk#1" },
+      { deletes: "a-disk#1", isInTime: true },
+    ],
     input: STOPPED_AS_IT_ASKS,
   },
 } as const satisfies Readonly<Record<string, ExcusedCase>>
@@ -384,6 +420,10 @@ export const faultsAfterAClear: Readonly<Record<string, TabsInput>> = {
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const faultCases: Readonly<Record<string, TabsInput>> = {
+  "makes-its-file-after-a-look-at-the-sign-alone":
+    repairedCases[
+      "a clear that takes the files after a disk Worker with a new sign has listed the folder"
+    ]!,
   "compares-only-the-folder":
     repairedCases["a clear that takes only the files while the disk Worker opens the volume"]!,
   // The first tab is opened in the background, and its page is busy while it looks. The browser stops it as soon as it is not busy any more.
@@ -404,6 +444,17 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
       step(Act.WRITE, 0, REST_MS),
       step(Act.KEEP, 0, REST_MS),
       step(Act.CRASH_DISK, 1, REST_MS),
+    ],
+  },
+  // The browser stops the first tab with the volume, and a new one waits for it.
+  "says-nothing-of-a-silent-leader": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.SUSPEND, 0, 1500),
+      step(Act.OPEN, 0, 2 * REST_MS, 1),
+      step(Act.SHOW, 0, REST_MS),
     ],
   },
   // The same page of the first tab is kept. Another one is hidden while it starts, and is busy for longer than its disk Worker lives.

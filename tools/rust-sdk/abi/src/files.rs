@@ -80,9 +80,7 @@ fn find(dir: *mut DIR, ino: ino_t) -> bool {
         if entry.is_null() {
             return false;
         }
-        // The C flexible member extends past Rust's zero-length d_name.
-        let field: *const [c_char; 0] = unsafe { ptr::addr_of!((*entry).d_name) };
-        let name = unsafe { CStr::from_ptr(field.cast()) };
+        let name = unsafe { CStr::from_ptr(ptr::addr_of!((*entry).d_name).cast()) };
         if name == NAME {
             return unsafe { (*entry).d_ino == ino && (*entry).d_type == DT_REG };
         }

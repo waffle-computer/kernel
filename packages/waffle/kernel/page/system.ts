@@ -69,12 +69,13 @@ import {
   loadScript,
 } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
-import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
+import { NeedsReload, OtherBuild, OtherLocks } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { WorkerStarts } from "../worker-starts.ts"
 import type { HostOptions, SentOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
+import { answerWorker } from "../worker/start/seen.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
 import type { Compiled, CompiledFile } from "../worker/program.ts"
@@ -106,7 +107,7 @@ export interface SystemOptions extends Sizes {
   readonly volume?: string
   readonly checkpointAt?: number
   /**
-   * Gives a disk Worker that has mounted the volume, and that touched the tables only after it saw `setup.pageLock` taken.
+   * Gives a disk Worker that has mounted the volume, and that touched the tables only once it was sure to have the page's Web Locks.
    * Whoever gives it watches the site too, and ends the Worker.
    * Without it, one is started that waits for the volume by itself.
    */
@@ -183,9 +184,9 @@ interface Remote {
   /** Its number in the kernel. */
   readonly number: number
   readonly lockName: string
-  /** Settled after welcome, or when this start ends without it. False when the Worker has other Web Locks than the page. */
+  /** Settled after welcome, or when this start ends without it. False when the Worker could not be started. */
   readonly ready: Promise<boolean>
-  settle(seesPage: boolean): void
+  settle(hasStarted: boolean): void
   /** It can take programs. */
   works: boolean
   /** The stamp of its last rest, and when the page first saw that one. */
@@ -645,7 +646,6 @@ export class System {
       memory,
       at,
       life,
-      pageLock: life,
       memoryPages,
       bell,
       core: options.host.core,
@@ -655,7 +655,7 @@ export class System {
     try {
       const source = options.sources.disk
       const quiet = { ...options, source, tellStage: undefined, signal, onGoAhead }
-      return await startOwnDisk(setup, pageLock, quiet)
+      return await startOwnDisk(setup, quiet)
     } catch (error) {
       if (hasBegun || this.stopped) throw error
       const news = error instanceof NeedsReload ? error : this.keeperStarts.failed(error)
@@ -676,7 +676,7 @@ export class System {
   async start(number: number, limit = this.startLimit): Promise<void> {
     if (this.remotes.has(number) || this.burying.has(number))
       throw new Error(`number ${number} is taken`)
-    while (!this.stopped && !(await this.tryStart(number, limit)));
+    if (!this.stopped) await this.startWorker(number, limit)
   }
   /** The same for one that this system can't do without. */
   private startNeeded(number: number): Promise<void> {
@@ -686,25 +686,22 @@ export class System {
     const { failures = 0, limitMs } = this.options.startLimit ?? {}
     return { failures: failures + this.starts.failures, limitMs }
   }
-  /** False when it has to be tried again, because this page had just lost its lock. */
-  private async tryStart(number: number, limit: StartLimit): Promise<boolean> {
-    const { pageLock } = this
-    const { changes } = pageLock
+  private async startWorker(number: number, limit: StartLimit): Promise<void> {
     const { lanes, program, admission } = this.options.sources
     const source = number === LANES ? lanes : program
     const { makeWorker = createModuleWorker } = this.options
     const worker = makeWorker(source)
     tellClock(worker)
     const birth = ++this.generation
-    const lockName = `${pageLock.name}-${number}-${birth}`
+    const lockName = `${this.pageLock.name}-${number}-${birth}`
     const { promise, resolve: settle, reject: giveUp } = Promise.withResolvers<boolean>()
     const remote: Remote = {
       worker,
       number,
       lockName,
-      ready: promise.then((seesPage) => {
-        if (seesPage && !this.stopped && this.remotes.get(number) === remote) this.welcome(remote)
-        return seesPage
+      ready: promise.then((hasStarted) => {
+        if (hasStarted && !this.isGivenUp(remote)) this.welcome(remote)
+        return hasStarted
       }),
       settle,
       works: false,
@@ -724,9 +721,10 @@ export class System {
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       // Whatever a Worker still says comes too late then.
       if (this.kernel.broken.found()) return
-      if ("ready" in data) settle(true)
+      if ("here" in data) this.answer(remote).catch(giveUp)
+      else if ("ready" in data) settle(true)
       else if (isRunnerNews(data)) this.hearAboutRunner(remote, data)
-      else if ("otherLocks" in data) settle(false)
+      else if ("otherLocks" in data) giveUp(new OtherLocks())
       else if ("otherBuild" in data) giveUp(new OtherBuild(`Worker ${number}`))
       else if ("notLinked" in data) giveUp(new WebAssembly.LinkError(data.notLinked))
       else if ("compiled" in data) this.share(data.compiled, number)
@@ -747,7 +745,6 @@ export class System {
       number,
       lockName,
       birth,
-      pageLock: pageLock.name,
       admission,
       options: this.options.host,
       known: this.compiled,
@@ -762,13 +759,19 @@ export class System {
       else this.send(remote, { setup })
       // Only a Worker that received setup can have the tables or ask for this lock.
       if (this.options.counted) this.lockNames.add(lockName)
-      isReady = await this.whenReady(remote, limit)
-      if (isReady) return true
-      await excuse(pageLock, changes)
-      return this.remotes.get(number) !== remote
+      await this.whenReady(remote, limit)
+      isReady = true
     } finally {
       if (!isReady) this.drop(remote)
     }
+  }
+  private isGivenUp(remote: Remote): boolean {
+    return this.stopped || this.remotes.get(remote.number) !== remote
+  }
+  /** Before that it touches nothing that others use, see `worker/start/seen.ts`. */
+  private answer(remote: Remote): Promise<void> {
+    const { worker, lockName } = remote
+    return answerWorker(worker, lockName, this.locks, () => this.isGivenUp(remote))
   }
   private welcome(remote: Remote): void {
     remote.works = true
@@ -777,12 +780,12 @@ export class System {
     void this.watchOver(remote)
   }
   /**
-   * As `Remote.ready`. The browser may end a Worker without a word before it can speak, and it has no lock yet that would tell. One
-   * that is only slow must not begin later, so it is ended like any other.
+   * As `Remote.ready`. The browser may end a Worker without a word before the page watches its lock. One that is only slow must not
+   * begin later, so it is ended like any other.
    */
-  private async whenReady({ ready, number }: Remote, limit: StartLimit): Promise<boolean> {
+  private async whenReady({ ready, number }: Remote, limit: StartLimit): Promise<void> {
     try {
-      return await within(ready, `Worker ${number}`, limit)
+      await within(ready, `Worker ${number}`, limit)
     } catch (error) {
       if (error instanceof TookTooLong) await this.endSilent(number, limit)
       throw error
@@ -1167,10 +1170,10 @@ export class System {
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (remote.works) return this.postCall(remote, op, args, onText)
     // The replacement can receive messages while it still waits for its Web Locks.
-    return unlessAborted(remote.ready, signal).then((seesPage) => {
+    return unlessAborted(remote.ready, signal).then((hasStarted) => {
       if (this.stopped) throw this.givenUp
       signal?.throwIfAborted()
-      if (!seesPage) throw startFailed(number)
+      if (!hasStarted) throw startFailed(number)
       if (!remote.works || this.remotes.get(number) !== remote) throw workerEnded(number)
       return this.postCall<T>(remote, op, args, onText)
     })
@@ -1428,7 +1431,6 @@ async function openFiles(
     at,
     name: volume,
     life: pageLock.name,
-    pageLock: pageLock.name,
     checkpointAt,
     memoryPages,
     bell,
@@ -1438,6 +1440,6 @@ async function openFiles(
   if (options.startDisk) return { brought: await options.startDisk(setup) }
   const { patience = PATIENT } = options
   const start = { ...options, source: options.sources.disk }
-  const own = await startOwnDisk({ ...setup, patience }, pageLock, start)
+  const own = await startOwnDisk({ ...setup, patience }, start)
   return { own }
 }
