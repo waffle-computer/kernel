@@ -2,8 +2,10 @@
 import type { Directory, DiskFile } from "../../../../store/disk/disk-file.ts"
 import type { Folder } from "../../../../store/older-workspace.ts"
 import { type FakeOpfsDirectory, type OpfsClient, type Origin } from "../../engine.ts"
+import type { FirefoxStorage } from "./firefox.ts"
 
 export interface Reach {
+  readonly firefox?: Pick<FirefoxStorage, "refusesListing"> | undefined
   readonly origin: Origin
   readonly client: OpfsClient
   /** Resolves in a later turn of the client. */
@@ -20,7 +22,7 @@ export interface Reach {
   /** The client has the site's own file open now. */
   opened(): void
   closed(): void
-  /** The client is about to write this to the site's own file. */
+  /** The client wrote this to the site's own file. */
   writes(bytes: Uint8Array, before: Uint8Array): void
 }
 
@@ -45,13 +47,22 @@ class SiteDirectory implements Directory {
     return this.inside.isSameEntry((other as SiteDirectory).inside)
   }
   async *keys(): AsyncIterable<string> {
-    for (const { name } of await this.ask(() => Array.fromAsync(this.inside.values()))) yield name
+    const entries = await this.ask(() => {
+      if (!this.isCurrent && this.reach.firefox?.refusesListing()) return Promise.reject()
+      return Array.fromAsync(this.inside.values())
+    })
+    for (const { name } of entries) yield name
   }
   async getFileHandle(name: string, options?: { create?: boolean }): Promise<object> {
     const entry = await this.ask(() => this.inside.getFileHandle(name, options))
+    const version = this.reach.origin.filesVersion
     return {
       createSyncAccessHandle: async () => {
-        const handle = await this.ask(() => entry.createSyncAccessHandle())
+        const handle = await this.ask(() => {
+          if (this.reach.firefox && version !== this.reach.origin.filesVersion)
+            return Promise.reject(new DOMException("Entry not found", "NotFoundError"))
+          return entry.createSyncAccessHandle()
+        })
         this.reach.opened()
         return this.watched(handle as unknown as DiskFile, name)
       },
@@ -92,8 +103,9 @@ class SiteDirectory implements Directory {
       read: (into, options) => handle.read(into, options),
       write(from, options) {
         const before = opfs.peekFile(name)
+        const count = handle.write(from, options)
         if (before) reach.writes(from, before)
-        return handle.write(from, options)
+        return count
       },
       flush: () => handle.flush(),
       getSize: () => handle.getSize(),

@@ -85,8 +85,12 @@ const IN_DISK: readonly string[] = [
   storeFile("disk-file.ts"),
 ]
 /** In one of these it goes into both programs, and in any other file into the page's alone. */
-const IN_BOTH: readonly string[] = [storeFile("disk-watch.ts"), storeFile("web-locks.ts")]
-async function build(mutant?: Mutant): Promise<Programs & { readonly fingerprint: string }> {
+const IN_BOTH: readonly string[] = [
+  storeFile("disk-watch.ts"),
+  storeFile("web-locks.ts"),
+  storeFile("../database.ts"),
+]
+export async function buildTabs(mutant?: Mutant): Promise<Programs & { readonly fingerprint: string }> {
   const isIn = (files: readonly string[]): boolean =>
     mutant !== undefined && files.includes(mutant.file)
   const isInDisk = isIn(IN_DISK)
@@ -133,7 +137,7 @@ export const tabsSuite: Suite<TabsInput> = {
   delays: TIMES_MS.delay.map((ms) => ms * TICKS_PER_MS),
   mutants,
   async prepare(mutant) {
-    const { fingerprint, ...programs } = await build(mutant)
+    const { fingerprint, ...programs } = await buildTabs(mutant)
     return { fingerprint, run: (world, input) => run(world, programs, input) }
   },
 }

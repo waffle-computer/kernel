@@ -156,6 +156,10 @@ export class Tab {
     const { isStopped, isBusy, standing } = this.page
     return this.isOpen && !isStopped && !isBusy && !standing
   }
+  get hasLocks(): boolean {
+    const { locks, workers } = this.page
+    return locks.entries(this.name) > 0 || workers.some(({ actor }) => locks.entries(actor.name) > 0)
+  }
   /** The disk Worker that has the volume's lock. */
   get holder(): Worker | undefined {
     return this.page.workers.find(({ actor, locks }) => holderIn(locks) === actor.name)

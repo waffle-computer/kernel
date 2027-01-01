@@ -8,7 +8,7 @@ import {
   TICKS_PER_MS,
   type World,
 } from "../engine.ts"
-import { Browser, type Engine, isChromium, type Worker } from "./browser/browser.ts"
+import { Browser, Engine, isChromium, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
 import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
 import { type DiskSetup, type PageSetup, WORKSPACE } from "./protocol.ts"
@@ -181,7 +181,11 @@ export class Site {
     const [near, far] = world.channels.connect(tab.page.actor, worker.actor)
     const device: DiskSetup = {
       workMs: () => this.msOf("work"),
-      saving: (isSaving) => tab.saves(isSaving, this.now),
+      saving: (isSaving) => {
+        tab.saves(isSaving, this.now)
+        // The timer in OneRecord stands for a synchronous call. CloseAll cannot interrupt it.
+        if (browser.engine === Engine.Firefox) browser.sleeps(worker, isSaving)
+      },
       spoken: () => void (tab.hasDiskSpoken = true),
       sleeps: (isAsleep) => browser.sleeps(worker, isAsleep),
     }
@@ -300,6 +304,8 @@ export class Site {
   }
   async keep(tab: Tab): Promise<void> {
     if (!tab.isSeen || !tab.isRunning) return
+    // Firefox excludes a page with active Web Locks (including its Workers') from the back-forward cache.
+    if (this.browser.engine === Engine.Firefox && tab.hasLocks) return this.close(tab)
     tab.isKept = true
     const { timesShown } = tab
     await this.leavePage(tab, true)
@@ -333,6 +339,7 @@ export class Site {
     for (const tab of this.open) tab.hasClearBegun = tab.hasRuntimeClearBegun = true
     this.browser.clear(() => {
       this.world.note("the files are gone")
+      if (this.browser.engine === Engine.Firefox) this.world.sometimes(Witness.FIREFOX_CLEAR)
       for (const tab of this.open) tab.isCleared()
     })
   }

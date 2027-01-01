@@ -38,6 +38,8 @@ export const LATE_QUESTION = "a question after the clear deletes the files of th
 
 /** Rare states that a search has to reach, or its silence says little. */
 export const TabsWitness = {
+  /** Every file manager has answered Firefox and the site is empty. */
+  FIREFOX_CLEAR: "tabs.firefox-cleared",
   /** Another tab leads after the first one was closed, was hidden or has crashed. */
   HANDED_OVER: "tabs.handed-over",
   /** A hidden page has its volume again, and nobody else had written. */
