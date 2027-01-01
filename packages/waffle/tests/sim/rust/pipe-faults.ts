@@ -41,8 +41,8 @@ export const pipeFaults = [
     "block-given-back-and-still-used",
     PartProperty.TABLES,
     PIPES,
-    "        free_block(me, block);\n        me.set(row.block(), None);\n        me.set(row.bytes(), SMALL_BYTES);\n",
-    "        free_block(me, block);\n",
+    "        me.add(global::blocks(), -1);\n        me.set(row.block(), None);\n        me.set(row.bytes(), SMALL_BYTES);\n",
+    "        me.add(global::blocks(), -1);\n",
   ),
   fault(
     "no-block-taken-back-from-an-empty-pipe",

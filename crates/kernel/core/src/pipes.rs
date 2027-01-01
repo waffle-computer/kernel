@@ -227,6 +227,10 @@ pub fn take_out(
 fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
     overtake(me, row);
     me.add_hot(row.tail(), count as i32);
+    // Others may have its block from now on, see `take_back`.
+    if count == there && !row.block().is(None) && !is_block_spare() {
+        tell_small_pipes(me);
+    }
     let room = row.bytes().get() - there;
     let need = row.need().get();
     // Only when it was too little before. Whoever watches for changes hears of each one once.
@@ -413,7 +417,12 @@ pub fn grow(me: Locked, pipe: PipeId) {
 }
 /// Whether somebody who can do without may have a block.
 pub fn has_spare_block(me: Locked) -> bool {
-    global::blocks().get() + (kernel::KEPT_BLOCKS as u32) < BlockId::count() || take_back(me)
+    is_block_spare() || take_back(me)
+}
+/// The same without those of empty pipes.
+#[inline(always)]
+fn is_block_spare() -> bool {
+    global::blocks().get() + (kernel::KEPT_BLOCKS as u32) < BlockId::count()
 }
 /// A block for whoever may be refused one, because some have to be left.
 pub fn new_block(me: Locked, owner: BlockOwner) -> Option<BlockId> {
@@ -453,7 +462,26 @@ fn free_run(_: Quiet, count: u32, is_for_page: bool) -> Option<BlockId> {
 }
 pub fn free_block(me: Locked, block: BlockId) {
     me.set(block.owner(), None);
-    me.add(global::blocks(), -1);
+    count_freed(me, 1);
+}
+/// So many blocks belong to nobody any more.
+pub fn count_freed(me: Locked, count: u32) {
+    let was_spare = is_block_spare();
+    me.add(global::blocks(), -(count as i32));
+    if !was_spare && is_block_spare() {
+        tell_small_pipes(me);
+    }
+}
+/// There is a block to spare again, so each pipe without one could grow now, see [`has_room`]. Whoever waits for room in one looks
+/// again.
+#[inline(never)]
+fn tell_small_pipes(me: Locked) {
+    for row in PipeId::first(PipeId::count()).map(PipeId::row) {
+        if row.is_used().get() && row.block().is(None) && !row.need().is(0) {
+            me.set(row.need(), 0);
+            wake_waiters(me, row.write_wait());
+        }
+    }
 }
 /// Free the blocks of pipes with nothing in them. Nothing is lost when this is undone.
 fn take_back(me: Locked) -> bool {
@@ -467,7 +495,9 @@ fn take_back(me: Locked) -> bool {
             continue;
         };
         overtake(me, row);
-        free_block(me, block);
+        // Whoever waits for one has heard of it when the pipe became empty.
+        me.set(block.owner(), None);
+        me.add(global::blocks(), -1);
         me.set(row.block(), None);
         me.set(row.bytes(), SMALL_BYTES);
         found = true;
