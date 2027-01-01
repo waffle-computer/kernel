@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
 import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
+import { KERNEL_BUILD } from "../../../kernel/core/kernel-build.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import { buildPauses, compile, coreForPage, KERNEL } from "../../../scripts/build-kernel.ts"
@@ -35,7 +36,9 @@ const BUILT_WITH = [
   "packages/waffle/scripts/kernel-module.ts",
   "packages/waffle/kernel/abi/module-shape.ts",
 ] as const
-const builtWith = BUILT_WITH.map((path) => readFileSync(join(REPOSITORY, path), "utf8")).join("\0")
+const builtWith = BUILT_WITH.map((path) => readFileSync(join(REPOSITORY, path), "utf8"))
+  .concat(KERNEL_BUILD)
+  .join("\0")
 
 /** By their paths below the folder of the crates. */
 type Sources = Map<string, string>
@@ -102,7 +105,7 @@ function build(all: Sources, folder: string): void {
     writeFileSync(file, text)
   }
   const target = join(folder, "target")
-  writeFileSync(join(folder, CORE_FILE), coreForPage(folder, target))
+  writeFileSync(join(folder, CORE_FILE), coreForPage(folder, KERNEL_BUILD, target))
   const tool = buildPauses(REPOSITORY)
   for (const name of NAMES) {
     const plain = plainOf(folder, name)
