@@ -225,9 +225,18 @@ export class Browser {
         client: files,
         isFirefox: this.firefox !== undefined,
         answer: () => this.fileAnswer(files),
-        breaks: (isInTime) => void (this.isBrokenByChance = isInTime),
-        deletes: (isInTime) => this.news.deletes(name, isInTime),
-        refused: () => this.news.refused(name, this.isBrokenByChance),
+        breaks: (isInTime) => {
+          this.world.note({ breaks: name, isInTime })
+          this.isBrokenByChance = isInTime
+        },
+        deletes: (isInTime) => {
+          this.world.note({ deletes: name, isInTime })
+          this.news.deletes(name, isInTime)
+        },
+        refused: () => {
+          this.world.note({ refused: name })
+          this.news.refused(name, this.isBrokenByChance)
+        },
         opened: () => this.news.opened(name),
         closed: () => this.news.closed(name),
         writes: (bytes, before) => this.news.writes(name, bytes, before),

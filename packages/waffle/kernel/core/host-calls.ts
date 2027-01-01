@@ -276,6 +276,7 @@ export interface KernelExports {
   open_gateway(caller: number, fd: number): number
   settle(caller: number, fd: number, errno: number): number
   bind_to_file(caller: number, fd: number, bytes: number, uid: number, gid: number): number
+  has_room(caller: number, fd: number, size: number): number
   look_at_socket(caller: number, fd: number): number
   // For a folder of the computer, see `outside_calls.rs` of the core.
   outside_open(caller: number, fd: number): number
@@ -1223,6 +1224,10 @@ export abstract class HostCalls {
   textOf(handle: number): Uint8Array<ArrayBuffer> | number | undefined {
     const bytes = onceThere(this.locked("whole_text", this.caller(HOME), handle))
     return bytes === undefined || bytes < 0 ? bytes : this.stage.slice(0, bytes)
+  }
+  /** 0 when an open file whose contents are elsewhere can get so many bytes instead, or why not. */
+  hasRoom(slot: number, fd: number, bytes: number): number {
+    return this.locked("has_room", this.caller(slot), fd, bytes)
   }
   /** Answers a thread's question with 0 or a negative errno, and wakes it. False when that question isn't in its row. */
   answerQuestion(slot: number, number: number, errno: number): boolean {
