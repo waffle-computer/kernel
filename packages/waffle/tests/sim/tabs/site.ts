@@ -330,7 +330,10 @@ export class Site {
     tab.isClosed = true
     this.browser.killPage(tab.page)
   }
-  /** One that is ended before its page has heard of it is missed only after 20 s, see `OwnDisk.look`. That isn't played here. */
+  /**
+   * One that is ended before its page has heard of it is missed only after 20 s, see `OwnDisk.look`. That isn't played here, and neither is
+   * the moment after it, until the Worker has the page's answer.
+   */
   crashDisk(tab: Tab): void {
     const worker = tab.page.workers.find(({ actor, isEnding }) => !isEnding && actor.alive)
     if (!worker || !tab.hasHeardDisk) return
