@@ -1173,8 +1173,24 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
         `${label}: ${action}`,
       ).toBe(true)
   }
-  const runner = importClosure(["packages/waffle/tests/kernel/run.ts"], { dynamic: false })
+  const runner = importClosure(["packages/waffle/tests/kernel/runner/main.ts"], {
+    dynamic: false,
+  })
   expect(runner.filter((path) => !isSelected("browser", path))).toEqual([])
+})
+
+test("what builds the kernel by itself imports the number of the build only after that", () => {
+  const programs = [
+    "run",
+    "compare/write-answers",
+    "core/write-order-answers",
+    "core/write-proc-answers",
+  ]
+  const first = importClosure(
+    programs.map((name) => `packages/waffle/tests/kernel/${name}.ts`),
+    { dynamic: false },
+  )
+  expect(first).not.toContain("packages/waffle/kernel/core/kernel-build.ts")
 })
 
 test("the kernel's core is built again when anything has changed that its build reads", () => {
