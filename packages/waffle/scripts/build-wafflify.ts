@@ -4,7 +4,13 @@ import { copyFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { WAFFLIFY_INITIAL_BYTES, WAFFLIFY_MAXIMUM_BYTES } from "../memory/wafflify-limits.ts"
-import { filesBelow, produce, type Producer, runProducer } from "../tooling/built-wasm.ts"
+import {
+  cargoHint,
+  filesBelow,
+  produce,
+  type Producer,
+  runProducer,
+} from "../tooling/built-wasm.ts"
 import { WAFFLIFY, WAFFLIFY_ASSETS } from "../tooling/program-tools-package.ts"
 
 const target = "wasm32-unknown-unknown"
@@ -65,10 +71,7 @@ function compile(repository: string, options: readonly string[]): string {
       { cwd, stdio: "inherit" },
     )
   } catch (cause) {
-    throw new Error(
-      `Wafflify build failed. Install the pinned Rust toolchain and run rustup target add ${target}.`,
-      { cause },
-    )
+    throw new Error(`Wafflify build failed. ${cargoHint(cause)}`, { cause })
   }
   return join(output, target, "release/wafflify_wasm.wasm")
 }

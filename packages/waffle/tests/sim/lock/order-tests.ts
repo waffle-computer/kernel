@@ -12,7 +12,7 @@ export function testOrders(name: string, search: Search, every = 1): void {
   test(
     `nothing goes wrong in ${every === 1 ? "any order" : `one of ${every} orders`} of ${name}`,
     async () => {
-      const { runs, isWhole, failure, missing } = await search.tryAll({ every })
+      const { runs, isWhole, failure, missing } = await search.tryAll({ share: [0, every] })
       console.log(`${name}: ${runs} orders`)
       expect(failure?.violation).toBeUndefined()
       expect(isWhole).toBe(true)

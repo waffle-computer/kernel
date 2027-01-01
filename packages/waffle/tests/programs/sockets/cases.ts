@@ -501,6 +501,24 @@ const alone: readonly Case[] = [
     ),
   },
   {
+    name: "a time with too few or too many microseconds is refused, and one below zero is not",
+    script: "timeouts unusual",
+    out: lines(
+      "SO_RCVTIMEO: EDOM 7+0, EDOM 7+0, EDOM 7+0, EDOM 7+0, 0 0+0, 0 0+0",
+      "SO_SNDTIMEO: EDOM 7+0, EDOM 7+0, EDOM 7+0, EDOM 7+0, 0 0+0, 0 0+0",
+    ),
+  },
+  {
+    name: "with a time below zero no call waits",
+    script: "timeouts below-zero",
+    out: lines(
+      "receive: EAGAIN, read: EAGAIN, a part of all: 3, send: EAGAIN, write: EAGAIN",
+      "a datagram: EAGAIN, accept: EAGAIN, one that was taken: EAGAIN, accept when nobody will come: EAGAIN",
+      "connect to a full one: EAGAIN, over TCP: EINPROGRESS, once more: EALREADY, to nobody: EINPROGRESS, then: ECONNREFUSED",
+      "without a limit: 1, exited with 0",
+    ),
+  },
+  {
     name: "a spawned program has a connection by its new numbers",
     script: "inherit spawn",
     out: lines(

@@ -209,7 +209,7 @@ export class VolumeFile implements DiskFile {
    */
   isStopped: () => boolean = () => false
   private readonly openedAt = Date.now()
-  /** The folder was the same once the sign was old. Then the sign goes with this file, as one does that was old when it was opened. */
+  /** The folder was the same once the sign was old, and had the file. Then the sign goes with this file, as one does that was old when it was opened. */
   private isCompared = false
   private constructor(
     private readonly storage: SiteStorage,
@@ -333,9 +333,10 @@ export class VolumeFile implements DiskFile {
   /**
    * True when what is written here is still the site's, as of some moment after the call. After a clear in Chromium
    * and WebKit, writes and flushes go on without an error, into a file that is deleted. The site's sign says whether that can
-   * have happened. If something has, but no clear, or if there is no sign, the root has to be compared, not
-   * the file looked up by its name: in Chromium that would delete the next tab's files. Firefox waits for this file to be
-   * closed before it finishes the clear.
+   * have happened. If something has, but no clear, or if there is no sign, the root has to be compared before
+   * the file is looked up by its name: in Chromium a look into the old root would delete the next tab's files. The root alone is not
+   * enough, because Chromium can also delete the files and leave the root as it was. Firefox waits for this file to be closed before it
+   * finishes the clear.
    *
    * The file can be opened again before the answer comes: its handle ended, or a hidden page is back. Then the browser has
    * just said that the file is still there, and what the answer says is only about the handle from before.
@@ -348,7 +349,7 @@ export class VolumeFile implements DiskFile {
     if (!(await this.isSiteKept())) return false
     let isSame: boolean
     try {
-      isSame = await isSameRoot(this.storage, this.root)
+      isSame = await this.isThere()
     } catch {
       return this.askClosed(handle)
     }
@@ -363,6 +364,20 @@ export class VolumeFile implements DiskFile {
     }
     if (isSame) this.isCompared = isOld
     return isSame
+  }
+
+  /** The root is still the same one, and has this file. Only whoever has the volume's lock makes files, and none gets this name again. */
+  private async isThere(): Promise<boolean> {
+    const root = await sameRoot(this.storage, this.root)
+    // A clear can come after that answer.
+    if (!root || !(await this.isSiteKept())) return false
+    try {
+      await root.getFileHandle(this.path)
+      return true
+    } catch (error) {
+      if (nameOf(error) === NOT_THERE) return false
+      throw error
+    }
   }
 
   /** How much more the browser would let this site store, or `undefined` when it does not say. */

@@ -657,6 +657,7 @@ test("the packed CMake gate runs with libc and its sysroot cache inputs", () => 
 test("the native WASI command harness and libc profile inputs select libc qualification", () => {
   expect(isSelected("libc", "tools/rust-sdk/mixed/src/main.rs")).toBe(true)
   expect(isSelected("libc", "tools/rust-sdk/target.ts")).toBe(true)
+  expect(isSelected("libc", "tools/go-sdk/library.patch")).toBe(true)
   expect(isSelected("libc", "tools/program-wasi-command.ts")).toBe(true)
   expect(isSelected("libc", "tools/program-build-tools.ts")).toBe(true)
   expect(isSelected("libc", "tools/tar-gz.ts")).toBe(true)
@@ -1679,6 +1680,7 @@ test("program-smoke runs for SDK and runtime inputs", () => {
     : []
   for (const required of [
     "*.ts",
+    "go-sdk/**/*.ts",
     "rust-sdk/**/*.ts",
     "wayland-sdk/**/*.ts",
     "wafflify/**/*.ts",
@@ -1736,6 +1738,8 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
   const rustSdkRuns = rustSdkSteps.map((step) => stringField(step.run)).join("\n")
   expect(rustSdkRuns).toContain("bun run test:rust-sdk")
   expect(rootScripts["test:rust-sdk"]).toBe("bun tools/rust-sdk/install.ts")
+  expect(rustSdkRuns).toContain("bun run test:go-sdk")
+  const goSdkTests = extractTestFiles(String(rootScripts["test:go-sdk"]))
   const webkitRuns = browserWebkitSteps.map((step) => stringField(step.run)).join("\n")
   expect(webkitRuns).not.toContain("bun run test:rust-sdk")
   expect(webkitRuns).toContain("bun run test:wayland-sdk")
@@ -1749,6 +1753,7 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
     ["wafflify", wafflifyTests],
     ["browser-webkit:test:wayland-sdk", waylandSdkTests],
     ["rust-sdk:test:rust-sdk", RUST_SDK_SUITES],
+    ["rust-sdk:test:go-sdk", goSdkTests],
   ]
   const owners = new Map<string, string>()
   for (const [bucket, files] of buckets) {
