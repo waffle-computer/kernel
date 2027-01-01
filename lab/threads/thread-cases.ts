@@ -45,5 +45,5 @@ export const THREAD_CASES: Cases = [
   own("waits-handled", "the other file, Interrupted system call, handled 2\n"),
   own("numbers-of-child", "errors 0, first 1, second 1, cancelled\n".repeat(2)),
   own("notes", "lock of 10 from 0\nterminal 2\nsocket 3\nspawn 0, open ok\n"),
-  own("limit", "32 threads, then Resource temporarily unavailable\n"),
+  own("limit", "128 threads, then Resource temporarily unavailable\n"),
 ]

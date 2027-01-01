@@ -1866,10 +1866,6 @@ a thread for a process that has to end
   before: processes #7238f3a0
   after: calls #152baf0f
 
-one thread too many
-  before: processes #164b497d, rest #1b7a4e36
-  after: calls #152baf0f
-
 a thread when all rows are used
   before: files #964d723a, processes #60e77b6c, rest #77c006cb
   after: calls #152baf0f
@@ -1884,7 +1880,7 @@ let the other threads go on
 
 forget a child
   before: files #a0feb631, processes #86ce9fd6, rest #84354369
-  after: calls #74df5a58, processes #04538831
+  after: calls #74df5a58, processes #04538831, woken #faebc92d
 
 begin a program
   stopped between: not compared
@@ -4420,8 +4416,8 @@ close the master of its own terminal
 
 close the master while others read and write
   stopped between: not compared
-  before: memory #24e0cdae, files #5bca932f, processes #52ea0cd4, pipes #1c48a2ea, terminals #cfea3667, rest #40036867
-  after: calls #5cce21ce, files #34503c56, processes #9b0a288a, terminals #f62e951b, woken #5df3f8fa, rest #0f003b8d
+  before: memory #6ae71203, files #5bca932f, processes #52ea0cd4, pipes #3af57346, terminals #86ff8188, rest #40036867
+  after: calls #5088510f, files #34503c56, processes #9b0a288a, terminals #f62e951b, woken #5df3f8fa, rest #0f003b8d
 
 type a letter
   before: memory #651c98a8, files #1314e244, processes #57e7f363, pipes #9563e5cf, terminals #a7c7f317, rest #cf002b2f
@@ -4448,8 +4444,8 @@ type the key for the line again
   after: calls #017e6535, memory #bf4ca459, pipes #71209928, terminals #2e3a027f
 
 type the key for the line again when there is no room
-  before: memory #863ebfe8, files #1314e244, processes #57e7f363, pipes #8c0a3423, terminals #1b8b9a1c, rest #cf002b2f
-  after: calls #2ce02c6a, memory #3d8773a7, pipes #e1ba0162, terminals #9d6606c4
+  before: memory #e853d05f, files #1314e244, processes #57e7f363, pipes #99afbbcb, terminals #31f550fe, rest #cf002b2f
+  after: calls #10ee7fbb, memory #bf4ca459, pipes #c7e262ff, terminals #14041c62
 
 type an end of file
   before: memory #651c98a8, files #1314e244, processes #57e7f363, pipes #9563e5cf, terminals #a7c7f317, rest #cf002b2f
@@ -4476,8 +4472,8 @@ type a stop key
   after: calls #054d08d1, memory #1ea613b3, pipes #7a8e1414, terminals #79188ac9
 
 type more than a line holds while the output is stopped
-  before: memory #bc75dcac, files #1314e244, processes #57e7f363, pipes #16696b94, terminals #39e6a037, rest #cf002b2f
-  after: calls #a884e8a9, memory #8e5045e7, pipes #235a651b, terminals #da3e50f4
+  before: memory #bc75dcac, files #1314e244, processes #57e7f363, pipes #0e79f936, terminals #d9c88ac0, rest #cf002b2f
+  after: calls #a884e8a9, memory #8e5045e7, pipes #2e221886, terminals #42076bb7
 
 type a key that lets go on
   before: memory #429c9ccc, files #1314e244, processes #57e7f363, pipes #82694f18, terminals #33aea656, rest #cf002b2f
@@ -4678,12 +4674,8 @@ read the master when there is nothing
   after: calls #9b70c965, memory #a60e1507, terminals #398307f6
 
 read the master, and let somebody print
-  before: memory #53c488ce, files #66a2ae5a, processes #93d727e0, pipes #1c48a2ea, terminals #fb6856bc, rest #53356e98
-  after: calls #558b4f08, memory #27d5edb8, terminals #14269468
-
-read the master, and let keys show
-  before: memory #32db7586, files #561d3818, processes #f7f42de5, pipes #e108e7ad, terminals #110969b3, rest #cf002b2f
-  after: calls #558b4f08, memory #c688d5a0, pipes #8a9b4eff, terminals #42dcd6f4
+  before: memory #53c488ce, files #66a2ae5a, processes #93d727e0, pipes #3af57346, terminals #7ebbac96, rest #53356e98
+  after: calls #558b4f08, memory #27d5edb8, terminals #9adfd932
 
 read the master after the other side has gone
   before: memory #651c98a8, files #1fcf7226, processes #4f6157f3, pipes #9563e5cf, terminals #1081462f, rest #f6fee204
@@ -4719,24 +4711,24 @@ print much
   after: calls #2b6a9cd6, memory #d0308e15, pipes #d8d3855d, terminals #d88009b3
 
 print more than there is room for
-  before: memory #431fc87c, files #1314e244, processes #f7f42de5, pipes #19f722d0, terminals #7b5ecd77, rest #cf002b2f
-  after: calls #55dd468c, memory #d2801d4d, pipes #3e41caca, terminals #2547cdf3
-  stopped between 1: terminals #0c65aa30
-  stopped between 2: terminals #de3a5fdc
-  stopped between 3: terminals #65e1471a
+  before: memory #2c752eab, files #1314e244, processes #f7f42de5, pipes #ee8af50a, terminals #205555ee, rest #cf002b2f
+  after: calls #55dd468c, memory #ac9aa962, pipes #21c7952b, terminals #86ca3091
+  stopped between 1: terminals #8fb5dba1
+  stopped between 2: terminals #618a914d
+  stopped between 3: terminals #e931788b
 
 print more than there is room for, without waiting
-  before: memory #431fc87c, files #bd529d2c, processes #f7f42de5, pipes #19f722d0, terminals #7b5ecd77, rest #cf002b2f
-  after: calls #a8497b80, memory #c44e7a25, pipes #3e41caca, terminals #5d5ca023
-  stopped between 1: terminals #de3a5fdc
+  before: memory #2c752eab, files #bd529d2c, processes #f7f42de5, pipes #ee8af50a, terminals #205555ee, rest #cf002b2f
+  after: calls #a8497b80, memory #77e90495, pipes #21c7952b, terminals #bedf02c1
+  stopped between 1: terminals #618a914d
 
 print lines where there is little room
-  before: memory #ba4b6e4e, files #bd529d2c, processes #f7f42de5, pipes #5c11b1ab, terminals #255504a0, rest #cf002b2f
-  after: calls #0dd15ef4, memory #5f8b6cec, pipes #76372d89, terminals #21ee7575
-  stopped between 1: terminals #a8a4df5c
+  before: memory #ba4b6e4e, files #bd529d2c, processes #f7f42de5, pipes #c6a4e983, terminals #4f2775f8, rest #cf002b2f
+  after: calls #0dd15ef4, memory #5f8b6cec, pipes #61e42bdd, terminals #1ba4accb
+  stopped between 1: terminals #6d255f1c
 
 print when it is full, without waiting
-  before: memory #dbfb885e, files #bd529d2c, processes #f7f42de5, pipes #1c48a2ea, terminals #3f7bacd6, rest #cf002b2f
+  before: memory #dbfb885e, files #bd529d2c, processes #f7f42de5, pipes #3af57346, terminals #fbcda3cf, rest #cf002b2f
   after: calls #993d6a17, memory #3f32a715
 
 print while it is stopped
@@ -4744,8 +4736,8 @@ print while it is stopped
   after: calls #6ac68e69, memory #0101a213, terminals #c5198110
 
 print while somebody else does
-  before: memory #f093da46, files #66a2ae5a, processes #93d727e0, pipes #1c48a2ea, terminals #c26fd263, rest #53356e98
-  after: calls #703bfb77, memory #96d81ac2, terminals #6e6f90e6
+  before: memory #d7212ac5, files #66a2ae5a, processes #93d727e0, pipes #3af57346, terminals #d4c837f5, rest #53356e98
+  after: calls #c9b53d84, memory #2f9a189a, terminals #6e6f90e6
 
 print over the end of the ring
   before: memory #8d068708, files #1314e244, processes #f7f42de5, pipes #ae6261a1, terminals #12770100, rest #cf002b2f
@@ -4813,14 +4805,14 @@ throw the input away
   after: calls #7c4572aa, terminals #a9428194
 
 throw the output away, for somebody who waits
-  before: memory #53c488ce, files #66a2ae5a, processes #93d727e0, pipes #1c48a2ea, terminals #fb6856bc, rest #53356e98
-  after: calls #03d17992, terminals #f2553cba
+  before: memory #53c488ce, files #66a2ae5a, processes #93d727e0, pipes #3af57346, terminals #7ebbac96, rest #53356e98
+  after: calls #03d17992, terminals #feb580ca
   stopped between 1: terminals #b27ff867
 
 throw both away
   before: memory #ce4bd844, files #1314e244, processes #57e7f363, pipes #cde5a281, terminals #54aa4548, rest #cf002b2f
-  after: calls #612fff68, terminals #13d9b0c4
-  stopped between 1: terminals #388443ce
+  after: calls #612fff68, terminals #6a972f30
+  stopped between 1: terminals #99297875
 
 throw away what there is not
   before: memory #651c98a8, files #1314e244, processes #57e7f363, pipes #9563e5cf, terminals #a7c7f317, rest #cf002b2f
@@ -4851,36 +4843,36 @@ type the start key when a call has stopped the output
   after: calls #e14ef310, memory #0aec7b81, pipes #eac975a5, terminals #292ddcd0
 
 type an interrupt when a call has stopped the output and it is full
-  before: memory #439e19a8, files #1314e244, processes #f7f42de5, pipes #1c48a2ea, terminals #b246a748, rest #cf002b2f
-  after: calls #cec70e5a, memory #7fd17a06, pipes #da9966f6, terminals #83bad925
+  before: memory #85e6cc84, files #1314e244, processes #f7f42de5, pipes #6fa4ba83, terminals #d4771a33, rest #cf002b2f
+  after: calls #bf27cd0b, memory #4adb077d, pipes #c8aa5d2f, terminals #fa0f03a2
 
 type an interrupt when nobody has read what is printed
-  before: memory #e0ce04ab, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #55df0add, rest #cf002b2f
-  after: calls #4569adf6, memory #99fe1761, processes #ddb5477e, pipes #d140f92a, terminals #de0fd3bd, woken #faebc92d
+  before: memory #1d7ece26, files #1314e244, processes #feace49b, pipes #b0d3d513, terminals #61cdd4b4, rest #cf002b2f
+  after: calls #9f0e1150, memory #5f06a801, processes #ddb5477e, pipes #dd6e2412, terminals #ed041fa1, woken #faebc92d
 
 type an interrupt behind keys whose echo has no room
-  before: memory #e0ce04ab, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #55df0add, rest #cf002b2f
-  after: calls #438eccf7, memory #4e65392a, processes #ddb5477e, pipes #9c20643e, terminals #30f25145, woken #faebc92d
+  before: memory #1d7ece26, files #1314e244, processes #feace49b, pipes #b0d3d513, terminals #61cdd4b4, rest #cf002b2f
+  after: calls #7f2dd67a, memory #4192564b, processes #ddb5477e, pipes #05fb867c, terminals #6ddded02, woken #faebc92d
 
 type an interrupt behind a quote, when nobody has read what is printed
-  before: memory #e0ce04ab, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #55df0add, rest #cf002b2f
-  after: calls #24d56966, memory #c6c4f23a, processes #ddb5477e, pipes #aad23f78, terminals #74a030e7, woken #faebc92d
+  before: memory #1d7ece26, files #1314e244, processes #feace49b, pipes #b0d3d513, terminals #61cdd4b4, rest #cf002b2f
+  after: calls #96705982, memory #22ab586e, processes #ddb5477e, pipes #b5a9365e, terminals #ee2d26a3, woken #faebc92d
 
 type an interrupt behind a quoted key whose echo has no room
-  before: memory #26777f23, files #1314e244, processes #feace49b, pipes #a416962a, terminals #7045deb4, rest #cf002b2f
-  after: calls #f495e471, memory #d855607d, processes #ddb5477e, pipes #9d1a24d8, terminals #a3ad022c, woken #faebc92d
+  before: memory #5e4bd4ed, files #1314e244, processes #feace49b, pipes #fa820ca4, terminals #cd12eab9, rest #cf002b2f
+  after: calls #40b3a14d, memory #463b7ae2, processes #ddb5477e, pipes #59b90f67, terminals #888e080f, woken #faebc92d
 
 type a quoted interrupt when nobody has read what is printed
-  before: memory #e0ce04ab, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #55df0add, rest #cf002b2f
-  after: calls #9142263c, memory #afc49929, pipes #c3f43af1, terminals #6d72b8ae
+  before: memory #1d7ece26, files #1314e244, processes #feace49b, pipes #b0d3d513, terminals #61cdd4b4, rest #cf002b2f
+  after: calls #2be81943, memory #bd9259ad, pipes #73126f16, terminals #3c880e7c
 
 type an interrupt that keeps what is there, when nobody has read it
-  before: memory #dfa81dd1, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #de271192, rest #cf002b2f
-  after: calls #aff62dc6, memory #af614610, processes #ddb5477e, pipes #464bd03c, terminals #1b98adda, woken #faebc92d
+  before: memory #0ec764a0, files #1314e244, processes #feace49b, pipes #b0d3d513, terminals #ea15db69, rest #cf002b2f
+  after: calls #4073c863, memory #cc0b5608, processes #ddb5477e, pipes #2481772c, terminals #1e989429, woken #faebc92d
 
 type an interrupt in raw mode, when nobody has read what is printed
-  before: memory #edca206b, files #1314e244, processes #feace49b, pipes #1c48a2ea, terminals #112c6148, rest #cf002b2f
-  after: calls #fecbb030, memory #afc49929, processes #ddb5477e, pipes #5cf1cdb6, terminals #5c525c78, woken #faebc92d
+  before: memory #1ce9673a, files #1314e244, processes #feace49b, pipes #b0d3d513, terminals #1d1b2b1f, rest #cf002b2f
+  after: calls #dc9a275b, memory #f9f2a3c6, processes #ddb5477e, pipes #d5b92ca8, terminals #a0629579, woken #faebc92d
 
 type an interrupt behind more than a program has room for
   before: memory #48969565, files #1314e244, processes #feace49b, pipes #5068fd3d, terminals #9f41a6b8, rest #cf002b2f
@@ -4908,23 +4900,23 @@ send a start key that there is not
   after: calls #340a5aaf
 
 send the start key when it is full
-  before: memory #e0ce04ab, files #1314e244, processes #f7f42de5, pipes #1c48a2ea, terminals #fb6856bc, rest #cf002b2f
-  after: calls #2478fbb5
+  before: memory #1d7ece26, files #1314e244, processes #f7f42de5, pipes #b0d3d513, terminals #07572093, rest #cf002b2f
+  after: calls #89f7d53f
 
 send the start key while somebody else prints
-  before: memory #dbfb885e, files #66a2ae5a, processes #93d727e0, pipes #67d54c0c, terminals #25c1bcc7, rest #53356e98
+  before: memory #dbfb885e, files #66a2ae5a, processes #93d727e0, pipes #db93a693, terminals #b087c2c9, rest #53356e98
   after: calls #e5d2a6e9, terminals #32ec809c
 
 set at once while somebody else prints
-  before: memory #dbfb885e, files #66a2ae5a, processes #93d727e0, pipes #67d54c0c, terminals #25c1bcc7, rest #53356e98
+  before: memory #dbfb885e, files #66a2ae5a, processes #93d727e0, pipes #db93a693, terminals #b087c2c9, rest #53356e98
   after: calls #50d29cb3, memory #2e5f618e, terminals #3f6bd496
 
 set once the output is written, while somebody else prints
-  before: memory #dbfb885e, files #66a2ae5a, processes #93d727e0, pipes #67d54c0c, terminals #25c1bcc7, rest #53356e98
+  before: memory #dbfb885e, files #66a2ae5a, processes #93d727e0, pipes #db93a693, terminals #b087c2c9, rest #53356e98
   after: calls #25d41b33, memory #2e5f618e, terminals #32ec809c
 
 set on the master once the output is written, while somebody else prints
-  before: memory #dbfb885e, files #66a2ae5a, processes #93d727e0, pipes #67d54c0c, terminals #25c1bcc7, rest #53356e98
+  before: memory #dbfb885e, files #66a2ae5a, processes #93d727e0, pipes #db93a693, terminals #b087c2c9, rest #53356e98
   after: calls #25d41b33, memory #2e5f618e, terminals #32ec809c
 
 ask what a terminal does not know
@@ -5145,14 +5137,14 @@ bury a Worker that has the last master
 
 tell a Worker to stop that has the leader, who prints
   stopped between: not compared
-  before: memory #5acb979d, files #e6adf62b, processes #e1e66b7c, pipes #1c48a2ea, terminals #2b0f5b1a, rest #40036867
+  before: memory #5acb979d, files #e6adf62b, processes #e1e66b7c, pipes #3af57346, terminals #d476002a, rest #40036867
   after: calls #74df5a58, files #afb59912, processes #66b3b889, terminals #1292599b, woken #e8e84046
   stopped before: files #bf436b10, processes #4efbe460, terminals #1292599b, rest #ee88acc5
   stopped after: processes #34df19a2, rest #ee88acc5
 
 bury a Worker that has the leader, who prints
   stopped between: not compared
-  before: memory #5acb979d, files #e6adf62b, processes #e1e66b7c, pipes #1c48a2ea, terminals #2b0f5b1a, rest #40036867
+  before: memory #5acb979d, files #e6adf62b, processes #e1e66b7c, pipes #3af57346, terminals #d476002a, rest #40036867
   after: calls #ae7335aa, files #bf436b10, processes #4efbe460, terminals #1292599b, woken #e8e84046, rest #ee88acc5
   stopped before: files #bf436b10, processes #4efbe460, terminals #1292599b, rest #ee88acc5
   stopped after: rest #3ccf8c13
@@ -5231,9 +5223,9 @@ end of somebody who has both sides
   stopped after: processes #fa5c63c6, rest #ee88acc5
 
 end of somebody who prints
-  before: memory #dbfb885e, files #b4139875, processes #6cb48442, pipes #1c48a2ea, terminals #5c23ddbc, rest #32c8cf26
-  after: calls #74df5a58, files #a28cab8e, processes #d4f50677, pipes #e51295ed, terminals #50bd20eb, woken #faebc92d, rest #e586417b
-  stopped before: files #4423a999, processes #a896a0d1, pipes #d02cb82a, terminals #45c30ca5, rest #45b5091d
+  before: memory #dbfb885e, files #b4139875, processes #6cb48442, pipes #3af57346, terminals #058a82cc, rest #32c8cf26
+  after: calls #74df5a58, files #a28cab8e, processes #d4f50677, pipes #adc22ad0, terminals #b49856c3, woken #faebc92d, rest #e586417b
+  stopped before: files #4423a999, processes #a896a0d1, pipes #d02cb82a, terminals #5abfa282, rest #45b5091d
   stopped after: processes #fa5c63c6, rest #ee88acc5
 
 the room of a file

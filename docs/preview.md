@@ -165,6 +165,24 @@ example above does: the `options` of `request` and `connect`, and the receipt of
 still send. With a receipt that comes too early, the host sends on although the
 server doesn't read, and the connection ends at 1 MiB.
 
+## Header values are bytes
+
+A header value and the reason of an answer are strings with one letter for each
+byte, from U+0000 to U+00FF, as in `fetch` and in the headers of Node. This
+holds both ways and for each way in: `relay.fetch`, `relay.connect`, `dispatch`
+and `binding.request`. So a header that the server writes as UTF-8 doesn't
+arrive as readable text. Turn it into text yourself:
+
+```ts
+const bytes = Uint8Array.from(value, (letter) => letter.charCodeAt(0))
+const text = new TextDecoder().decode(bytes)
+```
+
+Waffle refuses a letter above U+00FF, also in `Cookie`, and control characters
+other than the tab. Browsers send as UTF-8 what a page has stored in
+`document.cookie`. A host that keeps its own cookies does the same: it turns the
+text into UTF-8 bytes, and each byte into a letter.
+
 ## Direct relay API
 
 - `relay.fetch(authorization: unknown, request: Request): Promise<Response>`

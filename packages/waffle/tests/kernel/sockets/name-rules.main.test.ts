@@ -243,7 +243,7 @@ test("an answer may write the name of its question in other letters", async () =
 })
 
 test(
-  "an address keeps the names of whole answers only, for as long as they are valid",
+  "an address keeps the names of whole answers only, each for two minutes or for its longer lifetime",
   async () => {
     const many = Array.from({ length: 40 }, (_, i) =>
       address("large", LONG_LIFE, [203, 0, 113, i + 1]),
@@ -253,6 +253,8 @@ test(
       two: (asked) => responseWith(asked, [address("two")]),
       three: (asked) => truncated(responseWith(asked, [address("three")])),
       brief: (asked) => responseWith(asked, [address("brief", 2)]),
+      // Programs connect right after such an answer too.
+      none: (asked) => responseWith(asked, [address("none", 0)]),
       large: (asked) => responseWith(asked, many),
     })
     const clock = new PlayedClock()
@@ -264,7 +266,12 @@ test(
       expect(await names(ADDRESS)).toEqual(["two", "one"])
       await ask("brief")
       expect(await names(ADDRESS)).toEqual(["brief", "two"])
-      clock.now += 2100
+      await ask("none")
+      expect(await names(ADDRESS)).toEqual(["none", "brief"])
+      clock.now += 119_000
+      expect(await names(ADDRESS)).toEqual(["none", "brief"])
+      await ask("two")
+      clock.now += 1100
       expect(await names(ADDRESS)).toEqual(["two"])
     } finally {
       clock.end()

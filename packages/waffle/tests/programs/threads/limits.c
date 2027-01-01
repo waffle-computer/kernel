@@ -4,7 +4,7 @@
 #include <signal.h>
 #include <sys/resource.h>
 
-enum { MOST = 40, OURS = 32, FIRST_LIMIT = 12, MORE = 3, ROUNDS = 100, TRIES = 5000 };
+enum { MOST = 136, FIRST_LIMIT = 12, MORE = 3, ROUNDS = 100, TRIES = 5000 };
 static pthread_t threads[MOST];
 static int running;
 static atomic_int leaves;

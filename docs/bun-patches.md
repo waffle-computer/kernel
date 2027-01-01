@@ -19,6 +19,9 @@ The Waffle runtime uses the MIT licence. Each program package lists the licences
 | `tools/rust-sdk/mio.patch`                                                                                                                                                                                                                                                                                         | Adaptation            | [Mio on epoll](#mio-on-epoll) for mio 1.2.6.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `tools/rust-sdk/socket2.patch`                                                                                                                                                                                                                                                                                     | Adaptation            | [Socket2 on Waffle](#socket2-on-waffle) for socket2 0.6.7.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `tools/rust-sdk/tokio.patch`                                                                                                                                                                                                                                                                                       | Adaptation            | [Tokio on Waffle](#tokio-on-waffle) for tokio 1.55.1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `tools/rust-sdk/chrono.patch`                                                                                                                                                                                                                                                                                      | Adaptation            | [Chrono on Unix](#chrono-on-unix) for chrono 0.4.46.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `tools/rust-sdk/nix.patch`                                                                                                                                                                                                                                                                                         | Adaptation            | [Nix on Waffle](#nix-on-waffle) for nix 0.32.0.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `tools/rust-sdk/walkdir.patch`                                                                                                                                                                                                                                                                                     | Adaptation            | [Walkdir on Waffle](#walkdir-on-waffle) for walkdir 3.1.1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `tools/go-sdk/library.patch`, `tools/go-sdk/tests/go-tests.patch`                                                                                                                                                                                                                                                  | Adaptation            | [Go standard library](#go-standard-library) for the kernel's file rights, and the tests of Go that WASI skips.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `tools/go-sdk/LICENSE`                                                                                                                                                                                                                                                                                             | Unchanged copy        | The license of Go 1.27.5, which the two patches are under.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `tools/rust-sdk/abi/sysmacros.h`                                                                                                                                                                                                                                                                                   | Unchanged copy        | [Device number macros](#device-number-macros) for the C reference test.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -111,46 +114,56 @@ The SDK stages [rust-lang/libc 0.2.191](https://github.com/rust-lang/libc/tree/c
 
 Waffle declares `stat` in `src/new/waffle/fs.rs` with the flat `st_atime`, `st_mtime`, `st_ctime` and `*_nsec` fields that libc uses on Linux. C stores each time in a `struct timespec` (`st_atim.tv_sec`, `st_atim.tv_nsec`), so the offsets, widths and padding stay the same. WASI keeps the upstream struct with nested fields in `src/wasi/mod.rs`. The ABI probe compares every public field with its C member on both profiles.
 
+`dirent` in `src/new/common/wasi_libc.rs` has a `d_name` of 256 bytes on Waffle, as its C library does. WASI keeps the empty array that stands for C's flexible member.
+
 The shared module includes the `sysconf` keys and file advice constants. Waffle adds principal and group lookups, unnamed semaphores, system identification, process calls and filesystem bindings. The ABI probe compares prototypes against both installed header sets. With [Waffle libc 0.4.25](https://github.com/waffle-computer/wasi-libc/tree/bdb12702e3ed58bf59914b63a56aa5a22ec3e2ac), it also compares C and Rust function addresses, constants, and layouts for `getgroups`, `getlogin`, `getlogin_r`, `cmsghdr`/`CMSG_*`/`SCM_RIGHTS`/`SO_PEERCRED`, `memfd_create`, `F_GET_SEALS`/`F_ADD_SEALS`, `shm_open`/`shm_unlink`, `PIPE_BUF`, `TIOCSCTTY`, `id_t`/`idtype_t`/`P_*`/`CLD_*`/`waitid`/`siginfo_t::si_{pid,uid,status}`, `ppoll`, `mkostemp`, `gettid`, and `mmap`/`munmap`/`mprotect`/`msync`/`madvise`/`posix_madvise`/`mlock`/`munlock` (`MS_*`, `MADV_*`, `POSIX_MADV_*`). Both profiles report one group with ID 1000 and the login name `user`. With [Waffle libc 0.4.28](https://github.com/waffle-computer/wasi-libc/tree/181ccf73a49db6114074b711c67a7dd2c3fa6cef), it also compares `O_PATH`, `statfs`/`fstatfs` and the filesystem magics, `sysinfo`, `getrandom`/`GRND_*`, the `mount` calls with `MS_*`/`MNT_*`, `SIGRTMIN`/`SIGRTMAX`, `sigval`/`SI_*`/`si_value`, the `sigwait` family, `syscall`, and the pseudoterminal calls with `TIOCGPTN`, `TIOCSPTLCK` and `TIOCGPTLCK`. With [Waffle libc 0.4.29](https://github.com/waffle-computer/wasi-libc/tree/fbce162c0a2bdf9e49fa2ae509133925e0d15012), it also compares `getrlimit`, `setrlimit`, `prlimit` and the `RLIMIT_*` and `RLIM_SAVED_*` constants, the `sched_*` calls with `sched_param` and the `SCHED_*` policies, the `pthread_*` scheduling calls and attributes, including contention scope and `pthread_getconcurrency`/`pthread_setconcurrency`, `memalign`, and `popen`/`pclose` with the calls that read and write their stream. `sigqueue` is a Rust wrapper because C passes `union sigval` by reference on wasm32. Both `statvfs` calls report the mounted filesystem.
 
 The SDK's `src/new/waffle/terminal.rs` exposes the terminal API from [Waffle libc 0.4.17](https://github.com/waffle-computer/wasi-libc/tree/5dfbf82247a5ab6d2428806e1390fb716061601a/libc-top-half/musl). Its types and constants follow `include/termios.h` and `arch/generic/bits/termios.h`. The terminal name, foreground process group and pseudoterminal calls follow `include/unistd.h` and `include/pty.h`. The ABI probe checks both installed profiles and sends a carriage return through a pseudoterminal in raw mode.
 
-`src/new/common/wasi_pthread.rs` takes the mutex, condition variable and attribute declarations out of `src/wasi/mod.rs`, so WASI and Waffle share one copy. The opaque types hold C's `int` array instead of pointers, which makes them `Send` and `Sync` as on Linux. Three attribute setters and `pthread_mutex_getprioceiling` now have the pointer constness of [`pthread.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include/pthread.h). `src/new/waffle/pthread.rs` adds `pthread_atfork` for both profiles and `pthread_kill` for the threads profile, whose C library alone [defines it](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/src/thread/wasi-threads/pthread_kill.c). The ABI probe defines C objects with `PTHREAD_MUTEX_INITIALIZER` and `PTHREAD_COND_INITIALIZER` and compares their bytes with the Rust constants. The [lock test](../tools/rust-sdk/locks.test.ts) runs these calls and the unchanged parking_lot_core 0.9.12 crate on Linux and in both profiles, and compares the output. Waffle's C library has no robust or priority-inheriting mutexes. It answers `EINVAL` and `ENOTSUP` when a program asks for them.
+`src/new/common/wasi_pthread.rs` takes the mutex, condition variable and attribute declarations out of `src/wasi/mod.rs`, so WASI and Waffle share one copy. The opaque types hold C's `int` array instead of pointers, which makes them `Send` and `Sync` as on Linux. Three attribute setters and `pthread_mutex_getprioceiling` now have the pointer constness of [`pthread.h`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include/pthread.h). `src/new/waffle/pthread.rs` adds `pthread_atfork` for both profiles and `pthread_kill` for the threads profile, whose C library alone [defines it](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/src/thread/wasi-threads/pthread_kill.c). The ABI probe defines C objects with `PTHREAD_MUTEX_INITIALIZER` and `PTHREAD_COND_INITIALIZER` and compares their bytes with the Rust constants. The [lock test](../tools/rust-sdk/locks.test.ts) runs these calls and the unchanged parking_lot_core 0.9.12 crate on Linux and in both profiles, and compares the output. Waffle's C library has no robust or priority-inheriting mutexes. It answers `EINVAL` and `ENOTSUP` when a program asks for them.
 
-Both Rust sources use the MIT or Apache-2.0 license. The target generator, staging code, ABI comparisons and test commands are original. The Unix command uses the published same-file and walkdir crates unchanged.
+Both Rust sources use the MIT or Apache-2.0 license. The target generator, staging code, ABI comparisons and test commands are original. The Unix command uses the published same-file and walkdir 2 crates unchanged.
 
 The bindings in `src/new/waffle` expose `posix_spawn_file_actions_addclosefrom_np` and `POSIX_SPAWN_SETSID` from
-[`spawn.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include/spawn.h).
+[`spawn.h`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include/spawn.h).
 `posix_spawn` starts the child in a session or a process group of its own when a program sets
 `POSIX_SPAWN_SETSID` or `POSIX_SPAWN_SETPGROUP`.
 
 The Rust declarations in `src/new/waffle/events.rs` follow
-[`sys/inotify.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include/sys/inotify.h).
+[`sys/inotify.h`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include/sys/inotify.h).
 The C wrapper translates `IN_CLOEXEC` and `IN_NONBLOCK` from file flags to
 kernel flags. The ABI probe checks the event header and reads both halves
 of a rename separately to verify their shared cookie.
 
 The network bindings in `src/new/waffle/net.rs` follow the headers of
-[Waffle libc 0.4.35](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include).
-The lookup flags, `EAI_*` errors, `NI_*` flags and `getnameinfo` come from [`netdb.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include/netdb.h), and `res_init` from `resolv.h`.
+[Waffle libc 0.4.36](https://github.com/waffle-computer/wasi-libc/tree/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include).
+The lookup flags, `EAI_*` errors, `NI_*` flags and `getnameinfo` come from [`netdb.h`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include/netdb.h), and `res_init` from `resolv.h`.
 `IF_NAMESIZE` and the `IFF_*` flags come from `net/if.h`, `ip_mreqn`, `ip_mreq_source`, `in6_pktinfo` and the `IP_*` and `IPV6_*` options from
 `netinet/in.h`, the `TCP_*` options from `netinet/tcp.h`, and `mmsghdr` from `sys/socket.h`. `IPPROTO_ICMP` and
 `IPPROTO_RAW` come from
-[`__header_netinet_in.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-bottom-half/headers/public/__header_netinet_in.h).
+[`__header_netinet_in.h`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-bottom-half/headers/public/__header_netinet_in.h).
 The names and integer types match those that
 [Rust libc](https://github.com/rust-lang/libc/tree/ccc2ff4aaab962f7fde7b8edda7379c045b1ca12/src/unix/linux_like)
 uses on Linux, except `NI_MAXSERV` and `NI_NUMERICSCOPE`. It has those only for other systems, and the types here match NetBSD and Apple. The values are Waffle's.
 
 `struct ifaddrs`, `getifaddrs` and `freeifaddrs` come from `ifaddrs.h`. C declares `ifa_ifu` as a union of two pointers of one
 type, and the binding has one pointer, as Rust libc does on Linux.
-[`getifaddrs`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-bottom-half/sources/waffle-ifaddrs.c)
+[`getifaddrs`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-bottom-half/sources/waffle-ifaddrs.c)
 lists only the guest's `lo` addresses. Without the socket object it fails with `ENOSYS`.
 
 `waffle-sockets.o` holds the resolver. `libc.a` has weak refusals for `getaddrinfo` and `getnameinfo` and nothing for
 `res_init`, so a link without the socket object fails on that name. The ABI probe checks both.
 
+`src/new/waffle/process.rs` exposes the signal number, value and notification method of
+`struct sigevent` and the `SIGEV_*` constants from Waffle libc 0.4.34's
+[`signal.h`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include/signal.h).
+The thread notification union stays opaque. In `src/new/common/wasi_libc.rs`,
+`FD_ZERO` initializes the entire `fd_set`. Callers such as nix can pass uninitialized
+storage and then copy the whole set. With `extra_traits`, two sets are equal when they hold the
+same descriptors. `FD_CLR` and `select` reorder the array and leave old descriptors behind its end.
+
 `sigset_t` has C's 128 bytes, but
-[`sigemptyset`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/src/signal/sigemptyset.c)
+[`sigemptyset`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/src/signal/sigemptyset.c)
 and `sigfillset` write only the first eight, one bit for each of the 64 signals. The binding declares the rest as Rust libc's
 `Padding`, so comparing and hashing never read it.
 
@@ -165,7 +178,7 @@ Programs can use `struct tm` and the calendar calls `gmtime_r`, `localtime_r`, `
 `timegm` and `tzset`. The bindings also declare `putenv`, `strsignal`, `sync`,
 `getpriority` and `setpriority`, the calls that set one user or group ID, and `getitimer`
 and `setitimer` with `struct itimerval`. They follow the headers in
-[Waffle libc 0.4.35](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include).
+[Waffle libc 0.4.36](https://github.com/waffle-computer/wasi-libc/tree/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include).
 WASI and Waffle share the declarations of `putenv` and the four conversions. Their `tm`
 differs. Waffle uses the names `tm_gmtoff` and `tm_zone`, as on Linux. The offset is a C `int`
 and not a `long`, and the extra `__tm_nsec` field keeps its C name.
@@ -177,8 +190,8 @@ and Waffle. It also checks where Waffle refuses a call:
 - `setpriority` accepts only zero. A negative value fails with `EACCES`, a positive one with `EPERM`. `PRIO_PGRP` and `PRIO_USER` fail with `ENOTSUP`.
 - `ITIMER_VIRTUAL` and `ITIMER_PROF` fail with `ENOTSUP`.
 
-The `F_LOCK` family of constants comes from `fcntl.h`. The pinned C library has no `lockf`,
-so the bindings do not declare it. Use `fcntl` with `F_SETLK` or `flock`.
+The `F_LOCK` family of constants comes from `fcntl.h`. The bindings do not declare `lockf`, which the C
+library has since `waffle-v0.4.36`. Use `fcntl` with `F_SETLK` or `flock`.
 
 ## Entropy for Unix Wasm
 
@@ -286,6 +299,43 @@ Emscripten.
 The [test command](../tools/rust-sdk/tokio/src/main.rs) is original. It uses
 both crates.
 
+## Chrono on Unix
+
+`tools/rust-sdk/chrono.patch` changes
+[chrono 0.4.46](https://github.com/chronotope/chrono/tree/99a1d562396591b6b6785c976a902596aa1a0d27),
+under MIT or Apache-2.0. `Cargo.toml`, `src/datetime/mod.rs`, `src/offset/local/mod.rs`
+and `src/offset/utc.rs` exclude Unix from the Wasm JavaScript bindings.
+This leaves `SystemTime` and the existing Unix time zone reader in charge.
+Chrono enables the `fallback` feature of `iana-time-zone`. Its generic
+`src/platform.rs` returns `GetTimezoneError::OsError` on Waffle, so Chrono
+uses UTC if it can't read a zone from `TZ` or `/etc/localtime`.
+
+## Nix on Waffle
+
+`tools/rust-sdk/nix.patch` changes
+[nix 0.32.0](https://github.com/nix-rust/nix/tree/a823fa9a8af4813a35f4f3eaa98b9a5abeab9835),
+under MIT. `build.rs` names the Waffle target alongside the other OS aliases.
+
+- `src/errno.rs` reads `__errno_location` and shares the closest list of errors, Haiku's. Each system takes its own values from libc. Waffle includes `EAFNOSUPPORT`, `ENOTRECOVERABLE`, `EOWNERDEAD` and `ENOTCAPABLE` and leaves out `ESHUTDOWN`, `EHOSTDOWN` and `ENOATTR`.
+- `src/dir.rs`, `src/env.rs` and `src/features.rs` select `d_ino`, `clearenv` and atomic close-on-exec for sockets.
+- `src/fcntl.rs`, `src/poll.rs` and `src/unistd.rs` select Waffle's open and poll flags, file advice and allocation calls, `ppoll`, `pipe2`, `dup3`, `fdatasync`, `sync`, `daemon` and the Unix password record without BSD fields. They omit `chroot`, `sethostname` and `acct`.
+- `src/sys/signal.rs` selects the 31 signals in Waffle's headers and `sigsuspend`. `src/sys/pthread.rs` has `pthread_kill` only with atomics.
+- `src/sys/termios.rs` uses the line discipline byte, baud rates and all input, output and local flags in Waffle's `termios.h`. nix drops a flag it doesn't name when a program reads and writes the settings back.
+- `src/sys/wait.rs` offers `waitid` and its flags. `src/sys/mod.rs` and `src/sys/ioctl` select `epoll`, `eventfd`, `signalfd`, `inotify` and Linux's `ioctl` macros.
+- `src/time.rs`, `src/sys/mman.rs`, `src/sys/resource.rs` and `src/lib.rs` leave out what Waffle's C library doesn't have or always refuses: `clock_settime`, `mlockall`, `munlockall`, `MAP_NORESERVE`, `MADV_FREE`, `getrusage` and `syslog`. A clock ID is an address in Waffle's C library, so `ClockId` has no order and no number to print.
+
+## Walkdir on Waffle
+
+`tools/rust-sdk/walkdir.patch` changes
+[walkdir 3.1.1](https://github.com/BurntSushi/walkdir/tree/b060d3a17dc1cae51281120a711aa24c55487899),
+under the Unlicense or MIT. `src/os/unix/dirent.rs` reads a NUL-terminated
+`d_name`, `d_type` and `d_ino`. `src/os/unix/errno.rs` selects
+`__errno_location` so the directory reader can distinguish an error from
+the end of a directory. `Cargo.toml` lists Waffle as a known system.
+
+The [test command](../tools/rust-sdk/unix-crates/src/main.rs) for Chrono,
+nix and walkdir is original.
+
 ## Empty backtraces
 
 `tools/rust-sdk/backtrace.patch` changes
@@ -321,9 +371,12 @@ is original.
 
 [Go 1.27.5](https://github.com/golang/go/tree/go1.27.5) uses the [BSD-3-Clause license](../tools/go-sdk/LICENSE).
 The [Go SDK](../tools/go-sdk/README.md) compiles programs with the official toolchain and
-replaces `internal/syscall/unix/at_wasip1.go`, `os/stat_wasip1.go`, `syscall/fs_wasip1.go` and
-`syscall/syscall_wasip1.go` through Go's `-overlay` flag. The changes call `runtime_fs` for modes,
-creation modes, `umask` and the current folder, and leave `..` in paths to the kernel. A Go program that the SDK builds contains them. `tests/go-tests.patch`
+replaces `internal/syscall/unix/at_wasip1.go`, `os/stat_wasip1.go`, `runtime/fds_nonunix.go`,
+`syscall/fs_wasip1.go`, `syscall/syscall_wasip1.go` and `time/zoneinfo_wasip1.go` through Go's
+`-overlay` flag. The changes call `runtime_fs` for modes, creation modes, `umask` and the current
+folder, and leave `..` in paths to the kernel. Two files do what Go's own code does on Unix:
+`runtime/fds_nonunix.go` opens `/dev/null` for closed standard descriptors as `runtime/fds_unix.go`
+does, and `time/zoneinfo_wasip1.go` is `time/zoneinfo_unix.go` with another build tag. A Go program that the SDK builds contains them. `tests/go-tests.patch`
 only takes out lines of Go's tests that skip rights and paths on WASI, and nothing that ships contains it.
 
 ## Device number macros
@@ -378,7 +431,7 @@ The site has no bitmap images or video: the page at `/` draws inline SVG with CS
 `kernel/page/own/network/name-lookup.ts` gives `RuntimeNetwork.lookup` the result a guest's `getaddrinfo`
 gets: the same addresses, scope IDs, order and error for the same name, flags, egress record and
 `/etc/hosts` bytes. It ports musl 1.2.6 as the pinned wasi-libc builds it
-(upstream `1b72a152edb329d7b8400d03d5db85ede3dd13ac`, fork tag `waffle-v0.4.35`):
+(upstream `1b72a152edb329d7b8400d03d5db85ede3dd13ac`, fork tag `waffle-v0.4.36`):
 
 - `src/network/lookup_name.c`: the backend order (literal, `/etc/hosts`, DNS); `name_from_hosts`
   with its `fgets` into a 512-byte line, the `#` cut, the `strstr` match that needs whitespace on
@@ -1150,7 +1203,7 @@ the verified source archive and compares both modes with Linux.
 
 ## Start records and Linux answers in shared libc
 
-`waffle-computer/wasi-libc` (`waffle` branch, fork pull requests 81 to 93, pinned by `packages/waffle/scripts/wasi-libc.json`) against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; cloudlibc BSD-2-Clause; musl MIT).
+`waffle-computer/wasi-libc` (`waffle` branch, fork pull requests 81 to 103 and 105, pinned by `packages/waffle/scripts/wasi-libc.json`) against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; cloudlibc BSD-2-Clause; musl MIT).
 
 Adapted upstream files:
 
@@ -1164,14 +1217,30 @@ Adapted upstream files:
 - `libc-bottom-half/clocks/{clock,times,getrusage}.c`: count the CPU time of the process instead of the time since its start. `times` counts 100 ticks a second.
 - `libc-top-half/musl/src/conf/sysconf.c`: in a program with `waffle-process.o`, `_SC_PHYS_PAGES` and `_SC_AVPHYS_PAGES` come from `runtime_fs.sysinfo` and `_SC_CHILD_MAX` from `RLIMIT_NPROC`. Without the object they are -1. `_SC_THREAD_KEYS_MAX` is 128 in both links. `_SC_MINSIGSTKSZ` and `_SC_SIGSTKSZ` are -1. Upstream returned internal numbers of its table for the page counts and stack sizes.
 - `libc-top-half/CMakeLists.txt`: builds `clock_getcpuclockid.c` and installs musl's unchanged `<sys/inotify.h>`.
+- `libc-top-half/musl/src/misc/lockf.c` and `musl/include/{fcntl,unistd}.h`: `lockf` for Preview 1. `F_TEST` leaves out musl's comparison with `getpid()`, because `F_GETLK` never reports the caller's own lock.
+- `libc-top-half/musl/src/legacy/err.c`, `src/internal/libc.c` and `include/{stdlib,unistd}.h`: the functions of `<err.h>` are linked and keep the caller's `errno`. `qsort_r` and `getdomainname` are declared.
+- `libc-bottom-half/headers/public/__struct_dirent.h` and `cloudlibc/src/libc/dirent/{fdopendir,readdir,scandirat}.c`: `d_name` has 256 bytes on Preview 1. A longer name from another host still arrives whole.
+- `libc-top-half/musl/src/time/{strftime,wcsftime}.c` and `time_impl.h`: formats are read as glibc does, and what isn't known is copied.
+- `libc-top-half/musl/src/time/__tz.c`: a rule in `TZ` takes hours from -167 to 167, and zone files of version 4 are read.
+- `libc-top-half/musl/src/ctype/{casemap.h,iswlower.c}` and `src/regex/{fnmatch.c,tre.h}`: `ß` stays as it is in upper case. `fnmatch` and `regcomp` still match it with `ẞ` when case is ignored.
+- `libc-top-half/musl/src/misc/getopt.c`: one scanner for `getopt`, `getopt_long` and `getopt_long_only`, with glibc's order and messages. It replaces `getopt_long.c`.
+- `libc-top-half/musl/src/stdio/{__fdopen,stdin,stdout}.c` and `src/internal/stdio_impl.h`: buffers of 4,096 bytes instead of `BUFSIZ`.
+- `libc-top-half/musl/src/stdio/{__stdio_exit,__stdio_write,__stdout_write,__towrite,fclose,fflush,freopen,ofl,setvbuf}.c`: a full buffer goes out by itself, `stdout` looks for a terminal before its first output, and `fflush` keeps the unread input of a pipe. `__stdio_dispatch_write.c` is gone.
+- `libc-top-half/musl/src/conf/{fpathconf,sysconf}.c` and `include/{limits,sys/param}.h`: glibc's answers for transfer sizes and links, and the kernel's limit for `_SC_ARG_MAX`. `ARG_MAX` and `NCARGS` are gone.
+- `libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c`: `__wasilibc_nocwd_openat_nomode` creates files with 0666 and the umask.
 
 Original Waffle code:
 
 - `libc-bottom-half/headers/private/wasi/waffle_start.h`: the records that `execve` and `posix_spawn` hand to the kernel ([contract](host-abi.md#start-records)). They replace JSON.
 - `libc-bottom-half/sources/waffle-inotify.c`: the four calls of `<sys/inotify.h>` over `runtime_fs.inotify_*`.
+- `libc-bottom-half/headers/private/wasi/waffle_limits.h`: a copy of this repository's [`waffle_limits.h`](../packages/waffle/kernel/abi/generated/waffle_limits.h).
+- `libc-bottom-half/sources/{command-args,progname,__main_void}.c` and `headers/private/wasi/command-args.h`: read the arguments once and set the program's name before its constructors run.
+- `libc-bottom-half/sources/waffle-process.c`: `execvp`, `execvpe` and `execlp` give a file without a known format to `/bin/sh`.
+- `libc-bottom-half/sources/{waffle-process,waffle-signal-ops}.c`: the waits take `__WALL`, `waitid` refuses unknown options, and `raise(0)` returns 0.
 - `libc-bottom-half/sources/waffle-process.c`: `wait3` and `wait4` report the time that `runtime_proc.waitid` gives with `WUSAGE`.
 - `libc-bottom-half/clocks/children-time.h` and `libc-bottom-half/sources/waffle-process.c`: `times` and `getrusage(RUSAGE_CHILDREN)` ask `runtime_proc.children_cpu_time` for the time of the children that were waited for.
 - `libc-bottom-half/cloudlibc/src/libc/time/CLOCK_{PROCESS,THREAD}_CPUTIME_ID.c`: the two clocks.
+- `libc-bottom-half/sources/waffle-continuation-fork.c`: a child of `fork` frees the streams that other threads had locked.
 - `libc-bottom-half/sources/waffle-continuation-fork.c`: without threads, `vfork` tells the kernel that the child borrows the memory of its parent.
 - `libc-bottom-half/headers/private/wasi/waffle_vfork.h` and `libc-bottom-half/sources/{waffle-continuation-fork,waffle-signal,waffle_rlimit}.c`: that child shares its parent's memory, so `vfork` notes the parent's signal actions and stack limits and puts them back before the parent goes on.
 

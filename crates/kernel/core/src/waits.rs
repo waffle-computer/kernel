@@ -21,7 +21,7 @@ use ground::free::Neighbours;
 use ground::ids::{FileId, Owner, Slot, WatchId};
 use ground::lock::{Locked, bit_of};
 use ground::tables::events::Epoll;
-use ground::tables::files::{WaitList, WaitSite, mask_words};
+use ground::tables::files::{WaitList, WaitSite, words_in_use};
 
 // Waiting
 
@@ -207,7 +207,7 @@ fn wake_threads(me: Locked, list: &WaitList) {
 }
 #[inline(always)]
 fn notify<const MAY_LEAVE_POLL: bool>(me: Locked, list: &WaitList) {
-    for part in 0..mask_words() {
+    for part in 0..words_in_use(me) {
         let word = list.waiting.at(part);
         let mut waiting = word.get();
         if waiting == 0 {

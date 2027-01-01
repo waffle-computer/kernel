@@ -6,7 +6,7 @@ import {
   type WebTransportFactory,
   type WebTransportLike,
 } from "../src/tcp-webtransport.js"
-import type { ClientWebSocket } from "../src/tcp-websocket.js"
+import { PlayedWebSocket } from "./played-websocket.js"
 
 const target = { host: "echo.example", port: 80 }
 const remote = { address: "8.8.8.8", port: 80, family: "IPv4" } as const
@@ -49,26 +49,9 @@ function fixture(
 ) {
   let sockets = 0
   let discoveries = 0
-  const websocket: (url: string) => ClientWebSocket = () => {
+  const websocket = () => {
     sockets++
-    let events: Parameters<ClientWebSocket["listen"]>[0]
-    return {
-      bufferedAmount: 0,
-      listen(value) {
-        events = value
-        queueMicrotask(value.open)
-        return () => {}
-      },
-      send(value) {
-        if (typeof value === "string")
-          queueMicrotask(() =>
-            events.message(JSON.stringify({ v: 1, ok: true, remote, window: 262144 })),
-          )
-      },
-      close(code) {
-        queueMicrotask(() => events.close(code))
-      },
-    }
+    return new PlayedWebSocket(JSON.stringify({ v: 1, ok: true, remote, window: 262144 }))
   }
   const relay = createRelayConnect({
     ...limits,

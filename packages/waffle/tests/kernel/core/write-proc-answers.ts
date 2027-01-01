@@ -1,8 +1,6 @@
 /** Inspect proposed answers with the current rollback schedule before replacing the file. */
 import { writeFileSync } from "node:fs"
-import { Core } from "./builds.ts"
 import { HISTORY_FILE, type Proposal, RECORDED } from "./proc-history.ts"
-import { runNames } from "./proc-names.ts"
 import { buildPackage, PackageScript } from "../runner/package-files.ts"
 
 const WRITE = "--write"
@@ -33,8 +31,11 @@ const proposal: Proposal = {
     if (changed) changes++
   },
 }
-process.env.LAB_CORE ??= Core.CHECKED
+// First, because everything else takes only the kernel of the build that it finds when it is imported.
 await buildPackage(PackageScript.KERNEL)
+const { Core } = await import("./builds.ts")
+process.env.LAB_CORE ??= Core.CHECKED
+const { runNames } = await import("./proc-names.ts")
 await runNames(proposal)
 if (proposal.rows.length !== RECORDED) throw new Error("incomplete proc history")
 console.log(`${changes} changed steps in ${RECORDED} seeds`)

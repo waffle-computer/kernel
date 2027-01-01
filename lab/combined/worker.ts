@@ -4,7 +4,7 @@
 import "../../packages/waffle/kernel/worker/worker.ts"
 import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import { DASH, type Launch, type Result, sh } from "./driver.ts"
-import { bind } from "../../packages/waffle/kernel/worker/join.ts"
+import { bind } from "../../packages/waffle/kernel/worker/start/join.ts"
 import { workerWith } from "../../packages/waffle/kernel/worker/receive.ts"
 import type { ToWorker } from "../../packages/waffle/kernel/worker/messages.ts"
 import { CASES } from "../../packages/waffle/tests/kernel/cases/shell-cases.ts"

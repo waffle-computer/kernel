@@ -422,6 +422,17 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
       step(Act.CRASH_DISK, 1, REST_MS),
     ],
   },
+  // The browser stops the first tab with the volume, and a new one waits for it.
+  "says-nothing-of-a-silent-leader": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.SUSPEND, 0, 1500),
+      step(Act.OPEN, 0, 2 * REST_MS, 1),
+      step(Act.SHOW, 0, REST_MS),
+    ],
+  },
   // The same page of the first tab is kept. Another one is hidden while it starts, and is busy for longer than its disk Worker lives.
   "asks-long-after-its-disk-worker-is-gone": {
     engine: Engine.Chromium,
