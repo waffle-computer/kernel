@@ -49,6 +49,7 @@ function get(target: Elements, index: number): number {
   realm.baton.step(C.PLAIN_ODDS)
   const value = target[index]!
   realm.saw(Op.READ, id, address, wordOf(value))
+  if (target.$scale === 1) realm.read(id, address, value)
   return value
 }
 function set(target: Elements, index: number, value: number): number {
