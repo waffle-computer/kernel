@@ -8,6 +8,9 @@ const SOURCES = join(import.meta.dir, "../guests")
 const from = (folder: string, name: string): Guest => guestOf(join(SOURCES, folder, `${name}.c`))
 const TERMINALS = join(SOURCES, "terminals")
 
+/** It fills all that it may have. */
+const HEAP = ["-Wl,--max-memory=268435456"]
+
 const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", "core"]
   .map((name) => from("combined", name))
   .concat(
@@ -20,6 +23,12 @@ const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", 
     ["threads", "jsguest", "jsnamed", "costs"].map((name) => from("threads", name)),
     // The same program under a name that runs behind a lane.
     { name: "costs-lane", source: join(SOURCES, "threads/costs.c") },
+    { ...from("threads", "heap"), flags: HEAP },
+    {
+      name: "heap-lane",
+      source: join(SOURCES, "threads/heap.c"),
+      flags: HEAP.concat("-DBEHIND_LANE"),
+    },
     from("forks", "forker"),
     from("clocks", "clock"),
     { name: "clock-lane", source: join(SOURCES, "clocks/clock.c") },

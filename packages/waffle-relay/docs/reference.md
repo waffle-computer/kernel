@@ -13,7 +13,7 @@
 
 `endpoint` is an HTTPS root URL without credentials, query or fragment. HTTP is accepted only for `localhost`, `127.0.0.1` and `[::1]`. `getToken` runs for every connect. Tokens never enter the URL or guest state. Both carrier implementations load dynamically on the first connection. The default order is `["webtransport", "websocket"]`. WebTransport selection includes authenticated discovery, a ready session and creation of a bidirectional stream. That carrier setup has a three-second deadline. An unavailable API, invalid hash, discovery failure, session failure, stream-creation failure or setup timeout can select one WebSocket attempt before the open header is submitted. If setup fails on a reused WebTransport session, that connect falls back without starting cooldown. The client takes the old session out of selection and lets its streams drain while the next connect opens a fresh session. One retired session can drain at a time. While that slot is occupied, another session with a failed allocation stays selectable. Only a failed probe on a session created for that connect can start the five-minute WebSocket preference. Submitting the open header hands the target dial to the relay. From then on only the client deadline below applies, so a target that takes longer than three seconds to accept still opens over WebTransport, and a target timeout reports `ETIMEDOUT`. A failure after header submission is final, even if no reply arrived: the client never sends a second header and never falls back to WebSocket for that connect. A later independent connect can establish a fresh session. No established byte stream is replayed.
 
-Browsers supply Origin. Node and Bun pass `webSocket: createNodeWebSocket(origin)`, imported from `@waffle-os/relay/node`. This adapter sets the exact page origin, disables compression and redirects, and caps messages at 64 KiB plus one type byte on `/v1/tcp` and at 66,056 bytes on `/v1/udp`. For the HTTP routes (`resolve` and WebTransport discovery) they pass `fetch: createNodeFetch(origin)`, which sends the same origin. Custom `webSocket` and `fetch` functions are trusted host adapters, not guest input.
+Browsers supply Origin. Node and Bun pass `webSocket: createNodeWebSocket(origin)`, imported from `@waffle-os/relay/node`. This adapter sets the exact page origin, disables compression and redirects, and caps messages at 64 KiB plus one type byte on `/v1/tcp` and at 66,056 bytes on `/v1/udp`. For the HTTP routes (`resolve` and WebTransport discovery) they pass `fetch: createNodeFetch(origin)`, which sends the same origin. Custom `webSocket` and `fetch` functions are trusted host adapters, not guest input. The client asks a WebSocket to close only with 1000, 4001 or 4003, since a browser refuses most other codes from a page. An adapter can close by itself with another code, as the Node adapter does with 1009 for a message over its cap. If an adapter's `close` throws, the client takes that for the end of the socket: it stops listening, calls `terminate` if the adapter has one, and waits for nothing more.
 
 `connect({ host, port, names? }, signal)` resolves after the successful open reply. `names` (at most two hostnames) may accompany only a numeric `host`; see pinned admission below. The result contains `readable`, `writable`, `remote` and diagnostic `counters`. Reader EOF is the target's FIN. Writer close sends FIN without ending reads. Abort, carrier loss and revocation reset the connection. Reader cancellation normally resets too. After writer FIN, reader cancellation instead discards replies while preserving already-sent uploads until both FINs or the drain deadline. Established connections never reconnect. `revoke()` fences admission synchronously. `close()` also joins allocated carrier cleanup. A caller-aborted connection retains the caller's abort reason. Other failures use redacted `RelayConnectError.code` values.
 
@@ -43,7 +43,8 @@ a TCP pin's do. `trySend` returns false while the carrier holds more than 256 Ki
 IPv6 peer on a family `4` association (an IPv4-mapped address is its IPv4 peer) or more than 65,507
 payload bytes to an IPv4 peer.
 `onDatagram` receives each datagram with its `{ address, port, family }` source. `closed` settles
-with the failure that ended the association, or undefined after `close()`.
+with the failure that ended the association, or undefined after `close()`. A handler that throws
+ends the association with `ECONNRESET`.
 
 ## Native server
 
@@ -120,9 +121,9 @@ A numeric `host` may add `"names": ["db.example"]`: one or two names, each spell
 
 The reply is `{ v: 1, ok: true, remote: { address, port, family }, window: 262144 }` or `{ v: 1, ok: false, code }`. The remote endpoint is the selected numeric target. A client sends no payload before success. A second header or data during opening is a protocol error. WebTransport uses the shared incremental decoder on the actual byte stream. Each open header has a two-byte big-endian length prefix. Prefix bytes and JSON can arrive in arbitrary fragments. Request-header rest rejects before target admission. The server observes and rejects additional input while opening, before its successful reply handoff. A client accepts merged success-header rest only after validating and installing its credit state. The WebSocket path continues to parse its first text message directly.
 
-After open, binary messages begin with a type byte. `0` carries 1 to 65536 data bytes. `1` carries no payload and means FIN. `2` carries a nonzero big-endian u32 credit increment. Each header advertises its sender's receive window, an integer from 16384 through 262144. Each direction starts with the peer's window, which can differ from its own. Duplicate FIN, data after FIN, text after open, invalid types, malformed messages, excess credit and credit overruns close with 1008.
+After open, binary messages begin with a type byte. `0` carries 1 to 65536 data bytes. `1` carries no payload and means FIN. `2` carries a nonzero big-endian u32 credit increment. Each header advertises its sender's receive window, an integer from 16384 through 262144. Each direction starts with the peer's window, which can differ from its own. Duplicate FIN, data after FIN, text after open, invalid types, malformed messages, excess credit and credit overruns break the protocol. The server then closes with 1008. The client closes with 4003, because a browser lets a page close only with 1000 or 3000 to 4999.
 
-Both FINs and all acknowledged data are required for graceful close with 1000. Reset codes are 4001 for target reset, 4002 for idle timeout, 4003 for a relay limit, and 4004 for shutdown. Other abnormal closes are carrier loss. The five-second drain starts only after both logical FINs or guest full close. CREDIT remains valid after local FIN, so a slow reverse transfer can continue. The server preserves TCP half-close and enables `TCP_NODELAY` and keepalive.
+Both FINs and all acknowledged data are required for graceful close with 1000. The server's reset codes are 4001 for target reset, 4002 for idle timeout, 4003 for a relay limit, and 4004 for shutdown. The client closes with 4001 when it gives up a connection. Other abnormal closes are carrier loss. The server logs every client close but the graceful one as `carrier-loss`, without its code. The five-second drain starts only after both logical FINs or guest full close. CREDIT remains valid after local FIN, so a slow reverse transfer can continue. The server preserves TCP half-close and enables `TCP_NODELAY` and keepalive.
 
 These two rules apply on both carriers:
 
@@ -161,10 +162,14 @@ big-endian. A client datagram is:
 A datagram to or from an IPv4 peer, an IPv4-mapped one included, carries at most 65,507 payload
 bytes: IPv4's 65,535-byte length also counts its 20-byte header. A server datagram is type `0`,
 family, source port, source address and payload. A larger message, a payload over its peer's family
-limit, another type, a bad field, an address the association's family cannot reach, a name that is
-not one canonical hostname, or text closes the association with 1008. A payload over the limit is
-refused before rate limits and admission, since no socket could send it. Close 1000 from the client
-ends it. Reset codes are those of the TCP route.
+limit, another type, a bad field, an address the association's family cannot reach, or text breaks
+the protocol, and the server closes the association with 1008. It does the same during pinned
+admission if a name is not one canonical hostname. The client closes with 4003 for a message that it
+cannot decode, as on the TCP route, and when its `onDatagram` handler throws. A payload over the
+limit is refused before rate limits and admission, since no socket could send it. Close 1000 from
+the client ends an open association, and the close log reason is `client-close`; after any other
+client close, and after one before the open, it is `carrier-loss`. The server's reset codes are
+those of the TCP route.
 
 Each datagram to a peer without a live lease runs pinned admission for transport `udp`, under
 `connectTimeoutMs`. Every attempt, admitted or denied, counts against the subject's

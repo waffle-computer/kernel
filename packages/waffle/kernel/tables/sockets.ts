@@ -38,6 +38,7 @@ export enum NetErrno {
   CONNREFUSED = 14,
   CONNRESET = 15,
   DESTADDRREQ = 17,
+  DOM = 18,
   INPROGRESS = 26,
   ISCONN = 30,
   MSGSIZE = 35,

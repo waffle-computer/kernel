@@ -75,10 +75,12 @@ the programs make their calls with the kernel's core, see [below](#simulate-a-vo
   or a volume that is nearly full.
 - `disk-turns` and its variants have three tabs that take the volume from each other. `disk-roots` has
   the two root records alone.
-- `disk-many-names` has two programs in folders with more names than the tables have rows for files. Names come
-  and leave while programs list, change and watch them, and while the disk is late, is full or loses its power.
-  `rows-needed.ts` says for which calls the rows are enough. `names-at-odds.ts` asks of each name that the disk
-  has whether it is in memory or away, and never both.
+- `disk-many-names` has two programs in folders whose names don't fit into memory together, in tables with 64 rows
+  for files. Names come and leave while the programs make, rename, link, list, watch and remove files and folders, keep
+  some open and mount a volume, and while the disk is late, is full or loses its power. A program can also end while it
+  waits. A model knows every name, and `rows-needed.ts` says for which calls the rows are enough. After each step
+  `names-at-odds.ts` asks of each name that the disk has whether it is in memory or can still come, and never both.
+  `many-names-cases.ts` has folders at the limit of the rows. What the search leaves out is [below](#simulate-a-volume-with-the-core).
 - `disk-fixed` and `disk-left-out` are short histories, most of them with every power cut that matters.
   Some have a full volume, and one a page that has no time to answer the disk Worker.
 
@@ -242,6 +244,14 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   over while it waits for the lock, and the shell throws the last key away before it tries again. In the
   last one the page shuts the terminal while the shell has the lock and is about to throw something away,
   also when the last key stops the output.
+- `disk-rest` has a tab that has given its volume to another one. Programs still change files there, and nobody
+  can save that. The first change that would be lost has to wake the disk Worker, which tells the page, and the
+  page keeps a note. The disk Worker's loop, its sleep and the page's notes are the kernel's own. At the end the
+  rules look through the files: when one with a name was changed, there has to be a note, and else there may be
+  none. In `disk-rest/orders.ts` a program ends or stands still before each access of a change while the disk
+  Worker looks or sleeps, or in a `sync`. Another program changes something after that, or nobody does. In two lists
+  the page is left, and a file loses its name while the page looks what to note. The page must leave a note even
+  when it reads the directory before the removal and the file's link count afterwards.
 
 Some things do not happen in these suites yet:
 
@@ -261,6 +271,8 @@ Some things do not happen in these suites yet:
   in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 - `kept-files`: only one thread makes calls that can sleep, and nobody ends without leaving by itself.
+- `disk-rest`: the volume never comes back, and there is no disk, so nobody saves anything meanwhile. No save
+  goes on when the file is given away, and none was refused.
 - `terminal`: one program reads at most, and it always waits for what is typed. Only one list of orders types
   more than the terminal has room for, and no random plan does. No program has a handler for the signal of a
   new size, so nobody checks that it comes. Nobody checks either whether the group in front is told when the
@@ -295,9 +307,9 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
 `a?.b[i]`, `a[i] += 1` or a default. Without an `a`, `a?.b[i]` reads neither the field nor `i`, as in the language.
 Some forms can't be rewritten, such as `a[i] ||= 1`, `a?.b.c[i]` and `const { 5: x } = a`, and are refused when
-the program is built. A `DataView` on shared memory offers only `getUint32` of a whole word, at an address
-that is a multiple of four and with `true` for little-endian. That is one step, like a read of an `Int32Array`. Its other
-reads and all its writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
+the program is built. A `DataView` on shared memory offers only `getUint32`, `getBigInt64` and `setFloat64`, at an
+address that is a multiple of the size and with `true` for little-endian. Each is one step, like an access to a typed array. Its
+other reads and writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
 half done. Nobody ends between the two, and nobody's code is cut off there, as in a browser. `copyWithin`,
 and `set` from shared memory to shared memory, first read in two steps and then write in two. Other functions
 that go through a whole array, such as `indexOf` and `Object.values`, are refused when they run. Other ways
@@ -412,8 +424,9 @@ A run that finds nothing says less there than the words "the core passes" would:
 ### Simulate a volume with the core
 
 The programs of the disk suites make their calls with the core, in a module that is built as the one for a
-page, with the part beside programs in it. Only the number of looks at a lock that is taken is smaller, as in
-all suites on the core. The disk Worker has an instance of that module too, as in a page, and the programs
+page, with the part beside programs in it. Only two numbers are smaller, as in all suites on the core: how often a
+call looks at a lock that is taken, and how often it asks for names before it gives up, which is 128 times here and
+4,096 times in a page. The disk Worker has an instance of that module too, as in a page, and the programs
 can have a turn each time it gives the lock back. Its files, its log and its tree are TypeScript, and so are
 most of the planted faults. `disk-roots` tests that code alone and has no core.
 
@@ -438,6 +451,11 @@ What these suites do not see:
 - Whether the disk Worker would really hear that it is woken: only the word that it waits on is looked at.
 - Files whose contents are not in the volume yet come from a list that the core makes, as the page's
   programs and time zones do. Nothing here has a pending file in one of its folders.
+- A program never waits for the disk in a thread of its own. Its call ends, and is made again after the answer. So
+  nobody checks how such a thread is woken, or how it ends there and another process gets its place.
+- The disk Worker never ends alone while the page goes on.
+- In `disk-many-names` nobody reads what a watch has heard, only that the watched file stays in memory. With 64 rows all
+  names of a folder leave in one hold of the lock, so nothing shows what happens between two holds.
 
 ### Run the simulator for hours
 
@@ -546,7 +564,7 @@ receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 | `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build.                        |
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                                                 |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                                               |
-| `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                                         |
+| `tools/go-sdk/`, `tools/rust-sdk/` and `tools/wayland-sdk/` | Guest toolchains and conformance tests.                                                                                         |
 | `tools/waffle-sim/`                                   | The [simulator](#simulate-crashes-from-a-seed), and in `origin/` the browser models unit tests share.                           |
 | `site/`                                               | The landing page. It has its own `package.json` and [README](../site/README.md).                                                |
 | `docs/`                                               | These docs. [The index](README.md) maps them by kind.                                                                           |
@@ -653,13 +671,13 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts and the kernel's `kernel.wasm` and `kernel-lanes.wasm`, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` downloads `wafflify.wasm`, `wafflify-prepare.wasm` and the kernel's `kernel.wasm` and `kernel-lanes.wasm` from the CI run that `qualify` accepted, which can be the parent's, and checks that they were built from the inputs of the release commit. It builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
 6. `attach-binaries` downloads the verified binary assets by ID, uploads missing or incomplete assets via the GitHub REST API, verifies every asset digest, and publishes the `@waffle-os/relay@<version>` draft release.
 
-To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If the cache entry of `wafflify.wasm` or of the kernel's core was evicted, dispatch `ci.yml` on current `main` (or rerun the original Main CI producer run if the inputs of that module changed since the release commit, as those of the core often do, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
+To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. GitHub keeps the modules that CI makes on `main` for 90 days. If `pack` says that they are gone and the CI run that it names began less than 30 days ago, re-run the job **Shared CI artifacts** of that run, wait until the whole run has passed, and then use **Re-run all jobs** on the original Release run, so that `qualify` accepts the new attempt. GitHub repeats no older run, and `qualify` would accept the same one again. Then merge a change with a changeset, wait until Main CI has passed for it, and release the next version. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
 
 From a clean checkout, pack and verify candidate archives without publishing:
 

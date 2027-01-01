@@ -68,6 +68,10 @@ export const programToolSources = [
   "program-symbols.ts",
   "rust-sdk/cache.ts",
   "rust-sdk/installation.ts",
+  "go-sdk/LICENSE",
+  "go-sdk/library.patch",
+  "go-sdk/README.md",
+  "go-sdk/sdk.ts",
 ] as const
 export const rustSdkBundle = "rust-sdk.tar.gz"
 /**
@@ -91,6 +95,7 @@ export const rustSdkSources = [
   "tools/rust-sdk/cargo-waffle/src/linker.rs",
   "tools/rust-sdk/cargo-waffle/src/main.rs",
   "tools/rust-sdk/cargo.ts",
+  "tools/rust-sdk/chrono.patch",
   "tools/rust-sdk/cli.ts",
   "tools/rust-sdk/config.ts",
   "tools/rust-sdk/driver.ts",
@@ -109,6 +114,7 @@ export const rustSdkSources = [
   "tools/rust-sdk/link.ts",
   "tools/rust-sdk/metadata.ts",
   "tools/rust-sdk/mio.patch",
+  "tools/rust-sdk/nix.patch",
   "tools/rust-sdk/options.ts",
   "tools/rust-sdk/platform.ts",
   "tools/rust-sdk/ports.ts",
@@ -117,9 +123,13 @@ export const rustSdkSources = [
   "tools/rust-sdk/ports/src/lib.rs",
   "tools/rust-sdk/requirements.ts",
   "tools/rust-sdk/rustix.patch",
+  "tools/rust-sdk/socket2.patch",
   "tools/rust-sdk/std.patch",
   "tools/rust-sdk/stop-signal.ts",
   "tools/rust-sdk/target.ts",
+  "tools/rust-sdk/tokio.patch",
+  "tools/rust-sdk/vendor.ts",
+  "tools/rust-sdk/walkdir.patch",
 ] as const
 
 /** Only a checkout of this repository tracks these. The package and an installation of it have no Rust sources. */
@@ -253,7 +263,8 @@ const KERNEL_ASSETS = {
   /** `LANES_FILE` there. */
   lanes: "kernel-lanes.wasm",
   checksums: "kernel.sha256",
-  inputHash: "kernel.input-hash",
+  /** The page's code imports it, so that it knows a module of another build. */
+  inputHash: "kernel-build.ts",
 } as const
 export const KERNEL: BuiltWasm = {
   name: "Kernel",

@@ -47,6 +47,7 @@ static inline const char *error_name(int error) {
       {ENOPROTOOPT, "ENOPROTOOPT"}, {ENOTCONN, "ENOTCONN"},         {ENOTDIR, "ENOTDIR"},
       {ENOTSOCK, "ENOTSOCK"},       {ENXIO, "ENXIO"},               {EOPNOTSUPP, "EOPNOTSUPP"},
       {EPERM, "EPERM"},             {EPIPE, "EPIPE"},               {ESPIPE, "ESPIPE"},
+      {EDOM, "EDOM"},               {EALREADY, "EALREADY"},
   };
   for (size_t at = 0; at < sizeof known / sizeof *known; at++)
     if (known[at].error == error) return known[at].name;

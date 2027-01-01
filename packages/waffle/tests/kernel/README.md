@@ -24,11 +24,10 @@ It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `l
 
 Some suites test what today's C library can't ask for, such as `vfork`. They leave those cases out and say so, unless `WAFFLE_TEST_NEW_LIBRARY` names a folder with `programs-all/` and `sysroot/` of the new one.
 
-The unit tests in the folders beside this file run with `bun test`. Some of them start real programs. They are left out until variables name the programs, and in CI that is an error. This gets the programs, for which it needs the network:
+The unit tests in the folders beside this file run with `bun test`. Some of them start real programs. They are left out until a variable names the programs, and in CI that is an error. `bin/run` in the root of the repository sets it, and gets the programs once:
 
 ```sh
-export $(bun tests/kernel/fetch-programs.ts)
-bun test tests/kernel
+bin/run bun run test tests/kernel/worker tests/kernel/foreign
 ```
 
 ## A new case
@@ -162,12 +161,11 @@ The command says for each case what it has changed. Read that, or the diff: is e
 
 ## File orders and mounts
 
-Run these commands from `packages/waffle`. Choose an empty directory for the built modules. The plain build (`rust`) comes from the package's own folder and not from there. `run.ts` and the commands that write answers bring it up to date, but a script that you start yourself takes what is there. So build that first too.
+Run these commands from `packages/waffle`. Choose an empty directory for the built modules. The plain build (`rust`) comes from the package's own folder and not from there. `build-kernel.ts`, `run.ts` and the commands that write answers bring it up to date, but a script that you start yourself takes what is there. The other builds say that they are of the same build as that one, or no page takes them. So run `build-kernel.ts` again after each change of the Rust code.
 
 ```sh
 export LAB_CORE_MODULES="$PWD/.build/order-core"
 bun scripts/build-kernel.ts "$LAB_CORE_MODULES"
-bun scripts/build-kernel-files.ts
 LAB_CORE=rust bun tests/kernel/core/making.ts
 LAB_CORE=rust bun tests/kernel/core/volumes.ts
 ```
@@ -286,8 +284,10 @@ The suite `costs` times the calls that programs make most and prints nanoseconds
 
 ```sh
 LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts costs chromium           # packaged build
-bun tests/kernel/core/two-builds.ts /tmp/before /tmp/after                  # two folders of `build-kernel.ts`
+bun tests/kernel/core/two-builds.ts /tmp/before@/tmp/main /tmp/after         # another checkout's build, and this one's
 ```
+
+A checkout takes only modules of its own build. So to compare two versions of the Rust code, keep each in a checkout. Run `bun run prepare` and then `bun scripts/build-kernel.ts FOLDER` in both, and name the other checkout after an `@`. Its `two-builds.ts`, `costs.ts`, `caller.ts` and `rounds.ts` have to be the same as here.
 
 A Wasm program makes the calls, as in a system. Don't time a call from JavaScript: turning its arguments into those of a program can take longer than the call. In a page the program is on a stack that the browser can put aside, and from there the way to JavaScript is longer, above all in Firefox.
 

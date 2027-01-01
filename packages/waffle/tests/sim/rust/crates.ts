@@ -16,6 +16,7 @@ export const Crate = {
   DISK_PAGES: join(CRATES, "core/src/disk/pages.rs"),
   DISK_RECORDS: join(CRATES, "core/src/disk/records.rs"),
   DISK_TAKE: join(CRATES, "core/src/disk/take.rs"),
+  DISK_UNSAVED: join(CRATES, "core/src/disk/unsaved.rs"),
   ENDS: join(CRATES, "core/src/ends.rs"),
   EPOLL: join(CRATES, "core/src/epoll.rs"),
   FIFOS: join(CRATES, "core/src/fifos.rs"),

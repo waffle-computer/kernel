@@ -160,6 +160,10 @@ export class Realm {
   loaded(id: number, address: number, value: number): void {
     if (id === WATCHED) this.watch?.loaded?.(address, value)
   }
+  /** And of every plain read of a word in TypeScript. */
+  read(id: number, address: number, value: number): void {
+    if (id === WATCHED) this.watch?.read?.(address, value)
+  }
 }
 
 /** Of the run that this thread is in. It runs one actor at a time. */

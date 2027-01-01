@@ -4,6 +4,8 @@ import { faultIn, listOf, ordersOf, type Part, seedsOf } from "../long-run.ts"
 import { diskInRust, orderInRust, promptInRust, tornInRust } from "./disk-suites.ts"
 import { lateInRust, leftOutInRust, namesInRust, turnsInRust } from "./search-suites.ts"
 import {
+  diskRestInRust,
+  diskRestSearchesInRust,
   lockLivesInRust,
   lockSearchesInRust,
   lockTurnsInRust,
@@ -42,10 +44,12 @@ const searchParts = seeds(lateInRust, LATE_SEEDS).concat(
 export const rustParts: readonly Part[] = [
   ordersOf("the lock in-rust", lockSearchesInRust),
   ordersOf("the parts in-rust", partSearchesInRust),
+  ordersOf("the disk at rest in-rust", diskRestSearchesInRust),
 ].concat(
   seedsOf(lockTurnsInRust, LOCK_SEEDS),
   seedsOf(lockLivesInRust, LOCK_SEEDS),
   partSuitesInRust.map((suite) => seedsOf(suite, PART_SEEDS)),
+  seedsOf(diskRestInRust, PART_SEEDS),
   searchParts,
   seedsOf(diskInRust, VOLUME_SEEDS),
   seedsOf(promptInRust, VOLUME_SEEDS),
