@@ -25,7 +25,7 @@ import { type Expected, FolderNode, Names, type Node, Place } from "./many-names
 import { HAS_CHANGES, LEFT_OUT } from "./many-names-notes.ts"
 import { type NamesVolume, openNames, useRust, WatchedFile } from "./many-names-volume.ts"
 import { type Finding, findingOf, fails, type Referee } from "./referee.ts"
-import { hasRows, isNameless } from "./rows-needed.ts"
+import { hasRows, type InUse, isNameless, type Needs } from "./rows-needed.ts"
 
 /** Before one in so many of the disk Worker's writes and flushes, somebody looks at what a power cut would leave. */
 const PROBE_ONE_IN = 12
@@ -36,6 +36,9 @@ const PROBE_ONE_IN = 12
 const ROUNDS_MOST = 4 * NAMES_MOST
 /** A file says at most this, because each of its bytes does. */
 const VALUE_MOST = 255
+
+/** What a call needs that is about an open file. */
+const NOTHING: Needs = { needs: [] }
 
 /** The power is cut. Nobody takes that for a fault of a call. */
 class PowerCut extends Ended {}
@@ -191,6 +194,7 @@ class ManyNames implements Judge {
         return
       }
       this.caller = program
+      program.calls.callIsOver()
       this.meet(program)
       program.needs = undefined
       const next = doing.next(answer)
@@ -198,12 +202,16 @@ class ManyNames implements Judge {
       call = next.done ? undefined : next.value
     }
   }
-  /** A call can fail for lack of rows that somebody else has only while both are made. */
+  /**
+   * A call can fail for lack of rows that somebody else has only while both are made. `program` has an answer, and what that changes is
+   * not in the model yet. The other one may have heard of too few rows before, and not after the change.
+   */
   private meet(program: Program): void {
     for (const other of this.programs) {
       if (other === program || !(other.isCalling || other.waiting)) continue
       program.meets(other)
       other.meets(program)
+      other.hasLacked ||= !hasRows(other.needs?.() ?? NOTHING, this.inUse(other))
     }
   }
   /** The disk Worker has answered somebody. */
@@ -342,18 +350,25 @@ class ManyNames implements Judge {
   }
   /** Whether the disk or the tables have too little room for the call, and it says which of the two. */
   private mayLack(errno: number, expected: Expected): boolean {
-    const { programs, caller, volume, file, mounted, referee } = this
+    const { caller, isFull, referee } = this
     const isOfDisk = errno === -Errno.NOSPC
     if (!isOfDisk && errno !== -Errno.NOMEM) return false
-    const isFull = file.isDiskFull || volume.isRefusing
-    const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(caller!.meanwhile.kept))
-    const unsaved = isFull ? Array.from(this.unsaved) : []
-    const whole = unsaved.concat(this.shortly(isOfDisk ? ROOM_TRIES : NAMES_MOST))
-    if (hasRows(expected, { kept, whole, mounted }))
+    const shortly = this.shortly(isOfDisk ? ROOM_TRIES : NAMES_MOST)
+    if (!caller!.hasLacked && hasRows(expected, this.inUse(caller!, shortly)))
       return isOfDisk && isFull && Boolean(expected.grows)
     referee.sometimes(NamesWitness.TOO_MANY)
     // A full disk, or a row for a new file that nobody can make free, is no lack of memory.
     return !isOfDisk || isFull || expected.makesIn !== undefined
+  }
+  private get isFull(): boolean {
+    return this.file.isDiskFull || this.volume.isRefusing
+  }
+  /** What has rows beside the call of `program`. */
+  private inUse({ meanwhile }: Program, shortly: readonly Node[] = []): InUse {
+    const { programs, mounted } = this
+    const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(meanwhile.kept))
+    const unsaved = this.isFull ? Array.from(this.unsaved) : []
+    return { kept, whole: unsaved.concat(shortly), mounted }
   }
   /**
    * What has rows only for some time: the folders that another call has needed meanwhile, and what is removed. A call misses these rows

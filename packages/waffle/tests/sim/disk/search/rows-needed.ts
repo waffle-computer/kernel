@@ -19,6 +19,8 @@ const MEMORY_PARTS = 2
 /** The top folder has one that no name leads to. */
 const TOP_ROW = 1
 
+/** What a call needs rows for. */
+export type Needs = Pick<Expected, "needs" | "makesIn">
 /** What can't leave memory while a call is made. */
 export interface InUse {
   /** Somebody has these open, or watches them. Only the names that lead there stay. */
@@ -30,10 +32,7 @@ export interface InUse {
 }
 
 /** Whether all rows are there that the call needs. */
-export function hasRows(
-  { needs, makesIn }: Pick<Expected, "needs" | "makesIn">,
-  { kept, whole, mounted }: InUse,
-): boolean {
+export function hasRows({ needs, makesIn }: Needs, { kept, whole, mounted }: InUse): boolean {
   // A call that needs no names and makes none can't miss a row for one.
   if (needs.length === 0 && makesIn === undefined) return true
   const all = needs.concat(kept.flatMap(wayTo), whole.flatMap(wayInto))

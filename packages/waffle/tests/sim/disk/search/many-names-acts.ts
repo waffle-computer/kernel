@@ -16,6 +16,7 @@ import {
 } from "./many-names-model.ts"
 import { contentsOf, valueOf } from "./many-names-volume.ts"
 import { fails } from "./referee.ts"
+import type { Needs } from "./rows-needed.ts"
 
 /** Each call is made until it has an answer, and that comes back. */
 export type Doing = Generator<() => number, void, number>
@@ -45,8 +46,10 @@ export class Program {
   readonly brief = new Map<number, Node>()
   /** By the numbers of the watches. */
   readonly watched = new Map<number, Node>()
-  /** The folders that its call needs, as long as that has no answer. */
-  needs: (() => readonly FolderNode[]) | undefined
+  /** What its call needs, as long as that has no answer. */
+  needs: (() => Needs) | undefined
+  /** There were too few rows for its call at some moment since that began. */
+  hasLacked = false
   /** What others have used while its call waited, and the folders that they have needed. */
   readonly meanwhile = { kept: new Set<Node>(), needed: new Set<FolderNode>() } as const
   constructor(
@@ -67,10 +70,11 @@ export class Program {
   /** Others call while this one does. Each may miss the rows that the other one has. */
   meets({ meanwhile }: Program): void {
     for (const node of this.uses) meanwhile.kept.add(node)
-    for (const folder of this.needs?.() ?? []) meanwhile.needed.add(folder)
+    for (const folder of this.needs?.().needs ?? []) meanwhile.needed.add(folder)
   }
   /** Nothing that others have done so far matters to its next call. */
   forget(): void {
+    this.hasLacked = false
     this.meanwhile.kept.clear()
     this.meanwhile.needed.clear()
   }
@@ -191,7 +195,7 @@ export class Acts {
     expected: (names: Names) => Expected,
   ): Doing {
     const { judge } = this
-    program.needs = () => expected(judge.names).needs
+    program.needs = () => expected(judge.names)
     const answer = yield call
     const wanted = expected(judge.names)
     if (judge.agree(what, answer, wanted)) judge.changed(wanted.changes ?? [])
@@ -208,7 +212,7 @@ export class Acts {
     const { judge } = this
     const { calls, brief } = program
     const path = pathOf(folder, name)
-    program.needs = () => judge.names.make(folder, name).needs
+    program.needs = () => judge.names.make(folder, name)
     const handle = yield () => calls.open(path, OpenFlag.CREAT | OpenFlag.WRITE, FILE_MODE)
     const made = judge.names.make(folder, name)
     if (!judge.agree(`write ${path}`, handle, made)) return
@@ -238,7 +242,7 @@ export class Acts {
   ): Generator<() => number, Opened | undefined, number> {
     const { names } = this.judge
     const path = pathOf(folder, name)
-    program.needs = () => this.judge.names.nodeAt(folder, name).expected.needs
+    program.needs = () => this.judge.names.nodeAt(folder, name).expected
     const handle = yield () => program.calls.open(path, OpenFlag.READ, 0)
     const { expected } = names.nodeAt(folder, name)
     if (!this.judge.agree(`open ${path}`, handle, expected)) return undefined
@@ -281,7 +285,7 @@ export class Acts {
     const { node, handle } = kept
     if (node instanceof FileNode) return yield* this.read(program, kept)
     let found: readonly string[] = []
-    program.needs = () => [node]
+    program.needs = () => this.needing(node)
     const errno = yield () => {
       const names = calls.names(handle)
       if (typeof names === "number") return names
@@ -306,7 +310,7 @@ export class Acts {
     const { calls, watched } = program
     const { names } = this.judge
     const path = pathOf(folder, name)
-    program.needs = () => this.judge.names.nodeAt(folder, name).expected.needs
+    program.needs = () => this.judge.names.nodeAt(folder, name).expected
     const number = yield () => calls.beginToWatch(path, ALL_CHANGES)
     if (!this.judge.agree(`watch ${path}`, number, names.nodeAt(folder, name).expected)) return
     watched.set(number, names.shownAt(folder, name)!)
@@ -329,7 +333,7 @@ export class Acts {
     const { handle, listing } = open
     const most = PARTS[value % PARTS.length]!
     let part: readonly Listed[] = []
-    program.needs = () => [listing.folder]
+    program.needs = () => this.needing(listing.folder)
     const errno = yield () => {
       const names = calls.namesBehind(handle, listing.cookie, most)
       if (typeof names === "number") return names
@@ -355,7 +359,7 @@ export class Acts {
     folder: string,
   ): Generator<() => number, OpenListing | undefined, number> {
     const { calls } = program
-    program.needs = () => this.judge.names.folderAt(folder).needs
+    program.needs = () => this.judge.names.folderAt(folder)
     const handle = yield () => calls.open(folder, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
     const found = this.judge.names.folderAt(folder)
     const expected = { ...this.fine(), errno: 0 - found.errno, needs: found.needs }

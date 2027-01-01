@@ -282,9 +282,10 @@ interface Bringing {
 export class CallsInRust implements Calls {
   /** A call waits for a page or a name. The question is in the tables. */
   isWaiting = false
-  /** How often the call that was over last had to ask the disk Worker. */
+  /** That call is being made again. What the disk has answered is for it alone. */
+  private isGoingOn = false
+  /** How often the call that was over last has asked the disk Worker, as the core counts that. */
   asked = 0
-  private asking = 0
   /** What it waits for is not a page or a name but a save, which makes room. */
   private isForRoom = false
   /** The contents that a call brings which waits. */
@@ -343,6 +344,7 @@ export class CallsInRust implements Calls {
     for (let asks = 0; asks < ASKS_MOST; asks++) {
       const answer = this.tried(name, call)
       if (answer !== BLOCK) {
+        this.asked = this.asks?.count ?? this.page.asked
         this.over()
         return answer
       }
@@ -357,10 +359,8 @@ export class CallsInRust implements Calls {
     const refusal = this.asks?.hear() ?? 0
     if (refusal !== 0) return refusal
     const answer = this.watch.made(name, () => call() ?? this.putOff(name))
-    if (answer === BLOCK) {
-      this.asking++
-      this.asks?.asked()
-    } else if (this.asks?.isLeftOpen) this.watch.leftQuestion(name)
+    if (answer === BLOCK) this.asks?.asked()
+    else if (this.asks?.isLeftOpen) this.watch.leftQuestion(name)
     return answer
   }
   /** A call about bytes waits first for what an ended program has asked in this row. No other call may be left to TypeScript. */
@@ -389,10 +389,8 @@ export class CallsInRust implements Calls {
   /** What the disk Worker has answered is of no use to the next call. */
   private over(): void {
     if (this.isWaiting) return
-    this.asked = this.asking
-    this.asking = 0
     this.asks?.over()
-    this.watch.made("over", () => this.page.over())
+    if (!this.isGoingOn) this.watch.made("over", () => this.page.over())
   }
   /** Nothing can be brought for it, and the next save may make room. */
   get waitsForSave(): boolean {
@@ -405,7 +403,13 @@ export class CallsInRust implements Calls {
     if (!this.isWaiting || !this.isAnswered) return
     this.isWaiting = false
     this.isForRoom = false
+    this.isGoingOn = true
     goOn()
+    this.callIsOver()
+  }
+  /** Whoever goes on after it has waited makes another call now, and the core counts its questions from the start. */
+  callIsOver(): void {
+    this.isGoingOn = false
     this.over()
   }
 

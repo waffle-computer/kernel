@@ -80,7 +80,7 @@ const plan = (
   steps: readonly NamesStep[],
   { fails = [], reaches = [] }: Partial<Pick<NamesCase, "fails" | "reaches">> = {},
 ): NamesCase => ({ name, input: { filled, large, steps }, fails, reaches })
-const { FULL, GAVE_UP, LEFT, LISTED_CHANGES, TOO_MANY, WAITED } = NamesWitness
+const { FULL, GAVE_UP, LEFT, LISTED_CHANGES, MEANWHILE, TOO_MANY, WAITED } = NamesWitness
 
 /**
  * The top folder and its four names take five of the 63 rows, and every name of a folder takes one more. A larger folder can't be looked
@@ -274,6 +274,21 @@ export const namesCases: readonly NamesCase[] = [
     {
       fails: [says(moving(LARGE, startName(0), FILLED, "new0"), Errno.NOMEM)],
       reaches: [LEFT, TOO_MANY],
+    },
+  ),
+  // At first there is one name too many.
+  plan(
+    "a call lacks a row although another one makes it free before the answer",
+    [0, MOST_NAMES + 1],
+    [
+      {
+        ...look(LARGE, startName(0), { program: PROGRAM }),
+        beside: [{ after: 10, step: plain(NamesAct.REMOVE_FOLDER, TOP, "c") }],
+      },
+    ],
+    {
+      fails: [says(`open ${pathOf(LARGE, startName(0))}`, Errno.NOMEM)],
+      reaches: [MEANWHILE, TOO_MANY],
     },
   ),
   plan(
