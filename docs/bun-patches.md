@@ -369,9 +369,12 @@ is original.
 
 [Go 1.27.5](https://github.com/golang/go/tree/go1.27.5) uses the [BSD-3-Clause license](../tools/go-sdk/LICENSE).
 The [Go SDK](../tools/go-sdk/README.md) compiles programs with the official toolchain and
-replaces `internal/syscall/unix/at_wasip1.go`, `os/stat_wasip1.go`, `syscall/fs_wasip1.go` and
-`syscall/syscall_wasip1.go` through Go's `-overlay` flag. The changes call `runtime_fs` for modes,
-creation modes, `umask` and the current folder, and leave `..` in paths to the kernel. A Go program that the SDK builds contains them. `tests/go-tests.patch`
+replaces `internal/syscall/unix/at_wasip1.go`, `os/stat_wasip1.go`, `runtime/fds_nonunix.go`,
+`syscall/fs_wasip1.go`, `syscall/syscall_wasip1.go` and `time/zoneinfo_wasip1.go` through Go's
+`-overlay` flag. The changes call `runtime_fs` for modes, creation modes, `umask` and the current
+folder, and leave `..` in paths to the kernel. Two files do what Go's own code does on Unix:
+`runtime/fds_nonunix.go` opens `/dev/null` for closed standard descriptors as `runtime/fds_unix.go`
+does, and `time/zoneinfo_wasip1.go` is `time/zoneinfo_unix.go` with another build tag. A Go program that the SDK builds contains them. `tests/go-tests.patch`
 only takes out lines of Go's tests that skip rights and paths on WASI, and nothing that ships contains it.
 
 ## Device number macros
