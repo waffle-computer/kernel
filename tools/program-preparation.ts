@@ -206,8 +206,9 @@ export function validatePreparation(
   return { receipt, imports: preparedInstrumentationImports(receipt.profile) }
 }
 
-/** Wafflify sees the program without names and names a function by its index, as in `function 12`. */
-const FUNCTION_INDEX = /\bfunction (\d+)\b/g
+/** Wafflify sees the program without names and names the function that it refuses by its index. Its other messages can
+ * have an index from after a pass that removed an import, so they get no name. */
+const FUNCTION_INDEX = /\bfunction (\d+)(?= has a body of )/g
 
 /** A program without usable names must not hide the error it is asked for. */
 function namesIn(named: Uint8Array) {
