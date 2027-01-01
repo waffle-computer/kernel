@@ -3,10 +3,10 @@ import { expect, test } from "bun:test"
 import { Head } from "../../../kernel/tables/store.ts"
 import { NO_ERROR } from "../../../store/disk/head-values.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
-import { type Mutant, runCase, Verdict, type World } from "../engine.ts"
+import { type Decisions, type Mutant, runCase, Verdict, type World } from "../engine.ts"
 import { Engine } from "./browser/browser.ts"
 import { REFUSES } from "./browser/firefox.ts"
-import { TabsRule as Rule } from "./names.ts"
+import { TabsExcuse as Excuse, TabsRule as Rule } from "./names.ts"
 import { WORKSPACE } from "./protocol.ts"
 import { Site } from "./site.ts"
 import { storeFile } from "./sources.ts"
@@ -24,8 +24,6 @@ type Play = (site: Site, world: World) => Promise<void>
 interface History {
   readonly play: Play
   readonly times?: Times
-  /** Firefox refuses each question about files that the clear overtakes. Otherwise they wait. */
-  readonly refuses?: boolean
   readonly fault?: Mutant
 }
 
@@ -162,16 +160,6 @@ function inLine(knowsSign: boolean): Play {
   }
 }
 
-/** The sign isn't there yet, so nothing tells that the site was cleared. */
-async function refused(site: Site, world: World): Promise<void> {
-  const start = open(site, "refused")
-  await site.pause(60)
-  site.clear()
-  await site.pause(REST_MS)
-  world.always(Rule.SETTLES, start.hasEnded, "a start ends when its question is refused")
-  await saveAndRead(site, world)
-}
-
 async function twice(site: Site, world: World): Promise<void> {
   for (const name of ["first", "second"]) {
     const leader = open(site, name)
@@ -193,11 +181,6 @@ const histories: Record<string, History> = {
   "a save in a synchronous file call": { play: saving, times: { work: 400, delay: 2, clear: 300 } },
   "a start in line with the old sign": { play: inLine(true), times: { delay: 2 } },
   "a start in line without the old sign": { play: inLine(false), times: { delay: 2, sign: 600 } },
-  "a start that asks for the folder's files": {
-    play: refused,
-    times: { delay: 15, sign: 600 },
-    refuses: true,
-  },
   "a fresh leader between two clears": { play: twice },
   "a Worker asleep with an open file": {
     play: idle,
@@ -235,18 +218,9 @@ const histories: Record<string, History> = {
   },
 }
 
-class Refusing extends WrittenTimes {
-  override pick(stream: string, options: number): number {
-    return stream === REFUSES ? 1 : super.pick(stream, options)
-  }
-}
+type Built = Awaited<ReturnType<typeof buildTabs>>
 const right = await buildTabs()
-async function run(
-  { play, times = {}, refuses }: History,
-  fault?: Mutant,
-  engine: Engine = Engine.Firefox,
-) {
-  const programs = fault ? await buildTabs(fault) : right
+function run(programs: Built, play: Play, decisions: Decisions, engine: Engine = Engine.Firefox) {
   const { fingerprint } = programs
   const run = async (world: World): Promise<void> => {
     const site = new Site(world, programs, engine)
@@ -254,22 +228,112 @@ async function run(
     await site.end()
     site.stopLooking()
   }
-  return runCase(
-    { suite: tabsSuite, prepared: { fingerprint, run }, mutant: fault?.name },
-    { seed: 0n, input: {}, decisions: refuses ? new Refusing(times) : new WrittenTimes(times) },
-  )
+  const subject = { suite: tabsSuite, prepared: { fingerprint, run }, mutant: undefined }
+  return runCase(subject, { seed: 0n, input: {}, decisions })
 }
 
 test.each(Object.entries(histories))("Firefox clears during %s", async (_name, history) => {
-  const control = await run(history)
+  const { play, times = {}, fault } = history
+  const control = await run(right, play, new WrittenTimes(times))
   expect(control.violation).toBeUndefined()
   expect(control.verdict).toBe(Verdict.PASSED)
-  if (!history.fault) return
-  const broken = await run(history, history.fault)
+  if (!fault) return
+  const programs = await buildTabs(fault)
+  const broken = await run(programs, play, new WrittenTimes(times))
   expect(broken.violation?.property).toBe(Rule.OLD_ENDS)
   for (const engine of [Engine.Chromium, Engine.StuckChromium, Engine.WebKit]) {
-    const other = await run(history, history.fault, engine)
+    const other = await run(programs, play, new WrittenTimes(times), engine)
     expect(other.violation).toBeUndefined()
     expect(other.verdict).toBe(Verdict.PASSED)
   }
+})
+
+// A start whose questions about files the browser refuses, because a clear overtakes them
+
+const STEP_MS = 3
+const range = (from: number, to: number): readonly number[] =>
+  Array.from({ length: (to - from) / STEP_MS + 1 }, (_, at) => from + at * STEP_MS)
+/** In these a start without a sign asks for its folder, lists it, and makes and opens its file. It has waited half a second for the sign. */
+const UNAWARES = { times: { delay: 15, sign: 600 }, clearsAt: range(576, 648) } as const
+/** The same with a sign that was there at once. */
+const AWARE = { times: { delay: 15 }, clearsAt: range(60, 180) } as const
+const SENTENCE = "the browser refused the site's files and gave no reason"
+
+/** It refuses each question that a clear overtakes. Otherwise some wait for the end of the clear. */
+class Refusing extends WrittenTimes {
+  override pick(stream: string, options: number): number {
+    return stream === REFUSES ? 1 : super.pick(stream, options)
+  }
+}
+/** What the first tab says at its end. */
+async function startIn(programs: Built, times: Times, clearAt: number | undefined) {
+  let says = ""
+  const play: Play = async (site, world) => {
+    const start = open(site, "start")
+    if (clearAt !== undefined) {
+      await site.pause(clearAt)
+      site.clear()
+    }
+    await site.pause(REST_MS)
+    says = String(start.state.error)
+    if (start.hasEnded) await saveAndRead(site, world)
+  }
+  const { violation, coverage } = await run(programs, play, new Refusing(times))
+  return { says, violation, isExcused: Excuse.REFUSED_START in coverage.sometimes }
+}
+const REFUSES_ALL: Mutant = {
+  name: "every-listing-is-refused",
+  file: storeFile("disk-file.ts"),
+  find: "  for await (const name of root.keys()) names.push(name)\n",
+  replace: "  throw undefined\n",
+}
+const ASKS_NO_SIGN: Mutant = {
+  name: "asks-no-sign-what-a-refusal-meant",
+  file: storeFile("disk-file.ts"),
+  find: "    const sign = await look.sign\n    await stopIfCleared(sign)\n",
+  replace: "    throw error\n",
+}
+
+test("a start without a sign may say only that its files were refused in a clear, and the next tab saves", async () => {
+  const said = new Set<string>()
+  for (const clearAt of UNAWARES.clearsAt) {
+    const { says, violation, isExcused } = await startIn(right, UNAWARES.times, clearAt)
+    expect(violation).toBeUndefined()
+    expect(isExcused).toBe(true)
+    said.add(says)
+  }
+  const all = Array.from(said).join()
+  expect(all).toContain(SENTENCE)
+  expect(all).toContain("NotFoundError: Entry not found")
+})
+test("nothing excuses the same end without a clear", async () => {
+  const { violation, isExcused } = await startIn(
+    await buildTabs(REFUSES_ALL),
+    UNAWARES.times,
+    undefined,
+  )
+  expect(isExcused).toBe(false)
+  expect(violation?.property).toBe(Rule.TELLS_WHY)
+  expect(violation?.cause).toContain(SENTENCE)
+})
+test("a start with a sign from before the clear says that the site was cleared", async () => {
+  const forgets = await buildTabs(ASKS_NO_SIGN)
+  const found = new Set<string>()
+  for (const clearAt of AWARE.clearsAt) {
+    expect((await startIn(right, AWARE.times, clearAt)).violation).toBeUndefined()
+    const { violation } = await startIn(forgets, AWARE.times, clearAt)
+    if (violation) found.add(violation.property).add(violation.cause)
+  }
+  const all = Array.from(found).join()
+  expect(all).toContain(Rule.TELLS_WHY)
+  expect(all).toContain(SENTENCE)
+})
+test("the excuse doesn't hide a site that refuses its files for good", async () => {
+  const { violation, isExcused } = await startIn(
+    await buildTabs(REFUSES_ALL),
+    UNAWARES.times,
+    UNAWARES.clearsAt[0],
+  )
+  expect(isExcused).toBe(true)
+  expect(violation?.property).toBe(Rule.TELLS_WHY)
 })

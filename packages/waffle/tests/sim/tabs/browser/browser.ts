@@ -33,7 +33,8 @@ export const Engine = {
   /**
    * A clear ends the connections to the databases first. Then the browser waits until each page and Worker has closed its files, and only
    * then deletes everything at once. The locks stay, and a folder from before the clear counts as the same one. All of it is in
-   * its source, and the locks were seen in 162.
+   * its source, and the locks were seen in 162. This is Firefox on a desktop, where a hidden page goes on like any other. On Android it
+   * suspends such a page, which isn't played.
    */
   Firefox: "firefox",
 } as const
@@ -110,6 +111,10 @@ export interface FileNews {
   writes(client: string, bytes: Uint8Array, before: Uint8Array): void
   /** It takes the lock away from whoever has it, before that happens. */
   steals(client: string, lock: string): void
+  /** In Firefox: a clear began while its question about the folder or a file was under way. */
+  overtakes(client: string): void
+  /** A page or a Worker knows now which sign the site has. */
+  readsSign(client: string): void
   /** It asks who has which lock, of all locks. */
   asksForAll(client: string): void
 }
@@ -135,6 +140,7 @@ export class Browser {
     this.databases = new SiteDatabases(
       (client, run) => this.post(client, run, "database"),
       this.firefox,
+      (client) => news.readsSign(client),
     )
     this.origin = new Origin({
       post: (client, run, why) => this.post(client, run, why),
@@ -191,7 +197,8 @@ export class Browser {
   }
   private fileAnswer(files: OpfsClient): Promise<void> {
     const post = (run: () => void): void => this.post(files.name, run, "file")
-    return this.firefox?.askFiles(files, post) ?? new Promise(post)
+    const overtaken = (): void => this.news.overtakes(files.name)
+    return this.firefox?.askFiles(files, post, overtaken) ?? new Promise(post)
   }
   private navigatorOf({ actor, files, bind }: Client): object {
     const { origin } = this

@@ -89,6 +89,12 @@ export class Tab {
    * later, and by then another clear can have mended them.
    */
   isRefusedByChance: boolean | undefined
+  /** Its last disk Worker has read the site's sign. */
+  private hasSign = false
+  /** The same, and a clear has begun since. So that Worker can tell. */
+  private hasOldSign = false
+  /** In Firefox: a clear has overtaken a question of its last disk Worker about its files. */
+  private wasOvertaken = false
   /** Since its last start, an old tab's question from before a clear has deleted the site's files. Nobody has told this one. */
   hasLostFiles = false
   /** So many of its changes are in the workspace's file. */
@@ -129,6 +135,24 @@ export class Tab {
   isRefused(client: string, isByChance: boolean): void {
     if (this.page.workers.at(-1)?.actor.name !== client) return
     this.isRefusedByChance = isByChance && this.isRefusedByChance !== false
+  }
+  /** It has a new disk Worker. */
+  forgetsSign(): void {
+    this.hasSign = this.hasOldSign = this.wasOvertaken = false
+  }
+  readsSign(client: string): void {
+    this.hasSign ||= this.page.workers.at(-1)?.actor.name === client
+  }
+  isOvertaken(client: string): void {
+    this.wasOvertaken ||= this.page.workers.at(-1)?.actor.name === client
+  }
+  /** Its start can't know that there was a clear, and the browser may have refused its files for that. */
+  get isRefusedUnawares(): boolean {
+    return !this.isReady && this.wasOvertaken && !this.hasOldSign
+  }
+  clearBegins(): void {
+    this.hasClearBegun = this.hasRuntimeClearBegun = true
+    this.hasOldSign ||= this.hasSign
   }
   /** The site's data is gone, and with it the files that its runtime has open. */
   isCleared(): void {

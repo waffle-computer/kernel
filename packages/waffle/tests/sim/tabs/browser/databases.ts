@@ -30,7 +30,8 @@ class Connection {
   constructor(
     private readonly database: Database,
     private readonly answer: (run: () => void) => void,
-    private readonly firefox?: FirefoxStorage,
+    private readonly firefox: FirefoxStorage | undefined,
+    private readonly onRead: () => void,
   ) {}
   createObjectStore(name: string): { put(value: unknown, key: unknown): void } {
     const rows: Rows = new Map()
@@ -70,6 +71,7 @@ class Connection {
         return transaction.onabort?.()
       }
       request.result = this.database.get(name)?.get(key)
+      this.onRead()
       request.onsuccess?.()
       transaction.oncomplete?.()
     })
@@ -90,7 +92,9 @@ export class SiteDatabases {
   private waiting: (() => void)[] | undefined
   constructor(
     private readonly post: Post,
-    private readonly firefox?: FirefoxStorage,
+    private readonly firefox: FirefoxStorage | undefined,
+    /** The site's sign is all that the kernel keeps in a database. */
+    private readonly readsSign: (client: string) => void,
   ) {}
 
   /** During a Firefox clear only old transactions and close events can still reach their clients. */
@@ -120,7 +124,12 @@ export class SiteDatabases {
     const known = this.databases.get(name)
     const database = known ?? new Map()
     this.databases.set(name, database)
-    const connection = new Connection(database, (run) => this.post(client, run), this.firefox)
+    const connection = new Connection(
+      database,
+      (run) => this.post(client, run),
+      this.firefox,
+      () => this.readsSign(client),
+    )
     this.connections.set(connection, client)
     request.result = connection
     if (!known) request.onupgradeneeded?.()

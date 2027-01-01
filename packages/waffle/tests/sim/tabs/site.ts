@@ -28,6 +28,8 @@ export interface Programs {
 const LEAVE_MS = 22_000
 /** What a page that has left still does: it waits for the locks of its last Worker, to count its memory. */
 const REST_MS = 4000
+/** Long enough for a start, and for a save. */
+const ANEW_MS = 5000
 
 export class Site {
   readonly browser: Browser
@@ -52,6 +54,10 @@ export class Site {
       refused: (client, isByChance) => this.ownerOf(client).isRefused(client, isByChance),
       deletes: (client, isInTime) => this.rules.deletes(this.ownerOf(client), isInTime),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
+      overtakes: (client) => this.ownerOf(client).isOvertaken(client),
+      readsSign: (client) => {
+        if (!this.pageNamed(client)) this.ownerOf(client).readsSign(client)
+      },
       asksForAll: (client) => {
         if (!isChromium(engine)) return
         const asker = this.pageNamed(client)
@@ -192,6 +198,7 @@ export class Site {
     tab.hasDiskSpoken = tab.isSaving = tab.hasFile = tab.isFileOpen = false
     tab.savedChanges = 0
     tab.isRefusedByChance = undefined
+    tab.forgetsSign()
     void this.run(worker.actor, "serve", (program) =>
       program.serve(far as unknown as MessagePort, device),
     )
@@ -284,6 +291,8 @@ export class Site {
   }
   private stop(tab: Tab): void {
     if (this.isCalm || !tab.isOpen || tab.page.isStopped || tab.isLeaving) return
+    // It stops only a page that it keeps for the way back.
+    if (this.browser.engine === Engine.Firefox && !tab.isKept) return
     tab.isStoppedAt(this.now)
     if (tab.stoppedSaving) this.world.sometimes(Witness.LEFT_TOO_SOON)
     this.browser.stop(tab.page)
@@ -336,7 +345,7 @@ export class Site {
   }
   clear(): void {
     if (this.browser.isClearing) return
-    for (const tab of this.open) tab.hasClearBegun = tab.hasRuntimeClearBegun = true
+    for (const tab of this.open) tab.clearBegins()
     this.browser.clear(() => {
       this.world.note("the files are gone")
       if (this.browser.engine === Engine.Firefox) this.world.sometimes(Witness.FIREFOX_CLEAR)
@@ -387,6 +396,17 @@ export class Site {
       this.checkLeft(tab)
       this.rules.hasLeft(tab)
     }
+  }
+  /** The others have left. What one of them was excused for may not keep the next one from its volume. */
+  async startsAnew(): Promise<void> {
+    const tab = this.openTab({ name: "anew", parks: false, isNewer: false }, false)
+    await this.pause(ANEW_MS)
+    this.write(tab)
+    await this.pause(ANEW_MS)
+    const hasSaved = tab.leads && tab.isReady && tab.savedChanges > 0
+    const cause = "a tab opened after a start that the browser refused doesn't start and save"
+    this.world.always(Rule.SETTLES, hasSaved, cause, tab.describe())
+    await this.leave(tab, false)
   }
   private checkLeft({ page, name, listened }: Tab): void {
     const { timers, ports } = this.world.resources(page.actor as Actor)

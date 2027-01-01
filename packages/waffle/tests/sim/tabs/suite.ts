@@ -128,6 +128,7 @@ async function run(world: World, programs: Programs, input: TabsInput): Promise<
     await site.pause(CALM_MS / 2)
   }
   await site.end()
+  if (site.rules.hasRefusedStart) await site.startsAnew()
   site.stopLooking()
 }
 

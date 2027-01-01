@@ -74,6 +74,11 @@ export const TabsExcuse = {
   STOPPED_TAKING: "excused.a-page-is-stopped-as-it-takes-the-lock-from-its-own-worker",
   /** The browser stops a tab when its disk Worker is done with a save, but hasn't given the volume up yet. */
   JUST_SAVED: "excused.a-tab-is-stopped-just-after-a-save",
+  /**
+   * Firefox ends the questions about files that a clear overtakes. A start that had no sign by then can't tell why, so it says only that
+   * the browser refused its files. The next tab has to start and save then.
+   */
+  REFUSED_START: "excused.firefox-refuses-the-files-of-a-start-in-a-clear",
   /** The site's data went between an old tab's question for its files and the answer. In Chromium that can delete what a new tab has made. */
   DELETED_FILES: "excused.a-question-from-before-a-clear-deletes-the-new-files",
 } as const
