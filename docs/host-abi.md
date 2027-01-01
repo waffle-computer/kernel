@@ -307,7 +307,7 @@ when a later page can run a saved copy.
 A recipe can pass `{ storeNotes: address }` to `loadWafflifyPreparation` or use
 `wafflify process --profile supervised-thread --store-notes ADDRESS`. This requires
 a shared imported `env.memory` and a host that implements the mapped atomic import.
-Ordinary preparation keeps its existing output and revision.
+Without the option the output has no notes.
 
 Reserve a zeroed, 16-byte-aligned region of 2,129,936 bytes at a positive byte
 address in initial memory. Keep it outside the stack, static data and heap. For
@@ -1915,8 +1915,9 @@ descriptor before the kind of file:
 The shared buffers behind a mapping [count against the page's budget](shared-memory.md#what-is-charged).
 Without room for them the call gives `ENOMEM`.
 
-A program whose C library asks for the two calls that came before this one, `mmap_shared_attach` and `mmap_shared_detach`,
-[has to be built again](reference/compatibility.md#mapped-files-and-libc).
+A program that imports `mmap_shared_attach` or `mmap_shared_detach`
+[doesn't start](reference/compatibility.md#programs-with-a-refused-mapping-call). A prepared one starts, and only can't map a
+file as shared and writable.
 
 | `op`        | Request                                                                                             |
 | ----------- | --------------------------------------------------------------------------------------------------- |

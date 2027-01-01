@@ -9,9 +9,9 @@ before installing programs. Back up files with the app that wrote them
 ## Supported calls
 
 Programs can share the bytes of a file with [`mmap(MAP_SHARED)`](guides/shared-memory-files.md).
-A program that calls `mmap` and was built with an older C library of Waffle may not start any more:
-`Exec format error`. [Build it again](reference/compatibility.md#mapped-files-and-libc) with the new one.
-The page and its local services can already
+If a program that calls `mmap` fails with `Exec format error`, it may import
+[a refused mapping call](reference/compatibility.md#programs-with-a-refused-mapping-call).
+The page and its local services can
 [read rectangles](guides/shared-memory-files.md#read-changed-rectangles) from a file.
 
 Programs share no linear memory with each other. The `runtime_shm` imports

@@ -301,7 +301,7 @@ changes the file. Files of `memfd_create` and `shm_open` can be mapped too, and 
 to another process over a Unix socket.
 
 A program that maps files or memory and was built with an older SDK
-[may have to be built again](../reference/compatibility.md#mapped-files-and-libc).
+[may have to be built again](../reference/compatibility.md#programs-with-a-refused-mapping-call).
 
 On the private target:
 

@@ -27,23 +27,6 @@ past a system call even with the new libc. The host interface number alone
 does not tell you whether a pair has both fixes. See
 [signal delivery on return](../host-abi.md#handlers-run-before-a-call-returns).
 
-## Mapped files and libc
-
-Build a C, C++ or Rust program again with the C library that this kernel pins if all of this is true:
-
-- It was built with Waffle's C library 0.4.20 to 0.4.37 and linked with `waffle-process.o`. The
-  [Rust SDK](../sdk/rust.md) links it for you.
-- It calls `mmap`, also through a crate such as `memmap2`, for a file or only for private memory.
-- Its build didn't [prepare](../contributor/program-builds.md#prepare-a-program-for-distribution) it.
-
-Such a program doesn't start. A shell says `cannot execute binary file: Exec format error`, and a page gets
-`start-failed` with `ENOEXEC`. The console names one of the two calls that the kernel no longer has:
-`unsupported import runtime_fs.mmap_shared_attach` or `runtime_fs.mmap_shared_detach`. The new library uses
-[`runtime_fs.mmap_shared`](../host-abi.md#shared-mappings) instead.
-
-A prepared program starts also with the old library, and its private mappings work. It can't map a file
-as shared and writable. For that, build it again as well. None of the programs in `programs-v0.0.44` is affected.
-
 ## Check a package set
 
 [The manifest checker](../../packages/waffle/tooling/host-interface.ts)
@@ -65,6 +48,28 @@ versioned `waffle-program-release/6` catalogs and payloads under
 `runtime.waffleHostInterface` and `wafflify.revision` against your `@waffle-os/runtime` version.
 See [program distribution](../adr/010-package-distribution.md) and
 [program releases](../program-release.md).
+
+### Programs with a refused mapping call
+
+A C, C++ or Rust program that calls `mmap`, also through a crate such as `memmap2`, can fail with
+`ENOEXEC`, even if it maps only private memory. That happens when it was linked with
+`waffle-process.o` of Waffle's C library 0.4.20 to 0.4.37. It then imports one of these calls of
+`runtime_fs`: `mmap_shared_attach` or `mmap_shared_detach`. The [Rust SDK](../sdk/rust.md) links that
+file for you. A shell says `cannot execute binary file: Exec format error`, and a page gets
+`start-failed`. The console names the first of the two that it finds:
+
+```text
+cannot compile app: CompileError: unsupported import runtime_fs.mmap_shared_attach
+```
+
+Build the program again with the [pinned libc](../wasi-libc.md), which uses
+[`runtime_fs.mmap_shared`](../host-abi.md#shared-mappings).
+
+A [prepared](../contributor/program-builds.md#prepare-a-program-for-distribution) program with one of
+the two imports starts, and its private mappings work. Mapping a file as shared and writable fails
+with `ENOSYS` until you build the program again.
+
+No program of `programs-v0.0.44` imports either of them.
 
 ## Move an existing workspace
 

@@ -1,8 +1,7 @@
 # File sharing limits
 
-This guide describes the development build. It requires matching versions of
-the kernel and Waffle's C library that implement
-[`runtime_fs.mmap_shared`](../host-abi.md#shared-mappings).
+Programs share the bytes of a file with `mmap(MAP_SHARED)`. Take the kernel and Waffle's C library
+in [versions that belong together](../reference/compatibility.md#version-matrix).
 
 A producer can draw into a writable mapping while another process reads the
 file with `pread` or a read-only mapping. Each process that maps the file
