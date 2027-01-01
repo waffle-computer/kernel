@@ -1,5 +1,6 @@
 /* Nobody has prepared this program for the kernel. It has children all the same, while its other thread computes. */
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <sys/wait.h>
@@ -24,6 +25,8 @@ static int looks(void *number) {
 int main(void) {
   pthread_t thread;
   if (pthread_create(&thread, NULL, count, NULL) != 0) return 1;
+  /* Or all children could be over before it computes. */
+  while (counted == 0) sched_yield();
   int right = 0;
   for (; data <= CHILDREN; data++) {
     int status = 0, number = data;
