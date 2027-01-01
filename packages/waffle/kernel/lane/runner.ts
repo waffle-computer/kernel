@@ -93,21 +93,26 @@ async function prepare(
   }
 }
 /** Tries again for as long as the kernel's end says so. Throws `LEAVE` when the program can't run, and that end knows it then. */
-function instanceOf(
-  caller: Caller,
-  { name, module, outside }: RunnerStart,
-  imports: WebAssembly.Imports,
-): WebAssembly.Instance {
+function allocated<Made>(caller: Caller, name: string, make: () => Made): Made {
   for (;;) {
     try {
-      const env = outside && { ...imports.env, memory: new WebAssembly.Memory(outside) }
-      return new WebAssembly.Instance(module, env ? { ...imports, env } : imports)
+      return make()
     } catch (error) {
       // A RangeError here can mean no memory. After the program begins it can mean a full stack.
       if (!isFailedAllocation(error)) return caller.refuse(textOf(error))
       caller.noMemory(name)
     }
   }
+}
+function instanceOf(
+  caller: Caller,
+  { name, module, outside }: RunnerStart,
+  imports: WebAssembly.Imports,
+): WebAssembly.Instance {
+  // This Worker doesn't come to rest between two tries, so a second memory would not be collected.
+  const memory = outside && allocated(caller, name, () => new WebAssembly.Memory(outside))
+  const all = memory ? { ...imports, env: { ...imports.env, memory } } : imports
+  return allocated(caller, name, () => new WebAssembly.Instance(module, all))
 }
 async function run(caller: Caller, guest: LaneGuest, start: RunnerStart): Promise<void> {
   const broken = newBroken()
