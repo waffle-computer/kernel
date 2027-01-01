@@ -899,7 +899,8 @@ Each argument or environment entry can take up to 128 KiB including its NUL. Tog
 and `envp` can take up to 2 MiB, counting the strings, their NULs and four bytes per string pointer.
 Exceeding either limit gives `-E2BIG`. A JSON request is not measured this way. A
 [program with an adapter](guides/program-adapters.md) can hand over less: its whole request has to fit
-into 128 KiB.
+into 131,064 bytes, which is 128 KiB without the first eight. That is the record, both lists with their
+null pointers, the path, the strings and all that `spawn` adds, each at a multiple of eight.
 
 C code finds both numbers in
 [`waffle_limits.h`](../packages/waffle/kernel/abi/generated/waffle_limits.h) as `WAFFLE_ARG_MAX` and
