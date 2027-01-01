@@ -50,7 +50,7 @@ index 34b0526..8e3c7d6 100644
  pub(crate) mod posix;
 diff --git a/src/new/common/wasi_libc.rs b/src/new/common/wasi_libc.rs
 new file mode 100644
-index 0000000..0a9f1f6
+index 0000000..c1d933b
 --- /dev/null
 +++ b/src/new/common/wasi_libc.rs
 @@ -0,0 +1,638 @@
@@ -676,8 +676,8 @@ index 0000000..0a9f1f6
 +    }
 +
 +    pub unsafe fn FD_ZERO(set: *mut fd_set) -> () {
-+        (*set).__nfds = 0;
-+        return;
++        // Callers can pass uninitialized storage and then copy or compare the entire set.
++        set.write_bytes(0, 1);
 +    }
 +}
 +
@@ -1897,10 +1897,10 @@ index 0000000..eacb6f7
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..5411a94
+index 0000000..a813791
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,316 @@
 +use crate::prelude::*;
 +use crate::{pid_t, timespec, uid_t};
 +
@@ -1918,6 +1918,14 @@ index 0000000..5411a94
 +    // A union of an int and a pointer, both 32 bits here.
 +    pub struct sigval {
 +        pub sival_ptr: *mut c_void,
++    }
++
++    pub struct sigevent {
++        pub sigev_value: sigval,
++        pub sigev_signo: c_int,
++        pub sigev_notify: c_int,
++        // musl reserves the rest of the 64-byte record for thread notification.
++        __sev_fields: Padding<[c_char; 52]>,
 +    }
 +}
 +
@@ -2052,6 +2060,11 @@ index 0000000..5411a94
 +pub const SIG_SETMASK: c_int = 2;
 +pub const SA_RESTART: c_int = 0x10000000;
 +pub const SA_SIGINFO: c_int = 4;
++
++pub const SIGEV_SIGNAL: c_int = 0;
++pub const SIGEV_NONE: c_int = 1;
++pub const SIGEV_THREAD: c_int = 2;
++pub const SIGEV_THREAD_ID: c_int = 4;
 +
 +pub const SI_USER: c_int = 0;
 +pub const SI_QUEUE: c_int = -1;
