@@ -36,6 +36,7 @@ import type { SystemImage } from "../late/system-image.ts"
 import { Turns } from "../worker/turns.ts"
 import { WorkerStarts } from "../worker-starts.ts"
 import type { NumberedAdapter } from "./adapters.ts"
+import { Handing } from "./handing.ts"
 import {
   Bell,
   FAULT,
@@ -91,6 +92,10 @@ export type ToWaiting = RunnerStart | AdapterAhead
 export interface LaneOptions extends HostOptions {
   /** The page is to start a Worker for a program that comes later. */
   readonly onWanted: (runner: number, init: RunnerInit) => void
+  /** How a program gets to the Worker that waits for it. */
+  readonly handing: Handing
+  /** With `Handing.Page`: the page is to pass this on to the Worker of this runner, which it has or had. */
+  readonly onGiven: (runner: number, given: ToWaiting) => void
   /** The page is to give this program a port. It waits for that, but whoever ends it does not. */
   readonly onStarting: (starting: Starting) => void
   /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
@@ -152,7 +157,7 @@ class Runner {
   constructor(
     readonly number: number,
     readonly lane: LaneBuffers,
-    private readonly port: MessagePort,
+    private readonly give: (given: ToWaiting) => void,
   ) {
     this.words = new Int32Array(lane.control)
     this.wide = new BigInt64Array(lane.control)
@@ -168,10 +173,10 @@ class Runner {
   /** Its Worker loads this one now, for the program that comes. */
   expect({ number, url }: NumberedAdapter): void {
     this.adapter = number
-    this.port.postMessage({ ahead: url } satisfies ToWaiting)
+    this.give({ ahead: url })
   }
   start(start: RunnerStart): void {
-    this.port.postMessage(start satisfies ToWaiting)
+    this.give(start)
   }
   /** The program has jumped out of the innermost handler. It says itself how many there are, so that can be any number. */
   get hasJumped(): boolean {
@@ -330,18 +335,23 @@ export class LaneHost extends Host {
       Array.from(this.preparing.values()).includes(number)
     )
   }
-  /**
-   * The channel to its Worker is made here, and this end never moves: Firefox loses messages of a port that came from elsewhere,
-   * when the object it had there is cleaned up.
-   */
   private newRunner(): Runner {
     const { spins, onWanted } = this.own
-    const { port1, port2 } = new MessageChannelConstructor()
     const lane = makeLane(this.bell.buffer as SharedArrayBuffer)
-    const runner = new Runner(this.nextRunner++, lane, port1)
+    const number = this.nextRunner++
+    const { give, port } = this.wayTo(number)
+    const runner = new Runner(number, lane, give)
     this.runners.push(runner)
-    onWanted(runner.number, { lane, port: port2, spins })
+    onWanted(number, { lane, port, spins })
     return runner
+  }
+  /** Only the sending differs: what the Worker gets, and what it does with it, is the same. */
+  private wayTo(number: number): { give: (given: ToWaiting) => void; port?: MessagePort } {
+    const { handing, onGiven } = this.own
+    if (handing === Handing.Page) return { give: (given) => onGiven(number, given) }
+    // This end never moves: Firefox loses messages of a port that came from elsewhere, when the object it had there is cleaned up.
+    const { port1, port2 } = new MessageChannelConstructor()
+    return { give: (given) => port1.postMessage(given), port: port2 }
   }
   /** Nobody uses this one again, or for the first time. */
   private letGo(runner: Runner): void {

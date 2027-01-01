@@ -37,7 +37,7 @@ onmessage = ({ data: { lane, port, spins } }: MessageEvent<RunnerInit>) => {
   takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
-  port.onmessage = ({ data }: MessageEvent<ToWaiting>) => {
+  const take = ({ data }: MessageEvent<ToWaiting>): void => {
     // Its programs have no code in JavaScript.
     if ("ahead" in data) return
     try {
@@ -46,4 +46,6 @@ onmessage = ({ data: { lane, port, spins } }: MessageEvent<RunnerInit>) => {
       if (error !== LEAVE) throw error
     }
   }
+  if (port) port.onmessage = take
+  else onmessage = take
 }
