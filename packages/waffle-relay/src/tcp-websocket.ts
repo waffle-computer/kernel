@@ -3,6 +3,7 @@ import { TcpFlow } from "./tcp-flow.js"
 import { clientFlow } from "./tcp-client-flow.js"
 import {
   RelayConnectError,
+  ResetCode,
   parseReply,
   connectError,
   type TcpStream,
@@ -62,17 +63,16 @@ export function openWebSocket(options: {
   const ws = (options.factory ?? browserWebSocket)(options.endpoint)
   let flow: TcpFlow | undefined
   const abort = () => {
-    if (flow) void flow.reset(options.signal.reason, 1)
-    else {
-      opened.reject(options.signal.reason)
-      void transport.reset(1).then(complete.resolve, complete.reject)
-    }
+    // An open connection hears the signal itself.
+    if (flow) return
+    opened.reject(options.signal.reason)
+    void transport.reset(ResetCode.TargetReset).then(complete.resolve, complete.reject)
   }
   const transport = new MessageTransport(ws, (text) => {
     const reply = parseReply(text)
     if (!reply.ok) {
       opened.reject(connectError(reply.code))
-      void transport.reset(1).then(complete.resolve, complete.reject)
+      void transport.reset(ResetCode.TargetReset).then(complete.resolve, complete.reject)
       return
     }
     flow = new TcpFlow(options.windowBytes, reply.window, transport)
@@ -84,8 +84,8 @@ export function openWebSocket(options: {
   transport.setFault(() => {
     const error = new RelayConnectError(flow ? "ECONNRESET" : "ENETUNREACH")
     opened.reject(error)
-    if (flow) void flow.reset(error, 1)
-    else void transport.reset(1).then(complete.resolve, complete.reject)
+    if (flow) void flow.reset(error, ResetCode.TargetReset)
+    else void transport.reset(ResetCode.TargetReset).then(complete.resolve, complete.reject)
   })
   transport.start(() => {
     if (options.signal.aborted) return
@@ -97,12 +97,12 @@ export function openWebSocket(options: {
     })
     if (new TextEncoder().encode(text).length > 8192) {
       opened.reject(new RelayConnectError("EACCES"))
-      void transport.reset(1).then(complete.resolve, complete.reject)
+      void transport.reset(ResetCode.TargetReset).then(complete.resolve, complete.reject)
       return
     }
     void Promise.resolve(ws.send(text)).catch(() => {
       opened.reject(new RelayConnectError("ENETUNREACH"))
-      void transport.reset(1).then(complete.resolve, complete.reject)
+      void transport.reset(ResetCode.TargetReset).then(complete.resolve, complete.reject)
     })
   })
   options.signal.addEventListener("abort", abort, { once: true })

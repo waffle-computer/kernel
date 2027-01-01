@@ -285,7 +285,7 @@ On the threads target, `std::thread::available_parallelism()`, `num_cpus` and
 by default. On the private target, which has no threads, Rust's function and
 `num_cpus` report 1.
 
-A process can have 32 threads beside its first. Memory ends sooner: by default,
+A process can have 128 threads beside its first. Memory ends sooner: by default,
 each Rust thread takes 1 MiB for its stack, and the whole program has 32 MiB. Sixteen
 workers leave less than half of that for data, and two such pools don't fit. A
 program that needs more memory or uses both crates should set smaller pools with

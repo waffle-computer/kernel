@@ -1,10 +1,13 @@
 # Release status
 
-This documentation covers the [new kernel](architecture.md).
-Runtime 0.0.212 and `programs-v0.0.43` used host interface 10.
-This source tree uses interface 11. See the [version matrix](reference/compatibility.md)
-before installing programs. Back up files with the app that wrote them
-[before changing storage formats](storage.md#before-you-upgrade).
+Runtime 0.0.214 and the programs of `programs-v0.0.44` both have host interface 11. Compare this number before you
+install programs, as the release tools do, and take [versions that belong together](reference/compatibility.md).
+A start never reads the number. It checks a prepared program's receipt, format, revision and
+[imports](reference/compatibility.md#programs-with-a-refused-process-call), and
+[troubleshooting](troubleshooting.md#was-prepared-for-another-version-of-this-runtime) says how you notice one that doesn't fit.
+Back up files with
+the app that wrote them [before changing storage formats](storage.md#before-you-upgrade).
+The [architecture](architecture.md) says how the kernel works.
 
 ## Supported calls
 

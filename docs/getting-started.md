@@ -51,11 +51,61 @@ The example prints `hello from a guest`. The program deliberately exits with cod
 The page installs the name at startup. Waffle fetches and compiles the bytes
 when the program first runs. This example uses an ordinary WASI module.
 For a program prepared with Wafflify, include the build's `prepared` receipt.
-[Match the program release to the runtime](reference/compatibility.md)
-and verify its catalog before trusting a receipt.
+The programs of a [program release](#4-run-a-released-program) are prepared.
 
 In an app, keep the runtime while users work. Dispose it when the page no longer
 needs it. This example ends the session as soon as the command finishes.
+
+## 4. Run a released program
+
+A [program release](program-release.md) has `grep`, Bash, Git, Python and others, already prepared.
+On 2027-01-01 this example ran in Chromium, Firefox and WebKit with `@waffle-os/runtime@0.0.214`
+and `programs-v0.0.44`. [Match the two](reference/compatibility.md) when you use other versions.
+This module replaces the one from section 3.
+
+```ts
+import { createRuntime } from "@waffle-os/runtime"
+import { defineProgramPackage } from "@waffle-os/runtime/programs"
+
+const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.44/"
+const catalog = await (await fetch(new URL("catalog.json", release))).json()
+const packages = ["grep", "bash"].map((name) => {
+  const [program] = catalog.families.find((family: { name: string }) => family.name === name).programs
+  const copies = program.copies.map((file: { wasm: string }) => new URL(file.wasm, release).href)
+  return defineProgramPackage({
+    name,
+    programs: [
+      {
+        path: program.path,
+        wasm: new URL(program.wasm, release),
+        prepared: { ...program.prepared, copies },
+      },
+    ],
+  })
+})
+const runtime = createRuntime({ programs: { onDemand: packages } })
+try {
+  await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n")
+  const { stdout, exit } = await runtime.run("/usr/bin/bash", [
+    "-c",
+    "grep waffle /hello.txt | grep hello",
+  ])
+  console.log(new TextDecoder().decode(stdout.bytes).trim(), exit)
+} finally {
+  await runtime.dispose()
+}
+```
+
+This logs `hello from waffle` and an exit with code 0. Pass the catalog's `prepared` receipt with each
+program. Without it, Waffle rejects the released file with `ENOEXEC`.
+
+The `copies` are files that a forked process needs. Bash and Git have some, and `grep` has none.
+If you leave out the `copies` property, the page makes the copies itself, and the first fork takes longer.
+Don't pass an empty list for a program that has some: Waffle refuses it.
+
+The example trusts the release server. In production, pin the SHA-256 of `catalog.json` and check it
+before you parse the file. Then check the host interface and each file's size and hash, as in
+[the release format](program-release.md#release-format-waffle-program-release6).
 
 ## Persistence and browser support
 

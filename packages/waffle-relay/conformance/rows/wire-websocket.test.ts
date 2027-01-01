@@ -6,6 +6,7 @@ import { expectClean, row, within } from "../support/rows.ts"
 import { PayloadCheck, newSeed, payload, payloadDigest } from "../support/payload.ts"
 import { meteredTarget } from "../support/metered.ts"
 import {
+  answer,
   digestAfterFin,
   echo,
   finFirst,
@@ -312,6 +313,46 @@ row(
     expect(server.logs.find((entry) => entry.event === "close")).toMatchObject({
       reason: "target-reset",
       resetCode: 1,
+    })
+    await expectClean(server, [destination])
+    await server.stop()
+  },
+)
+
+row(
+  "g1.ws.answer-before-reset",
+  "an upload the target refuses: the answer it sent before its reset arrives under the client's credit, then 4001",
+  async (context) => {
+    const window = 16384
+    const size = 40_000
+    const seed = newSeed()
+    const destination = await target(answer(seed, size))
+    const server = await launch({ destinations: [destination.destination(HOST)] })
+    const stream = await opened(
+      await open(server, { host: HOST, port: 9000 }, { window, credit: "manual" }),
+    )
+    context.carrier(stream.carrier)
+    const check = new PayloadCheck(seed)
+    stream.setReader((bytes) => check.push(bytes))
+    await stream.write(Uint8Array.of(1))
+    // Without credit the relay stops after one window; the rest waits in its socket.
+    await server.until(({ flows }) => flows[0]?.targetReadBytes === window)
+    destination.accepted[0]!.socket.resetAndDestroy()
+    await destination.settled(1)
+    await stream.write(Uint8Array.of(2))
+    await stream.barrier()
+    stream.resume()
+    const closed = await stream.close()
+    expect({
+      received: check.received,
+      mismatch: check.firstMismatch,
+      peerFin: stream.peerFin,
+      code: closed.code,
+    }).toEqual({
+      received: size,
+      mismatch: -1,
+      peerFin: false,
+      code: closeCodes.targetReset.websocket,
     })
     await expectClean(server, [destination])
     await server.stop()

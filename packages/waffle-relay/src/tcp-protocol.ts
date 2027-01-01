@@ -5,6 +5,11 @@ export const MAX_PIN_NAMES = 2
 export const MAX_DATA_BYTES = 65536
 export const WINDOW_BYTES = 262144
 export const DRAIN_MS = 5000
+/** Why a side resets the carrier. WebTransport sends the code itself, WebSocket closes with 4000 plus it. */
+export const ResetCode = { TargetReset: 1, IdleTimeout: 2, RelayLimit: 3, Shutdown: 4 } as const
+export type ResetCode = (typeof ResetCode)[keyof typeof ResetCode]
+/** The WebSocket close behind a complete exchange. */
+export const NORMAL_CLOSE = 1000
 /**
  * The client's WebSocket close for a message that breaks the protocol: code 3, as on WebTransport.
  * The relay itself closes with 1008, which a browser refuses from a page: that may give only 1000
@@ -30,10 +35,23 @@ export type ConnectErrorCode =
   | "EHOSTUNREACH"
   | "ENETUNREACH"
   | "ECONNRESET"
+/**
+ * V8 keeps the functions on an error's stack, and all they reach, until `stack` is first read. Ours
+ * are made inside a connection's functions, so whoever kept the error would keep what it received.
+ * This holds with the default formatter. A program's own `Error.prepareStackTrace` may keep them.
+ */
+export function formatStack(error: Error): void {
+  try {
+    void error.stack
+  } catch {
+    // The program's formatter has thrown. The connection must still end, with our own error.
+  }
+}
 export class RelayConnectError extends Error {
   constructor(readonly code: ConnectErrorCode) {
     super(code)
     this.name = "RelayConnectError"
+    formatStack(this)
   }
 }
 /** The relay client's HTTP transport: `fetch`, or a trusted host adapter that sets Origin. */
@@ -342,8 +360,10 @@ export class TcpState {
       throw new TcpFailure("protocol")
     this.handed = addTotal(this.handed, bytes)
   }
+  /** Allowed after the close too: what arrived before it is still read. */
   consumed(bytes: number): void {
-    if (this.phase !== "open" || bytes <= 0 || bytes > this.queued) throw new TcpFailure("protocol")
+    if (this.phase === "opening" || bytes <= 0 || bytes > this.queued)
+      throw new TcpFailure("protocol")
     this.consumedBytes = addTotal(this.consumedBytes, bytes)
   }
   creditHanded(bytes: number): void {

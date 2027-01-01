@@ -5,8 +5,7 @@ engines is one: the core is the same file for all of them, and each engine is a 
 `linkedSource` makes one program of such parts. It loads them when the program first runs and joins
 them into a single Wasm module, so the kernel starts, stops and signals it like any other program.
 
-See [the linking reference](../linking.md) for the inputs and
-[the migration table](#coming-from-preparelinkplan) for older apps.
+See [the linking reference](../linking.md) for the inputs.
 
 ## Build the parts
 
@@ -198,14 +197,3 @@ other numbers. Import the function in the core as well to keep them.
 - The libraries are fixed. There is no `dlopen`.
 - If the core changes its table while it starts, a library that takes the address of a core function
   may get the function that was there before.
-
-## Coming from `prepareLinkPlan`
-
-| Before                                                                                                       | Now                                                                                   |
-| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| `prepareLinkPlan(plan)`, then `module: plan.entryModule` and `linkPlan: plan.shared` in the Worker's request | `source: linkedSource(plan)`                                                          |
-| An adapter, `linkedWorkerHooks()` and `instantiateLinkPlan` in your own Worker                               | Nothing. It runs in the kernel's Workers.                                             |
-| `cooperative: true` and `checkpoint` for each part                                                           | Leave them out.                                                                       |
-| `initializeMemory`, `initialize`, `reserve` and `id`                                                         | The same.                                                                             |
-| The hook `instantiated`, which reads the core's data before the constructors                                 | Do that in a function of the core, and name it last in the core's `initializeMemory`. |
-| `plan.memberModule(id)` for checks of your own                                                               | Compile the part yourself in its `source` function, before you return its bytes.      |

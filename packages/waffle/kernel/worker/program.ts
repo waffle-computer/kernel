@@ -10,9 +10,11 @@ import type { Task, ThreadEntry } from "./task/task.ts"
 import { makeGuestImports } from "../calls/imports.ts"
 import {
   Ask,
+  CLEAR_BLOCK,
   type FirstMemory,
   type OutsideMemory,
   PAGE,
+  PAGE_LIMIT,
   RESET,
   SIZE_CALLS,
   SizeCall,
@@ -623,9 +625,18 @@ function resize({ size, place: { guest }, number, exports }: Image, pages: numbe
   const old = size.value
   const { all } = guest
   if (old > pages) all.fill(0, pages * PAGE, old * PAGE)
-  if (number === NONE) exports.__waffle_clear(Math.max(old, pages) * PAGE, all.length)
+  if (number === NONE) clearToEnd(all, Math.max(old, pages) * PAGE, exports.__waffle_clear)
   size.value = pages
   guest.follow()
+}
+/** Clears a whole memory from the address `from`, which begins a page. */
+function clearToEnd(all: Uint8Array, from: number, clear: Exports["__waffle_clear"]): void {
+  if (from === all.length) return
+  if (all.length < PAGE_LIMIT * PAGE) return clear(from, all.length)
+  // 4 GiB end at 2 ** 32, which is 0 for the program. So its function goes up to the last block.
+  const last = all.length - CLEAR_BLOCK
+  clear(from, last)
+  all.fill(0, last)
 }
 /** Put a saved program into `image`. */
 export const restore = (image: Image, snapshot: Snapshot): void =>

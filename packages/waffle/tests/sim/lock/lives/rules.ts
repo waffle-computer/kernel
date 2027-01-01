@@ -53,7 +53,7 @@ export const ENDED_INSIDE = "lives.ended-inside"
 /** A Worker said that it was told to stop, and had a lock that it leaves to the page. Hardly any seed comes to that either. */
 export const LEFT_TO_PAGE = "lives.left-to-page"
 
-/** The page got the lock only when it had asked the browser to end every Worker. That is about one seed in 40,000. */
+/** The page got the lock only when it had asked the browser to end every Worker. Those are 3 of 640,000 seeds, about one in 200,000. */
 export const GOT_LATE = "lives.got-late"
 
 /** The page had given up the system, and needed such a lock no more. The Worker had come to its own end, and nobody took the lock. */

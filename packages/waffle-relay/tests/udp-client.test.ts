@@ -18,6 +18,7 @@ import {
   terminations,
   type AdapterFaults,
 } from "./played-websocket.js"
+import { CONNECT_MS, expectConnectTimeout } from "./client-deadline.js"
 
 const OK = JSON.stringify({ v: 1, ok: true })
 const PROTOCOL_CLOSE = 4003
@@ -35,19 +36,31 @@ interface Open {
 }
 
 /** A relay client whose every carrier is one played WebSocket answering the open with `reply`. */
-function fixture(reply: string | null = OK, faults?: AdapterFaults, token = "fixture") {
+function fixture(
+  reply: string | null = OK,
+  faults?: AdapterFaults,
+  options: { token?: string; connectTimeoutMs?: number } = {},
+) {
   const socket = new PlayedWebSocket(reply, faults)
   const urls: string[] = []
   const relay = createRelayConnect({
     endpoint: "https://relay.example/",
-    getToken: () => token,
+    getToken: () => options.token ?? "fixture",
     webSocket: (url) => {
       urls.push(url)
       return socket
     },
-    connectTimeoutMs: 20,
+    connectTimeoutMs: options.connectTimeoutMs,
   })
   return { relay, socket, urls }
+}
+
+async function timedOutOpen(faults?: AdapterFaults) {
+  const run = fixture(null, faults, { connectTimeoutMs: CONNECT_MS })
+  jest.useFakeTimers()
+  const opening = run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
+  await expectConnectTimeout(run.socket.asked, opening)
+  return run
 }
 
 /** An inbound frame from `address`:`port`. */
@@ -85,9 +98,7 @@ test("a refused open rejects with the refusal's code", async () => {
 })
 
 test("an open with no reply times out at the connect deadline", async () => {
-  const run = fixture(null)
-  const opening = run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
-  await expect(opening).rejects.toMatchObject({ code: "ETIMEDOUT" })
+  const run = await timedOutOpen()
   await run.relay.close()
 })
 
@@ -197,10 +208,9 @@ for (const [what, handle] of Object.entries(failingHandlers))
   })
 
 test("a socket that refuses every close holds nothing up", async () => {
-  const silent = fixture(null, { refusal })
-  const opening = silent.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
-  await expect(opening).rejects.toMatchObject({ code: "ETIMEDOUT" })
+  const silent = await timedOutOpen({ refusal })
   await silent.relay.close()
+  jest.useRealTimers()
 
   const broken = fixture(OK, { refusal })
   const first = await broken.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
@@ -241,7 +251,7 @@ for (const [what, terminate] of Object.entries(terminations))
     })
 
 test("an open socket that refuses to close is let go of, also before listen has returned", async () => {
-  const run = fixture(null, { refusal, isOpen: true }, LONG_TOKEN)
+  const run = fixture(null, { refusal, isOpen: true }, { token: LONG_TOKEN })
   const opening = run.relay.datagram.open(UdpFamily.V4, new AbortController().signal)
   await expect(opening).rejects.toMatchObject({ code: "EACCES" })
   await run.relay.close()
