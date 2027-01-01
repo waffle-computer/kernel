@@ -53,6 +53,17 @@ interpreter. For a Wasm program that needs JavaScript of its own, use a
 Preloading starts no process. Waffle launches programs in its own Worker and rejects
 a custom `programs.launcher` at startup.
 
+## Stream a prepared program
+
+A browser Worker can compile a packed Wasm program as it arrives from a URL.
+Give the program its build receipt in `prepared`. A custom `source(signal)` can
+return a `Response` with a body that reports progress, or a `Uint8Array`.
+
+For a program without an adapter or `fork`, the Worker checks the size and SHA-256
+before the program can run. The workspace file can stay empty of data until a
+command reads it. That read calls the source again, so return the same bytes
+each time. A program that still needs a rewrite uses a buffer during preparation.
+
 ## Bound URL downloads and cancel loading
 
 A program declared with `wasm: URL` has a default download limit of 256 MiB. Set

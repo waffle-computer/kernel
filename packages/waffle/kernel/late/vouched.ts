@@ -27,11 +27,11 @@ const SOURCE = 2
 const ROW_WORDS = SOURCE + SOURCE_WORDS
 
 /**
- * A kept row never changes again, so its number always means the same program. A spare one is that of a program which only an
+ * A kept row always means the same program. It can gain a compiled module. A spare one is that of a program which only an
  * earlier page has vouched for, and which nobody has looked for yet. When no row is left, the page changes a spare one into that
  * of a program of its own. No row becomes spare again.
  */
-const Owner = { KEPT: 0, SPARE: 1, CHANGING: 2 } as const
+const Owner = { KEPT: 0, SPARE: 1, CHANGING: 2, COMPILED: 3 } as const
 
 export const makeVouched = (): SharedArrayBuffer =>
   new SharedArrayBuffer((ROWS + FOREIGN * ROW_WORDS) * Int32Array.BYTES_PER_ELEMENT)
@@ -57,6 +57,24 @@ export class Vouched {
     if (index < 0) return NONE
     this.write(index, source, size, Owner.KEPT)
     return this.first + index
+  }
+  /** The page already holds the module and has sent it to every Worker. Only a kept number can reach here. */
+  compiled(number: number): void {
+    Atomics.store(this.words, rowAt(number - this.first) + OWNER, Owner.COMPILED)
+  }
+  hasModule(number: number): boolean {
+    return (
+      number >= this.first &&
+      number < FOREIGN &&
+      Atomics.load(this.words, rowAt(number - this.first) + OWNER) === Owner.COMPILED
+    )
+  }
+  /** A receipt alone gives a number too, but cannot start a pending file. */
+  compiledAt(source: Int32Array, size: number): number {
+    const end = this.first + Math.min(this.count, this.room)
+    for (let id = this.first; id < end; id++)
+      if (this.hasModule(id) && this.isAt(rowAt(id - this.first), source, size)) return id
+    return NONE
   }
   /** The same for a program that an earlier page has vouched for. It gets nothing that a program of this page needs, now or later. */
   addSpare(source: Int32Array, size: number): void {
@@ -116,7 +134,7 @@ export class Vouched {
     // Before the bytes, which can change as long as the row is not kept.
     const owner = Atomics.load(this.words, at + OWNER)
     if (owner === Owner.CHANGING || !this.isAt(at, source, size)) return false
-    if (owner === Owner.KEPT || this.change(at, Owner.KEPT) === Owner.SPARE) return true
+    if (owner !== Owner.SPARE || this.change(at, Owner.KEPT) === Owner.SPARE) return true
     // Meanwhile another Worker has kept it, or the page has taken it.
     return this.keep(at, source, size)
   }

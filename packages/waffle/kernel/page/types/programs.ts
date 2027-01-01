@@ -12,6 +12,7 @@ export type ProgramLoadState =
     }
   | { readonly kind: typeof ProgramLoadKind.ERROR; readonly error: unknown }
 
+type ProgramSource = Uint8Array | Response
 export type ProgramDefinition = {
   /** Loads and compiles it before somebody runs it, so that its first start need not wait. That begins when the system has
    * started and the page's first command has printed something. Nothing waits for it, and after a failure the first start tries
@@ -23,7 +24,9 @@ export type ProgramDefinition = {
       /** Without one it is a program like any other. */
       readonly adapter?: string
       /** A function is called like the `source` of a package's program. */
-      readonly source: Uint8Array | ((signal: AbortSignal) => Uint8Array | Promise<Uint8Array>)
+      readonly source:
+        | Uint8Array
+        | ((signal: AbortSignal) => ProgramSource | Promise<ProgramSource>)
       /** The receipt `wafflify process --receipt` wrote when the build prepared these bytes. The
        * loader checks the bytes against it and compiles them without the interrupt rewrite. */
       readonly prepared?: PreparedReceipt
@@ -82,11 +85,13 @@ export type PackageProgram = {
        * program forks, if its files were changed or deleted and the copies of its functions for
        * `fork` haven't all been loaded. It has to bring the same bytes then, or that `fork` fails
        * with `EIO`. It may prepare files the program needs before returning its Wasm bytes.
+       * A Response can wrap the body to report progress. A program loaded this way can be
+       * requested again when somebody reads its file. Return the same bytes on every call.
        * `signal` is aborted when this load fails, when the program is uninstalled, when the `signal`
        * of `installPrograms` is, or when the runtime ends. From then on nobody waits for the answer,
        * and the package's `dispose` may run, so stop there and leave nothing behind. */
       readonly launch?: ProgramLaunch
-      readonly source: (signal: AbortSignal) => Promise<Uint8Array>
+      readonly source: (signal: AbortSignal) => ProgramSource | Promise<ProgramSource>
       /** The receipt of a module the build already prepared with `wafflify process`. */
       readonly prepared?: PreparedReceipt
       readonly wasm?: never

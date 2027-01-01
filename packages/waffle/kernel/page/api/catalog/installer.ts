@@ -85,7 +85,14 @@ export class Installer {
         compileAhead,
         openLanes,
       }
-      return { ...forKernel, remember: started.remember, later: page.later, places, users }
+      return {
+        ...forKernel,
+        compiler: started.compiler,
+        remember: started.remember,
+        later: page.later,
+        places,
+        users,
+      }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
@@ -290,7 +297,7 @@ async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): 
   const [path] = entry.paths
   await entry.payload.preload()
   // A script has nothing to compile.
-  if (entry.interpreter !== undefined) return
+  if (entry.interpreter !== undefined || entry.payload.isCompiled) return
   entry.compiling ??= compileAhead(path).finally(() => (entry.compiling = undefined))
   await entry.compiling
 }

@@ -1,3 +1,5 @@
+import { Making } from "../../../kernel/core/making.ts"
+import { sourceOf } from "../../../kernel/late/source.ts"
 import { expect, test } from "bun:test"
 import { admit } from "../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
@@ -132,3 +134,32 @@ testReleased(
     expect(files.filter((file) => host.programs.settledIn(file.name) === file)).toHaveLength(LIMIT)
   },
 )
+
+test("a pending program waits for its numbered module and keeps it through file eviction", async () => {
+  const host = await bootWith([], () => "", undefined, {
+    want: () => {
+      throw new Error("asked for the bytes of a compiled program")
+    },
+  })
+  const scene = await sceneOf(host)
+  const path = "/tool"
+  const source = await sourceOf(SOURCE)
+  const size = SOURCE.length
+  const { vouched } = host.image
+  const id = vouched.add(source, size)
+  expect(vouched.compiledAt(source, size)).toBe(NONE)
+  const compiled = await compile(id, SOURCE, { admitter: async () => admit })
+  vouched.compiled(id)
+  expect(vouched.compiledAt(source, size + 1)).toBe(NONE)
+  expect(vouched.add(source, size)).toBe(id)
+  scene.make([{ kind: Making.LATER, path, source, size, mode: 0o755, isOfImage: true }])
+  const begin = () => run(host, { argv: [path], env: ENV, stdout: () => {}, stderr: () => {} })
+  const first = begin()
+  const program = host.programs.of(id)
+  while (!program.waiting.length) await Bun.sleep(1)
+  host.learn(compiled)
+  const exited = { code: 0, signal: 0 }
+  expect(await first).toEqual(exited)
+  for (let file = 0; file <= LIMIT; file++) host.programs.in(String(file))
+  expect(await begin()).toEqual(exited)
+})

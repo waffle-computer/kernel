@@ -1,5 +1,6 @@
 /** Installed programs in a real browser: real Workers fetch, prepare and start them. */
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
+import { ProgramLoadKind } from "../../../../../proc/types.ts"
 import type {
   PackageProgram,
   ProgramInstallation,
@@ -244,8 +245,17 @@ const preparedCases: readonly PageCase[] = [
         const source = async (): Promise<Uint8Array> => (loads++, given)
         try {
           return await withOptions(place, {}, async (own) => {
-            own.runtime.registerProgram(path, { source, prepared, preload: true })
-            await ahead.first
+            const loaded = Promise.withResolvers<void>()
+            own.runtime.registerProgram(path, {
+              source,
+              prepared,
+              preload: true,
+              onLoad(state) {
+                if (state.kind === ProgramLoadKind.LOADED) loaded.resolve()
+                if ("error" in state) loaded.reject(state.error)
+              },
+            })
+            await (prepared ? loaded.promise : ahead.first)
             return [loads, await runIn(own, path), (await own.sh(inMany(`${path} b`))).out]
           })
         } finally {

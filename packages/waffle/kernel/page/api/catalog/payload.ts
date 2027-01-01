@@ -10,7 +10,7 @@ import { NONE } from "../../../tables/layout.ts"
 import { SOURCE_WORDS, type Stat as StoreStat } from "../../../tables/files.ts"
 import type { PageAdapter } from "../../../lane/adapters.ts"
 import { CannotBring } from "../../../late/pending.ts"
-import { isSameSource, sourceOf } from "../../../late/source.ts"
+import { isSameSource, sourceOf, wordsOf } from "../../../late/source.ts"
 import { unlessAborted } from "../../../late/aborts.ts"
 import { tell } from "../../own/callbacks.ts"
 import { KernelError } from "../../../tables/kernel-error.ts"
@@ -18,14 +18,22 @@ import type { Supplies } from "../../own/supplies.ts"
 import type { EndOffer } from "../../fork/program-bytes.ts"
 import type { Later } from "../later.ts"
 import type { Machine } from "../page.ts"
-import { check, isScript, type Load, NotRunnable } from "./loads.ts"
+import { stream } from "./stream.ts"
+import { check, type Input, isScript, type Load, NotRunnable, readReceipt, whole } from "./loads.ts"
 import type { Contents, Places } from "./places.ts"
 import type { ProgramPlan } from "./plan.ts"
 import { vouchFor } from "./vouching.ts"
 
 export interface PayloadParts extends Pick<
   Machine,
-  "image" | "bring" | "placeCopies" | "offerBytes" | "remember" | "packedProblem" | "openLanes"
+  | "image"
+  | "compiler"
+  | "bring"
+  | "placeCopies"
+  | "offerBytes"
+  | "remember"
+  | "packedProblem"
+  | "openLanes"
 > {
   readonly places: Places
   readonly later: Pick<Later, "files">
@@ -46,10 +54,11 @@ export class Payload {
   readonly unknown: Contents
   /** What the files await, or have. */
   private known: Contents
-  /** Only while a load goes on. Afterwards one of the files has them. */
+  /** Only while a buffered load is filling the first file. */
   private bytes: Uint8Array | undefined
   private loading: Promise<void> | undefined
   private isLoaded = false
+  isCompiled = false
   /** Its last preload was refused, although its bytes may be there. */
   private isRefused = false
   private readonly closing = new AbortController()
@@ -70,7 +79,7 @@ export class Payload {
     this.answerFor(this.unknown)
   }
 
-  /** Loads the program and puts its bytes into one of its files. All who want it share this, and after a failure the next one tries again. */
+  /** Loads the program for all of its files. All who want it share this, and after a failure the next one tries again. */
   load(): Promise<void> {
     if (this.closing.signal.aborted) return Promise.reject(uninstalled())
     if (this.loading) return this.loading
@@ -113,9 +122,14 @@ export class Payload {
     this.tell({ kind: ProgramLoadKind.PREPARING })
     try {
       signal.throwIfAborted()
-      const [lanes, bytes] = await this.gather(attempt.signal)
+      const {
+        receipt,
+        paths: [path],
+      } = this.plan
+      const prepared = receipt === undefined ? undefined : readReceipt(path, receipt)
+      const [lanes, input] = await this.gather(attempt.signal)
       signal.throwIfAborted()
-      await this.put(bytes, lanes)
+      await this.install(input, lanes, prepared, attempt.signal)
       signal.throwIfAborted()
       this.isLoaded = true
       this.tell({ kind: ProgramLoadKind.LOADED })
@@ -146,7 +160,7 @@ export class Payload {
     }
   }
   /** Side by side. When one fails, this load doesn't wait for the other, which may never come. */
-  private gather(signal: AbortSignal): Promise<[Lanes | undefined, Uint8Array]> {
+  private gather(signal: AbortSignal): Promise<[Lanes | undefined, Input]> {
     return Promise.all([this.openLanes(signal), this.plan.load(signal)])
   }
   /** Nothing for a program like any other. No file may have an adapter before there is a Worker that can start it. */
@@ -157,11 +171,42 @@ export class Payload {
       : Promise.resolve(undefined)
     return unlessAborted(opening, signal)
   }
-  private async put(bytes: Uint8Array, lanes: Lanes | undefined): Promise<void> {
+  private async install(
+    input: Input,
+    lanes: Lanes | undefined,
+    prepared: PreparedReceipt | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const [path] = this.plan.paths
+    const parts = await this.parts
+    const { compiler, image } = parts
+    // Programs that fork need their bytes again to make copies of their functions.
+    if (!compiler || lanes || prepared?.fork !== null)
+      return this.put(await whole(input, signal), lanes, prepared)
+    if (prepared.copies?.length)
+      throw new NotRunnable(path, "has addresses for fork but never forks")
+    const { output } = prepared
+    const compiled = await stream(compiler, input, output, signal).catch((cause: unknown) => {
+      signal.throwIfAborted()
+      throw new NotRunnable(path, `could not be loaded: ${String(cause)}`, { cause })
+    })
+    signal.throwIfAborted()
+    const contents = { source: wordsOf(output.sha256), size: output.bytes }
+    const id = vouchFor(parts, contents, prepared)
+    if (id === NONE) throw new NotRunnable(path, "is one more than the kernel can know")
+    compiler.share({ ...compiled, id })
+    if (id >= image.entries.length) image.vouched.compiled(id)
+    this.isCompiled = true
+    await this.give(contents, undefined)
+  }
+  private async put(
+    bytes: Uint8Array,
+    lanes: Lanes | undefined,
+    prepared: PreparedReceipt | undefined,
+  ): Promise<void> {
     const is = { source: await sourceOf(bytes), size: bytes.length }
-    const { receipt, paths } = this.plan
-    const [path] = paths
-    const prepared = check(path, bytes, is, receipt)
+    const [path] = this.plan.paths
+    check(path, bytes, is, prepared)
     if (lanes && isScript(bytes))
       throw new NotRunnable(path, "is a script, and only a WebAssembly program can have an adapter")
     const parts = await this.parts
@@ -197,13 +242,15 @@ export class Payload {
     if (this.offers.has(number)) return
     const atHand = (): Promise<Uint8Array | undefined> => this.read(this.standIn(source))
     // Its files are left alone. Somebody may have changed them, and a program that runs needs what they had.
-    const again = async (signal: AbortSignal): Promise<Uint8Array> => {
-      // The app may use its own for something else, also while they are hashed.
-      const bytes = ownBytes(await this.plan.load(signal))
-      if (isSameSource(await sourceOf(bytes), source)) return bytes
-      throw new Error(`Program ${this.plan.paths[0]} is another one now than when it was started`)
-    }
+    const again = (signal: AbortSignal) => this.reload(source, signal)
     this.offers.set(number, offerBytes(number, { atHand, again, leaving: this.closing.signal }))
+  }
+  /** The app can change a buffer it owns, also while it is being hashed. */
+  private async reload(source: Int32Array, signal: AbortSignal): Promise<Uint8Array> {
+    const input = await this.plan.load(signal)
+    const bytes = input instanceof Uint8Array ? ownBytes(input) : await whole(input, signal)
+    if (isSameSource(await sourceOf(bytes), source)) return bytes
+    throw new NotRunnable(this.plan.paths[0], "is another one now than when it was started")
   }
   /** Its files go, and programs that began in them may still fork. */
   async endOffers(): Promise<void> {
@@ -269,6 +316,7 @@ export class Payload {
   private async again(source: Int32Array): Promise<Uint8Array> {
     const bytes = this.bytes ?? (await this.read(source))
     if (bytes) return bytes
+    if (this.isCompiled) return this.reload(source, this.closing.signal)
     if (this.isLoaded) this.loading = undefined
     await this.load()
     return (await this.read(source)) ?? NOTHING

@@ -1,4 +1,5 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
+import type { Compiler } from "./api/catalog/stream.ts"
 import { Head } from "../tables/store.ts"
 import type { BellOf } from "../tables/process.ts"
 import { wordsOf, unlessTold } from "../core.ts"
@@ -847,8 +848,17 @@ export class System {
       () => {},
     )
   }
-  private send({ worker }: Remote, message: ToWorker): void {
+  private send({ worker }: Remote, message: ToWorker, transfer?: Transferable[]): void {
+    if (transfer) return worker.postMessage(message, transfer)
     worker.postMessage(message)
+  }
+  /** The compiler hasn't adopted the result. Send the numbered module back to it as well. */
+  readonly compiler: Compiler = {
+    compile: (output, port, url, signal) =>
+      this.call<Compiled>("compileStream", [output, port, url], undefined, this.anyNumber, signal, [
+        port,
+      ]),
+    share: (compiled) => this.share(compiled, NONE),
   }
   private share(compiled: Compiled, from: number, bytes?: Uint8Array): void {
     const { id, fork } = compiled
@@ -856,8 +866,9 @@ export class System {
     // It comes again when it has forked, with what others need to go on with a child.
     if (at >= 0 && copiesOf(this.compiled[at]!) >= copiesOf(compiled)) return
     this.programBytes.heard(id, fork !== undefined && !isWhole(compiled), bytes)
-    this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
+    // A failed send must not suppress a retry to Workers that haven't heard yet.
     this.tellOthers({ compiled }, from)
+    this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
   }
   private shareFile(compiledFile: CompiledFile, from: number): void {
     this.compiledFiles.add(compiledFile)
@@ -1169,19 +1180,20 @@ export class System {
     onText?: (text: string) => void,
     number = HOME,
     signal?: AbortSignal,
+    transfer?: Transferable[],
   ): Promise<T> {
     if (this.stopped) return Promise.reject(this.givenUp)
     const remote = this.remotes.get(number)
     if (!remote) return Promise.reject(new Error(`there is no Worker ${number} now`))
     if (signal?.aborted) return Promise.reject(signal.reason)
-    if (remote.works) return this.postCall(remote, op, args, onText)
+    if (remote.works) return this.postCall(remote, op, args, onText, transfer)
     // The replacement can receive messages while it still waits for its Web Locks.
     return unlessAborted(remote.ready, signal).then((hasStarted) => {
       if (this.stopped) throw this.givenUp
       signal?.throwIfAborted()
       if (!hasStarted) throw startFailed(number)
       if (!remote.works || this.remotes.get(number) !== remote) throw workerEnded(number)
-      return this.postCall<T>(remote, op, args, onText)
+      return this.postCall<T>(remote, op, args, onText, transfer)
     })
   }
   private postCall<T>(
@@ -1189,12 +1201,13 @@ export class System {
     op: string,
     args: readonly unknown[],
     onText?: (text: string) => void,
+    transfer?: Transferable[],
   ): Promise<T> {
     const id = this.nextId++
     const { promise, resolve, reject } = Promise.withResolvers<T>()
     this.waiting.set(id, { number: remote.number, resolve, reject, onText })
     try {
-      this.send(remote, { id, op, args })
+      this.send(remote, { id, op, args }, transfer)
     } catch (error) {
       this.waiting.delete(id)
       reject(error)
