@@ -31,6 +31,7 @@ import {
   LoadField,
   LoadState,
   MountField,
+  ROOM_TRIES,
   STEP_PAGES,
 } from "../../../kernel/tables/store.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
@@ -1551,6 +1552,33 @@ const cases: Cases = {
     cold.gives("something to save", (h) => chmod(h, "/open/a", 0o600), 0)
     cold.gives("there is still no room", (h) => mkdir(h, "/open/d/newest"), Errno.NOSPC)
     f.equal("it asked once", cold.parks, 1)
+    f.isWhole(h)
+  },
+  "a call finds room on a full disk, however many directories had to come before that"(f) {
+    const cold = new Cold(f)
+    const { h } = cold
+    const above = Array.from({ length: ROOM_TRIES + 1 }, (_, i) => `/open/deep${"/d".repeat(i)}`)
+    for (const path of above) cold.gives("a directory", (h) => mkdir(h, path), 0)
+    const deep = above.at(-1)!
+    cold.near.forget()
+    cold.fillUp(true)
+    cold.gives("a program makes one more", (h) => mkdir(h, `${deep}/program`), 0)
+    f.isTrue(`it has asked ${cold.parks} times`, cold.parks > ROOM_TRIES)
+
+    const { rust } = new OwnPage(h.world)
+    const make = (): number | undefined =>
+      rust.mkdir(`${deep}/page`, 0o755, { acts: ActsAs.Itself })
+    cold.near.forget()
+    cold.fillUp(true)
+    let waits = 0
+    let made = make()
+    for (; made === BLOCK && waits < MOST_PARKS; made = make()) {
+      waits++
+      cold.serve()
+    }
+    rust.over()
+    f.equal("the page makes one more", made, 0)
+    f.isTrue(`it has asked ${waits} times`, waits > ROOM_TRIES)
     f.isWhole(h)
   },
   // Each of them keeps a row in memory until it is saved, and without rows nobody can look into a directory that is on the disk.

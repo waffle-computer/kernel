@@ -516,6 +516,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   expect_names: "it only looks",
   count_free_rows: "it only counts",
   find_away: "it only looks",
+  one_more_asked: "it only reads what the last call of this Worker needed",
   take_long: "bytes from the stage",
   asked_over: "the question of the thread, which only its own Worker writes",
   ask_disk_alone: "the Worker's own row for questions to the disk, as in `ask_disk`",

@@ -2324,14 +2324,15 @@ const cases: Readonly<Record<string, Case>> = {
     )
     rust.close(cold.makes(SECOND))
     cold.near.forget()
-    let questions = 0
+    let [questions, asked] = [0, 0]
     /** Asks for the names above, and then for those in the directory. `errno` is what the disk says to that. */
     const look = (errno: number) => (): number => {
       const first = rust.stat(FIRST, false, newStat())!
       const result = first === 0 ? rust.stat(SECOND, false, newStat())! : first
       if (result !== BLOCK) return result
       questions++
-      f.equal("requests in this step before the disk answers", core.asked, questions)
+      f.isTrue(`question ${questions} counts, also before its answer`, core.asked > asked)
+      asked = core.asked
       if (first === BLOCK || errno === 0) cold.near.disk.serveLoads()
       else cold.answer(errno)
       return BLOCK
@@ -2340,7 +2341,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("it had to ask for both", questions > 1)
     f.equal("the question afterwards", cold.question, LoadState.NONE)
     f.equal("how often it has asked, for the next step", core.asked, 0)
-    questions = 0
+    asked = 0
     f.equal("the next look", await files.patient(look(0)), 0)
     f.isWhole(cold.h)
   },

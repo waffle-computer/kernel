@@ -101,7 +101,7 @@ impl Starts {
                     } else {
                         let asked = if is_from_page { asked_page } else { asked_disk };
                         asked_page += is_from_page as u32;
-                        asked_disk += !is_from_page as u32;
+                        asked_disk += one_more_of_disk(is_from_page);
                         bring(is_from_page, asked, self.from, self.to)
                     };
                     if brought > NOTHING {
@@ -128,6 +128,15 @@ impl Starts {
 /// Whether anything is kept, beside the errnos, which are above 0.
 const NOTHING: i32 = 0;
 const SOMETHING: i32 = -1;
+/// How much what the last try needed adds to the count of questions to the disk.
+#[inline(always)]
+fn one_more_of_disk(is_from_page: bool) -> u32 {
+    if is_from_page {
+        0
+    } else {
+        disk::one_more_asked()
+    }
+}
 /// Has the page or the disk bring what the last try needed. `asked` is how often this call has asked the same one before. The errno, or
 /// whether the starts are kept.
 #[inline(never)]

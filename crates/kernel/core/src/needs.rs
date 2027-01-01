@@ -89,12 +89,53 @@ const SAVED: u64 = 1 << u32::BITS;
 /// question as well, above and below the bit of [`SAVED`].
 const QUESTION: u64 = !(OWN | LEFT_OVER | TOGETHER | SAVED);
 
+/// A call counts what it asks for in one number: questions about names from this bit on, and all others below. So many names that it has
+/// needed don't count as tries to find room.
+const NAMES_AT: u32 = 16;
+/// Each directory of a path may have to be brought. More means that they push each other out of memory.
+const MOST_NAMES: u32 = 4096;
+#[inline(always)]
+fn is_about_names(first: i32) -> bool {
+    first == store::LOAD_NAMES
+}
+#[inline(always)]
+fn one_more(first: i32) -> u32 {
+    if is_about_names(first) {
+        1 << NAMES_AT
+    } else {
+        1
+    }
+}
+/// What the last call needed is one more question of it. Answers by how much its count of them grows for that, see `ask_disk`.
+#[unsafe(no_mangle)]
+pub extern "C" fn one_more_asked(caller: u32) -> u32 {
+    one_more(Caller::of(caller).area().need_first().get())
+}
+/// Why a call that has asked so often may ask no more for this.
+#[inline(always)]
+fn had_enough(first: i32, asked: u32) -> Result<(), Errno> {
+    if is_about_names(first) {
+        let is_enough = asked >> NAMES_AT >= MOST_NAMES;
+        return if is_enough {
+            Err(Errno::ENOMEM)
+        } else {
+            Ok(())
+        };
+    }
+    let others = asked & ((1 << NAMES_AT) - 1);
+    if others >= store::ROOM_TRIES as u32 {
+        return Err(Errno::ENOSPC);
+    }
+    Ok(())
+}
+
 enum Requester {
     Thread,
     Worker,
 }
 
-/// Asks for what the last call needed. `asked` is how often this one has done so. The answer is for [`is_brought`].
+/// Asks for what the last call needed. `asked` is how often this one has done so, as [`one_more_asked`] counts it. The answer is for
+/// [`is_brought`].
 #[unsafe(no_mangle)]
 pub extern "C" fn ask_disk(caller: u32, asked: u32) -> LongAnswer {
     ask(Caller::of(caller), Requester::Thread, asked).into()
@@ -106,8 +147,6 @@ pub extern "C" fn ask_disk_alone(caller: u32, asked: u32) -> LongAnswer {
 }
 #[inline(always)]
 fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
-    /// Each directory of a path may have to be brought. More means that they push each other out of memory.
-    const MOST_NAMES: u32 = 4096;
     let area = me.area();
     // The caller must resolve mapping needs locally. A stale delivery must
     // never be interpreted as a request for a page or consume a disk retry.
@@ -135,19 +174,13 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
     let asked = if me.worker == Owner::PAGE {
         // It can't count, because it makes the call from its start again.
         let before = area.asked_before();
-        before.put(before.get() + 1);
-        before.get() - 1
+        let asked = before.get();
+        before.put(asked + one_more(first));
+        asked
     } else {
         asked
     };
-    let (most, errno) = if first == store::LOAD_NAMES {
-        (MOST_NAMES, Errno::ENOMEM)
-    } else {
-        (store::ROOM_TRIES as u32, Errno::ENOSPC)
-    };
-    if asked >= most {
-        return Err(errno.into());
-    }
+    had_enough(first, asked)?;
     if first == SAVE {
         let ticket = ask_full_disk()?;
         area.asked_save().put(ticket);

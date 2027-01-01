@@ -10,6 +10,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn ask_disk(caller: u32, asked: u32) -> LongAnswer;
+        pub safe fn one_more_asked(caller: u32) -> u32;
         pub safe fn is_brought(caller: u32, what: u64) -> Reply;
     }
 }
@@ -20,7 +21,13 @@ mod kernel {
 pub fn bring(asked: u32) -> Result<(), Failure> {
     Failure::from_wait(errno_of_bringing(asked))
 }
-/// The same as an errno, or 0. Not inlined, because nearly every call can come here and hardly any does. A `Result` would need a
+/// By how much the count of a call grows with what it needs now, before it waits for that. Questions about names count by themselves.
+/// Only a call that has `Starts` can have some. All others may count by ones.
+#[inline(always)]
+pub fn one_more_asked() -> u32 {
+    kernel::one_more_asked(caller())
+}
+/// The same as `bring`, as an errno or 0. Not inlined, because nearly every call can come here and hardly any does. A `Result` would need a
 /// stack here.
 #[inline(never)]
 pub fn errno_of_bringing(asked: u32) -> i32 {
