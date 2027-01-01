@@ -22,7 +22,7 @@ type Case = readonly [bin: string, ...args: string[]]
 const locks: Case = ["locks", "locks"]
 const threads: Case = ["locks", "threads"]
 const atfork: Case = ["atfork"]
-const threadFork: Case = ["thread_fork"]
+const threadFork: Case = ["thread-fork"]
 
 function casesOn(target: WasiTarget): readonly Case[] {
   return target === WASI_THREADS_TARGET ? [locks, threads, atfork, threadFork] : [locks, atfork]

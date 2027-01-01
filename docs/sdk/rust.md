@@ -20,8 +20,10 @@ schema. Both specifications set `target_os = "waffle"` and include the
 
 `libc::fork`, `forkpty` and `daemon` work on both targets. A command that forks
 must be [prepared](../guides/threads-and-fork.md#resume-both-sides-of-fork).
-On the threads target the child gets only the thread that called `fork`, and
-it can't start threads or fork again until it replaces itself with `exec`.
+On the threads target the child has only the thread that called `fork`. As on
+Linux, another thread may have held a lock at that moment, so a child of a
+program with several threads should only make calls that are safe in a signal
+handler until `exec` or `_exit`.
 
 These are generated target files. Installing a stock target with `rustup`
 alone leaves out the Waffle libraries and linker settings.
