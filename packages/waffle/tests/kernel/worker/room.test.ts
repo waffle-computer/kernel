@@ -7,6 +7,7 @@ import {
   MemoryBudget,
   ROOM_TRIES,
 } from "../../../kernel/worker/instances/memory-budget.ts"
+import { G } from "../../../kernel/tables/layout.ts"
 import { PAGE, type Program } from "../../../kernel/worker/program.ts"
 import { SharedImages, wantedBy } from "../../../kernel/worker/shared-images.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
@@ -213,6 +214,48 @@ test("nobody waits when only they are in the way, because no engine gives one ba
   expect(budget.hold(p, { rounds: undefined }, LARGE * PAGE)).toBe(-ENOMEM)
   expect(mine.asked).toBe(0)
 })
+/** Asks until there is an answer, and says how often that was. The engine has memory from this round on. */
+async function answerOf(
+  { budget, p }: Scene,
+  hasRoom: (round: number) => boolean,
+): Promise<{ readonly answer: number; readonly rounds: number }> {
+  for (let round = 1; ; round++) {
+    const answer = budget.room(p, p, () =>
+      hasRoom(round) ? undefined : new RangeError("Out of memory"),
+    )
+    if (answer !== BLOCK) return { answer, rounds: round }
+    await untilOver({ p })
+  }
+}
+/** In the last one it hears that there is none. */
+const MOST_ROUNDS = ROOM_TRIES + 1
+test("it asks the engine longer while Workers that have been ended still have their memories", async () => {
+  const all = scene()
+  const hasRoom = (round: number): boolean => round > MOST_ROUNDS
+  expect(await answerOf(all, hasRoom)).toEqual({ answer: -ENOMEM, rounds: MOST_ROUNDS })
+  all.mine.kernel.words[G.Leaving] = 1
+  expect(await answerOf(all, hasRoom)).toEqual({ answer: 0, rounds: MOST_ROUNDS + 1 })
+})
+test("once they are all gone it asks as often as at any other time", async () => {
+  const all = scene()
+  const { words } = all.mine.kernel
+  words[G.Leaving] = 1
+  const before = 2
+  const never = (round: number): boolean => {
+    if (round > before) words[G.Leaving] = 0
+    return false
+  }
+  const rounds = before + MOST_ROUNDS
+  expect(await answerOf(all, never)).toEqual({ answer: -ENOMEM, rounds })
+})
+test("they change nothing when it is the programs that have what they may", async () => {
+  const all = scene()
+  all.mine.kernel.words[G.Leaving] = 1
+  countPages(all.other.kernel, LARGE)
+  waits(all)
+  await untilOver(all)
+  expect(all.fork()).toBe(-ENOMEM)
+})
 /** What takes its time, and works once `hasRoom`. It says how often it was tried. */
 function making(
   hasRoom: (tries: number) => boolean,
@@ -252,6 +295,13 @@ test("it waits for the others as often as a call does, and then says what was wr
   expect(failed).toBe(error)
   expect([tries(), mine.asked]).toEqual([ROOM_TRIES + 2, ROOM_TRIES + 1])
   expect(given).toBeGreaterThan(1)
+})
+test("what takes its time waits longer too while Workers that have been ended have their memories", async () => {
+  const { mine, budget } = scene()
+  mine.kernel.words[G.Leaving] = 1
+  const tries = ROOM_TRIES + 3
+  const { make } = making((tried) => tried === tries)
+  expect(await budget.roomToMake(make, always, always)).toEqual({ tries })
 })
 test("it ends at once for another reason, or when nobody wants it after a wait", async () => {
   const { mine, budget } = scene()

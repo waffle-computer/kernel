@@ -127,7 +127,7 @@ export abstract class Host implements Lifecycle {
   readonly kernel: WorkerKernel
   readonly files: Binding["files"]
   readonly instances: Instances
-  private readonly budget: MemoryBudget
+  protected readonly budget: MemoryBudget
   protected readonly room: Room
   readonly slots: Slots
   readonly shared: SharedImages

@@ -61,9 +61,11 @@ export enum Special {
   Begins = -3,
   /** Or this one: it can't run it, and the window says why. The argument is the length of that text in bytes. */
   Refuses = -4,
-  /** The engine could not allocate the program's memory before it began. */
+  /** The engine could not allocate the program's memory before it began. The answer is `TRY_AGAIN`, or the status to end with. */
   NoMemory = -5,
 }
+/** There may be memory now. The Worker tries again, and then its first word is still to come. */
+export const TRY_AGAIN = 0
 /** What the dispatcher returns, as docs/host-abi.md has it. */
 export enum Handled {
   RAN = 1,

@@ -21,11 +21,18 @@ export const MEMORY: MemoryLimits = {
 }
 
 /** How often somebody who needs memory asks all Workers to make room, and how long each time takes. */
+interface Patience {
+  readonly tries: number
+  readonly waitMs: number
+}
 export const ROOM_TRIES = 8
-const ROOM_WAIT_MS = 25
-/** The same for a process that ends without it, because nobody can tell it any more that there is none. That is three seconds. */
+const SHORT: Patience = { tries: ROOM_TRIES, waitMs: 25 }
+/**
+ * The same for a process that ends without it, because nobody can tell it any more that there is none. Also while Workers that the
+ * page has ended still have their memories, which in Chromium takes up to two seconds. That is three seconds.
+ */
 export const LAST_TRIES = 30
-const LAST_WAIT_MS = 100
+const LONG: Patience = { tries: LAST_TRIES, waitMs: 100 }
 
 /** Memory that counts although no program has it. */
 export interface Held {
@@ -269,12 +276,17 @@ export class MemoryBudget {
     if (isOver || !mayPass(why)) return -reasonOf(why)
     kernel.starve(isExhausted(why))
     const canChange = isLast || isExhausted(why) || why instanceof NotHeardYet
+    const { tries, waitMs } = isLast ? LONG : this.patienceAfter(why)
     const next = {
       held: canChange ? Infinity : kernel.memoryHeld(),
-      until: performance.now() + (isLast ? LAST_WAIT_MS : ROOM_WAIT_MS),
-      left: (rounds?.left ?? (isLast ? LAST_TRIES : ROOM_TRIES)) - 1,
+      until: performance.now() + waitMs,
+      left: Math.min(rounds?.left ?? tries, tries) - 1,
     }
     return this.waitFor(p, at, next, rounds ? ForRoom.GOES_ON : ForRoom.BEGINS)
+  }
+  /** Only the engine gets something back when a Worker goes that the page has ended. */
+  private patienceAfter(why: unknown): Patience {
+    return isExhausted(why) && this.kernel.leavingWorkers() > 0 ? LONG : SHORT
   }
   /**
    * The same for work that takes its time, and that several processes may wait for: what `make` makes, once the engine has memory for
@@ -286,6 +298,7 @@ export class MemoryBudget {
     isWanted: () => boolean,
     mayComeLater: (error: unknown) => boolean,
   ): Promise<Made> {
+    let left = Infinity
     for (let round = 0; ; round++) {
       const { made, error } = await tried(make)
       if (made !== undefined) {
@@ -293,15 +306,18 @@ export class MemoryBudget {
         if (round === 1 && isWanted()) this.kernel.starve(true)
         return made
       }
-      if (round > ROOM_TRIES || !isWanted() || !mayComeLater(error)) throw error
-      if (round > 0) await this.othersMakeRoom()
+      const { tries, waitMs } = this.patienceAfter(error)
+      // Once more than there are waits, for what this Worker gives up itself.
+      left = Math.min(left - 1, tries + 1)
+      if (left === 0 || !isWanted() || !mayComeLater(error)) throw error
+      if (round > 0) await this.othersMakeRoom(waitMs)
       if (!isWanted()) throw error
       this.giveUp(true)
     }
   }
-  private async othersMakeRoom(): Promise<void> {
+  private async othersMakeRoom(waitMs: number): Promise<void> {
     this.kernel.starve(true)
-    await new Promise<void>((goOn) => void setTimeout(goOn, ROOM_WAIT_MS))
+    await new Promise<void>((goOn) => void setTimeout(goOn, waitMs))
   }
   private waitFor(p: Task, at: Waiting, rounds: Rounds, needsRoom: ForRoom): number {
     at.rounds = rounds

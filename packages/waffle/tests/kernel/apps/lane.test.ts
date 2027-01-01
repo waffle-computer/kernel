@@ -21,6 +21,7 @@ import {
   signaled,
 } from "../../../kernel/tables/layout.ts"
 import type { RustCore } from "../../../kernel/core.ts"
+import { ROOM_TRIES } from "../../../kernel/worker/instances/memory-budget.ts"
 import { adapt } from "../check.ts"
 import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { sceneOf } from "../scene.ts"
@@ -122,6 +123,10 @@ async function untilCompiled(kernel: Lanes["kernel"], pid: number): Promise<void
   while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)
     await Bun.sleep(1)
 }
+/** Its engine has no memory so many times. When it is not to try again, this ends it. */
+function lacksMemory(caller: Caller, times = Infinity): void {
+  for (let i = 0; i < times; i++) caller.noMemory(LANE)
+}
 const REASON = "Error: its module is not there"
 const REFUSING = played((caller) => caller.refuse(REASON))
 
@@ -169,12 +174,49 @@ inBothWays(
 inBothWays(
   "a first program without memory reports ENOMEM without blaming its adapter",
   async () => {
-    const { start, ended, refused, kernel } = await open(played((caller) => caller.noMemory(LANE)))
+    const { start, ended, refused, kernel } = await open(played((caller) => lacksMemory(caller)))
     const pid = start(LANE)
     const [who, status] = await ended()
     expect([who, startErrnoOf(status)]).toEqual([pid, Errno.NOMEM])
     expect(refused).toEqual([])
     expect(auditKernel(kernel)).toEqual([])
+  },
+  HANG_MS,
+)
+inBothWays(
+  "a program begins once the engine has memory for it, and waits longer when nobody can hear that there is none",
+  async () => {
+    let times = 1
+    const { start, ended, refused, kernel } = await open(
+      played((caller) => {
+        lacksMemory(caller, times)
+        caller.begins()
+        caller.end(0, SEVEN)
+      }),
+    )
+    const first = start(LANE)
+    expect(await ended()).toEqual([first, exited(SEVEN)])
+    times = 2 * ROOM_TRIES
+    const goesOn = start("/goes-on")
+    expect(await ended()).toEqual([goesOn, exited(SEVEN)])
+    expect(refused).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
+  },
+  HANG_MS,
+)
+inBothWays(
+  "an adapter can still fail after a wait for memory, and the page hears of it",
+  async () => {
+    const { start, ended, refused } = await open(
+      played((caller) => {
+        lacksMemory(caller, 1)
+        caller.refuse(REASON)
+      }),
+    )
+    start(LANE)
+    const [, status] = await ended()
+    expect(startErrnoOf(status)).toBe(Errno.NOEXEC)
+    expect(refused.map(({ why }) => why)).toEqual([REASON])
   },
   HANG_MS,
 )
