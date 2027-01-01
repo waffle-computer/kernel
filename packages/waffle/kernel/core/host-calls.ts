@@ -18,8 +18,9 @@ import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../tables/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { byteString } from "../abi/wire.ts"
+import type { WIDE } from "../abi/module-shape.ts"
 import { AREA, PROGRAM } from "./area.ts"
-import { answerOf, valueOf } from "./reply.ts"
+import { longOf } from "./reply.ts"
 import {
   Answer,
   Caller,
@@ -186,6 +187,7 @@ export interface KernelExports {
   fchdir(caller: number, fd: number): number
   getcwd(caller: number): number
   settle_in(caller: number): number
+  open_root(caller: number): number
   find_program(caller: number, bytes: number): number
   open_program(caller: number, bytes: number, ahead: number): number
   opened_program(caller: number, handle: number): number
@@ -274,6 +276,7 @@ export interface KernelExports {
   open_gateway(caller: number, fd: number): number
   settle(caller: number, fd: number, errno: number): number
   bind_to_file(caller: number, fd: number, bytes: number, uid: number, gid: number): number
+  has_room(caller: number, fd: number, size: number): number
   look_at_socket(caller: number, fd: number): number
   // For a folder of the computer, see `outside_calls.rs` of the core.
   outside_open(caller: number, fd: number): number
@@ -333,19 +336,19 @@ export interface WithoutLock {
 
 /** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
 type Cut = [caller: number, fd: number, size: bigint, how: number]
-/** What the module offers with an answer of two numbers, see `answerOf`. */
+/** What the module offers with an answer of two numbers. The second one is `more`. */
 interface InSteps {
   /** The second number says whether there is more to do. */
-  truncate(...given: Cut): bigint
-  /** One number: for what to wait with `is_brought`, or an errno below zero. */
-  ask_disk(caller: number, asked: number): bigint
-  ask_disk_alone(caller: number, asked: number): bigint
-  is_brought(caller: number, what: bigint): bigint
+  truncate(...given: Cut): number
+  /** One number in two halves, see `longOf`: for what to wait with `is_brought`, or an errno below zero. */
+  ask_disk(caller: number, asked: number): number
+  ask_disk_alone(caller: number, asked: number): number
+  is_brought(caller: number, what: bigint): number
   /** The second number is 0, or the program of the image that has to be copied into the file which `asked_file` tells. */
-  ask(caller: number): bigint
-  /** The number of a file, and its row above that. */
-  asked_file(caller: number): bigint
-  finish_open_for(waiter: number, child: number, closesWithExec: number): bigint
+  ask(caller: number): number
+  /** The row of a file, and its number. */
+  asked_file(caller: number): number
+  finish_open_for(waiter: number, child: number, closesWithExec: number): number
 }
 /** Nobody waits in the calls here that take no `Unfinished`, so they may need nothing that others have to bring. */
 const needsMore = (name: string): Error =>
@@ -365,9 +368,21 @@ const onceThere = (answer: number): number | undefined => (isAway(answer) ? unde
 /** Rust rejected the packed caller before starting a change. There is nothing to abandon. */
 export class InvalidCaller extends RangeError {}
 
+/**
+ * The functions that the module offers. Those with `WIDE` in front of their name are for other modules only, and here they have a type
+ * that nobody can call.
+ */
+export type Offers = WebAssembly.Exports & Readonly<Record<`${typeof WIDE}${string}`, never>>
+
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
-  abstract readonly kernel: WebAssembly.Exports
+  abstract readonly kernel: Offers
+  /**
+   * The second number of the last answer, for a call that has two. Without a sign. It has to be read right after the call and before any
+   * other one. To read it twice does no harm, which is why it doesn't come with the answer: see `forJavaScript` in
+   * `scripts/kernel-module.ts`.
+   */
+  abstract readonly more: number
   abstract readonly worker: number
   /** Serve pending terminal notes after a host-side unlock. */
   abstract lookAfter(): void
@@ -471,7 +486,7 @@ export abstract class HostCalls {
     const ask = by.waiter === NO_THREAD ? "ask_disk_alone" : "ask_disk"
     // One step of the page makes several calls, and tells itself when it is over.
     by.hasAskedDisk = by.waiter !== NO_THREAD && this.worker !== PAGE_OWNER
-    by.what = this.steps[ask](this.callerOf(by), by.asked++)
+    by.what = longOf(this.steps[ask](this.callerOf(by), by.asked++), this.more)
   }
   /** For what is done for no process, it makes no difference which one that says. */
   private callerOf({ waiter }: Unfinished): number {
@@ -481,12 +496,11 @@ export abstract class HostCalls {
   private askPage(by: Unfinished): number {
     const waiter = this.caller(by.waiter)
     by.hasAskedPage = true
-    const reply = this.replied(() => this.steps.ask(waiter))
-    const answer = this.parks(reply)
-    const program = answer === Answer.DONE ? valueOf(reply) : 0
+    const answer = this.parks(this.replied(() => this.steps.ask(waiter)))
+    const program = answer === Answer.DONE ? this.more : 0
     if (program !== 0) {
-      const asked = this.steps.asked_file(waiter)
-      by.filling = { row: answerOf(asked), file: valueOf(asked) | 0, program, first: 0 }
+      const row = this.steps.asked_file(waiter)
+      by.filling = { row, file: this.more | 0, program, first: 0 }
     }
     return answer
   }
@@ -529,7 +543,7 @@ export abstract class HostCalls {
    * or why it can't be.
    */
   askOnce(slot: number): number {
-    const what = this.steps.ask_disk(this.caller(slot), 0)
+    const what = longOf(this.steps.ask_disk(this.caller(slot), 0), this.more)
     return what < 0n ? Number(what) : Answer.NEEDS
   }
   /** Copies come from there meanwhile, when they are of no program. */
@@ -569,17 +583,17 @@ export abstract class HostCalls {
       first = 0
     }
   }
-  /** The first number of `reply`. With `BLOCK` its thread waits for what comes with that. */
-  private parks(reply: bigint): number {
-    const answer = answerOf(reply)
-    if (answer === BLOCK) this.around.parkedAt = valueOf(reply) | 0
+  /** The same answer, which the last call has given. With `BLOCK` its thread waits for what comes with that. */
+  private parks(answer: number): number {
+    if (answer === BLOCK) this.around.parkedAt = this.more | 0
     return answer
   }
-  private replied(call: () => bigint): bigint {
+  /** Makes a call with two numbers again until it has got the lock. Nothing is called after it, so the second one is `more`. */
+  private replied(call: () => number): number {
     return this.whole(() => {
       for (;;) {
-        const reply = call()
-        if (answerOf(reply) !== Answer.BUSY) return reply
+        const answer = call()
+        if (answer !== Answer.BUSY) return answer
         this.around.awaitLock()
       }
     })
@@ -790,10 +804,9 @@ export abstract class HostCalls {
   /** The process has opened a FIFO, and gets a descriptor when somebody has opened the other end. */
   private finishOpen(caller: number, by: Unfinished, half: number): number {
     const waiter = this.caller(by.waiter)
-    const reply = this.replied(() => this.steps.finish_open_for(waiter, caller, half))
-    const answer = this.parks(reply)
+    const answer = this.parks(this.replied(() => this.steps.finish_open_for(waiter, caller, half)))
     by.half = answer === BLOCK ? half : undefined
-    return answer === Answer.DONE ? valueOf(reply) : answer
+    return answer === Answer.DONE ? this.more : answer
   }
   /** 0 or a negative errno, or `BLOCK`. */
   chdir(slot: number, path: string, by: Unfinished): number {
@@ -807,6 +820,10 @@ export abstract class HostCalls {
   /** The page's process works in the root directory, and its programs find that at the first descriptor after the usual three. */
   settleIn(slot: number): number {
     return this.call("settle_in", this.caller(slot))
+  }
+  /** The program that begins finds the root directory among its descriptors. Answers 0, or why there is no room for it. */
+  openRoot(slot: number): number {
+    return this.call("open_root", this.caller(slot))
   }
   /** The program at a path, or a negative errno, or `BLOCK`. Another start may come between two retries of this one. */
   findProgram(slot: number, path: string, by: Unfinished): ProgramFacts | number {
@@ -918,9 +935,9 @@ export abstract class HostCalls {
   }
   /** Goes on with a long file that `open` has begun to empty. That was allowed to, so nothing stops the other steps. */
   private empty(caller: number, fd: number): void {
-    let reply: bigint
-    do reply = this.replied(() => this.steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER))
-    while (answerOf(reply) === Answer.DONE && valueOf(reply) !== 0)
+    let answer: number
+    do answer = this.replied(() => this.steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER))
+    while (answer === Answer.DONE && this.more !== 0)
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */
   private stagePath(path: string): number {
@@ -1207,6 +1224,10 @@ export abstract class HostCalls {
   textOf(handle: number): Uint8Array<ArrayBuffer> | number | undefined {
     const bytes = onceThere(this.locked("whole_text", this.caller(HOME), handle))
     return bytes === undefined || bytes < 0 ? bytes : this.stage.slice(0, bytes)
+  }
+  /** 0 when an open file whose contents are elsewhere can get so many bytes instead, or why not. */
+  hasRoom(slot: number, fd: number, bytes: number): number {
+    return this.locked("has_room", this.caller(slot), fd, bytes)
   }
   /** Answers a thread's question with 0 or a negative errno, and wakes it. False when that question isn't in its row. */
   answerQuestion(slot: number, number: number, errno: number): boolean {

@@ -18,7 +18,7 @@ static char next_word(int line, int ms) { return comes(line, ms) ? hear(line) : 
 static void on_hup(int signal) { report('h'); }
 static void on_cont(int signal) { report('c'); }
 
-/* It puts itself in the foreground, because our C library has no POSIX_SPAWN_SETPGROUP. */
+/* It makes a group of its own and puts itself in the foreground. */
 static void job(int terminal) {
   setpgid(0, 0);
   signal(SIGTTOU, SIG_IGN);

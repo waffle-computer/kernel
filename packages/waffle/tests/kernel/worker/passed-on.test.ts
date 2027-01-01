@@ -89,8 +89,8 @@ const EMPTY = [Op.LOOP, VOID].concat(
   [Op.BR_IF, 0, Op.END],
 )
 const FILL = constant(0).concat(constant(0x55), SIZE, Op.MISC, Misc.MEMORY_FILL, 0)
-// The warm sort grows from 21 pages to 72. Bound the memory so growth ahead cannot
-// turn that request into a larger allocation, or hide a failed grow.
+// The warm sort grows from 21 pages to 72. Each program may have only what it asks for, so growth ahead cannot turn that into a
+// larger memory, or hide a failed grow.
 const INITIAL = 21
 const SORT_GROWTH = 51
 const TOO_LARGE = 65
@@ -106,7 +106,7 @@ function growing(pages: number, after: readonly number[]): Uint8Array<ArrayBuffe
   )
   return build({
     pages: INITIAL,
-    most: INITIAL + TOO_LARGE,
+    most: INITIAL + pages,
     functions: [{ locals: [I32], export: "_start", code }],
   })
 }
@@ -175,7 +175,7 @@ for (const checked of [true, false])
         (await releasedPrograms(RELEASE)).concat(rows),
         (id) => files.get(id) ?? `${RELEASE}/${id}.wasm`,
         undefined,
-        { checked, ...keeping(0) },
+        { ...NO_LIMIT, checked, ...keeping(0) },
       )
       // While one is compiled, the Worker has the time to clean up. So all are compiled before the first one runs.
       for (const id of ids) await host.preload(id)
@@ -359,10 +359,12 @@ for (const over of [0, 1])
       expect(auditKernel(kernel)).toEqual([])
     },
   )
+/** The row of the process that asks. */
+const FIRST = { home: 0, pid: 1 }
 test("a memory in which no program has begun is collected when somebody needs the room", () => {
   let attempts = 0
   const empty = () => new WebAssembly.Memory({ initial: 1, maximum: 64 })
-  const budget = { empty, count: () => {}, gone: () => {}, memories: 0 }
+  const budget = { empty, emptyFor: empty, count: () => {}, gone: () => {}, memories: 0 }
   const limits = { slots: 1, pages: 1, grown: 0, ahead: 1 }
   const slots = new Slots(budget, limits, undefined, undefined, () => {
     attempts++
@@ -370,9 +372,9 @@ test("a memory in which no program has begun is collected when somebody needs th
   })
   const program = { runs: 1, first: { pages: 2 }, outside: { initial: 2, maximum: 64 } } as Program
   const take = (): void => {
-    expect(slots.takeMemory(program)).toBeUndefined()
+    expect(slots.takeMemory(program, FIRST)).toBeUndefined()
     slots.tidy()
-    expect(slots.takeMemory(program)).toBeInstanceOf(WebAssembly.Memory)
+    expect(slots.takeMemory(program, FIRST)).toBeInstanceOf(WebAssembly.Memory)
   }
   take()
   slots.makeRoom()
@@ -388,10 +390,16 @@ test("they are made once a program has asked for one, and not again when somebod
     asked.push(maximum)
     return new WebAssembly.Memory({ initial: 1, maximum })
   }
-  const slots = new Slots({ empty, count: () => {}, gone: () => {}, memories: 0 })
+  const slots = new Slots({
+    empty,
+    emptyFor: empty as never,
+    count: () => {},
+    gone: () => {},
+    memories: 0,
+  })
   const program = { runs: 1, first: { pages: 2 } }
   const takeFor = (outside: Program["outside"]) =>
-    slots.takeMemory({ ...program, outside } as Program)
+    slots.takeMemory({ ...program, outside } as Program, FIRST)
   expect(takeFor(undefined)).toBeUndefined()
   slots.tidy()
   expect(asked).toEqual([])

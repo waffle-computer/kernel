@@ -128,13 +128,8 @@ export const haveSameHolder = async (
   other: string,
 ): Promise<boolean> => (await locksBeside(locks, one)).includes(other)
 
-/**
- * A lock that a page always has, except for a moment after the browser took it away. A Worker that finds it free has
- * other Web Locks than the page, unless the page lost it just then.
- */
+/** A lock that a page always has, except for a moment after the browser took it away. */
 export class KeptLock {
-  /** How often it was lost, and how often it came back after that. */
-  changes = 0
   /** Resolves while the page has it. */
   held: Promise<void>
   private letGo = (): void => {}
@@ -146,7 +141,7 @@ export class KeptLock {
   ) {
     this.held = this.take()
   }
-  private take(isAgain = false): Promise<void> {
+  private take(): Promise<void> {
     return insist(
       () =>
         new Promise<void>((held, failed) => {
@@ -154,25 +149,15 @@ export class KeptLock {
           const keep = (): Promise<void> => {
             isHeld = true
             if (this.isOver) return Promise.resolve(held())
-            if (isAgain) this.changes++
             held()
             return new Promise((resolve) => (this.letGo = resolve))
           }
           this.locks.request(this.name, {}, keep).catch((error: unknown) => {
             if (!isHeld) return failed(error)
-            this.changes++
-            this.held = this.take(true)
+            this.held = this.take()
           })
         }),
     )
-  }
-  /**
-   * Whether the page was without it at any time since `changes` was `before`. The browser's word about a loss may come after
-   * a message of a Worker that saw the lock free. Its answers to one page keep their order, so it is asked once more first.
-   */
-  async wasAway(before: number): Promise<boolean> {
-    const isStillTaken = await isTaken(this.locks, this.name)
-    return !isStillTaken || this.changes !== before
   }
   release(): void {
     this.isOver = true

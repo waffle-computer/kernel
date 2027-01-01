@@ -89,6 +89,12 @@ describe("the same look is kept", () => {
     expect(story.look().passes(10).look().lastLook()).toEqual(KEPT)
     expect(story.look().lastLook()).toEqual(LEFT_OUT)
   })
+  test("in two parts when somebody's sleep ends in the middle of a look", () => {
+    const sleeping = () => new Story().says(WAITER, Seen.SLEEPS, For.LOCK, 5).look()
+    expect(sleeping().look().lastLook()).toEqual([true, true, false])
+    expect(sleeping().look().look().lastLook()).toEqual([false, false, true])
+    expect(sleeping().look().look().look().lastLook()).toEqual(LEFT_OUT)
+  })
   test("after the end of somebody's pause", () => {
     const story = new Story().says(WRITER, Happened.HELD, 5 * MICROSECONDS)
     expect(story.look().passes(10).look().lastLook()).toEqual(KEPT)

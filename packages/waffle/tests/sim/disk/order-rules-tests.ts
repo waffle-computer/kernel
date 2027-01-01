@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
-import { type Decisions, prepareSubject, runCase } from "../engine.ts"
+import { type Decisions, prepareSubject, runCase, type SuiteMutant } from "../engine.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import { discardedNumbers, forgottenNumbers, savedInPart } from "./cases.ts"
 import { OrderCheck, OrderWitness, TornWitness } from "./checks.ts"
 import { Known } from "./known.ts"
 import { Survival } from "./medium.ts"
 import { fates } from "./order.ts"
+import { diskFile } from "./sources.ts"
 import type { DiskSuite } from "./suite.ts"
 
 const GAP_FORGETS = "file-numbers-come-back-after-a-gap"
@@ -13,6 +14,43 @@ const GAP_FORGETS = "file-numbers-come-back-after-a-gap"
 const threeCommits = (decisions: Decisions): Decisions => ({
   pick: (stream, options) => (stream === "commits" ? 1 : decisions.pick(stream, options)),
 })
+
+/** Once a start has left numbers out, the next one that finds a gap goes on from its root record and forgets the commits behind the gap. */
+const secondGapForgets: SuiteMutant = {
+  name: "file-numbers-come-back-after-a-second-gap",
+  file: diskFile("loss.ts"),
+  find: "nextFile: beyond(start.nextFile, loss.later.groups)",
+  replace:
+    "nextFile: start.nextFile > NUMBERS_LEFT_OUT ? start.nextFile : beyond(start.nextFile, loss.later.groups)",
+  caughtBy: OrderCheck.GIVES,
+}
+/**
+ * The power is cut three times. The first cut leads to the known fault, and then the tab saves three files. Of these commits the second
+ * cut leaves the last one and, from the flush with the first one, the root record with the raised number. Then the tab saves one more.
+ */
+function onlyTheLastOfThree(): Decisions {
+  const { ALL, NONE, ONLY } = Survival
+  const everyOther = [
+    [ALL, 0],
+    [NONE, 0],
+  ] as const
+  const cuts = [
+    { left: everyOther, commits: 1 },
+    { left: [[ONLY, 4], [NONE, 0], ...everyOther], commits: 0 },
+    { left: everyOther, commits: 0 },
+  ] as const
+  let cut = 0
+  let kinds = fates(...cuts[0].left)
+  return {
+    pick: (stream, options) => {
+      if (stream !== "commits") return kinds.pick(stream, options)
+      const { commits } = cuts[cut]!
+      cut = (cut + 1) % cuts.length
+      kinds = fates(...cuts[cut]!.left)
+      return commits
+    },
+  }
+}
 
 export function testOrderRules(
   orderSuite: DiskSuite,
@@ -53,6 +91,29 @@ export function testOrderRules(
       const broken = await play(GAP_FORGETS)
       expect(broken.violation?.property).toBe(OrderCheck.GIVES)
       expect(broken.coverage.sometimes[Known.NUMBERS_FORGOTTEN]).toBeUndefined()
+    },
+    HANG_MS,
+  )
+
+  test(
+    "the number of a missing file may not come back once a commit that can be read has a higher one",
+    async () => {
+      const play = async (fault?: string) => {
+        const subject = await prepareSubject({ ...orderSuite, mutants: [secondGapForgets] }, fault)
+        return runCase(subject, {
+          seed: 0n,
+          input: forgottenNumbers,
+          decisions: onlyTheLastOfThree(),
+        })
+      }
+      const { violation, coverage } = await play()
+      expect(violation).toBeUndefined()
+      expect(coverage.sometimes[Known.NUMBERS_FORGOTTEN]).toBeGreaterThan(0)
+      const broken = await play(secondGapForgets.name)
+      expect(broken.violation?.property).toBe(OrderCheck.GIVES)
+      // The first file after the first cut may have this number, and no file after the second one.
+      expect(broken.violation?.detail).toContain("/later-0 has number 1048579")
+      expect(broken.coverage.sometimes[Known.NUMBERS_FORGOTTEN]).toBeGreaterThan(0)
     },
     HANG_MS,
   )

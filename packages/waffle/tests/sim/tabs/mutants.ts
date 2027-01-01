@@ -464,11 +464,28 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SAVES_ALL,
   },
   {
+    // As it was once: Chromium can delete the files and leave the folder as it was, and a sign from the middle of the clear stays too.
+    name: "compares-only-the-folder",
+    file: storeFile("disk-file.ts"),
+    find: "      isSame = await this.isThere()\n",
+    replace: "      isSame = await isSameRoot(this.storage, this.root)\n",
+    caughtBy: Rule.OLD_ENDS,
+  },
+  {
     // A clear came after it had compared the folder. Listed then, the old one breaks the site's files for everybody.
     name: "lists-the-folder-without-one-more-look",
     file: storeFile("disk-file.ts"),
-    find: "  await stopIfCleared(found)\n  return { names: ",
-    replace: "  return { names: ",
+    find: "  await stopIfMoved(look)\n  return listed(look.root)\n",
+    replace: "  return listed(look.root)\n",
+    caughtBy: Rule.TELLS_WHY,
+  },
+  {
+    // As it was once: the sign is from the middle of a clear, and the files go while the folder is listed. Made in the old folder, the
+    // file breaks the site's files for everybody.
+    name: "makes-its-file-after-a-look-at-the-sign-alone",
+    file: storeFile("disk-file.ts"),
+    find: "  await stopIfMoved(look)\n  if (path",
+    replace: "  await stopIfCleared(foundOf(look.sign))\n  if (path",
     caughtBy: Rule.TELLS_WHY,
   },
   {

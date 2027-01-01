@@ -46,6 +46,7 @@ const ONLY_IN_ORDERS = {
   "listener-at-a-port-shut-down-and-nobody-told": "every-turn-of-two-at-a-listener-in-rust",
   "nobody-reads-any-more-and-the-writer-not-told": "every-turn-of-a-hang-up-in-rust",
   "waits-for-an-empty-connection-and-asks-for-no-room": "every-turn-of-a-long-write-in-rust",
+  "block-refused-that-is-not-full": "every-turn-of-a-long-write-in-rust",
   "sends-no-more-and-the-reader-not-told": "every-turn-of-the-last-bytes-in-rust",
   "reserved-without-a-note": "every-end-of-a-connect-in-rust",
   "admitted-without-a-note": "every-end-of-an-accept-in-rust",
@@ -55,6 +56,11 @@ const ONLY_IN_ORDERS = {
   "queue-forgotten-without-a-note": "every-end-of-a-listener-in-rust",
   "bytes-gone-without-a-note": "every-end-of-one-side-in-rust",
   "block-of-a-lost-writer-stays": "every-end-of-a-long-write-in-rust",
+  "kept-though-it-is-about-to-be-freed": "every-turn-at-a-file-that-is-kept-again-in-rust",
+  "put-back-twice-and-closed-again": "every-end-of-an-undo-at-an-open-file-in-rust",
+  "finished-twice-and-closed-again": "every-end-of-an-undo-at-an-open-file-in-rust",
+  "names-that-moved-closed-after-the-burial": "every-end-of-a-change-of-an-open-file-in-rust",
+  "buried-before-it-is-gone": "every-kill-at-an-open-file-in-rust",
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
@@ -95,6 +101,8 @@ const SHORT_LISTS = [
   "every-end-of-a-listener-in-rust",
   "every-end-of-one-side-in-rust",
   "every-end-of-a-long-write-in-rust",
+  "every-end-at-a-file-that-is-kept-in-rust",
+  "every-turn-at-a-file-that-is-kept-in-rust",
 ] as const
 
 /** The terminal has a file of its own. */

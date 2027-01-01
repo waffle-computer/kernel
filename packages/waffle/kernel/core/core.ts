@@ -11,7 +11,7 @@ import { TABLES_VERSION } from "../tables-version.ts"
 import { NO_PROGRAM } from "../worker/task/unfinished.ts"
 import { AREA, WANTED_NAME } from "./area.ts"
 import type { BrokenTables } from "./broken-tables.ts"
-import { HostCalls, InvalidCaller, isOutOfStack } from "./host-calls.ts"
+import { HostCalls, InvalidCaller, isOutOfStack, type Offers } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Part } from "./part.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
@@ -159,7 +159,7 @@ const ALL_TERMINALS = -1
 
 export class RustCore extends HostCalls {
   /** What the module offers. Programs reach only what the part beside them passes on. */
-  readonly kernel: WebAssembly.Exports
+  readonly kernel: Offers
   readonly worker: number
   private bridgeCalls: readonly Offered[] | undefined
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
@@ -170,6 +170,8 @@ export class RustCore extends HostCalls {
   private readonly shown: Part
   private readonly tables: Uint8Array
   protected readonly words: Int32Array
+  /** Where `more` is among them. */
+  private readonly moreAt: number
   /** Where the bytes of a long write go. */
   readonly held: HeldPages
   /** What the last call has missed, in the places of `WANTED_NAME`. */
@@ -192,6 +194,7 @@ export class RustCore extends HostCalls {
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
     this.pending = new Questions(this.words.subarray(at.base))
+    this.moreAt = (area.byteOffset + AREA.MORE) / Int32Array.BYTES_PER_ELEMENT
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.staged = new Part(this.stage)
     this.tables = new Uint8Array(modules.tables.buffer)
@@ -242,10 +245,13 @@ export class RustCore extends HostCalls {
       at: addressesOf(modules, at, worker),
       host,
       ...sim,
-    })
+    }) as Offers
     // One from another build, such as an old one in a cache, would write into the wrong words.
     if (this.atOnce.version?.() !== TABLES_VERSION)
       throw new WebAssembly.LinkError("the kernel's module was built for other tables")
+  }
+  get more(): number {
+    return this.words[this.moreAt]! >>> 0
   }
   /** The page and programs use the bridge. The disk Worker only calls the kernel. */
   get offered(): readonly Offered[] {
@@ -450,18 +456,15 @@ export class RustCore extends HostCalls {
     const stage = this.copies(memory)
     const openFile = this.inFolder?.(slow, { memory, pages, slot, broken })
     stage.open_file = (openFile ?? originalLookup) as WebAssembly.ImportValue
-    const { exports } = new WebAssembly.Instance(
-      isShared ? this.modules.sharedBridge : this.modules.bridge,
-      {
-        program: { memory, pages },
-        kernel: this.kernel,
-        stage,
-        host: waits,
-        slow,
-        turns: { budget, broken, [THROWN[1]]: JS_TAG },
-        ...this.test(memory),
-      },
-    )
+    const exports = linked(isShared ? this.modules.sharedBridge : this.modules.bridge, {
+      program: { memory, pages },
+      kernel: this.kernel,
+      stage,
+      host: waits,
+      slow,
+      turns: { budget, broken, [THROWN[1]]: JS_TAG },
+      ...this.test(memory),
+    })
     for (const { whole, from, name } of wanted)
       if (from?.[name] && (isShared || !WAITS.has(name))) from[name] = exports[whole]!
     return new Beside(exports as unknown as BridgeExports, this)

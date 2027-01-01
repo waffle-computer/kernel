@@ -4,9 +4,10 @@
 #include <netinet/in.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
+#include <sys/timerfd.h>
 
-enum { BLOCK = 4096 };
-static int counter, ends[2];
+enum { BLOCK = 4096, SOON_MS = 50, LATE_MS = 24 * 3600 * 1000 };
+static int counter, ends[2], timer, watching;
 
 static void add(void) {
   const uint64_t one = 1;
@@ -181,6 +182,50 @@ static void changes(void) {
     putchar('\n');
   }
 }
+/* The outer epoll wants to hear only of changes, and the inner one tells of room in a pipe as long as there is some. */
+static void refilled(void) {
+  enum { ROUNDS = 3 };
+  static const char block[BLOCK];
+  sure(pipe2(ends, O_NONBLOCK), "pipe");
+  const int inner = new_watch(ends[1], EPOLLOUT), outer = new_watch(inner, EPOLLIN | EPOLLET);
+  printf("a pipe");
+  say("new", outer);
+  sure(write(ends[1], "x", 1), "write");
+  say("a byte", outer);
+  sure(write(ends[1], block, sizeof block), "write");
+  say("more", outer);
+  for (int round = 0; round < ROUNDS; round++) {
+    if (round != 1) say("the inner one", inner);
+    /* Nobody looks while it is full. */
+    fill();
+    make_room();
+    say("room", outer);
+  }
+  putchar('\n');
+}
+/* Small messages go through a pipe that is never full, so it has room all along. */
+static void messages(void) {
+  enum { ROUNDS = 3 };
+  static char message[BLOCK];
+  static const size_t sizes[] = {1, 100, BLOCK};
+  sure(pipe2(ends, O_NONBLOCK), "pipe");
+  const int level = new_watch(ends[1], EPOLLOUT), above = new_watch(level, EPOLLIN | EPOLLET);
+  const int edge = new_watch(ends[1], EPOLLOUT | EPOLLET), around = new_watch(edge, EPOLLIN | EPOLLET);
+  printf("a pipe");
+  say("new", above);
+  say("new", around);
+  say("new", edge);
+  for (int round = 0; round < ROUNDS; round++) {
+    for (size_t at = 0; at < sizeof sizes / sizeof *sizes; at++) {
+      sure(write(ends[1], message, sizes[at]), "write");
+      sure(read(ends[0], message, sizes[at]), "read");
+    }
+    say("above", above);
+    say("around", around);
+    say("the edge", edge);
+  }
+  putchar('\n');
+}
 /* A watch that is changed keeps its place among those that have something to tell. */
 static void places(void) {
   enum { ALL = 3 };
@@ -216,10 +261,64 @@ static void connects(void) {
   putchar('\n');
 }
 
+/* 0 turns the timer off. */
+static void rings_in(int ms) {
+  const struct itimerspec time = {.it_value = {ms / 1000, ms % 1000 * MS_NS}};
+  sure(timerfd_settime(timer, 0, &time, NULL), "timerfd_settime");
+}
+static void rings_soon(void) { rings_in(SOON_MS); }
+static void watch_timer(void) {
+  rings_soon();
+  sure(watch(watching, timer, EPOLLIN), "epoll_ctl");
+}
+static void ask_again(void) {
+  rings_soon();
+  sure(change(watching, EPOLL_CTL_MOD, timer, EPOLLIN), "epoll_ctl");
+}
+static void watch_around(void) {
+  rings_soon();
+  sure(watch(watching, new_watch(timer, EPOLLIN), EPOLLIN), "epoll_ctl");
+}
+/* Who waits for `watching`: itself, `poll`, or an epoll around it. */
+static int outer_of(int way) {
+  if (way == 0) return watching;
+  if (way == 1) return -1;
+  return new_watch(watching, EPOLLIN);
+}
+/*
+ * A timer that isn't due yet is no news. Whoever waits already has to go on when it is, although nothing else happens
+ * then: the parent, which has the timer, only waits for the child.
+ */
+static void timers(void) {
+  static const char *const waits[] = {"epoll_wait", "poll", "an epoll around it"};
+  for (int way = 0; way < 3; way++) {
+    watching = sure(epoll_create1(0), "epoll_create1");
+    timer = sure(timerfd_create(CLOCK_MONOTONIC, 0), "timerfd_create");
+    const int outer = outer_of(way);
+    printf("%s, a new watch: %s", waits[way], hears(watching, outer, watch_timer));
+    rings_in(0);
+    printf(", a timer that was off: %s", hears(watching, outer, rings_soon));
+    rings_in(LATE_MS);
+    printf(", an earlier time: %s", hears(watching, outer, rings_soon));
+    rings_in(0);
+    sure(change(watching, EPOLL_CTL_MOD, timer, 0), "epoll_ctl");
+    printf(", a changed watch: %s", hears(watching, outer, ask_again));
+    sure(change(watching, EPOLL_CTL_MOD, timer, EPOLLIN | EPOLLONESHOT), "epoll_ctl");
+    rings_soon();
+    struct epoll_event event;
+    if (epoll_wait(watching, &event, 1, PATIENCE_MS) != 1) printf(" (not told)");
+    rings_in(0);
+    printf(", one that had told once: %s", hears(watching, outer, ask_again));
+    sure(change(watching, EPOLL_CTL_DEL, timer, 0), "epoll_ctl");
+    printf(", an epoll with a timer: %s\n", hears(watching, outer, watch_around));
+  }
+}
+
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"by-poll", by_poll}, {"by-outer", by_outer}, {"room", room}, {"some", some}, {"too-many", too_many},
-      {"changes", changes}, {"places", places}, {"connects", connects},
+      {"changes", changes}, {"places", places}, {"connects", connects}, {"timers", timers},
+      {"refilled", refilled}, {"messages", messages},
   };
   begin();
   return PLAY(scenes, count > 1 ? args[1] : NULL);

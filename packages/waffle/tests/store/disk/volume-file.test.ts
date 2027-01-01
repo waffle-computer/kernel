@@ -340,6 +340,39 @@ test("a clear that had left only the file when the sign was made is noticed", as
   expect(file.isLost).toBe(false)
   setSystemTime()
 })
+test("a clear that takes only the files is noticed, although the sign and the folder stay as they were", async () => {
+  const storage = new FakeStorage()
+  const { file, sign } = await openWithSign(storage, Date.now())
+  expect(await file.isCurrent()).toBe(true)
+  storage.files = new Map([["main.next", new MemoryFile()]])
+  storage.calls.length = 0
+  expect([await file.isCurrent(), await sign.isKept()]).toEqual([false, true])
+  expect(storage.calls).toEqual(["look"])
+  expect([file.isLost, storage.files.size]).toEqual([false, 1])
+})
+test("a look for the file that fails is no clear: the file is opened again, with what is in it", async () => {
+  const storage = new FakeStorage()
+  const { file } = await openWithSign(storage, Date.now())
+  file.write(new Uint8Array([1, 2, 3]), { at: 0 })
+  const root = await storage.getDirectory()
+  const look = spyOn(root, "getFileHandle").mockRejectedValueOnce(
+    new DOMException("the process is gone", "UnknownError"),
+  )
+  spyOn(storage, "getDirectory").mockResolvedValueOnce(root)
+  expect([await file.isCurrent(), file.isLost, look.mock.calls.length]).toEqual([false, true, 1])
+  expect([await file.reopen(), file.getSize(), await file.isCurrent()]).toEqual([true, 3, true])
+})
+test("a clear right after the folder was compared keeps this one from looking for its file", async () => {
+  const storage = new FakeStorage()
+  const { file, clears } = await openWithSign(storage, Date.now())
+  const root = await storage.getDirectory()
+  spyOn(storage, "getDirectory").mockImplementationOnce(async () => {
+    clears()
+    return root
+  })
+  storage.calls.length = 0
+  expect([await file.isCurrent(), storage.calls]).toEqual([false, []])
+})
 /** The databases answer only once the volume is open. */
 async function openBeforeSign(storage: FakeStorage) {
   const databases = new PlayedDatabases()
@@ -605,6 +638,116 @@ test("after a clear nothing is removed, not even once", async () => {
   expect(storage.files.size).toBe(1)
 })
 
+const youngSign = (): SiteSign => playedSign(Date.now()).sign
+const WITHOUT_WARNING = [
+  { beside: "a sign from the middle of the clear", signOf: youngSign },
+  { beside: "no sign", signOf: () => undefined },
+]
+test.each(WITHOUT_WARNING)(
+  "a start beside $beside doesn't list the folder when the files go right after it was compared",
+  async ({ signOf }) => {
+    const storage = new FakeStorage()
+    const root = await VolumeFile.root(storage)
+    spyOn(root, "isSameEntry").mockImplementationOnce(async () => {
+      storage.site++
+      return true
+    })
+    await expect(VolumeFile.open("main", root, storage, signOf())).rejects.toThrow(SiteCleared)
+    expect(storage.calls).toEqual([])
+  },
+)
+test.each(WITHOUT_WARNING)(
+  "a start beside $beside makes no file when the files go while it lists the folder",
+  async ({ signOf }) => {
+    const storage = new FakeStorage()
+    const root = await VolumeFile.root(storage)
+    spyOn(root, "keys").mockImplementation(async function* () {
+      storage.site++
+      yield* storage.files.keys()
+    })
+    await expect(VolumeFile.open("main", root, storage, signOf())).rejects.toThrow(SiteCleared)
+    expect(storage.calls).toEqual([])
+  },
+)
+test.each(WITHOUT_WARNING)(
+  "whoever finds two files beside $beside doesn't look one up when the site's files go while it lists the folder",
+  async ({ signOf }) => {
+    for (const start of [VolumeFile.open, VolumeFile.find]) {
+      const storage = storageWith({ "main.1": 3, "main.2": 0 })
+      const root = await VolumeFile.root(storage)
+      spyOn(root, "keys").mockImplementation(async function* () {
+        yield* storage.files.keys()
+        storage.site++
+      })
+      await expect(start("main", root, storage, signOf())).rejects.toThrow(SiteCleared)
+      expect(storage.calls).toEqual([])
+    }
+  },
+)
+/** A start compares the folder once, and then right before each of these. */
+const COMPARED_BEFORE = [
+  { step: "it lists the folder", comparison: 2, asked: [] },
+  { step: "it makes its file", comparison: 3, asked: ["keys"] },
+]
+/** Starts a volume. The clear comes in that comparison, which still says that the folder is the same. */
+async function clearInComparison(comparison: number, sign: SiteSign, clear: () => unknown) {
+  const storage = new FakeStorage()
+  const root = await VolumeFile.root(storage)
+  let compared = 0
+  spyOn(root, "isSameEntry").mockImplementation(async () => {
+    if (++compared === comparison) await clear()
+    return true
+  })
+  await expect(VolumeFile.open("main", root, storage, sign)).rejects.toThrow(SiteCleared)
+  return storage.calls
+}
+test.each(COMPARED_BEFORE)(
+  "a young sign tells of a clear that comes while the folder is compared before $step",
+  async ({ comparison, asked }) => {
+    const { sign, clears } = playedSign(Date.now())
+    expect(await clearInComparison(comparison, sign, clears)).toEqual(asked)
+  },
+)
+test.each(COMPARED_BEFORE)(
+  "a sign that comes only while the folder is compared before $step tells of a clear right after that",
+  async ({ comparison, asked }) => {
+    const databases = new PlayedDatabases()
+    const { promise, resolve } = Promise.withResolvers<void>()
+    databases.ready = promise
+    const sign = (await SiteSign.find(databases))!
+    expect(sign.isFound).toBe(false)
+    const calls = await clearInComparison(comparison, sign, async () => {
+      resolve()
+      await sign.found
+      databases.clears()
+    })
+    expect(calls).toEqual(asked)
+  },
+)
+test("a sign that gets old while the folder is listed doesn't stand for the comparison before that", async () => {
+  const storage = new FakeStorage()
+  const root = await VolumeFile.root(storage)
+  spyOn(root, "keys").mockImplementation(async function* () {
+    yield* storage.files.keys()
+    storage.site++
+    setSystemTime(Date.now() + 60_000)
+  })
+  const opening = VolumeFile.open("main", root, storage, youngSign())
+  const error = await opening.catch((error: unknown) => error).finally(() => setSystemTime())
+  expect(error).toBeInstanceOf(SiteCleared)
+  expect(storage.calls).toEqual([])
+})
+test("a sign that gets old while a file is made doesn't say that the empty file is the site's", async () => {
+  const storage = new FakeStorage()
+  const root = await VolumeFile.root(storage)
+  clearBeforeFile(storage, root, () => {
+    storage.site++
+    setSystemTime(Date.now() + 60_000)
+  })
+  const opening = VolumeFile.open("main", root, storage, youngSign())
+  const error = await opening.catch((error: unknown) => error).finally(() => setSystemTime())
+  expect(error).toBeInstanceOf(SiteCleared)
+})
 test("a clear right after the root was compared removes no file of the next tab", async () => {
   const storage = new FakeStorage()
   const { sign, clears } = playedSign()

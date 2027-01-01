@@ -1,11 +1,6 @@
 /** What a child of `posix_spawn` begins with. */
 import { type Case, lines } from "../case.ts"
 
-const NO_PLACES = "the C library of the released programs refuses to ask for a group or a session"
-
-const OLD_EXECVP =
-  "execvp of the released programs says ENOENT when the last entry of PATH is a file"
-
 const NO_FLAG_AT_ANOTHER_NUMBER =
   "close-on-exec at another number than the opened one closes the file for the child"
 
@@ -92,7 +87,6 @@ const cases: readonly Case[] = [
       "children left: none",
       "status 0",
     ),
-    fails: { today: NO_PLACES, new: NO_PLACES },
   },
   {
     name: "posix_spawnp says what the search along PATH came to",
@@ -104,7 +98,23 @@ const cases: readonly Case[] = [
     name: "execvp says what the search along PATH came to",
     script: "search execvp; echo status $?",
     out: `${SEARCHES}${lines("status 0")}`,
-    fails: { today: OLD_EXECVP, new: OLD_EXECVP },
+  },
+  {
+    name: "system runs a command in the shell and says how it ended",
+    script: "shell; echo status $?",
+    out: lines(
+      "there is a shell: 1",
+      "exit 3: exited with 3",
+      "kill -9 $$: ended by 9",
+      "no-such-program 2> /dev/null: exited with 127",
+      "from the caller",
+      "echo $WORD: exited with 0",
+      "kill -INT $PPID: exited with 0",
+      "heard: 0",
+      "heard afterwards: 1",
+      "kill -INT $$: ended by 2",
+      "status 0",
+    ),
   },
 ]
 export default cases

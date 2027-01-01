@@ -8,25 +8,25 @@ imports resolve to generated files. See [architecture](architecture.md).
 
 ## Set up
 
-You need [Bun](https://bun.sh) and the Rust toolchain pinned in `rust-toolchain.toml`. Building wafflify for WebAssembly and the kernel's core also need `rustup target add wasm32-unknown-unknown`. CI uses Bun 1.4.4. From the repository root:
+Run `bin/setup`, as [Contributing](../CONTRIBUTING.md) says. `mise.toml` lists the tools and `mise.lock` their checksums, for [mise](https://mise.jdx.dev). `bin/mise` gets one pinned version of mise when you have none. After a change of a version, run `bin/mise lock --platform linux-x64,linux-arm64,macos-arm64`. `rust-toolchain.toml` has the version and the targets of Rust. `bun run test:ci` compares Bun, Node, the WASI SDK and Binaryen with CI's.
+
+If you have the tools already, these are the steps without mise:
 
 ```sh
 bun install --frozen-lockfile
 bun install --cwd site --frozen-lockfile
+bun run sim:install
 bun run prepare:package
+bun packages/waffle/tests/kernel/fetch-programs.ts   # prints the variable for tests that start released programs
 ```
 
-`bun run prepare:package` writes the Node entry points under `packages/waffle/dist/`. `packages/waffle/dist/` is ignored, and CI fails if `git ls-files packages/waffle/dist` lists anything.
+`bun run prepare:package` builds the kernel's core and Wafflify, for which Rust needs a C compiler, and writes the Node entry points under `packages/waffle/dist/`. Git ignores that folder, and CI fails if `git ls-files packages/waffle/dist` lists anything. Run it again after a commit: some tests compare the packaged tools with `HEAD`.
 
 ## Check your change
 
-Run the local checks from the repository root. [Quality gates](quality.md) explains which checks CI selects for a change.
+`bin/check` picks the checks. It reads the path filters of [CI](../.github/workflows/ci.yml) with `tools/ci-selection.ts`, so it names the jobs that a pull request will start. `tools/check-change.ts` decides which of their checks are worth running before that. The unit tests are those that import something you changed. A test that only reads or starts a changed file isn't found that way, and CI runs it.
 
-```sh
-bun run quality
-bun run test
-bun run size
-```
+The commands behind it, from the repository root:
 
 - `bun run quality` runs lint, format check, three TypeScript configurations, the landing site's type check, unused-code detection, duplicate detection and the probes that prove each gate fails when it should. [Quality gates](quality.md) lists what each one covers.
 - `bun run test` runs the unit tests and gives each test 30 s, unless it sets its own limit, before it counts as hung. CI uses the same limit. To run one file, pass its path: `bun test packages/waffle/tests/runtime-size.test.ts`. The limit is the same then, because both `bunfig.toml` load `packages/waffle/scripts/hang-cap.ts`.
@@ -220,6 +220,13 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   with, and that pipe has to stay open for as long as the call needs it, and no longer. In some runs one thread
   ends the process while the other one sleeps in a call, and that one has to leave then. `kept-files/orders.ts`
   changes the descriptor at each access of a call.
+- `open-files` has one or two programs that change files which the page has open. They write, cut, empty, rename,
+  link and unlink them, and may end anywhere. The page undoes or finishes what such a program left and then looks:
+  the tables may not contradict each other, and each of its open files has to be the one that it opened. In some
+  runs the page also keeps a file that waits for its contents while the last name of that goes. In
+  `open-files/orders.ts` a program ends before each access of a change, or puts the change back and ends before
+  each access of that, or the page ends it there. In other lists both programs end, or the page closes a kept
+  file and keeps it again while a program has the lock.
 - `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
   types, and signals. Its checks work out from the terminal's row what the page has to show and what the
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
@@ -237,7 +244,16 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   one of them another key comes just after the `read` has taken some. In the other the time of a `read` is
   over while it waits for the lock, and the shell throws the last key away before it tries again. In the
   last one the page shuts the terminal while the shell has the lock and is about to throw something away,
-  also when the last key stops the output.
+  also when the last key stops the output. A reader that SIGCONT lets go on has to be woken at once, whatever there
+  is to read, also when it ends meanwhile, or the sender ends right after its call has returned.
+- `disk-rest` has a tab that has given its volume to another one. Programs still change files there, and nobody
+  can save that. The first change that would be lost has to wake the disk Worker, which tells the page, and the
+  page keeps a note. The disk Worker's loop, its sleep and the page's notes are the kernel's own. At the end the
+  rules look through the files: when one with a name was changed, there has to be a note, and else there may be
+  none. In `disk-rest/orders.ts` a program ends or stands still before each access of a change while the disk
+  Worker looks or sleeps, or in a `sync`. Another program changes something after that, or nobody does. In two lists
+  the page is left, and a file loses its name while the page looks what to note. The page must leave a note even
+  when it reads the directory before the removal and the file's link count afterwards.
 
 Some things do not happen in these suites yet:
 
@@ -257,6 +273,10 @@ Some things do not happen in these suites yet:
   in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 - `kept-files`: only one thread makes calls that can sleep, and nobody ends without leaving by itself.
+- `open-files`: each program has one thread. No program reads or gets the contents of a file, and nobody compares
+  what stands in one. The disk is never asked.
+- `disk-rest`: the volume never comes back, and there is no disk, so nobody saves anything meanwhile. No save
+  goes on when the file is given away, and none was refused.
 - `terminal`: one program reads at most, and it always waits for what is typed. Only one list of orders types
   more than the terminal has room for, and no random plan does. No program has a handler for the signal of a
   new size, so nobody checks that it comes. Nobody checks either whether the group in front is told when the
@@ -291,9 +311,9 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
 `a?.b[i]`, `a[i] += 1` or a default. Without an `a`, `a?.b[i]` reads neither the field nor `i`, as in the language.
 Some forms can't be rewritten, such as `a[i] ||= 1`, `a?.b.c[i]` and `const { 5: x } = a`, and are refused when
-the program is built. A `DataView` on shared memory offers only `getUint32` of a whole word, at an address
-that is a multiple of four and with `true` for little-endian. That is one step, like a read of an `Int32Array`. Its other
-reads and all its writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
+the program is built. A `DataView` on shared memory offers only `getUint32`, `getBigInt64` and `setFloat64`, at an
+address that is a multiple of the size and with `true` for little-endian. Each is one step, like an access to a typed array. Its
+other reads and writes are refused when they run. `fill`, `slice` and `set` copy in two steps, so others may find them
 half done. Nobody ends between the two, and nobody's code is cut off there, as in a browser. `copyWithin`,
 and `set` from shared memory to shared memory, first read in two steps and then write in two. Other functions
 that go through a whole array, such as `indexOf` and `Object.values`, are refused when they run. Other ways
@@ -542,7 +562,7 @@ receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 | `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build.                        |
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                                                 |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                                               |
-| `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                                         |
+| `tools/go-sdk/`, `tools/rust-sdk/` and `tools/wayland-sdk/` | Guest toolchains and conformance tests.                                                                                         |
 | `tools/waffle-sim/`                                   | The [simulator](#simulate-crashes-from-a-seed), and in `origin/` the browser models unit tests share.                           |
 | `site/`                                               | The landing page. It has its own `package.json` and [README](../site/README.md).                                                |
 | `docs/`                                               | These docs. [The index](README.md) maps them by kind.                                                                           |
@@ -566,7 +586,7 @@ pull request's merge base and head with `bun pm pack --dry-run`, the packer the 
 each package's `files` field, `.npmignore` and Bun's always-included files decide what counts as
 published. Tests, fixtures, `crates/`, `scripts/` and docs outside a package never count, and
 neither does `tools/`, except the program tools the runtime's prepare step copies into its
-published `tooling/program/` (`programToolSources` in
+published `tooling/program/` (`programToolSources` and `rustSdkSources` in
 `packages/waffle/tooling/program-tools-package.ts`). A change to one of those counts as a change to
 the runtime. A `package.json` edit that only changes `version` passes, so the Version Packages pull
 request passes. Run the check locally with `bun tools/ci-changeset-check.ts origin/main HEAD`.
@@ -649,13 +669,13 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts and the kernel's `kernel.wasm` and `kernel-lanes.wasm`, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` downloads `wafflify.wasm`, `wafflify-prepare.wasm` and the kernel's `kernel.wasm` and `kernel-lanes.wasm` from the CI run that `qualify` accepted, which can be the parent's, and checks that they were built from the inputs of the release commit. It builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
 6. `attach-binaries` downloads the verified binary assets by ID, uploads missing or incomplete assets via the GitHub REST API, verifies every asset digest, and publishes the `@waffle-os/relay@<version>` draft release.
 
-To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If the cache entry of `wafflify.wasm` or of the kernel's core was evicted, dispatch `ci.yml` on current `main` (or rerun the original Main CI producer run if the inputs of that module changed since the release commit, as those of the core often do, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
+To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. GitHub keeps the modules that CI makes on `main` for 90 days. If `pack` says that they are gone and the CI run that it names began less than 30 days ago, re-run the job **Shared CI artifacts** of that run, wait until the whole run has passed, and then use **Re-run all jobs** on the original Release run, so that `qualify` accepts the new attempt. GitHub repeats no older run, and `qualify` would accept the same one again. Then merge a change with a changeset, wait until Main CI has passed for it, and release the next version. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
 
 From a clean checkout, pack and verify candidate archives without publishing:
 

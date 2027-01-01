@@ -58,6 +58,9 @@ export {
   MOST_ROWS,
 } from "./core/version.ts"
 export { AT_CWD } from "./callers.ts"
+
+/** New names leave so many rows free, so that a file can still get another name. See `FOR_A_MOVE` in `entries.rs`. */
+export const ROWS_FOR_A_MOVE = 6
 export { GONE, OTHER, WORKER } from "./workers.ts"
 export interface User {
   readonly uid: number
@@ -259,6 +262,7 @@ export const idle: Lifecycle = {
   spawn: () => 0,
   leaveSpawn: () => {},
   forkReserve: () => 0,
+  forkCall: async () => 0,
   spawnThread: () => 0,
   cpuTime: () => 0,
   tick: () => 0,

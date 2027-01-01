@@ -82,6 +82,13 @@ checks before compilation. A program with shared memory also gets checks
 around atomic waits. It can start threads. A continuation fork requires
 [build-time preparation](guides/threads-and-fork.md#resume-both-sides-of-fork).
 
+## How a Worker starts
+
+A new Worker takes a Web Lock of its own and tells the page. It touches nothing that others use before
+the page has found that lock taken and says so. The Worker never asks for a lock of the page. Chromium
+keeps a page for a person who goes back, and ends it as soon as anybody asks for a lock that the page or
+one of its Workers has.
+
 ## How a Worker ends
 
 The page marks a Worker, ends its processes, stops it, and waits for proof that it is gone. Only

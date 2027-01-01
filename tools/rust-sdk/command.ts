@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import { InterruptProfile } from "../../packages/waffle/core/interrupt-profile.ts"
 import { inspectDefaultLauncherAbi } from "../../packages/waffle/core/preview1-abi.ts"
-import { createRuntime, type Runtime } from "../../packages/waffle/index.ts"
+import { createRuntime, type Runtime, type RuntimeOptions } from "../../packages/waffle/index.ts"
 import { loadWafflify } from "../../packages/waffle/interrupt/wafflify-prepare.ts"
 import { parseModuleMemory } from "../../packages/waffle/memory/declarations.ts"
 import { defineProgramPackage, installPrograms } from "../../packages/waffle/programs/index.ts"
@@ -39,9 +39,10 @@ export async function withCommand<T>(
   bytes: Uint8Array<ArrayBuffer>,
   exercise: (runtime: Runtime) => Promise<T>,
   aliases: readonly string[] = [],
+  options: RuntimeOptions = {},
 ): Promise<T> {
   const program = { path, aliases, ...(await commandSource(bytes)) }
-  const runtime = createRuntime()
+  const runtime = createRuntime(options)
   try {
     await runtime.filesystem.mkdirp("/work")
     await installPrograms(runtime, [defineProgramPackage({ name: "rust", programs: [program] })])

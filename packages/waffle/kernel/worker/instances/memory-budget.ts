@@ -7,6 +7,7 @@ import { ForRoom, type Rounds, type Task } from "../task/task.ts"
 import type { WorkerKernel as Kernel } from "../task/binding.ts"
 import type { MemoryLimits, MemoryRoom } from "../../tables/process.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
+import { growAhead } from "../grow-ahead.ts"
 import { isExhausted, mayPass, NoRoom, NotHeardYet, reasonOf } from "./refusal.ts"
 
 export type { MemoryLimits } from "../../tables/process.ts"
@@ -40,6 +41,16 @@ export interface Waiting {
 /** Tries once to get memory. Undefined when it has that, or why not. */
 export type Attempt = () => unknown
 
+async function tried<Made extends object>(
+  make: () => Promise<Made>,
+): Promise<{ readonly made?: Made; readonly error?: unknown }> {
+  try {
+    return { made: await make() }
+  } catch (error) {
+    return { error }
+  }
+}
+
 export class MemoryBudget {
   /**
    * `giveUp` drops what this Worker only keeps, and hears whether the engine had no memory. With `checked` it throws when a Worker
@@ -72,13 +83,26 @@ export class MemoryBudget {
   empty(maximum: number | undefined, most: number): WebAssembly.Memory | undefined {
     if (this.memories >= most || !this.reserveIn(this.mostFor(1), 1)) return undefined
     try {
+      return this.makeEmpty(maximum)
+    } catch {
+      return undefined
+    }
+  }
+  /** The same for a program that can't do without. Throws when there is no room. */
+  emptyFor(maximum: number | undefined): WebAssembly.Memory {
+    this.need(1, this.mostFor(1))
+    return this.makeEmpty(maximum)
+  }
+  /** Its page counts already. */
+  private makeEmpty(maximum: number | undefined): WebAssembly.Memory {
+    try {
       const limits = maximum === undefined ? { initial: 1 } : { initial: 1, maximum }
       const memory = new WebAssembly.Memory(limits)
       this.countMemories(1)
       return memory
-    } catch {
+    } catch (error) {
       this.count(-1)
-      return undefined
+      throw error
     }
   }
   /** The same in a `memory` that another program has left. That counts already, and goes when nothing comes of it. */
@@ -158,13 +182,15 @@ export class MemoryBudget {
     if (this.checked && has < 0) throw new Error(`the programs of a Worker have ${has} memories`)
   }
   /**
-   * Make a memory at least `missing` pages larger, for its program. It gets half as much again as it has grown since it
-   * began, because WebKit copies every memory after the eighth at each step. A program that grows by one step at a time
-   * would otherwise wait for the square of its size.
+   * Make a memory at least `missing` pages larger, for its program. It gets more than that only when as much again stays free, so
+   * that another program, which asks for much at that moment, still finds half of the room.
    */
   grow(image: Image, missing: number): boolean {
-    const ahead = (sizeOf(image) + missing - image.program.first.pages) >> 1
-    return this.add(image, missing + ahead) || this.add(image, missing)
+    const { first, outside } = image.program
+    const began = { initial: first.pages, maximum: outside?.maximum }
+    return growAhead(began, sizeOf(image), missing, (pages) =>
+      this.add(image, pages, pages > missing ? pages : 0),
+    )
   }
   /** How much there may be of all shared memories, and of all that programs have, when one of them gets this large. */
   roomFor(pages: number): MemoryRoom {
@@ -188,8 +214,9 @@ export class MemoryBudget {
     const { pages: all, spare, small } = this.limits
     return pages > small ? all - spare : all
   }
-  private add(image: Image, pages: number): boolean {
-    if (!this.reserve(pages, this.mostFor(sizeOf(image) + pages))) return false
+  /** So many pages more, if `free` ones are left then. */
+  private add(image: Image, pages: number, free: number): boolean {
+    if (!this.reserve(pages, this.mostFor(sizeOf(image) + pages) - free)) return false
     try {
       image.memory.grow(pages)
       return true
@@ -248,6 +275,33 @@ export class MemoryBudget {
       left: (rounds?.left ?? (isLast ? LAST_TRIES : ROOM_TRIES)) - 1,
     }
     return this.waitFor(p, at, next, rounds ? ForRoom.GOES_ON : ForRoom.BEGINS)
+  }
+  /**
+   * The same for work that takes its time, and that several processes may wait for: what `make` makes, once the engine has memory for
+   * it. They share these rounds. After one that failed `mayComeLater` says whether another is worth it. Each step takes its time, and
+   * once it is not `isWanted` any more nobody gives up something for it. Throws what the last one threw.
+   */
+  async roomToMake<Made extends object>(
+    make: () => Promise<Made>,
+    isWanted: () => boolean,
+    mayComeLater: (error: unknown) => boolean,
+  ): Promise<Made> {
+    for (let round = 0; ; round++) {
+      const { made, error } = await tried(make)
+      if (made !== undefined) {
+        // As in `room`: what this Worker gave up was enough.
+        if (round === 1 && isWanted()) this.kernel.starve(true)
+        return made
+      }
+      if (round > ROOM_TRIES || !isWanted() || !mayComeLater(error)) throw error
+      if (round > 0) await this.othersMakeRoom()
+      if (!isWanted()) throw error
+      this.giveUp(true)
+    }
+  }
+  private async othersMakeRoom(): Promise<void> {
+    this.kernel.starve(true)
+    await new Promise<void>((goOn) => void setTimeout(goOn, ROOM_WAIT_MS))
   }
   private waitFor(p: Task, at: Waiting, rounds: Rounds, needsRoom: ForRoom): number {
     at.rounds = rounds

@@ -15,7 +15,7 @@ import {
 } from "./layout.ts"
 /** What a page can choose when it starts. */
 export interface Sizes {
-  /** Rows for processes and threads. */
+  /** Rows for processes and threads. Without a number there are enough for two programs with `MAX_THREADS` and some others. */
   readonly processes?: number
   readonly pipes?: number
   /** Blocks of 64 KiB for full pipes, the arguments of programs, terminals and copies for a fork. */
@@ -51,7 +51,7 @@ const isBetween = (value: number, least: number, most: number): boolean =>
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
 
 export function kernelLayout({
-  processes = 128,
+  processes = 320,
   pipes = 1024,
   blocks = 96,
   pages = LAB_SIZES.pages,

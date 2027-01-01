@@ -496,7 +496,7 @@ index 86397ec..de853a7 100644
              cvt(libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC))?;
              Ok((Pipe::from_raw_fd(fds[0]), Pipe::from_raw_fd(fds[1])))
 diff --git a/std/src/sys/process/unix/unix.rs b/std/src/sys/process/unix/unix.rs
-index aa47fcb..a6128ce 100644
+index aa47fcb..7334c0e 100644
 --- a/std/src/sys/process/unix/unix.rs
 +++ b/std/src/sys/process/unix/unix.rs
 @@ -5,6 +5,7 @@ use libc::{c_int, pid_t};
@@ -558,7 +558,7 @@ index aa47fcb..a6128ce 100644
          target_os = "tvos",
          target_os = "nto",
          target_os = "qnx"
-@@ -233,6 +251,18 @@ impl Command {
+@@ -233,6 +251,15 @@ impl Command {
              return io::const_error!(ErrorKind::InvalidInput, "nul byte found in provided data");
          }
 
@@ -567,9 +567,6 @@ index aa47fcb..a6128ce 100644
 +            || self.get_gid().is_some()
 +            || self.get_groups().is_some()
 +            || self.get_chroot().is_some()
-+            || !self.get_closures().is_empty()
-+            || self.get_pgroup().is_some()
-+            || self.get_setsid()
 +        {
 +            return Error::UNSUPPORTED_PLATFORM;
 +        }
@@ -577,7 +574,7 @@ index aa47fcb..a6128ce 100644
          match self.setup_io(default, true) {
              Ok((_, theirs)) => {
                  unsafe {
-@@ -297,7 +327,7 @@ impl Command {
+@@ -297,7 +324,7 @@ impl Command {
              cvt_r(|| libc::dup2(fd, libc::STDERR_FILENO))?;
          }
 
@@ -586,7 +583,7 @@ index aa47fcb..a6128ce 100644
          {
              if let Some(_g) = self.get_groups() {
                  //FIXME: Redox kernel does not support setgroups yet
-@@ -330,6 +360,7 @@ impl Command {
+@@ -330,6 +357,7 @@ impl Command {
                  cvt(libc::setuid(u as uid_t))?;
              }
          }
@@ -594,7 +591,7 @@ index aa47fcb..a6128ce 100644
          if let Some(chroot) = self.get_chroot() {
              #[cfg(not(target_os = "fuchsia"))]
              cvt(libc::chroot(chroot.as_ptr()))?;
-@@ -432,6 +463,7 @@ impl Command {
+@@ -432,6 +460,7 @@ impl Command {
          target_os = "qnx",
          target_vendor = "apple",
          target_os = "cygwin",
@@ -602,7 +599,7 @@ index aa47fcb..a6128ce 100644
      )))]
      fn posix_spawn(
          &mut self,
-@@ -452,6 +484,7 @@ impl Command {
+@@ -452,6 +481,7 @@ impl Command {
          target_os = "qnx",
          target_vendor = "apple",
          target_os = "cygwin",
@@ -610,17 +607,16 @@ index aa47fcb..a6128ce 100644
      ))]
      fn posix_spawn(
          &mut self,
-@@ -468,7 +501,8 @@ impl Command {
+@@ -468,7 +498,7 @@ impl Command {
 
          if self.get_gid().is_some()
              || self.get_uid().is_some()
 -            || (self.env_saw_path() && !self.program_is_path())
-+            || (cfg!(target_os = "waffle") && self.get_pgroup().is_some())
 +            || (!cfg!(target_os = "waffle") && self.env_saw_path() && !self.program_is_path())
              || !self.get_closures().is_empty()
              || self.get_groups().is_some()
              || self.get_chroot().is_some()
-@@ -612,7 +646,11 @@ impl Command {
+@@ -612,7 +642,11 @@ impl Command {
          /// Some platforms can set a new working directory for a spawned process in the
          /// `posix_spawn` path. This function looks up the function pointer for adding
          /// such an action to a `posix_spawn_file_actions_t` struct.
@@ -633,7 +629,7 @@ index aa47fcb..a6128ce 100644
          fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
              use crate::sys::weak::weak;
 
-@@ -648,7 +686,11 @@ impl Command {
+@@ -648,7 +682,11 @@ impl Command {
          /// of the symbol at compile time or know about it upfront.
          ///
          /// Cygwin doesn't support weak symbol, so just link it.
@@ -646,7 +642,16 @@ index aa47fcb..a6128ce 100644
          fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
              // Our minimum required musl supports this function, so we can just use it.
              Some(libc::posix_spawn_file_actions_addchdir_np)
-@@ -777,9 +819,20 @@ impl Command {
+@@ -764,7 +802,7 @@ impl Command {
+
+             if self.get_setsid() {
+                 cfg_select! {
+-                    all(target_os = "linux", target_env = "gnu") => {
++                    any(all(target_os = "linux", target_env = "gnu"), target_os = "waffle") => {
+                         flags |= libc::POSIX_SPAWN_SETSID as i32;
+                     }
+                     _ => {
+@@ -777,9 +815,20 @@ impl Command {
 
              // Make sure we synchronize access to the global `environ` resource
              let _env_lock = sys::env::env_read_lock();
@@ -783,7 +788,7 @@ index dfbfc2b..b8a56f6 100644
      target_os = "motor",
      target_os = "vexos",
 diff --git a/std/src/sys/thread/unix.rs b/std/src/sys/thread/unix.rs
-index b7908de..0825992 100644
+index b7908de..7b51f53 100644
 --- a/std/src/sys/thread/unix.rs
 +++ b/std/src/sys/thread/unix.rs
 @@ -6,6 +6,7 @@
@@ -813,11 +818,19 @@ index b7908de..0825992 100644
 
  pub fn available_parallelism() -> io::Result<NonZero<usize>> {
      cfg_select! {
-+        target_os = "waffle" => Ok(NonZero::<usize>::MIN),
++        all(target_os = "waffle", not(target_feature = "atomics")) => Ok(NonZero::<usize>::MIN),
          any(
              target_os = "android",
              target_os = "emscripten",
-@@ -565,6 +568,7 @@ pub fn sleep(dur: Duration) {
+@@ -166,6 +169,7 @@ pub fn available_parallelism() -> io::Result<NonZero<usize>> {
+             target_os = "cygwin",
+             target_os = "redox",
+             target_os = "wasi",
++            target_os = "waffle",
+         ) => {
+             #[allow(unused_assignments)]
+             #[allow(unused_mut)]
+@@ -565,6 +569,7 @@ pub fn sleep(dur: Duration) {
              target_os = "hurd",
              target_os = "vxworks",
              target_os = "wasi",
@@ -825,7 +838,7 @@ index b7908de..0825992 100644
          ) => {
              // POSIX specifies that `nanosleep` uses CLOCK_REALTIME, but is not
              // affected by clock adjustments. The timing of `sleep` however should
-@@ -668,6 +672,7 @@ pub fn sleep(dur: Duration) {
+@@ -668,6 +673,7 @@ pub fn sleep(dur: Duration) {
      target_os = "hurd",
      target_os = "vxworks",
      target_os = "wasi",

@@ -80,7 +80,7 @@ give a process whose program was a file to a certain Worker
 give a process to a certain Worker
   wakes root and Worker 2
   root: worker 1 → 2, job none → exec
-  no Linux has checked this: `world.jobs`
+  no Linux has checked this: `world.at`
 
 learn programs
   worker 1 is new: can start the programs 0 77, can go on with forks of 77, can go on with all forks of 77
@@ -220,10 +220,6 @@ a thread for a process that has to end
   answers -6
   no Linux has checked this: `world.programs`
 
-one thread too many
-  answers -6
-  no Linux has checked this: `world.kernel.proc`
-
 a thread when all rows are used
   answers -6
   no Linux has checked this: more processes than the sandbox has
@@ -239,6 +235,7 @@ let the other threads go on
   no Linux has checked this: `world.processes`
 
 forget a child
+  wakes root
   child 1: parent root → none
   no Linux has checked this: `world.processes`
 
@@ -276,7 +273,7 @@ say what runs with a path that is too long
 
 begin a program as one of several threads
   wakes root and root's thread
-  root: state runs → has to leave, threads 2 → 1, its threads 3 and 2 → 2, shared none → INT, exit none → status 0, after none → exec, after in none → 2, after mask none → INT, runs none → ["next","/bin/next","next\u0000now\u0000"]
+  root: state runs → has to leave, threads 2 → 1, its threads 3 and 2 → 2, pending none → INT, exit none → status 0, after none → exec, after in none → 2, after mask none → INT, runs none → ["next","/bin/next","next\u0000now\u0000"]
   thread 2 of root: state runs → has to leave
   thread 3 of root is gone
   the system: queued 1 → none

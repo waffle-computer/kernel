@@ -59,7 +59,7 @@ const Placeholder = {
 const requiredImports = ["wasi.thread-spawn"]
 /**
  * Symbols whose final definition decides which libc lock and fork paths the image keeps: weak
- * creation gates and thread-list fallbacks, the cwd and preopen hooks, stdio, the allocator, exit
+ * creation gates and thread-list fallbacks, the working directory and the preopens, stdio, the allocator, exit
  * lists and the continuation object's fork handlers.
  */
 const tracedSymbols = [
@@ -82,11 +82,10 @@ const tracedSymbols = [
   "__locale_lock",
   "__funcs_on_exit",
   "__funcs_on_quick_exit",
-  "__waffle_cwd_route_hook",
   "__waffle_getcwd_hook",
-  "__waffle_chdir_hook",
-  "__waffle_fchdir_hook",
-  "__waffle_find_relpath_alloc",
+  "chdir",
+  "fchdir",
+  "__wasilibc_resolve_paths",
   "__wasilibc_populate_preopens",
   "__wasilibc_cwd_lock",
   "__wasilibc_cwd_unlock",

@@ -1,6 +1,5 @@
 /** What the disk has of the page's files. */
 import { isClosed } from "../../../../store/disk/disk-hold.ts"
-import { changeOrLook } from "../../../events/page-waits.ts"
 import { FIRST_VOLUME, Head } from "../../../tables/store.ts"
 import { Errno as StoreErrno } from "../../../tables/files.ts"
 import { volumesOf } from "../../../tables/mounts.ts"
@@ -64,7 +63,7 @@ export class Saving {
         if (isLost) throw failure(StoreErrno.IO, "/")
         if (((seen - ticket) | 0) >= 0) break
         if (isTooLate(true)) throw canceled()
-        await changeOrLook(w, Head.SYNC_DONE, seen, LOOK_MS)
+        await files.lastCalls.change({ w, at: Head.SYNC_DONE, seen }, LOOK_MS)
       }
       const errno = Atomics.load(w, Head.SYNC_ERRNO)
       if (errno !== 0) throw failure(errno, "/")

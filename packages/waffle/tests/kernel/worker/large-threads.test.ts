@@ -163,6 +163,14 @@ testReleased("without room for its most it gets what it begins with", async () =
   expect(await run("more")).toBe(stepsFrom(FIRST + 1, MOST - STEP))
   expect(mosts(host)).toEqual([FIRST, MOST - STEP])
 })
+testReleased("a start asks for nothing between its most and what it begins with", async () => {
+  const most = 2 * MOST
+  const { host, run, said } = await hostWith({ large: growsShared(STEP, { ...LARGE, most }) })
+  refuseAbove(MOST)
+  expect(await run("large")).toBe(0)
+  expect(mosts(host)).toEqual([FIRST])
+  expect(said.join("")).toContain(` gets ${FIRST} of ${most} pages: RangeError`)
+})
 testReleased("when there is not even room for that, it does not start, and others do", async () => {
   const { host, run, said } = await hostWith({
     large: growsShared(STEP, LARGE),

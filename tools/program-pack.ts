@@ -107,7 +107,7 @@ export function packedPreparation(
   return {
     kind: preparation.kind,
     prepare(stripped, named) {
-      const { bytes, operation } = preparation.prepare(stripped)
+      const { bytes, operation } = preparation.prepare(stripped, named)
       assert.ok(named || usualForks.length === 0, "A list of functions needs their names")
       const { usual, unknownForks } =
         named && usualForks.length > 0

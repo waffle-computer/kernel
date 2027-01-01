@@ -51,6 +51,17 @@ export class CutAfterShutdown extends LockOrders<FastPlan> {
   uncut(): Case<FastPlan> {
     return this.untilAllAreDone(this.script())
   }
+  /** End the Worker just after it wins. Give abandon time to run without asking for retirement first. */
+  ended(): Case<FastPlan> {
+    const one = this.uncut()
+    const won = this.takes(VICTIM, this.noted(this.page, Fast.GIVEN_UP)!.step)!
+    const cleanupSteps = 100
+    return {
+      ...one,
+      plan: { ...one.plan, asks: false },
+      deaths: [[VICTIM, won.own + 1, cleanupSteps]],
+    }
+  }
   cut(): Case<FastPlan> {
     const script = this.script()
     this.untilAllAreDone(script)

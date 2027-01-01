@@ -15,7 +15,7 @@ import {
 } from "../abi/placement.ts"
 import { alarmOf } from "../tables/alarms.ts"
 import type { Binding } from "./task/binding.ts"
-import { G, HOME, Job, NONE, P, Signal, signaled } from "../tables/layout.ts"
+import { G, HOME, Job, MAIN_THREAD, NONE, P, Signal, signaled } from "../tables/layout.ts"
 import { Unfinished } from "./task/unfinished.ts"
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
@@ -44,6 +44,12 @@ const AT_ONCE_BYTES = 256 * 1024
 const FRAMES_AHEAD = 256
 /** Throws at once when the stack is nearly full, and not in the middle of what follows. */
 const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
+/**
+ * A program that begins to wait starts the next one on its own stack, and that one may do the same. Firefox had no stack left after
+ * about 120 of them. When this many lie on each other, the last one starts the others one after the other, and a microtask takes
+ * what is left.
+ */
+export const MOST_ON_TOP = 16
 
 /** How many slices one turn of the event loop has room for. After that a program that begins is turned away. */
 const MOST_SLICES = 4
@@ -102,6 +108,8 @@ export class SuspendHost extends Host {
   private stoppedAt = 0
   /** A program follows one that has just ended. */
   private inSameTurn = false
+  /** How many programs that begin to wait are looking for others at this moment, each on the stack of the one before. */
+  private onTop = 0
   private timerTurn = performance.now()
   private readonly turns = new Turns(() => this.turn())
   private readonly listener: WakeListener
@@ -377,10 +385,21 @@ export class SuspendHost extends Host {
       p.goesOnAt = deadlineOf(p)
       p.deadline = Infinity
       if (this.kernel.proc(p.slot, P.Wake) !== seen) this.wake(p)
-      // What this may start and wake would run on the rest of this program's stack.
-      if (this.listener.called || this.kernel.queued > 0) tryStack(FRAMES_AHEAD)
-      this.look()
+      this.lookOnTop()
     })
+  }
+  /** What this may start and wake runs on the rest of the stack of a program that begins to wait. */
+  private lookOnTop(): void {
+    const isNeeded = this.listener.called || this.kernel.queued > 0
+    if (isNeeded) tryStack(FRAMES_AHEAD)
+    if (isNeeded && this.onTop >= MOST_ON_TOP)
+      return queueMicrotask(() => this.holding(() => this.lookInSameTurn()))
+    this.onTop++
+    try {
+      this.look()
+    } finally {
+      this.onTop--
+    }
   }
   /**
    * Whether the parents that lent `image` wait as well when its program needs room. They would need room themselves, and end
@@ -446,11 +465,16 @@ export class SuspendHost extends Host {
    */
   private takeNext(): void {
     queueMicrotask(() => {
-      if (this.active > 0) return
-      this.inSameTurn = true
-      this.look()
-      this.inSameTurn = false
+      if (this.active === 0) this.lookInSameTurn()
     })
+  }
+  private lookInSameTurn(): void {
+    this.inSameTurn = true
+    try {
+      this.look()
+    } finally {
+      this.inSameTurn = false
+    }
   }
   /**
    * One timer for all pauses: a script makes thousands of them, and nearly all are short. It is always on its way while a program
@@ -925,13 +949,20 @@ export class SuspendHost extends Host {
   }
   /**
    * The stack that `image` has saved needs copies that are not here, and the look before the fork did not see it. Nothing
-   * is forked yet, but the program itself needs them to go on as well, so it waits here. Answers what runs next.
+   * is forked yet, but the program itself needs them to go on as well, so it waits here. Meanwhile the engine may have refused a
+   * memory, so it asks for its room once more, while it can still hear that there is none. Answers what runs next.
    */
   private async waitForCopies(image: Image): Promise<Image | undefined> {
     const p = image.place.seat.proc
     this.counters.unforeseen++
     const isWhole = await this.bringCopies(p, image.program)
-    if (isWhole && this.getsCopies(image)) return this.left(image, undefined)
+    const canGoOn = isWhole && this.getsCopies(image)
+    const errno = canGoOn ? await this.repeat(p, () => this.roomToFork(p, image)) : BLOCK
+    if (errno === 0) return this.left(image, undefined)
+    if (errno !== BLOCK) {
+      this.forkFailed(image, p, errno)
+      return image
+    }
     if (!this.calls.gone(p)) p.over = signaled(Signal.KILL)
     image.spoiled = true
     return this.left(image, LEAVE)
@@ -952,7 +983,9 @@ export class SuspendHost extends Host {
   private async forkApart(image: Image): Promise<Image> {
     const p = image.place.seat.proc
     const arena = arenaOf(image)
-    const child = await this.copyWhileHeld(image, p, arena)
+    const child = await this.copyWhileHeld(image, p, (copy, { entry }) =>
+      this.goOnFrom(copy, arena, entry),
+    )
     this.goOnFrom(image, arena, p.entry)
     if (child) {
       this.resumed()
@@ -960,13 +993,43 @@ export class SuspendHost extends Host {
     }
     return image
   }
-  private async copyWhileHeld(image: Image, p: Task, arena: number): Promise<Image | undefined> {
+  /**
+   * As `Calls.forkCall`. While the others stop, `p` waits with `pause`: with `wait` it would stand still itself until nobody holds the
+   * threads, and it is the one that does.
+   */
+  async forkCall(p: Task, record: number): Promise<number> {
+    this.stopClock(p)
+    const errno = await this.repeat(p, () => this.mayForkCall(p))
+    if (errno === BLOCK) return GONE
+    if (errno === 0) await this.beginInCopy(p, record)
+    else p.forkResult = errno
+    // Also one that is refused may have waited. It may have been stopped meanwhile, or another thread copies their memory now.
+    if (!this.mayRun(p)) await this.stand(p)
+    this.startClock(p)
+    return this.calls.gone(p) ? GONE : p.forkResult
+  }
+  private async beginInCopy(p: Task, record: number): Promise<void> {
+    const child = await this.copyWhileHeld(p.image!, p, (copy, task) => {
+      task.entry = { number: MAIN_THREAD, argument: record }
+      this.beginThread(task, copy, task.entry)
+    })
+    if (!child) return
+    this.stopClock(p)
+    this.resumed()
+    this.enter(child)
+  }
+  /** Copies the memory of `image` for a child while no other thread of `p` runs, and `goOn` says where that begins. */
+  private async copyWhileHeld(
+    image: Image,
+    p: Task,
+    goOn: (copy: Image, child: Task) => void,
+  ): Promise<Image | undefined> {
     try {
       const holding = this.holdOthers(p)
       while (!holding.next().done) await this.pause(p)
       p.forkResult = -EAGAIN
       if (this.calls.gone(p)) return undefined
-      return this.copyApart(image, p, (copy, { entry }) => this.goOnFrom(copy, arena, entry))
+      return this.copyApart(image, p, goOn)
     } finally {
       this.kernel.changes.releaseThreads(p.slot)
     }

@@ -15,6 +15,7 @@ import type { Filling } from "../worker/task/unfinished.ts"
 import { AREA } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
 import {
+  type Awaited,
   AS_ITSELF,
   AT_POSITION,
   type Beside,
@@ -228,6 +229,10 @@ export class FilesInRust {
   get asked(): number {
     return this.core.asked
   }
+  /** See `PageCore.awaited`. */
+  get awaited(): Awaited | undefined {
+    return this.core.awaited
+  }
   over(): void {
     this.core.over()
   }
@@ -364,6 +369,14 @@ export class FilesInRust {
       ({ wasi_snapshot_preview1: wasi }) => wasi.fd_filestat_set_size(own.fd, BigInt(bytes)),
       own.slot,
     )
+  }
+  /**
+   * 0 when this open file, whose contents are elsewhere, can get so many bytes instead. Otherwise it is refused as the write would be,
+   * which would come after those are given up.
+   */
+  hasRoom(handle: number, bytes: number): number | undefined {
+    const own = this.opened.get(handle)
+    return own && this.core.hasRoom(own.slot, own.fd, bytes)
   }
   /** Tells `each` of the entries after `after`, which is a cookie or 0, until it is full. */
   readdir(handle: number, after: number, each: DirSink): number | undefined {

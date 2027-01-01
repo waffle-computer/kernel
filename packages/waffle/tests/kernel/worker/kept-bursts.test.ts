@@ -17,6 +17,9 @@ const FOREVER = 600_000
 const SHORT = 100
 const PAGES = 480
 const LOOK_MS = 2
+const SHELL_ONLY = 100
+/** What a shell answers when it found a program and could not start it. */
+const CANNOT_RUN = 126
 
 const opened: SuspendHost[] = []
 afterEach(() => {
@@ -110,6 +113,26 @@ testReleased("a program that starts gets their room when the page has no other",
   countPages(host.kernel, -others)
   expect(host.slots.counts.dropped).toBeGreaterThan(dropped)
 })
+testReleased(
+  "one that still finds no room hears so only once nothing is kept any more",
+  async () => {
+    const host = await boot(FOREVER)
+    await together(host, "cat")
+    const kept = idle(host)
+    expect(kept).toBeGreaterThan(STAGES)
+    const { dropped } = host.slots.counts
+    // That is enough for the shell, and not for `bash`, whatever else is given up.
+    const others = MEMORY.pages - SHELL_ONLY
+    countPages(host.kernel, others)
+    const refused = await sh(host, "bash -c :")
+    expect(refused.err).toContain("Out of memory")
+    expect(refused.status).toBe(CANNOT_RUN)
+    // The shell that asked is the only one that was not in the way.
+    expect(host.slots.counts.dropped - dropped).toBeGreaterThanOrEqual(kept - 1)
+    countPages(host.kernel, -others)
+    await runs(host, "bash -c :")
+  },
+)
 testReleased("a Worker without work gives them back by itself", async () => {
   const host = await boot(SHORT)
   await together(host, "cat")

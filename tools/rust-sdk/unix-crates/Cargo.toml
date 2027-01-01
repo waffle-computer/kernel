@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "unix-crates"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = "0.4.46"
+nix = { version = "0.32.0", features = [
+  "dir",
+  "env",
+  "event",
+  "feature",
+  "hostname",
+  "inotify",
+  "ioctl",
+  "mman",
+  "poll",
+  "pthread",
+  "resource",
+  "signal",
+  "term",
+  "time",
+  "uio",
+  "user",
+] }
+num_cpus = "1.17.0"
+rayon = "1.11.0"
+walkdir = "3.1.1"

@@ -5,9 +5,10 @@ import { ListsInRust } from "../../../../../kernel/core/lists-in-rust.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { MAX_FDS } from "../../../../../kernel/tables/layout.ts"
 import { SharedDisk } from "../../../../../store/disk/disk.ts"
+import { PAGE_BYTES } from "../../../../../memory/wasm-pages.ts"
 import { defaultSharedMemoryPlatform } from "../../../../../memory/platform.ts"
 import { pageSharedMemoryLedger } from "../../../../../memory/reservations.ts"
-import { createTestFilesystem } from "../../../../../testing/filesystem.ts"
+import { createTestFilesystem, type TestFilesystem } from "../../../../../testing/filesystem.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -40,6 +41,49 @@ test("concurrent fixtures own separate tables and return their reservations inde
   }
   expect(reserved()).toBe(before)
 })
+
+/** How many shared bytes `work` makes. A memory counts with all that it may become. */
+async function sharedBytesOf(work: () => Promise<unknown>): Promise<number> {
+  const { SharedArrayBuffer: Buffer } = globalThis
+  const { Memory } = WebAssembly
+  let made = 0
+  globalThis.SharedArrayBuffer = new Proxy(Buffer, {
+    construct(target, [length, ...more]: [number, ...unknown[]]) {
+      made += length
+      return Reflect.construct(target, [length, ...more])
+    },
+  })
+  WebAssembly.Memory = new Proxy(Memory, {
+    construct(target, [descriptor]: [WebAssembly.MemoryDescriptor]) {
+      if (descriptor.shared) made += (descriptor.maximum ?? 0) * PAGE_BYTES
+      return new target(descriptor)
+    },
+  })
+  try {
+    await work()
+    return made
+  } finally {
+    globalThis.SharedArrayBuffer = Buffer
+    WebAssembly.Memory = Memory
+  }
+}
+test.each(["memory", "disk"] as const)(
+  "the ledger has every shared byte of a fixture with files in %s",
+  async (storage) => {
+    const before = reserved()
+    let fs: TestFilesystem | undefined
+    try {
+      const made = await sharedBytesOf(async () => {
+        fs = await createTestFilesystem({ storage })
+      })
+      expect(made).toBeGreaterThan(0)
+      expect(reserved() - before).toBe(made)
+    } finally {
+      await fs?.dispose()
+    }
+    expect(reserved()).toBe(before)
+  },
+)
 
 test("open files share the descriptor limit of the process that holds their locks", async () => {
   const fs = await createTestFilesystem()

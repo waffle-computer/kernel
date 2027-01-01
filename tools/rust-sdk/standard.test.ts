@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import type { CommandResult } from "../../packages/waffle/index.ts"
+import { processors } from "../../packages/waffle/kernel/abi/processors.ts"
 import { MAX_THREADS } from "../../packages/waffle/kernel/tables/layout.ts"
 import { ProcessExitKind, Signal } from "../../packages/waffle/proc/types.ts"
 import { RrType } from "../../packages/waffle/tests/dns-lab.ts"
@@ -127,6 +128,7 @@ workload(
     const path = "/bin/threads"
     const cases = [
       ["joins"],
+      ["processors", String(processors())],
       ["stacks", String(MAX_THREADS)],
       ["recovery", String(PROGRAM_MAX_MEMORY_BYTES)],
     ] as const
@@ -141,21 +143,37 @@ workload(
   },
 )
 
+/** Runs a program of the process crate on Linux, in an empty directory. */
+async function runNative(bin: string) {
+  const cwd = await mkdtemp(join(directory, `${bin}-`))
+  const env = {
+    ...process.env,
+    CARGO_TARGET_DIR: join(directory, "native"),
+    // The commands program reports these two, and only its own cases may set them.
+    VALUE: undefined,
+    EXECUTED_BY: undefined,
+  }
+  const manifest = join(import.meta.dir, "process/Cargo.toml")
+  const cargo = ["rustup", "run", RUST_NIGHTLY, "cargo", "run", "--locked"]
+  const { stdout } = await runCommand(
+    { cwd, env, signal: testDeadline() },
+    cargo.concat("--manifest-path", manifest, "--bin", bin),
+  )
+  return stdout
+}
+
 const timesOutput = "times ok\n"
+const commandsOutput = await readFile(join(import.meta.dir, "process/commands.expected"), "utf8")
 
 test.skipIf(process.platform !== "linux")(
   "Rust libc and std read exact file times on Linux",
-  async () => {
-    const cwd = await mkdtemp(join(directory, "times-"))
-    const env = { ...process.env, CARGO_TARGET_DIR: join(directory, "native") }
-    const manifest = join(import.meta.dir, "process/Cargo.toml")
-    const cargo = ["rustup", "run", RUST_NIGHTLY, "cargo", "run", "--locked"]
-    const { stdout } = await runCommand(
-      { cwd, env, signal: testDeadline() },
-      cargo.concat("--manifest-path", manifest, "--bin", "times"),
-    )
-    expect(stdout).toBe(timesOutput)
-  },
+  async () => expect(await runNative("times")).toBe(timesOutput),
+  TEST_CAP_MS,
+)
+
+test.skipIf(process.platform !== "linux")(
+  "Command sets groups and sessions and exec() runs closures on Linux",
+  async () => expect(await runNative("commands")).toBe(commandsOutput),
   TEST_CAP_MS,
 )
 
@@ -202,6 +220,16 @@ for (const target of WASI_TARGETS) {
     "Rust libc lists interfaces and returns canonical and reverse names from hosts and DNS",
     target,
     testNames,
+  )
+  workload(
+    "Command sets groups and sessions and exec() runs closures",
+    target,
+    async (build, profile) => {
+      const bytes = await build({ project: "process", bin: "commands", profile })
+      const path = "/bin/commands"
+      const result = await withCommand(path, bytes, (runtime) => runtime.run(path, [], options))
+      expectSuccess(result, commandsOutput)
+    },
   )
   workload("Rust std follows a renamed working directory", target, testCwd)
   workload(

@@ -69,8 +69,7 @@ export class Instances {
     )
     this.shared = new SharedImages(kernel, this.budget, options)
     kernel.onStarving = (isExhausted) => {
-      // The other Worker doesn't say how much it has asked for.
-      if (isExhausted) this.hasRefused(1)
+      if (isExhausted) this.hasRefused()
       this.slots.makeRoom(isExhausted)
     }
   }
@@ -80,7 +79,8 @@ export class Instances {
     this.kernel.helpStarving()
     return pages >= this.refused
   }
-  private hasRefused(pages: number): void {
+  /** The engine had no memory for so many pages. Without a number it doesn't say how many, so it may refuse any. */
+  hasRefused(pages = 1): void {
     this.refused = Math.min(this.refused, pages)
     this.refusedAt = performance.now()
   }
@@ -93,7 +93,7 @@ export class Instances {
     program.runs++
     try {
       if (program.shared) return this.firstOnShared(program, p, pages)
-      const image = this.own(program, pages)
+      const image = this.own(program, p, pages)
       this.slots.runs(image)
       return image
     } catch (error) {
@@ -134,12 +134,12 @@ export class Instances {
     if (!image) this.references.set(program, (image = this.make(program)))
     return image
   }
-  private own(program: Program, pages: number): Image {
-    const kept = this.slots.take(program)
+  private own(program: Program, p: Task, pages: number): Image {
+    const kept = this.slots.take(program, p)
     if (kept) return this.forSaved(kept, pages)
     const asked = this.askEngine(program, pages)
     if (asked) return asked
-    return this.newFor(program, pages, this.slots.takeMemory(program))
+    return this.newFor(program, pages, this.slots.takeMemory(program, p))
   }
   private newFor(program: Program, pages: number, memory?: WebAssembly.Memory): Image {
     if (pages > 0) this.checkRoomFor(program, pages, memory)
@@ -188,6 +188,16 @@ export class Instances {
       throw error
     }
   }
+  /** Gives one that is reserved the copies that it lacks. When the engine has no room for them, it is of no use and can't be kept. */
+  getsCopies(image: Image): boolean {
+    try {
+      makeForkable(image)
+      return true
+    } catch {
+      image.spoiled = true
+      return false
+    }
+  }
   /** A new one, in the `memory` that another program has left or in one of its own. */
   private made(program: Program, memory: WebAssembly.Memory | undefined): Image {
     const { first } = program
@@ -213,7 +223,7 @@ export class Instances {
   /** The first instance of a process on a shared memory. With `pages` the caller puts a program into it. */
   private firstOnShared(program: Program, p: Task, pages: number): Image {
     const size = neededFor(program, pages)
-    const { memory, isNew } = this.shared.memoryFor(program, p.home, size)
+    const { memory, isNew } = this.shared.memoryFor(program, p.home, size, pages > 0)
     // The program may say how large its memory is at least, and the engine compares.
     const had = Math.min(this.shared.grow(memory.number, size), size)
     const image = this.onShared(program, memory, true)

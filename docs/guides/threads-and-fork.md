@@ -1,8 +1,9 @@
 # Run threads and start child processes
 
 Use pthreads for workers that share a heap. Use `posix_spawn` when the
-child should start another executable. Choose a fork profile at link time
-if the child must run code from the caller first.
+child should start another executable. If the child must run code from the
+caller first, choose a fork profile at link time or start the child in a
+function of its own.
 
 ## Start a pthread and join it
 
@@ -50,7 +51,7 @@ argument supplied by libc. The pthread startup code initializes thread-local
 storage (TLS). Use [`/proc/self/task`](../reference/procfs-devfs.md) to
 inspect public task IDs.
 
-A process runs up to 32 threads besides its main thread.
+A process runs up to 128 threads besides its main thread.
 A pool can join every worker and start a full new pool at once: a thread
 gives its place back before `pthread_join` returns. A spawn past the limit
 fails with `EAGAIN` at once. See [thread limits](../host-abi.md#thread-limits).
@@ -138,3 +139,62 @@ the shared-memory initializer. Only the caller resumes in the child.
 Follow the [pre-exec restrictions](../host-abi.md#continuation-fork).
 Use `posix_spawn` to start another executable without copying the calling image.
 The child must open its own graphics connection.
+
+The child can start threads and fork again. A lock that another thread held
+during the fork stays locked in the child, so call only async-signal-safe
+functions before `exec`.
+
+## Start a child in a function
+
+A program with threads can also ask the kernel for a child that begins in a
+function, with [`runtime_proc.fork_call`](../host-abi.md#a-child-that-begins-in-a-function).
+The child gets a copy of the memory. It can call `setsid`, `dup2` or `chdir`
+and then `exec`. The call needs neither the fork object nor the
+continuation transform. It works in a program that Wafflify has never seen.
+
+The child doesn't return from the caller's function, so it can't take the
+place of `fork` in code that goes on after the call on both sides.
+
+## What a fork does to the other threads
+
+In a program with threads, two things
+[differ from Linux](../host-abi.md#how-a-fork-beside-threads-differs-from-linux),
+for `fork` and for `fork_call`:
+
+- All threads of the program stand still while the kernel copies the memory.
+  A large heap makes that longer.
+- A thread that computes without calling the kernel delays the start until its
+  next call or its next checkpoint in a loop.
+
+### Which programs pay for the copy
+
+The kernel copies the whole memory that a program has, also the part that it
+never used. So this matters for a program with all three of these:
+
+- several threads that must not stand still, such as an event loop
+- a large memory from the start, which it needs to get more than
+  [256 MiB](../shared-memory.md)
+- children that start with `fork` or `fork_call` instead of `posix_spawn`
+
+One Rust program started the same small command 40 times with each method,
+`posix_spawn` and `fork_call`. It began with 272 MiB. For one child at a time
+the table has the median time until the command began. For eight at once it has
+the longest gap between two clock reads on another thread of the program. All
+times are milliseconds from single runs on a busy desktop computer.
+
+| Browser  | Median start, spawn | Median start, copy | Longest gap, spawn | Longest gap, copy |
+| -------- | ------------------: | -----------------: | -----------------: | ----------------: |
+| Chromium |                 0.2 |                 48 |                  8 |               415 |
+| Firefox  |                 0.4 |                 58 |                  9 |               547 |
+| WebKit   |                 0.3 |                 17 |                0.4 |               303 |
+
+The children's memories count too. In these runs with eight at once, the browser
+held about 0.6 GiB more than with `posix_spawn`.
+
+With 256 MiB more in use, the median start by copy took 36 to 138 ms. In an
+earlier round the same program with its usual small memory needed 0.6 to 2.5 ms.
+
+Use `posix_spawn` where you can. With `POSIX_SPAWN_SETSID` or
+`POSIX_SPAWN_SETPGROUP` it also starts a child in a new session or process
+group, which is often the only reason to fork. Otherwise start children early,
+before the heap grows.

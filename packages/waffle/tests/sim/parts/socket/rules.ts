@@ -2,8 +2,8 @@
  * What the sockets of one computer do, compared with a model of Linux, see `model.ts`. The simulator sees each change of the tables
  * at the moment at which it is made, and the rules make the same call then. So they know what the call has to say, which bytes go
  * where, and who has nothing to wait for any more. Of what the kernel notes they take which sockets are connected, which pipe brings
- * the bytes of each, how many find room there, and who has a block on loan for a long write. They never look at its errors, at the
- * queue of the listener or at who waits.
+ * the bytes of each, how many find room there, how many pipes are taken, and who has a block on loan for a long write. They never look
+ * at its errors, at the queue of the listener or at who waits.
  */
 import { AREA } from "../../../../kernel/core/area.ts"
 import { BLOCK_BYTES, Errno } from "../../../../kernel/tables/layout.ts"

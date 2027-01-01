@@ -13,8 +13,8 @@ import {
 } from "node:fs"
 import { resolve } from "node:path"
 import { test } from "node:test"
-import { THREAD_DEFAULT_MEMORY_PAGES } from "./shared-memory-limits.ts"
-import { verifyWasiGuest } from "./program-build-tools.ts"
+import { PROGRAM_MAX_MEMORY_PAGES, THREAD_DEFAULT_MEMORY_PAGES } from "./shared-memory-limits.ts"
+import { stageProgram, verifyWasiGuest } from "./program-build-tools.ts"
 import { WASI_THREADS_TARGET } from "./wasi-libc-install.ts"
 import {
   DEFAULT_OPTIMIZER_TIMEOUT_MS,
@@ -22,7 +22,7 @@ import {
   optimizeProgram,
   programCOptimizationFlags,
   programOptimizationFlags,
-  programOptimizationFlagsAt,
+  programOptimizationFlagsFor,
   ProgramOptimizationLevel,
   programOptimizer,
   programOptimizerPath,
@@ -144,6 +144,275 @@ test("a table that reaches SIG_IGN cannot enter or leave optimization", () => {
   })
 })
 
+const unboundedMemory = (minimum: number) => section(5, [1, 0].concat(integer(minimum)))
+const boundedMemory = (minimum: number, maximum: number) =>
+  section(5, [1, 1].concat(integer(minimum), integer(maximum)))
+
+interface Imported {
+  /** `env` when omitted. */
+  readonly from?: string
+  readonly name: string
+  /** `()`, `(i32)`, `(i64)` or `() -> i32`. */
+  readonly type: number
+}
+
+/** A command that calls each of its imports and nothing else. */
+function importing(
+  imports: readonly Imported[],
+  limits: { readonly table?: number[]; readonly memory?: number[] } = {},
+) {
+  const { table = [], memory = boundedMemory(1, PROGRAM_MAX_MEMORY_PAGES) } = limits
+  const before = [[], [0x41, 7], [0x42, 7], []]
+  const after = [[], [], [], [0x1a]]
+  const calls = imports.flatMap(({ type }, index) =>
+    before[type]!.concat(0x10, index, after[type]!),
+  )
+  const code = [0].concat(calls, 0x0b)
+  const entries = imports.map(({ from = "env", name, type }) =>
+    text(from).concat(text(name), 0, type),
+  )
+  return new Uint8Array(
+    [0, 97, 115, 109, 1, 0, 0, 0].concat(
+      signatures(
+        signature([], []),
+        signature([0x7f], []),
+        signature([0x7e], []),
+        signature([], [0x7f]),
+      ),
+      section(2, [imports.length].concat(...entries)),
+      section(3, [1, 0]),
+      table,
+      memory,
+      section(7, [1].concat(text("run"), 0, imports.length)),
+      section(10, [1].concat(integer(code.length), code)),
+      custom("name", section(1, [1, imports.length].concat(text("run")))),
+    ),
+  )
+}
+
+const importNames = (path: string) =>
+  WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(path))).map(({ name }) => name)
+
+/** Calls `run`, and answers what it called. */
+function callsOf(path: string) {
+  const calls: string[] = []
+  const env = Object.fromEntries(
+    importNames(path).map((name) => [name, (value: unknown) => calls.push(`${name} ${value}`)]),
+  )
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path)), { env })
+  const run = instance.exports.run
+  assert.ok(typeof run === "function")
+  run()
+  return calls
+}
+
+/** The table and memory sections of a file, as their bytes. */
+function limitsOf(path: string) {
+  const bytes = readFileSync(path)
+  const found: Record<number, number[]> = {}
+  for (let at = 8; at < bytes.length;) {
+    const kind = bytes[at++]!
+    let size = 0
+    for (let shift = 0; ; shift += 7) {
+      const byte = bytes[at++]!
+      size += (byte & 127) * 2 ** shift
+      if (byte < 128) break
+    }
+    if (kind === 4 || kind === 5)
+      found[kind] = section(kind, Array.from(bytes.subarray(at, at + size)))
+    at += size
+  }
+  return { table: found[4], memory: found[5] }
+}
+
+const twoOfOne = [
+  { name: "write", type: 1 },
+  { name: "exit", type: 0 },
+  { name: "write", type: 1 },
+]
+
+test("a program without maximums gets those of a program from wasm-ld", () => {
+  fixture((source, destination) => {
+    const input = importing([{ name: "exit", type: 0 }], {
+      table: section(4, [2, 0x70, 0, 3, 0x70, 1, 1, 9]),
+      memory: unboundedMemory(2),
+    })
+    writeFileSync(source, input)
+    const { input: recorded } = stageProgram(source, destination)
+    assert.deepEqual(recorded, { bytes: input.length, sha256: hash(input) })
+    assert.deepEqual(readFileSync(source), Buffer.from(input))
+    assert.deepEqual(limitsOf(destination), {
+      table: section(4, [2, 0x70, 1, 3, 3, 0x70, 1, 1, 9]),
+      memory: boundedMemory(2, PROGRAM_MAX_MEMORY_PAGES),
+    })
+    stageProgram(source, destination, { privateMaximumPages: 2 })
+    assert.deepEqual(limitsOf(destination).memory, boundedMemory(2, 2))
+  })
+})
+
+test("a maximum that is there stays, and a start above the maximum is refused", () => {
+  fixture((source, destination) => {
+    const attempt = (limits: Parameters<typeof importing>[1], memoryMaximumPages?: number) => {
+      writeFileSync(source, importing([], limits))
+      optimizeProgram({ source, destination, verify: () => {}, memoryMaximumPages })
+    }
+    attempt({ memory: boundedMemory(1, 5) }, 9)
+    assert.deepEqual(limitsOf(destination).memory, boundedMemory(1, 5))
+    assert.throws(() => attempt({ memory: unboundedMemory(3) }, 2), /starts with 3 pages/)
+  })
+})
+
+/** A command whose `run` adds an entry to table `grown`, and answers how many there were. */
+function growing(grown: number, ...tables: number[][]) {
+  const code = [0, 0xd0, 0x70, 0x41, 1, 0xfc, 15, grown, 0x0b]
+  return new Uint8Array(
+    [0, 97, 115, 109, 1, 0, 0, 0].concat(
+      signatures(signature([], [0x7f])),
+      section(3, [1, 0]),
+      section(4, [tables.length].concat(...tables)),
+      boundedMemory(1, PROGRAM_MAX_MEMORY_PAGES),
+      section(7, [1].concat(text("run"), 0, 0)),
+      section(10, [1, code.length].concat(code)),
+    ),
+  )
+}
+
+function runOf(path: string) {
+  const { run } = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path))).exports
+  assert.ok(typeof run === "function")
+  return run()
+}
+
+const oneWithoutMaximum = [0x70, 0, 1]
+const oneOfTwo = [0x70, 1, 1, 2]
+
+test("a table that the program grows keeps its maximum, whatever the other tables get", () => {
+  for (const program of [
+    growing(0, oneOfTwo),
+    growing(0, oneOfTwo, oneWithoutMaximum),
+    growing(1, oneWithoutMaximum, oneOfTwo),
+  ])
+    fixture((source, destination) => {
+      writeFileSync(source, program)
+      assert.equal(runOf(source), 1)
+      stageProgram(source, destination)
+      assert.equal(runOf(destination), 1)
+    })
+})
+
+test("a table that the program grows needs a maximum", () => {
+  for (const [grown, program] of [
+    growing(0, oneWithoutMaximum),
+    growing(1, oneOfTwo, oneWithoutMaximum),
+  ].entries())
+    fixture((source, destination) => {
+      writeFileSync(source, program)
+      assert.equal(runOf(source), 1)
+      assert.throws(
+        () => stageProgram(source, destination),
+        new RegExp(`grows table ${grown}, which has no maximum. Declare a maximum`),
+      )
+      assert.equal(readFileSync(destination, "utf8"), "accepted destination")
+    })
+})
+
+test("a table without a maximum is refused when nothing tells whether it grows", () => {
+  fixture((source, destination) => {
+    writeFileSync(source, importing([], { table: section(4, [1].concat(oneWithoutMaximum)) }))
+    assert.throws(
+      () => optimizeProgram({ source, destination, verify: () => {} }),
+      /nothing tells whether the program grows it/,
+    )
+  })
+})
+
+test("an import that is listed twice may become one", () => {
+  fixture((source, destination) => {
+    writeFileSync(source, importing(twoOfOne))
+    assert.deepEqual(importNames(source), ["write", "exit", "write"])
+    const called = callsOf(source)
+    optimizeProgram({ source, destination, verify: verifyWasiGuest })
+    assert.deepEqual(importNames(destination).toSorted(), ["exit", "write"])
+    assert.deepEqual(callsOf(destination), called)
+  })
+})
+
+test("an import can't have two types", () => {
+  fixture((source, destination) => {
+    writeFileSync(
+      source,
+      importing([
+        { name: "write", type: 1 },
+        { name: "write", type: 2 },
+      ]),
+    )
+    const execute = () => assert.fail("the program reached Binaryen")
+    assert.throws(
+      () => optimizeProgram({ source, destination, verify: () => {} }, { execute }),
+      /imports env\.write with different types/,
+    )
+  })
+})
+
+/** Stands for an optimizer that writes this program, whatever it is given. */
+const answering =
+  (program: Uint8Array): NonNullable<OptimizerOptions["execute"]> =>
+  (command, args, options) => {
+    if (args[0] === "--version") return execFileSync(command, args, options)
+    writeFileSync(args.at(-1)!, program)
+    return ""
+  }
+
+const writeAndExit = [
+  { name: "write", type: 1 },
+  { name: "exit", type: 0 },
+]
+/** Two imports whose names are the same when a dot is put between module and field. */
+const lookAlikes = [
+  { from: "env", name: "log.item", type: 1 },
+  { from: "env.log", name: "item", type: 2 },
+]
+const changedImports: Record<string, readonly [readonly Imported[], readonly Imported[]]> = {
+  disappear: [twoOfOne, twoOfOne.slice(0, 1)],
+  appear: [twoOfOne, twoOfOne.concat({ name: "read", type: 0 })],
+  "change a parameter": [writeAndExit, [{ name: "write", type: 2 }, writeAndExit[1]!]],
+  "change its result": [writeAndExit, [writeAndExit[0]!, { name: "exit", type: 3 }]],
+  "become one with a similar name": [
+    [{ from: "env", name: "log.item", type: 1 }],
+    [{ from: "env.log", name: "item", type: 1 }],
+  ],
+  "disappear beside one with a similar name": [
+    lookAlikes.map((entry) => ({ ...entry, type: 1 })),
+    [{ from: "env", name: "log.item", type: 1 }],
+  ],
+}
+for (const [change, [before, after]] of Object.entries(changedImports))
+  test(`an import can't ${change}`, () => {
+    fixture((source, destination) => {
+      writeFileSync(source, importing(before))
+      const execute = answering(importing(after))
+      const program = { source, destination, verify: () => {} }
+      assert.throws(() => optimizeProgram(program, { execute }), /changed program imports/)
+      assert.equal(readFileSync(destination, "utf8"), "accepted destination")
+    })
+  })
+
+test("imports of two modules with similar names stay two, each with its type", () => {
+  fixture((source, destination) => {
+    writeFileSync(source, importing(lookAlikes))
+    optimizeProgram({ source, destination, verify: () => {} })
+    const calls: unknown[] = []
+    const log = (value: unknown) => calls.push(value)
+    const imports = { env: { "log.item": log }, "env.log": { item: log } }
+    const module = new WebAssembly.Module(readFileSync(destination))
+    assert.equal(WebAssembly.Module.imports(module).length, 2)
+    const { run } = new WebAssembly.Instance(module, imports).exports
+    assert.ok(typeof run === "function")
+    run()
+    assert.deepEqual(calls, [7, 7n])
+  })
+})
+
 test("optimization flags and Cargo release environment preserve preopen scanning and EH", () => {
   assert.deepEqual(programCOptimizationFlags, ["-Oz", "-flto"])
   assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_OPT_LEVEL, "z")
@@ -151,7 +420,7 @@ test("optimization flags and Cargo release environment preserve preopen scanning
   assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_PANIC, "abort")
   assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_CODEGEN_UNITS, "1")
   for (const level of Object.values(ProgramOptimizationLevel)) {
-    const flags = programOptimizationFlagsAt(level)
+    const flags = programOptimizationFlagsFor({ level })
     const scan = flags.indexOf("--no-inline=__wasilibc_populate_preopens")
     assert.ok(scan >= 0 && scan < flags.indexOf(level), `Expected --no-inline before ${level}`)
   }
@@ -249,6 +518,26 @@ test("one program can be optimized for speed and every other one stays at the si
     const others = passed.map((flags) => flags.filter((flag) => !flag.startsWith("-O")))
     for (const flags of others) assert.deepEqual(flags, others[0])
     assert.deepEqual(passed[0], programOptimizationFlags)
+  })
+})
+
+test("one program can have a lower limit for functions with one caller", () => {
+  fixture((source, destination) => {
+    const flagsWith = (oneCallerInlineMaxNodes?: number) =>
+      optimizeProgram({ source, destination, verify, oneCallerInlineMaxNodes }).optimizer.flags
+    const usual = "--one-caller-inline-max-function-size=10000"
+    assert.deepEqual(flagsWith(), programOptimizationFlags)
+    assert.deepEqual(flagsWith(10_000), programOptimizationFlags)
+    for (const nodes of [0, 1_500]) {
+      const lower = `--one-caller-inline-max-function-size=${nodes}`
+      const expected = programOptimizationFlags.map((flag) => (flag === usual ? lower : flag))
+      assert.deepEqual(flagsWith(nodes), expected)
+    }
+    const execute: NonNullable<OptimizerOptions["execute"]> = () => assert.fail("wasm-opt ran")
+    for (const oneCallerInlineMaxNodes of [-1, 1.5, 10_001, Number.NaN]) {
+      const program = { source, destination, verify, oneCallerInlineMaxNodes }
+      assert.throws(() => optimizeProgram(program, { execute }), /an integer from 0 to 10000/)
+    }
   })
 })
 

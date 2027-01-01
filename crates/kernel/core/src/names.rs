@@ -3,7 +3,7 @@
 use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, can_be_path, with_paths};
 use crate::create::{make_named, runs_as_group};
-use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
+use crate::entries::{Beside, NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
 use crate::files::{find_goal, is_leaving};
 use crate::inodes::{Times, dirty_inode, hand_back, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, child_of, entry_by, entry_of};
@@ -360,7 +360,7 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
         }
-        let entry = NewEntry::plan(edit, parent, name, 0, 0)?;
+        let entry = NewEntry::plan(edit, parent, name, 0, Beside::Nothing)?;
         edit.open_names(Names::Come, inode, parent);
         let name = entry.give(edit, inode);
         let times = Times::take(quiet, ms);
@@ -509,7 +509,7 @@ fn move_name(
             is_empty(old)?;
         }
         let leaving = rows_of(entry) + over.map_or(0, |(there, _)| rows_of(there));
-        let new = NewEntry::plan(edit, to, name, 0, leaving)?;
+        let new = NewEntry::plan(edit, to, name, 0, Beside::Leaving(leaving))?;
 
         edit.open_names(Names::Move, from, to);
         edit.open(inode);
@@ -766,7 +766,7 @@ pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> b
     }
     edit.set(row.changed(), times.latest);
     dirty_inode(edit, inode);
-    let is_gone = row.links().is(0) && row.opens().is(0);
+    let is_gone = is_dying(inode);
     if is_gone {
         let_die(*edit, inode);
     }
@@ -775,6 +775,13 @@ pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> b
 
 // Freeing
 
+/// Whether nothing names or holds this one, so that it is freed or waits for that. No path leads there. Whoever knows only its row must
+/// not open it, because nobody takes it from the list again.
+#[inline(always)]
+pub fn is_dying(inode: InodeId) -> bool {
+    let row = inode.row();
+    row.links().is(0) && row.opens().is(0)
+}
 /// Nothing names or holds this one any more.
 #[inline(always)]
 pub fn let_die(me: Locked, inode: InodeId) {
@@ -818,6 +825,10 @@ pub fn reap_step(edit: Edit, ms: f64) -> bool {
     let Some(inode) = head().dying().get() else {
         return false;
     };
+    // Whoever has opened it since would have the next file of this row, and one that is free already would be the row of two.
+    if !is_dying(inode) || inode.row().mode().is(Mode::FREE) {
+        ground::broken(ground::Place::InodeStillInUse, inode.number());
+    }
     if take_what_it_has(edit, inode, ms) {
         forget(edit, inode);
     }
@@ -862,9 +873,13 @@ fn forget(edit: Edit, inode: InodeId) {
     count_rows::<InodeId>(edit, volume, -1);
     free_inode(edit, inode);
 }
-/// Its row can be another file's.
+/// Its row can be another file's. Of a saved file the disk Worker comes here long after its end, and nobody may have opened it since.
 #[inline(always)]
 pub fn free_inode(edit: Edit, inode: InodeId) {
-    edit.set(inode.row().next_free(), head().inode_free().get());
+    let row = inode.row();
+    if !row.opens().is(0) {
+        ground::broken(ground::Place::InodeStillInUse, inode.number());
+    }
+    edit.set(row.next_free(), head().inode_free().get());
     edit.set(head().inode_free(), Some(inode));
 }

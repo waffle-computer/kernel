@@ -173,7 +173,7 @@ type the key for the line again
 
 type the key for the line again when there is no room
   fd_write → 0, 1
-  terminal 0: typed none → 1 × 18
+  terminal 0: taken 4096 → 4097
 
 type an end of file
   fd_write → 0, 4
@@ -204,7 +204,7 @@ type a stop key
 
 type more than a line holds while the output is stopped
   fd_write → 0, 2
-  terminal 0: taken 4096 → 4098
+  terminal 0: taken 8182 → 8184
 
 type a key that lets go on
   fd_write → 0, 1
@@ -433,14 +433,7 @@ read the master when there is nothing
 
 read the master, and let somebody print
   fd_read → 0, 8000, 8000 bytes #3db767a1
-  terminal 0: wanted 256 → none, printed 32768 bytes #3acf0fc5 → 24768 bytes #49a654a9
-  otherwise on Linux: its terminals have room for other numbers of bytes
-    here:  fd_read → 0, 8000, 8000 bytes #3db767a1
-    Linux: fd_read → 0, 4095, 4095 bytes #81e8bef9
-
-read the master, and let keys show
-  fd_read → 0, 8000, 8000 bytes #3db767a1
-  terminal 0: wanted 256 → none, column 95 → none, typed "ab\r" → none, printed 32768 bytes #3acf0fc5 → 24772 bytes #de248a89, arrived none → 1, taken none → 3, to read none → "ab\n", lines end at none → 3
+  terminal 0: wanted 224 → none, printed 28672 bytes #dda29325 → 20672 bytes #4d5fbf69
   otherwise on Linux: its terminals have room for other numbers of bytes
     here:  fd_read → 0, 8000, 8000 bytes #3db767a1
     Linux: fd_read → 0, 4095, 4095 bytes #81e8bef9
@@ -480,21 +473,21 @@ print much
 print more than there is room for
   fd_write → waits
   root: now has begun on a terminal
-  terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d, wanted none → 6000, writer none → 1, waits for room none → root
-  may stop with: terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d
-  may stop with: root: now has begun on a terminal; terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d, writer none → 1
-  may stop with: root: now has begun on a terminal; terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d, wanted none → 6000, writer none → 1
+  terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d, wanted none → 6000, writer none → 1, waits for room none → root
+  may stop with: terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d
+  may stop with: root: now has begun on a terminal; terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d, writer none → 1
+  may stop with: root: now has begun on a terminal; terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d, wanted none → 6000, writer none → 1
 
 print more than there is room for, without waiting
   fd_write → 0, 5000
-  terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d
-  may stop with: root: now has begun on a terminal; terminal 0: printed 27768 bytes #4b18c37d → 32768 bytes #e3cbe54d, writer none → 1
+  terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d
+  may stop with: root: now has begun on a terminal; terminal 0: printed 23672 bytes #2607179d → 28672 bytes #8d38546d, writer none → 1
   otherwise on Linux: its terminals have room for other numbers of bytes
 
 print lines where there is little room
   fd_write → 0, 8
-  terminal 0: printed 32757 bytes #e322721e → 32767 bytes #564daa29, column none → 2
-  may stop with: root: now has begun on a terminal; terminal 0: printed 32757 bytes #e322721e → 32767 bytes #564daa29, writer none → 1, column none → 2
+  terminal 0: printed 28661 bytes #6c1db50e → 28671 bytes #3d0f8859, column none → 2
+  may stop with: root: now has begun on a terminal; terminal 0: printed 28661 bytes #6c1db50e → 28671 bytes #3d0f8859, writer none → 1, column none → 2
   otherwise on Linux: its terminals have room for other numbers of bytes
 
 print when it is full, without waiting
@@ -580,13 +573,13 @@ throw the input away
 
 throw the output away, for somebody who waits
   tty_ioctl → 0
-  terminal 0: wanted 256 → none, column 95 → none, printed 32768 bytes #3acf0fc5 → none
+  terminal 0: wanted 224 → none, column 95 → none, printed 28672 bytes #dda29325 → none
   may stop with: terminal 0: column 95 → none
 
 throw both away
   tty_ioctl → 0
-  terminal 0: column 10 → none, to read "one\n" → none, unfinished line "half" → none, printed "one\r\nhalfoutput" → none, lines end at 4 → none
-  may stop with: terminal 0: column 10 → none, to read "one\n" → none, unfinished line "half" → none, lines end at 4 → none
+  terminal 0: column 10 → none, printed "one\r\nhalfoutput" → none
+  may stop with: terminal 0: column 10 → none
 
 throw away what there is not
   tty_ioctl → EINVAL
@@ -614,47 +607,47 @@ type the start key when a call has stopped the output
 
 type an interrupt when a call has stopped the output and it is full
   fd_write → 0, 4
-  terminal 0: column 95 → 97, flow held → held_muted, printed 32768 bytes #3acf0fc5 → "^C", stopped before 0 bytes → 2 bytes, a signal takes back 0 bytes, to column 95 of a line from 0 → 2 bytes, to column 95 of a line from 0, taken none → 4, unfinished line none → "c", not shown yet none → "^C"
+  terminal 0: column 4190 → 4192, flow held → held_muted, taken 4095 → 4099, printed 32767 bytes #d46a5b02 → "^C", stopped before 0 bytes → 2 bytes, a signal takes back 0 bytes, to column 4190 of a line from 95 → 2 bytes, to column 4190 of a line from 95, unfinished line none → "c", not shown yet none → "^C"
 
 type an interrupt when nobody has read what is printed
   fd_write → 0, 2
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, taken none → 2, unfinished line none → "c"
+  terminal 0: wanted 224 → none, column 4191 → 4194, origin 4190 → 4193, taken 4096 → 4098, printed 32768 bytes #ca6de325 → "^Cc", unfinished line none → "c"
 
 type an interrupt behind keys whose echo has no room
   fd_write → 0, 6
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, taken none → 6, unfinished line none → "c"
+  terminal 0: wanted 224 → none, column 4191 → 4194, origin 4190 → 4193, taken 4096 → 4102, printed 32768 bytes #ca6de325 → "^Cc", arrived none → 1, unfinished line none → "c"
 
 type an interrupt behind a quote, when nobody has read what is printed
   fd_write → 0, 4
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, taken none → 4, unfinished line none → "c"
+  terminal 0: wanted 224 → none, column 4191 → 4194, origin 4190 → 4193, taken 4096 → 4100, printed 32768 bytes #ca6de325 → "^Cc", unfinished line none → "c"
 
 type an interrupt behind a quoted key whose echo has no room
   fd_write → 0, 4
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: column 32766 → 32768, printed 32766 × 120 → 32768 bytes #65c2b58e, taken none → 3, typed none → "c"
+  terminal 0: column 4189 → 4191, taken 4094 → 4098, printed 32766 bytes #bbc9a253 → 32768 bytes #0c073fdc, unfinished line none → "c"
 
 type a quoted interrupt when nobody has read what is printed
   fd_write → 0, 4
-  terminal 0: typed none → [97 22 3 99]
+  terminal 0: taken 4096 → 4100, unfinished line none → [97 3 99]
 
 type an interrupt that keeps what is there, when nobody has read it
   fd_write → 0, 3
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: taken none → 1, typed none → [97 3]
+  terminal 0: taken 4096 → 4099, unfinished line none → "a"
 
 type an interrupt in raw mode, when nobody has read what is printed
   fd_write → 0, 4
   wakes root
   root: shared none → INT, meanwhile none → INT
-  terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", arrived none → 1, taken none → 4, to read none → "c"
+  terminal 0: wanted 224 → none, column 4191 → 4194, taken 4096 → 4100, printed 32768 bytes #ca6de325 → "^Cc", arrived none → 3, to read none → "c"
 
 type an interrupt behind more than a program has room for
   fd_write → 0, 1

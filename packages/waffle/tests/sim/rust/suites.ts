@@ -8,6 +8,9 @@ import { turnsHostFaults } from "../lock/turns/faults.ts"
 import { turnSearchesOf } from "../lock/turns/orders.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
 import { lockTurns } from "../lock/turns/suite.ts"
+import { restSearchesOf } from "../parts/disk-rest/orders.ts"
+import { RestProperty } from "../parts/disk-rest/properties.ts"
+import { diskRest } from "../parts/disk-rest/suite.ts"
 import { epollSearchesOf } from "../parts/epoll/orders.ts"
 import { epoll } from "../parts/epoll/suite.ts"
 import { familySearchesOf } from "../parts/families/orders.ts"
@@ -27,15 +30,26 @@ import { keptFiles } from "../parts/kept-files/suite.ts"
 import { maskHostFaults } from "../parts/mask/faults.ts"
 import { maskSearchesOf } from "../parts/mask/orders.ts"
 import { mask } from "../parts/mask/suite.ts"
+import { openFileHostFaults } from "../parts/open-files/faults.ts"
+import { openFileSearchesOf } from "../parts/open-files/orders.ts"
+import { openFiles } from "../parts/open-files/suite.ts"
 import { pipeSearchesOf } from "../parts/pipe/orders.ts"
 import { pipe } from "../parts/pipe/suite.ts"
 import { socketSearchesOf } from "../parts/socket/orders.ts"
 import { socket } from "../parts/socket/suite.ts"
 import { terminalHostFaults } from "../parts/terminal/faults.ts"
 import { terminalSearchesOf } from "../parts/terminal/orders.ts"
+import { TerminalProperty } from "../parts/terminal/properties.ts"
 import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
+import {
+  leftWithoutANote,
+  looksWithoutTheLock,
+  onlyWokenEarly,
+  wokenEarly,
+} from "./disk-rest-faults.ts"
 import { diskSuitesInRust } from "./disk-suites.ts"
+import { neverWokenAgain } from "./family-faults.ts"
 import {
   faultsInTypeScript,
   pageGivesUp,
@@ -83,7 +97,8 @@ const epollInRust = inRust(epoll, RustFaults.EPOLL)
 const fifoInRust = inRust(fifo, RustFaults.FIFO.concat(fifoHostFaults))
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
-const forkSignalsInRust = inRust(forkSignals, RustFaults.FORK_SIGNALS)
+const openFilesInRust = inRust(openFiles, RustFaults.OPEN_FILES.concat(openFileHostFaults))
+export const forkSignalsInRust = inRust(forkSignals, RustFaults.FORK_SIGNALS)
 export const socketInRust = inRust(socket, RustFaults.SOCKET)
 export const terminalInRust = inRust(
   terminal,
@@ -91,9 +106,27 @@ export const terminalInRust = inRust(
     InTypeScript.TERMINAL,
     InTypeScript.TRY_UPDATE,
     terminalFaultsInCalls,
+    { ...neverWokenAgain, caughtBy: TerminalProperty.GOES_ON },
     terminalHostFaults,
   ),
 )
+/** The volume suites know it too, and find it with a check of their own. */
+const wakesNobody = RustFaults.DISK.filter(({ name }) => name === "change-does-not-wake-the-disk")
+export const diskRestInRust = inRust(
+  diskRest,
+  RustFaults.DISK_REST.concat(
+    wakesNobody.map((fault) => ({ ...fault, caughtBy: RestProperty.HEARD })),
+    looksWithoutTheLock,
+    leftWithoutANote,
+  ),
+)
+/** Has a build of its own, so only the test of its fault uses it. */
+export const restWokenEarly: typeof diskRestInRust = {
+  ...diskRestInRust,
+  name: `disk-rest-woken-early${SUFFIX}`,
+  mutants: [onlyWokenEarly],
+  changes: diskRestInRust.changes.concat(wokenEarly),
+}
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,
   familiesInRust,
@@ -103,12 +136,17 @@ export const partSuitesInRust: readonly AnySuite[] = [
   fifoInRust,
   fileLocksInRust,
   keptFilesInRust,
+  openFilesInRust,
   forkSignalsInRust,
   socketInRust,
   terminalInRust,
 ]
 const lockSuitesInRust: readonly AnySuite[] = [lockTurnsInRust, lockLivesInRust]
-export const rustSuites = lockSuitesInRust.concat(partSuitesInRust, diskSuitesInRust)
+export const rustSuites = lockSuitesInRust.concat(
+  partSuitesInRust,
+  diskRestInRust,
+  diskSuitesInRust,
+)
 
 const named = <Name extends string>(searches: Readonly<Record<Name, Search>>) =>
   Object.fromEntries(
@@ -128,11 +166,15 @@ export const partSearchesInRust = named({
   ...fifoSearchesOf(fifoInRust),
   ...fileLockSearchesOf(fileLocksInRust),
   ...keptFileSearchesOf(keptFilesInRust),
+  ...openFileSearchesOf(openFilesInRust),
   ...forkSignalSearchesOf(forkSignalsInRust),
   ...socketSearchesOf(socketInRust),
   ...terminalSearchesOf(terminalInRust),
 })
+export const diskRestSearchesInRust = named(restSearchesOf(diskRestInRust))
+export const wokenEarlySearchesInRust = named(restSearchesOf(restWokenEarly))
 export const rustSearches: Readonly<Record<string, Search>> = {
   ...lockSearchesInRust,
   ...partSearchesInRust,
+  ...diskRestSearchesInRust,
 }

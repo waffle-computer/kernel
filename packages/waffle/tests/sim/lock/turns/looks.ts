@@ -23,7 +23,8 @@ function limitOf({ kind, a, b, at }: Note): number | undefined {
  * another one, and pauses try that.
  *
  * Somebody whose sleep or pause runs out says nothing, but can go on from then. So that is news too, as soon as a note of the
- * page tells the time. The page says something in each look, so the next look after that is kept as a whole.
+ * page tells the time. The page says something in the middle of each look too. Each of its accesses is then kept once more: when the time
+ * runs out within a look, its last ones there and the first ones of the next look.
  */
 export class Looks {
   private next = 0

@@ -1,8 +1,8 @@
 /** The kernel's core in Rust, as the page and the Workers of a simulation have it. This is bundled with their program. */
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
-import { answerOf } from "../../../kernel/core/reply.ts"
+import { WIDE } from "../../../kernel/abi/module-shape.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import type { HostCalls, Offers } from "../../../kernel/core/host-calls.ts"
 import { PageInRust, PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
@@ -46,11 +46,8 @@ export function leave(name: string): never {
 type Call = (...given: unknown[]) => unknown
 /** These replies would leave a call to the host or ask the page to bring a name first. */
 const FOR_TYPESCRIPT: ReadonlySet<unknown> = new Set([Answer.NOT_HERE, Answer.FROM_PAGE])
-/** One number, two in one, or a long one, see `Answer`, `Reply` and `LongAnswer` in `crates/kernel/abi`. */
-const isOneOf = (answers: ReadonlySet<unknown>, answer: unknown): boolean =>
-  typeof answer === "bigint"
-    ? answers.has(answerOf(answer)) || answers.has(Number(answer))
-    : answers.has(answer)
+/** The upper half of a long number below 0, when that is the number of an answer. That is in the lower half then. */
+const BELOW_ZERO = -1
 /** Nothing is open under that number. */
 const NOTHING_OPEN: ReadonlySet<unknown> = new Set([-Errno.BADF])
 /**
@@ -58,28 +55,31 @@ const NOTHING_OPEN: ReadonlySet<unknown> = new Set([-Errno.BADF])
  * has no open files any more. In the system that program hears so, and its next change says that it has to stop. Here `heed` does at
  * once, or the rules would take it for a call that fails.
  */
-const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Exports =>
+const watched = (offered: Offers, more: () => number, heed: () => void): Offers =>
   Object.fromEntries(
     Object.entries(offered).map(([name, value]) => {
       if (typeof value !== "function" || MAY_ANSWER_SO.has(name)) return [name, value]
+      const hasMore = WIDE + name in offered
       const call: Call = value as Call
       const watchedCall: Call = (...given) => {
         const answer = call(...given)
-        const isLeft = isOneOf(FOR_TYPESCRIPT, answer)
-        if (isLeft || isOneOf(NOTHING_OPEN, answer)) heed()
+        // See `LongAnswer` in `crates/kernel/abi`. In an answer of two numbers, the second one is 0 beside an errno.
+        const said = hasMore && answer === BELOW_ZERO ? more() | 0 || answer : answer
+        const isLeft = FOR_TYPESCRIPT.has(said)
+        if (isLeft || NOTHING_OPEN.has(said)) heed()
         return isLeft ? leave(name) : answer
       }
       return [name, watchedCall]
     }),
-  )
+  ) as Offers
 class OnlyRust extends RustCore {
-  declare readonly kernel: WebAssembly.Exports
+  declare readonly kernel: Offers
   /** The functions of the module itself. Another module can only call these with a vector. */
-  readonly ownExports: WebAssembly.Exports
+  readonly ownExports: Offers
   constructor(modules: CoreModules, around: Around, sim: Imports, heed: () => void) {
     super(modules, around, sim)
     this.ownExports = this.kernel
-    this.kernel = watched(this.kernel, heed)
+    this.kernel = watched(this.kernel, () => this.more, heed)
   }
 }
 function modulesWith(kernel: WebAssembly.Module, wasm: Pick<WasmContext, "memory">): CoreModules {
@@ -124,6 +124,11 @@ export function useRust(kernel: WorkerInRust, wasm: WasmContext): void {
   kernel.attach(newCore(kernel, wasm, modulesWith(wasm.codes.core!.module, wasm)))
 }
 
+/** For the disk Worker, whose area has to be free. */
+export function diskCoreInRust(kernel: TableOwner, wasm: WasmContext): RustCore {
+  onlyWaits(kernel)
+  return newCore(kernel, wasm, modulesWith(wasm.codes.core!.module, wasm))
+}
 export function pageInRust(
   memory: SharedArrayBuffer,
   at: KernelLayout,

@@ -10,7 +10,7 @@ import {
 } from "../engine.ts"
 import { Browser, type Engine, isChromium, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
-import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
+import { FILES_GONE, TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
 import { type DiskSetup, type PageSetup, WORKSPACE } from "./protocol.ts"
 import { LOOK_MS, Rules } from "./rules.ts"
 import { type PageProgram, Tab, type TabKind } from "./tab.ts"
@@ -221,6 +221,8 @@ export class Site {
   }
 
   openTab(kind: TabKind, isHidden: boolean): Tab {
+    // The new page can ask at once who has the volume, and what it hears then counts from now, between two looks.
+    for (const tab of this.tabs) tab.lookAtLock(this.now, 0)
     const program = kind.isNewer ? this.programs.newerPage : this.programs.page
     const page = this.browser.openPage(kind.name, program, {
       isHidden,
@@ -330,7 +332,7 @@ export class Site {
     if (this.browser.isClearing) return
     for (const tab of this.open) tab.hasClearBegun = tab.hasRuntimeClearBegun = true
     this.browser.clear(() => {
-      this.world.note("the files are gone")
+      this.world.note(FILES_GONE)
       for (const tab of this.open) tab.isCleared()
     })
   }

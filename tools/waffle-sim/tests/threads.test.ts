@@ -16,9 +16,11 @@ import { formatTrace, parseTrace, type TraceEnd } from "../trace.ts"
 import { Op } from "../threads/realm.ts"
 import { runInWorker } from "../worker-process.ts"
 import type { GatePlan } from "./programs/gate.ts"
+import { Observed } from "./programs/thread-errors.ts"
 import { forms, TOUCHED } from "./programs/forms.ts"
 import { Heard, Place, Queue, Scene, type ScenePlan, TIMES } from "./programs/scenes.ts"
 import { gate, gateWithAStack, gateWithOneError } from "./suites/gate.ts"
+import { threadErrors } from "./suites/thread-errors.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
 /** Finds no fault of the run itself: its process has to be stopped. */
@@ -93,6 +95,31 @@ test("fresh processes and any number of shares give the same runs", async () => 
   expect(shared.runs).toEqual(once.runs)
   expect(shared.hash).toBe(once.hash)
   expect(last.runs).toEqual(once.runs.slice(-1))
+})
+
+test("what a thread reads of an error of the engine is the same number in each process", async () => {
+  const one = () => campaign({ suite: threadErrors as ThreadSuite, seeds: [1n, 2n] })
+  const [first, second] = await Promise.all([one(), one()])
+  expect(first.problems).toEqual([])
+  expect(first.failures).toEqual([])
+  expect(second.runs).toEqual(first.runs)
+})
+
+test("what a subject reads of such an error while the trace is written has no frames either", async () => {
+  const { program } = threadErrors
+  const fails = {
+    name: "fails",
+    file: program,
+    find: "Observed.SAME, isSame,",
+    replace: "Observed.SAME, false,",
+  }
+  const runner = await ThreadRunner.open({ ...threadErrors, changes: [fails] })
+  const { violation, lines } = await runner.runSeed(1n)
+  runner.close()
+  expect(violation?.property).toBe(Observed.SAME)
+  const said = lines.filter((line) => line.includes("InvalidCharacterError"))
+  expect(said.length).toBeGreaterThan(2)
+  expect(said.filter((line) => line.includes("blob:"))).toEqual([])
 })
 
 test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name }) => name))(
@@ -276,7 +303,7 @@ test("every way to name one element is a step", () => {
 
 test("whatever would go past the scheduler is refused", () => {
   const { end, message, kinds } = play(Scene.REFUSED)
-  expect(kinds).toHaveLength(16)
+  expect(kinds).toHaveLength(18)
   expect(kinds).not.toContain(0)
   // The scene catches each of them, and still it does not pass.
   expect(end).toBe(End.THREW)
@@ -346,6 +373,7 @@ test("a watch hears of stores that change a word, also of those that a copy make
   for (const seed of seeds)
     expect(play(Scene.STORED, seed).heard).toEqual([
       [Heard.STORED, 1, 0, 7],
+      [Heard.READ, 1, 7, 0],
       [Heard.STORED, 1, 7, 8],
       [Heard.CHANGED, 2, 0, 5],
       // `set`, then `fill`, and then `copyWithin`.
@@ -355,10 +383,12 @@ test("a watch hears of stores that change a word, also of those that a copy make
     ])
 })
 
-test("a watch hears of loads, of sleeps, of those that did not begin, and of wakes", () => {
+test("a watch hears of loads and reads, of sleeps, of those that did not begin, and of wakes", () => {
   const { heard } = play(Scene.HEARD)
   expect(heard).toEqual([
     [Heard.LOADED, 4, 0, 0],
+    // Not of the byte that is read after it.
+    [Heard.READ, 4, 0, 0],
     [Heard.STAYS_AWAKE, 4, 0, 0],
     [Heard.SLEEPS, 4, 2, 0],
     [Heard.WAKES, 4, 0, 0],

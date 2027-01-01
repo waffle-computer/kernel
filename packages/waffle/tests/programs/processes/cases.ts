@@ -629,8 +629,36 @@ function startedBoth(path: string): readonly string[] {
   return [said, `spawn ${path}: ${OK}`, said, `exec ${path}: ${OK}`]
 }
 
-const NO_USAGE = "waiting tells no times"
+/** The ways in which a program can ask for its own time. */
+const TIME_CALLS = ["clock_gettime", "clock_getcpuclockid", "clock", "getrusage", "times"] as const
 const spent: readonly Case[] = [
+  scene(
+    "a program that sleeps uses no time of its own",
+    "own-time asleep",
+    ...TIME_CALLS.map((call) => `${call} counts sleep: no`),
+  ),
+  scene(
+    "every call tells the same time of a program that works",
+    "own-time at-work",
+    ...TIME_CALLS.map((call) => `${call} counts work: yes`),
+  ),
+  {
+    name: "getrusage and times tell the time of children",
+    script: "own-time children",
+    out: lines(
+      "before: 0",
+      "the child has none: 0",
+      "exited with 0",
+      "getrusage tells it: 1",
+      "times tells the same: 1",
+      "not as its own: 1",
+    ),
+  },
+  scene(
+    "times goes on in the ticks of sysconf",
+    "own-time result",
+    "times goes on with the clock: yes",
+  ),
   scene(
     "a child's time goes to the parent that waits for it, once, with that of its own children",
     "spent collected",
@@ -643,13 +671,11 @@ const spent: readonly Case[] = [
     name: "wait4 tells the time of a child and of its own children",
     script: "spent told",
     out: lines("exited with 3, the time of the child and of its child: right"),
-    fails: { new: NO_USAGE },
   },
   {
     name: "wait4 tells the time so far of a stopped child",
     script: "spent told-stopped",
     out: lines("stopped by 19, its time so far: right", OK),
-    fails: { new: NO_USAGE },
   },
   {
     name: "a program can ask for the time of all children that it has waited for",
@@ -946,6 +972,11 @@ echo looked`,
 ]
 
 const threads: readonly Case[] = [
+  {
+    name: "each thread has a clock of its own time",
+    script: "own-time-threads",
+    out: lines("the thread: 1", "not the first one: 1", "the process: 1"),
+  },
   scene(
     "a program that one thread starts gets what another one opened",
     "siblings spawned",
@@ -963,6 +994,14 @@ const threads: readonly Case[] = [
     "a program gets a descriptor as it was at one moment while another thread changes it",
     "siblings raced",
     "all of them had the first file or none: 1, and both came: 1",
+  ),
+  scene(
+    "a thread waits for the children of its group while another one moves the program to a group of its own",
+    "own-group",
+    "waitpid: the child of the old group 1, exited with 3",
+    "then the one of the new group: exited with 4",
+    "waitid: the child of the old group 1, exited with 3",
+    "then the one of the new group: exited with 4",
   ),
   scene(
     "a thread goes on after the first one has ended: it starts programs and hears of them",

@@ -17,7 +17,7 @@ export class Scripted<Plan> {
   constructor(
     protected readonly runner: ThreadRunner<Plan>,
     private readonly suite: ThreadSuite<Plan>,
-    private readonly plan: Plan,
+    protected readonly plan: Plan,
     private readonly first: number,
   ) {}
   protected caseWith(switches: readonly Switch[], more: Partial<Case<Plan>> = {}): Case<Plan> {
@@ -62,11 +62,13 @@ interface OrdersReport {
   /** What no run has come to although the search is made for it. Only the whole list can say that. */
   readonly missing: readonly string[]
 }
+type Share = readonly [part: number, parts: number]
+const ALL: Share = [0, 1]
 interface OrdersOptions {
   readonly mutant?: string | undefined
   readonly seconds?: number
-  /** With 7 it runs the first order, the eighth, and so on. */
-  readonly every?: number
+  /** Only every Nth order, from the Ith on, so that several processes can share a long list. */
+  readonly share?: Share
 }
 export interface Search {
   /** The name of the suite whose cases these are. */
@@ -81,6 +83,11 @@ type CasesOf<Plan> = (runner: ThreadRunner<Plan>) => Iterable<Case<Plan>>
 interface Part<Plan> {
   readonly casesOf: CasesOf<Plan>
   readonly reaches: Reaches
+}
+/** The list itself. An empty one would pass without a single run, so it is refused. */
+export function notEmpty<One>(list: readonly One[]): readonly One[] {
+  if (list.length === 0) throw new Error("A list of orders has nothing to try")
+  return list
 }
 /** Each part has to reach the same moments. */
 export const searchOf = <Plan>(
@@ -97,21 +104,24 @@ export const searchOf = <Plan>(
 export const searchInParts = <Plan>(
   suite: ThreadSuite<Plan>,
   parts: readonly Part<Plan>[],
-): Search => ({
-  suite: suite.name,
-  async tryAll({ mutant, seconds = Infinity, every = 1 } = {}) {
-    const until = performance.now() + seconds * 1000
-    const runner = await ThreadRunner.open(suite, mutant)
-    try {
-      return tryParts(runner, parts, { until, every })
-    } finally {
-      runner.close()
-    }
-  },
-})
+): Search => {
+  const all = notEmpty(parts)
+  return {
+    suite: suite.name,
+    async tryAll({ mutant, seconds = Infinity, share = ALL } = {}) {
+      const until = performance.now() + seconds * 1000
+      const runner = await ThreadRunner.open(suite, mutant)
+      try {
+        return tryParts(runner, all, { until, share })
+      } finally {
+        runner.close()
+      }
+    },
+  }
+}
 interface Tries {
   readonly until: number
-  readonly every: number
+  readonly share: Share
 }
 function tryParts<Plan>(
   runner: ThreadRunner<Plan>,
@@ -133,7 +143,7 @@ function tryCases<Plan>(
   runner: ThreadRunner<Plan>,
   cases: Iterable<Case<Plan>>,
   reaches: Reaches,
-  { until, every }: Tries,
+  { until, share: [part, parts] }: Tries,
   before: number,
 ): OrdersReport {
   const reached = new Set<string>()
@@ -141,7 +151,7 @@ function tryCases<Plan>(
   let runs = before
   let next = 0
   for (const one of cases) {
-    if (next++ % every !== 0) continue
+    if (next++ % parts !== part) continue
     if (performance.now() >= until)
       return { runs, isWhole: false, failure: undefined, missing: missing() }
     const report = runner.runCase(BigInt(++runs), one)

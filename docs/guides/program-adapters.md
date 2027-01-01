@@ -92,6 +92,12 @@ export default makeAdapter
   the number that it answers as status.
 - `dispatch()` runs the program's handlers for one signal, instead of the dispatcher in its module.
 
+The runtime makes the program's memory larger ahead of what the program asks for. So `exports.memory.buffer`,
+`guest.bytes` and `guest.view` can be longer than the memory that the program has. Write only to memory that the
+program has given you: behind its end nothing stops you, and the program expects zeros there when it gets that memory
+later. `guest.holds(address, length)` says whether the program has all of a range. Each growth empties older views, so
+read `guest.bytes` and `guest.view` again after each call into the program.
+
 Each process has a Worker of its own. Once a program with the adapter has been loaded, one Worker always
 waits for the next process, and it loads the module meanwhile. With `preload: true` that includes the first
 process. That Worker ends when the last program with the adapter is taken back. So the top level of the
@@ -154,19 +160,24 @@ registers the adapter with `connect`:
 ```ts
 import type { ConnectedProgram } from "@waffle-os/runtime"
 
-const programs = new Map<number, ConnectedProgram>()
+const programs = new Map<number, { program: ConnectedProgram; sent: MessagePort[] }>()
 runtime.registerAdapter("scripts", new URL("/scripts.js", location.href), {
   connect(program) {
     const { pid, process, port, ended } = program
-    programs.set(pid, program)
+    // The ports that went on to this program. They stay here for a second after its end, see below.
+    const sent: MessagePort[] = []
+    programs.set(pid, { program, sent })
     ended.addEventListener("abort", () => {
       port.close()
-      if (programs.get(pid) === program) programs.delete(pid)
+      if (programs.get(pid)?.program === program) programs.delete(pid)
+      setTimeout(() => sent.splice(0), 1000)
     })
     port.onmessage = ({ data, ports }) => {
       // A program can send something to its own children, and to nobody else.
       const child = programs.get(data?.to)
-      if (child?.parent === process) child.port.postMessage(data.message, [...ports])
+      if (child?.program.parent !== process) return
+      child.program.port.postMessage(data.message, [...ports])
+      child.sent.push(...ports)
     }
   },
 })
@@ -206,6 +217,10 @@ Who closes the port:
   `runtime.dispose()`. Close it when `ended` comes, as above. Firefox and WebKit otherwise keep the port of
   each program that ever ran.
 - When `connect` throws, the port is closed for you.
+- A port that you send on to a program or to a Worker leaves an object behind where it was. In Safari a page
+  can stand still for good when that object is freed while the other Worker ends. So keep the object for a
+  second after that Worker is gone, as the example does with `sent`. The runtime does this for the port that
+  it gives a program.
 - In Firefox messages can arrive after `ended`, and a port that is closed then loses them. When the last
   message of a program matters, the program has to wait for an answer before it ends.
 

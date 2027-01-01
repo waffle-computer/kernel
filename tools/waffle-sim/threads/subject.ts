@@ -117,6 +117,8 @@ export interface Watch {
   stored?(address: number, old: number, now: number): void
   /** After `Atomics.load`. */
   loaded?(address: number, value: number): void
+  /** After TypeScript has read a word as `a[i]`. Reads of another size, copies and those of WebAssembly are not told. */
+  read?(address: number, value: number): void
   /** After `Atomics.wait` has found that the word had changed, so this actor goes on at once. */
   staysAwake?(address: number): void
   /** Before this actor falls asleep until somebody wakes it for this word, or until its time limit. */

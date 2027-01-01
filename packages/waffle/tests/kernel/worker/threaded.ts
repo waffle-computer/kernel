@@ -11,28 +11,30 @@ import {
   type Shape,
   wide,
 } from "./module.ts"
+import { SLEEP, sleepFor, timeOf } from "./sleep.ts"
 
 const WASI = "wasi_snapshot_preview1"
-const EXIT: Import = { module: WASI, name: "proc_exit", params: [I32], results: [] }
-const SPAWN: Import = { module: "wasi", name: "thread-spawn", params: [I32], results: [I32] }
+export const EXIT: Import = { module: WASI, name: "proc_exit", params: [I32], results: [] }
+export const SPAWN: Import = { module: "wasi", name: "thread-spawn", params: [I32], results: [I32] }
 const [EXITS, SPAWNS] = [call(0), call(1)]
 
 const WORD = [2, 0]
 const [NOTIFY, WAIT, LOAD, ADD] = [0x00, 0x01, 0x10, 0x1e]
 const atomic = (op: number): number[] => [Op.ATOMIC, op].concat(WORD)
 /** Where the threads meet: how many have begun, how many are done, and the sum of what they were given. */
-const [BEGUN, DONE, SUM] = [0, 4, 8]
+export const [BEGUN, DONE, SUM] = [0, 4, 8]
 const THREADS = 3
 const ALL = -1
 const FOREVER = wide(-1n)
 export const LOOP_FOREVER = [Op.LOOP, VOID, Op.BR, 0, Op.END]
 
-const add = (at: number, value: readonly number[]): number[] =>
+export const add = (at: number, value: readonly number[]): number[] =>
   constant(at).concat(value, atomic(ADD), DROP)
-const wake = (at: number): number[] => constant(at).concat(constant(ALL), atomic(NOTIFY), DROP)
-const read = (at: number): number[] => constant(at).concat(atomic(LOAD))
+export const wake = (at: number): number[] =>
+  constant(at).concat(constant(ALL), atomic(NOTIFY), DROP)
+export const read = (at: number): number[] => constant(at).concat(atomic(LOAD))
 /** Until the word at `at` is `wanted`. Its value goes into the local with this number. */
-const waitUntil = (at: number, wanted: number, local: number): number[] =>
+export const waitUntil = (at: number, wanted: number, local: number): number[] =>
   [Op.LOOP, VOID].concat(
     read(at),
     Op.LOCAL_TEE,
@@ -51,7 +53,7 @@ const waitUntil = (at: number, wanted: number, local: number): number[] =>
     Op.END,
   )
 const spawn = (argument: number): number[] => constant(argument).concat(SPAWNS)
-const exit = (status: readonly number[]): number[] => status.concat(EXITS)
+export const exit = (status: readonly number[]): number[] => status.concat(EXITS)
 
 interface Threaded extends Partial<Shape> {
   /** What the first thread does. It has one local of its own. */
@@ -88,7 +90,7 @@ const isDone = add(DONE, constant(1)).concat(wake(DONE))
 const I32_LT_S = 0x48
 /** The status of a program that could not start a thread. */
 export const NO_THREAD = 1
-const spawnOrExit = (argument: number): number[] =>
+export const spawnOrExit = (argument: number): number[] =>
   spawn(argument).concat(constant(0), [I32_LT_S, Op.IF, VOID], exit(constant(NO_THREAD)), Op.END)
 /** The threads are given 1, 2 and so on. The status is the sum of those, and ten for every start function that has run. */
 export const joining = (threads: number): Uint8Array<ArrayBuffer> =>
@@ -130,6 +132,30 @@ export const meeting = (threads: number, more: Partial<Shape> = {}): Uint8Array<
       .concat(waitUntil(BEGUN, threads, 0), exit(constant(0))),
     thread: add(BEGUN, constant(1)).concat(wake(BEGUN), waitUntil(BEGUN, threads, 0)),
     ...more,
+  })
+const NAP = 64
+const NAP_NS = 20_000_000
+const nap = sleepFor(NAP, 2)
+/**
+ * Each thread sleeps once, and the first one until all have begun. It waits only in calls, so nobody has to rewrite it: it can be a
+ * program of the system.
+ */
+export const napping = (threads: number): Uint8Array<ArrayBuffer> =>
+  threaded({
+    imports: [EXIT, SPAWN, SLEEP],
+    main: Array.from({ length: threads }, () => spawnOrExit(1))
+      .flat()
+      .concat(
+        [Op.LOOP, VOID],
+        read(BEGUN),
+        constant(threads),
+        [Op.I32_NE, Op.IF, VOID],
+        nap,
+        [Op.BR, 1, Op.END, Op.END],
+        exit(constant(0)),
+      ),
+    thread: add(BEGUN, constant(1)).concat(nap),
+    data: [{ at: NAP, bytes: timeOf(0n, NAP_NS) }],
   })
 /** Ends while its second thread computes. */
 export const leaves = (
@@ -212,13 +238,13 @@ export const fills = (pages: number): Uint8Array<ArrayBuffer> =>
     ),
     { pages },
   )
-const moves = (name: string): Import => ({
+export const moves = (name: string): Import => ({
   module: WASI,
   name,
   params: [I32, I32, I32, I32],
   results: [I32],
 })
-const words = (...values: readonly number[]): Uint8Array =>
+export const words = (...values: readonly number[]): Uint8Array =>
   new Uint8Array(Uint32Array.from(values).buffer)
 const [LIST, MOVED, LETTER] = [16, 24, 32]
 const NEWLINE = 10

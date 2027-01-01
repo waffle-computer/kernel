@@ -62,6 +62,12 @@ export const WAITS = Symbol("waits")
 export const LEFT = Symbol("left")
 type Answered = bigint | typeof WAITS | typeof LEFT
 
+/** Starts a program as number 1 of a sandbox, which ends with this process, however that ends. */
+export const LAUNCH: readonly string[] =
+  "setpriv --pdeathsig KILL unshare --user --map-auto --map-root-user --mount --pid --net --fork --kill-child".split(
+    " ",
+  )
+
 export class Sandbox {
   private readonly requests: number[] = []
   private readonly answers: number[] = []
@@ -82,13 +88,11 @@ export class Sandbox {
     await mkdir(root!)
     const names = Array.from({ length: PROCESSES * 2 }, (_, i) => join(fifos!, String(i)))
     await Bun.$`mkfifo ${names} && truncate -s ${PROCESSES * ROOM} ${memory!}`.quiet()
-    // It ends with this process, however that ends.
-    const child = Bun.spawn(
-      "setpriv --pdeathsig KILL unshare --user --map-auto --map-root-user --mount --pid --net --fork --kill-child"
-        .split(" ")
-        .concat(caller, memory!, fifos!, root!, String(PROCESSES)),
-      { stdin: "ignore", stdout: "ignore", stderr: "inherit" },
-    )
+    const child = Bun.spawn(LAUNCH.concat(caller, memory!, fifos!, root!, String(PROCESSES)), {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "inherit",
+    })
     const sandbox = new Sandbox(folder, child)
     sandbox.memory = openSync(memory!, "r+")
     names.forEach((name, i) => {
