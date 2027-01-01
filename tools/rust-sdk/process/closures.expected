@@ -1,0 +1,29 @@
+closures: first closure
+second closure
+parent's group, parent's session, moved false, KEPT Some("closure")
+after the other steps: own group, parent's session, moved true, input "input", default SIGPIPE true
+own group, parent's session, moved true, KEPT Some("command")
+in a session: closure: own group, own session, moved false
+own group, own session, moved false, KEPT None
+detached: own group, own session, moved false, KEPT None
+detached leader of a group: own group, parent's session, moved false, KEPT None
+descriptors: kept true, other false
+terminal: closure: SIGINT ignored true, SIGTERM blocked true
+own group, own session, moved false, foreground true, /dev/tty opens true
+SIGINT default true, SIGTERM blocked false
+foreground child: own group, parent's session, moved false, true
+foreground during that false
+foreground again true
+closure before a missing program: ENOENT
+closure before a file that isn't a program: EACCES
+closure after a missing directory: ENOENT
+failing closure: EPERM
+closure with an error of its own: EINVAL
+panicking closure: a panic is reported
+ended by SIGABRT
+closure that exits: exited with 5
+closure that kills its process: ended by SIGKILL
+spawn returns before the program ends: answered
+closure that waits for a thread of its parent: parent's group, parent's session, moved false, KEPT None
+start from another thread: parent's group, parent's session, moved false, KEPT None
+200 starts beside busy threads: all right, and the parent is as before
