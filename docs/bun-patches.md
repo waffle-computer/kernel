@@ -120,35 +120,35 @@ The shared module includes the `sysconf` keys and file advice constants. Waffle 
 
 The SDK's `src/new/waffle/terminal.rs` exposes the terminal API from [Waffle libc 0.4.17](https://github.com/waffle-computer/wasi-libc/tree/5dfbf82247a5ab6d2428806e1390fb716061601a/libc-top-half/musl). Its types and constants follow `include/termios.h` and `arch/generic/bits/termios.h`. The terminal name, foreground process group and pseudoterminal calls follow `include/unistd.h` and `include/pty.h`. The ABI probe checks both installed profiles and sends a carriage return through a pseudoterminal in raw mode.
 
-`src/new/common/wasi_pthread.rs` takes the mutex, condition variable and attribute declarations out of `src/wasi/mod.rs`, so WASI and Waffle share one copy. The opaque types hold C's `int` array instead of pointers, which makes them `Send` and `Sync` as on Linux. Three attribute setters and `pthread_mutex_getprioceiling` now have the pointer constness of [`pthread.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include/pthread.h). `src/new/waffle/pthread.rs` adds `pthread_atfork` for both profiles and `pthread_kill` for the threads profile, whose C library alone [defines it](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/src/thread/wasi-threads/pthread_kill.c). The ABI probe defines C objects with `PTHREAD_MUTEX_INITIALIZER` and `PTHREAD_COND_INITIALIZER` and compares their bytes with the Rust constants. The [lock test](../tools/rust-sdk/locks.test.ts) runs these calls and the unchanged parking_lot_core 0.9.12 crate on Linux and in both profiles, and compares the output. Waffle's C library has no robust or priority-inheriting mutexes. It answers `EINVAL` and `ENOTSUP` when a program asks for them.
+`src/new/common/wasi_pthread.rs` takes the mutex, condition variable and attribute declarations out of `src/wasi/mod.rs`, so WASI and Waffle share one copy. The opaque types hold C's `int` array instead of pointers, which makes them `Send` and `Sync` as on Linux. Three attribute setters and `pthread_mutex_getprioceiling` now have the pointer constness of [`pthread.h`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include/pthread.h). `src/new/waffle/pthread.rs` adds `pthread_atfork` for both profiles and `pthread_kill` for the threads profile, whose C library alone [defines it](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/src/thread/wasi-threads/pthread_kill.c). The ABI probe defines C objects with `PTHREAD_MUTEX_INITIALIZER` and `PTHREAD_COND_INITIALIZER` and compares their bytes with the Rust constants. The [lock test](../tools/rust-sdk/locks.test.ts) runs these calls and the unchanged parking_lot_core 0.9.12 crate on Linux and in both profiles, and compares the output. Waffle's C library has no robust or priority-inheriting mutexes. It answers `EINVAL` and `ENOTSUP` when a program asks for them.
 
 Both Rust sources use the MIT or Apache-2.0 license. The target generator, staging code, ABI comparisons and test commands are original. The Unix command uses the published same-file and walkdir 2 crates unchanged.
 
 The bindings in `src/new/waffle` expose `posix_spawn_file_actions_addclosefrom_np` and `POSIX_SPAWN_SETSID` from
-[`spawn.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include/spawn.h).
+[`spawn.h`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include/spawn.h).
 `posix_spawn` starts the child in a session or a process group of its own when a program sets
 `POSIX_SPAWN_SETSID` or `POSIX_SPAWN_SETPGROUP`.
 
 The Rust declarations in `src/new/waffle/events.rs` follow
-[`sys/inotify.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include/sys/inotify.h).
+[`sys/inotify.h`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include/sys/inotify.h).
 The C wrapper translates `IN_CLOEXEC` and `IN_NONBLOCK` from file flags to
 kernel flags. The ABI probe checks the event header and reads both halves
 of a rename separately to verify their shared cookie.
 
 The network bindings in `src/new/waffle/net.rs` follow the headers of
-[Waffle libc 0.4.35](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include).
-The lookup flags, `EAI_*` errors, `NI_*` flags and `getnameinfo` come from [`netdb.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include/netdb.h), and `res_init` from `resolv.h`.
+[Waffle libc 0.4.36](https://github.com/waffle-computer/wasi-libc/tree/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include).
+The lookup flags, `EAI_*` errors, `NI_*` flags and `getnameinfo` come from [`netdb.h`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include/netdb.h), and `res_init` from `resolv.h`.
 `IF_NAMESIZE` and the `IFF_*` flags come from `net/if.h`, `ip_mreqn`, `ip_mreq_source`, `in6_pktinfo` and the `IP_*` and `IPV6_*` options from
 `netinet/in.h`, the `TCP_*` options from `netinet/tcp.h`, and `mmsghdr` from `sys/socket.h`. `IPPROTO_ICMP` and
 `IPPROTO_RAW` come from
-[`__header_netinet_in.h`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-bottom-half/headers/public/__header_netinet_in.h).
+[`__header_netinet_in.h`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-bottom-half/headers/public/__header_netinet_in.h).
 The names and integer types match those that
 [Rust libc](https://github.com/rust-lang/libc/tree/ccc2ff4aaab962f7fde7b8edda7379c045b1ca12/src/unix/linux_like)
 uses on Linux, except `NI_MAXSERV` and `NI_NUMERICSCOPE`. It has those only for other systems, and the types here match NetBSD and Apple. The values are Waffle's.
 
 `struct ifaddrs`, `getifaddrs` and `freeifaddrs` come from `ifaddrs.h`. C declares `ifa_ifu` as a union of two pointers of one
 type, and the binding has one pointer, as Rust libc does on Linux.
-[`getifaddrs`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-bottom-half/sources/waffle-ifaddrs.c)
+[`getifaddrs`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-bottom-half/sources/waffle-ifaddrs.c)
 lists only the guest's `lo` addresses. Without the socket object it fails with `ENOSYS`.
 
 `waffle-sockets.o` holds the resolver. `libc.a` has weak refusals for `getaddrinfo` and `getnameinfo` and nothing for
@@ -163,7 +163,7 @@ storage and then copy the whole set. With `extra_traits`, two sets are equal whe
 same descriptors. `FD_CLR` and `select` reorder the array and leave old descriptors behind its end.
 
 `sigset_t` has C's 128 bytes, but
-[`sigemptyset`](https://github.com/waffle-computer/wasi-libc/blob/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/src/signal/sigemptyset.c)
+[`sigemptyset`](https://github.com/waffle-computer/wasi-libc/blob/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/src/signal/sigemptyset.c)
 and `sigfillset` write only the first eight, one bit for each of the 64 signals. The binding declares the rest as Rust libc's
 `Padding`, so comparing and hashing never read it.
 
@@ -178,7 +178,7 @@ Programs can use `struct tm` and the calendar calls `gmtime_r`, `localtime_r`, `
 `timegm` and `tzset`. The bindings also declare `putenv`, `strsignal`, `sync`,
 `getpriority` and `setpriority`, the calls that set one user or group ID, and `getitimer`
 and `setitimer` with `struct itimerval`. They follow the headers in
-[Waffle libc 0.4.35](https://github.com/waffle-computer/wasi-libc/tree/bb4d1c9ba5878df2e81a081e721e8d10c9057632/libc-top-half/musl/include).
+[Waffle libc 0.4.36](https://github.com/waffle-computer/wasi-libc/tree/2119e38bf445578379f81158baea4ff2e072c18c/libc-top-half/musl/include).
 WASI and Waffle share the declarations of `putenv` and the four conversions. Their `tm`
 differs. Waffle uses the names `tm_gmtoff` and `tm_zone`, as on Linux. The offset is a C `int`
 and not a `long`, and the extra `__tm_nsec` field keeps its C name.
@@ -431,7 +431,7 @@ The site has no bitmap images or video: the page at `/` draws inline SVG with CS
 `kernel/page/own/network/name-lookup.ts` gives `RuntimeNetwork.lookup` the result a guest's `getaddrinfo`
 gets: the same addresses, scope IDs, order and error for the same name, flags, egress record and
 `/etc/hosts` bytes. It ports musl 1.2.6 as the pinned wasi-libc builds it
-(upstream `1b72a152edb329d7b8400d03d5db85ede3dd13ac`, fork tag `waffle-v0.4.35`):
+(upstream `1b72a152edb329d7b8400d03d5db85ede3dd13ac`, fork tag `waffle-v0.4.36`):
 
 - `src/network/lookup_name.c`: the backend order (literal, `/etc/hosts`, DNS); `name_from_hosts`
   with its `fgets` into a 512-byte line, the `#` cut, the `strstr` match that needs whitespace on
