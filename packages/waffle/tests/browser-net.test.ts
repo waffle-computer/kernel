@@ -205,7 +205,7 @@ test("serializeRequest and serializeUpgrade reject malformed methods, targets, h
   }
 })
 
-test("ResponseParser rejects NUL/CTL in statusText, preserves UTF-8, and completes close-delimited 205", () => {
+test("ResponseParser rejects NUL/CTL in statusText, keeps one letter for each byte, and completes close-delimited 205", () => {
   for (const badStatusText of ["OK\0", "OK\x07", "OK\x0b", "OK\x7f"]) {
     const { out } = parse([`HTTP/1.1 200 ${badStatusText}\r\nContent-Length: 0\r\n\r\n`])
     expect(out.head).toBeNull()
@@ -213,12 +213,13 @@ test("ResponseParser rejects NUL/CTL in statusText, preserves UTF-8, and complet
   }
 
   const utf8 = parse(["HTTP/1.1 201 Créé\r\nX-Label: 日本語\r\nContent-Length: 0\r\n\r\n"])
+  const lettersOf = (text: string) => Buffer.from(text).toString("latin1")
   expect(utf8.out.error).toBe("")
   expect(utf8.out.head).toEqual({
     status: 201,
-    statusText: "Créé",
+    statusText: lettersOf("Créé"),
     headers: [
-      ["x-label", "日本語"],
+      ["x-label", lettersOf("日本語")],
       ["content-length", "0"],
     ],
   })

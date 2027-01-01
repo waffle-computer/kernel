@@ -1,5 +1,6 @@
 import { appendFile, mkdtemp, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { type Producer, sourceStamp } from "./built-wasm.ts"
 import { gpuSize } from "./gpu-size.js"
 import { runtimeSize } from "./runtime-size.js"
 
@@ -51,7 +52,7 @@ export function sizeTable(
   head: ReadonlyMap<string, number>,
   base?: ReadonlyMap<string, number>,
 ): string {
-  const lines = ["### Runtime artifact sizes", ""]
+  const lines = ["### Runtime artifact sizes (gzipped JavaScript only, excluding Wasm)", ""]
   if (!base) {
     lines.push("| Artifact | Bytes |", "| --- | ---: |")
     for (const [name, size] of head) lines.push(`| ${name} | ${size} |`)
@@ -142,10 +143,24 @@ async function measureCommit(options: SizeReportOptions, commit: string, output:
   }
 }
 
+/** Only the merge checkout gets CI's prebuilt Wasm. The bundles need the measured
+ * tree's source stamp, which older kernels without a stamp formatter never import. */
+async function prepareKernelStamp(target: string): Promise<void> {
+  const script = join(target, "scripts/build-kernel-files.ts")
+  if (!(await Bun.file(script).exists())) return
+  try {
+    const { PRODUCER }: { PRODUCER: Producer } = await import(script)
+    if (PRODUCER.stampOf) sourceStamp(target, PRODUCER).write()
+  } catch (error) {
+    throw new MeasurementError(`Cannot prepare kernel stamp from ${script}: ${String(error)}`)
+  }
+}
+
 async function buildAndMeasure(workspace: string, checkout: string): Promise<string> {
   const reporter = join(workspace, "packages/waffle/tooling/artifact-sizes.ts")
   const target = join(checkout, "packages/waffle")
   await run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], checkout)
+  await prepareKernelStamp(target)
   // Use the shared measurement recipe for commits before the reporter was introduced.
   const own = join(target, "tooling/artifact-sizes.ts")
   const source = (await Bun.file(own).exists()) ? own : reporter

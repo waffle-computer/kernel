@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test"
 import { readAddressAnswers } from "../browser/net/dns-message.js"
-import { HINT_ADDRESSES, HINT_NAMES_PER_ADDRESS, NameHints } from "../browser/net/name-hints.js"
+import {
+  HINT_ADDRESSES,
+  HINT_NAMES_PER_ADDRESS,
+  LEAST_HINT_SECONDS,
+  NameHints,
+} from "../browser/net/name-hints.js"
 import type { NetworkEgress } from "../browser/net/outbound.js"
 import {
   encodeName,
@@ -104,47 +109,57 @@ test("a truncated answer gives no hints (RFC 2181 §9)", () => {
   expect(readAddressAnswers(truncated(complete))).toBeUndefined()
 })
 
-test("a fresh zero-TTL answer expires that name's hint at once and allocates nothing", () => {
-  const { hints, advance } = clocked()
-  const record: NetworkEgress = {}
-  hints.learn(record, "n.test", [{ address: "8.8.8.8", ttlSeconds: MINUTE }])
-  hints.learn(record, "m.test", [{ address: "8.8.8.8", ttlSeconds: MINUTE }])
-  advance(10 * SECOND_MS)
-  hints.learn(record, "n.test", [{ address: "8.8.8.8", ttlSeconds: 0 }])
-  expect(hints.names(record, "8.8.8.8")).toEqual(["m.test"])
-  hints.learn(record, "m.test", [{ address: "8.8.8.8", ttlSeconds: 0 }])
-  expect(hints.names(record, "8.8.8.8")).toBeUndefined()
-  expect(hints.addressCount(record)).toBe(0)
-  const fresh: NetworkEgress = {}
-  hints.learn(fresh, "n.test", [{ address: "8.8.8.8", ttlSeconds: 0 }])
-  expect(hints.addressCount(fresh)).toBe(0)
+test("a name stays for 120 seconds when its answer lives shorter, and for its TTL when that is longer", () => {
+  for (const [ttlSeconds, seconds] of [
+    [0, 120],
+    [5, 120],
+    [119, 120],
+    [300, 300],
+  ] as const) {
+    const { hints, advance } = clocked()
+    const record: NetworkEgress = {}
+    hints.learn(record, "n.test", [{ address: "8.8.8.8", ttlSeconds }])
+    // Reading never renews it.
+    advance(seconds * SECOND_MS - 1)
+    expect(hints.names(record, "8.8.8.8")).toEqual(["n.test"])
+    advance(1)
+    expect(hints.names(record, "8.8.8.8")).toBeUndefined()
+    expect(hints.addressCount(record)).toBe(0)
+  }
 })
 
-test("an address keeps its two most recent names, each until its own expiry", () => {
+test("a later answer sets the end of a name again, also one with a TTL of zero", () => {
   const { hints, advance } = clocked()
   const record: NetworkEgress = {}
-  hints.learn(record, "one.test", [{ address: "8.8.8.8", ttlSeconds: 10 }])
-  hints.learn(record, "two.test", [{ address: "8.8.8.8", ttlSeconds: 30 }])
-  expect(hints.names(record, "8.8.8.8")).toEqual(["two.test", "one.test"])
-  hints.learn(record, "three.test", [{ address: "8.8.8.8", ttlSeconds: 30 }])
-  expect(hints.names(record, "8.8.8.8")).toHaveLength(HINT_NAMES_PER_ADDRESS)
-  expect(hints.names(record, "8.8.8.8")).toEqual(["three.test", "two.test"])
-  // Reading never renews a name; at its expiry it is gone.
-  advance(29 * SECOND_MS)
-  expect(hints.names(record, "8.8.8.8")).toEqual(["three.test", "two.test"])
+  hints.learn(record, "n.test", [{ address: "8.8.8.8", ttlSeconds: 0 }])
+  advance((LEAST_HINT_SECONDS - 1) * SECOND_MS)
+  hints.learn(record, "n.test", [{ address: "8.8.8.8", ttlSeconds: 0 }])
+  advance((LEAST_HINT_SECONDS - 1) * SECOND_MS)
+  expect(hints.names(record, "8.8.8.8")).toEqual(["n.test"])
   advance(SECOND_MS)
   expect(hints.names(record, "8.8.8.8")).toBeUndefined()
-  // A later answer sets the expiry from its own TTL; a TTL of zero adds nothing.
-  hints.learn(record, "one.test", [{ address: "8.8.8.8", ttlSeconds: 5 }])
-  hints.learn(record, "zero.test", [{ address: "8.8.8.8", ttlSeconds: 0 }])
-  expect(hints.names(record, "8.8.8.8")).toEqual(["one.test"])
-  hints.learn(record, "one.test", [{ address: "8.8.8.8", ttlSeconds: 1 }])
-  advance(SECOND_MS)
-  expect(hints.names(record, "8.8.8.8")).toBeUndefined()
-  // A zero-TTL answer does not even take an address slot.
-  const fresh: NetworkEgress = {}
-  hints.learn(fresh, "zero.test", [{ address: "8.8.8.8", ttlSeconds: 0 }])
-  expect(hints.addressCount(fresh)).toBe(0)
+})
+
+test("an address keeps two names, and one whose answer is no longer valid makes room first", () => {
+  const { hints, advance } = clocked()
+  const record: NetworkEgress = {}
+  const learn = (name: string, ttlSeconds: number) =>
+    hints.learn(record, name, [{ address: "8.8.8.8", ttlSeconds }])
+  const names = () => hints.names(record, "8.8.8.8")
+  learn("one.test", 300)
+  learn("two.test", 300)
+  expect(names()).toEqual(["two.test", "one.test"])
+  learn("three.test", 10)
+  expect(names()).toHaveLength(HINT_NAMES_PER_ADDRESS)
+  expect(names()).toEqual(["three.test", "two.test"])
+  advance(10 * SECOND_MS)
+  // The more recent of the two is the one that is over.
+  learn("zero.test", 0)
+  expect(names()).toEqual(["zero.test", "two.test"])
+  // The newest stays even when it was never valid and the others are.
+  learn("four.test", 300)
+  learn("zero.test", 0)
+  expect(names()).toEqual(["zero.test", "four.test"])
 })
 
 test("hints belong to one record, and a v4-mapped address finds its IPv4 hint", () => {
@@ -167,12 +182,13 @@ test("a record keeps its 4096 most recently used addresses", () => {
   const record: NetworkEgress = {}
   const address = (index: number) =>
     `11.${(index >> 16) & 0xff}.${(index >> 8) & 0xff}.${index & 0xff}`
+  // Also when none of the answers has a lifetime.
   for (let index = 0; index < HINT_ADDRESSES; index++)
-    hints.learn(record, "n.test", [{ address: address(index), ttlSeconds: MINUTE }])
+    hints.learn(record, "n.test", [{ address: address(index), ttlSeconds: 0 }])
   expect(hints.addressCount(record)).toBe(HINT_ADDRESSES)
   // Reading the oldest makes it recent, so the next new address pushes out the second oldest.
   expect(hints.names(record, address(0))).toEqual(["n.test"])
-  hints.learn(record, "n.test", [{ address: address(HINT_ADDRESSES), ttlSeconds: MINUTE }])
+  hints.learn(record, "n.test", [{ address: address(HINT_ADDRESSES), ttlSeconds: 0 }])
   expect(hints.addressCount(record)).toBe(HINT_ADDRESSES)
   expect(hints.names(record, address(0))).toEqual(["n.test"])
   expect(hints.names(record, address(1))).toBeUndefined()
