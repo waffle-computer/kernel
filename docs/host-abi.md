@@ -1870,8 +1870,10 @@ Threads share the process's descriptors and memory. Each has a
 
 ### Thread limits
 
-A process can have 32 secondary threads in addition to its main thread.
-The per-user limit below also applies.
+A process can have 128 secondary threads in addition to its main thread.
+All processes and threads of a page together can be 312. When either limit is
+reached, `pthread_create` and `fork` fail with `EAGAIN`, and they work again
+once a thread or a process has ended. The per-user limit below also applies.
 
 ### When a thread ends
 

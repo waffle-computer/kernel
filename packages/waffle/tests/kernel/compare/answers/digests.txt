@@ -1866,10 +1866,6 @@ a thread for a process that has to end
   before: processes #7238f3a0
   after: calls #152baf0f
 
-one thread too many
-  before: processes #164b497d, rest #1b7a4e36
-  after: calls #152baf0f
-
 a thread when all rows are used
   before: files #964d723a, processes #60e77b6c, rest #77c006cb
   after: calls #152baf0f

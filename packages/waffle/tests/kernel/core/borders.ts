@@ -1789,6 +1789,8 @@ const cases: Readonly<Record<string, Case>> = {
       const list = EPOLL_BASE + i * Epoll.WORDS + Epoll.Wait
       lists.push(words.subarray(list, list + MASK_WORDS).fill(1))
     }
+    // Nobody looks at the words behind the last row in use, so it is the last one of all.
+    words[G.ProcHigh] = MOST_PROCESSES
     program.fill(OWN)
     program.list([BUFFER, 1])
     const before = kernel.proc(h.task.slot, P.Wake)

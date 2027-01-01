@@ -219,7 +219,7 @@ The ordinary and instrumented Rust builds start each seed at the same fixed time
 
 For the 200 recorded seeds, one digest covers each complete interval of 100 steps through step 999. Other seeds and longer runs keep the live comparisons. A shorter replay checks every complete recorded interval it reaches. A failure names the seed and interval.
 
-Use the modules built above. From `packages/waffle`, inspect a seed in `together`, `files`, `shared`, `terminals` or `disk`. For example, this shows the rename at step 874 of disk seed 3.
+Use the modules built above. From `packages/waffle`, inspect a seed in `together`, `files`, `shared`, `terminals`, `threads` or `disk`. For example, this shows the rename at step 874 of disk seed 3.
 
 ```sh
 bun tests/kernel/core/hard-tests.ts histories --show disk 3
