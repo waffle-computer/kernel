@@ -8,9 +8,9 @@ import { bootReleased } from "../check.ts"
 import { type Result, sh } from "./driver.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { brokenRulesLocked } from "../audit/rules.ts"
-import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
-import { P, ProcState, ROOT_UID, Signal, USER } from "../../../kernel/tables/layout.ts"
+import { P, ROOT_UID, Signal, USER } from "../../../kernel/tables/layout.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { liveIn } from "../processes.ts"
 import { sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
 
@@ -134,10 +134,6 @@ export function kill({ kernel, by, tasks: [root] }: World, slot: number): void {
   const result = by.call(root!, "kill", pid, Signal.KILL)
   if (result !== 0) throw new Error(`Cannot kill ${pid}: ${result}`)
 }
-export const liveIn = (kernel: Scheduler): number[] =>
-  Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) =>
-    [ProcState.Running, ProcState.Ready].includes(kernel.proc(slot, P.State)),
-  )
 export const pause = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
 export async function within<T>(work: Promise<T>, ms: number): Promise<T | typeof NOT_DONE> {

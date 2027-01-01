@@ -80,6 +80,9 @@ rust() {
     return 1
   fi
   rustup component add clippy rustfmt
+  # What only the checks of the Rust code build. The rest comes with the builds below.
+  cargo fetch --quiet --locked --manifest-path crates/Cargo.toml
+  cargo fetch --quiet --locked --manifest-path crates/kernel/pauses/Cargo.toml
 }
 step "Rust, see rust-toolchain.toml" rust
 step "Packages" with_tools bun install --frozen-lockfile --ignore-scripts
