@@ -229,6 +229,8 @@ export class Contents {
     const { size, aux, type } = seen ?? (await this.steps.statOpen(handle, name))
     if (type !== FileType.FILE) throw failure(StoreErrno.NOTSUP, name)
     const { length } = bytes
+    // Contents that are elsewhere are gone with the first change, and no later one brings them back.
+    if (aux !== 0) must(await this.steps.call((rust) => rust.hasRoom(handle, length)), name)
     if (length === 0 || aux !== 0) await this.cut(handle, name, 0)
     const old = aux === 0 ? size : 0
     if (length <= STEP || length <= old) {

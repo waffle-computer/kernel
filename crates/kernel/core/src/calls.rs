@@ -337,6 +337,12 @@ pub extern "C" fn staged(caller: u32, offset: u32) -> Loaded {
 pub extern "C" fn take_long(caller: u32, offset: u32) -> u64 {
     owner_of(caller).area().staged(offset).long(0)
 }
+/// Keeps the lower half of an answer for JavaScript, which gets only the upper one. The build makes a second version of each call
+/// that answers with an i64, and that one ends with this, see `forJavaScript` in `packages/waffle/scripts/kernel-module.ts`.
+#[unsafe(no_mangle)]
+pub extern "C" fn keep_more(more: u32) {
+    Area::own().more().put(more);
+}
 
 // Paths
 

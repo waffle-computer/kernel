@@ -148,6 +148,10 @@ export class Slots {
     this.dead += this.empty.length
     while (this.empty.pop()) this.budget.gone(1)
   }
+  /** Something else in this Worker had a memory and is done with it. The engine has to collect that too before others can have it. */
+  leftBehind(): void {
+    this.dead++
+  }
   /** A new instance has begun in such a memory. Its globals are new. */
   begun(image: Image): void {
     this.dead--

@@ -9,6 +9,7 @@ import { WASI_TARGETS } from "../wasi-libc-install.ts"
 import { PROBE } from "./caps.ts"
 import { cache, fingerprint, publish } from "./cache.ts"
 import { profiles, RUST_NIGHTLY, targetJson, writeWaffleTarget } from "./target.ts"
+import { vendorCrates } from "./vendor.ts"
 
 const clippyTools = ["cargo-clippy", "clippy-driver"] as const
 const sources = "lib/rustlib/src/rust"
@@ -16,6 +17,7 @@ const compiler = "574ff7d98bd6d037e5236a8453029173b32631fd"
 const here = (file: string) => join(import.meta.dir, file)
 const inputs = [
   "library.ts",
+  "vendor.ts",
   "target.ts",
   "libc-source/Cargo.toml",
   "libc-source/Cargo.lock",
@@ -81,10 +83,12 @@ async function populate(sdk: string, tools: Toolchain, offline: boolean, signal?
   const library = join(sdk, sources, "library")
   const vendor = join(sdk, sources, "vendor")
   await cp(join(tools.source, sources, "library"), library, { recursive: true })
-  const args = [tools.cargo, "vendor", "--locked", "--quiet", vendor]
-  if (offline) args.push("--offline")
-  await runOwned(args, {
-    cwd: here("libc-source"),
+  await vendorCrates({
+    cargo: [tools.cargo],
+    project: here("libc-source"),
+    directory: vendor,
+    offline,
+    hasVersionedDirs: false,
     env: { ...cleanEnvironment(), RUSTC: join(tools.source, "bin/rustc") },
     signal,
   })

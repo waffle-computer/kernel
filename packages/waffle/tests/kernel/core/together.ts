@@ -1323,7 +1323,7 @@ function outcomeOf(side: Side, slot: number, answer: Answer): string {
   const state = stateOf(side, slot)
   return state === "waits" ? state : String(answer ?? state)
 }
-interface Builds {
+export interface Builds {
   readonly core: Core
   readonly bytesOf: BytesOf
 }

@@ -10,11 +10,12 @@ import { pageFor } from "../check.ts"
 import { PlayedLocks, PlayedWorker } from "../page/played.ts"
 import type { Plan } from "./lane-page.ts"
 
-/** Takes its lock and says that it lives. The test plays its program. */
+/** Takes its lock and says so. The test plays its program. */
 class PlayedRunner extends PlayedWorker {
   override postMessage(setup: RunnerSetup): void {
+    if (!("lane" in setup)) return
     super.postMessage({ setup })
-    queueMicrotask(() => this.onmessage!({ data: { lives: true } }))
+    queueMicrotask(() => this.onmessage!({ data: { here: true } }))
   }
 }
 export class PageRunners {
@@ -42,8 +43,10 @@ export class PageRunners {
       ended: this.ended.signal,
     })
   }
-  readonly wanted: Plan["wanted"] = ({ send }, number, init) =>
+  readonly wanted: Plan["wanted"] = ({ send }, number, init) => {
     this.runners.start(number, init, send)
+    return undefined
+  }
   private fail(error: unknown): never {
     throw error
   }

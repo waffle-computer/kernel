@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { answerOf } from "../../../kernel/core/reply.ts"
 import { brokenRulesIn } from "../../kernel/audit/rules.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
@@ -22,7 +21,7 @@ class Retiring extends SceneInRust {
     if (typeof retire !== "function" || typeof set_mask !== "function")
       throw new Error("missing thread calls")
     this.works(retire(caller))
-    const fast = answerOf(this.calls.mask(caller, MaskChange.Set, 0))
+    const fast = this.calls.mask(caller, MaskChange.Set, 0)
     const locked = set_mask(caller, MaskChange.Set, 0)
     return [fast, locked]
   }

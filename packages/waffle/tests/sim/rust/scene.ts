@@ -1,7 +1,6 @@
 /** How a run on the kernel's core in Rust begins. The module here has no planted fault that counts, and its accesses are no steps. */
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import type { Around, RustCore } from "../../../kernel/core/core.ts"
-import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { Disposition, MaskChange } from "../../../kernel/tables/process.ts"
 import { Job, NONE, P } from "../../../kernel/tables/layout.ts"
@@ -28,7 +27,7 @@ interface SceneExports extends ProgramExports {
   setsid(caller: number): number
   setpgid(caller: number, pid: number, group: number): number
   /** What the program tells is on the stage. */
-  set_terminal(caller: number, fd: number, asked: number, argument: number, how: number): bigint
+  set_terminal(caller: number, fd: number, asked: number, argument: number, how: number): number
 }
 const nobodyElse = (worker: number): Around => ({
   at: AT,
@@ -55,10 +54,9 @@ export class SceneInRust implements Scene {
     return answer
   }
   /** The same for an answer of two numbers. The second one is what the program gets. */
-  protected done(reply: bigint): number {
-    const answer = answerOf(reply)
+  protected done(answer: number): number {
     if (answer !== Answer.DONE) throw new Error(`a scene can't be made: ${answer}`)
-    return valueOf(reply)
+    return this.core.more
   }
   host(): number {
     return this.works(this.core.createHost())

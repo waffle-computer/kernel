@@ -42,8 +42,11 @@ const signatureOf = ({ arity, signature }: BlockingImport): string => signature 
 /** One running image. The kernel changes `proc` when another process borrows the image. */
 export interface Seat<P> {
   proc: P
-  /** `__waffle_signal_dispatch`, called the way the placement needs. Undefined when the guest has none. */
-  dispatch: (() => number | Promise<number>) | undefined
+  /**
+   * `__waffle_signal_dispatch`, called the way the placement needs. Undefined when the guest has none. It gets the result of the
+   * call when that is over, for a program that isn't told by the call itself, see `promisedWaits`.
+   */
+  dispatch: ((result?: number) => number | Promise<number>) | undefined
   /** What the call that is waiting has done so far. A new call finds the initial values. */
   progress: number
   deadline: number
@@ -157,6 +160,8 @@ export interface BlockingImport {
   readonly signature?: string
   /** The import has no result. */
   readonly isVoid?: boolean
+  /** It only runs the handlers that are due in the middle of another call, which isn't over with it. */
+  readonly isInside?: boolean
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
   /** All its arguments, one letter each as in `gate.ts`, and who gets them before the call is made, when `call` takes too few. */
@@ -408,15 +413,16 @@ export function promisedWaits<P>(calls: TurnCalls<P>, wait: (p: P) => Promise<vo
   }
   /**
    * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can leave the
-   * signal where it is, whatever it says, so it is asked each time whether its turn is over.
+   * signal where it is, whatever it says, so it is asked each time whether its turn is over. `result` is that of a call that is over.
    */
-  async function handlers(seat: Seat<P>): Promise<number> {
+  async function handlers(seat: Seat<P>, result?: number): Promise<number> {
     const bringBack = putAside(seat)
     let first = 0
     try {
       for (let left = LOOKS; left > 0 && seat.dispatch && calls.deliverable(seat.proc);) {
         clearSeat(seat)
-        const flags = await handled(seat.proc, seat.dispatch)
+        const { dispatch } = seat
+        const flags = await handled(seat.proc, () => dispatch(result))
         if (flags & RAN) first = join(first, flags)
         else left--
         const turn = calls.tick(seat.proc)
@@ -494,7 +500,7 @@ export function promisedWaits<P>(calls: TurnCalls<P>, wait: (p: P) => Promise<vo
       let ran = 0
       // Others run between the end of `handlers` and here, and may have sent more. A thread that leaves would take that with it.
       while (isDue(calls, seat, spec, a)) {
-        const flags = await handlers(seat)
+        const flags = await handlers(seat, spec.isInside ? undefined : result)
         if (!(flags & RAN)) break
         ran = join(ran, flags)
       }
