@@ -29,13 +29,12 @@ Program releases publish a static, content-addressed `waffle-program-release/7` 
 
 Two groups name families that belong together, and a family can be in both:
 
-- `baseFamilies` has everyday commands under permissive licenses only: `coreutils`, `findutils`,
-  `grep` and `ripgrep`.
+- `baseFamilies` has everyday commands under permissive licenses only: `coreutils` and `ripgrep`.
 - `shellFamilies` has what a person or an ordinary script expects of a Unix shell, also programs
-  under the GPL: `/bin/sh` from `dash`, `bash`, `sed`, `awk`, `diff`, `gzip`, `less` and others.
+  under the GPL: `/bin/sh` from `dash`, `bash`, `sed`, `grep`, `find`, `awk`, `diff` and others.
 
 Install the families of both groups to give a new home a normal shell. With `baseFamilies` alone it has
-no `/bin/sh` and no `sed`.
+no `/bin/sh`, `sed`, `grep` or `find`.
 
 Each family lists its payload archives in `payloads[]` and its dependencies on other families'
 payloads in `requires[]`. The smoke test finds Python's `stdlib` payload by name, checks its root

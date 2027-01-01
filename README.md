@@ -125,10 +125,8 @@ The table lists program families from the build recipes. The [version matrix](do
 
 | Package | Commands / role | Upstream source | License |
 | --- | --- | --- | --- |
-| `@waffle-os/base` | 51 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`) | Permissive utility bundle | MIT (permissive dependencies) |
+| `@waffle-os/base` | 48 everyday commands (`coreutils`, `ripgrep`) | Permissive utility bundle | MIT (permissive dependencies) |
 | `@waffle-os/coreutils` | 46 utilities, such as `cat`, `cp`, `date`, `dd`, `env`, `ls`, `sort`, `tr`, `which`, `clear` and 9 checksum tools | uutils coreutils, ncurses `clear`, Waffle `which` | `MIT AND X11-distribute-modifications-variant` |
-| `@waffle-os/findutils` | `find`, `xargs` | uutils findutils | `MIT` |
-| `@waffle-os/grep` | `grep` | FreeBSD `grep` | `MIT AND BSD-2-Clause` |
 | `@waffle-os/ripgrep` | `rg`, `rg-threads` | ripgrep | `MIT` (plus upstream notices) |
 | `@waffle-os/git-wasi` | `git` (WASI) | Upstream Git 2.56.0 (`NO_PTHREADS`) | `GPL-2.0-only` |
 | `@waffle-os/python` | `python` (single archive with stdlib and `os.fork()`) | CPython 3.15.2 | `MIT AND PSF-2.0` |
@@ -136,10 +134,11 @@ The table lists program families from the build recipes. The [version matrix](do
 | `@waffle-os/jq` | `jq` | jq 1.8.2 + Oniguruma | `MIT` (plus upstream notices) |
 | `@waffle-os/tar` | `tar` | libarchive `bsdtar` + zlib | `MIT` (plus upstream notices) |
 | `@waffle-os/diffutils` | `diff`, `cmp`, `diff3`, `sdiff` (opt-in) | GNU diffutils | `MIT AND GPL-3.0-or-later` |
-| `@waffle-os/sed`, `@waffle-os/gzip`, `@waffle-os/patch` | `sed`, `gzip`, `gunzip`, `zcat`, `patch` (opt-in) | The GNU programs | `MIT AND GPL-3.0-or-later` (plus upstream notices) |
+| `@waffle-os/sed`, `@waffle-os/grep`, `@waffle-os/findutils`, `@waffle-os/gzip`, `@waffle-os/patch`, `@waffle-os/make` | `sed`, `grep`, `find`, `xargs`, `gzip`, `gunzip`, `zcat`, `patch`, `make` (opt-in) | The GNU programs | `MIT AND GPL-3.0-or-later` (plus upstream notices) |
 | `@waffle-os/less` | `less` (opt-in) | less with ncurses | `GPL-3.0-or-later` (plus upstream notices) |
 | `@waffle-os/util-linux` | `column`, `rev` (opt-in) | util-linux | `GPL-2.0-or-later` (plus upstream notices) |
 | `@waffle-os/libarchive` | `unzip` | libarchive `bsdunzip` | `MIT` (plus upstream notices) |
+| `@waffle-os/yq`, `@waffle-os/xan` | `yq`, `xan` | yq for YAML, xan for CSV | `MIT`, `GPL-3.0-or-later` (plus upstream notices) |
 | `@waffle-os/sqlite3` | `sqlite3` | SQLite | `blessing` (public domain) |
 | `@waffle-os/file` | `file` | file with its database | `MIT` (plus upstream notices) |
 | `@waffle-os/tree`, `@waffle-os/binutils` | `tree`, `strings` (opt-in) | tree and GNU Binutils | `GPL-2.0-or-later`, `GPL-3.0-or-later` (plus upstream notices) |

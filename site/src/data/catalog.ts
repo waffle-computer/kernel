@@ -1,8 +1,8 @@
 import { BUILD_RECIPES_URL, GITHUB, PROJECTS } from "../home"
 import relay from "../../../packages/waffle-relay/package.json"
 
-// 46 coreutils + 2 findutils + grep + 2 ripgrep, built in waffle-computer/build-recipes.
-export const baseCount = 51
+// 46 coreutils + 2 ripgrep, built in waffle-computer/build-recipes.
+export const baseCount = 48
 
 const Group = {
   Base: "base",
@@ -60,14 +60,6 @@ const packages: readonly Entry[] = [
     "MIT AND X11-distribute-modifications-variant",
     "Unix utilities including threaded dd",
   ),
-  recipe(
-    Group.Base,
-    "@waffle-os/findutils",
-    "findutils",
-    "MIT",
-    "Find paths and pass arguments with xargs",
-  ),
-  recipe(Group.Base, "@waffle-os/grep", "grep", "MIT AND BSD-2-Clause", "FreeBSD grep"),
   recipe(Group.Base, "@waffle-os/ripgrep", "ripgrep", "MIT", "Recursive search with rg"),
   recipe(Group.Wasi, "@waffle-os/git-wasi", "git-wasi", "GPL-2.0-only", "Git 2.56.0 for WASI"),
   recipe(
@@ -94,6 +86,14 @@ const packages: readonly Entry[] = [
     "MIT AND GPL-3.0-or-later",
     "Stream editing with GNU sed",
   ),
+  recipe(
+    Group.Wasi,
+    "@waffle-os/findutils",
+    "findutils",
+    "MIT AND GPL-3.0-or-later",
+    "GNU find and xargs",
+  ),
+  recipe(Group.Wasi, "@waffle-os/grep", "grep", "MIT AND GPL-3.0-or-later", "GNU grep with PCRE2"),
   {
     name: relay.name,
     license: relay.license,
@@ -122,5 +122,5 @@ export const workloads = [
   ["dash", "Unmodified shell with continuation fork"],
   ["yaml-cpp 0.9.0", "C++20 build with Wasm exceptions"],
   ["weston-simple-shm", "Wayland SDK build fixture only"],
-  ["@waffle-os/base", `${baseCount} commands including grep, rg and dd`],
+  ["@waffle-os/base", `${baseCount} commands including rg and dd`],
 ] as const
