@@ -282,6 +282,44 @@ what the program itself has opened is not the host's
   answers 8,8,8,8,8,8
   no Linux has checked this: `world.words`
 
+what the program was given before the root of the host
+  fd_prestat_get → EBADF (3 times)
+  fd_prestat_dir_name → EBADF
+  fd_prestat_get → 0, 1
+  fd_prestat_get → 0, [0 1]
+  fd_prestat_get → EBADF
+  fd_prestat_dir_name → 0
+  answers 8,8,8,8,0,0,8,0
+  no Linux has checked this: `world.words`
+
+a program begins without the root of the host
+  fd_prestat_get → 0, [0 1]
+  fd_prestat_get → EBADF
+  answers 0,0,8
+  root fd 3 is new: file /, for reading, was open at the start
+  no Linux has checked this: `world.kernel.core`
+
+a program begins with a file where the root of the host was
+  fd_prestat_get → 0, 1
+  fd_prestat_get → 0, [0 1]
+  fd_prestat_get → EBADF
+  answers 0,0,0,8
+  root fd 4 is new: file /, for reading, was open at the start
+  no Linux has checked this: `world.kernel.core`
+
+a program begins with the root of the host
+  fd_prestat_get → 0, [0 1]
+  fd_prestat_get → EBADF
+  answers 0,0,8
+  no Linux has checked this: `world.words`
+
+a program begins with the root of the host behind a free number
+  fd_prestat_get → 0, [0 1] (2 times)
+  fd_prestat_get → EBADF
+  answers 0,0,0,8
+  root fd 3 is new: file /, for reading, was open at the start
+  no Linux has checked this: `world.words`
+
 what the host has opened, with a wrong pointer
   fd_prestat_get → EFAULT
   fd_prestat_dir_name → EFAULT

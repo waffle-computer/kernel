@@ -268,13 +268,14 @@ export const WasmWaitImport = {
   Wait64: "__waffle_wait64",
 } as const
 
-/** Fork-profile function imports of `WasmImportModule.RuntimeProc`. */
+/** Function imports of `WasmImportModule.RuntimeProc` that fork. `Call` is for every program, the others need the fork profile. */
 export const WasmForkImport = Object.freeze({
   Begin: "fork_begin",
   Exit: "fork_exit",
   Restore: "fork_restore",
   Reserve: "fork_reserve",
   Resume: "fork_resume",
+  Call: "fork_call",
 } as const)
 export type WasmForkImport = (typeof WasmForkImport)[keyof typeof WasmForkImport]
 

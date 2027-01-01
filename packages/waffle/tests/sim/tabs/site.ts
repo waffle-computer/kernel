@@ -221,6 +221,8 @@ export class Site {
   }
 
   openTab(kind: TabKind, isHidden: boolean): Tab {
+    // The new page can ask at once who has the volume, and what it hears then counts from now, between two looks.
+    for (const tab of this.tabs) tab.lookAtLock(this.now, 0)
     const program = kind.isNewer ? this.programs.newerPage : this.programs.page
     const page = this.browser.openPage(kind.name, program, {
       isHidden,

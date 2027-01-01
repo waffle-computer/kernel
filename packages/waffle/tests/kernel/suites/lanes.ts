@@ -44,6 +44,8 @@ const PLAIN =
 const ATTACKS = 20
 /** The folder in `tests/programs` with programs that wait for another process in every way. */
 const AREA = "lane"
+/** The one with programs that find their files through the root directory among their descriptors. */
+const FOREIGN = "other-toolchains"
 /** This part runs only when somebody asks for it. */
 const COSTS = "costs"
 /** The Worker that answers is ended by the page. */
@@ -126,6 +128,10 @@ const RUNG = QUIET.flatMap((command): Script[] => [
   [`${COMPILED}; rings wait ${command}`, RANG.waits],
   [`${COMPILED}; rings read ${command}`, RANG.reads],
 ])
+const ROOTS: Script = [
+  `echo notes >notes; echo given >given; PATH=${programsOf(FOREIGN)}:$PATH; reads /work/notes 3<&-; reads /work/notes 3 3<given`,
+  "/work/notes: notes\n/work/notes: notes\n3: given\n",
+]
 /** The cases of `AREA`, whose programs all have a lane. */
 async function programsPart(): Promise<Part> {
   const cases = await findCases([`${AREA}/`])
@@ -141,13 +147,14 @@ async function programsPart(): Promise<Part> {
   return {
     lanes: cPrograms(cases)
       .map(({ name }) => name)
-      .concat("jsguest"),
+      .concat("jsguest", `${FOREIGN}.reads`),
     groups: {
       [AREA]: scripts,
       killed: [withPath(KILLED_FROM_OUTSIDE)],
       held: [HELD, HELD_BESIDE, KEPT].map(withPath),
       rung: RUNG.map(withPath),
       "with threads": [withPath(STARTS)],
+      roots: [ROOTS],
     },
   }
 }
@@ -179,7 +186,7 @@ const suite: Suite = {
       "late",
       "heap",
       "heap-lane",
-    ).concat(cPrograms(await findCases([`${AREA}/`]))),
+    ).concat(cPrograms(await findCases([`${AREA}/`, `${FOREIGN}/`]))),
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined

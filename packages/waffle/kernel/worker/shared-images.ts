@@ -27,6 +27,21 @@ const isLarge = ({ first }: Program): boolean => first.most !== undefined
 /** Whether `program` can run in a memory that somebody else has had. A large one may have to do with less than it may have. */
 export const suits = ({ most }: Pick<SharedMemory, "most">, program: Program): boolean =>
   isLarge(program) ? most >= program.first.pages : most === PROGRAM_MAX_MEMORY_PAGES
+/** The power of two that comes after `pages`. */
+const doubled = (pages: number): number => 2 ** (32 - Math.clz32(pages))
+/**
+ * How much to ask for, one after the other, for a `program` that has `pages`. One that `goesOn` after a fork, or is the copy for a child,
+ * would need a new memory each time if it got just those and grew between two forks. So the next power of two comes before them. One
+ * that only starts may never fork, and leaves that room to others.
+ */
+function sizesFor(program: Program, pages: number, goesOn: boolean): number[] {
+  const most = mostOf(program)
+  if (!isLarge(program)) return [most]
+  // In a memory that a larger program has left it may have grown past its own maximum.
+  if (pages >= most) return [pages]
+  const next = doubled(pages)
+  return goesOn && next < most ? [most, next, pages] : [most, pages]
+}
 const KEPT_IMAGES = 12
 /** What a program needs there: so many pages at first, and so many that it may have when the memory is new. */
 export interface Wanted {
@@ -200,18 +215,22 @@ export class SharedImages {
   }
   /**
    * The memory of the process of `slot`, which is kept for it until a program begins there. `program` begins with `pages` there. When the
-   * browser or the page doesn't have the most that a large program may have, that one gets what it begins with, and can't grow.
+   * browser or the page doesn't have the most that a large program may have, that one gets less, see `sizesFor`. With `goesOn` it is
+   * for a program that has forked, or for its child.
    */
-  memoryFor(program: Program, slot: number, pages: number): Given {
-    const most = mostOf(program)
-    try {
-      return this.keptOrMade(slot, { program, pages, most })
-    } catch (error) {
-      if (most === pages || !isLarge(program) || !hasNoMemory(error)) throw error
-      const given = this.keptOrMade(slot, { program, pages, most: pages })
-      this.tellOfLess(program, given.memory, error)
-      return given
+  memoryFor(program: Program, slot: number, pages: number, goesOn: boolean): Given {
+    const refusals: unknown[] = []
+    for (const most of sizesFor(program, pages, goesOn)) {
+      try {
+        const given = this.keptOrMade(slot, { program, pages, most })
+        this.tellOfLess(program, given.memory, refusals[0] ?? "a memory with less was free")
+        return given
+      } catch (error) {
+        if (!hasNoMemory(error)) throw error
+        refusals.push(error)
+      }
     }
+    throw refusals.at(-1)
   }
   private keptOrMade(slot: number, wanted: Wanted): Given {
     const why = this.keep(slot, wanted)
@@ -233,7 +252,7 @@ export class SharedImages {
     return this.add(known)
   }
   private tellOfLess(program: Program, { most }: SharedMemory, why: unknown): void {
-    if (this.told.has(program)) return
+    if (most >= mostOf(program) || this.told.has(program)) return
     this.told.add(program)
     const { name } = program
     this.tell.diagnostic?.(`${name} gets ${most} of ${mostOf(program)} pages: ${String(why)}\n`)
