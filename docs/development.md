@@ -220,6 +220,13 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   with, and that pipe has to stay open for as long as the call needs it, and no longer. In some runs one thread
   ends the process while the other one sleeps in a call, and that one has to leave then. `kept-files/orders.ts`
   changes the descriptor at each access of a call.
+- `open-files` has one or two programs that change files which the page has open. They write, cut, empty, rename,
+  link and unlink them, and may end anywhere. The page undoes or finishes what such a program left and then looks:
+  the tables may not contradict each other, and each of its open files has to be the one that it opened. In some
+  runs the page also keeps a file that waits for its contents while the last name of that goes. In
+  `open-files/orders.ts` a program ends before each access of a change, or puts the change back and ends before
+  each access of that, or the page ends it there. In other lists both programs end, or the page closes a kept
+  file and keeps it again while a program has the lock.
 - `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
   types, and signals. Its checks work out from the terminal's row what the page has to show and what the
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
@@ -265,6 +272,8 @@ Some things do not happen in these suites yet:
   in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 - `kept-files`: only one thread makes calls that can sleep, and nobody ends without leaving by itself.
+- `open-files`: each program has one thread and changes at most one open file at a time. No program reads or gets
+  the contents of a file, and nobody compares what stands in one. The disk is never asked.
 - `disk-rest`: the volume never comes back, and there is no disk, so nobody saves anything meanwhile. No save
   goes on when the file is given away, and none was refused.
 - `terminal`: one program reads at most, and it always waits for what is typed. Only one list of orders types
@@ -536,26 +545,26 @@ receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 
 ## Where things live
 
-| Path                                                  | Holds                                                                                                                           |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/waffle/kernel/`                             | The kernel: system calls, threads, terminals, sockets, and in `kernel/page/` the page's side of it.                             |
-| `packages/waffle/store/`                              | The volume on disk: its log, tree, checkpoints and rescue.                                                                      |
-| `lab/`                                                | Older test pages and cases of the kernel, which its test runner starts.                                                         |
-| `packages/waffle/core/`, `proc/` and `vfs/`           | Shared parts: errno, intrinsics, timezones, memory helpers.                                              |
-| `packages/waffle/browser/`                            | Service Workers, display, graphics card, sound and media. `browser/net/` has the network code.                                  |
-| `packages/waffle/interrupt/`                          | Interrupt admission, rewriting and supervised atomic waits.                                                                     |
-| `packages/waffle/index.ts`                            | The package entry with `createRuntime()`, which `kernel/page/api/` implements.                                                  |
-| `packages/waffle/tests/`                              | Unit tests, browser runners and fixtures.                                                                                       |
-| `packages/waffle/testing/`                            | The published `./testing/*` helpers and the files they need. `tests/` is never published.                                       |
-| `packages/waffle/tooling/`                            | Size gate, quality probes, benchmark and storage tooling.                                                                       |
-| `crates/kernel/`                                      | The kernel's core ([ADR 014](adr/014-rust-for-the-kernel-core.md)).                          |
-| `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build.                        |
-| `packages/waffle-relay/`                              | Relay client and native server.                                                                                                 |
-| `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                                               |
-| `tools/go-sdk/`, `tools/rust-sdk/` and `tools/wayland-sdk/` | Guest toolchains and conformance tests.                                                                                         |
-| `tools/waffle-sim/`                                   | The [simulator](#simulate-crashes-from-a-seed), and in `origin/` the browser models unit tests share.                           |
-| `site/`                                               | The landing page. It has its own `package.json` and [README](../site/README.md).                                                |
-| `docs/`                                               | These docs. [The index](README.md) maps them by kind.                                                                           |
+| Path                                                        | Holds                                                                                                    |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `packages/waffle/kernel/`                                   | The kernel: system calls, threads, terminals, sockets, and in `kernel/page/` the page's side of it.      |
+| `packages/waffle/store/`                                    | The volume on disk: its log, tree, checkpoints and rescue.                                               |
+| `lab/`                                                      | Older test pages and cases of the kernel, which its test runner starts.                                  |
+| `packages/waffle/core/`, `proc/` and `vfs/`                 | Shared parts: errno, intrinsics, timezones, memory helpers.                                              |
+| `packages/waffle/browser/`                                  | Service Workers, display, graphics card, sound and media. `browser/net/` has the network code.           |
+| `packages/waffle/interrupt/`                                | Interrupt admission, rewriting and supervised atomic waits.                                              |
+| `packages/waffle/index.ts`                                  | The package entry with `createRuntime()`, which `kernel/page/api/` implements.                           |
+| `packages/waffle/tests/`                                    | Unit tests, browser runners and fixtures.                                                                |
+| `packages/waffle/testing/`                                  | The published `./testing/*` helpers and the files they need. `tests/` is never published.                |
+| `packages/waffle/tooling/`                                  | Size gate, quality probes, benchmark and storage tooling.                                                |
+| `crates/kernel/`                                            | The kernel's core ([ADR 014](adr/014-rust-for-the-kernel-core.md)).                                      |
+| `crates/wafflify/`                                          | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build. |
+| `packages/waffle-relay/`                                    | Relay client and native server.                                                                          |
+| `packages/waffle/browser/display/` and `browser/gpu/`       | Display service, shared pixels and WebGPU bridge.                                                        |
+| `tools/go-sdk/`, `tools/rust-sdk/` and `tools/wayland-sdk/` | Guest toolchains and conformance tests.                                                                  |
+| `tools/waffle-sim/`                                         | The [simulator](#simulate-crashes-from-a-seed), and in `origin/` the browser models unit tests share.    |
+| `site/`                                                     | The landing page. It has its own `package.json` and [README](../site/README.md).                         |
+| `docs/`                                                     | These docs. [The index](README.md) maps them by kind.                                                    |
 
 ## Change the docs
 
