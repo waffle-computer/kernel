@@ -8,6 +8,7 @@ import { compileForLanes, modulesFrom } from "../../../kernel/core/load.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import type { Vouched } from "../../../kernel/late/vouched.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
+import type { HostOptions } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootImage, pageFor } from "../check.ts"
@@ -51,7 +52,8 @@ export const ADAPTER: NumberedAdapter = {
   url: "/adapter.js",
   connects: false,
 }
-export interface LanesOptions extends Partial<OwnCore> {
+/** `kept` is for the Worker in this thread. */
+export interface LanesOptions extends Partial<OwnCore>, Pick<HostOptions, "kept"> {
   /** A program that this Worker is given before it exists. */
   readonly early?: string
   /** What is done meanwhile. */
