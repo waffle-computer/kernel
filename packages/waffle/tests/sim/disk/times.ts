@@ -25,7 +25,7 @@ export interface Before {
   readonly clock: bigint
   /** The time of the latest change. */
   readonly newest: bigint
-  /** The volume has said that, so nothing changed after it. */
+  /** The volume has said that, and nothing has taken a time after it. */
   readonly isSaid: boolean
 }
 /** What a call has done to one file or directory. */
@@ -48,10 +48,6 @@ const isLater = (changed: bigint, { clock, newest, isSaid }: Before): boolean =>
 /** Those that only a change of the contents renews. Nothing here sets the time of the last read. */
 const hasSameContents = (old: Facts, now: Facts): boolean =>
   old.modified === now.modified && old.contents === now.contents && old.accessed === now.accessed
-
-/** Whether a file with the times `old` can have these after some change that the volume has not told of. */
-export const canFollow = (now: Facts, old: Facts, hasNewContents: boolean): boolean =>
-  now.changed > old.changed && (hasNewContents || hasSameContents(old, now))
 
 /** What is wrong with the times of a file that the call has touched. `old`: what the volume said of it before, unless it is new. */
 export function wrongAfter(

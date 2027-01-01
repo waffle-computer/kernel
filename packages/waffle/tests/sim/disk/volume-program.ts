@@ -262,6 +262,11 @@ export class Volume extends DiskSide {
     return this.calls.stat(path, stat) < 0 ? undefined : factsIn(stat)
   }
 
+  /** The same of a file that is in memory for certain, without a question to the disk. */
+  factsOfFile(number: number): Facts | undefined {
+    const found = this.rows.statOfFile(number)
+    return found && factsIn(found)
+  }
   /** The same of an open file, which may have no name any more. */
   factsOfOpen(handle: number): Facts {
     return factsIn(this.rows.statOf(handle))

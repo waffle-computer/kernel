@@ -116,20 +116,44 @@ test("the top directory was there before anybody asked, and has new times with e
   expect(right.learn(TOP, top(CLOCK + NS_PER_MS))).toBeUndefined()
 })
 
-test("a mount shows the times of the last change, and of a file that the volume has not told of since then those of its contents", () => {
+test("a mount shows the times of the last change", () => {
   const model = new Model()
   model.created(PATH)
   const old = facts(EARLIER)
   model.learn(PATH, old)
-  const shows = (state: Model, now: Facts) => state.misses(new Map([[PATH, now]]))
-  const now = { ...old, changed: CLOCK }
-  expect(shows(model, old)).toBeUndefined()
-  expect(shows(model, now)).toContain("after a mount")
-  const linked = model.copy(NOW)
-  linked.linked(PATH, "/b")
-  expect(shows(linked, now)).toBeUndefined()
-  expect(shows(linked, { ...now, modified: CLOCK })).toContain("after a mount")
-  expect(shows(linked, old)).toContain("after a mount")
-  empties(linked)
-  expect(shows(linked, facts(CLOCK))).toBeUndefined()
+  const shows = (now: Facts) => model.misses(new Map([[PATH, now]]))
+  expect(shows(old)).toBeUndefined()
+  for (const time of ["changed", "modified", "contents", "accessed"] as const)
+    expect(shows({ ...old, [time]: CLOCK })).toContain("after a mount")
+})
+
+test("the end of an open file without a name takes a time that only the next change shows", () => {
+  const closing = (loses: (model: Model) => void): Model => {
+    const model = new Model()
+    model.created(PATH)
+    model.created("/b")
+    model.learn("/b", { ...facts(EARLIER), number: 2 })
+    model.keptOpen(PATH)
+    loses(model)
+    model.closesKept()
+    return model
+  }
+  const emptiesOther = (model: Model, changed: bigint): string | undefined => {
+    const next = model.copy(NOW)
+    next.resized("/b", 0)
+    return next.learn("/b", { ...facts(changed), number: 2, accessed: EARLIER })
+  }
+  const closed = closing((model) => model.removed(PATH)).copy(NOW)
+  expect(emptiesOther(closed, CLOCK + NS_PER_MS)).toBeUndefined()
+  expect(emptiesOther(closed, EARLIER)).toContain(" changed at")
+  // With a name it goes on.
+  expect(
+    emptiesOther(
+      closing(() => {}),
+      CLOCK + NS_PER_MS,
+    ),
+  ).toContain(" changed at")
+  closed.resized("/b", 0)
+  closed.learn("/b", { ...facts(CLOCK), number: 2 })
+  expect(emptiesOther(closed, CLOCK + 2n * NS_PER_MS)).toContain(" changed at")
 })

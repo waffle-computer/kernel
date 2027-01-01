@@ -140,6 +140,23 @@ export const clockCases = {
   "replaced-file-is-closed-before-the-clock-is-put-back": closesLate(
     op(OpKind.RENAME, { path: "/c", to: "/a" }),
   ),
+  /** The latest time of all is that of an open file without a name, and the tab ends. Another one goes on with what is saved. */
+  "deleted-file-has-the-latest-time-when-the-tab-ends": scene(
+    turn(
+      [
+        op(OpKind.WRITE, { length: BLOCK }),
+        op(OpKind.WRITE, { path: "/b", length: BLOCK }),
+        op(OpKind.KEEP),
+        op(OpKind.UNLINK),
+        sync,
+        op(OpKind.REST, { ms: 50 }),
+        op(OpKind.WRITE, { path: KEPT, length: BLOCK }),
+        sync,
+      ],
+      { ahead: DAY_MS },
+    ),
+    turn([op(OpKind.CHMOD, { path: "/b" }), sync]),
+  ),
   /** A call changes a file that has one more name, which only the disk has. Nobody can ask by that one while the disk is busy. */
   "file-loses-a-name-while-the-other-is-on-the-disk": otherNameIsAway(
     op(OpKind.UNLINK, { path: "/b" }),

@@ -42,6 +42,8 @@ export interface WriterReport {
 }
 
 const NOTHING_CHANGED = 0
+/** Calls with a second path. */
+const NAMES_TWO: readonly OpKind[] = [OpKind.RENAME, OpKind.LINK]
 /** As on Linux, where the longest path has 4,096 bytes with the 0 behind it. */
 const LONGEST_TARGET = 4095
 /** Stamps from here on belong to writes that nobody repeats. */
@@ -262,7 +264,8 @@ export class Writer {
     const wrote = volume.write(handle, new Uint8Array(0), op.at)
     if (wrote > 0) throw new Error(`write of no bytes answered ${wrote}`)
     if (wrote < 0) this.refused(describe(op), wrote)
-    if (!this.report.isOver()) this.ask(past.stateAt(past.latest).copy(this.report.now()), op.path)
+    if (!this.report.isOver())
+      this.ask(past.stateAt(past.latest).copy(this.report.now()), [op.path])
   }
 
   /** Read up to the end of what is asked for. What was read before a wait counts, as it does for a program. */
@@ -339,6 +342,8 @@ export class Writer {
     if (result === undefined) return
     if (model.installs(path)) this.changed(op, result, (next) => next.installed(path, bytes, hash))
     else if (result < 0) this.refused(describe(op), result)
+    // Without room for what it says of the new contents it gives up, and has taken its time by then.
+    if (result < 0) past.stateAt(past.latest).takesTime()
   }
 
   /** The answer of a call that takes contents away. Without one, whoever made it was ended after the first step, and `leave` says what is there then. */
@@ -384,8 +389,11 @@ export class Writer {
   }
 
   private keep(path: string): void {
-    const { volume, kept } = this
-    if (kept !== undefined) volume.close(kept)
+    const { past, volume, kept } = this
+    if (kept !== undefined) {
+      past.stateAt(past.latest).closesKept()
+      volume.close(kept)
+    }
     const handle = volume.open(path, FILE_MODE)
     this.kept = handle < 0 ? undefined : handle
     if (handle < 0) this.refused(`open ${path}`, handle)
@@ -411,30 +419,43 @@ export class Writer {
   /** Note what a finished call changed, or that it failed, and say which. A call that failed changed nothing. */
   private changed(op: Op, result: number, change: (model: Model) => void): boolean {
     if (result < 0) this.refused(describe(op), result)
-    else this.add(change, op.path)
+    else this.add(change, op.path, ...(NAMES_TWO.includes(op.kind) ? [op.to] : []))
     return result >= 0
   }
 
-  /** `path` is what the call was for. */
-  private add(change: (model: Model) => void, path: string = KEPT): void {
+  /** `paths` are those of the call. */
+  private add(change: (model: Model) => void, ...paths: readonly string[]): void {
     const { past } = this
     if (this.report.isOver()) return
     const model = past.stateAt(past.latest).copy(this.report.now())
     change(model)
-    this.ask(model, path)
+    this.ask(model, paths)
     past.add(model.picture(), model)
     this.report.changed()
   }
   /**
-   * Ask for the times of everything that the call has changed, and of what it must have left alone: the file that it was for, with its
-   * directory, and the one that is kept open.
+   * Ask for the times of everything that the call has changed, and of what it must have left alone: what it was for, with the
+   * directories, and the file that is kept open.
    */
-  private ask(model: Model, path: string): void {
+  private ask(model: Model, paths: readonly string[]): void {
     const { volume, kept } = this
-    const named = path === KEPT ? [] : [path, parentOf(path)].filter((name) => model.has(name))
-    for (const name of new Set(model.touchedPaths().concat(named)))
-      this.learn(model, name, volume.factsOf(name || "/"))
+    const given = paths.filter((path) => path !== KEPT)
+    const found = new Set(given.concat(given.map(parentOf)).filter((path) => model.has(path)))
+    for (const path of new Set(model.touchedPaths()).union(found))
+      this.learn(model, path, this.factsOf(model, path, found.has(path)))
     if (kept !== undefined) this.learn(model, KEPT, volume.factsOfOpen(kept))
+  }
+  /**
+   * The call has just `found` its own paths. Another name of a file that it has changed may be only on the disk by now, and so may
+   * what a link says, which the page reads too. That question would have to wait, and the row of the file is in memory.
+   */
+  private factsOf(model: Model, path: string, found: boolean): Facts | undefined {
+    const { volume } = this
+    const number = model.fileNumberOf(path)
+    const isThere = found && !model.isLink(path)
+    return isThere || number === undefined
+      ? volume.factsOf(path || "/")
+      : volume.factsOfFile(number)
   }
   private learn(model: Model, path: string, facts: Facts | undefined): void {
     const wrong = facts ? model.learn(path, facts) : `${path || "/"} is there, and has no times`
