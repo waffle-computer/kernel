@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Model, TOP } from "./model.ts"
+import { KEPT, Model, TOP } from "./model.ts"
 import { NS_PER_MS } from "./times.ts"
 import type { Facts } from "./volume-program.ts"
 
@@ -156,4 +156,37 @@ test("the end of an open file without a name takes a time that only the next cha
   closed.resized("/b", 0)
   closed.learn("/b", { ...facts(CLOCK), number: 2 })
   expect(emptiesOther(closed, CLOCK + 2n * NS_PER_MS)).toContain(" changed at")
+})
+
+test("a mount doesn't know the time of a file without a name that was closed before it was saved", () => {
+  const WRITTEN = CLOCK - NS_PER_MS
+  const other = (changed: bigint): Facts => ({ ...facts(changed), number: 2, accessed: EARLIER })
+  const writesUnnamed = (): Model => {
+    const model = new Model()
+    for (const path of [PATH, "/b"]) model.created(path)
+    model.learn("/b", other(EARLIER))
+    model.keptOpen(PATH)
+    model.removed(PATH)
+    model.wrote(KEPT, new Uint8Array(1), 0)
+    model.learn(KEPT, facts(WRITTEN))
+    return model
+  }
+  const changesOther = (model: Model, isMounted: boolean, changed: bigint): string | undefined => {
+    const next = model.copy(NOW - 3, isMounted)
+    next.changedMode("/b", 0o600)
+    return next.learn("/b", { ...other(EARLIER), changed })
+  }
+  const between = CLOCK - 3n * NS_PER_MS
+  const lost = writesUnnamed()
+  expect(changesOther(lost, true, between)).toBeUndefined()
+  // The tab that has closed it still knows.
+  expect(changesOther(lost, false, between)).toContain(" changed at")
+  expect(changesOther(lost, true, EARLIER)).toContain(" changed at")
+  const saved = writesUnnamed()
+  saved.savedOpen(saved)
+  expect(changesOther(saved, true, between)).toContain(" changed at")
+  expect(changesOther(saved, true, WRITTEN + 1n)).toBeUndefined()
+  // It may be an earlier state that the disk has.
+  saved.mayBe(lost)
+  expect(changesOther(saved, true, between)).toBeUndefined()
 })

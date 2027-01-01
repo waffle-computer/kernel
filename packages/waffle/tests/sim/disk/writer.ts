@@ -264,8 +264,7 @@ export class Writer {
     const wrote = volume.write(handle, new Uint8Array(0), op.at)
     if (wrote > 0) throw new Error(`write of no bytes answered ${wrote}`)
     if (wrote < 0) this.refused(describe(op), wrote)
-    if (!this.report.isOver())
-      this.ask(past.stateAt(past.latest).copy(this.report.now()), [op.path])
+    if (!this.report.isOver()) this.ask(this.next(), [op.path])
   }
 
   /** Read up to the end of what is asked for. What was read before a wait counts, as it does for a program. */
@@ -423,11 +422,16 @@ export class Writer {
     return result >= 0
   }
 
+  /** What is there now, for the next call to change. */
+  private next(): Model {
+    const { past } = this
+    return past.stateAt(past.latest).copy(this.report.now(), past.isMounted)
+  }
   /** `paths` are those of the call. */
   private add(change: (model: Model) => void, ...paths: readonly string[]): void {
     const { past } = this
     if (this.report.isOver()) return
-    const model = past.stateAt(past.latest).copy(this.report.now())
+    const model = this.next()
     change(model)
     this.ask(model, paths)
     past.add(model.picture(), model)
@@ -465,6 +469,13 @@ export class Writer {
     if (!this.volume.mayRefuse(result)) this.report.failed(`${what}: errno ${-result}`, since)
   }
 
+  /** An open file without a name is saved too, unless it was closed while the disk Worker wrote. */
+  private savedOpen(version: number): void {
+    const { past, kept } = this
+    const saved = past.stateAt(version)
+    if (kept === undefined || !past.stateAt(past.latest).keepsSameAs(saved)) return
+    for (const { state } of past.upTo(past.latest).slice(version)) state.savedOpen(saved)
+  }
   private sync(): void {
     const { latest } = this.past
     const { done, since } = this
@@ -478,6 +489,7 @@ export class Writer {
       this.report.note(`sync of state ${latest} answers 0`)
       this.past.confirm(latest, { flush: this.report.flushes(), group: this.volume.group })
       this.past.stateAt(latest).keepNumbers(this.past.stateAt(this.past.latest))
+      this.savedOpen(latest)
       this.saved = Math.max(this.saved, done)
       this.report.saved()
     })

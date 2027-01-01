@@ -141,6 +141,11 @@ export class Model {
   private newest = 0n
   /** The volume has said the time of the very last change. */
   private isNewestSaid = false
+  /**
+   * The latest time that the disk has as soon as it has this state: of what has a name, or of an open file without one that was saved
+   * like that. One that is closed before never gets there, and then only this tab knows its time.
+   */
+  private lasting = 0n
   /** Something may have taken a later time since then, and nothing that has a name shows it. */
   private isLaterTaken = false
   /** What was known before the call that is noted now. */
@@ -152,19 +157,21 @@ export class Model {
     this.nodes.set(TOP_NODE, top)
   }
 
-  /** For what the next call changes. `ms` is what the clock says then. */
-  copy(ms: number): Model {
+  /** For what the next call changes. `ms` is what the clock says then. `isMounted`: the tab has this state from the disk. */
+  copy(ms: number, isMounted = false): Model {
     const other = new Model(this.known)
     for (const [number, node] of this.nodes) other.nodes.set(number, node)
     for (const [path, number] of this.names) other.names.set(path, number)
     other.kept = this.kept
-    other.newest = this.newest
-    other.isNewestSaid = this.isNewestSaid
+    const isForgotten = isMounted && this.lasting < this.newest
+    other.newest = isForgotten ? this.lasting : this.newest
+    other.isNewestSaid = this.isNewestSaid && !isForgotten
+    other.lasting = this.lasting
     other.isLaterTaken = this.isLaterTaken
     other.before = {
       clock: BigInt(ms) * NS_PER_MS,
-      newest: this.newest,
-      isSaid: this.isNewestSaid && !this.isLaterTaken,
+      newest: other.newest,
+      isSaid: other.isNewestSaid && !this.isLaterTaken,
     }
     return other
   }
@@ -366,7 +373,10 @@ export class Model {
 
   /** The program closes the file that it keeps open. Without a name that is its end, and what it has goes with a time of its own. */
   closesKept(): void {
-    if (!Array.from(this.names.values()).includes(this.kept)) this.takesTime()
+    if (!this.isNamed(this.kept)) this.takesTime()
+  }
+  private isNamed(number: number): boolean {
+    return number === TOP_NODE || Array.from(this.names.values()).includes(number)
   }
   /** A call may have taken a time that no file shows. */
   takesTime(): void {
@@ -374,6 +384,15 @@ export class Model {
   }
   keptOpen(path: string): void {
     this.kept = this.numberOf(path)
+  }
+  /** The program has the same file open as in `other`. */
+  keepsSameAs(other: Model): boolean {
+    return this.kept === other.kept
+  }
+  /** The disk has what `saved` was, with the file that is still open. */
+  savedOpen(saved: Model): void {
+    const { changed = 0n } = saved.nodes.get(saved.kept)?.facts ?? {}
+    if (changed > this.lasting) this.lasting = changed
   }
 
   linked(path: string, to: string): void {
@@ -430,6 +449,7 @@ export class Model {
 
   /** A mount shows what `earlier` looked like too, and nobody knows which it is. So later times than those may be lost. */
   mayBe(earlier: Model): void {
+    if (earlier.lasting < this.lasting) this.lasting = earlier.lasting
     if (earlier.newest >= this.newest) return
     this.newest = earlier.newest
     this.isNewestSaid = false
@@ -452,6 +472,7 @@ export class Model {
       this.isNewestSaid = true
       this.isLaterTaken = false
     }
+    if (facts.changed > this.lasting && this.isNamed(number)) this.lasting = facts.changed
     return wrong && `${path || "/"} ${wrong}`
   }
   private wrongIn(
