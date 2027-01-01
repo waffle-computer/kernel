@@ -25,7 +25,7 @@ export function threadImports(
 
   const read = (which: number): number => {
     if (which === Clock.REALTIME) return wallNow()
-    if (which === Clock.MONOTONIC) return calls.core.moment()
+    if (which === Clock.MONOTONIC) return calls.core.told()
     return calls.cpuTime(seat.proc, which === Clock.PROCESS_CPU)
   }
   function clock(which: number, _precision: bigint, out: number): number {

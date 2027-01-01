@@ -42,6 +42,7 @@ import { SocketState } from "../../kernel/tables/sockets.ts"
 import { Y as TerminalRow } from "../../kernel/tables/terminal.ts"
 import { STARTED_FIELDS } from "../../kernel/tables/commands.ts"
 import type { KernelLayout } from "../../kernel/tables/memory.ts"
+import { TOLD_BASE } from "../../kernel/core/regions.ts"
 import type { World } from "./world.ts"
 
 const { Fifo, FIFO_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } = features
@@ -518,6 +519,8 @@ export const watchAt = (
   watches[Math.floor(word / BLOCK_WORDS)],
   word % BLOCK_WORDS,
 ]
+/** Where the time that was told last is behind the process files. */
+const TOLD_AT = TOLD_BASE - features.PROCESS_FILES_OPEN
 /** What is in the tables of a system, and which words mean nothing in them. `used` and `pages`: so many words of watches and pages are looked at. */
 export function rulesFor(
   tables: Tables,
@@ -534,8 +537,6 @@ export function rulesFor(
       rows: 1,
       words: G.WORDS,
       idle: [G.FileHint, G.PipeHint],
-      // Any look at the clock raises the time that was told last, also one that changes nothing else.
-      times: [G.Told, G.Told + 1],
       isFree: () => true,
     },
     // Who gets the row next clears its descriptors up to the highest one that was used.
@@ -668,6 +669,8 @@ export function rulesFor(
       from: features.PROCESS_FILES_OPEN,
       rows: 1,
       words: PROC_BASE - features.PROCESS_FILES_OPEN,
+      // Any look at the clock raises the time that was told last, also one that changes nothing else.
+      times: [TOLD_AT, TOLD_AT + 1],
     },
     {
       name: "watch on a file",

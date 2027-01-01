@@ -38,6 +38,16 @@ pub fn deadline(until: f64, time: f64) -> f64 {
     }
 }
 
+/// When a length of time is over that begins now. One of 0 is over at once.
+#[inline(never)]
+pub fn after(time: f64) -> f64 {
+    if time > 0.0 {
+        deadline(host::told() + time, time)
+    } else {
+        host::now()
+    }
+}
+
 /// What a try came to.
 pub enum Tried {
     Done(u32),
@@ -312,7 +322,7 @@ fn until_of(until: f64, state: u32, said: i32) -> f64 {
         return until;
     }
     let time = kernel::limit(caller()).0;
-    until.min(deadline(host::now() + time, time))
+    until.min(after(time))
 }
 
 /// The new `state` of a call, and above that what its try came to: 0 when it has to be made again, an errno, or that it is not for

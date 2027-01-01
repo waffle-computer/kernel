@@ -388,7 +388,8 @@ export class PageCore {
       may_sleep: (() => 0) as WebAssembly.ImportValue,
       // It has no signal handlers.
       called: (() => 0) as WebAssembly.ImportValue,
-      now: (() => core.waitNow()) as WebAssembly.ImportValue,
+      now: (() => performance.now()) as WebAssembly.ImportValue,
+      told: (() => core.toldHere()) as WebAssembly.ImportValue,
       of_shared: ofShared as WebAssembly.ImportValue,
       of_wall: ofWall as WebAssembly.ImportValue,
       wait_for_lock: (() => {

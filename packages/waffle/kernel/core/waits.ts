@@ -36,6 +36,7 @@ export type Waits = Readonly<
     | "renew"
     | "called"
     | "now"
+    | "told"
     | "of_shared"
     | "of_wall"
     | "may_sleep"
@@ -144,7 +145,8 @@ export function waitsOf(
     wait_on: wait(Restart.DISK),
     // The handlers that are due run at the end of every call, and before that a program that is stopped waits to go on.
     called: placement.blocking(seat, handlerCheck(seat, calls)),
-    now: (() => calls.core.waitNow()) as WebAssembly.ImportValue,
+    now: (() => performance.now()) as WebAssembly.ImportValue,
+    told: (() => calls.core.toldHere()) as WebAssembly.ImportValue,
     of_shared: ofShared as WebAssembly.ImportValue,
     of_wall: ofWall as WebAssembly.ImportValue,
     may_sleep: (() => 1) as WebAssembly.ImportValue,

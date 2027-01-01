@@ -135,12 +135,7 @@ export enum G {
   LoadOne = LoadAt + 2,
   LoadFive = LoadAt + 3,
   LoadFifteen = LoadAt + 4,
-  /**
-   * The latest moment that the shared clock has told anybody, a double. Every look at that clock raises it, so it has its cache line
-   * for itself.
-   */
-  Told = (LoadFifteen + 16) & ~15,
-  WORDS = Told + 16,
+  WORDS = LoadAt + 5,
 }
 
 /** One process. The wake word sits on its own cache line. */

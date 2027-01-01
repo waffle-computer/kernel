@@ -44,7 +44,7 @@ export interface Caller {
   readonly guest: Guest
   readonly calls: {
     readonly kernel: Kernel
-    readonly core: Pick<RustCore, "waitNow">
+    readonly core: Pick<RustCore, "toldHere">
     tick(proc: Asker): number
   }
   readonly page: Questions
@@ -165,6 +165,11 @@ function write(
   }
 }
 
+/** A length of time begins at what programs are told, as in `bridge/src/waits.rs`. One of 0 is over at once. */
+function endAfter(ns: number, core: Caller["calls"]["core"]): number {
+  if (ns < 0) return Infinity
+  return ns === 0 ? performance.now() : core.toldHere() + ns / NS_PER_MS
+}
 export function completions(
   caller: Caller,
   id: number,
@@ -180,14 +185,13 @@ export function completions(
   const connection = reading?.turn ?? find(caller, id)
   if (connection === BLOCK) return BLOCK
   if (typeof connection === "number") return readEnds(caller, connection)
-  if (seat.deadline === NO_DEADLINE)
-    seat.deadline = ns < 0 ? Infinity : calls.core.waitNow() + ns / NS_PER_MS
+  if (seat.deadline === NO_DEADLINE) seat.deadline = endAfter(ns, calls.core)
   const asleep = calls.kernel.blockUntil(proc.slot)
   const seen = connection.replies.sequence()
   const isTurn = reading?.turn !== undefined || connection.tryRead()
   if (!isTurn && !reading) return readEnds(caller, -EBUSY)
   const result = isTurn ? connection.drain(guest.bytes.subarray(ptr, ptr + length)) : 0
-  if (result === 0 && calls.core.waitNow() < seat.deadline) {
+  if (result === 0 && performance.now() < seat.deadline) {
     // While its handlers ran, another thread has begun to read. That one is first then.
     if (isTurn) connection.readers.add(proc.slot, seen)
     else connection.turns.add(proc.slot, ReaderLock.held)

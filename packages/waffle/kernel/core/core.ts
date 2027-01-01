@@ -261,20 +261,21 @@ export class RustCore extends HostCalls {
   protected now(): number {
     return Date.now()
   }
-  /**
-   * On the clock of the times in the tables, which nobody sets. Those of files are on the other one. It is never before a moment that
-   * another Worker was told earlier, see `clock.rs`.
-   */
-  moment(): number {
-    return this.atOnce.tell(sharedNow())
+  /** On the clock of the times in the tables, which nobody sets. Those of files are on the other one. */
+  protected moment(): number {
+    return sharedNow()
+  }
+  /** What programs are told that the time is. It is never before what another Worker has told one earlier, see `clock.rs`. */
+  told(): number {
+    return this.atOnce.tell(this.moment())
   }
   /**
-   * From when a wait counts, and what says whether it is over, on this Worker's own clock. A program can have read a moment that this
-   * clock has not reached. What it waits for from there would otherwise end too early, by as much as the two clocks are apart.
+   * The same on `performance.now`, for when a length of time begins. Time that goes by between the two looks at the clock only makes it
+   * begin later. So this must not say whether a time is over.
    */
-  waitNow(): number {
-    const shared = sharedNow()
-    const behind = this.atOnce.tell(shared) - shared
+  toldHere(): number {
+    const own = this.moment()
+    const behind = this.atOnce.tell(own) - own
     return performance.now() + behind
   }
   protected woken(slot: number): void {

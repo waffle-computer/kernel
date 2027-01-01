@@ -1,7 +1,7 @@
 /*
  * Threads that hand a reading of CLOCK_MONOTONIC to each other. Usage: clock-threads THREADS TURNS. Each one reads the clock
  * only after it has got the last reading, so its own must not be smaller. Prints how many were, and by how much at most. On a busy
- * computer it ends after some seconds with fewer turns.
+ * computer it ends after some seconds with fewer turns, but never before each thread has got a reading from another one.
  */
 #include <pthread.h>
 #include <sched.h>
@@ -28,7 +28,10 @@ static long smaller;
 
 static int64_t now(void) {
   struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
+  if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) {
+    perror("clock_gettime");
+    exit(1);
+  }
   return t.tv_sec * NS_PER_S + t.tv_nsec;
 }
 static void read_clock(void) {
@@ -54,7 +57,9 @@ static void *play(void *number) {
   for (long own = (long)(intptr_t)number; own < turns; own += threads) {
     if (!comes(own)) break;
     read_clock();
-    if (last - begin > LONGEST_NS) atomic_store(&is_over, 1);
+    /* The time to start the threads doesn't count. */
+    if (own == 0) begin = last;
+    if (own >= threads && last - begin > LONGEST_NS) atomic_store(&is_over, 1);
     atomic_store(&turn, own + 1);
   }
   return NULL;
@@ -65,7 +70,6 @@ int main(int count, char **arguments) {
   threads = atoi(arguments[1]);
   turns = atol(arguments[2]);
   if (threads > MOST_THREADS) return 2;
-  begin = now();
   for (intptr_t i = 0; i < threads; i++)
     if (pthread_create(&all[i], NULL, play, (void *)i) != 0) return 1;
   for (int i = 0; i < threads; i++) pthread_join(all[i], NULL);

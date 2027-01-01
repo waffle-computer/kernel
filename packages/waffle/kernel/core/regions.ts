@@ -30,7 +30,13 @@ export const MEMORY_MAP_BASE = MEMORY_OBJECT_BASE + MAX_MEMORY_OBJECTS * MEMORY_
 export const QUEUED_SIGNAL_BASE = MEMORY_MAP_BASE + MAX_MEMORY_MAPS * MEMORY_MAP_WORDS
 export const PROCESS_TIMER_BASE = QUEUED_SIGNAL_BASE + MAX_QUEUED_SIGNALS * QUEUED_SIGNAL_WORDS
 export const PORT_BASE = PROCESS_TIMER_BASE + MAX_PROCESS_TIMERS * PROCESS_TIMER_WORDS
+/**
+ * The latest moment that the shared clock has told anybody, a double. Every look at that clock raises it, so it has its cache line for
+ * itself.
+ */
+export const TOLD_BASE = PORT_BASE + MAX_PORTS * PORT_WORDS
+export const TOLD_WORDS = 16
 /** From here on nothing is given out. */
-export const UNUSED_BASE = PORT_BASE + MAX_PORTS * PORT_WORDS
+export const UNUSED_BASE = TOLD_BASE + TOLD_WORDS
 if (UNUSED_BASE > MODULE_BASE + MODULE_WORDS)
   throw new RangeError("the tables of features are too small")

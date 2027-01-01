@@ -26,6 +26,9 @@ unsafe extern "C" {
     pub safe fn before_mask() -> i32;
     /// The clock of all time limits, in milliseconds.
     pub safe fn now() -> f64;
+    /// What programs are told that the time is, on the clock of `now`. It is never before that. They measure a length of time from
+    /// there, so it begins there.
+    pub safe fn told() -> f64;
     /// A moment of the clock that all Workers share, on the clock of `now`.
     pub safe fn of_shared(moment: Moment) -> f64;
     /// Milliseconds since 1970 on the clock of `now`, as far as anybody can know it today: the computer's clock can be set.

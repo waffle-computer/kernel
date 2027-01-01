@@ -29,6 +29,7 @@ import {
   stayBit,
   stayWord,
 } from "../../../kernel/tables/store.ts"
+import { TOLD_BASE } from "../../../kernel/core/regions.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
 import { Flow, L as LineWord, RINGS, Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -101,15 +102,9 @@ const PROCESSES = 48
 /** Files in memory at the same time. */
 const ROWS = 512
 /** Counters that say how much work it was, and nothing about the system. */
-const COUNTERS = [
-  G.Told,
-  G.Told + 1,
-  G.OverWake,
-  G.Demand,
-  G.LocksRecovered,
-  G.UpdatesUndone,
-  G.WordsUndone,
-]
+const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
+/** Both words of the time that was told last. Every look at the clock changes it. */
+const TOLD = [TOLD_BASE, TOLD_BASE + 1]
 
 /**
  * How often a thread was woken, what its call on a terminal keeps for the next step, which list the call has joined, and which signals of
@@ -152,7 +147,7 @@ export function comparable(live: Tables, into?: Tables): Tables {
       words.fill(0, rules + LineWord.MarkAt, rules + LineWord.MarkOrigin + 1)
   }
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
-  for (const word of COUNTERS) words[word] = 0
+  for (const word of COUNTERS.concat(TOLD)) words[word] = 0
   clearNotAsked(tables)
   clearFreeHandles(tables)
   clearOpenedNames(tables)

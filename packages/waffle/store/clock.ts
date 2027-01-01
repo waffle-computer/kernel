@@ -31,7 +31,7 @@ const within = (value: number, least: number, most: number): number =>
 
 /**
  * Milliseconds that all agents of a page count alike, to within some microseconds. It never goes back in one agent, and nobody can
- * set it. What programs in different Workers are told goes through `RustCore.moment`, so that it never goes back between them either.
+ * set it. What programs in different Workers are told goes through `RustCore.told`, so that it never goes back between them either.
  */
 export const sharedNow = (): number => origin + now()
 /** A moment of the shared clock on `now`. */

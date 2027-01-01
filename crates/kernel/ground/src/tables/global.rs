@@ -5,7 +5,7 @@ use super::processes::{Pid, Status};
 use crate::abi::times::Moment;
 use crate::at;
 use crate::ids::{FileId, PipeId, Slot};
-use crate::layout::{Over, global};
+use crate::layout::{Over, global, region};
 use crate::rows::Field;
 use crate::word::{Hint, OrZero, Word};
 
@@ -36,11 +36,22 @@ unsafe fn fixed<T: Field>(place: u32) -> &'static T {
     // SAFETY: by the contract of this function the place is right. By that of `Field`, any bits are a value, in cells.
     unsafe { &*(place as *const T) }
 }
+/// The latest moment that the clock has told anybody, see `clock.rs` of the core. It is not beside the others, because every look at the
+/// clock changes it.
+#[inline(always)]
+pub fn told() -> &'static Word<Moment> {
+    const CACHE_LINE: u32 = 64;
+    const PLACE: u32 = region::TOLD_BASE as u32 * size_of::<i32>() as u32;
+    const _: () = assert!(
+        PLACE.is_multiple_of(CACHE_LINE)
+            && region::TOLD_WORDS as u32 * size_of::<i32>() as u32 == CACHE_LINE
+    );
+    // SAFETY: by the line above it is aligned, and every memory has this place for nothing else.
+    unsafe { fixed(PLACE) }
+}
 globals! {
     /// When the system began, on the clock that nobody can set. The page says it before anything runs.
     began: Word<f64> = BEGAN;
-    /// The latest moment that the clock has told anybody, see `clock.rs` of the core.
-    told: Word<Moment> = TOLD;
     /// The number that the next process gets, or 0 before the first.
     next_pid: Word<Pid> = NEXT_PID;
     /// The numbers have begun again, so each has to be looked for.

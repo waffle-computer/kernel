@@ -3,6 +3,7 @@ use super::names::number_in;
 use super::shapes::{LONG, up_to_zero};
 use super::{Subject, shapes, text};
 use crate::calls::{Caller, begin, changed};
+use crate::clock;
 use crate::commands::{Name, rename};
 use crate::held::{Step, keep, opened};
 use crate::pipes::{free_block, new_block};
@@ -75,7 +76,7 @@ fn read_text(
     step: Step,
 ) -> Result<u32, Stop> {
     host::measure(outside, me.thread.home().get());
-    let now = host::moment(outside);
+    let now = clock::told(outside);
     lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let (id, node) = node_in(locked.quiet(), file, |row| row.flags().get().may_read())?;
@@ -189,7 +190,7 @@ fn went_to(locked: Locked, file: FileId, kept: KeptText, end: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn whole_text(caller: u32, handle: i32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let now = host::moment(&outside);
+    let now = clock::told(&outside);
     lock::with(&mut outside, me.worker, |locked| {
         let handle = HandleId::from_word(handle)
             .filter(|id| id.number() < HandleId::count())
