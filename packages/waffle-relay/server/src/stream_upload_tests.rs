@@ -6,14 +6,20 @@ use tokio::net::TcpSocket;
 const WINDOW: u32 = 64 * 1024;
 static PAYLOAD: [u8; WINDOW as usize] = [7; WINDOW as usize];
 
-struct UploadClient;
+/// A client that keeps what the relay sends it, and returns credit for it once it `reads`.
+#[derive(Default)]
+struct UploadClient {
+    answer: Vec<u8>,
+    fin: bool,
+    reads: bool,
+}
 
 impl Carrier for UploadClient {
     const KIND: log::Carrier = log::Carrier::WebSocket;
     const DATA_PREFIX: usize = 1;
 
-    fn seal_data(_: &mut [u8]) {
-        unreachable!("the target sends no data")
+    fn seal_data(frame: &mut [u8]) {
+        frame[0] = 0;
     }
 
     fn reset_code(_: End) -> Option<u16> {
@@ -28,8 +34,12 @@ impl Carrier for UploadClient {
         unreachable!("the test starts after open")
     }
 
-    fn poll_input(&mut self, _: &mut Context<'_>, _: &mut Inbox) -> Poll<Result<(), End>> {
-        Poll::Pending
+    fn poll_input(&mut self, _: &mut Context<'_>, inbox: &mut Inbox) -> Poll<Result<(), End>> {
+        let unread = inbox.state.handed - inbox.state.credit_applied;
+        if !self.reads || unread == 0 {
+            return Poll::Pending;
+        }
+        Poll::Ready(inbox.credit(unread as u32))
     }
 
     fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), End>> {
@@ -37,10 +47,16 @@ impl Carrier for UploadClient {
     }
 
     fn start_frame(&mut self, frame: Bytes) -> Result<(), End> {
-        assert!(matches!(
-            protocol::parse_frame(&frame),
-            Ok(Frame::Credit(_) | Frame::Fin)
-        ));
+        let frame = protocol::parse_frame(&frame).unwrap();
+        // Credit for the upload may follow the FIN. Nothing else does.
+        if matches!(frame, Frame::Credit(_)) {
+            return Ok(());
+        }
+        assert!(!self.fin, "data or a second FIN behind the FIN");
+        match frame {
+            Frame::Data(payload) => self.answer.extend_from_slice(payload),
+            _ => self.fin = true,
+        }
         Ok(())
     }
 
@@ -111,7 +127,7 @@ async fn slow_target_bounds_unsent_upload_and_withholds_credit() {
         let (target, mut reader) = slow_target().await;
         let relay = test_relay();
         let counters = FlowCounters::default();
-        let mut client = UploadClient;
+        let mut client = UploadClient::default();
         let mut pump = Pump::new(
             &mut client,
             target,
@@ -143,7 +159,7 @@ async fn target_reset_does_not_credit_a_held_upload() {
         let (target, mut reader) = slow_target().await;
         let relay = test_relay();
         let counters = FlowCounters::default();
-        let mut client = UploadClient;
+        let mut client = UploadClient::default();
         let mut pump = Pump::new(
             &mut client,
             target,
@@ -175,6 +191,152 @@ async fn target_reset_does_not_credit_a_held_upload() {
             pump.inbox.state.credit_handed, credit_before,
             "returned upload credit after the target reset"
         );
+    })
+    .await
+    .unwrap();
+}
+
+/// The target resets its connection, and the relay's socket has heard of it.
+async fn reset(target: &TcpStream, reader: TcpStream) {
+    SockRef::from(&reader)
+        .set_linger(Some(Duration::ZERO))
+        .unwrap();
+    drop(reader);
+    let broken = |error: io::Error| error.kind() == io::ErrorKind::BrokenPipe;
+    while !check_target_writable(target).is_err_and(broken) {
+        tokio::task::yield_now().await;
+    }
+    target.ready(Interest::WRITABLE).await.unwrap();
+}
+
+#[derive(Clone, Copy)]
+enum Doing {
+    Reading,
+    /// The target's buffers are full, and the relay holds a whole window of the upload.
+    Uploading,
+}
+
+/// How the target ends its connection behind the answer.
+#[derive(Clone, Copy)]
+enum Behind {
+    Reset,
+    FinThenReset,
+}
+
+const ANSWER: &[u8] = b"too large";
+
+/// The target answers and resets, with both in the relay's socket before the relay looks again.
+/// `turn` is where the pump's rotation stands. Returns the end and what the client got before it.
+async fn answered(client_is: Doing, behind: Behind, turn: usize) -> (End, Vec<u8>, bool) {
+    let (target, mut reader) = slow_target().await;
+    let relay = test_relay();
+    let counters = FlowCounters::default();
+    let mut client = UploadClient::default();
+    let state = FlowState::new(WINDOW, WINDOW);
+    let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
+    if matches!(client_is, Doing::Uploading) {
+        poll_fn(|cx| poll_saturated(&mut pump, cx)).await;
+    }
+    let credited = pump.inbox.state.credit_handed;
+    reader.write_all(ANSWER).await.unwrap();
+    if matches!(behind, Behind::FinThenReset) {
+        reader.shutdown().await.unwrap();
+    }
+    reset(&pump.target, reader).await;
+    pump.turn = turn;
+    let end = pump.run().await;
+    assert_eq!(pump.inbox.state.credit_handed, credited);
+    drop(pump);
+    (end, client.answer, client.fin)
+}
+
+/// The same answer for every place where the pump's rotation can stand.
+async fn answered_in_every_turn(client_is: Doing, behind: Behind, fin: bool) {
+    for turn in 0..4 {
+        let answer = answered(client_is, behind, turn);
+        let answer = tokio::time::timeout(Duration::from_secs(15), answer).await;
+        assert_eq!(
+            answer.unwrap(),
+            (TARGET_RESET, ANSWER.to_vec(), fin),
+            "turn {turn}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_before_a_reset_reaches_a_client_that_only_reads() {
+    answered_in_every_turn(Doing::Reading, Behind::Reset, false).await;
+}
+
+#[tokio::test]
+async fn an_answer_before_a_reset_reaches_a_client_that_uploads() {
+    answered_in_every_turn(Doing::Uploading, Behind::Reset, false).await;
+}
+
+#[tokio::test]
+async fn an_answer_and_its_fin_before_a_reset_reach_a_client_that_uploads() {
+    answered_in_every_turn(Doing::Uploading, Behind::FinThenReset, true).await;
+}
+
+/// Less than [`LONG`], so the relay cannot read the whole answer before the client reads.
+const SMALL_WINDOW: u32 = 16 * 1024;
+const LONG: usize = 40_000;
+
+/// The target sends [`LONG`] bytes and resets. The client reads nothing and uploads one byte, which
+/// the target refuses.
+async fn refused_before_the_client_reads(pump: &mut Pump<'_, UploadClient>, mut reader: TcpStream) {
+    reader.write_all(&PAYLOAD[..LONG]).await.unwrap();
+    while pump.target_read < u64::from(SMALL_WINDOW) {
+        let step = poll_fn(|cx| pump.poll_step(cx)).await;
+        pump.handle(step).unwrap();
+    }
+    reset(&pump.target, reader).await;
+    pump.inbox.data_start(1).unwrap();
+    pump.inbox.data(&PAYLOAD[..1]);
+    while pump.writing == Writing::Open {
+        let step = poll_fn(|cx| pump.poll_step(cx)).await;
+        pump.handle(step).unwrap();
+    }
+    assert_eq!(pump.ended(), None);
+}
+
+#[tokio::test]
+async fn an_answer_before_a_reset_waits_for_the_clients_credit() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (target, reader) = slow_target().await;
+        let relay = test_relay();
+        let counters = FlowCounters::default();
+        let mut client = UploadClient::default();
+        let state = FlowState::new(WINDOW, SMALL_WINDOW);
+        let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
+        refused_before_the_client_reads(&mut pump, reader).await;
+        // An upload that is still on its way is charged and dropped.
+        pump.inbox.data_start(PAYLOAD.len() - 1).unwrap();
+        pump.inbox.data(&PAYLOAD[1..]);
+        assert_eq!(pump.inbox.upload.len, 0);
+        pump.carrier.reads = true;
+        assert_eq!(pump.run().await, TARGET_RESET);
+        assert_eq!(pump.inbox.state.credit_handed, 0);
+        drop(pump);
+        assert_eq!(client.answer.len(), LONG);
+        assert!(!client.fin);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_the_client_never_reads_ends_at_the_idle_limit() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (target, reader) = slow_target().await;
+        let relay = test_relay();
+        let counters = FlowCounters::default();
+        let mut client = UploadClient::default();
+        let state = FlowState::new(WINDOW, SMALL_WINDOW);
+        let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
+        refused_before_the_client_reads(&mut pump, reader).await;
+        pump.idle = Some(Box::pin(tokio::time::sleep(Duration::ZERO)));
+        assert_eq!(pump.run().await, IDLE_TIMEOUT);
     })
     .await
     .unwrap();
