@@ -1,10 +1,10 @@
 /**
  * Process number 1, and how a whole system ends. A case for programs can't begin as that, so this starts
  * `tests/programs/processes/init.c` itself: in the kernel, and for what any Linux does also there, in a system of its own.
- * It needs the WASI SDK, and `bwrap` for Linux. What it doesn't have is left out, but not where `WAFFLE_TEST_ALL` is set.
+ * It needs Linux: the WASI SDK, and `bwrap` with the right to make namespaces. What it doesn't have is left out, but not where `WAFFLE_TEST_ALL` is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { spawnSync } from "node:child_process"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.ts"
@@ -45,8 +45,9 @@ const SYSTEM = [
   .split(" ")
 /** The step of CI for this file sets it. Nobody would notice there that tests are left out. */
 const isWhole = Boolean(process.env.WAFFLE_TEST_ALL)
-const isBuilt = isWhole || Boolean(process.env.WASI_SDK_PATH)
-const hasLinux = isWhole || existsSync("/usr/bin/bwrap")
+const isBuilt = isWhole || (process.platform === "linux" && Boolean(process.env.WASI_SDK_PATH))
+const hasLinux =
+  isWhole || spawnSync(SYSTEM[0]!, SYSTEM.slice(1).concat("/usr/bin/true")).status === 0
 
 let folder = ""
 beforeAll(async () => {

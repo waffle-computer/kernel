@@ -7,6 +7,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+libc = "=0.2.191"
 same-file = "=1.0.6"
 walkdir = "=2.5.0"
 

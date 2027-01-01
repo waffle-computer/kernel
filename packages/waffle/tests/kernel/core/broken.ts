@@ -13,7 +13,7 @@ export function stopped(
   f: Findings,
   h: Hand,
   place: number,
-  row: number,
+  row: number | (() => number),
   call: () => unknown,
 ): void {
   const { words } = h.world
@@ -24,7 +24,8 @@ export function stopped(
   } catch (error) {
     if (!(error instanceof WebAssembly.RuntimeError || error instanceof Condemned)) throw error
   }
-  f.equal("the place and row", words[G.Broken], (row << BrokenWord.PLACE_BITS) | place)
+  const number = typeof row === "number" ? row : row()
+  f.equal("the place and row", words[G.Broken], (number << BrokenWord.PLACE_BITS) | place)
 }
 
 /** Rows for a descriptor that the call still holds. Offsets are in the whole memory. */
