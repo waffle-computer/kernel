@@ -2104,7 +2104,7 @@ bytes copied. `setsockopt` takes a byte count by value.
 | `SO_REUSEADDR` 2, `SO_BROADCAST` 6, `SO_KEEPALIVE` 9 | Set zero or nonzero. Reading returns 0 or 1. Setting the broadcast bit does not grant network access. |
 | `SO_SNDBUF` 7, `SO_RCVBUF` 8 | Setters succeed without changing the reported 65,536 bytes. |
 | `SO_LINGER` 13 | Two words, enabled and seconds. Enabled with zero seconds requests reset on close. |
-| `SO_RCVTIMEO` 20, `SO_SNDTIMEO` 21 | Two i64 values, seconds and microseconds. Supply exactly 16 bytes. Zero disables the timeout. |
+| `SO_RCVTIMEO` 20, `SO_SNDTIMEO` 21 | Two i64 values, seconds and microseconds. Supply exactly 16 bytes. Zero disables the timeout. Microseconds outside 0 to 999,999 give `EDOM`. With seconds below zero, calls on the socket never wait, as with `O_NONBLOCK`, and the option reads back as zero. |
 
 `TCP_NODELAY` (level 6, option 1) applies to TCP. Set `IPV6_V6ONLY`
 (level 41, option 26) before binding an IPv6 port. Unix streams

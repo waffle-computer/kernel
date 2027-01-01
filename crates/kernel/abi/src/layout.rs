@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 672739964;
+pub const VERSION: i32 = -529495739;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1422,6 +1422,7 @@ crate::numbered! { Errno
     ECONNRESET = 15,
     EDEADLK = 16,
     EDESTADDRREQ = 17,
+    EDOM = 18,
     EDQUOT = 19,
     EEXIST = 20,
     EFAULT = 21,
