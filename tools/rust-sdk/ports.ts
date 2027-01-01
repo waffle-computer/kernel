@@ -6,6 +6,7 @@ import { cache, fingerprint, inventory, publish } from "./cache.ts"
 import { cleanEnvironment } from "./environment.ts"
 import { withStopSignal } from "./stop-signal.ts"
 import { RUST_NIGHTLY } from "./target.ts"
+import { vendorCrates } from "./vendor.ts"
 
 const source = join(import.meta.dir, "ports")
 const lock = join(source, "Cargo.lock")
@@ -32,20 +33,21 @@ function contents(directory: string) {
   )
 }
 
-export async function vendor(inputs: string, offline: boolean, signal: AbortSignal) {
-  const args = [
-    "rustup",
-    "run",
-    RUST_NIGHTLY,
-    "cargo",
-    "vendor",
-    "--locked",
-    "--quiet",
-    "--versioned-dirs",
-    inputs,
-  ]
-  if (offline) args.push("--offline")
-  await runOwned(args, { cwd: source, env: cleanEnvironment(), signal })
+export function vendor(
+  inputs: string,
+  offline: boolean,
+  signal: AbortSignal,
+  env = cleanEnvironment(),
+) {
+  return vendorCrates({
+    cargo: ["rustup", "run", RUST_NIGHTLY, "cargo"],
+    project: source,
+    directory: inputs,
+    offline,
+    hasVersionedDirs: true,
+    env,
+    signal,
+  })
 }
 
 type Vendor = (inputs: string) => Promise<void>

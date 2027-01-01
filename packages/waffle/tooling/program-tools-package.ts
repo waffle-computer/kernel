@@ -126,6 +126,7 @@ export const rustSdkSources = [
   "tools/rust-sdk/stop-signal.ts",
   "tools/rust-sdk/target.ts",
   "tools/rust-sdk/tokio.patch",
+  "tools/rust-sdk/vendor.ts",
 ] as const
 
 /** Only a checkout of this repository tracks these. The package and an installation of it have no Rust sources. */
