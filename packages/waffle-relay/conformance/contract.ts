@@ -42,6 +42,7 @@ export interface ServerConfig {
     readonly resolver?: { readonly nameservers: readonly { host: string; port: number }[] }
     readonly webtransport?: {
       readonly bind: { readonly host: string; readonly port: number }
+      readonly advertisedUrl?: string
       readonly rotationMs?: number
       readonly sessionIdleTimeoutMs?: number
     }

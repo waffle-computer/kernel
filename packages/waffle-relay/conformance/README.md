@@ -17,6 +17,8 @@ Every row asserts its outcome (bytes and digest at target EOF, close code and lo
 | `bun run bench -- --gib 1`                                                                 | Throughput, CPU per GiB, open latency and burst, with server, targets and clients in separate processes; times and samples nanosecond CPU from go to the last payload byte (FIN, close and digest are checked after it); open scenarios repeat 200-open rounds until judged; rejects incomplete runs and names saturated (main thread at 0.8 cores or more) and unjudged (under 0.1 s) endpoints | An otherwise idle host                                                            |
 | `bun conformance/bench/paired.ts --pairs 5 --candidate "…" --baseline "…" -- <bench args>` | Gate B statistic: median of per-pair ratios against an A/A noise allowance; rejects missing, non-finite, unjudged or mislabelled reports and a saturated baseline; a saturated candidate is a lower bound that passes only by clearing the floor (else inconclusive); each row records both sides' per-pair values and medians, which absolute targets are fixed from                            | Held host                                                                         |
 
+`RELAY_ENGINE=webkit` runs only the WebSocket rows of `browser/answer.test.ts`: Playwright's WebKit has no WebTransport.
+
 `CONFORMANCE_RESULTS=<file>` appends one JSON line per row (server, runtime, carriers, outcome, evidence). `CONFORMANCE_TRIALS` sets the close-integrity trial count (default 10). `bun conformance/vectors/generate.ts` rewrites the client protocol vectors. The Rust address policy reads the checked-in address vectors.
 
 ## Threat model and non-goals
