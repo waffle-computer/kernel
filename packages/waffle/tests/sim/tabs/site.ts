@@ -54,7 +54,7 @@ export class Site {
       refused: (client, isByChance) => this.ownerOf(client).isRefused(client, isByChance),
       deletes: (client, isInTime) => this.rules.deletes(this.ownerOf(client), isInTime),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
-      overtakes: (client) => this.ownerOf(client).isOvertaken(client),
+      refusesAnswer: (client, error) => this.ownerOf(client).isRefusedAnswer(client, error),
       readsSign: (client) => {
         if (!this.pageNamed(client)) this.ownerOf(client).readsSign(client)
       },

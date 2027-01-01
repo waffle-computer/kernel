@@ -10,6 +10,8 @@ export interface Reach {
   readonly client: OpfsClient
   /** Settles in a later turn of the client. */
   answer(): Promise<void>
+  /** In Firefox: a clear has taken the file that the client found. */
+  lacks(error: DOMException): void
   /**
    * A question of this client about its folder or its file has broken all of the site's files. `isInTime`: when it was
    * asked, its folder was still the site's. A clear came before the answer, and nobody can take a question back.
@@ -56,7 +58,7 @@ class SiteDirectory implements Directory {
       createSyncAccessHandle: async () => {
         const handle = await this.ask(() => {
           if (this.reach.isFirefox && version !== this.reach.origin.filesVersion)
-            return Promise.reject(new DOMException("Entry not found", "NotFoundError"))
+            return this.lacksFile()
           return entry.createSyncAccessHandle()
         })
         this.reach.opened()
@@ -64,6 +66,11 @@ class SiteDirectory implements Directory {
       },
       getFile: () => this.ask(() => entry.getFile()),
     }
+  }
+  private lacksFile(): Promise<never> {
+    const error = new DOMException("Entry not found", "NotFoundError")
+    this.reach.lacks(error)
+    return Promise.reject(error)
   }
   /** Its folder is still the site's. */
   private get isCurrent(): boolean {

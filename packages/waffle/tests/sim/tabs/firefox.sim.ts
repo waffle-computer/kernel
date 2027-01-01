@@ -6,7 +6,7 @@ import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { type Decisions, type Mutant, runCase, Verdict, type World } from "../engine.ts"
 import { Engine } from "./browser/browser.ts"
 import { REFUSES } from "./browser/firefox.ts"
-import { TabsExcuse as Excuse, TabsRule as Rule } from "./names.ts"
+import { NO_REASON, TabsExcuse as Excuse, TabsRule as Rule } from "./names.ts"
 import { WORKSPACE } from "./protocol.ts"
 import { Site } from "./site.ts"
 import { storeFile } from "./sources.ts"
@@ -250,39 +250,63 @@ test.each(Object.entries(histories))("Firefox clears during %s", async (_name, h
 
 // A start whose questions about files the browser refuses, because a clear overtakes them
 
-const STEP_MS = 3
-const range = (from: number, to: number): readonly number[] =>
-  Array.from({ length: (to - from) / STEP_MS + 1 }, (_, at) => from + at * STEP_MS)
-/** In these a start without a sign asks for its folder, lists it, and makes and opens its file. It has waited half a second for the sign. */
-const UNAWARES = { times: { delay: 15, sign: 600 }, clearsAt: range(501, 801) } as const
-/** The start is still waiting for the sign then, and has no question for a file under way. */
-const BEFORE_ITS_QUESTIONS_MS = 60
-/** The same with a sign that was there at once. */
-const AWARE = { times: { delay: 15 }, clearsAt: range(60, 360) } as const
-const SENTENCE = "the browser refused the site's files and gave no reason"
-
-/** It refuses each question that a clear overtakes. Otherwise some wait for the end of the clear. */
-class Refusing extends WrittenTimes {
+const range = (from: number, to: number, by = 3): readonly number[] =>
+  Array.from({ length: Math.floor((to - from) / by) + 1 }, (_, at) => from + at * by)
+const SIGN = "sign" satisfies keyof Times
+/** What one start goes through. */
+interface Trouble {
+  readonly times: Times
+  /** In ms after the tab was opened. */
+  readonly clearsAt: readonly number[]
+  /** Only so many opens of a database take as long as `times` says, and the others none. */
+  readonly slowSigns?: number
+  /** A question that a clear overtakes waits for the end of the clear. Otherwise each is refused. */
+  readonly waits?: boolean
+  /** The tab is hidden and seen again at once. Its runtime may end for that, so only what the page says at its end is left to judge. */
+  readonly blinks?: boolean
+}
+class Troubled extends WrittenTimes {
+  private signs = 0
+  constructor(private readonly trouble: Trouble) {
+    super(trouble.times)
+  }
   override pick(stream: string, options: number): number {
-    return stream === REFUSES ? 1 : super.pick(stream, options)
+    const { waits = false, slowSigns = Infinity } = this.trouble
+    if (stream === REFUSES) return waits ? 0 : 1
+    if (stream === SIGN && ++this.signs > slowSigns) return 0
+    return super.pick(stream, options)
   }
 }
-/** What the first tab says at its end. */
-async function startIn(programs: Built, times: Times, clearAt: number | undefined) {
+/** What the first tab says at its end. `isLate`: the last clear began before it did. */
+async function startIn(programs: Built, trouble: Trouble) {
   let says = ""
+  let isLate = false
   const play: Play = async (site, world) => {
     const start = open(site, "start")
-    if (clearAt !== undefined) {
-      await site.pause(clearAt)
+    if (trouble.blinks) await Promise.all([site.hide(start), site.show(start)])
+    let now = 0
+    for (const clearAt of trouble.clearsAt) {
+      await site.pause(clearAt - now)
+      now = clearAt
+      isLate = !start.hasEnded
       site.clear()
     }
     await site.pause(REST_MS)
     says = String(start.state.error)
     if (start.hasEnded) await saveAndRead(site, world)
   }
-  const { violation, coverage } = await run(programs, play, new Refusing(times))
-  return { says, violation, isExcused: Excuse.REFUSED_START in coverage.sometimes }
+  const { violation, coverage } = await run(programs, play, new Troubled(trouble))
+  return { says, isLate, violation, isExcused: Excuse.REFUSED_START in coverage.sometimes }
 }
+/** In these a start without a sign asks for its folder, lists it, and makes and opens its file. It has waited half a second for the sign. */
+const UNAWARES = { delay: 15, sign: 600 } as const
+const ITS_QUESTIONS_MS = range(501, 801)
+/** The start is still waiting for the sign then, and has no question for a file under way. */
+const BEFORE_ITS_QUESTIONS_MS = 60
+/** The same with a sign that was there at once. */
+const AWARE = { delay: 15 } as const
+const AWARE_QUESTIONS_MS = range(60, 360)
+
 const REFUSES_ALL: Mutant = {
   name: "every-listing-is-refused",
   file: storeFile("disk-file.ts"),
@@ -295,45 +319,98 @@ const ASKS_NO_SIGN: Mutant = {
   find: "    const sign = await look.sign\n    await stopIfCleared(sign)\n",
   replace: "    const sign = await look.sign\n    if (sign) throw error\n",
 }
+/** The kernel's own fault, and only in a start without a sign. The next tab has one. */
+const THROWS_NOTHING: Mutant = {
+  name: "a-start-without-a-sign-throws-nothing",
+  file: storeFile("disk-file.ts"),
+  find: "  await stopIfMoved(look)\n  return listed(look.root)\n",
+  replace:
+    "  await stopIfMoved(look)\n  if (!look.sign?.isFound) throw undefined\n  return listed(look.root)\n",
+}
 
 test("a start without a sign may say only that its files were refused in a clear, and the next tab saves", async () => {
   const said = new Set<string>()
-  for (const clearAt of UNAWARES.clearsAt) {
-    const { says, violation, isExcused } = await startIn(right, UNAWARES.times, clearAt)
+  for (const clearAt of ITS_QUESTIONS_MS) {
+    const { says, violation, isExcused } = await startIn(right, {
+      times: UNAWARES,
+      clearsAt: [clearAt],
+    })
     expect(violation).toBeUndefined()
     if (isExcused) said.add(says)
   }
   const all = Array.from(said).join()
-  expect(all).toContain(SENTENCE)
+  expect(all).toContain(NO_REASON)
   expect(all).toContain("NotFoundError: Entry not found")
 })
-test("nothing excuses the same end without a clear, or after one that overtook no question", async () => {
+test.each([
+  { when: "without a clear", clearsAt: [], blinks: true },
+  { when: "after a clear that overtook no question", clearsAt: [BEFORE_ITS_QUESTIONS_MS] },
+])("nothing excuses the same end $when", async (trouble) => {
   const refuses = await buildTabs(REFUSES_ALL)
-  const without = await startIn(refuses, UNAWARES.times, undefined)
-  expect(without.isExcused).toBe(false)
-  expect(without.violation?.property).toBe(Rule.TELLS_WHY)
-  const after = await startIn(refuses, UNAWARES.times, BEFORE_ITS_QUESTIONS_MS)
-  expect(after.isExcused).toBe(false)
-  expect(after.violation?.property).toBe(Rule.TELLS_WHY)
-  expect(after.violation?.cause).toContain(SENTENCE)
+  const { violation, isExcused } = await startIn(refuses, { times: UNAWARES, ...trouble })
+  expect(isExcused).toBe(false)
+  expect(violation?.property).toBe(Rule.TELLS_WHY)
+  expect(violation?.cause).toBe(`a presence ends with "volume shared: ${NO_REASON}"`)
+})
+test("nothing excuses the same end after a question that only waited for the end of a clear", async () => {
+  const throws = await buildTabs(THROWS_NOTHING)
+  const found = new Set<string>()
+  for (const clearAt of ITS_QUESTIONS_MS) {
+    const trouble = { times: UNAWARES, clearsAt: [clearAt], slowSigns: 1, waits: true }
+    expect((await startIn(right, trouble)).violation).toBeUndefined()
+    const { violation, isExcused } = await startIn(throws, trouble)
+    expect(isExcused).toBe(false)
+    if (violation) found.add(violation.cause)
+  }
+  expect(Array.from(found).join()).toContain(NO_REASON)
+})
+test("a refusal stays excused when another clear begins before the page hears of it", async () => {
+  const said = new Set<string>()
+  for (const first of range(573, 606, 9))
+    for (const second of range(first + 40, 860, 10)) {
+      const { says, isLate, violation, isExcused } = await startIn(right, {
+        times: UNAWARES,
+        clearsAt: [first, second],
+        slowSigns: 1,
+      })
+      expect(violation).toBeUndefined()
+      if (isLate && isExcused) said.add(says)
+    }
+  expect(Array.from(said).join()).toContain(NO_REASON)
+})
+test("a start may say that a clear broke off its first question after another clear", async () => {
+  const said = new Set<string>()
+  for (const second of ITS_QUESTIONS_MS) {
+    // The first clear closes its file manager. The second comes while that is being opened again.
+    const { says, violation, isExcused } = await startIn(right, {
+      times: { ...UNAWARES, clear: 300 },
+      clearsAt: [120, second],
+      slowSigns: 1,
+    })
+    expect(violation).toBeUndefined()
+    if (isExcused) said.add(says)
+  }
+  expect(Array.from(said).join()).toContain("AbortError: ")
 })
 test("a start with a sign from before the clear says that the site was cleared", async () => {
   const forgets = await buildTabs(ASKS_NO_SIGN)
   const found = new Set<string>()
-  for (const clearAt of AWARE.clearsAt) {
-    expect((await startIn(right, AWARE.times, clearAt)).violation).toBeUndefined()
-    const { violation } = await startIn(forgets, AWARE.times, clearAt)
+  for (const clearAt of AWARE_QUESTIONS_MS) {
+    const trouble = { times: AWARE, clearsAt: [clearAt] }
+    expect((await startIn(right, trouble)).violation).toBeUndefined()
+    const { violation } = await startIn(forgets, trouble)
     if (violation) found.add(violation.property).add(violation.cause)
   }
   const all = Array.from(found).join()
   expect(all).toContain(Rule.TELLS_WHY)
-  expect(all).toContain(SENTENCE)
+  expect(all).toContain(NO_REASON)
 })
 test("the excuse doesn't hide a site that refuses its files for good", async () => {
   const refuses = await buildTabs(REFUSES_ALL)
   let excused = 0
-  for (const clearAt of UNAWARES.clearsAt) {
-    const { violation, isExcused } = await startIn(refuses, UNAWARES.times, clearAt)
+  for (const clearAt of ITS_QUESTIONS_MS) {
+    const trouble = { times: UNAWARES, clearsAt: [clearAt] }
+    const { violation, isExcused } = await startIn(refuses, trouble)
     expect(violation?.property).toBe(Rule.TELLS_WHY)
     if (isExcused) excused++
   }

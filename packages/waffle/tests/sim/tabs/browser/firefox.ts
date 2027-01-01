@@ -6,14 +6,14 @@ type Task = () => void
 type Post = (client: string, run: Task) => void
 /** Whether a question about files that a clear has overtaken is refused, or waits for the end of the clear. */
 export const REFUSES = "Firefox refuses a question about files"
+/** `BeginRequestFailureCallback` says this for every kind of question. */
+const ABORTED = "Abort error when calling GetDirectory"
 
 export class FirefoxStorage {
   /** Each file manager owes CloseAll a reply, including a Worker that has parked its file. */
   private readonly users = new Set<OpfsClient>()
   private waiting: Task[] | undefined
   private finish: Task | undefined
-  /** So many clears have begun. */
-  private clears = 0
 
   constructor(private readonly world: World) {}
 
@@ -43,22 +43,25 @@ export class FirefoxStorage {
   /**
    * A question about the folder or a file. What is under way when the client's file manager closes is refused with `undefined`, and with
    * `AbortError` when the manager was only being opened for it: `RejectCallback` in dom/fs/child/FileSystemRequestHandler.cpp and
-   * `CloseAllReceived` in FileSystemBackgroundRequestHandler.cpp. `overtaken` hears that a clear began while the question was under way.
+   * `CloseAllReceived` in FileSystemBackgroundRequestHandler.cpp. `refused` hears of it at once, and the client in this turn.
    */
-  askFiles(client: OpfsClient, post: (answer: Task) => void, overtaken: () => void): Promise<void> {
+  askFiles(
+    client: OpfsClient,
+    post: (answer: Task) => void,
+    refused: (error: DOMException | undefined) => void,
+  ): Promise<void> {
     const isOpen = this.users.has(client)
-    const { clears } = this
     return new Promise((resolve, reject) => {
       const answer = (): void => {
-        if (this.clears > clears) overtaken()
         this.users.add(client)
         resolve()
       }
       const refuses = (): boolean => {
-        overtaken()
-        const isRefused = this.world.pick(REFUSES, 2) === 1
-        if (isRefused) reject(isOpen ? undefined : new DOMException("a clear began", "AbortError"))
-        return isRefused
+        if (this.world.pick(REFUSES, 2) === 0) return false
+        const error = isOpen ? undefined : new DOMException(ABORTED, "AbortError")
+        refused(error)
+        reject(error)
+        return true
       }
       this.request(post, answer, refuses)
     })
@@ -72,7 +75,6 @@ export class FirefoxStorage {
   }
 
   begin(post: Post, closed: (name: string) => void, finish: Task): void {
-    this.clears++
     this.waiting = []
     this.finish = finish
     for (const client of this.users) {

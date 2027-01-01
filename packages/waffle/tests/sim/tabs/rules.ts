@@ -52,9 +52,6 @@ export interface Tabs {
 }
 
 const RESTART = /Restart the browser/
-/** What Firefox says to a start that a clear overtakes: nothing at all, or that a file from before it isn't there. */
-const REFUSED =
-  /the browser refused the site's files and gave no reason|NotFoundError: Entry not found/
 
 /** `hasRival`: another tab has the volume, or had it just now. */
 type IsTrue = (tab: Tab, hasRival: boolean) => boolean
@@ -126,8 +123,7 @@ export class Rules {
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
     if (tab.isRefusedByChance && RESTART.test(error.message))
       return this.excuse(Excuse.BROKEN_FILES, tab)
-    if (tab.isRefusedUnawares && REFUSED.test(error.message))
-      return this.excuse(Excuse.REFUSED_START, tab)
+    if (tab.isRefusedUnawares(error.message)) return this.excuse(Excuse.REFUSED_START, tab)
     const isTold =
       ((tab.hasClearBegun || tab.hasLostFiles) && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))

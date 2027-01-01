@@ -36,6 +36,9 @@ export type TabsRule = (typeof TabsRule)[keyof typeof TabsRule]
 /** The same rule can be broken in other ways, so a test asks for this one. */
 export const LATE_QUESTION = "a question after the clear deletes the files of the tabs after it"
 
+/** So a page calls a refusal for which the browser gives no error. */
+export const NO_REASON = "the browser refused the site's files and gave no reason"
+
 /** Rare states that a search has to reach, or its silence says little. */
 export const TabsWitness = {
   /** Every file manager has answered Firefox and the site is empty. */
@@ -75,8 +78,8 @@ export const TabsExcuse = {
   /** The browser stops a tab when its disk Worker is done with a save, but hasn't given the volume up yet. */
   JUST_SAVED: "excused.a-tab-is-stopped-just-after-a-save",
   /**
-   * Firefox ends the questions about files that a clear overtakes. A start that had no sign by then can't tell why, so it says only that
-   * the browser refused its files. The next tab has to start and save then.
+   * Firefox can refuse an answer about files that a clear overtakes, or about one that it took. A start that had no sign from before the
+   * clear by then can't tell why, so it says only what the browser said. The next tab has to start and save then.
    */
   REFUSED_START: "excused.firefox-refuses-the-files-of-a-start-in-a-clear",
   /** The site's data went between an old tab's question for its files and the answer. In Chromium that can delete what a new tab has made. */

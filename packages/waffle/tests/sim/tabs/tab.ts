@@ -3,6 +3,7 @@ import { Head } from "../../../kernel/tables/store.ts"
 import { PresenceRole as Role, type PresenceState } from "../../../kernel/page/types/tabs.ts"
 import type { FakeLocks } from "../engine.ts"
 import type { Page, Worker } from "./browser/browser.ts"
+import { NO_REASON } from "./names.ts"
 import type * as pageProgram from "./page-program.ts"
 import { WORKSPACE } from "./protocol.ts"
 
@@ -93,8 +94,8 @@ export class Tab {
   private hasSign = false
   /** The same, and a clear has begun since. So that Worker can tell. */
   private hasOldSign = false
-  /** In Firefox: a clear has overtaken a question of its last disk Worker about its files. */
-  private wasOvertaken = false
+  /** What Firefox said when it refused its last disk Worker an answer about its files, each time that one couldn't know of the clear. */
+  private readonly refusals = new Set<string>()
   /** Since its last start, an old tab's question from before a clear has deleted the site's files. Nobody has told this one. */
   hasLostFiles = false
   /** So many of its changes are in the workspace's file. */
@@ -138,17 +139,20 @@ export class Tab {
   }
   /** It has a new disk Worker. */
   forgetsSign(): void {
-    this.hasSign = this.hasOldSign = this.wasOvertaken = false
+    this.hasSign = this.hasOldSign = false
+    this.refusals.clear()
   }
   readsSign(client: string): void {
     this.hasSign ||= this.page.workers.at(-1)?.actor.name === client
   }
-  isOvertaken(client: string): void {
-    this.wasOvertaken ||= this.page.workers.at(-1)?.actor.name === client
+  /** The page hears of it later. By then the Worker can have a new sign, and another clear can have begun. */
+  isRefusedAnswer(client: string, error: DOMException | undefined): void {
+    if (this.page.workers.at(-1)?.actor.name !== client || this.hasOldSign) return
+    this.refusals.add(error ? String(error) : NO_REASON)
   }
-  /** Its start can't know that there was a clear, and the browser may have refused its files for that. */
-  get isRefusedUnawares(): boolean {
-    return !this.isReady && this.wasOvertaken && !this.hasOldSign
+  /** Its start can't know that there was a clear, and this message says what the browser said. */
+  isRefusedUnawares(message: string): boolean {
+    return !this.isReady && Array.from(this.refusals).some((says) => message.includes(says))
   }
   clearBegins(): void {
     this.hasClearBegun = this.hasRuntimeClearBegun = true

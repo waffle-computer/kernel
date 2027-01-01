@@ -111,8 +111,8 @@ export interface FileNews {
   writes(client: string, bytes: Uint8Array, before: Uint8Array): void
   /** It takes the lock away from whoever has it, before that happens. */
   steals(client: string, lock: string): void
-  /** In Firefox: a clear began while its question about the folder or a file was under way. */
-  overtakes(client: string): void
+  /** Firefox refuses it an answer about the folder or a file because of a clear. Often it gives no error for that. */
+  refusesAnswer(client: string, error: DOMException | undefined): void
   /** A page or a Worker knows now which sign the site has. */
   readsSign(client: string): void
   /** It asks who has which lock, of all locks. */
@@ -197,8 +197,8 @@ export class Browser {
   }
   private fileAnswer(files: OpfsClient): Promise<void> {
     const post = (run: () => void): void => this.post(files.name, run, "file")
-    const overtaken = (): void => this.news.overtakes(files.name)
-    return this.firefox?.askFiles(files, post, overtaken) ?? new Promise(post)
+    const refused = (error?: DOMException): void => this.news.refusesAnswer(files.name, error)
+    return this.firefox?.askFiles(files, post, refused) ?? new Promise(post)
   }
   private navigatorOf({ actor, files, bind }: Client): object {
     const { origin } = this
@@ -225,6 +225,7 @@ export class Browser {
         client: files,
         isFirefox: this.firefox !== undefined,
         answer: () => this.fileAnswer(files),
+        lacks: (error) => this.news.refusesAnswer(name, error),
         breaks: (isInTime) => {
           this.world.note({ breaks: name, isInTime })
           this.isBrokenByChance = isInTime

@@ -25,6 +25,7 @@ const reachOf = (origin: Origin, name: string, reach: Partial<Reach>): Reach => 
   origin,
   client: new OpfsClient(name),
   answer: () => Promise.resolve(),
+  lacks: nothing,
   breaks: nothing,
   deletes: nothing,
   refused: nothing,

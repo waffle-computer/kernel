@@ -1,7 +1,7 @@
 /** Short histories of what was wrong once, and of what a person would try first. */
 import { Act, type Step, type TabsInput } from "./acts.ts"
 import { Engine } from "./browser/browser.ts"
-import { FILES_GONE, LATE_QUESTION, TabsExcuse as Excuse } from "./names.ts"
+import { FILES_GONE, LATE_QUESTION, TabsExcuse as Excuse, TabsWitness as Witness } from "./names.ts"
 
 const PHONE = { parks: true, isNewer: false, startsHidden: false } as const
 const DESKTOP = { ...PHONE, parks: false } as const
@@ -307,6 +307,24 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
       step(Act.SHOW, 0, 1200),
       step(Act.LEAVE, 0, REST_MS),
     ],
+  },
+}
+
+/** Each comes to a state that hardly any seed reaches. */
+export const rareCases: Readonly<Record<string, { input: TabsInput; state: Witness }>> = {
+  // Chromium has stopped the first tab, and its disk Worker keeps the lock that it had before the clear. The new tab gets another one.
+  "a new tab after a clear beside a stopped one that led": {
+    state: Witness.OLD_AND_NEW,
+    input: {
+      engine: Engine.Chromium,
+      tabs: [DESKTOP],
+      steps: [
+        step(Act.PUBLISH, 0, REST_MS),
+        step(Act.SUSPEND, 0, REST_MS),
+        step(Act.CLEAR, 0, REST_MS, 2),
+        step(Act.SHOW, 0, REST_MS),
+      ],
+    },
   },
 }
 

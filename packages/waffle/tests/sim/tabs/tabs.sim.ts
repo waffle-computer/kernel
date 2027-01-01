@@ -9,31 +9,32 @@ import {
   faultCases,
   faultsAfterAClear,
   faultsBesideAnException,
+  rareCases,
   repairedCases,
 } from "./cases.ts"
 import { tabsSuite } from "./suite.ts"
 import { playsOf, written } from "./written.ts"
 
-/** About one seed in three hundred has a runtime from before a clear beside one from after it. Three of these do, all in Chromium. */
-const SEEDS = 900
+/** About one seed in a hundred has a tab that waits for a leader that the browser has stopped. */
+const SEEDS = 600
 const code = await prepareSubject(tabsSuite)
 
-/** No run of the history breaks a rule. Answers the traces. */
-async function goesWell(name: string, input: TabsInput): Promise<readonly Lines[]> {
-  const traces: Lines[] = []
+/** No run of the history breaks a rule. Answers what they came to. */
+async function goesWell(name: string, input: TabsInput): Promise<readonly Report[]> {
+  const reports: Report[] = []
   for (const play of playsOf(name, input)) {
-    const { violation, verdict, lines } = await runCase(code, { seed: 0n, ...play })
-    expect(violation).toBeUndefined()
-    expect(verdict).toBe(Verdict.PASSED)
-    traces.push(lines)
+    const report = await runCase(code, { seed: 0n, ...play })
+    expect(report.violation).toBeUndefined()
+    expect(report.verdict).toBe(Verdict.PASSED)
+    reports.push(report)
   }
-  return traces
+  return reports
 }
-type Lines = readonly string[]
+type Report = Awaited<ReturnType<typeof runCase>>
 const isShownBy = (fact: Fact, note: unknown): boolean =>
   typeof note === "object" && note !== null && Bun.deepMatch(fact, note)
 /** How many of these facts a run has come to, one after the other. */
-function reachedBy(lines: Lines, facts: readonly Fact[]): number {
+function reachedBy({ lines }: Report, facts: readonly Fact[]): number {
   const notesOf = (line: string): readonly unknown[] => JSON.parse(line).notes ?? []
   let at = 0
   for (const note of lines.flatMap(notesOf))
@@ -46,6 +47,7 @@ test("all written times belong to a history", () => {
     {},
     repairedCases,
     excusedCases,
+    rareCases,
     faultCases,
     faultsAfterAClear,
     faultsBesideAnException,
@@ -61,8 +63,16 @@ test.each(Object.entries(excusedCases))(
   "%s goes well, and some run needs the exception for just that",
   async (name, { input, excuse, who, after }) => {
     const facts = (after as readonly Fact[]).concat({ excused: who, excuse })
-    const reached = (await goesWell(name, input)).map((lines) => reachedBy(lines, facts))
+    const reached = (await goesWell(name, input)).map((report) => reachedBy(report, facts))
     expect(Math.max(...reached)).toBe(facts.length)
+  },
+  HANG_MS,
+)
+test.each(Object.entries(rareCases))(
+  "%s goes well, and some run comes to its rare state",
+  async (name, { input, state }) => {
+    const reports = await goesWell(name, input)
+    expect(reports.some(({ coverage }) => state in coverage.sometimes)).toBe(true)
   },
   HANG_MS,
 )
@@ -96,7 +106,11 @@ test.each(Object.entries(faultsBesideAnException))(
   HANG_MS,
 )
 
-testSeeds(tabsSuite, SEEDS)
+testSeeds(
+  tabsSuite,
+  SEEDS,
+  Object.values(rareCases).map(({ state }) => state),
+)
 testFaults(
   tabsSuite,
   tabsSuite.mutants.map(({ name }) => name).filter((name) => !(name in faultCases)),
