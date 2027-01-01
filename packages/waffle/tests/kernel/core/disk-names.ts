@@ -18,9 +18,10 @@ import { linesOf } from "./beside-disk.ts"
 import { coreNamed } from "./builds.ts"
 import { atOnce, CREATE, differ, isLeftOutIn, isSaved, PAGE, Volume } from "./disk-volume.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, runCases } from "./findings.ts"
+import { type Cases, type Findings, onWaits, runCases } from "./findings.ts"
 import { standsFor } from "./image.ts"
 import { OwnPage } from "./own-page.ts"
+import { Program } from "./program.ts"
 import {
   bytesOf,
   fillAt,
@@ -35,6 +36,7 @@ import {
   symlink,
   unlink,
 } from "./programs.ts"
+import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const ALL: Readonly<FreeRows> = { inodes: MOST, entries: MOST }
@@ -302,6 +304,29 @@ const cases: Cases = {
     f.equal("the names of /many", disk.names.bring(row), 0)
     f.isWhole(h)
     isSaved(f, volume)
+  },
+  "two programs ask for the same names before the disk answers"(f) {
+    // The files fit once. An open file keeps the directory here when the second answer is due.
+    const rows = 256
+    const { h, disk, core } = new Volume(rows)
+    mkdir(h, "/large")
+    for (let i = 0; i < rows / 2; i++) h.world.five.close(h.open(`/large/f${i}`, CREATE))
+    f.equal("another name", link(h, "/large/f0", "/open/also"), 0)
+    f.equal("the save", disk.commit(), 0)
+    const row = h.world.rowOf("/large")
+    f.equal("the names leave", core.letNamesGo(row, fileIn(h, row), 0).leaving, Leaving.Gone)
+
+    const first = new Program(h)
+    const second = new Program(h)
+    second.by = childOf(h, h.task)
+    f.equal("the open", second.open("/open/also"), 0)
+    const fd = second.opened!
+    const answers = onWaits(second, () => disk.serveLoads())
+    onWaits(first, () => f.equal("the second lookup", second.stat("/large/f2"), 0))
+    f.equal("the first lookup", first.stat("/large/f1"), 0)
+    f.equal("both waited for the disk", answers(), 1)
+    f.equal("the close", second.close(fd), 0)
+    f.isWhole(h)
   },
   "whoever looks at any step is told what is there, or waits"(f) {
     const { volume, row } = fewNames(f)
