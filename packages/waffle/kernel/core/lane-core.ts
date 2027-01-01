@@ -70,6 +70,8 @@ interface Lane {
   readonly called: BlockingImport
   /** Waits for a part of a file that somebody has mapped. */
   readonly part: BlockingImport
+  /** The same for a call that is over, with its result as the argument. The program gets that before its handlers run. */
+  readonly ends: BlockingImport
 }
 /** A call that the module offers. */
 interface Offered {
@@ -142,6 +144,12 @@ const as = (call: unknown): WebAssembly.ImportValue => call as WebAssembly.Impor
 /** The engine takes longer to pass a list on than numbers. A function in Wasm does not look at those that it has no name for. */
 const passed = (call: LaneImport, a: Args): number =>
   call(a[0]!, a[1]!, a[2]!, a[3]!, a[4]!, a[5]!, a[6]!, a[7]!, a[8]!, a[9]!, a[10]!)
+const endCheck = (seat: Seat<Task>, calls: WorkerCalls): BlockingImport => ({
+  arity: 1,
+  restart: Restart.NOINTR,
+  interrupted,
+  call: (result) => (calls.gone(seat.proc) ? GONE : result),
+})
 const newCall = (lane: Lane, made: Offered, args: Args, left = { isLeft: false }): Call => ({
   lane,
   made,
@@ -229,6 +237,7 @@ export class LaneCore {
       window: bytesOf(window, 0),
       called: handlerCheck(seat, calls),
       part: fileWait(seat, this.files),
+      ends: endCheck(seat, calls),
     }
     seat.notes.push({
       // As for other programs: the calls of a handler use files of their own.
@@ -280,8 +289,7 @@ export class LaneCore {
       return this.later.take() ?? now
     }
     if (!isCalled) return result
-    const rest = this.runCalled(lane)
-    return typeof rest === "number" ? result : rest.then(() => result)
+    return this.waits.whole(lane.seat, lane.ends, result, 0, 0, 0, 0)
   }
   private async makeAnew(
     { lane, made, args, left }: Call,
@@ -299,9 +307,6 @@ export class LaneCore {
     made.waiting ??= Jspi.promising(made.plain) as WaitingImport
     this.enter(call)
     return this.end(call, slow, await made.waiting(...args))
-  }
-  private runCalled({ seat, called }: Lane): number | Promise<number> {
-    return this.waits.whole(seat, called, 0, 0, 0, 0, 0)
   }
   /** The module goes on with this call and nothing else until it waits or is over. */
   private enter(call: Call): void {
@@ -421,8 +426,9 @@ export class LaneCore {
   /** A handler can make calls of its own. Refill the shared room on the original stack in goOn. */
   private beforeMask(): number {
     const call = this.now
+    const { seat, called } = call.lane
     this.handed = async () => {
-      call.errno = await this.runCalled(call.lane)
+      call.errno = await this.waits.whole(seat, called, 0, 0, 0, 0, 0)
       return call
     }
     return SLOW

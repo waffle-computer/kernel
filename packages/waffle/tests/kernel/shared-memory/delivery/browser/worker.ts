@@ -6,7 +6,7 @@ import { Busy, MappingCalls } from "../../../../../kernel/shared-memory/calls.ts
 import { workerBuffers } from "../../../../../kernel/shared-memory/delivery/worker.ts"
 import { wakeDisk } from "../../../../../kernel/shared-memory/delivery/system.ts"
 import type { ToWorker } from "../../../../../kernel/worker/messages.ts"
-import { bind } from "../../../../../kernel/worker/join.ts"
+import { bind } from "../../../../../kernel/worker/start/join.ts"
 import { workerWith } from "../../../../../kernel/worker/receive.ts"
 import type { RustCore } from "../../../../../kernel/core.ts"
 import { Head } from "../../../../../kernel/tables/store.ts"

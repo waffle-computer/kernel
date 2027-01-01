@@ -50,12 +50,12 @@ export const looksWithoutTheLock = fault(
   "looks-at-the-files-without-the-lock",
   RestProperty.HEARD,
   kernelFile("..", "store", "disk", "disk-loop.ts"),
-  "listen(isSaveOpen(this.job.w), looksAgain)",
+  "listen(isUnsavedUnlisted(this.job), looksAgain)",
   "listen(hasUnsaved(this.job), looksAgain)",
 )
 const UNSAVED = kernelFile("..", "store", "disk", "unsaved.ts")
 const LOST_CHANGES = kernelFile("page", "own", "lost-changes.ts")
-/** What a page that is left can overlook while a file loses its name. None of them is the known one, see `parts/disk-rest/look.ts`. */
+/** What a page that is left can overlook while a file loses its name. */
 export const leftWithoutANote = [
   // The name went before the page read when the directory was last changed.
   fault(
@@ -70,8 +70,8 @@ export const leftWithoutANote = [
     "page-that-is-left-wants-two-equal-looks",
     RestExtra.LEFT,
     LOST_CHANGES,
-    "if (time <= saved ||",
-    "if (time <= saved || lastChange(files, EMPTIED).time !== time ||",
+    "if (!isInBuffers && (time <= saved ||",
+    "if (!isInBuffers && (time <= saved || lastChange(files, EMPTIED).time !== time ||",
   ),
   // The program ends before it has taken the name away.
   fault(

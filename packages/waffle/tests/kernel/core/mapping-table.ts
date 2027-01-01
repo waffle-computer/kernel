@@ -2,6 +2,7 @@
  * fixtures, so a case can start between admission, fill and publication. */
 import { strictEqual as equal, ok } from "node:assert"
 import type { KernelExports } from "../../../kernel/core/host-calls.ts"
+import { longOf } from "../../../kernel/core/reply.ts"
 import {
   MEMORY_MAP_BASE,
   MEMORY_OBJECT_BASE,
@@ -43,14 +44,16 @@ interface Calls
     brought: number,
     advance: number,
   ): number
-  take_long(caller: number, offset: number): bigint
+  take_long(caller: number, offset: number): number
 }
 
 export function actor(workers: Workers, slot: number, worker: number) {
   const [exports, caller] = workers.by(slot, worker)
   const calls = exports as Calls
-  const stage = (index = 0) =>
-    BigInt.asUintN(64, calls.take_long(caller, index * BigUint64Array.BYTES_PER_ELEMENT))
+  const stage = (index = 0) => {
+    const upper = calls.take_long(caller, index * BigUint64Array.BYTES_PER_ELEMENT)
+    return BigInt.asUintN(64, longOf(...workers.both(caller, upper)))
+  }
   const turn = (action: number, value = 0): number => {
     equal(calls.mapping_turn(caller, action, value), 0)
     return Number(stage())

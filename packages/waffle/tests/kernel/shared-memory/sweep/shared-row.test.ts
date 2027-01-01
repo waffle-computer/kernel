@@ -11,6 +11,7 @@ import { LOAD_ROOM } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
 import { type Alone, PAGE, PIECE, type Scene, STORE_PAGE } from "./fixture.ts"
 import { OTHER, PATH, Stored } from "./stored.ts"
+import { inOne } from "../../core/replies.ts"
 
 await chooseForFile(afterAll)
 const [VALUE, OTHER_VALUE] = [41, 42]
@@ -72,7 +73,7 @@ test("msync hears no error of a file that another one in this Worker saves", asy
 
 /** Asks in the row of this Worker, as after a call that lacks so many pages from `first` on. */
 function questions({ core, caller }: Scene) {
-  const calls = core.kernel as unknown as Alone
+  const calls = inOne(core) as unknown as Alone
   const needs = new Int32Array(
     core.stage.buffer,
     core.stage.byteOffset - AREA.STAGE + AREA.NEED_OF,

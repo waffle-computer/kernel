@@ -4,27 +4,23 @@
  * knows of. Git has no store notes.
  */
 import { afterEach, expect } from "bun:test"
-import { type MappedWorker, mappedWorker } from "../../../../kernel/mapped.ts"
 import { follow, SLOW } from "../../../../kernel/abi/gate.ts"
 import type { Seat } from "../../../../kernel/abi/placement.ts"
 import { Signal } from "../../../../kernel/abi/wire.ts"
 import type { ProgramEntry } from "../../../../kernel/shared-memory/entry/program-entry.ts"
-import { Spread } from "../../../../kernel/worker/options.ts"
 import { type Image, PAGE, pagesOf } from "../../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { auditKernel } from "../../audit/kernel.ts"
-import { bootReleased } from "../../check.ts"
-import { PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
 import { type Task } from "../../../../kernel/worker/task/task.ts"
 import { memoryCalls } from "../../given-memory.ts"
 import { testReleased } from "../../program-tests.ts"
-import { ALL_STEPS_HANG_MS, besideHost } from "../../scene.ts"
+import { ALL_STEPS_HANG_MS } from "../../scene.ts"
 import { sh } from "../../worker/driver.ts"
 import { bind } from "../fixture.ts"
-import { MappedFiles } from "../lifetime/files.ts"
+import type { MappedFiles } from "../lifetime/files.ts"
+import { bootMapped } from "./real-host.ts"
 
 const GIT = "git -c alias.child='!echo child' child"
-const MAP = { module: "runtime_fs", name: "mmap_shared" }
 const X = 100
 /** Room for the loops of the first fill, the copy and its twin. */
 const MORE = 3
@@ -81,46 +77,21 @@ afterEach(async () => {
 
 /** `breaks`: every exchange of a mapping throws. */
 async function boot(doesMap: boolean, breaks = false): Promise<Mapping> {
-  let files!: MappedFiles
   loads = sleeps = handlers = 0
   const load = async () => {
     loads++
     return breaks ? broken : bind
   }
-  const mappings = (worker: ConstructorParameters<typeof MappedFiles>[0]): MappedWorker => {
-    files = new MappedFiles(worker)
-    const made = mappedWorker(worker.core!, worker, load)
-    const { programs } = made
-    return {
-      ...made,
-      selects: ({ shared }) => shared,
-      programs: {
-        ...programs,
-        enter: ({ wanted, memory }, ...given) =>
-          counted(programs.enter({ wanted: wanted.concat(MAP), memory }, ...given), given[0]),
-      },
-    }
-  }
-  const made = (await bootReleased({
-    spread: Spread.NONE,
-    Host: Mapping,
-    mappings,
-  })) as Mapping
-  const page = await besideHost(made, PAGE_OWNER)
-  page.kernel.mutex.mayPark = false
-  files.joinPage(page.kernel.core)
+  const { host: booted, files } = await bootMapped(Mapping, { load, watch: counts })
+  const made = booted as Mapping
   made.behind = files
   made.doesMap = doesMap
   return (host = made)
 }
 /** Counts what the host lets the entry do. All of a handler is in Wasm, because it can sleep. */
-function counted(
-  entry: ProgramEntry | undefined,
-  { broken }: Seat<Task>,
-): ProgramEntry | undefined {
-  if (!entry) return undefined
+function counts(entry: ProgramEntry, { broken }: Seat<Task>): void {
   const [outside, around] = [entry.outside.bind(entry), entry.aroundHandlers.bind(entry)]
-  const counts = (): number => {
+  const count = (): number => {
     handlers++
     return SLOW
   }
@@ -130,9 +101,8 @@ function counted(
   }
   entry.aroundHandlers = (dispatch) => {
     const own = dispatch as unknown as WebAssembly.ImportValue
-    return around(follow("", counts, own, broken) as unknown as () => number)
+    return around(follow("", count, own, broken) as unknown as () => number)
   }
-  return entry
 }
 const broken: typeof bind = (...given) => ({
   ...bind(...given),

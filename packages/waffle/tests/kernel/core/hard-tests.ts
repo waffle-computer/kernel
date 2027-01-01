@@ -1,8 +1,10 @@
 /**
  * One of the long parts of the suite `contract` in a process, with other sizes than there. `LAB_CORE_MODULES` names the modules.
  * `LAB_CORE=rust-checked bun tests/kernel/core/hard-tests.ts noted | stopped [SHARE OF [NAME]] | cut-off [SHARE OF [NAME]] | together [FIRST_SEED COUNT STEPS]`,
- * `shared`, `files`, `disk` and `terminals` with the same as `together`, and with `rust-loads` `between`, `elsewhere [SHARE OF]` and `walks [SPREADS [NAME]]`. All others also look at each store of `rust-checked`, see `store-check.ts`.
+ * `shared`, `files`, `disk`, `terminals` and `threads` with the same as `together`, and with `rust-loads` `between`, `elsewhere [SHARE OF]` and `walks [SPREADS [NAME]]`. All others also look at each store of `rust-checked`, see `store-check.ts`.
  */
+// The kernel keeps the first clock that it sees.
+import "../hosts/clocks.ts"
 import { positiveCount } from "./counts.ts"
 import { stopClock } from "../world.ts"
 import { BESIDE_DISK, done } from "./beside-disk.ts"
@@ -16,6 +18,7 @@ import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { SHARED } from "./together-shared.ts"
 import { FILES } from "./together-files.ts"
 import { TERMINALS } from "./together-terminals.ts"
+import { manyThreads } from "./together-threads.ts"
 import { together } from "./together.ts"
 import { chooseCore } from "./version.ts"
 import { walks } from "./walks.ts"
@@ -29,7 +32,7 @@ if (kind === "histories") {
   await replayHistories(rest)
   process.exit(0)
 }
-const RANDOM = ["together", "shared", "files", "disk", "terminals"]
+const RANDOM = ["together", "shared", "files", "disk", "terminals", "threads"]
 const first = a ?? 1
 const count = b ?? (kind === "disk" ? 32 : 10)
 const steps = c ?? (kind === "disk" ? 1000 : 3000)
@@ -65,9 +68,10 @@ const run = {
     return { text: `beside a disk (${JSON.stringify(done)}) ${text}`, bad: bad.concat(missing) }
   },
   terminals: () => together(first, count, steps, builds, true, TERMINALS),
+  threads: () => manyThreads(first, count, steps, builds, true),
 }[kind]
 const KINDS =
-  "between, elsewhere, walks, noted, stopped, cut-off, together, shared, files, disk, terminals or histories"
+  "between, elsewhere, walks, noted, stopped, cut-off, together, shared, files, disk, terminals, threads or histories"
 if (!run) throw new Error(`${KINDS}?`)
 const { text, bad: found } = await run()
 if (!text && found.length === 0) throw new Error(`no cases selected for ${kind}`)

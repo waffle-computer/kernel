@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { KERNEL_BUILD } from "../../../kernel/core/kernel-build.ts"
 import { buildForPage } from "../../../scripts/build-kernel.ts"
 import { Core, FOLDER_FOR_PAGES } from "./builds.ts"
 import { copyCrates, CRATES } from "./planted.ts"
@@ -19,7 +20,7 @@ export interface Fault {
 /** What the script says about the core in the copy. */
 function saidBy(script: string, scratch: string): string {
   const modules = join(scratch, "modules")
-  buildForPage(scratch, join(modules, FOLDER_FOR_PAGES))
+  buildForPage(scratch, join(modules, FOLDER_FOR_PAGES), KERNEL_BUILD)
   const env = { ...process.env, LAB_CORE: Core.RUST, PLANTED_MODULES: modules }
   const { stdout, stderr } = spawnSync(process.execPath, [script], { env, encoding: "utf8" })
   return stdout + stderr

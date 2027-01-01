@@ -1,4 +1,5 @@
 /** The kernel's end of a lane for `lane-window.test.ts`. It answers what the test says, and keeps the arguments of each call. */
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import {
   L,
   type LaneBuffers,
@@ -11,7 +12,10 @@ import {
 export const ASKED_WORDS = 12
 export interface ScriptedAnswer {
   readonly result: number
-  /** The program's signal handlers run before it, and these are the answers to their own calls. */
+  /** The program's signal handlers run before it: once the call is over, or while it still waits. */
+  readonly afterHandlers?: boolean
+  readonly amidHandlers?: boolean
+  /** The answers to the calls of these handlers. */
   readonly handlers?: readonly ScriptedAnswer[]
   /** A handler jumps out, so nobody waits for this answer any more. */
   readonly isLeft?: boolean
@@ -19,8 +23,8 @@ export interface ScriptedAnswer {
   readonly isGone?: boolean
   /** So many bytes of a message go behind those of earlier calls into `Scripted.sent`. */
   readonly takes?: number
-  /** So many bytes of 7 where this argument points to. */
-  readonly bytes?: { readonly argument: number; readonly count: number }
+  /** So many bytes of 7 where this argument points to, or this far behind that. */
+  readonly bytes?: { readonly argument: number; readonly count: number; readonly skip?: number }
   /** A number where this argument points to. */
   readonly number?: ScriptedNumber
   /** More of them. */
@@ -61,18 +65,30 @@ self.onmessage = ({ data: { lane, asked, sent, answers } }: MessageEvent<Scripte
     taken += count
   }
   const answerWith = (answer: ScriptedAnswer): void => {
-    const { result, handlers, isLeft, isGone, takes = 0, bytes, number, others = [] } = answer
+    const {
+      result,
+      afterHandlers = false,
+      amidHandlers = false,
+      handlers = [],
+      isLeft,
+      isGone,
+    } = answer
+    const { takes = 0, bytes, number, others = [] } = answer
     if (takes > 0) take(takes)
     if (bytes) {
-      const at = argument(bytes.argument)
+      const at = argument(bytes.argument) + (bytes.skip ?? 0)
       new Uint8Array(lane.window).fill(FILL, at, at + bytes.count)
     }
     for (const told of others.concat(number ?? []))
       view.setUint32(argument(told.argument), told.value, true)
-    if (handlers) runHandlers(handlers)
+    const hasHandlers = afterHandlers || amidHandlers
+    if (hasHandlers) {
+      words[L.Result] = amidHandlers ? BLOCK : result
+      runHandlers(handlers)
+    }
     if (isLeft) return
     // The handlers say that they have run.
-    if (handlers) asks()
+    if (hasHandlers) asks()
     words[L.Result] = result
     reply(isGone ? Reply.Gone : Reply.Done)
   }

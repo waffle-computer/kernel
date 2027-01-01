@@ -50,10 +50,10 @@ index 34b0526..8e3c7d6 100644
  pub(crate) mod posix;
 diff --git a/src/new/common/wasi_libc.rs b/src/new/common/wasi_libc.rs
 new file mode 100644
-index 0000000..0a9f1f6
+index 0000000..03bfe79
 --- /dev/null
 +++ b/src/new/common/wasi_libc.rs
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,667 @@
 +//! Declarations shared by WASI and Waffle.
 +
 +use core::iter::Iterator;
@@ -129,18 +129,43 @@ index 0000000..0a9f1f6
 +        pub revents: c_short,
 +    }
 +
-+    pub struct fd_set {
-+        __nfds: usize,
-+        __fds: [c_int; FD_SETSIZE as usize],
-+    }
-+
 +    pub struct pthread_attr_t {
 +        size: [c_long; 9],
 +    }
 +}
 +
++s_no_extra_traits! {
++    pub struct fd_set {
++        __nfds: usize,
++        __fds: [c_int; FD_SETSIZE as usize],
++    }
++}
++
++// Sets are equal when they hold the same descriptors. FD_CLR and select reorder the array and
++// leave old descriptors behind its end.
++#[cfg(feature = "extra_traits")]
++impl PartialEq for fd_set {
++    fn eq(&self, other: &Self) -> bool {
++        let fds = &self.__fds[..self.__nfds];
++        let others = &other.__fds[..other.__nfds];
++        fds.len() == others.len() && fds.iter().all(|fd| others.contains(fd))
++    }
++}
++
++#[cfg(feature = "extra_traits")]
++impl Eq for fd_set {}
++
++#[cfg(feature = "extra_traits")]
++impl hash::Hash for fd_set {
++    fn hash<H: hash::Hasher>(&self, state: &mut H) {
++        // A sum is the same in every order.
++        self.__nfds.hash(state);
++        self.__fds[..self.__nfds].iter().sum::<c_int>().hash(state);
++    }
++}
++
 +// Declare dirent outside of s! so that it doesn't implement Copy, Eq, Hash,
-+// etc., since it contains a flexible array member with a dynamic size.
++// etc., since WASI's contains a flexible array member with a dynamic size.
 +#[repr(C)]
 +#[allow(missing_copy_implementations)]
 +#[derive(Debug)]
@@ -150,7 +175,11 @@ index 0000000..0a9f1f6
 +    /// d_name is declared in WASI libc as a flexible array member, which
 +    /// can't be directly expressed in Rust. As an imperfect workaround,
 +    /// declare it as a zero-length array instead.
++    #[cfg(not(target_os = "waffle"))]
 +    pub d_name: [c_char; 0],
++    /// Room for the longest name, as on Linux.
++    #[cfg(target_os = "waffle")]
++    pub d_name: [c_char; 256],
 +}
 +
 +pub const EXIT_SUCCESS: c_int = 0;
@@ -676,8 +705,8 @@ index 0000000..0a9f1f6
 +    }
 +
 +    pub unsafe fn FD_ZERO(set: *mut fd_set) -> () {
-+        (*set).__nfds = 0;
-+        return;
++        // Callers can pass uninitialized storage and then copy the entire set.
++        set.write_bytes(0, 1);
 +    }
 +}
 +
@@ -1168,10 +1197,10 @@ index 0000000..3f51b39
 +}
 diff --git a/src/new/waffle/fs.rs b/src/new/waffle/fs.rs
 new file mode 100644
-index 0000000..7d2cefd
+index 0000000..94171f9
 --- /dev/null
 +++ b/src/new/waffle/fs.rs
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,278 @@
 +use crate::prelude::*;
 +use crate::{
 +    blkcnt_t, blksize_t, dev_t, gid_t, ino_t, mode_t, nlink_t, off_t, size_t, ssize_t, time_t,
@@ -1378,6 +1407,7 @@ index 0000000..7d2cefd
 +pub const PROT_WRITE: c_int = 2;
 +pub const PROT_EXEC: c_int = 4;
 +
++pub const MAP_FILE: c_int = 0;
 +pub const MAP_SHARED: c_int = 0x01;
 +pub const MAP_PRIVATE: c_int = 0x02;
 +pub const MAP_FIXED: c_int = 0x10;
@@ -1532,10 +1562,10 @@ index 0000000..7b1765f
 +}
 diff --git a/src/new/waffle/mod.rs b/src/new/waffle/mod.rs
 new file mode 100644
-index 0000000..305b78c
+index 0000000..88b7c9d
 --- /dev/null
 +++ b/src/new/waffle/mod.rs
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,117 @@
 +//! The wasm32 Waffle command ABI.
 +
 +pub use crate::new::common::wasi_libc::*;
@@ -1642,6 +1672,7 @@ index 0000000..305b78c
 +    pub fn pipe(fds: *mut c_int) -> c_int;
 +    pub fn pipe2(fds: *mut c_int, flags: c_int) -> c_int;
 +    pub fn flock(fd: c_int, operation: c_int) -> c_int;
++    pub fn lockf(fd: c_int, cmd: c_int, len: off_t) -> c_int;
 +    pub fn fchdir(fd: c_int) -> c_int;
 +    pub fn fchmodat(fd: c_int, path: *const c_char, mode: mode_t, flags: c_int) -> c_int;
 +    pub fn chown(path: *const c_char, uid: uid_t, gid: gid_t) -> c_int;
@@ -1897,10 +1928,10 @@ index 0000000..eacb6f7
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..5411a94
+index 0000000..a813791
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,316 @@
 +use crate::prelude::*;
 +use crate::{pid_t, timespec, uid_t};
 +
@@ -1918,6 +1949,14 @@ index 0000000..5411a94
 +    // A union of an int and a pointer, both 32 bits here.
 +    pub struct sigval {
 +        pub sival_ptr: *mut c_void,
++    }
++
++    pub struct sigevent {
++        pub sigev_value: sigval,
++        pub sigev_signo: c_int,
++        pub sigev_notify: c_int,
++        // musl reserves the rest of the 64-byte record for thread notification.
++        __sev_fields: Padding<[c_char; 52]>,
 +    }
 +}
 +
@@ -2052,6 +2091,11 @@ index 0000000..5411a94
 +pub const SIG_SETMASK: c_int = 2;
 +pub const SA_RESTART: c_int = 0x10000000;
 +pub const SA_SIGINFO: c_int = 4;
++
++pub const SIGEV_SIGNAL: c_int = 0;
++pub const SIGEV_NONE: c_int = 1;
++pub const SIGEV_THREAD: c_int = 2;
++pub const SIGEV_THREAD_ID: c_int = 4;
 +
 +pub const SI_USER: c_int = 0;
 +pub const SI_QUEUE: c_int = -1;

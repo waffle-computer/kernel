@@ -10,7 +10,7 @@ import { answering, newWorker } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { runCases } from "./findings.ts"
 import { Guest, OUT, PAGE, waitingCall } from "./mapping-fixture.ts"
-import { type GroupCalls, halvesOf, MEMBERS, NOW, ROWS } from "./memory-groups/workers.ts"
+import { type GroupCalls, MEMBERS, NOW, ROWS } from "./memory-groups/workers.ts"
 import { Asleep } from "./program.ts"
 import { chooseCore, tablesWith } from "./version.ts"
 
@@ -52,7 +52,8 @@ class Member extends Guest {
     const other = calls.spawn_child(this.caller, NOW, SpawnHow.SHARES_MEMORY, 0, 0, 0)
     assert.ok(other > 0)
     const its = this.core.caller(other)
-    this.runner = halvesOf(calls.new_runner(its))[1]
+    assert.equal(calls.new_runner(its), 0)
+    this.runner = this.core.more
     assert.ok(calls.place_pages(its, this.runner, 1) > 0)
     assert.equal(calls.end(its, 0, NOW), 0)
     this.output.fill(UNTOUCHED)

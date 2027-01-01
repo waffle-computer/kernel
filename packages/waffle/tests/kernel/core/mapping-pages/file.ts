@@ -17,6 +17,7 @@ import { CREATE } from "../disk-volume.ts"
 import { Operation, PAGE, PAGES, partAt, PROT } from "../mapping-fixture.ts"
 import { giveMemory } from "../../given-memory.ts"
 import { newWorker, type World } from "../../world.ts"
+import { inOne } from "../replies.ts"
 
 export const PATH = "/open/mapped"
 export const PIECE = StoreNotes.piece
@@ -55,7 +56,7 @@ function available(wasm: WebAssembly.Exports): wasm is WebAssembly.Exports & Exp
 
 function host({ kernel: { core }, seat }: World) {
   assert.ok(core instanceof RustCore)
-  const api = core.kernel
+  const api = inOne(core)
   assert.ok(available(api))
   return { api, core, calls: new MappingCalls(core), caller: core.caller(seat.proc.slot) }
 }
@@ -203,7 +204,7 @@ export class File {
         api.mapping_pages(caller, part, action, first, count, stamp),
       )
     return new MappingCalls({
-      kernel: { ...api, mapping_pages },
+      kernel: { ...core.kernel, mapping_pages },
       stage: core.stage,
       whole: (work) => core.whole(work),
     })

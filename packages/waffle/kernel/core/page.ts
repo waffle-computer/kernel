@@ -32,7 +32,7 @@ import { type Contents, notDone } from "./host-calls.ts"
 import type { FileImports } from "../shared-memory/files/imports.ts"
 import { noPartNeeded } from "./mapped-needs.ts"
 import type { SteppedResize } from "../shared-memory/files/resize.ts"
-import { answerOf, replyOf } from "./reply.ts"
+import { longOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
 import { areaOf, pagesIn, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
@@ -194,24 +194,27 @@ export interface PageCalls {
 export type PageCall = (calls: PageCalls, core: RustCore, slot: number) => number
 /**
  * Calls of the module about the bytes of a file. The part beside a program copies these between its memory and the stage, or into
- * the pages of a long write. The page has them in an array, so it does that itself, and they move once less. The upper half of an
- * answer is a number of `Answer` or a negative errno, and the lower one how many bytes it is.
+ * the pages of a long write. The page has them in an array, so it does that itself, and they move once less. Each answers a number of
+ * `Answer` or a negative errno, and how many bytes it is in `more`.
  */
 interface ByteCalls {
-  read_at(caller: number, fd: number, place: number, bytes: number, how: number): bigint
-  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
-  write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
-  write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
-  truncate(caller: number, fd: number, bytes: bigint, how: number): bigint
-  write_nothing(caller: number, fd: number, place: number, isList: number, how: number): bigint
-  seek(caller: number, fd: number, offset: bigint, whence: number): bigint
+  read_at(caller: number, fd: number, place: number, bytes: number, how: number): number
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
+  write_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
+  write(caller: number, fd: number, place: number, bytes: number, how: number): number
+  truncate(caller: number, fd: number, bytes: bigint, how: number): number
+  write_nothing(caller: number, fd: number, place: number, isList: number, how: number): number
+  /** One number in two halves, see `longOf`. Below zero it is an answer, and the upper half is then. */
+  seek(caller: number, fd: number, offset: bigint, whence: number): number
 }
+/** One of them, or something else that says how many bytes it is or has an answer below 0, see `PageCore.counted`. */
+type ByteCall = (calls: ByteCalls, caller: number) => number
 /** In the place of the rest of a write that goes to the end of the file each time. */
 const NO_REST = 2 ** 32 - 1
 /** In the place of a place: where the open file is. That moves on with what is written. */
 export const AT_POSITION = -1
-/** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
-const COUNT_BITS = 31
+/** Above these bits is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
+const COUNT = 0x7fff_ffff
 /** A path that does not leave the directory where it begins, see `core/src/rooted.rs`. */
 export interface Rooted {
   /** Bits of `PathHow`. */
@@ -712,8 +715,8 @@ export class PageCore {
     let done = 0
     while (done < into.length) {
       const left = into.length - done
-      const read = (calls: ByteCalls, caller: number): bigint =>
-        calls.read_at(caller, fd, place + done, left, Step.WHOLE)
+      const read: ByteCall = (calls, caller) =>
+        this.counted(calls.read_at(caller, fd, place + done, left, Step.WHOLE))
       const came = this.move(slot, AS_ITSELF, read, Moves.READS)
       if (came === undefined || came < 0) return done > 0 ? done : came
       const count = came & ~NEEDS_MORE
@@ -737,8 +740,8 @@ export class PageCore {
     beside: Beside,
   ): number | undefined {
     if (this.owed) return this.goBack(this.owed)
-    const take = (calls: ByteCalls, caller: number): bigint =>
-      calls.take_pages(caller, fd, place, from.length, Step.WHOLE)
+    const take: ByteCall = (calls, caller) =>
+      this.counted(calls.take_pages(caller, fd, place, from.length, Step.WHOLE))
     const room = this.move(slot, beside, take, Moves.READS)
     if (room === undefined || room < 0) return room
     const count = this.writeBorrowed(slot, fd, from.subarray(0, room), place, beside)
@@ -762,8 +765,8 @@ export class PageCore {
     this.borrower = core.caller(this.processOf(slot))
     try {
       core.held.add(from)
-      const write = (calls: ByteCalls, caller: number): bigint =>
-        calls.write_pages(caller, fd, place, from.length, Step.WHOLE)
+      const write: ByteCall = (calls, caller) =>
+        this.counted(calls.write_pages(caller, fd, place, from.length, Step.WHOLE))
       const count = this.move(slot, beside, write, Moves.WRITES)
       if (count !== undefined && count >= 0) this.borrower = undefined
       return count
@@ -805,12 +808,12 @@ export class PageCore {
     place: number,
     beside: Beside,
   ): number | undefined {
-    const write = (calls: ByteCalls, caller: number): bigint => {
+    const write: ByteCall = (calls, caller) => {
       if (from.length === 0)
-        return calls.write_nothing(caller, fd, place, Number(false), Step.WHOLE)
+        return this.counted(calls.write_nothing(caller, fd, place, Number(false), Step.WHOLE))
       // Whatever came before this try may have used the stage.
       this.instance!.core.stage.set(from)
-      return calls.write(caller, fd, place, from.length, Step.WHOLE)
+      return this.counted(calls.write(caller, fd, place, from.length, Step.WHOLE))
     }
     const count = this.move(slot, beside, write, Moves.WRITES_ALONE)
     const resize = count === Answer.NEEDS ? this.resizeOf(slot, fd) : undefined
@@ -820,12 +823,12 @@ export class PageCore {
   private writeBehindGap(
     resize: SteppedResize,
     slot: number,
-    write: (calls: ByteCalls, caller: number) => bigint,
+    write: ByteCall,
     beside: Beside,
   ): number | undefined {
-    const attempt = (calls: ByteCalls, caller: number): bigint => {
+    const attempt: ByteCall = (calls, caller) => {
       const said = resize.ready()
-      return said < 0 ? replyOf(said) : write(calls, caller)
+      return said < 0 ? said : write(calls, caller)
     }
     for (;;) {
       const errno = this.makeSteps(resize, slot, beside)
@@ -846,7 +849,7 @@ export class PageCore {
   }
   /** Makes all steps of it. 0 after the last one, and otherwise as `make`. */
   private makeSteps(resize: SteppedResize, slot: number, beside: Beside): number | undefined {
-    const step = (): bigint => replyOf(resize.step())
+    const step = (): number => resize.step()
     for (;;) {
       const more = this.move(slot, beside, step, Moves.WRITES_ALONE)
       if (more === undefined || more <= 0) return more
@@ -872,8 +875,8 @@ export class PageCore {
     this.endResizing()
     let how: number = Step.MORE
     for (;;) {
-      const cut = (calls: ByteCalls, caller: number): bigint =>
-        calls.truncate(caller, fd, BigInt(bytes), how)
+      const cut: ByteCall = (calls, caller) =>
+        this.counted(calls.truncate(caller, fd, BigInt(bytes), how))
       const more = this.move(slot, beside, cut, Moves.WRITES_ALONE)
       if (more === undefined || more <= 0) return more
       const resize = this.resizeOf(slot, fd)
@@ -903,28 +906,30 @@ export class PageCore {
   private goBack({ fd, caller, bytes, count }: NonNullable<PageCore["owed"]>): number {
     const { core } = this.instance!
     const calls = core.kernel as unknown as ByteCalls
-    const seek = (): bigint => calls.seek(caller, fd, BigInt(-bytes), Whence.CUR)
-    // One number, which is below 0 for an answer without a position.
-    while (Number(core.whole(seek)) === Answer.BUSY) core.around.awaitLock()
+    const seek = (): bigint => longOf(calls.seek(caller, fd, BigInt(-bytes), Whence.CUR), core.more)
+    while (core.whole(seek) === BigInt(Answer.BUSY)) core.around.awaitLock()
     this.owed = undefined
     return count
+  }
+  /**
+   * What the last of the calls about bytes has come to, and that is `answer`: how many bytes, or the same answer, which is below 0 then.
+   * Bytes of a mapped file come or go after the call, and that makes other calls. So the count has to be read before.
+   */
+  private counted(answer: number): number {
+    return answer < 0 ? answer : this.instance!.core.more & COUNT
   }
   /** Makes one of the calls about bytes, as `make`. */
   private move(
     slot: number,
     beside: Beside,
-    call: (calls: ByteCalls, caller: number) => bigint,
+    call: ByteCall,
     { write, asks }: Moves,
   ): number | undefined {
     const process = this.prepared(slot, beside)
     if (process === undefined) return undefined
     const { core } = this.instance!
     const caller = core.caller(process)
-    let reply = 0n
-    const attempt = (): number => {
-      reply = call(core.kernel as unknown as ByteCalls, caller)
-      return answerOf(reply)
-    }
+    const attempt = (): number => call(core.kernel as unknown as ByteCalls, caller)
     const { parts } = this
     const by = parts?.callOf(process)
     for (;;) {
@@ -940,7 +945,7 @@ export class PageCore {
       }
       if (answer === Answer.NEEDS && asks) return this.bringNeed(process)
       if (answer === Answer.NOT_HERE || answer === Answer.NEEDS) return undefined
-      return answer < 0 ? answer : Number(BigInt.asUintN(COUNT_BITS, reply))
+      return answer
     }
   }
   /** Asks the disk, unless the kernel wants the steps of a `SteppedResize`. `NEEDS` says so. */

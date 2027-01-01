@@ -3,7 +3,7 @@
 import { strict as assert } from "node:assert"
 import { AREA } from "../../../../kernel/core/area.ts"
 import { MemoryMap, MemoryPart } from "../../../../kernel/tables/regions.ts"
-import { answerOf, valueOf } from "../../../../kernel/core/reply.ts"
+import { answerOf, inOne, valueOf } from "../replies.ts"
 import { Answer, OpenHas, OpenHow, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { BufferAction, Busy, MappingCalls, Pages } from "../../../../kernel/shared-memory/calls.ts"
 import { PageTransfer } from "../../../../kernel/shared-memory/pages/transfer.ts"
@@ -124,7 +124,7 @@ export class Host {
     slot: number,
     readonly homes: Map<number, Home>,
   ) {
-    this.calls = core.kernel as unknown as FileCalls
+    this.calls = inOne(core) as unknown as FileCalls
     this.mappings = new MappingCalls(core)
     this.caller = core.caller(slot)
     this.transfer = new FileTransfer(core.stage)

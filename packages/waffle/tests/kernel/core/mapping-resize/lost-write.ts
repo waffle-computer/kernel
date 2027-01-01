@@ -2,7 +2,7 @@
  * show what the same file had behind that, for one stage at most. A write behind a gap shows nothing old. Nobody ever sees bytes of
  * another file, which the last page of a file can have behind the end. */
 import { AREA } from "../../../../kernel/core/area.ts"
-import { answerOf } from "../../../../kernel/core/reply.ts"
+import { answerOf } from "../replies.ts"
 import { Answer, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { Open, Whence } from "../../../../kernel/abi/wire.ts"

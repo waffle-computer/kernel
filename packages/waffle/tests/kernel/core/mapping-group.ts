@@ -25,7 +25,7 @@ import {
   Turn,
 } from "./mapping-table.ts"
 import { memoryWord, processWord } from "./memory-groups/table.ts"
-import { FIRST, type GroupCalls, halvesOf, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
+import { FIRST, type GroupCalls, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
 
 export const core = coreNamed(process.env.LAB_CORE)
 export const isChecked = core === Core.CHECKED
@@ -54,7 +54,7 @@ export interface Calls
   extends GroupCalls, Pick<KernelExports, "pass_memory" | "spawn_thread" | "add_program"> {
   memfd_create(caller: number, bytes: number, flags: number): number
   set_memory_pages(memory: number, pages: number): void
-  take_long(caller: number, offset: number): bigint
+  take_long(caller: number, offset: number): number
   mapping_begin(caller: number, op: number, fd: number, offset: bigint, ...args: number[]): number
   mapping_finish(
     caller: number,
@@ -64,7 +64,7 @@ export interface Calls
     prot: number,
     commit: number,
   ): number
-  mapping_wait(caller: number, how: number): bigint
+  mapping_wait(caller: number, how: number): number
   mapping_fill(caller: number, map: number): number
   mapping_next(caller: number, after: number): number
   mapping_turn(caller: number, action: number, value: number): number
@@ -170,14 +170,15 @@ export class Scene {
   turn(slot: number, action: Action, value = 0): number {
     const [calls, caller] = this.by(slot)
     expect(calls.mapping_turn(caller, action, value)).toBe(0)
-    return Number(calls.take_long(caller, 0))
+    return this.workers.long(caller, calls.take_long(caller, 0))
   }
   enter = (slot: number): number => this.turn(slot, Turn.In)
   /** Out and in again: the turn that the thread is in, and the one that it was told. */
   renew(slot: number): readonly [entered: number, since: number] {
     const entered = this.turn(slot, Turn.Renew)
     const [calls, caller] = this.by(slot)
-    return [entered, Number(calls.take_long(caller, BigUint64Array.BYTES_PER_ELEMENT))]
+    const since = calls.take_long(caller, BigUint64Array.BYTES_PER_ELEMENT)
+    return [entered, this.workers.long(caller, since)]
   }
 
   // Mappings
@@ -207,7 +208,7 @@ export class Scene {
   /** What the host asks after a first call that was sent back. With `NOT_YET` comes the wake word to sleep at. */
   wait(how = 0): readonly [answer: number, wake: number] {
     const [calls, caller] = this.by(LIVING)
-    return halvesOf(calls.mapping_wait(caller, how))
+    return this.workers.both(caller, calls.mapping_wait(caller, how))
   }
   share(part: number, worker: number): void {
     const [page, agent] = this.page
@@ -298,7 +299,7 @@ export class Scene {
   }
   runner(slot: number): number {
     const [calls, caller] = this.by(slot)
-    const [answer, runner] = halvesOf(calls.new_runner(caller))
+    const [answer, runner] = this.workers.both(caller, calls.new_runner(caller))
     expect(answer).toBe(0)
     expect(calls.place_pages(caller, runner, 1)).toBeGreaterThan(0)
     return runner

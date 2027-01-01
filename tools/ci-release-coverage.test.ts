@@ -131,7 +131,9 @@ test("release cache saves an asset inventory only when new complete assets arriv
   const save = steps(record(saved.runs).steps).find((step) =>
     String(step.uses).startsWith("actions/cache/save@"),
   )
-  expect(save?.if).toBe("steps.inventory.outputs.changed == 'true'")
+  expect(save?.if).toBe(
+    "steps.inventory.outputs.changed == 'true' && github.ref == 'refs/heads/main'",
+  )
   expect(String(record(save?.with).key)).toContain("${{ steps.inventory.outputs.inventory }}")
   expect(String(record(save?.with).key)).not.toMatch(/run_id|run_attempt/)
 })

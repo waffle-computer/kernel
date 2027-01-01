@@ -34,7 +34,8 @@ interface Checks {
   two_steps(worker: number, first: number, second: number, how: Ending): number
   /** The first step alone, ended with the wrong savepoint, and then the change is refused. */
   step_while_open(worker: number, first: number): number
-  processes(caller: number): bigint
+  /** Every process as a line on the stage. How many bytes that is stands in `more`. */
+  processes(caller: number): number
   /** A text with parts of these lengths. How long it is then. */
   endless_text(worker: number, first: number, second: number): number
 }
@@ -45,7 +46,6 @@ enum Ending {
   /** The Worker ends with the lock. */
   GONE = 2,
 }
-const ANSWER_SHIFT = 32n
 /** The lock is somebody else's by now. */
 const NOT_THEIRS = -(2 ** 31)
 /** Whoever looks after a Worker that is gone. */
@@ -437,13 +437,11 @@ wrong.push(
 {
   const h = new Hand(false)
   const { kernel, tasks, words, at } = h.world
-  const packed = checksOf(h.world).processes(h.task.slot | (WORKER << Caller.SLOT_BITS))
-  const bytes = Number(BigInt.asUintN(32, packed))
-  equal("the answer", Number(packed >> ANSWER_SHIFT), Answer.DONE)
-  const stage = areaOf(memories.get(kernel.memory)!, at, WORKER).slice(
-    AREA.STAGE,
-    AREA.STAGE + bytes,
-  )
+  const answer = checksOf(h.world).processes(h.task.slot | (WORKER << Caller.SLOT_BITS))
+  equal("the answer", answer, Answer.DONE)
+  const area = areaOf(memories.get(kernel.memory)!, at, WORKER)
+  const bytes = new DataView(area.buffer, area.byteOffset).getUint32(AREA.MORE, true)
+  const stage = area.slice(AREA.STAGE, AREA.STAGE + bytes)
   const parentOf = (slot: number): string => {
     const parent = kernel.proc(slot, P.Parent)
     return parent < 0 ? "" : ` of the parent in row ${parent}`

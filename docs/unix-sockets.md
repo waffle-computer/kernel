@@ -55,6 +55,9 @@ worker.postMessage({ port: listener.port }, [listener.port])
 await listener.close()
 ```
 
+Keep `listener` until a second after that Worker has ended. In Safari a page can stand still for good
+when the object that a sent port leaves behind is freed while the Worker ends.
+
 The port emits `accepted` with a client number and credentials. The socket
 records the connecting image's `generation` at connect time. It matches
 `DisplayGpuClient.generation` and stays with an inherited socket across `exec`.

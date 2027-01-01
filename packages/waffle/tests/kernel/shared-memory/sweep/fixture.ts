@@ -24,6 +24,7 @@ import { Operation, PAGE, PROT } from "../../core/mapping-fixture.ts"
 import { diskCore } from "../../core/version.ts"
 import { giveMemory } from "../../given-memory.ts"
 import { AT_CWD, makeWorld, type World } from "../../world.ts"
+import { inOne } from "../../core/replies.ts"
 
 export { PAGE, PartState }
 export const STORE_PAGE = 4096
@@ -294,7 +295,7 @@ export class Scene {
     return answer
   }
   private async fill(part: number): Promise<void> {
-    const alone = this.core.kernel as unknown as Alone
+    const alone = inOne(this.core) as unknown as Alone
     const pass = new PageTransfer({
       calls: this.calls,
       caller: this.caller,

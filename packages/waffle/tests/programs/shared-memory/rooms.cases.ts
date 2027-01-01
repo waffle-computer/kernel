@@ -12,4 +12,10 @@ const rooms: Case = {
   ),
 }
 
-export default [notYet(rooms)]
+const many: Case = {
+  name: "128 threads exchange with one file at the same time, and most of them find no reserved room",
+  script: "rooms many; echo status $?",
+  out: lines("saw what the next one has stored: 128", "stores in the file: 128", "status 0"),
+}
+
+export default [rooms, many].map(notYet)

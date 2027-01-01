@@ -8,7 +8,7 @@
  */
 import { readdirSync } from "node:fs"
 import { STOPS } from "../../../../../lab/combined/core/stops.ts"
-import { coreFile } from "./files.ts"
+import { coreFile, plainName } from "./files.ts"
 import { STOPS as GROUP_STOPS } from "./memory-groups/stops.ts"
 import { STOPPED } from "./stopped.ts"
 import { isStore, ownerOf, readSites } from "./store-check.ts"
@@ -218,6 +218,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   read_signals: ["let a signalfd read other signals"],
   epoll_control: [
     "watch a pipe that has something",
+    "watch a timer that comes due later, while somebody waits",
     "watch a full pipe, a timer and an epoll",
     "watch a timer that is due in another way",
     "watch one of three no more",
@@ -522,6 +523,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   names_behind: "it only looks",
   one_more_asked: "it only reads what the last call of this Worker needed",
   take_long: "bytes from the stage",
+  keep_more: "a word of the Worker's own, for the next line of JavaScript",
   asked_over: "the question of the thread, which only its own Worker writes",
   ask_disk_alone: "the Worker's own row for questions to the disk, as in `ask_disk`",
   is_brought_alone: "the same row, and nobody waits there",
@@ -628,9 +630,8 @@ for (const [name, cases] of Object.entries(STOPPED_IN))
   for (const one of cases)
     if (!known.has(one)) wrong.push(`${name}: there is no stop test "${one}"`)
 const module = await WebAssembly.compile(await coreFile("plain/kernel.wasm"))
-const offered = WebAssembly.Module.exports(module)
-  .filter(({ kind }) => kind === "function")
-  .map(({ name }) => name)
+const functions = WebAssembly.Module.exports(module).filter(({ kind }) => kind === "function")
+const offered = Array.from(new Set(functions.map(({ name }) => plainName(name))))
 for (const name of offered)
   if (!(name in STOPPED_IN) && !(name in STOPPED_BY) && !(name in CHANGE_NOTHING))
     wrong.push(`${name}: no stop test. Add one to stopped.ts, and its name here`)

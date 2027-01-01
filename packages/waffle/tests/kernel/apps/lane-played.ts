@@ -5,7 +5,6 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { wantedBy } from "../../../kernel/abi/wanted.ts"
 import { Guest } from "../../../kernel/abi/wire.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
-import type { ToWaiting } from "../../../kernel/lane/lane-host.ts"
 import { ALWAYS } from "../../../kernel/lane/shapes.ts"
 import { exited } from "../../../kernel/tables/layout.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -41,8 +40,9 @@ export async function played(
 ): Promise<void> {
   let wrong: unknown
   lanes = await openLanes({ lane: program }, ["lane"], {
-    wanted: (_, _number, { lane, port }) => {
-      port.onmessage = ({ data }: MessageEvent<ToWaiting>) => {
+    wanted:
+      (_, _number, { lane }) =>
+      (data) => {
         if ("ahead" in data) return
         const guest = new Guest()
         const caller = new Caller(lane, guest)
@@ -56,8 +56,7 @@ export async function played(
           wrong = error
           leave(caller)
         }
-      }
-    },
+      },
   })
   const pid = lanes.start(LANE)
   const ended = await lanes.ended()

@@ -607,7 +607,7 @@ test.each([
   },
 )
 
-test("a disk Worker with other locks, and no answer about the page's own: the end waits for neither, and all is given back", async () => {
+test("a disk Worker with other locks that has not said so yet: the end waits for no word of it, and all is given back", async () => {
   await boot(UNMOUNTED)
   await keeperFindsOtherLocks(system)
   const names = [HOME, SECOND].map(lockOf)
@@ -617,11 +617,11 @@ test("a disk Worker with other locks, and no answer about the page's own: the en
   await allGivenBack()
 })
 
-test("a start whose Worker has other locks ends with the system, and says nothing", async () => {
+test("a start whose Worker has other locks and has not said so yet ends with the system, and says nothing", async () => {
   await boot(ALONE)
   onSetup = OnSetup.Late
   const starting = system.start(SECOND)
-  await findsOtherLocks(workers[SECOND]!, NAME)
+  await findsOtherLocks(workers[SECOND]!, lockOf(SECOND))
   const uncaught = await uncaughtIn(async () => {
     await system.stop()
     expect(await isSettled(starting)).toBe(true)
@@ -705,25 +705,27 @@ async function loseKeeper(left: System): Promise<void> {
   disks.at(-1)!.onmessage!({ data: { trouble } })
   await heard()
 }
-/** A Worker finds the page's lock free, and the browser never says whether the page had lost it. */
-async function findsOtherLocks(worker: LingeringWorker | SavingDisk, page: string): Promise<void> {
-  locks.willSayLate(page)
-  worker.onmessage!({ data: { otherLocks: true } })
-  await until(() => locks.asked.includes(page))
+/** A Worker has this lock where the page doesn't see it. The page has told it so, and it never answers. */
+async function findsOtherLocks(
+  worker: LingeringWorker | SavingDisk,
+  lockName: string,
+): Promise<void> {
+  worker.onmessage!({ data: { here: true, lockName } })
+  await until(() => worker.goAhead === false)
 }
 async function keeperFindsOtherLocks(left: System): Promise<void> {
   onDiskSetup = OnSetup.Late
   await startKeeper(left)
   onDiskSetup = OnSetup.Ready
   const disk = disks.at(-1)!
-  await findsOtherLocks(disk, disk.systemName)
+  await findsOtherLocks(disk, lifeLock(disk.systemName))
 }
 async function secondFindsOtherLocks(left: System): Promise<void> {
   onSetup = OnSetup.Late
   void left.start(SECOND)
   onSetup = OnSetup.Ready
-  const { lockName } = workers.at(-1)!
-  await findsOtherLocks(workers.at(-1)!, lockName.slice(0, lockName.lastIndexOf(`-${SECOND}-`)))
+  const worker = workers.at(-1)!
+  await findsOtherLocks(worker, worker.lockName)
 }
 /** Its Worker for lanes wants one more for a program with an adapter. That one lives, or has said nothing yet. */
 async function wantRunner(left: System, number: number): Promise<LingeringWorker> {
@@ -738,7 +740,6 @@ function sayFromLanes(left: System, data: FromLaneWorker): void {
   const { lockName } = left.remotes.get(LANES)!
   workers.find((worker) => worker.lockName === lockName)!.onmessage!({ data })
 }
-/** Answers the name of its own lock and of the page's. */
 function setupOf(runner: LingeringWorker): RunnerSetup {
   if (!runner.runner) throw new Error("this is no Worker for a program with an adapter")
   return runner.runner
@@ -746,7 +747,7 @@ function setupOf(runner: LingeringWorker): RunnerSetup {
 async function runnerFindsOtherLocks(left: System): Promise<void> {
   await left.openLanes()
   const runner = await wantRunner(left, 0)
-  await findsOtherLocks(runner, setupOf(runner).pageLock)
+  await findsOtherLocks(runner, setupOf(runner).lockName)
 }
 /** A process goes on with another program, and nobody hears that the Worker of the one before is gone. */
 async function nextProgramWaits(left: System): Promise<void> {
@@ -766,7 +767,7 @@ async function nextProgramWaits(left: System): Promise<void> {
     const runner = await wantRunner(left, number)
     runner.lockName = setupOf(runner).lockName
     runner.takeLock()
-    runner.onmessage!({ data: { lives: true } })
+    runner.onmessage!({ data: { here: true } })
     sayFromLanes(left, { starting: { runner: number, adapter: 1, pid, parentPid } })
     await heard()
     if (number === 0) sayFromLanes(left, { spent: number })

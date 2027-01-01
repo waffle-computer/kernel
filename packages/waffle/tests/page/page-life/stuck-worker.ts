@@ -3,10 +3,10 @@
  * For `stuck.ts`: the real Worker for programs. Once it is told to, it takes the kernel's lock and begins a change, or takes the mapped file
  * that is there and writes into it. Then it computes for ever, or gives the file back when it may.
  */
-import { bind } from "../../../kernel/worker/join.ts"
+import { bind } from "../../../kernel/worker/start/join.ts"
 import { workerWith } from "../../../kernel/worker/receive.ts"
 import type { ToWorker } from "../../../kernel/worker/messages.ts"
-import type { WorkerSetup } from "../../../kernel/worker/join.ts"
+import type { WorkerSetup } from "../../../kernel/worker/start/join.ts"
 import { G } from "../../../kernel/tables/layout.ts"
 import { MEMORY_OBJECT_BASE, MemoryPart } from "../../../kernel/tables/regions.ts"
 import { dataBytes } from "../../../kernel/shared-memory/home.ts"

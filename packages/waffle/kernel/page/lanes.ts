@@ -3,6 +3,7 @@
  * Workers that they run in. A page loads this file with the first of them.
  */
 import type { NumberedAdapter, PageAdapter } from "../lane/adapters.ts"
+import type { Handing } from "../lane/handing.ts"
 import type {
   RefusedStart,
   RunnerInit,
@@ -10,9 +11,10 @@ import type {
   Starting,
   ToLaneWorker,
 } from "../lane/messages.ts"
+import { safeHanding } from "../lane/sent-ports.ts"
 import type { Adapted, AdaptedFile } from "../late/adapted.ts"
 import { LANES } from "../tables/layout.ts"
-import type { WorkerSetup } from "../worker/join.ts"
+import type { WorkerSetup } from "../worker/start/join.ts"
 import { Runners, type RunnersOptions } from "./runners.ts"
 
 export interface LanesOptions extends RunnersOptions {
@@ -21,6 +23,8 @@ export interface LanesOptions extends RunnersOptions {
   readonly spare?: number | undefined
   /** Tries before an end of a lane goes to sleep. */
   readonly spins?: number | undefined
+  /** Otherwise what is safe in this browser. */
+  readonly handing?: Handing | undefined
   /** What makes their calls. */
   readonly module: WebAssembly.Module
 }
@@ -83,16 +87,17 @@ export class Lanes {
 
   /** Starts the Worker that answers. It asks for the others. Those of the one before are gone. */
   begin(worker: Worker, setup: WorkerSetup): void {
-    const { spare = SPARE, spins, module } = this.options
+    const { spare = SPARE, spins, handing = safeHanding(), module } = this.options
     this.runners.stop()
     this.worker = worker
     for (const { number, isUnused } of this.known.values()) if (isUnused) this.known.delete(number)
     const adapters = Array.from(this.known.values(), numbered)
-    const lanes = { spare, awaitsFirst: this.last === 0, spins, adapters, module }
+    const lanes = { spare, awaitsFirst: this.last === 0, spins, handing, adapters, module }
     worker.postMessage({ setup, lanes } satisfies ToLaneWorker)
   }
   hear(from: Worker, data: RunnerNews): void {
     if ("wanted" in data) this.start(from, data)
+    else if ("waiting" in data) this.runners.give(data.waiting, data.given)
     else if ("starting" in data) this.connect(data.starting)
     else if ("spent" in data) this.runners.end(data.spent)
     else if ("unneeded" in data) this.known.delete(data.unneeded)

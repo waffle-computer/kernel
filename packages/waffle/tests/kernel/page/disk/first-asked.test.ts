@@ -8,6 +8,7 @@ import { DISK_OWNER, G } from "../../../../kernel/tables/layout.ts"
 import { diskStart } from "../../../../kernel/core/disk/parts.ts"
 import { wordsOf } from "../../core.ts"
 import { kernelLayout } from "../../../../kernel/tables/memory.ts"
+import type { GoAhead } from "../../../../kernel/worker/start/seen.ts"
 import { MEMORY_PAGES } from "../../../../kernel/tables/store.ts"
 import { PagesInRust } from "../../../../kernel/core/disk/pages.ts"
 import { FileInMemory } from "../../../../store/disk/memory-file.ts"
@@ -19,11 +20,13 @@ import { coreFile } from "../../core/files.ts"
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
 
-/** It needs no more of its setup until it has found out that it isn't this page's. */
-const SETUP: Partial<DiskSetup> = { version: TABLES_VERSION, name: "one", pageLock: "page" }
+/** It needs no more of its setup until the page has seen its lock. */
+const SETUP: Partial<DiskSetup> = { version: TABLES_VERSION, name: "one", life: "page" }
 type Said = Noted | FromDisk
+/** Whoever doesn't wait for the page's answer has asked for the volume's lock by then. */
+const QUIET_MS = 20
 
-test("a disk Worker has the site's folder before it asks for its first lock", async () => {
+test("a disk Worker has the site's folder before it asks for its first two locks, and asks for no other one unless the page sees them", async () => {
   const said: Said[] = []
   const started = new Worker(new URL("noting-disk-worker.ts", import.meta.url))
   worker = started
@@ -32,10 +35,14 @@ test("a disk Worker has the site's folder before it asks for its first lock", as
     started.onmessage = ({ data }: MessageEvent<Said>) => {
       if (data === Noted.READY) return started.postMessage(SETUP)
       said.push(data)
-      if (typeof data === "object") resolve()
+      if (typeof data !== "object") return
+      if ("otherLocks" in data) return resolve()
+      setTimeout(() => started.postMessage({ goAhead: false } satisfies GoAhead), QUIET_MS)
     }
   })
-  expect(said).toEqual([Noted.FOLDER, Noted.ANSWER, Noted.LOCK, { otherLocks: true }])
+  const here: FromDisk = { here: true, lockName: expect.any(String) as unknown as string }
+  const asked = [Noted.FOLDER, Noted.ANSWER, Noted.LOCK, Noted.LOCK]
+  expect(said).toEqual([...asked, here, { otherLocks: true }])
 })
 
 test("linking the disk leaves its area to its current owner and skips the bridge", async () => {

@@ -32,7 +32,7 @@ import {
   OTHER,
 } from "./mapping-table.ts"
 import { memoryWord } from "./memory-groups/table.ts"
-import { FIRST, halvesOf, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
+import { FIRST, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
 const code = await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
@@ -41,7 +41,7 @@ export const isChecked = core === Core.CHECKED
 const MOST_STORES = 5_000
 
 export type Calls = ReturnType<typeof actor>["calls"] & {
-  mapping_wait(caller: number, how: number): bigint
+  mapping_wait(caller: number, how: number): number
   mapping_split(caller: number, to: number): number
   prepare_exec(caller: number): number
 }
@@ -100,7 +100,7 @@ export function group(isMapped = false) {
 /** Somebody who writes for the process, and is no Worker of the kernel. */
 export function runnerOf(workers: Workers, slot: number): number {
   const [calls, caller] = workers.by(slot)
-  const [answer, runner] = halvesOf(calls.new_runner(caller))
+  const [answer, runner] = workers.both(caller, calls.new_runner(caller))
   equal(answer, Answer.DONE)
   equal(calls.place_pages(caller, runner, 1) > 0, true)
   return runner
@@ -128,11 +128,15 @@ export function everyStop(
   throw new Error("it never ends")
 }
 
-export const said = (calls: Calls, caller: number, how = 0): readonly [number, number] =>
-  halvesOf(calls.mapping_wait(caller, how))
+export const said = (
+  workers: Workers,
+  calls: Calls,
+  caller: number,
+  how = 0,
+): readonly [number, number] => workers.both(caller, calls.mapping_wait(caller, how))
 /** The caller has to wait, until its wake word isn't this. */
-export function asleep(calls: Calls, caller: number): number {
-  const [answer, seen] = said(calls, caller)
+export function asleep(workers: Workers, calls: Calls, caller: number): number {
+  const [answer, seen] = said(workers, calls, caller)
   equal(answer, Answer.NOT_YET)
   return seen
 }
@@ -143,9 +147,9 @@ export function asleep(calls: Calls, caller: number): number {
  */
 export function isLeftAsleep(workers: Workers, seen: number): boolean {
   const [calls, caller] = workers.by(HOME)
-  if (said(calls as unknown as Calls, caller, Step.AGAIN)[0] !== Answer.DONE) return false
+  if (said(workers, calls as unknown as Calls, caller, Step.AGAIN)[0] !== Answer.DONE) return false
   const [page, agent] = workers.page
-  equal(halvesOf(page.new_runner(agent))[0], Answer.DONE)
+  equal(page.new_runner(agent), Answer.DONE)
   return workers.of(HOME, P.Wake) === seen
 }
 /** Nothing has changed after a refusal, but for hints. */

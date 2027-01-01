@@ -11,7 +11,9 @@ import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
 import { type LaterOrder, Making } from "../../../kernel/core/making.ts"
 import type { Beside, PageCore } from "../../../kernel/core/page.ts"
-import { answerOf } from "../../../kernel/core/reply.ts"
+import type { Offers } from "../../../kernel/core/host-calls.ts"
+import { WIDE } from "../../../kernel/abi/module-shape.ts"
+import { longOf } from "../../../kernel/core/reply.ts"
 import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kernel/core/tables.ts"
 import { PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
@@ -67,10 +69,11 @@ const LateMode = { PROGRAM: 0o755, FILE: 0o644 } as const
 
 /** What the module offers to whoever is around it, and to no program. */
 interface Saves {
-  save_all(caller: number): bigint
-  saved(caller: number, ticket: number): bigint
+  /** One long number, see `longOf`. */
+  save_all(caller: number): number
+  saved(caller: number, ticket: number): number
 }
-type Truncate = (caller: number, fd: number, size: bigint, how: number) => bigint
+type Truncate = (caller: number, fd: number, size: bigint, how: number) => number | bigint
 
 /** What the module gets with its start, for the Worker of this kernel. */
 const startOf = (modules: CoreModules, { at, worker }: TableOwner, planted: number) => ({
@@ -78,7 +81,7 @@ const startOf = (modules: CoreModules, { at, worker }: TableOwner, planted: numb
 })
 /** The disk Worker's instance. Whenever it has given the lock back, others can have a turn. */
 class PausingCore extends RustCore {
-  declare readonly kernel: WebAssembly.Exports
+  declare readonly kernel: Offers
   constructor(modules: CoreModules, kernel: TableOwner, planted: number, onUnlocked: () => void) {
     super(modules, kernel, startOf(modules, kernel, planted))
     const pausing =
@@ -90,7 +93,7 @@ class PausingCore extends RustCore {
       }
     const calls = Object.entries(this.kernel).filter(isCallOfDisk)
     const all = calls.map(([name, call]) => [name, pausing(call)] as const)
-    this.kernel = { ...this.kernel, ...Object.fromEntries(all) }
+    this.kernel = { ...this.kernel, ...Object.fromEntries(all) } as Offers
   }
 }
 type Call = (...given: readonly number[]) => number
@@ -150,7 +153,7 @@ class SecondStep {
  * the page doesn't. Whoever does it can be ended between two of them.
  */
 class SteppedCore extends RustCore {
-  declare readonly kernel: WebAssembly.Exports
+  declare readonly kernel: Offers
   /** Comes between two steps of a program. */
   afterStep: (() => void) | undefined
   private readonly secondStep: SecondStep | undefined
@@ -172,12 +175,17 @@ class SteppedCore extends RustCore {
     this.secondStep = secondStep
     this.slot = super.createHost(ROOT_UID, ROOT_UID, NO_MASK)
     if (this.slot < 0) throw new Error(`the page cannot start its process: ${this.slot}`)
-    const cut = this.kernel.truncate as unknown as Truncate
-    const truncate: Truncate = (caller, fd, size, how) => {
-      if ((how & Step.LATER) !== 0) this.afterStep?.()
-      return cut(caller, fd, size, how)
+    const stepping = (name: string): [string, Truncate] => {
+      const cut = this.kernel[name] as unknown as Truncate
+      const truncate: Truncate = (caller, fd, size, how) => {
+        if ((how & Step.LATER) !== 0) this.afterStep?.()
+        return cut(caller, fd, size, how)
+      }
+      return [name, truncate]
     }
-    this.kernel = { ...this.kernel, truncate }
+    // The page opens a file through the part beside programs, which calls the second one.
+    const both = ["truncate", `${WIDE}truncate`].map(stepping)
+    this.kernel = { ...this.kernel, ...Object.fromEntries(both) } as Offers
   }
   get endsAfterStep(): boolean {
     return this.secondStep?.isOn ?? false
@@ -354,21 +362,24 @@ class CallsInRust implements Calls {
   }
 
   save(): Save {
-    const answer = this.ask("save_all", (saves, caller) => saves.save_all(caller))
+    const answer = this.ask("save_all", (saves, caller, core) =>
+      longOf(saves.save_all(caller), core.more),
+    )
     if (answer <= 0n) return { ticket: undefined, result: Number(answer) }
     this.watch.waitsForSave("save_all")
     return { ticket: Number(BigInt.asIntN(TICKET_BITS, answer)), result: 0 }
   }
   saved(ticket: number): number {
-    return Number(
-      this.ask("saved", (saves, caller) => BigInt(answerOf(saves.saved(caller, ticket)))),
-    )
+    return Number(this.ask("saved", (saves, caller) => BigInt(saves.saved(caller, ticket))))
   }
   /** What it answers, or -errno. Below those are the numbers of `Answer`, and none of them may come here. */
-  private ask(name: string, call: (saves: Saves, caller: number) => bigint): bigint {
+  private ask(
+    name: string,
+    call: (saves: Saves, caller: number, core: RustCore) => bigint,
+  ): bigint {
     return this.watch.made(name, () => {
       const answer = this.page.ask((core) =>
-        core.whole(() => call(core.kernel as unknown as Saves, core.caller(this.slot))),
+        core.whole(() => call(core.kernel as unknown as Saves, core.caller(this.slot), core)),
       )
       if (answer === undefined) return leave(name)
       if (answer <= Answer.NOT_YET) throw new Error(`it answers ${answer}`)

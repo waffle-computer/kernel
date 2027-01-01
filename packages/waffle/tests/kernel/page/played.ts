@@ -1,6 +1,6 @@
 /** What a page has of its browser, for a system that runs without one. */
 import { spyOn } from "bun:test"
-import type { WorkerSetup } from "../../../kernel/worker/join.ts"
+import type { WorkerSetup } from "../../../kernel/worker/start/join.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { FakeLocks } from "../../../../../tools/waffle-sim/origin/locks.ts"
 import { buildOf, Core } from "../core/builds.ts"

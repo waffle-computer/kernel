@@ -20,6 +20,7 @@ import { untilObserved } from "../../../testing/page-wait.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 import { KEPT_CASES } from "./page-life-kept.ts"
+import { STARTING_CASES } from "./page-life-starting.ts"
 import { STOPPED_CASES } from "./page-life-stopped.ts"
 
 const READY = "life"
@@ -862,7 +863,7 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       work: endTakesNoteBack,
     },
   )
-  .concat(STOPPED_CASES, KEPT_CASES)
+  .concat(STOPPED_CASES, KEPT_CASES, STARTING_CASES)
 
 async function pageLife(run: TestRun): Promise<void> {
   const chosen = run.choose(

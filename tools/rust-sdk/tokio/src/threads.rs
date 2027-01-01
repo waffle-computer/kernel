@@ -50,9 +50,14 @@ async fn exchange() -> io::Result<()> {
 }
 
 pub fn check() -> io::Result<()> {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()?
-        .block_on(exchange())
+        .build()?;
+    // On Linux, TOKIO_WORKER_THREADS of whoever runs the test may ask for another number.
+    #[cfg(target_family = "wasm")]
+    assert_eq!(
+        runtime.metrics().num_workers(),
+        std::thread::available_parallelism()?.get()
+    );
+    runtime.block_on(exchange())
 }

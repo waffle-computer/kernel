@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Format and lint of the kernel's core. CI and `bin/check` run this.
+# Format and lint of the kernel's crates, and the tests of the one that is tried by itself. CI and `bin/check` run this.
 set -euo pipefail
 cd "$(dirname "$0")"
 cargo fmt --all -- --check
@@ -12,3 +12,5 @@ cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warn
 # The module that programs exchange shared memory with.
 cargo fmt --manifest-path crates/kernel/exchange/Cargo.toml -- --check
 cargo clippy --locked --manifest-path crates/kernel/exchange/Cargo.toml --all-targets -- -D warnings
+# On shared memories of its own, with several threads.
+cargo test --locked --manifest-path crates/kernel/exchange/Cargo.toml

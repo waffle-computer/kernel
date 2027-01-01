@@ -13,6 +13,7 @@ import { Fate, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { listOf } from "../../../kernel/core/install/image-in-rust.ts"
 import { type Made, makePart } from "../../../kernel/core/making-in-rust.ts"
+import { longOf } from "../../../kernel/core/reply.ts"
 import { Making, ORDER, type Order, partsOf } from "../../../kernel/core/making.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -544,7 +545,8 @@ function makeBeside({ disk }: NearDisk, world: World, order: Order): number {
     const { answer } = makePart(core, partsOf([order])[0]!)
     if (answer === 0) return waits
     // The core says when it has asked often enough.
-    const errno = answer === Answer.NEEDS ? Number(ask(core.caller(HOME), waits)) : answer
+    const errno =
+      answer === Answer.NEEDS ? Number(longOf(ask(core.caller(HOME), waits), core.more)) : answer
     if (errno < 0) {
       wrong.push(`${told(order)} with a disk: ${errno}`)
       return waits
@@ -596,7 +598,7 @@ function cold(): void {
   near.end()
 }
 interface AsksDisk {
-  ask_disk(caller: number, asked: number): bigint
+  ask_disk(caller: number, asked: number): number
 }
 
 /** More files than there are rows in memory. A list waits until the disk has taken some of them, and none is missing then. */

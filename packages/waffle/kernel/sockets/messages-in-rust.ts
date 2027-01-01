@@ -4,7 +4,6 @@ import { FILES_PER_MESSAGE, Message as Flag } from "../abi/socket-wire.ts"
 import { AREA } from "../core/area.ts"
 import type { RustCore } from "../core/core.ts"
 import type { PageCalls, PageCore } from "../core/page.ts"
-import { answerOf, valueOf } from "../core/reply.ts"
 import { Answer, END_MESSAGE, NEEDS_MORE, Step } from "../core/shared-numbers.ts"
 import { Errno } from "../tables/layout.ts"
 import { unlessTaken } from "../tables/lock.ts"
@@ -35,9 +34,12 @@ interface MessageCalls extends PageCalls {
     ): number
   }
 }
-/** What the module offers for a read that hears of files. `peek` takes the bytes away unless `how` has `PEEK`. */
+/**
+ * What the module offers for a read that hears of files. `peek` takes the bytes away unless `how` has `PEEK`, and says in `RustCore.more`
+ * what has come.
+ */
 interface Receives {
-  peek(caller: number, fd: number, bytes: number, how: number, from: number): bigint
+  peek(caller: number, fd: number, bytes: number, how: number, from: number): number
   received_files(caller: number): number
 }
 const receivesOf = (rust: RustCore): Receives => rust.kernel as unknown as Receives
@@ -132,15 +134,14 @@ export class MessagesInRust implements PageMessages {
     const how = Step.LATE | Step.CLOEXEC | Step.REPORT_FILES | later | (room << Step.FILES_SHIFT)
     return rust.whole(() => {
       // It hears how much the call still wants, so that it doesn't cut a message that has room there.
-      let reply = calls.peek(caller, fd, most - done, how, NOTHING_SKIPPED)
-      while (answerOf(reply) === Answer.BUSY) {
+      let answer = calls.peek(caller, fd, most - done, how, NOTHING_SKIPPED)
+      while (answer === Answer.BUSY) {
         rust.around.awaitLock()
-        reply = calls.peek(caller, fd, most - done, how, NOTHING_SKIPPED)
+        answer = calls.peek(caller, fd, most - done, how, NOTHING_SKIPPED)
       }
-      const answer = answerOf(reply)
       if (answer !== Answer.DONE)
         return this.core.sure(answer === Answer.NOT_HERE ? undefined : answer)
-      const came = valueOf(reply)
+      const came = rust.more
       const count = countOf(came)
       into.set(rust.stage.subarray(0, count), done)
       // The files are open already, and the next call of the kernel would write over their numbers. So nothing else may come before this.

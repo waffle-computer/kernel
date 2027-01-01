@@ -162,9 +162,10 @@ if (errors.some((error) => error?.code === "OWNER_LOST"))
 ```
 
 After a [broken kernel table](troubleshooting.md#broken-kernel-table) `dispose()` rejects with
-that error alone, and changes since the last completed save are lost then too. It has no `code`:
-only its message, which begins with `Broken kernel table`, tells it apart. So an error without
-`OWNER_LOST` does not prove that everything was saved.
+that error alone. Changes since the last confirmed save may be lost then, but one that was already
+on its way to the disk can still arrive. Open the workspace again and look at the files before you
+repeat a change. The error has no `code`: only its message, which begins with `Broken kernel table`,
+tells it apart. So an error without `OWNER_LOST` does not prove that everything was saved.
 
 The message of an `OWNER_LOST` error names the workspace and says where shutdown stopped. A write can reach the disk
 even if the page never gets the confirmation. After the workspace is already lost,

@@ -4,7 +4,7 @@ import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
-import { answerOf, valueOf } from "../../../../kernel/core/reply.ts"
+import { answerOf, inOne, valueOf } from "../replies.ts"
 import { Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { Busy, Pages } from "../../../../kernel/shared-memory/calls.ts"
@@ -179,7 +179,7 @@ export class Program extends Shared {
   readonly caller = this.file.program.caller
   readonly parts = workerFiles(this.core, this.publish, this.buffers)
   readonly imports = new FileImports(this.parts)
-  readonly calls = this.core.kernel as unknown as FileCalls
+  readonly calls = inOne(this.core) as unknown as FileCalls
   readonly area = new DataView(
     this.core.stage.buffer,
     this.core.stage.byteOffset - AREA.STAGE,

@@ -8,6 +8,7 @@ import { newSeat, promisedWaits, type Seat } from "../../../kernel/abi/placement
 import { Clock, ENOSYS, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
+import type { Offers } from "../../../kernel/core/host-calls.ts"
 import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
@@ -25,6 +26,7 @@ import { AT_CWD, OTHER, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { childOf } from "./relatives.ts"
+import { nameForWasm } from "./replies.ts"
 
 /** What an import returns when its answer comes later. */
 const NOTED = -0x7777
@@ -101,22 +103,24 @@ export class Lanes {
     const parts = files ?? new FileImports(workerFiles(core, publishFor(core)))
     this.rust = new LaneCore(watched, module, calls, waits, later, parts)
   }
-  private watch(kernel: WebAssembly.Exports): WebAssembly.Exports {
+  private watch(kernel: Offers): Offers {
     const watched = WATCHED.map((name) => {
-      const make = kernel[name] as (...args: Args) => bigint
-      const tells = (...args: Args): bigint => {
+      const offered = nameForWasm(kernel, name)
+      const make = kernel[offered] as unknown as (...args: Args) => bigint | number
+      const tells = (...args: Args): bigint | number => {
         this.onCall(name)
         const errno = this.failsWith(name)
         return errno === undefined ? make(...args) : BigInt(-errno) << 32n
       }
-      return [name, tells] as const
+      return [offered, tells] as const
     })
-    const look = kernel.is_brought as (...args: Args) => bigint
+    const offered = nameForWasm(kernel, "is_brought")
+    const look = kernel[offered] as unknown as (...args: Args) => bigint
     const looks = (...args: Args): bigint => {
       this.onLook()
       return look(...args)
     }
-    return { ...kernel, ...Object.fromEntries(watched), is_brought: looks }
+    return { ...kernel, ...Object.fromEntries(watched), [offered]: looks } as Offers
   }
   /** Only for a case that asks: from then on whoever waits for the lock needs it to be there. */
   get rival(): Rival {

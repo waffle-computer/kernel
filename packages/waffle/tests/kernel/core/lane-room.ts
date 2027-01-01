@@ -58,6 +58,7 @@ import { copyCrates, CRATES, REPOSITORY } from "./planted.ts"
 import { atMoment, inTime, putQuestions, toRead } from "./polling.ts"
 import { makeFarApart, resize } from "./programs.ts"
 import { childOf } from "./relatives.ts"
+import { nameForWasm } from "./replies.ts"
 import type { Site } from "./sim.ts"
 import { inet } from "./socket-steps.ts"
 import { chooseCore } from "./version.ts"
@@ -438,11 +439,9 @@ class Room {
    */
   private writes(): Imports[string] {
     type Made = (...args: Args) => bigint
-    const { list, write, rest } = this.core.kernel as unknown as {
-      readonly list: Made
-      readonly write: Made
-      readonly rest: Made
-    }
+    const { kernel } = this.core
+    const made = (name: string) => kernel[nameForWasm(kernel, name)] as unknown as Made
+    const [list, write, rest] = [made("list"), made("write"), made("rest")]
     const some = (bytes: number): number =>
       this.way.isWhole || bytes > LONG_BYTES ? bytes : Math.min(bytes, SHORT)
     const isShort = (fd: number, how: number): boolean =>
@@ -483,7 +482,12 @@ class Room {
       },
       rest: (caller: number) => (this.left > 0 ? BigInt(this.left) : rest(caller)),
     }
-    return calls as unknown as Imports[string]
+    return Object.fromEntries(
+      Object.entries(calls).map(([name, call]) => [
+        nameForWasm(kernel, name),
+        call as WebAssembly.ImportValue,
+      ]),
+    )
   }
 
   private stray(what: string): void {

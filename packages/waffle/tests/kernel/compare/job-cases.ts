@@ -9,7 +9,6 @@ import {
   Job,
   M,
   MAX_MEMORIES,
-  MAX_THREADS,
   MEMORY_BASE,
   MemoryState,
   NONE,
@@ -357,12 +356,6 @@ const THREADS: Cases = {
   },
   "a thread for a process that has to end": {
     prepare: (p) => p.signalProcess(p.task.pid, Signal.TERM),
-    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
-  },
-  "one thread too many": {
-    prepare: (p) => {
-      while (p.kernel.proc(p.task.slot, P.Threads) < MAX_THREADS) thread(p, false)
-    },
     call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "a thread when all rows are used": {

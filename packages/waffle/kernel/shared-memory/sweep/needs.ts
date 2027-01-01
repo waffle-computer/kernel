@@ -1,4 +1,5 @@
 import { AREA } from "../../core/area.ts"
+import { longOf } from "../../core/reply.ts"
 import { Answer, type RustCore } from "../../core.ts"
 import { PAGE_OWNER } from "../../tables/layout.ts"
 import { ROOM_TRIES } from "../../tables/store.ts"
@@ -23,22 +24,25 @@ export interface Needs<T> {
 }
 
 interface Asking {
-  ask_disk_alone(caller: number, asked: number): bigint
+  /** One number in two halves, see `longOf`. */
+  ask_disk_alone(caller: number, asked: number): number
   is_brought_alone(caller: number, ticket: bigint): number
 }
 
 /** For the page and for Workers with programs: a question in the Worker's own row, which belongs to no thread. */
 export function askDisk(core: RustCore): Needs<bigint> {
   const calls = core.kernel as unknown as Asking
+  const ask = (caller: number, asked: number): bigint =>
+    longOf(calls.ask_disk_alone(caller, asked), core.more)
   const counts = core.worker === PAGE_OWNER ? pageCounts(core) : undefined
   return {
     capture(caller, asked) {
-      if (!counts) return calls.ask_disk_alone(caller, asked)
+      if (!counts) return ask(caller, asked)
       // Rust counts for the page by itself, across all that the page does. That count belongs to its other calls.
       const before = counts.slice()
       counts[0] = asked
       try {
-        return calls.ask_disk_alone(caller, asked)
+        return ask(caller, asked)
       } finally {
         counts.set(before)
       }

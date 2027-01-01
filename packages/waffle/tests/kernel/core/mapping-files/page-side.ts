@@ -7,6 +7,7 @@ import { serveFiles } from "../../../../kernel/shared-memory/files/page.ts"
 import { FileVisits } from "../../../../kernel/shared-memory/files/visit.ts"
 import type { Volume } from "../disk-volume.ts"
 import { PATH } from "../mapping-pages/file.ts"
+import { inOne } from "../replies.ts"
 import { coreOf, pageBeside, pageProcess } from "../page-world.ts"
 import { Shared, tick } from "./shared.ts"
 
@@ -59,8 +60,9 @@ export class PageSide extends Shared {
     }
   }
   get position(): number {
-    const seek = this.page.needed.kernel.seek as (...given: (number | bigint)[]) => bigint
-    return Number(seek(this.page.needed.caller(this.slot), this.fd, 0n, Whence.CUR))
+    const { needed } = this.page
+    const seek = inOne(needed).seek as (...given: (number | bigint)[]) => bigint
+    return Number(seek(needed.caller(this.slot), this.fd, 0n, Whence.CUR))
   }
   async visit(offset: number, length: number, signal = never) {
     const shown: number[][] = []

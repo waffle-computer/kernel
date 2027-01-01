@@ -249,6 +249,7 @@ class Needy extends HostCalls {
     wait_into: () => 0,
     abandon: () => undefined,
   }
+  readonly more = 0
   readonly worker = WORKER
   protected readonly words = Int32Array.of(Answer.NEEDS, 0, 0)
   readonly stage = new Uint8Array(0)

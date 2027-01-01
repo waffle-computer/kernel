@@ -46,7 +46,7 @@ function cutRunners(): number {
   equal(end(), 0)
   same(counts(), [2, 0])
   equal(workers.of(OTHER, P.InTurn), Side.Even)
-  const seen = asleep(calls, caller)
+  const seen = asleep(workers, calls, caller)
   const steps = everyStop(workers, PAGE_OWNER, runnerGone, (step) => {
     if (isLeftAsleep(workers, seen)) throw new Error(`nobody is woken at store ${step}`)
     runnerGone()
@@ -55,7 +55,7 @@ function cutRunners(): number {
   runnerGone()
   same(counts(), [1, 0])
   equal(words[base + M.Torn], 0)
-  same(said(calls, caller, Step.AGAIN), [Answer.DONE, 0])
+  same(said(workers, calls, caller, Step.AGAIN), [Answer.DONE, 0])
   different(workers.of(HOME, P.Wake), seen)
   return steps
 }

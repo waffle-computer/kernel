@@ -24,7 +24,7 @@ function lostMember(isMapped: boolean, hasRunner: boolean) {
   const runner = hasRunner ? runnerOf(workers, OTHER) : undefined
   const [page, agent] = workers.page
   const living = (): number => rowAt(words, memory).words[GroupRow.Members]!
-  const wait = (): readonly [number, number] => said(calls, caller, Step.AGAIN)
+  const wait = (): readonly [number, number] => said(workers, calls, caller, Step.AGAIN)
 
   /** The Worker is gone, and only the runner of the member may be left. */
   const isBuried = (): void => {

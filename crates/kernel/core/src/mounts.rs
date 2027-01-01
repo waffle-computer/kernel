@@ -12,14 +12,13 @@ use crate::path::{Miss, Who, above, skip_slashes};
 use crate::rights::expect;
 use crate::room::with_room;
 use crate::rooted::keeps_name;
-use crate::signals::rows_in_use;
 use crate::whole_path::name_in;
 use abi::layout::{Errno, FileType, MountState, mode_flag};
 use abi::{Answer, Refusal, Small};
 use ground::Cut;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{EntryId, InodeId, Node, Slot, VolumeId};
+use ground::ids::{EntryId, InodeId, Node, VolumeId};
 use ground::lock::{Outside, Quiet};
 use ground::tables::area::{Area, Side};
 use ground::tables::store::{Mode, head};
@@ -224,28 +223,31 @@ fn lead(edit: Edit, name: EntryId, to: InodeId) {
     edit.open_names(Names::Move, to, to);
     edit.set(name.row().child(), Some(to));
 }
-/// Something in it is open or somebody's directory, a `truncate` hasn't come to its end there, or another volume is mounted in it.
+/// Somebody holds a file or a directory in it, or another volume is mounted in it. `opens` counts everybody who holds one: each handle,
+/// also of somebody's directory, a `truncate` that hasn't come to its end, and a mapped file, which needs no descriptor for that.
 #[inline(always)]
 fn is_busy(quiet: Quiet, volume: VolumeId) -> bool {
-    let is_computed = VolumeId::computed().is_some_and(|(computed, _)| computed == volume);
-    let is_open = open_nodes(quiet).any(|node| match node {
-        Node::Stored(inode) => is_in(inode, volume),
-        Node::Computed(_) => is_computed,
-    });
-    let is_cut = |slot: Slot| {
-        slot.row()
-            .cuts()
-            .get()
-            .inode()
-            .is_some_and(|inode| is_in(inode, volume))
+    let root = volume.row().root().get();
+    let is_held = |inode: InodeId| {
+        // The mount itself has its root open.
+        let by_mount = u32::from(root == Some(inode));
+        is_in(inode, volume) && !inode.row().opens().is(by_mount)
     };
-    is_open
-        || rows_in_use(quiet).any(is_cut)
+    (1..head().inode_high().get() as i32)
+        .filter_map(InodeId::from_word)
+        .any(is_held)
+        || is_computed_open(quiet, volume)
         || VolumeId::used().any(|other| {
             let name = other.row().name().get();
             let directory = name.and_then(|name| name.row().parent().get());
             directory.is_some_and(|directory| is_in(directory, volume))
         })
+}
+/// The files of `/proc` have no rows that could count this.
+#[inline(always)]
+fn is_computed_open(quiet: Quiet, volume: VolumeId) -> bool {
+    let is_computed = VolumeId::computed().is_some_and(|(computed, _)| computed == volume);
+    is_computed && open_nodes(quiet).any(|node| matches!(node, Node::Computed(_)))
 }
 
 /// Frees a part of what was in a volume that nobody can reach any more, and answers what to call this with to free the next part, or

@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import { EAGAIN, EINVAL, EPERM } from "../../../../core/control/errno.ts"
-import { answerOf, valueOf } from "../../../../kernel/core/reply.ts"
+import { answerOf, valueOf } from "../replies.ts"
 import { Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Busy, MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { atomicInstruction } from "../../../../kernel/shared-memory/exchange/atomic.ts"
