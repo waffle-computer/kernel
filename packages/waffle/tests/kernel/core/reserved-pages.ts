@@ -1,14 +1,11 @@
 /**
  * Pages behind the end of a file, and the mark in its row without which a cut doesn't look for them. Each case makes such pages in
  * another way, and a cut has to give all of them back. `reserved-faults.ts` takes the mark away from each place that sets it.
- * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/reserved-pages.ts [CASE...]`. `PLANTED_MODULES` is for that script: a
- * folder with the core to take in place of the one in the package.
+ * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/reserved-pages.ts [CASE...]`.
  */
-import { join } from "node:path"
 import { Fate, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
-import type { BytesOf } from "../../../kernel/core/source.ts"
 import {
   DIRECT_PAGES,
   Head,
@@ -20,7 +17,7 @@ import {
 import { answering, makeWorld } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { Volume } from "./disk-volume.ts"
-import { coreFile } from "./files.ts"
+import { coreToTest } from "./files.ts"
 import { type Cases, type Findings, fileRow, runCases } from "./findings.ts"
 import { byDescriptor, callerOf, stopsAfter } from "./mapping-resize/abandoned.ts"
 import { filled, MANY_PAGES, OLD, PATH, reserveBehind, Scene } from "./mapping-resize/scene.ts"
@@ -158,7 +155,5 @@ const cases: Cases = {
   "an allocation is stopped at any step": atAnyStep,
 }
 const isLeftOut = (name: string): boolean => name.includes("at any step") && core === Core.RUST
-const planted = process.env.PLANTED_MODULES
-const bytesOf: BytesOf = planted ? async (file) => Bun.file(join(planted, file)).bytes() : coreFile
-await chooseCore(process.env.LAB_CORE, bytesOf)
+await chooseCore(process.env.LAB_CORE, coreToTest)
 await runCases(cases, isLeftOut)

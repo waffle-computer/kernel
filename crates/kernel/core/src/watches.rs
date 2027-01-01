@@ -100,7 +100,7 @@ pub fn drop_watch(me: Locked, watch: WatchId) {
     me.set(row.epoll(), None);
 }
 /// The last one who has this open file lets go of it. There may be more watches than one change can drop, so each is over with its
-/// savepoint.
+/// savepoint. The file counts them, so nobody looks at the rows behind the last one.
 #[inline(never)]
 pub fn drop_all_of(me: Locked, file: FileId) {
     for watch in WatchId::first(WatchId::MOST) {
@@ -108,6 +108,9 @@ pub fn drop_all_of(me: Locked, file: FileId) {
         if !row.epoll().is(None) && row.file().is(file) {
             drop_watch(me, watch);
             me.savepoint();
+            if file.row().watches().is(0) {
+                return;
+            }
         }
     }
 }

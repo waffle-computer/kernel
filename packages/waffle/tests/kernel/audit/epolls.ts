@@ -1,5 +1,5 @@
 import { F, FILE_BASE } from "../../../kernel/tables/layout.ts"
-import { ModuleRows } from "../core.ts"
+import { MAX_FILES, ModuleRows } from "../core.ts"
 import type { KernelTables } from "./processes.ts"
 
 const {
@@ -52,17 +52,28 @@ function checkReady(words: Int32Array, epoll: number, wrong: string[]): void {
   if (words[row + E.LastReady] !== last) wrong.push(`epoll ${epoll} ends in the wrong place`)
 }
 
+/** A file that closes looks for as many watches as it counts. One that counts too few would leave the others behind. */
+function checkFiles(words: Int32Array, counts: Int32Array, wrong: string[]): void {
+  for (let file = 0; file < MAX_FILES; file++) {
+    const row = FILE_BASE + file * F.WORDS
+    if (words[row + F.Kind] && words[row + F.Watches] !== counts[file])
+      wrong.push(`file ${file} counts ${words[row + F.Watches]} of ${counts[file]} watches`)
+  }
+}
+
 export function auditEpolls({ words }: KernelTables): string[] {
   const wrong: string[] = []
   const counts = new Int32Array(MAX_EPOLLS)
+  const onFiles = new Int32Array(MAX_FILES)
   for (let watch = 1; watch <= MAX_WATCHES; watch++) {
     const row = watchAt(watch)
     if (!words[row + W.Epoll]) continue
     const epoll = words[row + W.Epoll]! - 1
     counts[epoll]!++
     if (!words[rowOf(epoll) + E.State]) wrong.push(`watch ${watch} of a closed epoll`)
-    if (!words[FILE_BASE + words[row + W.File]! * F.WORDS + F.Kind])
-      wrong.push(`watch ${watch} on a closed file`)
+    const file = words[row + W.File]!
+    onFiles[file]!++
+    if (!words[FILE_BASE + file * F.WORDS + F.Kind]) wrong.push(`watch ${watch} on a closed file`)
     for (let link = 0; link < LINKS; link++) {
       const at = row + W.Links + link * Link.WORDS
       const head = words[at + Link.Head]!
@@ -77,5 +88,6 @@ export function auditEpolls({ words }: KernelTables): string[] {
       wrong.push(`epoll ${epoll} counts ${words[row + E.Count]} of ${counts[epoll]}`)
     checkReady(words, epoll, wrong)
   }
+  checkFiles(words, onFiles, wrong)
   return wrong
 }
