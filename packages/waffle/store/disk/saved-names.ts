@@ -114,18 +114,19 @@ export function namedBy(
     return undefined
   }
 }
-/** An optional read after a successful lookup. An unreadable neighbour ends
- * the read-ahead. A lost handle is reopened on the disk Worker's next turn. */
-export function* following(
+/** A failed optional read leaves the whole batch on disk. The requested
+ * name has already arrived, even if the handle must now be reopened. */
+export function following(
   index: Index,
   directory: number,
   cookie: number,
   most: number,
-): Iterable<SavedEntry> {
+): SavedEntry[] | undefined {
   try {
-    for (const link of linksBehind(index, directory, cookie, most)) yield entryOf(index, link)
+    return linksBehind(index, directory, cookie, most).map((link) => entryOf(index, link))
   } catch (error) {
-    if (!(error instanceof HandleLost || isMissing(error))) throw error
+    if (error instanceof HandleLost || isMissing(error)) return undefined
+    throw error
   }
 }
 

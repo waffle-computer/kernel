@@ -1,5 +1,6 @@
 /** A lookup can bring the following names along, but only on the same terms as
  * the first one, and only if nobody has to leave for them. */
+import type { NamesInRust } from "../../../kernel/core/disk/names.ts"
 import { LOAD_HASH } from "../../../kernel/tables/store.ts"
 import { Unreadable } from "../../../store/disk/disk-file.ts"
 import { Item } from "../../../store/disk/items.ts"
@@ -70,7 +71,7 @@ export const neighbourCases: Cases = {
     folder.isRight("after an exchange")
   },
   "a read error for a neighbour does not refuse the requested name"(f) {
-    const { folder, bring, cookies } = cold(f, 5)
+    const { folder, bring, cookies } = cold(f, 7)
     f.equal("the first name", bring(0), 0)
     const { tree } = folder.volume.disk.index
     const scan = tree.scanFile.bind(tree)
@@ -82,10 +83,18 @@ export const neighbourCases: Cases = {
     f.equal("the request", bring(1), 0)
     tree.scanFile = scan
     f.isTrue("the failed read was tried", reads >= 3)
-    f.isTrue("the first neighbour came", folder.names.has(cookies[2]!))
+    f.isTrue("the incomplete batch stayed away", folder.table!.names.has(cookies[2]!))
     f.isTrue("the unreadable name stayed away", folder.table!.names.has(cookies[3]!))
+    f.equal("the next name is still readable", bring(2), 0)
     f.equal("asked for it later", bring(3), 0)
+    f.isTrue("no further read-ahead", folder.table!.names.has(cookies[4]!))
     folder.isRight("after the failed read")
+    const { room } = folder.volume.disk.names as NamesInRust
+    room.forget(folder.file)
+    f.equal("a first lookup after forgetting the directory", bring(4), 0)
+    f.equal("its next name", bring(5), 0)
+    f.isTrue("reading ahead again", folder.names.has(cookies[6]!))
+    folder.isRight("after reading ahead again")
   },
   "a neighbour removed, renamed or replaced after the question cannot come again"(f) {
     const folder = new Folder(f, 8)

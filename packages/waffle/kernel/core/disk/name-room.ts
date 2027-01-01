@@ -21,6 +21,8 @@ import type { FreeRows } from "./names.ts"
 
 const FIRST: NameSeen = { entry: 0, cookie: 0 }
 const ENOUGH = 8
+/** In place of a cookie until the directory is forgotten. */
+const STOPPED = Infinity
 /** Don't keep saving an open writer's changes while the same rows stay pinned. */
 const RETRY_AFTER = 32
 const enough = (free: FreeRows, wanted: FreeRows): boolean =>
@@ -135,8 +137,15 @@ export class NameRoom {
   /** A lone lookup doesn't start a scan. A different directory has its own place. */
   follows(file: number, cookie: number): boolean {
     const previous = this.readThrough.get(file)
+    if (previous === STOPPED) return false
     this.readThrough.set(file, cookie)
     return previous === cookie - 1
+  }
+
+  /** Repeatedly losing the handle at the same bad neighbour would end
+   * the volume even if every requested name was readable. */
+  stopReadingAhead(file: number): void {
+    this.readThrough.set(file, STOPPED)
   }
 
   /** Keep the usual eighth for other calls. If this directory has at least

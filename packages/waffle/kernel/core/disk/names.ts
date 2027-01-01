@@ -144,7 +144,8 @@ export class NamesInRust implements NameCache {
   private neighbours(row: number, file: number, cookie: number, keep: number): void {
     if (!this.limits.neighbours) return
     const { core } = this
-    const entries = Array.from(following(this.given.index, file, cookie, this.limits.neighbours))
+    const entries = following(this.given.index, file, cookie, this.limits.neighbours)
+    if (!entries) return this.room.stopReadingAhead(file)
     if (entries.length === 0) return
     // Don't give up another name for one that came or changed since the last save.
     const names = entries.map(({ name, length, cookie }) => ({
