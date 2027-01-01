@@ -216,6 +216,25 @@ test("whoever wakes a reader that is gone by then begins with that, or has left 
   expect(gone.note(PAGE, N.TYPES).hasComplained).toBe(true)
 })
 
+test("whoever has left out a wake with its last call is judged once time passes, and not excused by its end", () => {
+  const ended = () =>
+    told()
+      .stopped()
+      .continuedBy(OTHER)
+      .note(OTHER, Happened.HELD, LATE)
+      .passes(LATE)
+      .note(PROGRAM, N.KILLED)
+  const goesOn = () => ended().note(OTHER, Happened.RESUMED)
+  expect(goesOn().passes(1).note(OTHER, Happened.DIED).hasComplained).toBe(true)
+  // It has ended in that call, or while it was held up.
+  expect(goesOn().note(OTHER, Happened.DIED).passes(1).note(PAGE, N.TYPES).hasComplained).toBe(
+    false,
+  )
+  expect(ended().passes(1).note(OTHER, Happened.DIED).hasComplained).toBe(false)
+  const wakes = goesOn().note(OTHER, Called.CHANGED, ITS_PROCESS)
+  expect(wakes.passes(1).note(OTHER, Happened.DIED).hasComplained).toBe(false)
+})
+
 test("a reader that goes on after a stop looks at once, whatever there is", () => {
   const goesOn = () => told().stopped().continuedBy(OTHER)
   expect(goesOn().passes(LATE).isLate).toBe(true)

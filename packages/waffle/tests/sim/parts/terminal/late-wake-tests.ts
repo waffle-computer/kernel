@@ -7,31 +7,27 @@ import { LockOrders } from "../../lock/lock-orders.ts"
 import { MICROSECONDS } from "../../lock/watch.ts"
 import { HANG_MS } from "../../seed-tests.ts"
 import { Called } from "../calls.ts"
-import { NOT_TOLD, violationOf } from "./dropped-line-tests.ts"
-import { SOON } from "./idle.ts"
+import {
+  ALONE,
+  HOLDS_MS,
+  LETTERS,
+  NEXT_CHANGE,
+  NOT_TOLD,
+  SHUTS_MS,
+  TOO_LATE,
+  violationOf,
+} from "./dropped-line-tests.ts"
 import { actorFor, Asks, Mode, N, PAGE, Saw, type TerminalPlan } from "./plan.ts"
 import { TerminalProperty } from "./properties.ts"
 import { LEAST_KEYS } from "./tables.ts"
 
-const [LETTERS, FIRST_LINE_MS, NEXT_LINE_MS, SHUTS_MS] = [3, 20, 100, 300] as const
-/** Longer than a late wake may take. */
-const HOLDS_MS = (5 * SOON) / MICROSECONDS
+const [FIRST_LINE_MS, NEXT_LINE_MS] = [20, 100] as const
 const PLAN: TerminalPlan = {
-  isChecked: false,
-  writers: [],
-  reads: true,
-  groups: [0],
-  mode: Mode.LINES,
-  holdsBack: false,
-  asks: [],
+  ...ALONE,
   types: [
     { afterMs: FIRST_LINE_MS, letters: LETTERS },
     { afterMs: NEXT_LINE_MS, letters: LETTERS },
   ],
-  sends: [],
-  ends: [],
-  mortals: [],
-  sizes: [],
   shutsAfterMs: SHUTS_MS,
 }
 /** Where the page stands still, with the second line. */
@@ -63,14 +59,7 @@ class TwoLines extends LockOrders<TerminalPlan> {
   }
 }
 
-const TOO_LATE = {
-  property: TerminalProperty.GOES_ON,
-  cause: "there were keys for a reader that waited, and nobody told it",
-}
-const [ONLY_SECOND, NEXT_CHANGE] = [
-  "reader-told-only-of-the-second-line",
-  "reader-told-with-the-next-change",
-] as const
+const ONLY_SECOND = "reader-told-only-of-the-second-line"
 const WAITS_ON = "read-waits-although-there-are-enough-keys"
 /** The last one finds nobody on the list with the second line. */
 const CASES = [

@@ -128,6 +128,17 @@ export class News {
     this.unsettled.delete(actor)
     if (!isExcused) this.judges(look)
   }
+  /**
+   * The same holds for all who had to tell it earlier. Some say nothing after their last call, and the page ends their Workers long after
+   * that, so their end is no excuse then.
+   */
+  private settlesPassed(): void {
+    for (const [actor, look] of this.unsettled) {
+      if (this.held.has(actor)) continue
+      this.unsettled.delete(actor)
+      this.judges(look)
+    }
+  }
   private isOwnWake(kind: number, word: number): boolean {
     if (kind === Called.CHANGED && word === this.process) return this.isGone
     return word === this.word && (kind === Called.CHANGED || kind === Saw.WOKEN)
@@ -139,6 +150,7 @@ export class News {
     if (passed <= 0) return
     // It can have slept only after the end of that call.
     if (this.isTelling && !this.held.has(this.teller)) this.endsCall()
+    this.settlesPassed()
     if (!this.isDue || this.isExcused) return
     if (this.isTelling) this.doubtful += passed
     else this.late += passed
