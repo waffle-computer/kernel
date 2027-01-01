@@ -45,8 +45,8 @@ A digest identifies a patched compiler and both targets. A separate digest
 identifies an executable linker copy by compiler stage, host binary, C inputs
 and recipe. The linker gets the SDK's link arguments from the environment. In Cargo's
 Rust flags their absolute paths would enter every crate's file name, and LTO orders modules
-by that name. The staged crates are path dependencies, and their absolute paths still enter
-their names unless the SDK is below the program's workspace. Each writer holds a local file lock, validates its temporary directory,
+by that name. The staged crates are path dependencies, and their paths still enter their names:
+absolute, or relative to the program's workspace when the SDK is inside it. Each writer holds a local file lock, validates its temporary directory,
 writes the receipt last and renames the directory before releasing the lock.
 Builds share immutable inputs and need no lock during project compilation.
 

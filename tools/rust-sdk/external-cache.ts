@@ -82,7 +82,10 @@ async function race(caller: Project) {
 
 /** The libraries of a build. Cargo names each one after a hash of what went into it. */
 function libraries({ stdout }: OwnedResult) {
-  const events = stdout.trim().split("\n").map((line) => JSON.parse(line))
+  const events = stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
   const files: string[] = events.flatMap((event) => event.filenames ?? [])
   return files
     .filter((name) => name.endsWith(".rlib"))
@@ -93,13 +96,17 @@ function libraries({ stdout }: OwnedResult) {
 /** LTO orders a program's modules by these names, so they may not depend on where the SDK is. */
 async function checkLibraryNames(input: Project, moved: Project) {
   const build = [json, "--target-dir"]
-  const [here, there] = await Promise.all([
+  // Both have to end before the test's folder goes, also when one fails.
+  const builds = await Promise.allSettled([
     invoke({ ...moved, env: input.env }, build.concat("here")),
     invoke(moved, build.concat("there")),
   ])
-  const names = libraries(here)
+  const [names, others] = builds.map((result) => {
+    if (result.status === "rejected") throw result.reason
+    return libraries(result.value)
+  })
   assert.ok(names.some((name) => name.startsWith("libcore-")))
-  assert.deepEqual(libraries(there), names)
+  assert.deepEqual(others, names)
 }
 
 export async function checkCache(input: Project) {
