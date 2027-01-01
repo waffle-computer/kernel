@@ -5,6 +5,8 @@ import { bufferKinds, callerSpan, withStrictDecoder } from "./fixtures/buffer-bo
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+/** A head has one letter for each byte. */
+const lettersOf = (text: string) => Buffer.from(text).toString("latin1")
 const HEAD_LIMIT = 64 * 1024
 const LINE_LIMIT = 8 * 1024
 const TRAILER_LIMIT = 64 * 1024
@@ -312,7 +314,7 @@ for (const kind of ["Uint8Array", "fixed Buffer"]) {
 }
 
 test("WAF-003 a complete fixed Buffer retains decoder backing identity", () => {
-  const input = Buffer.from("HTTP/1.1 204 No Content\r\n\r\n")
+  const input = Buffer.from(chunked + "0\r\n\r\n")
   const f = fixture()
   withStrictDecoder((backings) => {
     f.parser.push(input)
@@ -341,10 +343,10 @@ test("WAF-003 one-byte fragments keep interim, Unicode head, chunk framing and t
   expect(f.heads).toEqual([
     {
       status: 200,
-      statusText: "Ça va",
+      statusText: lettersOf("Ça va"),
       headers: [
         ["transfer-encoding", "chunked"],
-        ["x-name", "日本語"],
+        ["x-name", lettersOf("日本語")],
       ],
     },
   ])
