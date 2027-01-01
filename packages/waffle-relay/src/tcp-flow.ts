@@ -5,6 +5,7 @@ import {
   ResetCode,
   TcpFailure,
   TcpState,
+  formatStack,
   type TcpFrame,
   type TcpFlowCounters,
 } from "./tcp-protocol.js"
@@ -319,6 +320,7 @@ export class TcpFlow {
       },
       () => {
         const debt = new Error("TCP carrier cleanup is unsettled")
+        formatStack(debt)
         this.complete.reject(debt)
         this.cleanupComplete.reject(debt)
         throw debt
