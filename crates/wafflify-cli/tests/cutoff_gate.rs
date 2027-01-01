@@ -80,6 +80,11 @@ fn a_breach_fails_and_writes_nothing_unless_allowed() {
             stderr.contains("--allow-over-cutoff"),
             "{command}: {stderr}"
         );
+        // `$work`, behind two imports and `$fork`, whose resume body is the one over the cutoff.
+        assert!(
+            stderr.contains("function 3 has a body of "),
+            "{command}: {stderr}"
+        );
         assert!(
             !refused.exists(),
             "{command} must not write a refused module"
@@ -104,10 +109,15 @@ fn instrumentation_that_crosses_the_cutoff_fails_process_unless_allowed() {
     let refused = directory.join("refused.wasm");
     let (succeeded, stderr) = run("process", &input, &refused, &[]);
     assert!(!succeeded, "instrumentation's breach must fail process");
-    assert!(stderr.contains("1 bodies over"), "{stderr}");
+    let prefix = "function 0 has a body of ";
+    let (_, rest) = stderr.split_once(prefix).expect("it names the function");
+    let size: usize = rest.split(' ').next().unwrap().parse().expect("a size");
+    assert!(size > 100_000, "the size with the checkpoints: {stderr}");
+    assert!(stderr.contains("cutoff of 100000 bytes (1 such bodies)"));
     assert!(stderr.contains("--allow-over-cutoff"), "{stderr}");
     assert!(
-        stderr.contains("--one-caller-inline-max-function-size"),
+        stderr.contains("--one-caller-inline-max-function-size")
+            && stderr.contains("`oneCallerInlineMaxNodes` of stageProgram"),
         "it must name what keeps bodies small: {stderr}"
     );
     assert!(!refused.exists(), "process must not write a refused module");
