@@ -9,8 +9,9 @@ use crate::ids::{
     BlockId, EpollId, EventId, FifoId, FileId, HandleId, InotifyId, Owner, PipeId, ProcessFileId,
     SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId, WorkerId,
 };
-use crate::lock::Quiet;
+use crate::lock::{Locked, Quiet};
 use crate::rows::{Field, piece, row, row_at};
+use crate::tables::global;
 use crate::tables::processes::{Gid, Uid};
 use crate::tables::store::Mode;
 use crate::word::{Named, OrMinusOne, OrZero, Word};
@@ -347,6 +348,12 @@ impl WaitSite {
 #[inline(always)]
 pub fn mask_words() -> u32 {
     at::mask_words()
+}
+/// How many of them have anybody who can wait. Each end of a thread takes its row off the count, and only a thread puts itself on
+/// a list. So whoever has the lock finds nobody in the words behind these.
+#[inline(always)]
+pub fn words_in_use(_: Locked) -> u32 {
+    global::proc_high().get().div_ceil(u32::BITS)
 }
 
 row! {
