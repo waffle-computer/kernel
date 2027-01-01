@@ -3,11 +3,10 @@ import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Message as Flag } from "../../../kernel/abi/socket-wire.ts"
 import { MessagesInRust } from "../../../kernel/sockets/messages-in-rust.ts"
 import { type Connection, Outside, SocketError } from "../../../kernel/sockets/outside.ts"
-import { Errno, PAGE_OWNER, WOULD_BLOCK } from "../../../kernel/tables/layout.ts"
+import { Errno, WOULD_BLOCK } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Domain } from "../../../kernel/tables/sockets.ts"
 import { unix } from "../core/socket-steps.ts"
-import { LockKeeper } from "../lock-keeper.ts"
 import { ProcessCalls } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
 import { Client, here, newPage } from "./clients.ts"
@@ -41,7 +40,9 @@ async function world() {
     if (typeof came !== "number") throw new Error("somebody has written")
     return came !== 0
   }
-  return { page, core, outside, pipe, hasWriter, client: new Client(beside) }
+  /** The page closes the files of a listener with the same call. */
+  const close = (fd: number): number => page.close(outside.slot, fd)
+  return { core, outside, close, pipe, hasWriter, client: new Client(beside) }
 }
 /** A connection for which the kind of socket doesn't matter. */
 async function met() {
@@ -130,61 +131,31 @@ test("closing a connection ends a send that waits, and it asks no more", async (
   expect(spy).toHaveBeenCalledTimes(asked)
 })
 test("a message that was taken just before the close still brings its file", async () => {
-  const { connection, handOver, outside } = await local()
+  const { close, connection, handOver } = await local()
   const isHeld = handOver()
   const [came] = await Promise.all([connection.receive(1, 1), connection.close()])
   expect([came.bytes, came.files.length]).toEqual([byte(1), 1])
   expect(isHeld()).toBe(true)
-  await outside.closeFiles(came.files)
+  expect(came.files.map(close)).toEqual([0])
   expect(isHeld()).toBe(false)
 })
 test("a message that was taken just before the end arrives, and its file is closed", async () => {
-  const { connection, handOver, outside, page } = await local()
+  const { connection, handOver, outside } = await local()
   const isHeld = handOver()
   const [came] = await Promise.all([connection.receive(1, 1), outside.stop()])
   expect([came.bytes, came.files.length]).toEqual([byte(1), 1])
   expect(isHeld()).toBe(false)
-  const close = spyOn(page, "close")
-  ends.push(() => close.mockRestore())
-  await outside.closeFiles(came.files)
-  expect(close).not.toHaveBeenCalled()
-})
-test("files are closed as soon as somebody else gives the lock back", async () => {
-  const { hasWriter, outside, page, pipe } = await world()
-  const pipes = [pipe(), pipe()]
-  const memory = page.words.buffer as SharedArrayBuffer
-  const keeper = new LockKeeper({ memory, at }, PAGE_OWNER + 3)
-  keeper.take()
-  const closing = outside.closeFiles(pipes.map(([, to]) => to))
-  expect(await isWaiting(closing)).toBe(true)
-  keeper.drop()
-  await closing
-  expect(pipes.map(([from]) => hasWriter(from))).toEqual([false, false])
-})
-test("files that nobody wants are closed, each once", async () => {
-  const { hasWriter, outside, page, pipe } = await world()
-  const pipes = [pipe(), pipe()]
-  expect(pipes.map(([from]) => hasWriter(from))).toEqual([true, true])
-  await outside.closeFiles(pipes.map(([, to]) => to))
-  expect(pipes.map(([from]) => hasWriter(from))).toEqual([false, false])
-  const close = spyOn(page, "close")
-  ends.push(() => close.mockRestore())
-  await outside.stop()
-  close.mockClear()
-  // Another process may have the row by now.
-  await outside.closeFiles(pipes.map(([from]) => from))
-  expect(close).not.toHaveBeenCalled()
 })
 
 test("a send with a file waits for room, and the file goes once", async () => {
-  const { client, connection, hasWriter, line, outside, pipe } = await local()
+  const { client, close, connection, hasWriter, line, pipe } = await local()
   const [from, to] = pipe()
   await filled(connection)
   const sending = connection.send(byte(1), [to])
   expect(await isWaiting(sending)).toBe(true)
   for (let left = ROOM; left > 0;) left -= line.take(left)
   expect(await sending).toBe(1)
-  await outside.closeFiles([to])
+  expect(close(to)).toBe(0)
   expect(hasWriter(from)).toBe(true)
   expect(client.calls.call("recvmsg", line.fd, 1, FLAGS, null, 4)).toBe(0)
   expect(client.calls.word(COUNT)).toBe(1)
@@ -192,11 +163,11 @@ test("a send with a file waits for room, and the file goes once", async () => {
   expect(hasWriter(from)).toBe(false)
 })
 test("a file of a program wakes a receive, and belongs to the page", async () => {
-  const { client, connection, hasWriter, line, outside, pipe } = await local()
+  const { client, close, connection, hasWriter, line, pipe } = await local()
   const [from, to] = pipe()
   const receive = async (): Promise<number> => (await connection.receive(ROOM, 1)).files[0]!
   await connection.send(byte(1), [to])
-  await outside.closeFiles([to])
+  expect(close(to)).toBe(0)
   expect(client.calls.call("recvmsg", line.fd, 1, FLAGS, null, 1)).toBe(0)
   const file = client.calls.result(4, 1)
   const waiting = receive()
@@ -205,6 +176,6 @@ test("a file of a program wakes a receive, and belongs to the page", async () =>
   const own = await waiting
   client.end()
   expect(hasWriter(from)).toBe(true)
-  await outside.closeFiles([own])
+  expect(close(own)).toBe(0)
   expect(hasWriter(from)).toBe(false)
 })

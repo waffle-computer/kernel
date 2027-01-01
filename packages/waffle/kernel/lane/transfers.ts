@@ -16,6 +16,8 @@ const COUNT_BYTES = 4
 export interface Cut {
   /** A handler that ends waits has run since the first piece. */
   isCut: boolean
+  /** The number that the last call has told where this argument points to, also when the program has left out the pointer. */
+  written(argument: number): number
 }
 interface Transfer {
   /** The argument that points to how much was moved. */
@@ -47,15 +49,9 @@ const isWhole = ({ isSend }: Transfer, length: number, flags: number): boolean =
  * As on Linux, a receive ends behind the bytes that descriptors came with. Another piece would write over how many these are,
  * and the program would never close them.
  */
-function haveFilesCome(guest: GuestMemory, { came }: Transfer, args: readonly number[]): boolean {
-  if (!came) return false
-  // The kernel takes an address of 0 for a program that doesn't want to know.
-  const told = (argument: number): number => {
-    const at = args[argument]! >>> 0
-    return at === 0 ? 0 : guest.take(at, COUNT_BYTES)!.getUint32(0, true)
-  }
-  return told(came.count) !== 0 || (told(came.flags) & Message.CTRUNC) !== 0
-}
+const haveFilesCome = (cut: Cut, { came }: Transfer): boolean =>
+  came !== undefined &&
+  (cut.written(came.count) !== 0 || (cut.written(came.flags) & Message.CTRUNC) !== 0)
 
 /** `call` as it is, or made as often as a large message needs. */
 export function inPieces(guest: GuestMemory, cut: Cut, key: string, call: Call): Call {
@@ -89,14 +85,15 @@ function moveAll(
     const errno = call(...args)
     // As for every call that has moved something, the error is for the next one.
     if (errno !== 0 && done === 0) return errno
-    const moved = errno === 0 ? guest.take(at, COUNT_BYTES)!.getUint32(0, true) : 0
+    const moved = errno === 0 ? cut.written(transfer.moved) : 0
     done += moved
-    if (moved < bytes || haveFilesCome(guest, transfer, args)) break
+    if (moved < bytes || haveFilesCome(cut, transfer)) break
     if (transfer.isSend) args[Argument.Flags]! |= Message.NOSIGNAL
     // On Linux such a call goes on until it would have to wait, and then answers with what it has moved.
     if (cut.isCut) args[Argument.Flags]! |= Message.DONTWAIT
     if (transfer.descriptors) args[transfer.descriptors] = 0
   }
-  guest.view.setUint32(at, done, true)
+  // The kernel takes an address of 0 for a program that doesn't want to know.
+  if (at !== 0) guest.view.setUint32(at, done, true)
   return 0
 }

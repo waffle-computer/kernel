@@ -1913,7 +1913,9 @@ shared mapping it creates a memfd, sizes it, maps it and closes the descriptor.
 Lengths are positive multiples of 64 KiB after libc rounds them up. The file offset
 is a nonnegative multiple of 64 KiB. Protection bits are read (`1`) and write (`2`).
 Zero and other bits are invalid. A mapping needs a readable regular file. A writable
-mapping also needs write access and must respect the file's seals.
+mapping also needs write access and must respect the file's seals. The shared
+buffers behind a mapping [count against the page's budget](shared-memory.md#what-is-charged).
+Without room for them the call gives `ENOMEM`.
 
 | `op`        | Request                                                                                             |
 | ----------- | --------------------------------------------------------------------------------------------------- |
