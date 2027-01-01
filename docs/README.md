@@ -7,7 +7,7 @@ adds a workspace and shell on top of the kernel.
 ## Start here
 
 - [How Waffle works](concepts.md) explains what the page owns and what a guest can access.
-- [Release status](status.md) lists what runtime @@RUNTIME@@ supports, and its known limits.
+- [Release status](status.md) lists supported calls and known limits.
 - [Troubleshooting](troubleshooting.md) covers startup, storage and command failures.
 
 ## Embed the kernel

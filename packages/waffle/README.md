@@ -2,7 +2,7 @@
 
 Waffle is a POSIX and WASI kernel for WebAssembly programs in the browser.
 
-Use one runtime per page. Runtime @@RUNTIME@@ has a new kernel, and [release status](https://github.com/waffle-computer/kernel/blob/main/docs/status.md) lists what it can't do yet.
+Use one runtime per page. [Release status](https://github.com/waffle-computer/kernel/blob/main/docs/status.md) lists what works and what isn't built yet.
 
 ## Install
 

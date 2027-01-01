@@ -1,22 +1,19 @@
 # Match a runtime, program set and sysroot
 
-Check the host interface before choosing a program archive. The published
-runtime and a source checkout can share a package version while accepting
-different guest imports.
+Check the host interface before choosing a program archive.
 
 ## Version matrix
 
-The published column was checked on @@DATE@@. The source column
-describes this checkout.
+These versions belong together. They were checked on @@DATE@@.
 
-| Component                     | Published                                                                                                                                                                                            | Kernel source                                                                                               |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Runtime                       | [`@waffle-os/runtime@@@RUNTIME@@`](https://www.npmjs.com/package/@waffle-os/runtime/v/@@RUNTIME@@) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%40@@RUNTIME@@) | [Workspace package](../../packages/waffle/package.json) with unreleased changes                             |
-| Runtime `waffleHostInterface` | @@INTERFACE@@                                                                                                                                                                                        | 11                                                                                                          |
-| Program set                   | [`@@PROGRAMS@@`](https://packages.waffleos.dev/v1/program-releases/@@PROGRAMS@@/catalog.json), interface @@INTERFACE@@, built for runtime @@BUILT_FOR@@                                              | Built and released from [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) |
-| Program packages on npm       | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands. Don't use them with runtime @@RUNTIME@@.                                               | None                                                                                                        |
-| Waffle wasi-libc              | `waffle-v0.4.36`                                                                                                                                                                                     | [`waffle-v0.4.36`](../../packages/waffle/scripts/wasi-libc.json)                                            |
-| Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                                          | `memory` by default, `opfs` for persistence                                                                 |
+| Component                     | Version                                                                                                                                                                                            |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Runtime                       | [`@waffle-os/runtime@@@RUNTIME@@`](https://www.npmjs.com/package/@waffle-os/runtime/v/@@RUNTIME@@) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%40@@RUNTIME@@) |
+| Runtime `waffleHostInterface` | @@INTERFACE@@                                                                                                                                                                                        |
+| Program set                   | [`@@PROGRAMS@@`](https://packages.waffleos.dev/v1/program-releases/@@PROGRAMS@@/catalog.json), interface @@INTERFACE@@, built for runtime @@BUILT_FOR@@                                              |
+| Program packages on npm       | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands. Don't use them with runtime @@RUNTIME@@.                                               |
+| Waffle wasi-libc              | `waffle-v0.4.36`                                                                                                                                                                                     |
+| Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                                          |
 
 ## Signal delivery and libc
 
@@ -35,9 +32,9 @@ family's required value must equal the runtime's value. The `"*"` peer
 dependency lets the installer share one runtime. It says nothing about
 guest imports.
 
-The published pair in the table passed this check together. The
+The runtime and the program set in the table passed this check together. The
 [quickstart](../getting-started.md) first uses a local WASI command without a
-receipt, and then `grep` from the published release. For another prepared program, choose a runtime and program release
+receipt, and then `grep` from the program release. For another prepared program, choose a runtime and program release
 qualified together or rebuild with the matching sysroot and
 [Wafflify revision](../contributor/wafflify.md).
 
@@ -49,75 +46,39 @@ versioned `waffle-program-release/6` catalogs and payloads under
 See [program distribution](../adr/010-package-distribution.md) and
 [program releases](../program-release.md).
 
-### Programs with an old process call
+### Programs with a refused process call
 
 A program can have the right interface, the right Wafflify revision and a valid receipt, and still
 fail with `ENOEXEC`. That happens when it imports one of these calls of `runtime_proc`, even if it
 never makes the call: `exec_access`, `inherited_fd`, `interrupted`, `job_of`, `kill_job`, `pipe`,
-`poll` or `wait_job`. Runtime 0.0.213 still had them. The console names the first one that it finds:
+`poll` or `wait_job`. The console names the first one that it finds:
 
 ```text
 cannot compile app: CompileError: unsupported import runtime_proc.job_of
 ```
 
-Waffle libc 0.4.34 and older can bring in `job_of` and `poll`. Build the program again with the
+An older Waffle libc can bring in `job_of` and `poll`. Build the program again with the
 [pinned libc](../wasi-libc.md), and prepare it again. If your own code imports one of the calls, use a
 call from the [import index](../host-abi.md#import-index) instead. In C, `posix_spawnp` and `waitpid`
 run a child, `execvp` replaces the current program, and `pipe2` makes a pipe.
 
 No program of `@@PROGRAMS@@` imports any of them.
 
-## Update an app from 0.0.212
-
-[Prepare again](../contributor/program-builds.md#build-programs-for-one-version-of-the-runtime) each program
-that you ship prepared. Saved workspaces [have to be moved](#move-an-existing-workspace). In the app itself:
-
-- These options are gone: `onProcessAdmission`, `observeOperations`, `hostIdentity`, `processHost`, and
-  `fs`, `opfsIo`, `preview1`, `notification` and `processOwner` of `workers`. `createRuntime()` throws a
-  `TypeError` if one of them is set.
-- An app that gave `workers.fs` and `workers.opfsIo` removes both. The runtime then starts its own disk
-  Worker. If the page has to make that one itself, pass it as [`workers.disk`](../guides/bundlers.md#without-vite).
-- `memoryGroups`, `launcher` of `programs`, and `media` and `audioWorklet` of `workers` aren't built yet.
-  `createRuntime()` throws `NotBuiltYet` if one of them is set.
-- In Node and Bun leave out `workers`. `nodeWorkers()` is gone, and the runtime starts its own threads.
-- `registerAdapter()` takes [the address of a module](../guides/program-adapters.md) instead of a
-  function, and works only on a page.
-- Leave out `argv0` of a package's program. Each program gets the `argv` that it is started with.
-- `linkedSource()` [replaces `prepareLinkPlan`](../guides/link-libraries.md#coming-from-preparelinkplan).
-- In place of `filesystem.flush()`, call `sync()`. Nothing replaces `filesystem.drain()`, which also waited for
-  reads under way. First await the operations that have to finish, then call `sync()`.
-- `connectRuntimeView()` and `createViewPort()` are gone. Another tab can show terminals
-  through `joinWorkspace()` and [`lease.serve()`](../guides/runtime-views.md), which 0.0.212 has too. Its
-  `output` now carries frames instead of bytes. Nothing replaces a view of a folder or a picture.
-- The object `workspaces` has only `eraseCorrupt()` left. A runtime opens its workspace with
-  `filesystem: { storage: "opfs", name }`.
-- A rooted folder no longer has `stageTree()`, `publishTree()`, `unpublishTree()` and `statMany()`.
-- `network().createHelper()` is gone. The option `networkEgress` of a command gives its programs a way out.
-- Also gone: `processes()`, `registerHostAdapter()`, `retainConsumer()`, `operationDiagnostics()`, `identities`
-  and `hostIdentity` of the runtime, `display().grant()`, packages with a `command` that runs on the page, and
-  modules registered with `cooperative: true`.
-
-[Release status](../status.md) lists the package entries that are gone and the calls that aren't built yet.
-
 ## Move an existing workspace
 
-This version can't read a workspace that `@waffle-os/runtime` 0.0.169 to 0.0.212 saved with
+The runtime can't read a workspace in the older format, which an earlier version saved with
 `storage: "opfs"`. A start under the same `filesystem.name` fails with code
 `UNSUPPORTED_FORMAT`, and so does `workspaces.eraseCorrupt(name)`. Both leave the old workspace as
-it is, so you can go back to the old version and copy the files out. Older workspaces, and those in
-IndexedDB, [are not found](#workspaces-that-are-not-found).
+it is, so you can go back to the old version and copy the files out. Some workspaces [are not found](#workspaces-that-are-not-found).
 
-A workspace of this version with the same name goes first. Then the start opens that one,
+A workspace in the current format with the same name goes first. Then the start opens that one,
 `eraseCorrupt(name)` looks only at that one, and neither says anything about the old one.
 
 A site has one origin, and only pages of that origin reach its workspaces. So the app with the old
 version has to run at the same address, for example as a second page that you keep for this.
 
-If 0.0.212 opens the workspace but shows none of its files, use 0.0.204. This happens on a site
-where 0.0.204 or an older version ran after a newer one, for example because the app went back to it.
-From 0.0.205 on, a new site has its workspaces in another folder, and 0.0.212 looks only there.
-Both folders can have a workspace of the same name, each with other files. So if some files are
-missing in 0.0.212, look with 0.0.204 too.
+If the old version shows none of the files, or only some of them, look with an even older one
+too. The [changelog](../../packages/waffle/CHANGELOG.md) says which.
 
 1. In the app with the old version, back the folder up and let the person save the file. Stop the
    programs that write into it first. [`move-workspace.ts`](../../packages/waffle/examples/move-workspace.ts)
@@ -185,12 +146,11 @@ const backup = await backUp(session.filesystem).finally(() => session.close())
 
 ### Workspaces that are not found
 
-This version doesn't look for two older kinds of workspace. A start under the name of one makes an
-empty workspace, and the old files stay where they are:
+The runtime doesn't look for two kinds of workspace. A start under the name of one makes an empty
+workspace, and the old files stay where they are:
 
-- One in IndexedDB, from any version.
-- One that a version before 0.0.169 saved with `storage: "opfs"`, in a folder of the site's storage
-  whose name begins with `bun-wasm-`. From 0.0.169 to 0.0.212 the folder's name begins with
-  `waffle-disks`.
+- One in IndexedDB.
+- One in a folder of the site's storage whose name begins with `bun-wasm-`. The older format that the
+  runtime does notice is in a folder whose name begins with `waffle-disks`.
 
 Copy the files out with the version that wrote them.

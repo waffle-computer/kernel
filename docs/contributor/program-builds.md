@@ -244,7 +244,7 @@ Somebody can have a copy of an older build in a saved workspace. It can run only
 the runtime, and the runtime recognizes its bytes. Otherwise it fails with `ENOEXEC`, and `onError` hears that it has to
 be installed again. A site remembers programs that a page vouched for, but it can forget them. So [keep supplying
 receipts](../guides/install-program-packages.md#install-into-a-runtime) for programs that people need on later visits. A
-copy that imports an [old process call](../reference/compatibility.md#programs-with-an-old-process-call) fails with
+copy that imports a [refused process call](../reference/compatibility.md#programs-with-a-refused-process-call) fails with
 `ENOEXEC` too, and the console names the call.
 
 The end of a file shows both numbers, `version` and `tool`:

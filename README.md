@@ -36,9 +36,7 @@ See [how to measure a build](docs/benchmarks/README.md) and [how to check Wasm c
 
 ## Quick start
 
-Use a browser with module Workers, shared memory and JSPI. See [release status](docs/status.md) before combining programs and runtime versions.
-
-Runtime @@RUNTIME@@ has a new kernel. [Release status](docs/status.md) lists what it can't do yet.
+Use a browser with module Workers, shared memory and JSPI. [Release status](docs/status.md) lists what works and what isn't built yet. Take programs and runtime [from versions that belong together](docs/reference/compatibility.md).
 
 Install `@waffle-os/runtime`:
 
