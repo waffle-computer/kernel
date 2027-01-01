@@ -2,8 +2,8 @@
  * Makes one program whose copies for `fork` come in two files. `forks` starts it, and nobody else has to.
  * Arguments: OUT PROGRAM [SHARE], such as `1/4`.
  *
- * Of `dash` and `bash` it makes them once for each function on their lists: with that function in the second file instead
- * of the first. A share is some of those.
+ * Of the released `bash` it makes them once for each function that its first file has: with that function in the second
+ * file instead. A share is some of those. `OUT/bash/functions.json` says which functions those are.
  *
  * `OUT/PROGRAM/WHAT/` has the program and its two files. WHAT is `usual`, or the number of the function that was taken out.
  * `OUT/PROGRAM/whole/` has all copies in one file, and `other/` those of another build.
@@ -20,9 +20,11 @@ import {
 } from "../../../../../tools/program-build-tools.ts"
 import { programCopySuffixes } from "../../../../../tools/program-pack.ts"
 import { withSection } from "../../../kernel/worker/pack.ts"
-import { APART, type ForkList, packed, TWO_WAYS, TWO_WAYS_THREADS } from "../packed.ts"
+import { undone } from "../../../kernel/worker/undo.ts"
+import { bashFunctions } from "../noted-forks.ts"
+import { APART, packed, TWO_WAYS, TWO_WAYS_THREADS } from "../packed.ts"
 import { buildForKernels } from "./guests.ts"
-import { FORK_LISTS, PACKAGE, releasedPrograms } from "./places.ts"
+import { BASH_FUNCTIONS, PACKAGE, releasedPrograms } from "./places.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 /** What is on the stack of `TWO_WAYS` in both of its forks, beside one function that only this one has. */
@@ -47,21 +49,34 @@ async function whole(id: string, source: Bytes): Promise<void> {
     await write(id, what, bytes, copies)
   }
 }
-async function split(id: string, source: Bytes, what: string, list: ForkList): Promise<void> {
-  const { bytes, copies } = await packed(id, source, { ...APART, list })
+async function split(
+  id: string,
+  source: Bytes,
+  what: string,
+  usual: readonly number[],
+): Promise<void> {
+  const { bytes, copies } = await packed(id, source, { ...APART, usual })
   await write(id, what, bytes, copies)
 }
 async function shell(id: string, share: string): Promise<void> {
   const released = await releasedPrograms()
-  const source = await Bun.file(join(released, `${id}.wasm`)).bytes()
-  const list = (await Bun.file(join(FORK_LISTS, `${id}.json`)).json()) as ForkList
-  const without = (taken: number) => (): Promise<void> => {
-    const functions = list.functions.filter((each) => each !== taken)
-    return split(id, source, String(taken), { ...list, functions })
-  }
-  const jobs = [() => whole(id, source), () => split(id, source, "usual", list)].concat(
-    list.functions.map(without),
-  )
+  const source = undone(await Bun.file(join(released, `${id}.wasm`)).bytes())
+  const functions = await bashFunctions(released)
+  const { usual } = functions
+  const without = (taken: number) => (): Promise<void> =>
+    split(
+      id,
+      source,
+      String(taken),
+      usual.filter((each) => each !== taken),
+    )
+  const jobs = [
+    async (): Promise<void> => {
+      await Bun.write(join(out, id, BASH_FUNCTIONS), JSON.stringify(functions))
+      await whole(id, source)
+    },
+    () => split(id, source, "usual", usual),
+  ].concat(usual.map(without))
   const [at, of] = share.split("/").map(Number) as [number, number]
   for (const [number, job] of jobs.entries()) if (number % of === at - 1) await job()
 }

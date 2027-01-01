@@ -64,6 +64,15 @@ class Staying extends SuspendHost {
   gate = Promise.resolve()
   /** How many times it has looked at what a Worker has left. */
   looks = 0
+  /** A shell has its copies in its own file. This one looks there only once it needs them, as it would for those in a file of their own. */
+  private needsCopies = false
+  protected override loadCompanion(program: Program): void {
+    if (this.needsCopies) super.loadCompanion(program)
+  }
+  protected override awaitCompanion(p: Task, program: Program): number {
+    this.needsCopies = true
+    return super.awaitCompanion(p, program)
+  }
   protected override takeJob(mayQueue?: boolean): ReturnType<SuspendHost["takeJob"]> {
     return this.takes ? super.takeJob(mayQueue) : undefined
   }
