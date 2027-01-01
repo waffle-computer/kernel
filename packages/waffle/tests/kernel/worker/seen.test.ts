@@ -13,8 +13,7 @@ import type { GoAhead } from "../../../kernel/worker/start/seen.ts"
 import { buildOf, Core } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { memoryFor } from "../page/api/memory.ts"
-import { BEGUN } from "./noted-adapter.ts"
-import { ADAPTER, type Done, LOADED, LOOK } from "./unseen-worker.ts"
+import { ADAPTER, type Done, FREE, LOADED, LOOK, OWN } from "./unseen-worker.ts"
 
 const at = kernelLayout({ pages: 256, processes: 64 })
 const BIRTH = 1
@@ -46,12 +45,16 @@ function inLane(setup: object): Asked {
     port.postMessage(message)
   return { setup: { ...setup, lane, port: port2 }, lane, port }
 }
+const inErasure = (setup: object): Asked => ({
+  setup: { ...setup, erase: true, programs: [], handoffTimeoutMs: 0 },
+})
 /** And how many locks it needs before the page looks. */
 const WORKERS = [
   ["runs programs", "worker/worker.ts", inTables, 1],
   ["answers lanes", "lane/worker.ts", inTables, 1],
   ["runs one program", "lane/runner.ts", inLane, 1],
   ["has the disk", "page/disk-worker.ts", (setup: object): Asked => ({ setup }), 2],
+  ["erases a volume", "page/disk-worker.ts", inErasure, 2],
 ] as const
 
 /** What it says, one after another. */
@@ -76,7 +79,7 @@ async function startUnseen(path: string, ask: (setup: object) => Asked, locks: n
   made.postMessage(new URL(`../../../kernel/${path}`, import.meta.url).href)
   expect(await next()).toBe(LOADED)
 
-  const own = { number: HOME, birth: BIRTH, lockName: "its own", life: "page", name: "volume" }
+  const own = { number: HOME, birth: BIRTH, name: "volume", ...OWN }
   const image = { entries: [], bytes: new SharedArrayBuffer(0) }
   const known = { known: [], knownFiles: [], memories: [] }
   const all = { version: TABLES_VERSION, memory, at, core, options: { core }, image }
@@ -86,19 +89,19 @@ async function startUnseen(path: string, ask: (setup: object) => Asked, locks: n
   const isTouched = (): boolean =>
     shared.some((buffer, i) => Buffer.compare(before[i]!, new Uint8Array(buffer)) !== 0)
   made.postMessage(setup, "port" in setup ? [setup.port as MessagePort] : [])
-  expect(await next()).toMatchObject({ here: true })
 
   const isDone = (word: unknown): word is Done =>
     typeof word === "object" && word !== null && "locks" in word
-  /** Whether it has done more than that by the time it comes to the question. */
-  const hasBegun = async (): Promise<boolean> => {
-    ;(port ?? made).postMessage(LOOK)
-    for (;;) {
-      const word = await next()
-      if (word === BEGUN) return true
-      if (isDone(word)) return word.locks > locks || isTouched()
-    }
+  /** Whether it has said anything or done more than that by the time it comes to the question. */
+  const hasBegun = async (way: Worker | MessagePort = port ?? made): Promise<boolean> => {
+    way.postMessage(LOOK)
+    const word = await next()
+    return !isDone(word) || word.locks > locks || isTouched()
   }
+  // Its own locks aren't free yet. Nobody can find it by them, so it says nothing.
+  expect(await hasBegun(made)).toBe(false)
+  made.postMessage(FREE)
+  expect(await next()).toMatchObject({ here: true })
   const answer = (goAhead: boolean): void => made.postMessage({ goAhead } satisfies GoAhead)
   return { next, hasBegun, answer }
 }

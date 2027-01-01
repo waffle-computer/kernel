@@ -1,7 +1,13 @@
 /// <reference lib="webworker" />
 /** The real script of a Worker, in a browser that gives it other Web Locks than the page has. */
+import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { FakeLocks } from "../../../../../tools/waffle-sim/origin/locks.ts"
 
+/** What its setup says of its locks. Somebody else has them first. */
+export const OWN = { lockName: "its own", life: "page" }
+const BUSY = [OWN.lockName, lifeLock(OWN.life)]
+/** Somebody else lets go of them. */
+export const FREE = "free"
 /** The script is there and can be told what to do. */
 export const LOADED = "loaded"
 export const ADAPTER = new URL("./noted-adapter.ts", import.meta.url).href
@@ -16,11 +22,14 @@ export interface Done {
 }
 if (!Bun.isMainThread) {
   const locks = new FakeLocks()
+  const others = Promise.withResolvers<void>()
+  for (const name of BUSY) void locks.request(name, {}, () => others.promise)
   Object.assign(navigator, { locks, storage: { getDirectory: async () => ({}) } })
   const answer = (event: MessageEvent<unknown>): void => {
-    if (event.data !== LOOK) return
+    if (event.data !== LOOK && event.data !== FREE) return
     event.stopImmediatePropagation()
-    postMessage({ locks: locks.requested.length } satisfies Done)
+    if (event.data === FREE) return others.resolve()
+    postMessage({ locks: locks.requested.length - BUSY.length } satisfies Done)
   }
   // The script's own listeners come behind these.
   addEventListener("message", answer)

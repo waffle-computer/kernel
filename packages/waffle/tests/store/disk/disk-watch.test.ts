@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { Head, layoutOf } from "../../../kernel/tables/store.ts"
 import { freeVolume, isVolumeWith, watchSite } from "../../../store/disk/disk-watch.ts"
-import { oldSign, PlayedDatabases } from "./played-databases.ts"
+import { PlayedDatabases } from "./played-databases.ts"
 import { playTime } from "./played-time.ts"
+import type { Sign } from "../../../store/disk/site-sign.ts"
 
 const tables = (): Int32Array =>
   new Int32Array(
@@ -13,6 +14,14 @@ const tables = (): Int32Array =>
 const LOOK_MS = 100
 /** So often the page has told the disk Worker to look whether the file is still the site's. */
 const doubts = (w: Int32Array): number => w[Head.FILE_DOUBTS]!
+/** What the clock says where a test sets it. */
+const NOW = 1_800_000_000_000
+/** Made while a clear could be under way. That takes 20 s at most, and so much of them is left. */
+const YOUTH_MS = 1000
+const youngSign: Sign = { text: "young", madeAt: NOW - 20_000 + YOUTH_MS }
+/** The played databases have answered by then. */
+const ANSWER_MS = 10
+afterEach(() => void setSystemTime())
 
 test("a page that ends before the browser has opened its database leaves none open", async () => {
   const databases = new PlayedDatabases()
@@ -77,17 +86,21 @@ test("a connection that ends before the page has read what is in it is a sign to
 })
 
 test("while a clear may still take the new sign away without a word, the disk Worker looks once more when that is over", async () => {
+  using time = playTime()
+  setSystemTime(NOW)
   const databases = new PlayedDatabases()
-  const madeAt = Date.now() - 19_950
-  databases.sign = { ...oldSign("young"), madeAt }
+  databases.sign = youngSign
   const page = new AbortController()
   const w = tables()
-  await watchSite(w, page.signal, databases)
+  const watching = watchSite(w, page.signal, databases)
+  await time.pass(ANSWER_MS)
+  await watching
   expect(doubts(w)).toBe(1)
-  while (doubts(w) === 1) await Bun.sleep(1)
-  // Two clocks, so they can differ a little.
-  expect(Date.now()).toBeGreaterThan(madeAt + 19_990)
-  await Bun.sleep(50)
+  await time.pass(YOUTH_MS - 2 * ANSWER_MS)
+  expect(doubts(w)).toBe(1)
+  await time.pass(2 * ANSWER_MS)
+  expect(doubts(w)).toBe(2)
+  await time.pass(YOUTH_MS)
   expect(doubts(w)).toBe(2)
   page.abort()
 })
@@ -95,15 +108,18 @@ test("while a clear may still take the new sign away without a word, the disk Wo
 test.each([{ when: "while it looks for its database" }, { when: "later", isLater: true }])(
   "a page that ends $when leaves no look for a new sign behind",
   async ({ isLater = false }) => {
+    using time = playTime()
+    setSystemTime(NOW)
     const databases = new PlayedDatabases()
-    databases.sign = { ...oldSign("young"), madeAt: Date.now() - 19_950 }
+    databases.sign = youngSign
     const page = new AbortController()
     const w = tables()
     const watching = watchSite(w, page.signal, databases)
-    if (isLater) await watching
+    if (isLater) await time.pass(ANSWER_MS)
     page.abort()
+    await time.pass(ANSWER_MS)
     await watching
-    await Bun.sleep(100)
+    await time.pass(2 * YOUTH_MS)
     expect(doubts(w)).toBe(1)
   },
 )
