@@ -24,6 +24,9 @@ const programOf = (maximum: number, runs = 2): Program =>
   }) as Program
 const program = programOf(MOST)
 const noMemory = new RangeError("could not allocate memory")
+/** What all memories here show. Real ones would have the engine collect garbage again and again. */
+const { buffer } = new Uint8Array(PAGE)
+const memoryHere = (): WebAssembly.Memory => ({ buffer }) as WebAssembly.Memory
 /** A program in such a memory. It has written nothing, so nothing has to be cleared. */
 const imageIn = (memory: WebAssembly.Memory, of: Program): Image => {
   const all = new Uint8Array(memory.buffer)
@@ -40,13 +43,13 @@ const imageIn = (memory: WebAssembly.Memory, of: Program): Image => {
 
 function world(limits: Partial<SlotLimits> = {}) {
   const engine = { isFull: false, memories: 0 }
-  const emptyFor = (maximum: number | undefined): WebAssembly.Memory => {
+  const emptyFor = (): WebAssembly.Memory => {
     if (engine.isFull) throw noMemory
     engine.memories++
-    return new WebAssembly.Memory({ initial: 1, maximum: maximum! })
+    return memoryHere()
   }
-  const empty = (maximum: number | undefined, most: number) =>
-    engine.memories < most && !engine.isFull ? emptyFor(maximum) : undefined
+  const empty = (_: number | undefined, most: number) =>
+    engine.memories < most && !engine.isFull ? emptyFor() : undefined
   const budget = {
     empty,
     emptyFor,
@@ -84,8 +87,7 @@ function world(limits: Partial<SlotLimits> = {}) {
       return why
     },
     /** A program begins here in what there is, or in a new memory. */
-    begin: (p: Starter, what = program): Image =>
-      fromHere(p, what) ?? imageIn(emptyFor(what.outside!.maximum), what),
+    begin: (p: Starter, what = program): Image => fromHere(p, what) ?? imageIn(emptyFor(), what),
   }
 }
 
@@ -100,9 +102,9 @@ test("when the engine has no more, only those get something for which it was kep
   expect(engine.memories).toBe(3)
   engine.isFull = true
   expect(slots.takeMemory(program, HERE)).toBeUndefined()
-  expect(slots.takeMemory(program, FIRST)).toBeInstanceOf(WebAssembly.Memory)
+  expect(slots.takeMemory(program, FIRST)).toBeDefined()
   expect(slots.takeMemory(program, FIRST)).toBeUndefined()
-  expect(slots.takeMemory(program, SECOND)).toBeInstanceOf(WebAssembly.Memory)
+  expect(slots.takeMemory(program, SECOND)).toBeDefined()
 })
 test("a program that begins here gets its own instance, and another memory is made for the one on its way", () => {
   const { engine, slots, send, begin } = world({ ahead: 0 })
@@ -113,7 +115,20 @@ test("a program that begins here gets its own instance, and another memory is ma
   expect(begin(HERE)).toBe(image)
   expect(engine.memories).toBe(2)
   engine.isFull = true
-  expect(slots.takeMemory(program, FIRST)).toBeInstanceOf(WebAssembly.Memory)
+  expect(slots.takeMemory(program, FIRST)).toBeDefined()
+})
+test("the instance of another program goes only when the engine has no more", () => {
+  const { engine, slots, send, begin } = world({ ahead: 0 })
+  const image = begin(HERE)
+  slots.give(image)
+  const other = programOf(MOST)
+  for (const isFull of [false, true]) {
+    expect(send(FIRST, other)).toBeUndefined()
+    engine.isFull = isFull
+    expect(slots.takeMemory(other, FIRST)).toBeDefined()
+    expect(slots.counts.passedOn).toBe(Number(isFull))
+  }
+  expect(slots.take(program, HERE)).toBeUndefined()
 })
 test("nothing is made while more is here than has to stay", () => {
   const { engine, slots, starting, send, begin } = world()
@@ -138,7 +153,7 @@ test("it is free for others once the program has begun elsewhere", () => {
   expect(engine.memories).toBe(2)
   starting.delete(SECOND)
   engine.isFull = true
-  expect(slots.takeMemory(program, HERE)).toBeInstanceOf(WebAssembly.Memory)
+  expect(slots.takeMemory(program, HERE)).toBeDefined()
 })
 test("it stays when somebody needs the room, and goes when nobody waits for it any more", () => {
   const { engine, slots, starting, send, begin } = world()
@@ -165,6 +180,14 @@ test("a Worker that keeps none makes one, and gives it back when it has rested",
   slots.rest()
   expect([engine.memories, slots.held]).toEqual([0, 0])
 })
+test("it stays for the next program of a process whose last one has begun elsewhere", () => {
+  const { engine, slots } = world({ own: 0 })
+  for (const isStarting of [false, true])
+    expect(slots.keepBack(program, FIRST, () => isStarting)).toBeUndefined()
+  engine.isFull = true
+  slots.makeRoom()
+  expect(slots.takeMemory(program, FIRST)).toBeDefined()
+})
 test("when the engine has none either, that is the answer", () => {
   const { engine, slots, send } = world({ own: 0 })
   engine.isFull = true
@@ -178,7 +201,7 @@ test("for a program that nobody has compiled there is one as most programs ask f
   engine.isFull = true
   expect(slots.takeMemory(program, HERE)).toBeUndefined()
   const usual = programOf(PROGRAM_MAX_MEMORY_PAGES)
-  expect(slots.takeMemory(usual, FIRST)).toBeInstanceOf(WebAssembly.Memory)
+  expect(slots.takeMemory(usual, FIRST)).toBeDefined()
   engine.isFull = false
   // When it asks for something else, it finds nothing here.
   expect(send(SECOND, unknown)).toBeUndefined()

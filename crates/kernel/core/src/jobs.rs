@@ -171,8 +171,7 @@ fn place_job(me: Locked, slot: Slot, now: Moment, found: Option<WorkerId>) {
 /// A program with an adapter is different: only the Worker for lanes can start it, whether that is there or not. It goes there as any
 /// other start of such a program does. After its burial the next one takes what it finds.
 pub fn place_there(me: Locked, slot: Slot, only: Option<WorkerId>, now: Moment) {
-    match only.filter(|&only| only == WorkerId::LANES || !only.row().state().is(WorkerState::Dead))
-    {
+    match only.filter(|&only| only == WorkerId::LANES || is_there(only)) {
         Some(only) => place_in(me, slot, only),
         None => place(me, slot, now),
     }

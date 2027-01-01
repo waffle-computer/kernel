@@ -132,6 +132,12 @@ async function warmUp(world: World, name: Name): Promise<void> {
 async function until(isSo: () => boolean): Promise<void> {
   while (!isSo()) await Bun.sleep(1)
 }
+/** The Worker beside the `first` ends and is buried. */
+async function loseSecond(first: Crowded, second: Crowded): Promise<void> {
+  second.stop()
+  const { page } = pageFor(first.files)
+  await new Undertaker(page).find({ number: SECOND, gone: Promise.resolve() })
+}
 /** The rows of the programs that are on their way, or wait for a Worker in the queue. */
 function underWay({ giver: { kernel } }: World): number[] {
   return Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) => {
@@ -265,8 +271,21 @@ test("the same when the Worker ends to which it goes", async () => {
   first.beforeExec = () => jobs.setIdle(true)
   const status = start({ giver: second, taker: first }, "spawns")
   await until(() => underWay(world).length > 0)
-  second.stop()
-  await new Undertaker(pageFor(first.files).page).find({ number: SECOND, gone: Promise.resolve() })
+  await loseSecond(first, second)
   expect(await status).toBe(Signal.KILL)
   isWhole(world)
+})
+test("a program that comes back begins elsewhere when its Worker is gone", async () => {
+  const world = await bootTwo(EMPTY, NOTHING)
+  const { giver, taker } = world
+  await warmUp(world, "execs")
+  taker.takes = false
+  const status = start(world, "execs")
+  await until(() => underWay(world).length > 0)
+  await loseSecond(taker, giver)
+  taker.takeAgain()
+  await until(() => taker.counters.returned > 0)
+  engine.isFull = false
+  expect(await status).toBe(RAN)
+  isWhole({ giver: taker, taker })
 })

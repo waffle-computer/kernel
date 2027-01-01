@@ -175,7 +175,7 @@ for (const checked of [true, false])
         (await releasedPrograms(RELEASE)).concat(rows),
         (id) => files.get(id) ?? `${RELEASE}/${id}.wasm`,
         undefined,
-        { checked, ...keeping(0) },
+        { ...NO_LIMIT, checked, ...keeping(0) },
       )
       // While one is compiled, the Worker has the time to clean up. So all are compiled before the first one runs.
       for (const id of ids) await host.preload(id)

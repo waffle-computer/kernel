@@ -25,7 +25,9 @@ interface Given {
   readonly hasRoomThen?: boolean
   /** The page's limit has room for no more shared memory. */
   readonly isFull?: boolean
-  /** From the moment that `cat` is asked for, the engine has no memory left. This is what its Worker keeps. */
+  /** What the Worker keeps. */
+  readonly kept?: SlotLimits
+  /** The same, and from the moment that `cat` is asked for the engine has no memory left. */
   readonly withoutMemory?: SlotLimits
 }
 /** Takes all memory as soon as somebody asks for `cat`. */
@@ -65,7 +67,7 @@ function failCopyOnce(image: SystemImage, name: string): void {
 /** Runs a script on a new kernel where something else happens when `cat` is compiled. */
 async function run(
   script: string,
-  { prepare, instead, hasRoomThen, isFull, withoutMemory }: Given = {},
+  { prepare, instead, hasRoomThen, isFull, kept, withoutMemory }: Given = {},
 ) {
   const rows = await releasedPrograms(RELEASE)
   const admission = { admitter: () => Promise.reject(new Error("no program comes from outside")) }
@@ -75,6 +77,7 @@ async function run(
     ...(hasRoomThen
       ? { Host: RoomyHost, spread: Spread.BUSY }
       : { spread: Spread.NONE, sliceMs: Infinity }),
+    ...(kept && { kept }),
     ...(withoutMemory && { Host: LastChanceHost, kept: withoutMemory }),
     compile: (id, source, checked, signal) =>
       instead && rows[id]?.id === "cat"
@@ -112,6 +115,11 @@ testReleased("without more memory it begins in what its Worker has kept", async 
   // The shell is idle once, and an empty memory is made ahead.
   const { out } = await run("sleep 0.1; cat </dev/null; echo $?", { withoutMemory: KEPT })
   expect(out).toBe("0\n")
+})
+testReleased("with more memory it begins in none that another program has left", async () => {
+  // The shell starts the last one without a fork.
+  const { host } = await run("cat </dev/null; wc </dev/null; :", { kept: { ...KEPT, ahead: 0 } })
+  expect(host.slots.counts).toMatchObject({ made: 3, passedOn: 0 })
 })
 testReleased("and when nothing is kept, only the shell's child ends", async () => {
   const { out } = await run("cat </dev/null; echo $?", {

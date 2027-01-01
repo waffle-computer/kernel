@@ -134,12 +134,20 @@ export class Slots {
     outside: OutsideMemory,
     p: Starter,
   ): WebAssembly.Memory | undefined {
-    const empty = this.empty.findLastIndex((each) => each.outside.maximum === outside.maximum)
-    // One that comes back takes any. Nobody would hear that there is none.
-    const old = this.keptBack.has(p, outside) ? this.oldest(outside) : this.passedOn(program)
-    if ((empty < 0 && old < 0) || !this.mayTake(outside, p)) return undefined
-    if (empty < 0) return this.handOn(this.takeIdle(old))
-    return this.empty.splice(empty, 1)[0]!.memory
+    const isKept = this.keptBack.has(p, outside)
+    const old = this.passedOn(program)
+    const mayBegin = isKept || old >= 0 || this.emptyAt(outside) >= 0
+    if (!mayBegin || !this.mayTake(outside, p)) return undefined
+    if (this.emptyAt(outside) < 0 && old >= 0) return this.handOn(this.takeIdle(old))
+    // Nobody would hear that there is none. So when the engine has no more, it gets that of another program, which may come back.
+    if (this.emptyAt(outside) < 0 && this.makeExtra(outside) !== undefined) {
+      const oldest = this.oldest(outside)
+      return oldest < 0 ? undefined : this.handOn(this.takeIdle(oldest))
+    }
+    return this.empty.splice(this.emptyAt(outside), 1)[0]!.memory
+  }
+  private emptyAt({ maximum }: OutsideMemory): number {
+    return this.empty.findLastIndex(({ outside }) => outside.maximum === maximum)
   }
   /**
    * That of a program that has run only once, and may never come back. WebKit collects garbage for each new memory once its
@@ -193,7 +201,8 @@ export class Slots {
    */
   keepBack(program: Program, p: Starter, isStarting: () => boolean): unknown {
     const { outside = USUAL } = program
-    if (this.keptBack.has(p, outside)) return undefined
+    // For an earlier program of `p`, which began elsewhere.
+    this.keptBack.end(p, outside)
     const why = this.hasFree(outside) ? undefined : this.makeExtra(outside)
     if (why === undefined) this.keptBack.add(p, outside, isStarting)
     return why

@@ -1068,7 +1068,8 @@ export abstract class Host implements Lifecycle {
     const isThere = state === ProcState.Running || state === ProcState.Ready
     if (!isThere) return false
     if (starting || this.tasks.get(home)?.next) return true
-    return kernel.proc(home, P.Job) !== Job.None || kernel.proc(home, P.After) !== Job.None
+    // The core sets the job before it clears the other.
+    return kernel.proc(home, P.After) !== Job.None || kernel.proc(home, P.Job) !== Job.None
   }
   /** Whether another Worker takes `p` to start `program` there. */
   private isTaken(p: Task, program: Program): boolean {
