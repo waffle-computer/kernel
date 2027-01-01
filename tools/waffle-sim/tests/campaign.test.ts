@@ -203,7 +203,7 @@ test("a campaign fails when a share does not finish, and names the seed", async 
 })
 
 test("a campaign names the seed when the simulator itself fails", async () => {
-  const main = join(import.meta.dir, "suites", "bad-input.ts")
+  const main = Bun.fileURLToPath(import.meta.resolve("./suites/bad-input.ts"))
   const report = await campaign({ main, seeds: [1n, 2n], requireCoverage: false })
   expect(report.runs).toEqual([])
   expect(report.problems[0]).toStartWith(

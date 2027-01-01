@@ -14,22 +14,23 @@ function refusedLimit(): never {
  */
 const NO_FRAMES: PropertyDescriptor = { configurable: true, get: () => 0, set: refusedLimit }
 
-function giveStack(target: object, value: unknown): void {
-  Object.defineProperty(target, "stack", { configurable: true, value, writable: true })
-}
+/** What a program has written over the stack of an error. */
+const written = new WeakMap<Error, unknown>()
 /** As in Firefox, `stack` is on the prototype. In all browsers it is a text. */
 const STACK_WITHOUT_FRAMES: PropertyDescriptor = {
   configurable: true,
   get(this: Error) {
-    return String(this)
+    return written.has(this) ? written.get(this) : String(this)
   },
   set(this: Error, value: unknown) {
-    giveStack(this, value)
+    written.set(this, value)
   },
 }
 
 /** The engine's own does not look at the limit. */
-const captureStackTrace = (target: object): void => giveStack(target, String(target))
+function captureStackTrace(target: Error): void {
+  target.stack = String(target)
+}
 
 const IN_RUN: readonly (readonly [object, string, PropertyDescriptor])[] = [
   [Error, "stackTraceLimit", NO_FRAMES],
