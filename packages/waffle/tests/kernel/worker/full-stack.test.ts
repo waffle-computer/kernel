@@ -6,18 +6,19 @@ import { wakeProcess } from "../wakes.ts"
 import { HostSignals } from "../host-signals.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { countPages } from "../given-memory.ts"
-import { expect } from "bun:test"
-import { sh } from "./driver.ts"
+import { expect, test } from "bun:test"
+import { ENV, run, sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import type { Image } from "../../../kernel/worker/program.ts"
-import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { MOST_ON_TOP, SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { pageOn } from "../apps/page.ts"
-import { bootReleased } from "../check.ts"
+import { bootReleased, bootWith } from "../check.ts"
 import { Job, NONE, P, Signal } from "../../../kernel/tables/layout.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { testReleased } from "../program-tests.ts"
 import { besideHost } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
+import { napping } from "./threaded.ts"
 
 /** Too large to be compiled at once. */
 const LARGE = ["bash", "cat", "cp", "cut"]
@@ -28,6 +29,8 @@ const STOPPED_MS = 20
 const TIMEOUT_MS = 60_000
 /** Arguments that each round leaves on the stack in addition. */
 const FILLING_STEP = 128
+/** Threads of one program that are all there when its first one begins to wait. */
+const AT_ONCE = 60
 /** The status of a program that its full stack has ended. */
 const CUT_OFF = 128 + Signal.SEGV
 
@@ -138,6 +141,22 @@ async function bootNarrow() {
   const other = (await besideHost(host, kernel.worker + 1)).kernel
   return { host, other, memory }
 }
+/** Counts how many programs begin on the stack of one another. */
+class Stacked extends SuspendHost {
+  most = 0
+  begun = 0
+  private depth = 0
+  protected override enter(first: Image): void {
+    this.begun++
+    this.most = Math.max(this.most, ++this.depth)
+    try {
+      super.enter(first)
+    } finally {
+      this.depth--
+    }
+  }
+}
+
 /** With another Worker, which takes each shell in the background and sends it back once somebody waits for that. */
 async function withSender(arrives = (_slot: number): void => {}) {
   const { host, other, memory } = await bootNarrow()
@@ -307,6 +326,31 @@ testReleased(
     }
     // Some had the room and some did not, or this has tried nothing.
     expect(outcomes).toEqual(new Set(["took 1, ended with 0", `took 0, ended with ${CUT_OFF}`]))
+    expect(auditKernel(host.kernel)).toEqual([])
+  },
+  TIMEOUT_MS,
+)
+test(
+  "many threads that begin to wait at once don't fill the stack of the first one",
+  async () => {
+    const path = "/bin/meets"
+    const program = napping(AT_ONCE)
+    const host = (await bootWith([{ id: "meets", path, aliases: [] }], () => program, undefined, {
+      Host: Stacked,
+      spread: Spread.BUSY,
+    })) as Stacked
+    const { code, signal } = await run(host, {
+      argv: [path],
+      env: ENV,
+      cwd: "/",
+      stdout: () => {},
+      stderr: () => {},
+    })
+    expect({ code, signal }).toEqual({ code: 0, signal: 0 })
+    expect(host.begun).toBeGreaterThan(AT_ONCE)
+    // Some do begin on top of each other, because a turn for each would take longer.
+    expect(host.most).toBeGreaterThan(MOST_ON_TOP / 2)
+    expect(host.most).toBeLessThanOrEqual(MOST_ON_TOP + 1)
     expect(auditKernel(host.kernel)).toEqual([])
   },
   TIMEOUT_MS,

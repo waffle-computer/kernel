@@ -143,19 +143,54 @@ pub extern "C" fn wake_at(caller: u32, address: u32, count: u32) -> Answer {
     }
     lock::with_hot(&mut outside, me.worker, |locked| {
         let home = me.thread.home().get();
-        let most = count.min(waiters.get());
-        for woken in 0..most {
+        if count >= waiters.get() {
+            return Ok(Woken(wake_each(locked, home, address, waiters)));
+        }
+        for woken in 0..count {
             let Some(slot) = next_waiter(locked.quiet(), home, address) else {
                 return Ok(Woken(woken));
             };
-            locked.set_hot(slot.row().futex(), Futex::Woken);
-            locked.add_hot(waiters, -1);
-            locked.confirm(waiters);
-            locked.wake(slot);
+            wake_waiter(locked, slot, waiters);
         }
-        Ok(Woken(most))
+        Ok(Woken(count))
     })
     .into()
+}
+#[inline(always)]
+fn wake_waiter(me: Locked, slot: Slot, waiters: &Word<u32>) {
+    me.set_hot(slot.row().futex(), Futex::Woken);
+    me.add_hot(waiters, -1);
+    me.confirm(waiters);
+    me.wake(slot);
+}
+/// Wakes all that wait for `address`. Nobody is left out, so nobody has to be the first, and one walk over the threads is enough. A
+/// search for each would be as many walks as there are waiters, with the lock.
+fn wake_each(me: Locked, home: Slot, address: u32, waiters: &Word<u32>) -> u32 {
+    let memory = group_of(home.row());
+    if memory.is_none() {
+        return wake_those(me, threads_of(me.quiet(), home), address, waiters);
+    }
+    // No member has a second thread.
+    let members = rows_in_use(me.quiet()).filter(|slot| slot.row().memory().get() == memory);
+    wake_those(me, members, address, waiters)
+}
+#[inline(always)]
+fn wake_those(
+    me: Locked,
+    all: impl Iterator<Item = Slot>,
+    address: u32,
+    waiters: &Word<u32>,
+) -> u32 {
+    let mut woken = 0;
+    for slot in all.filter(|slot| is_waiting(slot.row(), address)) {
+        wake_waiter(me, slot, waiters);
+        woken += 1;
+    }
+    woken
+}
+#[inline(always)]
+fn is_waiting(row: &Process, address: u32) -> bool {
+    row.futex().is(Futex::Waiting) && row.futex_at().is(address)
 }
 fn next_waiter(quiet: Quiet, home: Slot, address: u32) -> Option<Slot> {
     let memory = group_of(home.row());
@@ -168,10 +203,7 @@ fn next_waiter(quiet: Quiet, home: Slot, address: u32) -> Option<Slot> {
 }
 /// The one of these that waits longest for `address`.
 fn first_of(all: impl Iterator<Item = Slot>, address: u32) -> Option<Slot> {
-    let waiting = all.filter(|slot| {
-        let row = slot.row();
-        row.futex().is(Futex::Waiting) && row.futex_at().is(address)
-    });
+    let waiting = all.filter(|slot| is_waiting(slot.row(), address));
     let turn = |slot: Slot| slot.row().futex_turn().get();
     // The turns go around, so the difference says which was first.
     let is_before = |one, other| (turn(one).wrapping_sub(turn(other)) as i32) < 0;

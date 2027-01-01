@@ -106,12 +106,13 @@ row! {
         /// Where the paths of the call have come into a folder of the computer.
         left: [Left; area::LEFT_ROOM as usize] = LEFT;
         outside: OutsideFacts = OUTSIDE;
-        /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
+        /// A bit for each process that has to be woken once the lock is given back.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         /// Who else has to be, in the bits of `lock::beside`, and which watchers of the page.
         wakes_beside: Own<u32> = WAKES_BESIDE;
         wakes_watchers: [Own<u32>; InotifyId::WORDS] = WAKES_WATCHERS;
-        has_wakes: Own<bool> = ANY_WAKES;
+        /// No word of `wakes` from this one on has a bit. It is 0 only when there is nothing at all to do then.
+        wakes_end: Own<u32> = WAKES_END;
         /// Hints: under which name a directory was found the last time.
         named: [Own<OrZero<EntryId>>; area::NAMES_KEPT as usize] = NAMED;
         /// The process that was woken first when several were woken at once the last time.

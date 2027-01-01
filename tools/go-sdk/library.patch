@@ -104,6 +104,70 @@ index dcf2e38..031ad61 100644
  	}
  }
  
+diff --git a/runtime/fds_nonunix.go b/runtime/fds_nonunix.go
+index 81e59f3..b355ff5 100644
+--- a/runtime/fds_nonunix.go
++++ b/runtime/fds_nonunix.go
+@@ -2,10 +2,57 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !unix
++//go:build wasip1
+ 
+ package runtime
+ 
++//go:wasmimport wasi_snapshot_preview1 fd_fdstat_get
++//go:noescape
++func fd_fdstat_get(fd int32, buf *[3]uint64) errno
++
++//go:wasmimport wasi_snapshot_preview1 path_open
++//go:noescape
++func path_open(dirfd int32, dirflags uint32, path *byte, pathLen size, oflags uint32, rights, inheriting uint64, fdflags uint32, fd *int32) errno
++
++// checkfds opens /dev/null for each of the standard file descriptors that is
++// closed, as fds_unix.go does. Otherwise the next file that the program opens
++// would be its standard output or error.
+ func checkfds() {
+-	// Nothing to do on non-Unix platforms.
++	if islibrary || isarchive {
++		// If the program is actually a library, presumably being consumed by
++		// another program, we don't want to mess around with the file
++		// descriptors.
++		return
++	}
++
++	const (
++		EBADF    = 8
++		AT_FDCWD = -2
++		FD_READ  = 1 << 1
++		FD_WRITE = 1 << 6
++	)
++
++	devNull := []byte("/dev/null")
++	for i := int32(0); i < 3; i++ {
++		var stat [3]uint64
++		errno := fd_fdstat_get(i, &stat)
++		if errno == 0 {
++			continue
++		}
++
++		if errno != EBADF {
++			print("runtime: unexpected error while checking standard file descriptor ", i, ", errno=", errno, "\n")
++			throw("cannot open standard fds")
++		}
++
++		var fd int32
++		errno = path_open(AT_FDCWD, 0, &devNull[0], size(len(devNull)), 0, FD_READ|FD_WRITE, 0, 0, &fd)
++		if errno != 0 {
++			print("runtime: standard file descriptor ", i, " closed, unable to open /dev/null, errno=", errno, "\n")
++			throw("cannot open standard fds")
++		} else if fd != i {
++			print("runtime: opened unexpected file descriptor ", fd, " when attempting to open ", i, "\n")
++			throw("cannot open standard fds")
++		}
++	}
+ }
 diff --git a/syscall/fs_wasip1.go b/syscall/fs_wasip1.go
 index 2be32b2..8cd86c7 100644
 --- a/syscall/fs_wasip1.go
@@ -523,3 +587,81 @@ index 9b5f502..486c78f 100644
  }
  
  type Timespec struct {
+diff --git a/time/zoneinfo_wasip1.go b/time/zoneinfo_wasip1.go
+index b6c8bbc..77b68f8 100644
+--- a/time/zoneinfo_wasip1.go
++++ b/time/zoneinfo_wasip1.go
+@@ -1,12 +1,69 @@
+-// Copyright 2023 The Go Authors. All rights reserved.
++// Copyright 2009 The Go Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
++//go:build wasip1
++
++// Parse "zoneinfo" time zone file.
++// This is a fairly standard file format used on OS X, Linux, BSD, Sun, and others.
++// See tzfile(5), https://en.wikipedia.org/wiki/Zoneinfo,
++// and ftp://munnari.oz.au/pub/oldtz/
++
+ package time
+ 
+-// in wasip1 zoneinfo is managed by the runtime.
+-var platformZoneSources = []string{}
++import (
++	"syscall"
++)
++
++// Many systems use /usr/share/zoneinfo, Solaris 2 has
++// /usr/share/lib/zoneinfo, IRIX 6 has /usr/lib/locale/TZ,
++// NixOS has /etc/zoneinfo.
++var platformZoneSources = []string{
++	"/usr/share/zoneinfo/",
++	"/usr/share/lib/zoneinfo/",
++	"/usr/lib/locale/TZ/",
++	"/etc/zoneinfo",
++}
+ 
+ func initLocal() {
+-	localLoc.name = "Local"
++	// consult $TZ to find the time zone to use.
++	// no $TZ means use the system default /etc/localtime.
++	// $TZ="" means use UTC.
++	// $TZ="foo" or $TZ=":foo" if foo is an absolute path, then the file pointed
++	// by foo will be used to initialize timezone; otherwise, file
++	// /usr/share/zoneinfo/foo will be used.
++
++	tz, ok := syscall.Getenv("TZ")
++	switch {
++	case !ok:
++		z, err := loadLocation("localtime", []string{"/etc"})
++		if err == nil {
++			localLoc = *z
++			localLoc.name = "Local"
++			return
++		}
++	case tz != "":
++		if tz[0] == ':' {
++			tz = tz[1:]
++		}
++		if tz != "" && tz[0] == '/' {
++			if z, err := loadLocation(tz, []string{""}); err == nil {
++				localLoc = *z
++				if tz == "/etc/localtime" {
++					localLoc.name = "Local"
++				} else {
++					localLoc.name = tz
++				}
++				return
++			}
++		} else if tz != "" && tz != "UTC" {
++			if z, err := loadLocation(tz, platformZoneSources); err == nil {
++				localLoc = *z
++				return
++			}
++		}
++	}
++
++	// Fall back to UTC.
++	localLoc.name = "UTC"
+ }

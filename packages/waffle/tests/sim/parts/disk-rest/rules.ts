@@ -7,7 +7,7 @@ import { PartRules } from "../rules.ts"
 import { LeftLook } from "./look.ts"
 import { Act, diskOf, isLasting, N, PAGE, type RestPlan, Saw } from "./plan.ts"
 import {
-  NOTE_DROPPED,
+  READ_ACROSS_REMOVAL,
   RestExtra as Extra,
   RestMoment as Moment,
   RestProperty as Property,
@@ -126,10 +126,7 @@ class RestRules {
       `actor ${actor}`,
     )
   }
-  /**
-   * What goes on meanwhile may count or not. But a change that was over before counts, also when another one follows. `LeftLook` has the
-   * only way in which the kernel misses both.
-   */
+  /** A change that finished before the page was left counts even if another change follows during the scan. */
   private left({ a, step }: Note): void {
     const { rules, deeds, leftFrom } = this
     const hasNote = a !== 0
@@ -145,7 +142,7 @@ class RestRules {
         "a page that is left notes a loss, and nothing was changed",
       )
     if (!deeds.some(({ isDone, until }) => isDone && until <= leftFrom)) return
-    if (this.look.hasMissedBoth && !hasNote) return rules.sometimes(NOTE_DROPPED)
+    if (this.look.sawSplitRead) rules.sometimes(READ_ACROSS_REMOVAL)
     rules.always(Extra.LEFT, hasNote, "a page that is left notes nothing of what isn't saved")
   }
   end(memory: SharedArrayBuffer): void {

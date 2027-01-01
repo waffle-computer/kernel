@@ -163,10 +163,11 @@ async function command(runtime: Runtime): Promise<Waiting> {
 }
 /**
  * The page can't start anything beside this system, so its shell waits for the name of the program. A browser may let the shell go on
- * for a moment after the end. No program can start then, and the shell would say so after the letters.
+ * for a moment after the end. No program can start then, and the shell would say so after the letters. And `dispose()` kills its
+ * programs a moment before it, so it could say that the first one was killed.
  */
-const SHELL = `${FIRST} ${LETTERS} ${LETTERS_COUNT} exit ${NOTE}
-exec 2> /dev/null
+const SHELL = `exec 2> /dev/null
+${FIRST} ${LETTERS} ${LETTERS_COUNT} exit ${NOTE}
 while ! test -s ${WANTED}; do sleep 0.01; done
 $(cat ${WANTED}) unlink ${SAVED}
 sleep 1000`

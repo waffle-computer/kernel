@@ -6,10 +6,23 @@ import { cache, fingerprint, inventory, publish } from "./cache.ts"
 import { cleanEnvironment } from "./environment.ts"
 import { withStopSignal } from "./stop-signal.ts"
 import { RUST_NIGHTLY } from "./target.ts"
+import { vendorCrates } from "./vendor.ts"
 
 const source = join(import.meta.dir, "ports")
 const lock = join(source, "Cargo.lock")
-const crates = ["backtrace", "errno", "filetime", "getrandom", "mio", "rustix", "socket2", "tokio"]
+const crates = [
+  "backtrace",
+  "chrono",
+  "errno",
+  "filetime",
+  "getrandom",
+  "mio",
+  "nix",
+  "rustix",
+  "socket2",
+  "tokio",
+  "walkdir",
+]
 const patches = crates.map((name) => join(import.meta.dir, name + ".patch"))
 const { package: packages } = Bun.TOML.parse(await readFile(lock, "utf8")) as {
   package: { name: string; version: string }[]
@@ -17,9 +30,9 @@ const { package: packages } = Bun.TOML.parse(await readFile(lock, "utf8")) as {
 /** The staged releases, in lockfile order. */
 export const ports = packages.filter((pkg) => crates.includes(pkg.name))
 const config = ".cargo/config.toml"
-// Computed from the eleven checksum-verified registry archives after patching,
+// Computed from the checksum-verified registry archives after patching,
 // including the generated config. Cargo can reuse a stale archive when offline.
-const expectedSources = "88700d6f1ecd083a2f2c34d854ed2424d2b810487bde61593651ae99a15e7fd3"
+const expectedSources = "b8d4789b34e95b73b3b03c13bcdf2f0b8f14803cfc87683f8185e324e60a35b1"
 
 function contents(directory: string) {
   const files = ports.flatMap(({ name, version }) =>
@@ -32,20 +45,21 @@ function contents(directory: string) {
   )
 }
 
-export async function vendor(inputs: string, offline: boolean, signal: AbortSignal) {
-  const args = [
-    "rustup",
-    "run",
-    RUST_NIGHTLY,
-    "cargo",
-    "vendor",
-    "--locked",
-    "--quiet",
-    "--versioned-dirs",
-    inputs,
-  ]
-  if (offline) args.push("--offline")
-  await runOwned(args, { cwd: source, env: cleanEnvironment(), signal })
+export function vendor(
+  inputs: string,
+  offline: boolean,
+  signal: AbortSignal,
+  env = cleanEnvironment(),
+) {
+  return vendorCrates({
+    cargo: ["rustup", "run", RUST_NIGHTLY, "cargo"],
+    project: source,
+    directory: inputs,
+    offline,
+    hasVersionedDirs: true,
+    env,
+    signal,
+  })
 }
 
 type Vendor = (inputs: string) => Promise<void>
@@ -80,7 +94,11 @@ async function populate(directory: string, revision: string, supply: Vendor, sig
 
 export async function stagePorts(root: string, signal: AbortSignal, supply: Vendor) {
   const revision = fingerprint(ports, [lock].concat(patches))
-  const key = fingerprint(revision, [import.meta.path, join(source, "Cargo.toml")])
+  const key = fingerprint(revision, [
+    import.meta.path,
+    join(import.meta.dir, "vendor.ts"),
+    join(source, "Cargo.toml"),
+  ])
   const destination = join(root, "ports", key)
   await publish({
     destination,

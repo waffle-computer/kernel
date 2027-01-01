@@ -3,13 +3,15 @@ import { HostSignals } from "../host-signals.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { createHost, startFor, setProcessWord, endProcess, forkChild } from "../processes.ts"
-import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
+import { Handing } from "../../../kernel/lane/handing.ts"
 import { L, makeBell, makeLane, Reply, Turn } from "../../../kernel/lane/layout.ts"
 import type {
   Connection,
   FromLaneWorker,
+  LaneSetup,
   RunnerLives,
   RunnerSetup,
   ToLaneWorker,
@@ -20,6 +22,7 @@ import { LANES, G, HOME, NONE, P, ProcState, Signal } from "../../../kernel/tabl
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { fetchModule } from "../../../kernel/page/first-core.ts"
 import { urlOf } from "../../../kernel/page/runtime-files.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
@@ -34,6 +37,8 @@ import { coreFile } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
 import { chooseForFile } from "../scene.ts"
 import { chosenCore, workerOf } from "./systems.ts"
+import { collectGarbage } from "../../collect-garbage.ts"
+import { holderAmong, RetentionProbe } from "../../precise-retainers.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { NotedClocks, PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
@@ -63,14 +68,17 @@ let isSlow = false
 let isMute = false
 class SiteWorker extends PlayedWorker {
   readonly heard: unknown[] = []
+  /** What moved here with the first of these. */
+  moved: readonly Transferable[] = []
   /** Ends one for a program. A script that computes can go on until then, although the page has ended it. */
   die = async (): Promise<void> => {}
   constructor(readonly url: string) {
     super()
     workers.push(this)
   }
-  override postMessage(message?: object): void {
+  override postMessage(message?: object, moved: readonly Transferable[] = []): void {
     super.postMessage(message)
+    if (this.heard.length === 0) this.moved = moved
     this.heard.push(message)
     if (message && "setup" in message) queueMicrotask(() => this.answer())
   }
@@ -93,6 +101,10 @@ class SiteWorker extends PlayedWorker {
     this.say((await isTaken(locks, pageLock)) ? { lives: true } : { otherLocks: true })
   }
 }
+const urlOfFile = (file: string): string => urlOf(file).href
+/** What the page has asked its server for. */
+const fetched = (): readonly Parameters<typeof fetch>[] =>
+  (fetch as unknown as Mock<typeof fetch>).mock.calls
 /** Microtasks and played locks. */
 const settle = (): Promise<void> => Bun.sleep(5)
 const those = (url: string): SiteWorker[] => workers.filter((worker) => worker.url === url)
@@ -112,7 +124,9 @@ afterEach(async () => {
   await system?.stop()
   restore()
 })
-async function boot(options: Partial<Pick<SystemOptions, "core" | "onError">> = {}) {
+async function boot(
+  options: Partial<Pick<SystemOptions, "core" | "onError" | "laneHanding">> = {},
+) {
   const platform = declareSharedMemoryPlatform({ kind: "unbounded" })
   const ledger = new SharedMemoryLedger(platform)
   const errors: string[] = []
@@ -129,11 +143,9 @@ async function boot(options: Partial<Pick<SystemOptions, "core" | "onError">> = 
   return { system, locks, errors, reloads, reserved: (): number => ledger.snapshot().reservedBytes }
 }
 /** The Worker that answers wants one for a program, and has its end of the lane. */
-function want(number: number) {
+function want(number: number, port?: MessagePort) {
   const lane = makeLane(makeBell())
-  const { port1, port2 } = new MessageChannel()
-  lastOf(LANE_WORKER).say({ wanted: number, init: { lane, port: port2 } })
-  port1.close()
+  lastOf(LANE_WORKER).say({ wanted: number, init: { lane, port } })
   return { lane }
 }
 /** A file, as `adapt` wants to know it. */
@@ -233,27 +245,28 @@ test("when it can't start, whoever needs it and `onError` hear why, and the next
   expect(those(LANE_WORKER).length).toBe(2)
 })
 test("a module for lanes from another build is dropped, and the next program asks past the browser's cache", async () => {
-  const caches: (RequestCache | undefined)[] = []
   const errors: unknown[] = []
-  const source = sourceOf(buildOf(Core.RUST, coreFile))
+  const address = urlOf(LANES_FILE).href
   const { system } = await boot({
     core: {
-      ...source,
-      getModule(address, signal, onPiece, cache) {
-        if (address === LANES_FILE) caches.push(cache)
-        return source.getModule(address, signal, onPiece, cache)
-      },
+      ...sourceOf(buildOf(Core.RUST, coreFile)),
+      addressOf: urlOfFile,
+      getModule: fetchModule,
     },
     onError: (error) => void errors.push(error),
   })
+  const caches = (): unknown[] =>
+    fetched().flatMap(([url, how]) =>
+      url instanceof URL && url.href === address ? [how?.cache] : [],
+    )
   notLinked = "room.start is not there"
   const tries = [system.openLanes(), system.openLanes()]
   const failures = await Promise.all(tries.map((each) => each.catch((error: unknown) => error)))
   // Both waited for the same try.
-  expect(caches).toEqual([undefined])
+  expect(caches()).toEqual([undefined])
   expect(failures[0]).toBeInstanceOf(RuntimeFileError)
   expect(failures[0]).toMatchObject({
-    url: urlOf(LANES_FILE).href,
+    url: address,
     reason: RuntimeFileFailure.OTHER_VERSION,
     cause: { message: notLinked },
   })
@@ -262,7 +275,7 @@ test("a module for lanes from another build is dropped, and the next program ask
   notLinked = undefined
   const [one, other] = await Promise.all([system.openLanes(), system.openLanes()])
   expect(other).toBe(one)
-  expect(caches).toEqual([undefined, "reload"])
+  expect(caches()).toEqual([undefined, "reload"])
   expect(those(LANE_WORKER).length).toBe(2)
   expect(errors.length).toBe(1)
 })
@@ -422,9 +435,7 @@ test("when the browser can't load the Worker for a program, `onError` hears whic
   await system.openLanes()
   const before = reserved()
   const answers = lastOf(LANE_WORKER)
-  const { port1, port2 } = new MessageChannel()
-  answers.say({ wanted: 0, init: { lane: makeLane(makeBell()), port: port2 } })
-  port1.close()
+  answers.say({ wanted: 0, init: { lane: makeLane(makeBell()) } })
   // As browsers do it, without a reason.
   lastOf(RUNNER).onerror!({ message: "" })
   expect(errors).toEqual([
@@ -444,8 +455,41 @@ test("the memory of a program's lane counts until its Worker is ended", async ()
   expect(lastOf(RUNNER).isEnded).toBe(true)
 })
 
+test.each(Object.values(Handing))(
+  "the Worker that answers hears that programs are handed over by the %s",
+  async (laneHanding) => {
+    const { system } = await boot({ laneHanding })
+    await system.openLanes()
+    const [{ lanes }] = lastOf(LANE_WORKER).heard as [{ lanes: LaneSetup }]
+    expect(lanes.handing).toBe(laneHanding)
+  },
+)
+test("a port that the Worker that answers has sent goes on to the one for a program", async () => {
+  const { system } = await boot()
+  await system.openLanes()
+  const { port1, port2 } = new MessageChannel()
+  want(0, port2)
+  const { heard, moved } = lastOf(RUNNER)
+  expect([(heard[0] as RunnerSetup).port, moved]).toEqual([port2, [port2]])
+  port1.close()
+})
+test("what a Worker waits for goes to it over the page, and one that has gone gets nothing", async () => {
+  const { system } = await boot()
+  await system.openLanes()
+  want(0)
+  const given = { ahead: BASH.url }
+  const answers = lastOf(LANE_WORKER)
+  answers.say({ waiting: 0, given })
+  const { heard } = lastOf(RUNNER)
+  expect(heard.slice(1)).toEqual([given])
+  answers.say({ spent: 0 })
+  answers.say({ waiting: 0, given })
+  expect(heard.length).toBe(2)
+})
+
 // Ports between the page and its programs
 
+const PROGRAMS = 20
 /** A page whose programs have a port. `connect` is told of each, and may do more. */
 async function connecting(more: (program: ConnectedProgram) => void = () => {}) {
   const booted = await boot()
@@ -519,6 +563,51 @@ test("a program whose adapter has a `connect` gets a port, and the page the othe
   ours.postMessage("there")
   expect(await heard.promise).toEqual(["there", "and back"])
   ours.close()
+})
+/** Timers of a second or more don't run out before `end`, however slow the machine is. Until then they keep what they were given. */
+function holdLongTimers(): { end(): void } {
+  const { setTimeout } = globalThis
+  const held: unknown[] = []
+  const started = (use: () => void, ms = 0, ...given: unknown[]): unknown =>
+    ms < 1000 ? setTimeout(use, ms, ...given) : held.push(given)
+  const spy = spyOn(globalThis, "setTimeout").mockImplementation(started as typeof setTimeout)
+  const end = (): void => {
+    spy.mockRestore()
+    spy.mockClear()
+    held.length = 0
+  }
+  return { end }
+}
+test("what a sent port leaves behind stays until its Worker is gone, and for a moment more", async () => {
+  const { programs, spawn, begin, spend } = await connecting()
+  const numbers = Array.from({ length: PROGRAMS }, (_, number) => number)
+  const sent: RetentionProbe[] = []
+  const dying: (() => Promise<void>)[] = []
+  for (const number of numbers) {
+    const worker = await begin(number, spawn())
+    sent.push(new RetentionProbe(portOf(worker)))
+    dying.push(worker.die)
+    // The test keeps none of them.
+    worker.heard.length = 1
+    programs.pop()!.port.close()
+  }
+  const kept = async (): Promise<number> => {
+    await collectGarbage()
+    return sent.filter((each) => !each.collected()).length
+  }
+  expect(await kept()).toBe(PROGRAMS)
+  for (const number of numbers) await spend(number)
+  // Like a page, which has no Worker any more that it has ended. What listens to one knows its port.
+  workers.length = 0
+  expect(await kept()).toBe(PROGRAMS)
+  const timers = holdLongTimers()
+  try {
+    for (const die of dying) await die()
+    expect(await kept()).toBe(PROGRAMS)
+  } finally {
+    timers.end()
+  }
+  expect(await holderAmong(sent)).toBeUndefined()
 })
 test("each adapter has a `connect` of its own", async () => {
   const { lanes, locks, programs, pid, spawn, begin } = await connecting()

@@ -11,6 +11,8 @@ export const RuntimeFileFailure = Object.freeze({
    * page has to be loaded again.
    */
   OTHER_VERSION: "other-version",
+  /** The page's Content Security Policy lets it compile no WebAssembly. Neither a retry nor a reload changes that. */
+  FORBIDDEN: "forbidden",
 } as const)
 export type RuntimeFileFailure = (typeof RuntimeFileFailure)[keyof typeof RuntimeFileFailure]
 
@@ -20,6 +22,8 @@ const descriptions: Record<RuntimeFileFailure, string> = {
   [RuntimeFileFailure.INVALID]: "the response is not the expected file",
   [RuntimeFileFailure.OTHER_VERSION]:
     "the server has no script for it that this page can use, probably because it has another version by now. Load the page again",
+  [RuntimeFileFailure.FORBIDDEN]:
+    "the page's Content Security Policy forbids WebAssembly. Add 'wasm-unsafe-eval' to its script-src",
 }
 
 /** A running system needed one of the runtime's own files and could not load it. */

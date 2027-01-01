@@ -1,12 +1,22 @@
 /** Gets the modules of the core ready for a kernel of a certain size. */
 import type { KernelLayout } from "../tables/memory.ts"
 import type { CoreModules } from "./core.ts"
-import { ALONE, BRIDGE_SECTION } from "../abi/module-shape.ts"
+import { ALONE, BRIDGE_SECTION, BUILD_SECTION } from "../abi/module-shape.ts"
+import { KERNEL_BUILD } from "./kernel-build.ts"
 import { type BytesOf, CORE_FILE, LANES_FILE, type ModuleOf } from "./source.ts"
 import { type Areas, newTables, tableBytes, type Tables } from "./tables.ts"
 
 type Compiled = Omit<CoreModules, keyof Tables>
 
+/**
+ * One of another build can have the same tables and imports, such as an old one in a cache. It would work, but with the faults that
+ * its build had.
+ */
+function mustBeOurs(module: WebAssembly.Module): void {
+  const [section] = WebAssembly.Module.customSections(module, BUILD_SECTION)
+  if (section && new TextDecoder().decode(section) === KERNEL_BUILD) return
+  throw new WebAssembly.LinkError("the kernel's module is of another build")
+}
 const PLACE_BYTES = 2
 /**
  * The two kinds of the small module beside programs. A module has to say whether threads share the memory that it imports, and
@@ -37,6 +47,7 @@ export interface Gates {
 }
 export async function compileCore(moduleOf: ModuleOf, asked?: Promise<unknown>): Promise<Compiled> {
   const kernel = await moduleOf(CORE_FILE)
+  mustBeOurs(kernel)
   await asked
   const [bridge, sharedBridge] = await bridgesIn(kernel)
   return { kernel, bridge: bridge!, sharedBridge: sharedBridge! }
@@ -52,5 +63,8 @@ export async function loadModules(
   return { ...compiled, ...newTables(at, areas) }
 }
 /** The small module for the calls of programs behind lanes. No start loads it: a page needs it with its first such program. */
-export const compileForLanes = (moduleOf: ModuleOf): Promise<WebAssembly.Module> =>
-  moduleOf(LANES_FILE)
+export async function compileForLanes(moduleOf: ModuleOf): Promise<WebAssembly.Module> {
+  const lanes = await moduleOf(LANES_FILE)
+  mustBeOurs(lanes)
+  return lanes
+}

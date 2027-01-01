@@ -1,3 +1,4 @@
+use crate::signals::hash;
 use libc::*;
 
 unsafe extern "C" {
@@ -75,8 +76,28 @@ pub fn compare() {
         FD_CLR(low, &mut set);
         assert!(check_set(&mut set, low, high));
         assert!(FD_ISSET(low, &set) && !FD_ISSET(high, &set));
+        // The array still holds `high` behind its end.
+        assert_same_set(&set, &set_of([low]));
+        assert_same_set(&set_of([low, high]), &set_of([high, low]));
+        assert_ne!(set_of([low]), set_of([high]));
+        assert_ne!(set_of([low]), set_of([low, high]));
     }
     compare_cmsg();
+}
+
+pub fn set_of<const N: usize>(fds: [c_int; N]) -> fd_set {
+    unsafe {
+        let mut set = core::mem::zeroed();
+        for fd in fds {
+            FD_SET(fd, &mut set);
+        }
+        set
+    }
+}
+
+pub fn assert_same_set(set: &fd_set, expected: &fd_set) {
+    assert_eq!(set, expected);
+    assert_eq!(hash(set), hash(expected));
 }
 
 fn compare_cmsg() {

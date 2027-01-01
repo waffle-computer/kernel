@@ -212,6 +212,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   read_signals: ["let a signalfd read other signals"],
   epoll_control: [
     "watch a pipe that has something",
+    "watch a timer that comes due later, while somebody waits",
     "watch a full pipe, a timer and an epoll",
     "watch a timer that is due in another way",
     "watch one of three no more",
