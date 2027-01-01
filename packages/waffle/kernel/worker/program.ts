@@ -79,6 +79,8 @@ export interface Place {
 /** A compiled program. */
 export class Program {
   module: WebAssembly.Module | undefined
+  /** Whether the imports of this version passed inspection before a handoff to another Worker. */
+  importsAllowed: boolean | undefined
   wanted: readonly GuestImport[] = []
   fork: ForkParts | undefined
   /** The copies of its functions that a forked process goes on in. The first come when it first forks. */
@@ -115,8 +117,6 @@ export class Program {
   same: Program | undefined
   /** Processes that wait until that is done. */
   waiting: number[] = []
-  /** It asks which descriptors it began with. */
-  asksInherited = false
   /** It finds its files through the directories that are open when it starts. Our C library leaves its paths to the kernel. */
   asksFolders = false
   /** Whether it has all of its copies. */
@@ -229,7 +229,6 @@ export function adopt(
 ): void {
   program.wanted = wantedBy(module)
   const asks = (call: string): boolean => program.wanted.some(({ name }) => name === call)
-  program.asksInherited = asks("inherited_fd")
   program.asksFolders = asks("fd_prestat_get") && !asks("cwd_route")
   program.first = first
   program.again = again

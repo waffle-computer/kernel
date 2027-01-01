@@ -13,6 +13,15 @@ export const PARTS = {
     "fchmodat-nofollow-link -1 ENOTSUP",
     "chmod-missing -1 ENOENT",
   ],
+  "spawn-umask": [
+    "parent-initial umask=0022 created=0644",
+    "child-inherits-027 umask=0027 created=0640",
+    "child-before-077 umask=0027 created=0640",
+    "grandchild-inherits-077 umask=0077 created=0600",
+    "exec-source-before-007 umask=0027 created=0640",
+    "exec-keeps-007 umask=0007 created=0660",
+    "after-failed-exec umask=0037 created=0640",
+  ],
   umask: [
     "umask-initial 0022",
     "open-0666-umask-027 0640",

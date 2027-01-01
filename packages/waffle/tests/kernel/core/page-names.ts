@@ -45,6 +45,8 @@ function contentsOf({ program }: Page): string {
   if (program.read(program.opened!) !== 0) throw new Error("the file can't be read")
   return program.bytes.slice(BUFFER, BUFFER + program.moved!).join()
 }
+/** `which` looks for a program with both. */
+const LOOKUPS = ["stat", "access"] as const
 const HAS_TWO: ReadonlySet<string> = new Set(["link", "rename"])
 
 const cases: Record<string, Case> = {
@@ -166,7 +168,7 @@ const cases: Record<string, Case> = {
   "only a handler without SA_RESTART for a signal that asks the program to end does end the wait"(
     f,
   ) {
-    for (const [signal, flags, answer] of [
+    const rows = [
       [Signal.INT, RAN, INTR],
       [Signal.HUP, RAN, INTR],
       [Signal.INT, RAN_AND_RESTARTS, 0],
@@ -174,7 +176,10 @@ const cases: Record<string, Case> = {
       [USR1, RAN, 0],
       [Signal.CHLD, RAN, 0],
       [Signal.CHLD, RAN_AND_RESTARTS, 0],
-    ] as const) {
+    ] as const
+    for (const [call, [signal, flags, answer]] of LOOKUPS.flatMap((call) =>
+      rows.map((row) => [call, row] as const),
+    )) {
       const page = new Page()
       let handled = 0
       const brings = (question: Question): void => {
@@ -182,8 +187,8 @@ const cases: Record<string, Case> = {
         page.answer(question)
       }
       page.interrupt(() => void handled++, brings, signal, flags)
-      const what = `signal ${signal}, flags ${flags}`
-      f.equal(what, page.program.stat(PATH), answer)
+      const what = `${call}, signal ${signal}, flags ${flags}`
+      f.equal(what, page.program[call](PATH), answer)
       f.equal(`${what}: handlers`, handled, 1)
       f.equal(`${what}: waits`, page.waits, answer === 0 ? 2 : 1)
       page.hasAsked(f, NAME)

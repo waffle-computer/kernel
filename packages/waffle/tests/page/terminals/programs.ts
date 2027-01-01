@@ -8,7 +8,7 @@ const OPEN = `(import "wasi_snapshot_preview1" "path_open"
   (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))`
 const TTY = `(import "runtime_proc" "tty_ioctl" (func $ioctl (param i32 i32 i32) (result i32)))
   (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))
-  (import "runtime_proc" "interrupted" (func $interrupted (result i32)))`
+  (import "runtime_proc" "claim_signal" (func $claim (param i32) (result i32)))`
 
 /** `struct iovec` is at 16, and the number of bytes that went through at 24. */
 const say = (fd: string, at: number, length: number): string => `
@@ -69,7 +69,7 @@ const TEXTS = {
       (if (i32.ne (i32.load (i32.const 96)) (i32.const ${24 | (80 << 16)})) (then (call $exit (i32.const 12))))
       (drop (call $signal (i32.const ${SIGWINCH}) (i32.const ${HANDLED})))
       ${say("(local.get $fd)", 160, 9)}
-      (loop $wait (br_if $wait (i32.ne (call $interrupted) (i32.const ${SIGWINCH}))))
+      (loop $wait (br_if $wait (i32.ne (call $claim (i32.const 224)) (i32.const ${SIGWINCH}))))
       (drop (call $ioctl (local.get $fd) (i32.const ${TIOCGWINSZ}) (i32.const 96)))
       (if (i32.ne (i32.load (i32.const 96)) (i32.const ${37 | (111 << 16)})) (then (call $exit (i32.const 13))))
       ${say("(local.get $fd)", 192, 8)}
