@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 const DRIVER: &str = "-Wl,";
+const SEPARATOR: char = '\x1f';
 const DEBUG: &str = "--strip-debug";
 const STD: &str = "std";
 const MIXED: &str = "mixed";
@@ -141,7 +142,10 @@ fn check_memory(args: &[OsString]) -> Result<(), String> {
 }
 
 pub fn link(args: &[OsString]) -> Result<ExitCode, String> {
-    check_memory(args)?;
+    let sdk = required("WAFFLE_LINK_ARGS")?;
+    let own = sdk.split(SEPARATOR).map(OsString::from);
+    let args: Vec<_> = args.iter().cloned().chain(own).collect();
+    check_memory(&args)?;
     let clang = required("WAFFLE_CLANG")?;
     let root = required("WAFFLE_C_SYSROOT")?;
     let lib = library(Path::new(&root), &required("WAFFLE_C_TARGET")?)?;
