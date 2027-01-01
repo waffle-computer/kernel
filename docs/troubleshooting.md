@@ -69,7 +69,7 @@ Inspect `exit.error`:
 | `ELOOP` | Resolve the symlink loop before retrying. |
 | `EAGAIN` | Check process and launch capacity. Reap children before retrying. |
 | `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                         |
-| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` gets the reason.                       |
+| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` or `registerProgram` gets the reason. |
 | `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                   |
 | `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage). |
 
@@ -77,7 +77,9 @@ See [Host ABI](host-abi.md) for all startup error codes and [Shared-memory reser
 
 ## `was prepared for another version of this runtime`
 
-The program was built with the tools of another version of `@waffle-os/runtime`, and this one can't run it. Build the program again with the tools of the version that your page uses, or take the program and the runtime from the same release.
+A build prepared the program with the tools of another version of `@waffle-os/runtime`, and this one can't run it. Build the program again with the tools of the version that your page uses, or take the program and the runtime from the same release. An ordinary WASI program that no build has prepared isn't affected.
+
+Such a program ends with `EIO` or `ENOEXEC`. The reason comes to `onLoad` of `installPrograms` or `registerProgram`, or to `onError`. If you used [`programs.onDemand`](guides/configure-program-loading.md), look at `runtime.programs.get(name)?.state` before you dispose of the runtime. When its `kind` is `"error"`, read its `error`. The reason can also read `Prepared program is from wafflify revision 7; this runtime loads revision 8`. If `createRuntime()` throws that, a receipt in `preparedReceipts` is from another version.
 
 ## `Cannot fork`, or `fork` fails with `EIO`
 
@@ -142,8 +144,7 @@ Another version of Waffle saved the workspace, and this one can't read it. The d
 
 The program and runtime may come from different releases. Check the
 [host interface](host-abi.md#compatibility) of each package. Rebuild the
-command with the matching sysroot. With `waffle-process.o`, libc uses `runtime_fs.cwd_route`,
-`runtime_fs.getcwd` and `runtime_fs.chdir`.
+command with the matching sysroot. With `waffle-process.o`, libc uses `runtime_fs.getcwd` and `runtime_fs.chdir`. A program that imports `runtime_fs.cwd_route` was built with Waffle libc 0.4.34 or older.
 
 ## OPFS fails to open
 

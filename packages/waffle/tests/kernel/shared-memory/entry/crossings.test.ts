@@ -7,6 +7,7 @@ const I64 = 0x7e
 /** Around these the host itself starts and stops the program. */
 const OF_FORKS = [
   "runtime_proc.fork_begin",
+  "runtime_proc.fork_call",
   "runtime_proc.fork_exit",
   "runtime_proc.fork_restore",
   "runtime_proc.fork_reserve",

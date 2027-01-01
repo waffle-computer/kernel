@@ -188,6 +188,7 @@ jobs:
               - "packages/waffle/tests/{kernel,sim,store}/**"
               # `bun run sim` also has suites for the core in Rust, which it builds.
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
+              - "packages/waffle/tooling/built-wasm.ts"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -271,10 +272,12 @@ jobs:
               - "packages/waffle/tooling/{ci-paths.test,host-interface,built-wasm,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
               - "packages/waffle/tooling/program/**"
               - "tools/ci-*.ts"
-              - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots}.c"
+              - "tools/fixtures/{linked-paths,stock-locks,stock-process,threaded-fork-roots,working-directory}.c"
               - "tools/tsconfig.kernel-tools.json"
               - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-companion-check,wafflify-companions,threads-guest-module,wafflify-fork-fixture,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
+              - "tools/go-sdk/sdk.ts"
               - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,pack,pack.test,preparation,release,release.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
+              - "tools/rust-sdk/{cache,installation}.ts"
               - "tools/waffle-process.cfg"
               - "tools/wasi-cxx-sysroot-outputs.txt"
             site:
@@ -359,6 +362,7 @@ jobs:
               - "packages/waffle/cmake/**"
               - "tools/wasi-libc-install.ts"
               - "tools/wasi-cxx-sysroot-outputs.txt"
+              - "tools/go-sdk/sdk.ts"
               - "tools/program-build-tools.ts"
               - "tools/waffle-process.cfg"
               - "tools/program-preparation.ts"
@@ -370,6 +374,7 @@ jobs:
               - "tools/program-optimize.ts"
               - "tools/program-pack.ts"
               - "tools/program-symbols.ts"
+              - "tools/rust-sdk/{cache,installation}.ts"
               - "packages/waffle/tooling/build-gpu-fixture.ts"
               - "packages/waffle/tooling/{gpu-*,built-wasm,program-tools-package}.ts"
               - "packages/waffle/scripts/pack-runtime.ts"
@@ -383,8 +388,15 @@ jobs:
               - "packages/waffle/tests/**"
               - "packages/waffle/testing/**"
             libc:
+              - "tools/go-sdk/**"
               - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
+              # The packaged Rust SDK carries the license.
+              - "LICENSE"
+              # The packaged Rust SDK carries these two links, whatever they point at.
+              - "tools/{shared-memory-limits,wasm-format}.ts"
+              # tools/rust-sdk/external.test.ts reads the guide.
+              - "docs/sdk/rust.md"
               - ".github/actions/program-optimizer/action.yml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/ci-main.yml"
@@ -422,8 +434,10 @@ jobs:
               - "packages/waffle/core/path-bytes.ts"
               - "tools/program-wasi-command.ts"
               - "tools/program-wasi-kernel.ts"
+              - "tools/program-wasi-links.ts"
               - "tools/program-wasi-lock-table.ts"
               - "tools/program-wasi-locks.ts"
+              - "tools/program-wasi-paths.ts"
               - "tools/runtime-source.ts"
               - "tools/linked-artifacts.ts"
               - "tools/linked-imports.ts"
@@ -457,6 +471,7 @@ jobs:
               - "packages/waffle/store/**"
               - "packages/waffle/runtime.ts"
               - "packages/waffle/index.ts"
+              - "packages/waffle/support.ts"
               - "package.json"
               - "packages/waffle/package.json"
               - "bun.lock"
@@ -466,6 +481,11 @@ jobs:
               - "packages/waffle/tests/fixtures/**"
               - "packages/waffle/scripts/build-memory-group-fixture.ts"
               - "tools/threads-guest-module.ts"
+              # What the Rust SDK's suites import from the kernel's tests; ci-paths.test.ts checks the list.
+              - "packages/waffle/tests/dns-lab.ts"
+              - "packages/waffle/tests/kernel/page/api/network/names.ts"
+              - "packages/waffle/tests/kernel/runner/names.ts"
+              - "packages/waffle/tests/kernel/suites/c-programs-known.ts"
             wafflify:
               - "tools/stage-wafflify-release.ts"
               - "tools/cargo-about.ts"
@@ -516,6 +536,7 @@ jobs:
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
+              - "tools/go-sdk/sdk.ts"
               - "tools/ci-*.ts"
               - "package.json"
               - "bun.lock"
@@ -563,6 +584,7 @@ jobs:
               - "packages/waffle-relay/src/**"
               - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
+              - "tools/rust-sdk/{cache,installation}.ts"
               # What the page's API and its tests need besides.
               - "packages/waffle/{vfs,browser/worker}/**"
               - "packages/waffle/support.ts"
@@ -730,7 +752,7 @@ jobs:
       - uses: ./.github/actions/kernel-test-sources
         if: steps.select.outputs.browser == 'true' || steps.select.outputs.kernel_core == 'true'
       # The checks of the published package share this one archive. When packing fails, those jobs
-      # still run their other checks, then fail where they download it. Two Core checks pack the
+      # still run the checks before their download, then fail there. Two Core checks pack the
       # repository's source themselves on purpose, because they do not test the rewrite:
       # program-build-tools.test.ts checks the build tools, and the relay's install-check.ts checks
       # that the relay installs next to a runtime.
@@ -1499,7 +1521,7 @@ jobs:
     name: Rust SDK
     needs: artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc == 'true'
     steps:
       - uses: actions/checkout@v4
@@ -1547,6 +1569,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.98.1"
+      - name: Download the packed runtime archive
+        uses: actions/download-artifact@v4
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
       - name: Build mixed C and Rust Unix commands for both Waffle memory profiles
         # A backstop above the sum of the caps in tools/rust-sdk/caps.ts, which report a hang
         # themselves; caps.test.ts checks it. Either way the step ends inside the job's timeout with
@@ -1554,9 +1581,13 @@ jobs:
         timeout-minutes: 33
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
         run: |
           bun tools/rust-sdk/install-nightly.ts
           bun run test:rust-sdk
+      - name: Run Go programs and Go's own file tests with the Go SDK
+        timeout-minutes: 8
+        run: bun run test:go-sdk
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1579,11 +1610,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Format, lint and test the relay server
-        working-directory: packages/waffle-relay/server
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
+        run: packages/waffle-relay/server/check.sh
       - name: Check that the build producer and Cargo agree on the target directory
         run: bun test ./packages/waffle-relay/scripts/build-server.test.ts
       - name: Install the staged relay binary
@@ -1669,17 +1696,11 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       # cargo test builds the native CLI used below. Shared CI artifacts built the Wasm module.
       - name: Format, lint and test wafflify natively and for wasm32-unknown-unknown
-        working-directory: crates
         env:
           WAFFLIFY_COMPANION_INPUTS: ${{ runner.temp }}/wafflify-companion-inputs
         run: |
           mkdir "$WAFFLIFY_COMPANION_INPUTS"
-          cargo fmt --all -- --check
-          cargo clippy --locked -p wafflify -p wafflify-cli --all-targets -- -D warnings
-          cargo test --locked -p wafflify -p wafflify-cli
-          cargo test --locked -p wafflify --no-default-features --lib --test lazy
-          cargo clippy --locked -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
-          cargo clippy --locked -p wafflify-wasm --features prepare --target wasm32-unknown-unknown -- -D warnings
+          crates/wafflify/check.sh
       - name: Compare the shared Wafflify module with the tested native CLI and test the companion check
         run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts tools/wafflify-companions.test.ts
       # A page's module leaves the check of a companion to the browser.
@@ -1749,22 +1770,10 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Format and lint the core
         if: matrix.half == 'programs'
-        working-directory: crates/kernel
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --locked --workspace -- -D warnings
-      # From the root, because the settings beside the core's crates are for WebAssembly.
-      - name: Format and lint the tool that puts pauses into the tests' modules
+        run: crates/kernel/check.sh
+      - name: Try the exchange module on shared guest memories
         if: matrix.half == 'programs'
-        run: |
-          cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check
-          cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
-      - name: Check the exchange module on shared guest memories
-        if: matrix.half == 'programs'
-        run: |
-          cargo fmt --manifest-path crates/kernel/exchange/Cargo.toml -- --check
-          cargo clippy --locked --manifest-path crates/kernel/exchange/Cargo.toml --all-targets -- -D warnings
-          cargo test --locked --manifest-path crates/kernel/exchange/Cargo.toml
+        run: cargo test --locked --manifest-path crates/kernel/exchange/Cargo.toml
       - name: Build the core and look at what came out
         if: matrix.half != 'simulator'
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"

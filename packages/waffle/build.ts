@@ -658,10 +658,11 @@ export async function buildNodeModules(
   const failure = firstRejection(await Promise.allSettled(tasks))
   if (failure !== undefined) throw failure
   if (collected.hasProgramTools) {
-    mkdirSync(join(outdir, "tooling/program"), { recursive: true })
     // Derivations bind original TypeScript bytes, not transpiler output.
-    for (const file of programToolSources)
+    for (const file of programToolSources) {
+      mkdirSync(dirname(join(outdir, "tooling/program", file)), { recursive: true })
       copyFileSync(join(root, "tooling/program", file), join(outdir, "tooling/program", file))
+    }
     copyFileSync(
       join(root, "tooling/program/program-transformer.json"),
       join(outdir, "tooling/program/program-transformer.json"),

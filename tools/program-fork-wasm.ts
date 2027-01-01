@@ -20,9 +20,9 @@ import {
   WasmMutability,
 } from "./wasm-format.ts"
 
-export interface FunctionSignature {
-  readonly params: readonly number[]
-  readonly results: readonly number[]
+export interface FunctionSignature<Type = number> {
+  readonly params: readonly Type[]
+  readonly results: readonly Type[]
 }
 
 export const forkImportSignatures: ReadonlyMap<string, FunctionSignature> = new Map([
@@ -258,20 +258,18 @@ function signatureMatches(
   return true
 }
 
-function inspectTypeSection(path: string, section: BinaryReader): FunctionSignature[] {
-  const count = section.integer()
-  const types: FunctionSignature[] = []
-  for (let index = 0; index < count; index++) {
+/** The function types of a type section by index. `readType` decides which value types there may be. */
+export function readFunctionTypes<Type>(
+  path: string,
+  section: BinaryReader,
+  readType: (section: BinaryReader, path: string) => Type,
+): FunctionSignature<Type>[] {
+  const readTypes = () => Array.from({ length: section.integer() }, () => readType(section, path))
+  return Array.from({ length: section.integer() }, () => {
     assert.equal(section.byte(), WASM_FUNC_TYPE, `${path}: unsupported non-function type entry`)
-    const paramCount = section.integer()
-    const params: number[] = []
-    for (let param = 0; param < paramCount; param++) params.push(readValueType(section, path))
-    const resultCount = section.integer()
-    const results: number[] = []
-    for (let res = 0; res < resultCount; res++) results.push(readValueType(section, path))
-    types.push({ params, results })
-  }
-  return types
+    const params = readTypes()
+    return { params, results: readTypes() }
+  })
 }
 
 /** Validate the route type at final link, including guests with extra (fork or network) imports. */
@@ -282,7 +280,7 @@ export function verifyRouteType(path: string, bytes: Uint8Array) {
   while (reader.offset < bytes.length) {
     const sectionKind = reader.integer()
     const section = new BinaryReader(reader.slice(reader.integer()))
-    if (sectionKind === WasmSection.Type) types = inspectTypeSection(path, section)
+    if (sectionKind === WasmSection.Type) types = readFunctionTypes(path, section, readValueType)
     if (sectionKind !== WasmSection.Import) continue
     return verifyRouteImport(path, section, types)
   }
@@ -1036,7 +1034,7 @@ export function parseForkModule(path: string, bytes: Uint8Array): ParsedForkModu
     const payload = reader.slice(reader.integer())
     const section = new BinaryReader(payload)
     if (kind === WasmSection.Custom) inspectCustomSection(section, funcNames, globalNames)
-    else if (kind === WasmSection.Type) types = inspectTypeSection(path, section)
+    else if (kind === WasmSection.Type) types = readFunctionTypes(path, section, readValueType)
     else if (kind === WasmSection.Import) {
       const parsed = inspectImportSection(path, section, types)
       funcTypes = parsed.funcTypes

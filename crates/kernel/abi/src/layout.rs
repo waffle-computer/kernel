@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1076633399;
+pub const VERSION: i32 = 946039838;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1505,6 +1505,7 @@ crate::numbered! { Errno
     ECONNRESET = 15,
     EDEADLK = 16,
     EDESTADDRREQ = 17,
+    EDOM = 18,
     EDQUOT = 19,
     EEXIST = 20,
     EFAULT = 21,
@@ -1789,8 +1790,13 @@ crate::numbered! { Place
     WaitListOutsideTables = 24,
     WatchWithoutBlock = 25,
     HeldPagesMissing = 26,
-    QueuedRowWithoutFile = 27,
-    DroppedRowWithoutFile = 28,
+    InodeStillInUse = 27,
+    InodeNotFree = 28,
+    HandleNotFree = 29,
+    FreeInode = 30,
+    UnfinishedInode = 31,
+    QueuedRowWithoutFile = 32,
+    DroppedRowWithoutFile = 33,
 }
 pub mod broken {
     pub const NONE: u32 = 0;

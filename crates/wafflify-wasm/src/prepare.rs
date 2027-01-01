@@ -1,7 +1,6 @@
 //! Preparation for build tools and tests. The receipt comes from the native CLI's own writer.
 
 use crate::{synthesize_into, with_call};
-use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use wafflify::ProcessOptions;
@@ -14,10 +13,7 @@ fn prepare(input: &[u8], profile: Profile, notes: u32) -> Result<(Vec<u8>, Strin
     options.interrupt.profile = profile;
     options.interrupt.store_notes = (notes != 0).then_some(notes);
     let result = wafflify::process(input, &options).map_err(|error| error.to_string())?;
-    check_cutoff(
-        result.cutoff_breaches,
-        &format!("largest body {} bytes", result.largest_body_bytes),
-    )?;
+    check_cutoff(result.cutoff_breaches, result.largest_breach)?;
     let receipt = receipt_json(input, &result, profile).to_string();
     Ok((result.bytes, receipt))
 }

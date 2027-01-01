@@ -4,8 +4,8 @@ use super::names::{self, HOST, find, have_port, have_port_to_listen, is_path, ki
 use super::paths::at_path;
 use super::peers;
 use super::{
-    AT_ONCE, Ways, connect_to, create, fail, give, pending, socket_of, tell_listeners, wait,
-    with_socket,
+    AT_ONCE, Ways, connect_to, create, fail, give, never_waits, pending, socket_of, tell_listeners,
+    wait, with_socket,
 };
 use crate::calls::{AT_CWD, Caller, begin};
 use crate::held::Step;
@@ -249,14 +249,19 @@ impl Try {
         }
         talk_to(me, row, address);
         let new = child.row();
-        let marks = there.marks().get().without(Marks::OF_LISTENER);
-        me.set(
-            new.marks(),
-            marks.set_to(Marks::PEER_IPV4, address.is_ipv4()),
-        );
-        me.set(new.receive_limit(), there.receive_limit().get());
-        me.set(new.send_limit(), there.send_limit().get());
-        me.set(new.linger(), there.linger().get());
+        // As on Linux only a connection by TCP has these options of its listener. Linux also hands on `SO_PASSCRED` of a Unix one, which isn't here.
+        if address.is_unix() {
+            me.set(new.marks(), Marks::NONE);
+        } else {
+            let marks = there.marks().get().without(Marks::OF_LISTENER);
+            me.set(
+                new.marks(),
+                marks.set_to(Marks::PEER_IPV4, address.is_ipv4()),
+            );
+            me.set(new.receive_limit(), there.receive_limit().get());
+            me.set(new.send_limit(), there.send_limit().get());
+            me.set(new.linger(), there.linger().get());
+        }
         me.set(new.peer_port(), row.port().get());
         if is_out {
             me.set(new.port(), address.port());
@@ -277,7 +282,7 @@ impl Try {
         if !is_out && !full {
             return Ok(());
         }
-        if self.is_impatient() {
+        if self.is_impatient(row) {
             me.savepoint();
             return Err(Errno::EINPROGRESS.into());
         }
@@ -285,8 +290,10 @@ impl Try {
     }
     /// It doesn't wait, or no longer.
     #[inline(always)]
-    fn is_impatient(self) -> bool {
-        self.step.is_late() || self.file.row().flags().get().is_nonblocking()
+    fn is_impatient(self, own: &Socket) -> bool {
+        self.step.is_late()
+            || self.file.row().flags().get().is_nonblocking()
+            || never_waits(self.me, own.send_limit())
     }
     /// On the list of `there`, as long as the caller's own socket allows.
     #[inline(always)]
@@ -315,7 +322,7 @@ impl Try {
     #[inline(always)]
     fn wait_for_answer(self, me: Locked, socket: SocketId) -> Stop {
         let row = socket.row();
-        if !may_wait(self.me, self.file, row.wait()) {
+        if !may_wait(self.me, self.file, row.wait()) || never_waits(self.me, row.send_limit()) {
             return Errno::EALREADY.into();
         }
         if !self.step.is_late() {
@@ -334,7 +341,7 @@ impl Try {
         // A blocking connect can outlive the listener it waited on. Only a new nonblocking
         // connect defers the refusal, even if the descriptor changed flags during this wait.
         let waited = self.step.is_again() && !self.me.thread.wait_list().is(WaitSite::NONE);
-        if waited || !self.is_impatient() || row.domain().is(Domain::Unix) {
+        if waited || !self.is_impatient(row) || row.domain().is(Domain::Unix) {
             return Errno::ECONNREFUSED;
         }
         fail(me, row, Errno::ECONNREFUSED);
@@ -418,11 +425,12 @@ pub extern "C" fn accept(caller: u32, fd: i32, ways: i32, how: u32) -> Reply {
             return Err(errno.into());
         }
         let Some(first) = row.first().get() else {
+            let limit = row.receive_limit();
+            let may_wait = may_wait(me, file, row.wait()) && !never_waits(me, limit);
             // On Linux too only a call that could wait hears that nobody will come.
-            if row.shut().get().has(Shut::READ) && may_wait(me, file, row.wait()) {
+            if row.shut().get().has(Shut::READ) && may_wait {
                 return Err(Errno::EINVAL.into());
             }
-            let limit = row.receive_limit();
             return Err(wait(locked, me, file, step, row.wait(), limit));
         };
         let was_full = row.queued().get() >= row.backlog().get();

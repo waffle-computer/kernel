@@ -1,0 +1,646 @@
+--- a/rustix-1.1.4/Cargo.toml
++++ b/rustix-1.1.4/Cargo.toml
+@@ -286,5 +286,5 @@
+     "cfg(wasip2)",
+     'cfg(target_arch, values("xtensa"))',
+-    'cfg(target_os, values("cygwin"))',
++    'cfg(target_os, values("cygwin", "waffle"))',
+ ]
+
+--- a/rustix-1.1.4/src/backend/libc/fs/types.rs
++++ b/rustix-1.1.4/src/backend/libc/fs/types.rs
+@@ -305,4 +305,5 @@
+             solarish,
+             target_os = "emscripten",
++            target_os = "waffle",
+             target_os = "wasi",
+         ))]
+@@ -323,4 +324,5 @@
+             target_os = "fuchsia",
+             target_os = "redox",
++            target_os = "waffle",
+         ))]
+         const PATH = bitcast!(c::O_PATH);
+@@ -381,4 +383,5 @@
+             target_os = "haiku",
+             target_os = "horizon",
++            target_os = "waffle",
+             target_os = "wasi",
+             target_os = "vita",
+@@ -784,4 +787,5 @@
+             target_os = "haiku",
+             target_os = "hurd",
++            target_os = "waffle",
+             target_os = "wasi",
+         )))]
+@@ -794,4 +798,5 @@
+             target_os = "haiku",
+             target_os = "hurd",
++            target_os = "waffle",
+             target_os = "wasi",
+         )))]
+@@ -809,4 +814,5 @@
+             target_os = "l4re",
+             target_os = "linux",
++            target_os = "waffle",
+             target_os = "wasi",
+         )))]
+@@ -820,4 +826,5 @@
+             target_os = "hurd",
+             target_os = "emscripten",
++            target_os = "waffle",
+             target_os = "wasi",
+         )))]
+@@ -831,4 +838,5 @@
+             target_os = "hurd",
+             target_os = "emscripten",
++            target_os = "waffle",
+             target_os = "wasi",
+         )))]
+@@ -842,4 +850,5 @@
+             target_os = "hurd",
+             target_os = "emscripten",
++            target_os = "waffle",
+             target_os = "wasi",
+         )))]
+@@ -853,4 +862,5 @@
+             target_os = "hurd",
+             target_os = "emscripten",
++            target_os = "waffle",
+             target_os = "wasi",
+         )))]
+@@ -869,9 +879,9 @@
+     pub struct StatVfsMountFlags: u64 {
+         /// `ST_MANDLOCK`
+-        #[cfg(any(linux_kernel, target_os = "emscripten", target_os = "fuchsia"))]
++        #[cfg(any(linux_kernel, target_os = "emscripten", target_os = "fuchsia", target_os = "waffle"))]
+         const MANDLOCK = c::ST_MANDLOCK as u64;
+
+         /// `ST_NOATIME`
+-        #[cfg(any(linux_kernel, target_os = "emscripten", target_os = "fuchsia"))]
++        #[cfg(any(linux_kernel, target_os = "emscripten", target_os = "fuchsia", target_os = "waffle"))]
+         const NOATIME = c::ST_NOATIME as u64;
+
+@@ -881,14 +891,15 @@
+             target_os = "aix",
+             target_os = "emscripten",
+-            target_os = "fuchsia"
++            target_os = "fuchsia",
++            target_os = "waffle"
+         ))]
+         const NODEV = c::ST_NODEV as u64;
+
+         /// `ST_NODIRATIME`
+-        #[cfg(any(linux_kernel, target_os = "emscripten", target_os = "fuchsia"))]
++        #[cfg(any(linux_kernel, target_os = "emscripten", target_os = "fuchsia", target_os = "waffle"))]
+         const NODIRATIME = c::ST_NODIRATIME as u64;
+
+         /// `ST_NOEXEC`
+-        #[cfg(any(linux_kernel, target_os = "emscripten", target_os = "fuchsia"))]
++        #[cfg(any(linux_kernel, target_os = "emscripten", target_os = "fuchsia", target_os = "waffle"))]
+         const NOEXEC = c::ST_NOEXEC as u64;
+
+@@ -902,9 +913,9 @@
+
+         /// `ST_RELATIME`
+-        #[cfg(any(target_os = "android", all(target_os = "linux", target_env = "gnu")))]
++        #[cfg(any(target_os = "android", target_os = "waffle", all(target_os = "linux", target_env = "gnu")))]
+         const RELATIME = c::ST_RELATIME as u64;
+
+         /// `ST_SYNCHRONOUS`
+-        #[cfg(any(linux_kernel, target_os = "emscripten", target_os = "fuchsia"))]
++        #[cfg(any(linux_kernel, target_os = "emscripten", target_os = "fuchsia", target_os = "waffle"))]
+         const SYNCHRONOUS = c::ST_SYNCHRONOUS as u64;
+
+--- a/rustix-1.1.4/src/backend/libc/io/errno.rs
++++ b/rustix-1.1.4/src/backend/libc/io/errno.rs
+@@ -56,4 +56,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -81,4 +82,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -97,4 +99,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -114,4 +117,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -131,4 +135,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -145,4 +150,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -159,4 +165,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -184,4 +191,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -198,4 +206,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -221,4 +230,5 @@
+         target_os = "hurd",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -249,4 +259,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -266,5 +277,5 @@
+     pub const FTYPE: Self = Self(c::EFTYPE);
+     /// `EHOSTDOWN`
+-    #[cfg(not(any(target_os = "l4re", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "l4re", target_os = "waffle", target_os = "wasi")))]
+     pub const HOSTDOWN: Self = Self(c::EHOSTDOWN);
+     /// `EHOSTUNREACH`
+@@ -286,4 +297,5 @@
+         target_os = "redox",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -336,4 +348,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -353,4 +366,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -370,4 +384,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -387,4 +402,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -400,4 +416,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -413,4 +430,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -426,4 +444,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -439,4 +458,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -453,4 +473,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -467,4 +488,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -480,4 +502,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -494,4 +517,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -508,4 +532,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -521,4 +546,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -540,4 +566,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -570,4 +597,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -597,4 +625,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -616,4 +645,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -625,4 +655,5 @@
+         target_os = "haiku",
+         target_os = "openbsd",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -651,4 +682,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -673,4 +705,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -696,4 +729,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -710,4 +744,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -726,4 +761,5 @@
+         target_os = "l4re",
+         target_os = "openbsd",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -736,4 +772,5 @@
+         target_os = "l4re",
+         target_os = "openbsd",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -749,9 +786,10 @@
+         target_os = "horizon",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+     pub const NOTBLK: Self = Self(c::ENOTBLK);
+     /// `ENOTCAPABLE`
+-    #[cfg(any(target_os = "freebsd", target_os = "wasi"))]
++    #[cfg(any(target_os = "freebsd", target_os = "waffle", target_os = "wasi"))]
+     pub const NOTCAPABLE: Self = Self(c::ENOTCAPABLE);
+     /// `ENOTCONN`
+@@ -776,4 +814,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -808,4 +847,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -832,5 +872,5 @@
+     pub const PERM: Self = Self(c::EPERM);
+     /// `EPFNOSUPPORT`
+-    #[cfg(not(any(target_os = "l4re", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "l4re", target_os = "waffle", target_os = "wasi")))]
+     pub const PFNOSUPPORT: Self = Self(c::EPFNOSUPPORT);
+     /// `EPIPE`
+@@ -878,4 +918,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -888,4 +929,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -905,4 +947,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -919,4 +962,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -938,4 +982,5 @@
+         target_os = "redox",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -953,4 +998,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -963,4 +1009,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -983,4 +1030,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -999,4 +1047,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -1008,4 +1057,5 @@
+         target_os = "l4re",
+         target_os = "openbsd",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -1018,5 +1068,5 @@
+     pub const TOOBIG: Self = Self(c::E2BIG);
+     /// `ETOOMANYREFS`
+-    #[cfg(not(any(target_os = "haiku", target_os = "l4re", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "haiku", target_os = "l4re", target_os = "waffle", target_os = "wasi")))]
+     pub const TOOMANYREFS: Self = Self(c::ETOOMANYREFS);
+     /// `ETXTBSY`
+@@ -1037,4 +1087,5 @@
+         target_os = "nto",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+@@ -1050,4 +1101,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -1060,4 +1112,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi"
+     )))]
+@@ -1079,4 +1132,5 @@
+         target_os = "l4re",
+         target_os = "vita",
++        target_os = "waffle",
+         target_os = "wasi",
+     )))]
+--- a/rustix-1.1.4/src/backend/libc/pipe/types.rs
++++ b/rustix-1.1.4/src/backend/libc/pipe/types.rs
+@@ -27,4 +27,5 @@
+             target_os = "redox",
+             target_os = "vita",
++            target_os = "waffle",
+         )))]
+         const DIRECT = bitcast!(c::O_DIRECT);
+--- a/rustix-1.1.4/src/backend/libc/pty/syscalls.rs
++++ b/rustix-1.1.4/src/backend/libc/pty/syscalls.rs
+@@ -12,5 +12,6 @@
+         target_os = "freebsd",
+         target_os = "fuchsia",
+-        target_os = "illumos"
++        target_os = "illumos",
++        target_os = "waffle"
+     )
+ ))]
+@@ -38,5 +39,6 @@
+         target_os = "freebsd",
+         target_os = "fuchsia",
+-        target_os = "illumos"
++        target_os = "illumos",
++        target_os = "waffle"
+     )
+ ))]
+@@ -51,5 +53,5 @@
+     loop {
+         // On platforms with `ptsname_r`, use it.
+-        #[cfg(any(linux_like, target_os = "fuchsia", target_os = "illumos"))]
++        #[cfg(any(linux_like, target_os = "fuchsia", target_os = "illumos", target_os = "waffle"))]
+         let r = unsafe { c::ptsname_r(borrowed_fd(fd), buffer.as_mut_ptr().cast(), buffer.len()) };
+
+--- a/rustix-1.1.4/src/backend/libc/termios/syscalls.rs
++++ b/rustix-1.1.4/src/backend/libc/termios/syscalls.rs
+@@ -106,4 +106,16 @@
+         ret(c::tcgetattr(borrowed_fd(fd), result.as_mut_ptr().cast()))?;
+
++        // `CBAUDEX` alone stands for no speed, so `input_speed` and
++        // `output_speed` couldn't decode it. Fail as the Linux fallback does.
++        #[cfg(target_os = "waffle")]
++        {
++            let termios = result.as_ptr().cast();
++            for encoded_speed in [c::cfgetispeed(termios), c::cfgetospeed(termios)] {
++                if crate::termios::speed::decode(encoded_speed).is_none() {
++                    return Err(io::Errno::RANGE);
++                }
++            }
++        }
++
+         Ok(result.assume_init())
+     }
+@@ -171,5 +183,6 @@
+         // `tcsetpgrp` can succeed and set the pid to 0 if we pass it a
+         // pseudo-terminal device fd. For now, translate it into `OPNOTSUPP`.
+-        #[cfg(linux_kernel)]
++        // Waffle also reports 0 for a terminal without a foreground group.
++        #[cfg(any(linux_kernel, target_os = "waffle"))]
+         if pid == 0 {
+             return Err(io::Errno::OPNOTSUPP);
+--- a/rustix-1.1.4/src/ioctl/mod.rs
++++ b/rustix-1.1.4/src/ioctl/mod.rs
+@@ -325,5 +325,5 @@
+ type _Opcode = c::c_ulong;
+
+-// AIX, Emscripten, Fuchsia, Solaris, and WASI use a `int`.
++// AIX, Emscripten, Fuchsia, Solaris, Waffle, and WASI use a `int`.
+ #[cfg(any(
+     solarish,
+@@ -333,4 +333,5 @@
+     target_os = "emscripten",
+     target_os = "nto",
++    target_os = "waffle",
+     target_os = "wasi",
+ ))]
+--- a/rustix-1.1.4/src/lib.rs
++++ b/rustix-1.1.4/src/lib.rs
+@@ -189,5 +189,5 @@
+ #[cfg(any(
+     all(linux_raw, feature = "use-libc-auxv"),
+-    all(libc, not(any(windows, target_os = "espidf", target_os = "wasi")))
++    all(libc, not(any(windows, target_os = "espidf", target_os = "waffle", target_os = "wasi")))
+ ))]
+ #[macro_use]
+--- a/rustix-1.1.4/src/pty.rs
++++ b/rustix-1.1.4/src/pty.rs
+@@ -19,5 +19,6 @@
+         target_os = "freebsd",
+         target_os = "fuchsia",
+-        target_os = "illumos"
++        target_os = "illumos",
++        target_os = "waffle"
+     )
+ ))]
+@@ -127,5 +128,6 @@
+         target_os = "freebsd",
+         target_os = "fuchsia",
+-        target_os = "illumos"
++        target_os = "illumos",
++        target_os = "waffle"
+     )
+ ))]
+--- a/rustix-1.1.4/src/termios/ioctl.rs
++++ b/rustix-1.1.4/src/termios/ioctl.rs
+@@ -26,4 +26,5 @@
+     target_os = "horizon",
+     target_os = "redox",
++    target_os = "waffle",
+     target_os = "wasi"
+ )))]
+@@ -54,4 +55,5 @@
+     target_os = "horizon",
+     target_os = "redox",
++    target_os = "waffle",
+     target_os = "wasi"
+ )))]
+--- a/rustix-1.1.4/src/termios/types.rs
++++ b/rustix-1.1.4/src/termios/types.rs
+@@ -37,5 +37,6 @@
+         target_os = "fuchsia",
+         target_os = "haiku",
+-        target_os = "redox"
++        target_os = "redox",
++        target_os = "waffle"
+     ))]
+     pub line_discipline: u8,
+@@ -110,4 +111,13 @@
+         }
+
++        // On Waffle, `control_modes` has the encoded speed. The `input_speed`
++        // field is a plain number that `cfsetispeed` doesn't change. `B0`
++        // means the input speed is the same as the output speed.
++        #[cfg(target_os = "waffle")]
++        match unsafe { c::cfgetispeed(crate::utils::as_ptr(self).cast()) } {
++            c::B0 => self.output_speed(),
++            encoded_speed => speed::decode(encoded_speed).unwrap(),
++        }
++
+         // On other platforms, it's the encoded speed.
+         #[cfg(not(any(
+@@ -116,5 +126,6 @@
+             solarish,
+             all(libc, target_env = "newlib"),
+-            target_os = "aix"
++            target_os = "aix",
++            target_os = "waffle"
+         )))]
+         {
+@@ -137,6 +148,12 @@
+         }
+
+-        // On illumos, `output_speed` is not present.
+-        #[cfg(any(solarish, all(libc, target_env = "newlib"), target_os = "aix"))]
++        // On illumos, `output_speed` is not present. On Waffle, it is a plain
++        // number that `cfsetospeed` doesn't change.
++        #[cfg(any(
++            solarish,
++            all(libc, target_env = "newlib"),
++            target_os = "aix",
++            target_os = "waffle"
++        ))]
+         unsafe {
+             speed::decode(c::cfgetospeed(crate::utils::as_ptr(self).cast())).unwrap()
+@@ -149,5 +166,6 @@
+             solarish,
+             all(libc, target_env = "newlib"),
+-            target_os = "aix"
++            target_os = "aix",
++            target_os = "waffle"
+         )))]
+         {
+@@ -231,5 +249,6 @@
+             target_os = "fuchsia",
+             target_os = "haiku",
+-            target_os = "redox"
++            target_os = "redox",
++            target_os = "waffle"
+         ))]
+         {

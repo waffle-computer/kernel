@@ -278,6 +278,29 @@ test("a receipt records the optimization level and only accepts the known ones",
   })
 })
 
+test("a receipt records the limit for functions with one caller and accepts no other form", () => {
+  symbolFixture((directory, source) => {
+    const output = resolve(directory, "apart.wasm")
+    const receipt = stageProgram(source, output, {}, undefined, { oneCallerInlineMaxNodes: 1_500 })
+    const bytes = readFileSync(output)
+    const [optimization, strip] = receipt.operations
+    assert.ok(optimization && "optimizer" in optimization)
+    const { optimizer } = optimization
+    const name = "--one-caller-inline-max-function-size="
+    const at = (limits: readonly string[]) => {
+      const flags = optimizer.flags.flatMap((flag) =>
+        flag.startsWith(name) ? limits.map((limit) => name + limit) : flag,
+      )
+      const operations = [{ ...optimization, optimizer: { ...optimizer, flags } }, strip]
+      return () => validateProgramDerivation({ ...receipt, operations }, bytes)
+    }
+    assert.ok(optimizer.flags.includes(`${name}1500`))
+    at(["1500"])()
+    for (const limits of [[], [""], ["-1"], ["01500"], ["10001"], ["1500", "1500"]])
+      assert.throws(at(limits), /Unpinned optimizer policy/, limits.join(" "))
+  })
+})
+
 const symbolNames = ["_start", "outer", "inner_trap"]
 
 function symbolFixture(run: (directory: string, source: string) => void) {

@@ -15,6 +15,7 @@ use crate::calls::{Caller, begin};
 use crate::cuts::{drop_charged, end_charged, end_cut, note_charged};
 use crate::inodes::{dirty_inode, lacks_room, no_room};
 use crate::memory_files::seals;
+use crate::names::is_dying;
 use crate::needs::{Need, TRANSFER};
 use crate::notices::{By, tell, tell_open};
 use crate::pages::{Halt, pages_of};
@@ -65,9 +66,8 @@ impl Whose {
     /// The file itself, as long as somebody has it open or can find it.
     #[inline(always)]
     fn there(self) -> Option<InodeId> {
-        let row = self.inode.row();
-        let is_used = !row.links().is(0) || !row.opens().is(0);
-        (is_used && Whose::of(self.inode) == self).then_some(self.inode)
+        let is_same = Whose::of(self.inode) == self;
+        (is_same && !is_dying(self.inode)).then_some(self.inode)
     }
 }
 

@@ -54,9 +54,7 @@ pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
         let root = directory_at(edit.quiet(), me, bytes)?;
-        // One that is ending still has its root, but no name leads there any more.
-        let is_mounted = |volume: &VolumeId| volume.row().state().is(MountState::Mounted);
-        let volume = mounted_at(root).filter(is_mounted).ok_or(Errno::EINVAL)?;
+        let volume = still_mounted_at(root).ok_or(Errno::EINVAL)?;
         if is_busy(edit.quiet(), volume) {
             return Err(Errno::EBUSY.into());
         }
@@ -203,6 +201,12 @@ pub fn as_directory(node: Node) -> Result<InodeId, Refusal> {
 #[inline(always)]
 fn mounted_at(root: InodeId) -> Option<VolumeId> {
     VolumeId::used().find(|volume| volume.row().root().is(Some(root)) && is_in(root, *volume))
+}
+/// The same without one that is ending. That still has its root, but no name leads there any more, and [`sweep`] frees it, also when
+/// somebody has opened it since.
+#[inline(always)]
+pub fn still_mounted_at(root: InodeId) -> Option<VolumeId> {
+    mounted_at(root).filter(|volume| volume.row().state().is(MountState::Mounted))
 }
 #[inline(always)]
 fn is_in(inode: InodeId, volume: VolumeId) -> bool {

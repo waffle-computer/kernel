@@ -32,7 +32,7 @@ use ground::free::Fresh;
 use ground::ids::{Fd, FileId, PipeId, SocketId};
 use ground::lock::{self, Locked};
 use ground::packed::Packed;
-use ground::tables::files::{File, FileFlags, WaitList};
+use ground::tables::files::{File, FileFlags, WaitList, WaitSite};
 use ground::tables::processes::Process;
 use ground::tables::sockets::{Marks, Shut, Socket};
 use ground::tables::store::Mode;
@@ -115,6 +115,12 @@ pub fn told(me: Locked, socket: &Socket, error: Errno) -> Errno {
     me.savepoint();
     error
 }
+/// With this limit a call does what it does with `O_NONBLOCK`. As on Linux it asks only once, so one that waits already goes on
+/// when somebody changes the limit.
+#[inline(always)]
+fn never_waits(me: Caller, limit: &Word<u32>) -> bool {
+    limit.get() == Socket::NEVER_WAITS && me.thread.wait_list().is(WaitSite::NONE)
+}
 /// The call goes on when somebody wakes this list, and gives up when the limit of the socket is over. As on Linux every handler
 /// ends a call with a limit.
 #[inline(always)]
@@ -148,11 +154,11 @@ fn wait_now(
     list: &WaitList,
     limit: &Word<u32>,
 ) -> Stop {
-    if step.is_late() {
+    if step.is_late() || never_waits(caller, limit) {
         return Errno::EAGAIN.into();
     }
     let limit = match limit.get() {
-        0 => None,
+        0 | Socket::NEVER_WAITS => None,
         time => Some(Limit {
             time: Milliseconds(time as f64),
             handled: Handled::Ends,

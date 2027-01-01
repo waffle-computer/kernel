@@ -129,7 +129,8 @@ const processProgram: ProcessProgram = (stripped, profile) => {
     execFileSync(
       wafflifyExecutable(),
       ["process", input, "-o", output, "--json", "--receipt", receiptPath, "--profile", profile],
-      { stdio: ["ignore", "ignore", "inherit"] },
+      // The error then has what the CLI says.
+      { stdio: ["ignore", "ignore", "pipe"] },
     )
     const bytes = new Uint8Array(readFileSync(output))
     return {

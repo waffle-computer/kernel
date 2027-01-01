@@ -84,6 +84,11 @@ export interface EntryImage {
 }
 /** Where a call of the program sleeps. */
 export type Sleep = (p: Task) => Promise<void>
+/** How a call waits for an exchange, and whether somebody has ended its program meanwhile. */
+export interface Asleep {
+  readonly sleep: Sleep
+  readonly isOver: (p: Task) => boolean
+}
 
 /** One thread of a program, from its first store in an image to its last one there. */
 export interface EnteredThread {
@@ -494,11 +499,14 @@ export class ProgramEntry {
 
   // Sleeping
 
-  /** In place of `sleep` for a call of `p`. While it sleeps it can't store, and nobody has to wait for it. */
-  async sleep(p: Task, sleep: Sleep, isOver: (p: Task) => boolean): Promise<void> {
+  /**
+   * `work` of a call of `p`, such as its sleep, or a copy of its memory. All that the thread has stored is in the files before that. It
+   * can't store meanwhile, so nobody has to wait for it. The work is left out when somebody has ended `p` before.
+   */
+  async outside(p: Task, work: Sleep, asleep: Asleep): Promise<void> {
     const { running } = this
-    if (!running?.isIn || this.stays) return sleep(p)
-    const asleep = { sleep, isOver }
+    const { isOver } = asleep
+    if (!running?.isIn || this.stays) return work(p)
     if (!running.isPublished && this.hasMaps(running)) {
       const bringBack = putAside(this.host, p)
       const steps = this.publishes(running)
@@ -507,7 +515,7 @@ export class ProgramEntry {
     }
     // Another thread can have torn the memory since the call began.
     this.ending(() => running.leave())
-    await sleep(p)
+    await work(p)
     if (isOver(p)) return this.drop(running)
     const steps = this.comesIn(running)
     if (await this.ends(finishedAsleep(this.host, p, steps, asleep))) this.noteWritten()

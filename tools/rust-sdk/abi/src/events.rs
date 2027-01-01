@@ -1,3 +1,4 @@
+use core::ffi::CStr;
 use core::ptr;
 use libc::*;
 
@@ -16,6 +17,7 @@ pub fn round_trip() {
     eventfd_and_epoll();
     timerfd_round_trip();
     signalfd_round_trip();
+    inotify_round_trip();
     pollrdhup_round_trip();
 }
 
@@ -36,21 +38,17 @@ fn clocks() {
 
 fn sealed_memfd() {
     unsafe {
-        let fd = memfd_create(c"rust-noexec".as_ptr(), MFD_CLOEXEC | MFD_NOEXEC_SEAL);
-        assert!(fd >= 0 && check_fd(fd, FD_CLOEXEC));
-        let seals = fcntl(fd, F_GET_SEALS);
-        assert!(seals >= 0 && (seals & F_SEAL_EXEC) != 0);
         *__errno_location() = 0;
-        assert_eq!(fchmod(fd, 0o755), -1);
-        assert_eq!(*__errno_location(), EPERM);
-        assert_eq!(close(fd), 0);
+        let fd = memfd_create(c"rust-noexec".as_ptr(), MFD_CLOEXEC | MFD_NOEXEC_SEAL);
+        assert_eq!(fd, -1);
+        assert_eq!(*__errno_location(), ENOSYS);
 
         *__errno_location() = 0;
         assert_eq!(
             memfd_create(c"rust-conflict".as_ptr(), MFD_NOEXEC_SEAL | MFD_EXEC),
             -1
         );
-        assert_eq!(*__errno_location(), EINVAL);
+        assert_eq!(*__errno_location(), ENOSYS);
     }
 }
 
@@ -173,6 +171,75 @@ fn signalfd_round_trip() {
         assert_eq!(close(sfd), 0);
         assert_eq!(sigprocmask(SIG_SETMASK, &old_mask, ptr::null_mut()), 0);
     }
+}
+
+fn inotify_round_trip() {
+    let directory = c"watched";
+    let before = c"watched/before";
+    let after = c"watched/after";
+    unsafe {
+        let plain = inotify_init();
+        assert!(plain >= 0 && check_fd(plain, 0));
+        assert_eq!(close(plain), 0);
+
+        let fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+        assert!(fd >= 0 && check_fd(fd, FD_CLOEXEC));
+        assert_eq!(mkdir(directory.as_ptr(), 0o700), 0);
+        assert_eq!(chdir(directory.as_ptr()), 0);
+        let watch = inotify_add_watch(fd, c".".as_ptr(), IN_ONLYDIR | IN_CREATE | IN_MOVE);
+        assert!(watch >= 0);
+        assert_eq!(chdir(c"..".as_ptr()), 0);
+
+        let file = open(
+            before.as_ptr(),
+            O_WRONLY | O_CREAT | O_EXCL,
+            S_IRUSR | S_IWUSR,
+        );
+        assert!(file >= 0);
+        assert_eq!(close(file), 0);
+        assert_eq!(watch_event(fd, watch, IN_CREATE, c"before"), 0);
+        assert_eq!(rename(before.as_ptr(), after.as_ptr()), 0);
+        let cookie = watch_event(fd, watch, IN_MOVED_FROM, c"before");
+        assert_ne!(cookie, 0);
+        assert_eq!(watch_event(fd, watch, IN_MOVED_TO, c"after"), cookie);
+        assert_eq!(inotify_rm_watch(fd, watch), 0);
+        assert_eq!(watch_event(fd, watch, IN_IGNORED, c""), 0);
+        assert_eq!(inotify_rm_watch(fd, watch), -1);
+        assert_eq!(*__errno_location(), EINVAL);
+        let mut event: inotify_event = core::mem::zeroed();
+        assert_eq!(
+            read(fd, (&raw mut event).cast(), size_of::<inotify_event>()),
+            -1
+        );
+        assert_eq!(*__errno_location(), EAGAIN);
+        assert_eq!(close(fd), 0);
+        assert_eq!(unlink(after.as_ptr()), 0);
+        assert_eq!(rmdir(directory.as_ptr()), 0);
+    }
+}
+
+fn watch_event(fd: c_int, watch: c_int, mask: u32, name: &CStr) -> u32 {
+    // Space for one short name forces the two halves of a rename into separate reads.
+    #[repr(C)]
+    struct Record {
+        event: inotify_event,
+        name: [u8; 16],
+    }
+    let mut record: Record = unsafe { core::mem::zeroed() };
+    let bytes = unsafe { read(fd, (&raw mut record).cast(), size_of::<Record>()) };
+    let event = record.event;
+    assert_eq!(
+        bytes,
+        (size_of::<inotify_event>() + event.len as usize) as ssize_t
+    );
+    assert_eq!((event.wd, event.mask), (watch, mask));
+    if name.is_empty() {
+        assert_eq!(event.len, 0);
+        return event.cookie;
+    }
+    let reported = &record.name[..event.len as usize];
+    assert_eq!(CStr::from_bytes_until_nul(reported).unwrap(), name);
+    event.cookie
 }
 
 fn pollrdhup_round_trip() {

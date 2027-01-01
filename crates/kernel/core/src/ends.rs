@@ -212,7 +212,8 @@ fn drop_last(me: Locked, file: FileId) {
 #[inline(never)]
 pub fn release_handle(me: Locked, handle: HandleId) {
     let opened = handle.row().node();
-    if let Some(Node::Stored(inode)) = opened.get() {
+    // One that has nothing open is free already.
+    if let Node::Stored(inode) = handle.open_node(me.quiet()) {
         notices::tell_closing(me, handle, inode);
         use_less(me, inode);
     }

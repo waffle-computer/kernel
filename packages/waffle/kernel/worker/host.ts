@@ -8,7 +8,7 @@ import { BLOCK, type ExecRequest, GONE, type SpawnRequest } from "../abi/calls.t
 import { candidates } from "../abi/exec-request.ts"
 import { causeOf, clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EAGAIN, ENOEXEC, ENOMEM } from "../abi/wire.ts"
+import { EAGAIN, ENOEXEC, ENOMEM, ENOSYS } from "../abi/wire.ts"
 import { type StartedAs, unpackStart } from "./start-request.ts"
 import { alarmOf } from "../tables/alarms.ts"
 import { type RustCore, TIME_UNITS } from "../core.ts"
@@ -43,6 +43,7 @@ import {
   type Compiled,
   type CompiledFile,
   copyMemory,
+  type Exports,
   forget,
   type Image,
   instantiate,
@@ -83,6 +84,9 @@ import { wholeBeside } from "./instances/beside.ts"
 const FAULT_STATUS = 1
 const CANNOT_START = 126
 type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
+/** Where the threads of a program begin, when it can have some. */
+const threadRootOf = ({ exports }: Image): Exports["wasi_thread_start"] =>
+  exports.__waffle_thread ?? exports.wasi_thread_start
 const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
 
 const MANY_LOOKS = 100
@@ -187,11 +191,15 @@ export abstract class Host implements Lifecycle {
     this.mappings = new Lifetime(core, kernel, options.mappings?.(this))
   }
 
-  protected hasBegun(slot: number): void {
+  /** Before the first instruction of `program`, however it was started. */
+  protected hasBegun(slot: number, program: Program): void {
     const { kernel } = this
+    const errno = program.asksFolders ? kernel.changes.openRoot(slot) : 0
+    if (errno !== 0) this.options.diagnostic?.(`${program.name} finds no files: errno ${-errno}\n`)
     if (isBeginning(kernel, slot)) kernel.changes.hasBegun(slot)
   }
   abstract tick(p: Task): number
+  abstract forkCall(p: Task, record: number): Promise<number>
   /** Run `image` until it ends, forks, execs or waits, and whatever comes after it. */
   protected abstract enter(image: Image): void
   /** Whether another program than `p` computes here and wants to go on. */
@@ -430,7 +438,7 @@ export abstract class Host implements Lifecycle {
     p.next = undefined
     image.start = image.main
     this.occupy(image, p)
-    this.hasBegun(p.slot)
+    this.hasBegun(p.slot, program)
     if (program.asksInherited) p.inherited = this.openIn(p.home)
     return image
   }
@@ -538,9 +546,8 @@ export abstract class Host implements Lifecycle {
     this.finish(p)
     return undefined
   }
-  private beginThread(p: Task, image: Image, { number, argument }: ThreadEntry): Image {
-    const { exports } = image
-    const run = exports.__waffle_thread ?? exports.wasi_thread_start!
+  protected beginThread(p: Task, image: Image, { number, argument }: ThreadEntry): Image {
+    const run = threadRootOf(image)!
     image.start = this.entrance
       ? this.entrance.thread(run, number, argument)
       : () => run(number, argument)
@@ -756,6 +763,16 @@ export abstract class Host implements Lifecycle {
   /** Its next child borrows its memory. One of a signal handler, or beside other threads, always gets its own, see `copyApart`. */
   private lendsMemory(p: Task): boolean {
     return p.borrowed && !this.forksApart(p)
+  }
+  /**
+   * 0 when `p` can have a child that begins in the program's entrance for threads, `BLOCK`, or why it can't. Nothing of the program is
+   * rewritten for that, so none of its copies are needed. Its memory is only read, so it may be one that `p` has borrowed.
+   */
+  protected mayForkCall(p: Task): number {
+    const image = p.image!
+    // What the child inherits would keep its signals back until the end of a handler that only its parent is in.
+    if (p.handlers > 0 || !threadRootOf(image)) return -ENOSYS
+    return this.room.toFork(p, image, true)
   }
   private forksApart({ handlers, slot }: Task): boolean {
     return handlers > 0 || this.kernel.hasThreads(slot)

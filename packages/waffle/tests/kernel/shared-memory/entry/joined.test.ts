@@ -336,7 +336,7 @@ class Program {
       const { onBlock } = this
       this.onBlock = undefined
       onBlock?.()
-      return this.place.entry?.sleep(p, asleep, isOver) ?? asleep(p)
+      return this.place.entry?.outside(p, asleep, { sleep: asleep, isOver }) ?? asleep(p)
     })
     this.place = makePlace(
       { wanted: hasNotes ? CALLS : UNPREPARED },

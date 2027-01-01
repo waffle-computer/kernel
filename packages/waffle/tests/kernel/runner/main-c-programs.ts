@@ -44,12 +44,9 @@ const THREADED = wordsOf(`
   libc-proc-threads thread-signal-mask thread-kill-signals close-visibility pipe-reads pipe-short-reads
   pipe-unread-bytes libc-ppoll-threads tty-edge-events`)
 
-/**
- * Tests of the C library that need something else: a component, a network outside or a folder of the computer.
- * `time_and_times` wants a new program to have used the processor already, which is so only most of the time.
- */
+/** Tests of the C library that need something else: a component, a network outside or a folder of the computer. */
 const NOT_OURS =
-  /^(coop_|sockets-|udp|tcp|poll-connect|poll-nonblocking|setsockopt|getaddrinfo|initial_cwd_|external_entrypoint|multi_tls|task_|futex_|busywait|pthread_(cond|mutex|tsd|timedwait)|cwd_relative_threads|test-|link_|stdio-dup2-fflush|strcspn|strspn|time_and_times)/
+  /^(coop_|sockets-|udp|tcp|poll-connect|poll-nonblocking|setsockopt|getaddrinfo|initial_cwd_|external_entrypoint|multi_tls|task_|futex_|busywait|pthread_(cond|mutex|tsd|timedwait)|cwd_relative_threads|test-|link_|stdio-dup2-fflush|strcspn|strspn)/
 const ABORTED = 134
 type More = Partial<Pick<MainProgram, "argv" | "env" | "cwd" | "asRoot" | "match" | "status">>
 const LIBC_MORE: Readonly<Record<string, More>> = {
@@ -68,6 +65,12 @@ const LIBC_MORE: Readonly<Record<string, More>> = {
   "stdio-dup-exit": { match: "before-exit" },
   "stdio-dup-abort": { match: "before-abort", status: ABORTED },
 }
+/**
+ * These tests use the last two Wasm pages as scratch. Reserve them after the stack and static
+ * data because this runner uses a larger stack than the library's test/CMakeLists.txt.
+ */
+const MEMORY_END = new Set(["memchr", "memcmp", "strchrnul", "stpcpy", "strlen", "strrchr"])
+const SCRATCH_PAGES = "-Wl,--initial-heap=131072"
 /** Programs of the Open POSIX Test Suite without threads. */
 const SINGLE = /^posix-sem-(?!unlink-[79]-1)/
 
@@ -112,12 +115,14 @@ async function ofLibc(): Promise<MainProgram[]> {
     .filter((name) => !NOT_OURS.test(name))
     .map((name) => {
       const source = join(tests, `${name}.c`)
+      const flags = [`-I${common}`]
+      if (MEMORY_END.has(name)) flags.push(SCRATCH_PAGES)
       const guest = {
         // One of them is `sleep.c`, and there is a released `sleep`.
         name: `${Group.Libc}.${name}`,
         source,
         support,
-        flags: [`-I${common}`],
+        flags,
         isThreaded: isThreaded(readFileSync(source, "utf8")),
       }
       return program(Group.Libc, guest, { name: `${Group.Libc}/${name}`, ...LIBC_MORE[name] })

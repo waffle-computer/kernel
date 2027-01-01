@@ -20,6 +20,12 @@ Changing compiler policy requires a new producer build, not relabeling an accept
    imports, exports, memory limits and dynamic metadata. A function of more than 10,000 IR nodes,
    about 25 KB, stays out of its only caller, so that merged bodies do not outgrow Safari's
    optimizing tier once Wafflify adds its checks.
+   A table or memory without a maximum gets one in the snapshot, as wasm-ld writes them: the table its
+   minimum, so that it never reaches the numbers that stand for `SIG_IGN` and `SIG_ERR`, and the memory
+   `privateMaximumPages` or 256 MiB. A maximum that is there stays. A program with a `table.grow` for a
+   table without a maximum is refused: declare one when you build it. A function import that the linker
+   lists twice with one type may become one. Types are compared for function imports only. The
+   derivation's `input` is the compiler output before that.
 3. Run the patched-libc or direct-Rust filesystem verifier against the actual optimized code and
    function indices. Import names alone are not proof.
 4. Strip names from the verified candidate. When the build requests preparation, run Wafflify on the
@@ -53,6 +59,21 @@ stageProgram("build/app.wasm", "dist/app.wasm", {}, undefined, {
 The derivation records the level among the optimizer's flags, and `validateProgramDerivation` accepts
 only those two. Measure the program in all three browser engines first: `-O3` can make it larger and
 some work slower.
+
+`wasm-opt` also inlines a function into its only caller when the function has at most 10,000 nodes.
+A caller of many such functions can become too large, and then
+[Wafflify refuses it](wafflify.md#inspect-large-functions) and names it. Give the program a lower
+limit in the same options:
+
+```ts
+stageProgram("build/app.wasm", "dist/app.wasm", {}, undefined, {
+  oneCallerInlineMaxNodes: 1_500,
+})
+```
+
+The limit is an integer from 0 to 10,000. It is one of the flags in the derivation, so a cached or
+rebuilt program with another limit doesn't match. Take the highest limit that leaves room for the
+program to grow, because a low one makes programs a little larger.
 
 Derivations bind the input, named optimized output, stripped bytes and any prepared output by size
 and SHA-256. They record the optimizer policy, executable identity, features, flags, environment and
@@ -92,6 +113,10 @@ Both hosts share the rest of the contract:
   (`--dir /src=/src`) keeps absolute host paths valid inside the guest.
 - Without `--cwd`, the guest starts in the guest path of the host working directory when a `--dir`
   with an absolute guest path covers it, and at `/` otherwise. Relative arguments then resolve as they would natively.
+- Links lead to a path of the guest, so an absolute link starts at the guest's `/`, and `..` behind a
+  link is the directory above the one that the link leads to. Only a path that a program gives
+  relative to an open directory cannot leave that directory with `..` on the stock host. Node also
+  lets no program make a link whose text is an absolute path, or some that begin with `..`.
 - The guest sees only the `--env` variables. Standard input, output and error are the runner's own.
 - The runner returns the guest's exit code or `128 + signal` after a fatal signal.
 

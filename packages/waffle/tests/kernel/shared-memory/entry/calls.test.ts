@@ -8,6 +8,7 @@ import { Errno, P, Signal } from "../../../../kernel/tables/layout.ts"
 import { ForRoom } from "../../../../kernel/worker/task/task.ts"
 import { chooseForFile } from "../../scene.ts"
 import type { Steps, Wait } from "../../../../kernel/shared-memory/entry/contract.ts"
+import type { Sleep } from "../../../../kernel/shared-memory/entry/program-entry.ts"
 import { MAPPED, OUT, PAGE, PRIVATE, Rig } from "./fixture.ts"
 
 await chooseForFile(afterAll)
@@ -135,6 +136,28 @@ test("a call that sleeps is out meanwhile, and takes the news before the kernel 
   const notes = [COUNT, `note ${MAPPED}+1`]
   expect(rig.take()).toEqual(["before"].concat(notes, "leave", "sleep", "enter", notes, "after"))
   expect(rig.view.getUint8(MAPPED)).toBe(7)
+})
+
+test("a call that copies the memory is out meanwhile, and the copy has what the thread has stored", async () => {
+  const rig = await Rig.started()
+  await rig.outside(rig.task, async () => {
+    expect(rig.thread!.isIn).toBe(false)
+    rig.events.push("copy")
+  })
+  expect(rig.take()).toEqual(["before", "leave", "copy", "enter"])
+  expect(rig.thread!.isIn).toBe(true)
+})
+
+test("nobody copies the memory of a program that is ended before its stores are in the files", async () => {
+  const rig = await Rig.started()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  rig.hold = promise
+  rig.onSleep = () => {
+    rig.world.signals.kill(rig.task.pid, Signal.KILL)
+    resolve()
+  }
+  await rig.outside(rig.task, async () => void rig.events.push("copy"))
+  expect(rig.take()).not.toContain("copy")
 })
 
 test("a wait in private memory has no exchange around it, but what was stored goes out before it sleeps", async () => {
@@ -475,15 +498,12 @@ test("a call that gives way is out meanwhile, and goes on by itself after what i
   rig.hold = hold
   const given: boolean[] = []
   rig.task.yielding = true
-  await rig.place.entry!.sleep(
-    rig.task,
-    (p) => {
-      given.push(p.yielding)
-      p.yielding = false
-      return asleep()
-    },
-    (p) => calls.gone(p),
-  )
+  const sleep: Sleep = (p) => {
+    given.push(p.yielding)
+    p.yielding = false
+    return asleep()
+  }
+  await rig.place.entry!.outside(rig.task, sleep, { sleep, isOver: (p) => calls.gone(p) })
   expect(given.at(-1)).toBe(true)
   expect(given.slice(0, -1)).not.toContain(true)
   expect(rig.take()).toEqual(["before", "leave", "enter"])

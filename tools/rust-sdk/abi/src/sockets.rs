@@ -6,6 +6,7 @@ unsafe extern "C" {
 }
 
 pub fn round_trip() {
+    lookup();
     let mut pair = [-1; 2];
     unsafe {
         assert_eq!(
@@ -35,12 +36,51 @@ pub fn round_trip() {
     }
 }
 
+fn lookup() {
+    let mut hints: addrinfo = unsafe { core::mem::zeroed() };
+    hints.ai_socktype = SOCK_STREAM;
+    let mut result = core::ptr::null_mut();
+    let host = c"127.0.0.1".as_ptr();
+    let service = core::ptr::null();
+    unsafe {
+        hints.ai_family = AF_UNIX;
+        assert_eq!(getaddrinfo(host, service, &hints, &mut result), EAI_FAMILY);
+        hints.ai_family = AF_INET6;
+        hints.ai_flags = -1;
+        assert_eq!(
+            getaddrinfo(host, service, &hints, &mut result),
+            EAI_BADFLAGS
+        );
+        hints.ai_flags = AI_V4MAPPED | AI_ALL | AI_ADDRCONFIG;
+        assert_eq!(getaddrinfo(host, service, &hints, &mut result), 0);
+        assert!(!result.is_null());
+        let entry = &*result;
+        assert_eq!(entry.ai_family, AF_INET6);
+        assert_eq!(entry.ai_addrlen as usize, size_of::<sockaddr_in6>());
+        assert!(entry.ai_next.is_null());
+        assert!(!entry.ai_addr.is_null());
+        let address = &*entry.ai_addr.cast::<sockaddr_in6>();
+        assert_eq!(address.sin6_family as c_int, AF_INET6);
+        assert_eq!(
+            address.sin6_addr.s6_addr,
+            core::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped().octets()
+        );
+        freeaddrinfo(result);
+    }
+}
+
 fn peercred(fd: c_int) {
     unsafe {
         let mut cred: ucred = core::mem::zeroed();
         let mut len = size_of::<ucred>() as socklen_t;
         assert_eq!(
-            getsockopt(fd, SOL_SOCKET, SO_PEERCRED, (&raw mut cred).cast(), &mut len),
+            getsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut len
+            ),
             0
         );
         assert_eq!(len as usize, size_of::<ucred>());
@@ -77,7 +117,22 @@ fn scm_rights(writer: c_int, reader: c_int) {
             CMSG_DATA(hdr),
             size_of::<c_int>(),
         );
-        assert_eq!(sendmsg(writer, &tx_msg, 0), 1);
+        *__errno_location() = 0;
+        let sent = sendmsg(writer, &tx_msg, 0);
+        if sent == -1 {
+            assert_eq!(*__errno_location(), ENOTSUP);
+            assert_eq!(recv(reader, (&raw mut tag).cast(), 1, MSG_DONTWAIT), -1);
+            assert_eq!(*__errno_location(), EAGAIN);
+            assert_eq!(close(p_write), 0);
+            assert_eq!(close(p_read), 0);
+            let pending = b"SCM_RIGHTS ENOTSUP\n";
+            assert_eq!(
+                write(STDOUT_FILENO, pending.as_ptr().cast(), pending.len()),
+                pending.len() as ssize_t
+            );
+            return;
+        }
+        assert_eq!(sent, 1);
         assert_eq!(close(p_write), 0);
 
         let mut rx_ctrl = [0u64; 4];

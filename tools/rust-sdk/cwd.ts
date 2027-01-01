@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
-import type { Runtime } from "../../packages/waffle/runtime.ts"
-import { CWD_ROUTE_IMPORT, WasmImportModule } from "../wasm-format.ts"
+import type { CommandResult, Runtime } from "../../packages/waffle/index.ts"
+import { GETCWD_IMPORT } from "../program-build-tools.ts"
+import { WasmImportModule } from "../wasm-format.ts"
 import { withCommand } from "./command.ts"
 import type { profiles, stdFixture } from "./std.ts"
 
@@ -42,6 +43,12 @@ async function exerciseCwd(runtime: Runtime, pwd: string | undefined) {
     env,
     deadlineMs: 60_000,
   })
+  await verifyRenames(runtime.filesystem)
+  return run
+}
+
+function verifyReport(run: CommandResult, pwd: string | undefined) {
+  expect(run).toBeDefined()
   expect(decoder.decode(run.stderr.bytes)).toBe("")
   expect(run.exit).toMatchObject({ kind: "exited", code: 0 })
   expect(decoder.decode(run.stdout.bytes)).toBe(
@@ -49,7 +56,6 @@ async function exerciseCwd(runtime: Runtime, pwd: string | undefined) {
       `main_cwd=${cwd}\nmain_rel=${cwd}\nmain_rename=0\npwd=${pwd ?? "<unset>"}\n` +
       `cwd_rename=0\nmoved_cwd=${moved}\nmoved_rel=${cwd}\nmoved_rename=0\n`,
   )
-  await verifyRenames(runtime.filesystem)
 }
 
 export async function testCwd(
@@ -60,9 +66,10 @@ export async function testCwd(
     project: "unix",
     bin: "command-cwd",
     profile,
-    requiredImports: [`${WasmImportModule.RuntimeFs}.${CWD_ROUTE_IMPORT}`],
+    requiredImports: [`${WasmImportModule.RuntimeFs}.${GETCWD_IMPORT}`],
   })
   for (const pwd of [undefined, forged]) {
-    await withCommand(command, bytes, (runtime) => exerciseCwd(runtime, pwd))
+    const run = await withCommand(command, bytes, (runtime) => exerciseCwd(runtime, pwd))
+    verifyReport(run, pwd)
   }
 }

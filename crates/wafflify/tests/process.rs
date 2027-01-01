@@ -545,9 +545,15 @@ fn bodies_instrumentation_pushes_over_the_cutoff_are_breaches() {
     assert!(crossing.fork.is_none());
     assert!(crossing.largest_body_bytes > cutoff);
     assert_eq!(crossing.cutoff_breaches, 1);
+    let breach = crossing.largest_breach.unwrap();
+    assert_eq!(
+        (breach.function, breach.bytes),
+        (0, crossing.largest_body_bytes)
+    );
     let over = process(&nops(100_100), &ProcessOptions::default()).unwrap();
     assert!(over.largest_body_bytes > cutoff);
     assert_eq!(over.cutoff_breaches, 0);
+    assert_eq!(over.largest_breach, None);
 }
 
 /// The input functions whose bodies the module's branch hint section names.

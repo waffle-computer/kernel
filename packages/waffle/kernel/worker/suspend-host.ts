@@ -15,7 +15,7 @@ import {
 } from "../abi/placement.ts"
 import { alarmOf } from "../tables/alarms.ts"
 import type { Binding } from "./task/binding.ts"
-import { G, HOME, Job, NONE, P, Signal, signaled } from "../tables/layout.ts"
+import { G, HOME, Job, MAIN_THREAD, NONE, P, Signal, signaled } from "../tables/layout.ts"
 import { Unfinished } from "./task/unfinished.ts"
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
@@ -125,15 +125,16 @@ export class SuspendHost extends Host {
     })
     kernel.onWake = (slot) => this.woken(slot)
   }
-  /** A program with shared mappings is out of them meanwhile. */
   private sleeps(p: Task): Promise<void> {
+    return this.outside(p, (sleeper) => this.wait(sleeper))
+  }
+  /** `work` of a call of `p`, whose program is out of its shared mappings meanwhile. It is left out when `p` is ended before. */
+  private outside(p: Task, work: (p: Task) => Promise<void>): Promise<void> {
     const entry = p.image?.place.entry
-    if (!entry) return this.wait(p)
-    return entry.sleep(
-      p,
-      (sleeper) => this.wait(sleeper),
-      (sleeper) => this.calls.gone(sleeper),
-    )
+    if (!entry) return work(p)
+    const sleep = (sleeper: Task): Promise<void> => this.wait(sleeper)
+    const isOver = (sleeper: Task): boolean => this.calls.gone(sleeper)
+    return entry.outside(p, work, { sleep, isOver })
   }
   /** Take part: other Workers may give this one programs from now on. */
   open(): void {
@@ -967,7 +968,9 @@ export class SuspendHost extends Host {
   private async forkApart(image: Image): Promise<Image> {
     const p = image.place.seat.proc
     const arena = arenaOf(image)
-    const child = await this.copyWhileHeld(image, p, arena)
+    const child = await this.copyWhileHeld(image, p, (copy, { entry }) =>
+      this.goOnFrom(copy, arena, entry),
+    )
     this.goOnFrom(image, arena, p.entry)
     if (child) {
       this.resumed()
@@ -975,13 +978,47 @@ export class SuspendHost extends Host {
     }
     return image
   }
-  private async copyWhileHeld(image: Image, p: Task, arena: number): Promise<Image | undefined> {
+  /**
+   * As `Calls.forkCall`. The child finds what `p` has stored in its mappings, because that is in the files before the copy. While the
+   * others stop, `p` waits with `pause`: with `wait` it would stand still itself until nobody holds the threads, and it is the one that
+   * does.
+   */
+  async forkCall(p: Task, record: number): Promise<number> {
+    await this.outside(p, () => this.forkOutside(p, record))
+    return this.calls.gone(p) ? GONE : p.forkResult
+  }
+  private async forkOutside(p: Task, record: number): Promise<void> {
+    this.stopClock(p)
+    const errno = await this.repeat(p, () => this.mayForkCall(p))
+    if (errno === BLOCK) return
+    if (errno === 0) await this.beginInCopy(p, record)
+    else p.forkResult = errno
+    // Also one that is refused may have waited. It may have been stopped meanwhile, or another thread copies their memory now.
+    if (!this.mayRun(p)) await this.stand(p)
+    this.startClock(p)
+  }
+  private async beginInCopy(p: Task, record: number): Promise<void> {
+    const child = await this.copyWhileHeld(p.image!, p, (copy, task) => {
+      task.entry = { number: MAIN_THREAD, argument: record }
+      this.beginThread(task, copy, task.entry)
+    })
+    if (!child) return
+    this.stopClock(p)
+    this.resumed()
+    this.enter(child)
+  }
+  /** Copies the memory of `image` for a child while no other thread of `p` runs, and `goOn` says where that begins. */
+  private async copyWhileHeld(
+    image: Image,
+    p: Task,
+    goOn: (copy: Image, child: Task) => void,
+  ): Promise<Image | undefined> {
     try {
       const holding = this.holdOthers(p)
       while (!holding.next().done) await this.pause(p)
       p.forkResult = -EAGAIN
       if (this.calls.gone(p)) return undefined
-      return this.copyApart(image, p, (copy, { entry }) => this.goOnFrom(copy, arena, entry))
+      return this.copyApart(image, p, goOn)
     } finally {
       this.kernel.changes.releaseThreads(p.slot)
     }

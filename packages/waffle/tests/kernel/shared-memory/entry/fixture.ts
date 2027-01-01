@@ -19,8 +19,10 @@ import type {
 import { crossingOf } from "../../../../kernel/shared-memory/entry/crossings.ts"
 import { NoteHeader } from "../../../../kernel/shared-memory/entry/notes.ts"
 import {
+  type Asleep,
   type EnteredThread,
   ProgramEntry,
+  type Sleep,
 } from "../../../../kernel/shared-memory/entry/program-entry.ts"
 import { mapsFiles } from "../../../../kernel/shared-memory/entry/selected.ts"
 import { makePlace, type Place } from "../../../../kernel/worker/program.ts"
@@ -129,11 +131,9 @@ export class Rig {
     const id = giveMemory(kernel, task.slot, PAGES, PAGES)
     core.setMemoryPages(id, PAGES)
     this.memoryAt = MEMORY_BASE + id * M.WORDS
-    const isOver = (p: Task): boolean => calls.gone(p)
-    const asleep = (): Promise<void> => this.asleep()
     this.placement = jspiPlacement<Task>(calls, (p) => {
       this.onBlock?.()
-      return this.place.entry?.sleep(p, asleep, isOver) ?? asleep()
+      return this.outside(p, this.waiting.sleep)
     })
     const own = CALLS.filter(({ name }) => (isPrepared || name !== ATOMIC) && !lacks.includes(name))
     const wanted = canMap ? own.concat(MAP) : own
@@ -271,6 +271,14 @@ export class Rig {
     return this.value
   }
 
+  /** As a host does it for a call of `p`. */
+  outside(p: Task, work: Sleep): Promise<void> {
+    return this.place.entry?.outside(p, work, this.waiting) ?? work(p)
+  }
+  private readonly waiting: Asleep = {
+    sleep: () => this.asleep(),
+    isOver: (p) => this.world.calls.gone(p),
+  }
   private async asleep(): Promise<void> {
     const { kernel } = this.world
     const seen = kernel.parkedAt

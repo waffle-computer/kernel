@@ -221,7 +221,8 @@ const states = (name: string, all: object): Numbers => ({
 })
 /**
  * Every errno that a program can get, with the names that C has for them. Each part of the kernel says which ones it has. Of two
- * names for one number, such as those for "not supported", the first counts.
+ * names for one number, such as those for "not supported", the first counts. A new one goes to the part that answers with it, with
+ * the number that WASI gives it.
  */
 function errnos(): Readonly<Record<string, unknown>> {
   const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno, PageErrno].flatMap((part) =>
@@ -498,8 +499,13 @@ export const PLACES = {
   WaitListOutsideTables: 24,
   WatchWithoutBlock: 25,
   HeldPagesMissing: 26,
-  QueuedRowWithoutFile: 27,
-  DroppedRowWithoutFile: 28,
+  InodeStillInUse: 27,
+  InodeNotFree: 28,
+  HandleNotFree: 29,
+  FreeInode: 30,
+  UnfinishedInode: 31,
+  QueuedRowWithoutFile: 32,
+  DroppedRowWithoutFile: 33,
 } as const
 
 const core: readonly Numbers[] = [

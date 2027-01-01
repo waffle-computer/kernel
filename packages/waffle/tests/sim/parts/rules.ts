@@ -13,6 +13,7 @@ export const PartProperty = {
   TABLES,
   ALONE: LockProperty.ALONE,
   FREE: LockProperty.FREE,
+  SETTLED: LockProperty.SETTLED,
 } as const
 
 export class PartRules {

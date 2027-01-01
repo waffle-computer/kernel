@@ -135,7 +135,7 @@ export class Staged extends SuspendHost {
   /** The next place of one that has left, in the memory that is kept for it. */
   moved(proc: Task): Image {
     assert.ok(this.kernel.keptFor(proc.slot) >= 0, `nothing is kept for process ${proc.pid}`)
-    const { memory } = this.shared.memoryFor(this.program, proc.slot, PAGES)
+    const { memory } = this.shared.memoryFor(this.program, proc.slot, PAGES, true)
     memoryCalls(this.kernel).useMemory(proc.slot)
     return this.on(memory, proc)
   }

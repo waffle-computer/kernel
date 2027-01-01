@@ -64,13 +64,16 @@ interface Need {
 const NEEDS: readonly Need[] = [
   { when: /./, flags: [], objects: ["waffle-process.o", "waffle-sockets.o", "waffle-locks.o"] },
   {
-    when: /\bfork\s*\(/,
+    when: /\bv?fork\s*\(/,
     flags: ["-D_WAFFLE_CONTINUATION_FORK"],
     objects: ["waffle-continuation-fork.o"],
   },
-  { when: /<signal\.h>|\bfork\s*\(/, flags: ["-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"] },
   {
-    when: /<sys\/times\.h>|\bclock\s*\(/,
+    when: /<signal\.h>|\bv?fork\s*\(/,
+    flags: ["-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"],
+  },
+  {
+    when: /<sys\/times\.h>|\b(?:clock|getrusage)\s*\(/,
     flags: ["-D_WASI_EMULATED_PROCESS_CLOCKS", "-lwasi-emulated-process-clocks"],
   },
   { when: /<sys\/mman\.h>/, flags: ["-D_WASI_EMULATED_MMAN", "-lwasi-emulated-mman"] },
@@ -92,6 +95,9 @@ export const isThreaded = (text: string): boolean =>
 
 /** Whether it asks the kernel for everything itself, as an engine does whose own modules nobody prepares. */
 const isEngine = (text: string): boolean => text.includes('#include "asks.h"')
+/** Whether it is built as somebody does who has only the WASI SDK, with that one's C library. */
+const SDK_SYSROOT = "share/wasi-sysroot"
+const isOfSdk = (text: string): boolean => /^#define OTHER_LIBRARY$/m.test(text)
 
 export interface Built {
   readonly guest: Guest
@@ -111,6 +117,8 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     sysroots.set(target, known)
     return known
   }
+  const libraryFor = async ({ sysroot }: Guest, target: WasiTarget): Promise<string> =>
+    sysroot !== undefined && target === PLAIN ? join(sysroot, target) : sysrootFor(target)
   return onAll(guests, async (guest) => {
     const source = await placeOf(guest)
     const text = await Bun.file(source).text()
@@ -118,8 +126,8 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     const mappings = /^#define\s+WAFFLE_SHARED_MAPPINGS\b/m.test(text)
     const threads = guest.isThreaded ?? isThreaded(text)
     const target = threads || mappings ? THREADS : PLAIN
-    const isOther = guest.sysroot !== undefined && target === PLAIN
-    const sysroot = isOther ? join(guest.sysroot, target) : await sysrootFor(target)
+    const ofSdk = isOfSdk(text)
+    const sysroot = ofSdk ? join(sdk, SDK_SYSROOT) : await libraryFor(guest, target)
     const needs = NEEDS.filter(({ when }) => when.test(text))
     const objects = needs
       .flatMap((need) => need.objects ?? [])
@@ -148,7 +156,7 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     const core = await Bun.file(raw).bytes()
     const made = libraries.length > 0 ? await linked(core, libraries) : core
     const output = join(out, `${guest.name}.wasm`)
-    if (guest.isUnprepared ?? isEngine(text)) {
+    if (guest.isUnprepared ?? (ofSdk || isEngine(text))) {
       await Bun.write(output, made)
       return { guest, receipt: undefined }
     }

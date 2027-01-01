@@ -119,14 +119,14 @@ function counted(
   { broken }: Seat<Task>,
 ): ProgramEntry | undefined {
   if (!entry) return undefined
-  const [sleep, around] = [entry.sleep.bind(entry), entry.aroundHandlers.bind(entry)]
+  const [outside, around] = [entry.outside.bind(entry), entry.aroundHandlers.bind(entry)]
   const counts = (): number => {
     handlers++
     return SLOW
   }
-  entry.sleep = (...given) => {
+  entry.outside = (...given) => {
     sleeps++
-    return sleep(...given)
+    return outside(...given)
   }
   entry.aroundHandlers = (dispatch) => {
     const own = dispatch as unknown as WebAssembly.ImportValue

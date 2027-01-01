@@ -14,6 +14,7 @@ import {
   programToolSources,
   programToolsDestination,
   programToolsSourceDirectory,
+  rustSdkSources,
   waylandSdkDestination,
   waylandSdkSourceDirectory,
   waylandSdkSources,
@@ -268,6 +269,8 @@ const runnerSources = [
   "program-wasi-locks.ts",
   "program-wasi-lock-table.ts",
   "program-wasi-kernel.ts",
+  "program-wasi-links.ts",
+  "program-wasi-paths.ts",
   "wasm-function-imports.ts",
 ]
 
@@ -306,6 +309,13 @@ test("the runtime's copies are the ones its prepare step makes", () => {
       destination: waylandSdkDestination,
       source: waylandSdkSourceDirectory,
       files: waylandSdkSources,
+    },
+    {
+      directory: "packages/waffle",
+      destination: programToolsDestination,
+      source: ".",
+      files: rustSdkSources,
+      bundle: "rust-sdk.tar.gz",
     },
   ])
 })

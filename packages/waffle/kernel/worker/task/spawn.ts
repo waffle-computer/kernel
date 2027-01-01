@@ -51,6 +51,7 @@ export interface Lifecycle {
   /** A signal has ended the `spawn` that this process waited in. */
   leaveSpawn(p: Task): void
   forkReserve(p: Task): number
+  forkCall(p: Task, record: number): Promise<number>
   spawnThread(p: Task, argument: number): number
   cpuTime(p: Task, all: boolean): number
   /** Whether the program has had its turn. */
