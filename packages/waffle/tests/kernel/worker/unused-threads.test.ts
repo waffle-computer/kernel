@@ -24,7 +24,8 @@ const NO_PROGRAM = 2
 const ENTRY: Signature = { params: [I32, I32], results: [] }
 
 interface Threads {
-  readonly spawns: boolean
+  /** How often it imports `wasi.thread-spawn`. */
+  readonly spawns: number
   /** The type of `wasi_thread_start`, when that is exported. */
   readonly entry?: Signature
 }
@@ -32,7 +33,7 @@ interface Threads {
 const program = ({ spawns, entry }: Threads): Uint8Array<ArrayBuffer> =>
   build({
     shared: true,
-    imports: spawns ? [EXIT, SPAWN] : [EXIT],
+    imports: [EXIT].concat(Array.from({ length: spawns }, () => SPAWN)),
     functions: [
       { code: constant(STATUS).concat(call(0)), export: "_start" },
       {
@@ -43,14 +44,11 @@ const program = ({ spawns, entry }: Threads): Uint8Array<ArrayBuffer> =>
     ],
   })
 const PROGRAMS: readonly (readonly [string, Threads, number])[] = [
-  ["neither", { spawns: false }, STATUS],
-  ["both", { spawns: true, entry: ENTRY }, STATUS],
-  ["only the entry for threads", { spawns: false, entry: ENTRY }, STATUS],
-  [
-    "an entry of another type",
-    { spawns: false, entry: { params: [I32], results: [] } },
-    NO_PROGRAM,
-  ],
+  ["neither", { spawns: 0 }, STATUS],
+  ["both", { spawns: 1, entry: ENTRY }, STATUS],
+  ["only the entry for threads", { spawns: 0, entry: ENTRY }, STATUS],
+  ["an entry of another type", { spawns: 0, entry: { params: [I32], results: [] } }, NO_PROGRAM],
+  ["the import twice", { spawns: 2, entry: ENTRY }, NO_PROGRAM],
 ]
 
 testReleased.each(PROGRAMS)(
