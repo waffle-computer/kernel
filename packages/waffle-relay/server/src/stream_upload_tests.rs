@@ -1,5 +1,7 @@
 use super::*;
+use crate::idle::unacknowledged;
 use crate::policy::{Limits, Policy};
+use std::os::fd::{BorrowedFd, RawFd};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpSocket;
 
@@ -367,7 +369,7 @@ async fn an_answer_the_client_never_reads_ends_at_the_idle_limit() {
         let state = FlowState::new(WINDOW, SMALL_WINDOW);
         let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
         refused_before_the_client_reads(&mut pump, reader, LONG).await;
-        pump.idle = Some(Box::pin(tokio::time::sleep(Duration::ZERO)));
+        pump.idle = Some(Idle::new(Duration::ZERO));
         assert_eq!(pump.run().await, IDLE_TIMEOUT);
     })
     .await
@@ -455,9 +457,25 @@ async fn take(reader: &mut TcpStream) -> Taken {
 
 const RESET: Result<(), io::ErrorKind> = Err(io::ErrorKind::ConnectionReset);
 
+const IDLE: Duration = Duration::from_secs(1);
+
+fn idle_relay() -> Relay {
+    limited_relay(Limits {
+        idle_timeout_ms: IDLE.as_millis() as u32,
+        ..Limits::default()
+    })
+}
+
+/// The relay looks a few times within the limit, so an end may come a little late.
+fn assert_near(waited: Duration, limit: Duration) {
+    assert!(waited.abs_diff(limit) < limit / 4, "{waited:?}");
+}
+
 /// A whole upload whose client left while the target's buffers and the relay were full.
 struct Left {
     rest: Rest,
+    /// The relay's socket, which the rest holds.
+    socket: RawFd,
     reader: TcpStream,
     /// The bytes the client sent.
     sent: usize,
@@ -479,9 +497,21 @@ async fn left(relay: &Relay) -> Left {
     pump.carrier.gone = true;
     let end = pump.run().await;
     assert_eq!(end, End::Lost);
+    let held = pump.inbox.upload.len() - pump.target_written;
     let (target, upload) = pump.rest(end).expect("a rest");
+    let socket = target.as_raw_fd();
+    // A reply that the client did not take.
+    flow.counters.server_buffered.store(1, Ordering::Relaxed);
     let rest = Rest::new(target, upload, flow, &relay.policy.limits);
-    Left { rest, reader, sent }
+    let now = &relay.flows.snapshot()[0];
+    assert_eq!(now.to_target_bytes, held as u64);
+    assert_eq!(now.server_buffered_bytes, 0);
+    Left {
+        rest,
+        socket,
+        reader,
+        sent,
+    }
 }
 
 #[tokio::test]
@@ -492,6 +522,7 @@ async fn a_target_takes_the_whole_upload_of_a_client_that_left() {
             rest,
             mut reader,
             sent,
+            ..
         } = left(&relay).await;
         assert_eq!(relay.flows.snapshot().len(), 1);
         let (delivered, taken) =
@@ -521,6 +552,7 @@ async fn a_target_that_answers_before_it_reads_takes_the_whole_rest() {
             rest,
             mut reader,
             sent,
+            ..
         } = left(&relay).await;
         let answers_first = async {
             reader.write_all(&vec![1; LONG_ANSWER]).await.unwrap();
@@ -553,6 +585,7 @@ async fn a_rest_the_target_does_not_take_is_reset_at_the_idle_limit() {
             rest,
             mut reader,
             sent,
+            ..
         } = left(&relay).await;
         tokio::time::pause();
         let started = tokio::time::Instant::now();
@@ -560,7 +593,7 @@ async fn a_rest_the_target_does_not_take_is_reset_at_the_idle_limit() {
         let waited = started.elapsed();
         tokio::time::resume();
         assert_eq!(delivered, Err(IDLE_TIMEOUT));
-        assert_eq!(waited.as_secs(), u64::from(limit / 1000));
+        assert_near(waited, Duration::from_millis(limit.into()));
         let taken = take(&mut reader).await;
         assert_eq!(taken.end, RESET);
         assert!(taken.bytes < sent);
@@ -574,6 +607,7 @@ async fn a_relay_that_stops_resets_the_target_of_a_rest() {
         rest,
         mut reader,
         sent,
+        ..
     } = left(&relay).await;
     relay.shutdown.cancel();
     assert_eq!(rest.deliver(relay.shutdown.clone()).await, Err(SHUTDOWN));
@@ -656,6 +690,7 @@ async fn left_to_the_kernel(relay: &Relay, bytes: usize) -> Left {
     let (target, upload) = pump.rest(end).expect("a rest");
     assert!(upload.is_none(), "the relay itself holds nothing");
     Left {
+        socket: target.as_raw_fd(),
         rest: Rest::new(target, upload, flow, &relay.policy.limits),
         reader,
         sent: bytes,
@@ -671,6 +706,7 @@ async fn a_target_that_replies_before_it_reads_takes_what_the_kernel_holds() {
             rest,
             mut reader,
             sent,
+            ..
         } = left_to_the_kernel(&relay, KERNEL_HOLDS).await;
         reader.write_all(ANSWER).await.unwrap();
         let (delivered, taken) =
@@ -691,10 +727,7 @@ async fn a_target_that_replies_before_it_reads_takes_what_the_kernel_holds() {
 
 #[tokio::test]
 async fn what_the_kernel_holds_keeps_the_stream_to_the_idle_limit() {
-    let relay = limited_relay(Limits {
-        idle_timeout_ms: 1000,
-        ..Limits::default()
-    });
+    let relay = idle_relay();
     let Left { rest, reader, .. } = left_to_the_kernel(&relay, KERNEL_HOLDS).await;
     tokio::time::pause();
     let started = tokio::time::Instant::now();
@@ -702,7 +735,7 @@ async fn what_the_kernel_holds_keeps_the_stream_to_the_idle_limit() {
     let waited = started.elapsed();
     tokio::time::resume();
     assert_eq!(delivered, Err(IDLE_TIMEOUT));
-    assert_eq!(waited.as_secs(), 1);
+    assert_near(waited, IDLE);
     drop(reader);
 }
 
@@ -713,6 +746,7 @@ async fn a_relay_that_stops_leaves_its_kernel_what_that_holds() {
         rest,
         mut reader,
         sent,
+        ..
     } = left_to_the_kernel(&relay, KERNEL_HOLDS).await;
     relay.shutdown.cancel();
     assert_eq!(rest.deliver(relay.shutdown.clone()).await, Err(SHUTDOWN));
@@ -725,57 +759,77 @@ async fn a_relay_that_stops_leaves_its_kernel_what_that_holds() {
     );
 }
 
+/// Waits until the relay lets its kernel finish the upload alone, which it does behind the FIN.
+async fn finished(socket: RawFd) {
+    // SAFETY: the rest keeps the socket open meanwhile.
+    let socket = unsafe { BorrowedFd::borrow_raw(socket) };
+    while SockRef::from(&socket).linger().unwrap().is_some() {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Here the rest itself has handed its kernel the last bytes and the FIN when the relay stops.
 #[tokio::test]
 async fn a_relay_that_stops_behind_the_fin_of_a_rest_leaves_its_kernel_what_that_holds() {
-    let (target, mut reader) = slow_target().await;
-    let relay = test_relay();
-    let mut upload = Upload::new(WINDOW as usize);
-    upload.append(&PAYLOAD[..KERNEL_HOLDS]);
-    let flow = relay.flows.register(1);
-    let rest = Rest::new(target, Some(upload), flow, &relay.policy.limits);
-    let stops = async {
-        // The rest is polled first, and the kernel takes all of it at once.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        relay.shutdown.cancel();
-    };
-    let (delivered, ()) = tokio::join!(rest.deliver(relay.shutdown.clone()), stops);
-    assert_eq!(delivered, Err(SHUTDOWN));
-    assert_eq!(
-        take(&mut reader).await,
-        Taken {
-            bytes: KERNEL_HOLDS,
-            end: Ok(())
-        }
-    );
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (target, mut reader) = slow_target().await;
+        let socket = target.as_raw_fd();
+        let relay = test_relay();
+        let mut upload = Upload::new(WINDOW as usize);
+        upload.append(&PAYLOAD[..KERNEL_HOLDS]);
+        let flow = relay.flows.register(1);
+        let rest = Rest::new(target, Some(upload), flow, &relay.policy.limits);
+        let stops = async {
+            finished(socket).await;
+            relay.shutdown.cancel();
+        };
+        let (delivered, ()) = tokio::join!(rest.deliver(relay.shutdown.clone()), stops);
+        assert_eq!(delivered, Err(SHUTDOWN));
+        assert_eq!(
+            take(&mut reader).await,
+            Taken {
+                bytes: KERNEL_HOLDS,
+                end: Ok(())
+            }
+        );
+    })
+    .await
+    .unwrap();
 }
 
-/// A read hears the reset of a target that still could answer, and nothing else one behind its FIN.
+fn give_up(reader: TcpStream) {
+    SockRef::from(&reader)
+        .set_linger(Some(Duration::ZERO))
+        .unwrap();
+    drop(reader);
+}
+
 #[tokio::test]
 async fn a_target_that_resets_ends_what_the_kernel_holds() {
-    for ended in [false, true] {
-        tokio::time::timeout(Duration::from_secs(15), async {
-            let relay = test_relay();
-            let Left {
-                rest, mut reader, ..
-            } = left_to_the_kernel(&relay, KERNEL_HOLDS).await;
-            if ended {
-                reader.shutdown().await.unwrap();
-            }
-            let gives_up = async {
-                // The relay reads the FIN before the reset comes.
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                SockRef::from(&reader)
-                    .set_linger(Some(Duration::ZERO))
-                    .unwrap();
-                drop(reader);
-            };
-            let (delivered, ()) = tokio::join!(rest.deliver(relay.shutdown.clone()), gives_up);
-            assert_eq!(delivered, Err(TARGET_RESET));
-        })
-        .await
-        .unwrap();
-    }
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let relay = test_relay();
+        let Left { rest, reader, .. } = left_to_the_kernel(&relay, KERNEL_HOLDS).await;
+        give_up(reader);
+        let delivered = rest.deliver(relay.shutdown.clone()).await;
+        assert_eq!(delivered, Err(TARGET_RESET));
+    })
+    .await
+    .unwrap();
+}
+
+/// Behind the target's own FIN no read tells of its reset.
+#[tokio::test]
+async fn a_reset_behind_the_targets_end_ends_what_the_kernel_holds() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (mut target, mut reader) = slow_target().await;
+        target.write_all(&PAYLOAD[..KERNEL_HOLDS]).await.unwrap();
+        target.shutdown().await.unwrap();
+        reader.shutdown().await.unwrap();
+        give_up(reader);
+        assert_eq!(upload::landed(&target).await, Err(TARGET_RESET));
+    })
+    .await
+    .unwrap();
 }
 
 /// Nobody hears the answer any more, so it keeps the stream only until the target has the upload.
@@ -811,22 +865,111 @@ async fn an_end_the_client_did_not_choose_resets_the_target() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn bytes_the_target_takes_keep_the_stream_from_idling() {
+/// Reads a little, until the relay's kernel hears that the target's has taken more.
+async fn sip(reader: &mut TcpStream, socket: RawFd) -> usize {
+    let waiting = || unacknowledged(&socket).unwrap();
+    let (before, mut read) = (waiting(), 0);
+    let mut some = [0; 512];
+    while waiting() >= before {
+        match reader.try_read(&mut some) {
+            Ok(bytes) => {
+                assert!(some[..bytes].iter().all(|&byte| byte == PAYLOAD[0]));
+                read += bytes;
+            }
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
+        }
+        tokio::task::yield_now().await;
+    }
+    read
+}
+
+/// A target that takes little for several idle limits, but something within each, and then
+/// everything. The little makes no room for a write of the relay. The clock has to stand, and goes
+/// on for the last part.
+async fn take_slowly(mut reader: TcpStream, socket: RawFd) -> Taken {
+    let mut bytes = 0;
+    for _ in 0..5 {
+        tokio::time::sleep(IDLE * 3 / 5).await;
+        bytes += sip(&mut reader, socket).await;
+    }
+    tokio::time::resume();
+    let last = take(&mut reader).await;
+    Taken {
+        bytes: bytes + last.bytes,
+        end: last.end,
+    }
+}
+
+#[tokio::test]
+async fn a_target_that_takes_a_rest_slowly_outlasts_the_idle_limit() {
+    let relay = idle_relay();
+    let Left {
+        rest,
+        socket,
+        reader,
+        sent,
+    } = left(&relay).await;
+    tokio::time::pause();
+    let (delivered, taken) = tokio::join!(
+        rest.deliver(relay.shutdown.clone()),
+        take_slowly(reader, socket)
+    );
+    assert_eq!(delivered, Ok(()));
+    assert_eq!(
+        taken,
+        Taken {
+            bytes: sent,
+            end: Ok(())
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_target_that_takes_slowly_keeps_a_connected_client_from_idling() {
+    let (target, reader) = slow_target().await;
+    let socket = target.as_raw_fd();
+    let relay = idle_relay();
+    let counters = FlowCounters::default();
+    let mut client = UploadClient::default();
+    let state = FlowState::new(WINDOW, WINDOW);
+    let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
+    poll_fn(|cx| poll_saturated(&mut pump, cx)).await;
+    let sent = pump.inbox.state.received as usize;
+    pump.inbox.fin().unwrap();
+    tokio::time::pause();
+    let (end, taken) = tokio::join!(pump.run(), take_slowly(reader, socket));
+    assert_eq!(end, End::Fin);
+    assert_eq!(
+        taken,
+        Taken {
+            bytes: sent,
+            end: Ok(())
+        }
+    );
+}
+
+/// The target had its bytes long before the limit, so they do not count again at the end of it.
+#[tokio::test]
+async fn a_stream_that_falls_silent_ends_after_one_idle_limit() {
     let (target, _reader) = slow_target().await;
-    let relay = test_relay();
+    let socket = target.as_raw_fd();
+    let relay = idle_relay();
     let counters = FlowCounters::default();
     let mut client = UploadClient::default();
     let state = FlowState::new(WINDOW, WINDOW);
     let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
     pump.inbox.data_start(1).unwrap();
     pump.inbox.data(&PAYLOAD[..1]);
-    let deadline = |pump: &Pump<'_, UploadClient>| pump.idle.as_ref().unwrap().deadline();
-    let before = deadline(&pump);
-    let passed = Duration::from_secs(1);
-    tokio::time::advance(passed).await;
-    pump.handle(Step::TargetWrote(1)).unwrap();
-    assert!(deadline(&pump) >= before + passed);
+    let step = poll_fn(|cx| pump.poll_step(cx)).await;
+    assert!(matches!(step, Step::TargetWrote(1)));
+    pump.handle(step).unwrap();
+    while unacknowledged(&socket).unwrap() > 0 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    assert_eq!(pump.run().await, IDLE_TIMEOUT);
+    assert_near(started.elapsed(), IDLE);
 }
 
 /// Nobody waits for the answer any more, and what the client still sends cannot reach the target.

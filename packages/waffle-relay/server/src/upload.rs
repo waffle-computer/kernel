@@ -11,26 +11,26 @@
 //! reply that lies unread at the close, or comes after it, makes Linux reset the connection and drop
 //! what it still has to send.
 
-use std::future::pending;
+use std::future::{pending, poll_fn};
 use std::io::{self, IoSlice};
-#[cfg(target_os = "linux")]
-use std::os::fd::AsRawFd;
-use std::sync::atomic::Ordering;
+use std::net::Shutdown;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use socket2::SockRef;
-use tokio::io::{AsyncWriteExt, copy, sink};
 use tokio::net::TcpStream;
-use tokio::net::tcp::{ReadHalf, WriteHalf};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
-use crate::flows::Registration;
+use crate::flows::{FlowCounters, Registration};
+use crate::idle::{Idle, unacknowledged};
 use crate::policy::Limits;
 use crate::stream::{End, IDLE_TIMEOUT, SHUTDOWN, TARGET_RESET};
 
 /// The time between two looks at what the target's kernel has. No event tells it.
 const LOOK: Duration = Duration::from_millis(100);
+/// What one read takes of the replies that nobody hears.
+const REPLY_BYTES: usize = 8 * 1024;
 
 /// Makes the kernel reset the connection when its socket is dropped, however that happens.
 pub fn resets_when_dropped(target: &TcpStream) -> io::Result<()> {
@@ -101,8 +101,8 @@ pub struct Rest {
     upload: Option<Upload>,
     /// Keeps the stream in the diagnostics.
     flow: Registration,
-    /// How long the target may take nothing.
-    idle: Duration,
+    /// Ends the rest once the target takes nothing of it.
+    idle: Idle,
 }
 
 impl Rest {
@@ -117,103 +117,95 @@ impl Rest {
             0 => Limits::default().idle_timeout_ms,
             limit => limit,
         };
+        flow.counters.hold(upload.as_ref().map_or(0, Upload::len));
+        flow.counters.server_buffered.store(0, Ordering::Relaxed);
         Rest {
             target,
             upload,
             flow,
-            idle: Duration::from_millis(u64::from(idle_ms)),
+            idle: Idle::new(Duration::from_millis(u64::from(idle_ms))),
         }
     }
 
     /// Delivers the rest and the FIN behind it, and waits until the target's kernel has both. On an
     /// error that comes before the FIN the target's connection is reset. After one behind it the
     /// kernel goes on alone.
-    pub async fn deliver(mut self, shutdown: CancellationToken) -> Result<(), End> {
-        let (mut replies, mut target) = self.target.split();
+    pub async fn deliver(self, shutdown: CancellationToken) -> Result<(), End> {
+        let (target, counters, mut idle) = (&self.target, &self.flow.counters, self.idle);
+        // Counted from what the target lacks now.
+        let handed = AtomicU64::new(unacknowledged(target).unwrap_or_default());
         let delivery = async {
-            if let Some(mut upload) = self.upload.take() {
-                write_out(&mut target, &mut upload, &self.flow, self.idle).await?;
-                closes_in_order(target.as_ref()).map_err(|_| TARGET_RESET)?;
+            if let Some(upload) = self.upload {
+                write_out(target, upload, counters, &handed).await?;
+                closes_in_order(target).map_err(|_| TARGET_RESET)?;
             }
-            landed(target.as_ref(), self.idle).await
+            landed(target).await
         };
+        let silence = poll_fn(|cx| idle.poll_over(cx, target, handed.load(Ordering::Relaxed)));
         tokio::select! {
             biased;
             () = shutdown.cancelled() => Err(SHUTDOWN),
             delivered = delivery => delivered,
-            reset = discard(&mut replies) => Err(reset),
+            reset = discard(target) => Err(reset),
+            () = silence => Err(IDLE_TIMEOUT),
         }
     }
+}
+
+/// Writes the whole store and the FIN behind it, and counts both in `handed`.
+async fn write_out(
+    target: &TcpStream,
+    mut upload: Upload,
+    counters: &FlowCounters,
+    handed: &AtomicU64,
+) -> Result<(), End> {
+    while !upload.is_empty() {
+        target.writable().await.map_err(|_| TARGET_RESET)?;
+        let (first, second) = upload.slices();
+        let slices = [IoSlice::new(first), IoSlice::new(second)];
+        let written = match target.try_write_vectored(&slices) {
+            Ok(written) => written,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(_) => return Err(TARGET_RESET),
+        };
+        upload.consume(written);
+        counters.hold(upload.len());
+        handed.fetch_add(written as u64, Ordering::Relaxed);
+    }
+    let finished = SockRef::from(target).shutdown(Shutdown::Write);
+    finished.map_err(|_| TARGET_RESET)?;
+    handed.fetch_add(1, Ordering::Relaxed);
+    Ok(())
 }
 
 /// Reads what the target still says, for a target that waits for that would take nothing more.
 /// Returns only if the target resets.
-async fn discard(replies: &mut ReadHalf<'_>) -> End {
-    match copy(replies, &mut sink()).await {
-        Ok(_) => pending().await,
-        Err(_) => TARGET_RESET,
+async fn discard(target: &TcpStream) -> End {
+    let mut replies = vec![0; REPLY_BYTES];
+    loop {
+        if target.readable().await.is_err() {
+            return TARGET_RESET;
+        }
+        match target.try_read(&mut replies) {
+            Ok(0) => pending().await,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(_) => return TARGET_RESET,
+        }
     }
 }
 
-/// Waits until the target's kernel has every byte and the FIN, as long as it takes some within
-/// `idle`.
-async fn landed(target: &TcpStream, idle: Duration) -> Result<(), End> {
-    let (mut least, mut since) = (libc::c_int::MAX, Instant::now());
-    loop {
-        let left = unacknowledged(target).map_err(|_| TARGET_RESET)?;
-        if left == 0 {
-            return Ok(());
-        }
+/// Waits until the target's kernel has every byte and the FIN. On Linux only: elsewhere the relay
+/// closes the socket at once, as any program does.
+pub async fn landed(target: &TcpStream) -> Result<(), End> {
+    while unacknowledged(target).map_err(|_| TARGET_RESET)? > 0 {
         // Behind the target's own FIN no read tells of a reset.
         if !matches!(target.take_error(), Ok(None)) {
             return Err(TARGET_RESET);
         }
-        if left < least {
-            (least, since) = (left, Instant::now());
-        }
-        if since.elapsed() >= idle {
-            return Err(IDLE_TIMEOUT);
-        }
         sleep(LOOK).await;
     }
-}
-
-/// The bytes the target's kernel has not acknowledged, its FIN counted as one.
-#[cfg(target_os = "linux")]
-fn unacknowledged(target: &TcpStream) -> io::Result<libc::c_int> {
-    let mut left = 0;
-    // SAFETY: the borrowed socket keeps its fd live, and `left` is a writable C int.
-    match unsafe { libc::ioctl(target.as_raw_fd(), libc::TIOCOUTQ, &raw mut left) } {
-        0 => Ok(left),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
-/// Only Linux is asked. Elsewhere the socket closes at once, as any program's does.
-#[cfg(not(target_os = "linux"))]
-fn unacknowledged(_: &TcpStream) -> io::Result<libc::c_int> {
-    Ok(0)
-}
-
-/// Writes the whole store and the FIN, as long as the target takes some of it within `idle`.
-async fn write_out(
-    target: &mut WriteHalf<'_>,
-    upload: &mut Upload,
-    flow: &Registration,
-    idle: Duration,
-) -> Result<(), End> {
-    while !upload.is_empty() {
-        let (first, second) = upload.slices();
-        let slices = [IoSlice::new(first), IoSlice::new(second)];
-        let written = timeout(idle, target.write_vectored(&slices))
-            .await
-            .map_err(|_| IDLE_TIMEOUT)?
-            .map_err(|_| TARGET_RESET)?;
-        upload.consume(written);
-        let left = upload.len() as u64;
-        flow.counters.to_target.store(left, Ordering::Relaxed);
-    }
-    target.shutdown().await.map_err(|_| TARGET_RESET)
+    Ok(())
 }
 
 #[cfg(test)]

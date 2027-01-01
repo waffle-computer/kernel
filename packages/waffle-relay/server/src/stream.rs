@@ -56,6 +56,7 @@ use crate::admission::StreamAdmission;
 use crate::destination::Target;
 use crate::error::TcpErrorCode;
 use crate::flows::FlowCounters;
+use crate::idle::Idle;
 use crate::log::{self, Event, Logger, StreamEvent};
 use crate::policy::{self, Authorized, OpenRequest};
 use crate::protocol::{self, DRAIN, FIN_FRAME, FlowState, Frame, MAX_DATA_BYTES, OpenHeader};
@@ -588,8 +589,8 @@ pub struct Pump<'a, C: Carrier> {
     writing: Writing,
     target_read: u64,
     turn: usize,
-    idle_timeout: Option<Duration>,
-    idle: Option<Pin<Box<Sleep>>>,
+    /// `None` when the policy sets no limit.
+    idle: Option<Idle>,
     drain: Option<Pin<Box<Sleep>>>,
     /// The client takes no more, and how the stream ends once what it sent is read.
     left: Option<End>,
@@ -606,7 +607,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
         relay: &Relay,
     ) -> Pump<'a, C> {
         let idle_ms = relay.policy.limits.idle_timeout_ms;
-        let idle_timeout = (idle_ms > 0).then(|| Duration::from_millis(u64::from(idle_ms)));
+        let idle = (idle_ms > 0).then(|| Idle::new(Duration::from_millis(u64::from(idle_ms))));
         Pump {
             carrier,
             target,
@@ -619,8 +620,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
             writing: Writing::Open,
             target_read: 0,
             turn: 0,
-            idle: idle_timeout.map(|timeout| Box::pin(tokio::time::sleep(timeout))),
-            idle_timeout,
+            idle,
             drain: None,
             left: None,
             shutdown: Box::pin(relay.shutdown.clone().cancelled_owned()),
@@ -662,7 +662,10 @@ impl<'a, C: Carrier> Pump<'a, C> {
         if poll_timer(&mut self.drain, cx) {
             return Poll::Ready(Step::DrainExpired);
         }
-        if poll_timer(&mut self.idle, cx) {
+        let handed = self.handed_to_kernel();
+        if let Some(idle) = self.idle.as_mut()
+            && idle.poll_over(cx, &self.target, handed).is_ready()
+        {
             return Poll::Ready(Step::Idle);
         }
         if self.left.is_some() {
@@ -893,7 +896,6 @@ impl<'a, C: Carrier> Pump<'a, C> {
             Step::TargetWrote(written) => {
                 self.inbox.upload.consume(written);
                 self.inbox.state.consume(written);
-                self.activity();
                 Ok(())
             }
             Step::UploadShut => {
@@ -988,10 +990,15 @@ impl<'a, C: Carrier> Pump<'a, C> {
     }
 
     fn activity(&mut self) {
-        let (Some(idle), Some(timeout)) = (self.idle.as_mut(), self.idle_timeout) else {
-            return;
-        };
-        idle.as_mut().reset(tokio::time::Instant::now() + timeout);
+        if let Some(idle) = self.idle.as_mut() {
+            idle.active();
+        }
+    }
+
+    /// How much of the upload the relay's kernel has got so far, its FIN counted as one byte.
+    fn handed_to_kernel(&self) -> u64 {
+        let fin = u64::from(self.writing == Writing::Shut);
+        self.inbox.state.consumed + self.target_written as u64 + fin
     }
 
     /// The drain deadline starts once both FINs are handed.

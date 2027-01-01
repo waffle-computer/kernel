@@ -13,6 +13,7 @@ pub mod dns;
 pub mod error;
 pub mod flows;
 pub mod head;
+pub mod idle;
 pub mod issuer;
 pub mod js;
 pub mod log;
