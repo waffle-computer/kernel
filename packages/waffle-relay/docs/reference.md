@@ -162,13 +162,14 @@ big-endian. A client datagram is:
 A datagram to or from an IPv4 peer, an IPv4-mapped one included, carries at most 65,507 payload
 bytes: IPv4's 65,535-byte length also counts its 20-byte header. A server datagram is type `0`,
 family, source port, source address and payload. A larger message, a payload over its peer's family
-limit, another type, a bad field, an address the association's family cannot reach, a name that is
-not one canonical hostname, or text breaks the protocol, and the server closes the association with
-1008. The client closes with 4003 for a message that it cannot decode, as on the TCP route, and when
-its `onDatagram` handler throws. A payload over the limit is refused before rate limits and
-admission, since no socket could send it. Close 1000 from the client ends an open association, and
-the close log reason is `client-close`; after any other client close, and after one before the open,
-it is `carrier-loss`. The server's reset codes are those of the TCP route.
+limit, another type, a bad field, an address the association's family cannot reach, or text breaks
+the protocol, and the server closes the association with 1008. It does the same during pinned
+admission if a name is not one canonical hostname. The client closes with 4003 for a message that it
+cannot decode, as on the TCP route, and when its `onDatagram` handler throws. A payload over the
+limit is refused before rate limits and admission, since no socket could send it. Close 1000 from
+the client ends an open association, and the close log reason is `client-close`; after any other
+client close, and after one before the open, it is `carrier-loss`. The server's reset codes are
+those of the TCP route.
 
 Each datagram to a peer without a live lease runs pinned admission for transport `udp`, under
 `connectTimeoutMs`. Every attempt, admitted or denied, counts against the subject's
