@@ -34,7 +34,7 @@ interface Asked {
   readonly plan: TurnsPlan
   readonly who: number
   readonly fates: readonly Fate[]
-  /** The page makes its calls at each step of the others. When `who` is somebody else, that one stands still too. */
+  /** The page makes its calls at each step of the others, and nothing happens to `who`. */
   readonly isPage?: boolean
   readonly reaches: Reaches
 }
