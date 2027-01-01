@@ -979,9 +979,9 @@ export class SuspendHost extends Host {
     return image
   }
   /**
-   * As `Calls.forkCall`. The child finds what `p` has stored in its mappings, because that is in the files before the copy. While the
-   * others stop, `p` waits with `pause`: with `wait` it would stand still itself until nobody holds the threads, and it is the one that
-   * does.
+   * As `Calls.forkCall`. The child fills its mappings from the files when it begins, and `p` can still stand still then. So what `p` has
+   * stored is in the files before the copy. While the others stop, `p` waits with `pause`: with `wait` it would stand still itself until
+   * nobody holds the threads, and it is the one that does.
    */
   async forkCall(p: Task, record: number): Promise<number> {
     await this.outside(p, () => this.forkOutside(p, record))
