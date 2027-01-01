@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use socket2::SockRef;
 use tokio::net::TcpStream;
+use tokio::task::coop::consume_budget;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
@@ -103,6 +104,9 @@ pub struct Rest {
     flow: Registration,
     /// Ends the rest once the target takes nothing of it.
     idle: Idle,
+    /// What the target lacked when the client left. [`Idle`] counts from there, so what the target
+    /// takes while the client's connection still closes counts too.
+    lacked: u64,
 }
 
 impl Rest {
@@ -120,6 +124,7 @@ impl Rest {
         flow.counters.hold(upload.as_ref().map_or(0, Upload::len));
         flow.counters.server_buffered.store(0, Ordering::Relaxed);
         Rest {
+            lacked: unacknowledged(&target).unwrap_or_default(),
             target,
             upload,
             flow,
@@ -132,8 +137,7 @@ impl Rest {
     /// kernel goes on alone.
     pub async fn deliver(self, shutdown: CancellationToken) -> Result<(), End> {
         let (target, counters, mut idle) = (&self.target, &self.flow.counters, self.idle);
-        // Counted from what the target lacks now.
-        let handed = AtomicU64::new(unacknowledged(target).unwrap_or_default());
+        let handed = AtomicU64::new(self.lacked);
         let delivery = async {
             if let Some(upload) = self.upload {
                 write_out(target, upload, counters, &handed).await?;
@@ -146,8 +150,9 @@ impl Rest {
             biased;
             () = shutdown.cancelled() => Err(SHUTDOWN),
             delivered = delivery => delivered,
-            reset = discard(target) => Err(reset),
             () = silence => Err(IDLE_TIMEOUT),
+            // Last, for it may use up the turn, and no timer fires then.
+            reset = discard(target) => Err(reset),
         }
     }
 }
@@ -183,6 +188,8 @@ async fn write_out(
 async fn discard(target: &TcpStream) -> End {
     let mut replies = vec![0; REPLY_BYTES];
     loop {
+        // A target that always has more to say leaves the worker to other streams too.
+        consume_budget().await;
         if target.readable().await.is_err() {
             return TARGET_RESET;
         }
@@ -210,6 +217,13 @@ pub async fn landed(target: &TcpStream) -> Result<(), End> {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+    use tokio::task::coop::has_budget_remaining;
+
     use super::*;
 
     #[test]
@@ -222,5 +236,22 @@ mod tests {
         assert_eq!([first, second].concat(), vec![6, 7, 8, 9, 10, 11]);
         upload.consume(6);
         assert!(upload.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_target_that_has_more_to_say_waits_for_the_next_turn() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let target = TcpStream::connect(address).await.unwrap();
+        let (mut program, _) = listener.accept().await.unwrap();
+        program.write_all(&[7; 2 * REPLY_BYTES]).await.unwrap();
+        target.readable().await.unwrap();
+        while has_budget_remaining() {
+            consume_budget().await;
+        }
+        let mut discarding = pin!(discard(&target));
+        let waits = poll_fn(|cx| Poll::Ready(discarding.as_mut().poll(cx).is_pending())).await;
+        assert!(waits);
+        assert_eq!(target.try_read(&mut [0]).unwrap(), 1);
     }
 }

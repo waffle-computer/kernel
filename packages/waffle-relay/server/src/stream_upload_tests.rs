@@ -2,8 +2,10 @@ use super::*;
 use crate::idle::unacknowledged;
 use crate::policy::{Limits, Policy};
 use std::os::fd::{BorrowedFd, RawFd};
+use std::pin::pin;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpSocket;
+use tokio::task::coop::consume_budget;
 
 const WINDOW: u32 = 64 * 1024;
 static PAYLOAD: [u8; WINDOW as usize] = [7; WINDOW as usize];
@@ -901,11 +903,16 @@ async fn an_end_the_client_did_not_choose_resets_the_target() {
     }
 }
 
+/// How long a target waits for the relay, on a clock that never stands.
+const HANG_CAP: Duration = Duration::from_secs(15);
+
 /// Reads a little at a time, until `enough`.
 async fn sip(reader: &mut TcpStream, enough: impl Fn() -> bool) -> usize {
+    let started = std::time::Instant::now();
     let mut read = 0;
     let mut some = [0; 512];
     while !enough() {
+        assert!(started.elapsed() < HANG_CAP, "read {read} bytes and waits");
         match reader.try_read(&mut some) {
             Ok(bytes) => {
                 assert!(some[..bytes].iter().all(|&byte| byte == PAYLOAD[0]));
@@ -921,19 +928,28 @@ async fn sip(reader: &mut TcpStream, enough: impl Fn() -> bool) -> usize {
 /// The time between two sips: less than the idle limit.
 const PAUSE: Duration = Duration::from_millis(600);
 
-/// A target that takes little for several idle limits, but something within each, and then
-/// everything. The little makes no room for a write of the relay. The clock has to stand, and goes
-/// on for the last part.
-async fn take_slowly(mut reader: TcpStream, socket: RawFd) -> Taken {
+/// This many pauses take several idle limits, and less than a client has for its close.
+const PAUSES: u32 = 5;
+
+/// A target that takes little for several idle limits, but something within each. The little makes
+/// no room for a write of the relay. The clock has to stand, and goes on afterwards.
+async fn take_little(reader: &mut TcpStream, socket: RawFd) -> usize {
     let waiting = || unacknowledged(&socket).unwrap();
     let mut bytes = 0;
-    for _ in 0..5 {
+    for _ in 0..PAUSES {
         tokio::time::sleep(PAUSE).await;
         let before = waiting();
-        bytes += sip(&mut reader, || waiting() < before).await;
+        bytes += sip(reader, || waiting() < before).await;
     }
     tokio::time::resume();
-    let last = take(&mut reader).await;
+    bytes
+}
+
+/// A target that takes little for several idle limits, and then everything.
+async fn take_slowly(mut reader: TcpStream, socket: RawFd) -> Taken {
+    let bytes = take_little(&mut reader, socket).await;
+    let last = tokio::time::timeout(HANG_CAP, take(&mut reader)).await;
+    let last = last.expect("an end of the target's connection");
     Taken {
         bytes: bytes + last.bytes,
         end: last.end,
@@ -962,6 +978,70 @@ async fn a_target_that_takes_a_rest_slowly_outlasts_the_idle_limit() {
             end: Ok(())
         }
     );
+}
+
+/// A silent client may take longer for its close than the idle limit. The rest waits for that, and
+/// the target does not.
+#[tokio::test]
+async fn what_a_target_takes_during_the_clients_close_counts() {
+    let relay = idle_relay();
+    let Left {
+        rest,
+        socket,
+        mut reader,
+        sent,
+    } = left(&relay).await;
+    tokio::time::pause();
+    let during = take_little(&mut reader, socket).await;
+    let (delivered, last) = tokio::join!(rest.deliver(relay.shutdown.clone()), take(&mut reader));
+    assert_eq!(delivered, Ok(()));
+    assert_eq!(
+        last,
+        Taken {
+            bytes: sent - during,
+            end: Ok(())
+        }
+    );
+}
+
+/// Spends the turn that the worker gives this task, and says how much it was.
+fn spend(cx: &mut Context<'_>, most: u32) -> u32 {
+    let mut spent = 0;
+    while spent < most && pin!(consume_budget()).poll(cx).is_ready() {
+        spent += 1;
+    }
+    spent
+}
+
+/// Reading replies can use up every turn. Here each turn has one unit left and a reply to read, and
+/// the limit gets the unit.
+#[tokio::test]
+async fn a_target_that_talks_and_takes_nothing_is_reset_at_the_idle_limit() {
+    let relay = idle_relay();
+    let Left {
+        rest, mut reader, ..
+    } = left(&relay).await;
+    // Enough for more turns than the test takes.
+    reader.write_all(&PAYLOAD).await.unwrap();
+    tokio::task::yield_now().await;
+    let turn = poll_fn(|cx| Poll::Ready(spend(cx, u32::MAX))).await;
+    let mut delivery = pin!(rest.deliver(relay.shutdown.clone()));
+    tokio::time::pause();
+    let mut polled = Poll::Pending;
+    // The target's kernel may still acknowledge something in the first ones.
+    for _ in 0..5 {
+        tokio::time::advance(2 * IDLE).await;
+        tokio::task::yield_now().await;
+        polled = poll_fn(|cx| {
+            spend(cx, turn - 1);
+            Poll::Ready(delivery.as_mut().poll(cx))
+        })
+        .await;
+        if polled.is_ready() {
+            break;
+        }
+    }
+    assert_eq!(polled, Poll::Ready(Err(IDLE_TIMEOUT)));
 }
 
 /// Here each sip makes room for a write, so as much waits for the target after it as before.
@@ -1010,6 +1090,92 @@ async fn a_target_that_takes_slowly_keeps_a_connected_client_from_idling() {
     tokio::time::pause();
     let (end, taken) = tokio::join!(pump.run(), take_slowly(reader, socket));
     assert_eq!(end, End::Fin);
+    assert_eq!(
+        taken,
+        Taken {
+            bytes: sent,
+            end: Ok(())
+        }
+    );
+}
+
+/// The client sends into the relay's store while the target takes nothing.
+#[tokio::test]
+async fn a_client_that_sends_slowly_keeps_its_stream_from_idling() {
+    let (target, _reader) = slow_target().await;
+    target.writable().await.unwrap();
+    while target.try_write(&PAYLOAD).is_ok() {}
+    let relay = idle_relay();
+    let counters = FlowCounters::default();
+    let mut client = UploadClient::default();
+    let state = FlowState::new(WINDOW, WINDOW);
+    let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
+    tokio::time::pause();
+    for _ in 0..PAUSES {
+        pump.inbox.data_start(1).unwrap();
+        pump.inbox.data(&PAYLOAD[..1]);
+        pump.handle(Step::Inbound(Ok(()))).unwrap();
+        let ended = tokio::time::timeout(PAUSE, pump.run()).await;
+        assert!(ended.is_err(), "{ended:?}");
+    }
+    assert_eq!(pump.inbox.upload.len(), PAUSES as usize);
+    assert_eq!(pump.run().await, IDLE_TIMEOUT);
+}
+
+/// The client has credit for all of it and returns none, so only the answers themselves count.
+#[tokio::test]
+async fn a_target_that_answers_slowly_keeps_its_stream_from_idling() {
+    let (target, mut reader) = slow_target().await;
+    let relay = idle_relay();
+    let counters = FlowCounters::default();
+    let mut client = UploadClient::default();
+    let state = FlowState::new(WINDOW, WINDOW);
+    let mut pump = Pump::new(&mut client, target, state, &counters, &relay);
+    tokio::time::pause();
+    for answers in 1..=u64::from(PAUSES) {
+        reader.write_all(&PAYLOAD[..1]).await.unwrap();
+        // The clock stands as long as something else is to do.
+        let arrives = async {
+            while counters.payload_handed.load(Ordering::Relaxed) < answers {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            end = pump.run() => panic!("{end:?}"),
+            () = arrives => {}
+        }
+        let ended = tokio::time::timeout(PAUSE, pump.run()).await;
+        assert!(ended.is_err(), "{ended:?}");
+    }
+    assert_eq!(pump.run().await, IDLE_TIMEOUT);
+    assert_eq!(client.answer.len(), PAUSES as usize);
+}
+
+/// Both FINs are out, and the client does not close. Its upload is whole all the same.
+#[tokio::test]
+async fn a_client_that_keeps_its_finished_stream_open_leaves_a_rest() {
+    let (target, mut reader) = slow_target().await;
+    let relay = test_relay();
+    let flow = relay.flows.register(1);
+    let mut client = UploadClient::default();
+    let state = FlowState::new(WINDOW, WINDOW);
+    let mut pump = Pump::new(&mut client, target, state, &flow.counters, &relay);
+    poll_fn(|cx| poll_saturated(&mut pump, cx)).await;
+    let sent = pump.inbox.state.received as usize;
+    pump.inbox.fin().unwrap();
+    reader.shutdown().await.unwrap();
+    while !pump.inbox.state.local_fin {
+        let step = poll_fn(|cx| pump.poll_step(cx)).await;
+        pump.handle(step).unwrap();
+    }
+    tokio::time::pause();
+    let end = pump.run().await;
+    tokio::time::resume();
+    assert_eq!(end, DRAIN_EXPIRED);
+    let (target, upload) = pump.rest(end).expect("a rest");
+    let rest = Rest::new(target, upload, flow, &relay.policy.limits);
+    let (delivered, taken) = tokio::join!(rest.deliver(relay.shutdown.clone()), take(&mut reader));
+    assert_eq!(delivered, Ok(()));
     assert_eq!(
         taken,
         Taken {
