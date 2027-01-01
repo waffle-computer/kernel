@@ -14,6 +14,6 @@ export async function madeCopies({ module, bytes }: Forking): Promise<Copies> {
   const inside = forkInside(module)
   if (inside) return { module: await WebAssembly.compile(inside), hasAll: false }
   const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
-  const copies = companionOf(undone(bytes()), (from) => synthesize(from).bytes)
+  const copies = companionOf(undone(bytes()!), (from) => synthesize(from).bytes)
   return { module: await WebAssembly.compile(copies), hasAll: true }
 }

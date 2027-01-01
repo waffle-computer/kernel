@@ -9,6 +9,7 @@ import {
 } from "../../../../../core/wasi/prepared-receipt.ts"
 import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
+import type { ProgramBytes } from "../../../../../kernel/page/fork/program-bytes.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import type { PlaceFiles } from "../../../../../kernel/page/api/catalog/places.ts"
@@ -60,6 +61,7 @@ export class World {
   readonly files: PageFiles
   readonly beside: Beside
   readonly image: SystemImage
+  readonly programBytes: ProgramBytes
   readonly placed: readonly (readonly [number, readonly string[]])[]
   readonly remembered: readonly string[]
   readonly started: readonly string[]
@@ -69,11 +71,13 @@ export class World {
   readonly loseWorkspace: () => void
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
     const made = makeRuntime({}, options, undefined, later)
-    const { runtime, files, beside, image, placed, started, compiled, sent, lanes } = made
+    const { runtime, files, beside, image, programBytes, placed, started, compiled, sent, lanes } =
+      made
     this.runtime = runtime
     this.files = files
     this.beside = beside
     this.image = image
+    this.programBytes = programBytes
     this.placed = placed
     this.remembered = made.remembered
     this.started = started
