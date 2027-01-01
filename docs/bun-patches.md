@@ -1167,7 +1167,7 @@ Original Waffle code:
 
 - `libc-bottom-half/headers/private/wasi/waffle_posix.h` declares the `__WAFFLE_EVENTRWFLAGS_*` bits and optional hooks. `libc-bottom-half/sources/waffle-fs-hooks.c` supplies the poll and pause hooks together.
 
-Both calls use the heap for [long descriptor lists](wasi-libc.md#wait-for-many-descriptors). They free the lists before acting on cancellation.
+Both calls use the heap for [long descriptor lists](#threaded-calls-descriptor-lists-and-text-conversion). They free the lists before acting on cancellation.
 
 The host side is original Waffle code: the kernel computes readiness in `crates/kernel/core/src/ready.rs`. The `poll-hangups` and `fifo-peers` cases of `packages/waffle/tests/fixtures/posix-modes-guest.c` and the pipe poll case of `packages/waffle/tests/fixtures/libc-process.c` compare the reported bits with Linux.
 

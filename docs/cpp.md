@@ -1,6 +1,6 @@
 # Build a C++20 command
 
-The [sysroot installer](wasi-libc.md#build-and-link) downloads Waffle libc 0.4.37.
+The [sysroot installer](wasi-libc.md#build-and-link) downloads the Waffle libc that your runtime pins. The [version matrix](reference/compatibility.md#version-matrix) names it.
 
 Use wasi-sdk 35.0 and a Waffle sysroot built for the same target as your program.
 On Linux, set `WASI_SDK_PATH` to the SDK directory and pick a new output directory.
