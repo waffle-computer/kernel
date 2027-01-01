@@ -42,8 +42,8 @@ export const nameOf = (error: unknown): string =>
 const NO_REASON = "the browser refused the site's files and gave no reason"
 /** Nobody expected it, so where it came from helps. Only Chromium says there what it is, too. Anything can be thrown. */
 function storyOf(error: unknown): string {
-  if (error === undefined || error === null) return NO_REASON
   const what = String(error)
+  if (error === undefined || error === null) return NO_REASON
   const { stack } = error as Partial<Error>
   if (typeof stack !== "string") return what
   return stack.startsWith(what) ? stack : `${what}\n${stack}`.trimEnd()
