@@ -199,32 +199,36 @@ function endWithZero(file: MemoryFile): void {
   file.write(new Uint8Array(record.buffer), { at: PAGE })
 }
 
-test("a new volume opens when its very first record was cut after any byte, and one with something in it stays as it is", () => {
-  const first = new MemoryFile()
-  volume(first).disk.save()
-  expect(readRoots(first).length).toBe(1)
-  const used = new MemoryFile(first)
-  const { store } = volume(used)
-  put(store, "/a", 1)
-  expectSync(store)
-  endWithZero(used)
-  for (let bytes = 1; bytes < ROOT_BYTES; bytes++) {
-    const file = cutRecord(first, bytes)
-    const { store } = volume(file)
-    put(store, "/b", 2)
+test(
+  "a new volume opens when its very first record was cut after any byte, and one with something in it stays as it is",
+  () => {
+    const first = new MemoryFile()
+    volume(first).disk.save()
+    expect(readRoots(first).length).toBe(1)
+    const used = new MemoryFile(first)
+    const { store } = volume(used)
+    put(store, "/a", 1)
     expectSync(store)
-    expectSaved(file, "/b", 2)
-  }
-  // Its last byte is a zero, like what the file has there without it.
-  expect(valueOf(volume(cutRecord(used, ROOT_BYTES - 1)).store, "/a")).toBe(1)
-  for (let bytes = 1; bytes < ROOT_BYTES - 1; bytes++) {
-    const damaged = cutRecord(used, bytes)
-    const before = damaged.bytesAt(0, damaged.getSize())
-    const identified = bytes >= R.VERSION * Int32Array.BYTES_PER_ELEMENT
-    expectTrouble(() => volume(damaged), identified ? Trouble.DAMAGED : Trouble.FOREIGN)
-    expect(damaged.bytesAt(0, damaged.getSize())).toEqual(before)
-  }
-}, HANG_MS)
+    endWithZero(used)
+    for (let bytes = 1; bytes < ROOT_BYTES; bytes++) {
+      const file = cutRecord(first, bytes)
+      const { store } = volume(file)
+      put(store, "/b", 2)
+      expectSync(store)
+      expectSaved(file, "/b", 2)
+    }
+    // Its last byte is a zero, like what the file has there without it.
+    expect(valueOf(volume(cutRecord(used, ROOT_BYTES - 1)).store, "/a")).toBe(1)
+    for (let bytes = 1; bytes < ROOT_BYTES - 1; bytes++) {
+      const damaged = cutRecord(used, bytes)
+      const before = damaged.bytesAt(0, damaged.getSize())
+      const identified = bytes >= R.VERSION * Int32Array.BYTES_PER_ELEMENT
+      expectTrouble(() => volume(damaged), identified ? Trouble.DAMAGED : Trouble.FOREIGN)
+      expect(damaged.bytesAt(0, damaged.getSize())).toEqual(before)
+    }
+  },
+  HANG_MS,
+)
 
 test("the second tab of a volume can tear the newest record without harm, also when the flush with the very first one is missing", () => {
   const file = new Recorder()
