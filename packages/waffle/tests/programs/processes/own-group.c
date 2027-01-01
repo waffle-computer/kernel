@@ -1,5 +1,6 @@
 /* Who counts for a wait for the children of the caller's own group is settled when it begins, also when the caller goes to another
  * group meanwhile. */
+#define _GNU_SOURCE 1
 #include <pthread.h>
 #include <string.h>
 #include "common.h"

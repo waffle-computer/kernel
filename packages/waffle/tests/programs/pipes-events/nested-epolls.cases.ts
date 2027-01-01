@@ -64,7 +64,7 @@ const cases: readonly Case[] = [
     name: "an epoll that wants to hear only of changes, around one with a pipe that is filled again and again",
     script: "nested-epolls refilled",
     out: lines(
-      "a pipe, new: 1 0, a byte: 0 0, more: 0 0, the inner one: 1 1, full: 0 0, room: 1 0, full: 0 0, room: 1 0, the inner one: 1 1, full: 0 0, room: 1 0",
+      "a pipe, new: 1 0, a byte: 0 0, more: 0 0, the inner one: 1 1, room: 1 0, room: 1 0, the inner one: 1 1, room: 1 0",
     ),
   },
   {

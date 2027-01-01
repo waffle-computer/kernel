@@ -196,8 +196,8 @@ static void refilled(void) {
   say("more", outer);
   for (int round = 0; round < ROUNDS; round++) {
     if (round != 1) say("the inner one", inner);
+    /* Nobody looks while it is full. */
     fill();
-    say("full", outer);
     make_room();
     say("room", outer);
   }

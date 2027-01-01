@@ -227,8 +227,8 @@ const isQuiet =
       const [inner, outer] = [program.epoll()!, program.epoll()!]
       f.equal("watch the end", program.watch(inner, ends[1], Ready.Out | EDGE), 0)
       f.equal("watch the epoll", program.watch(outer, inner, Ready.In | EDGE), 0)
-      const heard = (): string => [inner, outer].map((epoll) => told(f, program, epoll)).join("; ")
-      f.equal(`${kind}: the room at first`, heard(), `${ends[1]} out; ${inner} in`)
+      const heard = (): string => [outer, inner].map((epoll) => told(f, program, epoll)).join("; ")
+      f.equal(`${kind}: the room at first`, heard(), `${inner} in; ${ends[1]} out`)
       for (let round = 1; round <= ROUNDS; round++) {
         goesOn()
         f.equal(`${kind}: round ${round}`, heard(), "; ")

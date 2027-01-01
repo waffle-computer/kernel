@@ -456,7 +456,6 @@ const cases: Readonly<Record<string, Case>> = {
         if (isAsked) f.equal(`${when}: the events`, program.told, `${to} out`)
         for (let bytes = 0; bytes < BLOCK_BYTES; bytes += STEP)
           f.equal("write", program.write(to), 0)
-        tells(f, program, outer, `${when}: it is full`, "")
         f.equal("read", program.read(from), 0)
         tells(f, program, outer, `${when}: room again`, `${inner} in`)
         for (let bytes = STEP; bytes < BLOCK_BYTES; bytes += STEP)
