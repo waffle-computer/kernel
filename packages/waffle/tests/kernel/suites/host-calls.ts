@@ -28,6 +28,8 @@ const sourceOf = (script: Script): string => join(API, "node", `${script}.ts`)
 /** One case starts eleven runtimes one after the other, and looks for up to a minute whether something of them is left. */
 const HANG_MS = 2 * MINUTE_MS
 const LEAVE_MS = 10_000
+/** An app that is still there then is ended before its case is given up, so that the case can say what it had printed. */
+const APP_MS = HANG_MS - 20_000
 /**
  * The files of a runtime are in memory here, and most of these cases are about a disk. Of the others, four get their program from
  * the page's server, two change the browser's Web Locks inside a Worker, and the rest count the Workers of a page.
@@ -279,7 +281,13 @@ async function runApp(
   command: readonly string[],
   { app, right, reports = "" }: AppCase,
 ): Promise<string | undefined> {
-  const child = Bun.spawn(command.concat(app), { cwd: PACKAGE, stdout: "pipe", stderr: "pipe" })
+  const child = Bun.spawn(command.concat(app), {
+    cwd: PACKAGE,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: APP_MS,
+    killSignal: "SIGKILL",
+  })
   run.closers.push(async () => child.kill("SIGKILL"))
   const [printed, errors] = await Promise.all(
     [child.stdout, child.stderr].map((from) => new Response(from).text()),
