@@ -49,6 +49,8 @@ function buildModuleBytes(options: {
   readonly definesMemory?: boolean
   readonly threadSpawn?: boolean
   readonly threadStart?: boolean
+  /** The type of `wasi_thread_start`, as a number of `types`. */
+  readonly threadStartType?: number
 }): Uint8Array {
   const types = section(1, [
     3,
@@ -81,7 +83,7 @@ function buildModuleBytes(options: {
   const imports = importEntries.length
     ? section(2, [...uleb(importEntries.length), ...importEntries.flat()])
     : []
-  const funcTypes = options.threadStart ? [0, 1] : [0]
+  const funcTypes = options.threadStart ? [0, options.threadStartType ?? 1] : [0]
   const funcs = section(3, [...uleb(funcTypes.length), ...funcTypes])
   const memory = options.definesMemory ? section(5, [1, UNSHARED_WITH_MAX, 1, 2]) : []
   const startIdx = options.threadSpawn ? 1 : 0
@@ -165,7 +167,22 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
     }
   })
 
-  test("rejects unshared, unbounded, defined-memory, or wasi_thread_start-only shapes", () => {
+  test("a program that starts no thread may export wasi_thread_start, with its type only", () => {
+    const memoryImport = { flags: SHARED_WITH_MAX, initial: 1, maximum: 4 }
+    expect(inspectSharedMemorySource(buildModuleBytes({ memoryImport, threadStart: true }))).toEqual({
+      initialPages: pages(1),
+      actualMaximumPages: pages(4),
+      sourceMaximumPages: pages(4),
+      threaded: false,
+    })
+    expect(() =>
+      inspectSharedMemorySource(
+        buildModuleBytes({ memoryImport, threadStart: true, threadStartType: 0 }),
+      ),
+    ).toThrow(/Unsupported non-threaded shared-memory/)
+  })
+
+  test("rejects unshared, unbounded or defined-memory shapes", () => {
     expect(
       inspectSharedMemorySource(
         buildModuleBytes({
@@ -179,15 +196,6 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
         buildModuleBytes({
           memoryImport: { flags: SHARED_WITH_MAX, initial: 1, maximum: 4 },
           definesMemory: true,
-        }),
-      ),
-    ).toThrow(/Unsupported non-threaded shared-memory/)
-
-    expect(() =>
-      inspectSharedMemorySource(
-        buildModuleBytes({
-          memoryImport: { flags: SHARED_WITH_MAX, initial: 1, maximum: 4 },
-          threadStart: true,
         }),
       ),
     ).toThrow(/Unsupported non-threaded shared-memory/)
