@@ -124,6 +124,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["process-files", Core.RUST],
   ["terminal-waits", Core.CHECKED],
   ["terminal-waits", Core.RUST],
+  ["terminal-input", Core.CHECKED],
+  ["terminal-input", Core.RUST],
   ["terminal-names", Core.CHECKED],
   ["terminal-names", Core.RUST],
   ["times", Core.RUST],

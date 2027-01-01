@@ -7,7 +7,8 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Guest } from "../../../kernel/abi/wire.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
-import type { RunnerStart, ToWaiting } from "../../../kernel/lane/lane-host.ts"
+import { Handing } from "../../../kernel/lane/handing.ts"
+import type { RunnerStart } from "../../../kernel/lane/lane-host.ts"
 import { L, REASON_BYTES, ring, Special, Turn } from "../../../kernel/lane/layout.ts"
 import {
   LANES,
@@ -52,17 +53,37 @@ const SECOND: NumberedAdapter = { number: 2, url: "/second.js", connects: false 
 
 let lanes: Lanes | undefined
 afterEach(() => lanes?.close())
+/** How programs get to their Workers in this test. */
+let handing: Handing = Handing.Port
+function inBothWays(name: string, body: () => Promise<void>, limitMs: number): void {
+  test.each(Object.values(Handing))(
+    `${name}, handed over by the %s`,
+    (way) => {
+      handing = way
+      return body()
+    },
+    limitMs,
+  )
+}
 
 /** The program is there, and is given to Worker 0. Then another spare one is wanted, and 0 turns out to be lost. */
 const LOST_WITH_PROGRAM: Plan = {
-  wanted: ({ send }, number) => number === 1 && send({ lost: 0, hasLived: false }),
+  wanted: ({ send }, number) => {
+    if (number === 1) send({ lost: 0, hasLived: false })
+    return undefined
+  },
 }
 /** Nobody has compiled the program yet, and each Worker is lost at once. */
-const LOST_BEFORE_PROGRAM: Plan = { wanted: ({ send }, lost) => send({ lost, hasLived: false }) }
-const NEVER: Plan = { wanted: () => {} }
+const LOST_BEFORE_PROGRAM: Plan = {
+  wanted: ({ send }, lost) => {
+    send({ lost, hasLived: false })
+    return undefined
+  },
+}
+const NEVER: Plan = { wanted: () => undefined }
 
 async function open(plan: Plan, options?: LanesOptions): Promise<Lanes> {
-  lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, options)
+  lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, { handing, ...options })
   const { root } = await sceneOf(lanes.host)
   root.put("/goes-on", execs(LANE), 0o755)
   root.put("/leaves-thread", execsBesideThread(LANE), 0o755)
@@ -75,8 +96,9 @@ const played = (
   says: (caller: Caller, start: RunnerStart, runner: number) => void,
   loads: (url: string, runner: number) => void = () => {},
 ): Plan => ({
-  wanted: (_, runner, { lane, port }) => {
-    port.onmessage = ({ data }: MessageEvent<ToWaiting>) => {
+  wanted:
+    (_, runner, { lane }) =>
+    (data) => {
       if ("ahead" in data) return loads(data.ahead, runner)
       const caller = new Caller(lane, new Guest())
       caller.imports([], NO_STRINGS, NO_STRINGS)
@@ -85,8 +107,7 @@ const played = (
       } catch (error) {
         if (error !== LEAVE) throw error
       }
-    }
-  },
+    },
 })
 const adaptPlain = ({ files, image }: Lanes["host"], { number }: NumberedAdapter): void =>
   adapt(files, image, PLAIN, number)
@@ -104,7 +125,7 @@ async function untilCompiled(kernel: Lanes["kernel"], pid: number): Promise<void
 const REASON = "Error: its module is not there"
 const REFUSING = played((caller) => caller.refuse(REASON))
 
-test(
+inBothWays(
   "the Worker of a program gets the address of its adapter, and the path that it was started by",
   async () => {
     const seen: RunnerStart[] = []
@@ -126,7 +147,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "an `exec` of a program with threads starts one with an adapter behind a lane too",
   async () => {
     const seen: string[] = []
@@ -145,7 +166,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a first program without memory reports ENOMEM without blaming its adapter",
   async () => {
     const { start, ended, refused, kernel } = await open(played((caller) => caller.noMemory(LANE)))
@@ -157,7 +178,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a command whose adapter fails could not begin, and the page hears why",
   async () => {
     const { start, ended, refused, kernel } = await open(REFUSING)
@@ -169,7 +190,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "the page hears of a program whose adapter fails by the path that it was started by",
   async () => {
     const { start, ended, refused, host } = await open(REFUSING)
@@ -181,7 +202,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a command that goes on as a program whose adapter fails had begun",
   async () => {
     const { start, ended, refused, kernel } = await open(REFUSING)
@@ -192,13 +213,13 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a program that is killed in the moment in which its adapter fails is reported as killed",
   async () => {
     const { start, ended, kernel, kill } = await open({
-      wanted: (_, _number, { lane, port }) => {
+      wanted: (_, _number, { lane }) => {
         const words = new Int32Array(lane.control)
-        port.onmessage = ({ data }: MessageEvent<ToWaiting>) => {
+        return (data) => {
           if ("ahead" in data) return
           kill(running)
           // Not with `refuse`, which would wait here for ever when the kill is seen first.
@@ -218,7 +239,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a program that is killed while its file is read leaves nothing counted",
   async () => {
     const { start, ended, kernel, kill, host } = await open(NEVER, { isStuck: true })
@@ -233,7 +254,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "the reason has a limit, and no program can say one once it has begun",
   async () => {
     const said = ["x".repeat(REASON_BYTES * 2), REASON]
@@ -253,7 +274,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a program waits for the address of its adapter, which can come after it",
   async () => {
     const seen: string[] = []
@@ -267,7 +288,7 @@ test(
       {
         wanted: (page, runner, init) => {
           workers.push(runner)
-          plan.wanted(page, runner, init)
+          return plan.wanted(page, runner, init)
         },
       },
       { adapters: [] },
@@ -285,7 +306,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a Worker loads the adapter of the next program while it waits, and gets no program with another one",
   async () => {
     const urls = [ADAPTER.url, SECOND.url]
@@ -324,14 +345,18 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a Worker waits for programs only while a file has their adapter, however many adapters come and go",
   async () => {
     const waiting = new Set<number>()
     const gone: number[] = []
     let made = 0
     const { send, newsUntil } = await open({
-      wanted: (_, runner) => (made++, void waiting.add(runner)),
+      wanted: (_, runner) => {
+        made++
+        waiting.add(runner)
+        return undefined
+      },
       unneeded: (adapter) => void gone.push(adapter),
     })
     const numbers = Array.from({ length: ROUNDS }, (_, round) => ADAPTER.number + round)
@@ -349,7 +374,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a start that is under way gets its Worker and its adapter although no file has that any more",
   async () => {
     const seen: string[] = []
@@ -363,7 +388,7 @@ test(
     const { start, ended, send, kernel } = await open({
       wanted: (page, runner, init) => {
         made.push(runner)
-        plan.wanted(page, runner, init)
+        return plan.wanted(page, runner, init)
       },
       unneeded: (adapter) => void gone.push(adapter),
     })
@@ -383,7 +408,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "an adapter that no file has any more is needed until a program that is still being read is over",
   async () => {
     const gone: number[] = []
@@ -403,7 +428,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "the page hears why a program could not run before it hears that nobody needs the adapter any more",
   async () => {
     const order: string[] = []
@@ -424,7 +449,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "the pauses after Workers whose adapter ends them hold up no program with another adapter",
   async () => {
     const heard: string[] = []
@@ -451,7 +476,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a program goes on waiting for a Worker when one for another adapter can't be made",
   async () => {
     const { start, ended, send, kernel } = await open(
@@ -524,7 +549,7 @@ test.each([
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a program doesn't start when somebody writes to its file on the way to the Worker that would start it",
   async () => {
     const { pid, ended, kernel } = await open(NEVER, {
@@ -569,7 +594,7 @@ test.each([
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "the page hears which process waits for a port, and of a program that an `exec` starts there too",
   async () => {
     const { start, ended, newsUntil, kernel, self } = await open(
@@ -589,7 +614,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a program that is killed while it waits for its port ends at once, and so does its Worker",
   async () => {
     const asked = Promise.withResolvers<void>()
@@ -606,7 +631,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a program that computes ends without a call when it is killed, also after the page has ended its Worker",
   async () => {
     const there = Promise.withResolvers<void>()
@@ -629,7 +654,7 @@ test(
   },
   HANG_MS,
 )
-test(
+inBothWays(
   "a program that this Worker was given before it was there is found without another wake",
   async () => {
     const { pid, kernel } = await open(NEVER, { early: LANE })

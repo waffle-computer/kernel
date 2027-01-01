@@ -6,8 +6,10 @@ import { compile } from "../worker/compile.ts"
 import { LaneCore } from "../core.ts"
 import { tellFailures } from "../worker/failures.ts"
 import { takeForkFile } from "../worker/fork-files.ts"
-import { bind, join, Refusal, type WorkerSetup } from "../worker/join.ts"
+import { bind, join, Refusal, type WorkerSetup } from "../worker/start/join.ts"
+import { hearAnswer } from "../worker/start/seen.ts"
 import { SystemImage } from "../late/system-image.ts"
+import { movedWith } from "./handing.ts"
 import { LaneHost, type LaneOptions } from "./lane-host.ts"
 import type { FromLaneWorker, LaneSetup, ToLaneWorker } from "./messages.ts"
 
@@ -18,12 +20,11 @@ const early: ToLaneWorker[] = []
 
 async function start(
   setup: WorkerSetup,
-  { spare, awaitsFirst, spins, adapters, module }: LaneSetup,
+  { spare, awaitsFirst, spins, handing, adapters, module }: LaneSetup,
 ): Promise<void> {
   const joined = await join(setup, bind)
   if (joined === Refusal.OtherBuild) return post({ otherBuild: true })
-  if (joined === Refusal.OtherLocks) return post({ otherLocks: true })
-  if (joined === Refusal.Ended) return
+  if (typeof joined === "string") return
   const admission = admissionBy(setup.admission)
   const options: LaneOptions = {
     ...setup.options,
@@ -31,6 +32,7 @@ async function start(
     spare,
     awaitsFirst,
     spins,
+    handing,
     module,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     companion,
@@ -39,7 +41,8 @@ async function start(
     want: (asked) => post({ asked }),
     diagnostic: (text) => console.error(text),
     complain: (problem) => post({ problem }),
-    onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
+    onWanted: (wanted, init) => post({ wanted, init }, movedWith(init)),
+    onGiven: (waiting, given) => post({ waiting, given }),
     onStarting: (starting) => post({ starting }),
     onSpent: (spent) => post({ spent }),
     onRefused: (refused) => post({ refused }),
@@ -68,6 +71,7 @@ function take(message: ToLaneWorker): void {
 }
 export const receive = ({ data }: MessageEvent<ToLaneWorker>) => {
   if ("setup" in data) return void start(data.setup, data.lanes)
+  if ("goAhead" in data) return hearAnswer(data)
   if ("forkFile" in data) return takeForkFile(data)
   if (host) take(data)
   else early.push(data)

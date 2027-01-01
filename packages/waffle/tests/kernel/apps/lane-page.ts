@@ -1,5 +1,6 @@
 /** A page with the Worker that answers all lanes. The page and the Worker for all other programs are in one thread. */
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
+import { Handing, movedWith } from "../../../kernel/lane/handing.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import type { RefusedStart, RunnerInit, Starting } from "../../../kernel/lane/messages.ts"
 import { LANES, NONE, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
@@ -12,6 +13,7 @@ import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootImage, pageFor } from "../check.ts"
 import { buildOf, coreNamed } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
+import type { ToWaiting } from "../../../kernel/lane/lane-host.ts"
 import type { FromLane, ToLane } from "./lane-worker.ts"
 import type { OwnCore } from "./own-core.ts"
 import { type Page, pageOn } from "./page.ts"
@@ -19,12 +21,14 @@ import { type Page, pageOn } from "./page.ts"
 /** What the page does with a program that was compiled here, and when it is asked for a Worker. */
 export interface Plan {
   readonly compiled?: (page: Told, compiled: Compiled) => void
-  readonly wanted: (page: Told, number: number, init: RunnerInit) => void
+  /** Answers who takes here what this Worker is given while it waits, if anybody does. */
+  readonly wanted: (page: Told, number: number, init: RunnerInit) => Taker | undefined
   /** A program waits for a port. */
   readonly starting?: () => void
   /** No start needs this adapter any more, which had no file any more. */
   readonly unneeded?: (adapter: number) => void
 }
+export type Taker = (given: ToWaiting) => void
 export interface Told {
   send(message: ToLane): void
 }
@@ -56,6 +60,8 @@ export interface LanesOptions extends Partial<OwnCore> {
   readonly adapters?: readonly NumberedAdapter[]
   /** So often this Worker looks for the next call before it takes a turn. */
   readonly spins?: number | undefined
+  /** How a program gets to its Worker. */
+  readonly handing?: Handing | undefined
   /** This Worker never gets a byte of a program's file. */
   readonly isStuck?: boolean
   /** Lets the test hold a turn of this Worker, see `Hold`. */
@@ -70,7 +76,8 @@ export const givesWorkers = (workers: Worker[]): Plan => ({
     workers.push(runner)
     tellClock(runner)
     runner.onerror = () => send({ lost: number, hasLived: false })
-    runner.postMessage(init, [init.port])
+    runner.postMessage(init, movedWith(init))
+    return init.port ? undefined : (given) => runner.postMessage(given)
   },
 })
 
@@ -92,7 +99,16 @@ export async function openLanes(
   programs: Readonly<Record<string, Uint8Array>>,
   lanes: readonly string[],
   plan: Plan,
-  { early, between, adapters = [ADAPTER], spins, isStuck, hold, ...own }: LanesOptions = {},
+  {
+    early,
+    between,
+    adapters = [ADAPTER],
+    spins,
+    handing = Handing.Port,
+    isStuck,
+    hold,
+    ...own
+  }: LanesOptions = {},
 ): Promise<Lanes> {
   const rows = Object.keys(programs).map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
   const image = await loadImage(rows, async (id) => programs[id]!)
@@ -113,6 +129,7 @@ export async function openLanes(
   })
   const refused: RefusedStart[] = []
   const news: (Starting | number)[] = []
+  const takers = new Map<number, Taker | undefined>()
   const broken = Promise.withResolvers<never>()
   const up = Promise.withResolvers<void>()
   worker.onerror = ({ message }) => broken.reject(new Error(message))
@@ -121,13 +138,17 @@ export async function openLanes(
     if ("compiled" in data) return host.learn(data.compiled)
     if ("refused" in data) return void refused.push(data.refused)
     if ("spent" in data) return void news.push(data.spent)
+    if ("waiting" in data) return takers.get(data.waiting)?.(data.given)
     if ("unneeded" in data) return plan.unneeded?.(data.unneeded)
     if ("starting" in data) {
       news.push(data.starting)
       return plan.starting?.()
     }
     up.resolve()
-    plan.wanted(told, data.wanted, data.init)
+    const take = plan.wanted(told, data.wanted, data.init)
+    const { port } = data.init
+    if (port && take) port.onmessage = ({ data }: MessageEvent<ToWaiting>) => take(data)
+    else takers.set(data.wanted, take)
   }
   const { memory, at } = host.kernel
   const page = await pageOn(host)
@@ -144,6 +165,7 @@ export async function openLanes(
     image,
     adapters,
     spins,
+    handing,
     isStuck,
     hold,
   } satisfies ToLane)

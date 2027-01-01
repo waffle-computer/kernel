@@ -1,7 +1,7 @@
 /** Workers and a disk that stay when the page ends them, and a browser that may not say whether they are gone. */
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import type { System } from "../../../kernel/page/system.ts"
-import type { WorkerSetup } from "../../../kernel/worker/join.ts"
+import type { WorkerSetup } from "../../../kernel/worker/start/join.ts"
 import { Durable, END, FileState, Head } from "../../../kernel/tables/store.ts"
 import { isLetGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
@@ -45,8 +45,9 @@ export class SavingDisk extends PlayedWorker {
   override postMessage(message?: unknown): void {
     if (hasKey(message, "goAhead")) return this.mount()
     this.setup = message as DiskSetup
-    super.postMessage({ setup: { lockName: lifeLock(this.setup.life) } })
-    this.onmessage!({ data: { here: true } })
+    const lockName = lifeLock(this.setup.life)
+    super.postMessage({ setup: { lockName } })
+    this.onmessage!({ data: { here: true, lockName } })
   }
   override terminate(): void {
     this.isEnded = true

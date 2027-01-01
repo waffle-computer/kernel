@@ -1,5 +1,5 @@
 //! What a terminal shows: output as its settings change it, the echo of what is typed, and what takes that away again.
-use abi::layout::{Flow, input_flag, local_flag, output_flag, ring};
+use abi::layout::{Flow, Master, input_flag, local_flag, output_flag, ring};
 use core::arch::wasm32::{u8x16_bitmask, u8x16_ge, u8x16_lt, u8x16_splat, v128_or};
 use ground::bytes::Bytes;
 use ground::lock::Locked;
@@ -44,6 +44,21 @@ pub fn room(terminal: &Terminal) -> u32 {
     let head = terminal.line().out_head().get();
     ring::OUT.wrapping_sub(head.wrapping_sub(terminal.ends().out_tail().load()))
 }
+/// What of the room is kept for echo. A program that types may look late or never, and what it types shows all the same. The page
+/// always looks, so its keys wait for room.
+#[inline(always)]
+fn kept_for_echo(terminal: &Terminal) -> u32 {
+    if terminal.master().is(Master::Program) {
+        ring::ECHO
+    } else {
+        0
+    }
+}
+/// How much room there is for what a program prints.
+#[inline(always)]
+pub fn room_to_print(terminal: &Terminal) -> u32 {
+    room(terminal).saturating_sub(kept_for_echo(terminal))
+}
 /// Output up to here can be read.
 #[inline(always)]
 pub fn shown_end(terminal: &Terminal) -> u32 {
@@ -71,7 +86,7 @@ pub fn can_write(terminal: &Terminal) -> bool {
     } else {
         1
     };
-    !is_stopped(terminal) && room(terminal) >= least
+    !is_stopped(terminal) && room_to_print(terminal) >= least
 }
 
 // One byte
@@ -323,12 +338,13 @@ pub fn print(locked: Locked, terminal: &Terminal, from: &Bytes) -> u32 {
     let (settings, line, output) = (terminal.settings(), terminal.line(), terminal.output());
     let flags = settings.output().get();
     let is_plain = !has(flags, output_flag::OPOST);
+    let kept = kept_for_echo(terminal);
     let mut cursor = Cursor::of(line);
     let mut done = 0;
     while done < from.len() {
         // Asked each time, because the page makes room meanwhile.
         let used = cursor.head.wrapping_sub(terminal.ends().out_tail().load());
-        let room = ring::OUT.wrapping_sub(used);
+        let room = ring::OUT.wrapping_sub(used).saturating_sub(kept);
         let run = if is_plain {
             from.len() - done
         } else {

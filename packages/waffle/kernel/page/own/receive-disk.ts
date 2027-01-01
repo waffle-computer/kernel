@@ -9,17 +9,17 @@ import { runDisk } from "../../../store/disk/disk-loop.ts"
 import { holdLife } from "../../../store/disk/disk-watch.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
-import { type GiveBack, isTaken } from "../../../store/disk/web-locks.ts"
+import type { GiveBack } from "../../../store/disk/web-locks.ts"
 import type { TableOwner } from "../../core/host/table-owner.ts"
 import { type DiskParts, wordsOf } from "../../core.ts"
 import { TABLES_VERSION } from "../../tables-version.ts"
+import { type GoAhead, hearAnswer, isSeen } from "../../worker/start/seen.ts"
 import { eraseVolume } from "../disk-erase.ts"
 import type {
   DiskDropped,
   DropDisk,
   EraseSetup,
   FromDisk,
-  GoAhead,
   MemorySetup,
   OwnDiskSetup,
   PrepareDisk,
@@ -36,7 +36,6 @@ const post = (message: FromDisk): void => postMessage(message)
 const tellStage: TellStage = (stage, detail) => post({ stage, detail })
 
 type Setup = OwnDiskSetup | MemorySetup
-const going = Promise.withResolvers<void>()
 /** Until go-ahead, no asynchronous wait may keep a copy of these references. */
 let pending: Setup | undefined
 let first: DiskStart | undefined
@@ -56,8 +55,8 @@ export const receiveDisk = ({ data }: MessageEvent<ToDisk>) => {
   if ("prepare" in data) return prepare(data)
   if ("erase" in data) return void erase(data)
   if ("goAhead" in data) {
-    taken = true
-    return going.resolve()
+    taken = data.goAhead
+    return hearAnswer(data)
   }
   if ("drop" in data) {
     if (taken) return
@@ -69,28 +68,24 @@ export const receiveDisk = ({ data }: MessageEvent<ToDisk>) => {
   if (data.version !== TABLES_VERSION) return post({ otherBuild: true })
   pending = data
   const volume = data.name === undefined ? undefined : { name: data.name, patience: data.patience }
-  void serve(data.life, data.pageLock, volume)
+  void serve(data.life, volume)
 }
 
 async function serve(
   life: string,
-  pageLock: string,
   volume: Pick<OwnDiskSetup, "name" | "patience"> | undefined,
 ): Promise<void> {
   let parts: DiskParts | undefined
   try {
     const look = volume && (await lookFirst())
     if (!pending) return
-    if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
+    post({ here: true, lockName: await holdLife(life) })
     if (!pending) return
-    await holdLife(life)
-    if (!pending) return
-    post({ here: true })
     if (look) void tellSign(look)
+    // Until then it may not even open the volume: with other locks it would keep nobody else out. And a page that has given this Worker
+    // up may have another one with the same place in the tables.
+    if (!(await isSeen(post)) || !pending) return
     const opened = volume && (await openOwn(look)(volume.name, volume.patience, tellStage))
-    // A page that has given this Worker up may have another one with the same place in the tables.
-    await going.promise
-    if (!pending) return
     const setup = pending
     const { kernel, begin } = first ?? diskStart(setup)
     pending = undefined
@@ -152,15 +147,13 @@ async function serveMemory(
   await runDisk({ w, at, owner: STORE_OWNER, disk, file, sleep, takeLock, giveLockBack })
 }
 async function erase(setup: EraseSetup): Promise<void> {
-  const { name, life, pageLock, handoffTimeoutMs, programs } = setup
+  const { name, life, handoffTimeoutMs, programs } = setup
   try {
     const look = await lookFirst()
-    if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
-    await holdLife(life)
-    post({ here: true })
+    post({ here: true, lockName: await holdLife(life) })
     void tellSign(look)
     // A page that has given this Worker up may have a runtime on the volume by now.
-    await going.promise
+    if (!(await isSeen(post))) return
     const moved = progressTeller(undefined, () => post({ moved: true }))
     await eraseVolume(name, programs, handoffTimeoutMs, openThere(look), moved)
     post({ erased: true })

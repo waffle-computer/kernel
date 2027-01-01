@@ -175,8 +175,9 @@ export function begin(given: Given = {}) {
     if (engine.refuses === Refuses.Instance) throw new RangeError("Out of memory")
     return { ...imageOn(memory.number), program: wanted }
   }
-  const [mayRefuse, give] = [() => false, () => {}]
-  const instances = { budget, shared: images, mayRefuse, get, give } as unknown as Instances
+  const [mayRefuse, getsCopies, give] = [() => false, () => true, () => {}]
+  const fake = { budget, shared: images, mayRefuse, getsCopies, get, give }
+  const instances = fake as unknown as Instances
   const room = new Room(mine, instances, undefined)
   const image = imageOn(number)
   /** `to` gets the memory of `from`, as in a fork that has been allowed. With `isShared` that one waits until it has it again. */

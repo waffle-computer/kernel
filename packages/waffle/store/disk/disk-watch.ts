@@ -24,12 +24,20 @@ const LIFE = "disk:"
 /** The Web Lock that a disk Worker holds as long as it lives. `life` is a random text that the page has given it. */
 export const lifeLock = (life: string): string => LIFE + life
 
+const OWN = "own:"
 /**
  * The disk Worker takes this before anything else and never gives it back. The browser does, however the Worker ends:
  * that is the only sign that always comes.
+ *
+ * A page that hears nothing of its disk Worker starts another one with the same `life`, and the browser may still have the lock of the
+ * first one then. So each takes one more, with a name that nobody has had before. This answers that name. Whoever finds that lock taken
+ * has found this Worker, and no other one.
  */
-export const holdLife = async (life: string): Promise<void> =>
-  void (await holdLock(navigator.locks, lifeLock(life)))
+export async function holdLife(life: string): Promise<string> {
+  const own = OWN + crypto.randomUUID()
+  await Promise.all([lifeLock(life), own].map((name) => holdLock(navigator.locks, name)))
+  return own
+}
 
 /** Whoever has a volume soon has this too. Pages look at it, and nobody waits for it before it does something. */
 const ownerLock = (volume: string): string => `owner:${volume}`

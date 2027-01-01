@@ -46,6 +46,9 @@ worker.postMessage({ port: listener.port }, [listener.port])
 await listener.close()
 ```
 
+Keep `listener` until a second after that Worker has ended. In Safari a page can stand still for good
+when the object that a sent port leaves behind is freed while the Worker ends.
+
 The port emits `accepted` with a client number and credentials. A request
 names the client and has a unique numeric ID. The reply echoes the ID and
 gives a WASI errno. Send a `Uint8Array` of 1 to 65,536 bytes with `send`.
