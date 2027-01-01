@@ -196,13 +196,15 @@ for (const carrier of carriers)
         await rounds(context, net, { bytes: SHORT, mismatch: -1, end: ends[end] }, async () => {
           const connection = await ask(net)
           // What the relay sends from here on is lost until its connection to the target is over.
-          // WebSocket has no such path: TCP keeps the order itself.
+          // WebSocket has no such path, because TCP keeps the order itself. There the program reads
+          // once its client has met the end.
           const restore = path?.loseFromServer()
           await sendByte(page)
           await server.until((now) => now.flows[0]?.payloadHandedToCarrier === SHORT)
           endTarget(connection, end)
           if (end === "reset") await server.until((now) => now.flows.length === 0)
           restore?.()
+          if (!path && end === "reset") await untilOver(net)
           return readAnswer(page, net.seed)
         })
       },
