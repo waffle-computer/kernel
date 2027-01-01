@@ -12,6 +12,7 @@ import {
   SMALL_PIPE_BYTES,
   exited,
 } from "../../../kernel/tables/layout.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { auditEpolls } from "../audit/epolls.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -21,11 +22,15 @@ import { type Case, type Findings, onWaits, runCases, sleepsAfter } from "./find
 import { toWrite } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import { childOf, secondThread } from "./relatives.ts"
+import { inet } from "./socket-steps.ts"
+import { Talker } from "./talker.ts"
 import { type Ends, Kind, KINDS, newEnds, newHand } from "./two-ends.ts"
 import { chooseCore } from "./version.ts"
 
 /** More than a small pipe holds. */
 const MORE = SMALL_PIPE_BYTES + 1
+const ROUNDS = 5
+const [PORT, BYTE] = [5123, 9]
 
 const blocksOf = ({ world }: Hand): number => world.words[G.Blocks]!
 /** So many blocks that somebody may have are left, and a process has the others. What comes back takes them from it. */
@@ -42,6 +47,17 @@ function writes(f: Findings, program: EventProgram, to: number, bytes: number): 
 }
 
 /** The last block to spare belongs to somebody, who gives it back in the end. */
+function reads(f: Findings, program: EventProgram, from: number, bytes: number): void {
+  program.list([BUFFER, bytes])
+  f.equal(`a read of ${bytes}`, program.read(from), 0)
+  f.equal(`a read of ${bytes}, the count`, program.moved, bytes)
+}
+/** What an `epoll` tells now. */
+function told(f: Findings, program: EventProgram, epoll: number): string {
+  f.equal("a look", program.wait(epoll, 0), 0)
+  return program.told
+}
+
 type Holds = (f: Findings, h: Hand, program: EventProgram) => () => void
 const HOLDERS: Readonly<Record<string, Holds>> = {
   "a job is over"(_, h) {
@@ -67,10 +83,20 @@ const HOLDERS: Readonly<Record<string, Holds>> = {
     const [from, to] = newEnds(program, Kind.PIPE)
     writes(f, program, to, MORE)
     return () => {
-      program.list([BUFFER, MORE])
-      f.equal("read all", program.read(from), 0)
-      f.equal("read all, the count", program.moved, MORE)
+      reads(f, program, from, MORE)
     }
+  },
+  "the last datagram is received"(f, h) {
+    leaves(h, 1)
+    const talker = new Talker(f, h)
+    const [reader, sender] = [0, 0].map(() => talker.socket(Domain.INET4, SocketType.DGRAM)) as [
+      number,
+      number,
+    ]
+    const address = inet(PORT)
+    talker.bind(reader, address)
+    f.equal("send", talker.sendTo(sender, address, BYTE, SMALL_PIPE_BYTES), 0)
+    return () => talker.receives(reader, BYTE, SMALL_PIPE_BYTES)
   },
   "a file of /proc is closed"(f, h, program) {
     h.addProc()
@@ -161,6 +187,55 @@ function hears(holds: Holds, waiter: Waiter): Case {
     }
   }
 }
+/** Makes what happens to other pipes, or to its own, while this end has room all along. */
+type Busy = (f: Findings, h: Hand, program: EventProgram, ends: Ends) => () => void
+/** The last block goes to another pipe and comes back. */
+const comesBack: Busy = (f, h, program) => {
+  leaves(h, 1)
+  const [from, to] = newEnds(program, Kind.PIPE)
+  return () => {
+    writes(f, program, to, MORE)
+    reads(f, program, from, MORE)
+  }
+}
+const ROOMY: Readonly<Record<string, Busy>> = {
+  "it is empty, and a block comes back": comesBack,
+  "another empty pipe has a block, and one more comes back"(f, h, program, ends) {
+    leaves(h, 3)
+    const [from, to] = newEnds(program, Kind.PIPE)
+    writes(f, program, to, MORE)
+    reads(f, program, from, MORE)
+    writes(f, program, ends[1], 1)
+    return comesBack(f, h, program, ends)
+  },
+  "it gets a block"(f, _, program, [from, to]) {
+    return () => {
+      writes(f, program, to, 1)
+      writes(f, program, to, SMALL_PIPE_BYTES)
+      reads(f, program, from, MORE)
+    }
+  },
+}
+/** Whoever watches only for changes, and whoever watches that `epoll`, hear nothing of room that was there before. */
+const isQuiet =
+  (busy: Busy): Case =>
+  (f) => {
+    for (const kind of KINDS) {
+      const [h, program] = begin()
+      const ends = newEnds(program, kind)
+      const goesOn = busy(f, h, program, ends)
+      const [inner, outer] = [program.epoll()!, program.epoll()!]
+      f.equal("watch the end", program.watch(inner, ends[1], Ready.Out | EDGE), 0)
+      f.equal("watch the epoll", program.watch(outer, inner, Ready.In | EDGE), 0)
+      const heard = (): string => [inner, outer].map((epoll) => told(f, program, epoll)).join("; ")
+      f.equal(`${kind}: the room at first`, heard(), `${ends[1]} out; ${inner} in`)
+      for (let round = 1; round <= ROUNDS; round++) {
+        goesOn()
+        f.equal(`${kind}: round ${round}`, heard(), "; ")
+      }
+      isGood(f, h)
+    }
+  }
 const all: Readonly<Record<string, Case>> = Object.fromEntries(
   Object.entries(HOLDERS).flatMap(([what, holds]) =>
     Object.entries(WAITERS).map(([who, waiter]) => [`${what}: ${who}`, hears(holds, waiter)]),
@@ -169,6 +244,9 @@ const all: Readonly<Record<string, Case>> = Object.fromEntries(
 
 const cases: Readonly<Record<string, Case>> = {
   ...all,
+  ...Object.fromEntries(
+    Object.entries(ROOMY).map(([what, busy]) => [`room all along: ${what}`, isQuiet(busy)]),
+  ),
   "two wait and there is one block: one of them waits for the next"(f) {
     const [h, program, other] = begin()
     const givesAll = leaves(h, 1)

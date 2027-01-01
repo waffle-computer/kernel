@@ -8,7 +8,9 @@ use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
 use crate::memories::has_memory_alone;
-use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wake_for, wake_waiters};
+use crate::waits::{
+    MOST_BESIDE_WAKES, Told, tell_watchers, wait_if_it_may, wake_also, wake_for, wake_waiters,
+};
 use abi::layout::{
     Errno, FileKind, FileType, InputDemand, access, kept_rows, kernel, pipe_ends, shown,
 };
@@ -228,16 +230,34 @@ pub fn take_out(
 fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
     overtake(me, row);
     me.add_hot(row.tail(), count as i32);
-    // Others may have its block from now on, see `take_back`.
-    if count == there && !row.block().is(None) && !is_block_spare() {
-        tell_small_pipes(me);
+    if count == there {
+        emptied(me, row);
     }
     let room = row.bytes().get() - there;
-    let need = row.need().get();
+    let need = wanted(row);
     // Only when it was too little before. Whoever watches for changes hears of each one once.
     if need != 0 && room < need && room + count >= need {
         me.set(row.need(), 0);
         wake_for(me, row.write_wait(), Ready::WRITE);
+    }
+}
+/// Somebody waits for so much room, or 0. A watch that has told of room asks for none before its `epoll` looks again, but others
+/// that watch that `epoll` hear of each change.
+#[inline(always)]
+fn wanted(row: &Pipe) -> u32 {
+    let need = row.need().get();
+    if need == 0 && row.write_wait().watch.get().is_some() {
+        return PIPE_BUF;
+    }
+    need
+}
+/// The last bytes of a pipe are out, so others may have its block from now on, see `take_back`.
+#[inline(always)]
+pub fn emptied(me: Locked, row: &Pipe) {
+    if let Some(block) = row.block().get()
+        && !is_block_spare()
+    {
+        tell_small_pipes(me, Some(block));
     }
 }
 /// The bytes of this pipe go out, or it has none and goes on at another place. Whoever is copying some hears of it in `finish_read`.
@@ -409,12 +429,8 @@ pub fn grow(me: Locked, pipe: PipeId) {
         position = position.wrapping_add(count);
     }
     me.set(row.block(), Some(block));
+    // Whoever waited for that has heard of it when there was a block again, see `tell_small_pipes`.
     me.set(row.bytes(), BlockId::BYTES);
-    // Whoever waited for room has it now.
-    if !row.need().is(0) {
-        wake_for(me, row.write_wait(), Ready::WRITE);
-    }
-    me.set(row.need(), 0);
 }
 /// Whether somebody who can do without may have a block.
 pub fn has_spare_block(me: Locked) -> bool {
@@ -470,29 +486,51 @@ pub fn count_freed(me: Locked, count: u32) {
     let was_spare = is_block_spare();
     me.add(global::blocks(), -(count as i32));
     if !was_spare && is_block_spare() {
-        tell_small_pipes(me);
+        tell_small_pipes(me, None);
     }
 }
-/// There is a block to spare again, so each pipe without one could grow now, see [`has_room`]. Whoever waits for room in one looks
-/// again.
+/// Somebody may have a block again, or the one of a pipe that is `new` among the empty ones. So each pipe without one could grow
+/// now, see [`has_room`], and whoever waits for room in one looks again. They have heard of it already when another empty pipe has a
+/// block.
 #[inline(never)]
-fn tell_small_pipes(me: Locked) {
-    for row in PipeId::first(PipeId::count()).map(PipeId::row) {
-        if row.is_used().get() && row.block().is(None) && !row.need().is(0) {
-            me.set(row.need(), 0);
-            wake_for(me, row.write_wait(), Ready::WRITE);
+fn tell_small_pipes(me: Locked, new: Option<BlockId>) {
+    let mut is_awaited = false;
+    for row in used_pipes() {
+        if spared(row).is_some_and(|block| Some(block) != new) {
+            return;
         }
+        is_awaited = is_awaited || awaits_block(row);
     }
+    if !is_awaited {
+        return;
+    }
+    let mut told = Told::NOBODY;
+    for row in used_pipes().filter(|row| awaits_block(row)) {
+        me.set(row.need(), 0);
+        told = wake_also(me, row.write_wait(), Ready::WRITE, told);
+    }
+}
+#[inline(always)]
+fn used_pipes() -> impl Iterator<Item = &'static Pipe> {
+    PipeId::first(PipeId::count())
+        .map(PipeId::row)
+        .filter(|row| row.is_used().get())
+}
+/// The block of a pipe with nothing in it, which it can do without.
+#[inline(always)]
+fn spared(row: &Pipe) -> Option<BlockId> {
+    row.block().get().filter(|_| held(row) == 0)
+}
+/// Somebody waits for more room than there is without a block.
+#[inline(always)]
+fn awaits_block(row: &Pipe) -> bool {
+    row.block().is(None) && row.bytes().get() - held(row) < wanted(row)
 }
 /// Free the blocks of pipes with nothing in them. Nothing is lost when this is undone.
 fn take_back(me: Locked) -> bool {
     let mut found = false;
-    for row in PipeId::first(PipeId::count()).map(PipeId::row) {
-        let Some(block) = row
-            .block()
-            .get()
-            .filter(|_| row.is_used().get() && held(row) == 0)
-        else {
+    for row in used_pipes() {
+        let Some(block) = spared(row) else {
             continue;
         };
         overtake(me, row);

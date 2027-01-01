@@ -8,7 +8,7 @@ import { everyLook } from "./moving-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
-import { Job, PROC_BASE, Errno, P, Signal } from "../../../kernel/tables/layout.ts"
+import { BLOCK_BYTES, Job, PROC_BASE, Errno, P, Signal } from "../../../kernel/tables/layout.ts"
 import { Ctl, Flag, TimerFlag } from "../../../kernel/tables/events.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { stopClock } from "../world.ts"
@@ -21,12 +21,14 @@ import { inTime, toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import { kill, openAs, Rights } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
-import { Kind, newEnds } from "./two-ends.ts"
+import { Kind, KINDS, newEnds } from "./two-ends.ts"
 import { chooseCore } from "./version.ts"
 import { auditEpolls } from "../audit/epolls.ts"
 
 const LONG_MS = 100_000
 const NO_SUCH_FD = 40
+/** A pipe has room while so many bytes go in at once. */
+const STEP = 4096
 /** Its time comes with each look at the clock. */
 const ALWAYS = { first: 1n, period: 1n }
 
@@ -438,6 +440,31 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, room, "but not of room", "")
     f.equal("the number", program.take(event), 1n)
     isGood(f, h)
+  },
+  "a pipe that is filled and read again and again, for an epoll around one that hears all news"(f) {
+    for (const kind of KINDS) {
+      const [h, program] = programOf()
+      const [from, to] = newEnds(program, kind)
+      const [inner, outer] = [program.epoll()!, program.epoll()!]
+      f.equal("watch the end", program.watch(inner, to, Ready.Out), 0)
+      f.equal("watch the epoll", program.watch(outer, inner, Ready.In | EDGE), 0)
+      tells(f, program, outer, `${kind}: room at first`, `${inner} in`)
+      program.list([BUFFER, STEP])
+      for (const isAsked of [true, false, true]) {
+        const when = `${kind}, the inner one is ${isAsked ? "" : "not "}asked`
+        if (isAsked) f.equal(when, program.wait(inner, 0), 0)
+        if (isAsked) f.equal(`${when}: the events`, program.told, `${to} out`)
+        for (let bytes = 0; bytes < BLOCK_BYTES; bytes += STEP)
+          f.equal("write", program.write(to), 0)
+        tells(f, program, outer, `${when}: it is full`, "")
+        f.equal("read", program.read(from), 0)
+        tells(f, program, outer, `${when}: room again`, `${inner} in`)
+        for (let bytes = STEP; bytes < BLOCK_BYTES; bytes += STEP)
+          f.equal("read on", program.read(from), 0)
+        tells(f, program, outer, `${when}: more room`, "")
+      }
+      isGood(f, h)
+    }
   },
   "a writer again, while bytes are left"(f) {
     const [h, program] = programOf()

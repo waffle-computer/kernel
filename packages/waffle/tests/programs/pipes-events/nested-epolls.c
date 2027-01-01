@@ -182,6 +182,27 @@ static void changes(void) {
     putchar('\n');
   }
 }
+/* The outer epoll wants to hear only of changes, and the inner one tells of room in a pipe as long as there is some. */
+static void refilled(void) {
+  enum { ROUNDS = 3 };
+  static const char block[BLOCK];
+  sure(pipe2(ends, O_NONBLOCK), "pipe");
+  const int inner = new_watch(ends[1], EPOLLOUT), outer = new_watch(inner, EPOLLIN | EPOLLET);
+  printf("a pipe");
+  say("new", outer);
+  sure(write(ends[1], "x", 1), "write");
+  say("a byte", outer);
+  sure(write(ends[1], block, sizeof block), "write");
+  say("more", outer);
+  for (int round = 0; round < ROUNDS; round++) {
+    if (round != 1) say("the inner one", inner);
+    fill();
+    say("full", outer);
+    make_room();
+    say("room", outer);
+  }
+  putchar('\n');
+}
 /* A watch that is changed keeps its place among those that have something to tell. */
 static void places(void) {
   enum { ALL = 3 };
@@ -274,6 +295,7 @@ int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"by-poll", by_poll}, {"by-outer", by_outer}, {"room", room}, {"some", some}, {"too-many", too_many},
       {"changes", changes}, {"places", places}, {"connects", connects}, {"timers", timers},
+      {"refilled", refilled},
   };
   begin();
   return PLAY(scenes, count > 1 ? args[1] : NULL);

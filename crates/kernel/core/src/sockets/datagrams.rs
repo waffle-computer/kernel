@@ -8,7 +8,7 @@ use super::{socket_of, told, wait, wake_all};
 use crate::calls::{Caller, begin};
 use crate::files::new_file;
 use crate::held::{Step, hold, keep};
-use crate::pipes::{PIPE_BUF, grow, held, new_pipe_within, parts, put_in};
+use crate::pipes::{PIPE_BUF, emptied, grow, held, new_pipe_within, parts, put_in};
 use crate::waits::wake_for;
 use abi::layout::{Domain, Errno, FileKind, SocketType, datagram, feature};
 use abi::questions::Ready;
@@ -313,6 +313,9 @@ pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32)
             keep(locked, me, file, step);
         } else if !step.is_peek() {
             locked.add_hot(queue.tail(), room_for(length) as i32);
+            if held(queue) == 0 {
+                emptied(locked, queue);
+            }
         }
         Ok::<_, Stop>((told, form as i32))
     });

@@ -57,6 +57,12 @@ pub fn tell_of_life(me: Locked, pid: Pid, life: Life) {
 }
 #[inline(never)]
 fn tell_all(me: Locked, pid: Pid, life: Life) {
+    // When it is gone, that is the end of the file too.
+    let news = if life == Life::Gone {
+        Ready::HANGUP
+    } else {
+        Ready::READ
+    };
     for file in ProcessFileId::first(ProcessFileId::MOST) {
         let row = file.row();
         // A later process may have the number of one that is gone.
@@ -67,12 +73,6 @@ fn tell_all(me: Locked, pid: Pid, life: Life) {
         };
         if hears && row.pid().is(pid) {
             me.set(row.life(), life);
-            // When it is gone, that is the end of the file too.
-            let news = if life == Life::Gone {
-                Ready::HANGUP
-            } else {
-                Ready::READ
-            };
             wake_for(me, row.wait(), news);
         }
     }

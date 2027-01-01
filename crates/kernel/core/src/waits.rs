@@ -189,9 +189,15 @@ pub fn wake_waiters(me: Locked, list: &WaitList) {
 /// The same when it is known what the file is ready for now. As on Linux, a watch that didn't ask for that hears nothing, or an
 /// `epoll` around its own would take it for news.
 pub fn wake_for(me: Locked, list: &WaitList, news: Ready) {
+    wake_also(me, list, news, Told::NOBODY);
+}
+/// The same for one of many lists that hear of one change. Answers which `epoll`s have heard of it by then.
+#[inline(always)]
+pub fn wake_also(me: Locked, list: &WaitList, news: Ready, told: Told) -> Told {
     notify::<true>(me, list);
-    if let Some(first) = list.watch.get() {
-        tell_watches::<true>(me, list, first, news, Told::NOBODY);
+    match list.watch.get() {
+        Some(first) => tell_watches::<true>(me, list, first, news, told),
+        None => told,
     }
 }
 /// What every watch hears of that is still to hear of anything.
@@ -237,9 +243,9 @@ fn notify<const MAY_LEAVE_POLL: bool>(me: Locked, list: &WaitList) {
 }
 /// The `epoll`s that one wake has told so far, a bit for each. Many ways can lead up to the same one, and once is enough.
 #[derive(Clone, Copy)]
-struct Told(u64);
+pub struct Told(u64);
 impl Told {
-    const NOBODY: Told = Told(0);
+    pub const NOBODY: Told = Told(0);
 }
 #[inline(never)]
 fn tell_watches<const IS_NEW: bool>(

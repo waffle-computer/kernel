@@ -4,8 +4,10 @@
 #include <string.h>
 #include "common.h"
 
+/* The wait goes on for so long after something that is no news for it. */
 enum { A_WHILE_MS = 50 };
 static pid_t (*way)(int *);
+static _Atomic pid_t waiting;
 static pid_t found;
 static char how[64];
 
@@ -18,9 +20,17 @@ static pid_t by_waitid(int *status) {
 }
 static void *waits(void *unused) {
   int status = 0;
+  waiting = gettid();
   found = way(&status);
   snprintf(how, sizeof how, "%s", found < 0 ? error_name(errno) : outcome(status));
   return unused;
+}
+/* Until the thread sleeps in its wait. */
+static void until_it_waits(void) {
+  char path[64];
+  while (waiting == 0) rest(1);
+  snprintf(path, sizeof path, "/proc/self/task/%d/stat", (int)waiting);
+  if (state_until(path, 'S') != 'S') give_up("the thread doesn't wait");
 }
 /* A child that goes to this group and ends with this status when somebody says so. */
 static pid_t child(pid_t group, int status, int *line) {
@@ -48,7 +58,7 @@ static void moves(const char *name, pid_t (*wait)(int *)) {
   pid_t old = child(getpgrp(), 3, &old_line);
   way = wait;
   pthread_create(&thread, NULL, waits, NULL);
-  rest(A_WHILE_MS);
+  until_it_waits();
   must(setpgid(0, 0), "setpgid");
   pid_t new = child(getpgrp(), 4, &new_line);
   /* This one is no news for the wait. */

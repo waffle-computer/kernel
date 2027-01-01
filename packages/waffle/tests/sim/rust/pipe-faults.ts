@@ -13,8 +13,8 @@ export const pipeFaults = [
     "block-taken-back-with-bytes-in-it",
     ORDER,
     PIPES,
-    "row.is_used().get() && held(row) == 0",
-    "row.is_used().get()",
+    "row.block().get().filter(|_| held(row) == 0)",
+    "row.block().get()",
   ),
   fault(
     "moved-to-a-block-only-up-to-the-end-of-the-ring",

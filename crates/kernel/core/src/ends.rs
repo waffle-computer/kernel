@@ -660,10 +660,9 @@ fn wait_for(
     wait: Wait,
 ) -> Result<Option<Child>, Stop> {
     let which = match which.ok_or(Errno::EINVAL)? {
-        WaitFor::Pid if id.0 <= 0 => return Err(Errno::EINVAL.into()),
-        WaitFor::Group if id.0 < 0 => return Err(Errno::EINVAL.into()),
+        // Whoever asks for the caller's own group says its number, see `own_group` in the bridge.
+        WaitFor::Pid | WaitFor::Group if id.0 <= 0 => return Err(Errno::EINVAL.into()),
         WaitFor::Pid => Which::Is(id),
-        WaitFor::Group if id == Pid(0) => Which::OfGroup(me.process.group().get()),
         WaitFor::Group => Which::OfGroup(id),
         WaitFor::Any => Which::Any,
     };
