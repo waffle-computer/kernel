@@ -21,6 +21,7 @@ import { Dice } from "./dice.ts"
 import { CREATE, isLeftOutIn, isSaved, PAGE } from "./disk-volume.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
+import { AfterSave, inSave } from "./listing-save.ts"
 import { KINDS, ListedFolder, MOST_ROOM } from "./listed-folder.ts"
 import { namesIn } from "./listed-names.ts"
 import { OwnPage } from "./own-page.ts"
@@ -266,6 +267,12 @@ function byThePage(f: Findings): void {
   all.isRight("after that")
 }
 const cases: Cases = {
+  "a save answers a listing before the next part": (f) => inSave(f, AfterSave.NEXT),
+  "a save answers a listing before a name is removed": (f) => inSave(f, AfterSave.REMOVED),
+  "a save answers a listing before a rewind": (f) => inSave(f, AfterSave.REWIND),
+  "a save answers a listing before another process gets the row": (f) =>
+    inSave(f, AfterSave.REUSED),
+  "a save answers a listing before a request for rows": (f) => inSave(f, AfterSave.ROOM),
   "a listing beside a plain list": (f) => besideAList(f, 256),
   "the same with few names in each hold of the lock": (f) => besideAList(f, 3),
   "names come and go while a long call waits": (f) => whileItWaits(f, 256),

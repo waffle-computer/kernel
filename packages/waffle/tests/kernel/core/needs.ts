@@ -1721,6 +1721,33 @@ const cases: Cases = {
       `Error: wait_into ${why}`,
     )
   },
+  "a host can ask for every directory of a cold path before it opens a program"(f) {
+    const cold = new Cold(f)
+    const { h } = cold
+    let directory = "/open"
+    for (let i = 0; i <= ROOM_TRIES; i++) {
+      directory += "/cold"
+      cold.gives("mkdir", (h) => mkdir(h, directory), 0)
+    }
+    const path = `${directory}/program`
+    const { task, world } = h
+    world.root.put(path, Uint8Array.of(1), 0o755)
+    const programs = programsFor(world.calls)
+    const by = new Unfinished(task.slot)
+    const open = (): number => {
+      const facts = untilDone(f, h, () => programs.open(task, path, by))
+      if (typeof facts === "number") return facts
+      const byte = new Uint8Array(1)
+      const read = () => programs.read(task.slot, facts.handle, byte, 0, by)
+      const count = untilDone(f, h, read)
+      programs.close(task.slot, facts.handle, by)
+      f.equal("contents", byte[0], 1)
+      return count
+    }
+    cold.cold("opening the program", open, 1)
+    f.isTrue("more questions than tries for room", cold.parks > ROOM_TRIES)
+    f.isWhole(h)
+  },
   "a fragmented program loads with a full disk and hardly any free pages"(f) {
     const source = ending(37, 11 * PAGE_BYTES)
     const pages = Math.ceil(source.length / PAGE_BYTES)

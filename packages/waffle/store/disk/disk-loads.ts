@@ -108,6 +108,7 @@ export class DiskLoads {
     for (let at = from; at < end && this.firstLeft === undefined; at += LoadField.WORDS) {
       if (Atomics.load(this.w, at + LoadField.STATE) !== LoadState.ASKED) continue
       const errno = this.loadOrWait(at, mayCommit)
+      if (errno === undefined) continue
       if (errno !== -Errno.NOSPC) this.answer(at, errno)
       else if (this.keepsSome(at)) this.firstLeft = at
       else if (mayCommit) this.answer(at, errno)
@@ -118,7 +119,7 @@ export class DiskLoads {
     return this.w[at + LoadField.FIRST] === LOAD_LIST || this.source.cache.keepsSome
   }
   /** As `loadFor`. When pages stay for others and there is no room, whoever has had its turn wakes this Worker from now on. */
-  private loadOrWait(at: number, mayCommit: boolean): number {
+  private loadOrWait(at: number, mayCommit: boolean): number | undefined {
     const { w } = this
     const errno = this.loadFor(at, mayCommit)
     if (errno !== -Errno.NOSPC || !this.keepsSome(at)) return errno
@@ -161,11 +162,21 @@ export class DiskLoads {
    * What is not written yet cannot leave memory. When all is like that, write it first: a read must not fail for lack of
    * room. Programs go on meanwhile and may take what came free, so once is not always enough.
    */
-  private withRoom(first: number, bring: () => number, count = 0): number {
+  private withRoom(first: number, bring: () => number, count?: number): number
+  private withRoom(
+    first: number,
+    bring: () => number,
+    count: number,
+    at: number,
+  ): number | undefined
+  private withRoom(first: number, bring: () => number, count = 0, at?: number): number | undefined {
     let errno = bring()
     for (let tries = 0; errno === -Errno.NOSPC && tries < ROOM_TRIES; tries++) {
       const mayHelp = isDirty(this.w)
       this.source.putDown()
+      // The save can itself serve this row. Don't compose another answer for a
+      // finished call or apply this request's retry policy to a different one.
+      if (at !== undefined && !this.stillAsked(at, first, count)) return undefined
       // Whoever needs rows and no pages looks for itself.
       if (first === LOAD_ROOM && count === 0) return 0
       errno = bring()
@@ -174,10 +185,18 @@ export class DiskLoads {
     return errno === -Errno.NOSPC && first === LOAD_NAMES ? -Errno.NOMEM : errno
   }
 
-  private loadFor(at: number, mayCommit: boolean): number {
+  private stillAsked(at: number, first: number, count: number): boolean {
+    const { w } = this
+    return (
+      Atomics.load(w, at + LoadField.STATE) === LoadState.ASKED &&
+      w[at + LoadField.FIRST] === first &&
+      w[at + LoadField.COUNT] === count
+    )
+  }
+  private loadFor(at: number, mayCommit: boolean): number | undefined {
     const bring = (): number => this.bringFor(at)
     return mayCommit
-      ? this.withRoom(this.w[at + LoadField.FIRST]!, bring, this.w[at + LoadField.COUNT]!)
+      ? this.withRoom(this.w[at + LoadField.FIRST]!, bring, this.w[at + LoadField.COUNT]!, at)
       : bring()
   }
   private bringFor(at: number): number {
