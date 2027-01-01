@@ -476,8 +476,8 @@ impl Upload {
 pub struct Inbox {
     pub state: FlowState,
     upload: Upload,
-    /// The target takes no more: payload is still charged, and dropped.
-    upload_closed: bool,
+    /// Once the target takes no more: the payload it refused, which is charged and dropped.
+    refused: Option<u64>,
     /// Payload arrived since the pump last looked, which resets the idle timer.
     active: bool,
     /// Credit arrived since the pump last looked.
@@ -488,7 +488,7 @@ impl Inbox {
     fn new(state: FlowState) -> Inbox {
         Inbox {
             upload: Upload::new(state.receive_window as usize),
-            upload_closed: false,
+            refused: None,
             state,
             active: false,
             credited: false,
@@ -516,15 +516,16 @@ impl Inbox {
     /// Stores payload of a frame [`Self::data_start`] charged.
     pub fn data(&mut self, payload: &[u8]) {
         self.active = true;
-        if !self.upload_closed {
-            self.upload.append(payload);
+        match &mut self.refused {
+            Some(refused) => *refused += payload.len() as u64,
+            None => self.upload.append(payload),
         }
     }
 
     /// Frees the store. What it held, and what still arrives, is never credited.
     fn close_upload(&mut self) {
+        self.refused = Some(self.upload.len as u64);
         self.upload = Upload::new(0);
-        self.upload_closed = true;
     }
 
     pub fn fin(&mut self) -> Result<(), End> {
@@ -536,13 +537,12 @@ impl Inbox {
         self.state.apply_credit(credit).map_err(|_| PROTOCOL)
     }
 
-    /// Uncredited upload bytes, as those still held for the target and those it refused.
-    fn uncredited(&self) -> (u64, u64) {
-        let queued = self.state.queued();
-        if self.upload_closed {
-            return (0, queued);
+    /// Upload bytes admitted for the target and not written yet.
+    fn held(&self) -> u64 {
+        match self.refused {
+            Some(_) => 0,
+            None => self.state.queued(),
         }
-        (queued, 0)
     }
 }
 
@@ -865,13 +865,7 @@ impl<'a, C: Carrier> Pump<'a, C> {
         match step {
             Step::Inbound(received) => {
                 received?;
-                if std::mem::take(&mut self.inbox.active) {
-                    self.activity();
-                }
-                if std::mem::take(&mut self.inbox.credited) && self.refused() {
-                    self.restart_drain();
-                }
-                self.start_drain();
+                self.restart_timers();
                 Ok(())
             }
             Step::Flushed => Ok(()),
@@ -932,6 +926,18 @@ impl<'a, C: Carrier> Pump<'a, C> {
         self.restart_drain();
     }
 
+    /// What input does to the timers: payload is activity, and after a refusal each credit gives the
+    /// client the drain time again.
+    fn restart_timers(&mut self) {
+        if std::mem::take(&mut self.inbox.active) {
+            self.activity();
+        }
+        if std::mem::take(&mut self.inbox.credited) && self.refused() {
+            self.restart_drain();
+        }
+        self.start_drain();
+    }
+
     fn activity(&mut self) {
         let (Some(idle), Some(timeout)) = (self.idle.as_mut(), self.idle_timeout) else {
             return;
@@ -957,9 +963,8 @@ impl<'a, C: Carrier> Pump<'a, C> {
         let set = |counter: &std::sync::atomic::AtomicU64, value: u64| {
             counter.store(value, Ordering::Relaxed);
         };
-        let (held, refused) = self.inbox.uncredited();
-        set(&counters.to_target, held);
-        set(&counters.refused, refused);
+        set(&counters.to_target, self.inbox.held());
+        set(&counters.refused, self.inbox.refused.unwrap_or(0));
         set(&counters.to_client, state.handed - state.credit_applied);
         let buffered = self
             .pending
