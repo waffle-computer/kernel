@@ -235,6 +235,12 @@ static void watch_around(void) {
   rings_soon();
   sure(watch(watching, new_watch(timer, EPOLLIN), EPOLLIN), "epoll_ctl");
 }
+/* Who waits for `watching`: itself, `poll`, or an epoll around it. */
+static int outer_of(int way) {
+  if (way == 0) return watching;
+  if (way == 1) return -1;
+  return new_watch(watching, EPOLLIN);
+}
 /*
  * A timer that isn't due yet is no news. Whoever waits already has to go on when it is, although nothing else happens
  * then: the parent, which has the timer, only waits for the child.
@@ -244,7 +250,7 @@ static void timers(void) {
   for (int way = 0; way < 3; way++) {
     watching = sure(epoll_create1(0), "epoll_create1");
     timer = sure(timerfd_create(CLOCK_MONOTONIC, 0), "timerfd_create");
-    const int outer = way == 0 ? watching : way == 1 ? -1 : new_watch(watching, EPOLLIN);
+    const int outer = outer_of(way);
     printf("%s, a new watch: %s", waits[way], hears(watching, outer, watch_timer));
     rings_in(0);
     printf(", a timer that was off: %s", hears(watching, outer, rings_soon));
