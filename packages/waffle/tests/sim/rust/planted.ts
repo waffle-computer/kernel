@@ -79,20 +79,26 @@ export const stopsAnotherOne = fault(
  * The waiter-bit fault runs in lock-turns, where burial cannot hide it.
  */
 const lives = [
-  fault(
-    "freed-for-a-stopped-one-and-nobody-told",
-    WOKEN,
-    LOCK,
-    "        head().lock().notify(1);\n",
-    "",
-  ),
-  fault(
-    "freed-for-a-stopped-one-and-nobody-woken",
-    WOKEN,
-    LOCK,
-    "        head().lock().notify(1);\n",
-    "        head().lock().notify(0);\n",
-  ),
+  {
+    ...fault(
+      "freed-for-a-stopped-one-and-nobody-told",
+      WOKEN,
+      LOCK,
+      "        head().lock().notify(1);\n",
+      "",
+    ),
+    expectedCause: "a stopped Worker released the lock and took it again without waking a waiter",
+  },
+  {
+    ...fault(
+      "freed-for-a-stopped-one-and-nobody-woken",
+      WOKEN,
+      LOCK,
+      "        head().lock().notify(1);\n",
+      "        head().lock().notify(0);\n",
+    ),
+    expectedCause: "nobody said that the lock was free",
+  },
   takesTheLockWithItsMark,
   fault(
     "told-to-stop-and-tidies-up-under-the-lock",

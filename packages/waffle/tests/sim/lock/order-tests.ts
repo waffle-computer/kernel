@@ -1,7 +1,7 @@
 /** Tests that go through a list of orders. */
 import { expect, test } from "bun:test"
 import type { AnySuite } from "../engine.ts"
-import { HANG_MS } from "../seed-tests.ts"
+import { HANG_MS, type SeedFault } from "../seed-tests.ts"
 import type { Search } from "./scripted.ts"
 
 /**
@@ -32,8 +32,8 @@ export function testFaultsInOrders<Name extends string>(
   for (const [mutant, name] of Object.entries(faults)) {
     const search = searches[name]
     const suite = suites.find((one) => one.name === search.suite)!
-    const { caughtBy } = suite.mutants.find((fault) => fault.name === mutant)!
-    testFaultInOrders(mutant, name, search, caughtBy)
+    const fault: SeedFault = suite.mutants.find((one) => one.name === mutant)!
+    testFaultInOrders(mutant, name, search, fault.caughtBy, fault.expectedCause)
   }
 }
 /** Some order of this list finds it, with this check. */
@@ -42,6 +42,7 @@ export function testFaultInOrders(
   name: string,
   search: Search,
   property: string,
+  expectedCause?: string,
 ): void {
   test(
     `${mutant} is found by an order of ${name}`,
@@ -49,6 +50,7 @@ export function testFaultInOrders(
       const { runs, failure } = await search.tryAll({ mutant })
       console.log(`${name} finds ${mutant} with order ${runs}`)
       expect(failure?.violation?.property).toBe(property)
+      if (expectedCause !== undefined) expect(failure?.violation?.cause).toBe(expectedCause)
     },
     HANG_MS,
   )
