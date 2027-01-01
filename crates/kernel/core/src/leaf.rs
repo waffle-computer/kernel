@@ -125,22 +125,28 @@ impl Last {
 /// come.
 #[inline(always)]
 pub fn entry_of(edit: Edit, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
-    entry_with(edit.worker().area(), parent, name)
+    entry_with(edit.quiet(), edit.worker().area(), parent, name)
 }
 /// What this name leads to there.
 #[inline(always)]
-pub fn child_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<InodeId>, Refusal> {
-    child_by(Everywhere, area, parent, name)
+pub fn child_with(
+    quiet: Quiet,
+    area: &Area,
+    parent: InodeId,
+    name: Name,
+) -> Result<Option<InodeId>, Refusal> {
+    child_by(quiet, Everywhere, area, parent, name)
 }
 /// The same for a walk with this rule, which says what it means that there is no such name.
 #[inline(always)]
 pub fn child_by(
+    quiet: Quiet,
     rule: impl Rule,
     area: &Area,
     parent: InodeId,
     name: Name,
 ) -> Result<Option<InodeId>, Refusal> {
-    Ok(entry_by(rule, area, parent, name)?.map(child_of))
+    Ok(entry_by(quiet, rule, area, parent, name)?.map(child_of))
 }
 /// Only for a live name looked up under the lock. A speculative walk can see a torn entry.
 #[inline(always)]
@@ -152,12 +158,18 @@ pub fn child_of(entry: EntryId) -> InodeId {
         .unwrap_or_else(|| ground::broken(ground::Place::EntryWithoutChild, entry.number()))
 }
 #[inline(always)]
-pub fn entry_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
-    entry_by(Everywhere, area, parent, name)
+pub fn entry_with(
+    quiet: Quiet,
+    area: &Area,
+    parent: InodeId,
+    name: Name,
+) -> Result<Option<EntryId>, Refusal> {
+    entry_by(quiet, Everywhere, area, parent, name)
 }
 /// The same for a walk with this rule.
 #[inline(always)]
 pub fn entry_by(
+    quiet: Quiet,
     rule: impl Rule,
     area: &Area,
     parent: InodeId,
@@ -170,6 +182,7 @@ pub fn entry_by(
     if entry.is_some() {
         return Ok(entry);
     }
+    check_disk(Some(quiet), area, parent, name.hash).map_err(Miss::when_quiet)?;
     match rule.missing(area, parent, name, true) {
         Refusal::Errno(Errno::ENOENT) => Ok(None),
         elsewhere => Err(elsewhere),

@@ -45,7 +45,7 @@ fn name_behind(quiet: Quiet, question: Question, inode: InodeId) -> Option<Entry
         let Node::Stored(parent) = leaf.parent else {
             return None;
         };
-        let entry = entry_with(at.area, parent, name).ok()??;
+        let entry = entry_with(quiet, at.area, parent, name).ok()??;
         let child = entry.row().child().get()?;
         if child == inode {
             return Some(entry);

@@ -49,6 +49,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   put_names: ["names have come from the disk"],
   names_there: ["names have come from the disk", "nobody needs the names that have come"],
   let_names_go: ["saved names leave memory"],
+  put_one_name: ["a saved name comes alone"],
+  let_some_go: ["a saved name leaves alone"],
   let_file_go: ["a saved file without a name leaves memory"],
   lose_disk: ["names have come from the disk"],
   lose_saved_name: ["the disk has lost a name that nobody saw"],
@@ -494,8 +496,6 @@ const STOPPED_BY: Readonly<Record<string, string>> = {
   release_retired: "page/retired-lock.test.ts pauses while a waiter takes the lock",
   make_all: "making.ts, with a list that has every kind of order",
   bind_to_file: "page.ts, which says the directory beside the call",
-  add_away: "disk-away.ts, because a directory counts one name less or more than it has after that",
-  remove_away: "the same",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {

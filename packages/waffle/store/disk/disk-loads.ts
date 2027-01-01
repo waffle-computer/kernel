@@ -2,7 +2,9 @@ import { Errno } from "../../kernel/tables/files.ts"
 import {
   Head,
   type Layout,
+  LOAD_HASH,
   LOAD_LIST,
+  LOAD_TABLE,
   LOAD_NAMES,
   LOAD_ROOM,
   LoadField,
@@ -14,12 +16,15 @@ import { isDirty } from "../../kernel/tables/disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import type { Helpers } from "./helpers.ts"
 
+const aboutNames = (first: number): boolean =>
+  first === LOAD_NAMES || first === LOAD_HASH || first === LOAD_TABLE
+
 /** What a cold page needs: someone who can read the disk. */
 export interface PageLoader {
   /** Bring pages of an inode into memory. 0, or -errno. */
   load(ino: number, firstPage: number, count: number): number
   /** Bring the names of a directory into memory, with the inodes they lead to. 0, or -errno. */
-  names(directory: number): number
+  names(directory: number, hash?: number): number
   /** Let so many pages be free, for a file of a volume in memory. 0, or -errno. Without it, only a commit makes room. */
   room?(pages: number): number
 }
@@ -75,7 +80,10 @@ export class DiskLoads {
   /** The same for a store in this Worker, as the tests have it. */
   readonly loader: OwnLoader = {
     load: (ino, first, count) => this.read(ino, first, count),
-    names: (directory) => this.withRoom(LOAD_NAMES, () => this.bring(directory, LOAD_NAMES, 0)),
+    names: (directory, hash) => {
+      const first = hash === undefined ? LOAD_NAMES : LOAD_HASH
+      return this.withRoom(first, (saved) => this.bring(directory, first, hash ?? 0, saved))
+    },
     room: (pages) => this.withRoom(LOAD_ROOM, () => this.bring(0, LOAD_ROOM, pages), pages),
     isRoomKept: () => this.source.cache.keepsSome,
     savedRoom: (pages) =>
@@ -137,23 +145,25 @@ export class DiskLoads {
   }
 
   /** A tree that lacks changes would bring back what programs have cut off, and not have what they have written. */
-  private read(ino: number, first: number, count: number): number {
+  private read(ino: number, first: number, count: number, saved = false): number {
     const { source } = this
     if (!source.updateTree(ino)) return -Errno.IO
-    return first === LOAD_NAMES ? source.names.bring(ino) : source.load(ino, first, count)
+    if (aboutNames(first)) return source.names.bring(ino, first, count, saved || source.isStuck())
+    return source.load(ino, first, count)
   }
   /** What is behind a cookie in this directory, for the question in the row at `at`. */
   private list(at: number, ino: number, cookie: number): number {
     const { source } = this
     if (!source.updateTree(ino)) return -Errno.IO
+    source.names.asked(ino)
     const errno = source.listings.answer((at - Head.LOADS) / LoadField.WORDS, ino, cookie)
     source.trim()
     return errno
   }
-  private bring(ino: number, first: number, count: number): number {
+  private bring(ino: number, first: number, count: number, saved = false): number {
     const { cache } = this.source
     if (first === LOAD_ROOM) return count > 0 && cache.hasRoom(count) ? 0 : -Errno.NOSPC
-    const errno = this.read(ino, first, count)
+    const errno = this.read(ino, first, count, saved)
     this.source.trim()
     return errno
   }
@@ -162,15 +172,20 @@ export class DiskLoads {
    * What is not written yet cannot leave memory. When all is like that, write it first: a read must not fail for lack of
    * room. Programs go on meanwhile and may take what came free, so once is not always enough.
    */
-  private withRoom(first: number, bring: () => number, count?: number): number
+  private withRoom(first: number, bring: (saved: boolean) => number, count?: number): number
   private withRoom(
     first: number,
-    bring: () => number,
+    bring: (saved: boolean) => number,
     count: number,
     at: number,
   ): number | undefined
-  private withRoom(first: number, bring: () => number, count = 0, at?: number): number | undefined {
-    let errno = bring()
+  private withRoom(
+    first: number,
+    bring: (saved: boolean) => number,
+    count = 0,
+    at?: number,
+  ): number | undefined {
+    let errno = bring(false)
     for (let tries = 0; errno === -Errno.NOSPC && tries < ROOM_TRIES; tries++) {
       const mayHelp = isDirty(this.w)
       this.source.putDown()
@@ -179,10 +194,10 @@ export class DiskLoads {
       if (at !== undefined && !this.stillAsked(at, first, count)) return undefined
       // Whoever needs rows and no pages looks for itself.
       if (first === LOAD_ROOM && count === 0) return 0
-      errno = bring()
+      errno = bring(true)
       if (!mayHelp || this.source.isStuck()) break
     }
-    return errno === -Errno.NOSPC && first === LOAD_NAMES ? -Errno.NOMEM : errno
+    return errno === -Errno.NOSPC && aboutNames(first) ? -Errno.NOMEM : errno
   }
 
   private stillAsked(at: number, first: number, count: number): boolean {
@@ -194,12 +209,12 @@ export class DiskLoads {
     )
   }
   private loadFor(at: number, mayCommit: boolean): number | undefined {
-    const bring = (): number => this.bringFor(at)
+    const bring = (saved: boolean): number => this.bringFor(at, saved)
     return mayCommit
       ? this.withRoom(this.w[at + LoadField.FIRST]!, bring, this.w[at + LoadField.COUNT]!, at)
-      : bring()
+      : bring(false)
   }
-  private bringFor(at: number): number {
+  private bringFor(at: number, saved: boolean): number {
     const w = this.w
     const [ino, first, count] = [
       w[at + LoadField.INODE]!,
@@ -207,12 +222,13 @@ export class DiskLoads {
       w[at + LoadField.COUNT]!,
     ]
     // Another part of a directory is another place. For pages the count gets smaller with each try.
-    const question = [at, ino, first, first === LOAD_LIST ? count : 0]
+    const question = [at, ino, first, first === LOAD_LIST || aboutNames(first) ? count : 0]
     const isAgain = question.every((word, i) => word === this.endedAt[i])
     // Throws when the file has ended before, as by the commit that was to make room. That says nothing about this place.
     this.source.file.getSize()
     try {
-      const errno = first === LOAD_LIST ? this.list(at, ino, count) : this.bring(ino, first, count)
+      const errno =
+        first === LOAD_LIST ? this.list(at, ino, count) : this.bring(ino, first, count, saved)
       // This place can be read. If the file ends here once more, that is another story.
       if (isAgain) this.endedAt = []
       return errno

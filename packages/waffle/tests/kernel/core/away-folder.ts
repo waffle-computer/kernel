@@ -123,7 +123,7 @@ export class Folder {
     this.f.equal(`${what}: the disk`, lines(wrong), "")
   }
 }
-export const shownCookies = (cookies: Iterable<number>): string =>
+const shownCookies = (cookies: Iterable<number>): string =>
   Array.from(cookies)
     .toSorted((a, b) => a - b)
     .join(" ")

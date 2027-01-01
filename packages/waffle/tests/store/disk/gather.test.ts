@@ -193,15 +193,17 @@ test("a directory gets its place in memory although another program takes everyt
   takes = 5
   expect(values(next.store, "/far/3")).toEqual([3])
   expect(takes).toBe(0)
-  // The same for whoever makes a file, also when no directory can leave.
-  const held = next.store.open("/far/3", OpenFlag.READ, 0)
+  // Keep every saved name open. Otherwise a single one can now leave for /new.
+  const paths = ["/mine", "/page"].concat(Array.from({ length: 8 }, (_, i) => `/far/${i}`))
+  const held = paths.map((path) => next.store.open(path, OpenFlag.READ, 0))
+  for (const fd of held) expect(fd).toBeGreaterThan(0)
   takes = 1
   takeAll()
   takes = 12
   put(next.store, "/new", 4)
   expect(takes).toBe(0)
   expect(values(next.store, "/new")).toEqual([4])
-  next.store.close(held)
+  for (const fd of held) expect(next.store.close(fd)).toBe(0)
   isWhole(next)
 })
 

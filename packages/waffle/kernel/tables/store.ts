@@ -247,6 +247,10 @@ export const LOAD_NAMES = -1
 export const LOAD_ROOM = -2
 /** In place of the first page: what is needed is what comes behind this cookie, as `COUNT`, when this directory with a table is listed. */
 export const LOAD_LIST = -3
+/** The directory gets a table even if it could come whole. */
+export const LOAD_TABLE = -4
+/** Only names with this hash, in COUNT. */
+export const LOAD_HASH = -5
 /** Room in memory is made this many times for one call, because others may take it first. After that it counts as full. */
 export const ROOM_TRIES = 64
 /** So many lost places are worth a look through all of them, when they are also this part of those in use. */

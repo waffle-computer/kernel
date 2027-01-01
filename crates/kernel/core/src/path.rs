@@ -5,7 +5,7 @@ use crate::needs::Need;
 use crate::outside::{self, Entrance};
 use crate::proc::{self, Lead};
 use abi::Refusal;
-use abi::layout::{Errno, FileType, may, mode_bit, mode_flag, store};
+use abi::layout::{Absent, Errno, FileType, may, mode_bit, mode_flag, store};
 use abi::stored::Stored;
 use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
 use core::ops::ControlFlow;
@@ -263,14 +263,33 @@ pub fn same(a: &Bytes, b: &Bytes) -> bool {
     a.long(last) == b.long(last)
 }
 
-/// Why a name is missing. The names of the directory may be on disk, or the page brings them.
+/// A miss in memory is final only when the disk doesn't have the name either. A speculative walk
+/// can't follow the pages of a table: the disk Worker could give them to another file at any step.
+#[inline(always)]
+pub fn check_disk(
+    quiet: Option<Quiet>,
+    area: &Area,
+    directory: InodeId,
+    hash: u32,
+) -> Result<(), Miss> {
+    match directory.row().absent().get() {
+        Some(Absent::None) => Ok(()),
+        Some(Absent::All) => Err(Need::Names(directory).note(area).into()),
+        Some(Absent::Some) => {
+            let quiet = quiet.ok_or(Miss::UnderLock)?;
+            if crate::disk::has_hash(quiet, directory, hash) {
+                return Err(Need::Hash(directory, hash).note(area).into());
+            }
+            Ok(())
+        }
+        None => Err(Miss::Torn),
+    }
+}
+
+/// A name that isn't on disk either may still come from the page.
 #[inline(always)]
 pub fn missing(area: &Area, directory: InodeId, name: Name) -> Refusal {
-    let row = directory.row();
-    let mode = row.mode().get();
-    if row.is_absent().get() {
-        Need::Names(directory).note(area)
-    } else if mode.has(mode_flag::NAMES_COME) {
+    if directory.row().mode().get().has(mode_flag::NAMES_COME) {
         missed(area, directory, name.text, name.hash)
     } else {
         Errno::ENOENT.into()
@@ -578,6 +597,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             let name = Name::new(name);
             let Some(entry) = name.find(at)? else {
                 if !mode.has(mode_flag::NAMES_COMPUTED) {
+                    check_disk(self.quiet, self.area, at, name.hash)?;
                     let last = self.waiting == 0 && place == end;
                     return Err(self.rule.missing(self.area, at, name, last).into());
                 }

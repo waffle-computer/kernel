@@ -97,6 +97,23 @@ export function linksBehind(
   })
   return links
 }
+/** Only the name with this cookie can come. A readable tree without it contradicts the
+ * directory table (null). An unreadable tree is an I/O error (undefined). */
+export function namedBy(
+  index: Index,
+  directory: number,
+  cookie: number,
+  hash: number,
+): SavedEntry | null | undefined {
+  try {
+    const [link] = linksBehind(index, directory, cookie - 1, 1)
+    if (link?.cookie !== cookie || hashOf(link.name, link.length) !== hash) return null
+    return entryOf(index, link)
+  } catch (error) {
+    if (error instanceof HandleLost) throw error
+    return undefined
+  }
+}
 function entryOf({ tree }: Index, link: SavedLink): SavedEntry {
   const { file, cookie, length: bytes, name } = link
   const inode = new Int32Array(Saved.WORDS)

@@ -50,8 +50,6 @@ row! {
         last: Word<OrZero<EntryId>> = LAST;
         parent: Word<OrZero<InodeId>> = PARENT;
         count: Word<u32> = COUNT;
-        /// Its names are on disk.
-        is_absent: Word<bool> = ABSENT;
         absent: Word<Absent> = ABSENT;
         /// Of one that was removed: the number of the directory that it was in.
         above: Word<i32> = ABOVE;

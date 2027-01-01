@@ -60,6 +60,26 @@ interface DiskCalls {
   put_map(caller: number, inode: number, file: number, map: number): number
   expect_names(caller: number, inode: number, file: number, rows: number, entries: number): number
   put_names(caller: number, directory: number, count: number): number
+  put_one_name(
+    caller: number,
+    inode: number,
+    file: number,
+    before: number,
+    cookie: number,
+    missing: number,
+  ): number
+  let_some_go(
+    caller: number,
+    inode: number,
+    file: number,
+    keep: number,
+    from: number,
+    cookie: number,
+    left: number,
+    most: number,
+    files: number,
+    entries: number,
+  ): number
   names_there(caller: number, inode: number, file: number): number
   let_names_go(caller: number, inode: number, file: number, keep: number): number
   let_file_go(caller: number, inode: number, file: number): number
@@ -68,10 +88,14 @@ interface DiskCalls {
   expect_away(caller: number, pages: number): number
   away_there(caller: number, inode: number, file: number, names: number): number
   give_away_up(caller: number): number
-  let_away_go(caller: number, inode: number, file: number): number
+  let_away_go(
+    caller: number,
+    inode: number,
+    file: number,
+    releaseNames: number,
+    keep: number,
+  ): number
   find_away(caller: number, inode: number, file: number, hash: number): number
-  add_away(caller: number, inode: number, file: number, hash: number, cookie: number): number
-  remove_away(caller: number, inode: number, file: number, hash: number, cookie: number): number
   which_are_listed(caller: number, inode: number, file: number, count: number): number
   names_behind(
     caller: number,
@@ -310,6 +334,39 @@ export class DiskCore {
   putNames(directory: number, count: number): number {
     return this.made(() => this.calls.put_names(this.caller, directory, count))
   }
+  /** One name on the stage joins the directory before the next candidate for eviction. */
+  putOneName(row: number, file: number, before: NameSeen, missing = false): number {
+    return this.made(() =>
+      this.calls.put_one_name(this.caller, row, file, before.entry, before.cookie, Number(missing)),
+    )
+  }
+  /** Look at a bounded part of the directory, and say which name is next. */
+  letSomeGo(
+    row: number,
+    file: number,
+    keep: number,
+    from: NameSeen,
+    left: number,
+    most: number,
+    wanted: FreeRows,
+  ): { looked: number; next: NameSeen; made: FreeRows } {
+    const looked = this.made(() =>
+      this.calls.let_some_go(
+        this.caller,
+        row,
+        file,
+        keep,
+        from.entry,
+        from.cookie,
+        left,
+        most,
+        wanted.inodes,
+        wanted.entries,
+      ),
+    )
+    const next = { entry: this.stage[0]!, cookie: this.stage[1]! }
+    return { looked, next, made: this.freeRows() }
+  }
   /** They have all come. False when nobody needs them any more. */
   namesThere(inode: number, file: number): boolean {
     return this.made(() => this.calls.names_there(this.caller, inode, file)) !== 0
@@ -351,24 +408,17 @@ export class DiskCore {
   giveAwayUp(): void {
     this.made(() => this.calls.give_away_up(this.caller))
   }
-  /** Lets the table of a directory go whose names all are only on the disk: what has become of it, as `Leaving`. */
-  letAwayGo(inode: number, file: number): number {
-    return this.made(() => this.calls.let_away_go(this.caller, inode, file))
+  /** As `Leaving`. With `keep`, -EAGAIN when all resident names can leave first. */
+  letAwayGo(inode: number, file: number, keep?: number): number {
+    return this.made(() =>
+      this.calls.let_away_go(this.caller, inode, file, Number(keep !== undefined), keep ?? 0),
+    )
   }
   /** The cookies of those names with this hash that are only on the disk, as the table of the directory has them. */
   findAway(inode: number, file: number, hash: number): Int32Array {
     const count = this.made(() => this.calls.find_away(this.caller, inode, file, hash))
     return this.stage.slice(0, count)
   }
-  /** A name is only on the disk from now on. False when the table has to be made anew first. */
-  addAway(inode: number, file: number, hash: number, cookie: number): boolean {
-    return this.made(() => this.calls.add_away(this.caller, inode, file, hash, cookie)) !== 0
-  }
-  /** It has come into memory. False when the table doesn't have it. */
-  removeAway(inode: number, file: number, hash: number, cookie: number): boolean {
-    return this.made(() => this.calls.remove_away(this.caller, inode, file, hash, cookie)) !== 0
-  }
-
   /**
    * What a listing shows of these names that the tree has, on the stage as `LISTED_NAME`. False when the directory has no table any
    * more.
@@ -442,9 +492,9 @@ export const inRust =
   (core: DiskCore, overrides?: Partial<NameLimits>): MakeHelpers =>
   (given) => {
     const memory = new MemoryInRust(core, given)
-    const limits = { ...limitsFor(given.at.pages), ...overrides }
-    const names = new NamesInRust(core, given)
     const cache = new PagesInRust(core, given, memory)
+    const limits = { ...limitsFor(given.at.pages), ...overrides }
+    const names = new NamesInRust(core, given, cache, limits)
     return {
       changes: new ChangesInRust(core, names),
       names,

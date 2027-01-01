@@ -47,20 +47,22 @@ export class AwayInRust {
    * everything that was taken from memory. 0, also when there is no such directory any more, or -errno: `ENOSPC` when the cache has no
    * room for it now, and `ENOMEM` when it has too many names for any table.
    */
-  make(row: number): number {
+  make(row: number, most = AWAY_MOST_PAGES, admit?: (pages: number) => boolean): number {
     const { w, at } = this.given
     const inode = at.inode + row * InodeField.WORDS
     if (!this.isDirectory(inode)) return 0
     const file = fileAt(w, at, row)
     const isAnew = w[inode + InodeField.ABSENT] === Absent.SOME
     const count = w[inode + InodeField.COUNT]!
-    if (pagesFor(count, isAnew) > AWAY_MOST_PAGES) return -Errno.NOMEM
+    if (pagesFor(count, isAnew, most) > most) return -Errno.NOMEM
     // Before it takes any page: the tree may have to be read for this.
     const names = this.namesOf(inode, file)
     if (!names) return -Errno.IO
     const found = names.length / AWAY_WORDS
     // A torn table can have more names than its directory. The core stops for that, but only when all of them have a place.
-    const first = this.take(pagesFor(Math.max(count, found), isAnew))
+    const pages = pagesFor(Math.max(count, found), isAnew, most)
+    if (pages > most || (admit && !admit(pages + AWAY_FIRST_PAGE))) return -Errno.NOMEM
+    const first = this.take(pages)
     if (first < 0) return first
     this.fill(first, names)
     if (!this.core.awayThere(row, file, found)) this.core.giveAwayUp()
@@ -138,9 +140,9 @@ export class AwayInRust {
   }
 }
 /** A power of two. */
-function pagesFor(names: number, isAnew: boolean): number {
+function pagesFor(names: number, isAnew: boolean, most: number): number {
   const least = powerFor(names / MOST_IN_PAGE)
-  if (!isAnew || least >= AWAY_MOST_PAGES) return least
+  if (!isAnew || least >= most) return least
   return powerFor(names / FEW_IN_PAGE)
 }
 const powerFor = (pages: number): number => 2 ** Math.ceil(Math.log2(Math.max(pages, 1)))

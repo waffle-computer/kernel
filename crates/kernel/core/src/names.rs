@@ -243,7 +243,7 @@ pub fn new_name_by(
         return Err(Errno::EEXIST.into());
     };
     let parent = leaf.in_store(edit.quiet(), question, |_, _| Errno::EEXIST)?;
-    match entry_by(rule, edit.worker().area(), parent, name)? {
+    match entry_by(edit.quiet(), rule, edit.worker().area(), parent, name)? {
         Some(_) => Err(Errno::EEXIST.into()),
         None if leaf.has_slash && !of_directory => Err(Errno::ENOENT.into()),
         None => Ok((parent, name)),

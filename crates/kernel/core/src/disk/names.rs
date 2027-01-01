@@ -1,6 +1,5 @@
-//! Names that are saved can leave memory, and come back when a program looks for one. That goes a directory at a time: all its names
-//! are in memory, each with its file, or none is. So a name that isn't found doesn't exist as soon as its directory is there, and
-//! whoever uses a file also has everything above it.
+//! A saved directory can leave whole or keep a table of its names that are only on disk. In the latter case each name
+//! changes places with its table entry in one edit, see `single`.
 //!
 //! TypeScript reads and checks what comes from the disk, and says which directory can go. The names of a large one come in several
 //! parts, and others have the lock in between. Until all of them are there they are only on a list that begins in the head of
@@ -28,6 +27,8 @@ use ground::lock::{self, Quiet};
 use ground::tables::area::FreeRows;
 use ground::tables::store::{Entry, Inode, Mode, PAGE_WORDS, Place, bucket, head};
 use ground::word::Named;
+
+mod single;
 
 const DIRECT: u32 = store::DIRECT_PAGES as u32;
 /// So many names are put into the directory in one step.
@@ -126,7 +127,7 @@ pub extern "C" fn expect_names(
 #[inline(always)]
 fn is_awaited(inode: InodeId, file: u32) -> bool {
     let row = inode.row();
-    is_still(inode, file) && row.mode().get().is(FileType::Dir) && row.is_absent().get()
+    is_still(inode, file) && row.mode().get().is(FileType::Dir) && row.absent().is(Absent::All)
 }
 
 /// The next `count` names of a directory that is expected are on the stage. Where their files are now is there afterwards, a word for
@@ -150,7 +151,7 @@ pub extern "C" fn put_names(caller: u32, directory: i32, count: u32) -> Answer {
                 Some(child) => named_once_more(edit, child, given.file),
                 None => put_file(edit, stage, given, directory),
             };
-            put_entry(edit, given, child);
+            put_entry(edit, given, child, None);
             // What is there was read before, and is longer than this.
             stage.put_word(name * WORD, child.number());
             edit.savepoint();
@@ -223,7 +224,10 @@ fn put_file(edit: Edit, stage: &'static Bytes, given: Given, directory: InodeId)
         marked.fill(new.field(Inode::count), count);
         marked.fill(new.field(Inode::above), 0);
         marked.fill(new.field(Inode::cookie), from.word(saved::COOKIE) as i32);
-        edit.set(row.is_absent(), count > 0);
+        edit.set(
+            row.absent(),
+            if count > 0 { Absent::All } else { Absent::None },
+        );
         return free.id;
     }
     let contents = from.long(saved::CONTENTS);
@@ -275,21 +279,27 @@ fn put_places(edit: Edit, row: &'static Inode, places: &Bytes) {
         edit.set(row.double(), Place::OnDisk);
     }
 }
-/// Gives a file its name, behind those that have come before. Nobody can find it yet. Until somebody can, the word for the next name
-/// with its hash is free. It leads to the name itself when the file was there already, for [`has_brought_file`].
+/// Add to the private list of names coming together, or publish a single name just before the
+/// next one to be considered for eviction. A private name uses its bucket link to remember
+/// whether its file was there before, see `has_brought_file`.
 #[inline(always)]
-fn put_entry(edit: Edit, given: Given, child: InodeId) {
+fn put_entry(edit: Edit, given: Given, child: InodeId, here: Option<(InodeId, Option<EntryId>)>) {
     let Some(free) = Free::<EntryId>::find(edit.quiet()) else {
         ground::broken(ground::Place::FreeRowsMissing, 0);
     };
-    let last = head().coming_last().get();
+    let (first, last, before) = match here {
+        Some((directory, before)) => (directory.row().first(), directory.row().last(), before),
+        None => (head().coming_first(), head().coming_last(), None),
+    };
+    let behind = before.map_or(last, |entry| entry.row().previous());
+    let previous = behind.get();
     let name = Name::new(given.name);
 
     let mut notes = edit.notes();
     let taking = free.note(&mut notes);
     let next = notes.note(free.id.row().next());
-    let link = notes.note(last.map_or(head().coming_first(), |last| last.row().next()));
-    let last_name = notes.note(head().coming_last());
+    let link = notes.note(previous.map_or(first, |entry| entry.row().next()));
+    let back = notes.note(behind);
     let marked = notes.mark();
     taking.take(marked);
     let new = free.fresh();
@@ -301,13 +311,16 @@ fn put_entry(edit: Edit, given: Given, child: InodeId) {
         name.text.len() | dentry_flag::SAVED as u32,
     );
     marked.fill(new.field(Entry::cookie), given.cookie);
-    marked.put(next, None);
-    marked.fill(new.field(Entry::previous), last);
+    marked.put(next, before);
+    marked.fill(new.field(Entry::previous), previous);
     marked.fill(new.field(Entry::dirty), 0);
     marked.fill(new.field(Entry::bucket_next), given.row.map(|_| free.id));
     marked.put(link, Some(free.id));
-    marked.put(last_name, Some(free.id));
+    marked.put(back, Some(free.id));
     put_name(edit, new, name.text);
+    if let Some((directory, _)) = here {
+        show_name(edit, free.id, directory);
+    }
 }
 
 /// All names of the directory have come. From here on everybody finds them. Answers 0 when nobody needs them any more.
@@ -350,7 +363,7 @@ pub fn show_names(edit: Edit, directory: InodeId) {
         edit.savepoint();
     }
     edit.open_names(Names::Come, directory, directory);
-    edit.set(directory.row().is_absent(), false);
+    edit.set(directory.row().absent(), Absent::None);
     edit.set(head().coming_in(), None);
     edit.savepoint();
 }
@@ -425,7 +438,7 @@ pub extern "C" fn let_names_go(caller: u32, inode: i32, file: u32, keep: i32) ->
         let has_names = is_still(inode, file)
             && row.mode().get().is(FileType::Dir)
             && !row.count().is(0)
-            && !row.is_absent().get();
+            && row.absent().is(Absent::None);
         if !has_names {
             return Ok::<_, Refusal>(Leaving::NotHere);
         }
@@ -434,18 +447,23 @@ pub extern "C" fn let_names_go(caller: u32, inode: i32, file: u32, keep: i32) ->
         }
         // Whoever finds a name can still use it, and whoever doesn't asks for it.
         edit.open_names(Names::Move, inode, inode);
-        edit.set(row.is_absent(), true);
-        edit.savepoint();
-        while let Some(entry) = row.first().get() {
-            let_name_go(edit, inode, entry, made);
-            edit.savepoint();
-        }
+        edit.set(row.absent(), Absent::All);
+        drain(edit, inode, made);
         Ok(Leaving::Gone)
     })
     .into()
 }
+/// Everybody now sees a directory whose names need to be fetched again. After a stop,
+/// names not yet freed are still usable, like those of any partly evicted directory.
+fn drain(edit: Edit, inode: InodeId, made: &'static FreeRows) {
+    edit.savepoint();
+    while let Some(entry) = inode.row().first().get() {
+        let_name_go(edit, inode, entry, made, None);
+        edit.savepoint();
+    }
+}
 #[inline(always)]
-fn may_all_go(directory: &'static Inode, keep: Option<InodeId>) -> bool {
+pub(super) fn may_all_go(directory: &'static Inode, keep: Option<InodeId>) -> bool {
     // It has lost a name that the tree still has. That one would come back with the others.
     if !directory.dirty().is(0) {
         return false;
@@ -490,27 +508,42 @@ fn is_idle(inode: InodeId) -> bool {
 }
 /// Its file leaves memory with it, unless another name of that is still there.
 #[inline(always)]
-fn let_name_go(edit: Edit, directory: InodeId, entry: EntryId, made: &'static FreeRows) {
+fn let_name_go(
+    edit: Edit,
+    directory: InodeId,
+    entry: EntryId,
+    made: &'static FreeRows,
+    table: Option<super::away::Table>,
+) -> bool {
     let row = entry.row();
     let child = child_of(entry);
     if child.row().named().is(1) {
         pages_leave(edit, child);
     }
+    // Releasing file pages has savepoints of its own. Only after the last one may the table
+    // gain a name, in the same change that removes the entry from the directory.
+    if let Some(table) = table
+        && !super::away::add(edit, table, row.hash().get(), row.cookie().get())
+    {
+        return false;
+    }
     edit.open_names(Names::Move, directory, child);
+    let previous = row.previous().get();
     let next = row.next().get();
     let mut notes = edit.notes();
     let in_bucket = notes.note(link_to(entry, bucket(directory, row.hash().get())));
-    let first = notes.note(directory.row().first());
+    let first = notes.note(previous.map_or(directory.row().first(), |entry| entry.row().next()));
     let behind = notes.note(next.map_or(directory.row().last(), |next| next.row().previous()));
     let marked = notes.mark();
     marked.put(in_bucket, row.bucket_next().get());
     marked.put(first, next);
-    marked.put(behind, None);
+    marked.put(behind, previous);
     made.add(0, rows_of(entry));
     if loses_last_name(edit, child) {
         made.add(1, free_file(edit, child));
     }
     free_entry(edit, store::FIRST_VOLUME, entry);
+    true
 }
 /// One of its names is not in memory any more. Answers whether that was the last one there.
 #[inline(always)]

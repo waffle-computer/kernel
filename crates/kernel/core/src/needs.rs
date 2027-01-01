@@ -25,6 +25,8 @@ use ground::word::Named;
 pub enum Need {
     /// All names of a directory.
     Names(InodeId),
+    /// All names with this hash that are still on disk.
+    Hash(InodeId, u32),
     /// What a listing of this directory shows behind this cookie. Not all of its names are in memory.
     Listing(InodeId, i32),
     /// This page of a file.
@@ -63,6 +65,7 @@ impl Need {
     pub fn note(self, area: &Area) -> Refusal {
         let (of, first, count) = match self {
             Need::Names(directory) => (Some(directory), store::LOAD_NAMES, 0),
+            Need::Hash(directory, hash) => (Some(directory), store::LOAD_HASH, hash),
             Need::Listing(directory, cookie) => (Some(directory), store::LOAD_LIST, cookie as u32),
             Need::Page(inode, page) => (Some(inode), page as i32, 1),
             Need::Pages(inode, first, count) => (Some(inode), first as i32, count),
@@ -98,9 +101,14 @@ const QUESTION: u64 = !(OWN | LEFT_OVER | TOGETHER | SAVED);
 const NAMES_AT: u32 = 16;
 /// Each directory of a path may have to be brought. More means that they push each other out of memory.
 const MOST_NAMES: u32 = 4096;
+/// After so many questions a call takes only single names. Otherwise two paths can push each other out forever.
+const WHOLE_TRIES: u32 = 32;
 #[inline(always)]
 fn is_about_names(first: i32) -> bool {
-    matches!(first, store::LOAD_NAMES | store::LOAD_LIST)
+    matches!(
+        first,
+        store::LOAD_NAMES | store::LOAD_LIST | store::LOAD_HASH | store::LOAD_TABLE
+    )
 }
 #[inline(always)]
 fn one_more(first: i32) -> u32 {
@@ -185,6 +193,10 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
         asked
     };
     had_enough(first, asked)?;
+    let first = match first {
+        store::LOAD_NAMES if asked >> NAMES_AT >= WHOLE_TRIES => store::LOAD_TABLE,
+        _ => first,
+    };
     if first == SAVE {
         let ticket = ask_full_disk()?;
         area.asked_save().put(ticket);

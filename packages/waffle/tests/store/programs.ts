@@ -15,7 +15,16 @@ import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../kernel/tables/memor
 import { FOLLOW } from "../../kernel/abi/file-calls.ts"
 import type { PageLoader } from "../../store/disk/disk-loads.ts"
 import { HandleField } from "../kernel/core.ts"
-import { Head, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState } from "../../kernel/tables/store.ts"
+import {
+  Head,
+  LOAD_HASH,
+  LOAD_LIST,
+  LOAD_TABLE,
+  LOAD_NAMES,
+  LOAD_ROOM,
+  LoadField,
+  LoadState,
+} from "../../kernel/tables/store.ts"
 import {
   OpenFlag,
   Errno as StoreErrno,
@@ -49,7 +58,7 @@ function whichTime(time: bigint | undefined, given: SetTime, now: SetTime): numb
   return time === TIME_NOW ? now : given
 }
 /** Answers a program as the disk Worker does it. */
-type Side = Pick<SharedDisk, "commit" | "loader">
+type Side = Pick<SharedDisk, "commit" | "loader" | "serveLoads">
 
 export class Programs {
   /** The tables that all of them share. */
@@ -67,7 +76,7 @@ export class Programs {
   /** `world` has no process yet. Without a `disk` nobody answers when they wait. */
   constructor(
     private readonly world: World,
-    disk?: Side,
+    private readonly disk?: Side,
   ) {
     const { kernel } = world
     this.at = kernel.at
@@ -99,6 +108,12 @@ export class Programs {
   onLoad = (load: number): void => {
     const { w } = this
     const [row, first] = [w[load + LoadField.INODE]!, w[load + LoadField.FIRST]!]
+    if (first === LOAD_HASH || first === LOAD_TABLE || first === LOAD_LIST) {
+      if (this.disk && this.loader === this.disk.loader) {
+        this.disk.serveLoads()
+        return
+      }
+    }
     // A commit inside bring can serve other requests. It must not take this one again.
     Atomics.store(w, load + LoadField.STATE, LoadState.NONE)
     w[load + LoadField.ERRNO] = this.bring(row, first, w[load + LoadField.COUNT]!)

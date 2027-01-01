@@ -5,13 +5,7 @@ import type { NameLimits } from "../../../kernel/core/disk/limits.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
 import { type P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
-import {
-  Absent,
-  Head,
-  InodeField as I,
-  LoadField,
-  LoadState,
-} from "../../../kernel/tables/store.ts"
+import { Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { endProcess } from "../processes.ts"
@@ -102,30 +96,19 @@ export class ListedFolder {
 
   // The programs beside it
 
-  /** A name that the table doesn't have is not asked for yet. Until then the directory says for this moment that it has no other names. */
-  private asWhole<T>(work: () => T): T {
-    const { folder } = this
-    const absent = folder.word(I.ABSENT)
-    folder.set(I.ABSENT, Absent.NONE)
-    try {
-      return work()
-    } finally {
-      folder.set(I.ABSENT, absent)
-    }
-  }
   /** Makes a new one. The longest have 255 bytes. */
   add(kind = FILE, longer = 0): string {
     const name = `${this.made++}${"n".repeat(longer)}`
     const [type, make] = KINDS[kind]!
     const path = `${DIRECTORY}/${name}`
-    this.asWhole(() => this.f.equal(`make ${name}`, make(this.h, path), 0))
+    this.f.equal(`make ${name}`, make(this.h, path), 0)
     this.put(name, type, this.fileOf(path))
     return name
   }
   remove(name: string): void {
     const path = `${DIRECTORY}/${name}`
     const isDirectory = this.names.get(name)!.type === FileType.DIR
-    const errno = this.asWhole(() => (isDirectory ? rmdir : unlink)(this.h, path))
+    const errno = (isDirectory ? rmdir : unlink)(this.h, path)
     this.f.equal(`remove ${name}`, errno, 0)
     this.lose(name)
   }
@@ -133,7 +116,7 @@ export class ListedFolder {
   rename(name: string, to = `${this.made++}moved`): void {
     const { type, file } = this.names.get(name)!
     const [from, goal] = [`${DIRECTORY}/${name}`, `${DIRECTORY}/${to}`]
-    const errno = this.asWhole(() => rename(this.h, from, goal))
+    const errno = rename(this.h, from, goal)
     this.f.equal(`rename ${name} to ${to}`, errno, 0)
     this.lose(name)
     this.lose(to)
@@ -153,7 +136,7 @@ export class ListedFolder {
   }
   /** Its number, which a listing shows too. */
   private fileOf(path: string): number {
-    return this.asWhole(() => this.h.look(path, { nofollow: true })).ino
+    return this.h.look(path, { nofollow: true }).ino
   }
 
   // Listings

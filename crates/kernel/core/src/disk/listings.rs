@@ -112,7 +112,7 @@ pub extern "C" fn names_behind(
 }
 /// Its row may have another name by now.
 #[inline(always)]
-fn is_still_named(row: &Entry, directory: InodeId, cookie: i32) -> bool {
+pub(super) fn is_still_named(row: &Entry, directory: InodeId, cookie: i32) -> bool {
     row.parent().is(Some(directory))
         && row.length().get() & dentry_flag::GONE as u32 == 0
         && row.cookie().is(cookie)

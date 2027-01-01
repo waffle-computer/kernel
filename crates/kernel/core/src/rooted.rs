@@ -345,7 +345,7 @@ impl Path {
                         .map_err(Miss::when_quiet)?;
                     return Ok(itself(above));
                 }
-                Last::Name(name) => child_by(rule, area, directory, name)?,
+                Last::Name(name) => child_by(quiet, rule, area, directory, name)?,
             };
             let Some(child) = found else {
                 return Ok(there);

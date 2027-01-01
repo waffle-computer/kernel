@@ -180,7 +180,7 @@ fn lists_for(row: &Inode) -> u32 {
         return disk_list::NONE;
     }
     if row.mode().get().is(FileType::Dir) {
-        let has_names = !row.count().is(0) && !row.is_absent().get();
+        let has_names = !row.first().is(None) || !row.away().is(None);
         return if has_names {
             disk_list::WHOLE
         } else {

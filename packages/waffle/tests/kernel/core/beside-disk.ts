@@ -14,8 +14,10 @@ import {
 } from "../../../kernel/tables/memory.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
+  Absent,
   AskField,
   DentryField,
+  fileAt,
   HandleField,
   INLINE_NAME_WORDS,
   NAME_LENGTH,
@@ -37,6 +39,9 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { AS_ITSELF, PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import type { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
+import { linksBehind } from "../../../store/disk/saved-names.ts"
+import { hashOf } from "../../../kernel/tables/name-hash.ts"
+import { tableOf } from "../audit/away.ts"
 import { pageAt } from "../audit/map.ts"
 import { diskSide } from "../disk-side.ts"
 import { freeNames, IDLE_INODE, IDLE_NAME, type Tables, unusedPages } from "../compared-tables.ts"
@@ -99,7 +104,7 @@ class LiveFiles {
     for (const [name, child] of listed) {
       const next = below(path, name)
       // What came since may have taken the place of these names, and then they come back in other rows.
-      this.look(next, names.evicted === before ? child : this.rowAt(next))
+      this.look(next, child && names.evicted === before ? child : this.rowAt(next))
     }
   }
   private says(path: string, stat: Stat): string {
@@ -132,13 +137,23 @@ class LiveFiles {
   }
   private namesIn(path: string, row: number): (readonly [name: string, row: number])[] {
     const { rows, tables } = this
-    if (rows.inode(row, InodeField.ABSENT) !== 0)
+    if (rows.inode(row, InodeField.ABSENT) === Absent.ALL)
       brought(`the names of ${path}`, this.disk.loader.names(row))
-    if (rows.inode(row, InodeField.ABSENT) !== 0) throw new Error(`the names of ${path} stay away`)
-    return Array.from(
+    const listed = Array.from(
       rows.entries(row),
       (entry) => [rows.name(entry), tables.w[entry + DentryField.CHILD]!] as const,
-    ).toSorted(([one], [other]) => (one < other ? -1 : 1))
+    )
+    // Zero says to fetch just this name on the way down. The directory may never fit whole.
+    if (rows.inode(row, InodeField.ABSENT) === Absent.SOME) {
+      const away = tableOf(tables, row)!.names
+      const file = fileAt(tables.w, tables.at, row)
+      for (const link of linksBehind(this.disk.index, file, 0, Infinity)) {
+        if (!away.has(link.cookie)) continue
+        const bytes = new Uint8Array(link.name.buffer, link.name.byteOffset, link.length)
+        listed.push([String.fromCharCode(...bytes), 0])
+      }
+    }
+    return listed.toSorted(([one], [other]) => (one < other ? -1 : 1))
   }
   private rowAt(path: string): number {
     let [row, at] = [ROOT_INO, "/"]
@@ -146,9 +161,16 @@ class LiveFiles {
       const found = this.namesIn(at, row).find(([here]) => here === name)
       at = below(at, name)
       if (!found) throw new Error(`${at} is gone`)
-      row = found[1]
+      row = found[1] || this.fetch(row, name)
     }
     return row
+  }
+  private fetch(row: number, name: string): number {
+    const words = new Int32Array(Math.ceil(name.length / Int32Array.BYTES_PER_ELEMENT))
+    const bytes = new Uint8Array(words.buffer)
+    for (let i = 0; i < name.length; i++) bytes[i] = name.charCodeAt(i)
+    brought(name, this.disk.loader.names(row, hashOf(words, name.length)))
+    return this.tables.w[this.rows.entryIn(row, name) + DentryField.CHILD]!
   }
 }
 function brought(what: string, errno: number): void {
@@ -522,7 +544,7 @@ class Disk implements Neighbour {
     const { store } = this.side.tables
     const next = (): number | undefined =>
       this.directories().find(
-        (row) => store[row * InodeField.WORDS + this.at.inode + InodeField.ABSENT] !== 0,
+        (row) => store[row * InodeField.WORDS + this.at.inode + InodeField.ABSENT] === Absent.ALL,
       )
     for (let row = next(); row !== undefined; row = next())
       if (this.disk.loader.names(row) !== 0) return

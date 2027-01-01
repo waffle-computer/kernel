@@ -1,0 +1,227 @@
+/** Which names may leave is decided under the lock. The disk Worker chooses the order and how many. */
+import type { Given, PageCache } from "../../../store/disk/helpers.ts"
+import { Errno, FileType } from "../../tables/files.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
+import {
+  Absent,
+  AWAY_FIRST_PAGE,
+  AWAY_PAGES,
+  fileAt,
+  FIRST_VOLUME,
+  Head,
+  InodeField as I,
+  PAGE_WORDS,
+} from "../../tables/store.ts"
+import { Leaving } from "../shared-numbers.ts"
+import { AwayInRust } from "./away.ts"
+import type { DiskCore, NameSeen } from "./disk.ts"
+import type { NameLimits } from "./limits.ts"
+import type { FreeRows } from "./names.ts"
+
+const FIRST: NameSeen = { entry: 0, cookie: 0 }
+const ENOUGH = 8
+const enough = (free: FreeRows, wanted: FreeRows): boolean =>
+  free.inodes >= wanted.inodes && free.entries >= wanted.entries
+const missing = (free: FreeRows, wanted: FreeRows): FreeRows => ({
+  inodes: Math.max(0, wanted.inodes - free.inodes),
+  entries: Math.max(0, wanted.entries - free.entries),
+})
+
+/** A single order for whole directories, single names and the tables themselves. */
+export class NameRoom {
+  evicted = 0
+  readonly here = new Map<number, number>()
+  private readonly cursors = new Map<number, NameSeen>()
+  private readonly away: AwayInRust
+  private readonly extra: FreeRows
+  private readonly large: number
+  private readonly few: number
+  private last = 0
+  private previous = 0
+  constructor(
+    private readonly core: DiskCore,
+    private readonly given: Pick<Given, "at" | "w" | "index" | "isTreeCurrent">,
+    cache: PageCache,
+    private readonly limits: NameLimits,
+  ) {
+    this.away = new AwayInRust(core, given, cache)
+    const { inodes, dentries } = given.at
+    this.extra = { inodes: Math.floor(inodes / ENOUGH), entries: Math.floor(dentries / ENOUGH) }
+    this.large = Math.floor(inodes / 4)
+    this.few = Math.max(8, Math.floor(inodes / 32))
+  }
+
+  /** A save can add other directories at the end. Remember the last two questions separately. */
+  asked(file: number, row: number): void {
+    if (!this.directory(file, row)) return
+    this.here.delete(file)
+    this.here.set(file, row)
+    if (file === this.last) return
+    this.previous = this.last
+    this.last = file
+  }
+  forget(file: number): void {
+    this.here.delete(file)
+    this.cursors.delete(file)
+  }
+  next(file: number): NameSeen {
+    return this.cursors.get(file) ?? FIRST
+  }
+  /** Only the disk Worker can free the row or give its table back. */
+  private directory(file: number, row: number): number {
+    const { at, w } = this.given
+    const inode = at.inode + row * I.WORDS
+    if (fileAt(w, at, row) !== file || w[inode + I.VOLUME] !== FIRST_VOLUME) return 0
+    return w[inode + I.MODE]! >>> TYPE_SHIFT === FileType.DIR ? inode : 0
+  }
+
+  // Tables leave only for other tables, never for rows.
+  table(row: number, file: number, keep: number, late = false): number {
+    const admit = (pages: number): boolean => this.admit(file, pages, keep, late)
+    const errno = this.away.make(row, this.limits.tablePages, admit)
+    if (errno === 0) this.here.set(file, row)
+    return errno
+  }
+  private pages(file: number, row: number): number {
+    const inode = this.directory(file, row)
+    if (!inode) return 0
+    const { w, at } = this.given
+    const table = w[inode + I.AWAY]!
+    return table === 0 ? 0 : AWAY_FIRST_PAGE + w[at.page + table * PAGE_WORDS + AWAY_PAGES]!
+  }
+  private admit(file: number, pages: number, keep: number, late: boolean): boolean {
+    const { tablePagesLimit, tablePagesMost } = this.limits
+    let total = pages
+    for (const [other, row] of this.here) if (other !== file) total += this.pages(other, row)
+    if (late || !this.given.isTreeCurrent()) return total <= tablePagesMost
+    for (const [other, row] of this.here) {
+      if (total <= tablePagesLimit) break
+      if (other === file || other === this.last || other === this.previous || row === keep) continue
+      const size = this.pages(other, row)
+      if (!size) continue
+      if (!this.release(row, other, keep)) {
+        // A table may have grown before a program pinned one of the remaining names.
+        total += this.pages(other, row) - size
+        continue
+      }
+      total -= size
+      this.forget(other)
+      this.left()
+    }
+    return total <= tablePagesMost
+  }
+
+  private release(row: number, file: number, keep: number): boolean {
+    const result = this.core.letAwayGo(row, file, keep)
+    if (result !== -Errno.AGAIN) return result === Leaving.Gone
+    const { w, at } = this.given
+    const inode = at.inode + row * I.WORDS
+    const here = w[inode + I.COUNT]! - w[inode + I.AWAY_COUNT]!
+    const free = { inodes: 0, entries: 0 }
+    this.some(row, file, keep, free, { inodes: here, entries: here }, 0, here, true)
+    return this.core.letAwayGo(row, file) === Leaving.Gone
+  }
+
+  tidy(): void {
+    this.makeRoom(this.extra)
+  }
+  /** `keep` is the directory that is coming whole, if any. */
+  makeRoom(wanted: FreeRows, keep = 0): boolean {
+    if (enough(this.core.countFreeRows(wanted), wanted)) return true
+    const most = {
+      inodes: wanted.inodes + this.extra.inodes,
+      entries: wanted.entries + this.extra.entries,
+    }
+    const free = this.core.countFreeRows(most)
+    if (!this.given.isTreeCurrent()) return false
+    // Let children leave before their parents. A whole directory takes last names only
+    // until it fits, or two such reads could keep a concurrent rename from finishing.
+    while (!enough(free, most)) {
+      const before = this.evicted
+      this.pass(free, most, keep, this.few)
+      this.wholeDirectories(free, most, keep)
+      this.pass(free, keep ? wanted : most, keep, 0)
+      if (before === this.evicted) break
+    }
+    return enough(this.core.countFreeRows(wanted), wanted)
+  }
+  /** All eligible small directories, in order. Tests also use this to make entire paths cold. */
+  wholeDirectories(free: FreeRows, target: FreeRows, keep: number): void {
+    if (!this.given.isTreeCurrent()) return
+    for (const [file, row] of this.here) {
+      if (enough(free, target)) break
+      const inode = this.directory(file, row)
+      if (!inode || row === keep) continue
+      const { w } = this.given
+      if (w[inode + I.COUNT]! > this.large || w[inode + I.ABSENT] !== Absent.NONE) continue
+      this.whole(row, file, keep, free)
+    }
+  }
+  /** First single names above the reserve, finally any remaining name. */
+  private pass(free: FreeRows, target: FreeRows, keep: number, left: number): void {
+    const { w } = this.given
+    for (const [file, row] of this.here) {
+      if (enough(free, target)) break
+      if (row === keep) continue
+      const inode = this.directory(file, row)
+      if (!inode || w[inode + I.ABSENT] === Absent.ALL) {
+        this.forget(file)
+        continue
+      }
+      const count = w[inode + I.COUNT]!
+      const single = count > this.large || w[inode + I.ABSENT] === Absent.SOME
+      if (!single && left > 0) continue
+      const here = count - w[inode + I.AWAY_COUNT]!
+      if (here > left) this.some(row, file, keep, free, target, left, here)
+    }
+  }
+  private whole(row: number, file: number, keep: number, free: FreeRows): void {
+    const { leaving, made } = this.core.letNamesGo(row, file, keep)
+    if (leaving !== Leaving.Stays) this.forget(file)
+    if (leaving === Leaving.Gone) this.credit(free, made)
+  }
+  private some(
+    row: number,
+    file: number,
+    keep: number,
+    free: FreeRows,
+    target: FreeRows,
+    left: number,
+    here: number,
+    releasing = false,
+  ): void {
+    // One trip around this directory, even if programs keep adding names between holds.
+    let remade = false
+    while (here > 0 && !enough(free, target)) {
+      const most = Math.min(this.limits.atOnce, here)
+      const { looked, next, made } = this.core.letSomeGo(
+        row,
+        file,
+        keep,
+        this.next(file),
+        left,
+        most,
+        missing(free, target),
+      )
+      this.cursors.set(file, next)
+      if (made.entries > 0) this.credit(free, made)
+      if (looked === -Errno.NOSPC) {
+        // Rebuilding the table being released must not start another round of releases.
+        if (remade || this.table(row, file, keep, releasing) !== 0) break
+        remade = true
+        Object.assign(free, this.core.countFreeRows(target))
+        continue
+      }
+      if (looked < most) break
+      here -= looked
+    }
+  }
+  private credit(free: FreeRows, made: FreeRows): void {
+    free.inodes += made.inodes
+    free.entries += made.entries
+    this.left()
+  }
+  private left(): void {
+    this.given.w[Head.NAMES_OUT] = ++this.evicted
+  }
+}

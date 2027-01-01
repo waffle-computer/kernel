@@ -322,6 +322,14 @@ function withTable(h: Hand): void {
   isTable(beside(h))
 }
 
+const FIRST_NAME = { entry: 0, cookie: 0 }
+function singleName(disk: DiskCore): void {
+  const { inode, file, names, here } = cold
+  const name = names[0]!
+  putGiven(disk.stage, 0, name, here.get(name.file) ?? 0)
+  expect("a name comes", disk.putOneName(inode, file, FIRST_NAME) > 0, true)
+}
+
 /** The question of the first process. It waits for nothing, so whatever it gets is over at once. */
 const ASKED = FIRST_PROCESS_LOAD
 /** What a listing shows, in two pages. */
@@ -544,6 +552,26 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
       fillTable(h, beside(h))
     },
     call: (h) => isTable(coreOf(h.world)),
+    worker,
+  },
+  "a saved name comes alone": {
+    prepare: withTable,
+    call: (h) => singleName(coreOf(h.world)),
+    worker,
+  },
+  "a saved name leaves alone": {
+    prepare(h) {
+      withTable(h)
+      singleName(beside(h))
+    },
+    call(h) {
+      const disk = coreOf(h.world)
+      const { made } = disk.letSomeGo(cold.inode, cold.file, 0, FIRST_NAME, 0, 1, {
+        inodes: 1,
+        entries: 1,
+      })
+      expect("it has left", made.entries > 0, true)
+    },
     worker,
   },
   "a directory loses its table": {

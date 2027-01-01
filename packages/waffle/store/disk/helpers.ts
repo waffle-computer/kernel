@@ -33,13 +33,15 @@ export interface Changes {
    */
   listen(isSaving: boolean, looksAgain: boolean): boolean
 }
-/** Names that are saved can leave memory too, a directory at a time. */
+/** Names that are saved can leave memory together or one at a time. */
 export interface NameCache extends NamesInMemory {
   /** Directories that came from disk, and that left memory. */
   readonly brought: number
   readonly evicted: number
   /** Brings the names of the directory in `row` into memory, with the files they lead to. 0, or -errno. */
-  bring(row: number): number
+  bring(row: number, first?: number, hash?: number, afterSave?: boolean): number
+  /** A listing also makes the directory one of those most recently asked for. */
+  asked(row: number): void
   /** After a commit: lets directories leave when little of the tables is free. */
   tidy(): void
 }

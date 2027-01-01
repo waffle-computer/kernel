@@ -14,12 +14,12 @@ use super::{Done, WORD, begin};
 use abi::layout::{Absent, Errno, FileType, Leaving, map_page, store};
 use abi::{Answer, Refusal};
 use ground::Cut;
-use ground::edit::{Edit, edit};
+use ground::edit::{Edit, Names, edit};
 use ground::held_pages::{HeldPage, Unused, first_for_table, hold_for_table, hold_none_for_table};
 use ground::ids::{InodeId, PageId};
-use ground::lock::{self, Locked};
+use ground::lock::{self, Locked, Quiet};
 use ground::tables::store::{PAGE_WORDS, Place, spread};
-use ground::word::Word;
+use ground::word::{Named, Word};
 
 /// So many places are in one page. A table uses at most three quarters of them, so that each search finds an end.
 const PLACES: u32 = store::AWAY_PLACES as u32;
@@ -55,7 +55,7 @@ pub struct Table {
 }
 impl Table {
     #[inline(always)]
-    fn of(_: Locked, directory: InodeId) -> Option<Table> {
+    fn of(_: Quiet, directory: InodeId) -> Option<Table> {
         let numbers = directory.row().away().get()?;
         let pages = numbers.map().at(PAGES).raw().get() as u32;
         Some(Table {
@@ -103,6 +103,16 @@ impl Table {
     pub fn has(self, hash: u32, cookie: i32) -> bool {
         !self.search(hash, |spot| spot.cookie.is(cookie)).is_empty()
     }
+}
+/// Whether a lookup that missed in memory needs to ask the disk.
+#[inline(never)]
+pub fn has_hash(quiet: Quiet, directory: InodeId, hash: u32) -> bool {
+    let Some(table) = Table::of(quiet, directory) else {
+        ground::broken(ground::Place::TornNameTable, directory.number());
+    };
+    !table
+        .search(hash, |spot| spot.hash.is(hash as i32) && !spot.is_free())
+        .is_empty()
 }
 /// Whether so many places in use are not too many.
 #[inline(always)]
@@ -227,7 +237,7 @@ pub fn give_up(locked: Locked) {
 /// The pages of its table are free, if it has one.
 #[inline(never)]
 fn free_pages(edit: Edit, directory: InodeId) {
-    let Some(table) = Table::of(*edit, directory) else {
+    let Some(table) = Table::of(edit.quiet(), directory) else {
         return;
     };
     let mut unused = Unused::NONE;
@@ -257,9 +267,16 @@ pub fn lose_table(edit: Edit, directory: InodeId) {
     edit.set(row.away_used(), 0);
     edit.set(row.absent(), absent);
 }
-/// Lets the table of a directory go, if all of its names are only on the disk.
+/// Only a table with no resident names can leave. Under pressure, EAGAIN says
+/// that all remaining names may leave. The Worker moves them in bounded parts.
 #[unsafe(no_mangle)]
-pub extern "C" fn let_away_go(caller: u32, inode: i32, file: u32) -> Answer {
+pub extern "C" fn let_away_go(
+    caller: u32,
+    inode: i32,
+    file: u32,
+    release_names: bool,
+    keep: i32,
+) -> Answer {
     let (me, mut outside) = begin(caller);
     let inode = inode_at(inode);
     edit(&mut outside, me, |edit| {
@@ -267,10 +284,16 @@ pub extern "C" fn let_away_go(caller: u32, inode: i32, file: u32) -> Answer {
         if !is_directory(inode, file) || row.away().is(None) {
             return Ok::<_, Refusal>(Leaving::NotHere);
         }
-        // Before a save the tree can have a name that is gone. It would come back with the others.
-        if !row.first().is(None) || !row.dirty().is(0) {
+        if !release_names && !row.first().is(None) {
             return Ok(Leaving::Stays);
         }
+        if !super::names::may_all_go(row, InodeId::from_word(keep)) {
+            return Ok(Leaving::Stays);
+        }
+        if !row.first().is(None) {
+            return Err(Errno::EAGAIN.into());
+        }
+        edit.open_names(Names::Move, inode, inode);
         lose_table(edit, inode);
         Ok(Leaving::Gone)
     })
@@ -282,7 +305,7 @@ pub extern "C" fn let_away_go(caller: u32, inode: i32, file: u32) -> Answer {
 /// From here on this name is only on the disk. False when too many places are in use. Then nothing has changed, and the table has to be
 /// made anew first.
 #[inline(always)]
-fn add(edit: Edit, table: Table, hash: u32, cookie: i32) -> bool {
+pub(super) fn add(edit: Edit, table: Table, hash: u32, cookie: i32) -> bool {
     let row = table.directory.row();
     let spot = table.search(hash, Spot::is_free);
     let used = row.away_used().get() + spot.is_empty() as u32;
@@ -297,7 +320,7 @@ fn add(edit: Edit, table: Table, hash: u32, cookie: i32) -> bool {
 }
 /// It comes into memory. False when it is not in the table.
 #[inline(always)]
-fn remove(edit: Edit, table: Table, hash: u32, cookie: i32) -> bool {
+pub(super) fn remove(edit: Edit, table: Table, hash: u32, cookie: i32) -> bool {
     let spot = table.search(hash, |spot| spot.cookie.is(cookie));
     if spot.is_empty() {
         return false;
@@ -334,33 +357,5 @@ pub fn table_of(locked: Locked, inode: InodeId, file: u32) -> Option<Table> {
     if !is_directory(inode, file) {
         return None;
     }
-    Table::of(locked, inode)
-}
-/// [`add`] by itself. As long as no name leaves without all others of its directory, only tests need it.
-#[unsafe(no_mangle)]
-pub extern "C" fn add_away(caller: u32, inode: i32, file: u32, hash: u32, cookie: i32) -> Answer {
-    let (me, mut outside) = begin(caller);
-    let inode = inode_at(inode);
-    edit(&mut outside, me, |edit| {
-        let table = table_of(*edit, inode, file);
-        Ok::<_, Refusal>(table.is_some_and(|table| add(edit, table, hash, cookie)))
-    })
-    .into()
-}
-/// The same for [`remove`].
-#[unsafe(no_mangle)]
-pub extern "C" fn remove_away(
-    caller: u32,
-    inode: i32,
-    file: u32,
-    hash: u32,
-    cookie: i32,
-) -> Answer {
-    let (me, mut outside) = begin(caller);
-    let inode = inode_at(inode);
-    edit(&mut outside, me, |edit| {
-        let table = table_of(*edit, inode, file);
-        Ok::<_, Refusal>(table.is_some_and(|table| remove(edit, table, hash, cookie)))
-    })
-    .into()
+    Table::of(locked.quiet(), inode)
 }
