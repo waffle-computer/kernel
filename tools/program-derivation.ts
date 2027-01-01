@@ -3,12 +3,11 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import {
-  isProgramOptimizationLevel,
-  ProgramOptimizationLevel,
   programOptimizationEnvironment,
-  programOptimizationFlagsAt,
+  programOptimizationFlagsFor,
   programOptimizationPolicy,
   programOptimizer,
+  recordedOptimizationSettings,
   verifyCommandTables,
 } from "./program-optimize.ts"
 import {
@@ -202,7 +201,7 @@ export function validateDerivation(
       policy: programOptimizationPolicy,
       version: programOptimizer.version,
       sha256: programOptimizer.linuxX64Sha256,
-      flags: Array.from(programOptimizationFlagsAt(recordedLevel(tool.flags))),
+      flags: Array.from(programOptimizationFlagsFor(recordedOptimizationSettings(tool.flags))),
       environment: programOptimizationEnvironment,
     },
     "Unpinned optimizer policy",
@@ -227,13 +226,6 @@ export function validateDerivation(
     layout,
     symbolBytes,
   )
-}
-
-/** The level the receipt says `wasm-opt` ran at. The caller compares the complete flags, so a list
- * without a known level fails there. */
-function recordedLevel(flags: unknown): ProgramOptimizationLevel {
-  const recorded: readonly unknown[] = Array.isArray(flags) ? flags : []
-  return recorded.find(isProgramOptimizationLevel) ?? ProgramOptimizationLevel.Size
 }
 
 /** Without a step, the stripped bytes are the final bytes. */

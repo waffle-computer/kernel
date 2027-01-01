@@ -30,6 +30,8 @@ import {
   validatePreparedProgram,
   stagedProgramFiles,
   stageProgram,
+  type StageProgramOptions,
+  stripWasmNames,
 } from "./program-build-tools.ts"
 import { programBytesIdentity, validateProgramDerivation } from "./program-derivation.ts"
 import { linkForkingProgram } from "./program-fork-fixture.ts"
@@ -63,10 +65,14 @@ function scratch<T>(run: (directory: string) => T): T {
   }
 }
 
+interface StagedOptions extends Pick<StageProgramOptions, "emitSymbols" | "oneCallerInlineMaxNodes"> {
+  readonly continuation?: boolean
+}
+
 function staged(
   directory: string,
   input: Uint8Array,
-  { emitSymbols = false, continuation = false } = {},
+  { continuation = false, ...options }: StagedOptions = {},
 ) {
   const source = resolve(directory, "input.wasm")
   const output = resolve(directory, "dist/program.wasm")
@@ -74,8 +80,8 @@ function staged(
   writeFileSync(source, input)
   const verification = continuation ? { forkProfile: ContinuationAbi.fork_profile } : {}
   const receipt = stageProgram(source, output, verification, undefined, {
+    ...options,
     prepare: wafflifyPreparation,
-    emitSymbols,
   })
   const [optimized, strip, step] = receipt.operations
   assert.ok(optimized && strip && step && receipt.operations.length === 3)
@@ -131,6 +137,28 @@ test("staging keeps large functions out of their only caller", () => {
     const { bytes } = staged(directory, singleCallerFixture())
     assert.ok(bytes.length > OPTIMIZING_TIER_BYTES, "one merged body would cross the cutoff")
   })
+})
+
+test("a build can keep smaller functions out of their only caller", () => {
+  scratch((directory) => {
+    // Each part is below the usual limit, and together they make one body over the cutoff.
+    const parts = singleCallerFixture(12)
+    const oneCallerInlineMaxNodes = 1_000
+    const { receipt, bytes } = staged(directory, parts, { oneCallerInlineMaxNodes })
+    validateProgramDerivation(receipt, bytes, undefined, undefined, wafflifyPreparation)
+    const refusal =
+      /function 0 `_start` has a body of \d{6} bytes, over the .* of 100000 bytes .*`oneCallerInlineMaxNodes` of stageProgram/
+    assert.throws(() => staged(directory, parts), refusal)
+  })
+})
+
+test("both Wafflify backends name the function they refuse, when its name is known", async () => {
+  const named = singleCallerFixture(1)
+  const stripped = stripWasmNames(named)
+  for (const backend of [wafflifyPreparation, await loadWafflifyPreparation()]) {
+    assert.throws(() => backend.prepare(stripped, named), /function 1 `part0` has a body of/)
+    assert.throws(() => backend.prepare(stripped), /function 1 has a body of/)
+  }
 })
 
 test("staging prepares the stripped program and publishes its receipt module", () => {

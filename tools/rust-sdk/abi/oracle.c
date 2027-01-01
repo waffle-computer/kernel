@@ -54,6 +54,7 @@
 #include <sys/select.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/inotify.h>
 #include <sys/timerfd.h>
 #include <sys/signalfd.h>
 #include <spawn.h>

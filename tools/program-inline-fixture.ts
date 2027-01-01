@@ -1,4 +1,4 @@
-// A guest whose two functions fit in one body only until the interrupt pass adds its checkpoints.
+// A guest whose functions fit in one body only until the interrupt pass adds its checkpoints.
 import {
   WASM_BLOCK_VOID,
   WASM_FUNC_TYPE,
@@ -6,9 +6,17 @@ import {
   WasmOp,
   WasmSection,
 } from "./wasm-format.ts"
-import { header, section, text, u32, vector } from "./program-symbols-fixture.ts"
+import {
+  functionNameMap,
+  header,
+  nameSection,
+  section,
+  text,
+  u32,
+  vector,
+} from "./program-symbols-fixture.ts"
 
-const STORES = 5_100
+const STORES = 10_200
 const STORES_PER_LOOP = 25
 /** Where the stores start, so that every offset takes the same number of bytes. */
 const FIRST_OFFSET = 16_384
@@ -33,8 +41,8 @@ function functionBody(code: readonly number[]): number[] {
   return u32(body.length).concat(body)
 }
 
-function largeBody(first: number): number[] {
-  const indices = Array.from({ length: STORES }, (_, index) => first + index)
+function largeBody(first: number, stores: number): number[] {
+  const indices = Array.from({ length: stores }, (_, index) => first + index)
   return functionBody(
     indices.flatMap((index) =>
       index % STORES_PER_LOOP === 0 ? store(index).concat(wait(index)) : store(index),
@@ -42,16 +50,23 @@ function largeBody(first: number): number[] {
   )
 }
 
-/** `_start` is the only caller of two functions of about 48,000 bytes each. */
-export function singleCallerFixture(): Uint8Array {
-  const start = functionBody([WasmOp.Call, 1, WasmOp.Call, 2])
+/** `_start` is the only caller of `parts` functions, which have about 96,000 bytes together. */
+export function singleCallerFixture(parts = 2): Uint8Array {
+  const indices = Array.from({ length: parts }, (_, index) => index)
+  const stores = STORES / parts
+  const start = functionBody(indices.flatMap((index) => [WasmOp.Call, index + 1]))
+  const names = ["_start"].concat(indices.map((index) => `part${index}`))
   return Uint8Array.from(
     header.concat(
       section(WasmSection.Type, vector([[WASM_FUNC_TYPE, 0, 0]])),
-      section(WasmSection.Function, vector([[0], [0], [0]])),
+      section(WasmSection.Function, vector(names.map(() => [0]))),
       section(WasmSection.Memory, [1, 1, 1].concat(u32(4096))),
       section(WasmSection.Export, vector([text("_start").concat([WasmImportKind.Function, 0])])),
-      section(WasmSection.Code, vector([start, largeBody(0), largeBody(STORES)])),
+      section(
+        WasmSection.Code,
+        vector([start].concat(indices.map((index) => largeBody(index * stores, stores)))),
+      ),
+      nameSection([[1, functionNameMap(names.map((name, index) => [index, name]))]]),
     ),
   )
 }
