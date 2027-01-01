@@ -41,6 +41,16 @@ export interface Waiting {
 /** Tries once to get memory. Undefined when it has that, or why not. */
 export type Attempt = () => unknown
 
+async function tried<Made extends object>(
+  make: () => Promise<Made>,
+): Promise<{ readonly made?: Made; readonly error?: unknown }> {
+  try {
+    return { made: await make() }
+  } catch (error) {
+    return { error }
+  }
+}
+
 export class MemoryBudget {
   /**
    * `giveUp` drops what this Worker only keeps, and hears whether the engine had no memory. With `checked` it throws when a Worker
@@ -252,6 +262,32 @@ export class MemoryBudget {
       left: (rounds?.left ?? (isLast ? LAST_TRIES : ROOM_TRIES)) - 1,
     }
     return this.waitFor(p, at, next, rounds ? ForRoom.GOES_ON : ForRoom.BEGINS)
+  }
+  /**
+   * The same for work that takes its time, and that several processes may wait for: what `make` makes, once the engine has memory for
+   * it. They share these rounds. After one that failed `mayComeLater` says whether another is worth it, and it is asked again after each
+   * wait, because meanwhile nobody may want it any more. Throws what the last one threw.
+   */
+  async roomToMake<Made extends object>(
+    make: () => Promise<Made>,
+    mayComeLater: (error: unknown) => boolean,
+  ): Promise<Made> {
+    for (let round = 0; ; round++) {
+      const { made, error } = await tried(make)
+      if (made !== undefined) {
+        // As in `room`: what this Worker gave up was enough.
+        if (round === 1) this.kernel.starve(true)
+        return made
+      }
+      if (round > ROOM_TRIES || !mayComeLater(error)) throw error
+      if (round > 0) await this.othersMakeRoom()
+      if (!mayComeLater(error)) throw error
+      this.giveUp(true)
+    }
+  }
+  private async othersMakeRoom(): Promise<void> {
+    this.kernel.starve(true)
+    await new Promise<void>((goOn) => void setTimeout(goOn, ROOM_WAIT_MS))
   }
   private waitFor(p: Task, at: Waiting, rounds: Rounds, needsRoom: ForRoom): number {
     at.rounds = rounds

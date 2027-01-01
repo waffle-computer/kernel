@@ -36,7 +36,7 @@ import { page } from "../graphics/questions.ts"
 import type { KnownMemory, SharedImages } from "./shared-images.ts"
 import { compileNow } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
-import { forkErrno } from "./fork-errno.ts"
+import { forkErrno, mayForkLater } from "./fork-errno.ts"
 import {
   adopt,
   arenaOf,
@@ -71,7 +71,7 @@ import { Instances } from "./instances/instances.ts"
 import type { MemoryBudget, Waiting } from "./instances/memory-budget.ts"
 import { reasonOf } from "./instances/refusal.ts"
 import { Room } from "./instances/room.ts"
-import { type Copies, type Counters, type HostOptions, Spread } from "./options.ts"
+import { type Copies, type Counters, type Forking, type HostOptions, Spread } from "./options.ts"
 import { forkInside, PackedError, strangerProblem } from "./packed.ts"
 import type { Slots } from "./instances/slots.ts"
 import { traced } from "./traced.ts"
@@ -743,17 +743,33 @@ export abstract class Host implements Lifecycle {
   protected abstract awaitCompanion(p: Task, program: Program): number
   protected loadCompanion(program: Program): void {
     const file = program.companions.length
+    const forking = {
+      id: program.id,
+      module: program.module!,
+      bytes: () => this.bytesOf(program),
+    }
     void this.workOn(
       program,
       (signal) =>
-        this.options.companion(
-          { id: program.id, module: program.module!, bytes: () => this.bytesOf(program) },
-          file,
-          signal,
+        this.budget.roomToMake(
+          () => this.makeCopies(forking, file, signal),
+          // What is loaded ahead takes nothing from others. Who begins to wait meanwhile is a reason to go on.
+          (error) => !signal.aborted && program.waiting.length > 0 && mayForkLater(error),
         ),
       (copies) => this.gotCopies(program, copies, file),
       (error) => this.noCompanion(program, error),
     )
+  }
+  private async makeCopies(program: Forking, file: number, signal: AbortSignal): Promise<Copies> {
+    let isMade = true
+    try {
+      const copies = await this.options.companion(program, file, signal)
+      isMade = copies.hasAll
+      return copies
+    } finally {
+      // The tool had a memory for it, or perhaps had one.
+      if (isMade) this.slots.leftBehind()
+    }
   }
   /** Only a program with a number can fork. */
   private bytesOf({ id, source }: Program): Uint8Array<ArrayBuffer> {

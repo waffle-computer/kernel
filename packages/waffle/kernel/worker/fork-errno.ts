@@ -1,4 +1,6 @@
 /** What `fork` ends with when what the child needs can't be had. */
+import { WafflifyMemoryError } from "../../interrupt/wafflify.ts"
+import { WAFFLIFY_MAXIMUM_BYTES } from "../../memory/wafflify-limits.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { EIO, ENOMEM } from "../abi/wire.ts"
 
@@ -11,10 +13,17 @@ export class NoForkFile extends Error {
 }
 /**
  * Not `EAGAIN`, because then a shell would wait and fork again for a file that may not exist. An engine without memory
- * throws what `isFailedAllocation` knows, or an `InternalError`.
+ * throws what `isFailedAllocation` knows, or an `InternalError`. The tool has an error of its own when its memory can't grow.
  */
 export function forkErrno(error: unknown): number {
   if (error instanceof NoForkFile) return error.errno
-  const isMemory = isFailedAllocation(error) || (error as Error)?.name === "InternalError"
+  const isMemory =
+    isFailedAllocation(error) ||
+    error instanceof WafflifyMemoryError ||
+    (error as Error)?.name === "InternalError"
   return isMemory ? ENOMEM : EIO
 }
+/** Whether it may work once somebody has given up memory. A program can also be so large that the tool never gets enough for it. */
+export const mayForkLater = (error: unknown): boolean =>
+  forkErrno(error) === ENOMEM &&
+  !(error instanceof WafflifyMemoryError && error.memoryBytes > WAFFLIFY_MAXIMUM_BYTES)
