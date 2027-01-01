@@ -3,7 +3,7 @@
  * it. Each Worker counts its own in the tables, so the count is right when a Worker lives longer than its programs, and
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
-import { ForRoom, type Rounds, type Task } from "../task/task.ts"
+import { ForRoom, type Rounds, type Task, type Turns } from "../task/task.ts"
 import type { WorkerKernel as Kernel } from "../task/binding.ts"
 import type { MemoryLimits, MemoryRoom } from "../../tables/process.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
@@ -33,6 +33,14 @@ const SHORT: Patience = { tries: ROOM_TRIES, waitMs: 25 }
  */
 export const LAST_TRIES = 30
 const LONG: Patience = { tries: LAST_TRIES, waitMs: 100 }
+/** The turns that still count. When a wait becomes a long one it begins anew, and that only once, so every wait has an end. */
+const stillCounting = <T extends Turns>(turns: T | undefined, patience: Patience): T | undefined =>
+  patience === LONG && !turns?.wasLong ? undefined : turns
+/** What is left of them after the next one. */
+const turnsAfter = (turns: Turns | undefined, patience: Patience): Turns => ({
+  left: Math.min(turns?.left ?? Infinity, patience.tries) - 1,
+  wasLong: patience === LONG || turns?.wasLong === true,
+})
 
 /** Memory that counts although no program has it. */
 export interface Held {
@@ -272,15 +280,16 @@ export class MemoryBudget {
       if (isExhausted(before)) kernel.starve(true)
       return 0
     }
-    const isOver = rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)
+    const patience = isLast ? LONG : this.patienceAfter(why)
+    const counting = stillCounting(rounds, patience)
+    const isOver = counting && (counting.left === 0 || kernel.memoryHeld() >= counting.held)
     if (isOver || !mayPass(why)) return -reasonOf(why)
     kernel.starve(isExhausted(why))
     const canChange = isLast || isExhausted(why) || why instanceof NotHeardYet
-    const { tries, waitMs } = isLast ? LONG : this.patienceAfter(why)
     const next = {
+      ...turnsAfter(counting, patience),
       held: canChange ? Infinity : kernel.memoryHeld(),
-      until: performance.now() + waitMs,
-      left: Math.min(rounds?.left ?? tries, tries) - 1,
+      until: performance.now() + patience.waitMs,
     }
     return this.waitFor(p, at, next, rounds ? ForRoom.GOES_ON : ForRoom.BEGINS)
   }
@@ -298,7 +307,7 @@ export class MemoryBudget {
     isWanted: () => boolean,
     mayComeLater: (error: unknown) => boolean,
   ): Promise<Made> {
-    let left = Infinity
+    let turns: Turns | undefined
     for (let round = 0; ; round++) {
       const { made, error } = await tried(make)
       if (made !== undefined) {
@@ -306,11 +315,14 @@ export class MemoryBudget {
         if (round === 1 && isWanted()) this.kernel.starve(true)
         return made
       }
-      const { tries, waitMs } = this.patienceAfter(error)
-      // Once more than there are waits, for what this Worker gives up itself.
-      left = Math.min(left - 1, tries + 1)
-      if (left === 0 || !isWanted() || !mayComeLater(error)) throw error
-      if (round > 0) await this.othersMakeRoom(waitMs)
+      const patience = this.patienceAfter(error)
+      const counting = stillCounting(turns, patience)
+      if (counting?.left === 0 || !isWanted() || !mayComeLater(error)) throw error
+      // After the first try this Worker only gives up something itself.
+      if (round > 0) {
+        turns = turnsAfter(counting, patience)
+        await this.othersMakeRoom(patience.waitMs)
+      }
       if (!isWanted()) throw error
       this.giveUp(true)
     }

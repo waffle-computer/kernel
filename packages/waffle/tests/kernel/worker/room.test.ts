@@ -214,47 +214,80 @@ test("nobody waits when only they are in the way, because no engine gives one ba
   expect(budget.hold(p, { rounds: undefined }, LARGE * PAGE)).toBe(-ENOMEM)
   expect(mine.asked).toBe(0)
 })
-/** Asks until there is an answer, and says how often that was. The engine has memory from this round on. */
-async function answerOf(
-  { budget, p }: Scene,
-  hasRoom: (round: number) => boolean,
-): Promise<{ readonly answer: number; readonly rounds: number }> {
-  for (let round = 1; ; round++) {
-    const answer = budget.room(p, p, () =>
-      hasRoom(round) ? undefined : new RangeError("Out of memory"),
-    )
-    if (answer !== BLOCK) return { answer, rounds: round }
-    await untilOver({ p })
-  }
+interface Answer {
+  readonly answer: number
+  readonly rounds: number
+  /** So long it would have waited in all. */
+  readonly ms: number
 }
+/** More than any wait may have. */
+const TOO_MANY = 10 * LAST_TRIES
+/** Asks until there is an answer. Each wait is over at once. `why` tells in each round why there is no room, if there is none. */
+function answerOf({ budget, p }: Scene, why: (round: number) => unknown): Answer {
+  let ms = 0
+  for (let round = 1; round < TOO_MANY; round++) {
+    const began = performance.now()
+    const answer = budget.room(p, p, () => why(round))
+    if (answer !== BLOCK) return { answer, rounds: round, ms }
+    ms += p.deadline - began
+    p.rounds = { ...p.rounds!, until: 0 }
+  }
+  throw new Error("it waits for ever")
+}
+const EXHAUSTED = new RangeError("Out of memory")
 /** In the last one it hears that there is none. */
 const MOST_ROUNDS = ROOM_TRIES + 1
-test("it asks the engine longer while Workers that have been ended still have their memories", async () => {
+/** So long Chromium keeps the memory of a Worker that stands still, after the page has ended it. */
+const CHROMIUM_MS = 2000
+/** The engine never has memory, and so many Workers are on their way out in each round. */
+function neverWith(all: Scene, leaving: (round: number) => number): Answer {
+  return answerOf(all, (round) => {
+    all.mine.kernel.words[G.Leaving] = leaving(round)
+    return EXHAUSTED
+  })
+}
+test("it asks the engine until Workers that have been ended have given back their memories", () => {
   const all = scene()
-  const hasRoom = (round: number): boolean => round > MOST_ROUNDS
-  expect(await answerOf(all, hasRoom)).toEqual({ answer: -ENOMEM, rounds: MOST_ROUNDS })
-  all.mine.kernel.words[G.Leaving] = 1
-  expect(await answerOf(all, hasRoom)).toEqual({ answer: 0, rounds: MOST_ROUNDS + 1 })
+  const shortly = neverWith(all, () => 0)
+  expect(shortly).toMatchObject({ answer: -ENOMEM, rounds: MOST_ROUNDS })
+  expect(shortly.ms).toBeLessThan(CHROMIUM_MS)
+  const longer = neverWith(all, () => 1)
+  expect(longer).toMatchObject({ answer: -ENOMEM, rounds: LAST_TRIES + 1 })
+  expect(longer.ms).toBeGreaterThan(CHROMIUM_MS)
 })
-test("once they are all gone it asks as often as at any other time", async () => {
+test.each([2, MOST_ROUNDS])(
+  "its wait becomes a long one when they are ended only before round %d",
+  (since) => {
+    const { answer, rounds, ms } = neverWith(scene(), (round) => (round < since ? 0 : 1))
+    expect([answer, rounds]).toEqual([-ENOMEM, since + LAST_TRIES])
+    expect(ms).toBeGreaterThan(CHROMIUM_MS)
+  },
+)
+test("that happens once in a wait, however often others are ended", () => {
+  const others = (round: number): number => (round > ROOM_TRIES ? round % 2 : 0)
   const all = scene()
-  const { words } = all.mine.kernel
-  words[G.Leaving] = 1
+  const { answer, rounds } = neverWith(all, others)
+  expect(answer).toBe(-ENOMEM)
+  expect(rounds).toBeGreaterThan(MOST_ROUNDS)
+  expect(rounds).toBeLessThanOrEqual(ROOM_TRIES + LAST_TRIES + 1)
+  // The next one begins anew.
+  expect(neverWith(all, () => 1).rounds).toBe(LAST_TRIES + 1)
+})
+test("once they are all gone it asks as often as at any other time", () => {
   const before = 2
-  const never = (round: number): boolean => {
-    if (round > before) words[G.Leaving] = 0
-    return false
-  }
-  const rounds = before + MOST_ROUNDS
-  expect(await answerOf(all, never)).toEqual({ answer: -ENOMEM, rounds })
+  const { answer, rounds } = neverWith(scene(), (round) => (round > before ? 0 : 1))
+  expect([answer, rounds]).toEqual([-ENOMEM, before + MOST_ROUNDS])
 })
-test("they change nothing when it is the programs that have what they may", async () => {
+test("they change nothing when it is the programs that have what they may", () => {
   const all = scene()
   all.mine.kernel.words[G.Leaving] = 1
   countPages(all.other.kernel, LARGE)
-  waits(all)
-  await untilOver(all)
-  expect(all.fork()).toBe(-ENOMEM)
+  // Each time they give up a little, or nobody would ask again.
+  const { answer, rounds } = answerOf(all, () => {
+    countPages(all.other.kernel, -1)
+    return all.budget.refusal(LARGE)
+  })
+  expect([answer, rounds]).toEqual([-ENOMEM, MOST_ROUNDS])
 })
 /** What takes its time, and works once `hasRoom`. It says how often it was tried. */
 function making(
@@ -302,6 +335,29 @@ test("what takes its time waits longer too while Workers that have been ended ha
   const tries = ROOM_TRIES + 3
   const { make } = making((tried) => tried === tries)
   expect(await budget.roomToMake(make, always, always)).toEqual({ tries })
+})
+/** It tries once, and again when its own Worker has given up something, and then after each wait. */
+const MOST_TRIES = ROOM_TRIES + 2
+test("so it does when they are ended only before its last try", async () => {
+  const { mine, budget } = scene()
+  const { make } = making((tried) => {
+    if (tried === MOST_TRIES) mine.kernel.words[G.Leaving] = 1
+    return tried > MOST_TRIES
+  })
+  expect(await budget.roomToMake(make, always, always)).toEqual({ tries: MOST_TRIES + 1 })
+})
+test("it waits as often as at any other time once they are all gone", async () => {
+  const { mine, budget } = scene()
+  const { words } = mine.kernel
+  words[G.Leaving] = 1
+  const before = 2
+  const { make, tries } = making((tried) => {
+    if (tried > before) words[G.Leaving] = 0
+    return false
+  })
+  const failed = budget.roomToMake(make, always, always)
+  await expect(failed).rejects.toThrow("Out of memory")
+  expect(tries()).toBe(before + ROOM_TRIES + 1)
 })
 test("it ends at once for another reason, or when nobody wants it after a wait", async () => {
   const { mine, budget } = scene()
