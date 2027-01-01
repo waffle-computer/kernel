@@ -1,10 +1,9 @@
-import { OpenHeaderDecoder, TcpFailure } from "./tcp-protocol.js"
+import { OpenHeaderDecoder, TcpFailure, type ResetCode } from "./tcp-protocol.js"
 
 export interface ByteStream {
   readonly readable: ReadableStream<Uint8Array>
   readonly writable: WritableStream<Uint8Array>
 }
-export type ResetCode = 1 | 2 | 3 | 4
 
 export class ByteChannel {
   readonly reader: ReadableStreamDefaultReader<Uint8Array>

@@ -225,6 +225,59 @@ The SDK checks each link before Cargo caches it. Verification needs the
 Wasm `name` section, so `strip = true` and `strip = "symbols"` strip only
 debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
 
+## Start other programs
+
+`std::process::Command` starts most commands with one kernel call, which
+copies no memory. That covers arguments, the environment, the directory,
+redirected files, `process_group` and `setsid`.
+
+To `spawn` a command with a [`pre_exec`](https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html#tymethod.pre_exec)
+closure, build for `wasm32-unknown-waffle-threads`. The child gets a copy of
+the program's memory, runs the closures there and then starts the other
+program. A program that names `pre_exec` can't be
+[merged with libraries](../guides/link-libraries.md) on that target, because
+the linker refuses it. The closures can
+call `libc::setsid`, take a terminal, change or close descriptors and return
+an error, which `spawn` then reports. What they write to memory stays in the
+child. The rules of Rust's documentation apply: another thread may hold a lock
+that the closure wants. The [test
+program](../../tools/rust-sdk/process/src/bin/closures.rs) has these cases and
+prints the same text on Linux.
+
+Two things differ from Linux:
+
+- **A thread that computes delays the start.** The copy begins when each
+  other thread has made its next kernel call or reached its next checkpoint
+  in a loop. Then all of them stand still until the copy is done.
+  Waffle adds checkpoints to loops and supervises atomic waits when it
+  loads an unprepared program with shared memory. If you
+  [prepare it](../contributor/wafflify.md) at build time, use
+  `--profile supervised-thread`. The default profile rejects programs
+  that contain atomic waits.
+- **The copy costs time and memory.** Waffle copies the whole memory of the
+  program at once, where Linux copies only pages that somebody writes to.
+  Until the other program starts, the child needs as much memory as its
+  parent, and `spawn` fails with `ENOMEM` if there is no room.
+
+`spawn` also fails where the C library can't copy the program:
+
+- `EAGAIN` when there is no room for another process, or when another thread
+  keeps the C library's list of open files or its `syslog` lock for about a
+  second, for example in a flush that blocks. Waits for other locks, and for
+  copies that other threads make, have no limit.
+- `ENOSYS` in a signal handler.
+- `EDEADLK` in a `pthread_atfork` handler that runs before the copy. The
+  handlers run as they do for `fork`.
+
+Prefer commands without a closure if you start them often. `process_group`
+and `setsid` on the command replace the closures that people write most.
+
+`exec` runs closures in the calling process on both targets and copies
+nothing. These requests fail with `ErrorKind::Unsupported`:
+
+- `spawn` with a closure on `wasm32-unknown-waffle`
+- `uid`, `gid`, `groups` and `chroot` on either target
+
 ## Use the SDK's crate patches
 
 Some crates select their implementation by OS name or treat every Wasm
@@ -413,10 +466,9 @@ also runs on loopback. For explicit IPv4-mapped IPv6 results, see the
 the `process_setsid` feature, `setsid`. In a new group or session the
 child's PID becomes the group ID, and the session ID for `setsid`.
 
-`exec` runs the closures of [`pre_exec`](https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html#tymethod.pre_exec)
-in the same process. `spawn`, `status` and `output` refuse a command that has
-one with an `Unsupported` error. The [command test](../../tools/rust-sdk/process/src/bin/commands.rs)
-shows each case with its answer on Linux.
+The [command test](../../tools/rust-sdk/process/src/bin/commands.rs) shows each
+case with its answer on Linux. For a command with a closure, see
+[Start other programs](#start-other-programs).
 
 With `libc::posix_spawn`, set `POSIX_SPAWN_SETSID`, or `POSIX_SPAWN_SETPGROUP`
 with a group ID of zero, through `posix_spawnattr_setflags`. The

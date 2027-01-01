@@ -250,6 +250,8 @@ export const leftCases: readonly PageCase[] = [
           const runtime = createRuntime(
             inVolume(volume, {
               workers: { disk: fullDisk },
+              // It never takes the file, so more time changes nothing.
+              filesystem: { shutdownTimeoutMs: 300 },
               workspaceOwnership: { onBusy: "wait", signal },
               onStartupStage,
             }),

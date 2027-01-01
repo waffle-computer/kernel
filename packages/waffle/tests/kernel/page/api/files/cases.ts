@@ -3,6 +3,7 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { count, type Counting } from "./leftovers.ts"
+import { PATIENT } from "../patience.ts"
 
 const KIB = 1024
 /** More than the shared pages have room for. */
@@ -22,7 +23,7 @@ fill 4200 one; seen one`
 
 /** A workspace that no other case has. */
 export const saved = (more: RuntimeOptions["filesystem"] = {}): RuntimeOptions => ({
-  filesystem: { storage: "opfs", name: `files-${crypto.randomUUID()}`, ...more },
+  filesystem: { storage: "opfs", name: `files-${crypto.randomUUID()}`, ...PATIENT, ...more },
 })
 /** Runs `work` in a runtime of its own. A page has only one at a time, so the case's ends first. */
 export async function inOwn<T>(

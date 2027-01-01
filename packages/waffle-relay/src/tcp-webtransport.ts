@@ -7,6 +7,7 @@ import {
   DRAIN_MS,
   MAX_OPEN_BYTES,
   RelayConnectError,
+  ResetCode,
   connectError,
   encodeOpenHeader,
   parseReply,
@@ -240,7 +241,7 @@ export class WebTransportCarrier {
       // An opening stream resets in the same turn its session ends, as an open connection's flow
       // does, so the session sees its abort before it closes the transport.
       const opening = framed
-      resetOnEnd = () => void opening.reset(3).catch(ignore)
+      resetOnEnd = () => void opening.reset(ResetCode.RelayLimit).catch(ignore)
       session.ended.addEventListener("abort", resetOnEnd, { once: true })
       channel = framed.channel
       setup.throwIfAborted()
@@ -287,7 +288,7 @@ export class WebTransportCarrier {
       void framed.readFrames(flow).catch(() => {})
       return client.stream
     } catch (error) {
-      if (framed) this.ownCleanup(framed.reset(3))
+      if (framed) this.ownCleanup(framed.reset(ResetCode.RelayLimit))
       const failedReuse = lease?.createdForConnect === false && !admitted && !options.signal.aborted
       // A failed reused setup falls back once. A full draining slot leaves this session selectable.
       if (failedReuse && lease) this.retire(lease.session)
@@ -343,8 +344,8 @@ export class WebTransportCarrier {
         if (!signal.aborted) return
         this.ownCleanup(
           Promise.allSettled([
-            stream.readable.cancel(browserResetReason(3)),
-            stream.writable.abort(browserResetReason(3)),
+            stream.readable.cancel(browserResetReason(ResetCode.RelayLimit)),
+            stream.writable.abort(browserResetReason(ResetCode.RelayLimit)),
           ]).then(() => {}),
         )
       },

@@ -4,6 +4,8 @@ import type { Decisions } from "../engine.ts"
 export const TIMES_MS = {
   /** Until a message or an answer arrives. */
   delay: [0, 0.1, 2, 15],
+  /** An IndexedDB open in Firefox can outlast the first look for a site's sign. */
+  sign: [0, 0, 0, 600],
   /** One piece of the disk Worker's work. */
   work: [1, 5, 120, 400, 400],
   /** A runtime gets its first programs. */
