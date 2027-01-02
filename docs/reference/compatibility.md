@@ -81,8 +81,8 @@ A [prepared](../contributor/program-builds.md#prepare-a-program-for-distribution
 the two imports starts, and its private mappings work. Mapping a file as shared and writable fails
 with `ENOSYS` until you build the program again.
 
-In `programs-v0.0.45`, only `xan` imports these two calls. Use its preparation receipt
-from the [release catalog](../program-release.md).
+In `programs-v0.0.45`, only `xan` imports these two calls. It is prepared, so it starts when you pass its
+receipt from the catalog, as [the quickstart](../getting-started.md#4-run-a-released-program) does for Bash.
 
 ## Move an existing workspace
 
