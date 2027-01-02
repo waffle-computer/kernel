@@ -286,9 +286,9 @@ export abstract class Host implements Lifecycle {
     this.wakeWaiting(program)
   }
   /** Compile without waiting for it. The bytes stay as they are. Whoever waits looks for the program again, and may find the original then. */
-  protected load(program: Program, bytes: Uint8Array): void {
+  protected load(program: Program, bytes: Uint8Array, fail?: (error: unknown) => void): void {
     // Async, so that a copy for which there is no memory fails like the rest, after whoever asks has begun to wait.
-    this.loadWith(program, async (signal) => this.identify(program, bytes.slice(), signal))
+    this.loadWith(program, async (signal) => this.identify(program, bytes.slice(), signal), fail)
   }
   /** The same for a program from a file, for which nothing is under way. */
   private loadFile(program: Program, lent: Lent, fail?: (error: unknown) => void): void {
@@ -348,11 +348,11 @@ export abstract class Host implements Lifecycle {
   }
   private tellRefused({ name }: Program, why: unknown): void {
     this.options.diagnostic?.(`cannot compile ${name}: ${String(why)}\n`)
+    if (why instanceof PackedError) this.options.complain?.(why.message)
   }
   /** Not when the program is wrong but when there was no memory or no Worker for it, it may work the next time. */
   private refuse(program: Program, error: unknown): void {
     this.tellRefused(program, error)
-    if (error instanceof PackedError) this.options.complain?.(error.message)
     program.failure = reasonOf(error)
   }
   /** Tells why a program cannot run. */
@@ -391,7 +391,8 @@ export abstract class Host implements Lifecycle {
       typeof name === "number" ? name : this.image.entries.findIndex((entry) => entry.name === name)
     const program = this.programs.of(id)
     if (program.module) return Promise.resolve()
-    this.load(program, this.image.bytesOf(id))
+    // A preload only reports the error. A start waiting for it can then try again.
+    this.load(program, this.image.bytesOf(id), (error) => this.tellRefused(program, error))
     return worked(program)
   }
   /** The other Workers hear of the program in this file, if it could be compiled. */
@@ -399,11 +400,7 @@ export abstract class Host implements Lifecycle {
     const { files, budget, programs, core } = this
     if (this.kernel.mutex.holder !== 0) return
     const load = (program: Program, lent: Lent): void =>
-      this.loadFile(program, lent, (error) => {
-        this.refuse(program, error)
-        // A start would end by this one, and the next time it may work. So whoever waits here finds no failure, and tries again.
-        this.failureOf(program)
-      })
+      this.loadFile(program, lent, (error) => this.tellRefused(program, error))
     const file = await compileAhead({ files, budget, programs, load, core }, path)
     if (file) this.options.shareFile?.(file)
   }

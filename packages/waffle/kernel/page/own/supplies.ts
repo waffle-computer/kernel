@@ -34,24 +34,35 @@ export class Supplies implements Supplier {
   }
   /** Who has these contents. Nothing when only `fetch` can bring them. */
   bringOf(source: Int32Array): Bring | undefined {
-    const all = this.known.get(hexOf(source))
+    const key = hexOf(source)
+    const all = this.known.get(key)
     if (!all) return undefined
-    if (all.size === 1) return all.values().next().value
-    // A supplier can leave during its download. Only the reader's signal cancels the whole read.
-    const available = Array.from(all)
+    // Allow a replacement for every supplier, even if the whole set changes while we wait.
+    const limit = all.size * 2
     return async (digest, signal) => {
+      const tried = new Set<Bring>()
       let failure: unknown
-      for (const bring of available) {
+      while (tried.size < limit) {
         signal.throwIfAborted()
+        const bring = this.next(key, tried)
+        if (!bring) break
+        tried.add(bring)
         try {
           return await bring(digest, signal)
         } catch (error) {
-          failure = error
+          // A package can be removed during the read. Keep the first error that explains a failure.
+          if (tried.size === 1 || (failure instanceof Error && failure.name === "AbortError"))
+            failure = error
         }
       }
       signal.throwIfAborted()
+      if (!tried.size) throw new CannotBring(Errno.IO)
       throw failure
     }
+  }
+  private next(key: string, tried: ReadonlySet<Bring>): Bring | undefined {
+    for (const bring of this.known.get(key) ?? []) if (!tried.has(bring)) return bring
+    return undefined
   }
   /** Whether somebody has these contents and has said how many bytes they are. */
   hasSizeOf(source: Int32Array): boolean {

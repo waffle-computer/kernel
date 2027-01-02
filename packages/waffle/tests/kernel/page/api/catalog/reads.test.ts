@@ -186,3 +186,35 @@ test("a cancelled read never asks the next package for the same bytes", async ()
   expect(await failureOf(read)).toBe(cancelled.signal.reason)
   expect(next).toBe(0)
 })
+
+test("a read follows replacements even across an empty supplier list, but eventually stops", async () => {
+  const supplies = new Supplies()
+  const source = new Int32Array(SOURCE_WORDS)
+  let calls = 0
+  const first = new Error("the first failure")
+  function replace() {
+    const remove = supplies.add(source, async () => {
+      remove()
+      calls++
+      if (calls < 10) replace()
+      throw calls === 1 ? first : new Error("another failure")
+    })
+  }
+  replace()
+  const read = supplies.contents(source, new AbortController().signal, 0)
+  expect(await failureOf(read)).toBe(first)
+  expect(calls).toBeGreaterThan(1)
+  expect(calls).toBeLessThan(10)
+})
+
+test("a read ignores an uninstalled package's abort and keeps the first source error", async () => {
+  const supplies = new Supplies()
+  const source = new Int32Array(SOURCE_WORDS)
+  const missing = new Error("not found")
+  for (const error of [new DOMException("removed", "AbortError"), missing, new Error("lost")])
+    supplies.add(source, async () => {
+      throw error
+    })
+  const read = supplies.contents(source, new AbortController().signal, 0)
+  expect(await failureOf(read)).toBe(missing)
+})

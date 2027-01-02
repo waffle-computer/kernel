@@ -15,6 +15,93 @@ const MOVED = "/opt/moved"
 const OTHER = "/opt/another"
 
 export const streamFailureCases: readonly PageCase[] = [
+  {
+    name: "a streamed file can come from a package installed while the read waits",
+    right: [true, 2, 1],
+    async got({ runtime }) {
+      const { bytes, output, pkg, prepared } = await tool()
+      const asked = Promise.withResolvers<void>()
+      let first = 0
+      let second = 0
+      await runtime.programs.preload(
+        pkg(() => {
+          if (++first === 1) return new Response(bytes)
+          asked.resolve()
+          return new Response(new ReadableStream())
+        }),
+      )
+      await runtime.filesystem.move(PATH, MOVED)
+      const reading = runtime.filesystem.readFile(MOVED)
+      await asked.promise
+      const source = () => {
+        second++
+        return new Response(bytes)
+      }
+      await runtime.programs.onDemand({
+        name: "another",
+        programs: [{ path: OTHER, source, prepared }],
+      })
+      await runtime.programs.get(NAME)!.remove()
+      const found = await reading
+      return [found && (await digestOf(found.slice())) === output.sha256, first, second]
+    },
+  },
+  {
+    name: "a streamed file keeps the first HTTP failure when the second package is removed",
+    right: "Program fetch failed:  (404)",
+    async got({ runtime }) {
+      const { bytes, pkg, prepared } = await tool()
+      const asked = Promise.withResolvers<void>()
+      await runtime.programs.onDemand(pkg(() => new Response(null, { status: 404 })))
+      let first = true
+      const source = () => {
+        if (first) {
+          first = false
+          return new Response(bytes)
+        }
+        asked.resolve()
+        return new Response(new ReadableStream())
+      }
+      await runtime.programs.preload({
+        name: "another",
+        programs: [{ path: OTHER, source, prepared }],
+      })
+      await runtime.filesystem.move(OTHER, MOVED)
+      const reading = runtime.filesystem.readFile(MOVED).catch((error: Error) => error.message)
+      await asked.promise
+      await runtime.programs.get("another")!.remove()
+      return reading
+    },
+  },
+  {
+    name: "a streamed program with the wrong packed memory is refused on both starts after one download",
+    right: [REFUSED, REFUSED, 1, true],
+    async got(place) {
+      const { bytes: packed, pkg } = await tool()
+      const memory = new TextEncoder().encode("memory")
+      const at = packed.findIndex((_, i) => memory.every((byte, j) => byte === packed[i + j]))
+      const bytes = packed.with(at, "M".charCodeAt(0))
+      const output = { sha256: await digestOf(bytes), bytes: bytes.length }
+      let loads = 0
+      await place.runtime.programs.onDemand(
+        pkg(() => {
+          loads++
+          return new Response(bytes)
+        }, output),
+      )
+      const first = await runIn(place, PATH)
+      const second = await runIn(place, PATH)
+      const state = place.runtime.programs.get(NAME)!.state
+      return [
+        first,
+        second,
+        loads,
+        "error" in state &&
+          state.error instanceof NotRunnable &&
+          state.error.message.includes("another memory"),
+      ]
+    },
+  },
   ...[false, true].map((removing): PageCase => ({
     name:
       "a streamed file falls back to a second package when the first " +
