@@ -28,6 +28,16 @@ const FIRST_PAGE: u32 = store::AWAY_FIRST_PAGE as u32;
 const MOST_PAGES: u32 = store::AWAY_MOST_PAGES as u32;
 const _: () = assert!(PLACES.is_power_of_two() && FIRST_PAGE + MOST_PAGES <= PAGE_WORDS);
 
+/// Data pages in the largest table that can be replaced in this cache.
+/// Page zero and the listing answers stay reserved. Each copy, including
+/// its index page, has to fit in half of what remains.
+#[unsafe(no_mangle)]
+pub extern "C" fn name_table_pages(cache: u32) -> u32 {
+    let each = cache.saturating_sub(1 + store::ANSWER_PAGES as u32) / 2;
+    let room = each.saturating_sub(FIRST_PAGE).min(MOST_PAGES);
+    if room == 0 { 0 } else { 1 << room.ilog2() }
+}
+
 /// Where a name can be in the table.
 #[derive(Clone, Copy)]
 struct Spot {

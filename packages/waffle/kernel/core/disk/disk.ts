@@ -85,6 +85,7 @@ interface DiskCalls {
   let_file_go(caller: number, inode: number, file: number): number
   count_free_rows(caller: number, rows: number, entries: number): number
   lose_saved_name(caller: number, inode: number, file: number): number
+  name_table_pages(cache: number): number
   expect_away(caller: number, pages: number): number
   away_there(caller: number, inode: number, file: number, names: number): number
   give_away_up(caller: number): number
@@ -394,6 +395,10 @@ export class DiskCore {
     return this.made(() => this.calls.lose_saved_name(this.caller, inode, file)) !== 0
   }
 
+  /** The same size limit that the kernel uses when adding a new name. */
+  nameTablePages(pages: number): number {
+    return this.calls.name_table_pages(pages)
+  }
   /**
    * Takes free pages for the table of a directory, `pages` and one that has their numbers. Answers which one that is, or -errno when
    * there are not enough. Nobody else uses them until `awayThere` or `giveAwayUp`.
@@ -493,7 +498,8 @@ export const inRust =
   (given) => {
     const memory = new MemoryInRust(core, given)
     const cache = new PagesInRust(core, given, memory)
-    const limits = { ...limitsFor(given.at.pages, given.at.inodes), ...overrides }
+    const { pages, inodes } = given.at
+    const limits = { ...limitsFor(pages, inodes, core.nameTablePages(pages)), ...overrides }
     const names = new NamesInRust(core, given, cache, limits)
     return {
       changes: new ChangesInRust(core, names),

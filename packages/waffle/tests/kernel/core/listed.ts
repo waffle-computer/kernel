@@ -517,6 +517,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   received_files: "numbers from that room for the stage",
   take: "bytes from the stage",
   frozen_pages: "bytes for the stage",
+  name_table_pages: "it computes a size from the page count alone",
   expect_names: "it only looks",
   count_free_rows: "it only counts",
   find_away: "it only looks",

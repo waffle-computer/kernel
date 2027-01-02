@@ -1,5 +1,3 @@
-import { AWAY_MOST_PAGES } from "../../tables/store.ts"
-
 /** Stops between holds of the lock, and room in the page cache for directory tables. */
 export interface NameLimits {
   readonly atOnce: number
@@ -13,11 +11,11 @@ export interface NameLimits {
   readonly tablePagesMost: number
 }
 
-export const limitsFor = (pages: number, rows: number): NameLimits => ({
+export const limitsFor = (pages: number, rows: number, tablePages: number): NameLimits => ({
   atOnce: 64,
   listedAtOnce: 256,
   neighbours: Math.min(64, Math.floor(rows / 64)),
-  tablePages: AWAY_MOST_PAGES,
+  tablePages,
   tablePagesLimit: Math.floor(pages / 4),
   tablePagesMost: Math.floor(pages / 2),
 })

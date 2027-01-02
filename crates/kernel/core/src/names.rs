@@ -509,7 +509,11 @@ fn move_name(
             is_empty(old)?;
         }
         let leaving = rows_of(entry) + over.map_or(0, |(there, _)| rows_of(there));
-        let new = NewEntry::plan(edit, to, name, 0, Beside::Leaving(leaving))?;
+        let beside = Beside::Leaving {
+            rows: leaving,
+            grows: from != to && over.is_none(),
+        };
+        let new = NewEntry::plan(edit, to, name, 0, beside)?;
 
         edit.open_names(Names::Move, from, to);
         edit.open(inode);
