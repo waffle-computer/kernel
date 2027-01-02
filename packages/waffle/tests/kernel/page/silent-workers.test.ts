@@ -580,38 +580,44 @@ test("a later Worker gets the numbered module after older files have been evicte
   }
 })
 
-test("a streamed load retries once in another Worker after losing its compiler", async () => {
-  const booting = boot({ workers: 2, startLimit: { limitMs: PATIENT_MS } })
-  const first = await started(workers, 1)
-  first.says(READY)
-  const system = await booting
-  try {
-    const joining = system.start(HOME + 1)
-    const second = await started(workers, 2)
-    second.says(READY)
-    await joining
-    let loads = 0
-    const load = async () => {
-      loads++
-      return new Uint8Array(8)
+test.each([1, 2])(
+  "a streamed load retries once after losing its compiler with %i Workers",
+  async (count) => {
+    const booting = boot({ workers: count, startLimit: { limitMs: PATIENT_MS }, onError: () => {} })
+    const first = await started(workers, 1)
+    first.says(READY)
+    const system = await booting
+    try {
+      if (count === 2) {
+        const joining = system.start(HOME + 1)
+        ;(await started(workers, 2)).says(READY)
+        await joining
+      }
+      let loads = 0
+      const load = async () => {
+        loads++
+        return new Uint8Array(8)
+      }
+      const output = { bytes: 8, sha256: "0".repeat(64) }
+      const compiled = compileFrom(
+        system.compiler,
+        load,
+        "/tool",
+        output,
+        new AbortController().signal,
+      )
+      while (!first.asked.length) await Bun.sleep(1)
+      first.vanish()
+      const second = await started(workers, 2)
+      if (count === 1) second.says(READY)
+      while (!second.asked.length) await Bun.sleep(1)
+      const source = build({ functions: [{ export: "_start", code: [] }], pages: 1 })
+      const value = await compilePrepared(source)
+      second.says({ id: second.asked[0]!.id, value })
+      expect(await compiled).toBe(value)
+      expect(loads).toBe(2)
+    } finally {
+      await system.stop()
     }
-    const output = { bytes: 8, sha256: "0".repeat(64) }
-    const compiled = compileFrom(
-      system.compiler,
-      load,
-      "/tool",
-      output,
-      new AbortController().signal,
-    )
-    while (!first.asked.length) await Bun.sleep(1)
-    await system.kill(HOME)
-    while (!second.asked.length) await Bun.sleep(1)
-    const source = build({ functions: [{ export: "_start", code: [] }], pages: 1 })
-    const value = await compilePrepared(source)
-    second.says({ id: second.asked[0]!.id, value })
-    expect(await compiled).toBe(value)
-    expect(loads).toBe(2)
-  } finally {
-    await system.stop()
-  }
-})
+  },
+)

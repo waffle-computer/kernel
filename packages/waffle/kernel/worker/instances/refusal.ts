@@ -33,12 +33,18 @@ export const mayPass = (error: unknown): boolean =>
 export const hasNoMemory = (error: unknown): boolean =>
   error instanceof NoRoom || isExhausted(error)
 
+/** WebKit reports exhaustion of executable memory as a CompileError, even for valid code. */
+export const isCompilerOutOfMemory = (error: unknown): boolean =>
+  (error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError) &&
+  /out of (executable )?memory/i.test(error.message)
+
 /**
  * Why a program can't start. The kernel has an error number of its own. From the browser a download that failed is a `TypeError`,
  * and an import that nobody has a `LinkError`.
  */
 export function reasonOf(error: unknown): number {
   if (error instanceof KernelError) return error.errno
+  if (isCompilerOutOfMemory(error)) return Errno.IO
   const { CompileError, LinkError } = WebAssembly
   if (error instanceof CompileError || error instanceof LinkError) return ENOEXEC
   return error instanceof TypeError ? Errno.IO : ENOMEM

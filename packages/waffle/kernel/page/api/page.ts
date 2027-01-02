@@ -60,8 +60,8 @@ export interface Machine {
   readonly dropGraphics: (worker: number, gone: Gone) => void
   /** Browser Workers compile installed programs as they arrive. */
   readonly compiler?: Compiler | undefined
-  /** Compiles the program at `path` before anybody starts it. Never rejects. */
-  readonly compileAhead: (path: string) => Promise<void>
+  /** Compiles a file or a numbered image program before anybody starts it. Never rejects. */
+  readonly compileAhead: (program: string | number) => Promise<void>
   /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
   readonly placeCopies: (program: number, addresses: readonly string[]) => void
   /** Says who brings this program's bytes when its copies have to be made. Answers how to end that, before its files go. */

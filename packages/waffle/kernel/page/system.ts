@@ -946,8 +946,8 @@ export class System {
     }
   }
   /** Compiles the program in a file for all Workers. Resolves also when that was not possible: its first start tries again. */
-  async compileAhead(path: string): Promise<void> {
-    await this.call("compileAhead", [path], undefined, this.anyNumber).catch(() => {})
+  async compileAhead(program: string | number): Promise<void> {
+    await this.call("compileAhead", [program], undefined, this.anyNumber).catch(() => {})
   }
   /** One that is being ended may still ask for Workers, and nobody would end those. */
   private hearAboutRunner(remote: Remote, data: RunnerNews): void {
