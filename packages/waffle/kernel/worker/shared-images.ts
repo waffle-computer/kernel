@@ -278,15 +278,7 @@ export class SharedImages {
       return live.take()
     }
     const image = this.take(program, number) ?? this.makeOn(program, memory, isKept, make)
-    // A mapping entry keeps one thread's pending exchange across sleeps.
-    if (
-      !suspends ||
-      !program.again ||
-      program.fork ||
-      image.place.entry ||
-      program.registers === undefined
-    )
-      return image
+    if (!suspends || !program.again || program.fork || program.registers === undefined) return image
     const threads = new Threads(image, program.registers)
     this.active.set(number, threads)
     return threads.take(isKept)
