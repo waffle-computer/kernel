@@ -28,13 +28,18 @@ async function forwardErrors(
   )
 }
 
+/**
+ * A busy host can delay both EOF and writes to the log by seconds. Bound the whole drain
+ * after exit so even a descendant that keeps writing cannot keep the runner alive.
+ */
+export const STDERR_DRAIN_MS = 10_000
+
 function stderrDeadline(exited: Promise<number>, cancellation: AbortController) {
   return exited.then(() =>
-    setTimeout(
-      () =>
-        cancellation.abort(new Error("stderr did not close within 1000 ms after the suite exited")),
-      1000,
-    ),
+    setTimeout(() => {
+      const message = `stderr did not close within ${STDERR_DRAIN_MS} ms after the suite exited`
+      cancellation.abort(new Error(message))
+    }, STDERR_DRAIN_MS),
   )
 }
 
