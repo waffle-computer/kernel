@@ -112,22 +112,21 @@ const NO_FILES = {
  * call, see `called`.
  */
 export function fileWait(seat: Seat<Task>, files: FileParts): BlockingImport {
-  /** Whose last look has found nothing. After a kill nobody says that its call is over, and the next process can have its slot. */
-  let waiting: Task | undefined
+  /** Threads sharing this bridge wait independently. After a kill a new task can reuse the same slot. */
+  const waiting = new WeakSet<Task>()
   return {
     arity: 2,
     restart: Restart.DISK,
     interrupted() {
-      waiting = undefined
+      waiting.delete(seat.proc)
       return EINTR
     },
     call(caller, part) {
       const { proc } = seat
-      if (waiting !== proc) files.forget(proc.slot)
-      waiting = undefined
+      if (!waiting.delete(proc)) files.forget(proc.slot)
       const answer = files.wait(caller, part)
       if (answer !== BLOCK) return answer
-      waiting = proc
+      waiting.add(proc)
       // An earlier wait of this program can have left others.
       proc.deadline = Infinity
       proc.forChild = false
