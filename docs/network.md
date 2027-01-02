@@ -80,6 +80,17 @@ await runtime.run("/usr/bin/git", ["fetch"], {
   The address may also no longer belong to the name. If your policy allows
   names, resolve the name again and connect only if the address is in that
   answer and isn't private. The Waffle relay does this for each connection.
+  When a write to `writable` fails, the program still gets what `readable`
+  has. If `readable` then ends with an error, that leaves one pending
+  `ECONNRESET`. A write takes it, a read behind the last byte, or `SO_ERROR`.
+  If `readable` closes, the program reads the end. A write right after that can
+  still succeed and is dropped. Once Waffle has closed its side of the socket,
+  writes fail with `EPIPE`. So when the connection is lost, end `readable` with
+  an error.
+  After the failed write, Waffle resets the connection when for ten seconds no
+  bytes come and the program makes no room for the next piece. A piece of up to
+  4,096 bytes needs room for all of it. The program keeps what is in its socket,
+  at most 64 KiB, and the rest is lost.
 - `resolve(query, signal)` takes one DNS wire query and returns the reply
   bytes. The transaction ID and question must match. See
   [name resolution](host-abi.md#name-resolution).

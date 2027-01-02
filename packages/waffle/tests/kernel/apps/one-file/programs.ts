@@ -93,5 +93,32 @@ const SPAWNING: Func = {
 /** Ends as its child does, or with the errno when there is none. With `search` it looks for the name in those folders. */
 export const spawns = (name: string, search?: string): Uint8Array<ArrayBuffer> =>
   starting(name, [own("spawn", 2), own("waitid", 4)], SPAWNING, { search })
+const [I32_EQZ, I32_EQ, I32_ADD, I32_AND, I32_SHL] = [0x45, 0x46, 0x6a, 0x71, 0x74]
+/** So many refusals count as one in the status of `spawnsSeveral`, next to those that ran. */
+export const REFUSED_SHIFT = 4
+/** Starts `count` at once and then waits for all. Its status says how many ended with `status` and how many were refused. */
+export const spawnsSeveral = (
+  name: string,
+  count: number,
+  status: number,
+): Uint8Array<ArrayBuffer> => {
+  const all = <T>(code: readonly T[]): T[] => Array.from({ length: count }, () => code).flat()
+  const add = (code: readonly number[]): number[] =>
+    [Op.LOCAL_GET, 0].concat(code, I32_ADD, Op.LOCAL_SET, 0)
+  const start = constant(At.RECORD).concat(constant(SPAWN_BYTES), call(1), constant(0), I32_LT_S)
+  const wait = constant(0).concat(
+    constant(0),
+    constant(WaitOption.EXITED),
+    constant(At.STATUS - 8),
+    call(2),
+    I32_EQZ,
+  )
+  const code = all(add(start.concat(constant(REFUSED_SHIFT), I32_SHL))).concat(
+    all(add(wait.concat(constant(At.STATUS), I32_LOAD, 2, 0, constant(status), I32_EQ, I32_AND))),
+    [Op.LOCAL_GET, 0],
+    call(0),
+  )
+  return starting(name, [own("spawn", 2), own("waitid", 4)], { locals: [I32], code })
+}
 export const [SYSTEM, LOOKED_AT, OTHER] = [100, 101, 102]
 export const [ONE, TWO] = [ending(LOOKED_AT), ending(OTHER)]

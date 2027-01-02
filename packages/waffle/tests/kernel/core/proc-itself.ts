@@ -267,11 +267,11 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, OPEN)
     f.isWhole(h)
   },
-  "the pipe import without flags creates the same private pipe as pipe2"(f) {
+  "pipe2 with zero flags creates a private pipe that survives exec"(f) {
     const h = new Hand(false)
     h.addProc()
     const program = new Program(h)
-    f.equal("pipe", program.pipeWithoutFlags(), 0)
+    f.equal("pipe", program.pipe(), 0)
     const fd = program.view.getInt32(OUT, true)
     f.equal("fstat", program.fstat(fd), 0)
     f.equal("private", program.facts.mode, 0o600)

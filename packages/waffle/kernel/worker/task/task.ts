@@ -104,9 +104,6 @@ export interface Task {
   /** When it has to ring the alarm of its process, on the same clock, see `alarmOf`. */
   alarm: number
 
-  /** The descriptors its program began with, for one that asks. */
-  inherited: readonly number[]
-
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
   yielding: boolean
 
@@ -185,7 +182,6 @@ export function makeTask(slot: number, pid: number, home = slot, thread = MAIN_T
     timer: undefined,
     deadline: Infinity,
     alarm: Infinity,
-    inherited: [],
     yielding: false,
     owed: 0,
     goesOnAt: Infinity,

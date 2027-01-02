@@ -26,10 +26,10 @@ const WRITE_NOTHING: Readonly<Record<string, string>> = {
     path_access path_create_directory_mode path_filestat_set_mode path_mkfifo path_truncate sync watch_close`,
   runtime_net: "bind connect listen setsockopt shutdown",
   runtime_proc: `
-    default_signal dup epoll_create1 eventfd exec_access fd_cloexec fd_dup fd_kind getpgid getpid getsid inherited_fd
-    interrupted job_of kill kill_group kill_job parent_process_id pidfd_open probe_process process_id reboot
-    release_start_status setpgid setsid signal sigqueue sigsuspend start_status thread_exit thread_id thread_id_of
-    thread_kill timer_delete timer_getoverrun timerfd_create write`,
+    default_signal dup epoll_create1 eventfd fd_cloexec fd_dup fd_kind getpgid getpid getsid kill kill_group
+    parent_process_id pidfd_open probe_process process_id reboot release_start_status setpgid setsid signal sigqueue
+    sigsuspend start_status thread_exit thread_id thread_id_of thread_kill timer_delete timer_getoverrun
+    timerfd_create write`,
   runtime_gpu: "append close",
   wasi: "thread-spawn",
 }

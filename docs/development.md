@@ -220,6 +220,13 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   with, and that pipe has to stay open for as long as the call needs it, and no longer. In some runs one thread
   ends the process while the other one sleeps in a call, and that one has to leave then. `kept-files/orders.ts`
   changes the descriptor at each access of a call.
+- `open-files` has one or two programs that change files which the page has open. They write, cut, empty, rename,
+  link and unlink them, and may end anywhere. The page undoes or finishes what such a program left and then looks:
+  the tables may not contradict each other, and each of its open files has to be the one that it opened. In some
+  runs the page also keeps a file that waits for its contents while the last name of that goes. In
+  `open-files/orders.ts` a program ends before each access of a change, or puts the change back and ends before
+  each access of that, or the page ends it there. In other lists both programs end, or the page closes a kept
+  file and keeps it again while a program has the lock.
 - `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
   types, and signals. Its checks work out from the terminal's row what the page has to show and what the
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
@@ -237,7 +244,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   one of them another key comes just after the `read` has taken some. In the other the time of a `read` is
   over while it waits for the lock, and the shell throws the last key away before it tries again. In the
   last one the page shuts the terminal while the shell has the lock and is about to throw something away,
-  also when the last key stops the output.
+  also when the last key stops the output. A reader that SIGCONT lets go on has to be woken at once, whatever there
+  is to read, also when it ends meanwhile, or the sender ends right after its call has returned.
 - `disk-rest` has a tab that has given its volume to another one. Programs still change files there, and nobody
   can save that. The first change that would be lost has to wake the disk Worker, which tells the page, and the
   page keeps a note. The disk Worker's loop, its sleep and the page's notes are the kernel's own. At the end the
@@ -265,6 +273,8 @@ Some things do not happen in these suites yet:
   in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 - `kept-files`: only one thread makes calls that can sleep, and nobody ends without leaving by itself.
+- `open-files`: each program has one thread. No program reads or gets the contents of a file, and nobody compares
+  what stands in one. The disk is never asked.
 - `disk-rest`: the volume never comes back, and there is no disk, so nobody saves anything meanwhile. No save
   goes on when the file is given away, and none was refused.
 - `terminal`: one program reads at most, and it always waits for what is typed. Only one list of orders types

@@ -5,7 +5,7 @@ import type { Unfinished } from "../../worker/task/unfinished.ts"
 import { Busy, type MappingCalls, Pages, PartState } from "../calls.ts"
 import { RECHECK_MS } from "../delivery/mail.ts"
 import { PageProgress, PageTransfer } from "../pages/transfer.ts"
-import type { LocalBuffers, Patience } from "./contract.ts"
+import { DUE, type LocalBuffers, type PartPause, type Patience } from "./contract.ts"
 
 const NOW = 0
 /** After so many steps others get a turn. */
@@ -14,13 +14,13 @@ const STEPS = 16
 /** Until a part can be used by a file call, or has gone. Each look is over at once and holds nothing afterwards. Nothing goes on
  * between two looks. Whoever gives up before the last one says so with `end`, because a page from the disk stays in memory until then. */
 export class PartWait {
-  private isAsking = false
+  /** Until the delivery has answered. */
+  private arrival: Promise<void> | undefined
   /** What the delivery has said since the last look. */
   private news: number | undefined
   private pass: PageTransfer<number> | undefined
   /** For this buffer. Another one begins from the start. */
   private passBuffer: SharedArrayBuffer | undefined
-  private delay = RECHECK_MS
 
   constructor(
     private readonly calls: MappingCalls,
@@ -33,6 +33,8 @@ export class PartWait {
 
   /** Whether the last look has asked the disk. */
   isOnDisk = false
+  /** What the next look has to wait for beside the disk. */
+  pause: PartPause | undefined
   /** Whether it reads the file into the buffer, for which it may need the disk. The page has only one question for all its calls. */
   get loads(): boolean {
     return this.pass !== undefined
@@ -42,10 +44,11 @@ export class PartWait {
   look(mayLoad = true): number {
     const { by, patience } = this
     const seen = patience.seen(by)
-    this.delay = RECHECK_MS
+    this.pause = undefined
     const answer = this.advance(mayLoad)
     // The kernel wakes whoever waits for the disk.
-    if (answer === BLOCK && !this.isOnDisk) patience.rest(by, seen, this.delay)
+    const { pause } = this
+    if (pause) patience.rest(by, seen, pause === DUE ? NOW : RECHECK_MS)
     if (answer !== BLOCK) this.end()
     return answer
   }
@@ -79,14 +82,12 @@ export class PartWait {
   }
 
   private deliver(): number {
-    if (this.isAsking) return BLOCK
-    this.isAsking = true
-    void this.buffers.request(this.part).then((errno) => {
-      this.isAsking = false
+    this.arrival ??= this.buffers.request(this.part).then((errno) => {
+      this.arrival = undefined
       this.news = errno
       this.patience.wake(this.by)
     })
-    return BLOCK
+    return this.until({ settles: this.arrival })
   }
 
   /** Whether the call would find Busy free. */
@@ -95,7 +96,7 @@ export class PartWait {
     const { calls, caller, part } = this
     const held = calls.call("mapping_busy", caller, part, Busy.Take)
     if (held === Answer.BUSY) return this.locked()
-    if (held > 0) return BLOCK
+    if (held > 0) return this.until({ part, holder: held })
     if (held === -EAGAIN) return this.soon()
     if (held < 0) return held
     if (calls.call("mapping_busy", caller, part, Busy.Release) !== Answer.DONE)
@@ -104,12 +105,13 @@ export class PartWait {
   }
 
   private load(buffer: SharedArrayBuffer, mayLoad: boolean): number {
+    const { part } = this
     const pass = this.passOver(buffer)
     if (!mayLoad) return this.soon()
     for (let i = 0; i < STEPS; i++) {
       const result = pass.step()
       if (typeof result === "object") {
-        const next = "holder" in result ? BLOCK : this.onDisk(result.need)
+        const next = "holder" in result ? this.until({ part, ...result }) : this.onDisk(result.need)
         if (next !== Answer.DONE) return next
       } else if (result !== PageProgress.More) return this.loaded(result)
     }
@@ -147,7 +149,10 @@ export class PartWait {
     return this.soon()
   }
   private soon(): number {
-    this.delay = NOW
+    return this.until(DUE)
+  }
+  private until(pause: PartPause): number {
+    this.pause = pause
     return BLOCK
   }
 }

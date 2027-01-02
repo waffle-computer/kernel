@@ -99,6 +99,7 @@ export class SuspendHost extends Host {
   private active = 0
   /** When the last one of them began to wait, and whether a timer looks at that. */
   private idleSince = 0
+  private isStopped = false
   private restTimer: ReturnType<typeof setTimeout> | undefined
   /** It will look whether there is time to put instances back. */
   private tidying = false
@@ -153,6 +154,7 @@ export class SuspendHost extends Host {
     this.look()
   }
   stop(): void {
+    this.isStopped = true
     this.listener.close()
     this.turns.close()
     clearTimeout(this.restTimer)
@@ -458,7 +460,6 @@ export class SuspendHost extends Host {
     // Whoever waits looks at the queue by itself. After one that has ended, nobody would until the next timer.
     if (!p && this.kernel.queued > 0) this.takeNext()
     this.idleSince = performance.now()
-    this.restLater(this.slots.restMs)
     if (this.tidying) return
     this.tidying = true
     setTimeout(() => {
@@ -486,20 +487,25 @@ export class SuspendHost extends Host {
       this.inSameTurn = false
     }
   }
-  /** One timer for all pauses: a script makes thousands of them, and nearly all are short. */
+  /**
+   * One timer for all pauses: a script makes thousands of them, and nearly all are short. It is always on its way while a program
+   * runs here, and until the Worker has rested after that and keeps nothing back.
+   */
   private restLater(ms: number): void {
-    if (this.restTimer !== undefined) return
+    if (this.restTimer !== undefined || this.isStopped) return
     this.restTimer = setTimeout(() => {
       this.restTimer = undefined
-      if (this.active > 0) return
+      this.slots.ease()
+      if (this.active > 0) return this.restLater(this.slots.restMs)
       const left = this.idleSince + this.slots.restMs - performance.now()
       if (left > 0) this.restLater(left)
-      else this.slots.rest()
+      else if (this.slots.rest()) this.restLater(this.slots.restMs)
     }, ms)
   }
   /** One more runs here. The tables hear of it first, so when a full stack cuts that off, it can begin again. */
   private resumed(p?: Task): void {
     const isFirst = this.active === 0
+    if (isFirst) this.restLater(this.slots.restMs)
     this.kernel.changes.setActive(this.active + 1)
     if (isFirst) this.kernel.changes.setIdle(false)
     this.active++

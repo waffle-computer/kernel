@@ -181,10 +181,14 @@ const JOBS: Cases = {
     call: (p) => send(p, job(Job.Resume)),
   },
   "give a process whose program was a file to a certain Worker": {
-    prepare: (p) => runsFile(p.world, p.task.slot),
+    prepare: (p) => {
+      runsFile(p.world, p.task.slot)
+      comes(p)
+    },
     call: (p) => p.world.jobs.giveJob(p.task.slot, OTHER, START),
   },
   "give a process to a certain Worker": {
+    prepare: (p) => void comes(p),
     call: (p) => p.world.jobs.giveJob(p.task.slot, OTHER, START),
   },
   "learn programs": {
@@ -195,7 +199,10 @@ const JOBS: Cases = {
     },
   },
   "take a process that was given to this Worker": {
-    prepare: (p) => p.world.jobs.giveJob(childOf(p).slot, WORKER, START),
+    prepare: (p) => {
+      begins(p)
+      p.world.jobs.giveJob(childOf(p).slot, WORKER, START)
+    },
     call: (p) => [p.world.jobs.nextJob(false), p.world.jobs.nextJob(true)].join(),
   },
   "take the process that has waited longest": {
@@ -249,7 +256,10 @@ const JOBS: Cases = {
     call: (p) => p.world.jobs.nextJob(),
   },
   "finish a job": {
-    prepare: (p) => p.world.jobs.giveJob(p.task.slot, WORKER, withData(p, 2 * BLOCK_BYTES)),
+    prepare: (p) => {
+      begins(p)
+      p.world.jobs.giveJob(p.task.slot, WORKER, withData(p, 2 * BLOCK_BYTES))
+    },
     call: (p) => p.world.jobs.finishJob(p.task.slot),
   },
   "reserve blocks": { call: (p) => p.world.jobs.tryReserve(p.task.slot, 2 * BLOCK_BYTES + 1) },
@@ -478,7 +488,7 @@ const EXEC: Cases = {
   },
   "the last thread leaves for a program that one Worker can start": {
     isInPieces: true,
-    prepare: (p) => replaced(p, undefined, OTHER),
+    prepare: (p) => replaced(p, () => void comes(p), OTHER),
     call: goesOn,
   },
   "the last thread leaves a program that was a file": {

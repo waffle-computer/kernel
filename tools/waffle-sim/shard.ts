@@ -176,7 +176,7 @@ export async function runWorker(suites: readonly AnySuite[], job: Job): Promise<
   try {
     send({ kind: MessageKind.DONE, usage: await perform(suites, job, send) })
   } catch (error) {
-    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
+    const detail = (error instanceof Error ? error.stack : undefined) ?? String(error)
     send({ kind: MessageKind.ERROR, detail })
   }
   process.disconnect!()

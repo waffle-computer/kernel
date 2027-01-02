@@ -13,7 +13,7 @@ import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { Item } from "../../../store/disk/items.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { endDisk } from "../../../../../lab/combined/core/stops.ts"
-import { answering, broken, LONG, MOST_ROWS as MOST, stopClock } from "../world.ts"
+import { answering, broken, LONG, MOST_ROWS as MOST, ROWS_FOR_A_MOVE, stopClock } from "../world.ts"
 import { linesOf } from "./beside-disk.ts"
 import { coreNamed } from "./builds.ts"
 import { atOnce, CREATE, differ, isLeftOutIn, isSaved, PAGE, Volume } from "./disk-volume.ts"
@@ -402,7 +402,7 @@ const cases: Cases = {
     core.between = (parts) => {
       if (parts > 3) return
       const { inodes, entries } = coming.free
-      for (let left = Math.min(inodes, entries); left > 0; left--)
+      for (let left = Math.min(inodes, entries - ROWS_FOR_A_MOVE); left > 0; left--)
         h.world.five.close(h.open(`/links/new${made++}`, CREATE))
     }
     f.equal("without room", disk.names.bring(row), -Errno.NOSPC)

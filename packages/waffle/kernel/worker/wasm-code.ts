@@ -105,6 +105,14 @@ export function fail(reason: string): never {
   throw new WebAssembly.CompileError(`cannot prepare the program: ${reason}`)
 }
 
+/** A number of 32 bits is over before this one. A byte has seven of its bits. */
+const TOO_MANY_BITS = 35
+const endless = (): never => fail("it has a number without an end")
+
+/**
+ * Behind the end of its bytes a number fails, and so does one that is too long. Bytes that are no program could keep a loop
+ * going for ever otherwise, and with it the whole Worker.
+ */
 export class Cursor {
   constructor(
     readonly bytes: Uint8Array,
@@ -115,31 +123,33 @@ export class Cursor {
   }
   u32(): number {
     let value = 0
-    let shift = 0
-    for (;;) {
+    for (let shift = 0; shift < TOO_MANY_BITS; shift += 7) {
       const byte = this.bytes[this.at++]!
       value += (byte & 0x7f) * 2 ** shift
       if (byte < 0x80) return value
-      shift += 7
     }
+    return endless()
   }
   /** A signed number. */
   i32(): number {
     let value = 0
-    let shift = 0
-    for (;;) {
+    for (let shift = 0; shift < TOO_MANY_BITS;) {
       const byte = this.bytes[this.at++]!
       value |= (byte & 0x7f) << shift
       shift += 7
       if (byte < 0x80) return shift < 32 && byte & 0x40 ? value | (-1 << shift) : value
     }
-  }
-  pass(bytes: number): void {
-    this.at += bytes
+    return endless()
   }
   /** Skip any LEB number. */
   skip(): void {
-    while (this.bytes[this.at++]! >= 0x80);
+    let byte: number | undefined
+    do byte = this.bytes[this.at++]
+    while (byte! >= 0x80)
+    if (byte === undefined) endless()
+  }
+  pass(bytes: number): void {
+    this.at += bytes
   }
   name(): string {
     const length = this.u32()

@@ -365,7 +365,7 @@ async function checkContent(page: Page, label: string) {
     .filter({ has: page.getByText("@waffle-os/git-wasi", { exact: true }) })
   assert.equal(await git.locator(".license").textContent(), "GPL-2.0-only")
   assert.ok(await git.locator(".license").isVisible())
-  assert.match(await page.locator("#bom li").first().innerText(), /38 commands/)
+  assert.match(await page.locator("#bom li").first().innerText(), /52 commands/)
 }
 
 async function checkHome(browser: Browser, engine: string, viewport: Viewport) {

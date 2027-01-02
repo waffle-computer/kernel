@@ -246,6 +246,11 @@ Between two of them:
 - The disk can turn out to be full. Then `writeFile` fails, and a file that was there before can have new bytes followed by
   old ones.
 
+Without room for the new contents, `writeFile` fails with `ENOSPC` and the file keeps what it has. A program of the system, or
+a file whose contents are still to come, has nothing to go back to once the first change is made. So for these the page looks
+first whether the new contents fit. How much a disk still takes, it only knows once a save has found the disk full. So when that
+happens during the write, or others take the room meanwhile, such a file is left with a part of the new contents.
+
 To replace a file at once, use [`replaceFile`](#replacing-a-file) of a rooted folder. Or write the contents to a new name in
 the same directory and `move` that over the old name.
 Everybody then sees the old file or the new one. The new file has its own mode and owner, and other names of the old file
@@ -460,8 +465,7 @@ at 2.
 ## Shared-memory files
 
 `/dev/shm` holds ordinary files in memory. Programs can share a file by
-name and use `read` and `write`. They cannot map the same file into their
-heaps. See [file sharing limits](guides/shared-memory-files.md).
+name, use `read` and `write`, and [map it](guides/shared-memory-files.md) as shared.
 
 ## Workspace leases
 

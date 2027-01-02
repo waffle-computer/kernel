@@ -9,7 +9,7 @@
 //! parts. See `kernel/core/making.ts` for what an order says.
 use crate::calls::{Caller, begin, can_be_path};
 use crate::create::{Maker, NewFile, put_link_text};
-use crate::entries::{free_pieces, pieces, put_pieces};
+use crate::entries::{Beside, free_pieces, pieces, put_pieces};
 use crate::inodes::{Times, dirty_inode, no_room, touch_file};
 use crate::leaf::{Last, child_by, last_name, searched, without_slashes};
 use crate::missed::{Missed, missing_here};
@@ -350,7 +350,14 @@ impl Work<'_> {
         let Missed {
             directory, name, ..
         } = missed;
-        let new = NewFile::plan_without_room(self.edit, Who::ROOT, directory, name, 0)?;
+        let new = NewFile::plan_without_room(
+            self.edit,
+            Who::ROOT,
+            directory,
+            name,
+            0,
+            Beside::Beginning,
+        )?;
         let maker = Maker {
             kind: FileType::Dir,
             who: if directory == InodeId::ROOT {
@@ -570,7 +577,13 @@ impl Work<'_> {
             Making::Later => (FileType::File, order.text.len(), 0),
             _ => (FileType::File, 0, 0),
         };
-        let new = NewFile::plan_without_room(edit, by, directory, name, rows)?;
+        // A file that a product adds is as any other.
+        let beside = if order.has(making_how::AS_SEEN) {
+            Beside::Nothing
+        } else {
+            Beside::Beginning
+        };
+        let new = NewFile::plan_without_room(edit, by, directory, name, rows, beside)?;
         let flags = if order.has(making_how::OF_IMAGE) {
             mode_flag::OF_IMAGE as u32
         } else {

@@ -46,6 +46,9 @@ use ground::word::Word;
 //   state, the peer and its count, one link, and both ends of a queue that the child has to forget
 //   because its row stays.
 // - TCP has no files, and records a failed connect (three more words at most) in their place.
+// Every block that becomes free can tell pipes that wait for one, see `tell_small_pipes` in pipes.rs. That writes one word for
+// each, and only once. It needs no room of its own: every pipe has its share here, whether it is in the queue or not, and one that
+// waits for a block has none, so its own end writes two words less.
 // Whatever is written once has its own room: the listener, the tail of the dropped files and the
 // call around it. The wait lists and watches are counted separately in waits.rs.
 const WORDS_PER_PAIR: i32 = 13;

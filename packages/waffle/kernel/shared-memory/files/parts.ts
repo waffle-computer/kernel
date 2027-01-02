@@ -8,7 +8,7 @@ import type { HeldPart } from "../exchange/exchange.ts"
 import { dataBytes } from "../home.ts"
 import { NEEDS_RESIZE } from "../../core/mapped-needs.ts"
 import { FileTransfer } from "../transfer.ts"
-import type { FileCore, LocalBuffers, Patience, Publish } from "./contract.ts"
+import type { FileCore, LocalBuffers, PartPause, Patience, Publish } from "./contract.ts"
 import { SteppedResize } from "./resize.ts"
 import { PartWait } from "./wait.ts"
 
@@ -35,8 +35,8 @@ export class FileParts {
   /** From the call's own change of the file until its bytes are there, or its program can't go on. */
   private isCopying = false
   private readonly waits = new WeakMap<Unfinished, PartWait>()
-  /** Whether the last look has to wait for somebody else's Busy or for a buffer, and for nothing that it has asked the disk. */
-  waitsForOthers = false
+  /** The wait of the last look, when that wasn't the last one. */
+  private blocked: PartWait | undefined
 
   constructor(
     private readonly core: FileCore,
@@ -198,9 +198,21 @@ export class FileParts {
     const wait = isSame ? known : this.waitFor(by, part)
     this.waits.set(by, wait)
     const answer = wait.look()
-    this.waitsForOthers = answer === BLOCK && !wait.isOnDisk && !wait.loads
+    this.blocked = answer === BLOCK ? wait : undefined
     if (answer !== BLOCK) this.waits.delete(by)
     return answer
+  }
+  /** Another call begins, and the last look was not for that. */
+  forgetLook(): void {
+    this.blocked = undefined
+  }
+  /** What the last look has to wait for, when that isn't the disk. */
+  get pause(): PartPause | undefined {
+    return this.blocked?.pause
+  }
+  /** Whether the last look has to wait for somebody else's Busy or for a buffer, and for nothing that it has asked the disk. */
+  get waitsForOthers(): boolean {
+    return this.pause !== undefined && !this.blocked!.loads
   }
   waitFor(by: Unfinished, part: number): PartWait {
     // What it asks the disk is no question of the call itself, which counts those.

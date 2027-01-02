@@ -1,17 +1,20 @@
 # Release status
 
-This documentation covers the [new kernel](architecture.md).
-Runtime 0.0.212 and `programs-v0.0.43` used host interface 10.
-This source tree uses interface 11. See the [version matrix](reference/compatibility.md)
-before installing programs. Back up files with the app that wrote them
-[before changing storage formats](storage.md#before-you-upgrade).
+Runtime 0.0.214 and the programs of `programs-v0.0.44` both have host interface 11. Compare this number before you
+install programs, as the release tools do, and take [versions that belong together](reference/compatibility.md).
+A start never reads the number. It checks a prepared program's receipt, format, revision and
+[imports](reference/compatibility.md#programs-with-a-refused-process-call), and
+[troubleshooting](troubleshooting.md#was-prepared-for-another-version-of-this-runtime) says how you notice one that doesn't fit.
+Back up files with
+the app that wrote them [before changing storage formats](storage.md#before-you-upgrade).
+The [architecture](architecture.md) says how the kernel works.
 
 ## Supported calls
 
 Programs can share the bytes of a file with [`mmap(MAP_SHARED)`](guides/shared-memory-files.md).
-A program needs a C library that calls `runtime_fs.mmap_shared` for this. The
-pinned one doesn't yet, so programs built with it can't map files.
-The page and its local services can already
+If a program that calls `mmap` fails with `Exec format error`, it may import
+[a refused mapping call](reference/compatibility.md#programs-with-a-refused-mapping-call).
+The page and its local services can
 [read rectangles](guides/shared-memory-files.md#read-changed-rectangles) from a file.
 
 Programs share no linear memory with each other. The `runtime_shm` imports
@@ -33,7 +36,7 @@ specific to the operation.
 | `boot()` with its console, further terminals, `graphics`, `result` and `forceStop()`                                                         |                                                                                          |
 | Whole files by path, directories, file watches, and rectangles of an image in a file                                                         | `mounts.bind()`, `noexec` of `tmpfs`, `maxBytes` of the root, `detach` of a mount in use |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks, replaced files and files that wait for their contents | In a rooted folder: `replaceContent`, `watch`, `rename` with `exchange` and `FileStage.seal()` |
-| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Memory groups, and a released C library that maps files shared                           |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Memory groups                                                                            |
 | Programs of a core and libraries, with [`linkedSource()`](guides/link-libraries.md)                                                          |                                                                                          |
 | Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for several tabs          |                                                                                          |
 | `runtime.display()`: surfaces, and the graphics card for programs through graphics sessions | `runtime.audio()` and `runtime.media()`: sound, and the browser's coders for sound and video |
@@ -41,7 +44,7 @@ specific to the operation.
 | `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                          |
 | `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           |                                                                                          |
 | Option `networkEgress` of a command: its programs reach other computers over TCP and find their names                                        | Datagrams to other computers                                                             |
-| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Launchers of program packages, `argv0`, the `script` option of `registerProgram()`, and the option `memoryGroups` |
+| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Launchers of program packages, the `script` option of `registerProgram()`, and the option `memoryGroups` |
 | Programs that bring JavaScript of their own, on a page: [`registerAdapter()`](guides/program-adapters.md), and `connect` for a port to each  |                                                                                          |
 | `sharedMemory.snapshot()`, and `sharedMemory.check()` [as an estimate](shared-memory.md#what-is-charged) |  |
 

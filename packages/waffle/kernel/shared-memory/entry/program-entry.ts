@@ -343,6 +343,7 @@ export class ProgramEntry {
   }
   /** It won't run here any more. */
   private drop(running: Running): void {
+    running.exchange.leave()
     if (running.room !== NO_ROOM) this.rooms!.give(running.room)
     running.room = NO_ROOM
     if (this.running !== running) return

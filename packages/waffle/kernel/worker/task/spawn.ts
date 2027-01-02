@@ -5,10 +5,11 @@ import {
   type SpawnRequest,
 } from "../../abi/calls.ts"
 import { Access, EBADF, Open } from "../../abi/wire.ts"
-import type { Task } from "./task.ts"
+import type { Preparing, Task } from "./task.ts"
 import type { Unfinished } from "./unfinished.ts"
 import { CANCEL_BIT, toBits } from "../../abi/process.ts"
-import type { WorkerCalls } from "./binding.ts"
+import { Job, P, ProcState } from "../../tables/layout.ts"
+import type { WorkerCalls, WorkerKernel } from "./binding.ts"
 import type { RustCore } from "../../core.ts"
 /** libc's flags for `open`: those of Preview 1's descriptors, its other ones from bit 12 on, and libc's own above them. */
 export enum LibcOpen {
@@ -69,6 +70,38 @@ export function spawnChild(
   // The signal of `pthread_cancel` has no handler that a child could have.
   const defaults = toBits(signalDefault & ~CANCEL_BIT)
   return changes.spawnChild(p.slot, { beginsSession, group, mask, defaults })
+}
+
+/** 0 when all file actions of the child are done. */
+export function actAll(calls: WorkerCalls, child: Task, preparing: Preparing): number {
+  const { request, unfinished } = preparing
+  while (preparing.done < request.fileActions.length) {
+    const result = act(calls, child, request.fileActions[preparing.done]!, unfinished)
+    if (result < 0) return result
+    preparing.done++
+  }
+  return 0
+}
+/**
+ * The child that the call of `p` made before it was cut off, if it came so far. Beside that one, only those that another Worker
+ * has just sent run here without a task, and they have a job.
+ */
+export function findCutOff(
+  kernel: WorkerKernel,
+  p: Task,
+  preparing: Preparing,
+  hasTask: (slot: number) => boolean,
+): void {
+  for (let slot = 0; slot < kernel.procHigh; slot++) {
+    const isChild = kernel.proc(slot, P.Parent) === p.home && !hasTask(slot)
+    const isHere = kernel.proc(slot, P.Worker) === kernel.worker
+    const isSent = kernel.proc(slot, P.Job) !== Job.None
+    if (!isChild || !isHere || isSent) continue
+    if (kernel.proc(slot, P.State) !== ProcState.Running) continue
+    preparing.pid = kernel.proc(slot, P.Pid)
+    preparing.slot = slot
+    return
+  }
 }
 
 /** One `posix_spawn` file action, in the child. */

@@ -11,10 +11,12 @@ import {
   ROOT_INO,
   type Stat,
 } from "../tables/files.ts"
+import type { Awaited } from "../tables/page-wait.ts"
 import { type Layout, PAGE, WRITE_PAGES } from "../tables/store.ts"
 import type { Filling } from "../worker/task/unfinished.ts"
 import { AREA, DIRENT } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
+import type { PartPause } from "../shared-memory/files/contract.ts"
 import {
   AS_ITSELF,
   AT_POSITION,
@@ -274,6 +276,14 @@ export class FilesInRust {
   get asked(): number {
     return this.core.asked
   }
+  /** See `PageCore.awaited`. */
+  get awaited(): Awaited | undefined {
+    return this.core.awaited
+  }
+  /** See `PageCore.partPause`. */
+  get partPause(): PartPause | undefined {
+    return this.core.partPause
+  }
   over(): void {
     this.core.over()
   }
@@ -425,6 +435,14 @@ export class FilesInRust {
     const own = this.opened.get(handle)
     if (!own) return undefined
     return this.core.truncate(own.slot, own.fd, bytes, whileAs(seen))
+  }
+  /**
+   * 0 when this open file, whose contents are elsewhere, can get so many bytes instead. Otherwise it is refused as the write would be,
+   * which would come after those are given up.
+   */
+  hasRoom(handle: number, bytes: number): number | undefined {
+    const own = this.opened.get(handle)
+    return own && this.core.hasRoom(own.slot, own.fd, bytes)
   }
   /**
    * Tells `each` of the entries behind `after`, which is a cookie or 0, as many as one call gives. Answers behind which cookie there are

@@ -30,7 +30,8 @@ const cases: readonly Case[] = [
   },
   {
     name: "shm_open: a new one with the name of one that is still mapped",
-    fails: { new: "shared mappings are missing" },
+    // In Bun nobody can map it, as nobody can have threads there.
+    threads: true,
     script: "named removed; echo status $?",
     out: lines(
       "the name is gone: ENOENT",

@@ -10,9 +10,10 @@ use super::{
 use crate::calls::{AT_CWD, Caller, begin};
 use crate::held::Step;
 use crate::pipes::new_pipe_within;
-use crate::waits::{may_wait, wake_waiters};
+use crate::waits::{may_wait, wake_for, wake_waiters};
 use crate::watches::follow;
 use abi::layout::{Domain, Errno, SocketState, SocketType, socket_wire};
+use abi::questions::Ready;
 use abi::{Answer, Reply, Stop};
 use ground::ids::{FileId, Owner, SocketId};
 use ground::lock::{self, Locked};
@@ -276,7 +277,7 @@ impl Try {
             pending::reserve(me, listener, child, row);
         } else {
             enqueue(me, there, child);
-            wake_waiters(me, there.wait());
+            wake_for(me, there.wait(), Ready::READ);
         }
         follow(me, self.file)?;
         if !is_out && !full {

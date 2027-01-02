@@ -96,16 +96,21 @@ export class NamesInRust implements NameCache {
   asked(row: number): void {
     this.room.asked(fileAt(this.given.w, this.given.at, row), row)
   }
-  /** Another request may have brought these names or made a table. The caller looks again. */
+  /** Bring a whole directory, its table, or the saved names with the requested hash. */
   bring(row: number, first = LOAD_NAMES, hash = 0, afterSave = false): number {
     const { w, at } = this.given
     const file = fileAt(w, at, row)
     const inode = at.inode + row * InodeField.WORDS
     const absent = w[inode + InodeField.ABSENT]
     this.room.asked(file, row)
-    if (first === LOAD_HASH) return this.byHash(row, file, hash, afterSave)
-    if (absent !== Absent.ALL || !this.core.expectNames(row, file, { inodes: 0, entries: 0 }))
-      return 0
+    // If the directory has changed hands or another request has already
+    // brought the names, the caller looks again without making room.
+    if (first === LOAD_HASH) {
+      if (absent !== Absent.SOME) return 0
+      return this.byHash(row, file, hash, afterSave)
+    }
+    if (absent !== Absent.ALL) return 0
+    if (!this.core.expectNames(row, file, { inodes: 0, entries: 0 })) return 0
     const late = first === LOAD_TABLE
     if (late || w[inode + InodeField.COUNT]! >= at.inodes)
       return this.room.table(row, file, row, late)

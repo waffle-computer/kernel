@@ -84,6 +84,11 @@ interface Part<Plan> {
   readonly casesOf: CasesOf<Plan>
   readonly reaches: Reaches
 }
+/** The list itself. An empty one would pass without a single run, so it is refused. */
+export function notEmpty<One>(list: readonly One[]): readonly One[] {
+  if (list.length === 0) throw new Error("A list of orders has nothing to try")
+  return list
+}
 /** Each part has to reach the same moments. */
 export const searchOf = <Plan>(
   suite: ThreadSuite<Plan>,
@@ -99,18 +104,21 @@ export const searchOf = <Plan>(
 export const searchInParts = <Plan>(
   suite: ThreadSuite<Plan>,
   parts: readonly Part<Plan>[],
-): Search => ({
-  suite: suite.name,
-  async tryAll({ mutant, seconds = Infinity, share = ALL } = {}) {
-    const until = performance.now() + seconds * 1000
-    const runner = await ThreadRunner.open(suite, mutant)
-    try {
-      return tryParts(runner, parts, { until, share })
-    } finally {
-      runner.close()
-    }
-  },
-})
+): Search => {
+  const all = notEmpty(parts)
+  return {
+    suite: suite.name,
+    async tryAll({ mutant, seconds = Infinity, share = ALL } = {}) {
+      const until = performance.now() + seconds * 1000
+      const runner = await ThreadRunner.open(suite, mutant)
+      try {
+        return tryParts(runner, all, { until, share })
+      } finally {
+        runner.close()
+      }
+    },
+  }
+}
 interface Tries {
   readonly until: number
   readonly share: Share

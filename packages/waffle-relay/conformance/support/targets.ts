@@ -196,6 +196,19 @@ export const resetAfterFirstByte: Handler = ({ socket }) => {
   socket.once("data", () => socket.resetAndDestroy())
 }
 
+/** Answers the first bytes with `length` bytes of trial `seed`. The row ends the connection. */
+export function answer(seed: number, length: number): Handler {
+  return (connection) => {
+    const { socket } = connection
+    socket.once("data", () =>
+      socket.write(payloadBytes(seed, length), () => {
+        connection.written = length
+      }),
+    )
+    return "half-open"
+  }
+}
+
 /** Accepts and never writes; discards what it reads. */
 export const silent: Handler = () => {}
 

@@ -6,12 +6,18 @@
  */
 import { isAway } from "../../../store/disk/disk-hold.ts"
 import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
+import { changeOrLook } from "../../events/page-waits.ts"
+import type { Awaited } from "../../tables/page-wait.ts"
 
 /** Whether one wait has lasted too long. `needsDisk` says what for: for the disk, or for whoever has the lock. */
 export type IsTooLate = (needsDisk: boolean) => boolean
 
+/** Whether anybody sees the page says nothing about how often to look once the end has begun. */
+const SEEN = Object.assign(new EventTarget(), { hidden: false })
+
 export class LastCalls {
   private endedAt = Infinity
+  private readonly awaited = new Set<Awaited>()
   /** One has waited for all of `limitMs`. What it waited for won't come for the others either. */
   private isHopeless = false
 
@@ -20,7 +26,10 @@ export class LastCalls {
     private readonly limitMs: number,
     ...ends: readonly AbortSignal[]
   ) {
-    const begin = (): void => void (this.endedAt = Math.min(this.endedAt, performance.now()))
+    const begin = (): void => {
+      this.endedAt = Math.min(this.endedAt, performance.now())
+      for (const { w, at } of this.awaited) Atomics.notify(w, at)
+    }
     for (const signal of ends) signal.addEventListener("abort", begin, { once: true })
     if (ends.some(({ aborted }) => aborted)) begin()
   }
@@ -42,6 +51,17 @@ export class LastCalls {
       needsDisk = true
       return result
     }
+  }
+  /**
+   * Until the word has changed, the end begins, or it is time for a look. A hidden page looks seldom, so the end wakes whoever waits
+   * here. From then on each wait has a limit, and nobody tells when that is over, so all pages look equally often.
+   */
+  async change(word: Awaited, lookMs: number): Promise<void> {
+    const { awaited, endedAt } = this
+    const page = endedAt === Infinity ? globalThis.document : SEEN
+    awaited.add(word)
+    await changeOrLook(word.w, word.at, word.seen, lookMs, page)
+    awaited.delete(word)
   }
   /** For one wait that begins now. */
   waiting(w: Int32Array): IsTooLate {

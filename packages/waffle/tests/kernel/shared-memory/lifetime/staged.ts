@@ -172,7 +172,7 @@ export class Staged extends SuspendHost {
   }
   /** As in the middle of an exec. */
   replaces(image: Image): void {
-    this.isReplaced(image)
+    this.mappings.isReplaced(image)
   }
   resumes(image: Image, snapshot: Snapshot): Image {
     return this.resume(image, snapshot)

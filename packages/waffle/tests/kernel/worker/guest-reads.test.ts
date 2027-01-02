@@ -66,8 +66,6 @@ const [REAL_TIMER, ITSELF] = [0, 0]
 const PORT = 8193
 /** What `clock_getres` says. */
 const MILLISECOND_NS = 1_000_000n
-/** A question of `runtime_proc.poll`: whether a child has begun. */
-const [STARTED, ANY_CHILD] = [6, 1]
 /** Bytes that a file has already, beside those that a call here moves. */
 const BEFORE = new Uint8Array(3 * LONG).map((_, i) => i % 251)
 
@@ -218,7 +216,6 @@ const isWord =
   (wanted: (s: Scene) => number): Told =>
   (told, s) =>
     told.getUint32(0, true) === wanted(s)
-const nothing: Told = ({ buffer }) => isUntouched(new Uint8Array(buffer))
 /** No time in this file is longer. */
 const MINUTE_NS = 60_000_000_000n
 const isNow: Told = (told) => {
@@ -502,23 +499,13 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
       return { args: [record, 12], through: [file, word, setting, words, settings] }
     },
   },
-  [`${PROC}.exec_access`]: ofHost((s) => [...path(s, "tool"), ...path(s, "/bin", "second path")]),
   [`${PROC}.itimer_get`]: as("exchange_alarm", (s) => [REAL_TIMER, s.out("result", 32)]),
   [`${PROC}.itimer_set`]: as("exchange_alarm", (s) => [
     REAL_TIMER,
     s.args.longs("times", 0n, 0n, 5n, 0n),
     s.out("old", 32),
   ]),
-  [`${PROC}.pipe`]: as("pipe", (s) => [s.out("ends", 8)]),
   [`${PROC}.pipe2`]: as("pipe", (s) => [s.out("ends", 8), 0]),
-  [`${PROC}.poll`]: ofHost(
-    (s) => [s.args.words("question", STARTED, ANY_CHILD, 0, 0), 1, 0, s.out("result", 16)],
-    {
-      result: ({ buffer }) =>
-        Bun.deepEquals(Array.from(new Uint32Array(buffer)), [STARTED, ANY_CHILD, 1, 0]),
-    },
-    1,
-  ),
   [`${PROC}.ppoll`]: as("poll", (s) => [
     s.ready(),
     s.out("events", 64),
@@ -572,11 +559,6 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
   ],
   [`${PROC}.tty_open_peer`]: as("open_peer", (s) => [s.unlocked(), PtyFlag.NOCTTY, s.out()]),
   [`${PROC}.tty_openpt`]: as("open_master", (s) => [PtyFlag.NOCTTY, s.out()]),
-  [`${PROC}.wait_job`]: ofHost(
-    (s) => [1, 1, s.out("result", 8)],
-    { result: nothing },
-    -Errno.CHILD,
-  ),
   [`${PROC}.waitid`]: as(
     "wait",
     (s) => [WaitId.ALL, 0, WaitOption.EXITED | WaitOption.NOHANG, s.out("child", 32)],

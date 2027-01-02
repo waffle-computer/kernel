@@ -29,7 +29,7 @@ export type FromWorker =
   /** Its script and the page have other tables. It does nothing. */
   | { readonly otherBuild: true }
   | OtherLocksSaid
-  | { readonly compiled: Compiled }
+  | { readonly compiled: Compiled; readonly bytes?: Uint8Array | undefined }
   | { readonly compiledFile: CompiledFile }
   /** A process waits for something that the page has to bring. */
   | { readonly asked: Question }

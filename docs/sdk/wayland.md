@@ -2,7 +2,9 @@
 
 The C SDK builds `wayland-client`, `wayland-cursor` and `libxkbcommon`
 for Waffle. The client connects to a compositor supplied by the embedding
-OS. Waffle provides local sockets. Clients that need shared mappings cannot run in this release.
+OS. Waffle provides local sockets that carry open files, and
+[files that several programs map](../guides/shared-memory-files.md). A client that draws into a shared
+buffer needs the `wasm32-wasip1-threads` target, even if it starts no thread.
 The [display service](../guides/display-and-gpu.md) presents frames to
 canvases. It doesn't accept Wayland connections or manage desktop windows.
 
@@ -53,6 +55,6 @@ after the static SDK libraries.
 Run `bun run test:wayland-sdk`. The tests check the private archives for
 atomic instructions, and that the kernel can prepare every client on each target.
 The clients include Weston's unmodified `weston-simple-shm`, with and without
-pthreads. No test runs them on the new kernel yet.
+pthreads. The tests don't run the clients.
 See the [SDK sources](../../tools/wayland-sdk/README.md)
 for the pinned protocol and library revisions.

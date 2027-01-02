@@ -119,7 +119,7 @@ class Story {
     if (kind === N.TOLD) return this.parts.lock.leaves(note)
     this.parts.add(note)
     this.tells(note)
-    if (owners.holder !== holder) this.changesHands(holder)
+    if (owners.holder !== holder) this.changesHands(holder, note)
     if (kind === N.RUN) return void this.got.get(actor)?.push({ writer: a, first: b, length: d })
     this.compare(actor)
     this.ends.add(note)
@@ -148,13 +148,13 @@ class Story {
     this.isUntold = kind === Happened.DIED
     this.printer = NOBODY
   }
-  private changesHands(before: number): void {
+  private changesHands(before: number, note: Note): void {
     this.news.unlocks(before)
     if (this.calls.get(before)?.note.kind === N.READS) {
       const { isReady } = this.input
       this.reader.looked(isReady)
       const isDue = isReady && !this.input.isShortOf(this.reader.needs)
-      if (!this.ends.isStopped(before - FIRST_PROGRAM)) this.news.waits(isDue)
+      if (!this.ends.isStopped(before - FIRST_PROGRAM)) this.news.waits(isDue, note)
     }
     this.calls.delete(before)
     this.output.begins()
@@ -262,7 +262,7 @@ class Story {
     // Whoever undoes half a change may stop a program again that this one had let go on. Then nothing has happened.
     const last = new Map(stops.map(({ a: slot, b: signal }) => [slot, signal]))
     for (const [slot, signal] of last)
-      if (signal !== this.ends.stoppedWith(slot)) this.stop(slot, signal, step)
+      if (signal !== this.ends.stoppedWith(slot)) this.stop(slot, signal, change)
   }
   /** Whatever has changed: there is something for the reader now, or there was and it is gone. */
   private hears(change: Changed, wasReady: boolean): void {
@@ -272,13 +272,16 @@ class Story {
     const isNew = !wasReady || isGone || change.by(Saw.EDIT) > 0
     if (isOver || (this.input.isReady && isNew)) this.news.comes(change.actor)
   }
-  private stop(slot: number, signal: number, step: number): void {
+  private stop(slot: number, signal: number, { actor, step }: Pick<Note, "actor" | "step">): void {
     const program = this.ends.stop(slot, signal, step)
-    if (signal === 0) return
+    if (signal === 0) return this.goesOn(program, actor)
     this.passesOn(program)
     if (!this.isReader(program)) return
     this.reader.stops()
     this.news.endsWait({ step })
+  }
+  private goesOn(program: number, actor: number): void {
+    if (this.isReader(program)) this.news.continues(actor)
   }
   private changes(change: Changed): void {
     const call = this.calls.get(change.actor)

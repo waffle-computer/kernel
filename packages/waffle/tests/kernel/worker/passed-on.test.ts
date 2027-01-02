@@ -10,6 +10,7 @@ import { MEMORY } from "../../../kernel/worker/instances/memory-budget.ts"
 import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { type Image, type Program, sizeOf } from "../../../kernel/worker/program.ts"
+import { undone } from "../../../kernel/worker/undo.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
@@ -175,7 +176,7 @@ for (const checked of [true, false])
         (await releasedPrograms(RELEASE)).concat(rows),
         (id) => files.get(id) ?? `${RELEASE}/${id}.wasm`,
         undefined,
-        { checked, ...keeping(0) },
+        { ...NO_LIMIT, checked, ...keeping(0) },
       )
       // While one is compiled, the Worker has the time to clean up. So all are compiled before the first one runs.
       for (const id of ids) await host.preload(id)
@@ -195,6 +196,27 @@ testReleased("a script with few programs makes each of them once", async () => {
   const loop = "for i in 1 2 3; do clear; echo a | cat; seq 1; echo b | wc -c; done"
   expect(await memories(host, loop)).toEqual({ made: 5, passedOn: 0 })
   expect(await memories(host, loop)).toEqual({ made: 0, passedOn: 0 })
+})
+
+testReleased("a program that runs again has the globals of one that never ran", async () => {
+  // As it was before its build packed it. This kernel prepares it, and then its globals can be seen.
+  const source = undone(await Bun.file(`${RELEASE}/bash.wasm`).bytes())
+  const row = { id: "bash", path: "/usr/bin/bash", aliases: [] }
+  const host = await bootWith([row], () => source, undefined, { checked: true })
+  const script = "f() { echo $1 $(echo b); }; f a"
+  try {
+    for (let time = 0; time < 2; time++)
+      expect(await sh(host, script, { argv: [row.path, "-c", script] })).toMatchObject({
+        out: "a b\n",
+        status: 0,
+      })
+    const { checked, reused, wrong } = host.slots.counts
+    expect(wrong).toEqual([])
+    expect(checked).toBeGreaterThan(0)
+    expect(reused).toBeGreaterThan(0)
+  } finally {
+    host.stop()
+  }
 })
 
 /** What the memories of seven programs that have ended take is all that there is. */
@@ -359,10 +381,12 @@ for (const over of [0, 1])
       expect(auditKernel(kernel)).toEqual([])
     },
   )
+/** The row of the process that asks. */
+const FIRST = { home: 0, pid: 1 }
 test("a memory in which no program has begun is collected when somebody needs the room", () => {
   let attempts = 0
   const empty = () => new WebAssembly.Memory({ initial: 1, maximum: 64 })
-  const budget = { empty, count: () => {}, gone: () => {}, memories: 0 }
+  const budget = { empty, emptyFor: empty, count: () => {}, gone: () => {}, memories: 0 }
   const limits = { slots: 1, pages: 1, grown: 0, ahead: 1 }
   const slots = new Slots(budget, limits, undefined, undefined, () => {
     attempts++
@@ -370,9 +394,9 @@ test("a memory in which no program has begun is collected when somebody needs th
   })
   const program = { runs: 1, first: { pages: 2 }, outside: { initial: 2, maximum: 64 } } as Program
   const take = (): void => {
-    expect(slots.takeMemory(program)).toBeUndefined()
+    expect(slots.takeMemory(program, FIRST)).toBeUndefined()
     slots.tidy()
-    expect(slots.takeMemory(program)).toBeInstanceOf(WebAssembly.Memory)
+    expect(slots.takeMemory(program, FIRST)).toBeInstanceOf(WebAssembly.Memory)
   }
   take()
   slots.makeRoom()
@@ -388,10 +412,16 @@ test("they are made once a program has asked for one, and not again when somebod
     asked.push(maximum)
     return new WebAssembly.Memory({ initial: 1, maximum })
   }
-  const slots = new Slots({ empty, count: () => {}, gone: () => {}, memories: 0 })
+  const slots = new Slots({
+    empty,
+    emptyFor: empty as never,
+    count: () => {},
+    gone: () => {},
+    memories: 0,
+  })
   const program = { runs: 1, first: { pages: 2 } }
   const takeFor = (outside: Program["outside"]) =>
-    slots.takeMemory({ ...program, outside } as Program)
+    slots.takeMemory({ ...program, outside } as Program, FIRST)
   expect(takeFor(undefined)).toBeUndefined()
   slots.tidy()
   expect(asked).toEqual([])

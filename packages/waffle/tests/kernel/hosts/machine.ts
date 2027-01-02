@@ -1,4 +1,5 @@
 /** What a case needs from a computer: real Linux, or one of the kernels, in Bun or in a page. */
+import { toStore } from "../../../kernel/page/own/files/paths.ts"
 import type { Terminal } from "../../programs/case.ts"
 
 /** A program that was made for the tests, or a released one. */
@@ -57,7 +58,6 @@ export const ENV = {
   TMPDIR: "/tmp",
   LC_ALL: "C",
   PS1: "@> ",
-  PYTHONPATH: "/usr/lib/python3.15",
 } as const
 /** The two folders stay, because only the system may make them. */
 export const EMPTY = "rm -rf /work/* /work/.[!.]* /tmp/* /tmp/.[!.]*"
@@ -81,8 +81,9 @@ export async function beginWith(run: Machine["run"], put: Put, files: TextFiles)
   const { err } = await run({ argv: ["/usr/bin/dash", "-c", EMPTY], cwd: "/", limitMs: EMPTY_MS })
   if (err) throw new Error(`cannot empty ${WORK}: ${err}`)
   const encoder = new TextEncoder()
+  // Case paths are Unicode. The store expects one character per byte of the UTF-8 name.
   for (const [path, text] of Object.entries(files))
-    await put(placeOf(path), encoder.encode(text), modeOf(text))
+    await put(toStore(placeOf(path)), encoder.encode(text), modeOf(text))
 }
 /** What the new kernel starts for `run`. */
 export const launchOf = ({ argv, env, input, cwd = WORK, asRoot }: Run) => ({

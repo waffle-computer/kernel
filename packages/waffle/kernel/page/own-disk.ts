@@ -15,7 +15,7 @@ import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved
 import { Errno, VfsErrnoError } from "../../vfs/errno.ts"
 import { Doing, G } from "../tables/layout.ts"
 import { FileState, Head } from "../tables/store.ts"
-import { waitOnPage } from "../events/page-waits.ts"
+import { waitOnPage } from "../tables/page-wait.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script/error.ts"
 import type { GoAhead } from "../worker/start/seen.ts"
@@ -235,10 +235,11 @@ export class OwnDisk {
     if (wasClosed && !isOpen(state)) return wasSaved && !hasUnsaved(store)
     // A close that was already under way can use up the whole wait for the file to come back.
     if (!returning(state)) await this.saveAndClose(w, limitMs)
-    const isSavedNow = isAllSaved(store)
-    if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
+    if (this.trouble || fileState(w) !== FileState.CLOSING) return isAllSaved(store)
     // A file that never finishes closing may be gone, with all that was saved.
-    return isSavedNow && (await answerOr(this.stuck.isThere(), false))
+    const isThere = await answerOr<boolean | undefined>(this.stuck.isThere(), undefined)
+    // A browser that is slow to close a file is slow to look for it too. Once the file has closed, it is like any other.
+    return isAllSaved(store) && (isThere ?? fileState(w) !== FileState.CLOSING)
   }
   /**
    * The disk may take in a moment what it refuses now. So its Worker keeps the file and tries again, until the time for that is over

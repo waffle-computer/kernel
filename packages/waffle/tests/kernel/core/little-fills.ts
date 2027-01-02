@@ -6,8 +6,10 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
+import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import { PAGE, Durable, Head, MEMORY_PAGES } from "../../../kernel/tables/store.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import { formatFiles } from "../core.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
@@ -103,6 +105,15 @@ class Scene {
     program.onPark = () => this.serve()
     program.list([BUFFER, bytes])
     return program
+  }
+  /** Whether so many pages can take the place of its contents. The page asks that with the file open. */
+  hasRoom(pages: number): number | undefined {
+    const { rust } = this.page
+    const handle = rust.sure(rust.open(PATH, OpenFlag.WRITE, 0, { acts: ActsAs.Itself }))
+    if (!(handle > 0)) throw new Error(`could not open it: ${handle}`)
+    const answer = rust.hasRoom(handle, pages * PAGE)
+    this.f.equal("close", rust.close(handle), 0)
+    return answer
   }
   serve(): void {
     const { h, near } = this
@@ -236,6 +247,36 @@ const cases: Readonly<Record<string, Case>> = {
       scene.end()
     }
     f.isTrue("no step was shorter than another", short > 0)
+  },
+  // Nobody sees what there is of them, so it would count twice.
+  "a part of its contents takes no room from others that replace them"(f) {
+    const [PAGES, LIMIT] = [300, 200]
+    for (const most of [0, 1, Infinity]) {
+      const scene = new Scene(f, PAGES, { limit: LIMIT })
+      const before = scene.left
+      const { steps, errno } = scene.copy(most)
+      const what = `after ${steps.length} steps`
+      f.equal(`${what}: the copy`, errno, most === Infinity ? -Errno.NOSPC : 0)
+      f.equal(`${what}: it has brought something`, scene.left < before, most > 0)
+      // One is for the map.
+      f.equal(`${what}: as much as there is`, scene.hasRoom(LIMIT - 1), 0)
+      f.equal(`${what}: pages that are left`, scene.left, before)
+      f.equal(`${what}: a page more`, scene.hasRoom(LIMIT), -Errno.NOSPC)
+      f.equal(`${what}: its contents are elsewhere`, scene.isElsewhere, true)
+      f.isWhole(scene.h)
+    }
+  },
+  "a save shows the room that such a part had, and the file can still get all of its contents"(f) {
+    const PAGES = 300
+    const scene = new Scene(f, PAGES, { behind: Behind.MEMORY, memory: PAGES + LEAST })
+    scene.serve()
+    f.equal("one step", scene.copy(1).errno, 0)
+    f.equal("before the save", scene.hasRoom(PAGES), BLOCK)
+    scene.serve()
+    f.equal("after it", scene.hasRoom(PAGES), 0)
+    f.equal("the copy", scene.copy().errno, 0)
+    scene.isThere("afterwards")
+    scene.end()
   },
   "a copy into a volume in memory waits for a save, which shows the room of deleted files"(f) {
     const [PAGES, OLD_PAGES, OLD] = [300, 100, "/home/old"]
