@@ -32,11 +32,13 @@ class Interrupted extends Error {}
 
 function visible(g: Guest): string {
   const words = g.words
-  const result = [g.first, words[G.PartHigh]!]
+  const high = words[G.PartHigh]!
+  const result = [g.first, high]
   for (let id = 1; id <= MAX_MEMORY_OBJECTS; id++) {
     const row = partAt(id)
-    if (words[row + MemoryObject.Kind] === MemoryObjectKind.Free) continue
-    if (words[row + MemoryObject.Kind] === MemoryObjectKind.Part) assert.ok(id <= words[G.PartHigh]!)
+    const kind = words[row + MemoryObject.Kind]
+    if (kind === MemoryObjectKind.Free) continue
+    if (kind === MemoryObjectKind.Part) assert.ok(id <= high)
     result.push(id)
     for (const word of words.subarray(row, row + MemoryObject.WORDS)) result.push(word)
   }
