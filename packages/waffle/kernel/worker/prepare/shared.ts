@@ -134,11 +134,7 @@ export function prepareShared(
   takeAnyMemory(module, imported)
   // It wakes threads, and the table that this goes through is still empty while the instance is made.
   if (start) module.replace(Section.START, [])
-  const places = strict ? ALL_SIZE_CALLS : SIZE_CALL_COUNT
-  const calls = [FUNCREF, HAS_MAXIMUM, places, places]
-  const tables = strict ? smallTables(module, functions.growing) : undefined
-  if (tables) module.replace(Section.TABLE, tables.section.concat(new Uint8Array(calls)))
-  else module.append(Section.TABLE, calls)
+  const tables = addSizeTable(module, functions.growing, strict)
   if (extra) module.append(Section.GLOBAL, ...extra.globals.map(({ first }) => counter(first)))
   // Without an answer there may be some, and where they are is known only when an instance is made.
   const { length } = firstMemory(module, pages) ?? { length: 1 }
@@ -158,9 +154,19 @@ export function prepareShared(
     again: !functions.lasting && length === 0,
     shared: true,
     long: functions.long,
-    tables: tables?.pages ?? 0,
+    tables,
   }
 }
+/** Append the table of size calls and account for the program's own tables on admission. */
+function addSizeTable(module: Module, growing: ReadonlySet<number>, strict: boolean): number {
+  const places = strict ? ALL_SIZE_CALLS : SIZE_CALL_COUNT
+  const calls = [FUNCREF, HAS_MAXIMUM, places, places]
+  const tables = strict ? smallTables(module, growing) : undefined
+  if (tables) module.replace(Section.TABLE, tables.section.concat(new Uint8Array(calls)))
+  else module.append(Section.TABLE, calls)
+  return tables?.pages ?? 0
+}
+
 /** Gives its arguments to a function of the kernel. */
 const asks = (args: readonly number[], through: readonly number[]): Uint8Array =>
   body([NO_LOCALS].concat(args.flatMap(get), through, Op.END))

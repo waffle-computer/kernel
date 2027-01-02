@@ -1,7 +1,7 @@
 /** The globals a Worker can switch between threads. Only the compiler sees these extra exports. */
 import { WasmValType } from "../../../memory/wasm-format.ts"
 import { Cursor, Kind, name, Section, u32 } from "../wasm-code.ts"
-import { type Changeable, changeable, importedMemory, Module, SHARED } from "./wasm-module.ts"
+import { type Changeable, changeable, importedMemory, type Module, SHARED } from "./wasm-module.ts"
 
 const PREFIX = "__waffle_register_"
 export const registerName = (index: number): string => PREFIX + index
