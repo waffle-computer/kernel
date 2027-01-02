@@ -232,17 +232,24 @@ export class Installer {
   ): Promise<void> {
     // A process at the conflicting path belongs to somebody else. Never wait for it.
     const placed = new Set(made.concat(kept.map(({ path }) => path)))
-    const used = await Promise.all(entries.flatMap((entry) => {
-      const paths = entry.paths.filter((path) => placed.has(path))
-      return paths.length ? [this.usedOf(users, entry, paths, collect)] : []
-    }))
+    const used = await Promise.all(
+      entries.flatMap((entry) => {
+        const paths = entry.paths.filter((path) => placed.has(path))
+        return paths.length ? [this.usedOf(users, entry, paths, collect)] : []
+      }),
+    )
     await Promise.all(entries.map(({ payload }) => payload.endOffers()))
     for (const path of made.toReversed()) await places.leave(path).catch(collect)
     await Promise.all(entries.map(({ payload }) => payload.close()))
     for (const { path, payload } of kept) await places.empty(path, payload.unknown).catch(collect)
     await Promise.all(used.map((each) => users.areGone(each)))
   }
-  private async usedOf(users: Users, entry: Entry, placed: readonly string[], collect: Collect): Promise<Used> {
+  private async usedOf(
+    users: Users,
+    entry: Entry,
+    placed: readonly string[],
+    collect: Collect,
+  ): Promise<Used> {
     const namesOf = async (paths: readonly string[]): Promise<readonly string[]> => {
       try {
         return await users.namesOf(paths)

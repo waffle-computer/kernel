@@ -147,14 +147,14 @@ export const lostCopiesCases: readonly PageCase[] = [
       const { programs, name } = await server.packageOf()
       const [program] = programs
       const asked = Promise.withResolvers<void>()
-      const source = async (stop: AbortSignal): Promise<Uint8Array | Response> => {
-        const bytes = await program!.source(stop)
+      const source = async (): Promise<Uint8Array> => {
+        const bytes = await program!.source()
         if (server.loads === 1) return bytes
         asked.resolve()
         return new Promise(() => {})
       }
       const { path, prepared } = program!
-      const pkg = { name, programs: [{ path, source, prepared: prepared! }] }
+      const pkg = { name, programs: [{ path, source, prepared }] }
       return withOptions(place, { onError: () => {} }, async (own) => {
         const installed = await installPrograms(own.runtime, [pkg])
         const takeAway = async (): Promise<void> => {
