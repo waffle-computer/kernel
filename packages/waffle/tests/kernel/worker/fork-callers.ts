@@ -138,6 +138,18 @@ export const childWithChild = forks({
 })
 export const WITH_CHILD = OTHER_VALUE + 1
 
+/** Stores `value` at `at` and asks for a child at once. Its status is what that finds there. */
+export const storesAndForks = (
+  at: number,
+  value: number,
+  more: Partial<Shape>,
+): Uint8Array<ArrayBuffer> =>
+  forks({
+    ...more,
+    before: constant(at).concat(constant(value), [0x36, 2, 0]),
+    child: exit(read(at)),
+  })
+
 const signal = (number: number, mode: SignalMode): number[] =>
   constant(number).concat(constant(mode), SIGNALS)
 const enterCritical = signal(0, SignalMode.CRITICAL_ENTER).concat(DROP)

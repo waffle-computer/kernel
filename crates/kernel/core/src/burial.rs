@@ -1,13 +1,16 @@
-//! A Worker that the page gives up, or that is gone. `condemn` tells it to stop and ends its programs for everybody. But until it
+//! A Worker that the page gives up, or that is gone. `condemn` tells it to stop. With mappings even exit waits for `bury`. Until it
 //! has stopped, it may still store what takes no lock: into its blocks, into the memories and rows of its processes, and the
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
 use crate::calls::begin;
+use crate::cuts::drop_charged_of;
 use crate::ends::{
-    close_orphan, give_up_blocks, go_on_after_cut, hand_over, leave, let_go, release_handle,
+    close_orphan, finish_closing, give_up_blocks, go_on_after_cut, hand_over, leave, let_go,
+    release_handle,
 };
 use crate::jobs::{forget_wish, running_in};
 use crate::long_writes::free_held;
+use crate::mappings::recovery;
 use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
 use crate::waits::wake_waiters;
@@ -15,6 +18,7 @@ use crate::workers::demand_if_queued;
 use abi::layout::{FileKind, WorkerState, caller, taken_over};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
+use ground::edit::{Edit, edit};
 use ground::held_pages::has_held;
 use ground::ids::{FileId, HandleId, Owner, Slot, WorkerId};
 use ground::lock::{self, Locked};
@@ -23,15 +27,18 @@ use ground::tables::global;
 use ground::tables::processes::{Programs, Signal, Status};
 use ground::tables::store::HandleOwner;
 
-/// Nobody has to wait for the browser to stop the Worker `gone`. It is not in the middle of a change now, because this has the
-/// lock, and it looks whether it was told to stop each time that it gets the lock.
+/// Retirement blocks new locked operations. A Worker may still be in the
+/// middle of an exchange, so keep all its programs until it stops in that case.
 #[unsafe(no_mangle)]
 pub extern "C" fn condemn(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
-    for_everybody(caller, |locked| {
+    for_everybody(caller, |edit| {
+        let locked = *edit;
         locked.retire(gone);
         locked.set(gone.row().state(), WorkerState::Dead);
-        end_programs(locked, gone, true, now);
+        if !recovery::defer(locked, gone) {
+            end_programs(edit, gone, true, now);
+        }
         go_on_after_cut(locked, now);
         Ok(())
     })
@@ -62,11 +69,13 @@ pub unsafe extern "C" fn take_over(caller: u32, gone: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
-    for_everybody(caller, |locked| {
-        close_orphans(locked, gone);
+    for_everybody(caller, |edit| {
+        let locked = *edit;
+        recovery::recover(locked, gone);
+        close_orphans(locked, Some(InFolder::told_by(gone.into())));
         terminals::recover_page(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
-        end_programs(locked, gone, false, now);
+        end_programs(edit, gone, false, now);
         // What this Worker was ending when it was lost, or the page in a burial before.
         go_on_after_cut(locked, now);
         release_rows(locked, gone, now);
@@ -137,15 +146,15 @@ pub extern "C" fn dismiss_all(caller: u32) -> Answer {
 #[unsafe(no_mangle)]
 pub extern "C" fn end_disk_waits(caller: u32) -> Answer {
     for_everybody(caller, |locked| {
-        wake_waiters(locked, global::disk_wait());
+        wake_waiters(*locked, global::disk_wait());
         Ok(())
     })
 }
 /// A change after which everybody looks again.
 #[inline(always)]
-fn for_everybody(caller: u32, change: impl FnOnce(Locked) -> Result<(), Refusal>) -> Answer {
+fn for_everybody(caller: u32, change: impl FnOnce(Edit) -> Result<(), Refusal>) -> Answer {
     let (me, mut outside) = begin(caller);
-    let changed = lock::with(&mut outside, me.worker, change);
+    let changed = edit(&mut outside, me.worker, change);
     if changed.is_ok() {
         lock::wake_everybody(&mut outside, me.worker);
         demand_if_queued();
@@ -163,7 +172,8 @@ fn held_by(gone: WorkerId) -> impl Iterator<Item = Slot> {
 // What happens to the programs of the Worker, and to what it had
 
 /// The programs end for everybody: their status, pipes and wakes. `stops` says that the Worker may still write.
-fn end_programs(me: Locked, gone: WorkerId, stops: bool, now: Moment) {
+fn end_programs(edit: Edit, gone: WorkerId, stops: bool, now: Moment) {
+    let me = *edit;
     for slot in running_in(gone) {
         let row = slot.row();
         if stops {
@@ -177,6 +187,7 @@ fn end_programs(me: Locked, gone: WorkerId, stops: bool, now: Moment) {
         };
         give_up_blocks(me, slot, keeper);
         me.savepoint();
+        drop_charged_of(edit, row);
         leave(me, slot, Status::ended_by(Signal::KILL), now);
         me.savepoint();
     }
@@ -186,22 +197,40 @@ fn release_rows(me: Locked, gone: WorkerId, now: Moment) {
         let_go(me, slot, now);
     }
 }
-/// Open files that nobody has, and that a Worker was still closing.
+/// Open files that nobody has, and that somebody was still closing.
 ///
-/// Some in a folder of the computer are closed already, and only the host has to hear so. It hears from this Worker of those that the one
-/// that is gone has closed, and that one may have told it before. Of the others it hears from whoever has closed them. That one lives, and
-/// needs no lock to make such a row free. So this looks only once at what kind of file it is.
-fn close_orphans(me: Locked, gone: WorkerId) {
-    let theirs = InFolder::told_by(gone.into());
+/// Some in a folder of the computer are closed already, and only the host has to hear so. Of those in `theirs`, which a Worker had closed
+/// that is gone, it hears from this one, and it may have heard before. Of the others it hears from whoever has closed them. That one
+/// lives, or `bury` comes for it, and it needs no lock to make such a row free. So this looks only once at what kind of file it is.
+fn close_orphans(me: Locked, theirs: Option<InFolder>) {
     for file in FileId::first(FileId::MOST).filter(|file| file.row().refs().is(0)) {
         let row = file.row();
         match row.kind().get() {
             Some(FileKind::Free) => continue,
-            Some(FileKind::Folder) if row.in_folder().is(theirs) => lock::tell_later(me, file),
+            Some(FileKind::Folder) if theirs.is_some_and(|theirs| row.in_folder().is(theirs)) => {
+                lock::tell_later(me, file);
+            }
             Some(FileKind::Folder) if row.in_folder().get().is_untold() => continue,
             _ => close_orphan(me, file),
         }
         me.savepoint();
+    }
+}
+/// The lock was with a change that was cut off, and that is undone up to its last savepoint. Before that a file may have lost its last
+/// holder, or a process its descriptor, and not all that goes with it is gone. Closing it wakes others. So a Worker that has stopped
+/// first loses its trust in what its programs have mapped, as in `bury`, which may come much later.
+#[unsafe(no_mangle)]
+fn finish_interrupted(me: Locked, gone: Owner) {
+    if gone != me.worker() && gone.index() < WorkerId::MOST {
+        recovery::recover(me, gone.as_worker());
+    }
+    close_orphans(me, None);
+    for slot in Slot::first(Slot::count()) {
+        let row = slot.row();
+        if !row.closing().is(None) {
+            finish_closing(me, row);
+            me.savepoint();
+        }
     }
 }
 /// What the Worker had for itself, and no process: the file of a program that it was about to start, and pages for a long write.

@@ -59,7 +59,7 @@ pub fn no_room(edit: Edit, volume: i32, pages: u32) -> Refusal {
         return Errno::ENOSPC.into();
     }
     let need = if lacks_room(volume) {
-        Need::Save
+        Need::Save(pages)
     } else {
         Need::Room(pages)
     };

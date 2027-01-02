@@ -106,12 +106,8 @@ fn descriptors<Fd: AsFd + Copy>(folder: Fd) -> io::Result<()> {
     rustix::fs::fsync(&file)?;
     rustix::fs::fdatasync(&file)?;
     rustix::fs::sync();
-    let space = rustix::fs::fallocate(&file, FallocateFlags::empty(), 0, 4096);
-    // The kernel has no way to reserve space yet and says so.
-    #[cfg(target_family = "wasm")]
-    failure(space, Errno::NOSYS);
-    #[cfg(not(target_family = "wasm"))]
-    space?;
+    rustix::fs::fallocate(&file, FallocateFlags::empty(), 0, 4096)?;
+    assert_eq!(rustix::fs::fstat(&file)?.st_size, 4096);
     rustix::fs::unlinkat(folder, "data", AtFlags::empty())?;
     Ok(())
 }

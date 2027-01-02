@@ -5,7 +5,6 @@ const python = (...source: readonly string[]): Readonly<Record<string, string>> 
   "net.py": lines(...source),
 })
 const RUN = "python3 net.py"
-const NO_FILES = { new: "files in messages aren't there yet" }
 const NO_DATAGRAMS = { new: "Unix datagrams aren't there yet" }
 
 const cases: readonly ScriptCase[] = [
@@ -105,7 +104,6 @@ const cases: readonly ScriptCase[] = [
     ),
     script: RUN,
     out: lines("here 1 through the other number"),
-    fails: NO_FILES,
   },
   {
     name: "Python's log handler writes to a datagram socket",

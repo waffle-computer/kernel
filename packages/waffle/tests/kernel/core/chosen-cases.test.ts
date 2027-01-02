@@ -22,6 +22,13 @@ test("a word that no case has is refused, also beside one that a case has", () =
   expect(() => casesFor(renamed, ["makes free meanwhile"])).toThrow("makes free meanwhile")
   expect(() => casesFor(CASES, ["a pipe", "a socket"])).toThrow("has: a socket")
 })
+test("the shares have each case once, and there is no other one", () => {
+  const shareOf = (words: readonly string[]) => casesFor(CASES, words).runs.map(([name]) => name)
+  expect(shareOf(["1/2"])).toEqual(["makes free meanwhile", "ends at any step"])
+  expect(shareOf(["2/2"])).toEqual(["makes a pipe"])
+  for (const share of ["0/2", "3/2", "1/0", "4/4"])
+    expect(() => casesFor(CASES, [share]), share).toThrow()
+})
 test("a run of nothing is refused: without cases, or with all of them left out", () => {
   expect(() => casesFor({}, [])).toThrow("none of the 0 cases")
   expect(() => casesFor(CASES, [], () => true)).toThrow("none of the 3 cases")

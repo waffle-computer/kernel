@@ -259,8 +259,11 @@ class Page {
   private readonly undertaker: Undertaker
   private readonly pair: PairInRust
   private births = NO_BIRTH
+  /** The system stops, and a Worker that is buried from here on isn't used again. */
+  private isGivenUp = false
   /** By its number the actor of each Worker that nobody has begun to end. */
   private readonly remotes = new Map<number, number>()
+  private inherited: Promise<unknown> | undefined
   constructor(private readonly context: Context<LivesPlan>) {
     const { memories, atRisk, note } = context
     const wasm = needed(context.wasm)
@@ -281,7 +284,7 @@ class Page {
   private async useNumber(number: number, lives: readonly Life[]): Promise<void> {
     const { plan, post } = this.context
     for (const [i, life] of lives.entries()) {
-      if (this.undertaker.isOver) return
+      if (this.isGivenUp) return
       const actor = actorOf(plan, number, i)
       const letter: Letter = { number, birth: ++this.births }
       hostOf(this.kernel).allow(number, letter.birth)
@@ -317,7 +320,7 @@ class Page {
       ? undertaker.condemn(target)
       : undertaker.find(target))
     // Nobody gets this number again in a system that was given up.
-    if (!undertaker.isOver) note(N.FREED, actor, number, undone)
+    if (!this.isGivenUp) note(N.FREED, actor, number, undone)
   }
   private async loseDisk(afterSteps: number): Promise<void> {
     const { plan, note, terminate, gone, doom } = this.context
@@ -332,10 +335,10 @@ class Page {
   /** What it throws comes out at the call, with nothing changed and the lock given back. */
   private async throwHalfway(afterMs: number): Promise<void> {
     const { note } = this.context
-    const { kernel, undertaker, pair } = this
+    const { kernel, pair } = this
     await delay(afterMs)
-    if (undertaker.isOver) return
-    const isPointless = (): boolean => undertaker.isOver
+    if (this.isGivenUp) return
+    const isPointless = (): boolean => this.isGivenUp
     try {
       await kernel.whenFree(() => pair.breakOff(() => note(N.THROWS)), Infinity, isPointless)
     } catch (error) {
@@ -345,18 +348,25 @@ class Page {
   }
   /** As `System.stop` does it. */
   private async giveUp(afterMs: number): Promise<void> {
-    const { plan, note, isGone } = this.context
-    const { kernel, undertaker, remotes } = this
     await delay(afterMs)
-    note(N.GIVES_UP)
-    undertaker.isOver = true
+    this.context.note(N.GIVES_UP)
+    this.undertaker.isEnding = this.isGivenUp = true
+    try {
+      await this.saveLast()
+    } finally {
+      this.undertaker.stopWaiting()
+    }
+    await this.inherited
+  }
+  private async saveLast(): Promise<void> {
+    const { plan, isGone } = this.context
+    const { kernel, remotes } = this
     let isWhole = await dismissAll(kernel)
     if (!isWhole) for (const number of remotes.keys()) hostOf(kernel).allow(number, NO_BIRTH)
     for (let actor = 1; actor < diskActor(plan); actor++) if (!isGone(actor)) this.terminate(actor)
-    const inherited = isWhole ? undefined : this.inheritAll()
+    if (!isWhole) this.inherited = this.inheritAll()
     if (!isWhole) isWhole = await this.getLockBack()
     if (isWhole) await this.closeVolume()
-    await inherited
   }
   private getLockBack(): Promise<boolean> {
     this.context.note(N.WAITS_AGAIN)
@@ -367,8 +377,7 @@ class Page {
     const { context, undertaker, remotes } = this
     const inherited = Promise.all(
       Array.from(remotes, async ([number, actor]) => {
-        await context.gone(actor)
-        await undertaker.inherit(number)
+        await undertaker.inherit({ number, gone: context.gone(actor) })
       }),
     )
     // `giveUp` waits for this only at its end, and hears of an error there.

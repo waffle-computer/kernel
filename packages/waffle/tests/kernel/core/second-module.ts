@@ -217,15 +217,14 @@ for (const [build, code] of Object.entries({ plain: module, paused })) {
  */
 {
   const h = new Hand(false)
-  const { kernel, words } = h.world
-  const [before, undone] = [demandOf(h), words[G.WordsUndone]!]
-  const what = "the host in TypeScript"
+  const { kernel } = h.world
+  const before = demandOf(h)
+  const what = "the host that waits"
   leaveHalfWay(h)
   looksLike(`${what}, stopped`, h, { lock: WORKER + 1, undo: 1, demand: CHANGED })
   kernel.core = undefined
   kernel.awaitLock()
   looksLike(`${what}, repaired`, h, { lock: 0, undo: 0, demand: before })
-  equal(`${what}: words put back`, words[G.WordsUndone]! - undone, 1)
   goesOn(what, h)
 }
 /** What others may do to the lock of a Worker that is gone, while somebody takes it over. */

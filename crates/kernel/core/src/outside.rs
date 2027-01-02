@@ -11,6 +11,7 @@ use ground::Cut;
 use ground::bytes::Bytes;
 use ground::ids::{FileId, InodeId, Node};
 use ground::lock::Quiet;
+use ground::packed::Packed;
 use ground::tables::area::{Area, LONGEST_PATH, Left, Side};
 
 /// Where a path comes into the folder.
@@ -123,15 +124,20 @@ impl Onward {
     #[inline(always)]
     pub fn start(self, quiet: Option<Quiet>) -> Result<Node, Refusal> {
         let mount = self.directory.ok_or(Errno::ENOENT)?;
-        if !mount.row().mode().get().has(mode_flag::OUTSIDE) {
-            return Err(Errno::ENOENT.into());
-        }
-        match above(quiet, mount) {
-            Ok(directory) => Ok(Node::Stored(directory)),
-            Err(Miss::Refused(refusal)) => Err(refusal),
-            Err(Miss::Torn | Miss::UnderLock) => Err(ANOTHER_BY_NOW),
-        }
+        above_folder(quiet, mount).unpack().map(Node::Stored)
     }
+}
+/// A function of its own, because only a path that has left a folder of the computer comes here, and the code of every call with a path
+/// would have it.
+#[inline(never)]
+fn above_folder(quiet: Option<Quiet>, mount: InodeId) -> Packed<Result<InodeId, Refusal>> {
+    if !mount.row().mode().get().has(mode_flag::OUTSIDE) {
+        return Packed::new(Err(Errno::ENOENT.into()));
+    }
+    Packed::new(above(quiet, mount).map_err(|miss| match miss {
+        Miss::Refused(refusal) => refusal,
+        Miss::Torn | Miss::UnderLock => ANOTHER_BY_NOW,
+    }))
 }
 
 // Calls with two paths. As on Linux, what is wrong with the first one is told before anything about the second. So when the first one leads

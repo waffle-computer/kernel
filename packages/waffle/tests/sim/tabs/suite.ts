@@ -18,6 +18,11 @@ const DISK_OPEN = pageFile("disk-open.ts")
 const AWAITS: readonly Mutant[] = [
   ["rests", "    this.sleep(wake, limitMs)\n", "    return this.sleep(wake, limitMs)\n"],
   [
+    "rests-in-reach",
+    "    else this.rest(wake, limitMs)\n",
+    "    else await this.rest(wake, limitMs)\n",
+  ],
+  [
     "works-while-asking",
     "!file.isLost) this.workOnce(end, trustedUntil)\n",
     "!file.isLost) await this.workOnce(end, trustedUntil)\n",
