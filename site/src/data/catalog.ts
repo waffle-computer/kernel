@@ -1,6 +1,10 @@
 import { BUILD_RECIPES_URL, GITHUB, PROJECTS } from "../home"
 import relay from "../../../packages/waffle-relay/package.json"
 
+export const programRelease = "programs-v0.0.45"
+export const catalogUrl = `https://packages.waffleos.dev/v1/program-releases/${programRelease}/catalog.json`
+const recipes = `${BUILD_RECIPES_URL}/tree/${programRelease}`
+
 // 46 coreutils + 2 ripgrep, built in waffle-computer/build-recipes.
 export const baseCount = 48
 
@@ -39,7 +43,7 @@ function recipe(
     license,
     note,
     group,
-    href: family ? `${BUILD_RECIPES_URL}/tree/main/packages/${family}` : BUILD_RECIPES_URL,
+    href: family ? `${recipes}/packages/${family}` : recipes,
   }
 }
 
@@ -48,10 +52,10 @@ function recipe(
 const packages: readonly Entry[] = [
   recipe(
     Group.Base,
-    "@waffle-os/base",
+    "baseFamilies",
     undefined,
-    "MIT",
-    `${baseCount} commands with permissive dependencies`,
+    "Permissive",
+    `${baseCount} commands from coreutils and ripgrep`,
   ),
   recipe(
     Group.Base,
@@ -94,6 +98,7 @@ const packages: readonly Entry[] = [
     "GNU find and xargs",
   ),
   recipe(Group.Wasi, "@waffle-os/grep", "grep", "MIT AND GPL-3.0-or-later", "GNU grep with PCRE2"),
+  recipe(Group.Wasi, "@waffle-os/xan", "xan", "GPL-3.0-or-later", "Query and transform CSV files"),
   {
     name: relay.name,
     license: relay.license,
@@ -118,9 +123,9 @@ const projects = (Object.keys(PROJECTS) as (keyof typeof PROJECTS)[]).map((name)
 export const catalog = packages.concat(projects)
 export const workloads = [
   ["Git 2.56.0", "Upstream Git in @waffle-os/git-wasi"],
-  ["CPython 3.15.2", "One archive with the standard library and os.fork()"],
+  ["CPython 3.15.2", "Interpreter with a separate standard library archive"],
   ["dash", "Unmodified shell with continuation fork"],
   ["yaml-cpp 0.9.0", "C++20 build with Wasm exceptions"],
   ["weston-simple-shm", "Wayland SDK build fixture only"],
-  ["@waffle-os/base", `${baseCount} commands including rg and dd`],
+  ["Base families", `${baseCount} commands including rg and dd`],
 ] as const

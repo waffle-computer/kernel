@@ -54,6 +54,7 @@ test("readBoundedResponse cancels stream once when response crosses maxBytes", a
 
 test("SMOKE_RELEASE pins an exact 64-hex catalog digest on packages.waffleos.dev", () => {
   assert.match(SMOKE_RELEASE.catalogSha256, /^[0-9a-f]{64}$/)
+  assert.notEqual(SMOKE_RELEASE.catalogSha256, "0".repeat(64), "Replace the placeholder digest")
   assert.ok(
     SMOKE_RELEASE.catalogUrl.startsWith("https://packages.waffleos.dev/v1/program-releases/"),
   )

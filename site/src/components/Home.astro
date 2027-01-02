@@ -5,7 +5,7 @@ import { kilobytes, measurement } from "../data/metrics"
 import { frames, opening, PROMPT, ROWS } from "../data/trace"
 import { processBoard } from "../scripts/home/iso"
 import { install } from "../data/examples"
-import { baseCount, catalog, groups, workloads } from "../data/catalog"
+import { baseCount, catalog, catalogUrl, groups, programRelease, workloads } from "../data/catalog"
 import Subsystem from "./Subsystem.astro"
 import Examples from "./Examples.astro"
 import Copy from "./Copy.astro"
@@ -288,8 +288,8 @@ const history = frames
           <h2>Software on Waffle</h2>
         </div>
         <p>
-          Versioned program releases publish under packages.waffleos.dev. Match each release to the
-          runtime's host interface.
+          The <a href={catalogUrl}>{programRelease} catalog</a> lists 81 programs and 88 aliases in
+          29 families.
         </p>
       </div>
       <dl class="workloads">
@@ -304,7 +304,10 @@ const history = frames
         <h3>Source catalog</h3>
         <a href={`${DOCS}/programs.md`}>Program releases and licenses ↗</a>
       </div>
-      <p>SPDX labels cover each package. Check the archive notices for bundled dependencies.</p>
+      <p>
+        The shell group includes GNU grep, sed, find and xargs. These programs and the CSV tool xan
+        use the GPL. The labels below summarize licenses. See the catalog for all dependencies.
+      </p>
       <div class="controls">
         <div class="filters" role="group" aria-label="Filter catalog" hidden>
           <button type="button" class="filter-btn" data-filter="" aria-pressed="true">

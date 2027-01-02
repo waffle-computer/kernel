@@ -27,14 +27,15 @@ Program releases publish a static, content-addressed `waffle-program-release/7` 
 - Write-once immutable payload and corresponding-source files verified by signed origin readback and
   anonymous edge readback before publication completes.
 
-Two groups name families that belong together, and a family can be in both:
+The [`programs-v0.0.45` catalog](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json)
+lists 29 families, 81 programs and 88 aliases. Its two groups overlap.
 
-- `baseFamilies` has everyday commands under permissive licenses only: `coreutils` and `ripgrep`.
-- `shellFamilies` has what a person or an ordinary script expects of a Unix shell, also programs
-  under the GPL: `/bin/sh` from `dash`, `bash`, `sed`, `grep`, `find`, `awk`, `diff` and others.
+- `baseFamilies` contains `coreutils` and `ripgrep`. Both use only permissive licenses.
+- `shellFamilies` contains 14 families including `coreutils`, `dash` for `/bin/sh` and `bash`.
+  GNU grep, sed, find and xargs are GPL programs in this group alone.
 
-Install the families of both groups to give a new home a normal shell. With `baseFamilies` alone it has
-no `/bin/sh`, `sed`, `grep` or `find`.
+When installing both groups, install `coreutils` once. You can also choose families outside
+both groups, such as the GPL CSV tool `xan`. See [Programs and userland](programs.md).
 
 Each family lists its payload archives in `payloads[]` and its dependencies on other families'
 payloads in `requires[]`. The smoke test finds Python's `stdlib` payload by name, checks its root

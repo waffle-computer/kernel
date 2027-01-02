@@ -8,7 +8,7 @@ export const SMOKE_RELEASE = {
   tag: "programs-v0.0.45",
   assetBase: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/",
   catalogUrl: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json",
-  catalogSha256: "0000000000000000000000000000000000000000000000000000000000000000",
+  catalogSha256: "6402e6a6e99da5f384351868034b7eb995c4ed4dab0c4fed9fcef76155c76321",
   hostInterface: 11,
   catalogMaxBytes: 16 * 1024 * 1024,
 } as const
