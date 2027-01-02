@@ -472,7 +472,7 @@ async function checkStatic(browser: Browser, engine: string, compile: boolean) {
     await checkStill(page)
     assert.equal(await page.locator(".code:visible").count(), 7)
     assert.equal(await page.locator("#details svg:visible").count(), 4)
-    assert.equal(await page.locator("#bom li:visible").count(), 17)
+    assert.equal(await page.locator("#bom li:visible").count(), catalog.length)
     assert.equal(await page.locator("button:visible").count(), 0)
     assert.deepEqual(watch.foreign, [])
     if (compile) {
