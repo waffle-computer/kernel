@@ -1,4 +1,5 @@
 /** `filesystem.root()`: open files, links, locks, and files that are replaced in one step. */
+import { ownBytes } from "../../../core/own-bytes.ts"
 import { memoizeLoad } from "../../../core/control/memoize-load.ts"
 import { loadScript } from "../runtime-files.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
@@ -37,7 +38,13 @@ export function rootedOf(
     return all
   }
   return {
-    root: async (path, options) => (await running()).root(path, options),
+    root: async (path, options = {}) => {
+      // The first call may wait for a download. Keep the identity and path chosen by the caller.
+      const { asUser, binding, symlinks, absoluteSymlinks } = options
+      const name =
+        typeof path === "string" || !(path.buffer instanceof ArrayBuffer) ? path : ownBytes(path)
+      return (await running()).root(name, { asUser, binding, symlinks, absoluteSymlinks })
+    },
     reconcile: async (volume, operation) => (await running()).reconcile(volume, operation),
   }
 }

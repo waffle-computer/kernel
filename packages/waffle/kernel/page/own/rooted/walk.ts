@@ -3,8 +3,9 @@
  * links lead it anywhere. So this goes name by name, as Linux does for `openat2` with `RESOLVE_IN_ROOT` and
  * `RESOLVE_NO_XDEV`: the folder is the root of the path and of every link in it, and no name leads into another volume.
  *
- * The page is root in there. It stays root behind a link only when nobody else can have put that there: the link is root's,
- * and so are all directories on the way to it, which others cannot change. That is so for `/bin`, for example, when it leads
+ * The page starts as root unless the caller chooses program permissions. It stays root behind a link only when
+ * nobody else can have put it there. The link belongs to root,
+ * and so do all directories on the way to it, which others cannot change. That is so for `/bin`, for example, when it leads
  * to `/usr/bin`. Behind any other link the page is the programs' user, because it can lead to what belongs to the system.
  *
  * The core does this, see `core/src/rooted.rs`. The page looks with `walk-in-rust.ts`, and the call that makes a change gets what was

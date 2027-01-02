@@ -71,6 +71,35 @@ async function changeAll(root: RootedFilesystem): Promise<Set<unknown>> {
 
 export const rootedCases: readonly PageCase[] = [
   {
+    name: "a shell can append after the page saves a file as the program user",
+    right: ["edited\nappended\n", "", Errno.ESTALE],
+    async got(place) {
+      await place.sh("echo original > /work/note")
+      const home = await place.runtime.filesystem.root("/work", {
+        asUser: true,
+        symlinks: "reject",
+      })
+      try {
+        const { version, mode } = await home.stat("note")
+        const saved = await home.replaceFile("note", encoder.encode("edited\n"), {
+          ...visible("save"),
+          mode,
+          ifVersion: version,
+        })
+        const { err } = await place.sh("echo appended >> /work/note")
+        const stale = await errnoOf(
+          home.replaceFile("note", encoder.encode("lost"), {
+            ...visible("retry"),
+            ifVersion: saved.version,
+          }),
+        )
+        return [textOf((await home.readFile("note")).bytes), err, stale]
+      } finally {
+        await home.close()
+      }
+    },
+  },
+  {
     name: "a program that keeps swapping a folder for a link leads the page to nothing of the system",
     right: ["swapped\n", [], true, true],
     async got(place) {
