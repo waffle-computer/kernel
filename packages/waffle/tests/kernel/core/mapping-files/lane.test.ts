@@ -2,14 +2,25 @@
  * buffers, and says who uses a part. */
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
-import { Open, RIGHT_READ, RIGHT_WRITE, Signal } from "../../../../kernel/abi/wire.ts"
+import { Open, RIGHT_READ, RIGHT_WRITE, Signal, Whence } from "../../../../kernel/abi/wire.ts"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
 import { EIO } from "../../../../core/control/errno.ts"
-import { Busy } from "../../../../kernel/shared-memory/calls.ts"
+import { AREA } from "../../../../kernel/core/area.ts"
+import { WINDOW_BYTES, WINDOW_START } from "../../../../kernel/lane/layout.ts"
+import { Busy, Pages } from "../../../../kernel/shared-memory/calls.ts"
 import { chooseForFile } from "../../scene.ts"
-import { AT_CWD, WORKER } from "../../world.ts"
-import { BUFFER, FS, Lanes, OUT, PATH as PATH_AT, WASI } from "../behind-lanes.ts"
-import { PATH } from "../mapping-pages/file.ts"
+import { AT_CWD, OTHER, WORKER } from "../../world.ts"
+import {
+  type Behind,
+  BUFFER,
+  counted,
+  FS,
+  Lanes,
+  OUT,
+  PATH as PATH_AT,
+  WASI,
+} from "../behind-lanes.ts"
+import { File, PATH } from "../mapping-pages/file.ts"
 import { childOf } from "../relatives.ts"
 import { HOME, PART, Program, REST } from "./shared.ts"
 
@@ -78,6 +89,72 @@ test("its writes reach the part, and are published there", async () => {
   expect(shared.raised).toBe(1)
   file.free()
 })
+
+/** Send one piece in chunks, then overwrite the window that carried them. */
+function sendAhead(program: Behind, bytes: Uint8Array): void {
+  const room = WINDOW_BYTES - WINDOW_START
+  for (let at = 0; at < bytes.length; at += room) {
+    const chunk = bytes.subarray(at, at + room)
+    program.bytes.set(chunk, WINDOW_START)
+    expect(program.guest.send(at, chunk.length, bytes.length, WINDOW_START, true)).toBe(true)
+  }
+  program.bytes.fill(NEW)
+}
+
+async function writeAcrossGap(tail: number): Promise<void> {
+  const h = new Hand(false)
+  const fd = h.open(PATH, { flags: Open.CREAT, write: true, appends: true })
+  const child = childOf(h, h.task, OTHER)
+  const file = new File(h, fd, PART, WINDOW_BYTES)
+  file.run(Pages.Load)
+  file.home.fill(HOME)
+  const shared = new Program(file)
+  const lanes = new Lanes(false, h, shared.imports)
+  const program = lanes.program()
+  const input = counted(WINDOW_BYTES + tail)
+  sendAhead(program, input)
+
+  // Appends look for the end on each step. After the prefix, another process sharing the
+  // open file moves its position past the mapping. The suffix must survive clearing the gap.
+  const after = WINDOW_BYTES + PART
+  const { by } = h.other
+  let attempts = 0
+  lanes.onCall = (name) => {
+    if (name !== "take_pages") return
+    const at = by.seek(child, fd, 0, Whence.CUR)
+    // The original loan and one new loan after the resize. A lost suffix would retry forever.
+    if (at === after && ++attempts > 2) throw new Error("no progress after the mapped gap")
+    if (at !== WINDOW_BYTES) return
+    expect(by.setFlags(child, fd, 0)).toBe(0)
+    expect(by.seek(child, fd, after, Whence.SET)).toBe(after)
+  }
+  const list = program.list([WINDOW_BYTES, input.length])
+  expect(await lanes.through(program.call(WASI, "fd_write", fd, ...list, OUT))).toBe(0)
+  expect(program.out).toBe(input.length)
+  const expected = new Uint8Array(after + tail)
+  expected.set(input.subarray(0, WINDOW_BYTES))
+  expected.set(input.subarray(WINDOW_BYTES), after)
+  expect(h.look(PATH).size).toBe(expected.length)
+  for (let at = 0; at < expected.length; at += PART) {
+    const want = expected.subarray(at, at + PART)
+    const read = program.call(
+      WASI,
+      "fd_pread",
+      fd,
+      ...program.list([BUFFER, PART]),
+      BigInt(at),
+      OUT,
+    )
+    expect(await lanes.through(read)).toBe(0)
+    expect(program.out).toBe(want.length)
+    expect(Buffer.compare(program.bytes.subarray(BUFFER, BUFFER + program.out), want)).toBe(0)
+  }
+  file.free()
+}
+
+for (const tail of [AREA.STAGE_BYTES, AREA.STAGE_BYTES + 1])
+  test(`a staged write keeps its last ${tail} bytes across a late mapped gap`, () =>
+    writeAcrossGap(tail))
 
 test("a part in use lets the other programs of the Worker go on", async () => {
   const { lanes, program, other, readAt, take, free, waits, file } = scene()

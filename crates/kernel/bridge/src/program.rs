@@ -123,7 +123,7 @@ impl Span {
     }
     /// The same for bytes that only move, which the program can have sent ahead.
     #[inline(always)]
-    fn of_moved(at: u32, bytes: u32) -> Option<Span> {
+    pub(crate) fn of_moved(at: u32, bytes: u32) -> Option<Span> {
         if is_ahead(at, bytes) {
             return Some(Span { at, bytes });
         }
