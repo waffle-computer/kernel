@@ -117,9 +117,6 @@ export class Installer {
       reportFailure(plans, onLoad, error)
       throw failureOf(error, await uninstall())
     }
-    for (const entry of entries) {
-      if (entry.payload.plan.preload) void this.preloadLater(entry).catch(() => {})
-    }
     let gone: Promise<void> | undefined
     const executables = entries.flatMap(({ paths }) => paths)
     const dispose = async (): Promise<void> => {
@@ -127,6 +124,12 @@ export class Installer {
       if (errors.length > 0) throw new ProgramRollbackError(errors, "Program uninstall failed")
     }
     return { path: directoriesOf(executables), executables, dispose: () => (gone ??= dispose()) }
+  }
+  /** Only after every program of the call is there, including a script's interpreter. */
+  schedule({ preload, paths: [path] }: ProgramPlan): void {
+    if (!preload) return
+    const entry = this.owners.at(path)
+    if (entry) void this.preloadLater(entry).catch(() => {})
   }
   /** The first start retries a failed background load. A replacement must never inherit it. */
   private async preloadLater(entry: Entry): Promise<void> {

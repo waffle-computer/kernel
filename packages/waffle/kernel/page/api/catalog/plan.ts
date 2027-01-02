@@ -90,19 +90,6 @@ export function claim(owners: Owners, plans: readonly ProgramPlan[]): void {
   }
   owners.claim(paths)
 }
-/** Collection members keep their package identity even when the installation waits for code. */
-export type Plans = ReadonlyMap<PackageProgram, ProgramPlan>
-export function plansFor(
-  targets: readonly (ProgramPackage | string)[],
-  adapters?: Adapters,
-): Plans {
-  const plans = new Map<PackageProgram, ProgramPlan>()
-  for (const target of targets) {
-    if (typeof target === "string") continue
-    for (const program of target.programs) plans.set(program, planOf(program, adapters))
-  }
-  return plans
-}
 export function reportFailure(
   plans: readonly ProgramPlan[],
   onLoad: InstallProgramsOptions["onLoad"],
@@ -114,7 +101,7 @@ export function reportFailure(
     tell(onLoad, program, { kind: ProgramLoadKind.ERROR, error })
   }
 }
-function planOf(program: PackageProgram, adapters?: Adapters): ProgramPlan {
+export function planOf(program: PackageProgram, adapters?: Adapters): ProgramPlan {
   const { adapter, preload, launch, script } = program
   if (adapter !== undefined && (launch !== undefined || script !== undefined))
     throw new TypeError("A program with an adapter cannot specify launch or script")
