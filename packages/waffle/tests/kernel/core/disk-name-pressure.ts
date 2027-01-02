@@ -1,13 +1,16 @@
 /** Reclamation under a small table budget. A program can use a file in
  * between any two holds of the disk lock. */
 import { type NamesInRust, putGiven } from "../../../kernel/core/disk/names.ts"
-import { Errno } from "../../../kernel/tables/files.ts"
+import { Leaving } from "../../../kernel/core/shared-numbers.ts"
+import { Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { Absent, fileAt, InodeField as I, LOAD_HASH } from "../../../kernel/tables/store.ts"
 import { readNames } from "../../../store/disk/saved-names.ts"
 import { DIRECTORY, Folder } from "./away-folder.ts"
 import { CREATE, Volume } from "./disk-volume.ts"
 import type { Cases, Findings } from "./findings.ts"
-import { link, mkdir } from "./programs.ts"
+import { mounted } from "../../store/mounted.ts"
+import { NEW, Scene } from "./mapping-resize/scene.ts"
+import { close, link, mkdir } from "./programs.ts"
 
 const FIRST = { entry: 0, cookie: 0 }
 const ONE = { inodes: 1, entries: 1 }
@@ -38,6 +41,61 @@ function underPressure(f: Findings, count: number, most: number) {
 }
 
 export const pressureCases: Cases = {
+  "a shared mapping alone keeps the file and its name when a large directory makes room"(f) {
+    const rows = 256
+    const count = 80
+    const volume = new Volume(rows)
+    const { h, disk, core, at } = volume
+    const folder = new Folder(f, count, String, volume)
+    const path = `${DIRECTORY}/0`
+    const row = h.world.rowOf(path)
+    const file = fileAt(folder.w, at, row)
+    const s = new Scene(f, { world: h.world, path, bytes: 1, parts: [0] })
+    f.equal("close the last descriptor", close(h, s.fd), 0)
+    f.equal("save", disk.commit(), 0)
+    f.equal(
+      "the whole directory stays",
+      core.letNamesGo(folder.row, folder.file, 0).leaving,
+      Leaving.Stays,
+    )
+
+    // Leave two file rows. The other names in this directory can all go.
+    const free = () => core.countFreeRows({ inodes: rows, entries: 0 }).inodes
+    const taken = free() - 2
+    for (let i = 0; i < taken; i++) f.equal("fill a row", close(h, h.open(`/other${i}`, CREATE)), 0)
+    f.equal("rows left", free(), 2)
+    const { room } = disk.names as NamesInRust
+    f.isTrue("made room", room.makeRoom({ inodes: count, entries: count }))
+    const left = folder.names.size
+    f.isTrue("other names made room", left < count)
+    // Take even the last names kept by the ordinary pass.
+    const wanted = { inodes: left, entries: left }
+    core.letSomeGo(folder.row, folder.file, 0, FIRST, 0, left, wanted)
+    f.equal("only the mapped name stays", folder.names.size, 1)
+    f.equal("the same row", h.world.rowOf(path), row)
+    f.equal("the table stays", core.letAwayGo(folder.row, folder.file, 0), Leaving.Stays)
+
+    const home = s.homes[0]!
+    home.bytes[0] = NEW
+    const marks = new BigUint64Array(home.buffer, home.bytes.byteLength)
+    marks[0] = home.raise()
+    s.mapped.save()
+    f.equal("save the mapped byte", disk.commit(), 0)
+    s.mapped.unmap()
+    folder.isRight("after unmapping")
+    const { store } = mounted(
+      volume.file.crashed(() => false),
+      { inodes: rows, pages: at.pages },
+    )
+    const stat = newStat()
+    f.equal("open the saved directory", store.stat(path, true, stat), 0)
+    f.equal("same file", stat.ino, file)
+    const fd = store.open(path, OpenFlag.READ, 0)
+    const data = new Uint8Array(1)
+    f.equal("read the saved byte", store.read(fd, data, 0), 1)
+    f.equal("what the mapping wrote", data[0], NEW)
+    f.equal("close", store.close(fd), 0)
+  },
   "a save refills the reserve when links alone use up the name rows"(f) {
     const volume = new Volume(256)
     const { h, core, disk } = volume
