@@ -6,7 +6,7 @@ import { type KernelLayout, kernelLayout } from "../../kernel/tables/memory.ts"
 import type { SharedDisk, Volume } from "../../store/disk/disk.ts"
 import type { DiskFile } from "../../store/disk/disk-file.ts"
 import type { Emptied } from "../../store/disk/emptied.ts"
-import { type Rescued, rescueVolume } from "../../store/disk/rescue.ts"
+import { type Rescued, rescueLater, rescueVolume } from "../../store/disk/rescue.ts"
 import { type Needs, openVolume } from "../../store/disk/volume.ts"
 import { diskSide } from "../kernel/disk-side.ts"
 import { newWorker, OTHER, tablesFor, WORKER } from "../kernel/world.ts"
@@ -61,6 +61,13 @@ export function rescued(file: DiskFile, sizes: Sizes): Rescued & { readonly stor
   const memory = tablesFor(at)
   const volume = rescueVolume(memory, at, file, diskSide(memory, at).make)
   return { ...volume, store: new Programs(newWorker(memory, at, WORKER, []), volume.disk) }
+}
+/** The commits after a gap by themselves, or undefined when there are none. */
+export function rescuedLater(file: DiskFile, sizes: Sizes): Programs | undefined {
+  const at = layoutFor(sizes)
+  const memory = tablesFor(at)
+  const later = rescueLater(memory, at, file, diskSide(memory, at).make)
+  return later && new Programs(newWorker(memory, at, WORKER, []), later.disk)
 }
 /** Programs in another Worker, on the same tables. No disk answers them. */
 export const beside = ({ memory, at }: Programs): Programs =>

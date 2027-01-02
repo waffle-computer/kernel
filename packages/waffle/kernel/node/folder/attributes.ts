@@ -1,6 +1,5 @@
 /** Changes the mode and the dates of a file in the folder, and how long it is. */
 import { EINVAL, EISDIR, ENOTSUP, EPERM, EROFS } from "../../abi/wire.ts"
-import { fileNow } from "../../../store/clock.ts"
 import { TIME_NOW } from "../../../store/time.ts"
 import { type Computer, For, type Seen, Type, typeOf } from "./computer.ts"
 import { mayUse } from "./names.ts"
@@ -16,9 +15,6 @@ const OF_FILE = 0o1777
 /** What is made in a directory with this bit belongs to the group of the directory. */
 const FOR_GROUP = 0o2000
 const OF_DIRECTORY = OF_FILE | FOR_GROUP
-/** A date that the computer has just noted is no further away than this. */
-const RECENT_NS = 10_000_000_000n
-const NS_PER_MS = 1_000_000n
 
 /**
  * Why the caller can't change what only a file's owner may change, or 0. A directory that hides another file system is one of the
@@ -63,23 +59,7 @@ export function changeTimes(
     errno = mayUse(computer, meant, May.WRITE)
   if (errno !== 0) return errno
   const { file, seen } = meant.end
-  const isNow = atime === TIME_NOW || mtime === TIME_NOW
-  const now = isNow ? nowFor(computer, file, seen) : 0n
-  const pick = (time: NewTime, own: bigint): bigint => (time === TIME_NOW ? now : (time ?? own))
-  return computer.setTimes(file, pick(atime, seen.atimeNs), pick(mtime, seen.mtimeNs))
-}
-/**
- * What the computer takes for the time when it dates files itself. That is up to some milliseconds behind the clock, and a file that is
- * dated by the clock would seem newer than one that is written after it. Any change of a file tells it.
- */
-function nowFor(computer: Computer, file: number, { atimeNs, mtimeNs }: Seen): bigint {
-  const clock = BigInt(fileNow()) * NS_PER_MS
-  const errno = computer.setTimes(file, atimeNs, mtimeNs)
-  const changed = errno === 0 ? computer.look(file) : errno
-  if (typeof changed === "number") return clock
-  const { ctimeNs } = changed
-  const isOwn = ctimeNs > clock - RECENT_NS && ctimeNs < clock + RECENT_NS
-  return isOwn ? ctimeNs : clock
+  return computer.setTimes(file, atime ?? seen.atimeNs, mtime ?? seen.mtimeNs)
 }
 
 /** Makes a file so long that somebody has not open. */

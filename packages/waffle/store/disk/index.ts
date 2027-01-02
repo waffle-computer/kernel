@@ -1,5 +1,5 @@
 import { FileType, ROOT_INO, SOURCE_WORDS } from "../../kernel/tables/files.ts"
-import { NO_CUT } from "../../kernel/tables/store.ts"
+import { LAST_FILE, NO_CUT } from "../../kernel/tables/store.ts"
 import {
   type Changes,
   eachRecord,
@@ -43,12 +43,14 @@ export class Index implements Changes {
 
   /** The two of them, from an older commit than what will be applied. */
   startFrom(nextFile: number, latest: Int32Array): void {
-    this.nextFile = nextFile
+    // A wrapped root counter says nothing about how many numbers the tree already holds.
+    this.nextFile = nextFile <= ROOT_INO ? LAST_FILE + 1 : nextFile
     this.latest.set(latest)
   }
 
   /** The number for a file that a mount makes. */
-  newFile(): number {
+  newFile(): number | undefined {
+    if (this.nextFile > LAST_FILE) return undefined
     return this.nextFile++
   }
 

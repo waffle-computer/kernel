@@ -113,6 +113,18 @@ test("the threaded Preview 1 shape validates from source and after the supervise
   expect(reasonOf(source(rewritten))).toContain("unsupported import runtime_proc.__waffle_fatal")
 })
 
+test("a program that never starts a thread may keep the entry for threads, with its type", () => {
+  const imports = [write]
+  const bytes = threadedModule({ imports })
+  expect(source(bytes)).toEqual({ valid: true })
+  expect(admitted(supervised(bytes))).toEqual({ valid: true })
+  expect(source(threadedModule({ imports, exportsMemory: true }))).toEqual({ valid: true })
+  for (const threadStart of [[], [I32], [I32, I64], [I32, I32, I32]])
+    expect(reasonOf(source(threadedModule({ imports, threadStart })))).toBe(
+      "shared-memory guest exports wasi_thread_start, but not as (i32, i32) -> ()",
+    )
+})
+
 test("thread_id takes no argument and returns one i32 before and after rewriting", () => {
   const identity = { module: "runtime_proc", name: "thread_id", params: [], results: [I32] }
   const bytes = threadedModule({ imports: [spawn, identity] })
@@ -226,15 +238,8 @@ test("supervised wait imports must be rewritten bytes of a threaded image, in pa
       admitted(threadedModule({ imports: [spawn, { ...wait64, params: [I32, I32, I64, I32] }] })),
     ),
   ).toBe("invalid import signature for runtime_proc.__waffle_wait64")
-  // A non-threaded shared-memory image may import shared env.memory (and paired supervised waits
-  // after rewriting), but never exports wasi_thread_start.
-  const unthreadedWithThreadStart = threadedModule({
-    imports: [wait32, wait64],
-    exportsMemory: true,
-  })
-  expect(reasonOf(admitted(unthreadedWithThreadStart))).toBe(
-    "non-threaded shared-memory guest must not export wasi_thread_start",
-  )
+  // A non-threaded shared-memory image may import shared env.memory, and paired supervised waits
+  // after rewriting.
   const unthreadedShmWaits = threadedModule({
     imports: [wait32, wait64],
     threadStart: null,
