@@ -114,7 +114,9 @@ export class Catalog {
     const all = (): readonly ProgramHandle[] => this.loaded?.collection.handles ?? []
     const select = (targets: readonly (ProgramPackage | string)[]) => {
       ending.mustGoOn()
-      return selectionOf(targets, this.adapters, (program) => this.loaded?.collection.known(program))
+      return selectionOf(targets, this.adapters, (program) =>
+        this.loaded?.collection.known(program),
+      )
     }
     return Object.freeze({
       ready,

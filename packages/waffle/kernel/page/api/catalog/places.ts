@@ -65,7 +65,8 @@ export class Places {
       const after = await this.at(path)
       if (isAwaiting(after, contents)) return isNew
       const { seen } = placement
-      if (after.isOurs && seen?.ino === after.stat.ino && seen.volume === after.stat.volume) return isNew
+      if (after.isOurs && seen?.ino === after.stat.ino && seen.volume === after.stat.volume)
+        return isNew
       throw conflict(path)
     } finally {
       this.placing.delete(path)
@@ -76,7 +77,8 @@ export class Places {
     const before = await this.at(path, (found) => {
       if (!isAwaiting(found, from)) return NOTHING
       const placing = this.placing.get(path)
-      if (placing?.contents === from) placing.seen = {ino: found.stat.ino, volume: found.stat.volume}
+      if (placing?.contents === from)
+        placing.seen = { ino: found.stat.ino, volume: found.stat.volume }
       return this.put(path, to)
     })
     if (!isAwaiting(before, from)) return undefined

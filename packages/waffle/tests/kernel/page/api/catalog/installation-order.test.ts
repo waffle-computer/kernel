@@ -43,7 +43,9 @@ test("a script loaded ahead finds its interpreter later in the same package", as
 test("an unknown preload name leaves the package beside it installed", async () => {
   const world = new World({ [TOOL]: tell })
   const { programs } = world.runtime
-  expect(String(await failureOf(programs.preload(one("tool"), "nobody")))).toContain("not installed")
+  expect(String(await failureOf(programs.preload(one("tool"), "nobody")))).toContain(
+    "not installed",
+  )
   expect(programs.get("tool")?.path).toBe(TOOL)
   expect(await world.print(TOOL)).toBe(TOOL)
 })
@@ -70,7 +72,7 @@ test("handles and preloads keep the paths of the call", async () => {
   expect(programs.get("tool")).toBe(handle)
   await programs.preload(ALIAS)
   expect(world.compiled).toEqual([TOOL])
-  expect(await failureOf(programs.onDemand(one("alias")))).toMatchObject({path: ALIAS})
+  expect(await failureOf(programs.onDemand(one("alias")))).toMatchObject({ path: ALIAS })
 })
 
 test("startup copies package bytes during createRuntime", async () => {
@@ -83,7 +85,7 @@ test("startup copies package bytes during createRuntime", async () => {
 test("an abort while the last file is made rejects the call and removes its files", async () => {
   const world = new World()
   const stop = new AbortController()
-  const {signal} = stop
+  const { signal } = stop
   hearFiles(world.files, () => stop.abort())
   const failed = await failureOf(installPrograms(world.runtime, [one("tool")], { signal }))
   expect(String(failed)).toContain("cancelled")
@@ -92,10 +94,12 @@ test("an abort while the last file is made rejects the call and removes its file
 })
 
 /** Run a command immediately after the installer publishes its first file. */
-function afterFirstFile({files}: World, start: () => Promise<void>): void {
+function afterFirstFile({ files }: World, start: () => Promise<void>): void {
   let made = false
-  hearFiles(files, () => { made = true })
-  const {patient} = files
+  hearFiles(files, () => {
+    made = true
+  })
+  const { patient } = files
   files.patient = async (work) => {
     const result = await patient.call(files, work)
     if (!made) return result
@@ -110,8 +114,10 @@ test("a command starting during placement is not a conflict with its own file", 
   world.runtime.registerAdapter("tool", "https://site.example/tool.js")
   await world.runtime.filesystem.stat("/")
   let output: string | undefined
-  afterFirstFile(world, async () => { output = await world.print(TOOL) })
-  const pkg = one("tool", {adapter: "tool", aliases: [ALIAS]})
+  afterFirstFile(world, async () => {
+    output = await world.print(TOOL)
+  })
+  const pkg = one("tool", { adapter: "tool", aliases: [ALIAS] })
   const installed = await installPrograms(world.runtime, [pkg])
   expect(output).toBe(TOOL)
   expect(await world.print(ALIAS)).toBe(ALIAS)
@@ -130,9 +136,13 @@ test("a conflict waits for this installation's running command before rejecting"
   })
   let failed = false
   const conflict = failureOf(installPrograms(runtime, [one("tool", { aliases: [ALIAS] })]))
-  void conflict.then(() => { failed = true })
+  void conflict.then(() => {
+    failed = true
+  })
   try {
-    await until(async () => failed || (running !== undefined && await world.mode(TOOL) === undefined))
+    await until(
+      async () => failed || (running !== undefined && (await world.mode(TOOL)) === undefined),
+    )
     expect(failed).toBe(false)
     expect(runtime.programs.path).toEqual(["/bin"])
   } finally {

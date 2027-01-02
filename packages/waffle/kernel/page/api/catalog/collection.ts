@@ -67,7 +67,10 @@ export class Collection {
       this.installed = this.ready.catch(() => {})
       return
     }
-    const added = this.add(initial.onDemand.families.concat(initial.preload.families), initial.preload)
+    const added = this.add(
+      initial.onDemand.families.concat(initial.preload.families),
+      initial.preload,
+    )
     this.installed = added.catch(() => {})
     this.ready = added.then(() => this.loadAll(initial.preload))
     // Whoever doesn't ask need not hear of it.
@@ -93,7 +96,9 @@ export class Collection {
   }
   /** Takes everything away, and lets each package release what it has. */
   async close(): Promise<void> {
-    const results = await Promise.allSettled(Array.from(this.members.values(), (each) => this.remove(each)))
+    const results = await Promise.allSettled(
+      Array.from(this.members.values(), (each) => this.remove(each)),
+    )
     const errors = errorsIn(results)
     if (errors.length > 0) throw new AggregateError(errors, "Program removal failed")
   }
@@ -105,7 +110,7 @@ export class Collection {
       all.find(({ handle }) => isCalled(handle, name))
     )
   }
-  private select({plans, names}: Selection): Set<Member> {
+  private select({ plans, names }: Selection): Set<Member> {
     const selected = new Set<Member>()
     for (const program of plans.keys()) {
       const member = this.members.get(program)
@@ -146,10 +151,11 @@ export class Collection {
       throw new ProgramRollbackError([error].concat(errors), "Program collection rollback failed")
     }
     for (const member of plan.fresh) {
-      if (!member.removal && !eager?.plans.has(member.plan.program)) this.installer.schedule(member.plan)
+      if (!member.removal && !eager?.plans.has(member.plan.program))
+        this.installer.schedule(member.plan)
     }
   }
-  private planFamily(plan: Plan, {name, identity, dispose, programs}: FamilyPlan): void {
+  private planFamily(plan: Plan, { name, identity, dispose, programs }: FamilyPlan): void {
     const known = plan.families.get(name) ?? this.families.get(name)
     const isGoing = known !== undefined && known.members.size > 0 && all(known.members, isRemoved)
     if (known && (known.identity !== identity || isGoing))
