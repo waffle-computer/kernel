@@ -17,6 +17,11 @@ const SIZES = { inodes: 128, pages: 128 }
 const CREATE = OpenFlag.CREAT | OpenFlag.WRITE
 const EXHAUSTED = LAST_FILE + 1
 
+function restart(file: MemoryFile) {
+  const saved = file.crashed(() => false)
+  return mounted(saved, SIZES).store
+}
+
 /** The missing commit and the next one both have numbers within one skip of the end. */
 function afterGap(): MemoryFile {
   const file = new Recorder()
@@ -55,7 +60,7 @@ test("after a gap and a new tree, creating a file cannot overwrite a saved file"
     expect(store.close(handle)).toBe(0)
   }
   expectSync(store)
-  const after = mounted(file.crashed(() => false), SIZES).store
+  const after = restart(file)
   expectPages(after, "/k2", [2])
   expect(handle).toBe(-Errno.NOSPC)
   expect(roots).toEqual([EXHAUSTED, EXHAUSTED])
@@ -77,7 +82,7 @@ test("a wrapped counter in both root records leaves saved files accessible", () 
   putPages(store, "/k2", 8)
   expectRemoved(store, "/k3")
   expectSync(store)
-  const after = mounted(file.crashed(() => false), SIZES).store
+  const after = restart(file)
   expectPages(after, "/k2", [8])
   expect(after.stat("/k3", false, newStat())).toBe(-Errno.NOENT)
   expect(after.mkdir("/new", 0o755)).toBe(-Errno.NOSPC)
@@ -101,7 +106,7 @@ test("the last file keeps its number and pages when a mount empties a folder", (
   expectPages(next, "/last", [7, 7])
   putPages(next, "/last", 9, 2)
   expectSync(next)
-  const after = mounted(file.crashed(() => false), SIZES).store
+  const after = restart(file)
   expectPages(after, "/last", [9, 9])
   expectRemoved(after, "/last")
   expectSync(after)
@@ -124,7 +129,7 @@ test("clearing the skipped last commit cannot reopen file numbers before the fir
   expect(next.store.open("/new", CREATE, 0o644)).toBe(-Errno.NOSPC)
   putPages(next.store, "/keep", 3)
   expectSync(next.store)
-  const after = mounted(left.crashed(() => false), SIZES).store
+  const after = restart(left)
   expectPages(after, "/keep", [3])
   expect(after.open("/new", CREATE, 0o644)).toBe(-Errno.NOSPC)
 })
