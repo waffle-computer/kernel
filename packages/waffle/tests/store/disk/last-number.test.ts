@@ -88,29 +88,32 @@ test("a wrapped counter in both root records leaves saved files accessible", () 
   expect(after.mkdir("/new", 0o755)).toBe(-Errno.NOSPC)
 })
 
-test("the last file keeps its number and pages when a mount empties a folder", () => {
+test("without a number for a new folder, a mount leaves the old one with its files", () => {
   const file = new MemoryFile()
+  const emptied = { name: "tmp", owner: 0, mode: 0o755 }
   const { store } = mounted(file, SIZES)
   expect(store.mkdir("/tmp", 0o755)).toBe(0)
   putPages(store, "/tmp/old", 1)
   store.w[Head.NEXT_FILE] = LAST_FILE
   putPages(store, "/last", 7, 2)
   expectSync(store)
-  const next = mounted(file, SIZES, { name: "tmp", owner: 0, mode: 0o755 }).store
+  const next = mounted(file, SIZES, emptied).store
   expect(next.w[Head.NEXT_FILE]).toBe(EXHAUSTED)
-  expect(next.stat("/tmp", false, newStat())).toBe(-Errno.NOENT)
-  expect(next.mkdir("/tmp", 0o755)).toBe(-Errno.NOSPC)
+  expectPages(next, "/tmp/old", [1])
   const stat = newStat()
   expect(next.stat("/last", false, stat)).toBe(0)
   expect(stat.ino).toBe(LAST_FILE)
   expectPages(next, "/last", [7, 7])
   putPages(next, "/last", 9, 2)
+  expectRemoved(next, "/tmp/old")
   expectSync(next)
-  const after = restart(file)
+  const after = mounted(file.crashed(() => false), SIZES, emptied).store
+  expect(after.stat("/tmp", false, newStat())).toBe(0)
+  expect(after.stat("/tmp/old", false, newStat())).toBe(-Errno.NOENT)
   expectPages(after, "/last", [9, 9])
   expectRemoved(after, "/last")
   expectSync(after)
-  expect(mounted(file, SIZES).store.open("/new", CREATE, 0o644)).toBe(-Errno.NOSPC)
+  expect(after.open("/new", CREATE, 0o644)).toBe(-Errno.NOSPC)
 })
 
 test("clearing the skipped last commit cannot reopen file numbers before the first tree", () => {
