@@ -66,7 +66,7 @@ export function rescueVolume(
   // Into a new tree in memory, which can take changes wherever the one on disk has holes.
   const index = new Index(Tree.inMemory())
   const holes: Hole[] = []
-  if (words[R.TREE] !== 0) startIndex(index, words)
+  startIndex(index, words)
   if (words[R.TREE] !== 0)
     copyNode(
       fixed,
