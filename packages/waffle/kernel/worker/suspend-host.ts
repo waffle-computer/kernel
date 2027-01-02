@@ -854,12 +854,19 @@ export class SuspendHost extends Host {
   private run(image: Image): Image | undefined {
     return this.only(image, () => this.runOne(image))
   }
-  /** What goes wrong in the program's own functions, whenever they are called, ends only this program. */
+  /**
+   * A nested start can run a sibling of any caller further down the stack, even through another
+   * program's spawn and first wait. Give that caller its instance back before unwinding to it.
+   * Include synchronous exit and trap handling, which can themselves enter another program.
+   */
   private only(image: Image, step: () => Image | undefined): Image | undefined {
+    const restore = image.place.seat.enter?.()
     try {
       return step()
     } catch (error) {
       return this.left(image, error)
+    } finally {
+      restore?.()
     }
   }
   private runOne(image: Image): Image | undefined {

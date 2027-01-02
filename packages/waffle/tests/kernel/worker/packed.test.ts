@@ -30,7 +30,9 @@ import { NONE } from "../../../kernel/tables/layout.ts"
 import { APART, sha256Of, packed } from "../packed.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
-import { build } from "./module.ts"
+import { build, global } from "./module.ts"
+import { registerName } from "../../../kernel/worker/prepare/registers.ts"
+import { threaded } from "./threaded.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 const NUMBER = 0
@@ -351,4 +353,22 @@ test("nobody looks for the reason behind more sections than a compiler writes", 
     withSection(joined([EMPTY, new Uint8Array(2 * sections)]), "waffle.start", last)
   expect(strangerProblem(after(999))).toContain("another version")
   expect(strangerProblem(after(1000))).toBeUndefined()
+})
+
+test("private global exports reach the compiler but stay out of the packed file", async () => {
+  const source = threaded({ main: [], thread: [], globals: [global(42)] })
+  const { bytes } = await packed("registers", source)
+  const before = sha256Of(bytes)
+  const hasRegister = (module: WebAssembly.Module) =>
+    WebAssembly.Module.exports(module).some(({ name }) => name === registerName(0))
+  expect(hasRegister(new WebAssembly.Module(bytes))).toBe(false)
+  for (const input of [source, bytes]) {
+    const sync = compileNow(NUMBER, input, undefined)
+    const asyncResult = await compile(NUMBER, input, admission)
+    for (const compiled of [sync, asyncResult]) {
+      expect(compiled.registers).toBe(1)
+      expect(hasRegister(compiled.module)).toBe(true)
+    }
+  }
+  expect(sha256Of(bytes)).toBe(before)
 })

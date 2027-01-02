@@ -159,13 +159,18 @@ export abstract class Host implements Lifecycle {
     this.kernel = kernel
     this.files = files
     this.core = core
-    this.instances = new Instances(kernel, options, this.counters, (program, given, memory) =>
-      instantiate(
-        program,
-        makePlace(program, this.calls, this.placement, this.core, memory, this.mappings.programs),
-        this.entrance,
-        given,
-      ),
+    this.instances = new Instances(
+      kernel,
+      options,
+      this.counters,
+      (program, given, memory) =>
+        instantiate(
+          program,
+          makePlace(program, this.calls, this.placement, this.core, memory, this.mappings.programs),
+          this.entrance,
+          given,
+        ),
+      () => this.entrance !== undefined,
     )
     this.budget = this.instances.budget
     this.slots = this.instances.slots
@@ -425,7 +430,7 @@ export abstract class Host implements Lifecycle {
     const { seat, guest, beside } = image.place
     seat.proc = p
     guest.follow()
-    beside?.enter(p.slot)
+    if (!seat.enter) beside?.enter(p.slot)
     p.image = image
     if (seat.dispatch) return
     const dispatch = image.exports.__waffle_signal_dispatch
@@ -568,7 +573,7 @@ export abstract class Host implements Lifecycle {
     if (image.number === NONE) return
     const lender = image.lenders.at(-1)
     if (lender) this.room.passMemory(p, lender.proc)
-    else this.kernel.changes.releaseMemory(p.slot)
+    else this.shared.release(image, p.slot)
   }
 
   // What a program did when it left its instance
@@ -577,6 +582,7 @@ export abstract class Host implements Lifecycle {
   protected outcome(image: Image, error: unknown): void {
     const p = image.place.seat.proc
     if (error !== undefined && error !== LEAVE) image.spoiled = true
+    image.place.seat.enter?.()
     this.conclude(p, causeOf(image.place.seat, error))
   }
   /** The program of `p` is no longer in any call. `error` as in `outcome`. */
