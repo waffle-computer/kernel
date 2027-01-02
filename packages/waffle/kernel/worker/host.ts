@@ -563,7 +563,7 @@ export abstract class Host implements Lifecycle {
     if (image.number === NONE) return
     const lender = image.lenders.at(-1)
     if (lender) this.room.passMemory(p, lender.proc)
-    else this.kernel.changes.releaseMemory(p.slot)
+    else this.shared.release(image, p.slot)
   }
 
   // What a program did when it left its instance

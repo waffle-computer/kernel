@@ -1,3 +1,4 @@
+import type { Threads } from "./instances/threads.ts"
 import type { WorkerCalls } from "./task/binding.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
@@ -181,6 +182,8 @@ export interface SharedMemory {
 
 /** A running instance. */
 export interface Image {
+  /** Which instance lent this image its globals, even while an exec unwinds. */
+  readonly threads?: Threads
   readonly program: Program
   readonly place: Place
   readonly exports: Exports

@@ -304,12 +304,23 @@ export class SharedImages {
     this.counts.made++
     return this.budget.madeOnShared(program, isKept, () => makeOn(make))
   }
+  /**
+   * Exec publishes the free memory before its JSPI stack has unwound. Stop lending the old
+   * instance first. Its last image keeps it out of the idle cache until the stack is gone.
+   */
+  release({ number, threads, place }: Image, slot: number): void {
+    if (threads !== this.active.get(number) || (threads && !threads.alone(place.seat)))
+      throw new Error("cannot release a shared memory with other callers")
+    this.active.delete(number)
+    this.kernel.changes.releaseMemory(slot)
+  }
   give(image: Image): void {
-    const live = this.active.get(image.number)
-    if (live) {
-      if (!live.leave(image)) return
-      this.active.delete(image.number)
-      image = live.image
+    const { threads, number } = image
+    if (threads) {
+      if (!threads.leave(image)) return
+      // A new program may already be using the same memory.
+      if (this.active.get(number) === threads) this.active.delete(number)
+      image = threads.image
     }
     if (image.spoiled || !image.program.again) return this.drop(image)
     this.idle.push(image)

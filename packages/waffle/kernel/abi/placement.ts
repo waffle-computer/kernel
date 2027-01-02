@@ -499,10 +499,9 @@ export function promisedWaits<P>(calls: TurnCalls<P>, wait: (p: P) => Promise<vo
         const stops = stopsBefore(calls, seat)
         const sleeps = hasToSleep(seat, isDue(calls, seat, spec, a))
         const stopped = sleeps && (await rest(seat.proc, stops))
-        enter?.()
-        if (stopped && isDue(calls, seat, spec, a)) continue
         const ran = sleeps ? 0 : await handlers(seat)
         enter?.()
+        if (stopped && isDue(calls, seat, spec, a)) continue
         seat.isLeft = !sleeps && !(ran & RAN) && calls.deliverable(seat.proc)
         // Made again before it waits, because what it waits for may have come meanwhile.
         result = repeats(rule, ran) ? spec.call(a, b, c, d, e) : spec.interrupted(a, b, c, d, e)

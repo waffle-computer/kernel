@@ -32,7 +32,7 @@ export class Threads {
   private readonly globals: Register[]
   private readonly initial: (number | bigint)[]
   private current: Thread | undefined
-  private users = 0
+  private readonly users = new Set<Caller>()
 
   constructor(
     readonly image: Image,
@@ -49,8 +49,8 @@ export class Threads {
     const seat = newSeat<Task>(undefined!, place.seat.broken)
     const thread: Thread = { seat, values: this.initial.slice(), fresh: main, failure: undefined }
     seat.enter = () => this.enter(thread)
-    this.users++
-    return { ...image, place: { ...place, seat } }
+    this.users.add(seat)
+    return { ...image, threads: this, place: { ...place, seat } }
   }
 
   private enter(next: Thread): (() => void) | undefined {
@@ -74,9 +74,15 @@ export class Threads {
     return current?.seat.enter
   }
 
+  /** Only a process with one thread releases memory itself on exec. */
+  alone(seat: Caller): boolean {
+    return this.users.size === 1 && this.users.has(seat)
+  }
+
   /** Only the last thread can return the instance to the idle pool. */
   leave({ place, spoiled }: Image): boolean {
     const { image } = this
+    if (!this.users.delete(place.seat)) throw new Error("unowned thread image")
     image.spoiled ||= spoiled
     if (this.current?.seat === place.seat) {
       this.current = undefined
@@ -84,6 +90,6 @@ export class Threads {
       copy(seat, newSeat<Task>(undefined!, seat.broken))
       seat.broken.value = undefined
     }
-    return --this.users === 0
+    return this.users.size === 0
   }
 }

@@ -112,3 +112,18 @@ test("a rejected suspension restores the caller before the exception escapes", a
   expect(await two).toBe(FIRST)
   expect(entered).toEqual([1, 2])
 })
+
+test("an interrupted handover does not restore its owner on an unrelated wait", async () => {
+  const waiter = newWaiter(Jspi.Suspending)
+  const wait = Jspi.promising(waiter.wait)
+  let returned = false
+  waiter.handOver(
+    () => {
+      returned = true
+    },
+    () => 0,
+  )
+  waiter.handOver(undefined, async () => FIRST)
+  expect(await wait()).toBe(FIRST)
+  expect(returned).toBe(false)
+})

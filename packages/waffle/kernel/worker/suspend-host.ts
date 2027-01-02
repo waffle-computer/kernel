@@ -756,7 +756,6 @@ export class SuspendHost extends Host {
     const enter = this.entrance.dispatch(dispatch)
     return async () => {
       const { proc } = seat
-      seat.enter?.()
       proc.handlers++
       this.kernel.critical(proc.slot, 1)
       try {
