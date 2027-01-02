@@ -16,7 +16,16 @@ import type { Adapters } from "./adapters.ts"
 import type { Collection } from "./collection.ts"
 import type { Installer } from "./installer.ts"
 import { Owners } from "./owners.ts"
-import { cancelled, failureOf, plansFor, reportFailure, type InstallOrder, orderOf, pathsIn, release } from "./plan.ts"
+import {
+  cancelled,
+  failureOf,
+  plansFor,
+  reportFailure,
+  type InstallOrder,
+  orderOf,
+  pathsIn,
+  release,
+} from "./plan.ts"
 
 interface Parts {
   readonly installer: Installer
@@ -34,7 +43,10 @@ export class Catalog {
   /** Installations that wait for their code. */
   private readonly coming = new Set<Promise<unknown>>()
 
-  constructor(private readonly page: Page, private readonly adapters: Adapters) {
+  constructor(
+    private readonly page: Page,
+    private readonly adapters: Adapters,
+  ) {
     const { ending, later, started } = page
     const { programs } = page.life.plan
     this.parts = memoizeLoad(async () => {

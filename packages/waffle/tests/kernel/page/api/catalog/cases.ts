@@ -277,9 +277,9 @@ const preparedCases: readonly PageCase[] = [
         try {
           return await withOptions(place, {}, async (own) => {
             const loaded = Promise.withResolvers<void>()
-            const program = {path,source,prepared,preload:true}
-            await installPrograms(own.runtime, [{name:path,programs:[program]}], {
-              onLoad(_,state) {
+            const program = { path, source, prepared, preload: true }
+            await installPrograms(own.runtime, [{ name: path, programs: [program] }], {
+              onLoad(_, state) {
                 if (state.kind === ProgramLoadKind.LOADED) loaded.resolve()
                 if ("error" in state) loaded.reject(state.error)
               },
@@ -412,7 +412,9 @@ const loadedCases: readonly PageCase[] = [
       const exists = async (): Promise<boolean> => Boolean(await runtime.filesystem.stat(path))
       const before = await exists()
       const source = async () => new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer())
-      const {dispose} = await installPrograms(runtime, [{name:path, programs:[{path,source}]}])
+      const { dispose } = await installPrograms(runtime, [
+        { name: path, programs: [{ path, source }] },
+      ])
       const { stdout } = await runtime.run(path)
       await dispose()
       const removed = await eventually(async () => !(await exists()))

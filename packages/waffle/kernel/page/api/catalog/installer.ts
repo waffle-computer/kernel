@@ -46,6 +46,7 @@ type Collect = (error: unknown) => void
 
 export class Installer {
   private readonly parts: Promise<Parts>
+  private closed = false
   /** Files are being made or taken away. */
   private readonly changes = new Set<Promise<unknown>>()
 
@@ -89,7 +90,10 @@ export class Installer {
   }
 
   /** A collection member owns its paths separately so it can be removed on its own. */
-  async install(plan: ProgramPlan, onLoad: InstallProgramsOptions["onLoad"]): Promise<ProgramInstallation> {
+  async install(
+    plan: ProgramPlan,
+    onLoad: InstallProgramsOptions["onLoad"],
+  ): Promise<ProgramInstallation> {
     this.page.ending.mustGoOn()
     const plans = [plan]
     claim(this.owners, plans)
@@ -152,6 +156,7 @@ export class Installer {
     await Promise.all(this.owners.entries().map(({ payload }) => payload.close()))
     // One that failed may begin to take its files back.
     while (this.changes.size > 0) await Promise.allSettled(this.changes)
+    this.closed = true
   }
   /** From now on nobody waits for programs that still run. */
   async endWaiting(): Promise<void> {
@@ -215,7 +220,7 @@ export class Installer {
     for (const { payload } of entries) payload.stop()
     // Without a system there is nothing to take away. Whoever installed heard of that already.
     const parts = await this.parts.catch(() => undefined)
-    if (parts) await this.clear(parts, { entries, made, kept }, collect)
+    if (parts && !this.closed) await this.clear(parts, { entries, made, kept }, collect)
     for (const error of await release(hooks)) collect(error)
     for (const { paths } of entries) this.owners.free(paths)
     return errors
@@ -225,14 +230,19 @@ export class Installer {
     { entries, made, kept }: Omit<Installed, "hooks">,
     collect: Collect,
   ): Promise<void> {
-    const used = await Promise.all(entries.map((entry) => this.usedOf(users, entry, collect)))
+    // A process at the conflicting path belongs to somebody else. Never wait for it.
+    const placed = new Set(made.concat(kept.map(({ path }) => path)))
+    const used = await Promise.all(entries.flatMap((entry) => {
+      const paths = entry.paths.filter((path) => placed.has(path))
+      return paths.length ? [this.usedOf(users, entry, paths, collect)] : []
+    }))
     await Promise.all(entries.map(({ payload }) => payload.endOffers()))
     for (const path of made.toReversed()) await places.leave(path).catch(collect)
     await Promise.all(entries.map(({ payload }) => payload.close()))
     for (const { path, payload } of kept) await places.empty(path, payload.unknown).catch(collect)
     await Promise.all(used.map((each) => users.areGone(each)))
   }
-  private async usedOf(users: Users, entry: Entry, collect: Collect): Promise<Used> {
+  private async usedOf(users: Users, entry: Entry, placed: readonly string[], collect: Collect): Promise<Used> {
     const namesOf = async (paths: readonly string[]): Promise<readonly string[]> => {
       try {
         return await users.namesOf(paths)
@@ -246,7 +256,7 @@ export class Installer {
     const runner = this.chainOf(entry).findLast(({ interpreter }) => interpreter !== undefined)
     const interpreter = runner?.interpreter
     const [paths, interpreters] = await Promise.all([
-      namesOf(entry.paths),
+      namesOf(placed),
       interpreter === undefined ? undefined : namesOf([interpreter]),
     ])
     return { paths, interpreters }

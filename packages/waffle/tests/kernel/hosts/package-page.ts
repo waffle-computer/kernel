@@ -85,7 +85,10 @@ const ops = {
     const source = async (): Promise<Uint8Array> =>
       new Uint8Array(await (await fetch(file)).arrayBuffer())
     current().registerAdapter(adapter, adapter)
-    await current().programs.onDemand({name: path, programs:[{path,adapter,source,prepared}]})
+    await current().programs.onDemand({
+      name: path,
+      programs: [{ path, adapter, source, prepared }],
+    })
   },
   /**
    * Such a program in a new runtime, whose files are all at the root of the site. Ends with how often the page was asked for the

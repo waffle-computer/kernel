@@ -54,7 +54,9 @@ export function orderOf(
   refuse(options, LATER_IN_OPTIONS)
   const { signal, onLoad } = options
   if (signal?.aborted) throw cancelled()
-  const plans = packages.flatMap(({ programs }) => programs.map((program) => planOf(program, adapters)))
+  const plans = packages.flatMap(({ programs }) =>
+    programs.map((program) => planOf(program, adapters)),
+  )
   const hooks = packages.flatMap(({ dispose }) => (dispose ? [dispose] : []))
   claim(owners, plans)
   return { plans, hooks, signal, onLoad }
@@ -90,7 +92,10 @@ export function claim(owners: Owners, plans: readonly ProgramPlan[]): void {
 }
 /** Collection members keep their package identity even when the installation waits for code. */
 export type Plans = ReadonlyMap<PackageProgram, ProgramPlan>
-export function plansFor(targets: readonly (ProgramPackage | string)[], adapters?: Adapters): Plans {
+export function plansFor(
+  targets: readonly (ProgramPackage | string)[],
+  adapters?: Adapters,
+): Plans {
   const plans = new Map<PackageProgram, ProgramPlan>()
   for (const target of targets) {
     if (typeof target === "string") continue
@@ -98,9 +103,13 @@ export function plansFor(targets: readonly (ProgramPackage | string)[], adapters
   }
   return plans
 }
-export function reportFailure(plans: readonly ProgramPlan[], onLoad: InstallProgramsOptions["onLoad"], error: unknown): void {
+export function reportFailure(
+  plans: readonly ProgramPlan[],
+  onLoad: InstallProgramsOptions["onLoad"],
+  error: unknown,
+): void {
   if (!onLoad) return
-  for (const {program, paths} of plans) {
+  for (const { program, paths } of plans) {
     if (error instanceof ProgramConflictError && !paths.includes(error.path)) continue
     tell(onLoad, program, { kind: ProgramLoadKind.ERROR, error })
   }

@@ -53,7 +53,9 @@ function linkTool({ files }: Place): Promise<number> {
 async function mark({ runtime }: Place, path = TOOL, url = moduleOf(MARKING)) {
   const adapter = `adapter of ${path}`
   runtime.registerAdapter(adapter, url)
-  return installPrograms(runtime, [{name:path, programs:[{path, adapter, source: () => bytesAt(TOOL_URL)}]}])
+  return installPrograms(runtime, [
+    { name: path, programs: [{ path, adapter, source: () => bytesAt(TOOL_URL) }] },
+  ])
 }
 /** Registers `jsguest`, which runs scripts, as another name. */
 export async function addScripts(
@@ -64,7 +66,9 @@ export async function addScripts(
   const { bytes, receipt } = await builtProgram("jsguest")
   const adapter = `scripts of ${path}`
   runtime.registerAdapter(adapter, new URL(SCRIPTS, location.href), options)
-  await installPrograms(runtime, [{name:path,programs:[{path,adapter,source:bytes,prepared:receipt}]}])
+  await installPrograms(runtime, [
+    { name: path, programs: [{ path, adapter, source: bytes, prepared: receipt }] },
+  ])
 }
 export async function endOf({ runtime }: Place, path: string): Promise<string> {
   const { exit } = await runtime.run(path)
@@ -158,7 +162,9 @@ const startCases: readonly PageCase[] = [
       return withOptions(place, { onError }, async (own) => {
         own.runtime.registerAdapter("throwing", moduleOf("throw new Error('it is here')"))
         const source = await bytesAt("/programs/echo.wasm")
-        await installPrograms(own.runtime, [{ name: "/opt/echo", programs:[{path: "/opt/echo", adapter: "throwing", source}]}])
+        await installPrograms(own.runtime, [
+          { name: "/opt/echo", programs: [{ path: "/opt/echo", adapter: "throwing", source }] },
+        ])
         const ends = [await endOf(own, "/opt/echo"), await endOf(own, "/usr/bin/echo")]
         await until(() => heard.length > 0)
         return [...ends, heard]
@@ -172,7 +178,12 @@ const startCases: readonly PageCase[] = [
       // All at once, so in several Workers.
       const many = (path: string): string =>
         `for i in 1 2 3 4 5 6 7 8; do { ${path} > /dev/null; echo $?; } & done | sort | uniq -c | tr -s ' '; wait`
-      await installPrograms(place.runtime, [{ name: "/usr/bin/plain", programs:[{path: "/usr/bin/plain", source: () => bytesAt(TOOL_URL)}]}])
+      await installPrograms(place.runtime, [
+        {
+          name: "/usr/bin/plain",
+          programs: [{ path: "/usr/bin/plain", source: () => bytesAt(TOOL_URL) }],
+        },
+      ])
       const before = await outOf(place, many("plain"))
       await mark(place)
       return [before, await outOf(place, many(TOOL))]
@@ -196,10 +207,11 @@ const swapCases: readonly PageCase[] = [
     right: [`exited ${MARK}`, `exited ${MARK}`],
     async got(place) {
       const options = saved("adapter-again")
-      const visit = () => withOptions(place, options, async (own) => {
-        await mark(own)
-        return endOf(own, TOOL)
-      })
+      const visit = () =>
+        withOptions(place, options, async (own) => {
+          await mark(own)
+          return endOf(own, TOOL)
+        })
       return [await visit(), await visit()]
     },
   },
@@ -279,12 +291,8 @@ const endCases: readonly PageCase[] = [
       const { runtime } = place
       const { bytes, receipt } = await builtProgram("jsguest")
       const freeName = runtime.registerAdapter("scripts", SCRIPTS)
-      const program = {path:"/usr/bin/js",
-        adapter: "scripts",
-        source: bytes,
-        prepared: receipt,
-      }
-      const {dispose} = await installPrograms(runtime, [{name:"js",programs:[program]}])
+      const program = { path: "/usr/bin/js", adapter: "scripts", source: bytes, prepared: receipt }
+      const { dispose } = await installPrograms(runtime, [{ name: "js", programs: [program] }])
       const input = new TransformStream<Uint8Array, Uint8Array>()
       const script = "os.run('echo > /tmp/up'); os.write(os.read('/dev/stdin'))"
       const running = runtime.run("/usr/bin/js", ["-e", script], { stdin: input.readable })
@@ -306,7 +314,7 @@ const endCases: readonly PageCase[] = [
     right: ["0\n"],
     async got(place) {
       await place.sh("mkdir /work/bin")
-      const {dispose} = await mark(place, BIN_TOOL)
+      const { dispose } = await mark(place, BIN_TOOL)
       await place.sh(BIN_TOOL)
       await linkTool(place)
       await dispose()

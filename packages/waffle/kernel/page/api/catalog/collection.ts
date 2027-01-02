@@ -75,7 +75,11 @@ export class Collection {
     for (const member of packages.flatMap((pkg) => this.select(pkg))) member.mode = Mode.OnDemand
   }
   async preload(targets: readonly (ProgramPackage | string)[], plans: Plans): Promise<void> {
-    await this.add(targets.filter((target) => typeof target !== "string"), plans, targets)
+    await this.add(
+      targets.filter((target) => typeof target !== "string"),
+      plans,
+      targets,
+    )
     await this.loadAll(targets)
   }
   /** Takes everything away, and lets each package release what it has. */
@@ -104,7 +108,11 @@ export class Collection {
 
   // Adding
 
-  private async add(packages: readonly ProgramPackage[], plans?: Plans, eager: readonly (ProgramPackage | string)[] = []): Promise<void> {
+  private async add(
+    packages: readonly ProgramPackage[],
+    plans?: Plans,
+    eager: readonly (ProgramPackage | string)[] = [],
+  ): Promise<void> {
     this.page.ending.mustGoOn()
     if (packages.length === 0) return void (await this.last)
     const captured = plans ?? plansFor(packages)
@@ -112,7 +120,11 @@ export class Collection {
     this.last = work.catch(() => {})
     return work
   }
-  private async addNow(packages: readonly ProgramPackage[], plans: Plans, eager: readonly (ProgramPackage | string)[]): Promise<void> {
+  private async addNow(
+    packages: readonly ProgramPackage[],
+    plans: Plans,
+    eager: readonly (ProgramPackage | string)[],
+  ): Promise<void> {
     this.page.ending.mustGoOn()
     const plan: Plan = { fresh: [], families: new Map() }
     for (const pkg of packages) this.planPackage(plan, pkg, pkg.programs)
@@ -125,7 +137,10 @@ export class Collection {
       const explicit = new Set(eager.flatMap((target) => this.select(target)))
       for (const member of plan.fresh) {
         const captured = plans.get(member.program)!
-        await this.install(member, explicit.has(member) ? { ...captured, preload: false } : captured)
+        await this.install(
+          member,
+          explicit.has(member) ? { ...captured, preload: false } : captured,
+        )
       }
     } catch (error) {
       const removed = await Promise.allSettled(plan.fresh.map((member) => this.remove(member)))

@@ -104,8 +104,12 @@ test("a path is taken as soon as somebody registers it, long before that code is
   const { promise, resolve } = Promise.withResolvers<LaterCode>()
   const { files, catalog } = begin(() => promise)
   const installing = installPrograms(catalog, [one("tool")])
-  expect(String(await failureOf(installPrograms(catalog, [one("tool")])))).toContain("already registered")
-  expect(await failureOf(installPrograms(catalog, [one("tool", {path:"bin/tool"})]))).toBeInstanceOf(TypeError)
+  expect(String(await failureOf(installPrograms(catalog, [one("tool")])))).toContain(
+    "already registered",
+  )
+  expect(
+    await failureOf(installPrograms(catalog, [one("tool", { path: "bin/tool" })])),
+  ).toBeInstanceOf(TypeError)
   expect(catalog.programs.path).toEqual(["/bin"])
   resolve(code)
   const { dispose } = await installing
@@ -119,7 +123,11 @@ test("a program whose registration couldn't load it says so, and leaves its path
   failOnce(download)
   const states: ProgramLoadState[] = []
   const onLoad = (state: ProgramLoadState): void => void states.push(state)
-  const failed = await failureOf(installPrograms(catalog, [one("tool",{preload:true})], {onLoad: (_,state)=>onLoad(state)}))
+  const failed = await failureOf(
+    installPrograms(catalog, [one("tool", { preload: true })], {
+      onLoad: (_, state) => onLoad(state),
+    }),
+  )
   expect(failed).toMatchObject(NOT_LOADED)
   expect(states).toMatchObject([{ kind: "error", error: NOT_LOADED }])
   await installPrograms(catalog, [one("tool")])
@@ -160,7 +168,7 @@ const ASKING: readonly (readonly [string, ProgramsOptions, (begun: Begun) => unk
   [
     "registered",
     {},
-    ({ catalog }) => failureOf(installPrograms(catalog, [one("tool", {preload:true})])),
+    ({ catalog }) => failureOf(installPrograms(catalog, [one("tool", { preload: true })])),
   ],
 ]
 test.each(ASKING)(
@@ -221,7 +229,9 @@ test("an installation has its paths and options from the call on, long before th
   const installing = installPrograms(catalog, packages, options)
   options.onLoad = () => void heard.push("another")
   packages[0] = one("other")
-  expect(String(await failureOf(installPrograms(catalog, [one("tool")])))).toContain("already registered")
+  expect(String(await failureOf(installPrograms(catalog, [one("tool")])))).toContain(
+    "already registered",
+  )
   expect(catalog.programs.path).toEqual(["/bin"])
   resolve(code)
   const { executables, dispose } = await installing

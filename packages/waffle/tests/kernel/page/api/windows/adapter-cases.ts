@@ -44,7 +44,12 @@ const OWN_CARD = "/usr/bin/own-card"
 async function addOwnCard({ runtime }: Place): Promise<void> {
   const { bytes, receipt } = await builtProgram("card")
   runtime.registerAdapter("nothing", moduleOf("export default () => ({ imports: {} })"))
-  await installPrograms(runtime, [{ name: OWN_CARD, programs:[{path: OWN_CARD, adapter: "nothing", source: bytes, prepared: receipt}]}])
+  await installPrograms(runtime, [
+    {
+      name: OWN_CARD,
+      programs: [{ path: OWN_CARD, adapter: "nothing", source: bytes, prepared: receipt }],
+    },
+  ])
 }
 const NO_CARD = "open -43\nid 0\nask -8\nwait -8\nclose -8\n"
 

@@ -43,14 +43,14 @@ class Server {
     this.hasCopies || (name !== USUAL && name !== REST)
       ? undefined
       : new Response("", { status: UNAVAILABLE })
-  async packageOf(): Promise<ProgramPackage> {
+  async packageOf() {
     const [prepared, bytes] = await Promise.all([receiptOfBuild(), bytesOfShell()])
     const source = async (): Promise<Uint8Array> => {
       this.loads++
       if (!this.hasProgram) throw new Error("no program there")
       return bytes.slice()
     }
-    return { name: "shell", programs: [{ path: PATH, source, prepared }] }
+    return { name: "shell", programs: [{ path: PATH, source, prepared }] } satisfies ProgramPackage
   }
 }
 /**
@@ -148,7 +148,7 @@ export const lostCopiesCases: readonly PageCase[] = [
       const [program] = programs
       const asked = Promise.withResolvers<void>()
       const source = async (stop: AbortSignal): Promise<Uint8Array | Response> => {
-        const bytes = await program!.source!(stop)
+        const bytes = await program!.source(stop)
         if (server.loads === 1) return bytes
         asked.resolve()
         return new Promise(() => {})

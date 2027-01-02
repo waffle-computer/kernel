@@ -251,7 +251,15 @@ async function live(options: RuntimeOptions, finder: Finder, begin: Begin): Prom
   try {
     const source = (): Promise<Uint8Array> => bytesAt("/tool.wasm")
     place.runtime.registerAdapter("none", adapter)
-    await installPrograms(place.runtime, [{name:"tools",programs:[{path:TOOL,source},{path:LANE_TOOL,source,adapter:"none"}]}])
+    await installPrograms(place.runtime, [
+      {
+        name: "tools",
+        programs: [
+          { path: TOOL, source },
+          { path: LANE_TOOL, source, adapter: "none" },
+        ],
+      },
+    ])
     await goThrough(place, finder, begin)
     checkHeard(place, heard, finder)
   } finally {

@@ -26,13 +26,14 @@ async function registerAhead({ runtime }: Place) {
   const { bytes, receipt } = await builtProgram("jsguest")
   const seen = { loads: 0, states: [] as string[] }
   runtime.registerAdapter("scripts", new URL(SCRIPTS, location.href))
-  const program = {path:JS,
+  const program = {
+    path: JS,
     adapter: "scripts",
     preload: true,
     prepared: receipt,
     source: () => (seen.loads++, bytes),
   }
-  await installPrograms(runtime, [{name:"js",programs:[program]}], {
+  await installPrograms(runtime, [{ name: "js", programs: [program] }], {
     onLoad: (_, { kind }) => void seen.states.push(kind),
   })
   return seen
@@ -47,12 +48,8 @@ async function loadAhead(
   const loaded = Promise.withResolvers<void>()
   const name = `adapter of ${path}`
   const freeName = runtime.registerAdapter(name, adapter, options)
-  const program = {path,
-    adapter: name,
-    preload: true,
-    source: () => bytesAt("/tool.wasm"),
-  }
-  const {dispose} = await installPrograms(runtime, [{name,programs:[program]}], {
+  const program = { path, adapter: name, preload: true, source: () => bytesAt("/tool.wasm") }
+  const { dispose } = await installPrograms(runtime, [{ name, programs: [program] }], {
     onLoad: (_, { kind }) => kind === "loaded" && loaded.resolve(),
   })
   await loaded.promise
@@ -101,11 +98,12 @@ export const aheadCases: readonly PageCase[] = [
       const watch = new Watch()
       try {
         return await withOptions(place, {}, async (own) => {
-          const {runtime} = own
+          const { runtime } = own
           const adapter = "shared"
           runtime.registerAdapter(adapter, moduleOf(NOTHING))
           const wasm = new URL("/tool.wasm", location.href)
-          const install = (path: string) => runtime.programs.preload({name:path, programs:[{path, adapter, wasm}]})
+          const install = (path: string) =>
+            runtime.programs.preload({ name: path, programs: [{ path, adapter, wasm }] })
           await install(OWN)
           await install(OTHER)
           await until(() => runnersIn(watch) > 0)

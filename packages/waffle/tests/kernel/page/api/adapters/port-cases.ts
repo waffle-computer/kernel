@@ -245,7 +245,12 @@ const startCases: readonly PageCase[] = [
       const { runtime } = place
       runtime.registerAdapter("nothing", `/${ADAPTERS}/nothing.js`, { connect })
       const source = (): Promise<Uint8Array> => bytesAt("/programs/dash.wasm")
-      await installPrograms(runtime, [{ name: "/usr/bin/shell", programs:[{path: "/usr/bin/shell", adapter: "nothing", source}]}])
+      await installPrograms(runtime, [
+        {
+          name: "/usr/bin/shell",
+          programs: [{ path: "/usr/bin/shell", adapter: "nothing", source }],
+        },
+      ])
       const again = "echo $$; exec /usr/bin/shell -c 'echo $$'"
       const { stdout } = await runtime.run("/usr/bin/shell", ["-c", again], { env: ENV })
       await endOfAll(programs)
@@ -420,7 +425,12 @@ const shareCases: readonly PageCase[] = [
         },
       })
       const source = (): Promise<Uint8Array> => bytesAt("/programs/dash.wasm")
-      await installPrograms(runtime, [{ name: "/usr/bin/shell", programs:[{path: "/usr/bin/shell", adapter: "greeting", source}]}])
+      await installPrograms(runtime, [
+        {
+          name: "/usr/bin/shell",
+          programs: [{ path: "/usr/bin/shell", adapter: "greeting", source }],
+        },
+      ])
       const { out } = await place.sh(`shell -c 'exec sleep ${LASTS_S}'; echo $?`)
       await endOfAll(programs)
       return out

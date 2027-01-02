@@ -43,8 +43,8 @@ const app = {
     const source = async (): Promise<Uint8Array> =>
       new Uint8Array(await (await fetch(new URL(`${name}.wasm`, release))).arrayBuffer())
     runtime.registerAdapter(name, adapter)
-    const program = {path: `/usr/bin/${name}`, adapter: name, source, prepared}
-    await installPrograms(runtime, [{name, programs:[program]}])
+    const program = { path: `/usr/bin/${name}`, adapter: name, source, prepared }
+    await installPrograms(runtime, [{ name, programs: [program] }])
   },
   async run(name: string, ...args: readonly string[]): Promise<string> {
     const { stdout, exit } = await runtime.run(`/usr/bin/${name}`, args)

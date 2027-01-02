@@ -46,7 +46,9 @@ async function startsOf({ runtime }: Place, options?: AdapterOptions): Promise<u
   channel.onmessage = ({ data }) => void (data === "loaded" ? loads++ : heard.add(data))
   runtime.registerAdapter("listening", moduleOf(listening(channel.name)), options)
   const source = () => bytesAt("/tool.wasm")
-  await installPrograms(runtime, [{ name: OWN, programs:[{path: OWN, adapter: "listening", preload: true, source}]}])
+  await installPrograms(runtime, [
+    { name: OWN, programs: [{ path: OWN, adapter: "listening", preload: true, source }] },
+  ])
   const ends: string[] = []
   try {
     for (let start = 1; start <= STARTS; start++) {

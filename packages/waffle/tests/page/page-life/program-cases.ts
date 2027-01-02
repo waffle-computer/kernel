@@ -29,8 +29,12 @@ function counted(url = TOOL_URL): Counted {
   }
   return counted
 }
-function install(runtime: Runtime, path: string, {source}: Pick<Counted,"source"> | {source:Uint8Array}) {
-  return installPrograms(runtime, [{name:path, programs:[{path,source}]}])
+function install(
+  runtime: Runtime,
+  path: string,
+  { source }: Pick<Counted, "source"> | { source: Uint8Array },
+) {
+  return installPrograms(runtime, [{ name: path, programs: [{ path, source }] }])
 }
 /** What it prints, or how it failed. */
 async function run(
@@ -60,7 +64,7 @@ export const programCases: readonly PageCase[] = [
     async got(place) {
       const first = counted()
       const second = counted(ECHO)
-      const {dispose} = await install(place.runtime, APP, first)
+      const { dispose } = await install(place.runtime, APP, first)
       const said = await Promise.all([1, 2, 3].map(() => run(place, APP, ["x"])))
       await dispose()
       await install(place.runtime, APP, second)
@@ -84,7 +88,7 @@ export const programCases: readonly PageCase[] = [
     async got(place) {
       const first = counted()
       const second = counted(ECHO)
-      const {dispose} = await install(place.runtime, APP, first)
+      const { dispose } = await install(place.runtime, APP, first)
       await dispose()
       await install(place.runtime, APP, second)
       const before = await run(place, APP, ["x"])
@@ -98,7 +102,7 @@ export const programCases: readonly PageCase[] = [
     right: ["released", "hi\n"],
     async got(place) {
       const { runtime } = place
-      const {dispose} = await install(runtime, APP, counted())
+      const { dispose } = await install(runtime, APP, counted())
       await place.sh("true")
       await runtime.dispose()
       await dispose()
@@ -110,7 +114,7 @@ export const programCases: readonly PageCase[] = [
     right: ["start-failed", true, "kill"],
     async got(place) {
       let said = ""
-      const {dispose} = await install(place.runtime, APP, counted())
+      const { dispose } = await install(place.runtime, APP, counted())
       const running = place.runtime.spawn(APP, ["wait"], {
         env: ENV,
         stdout: { onChunk: (bytes) => void (said += textOf(bytes)) },
@@ -125,7 +129,7 @@ export const programCases: readonly PageCase[] = [
       const { exit } = await place.runtime.run(APP)
       await sleep(SETTLE_MS)
       const wentOn = !isOver
-      const {stopRequested} = await running.kill()
+      const { stopRequested } = await running.kill()
       await removed
       return [exit?.kind, wentOn, stopRequested]
     },
@@ -162,7 +166,7 @@ export const programCases: readonly PageCase[] = [
     right: ["ENOTDIR", "ENOENT", "ENOTDIR", "EACCES", "EACCES", "ENOEXEC", "ENOENT", 0],
     async got(place) {
       const app = counted()
-      const {dispose} = await install(place.runtime, APP, app)
+      const { dispose } = await install(place.runtime, APP, app)
       const { filesystem } = place.runtime
       await filesystem.writeFile("/tmp/plain", "nothing", { mode: 0o644 })
       await filesystem.writeFile("/tmp/words", "nothing", { mode: 0o755 })

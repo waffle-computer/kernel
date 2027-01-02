@@ -72,7 +72,9 @@ export type PackageProgram = {
        * `signal` is aborted when this load fails, when the program is uninstalled, when the `signal`
        * of `installPrograms` is, or when the runtime ends. From then on nobody waits for the answer,
        * and the package's `dispose` may run, so stop there and leave nothing behind. */
-      readonly source: Uint8Array | ((signal: AbortSignal) => ProgramSource | Promise<ProgramSource>)
+      readonly source:
+        | Uint8Array
+        | ((signal: AbortSignal) => ProgramSource | Promise<ProgramSource>)
       /** The receipt of a module the build already prepared with `wafflify process`. */
       readonly prepared?: PreparedReceipt
       readonly wasm?: never

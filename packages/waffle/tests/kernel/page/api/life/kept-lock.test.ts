@@ -266,9 +266,9 @@ test("so are a program that is being installed and a command that waits for it",
   const { runtime, lock } = made
   lock.keep()
   const heard: unknown[] = []
-  const program = {path:"/bin/late",source: () => Promise.reject(new Error("nobody runs it"))}
-  const installing = installPrograms(runtime, [{name:"late",programs:[program]}], {
-    onLoad: (_,state) => heard.push(state.kind === ProgramLoadKind.ERROR && errnoOf(state.error)),
+  const program = { path: "/bin/late", source: () => Promise.reject(new Error("nobody runs it")) }
+  const installing = installPrograms(runtime, [{ name: "late", programs: [program] }], {
+    onLoad: (_, state) => heard.push(state.kind === ProgramLoadKind.ERROR && errnoOf(state.error)),
   }).catch(errnoOf)
   const end = runtime.run("/bin/late").catch(String)
   await endsInVain(made)
