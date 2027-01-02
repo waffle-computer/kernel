@@ -1,9 +1,7 @@
 /** Outbound connections from PID 1 and the programs it leaves running. */
-import {
-  NetConnectError,
-  type NetConnect,
-} from "../../../../../browser/net/outbound.ts"
-import { DASH, ENV, type PageCase, type Place, textOf } from "../case.ts"
+import { NetConnectError, type NetConnect } from "../../../../../browser/net/outbound.ts"
+import type { Runtime } from "../../../../../runtime.ts"
+import { DASH, ENV, type PageCase, textOf } from "../case.ts"
 import { leftBy, withRuntime } from "../life/tools.ts"
 import { Names } from "../network/names.ts"
 import { Looking, type } from "../terminals/looking.ts"
@@ -26,28 +24,35 @@ function orphan(command: string): string[] {
   return ["-c", `${DASH} -c '(${child}) &' && : >/tmp/go; read done`]
 }
 
-const PROMPT = "$ "
-/** The shell that first forks, puts in its own session and execs, waiting for a reply. */
-async function connected({ runtime }: Place) {
-  const sent = Promise.withResolvers<string>()
-  let connection: AbortSignal | undefined
-  const connect: NetConnect = async ({ host, port }, signal) => {
-    connection = signal
-    const writable = new WritableStream<Uint8Array>({ write: (bytes) => sent.resolve(textOf(bytes)) })
+/** The program sends a byte, then waits for a reply until the system ends. */
+export class WaitingPeer {
+  readonly sent = Promise.withResolvers<string>()
+  signal: AbortSignal | undefined
+  readonly connect: NetConnect = async ({ host, port }, signal) => {
+    this.signal = signal
+    const writable = new WritableStream<Uint8Array>({
+      write: (bytes) => this.sent.resolve(textOf(bytes)),
+    })
     const readable = new ReadableStream<Uint8Array>()
     return { readable, writable, remote: { address: host, port, family: "IPv4" } }
   }
+}
+
+const PROMPT = "$ "
+/** first forks a child that starts its own session and execs the shell. */
+async function connected(runtime: Runtime) {
+  const peer = new WaitingPeer()
   const system = await runtime.boot(FIRST, {
     args: ["shell"],
     env: { ...ENV, PS1: PROMPT },
-    networkEgress: { connect },
+    networkEgress: peer,
   })
   await new Looking(system.console).until(PROMPT)
   type(system.console, "exec crew session\n")
-  const byte = await Promise.race([sent.promise, system.result])
-  const open = connection?.aborted === false
+  const byte = await Promise.race([peer.sent.promise, system.result])
+  const open = peer.signal?.aborted === false
   await runtime.dispose()
-  return [byte, open, connection?.aborted]
+  return [byte, open, peer.signal?.aborted]
 }
 
 export const egressCases: readonly PageCase[] = [
@@ -109,7 +114,8 @@ export const egressCases: readonly PageCase[] = [
       for (const wrong of [null, 5, { connect: "x" }, { resolve: {} }]) {
         const networkEgress = wrong as never
         const started = runtime.boot(DASH, { args: ["-c", "exit"], networkEgress })
-        errors.push(await started.then(() => false, (error) => error instanceof TypeError))
+        const error = await started.catch((reason: unknown) => reason)
+        errors.push(error instanceof TypeError)
       }
       const system = await runtime.boot(DASH, { args: ["-c", "exit"] })
       return [...errors, (await system.result).kind]
@@ -119,9 +125,10 @@ export const egressCases: readonly PageCase[] = [
     name: "networkEgress closes an open connection in another session when the runtime ends",
     right: [["x", true, true], {}],
     async got(place) {
+      await place.runtime.dispose()
       let result: unknown
       const left = await leftBy(async () => {
-        result = await connected(place)
+        result = await withRuntime({}, connected)
       })
       return [result, left]
     },

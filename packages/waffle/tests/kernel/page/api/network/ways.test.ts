@@ -151,6 +151,18 @@ test("a program hears why it can't be reached", async () => {
   const result = await runtime.run(REACH, ["1", "x"], { networkEgress: { connect } })
   expect(said(result)).toEqual([`errno ${NetErrno.CONNREFUSED}`, STARTED])
 })
+test("PID 1 gets the same refusal number as a command and returns the gateway", async () => {
+  const { runtime, open } = world()
+  await runtime.network()
+  const before = open()
+  const connect: NetConnect = async () => {
+    throw new NetConnectError("ECONNREFUSED", "not here")
+  }
+  const system = await runtime.boot(REACH, { args: ["1", "x"], networkEgress: { connect } })
+  expect(await new Response(system.console.output).text()).toBe(`errno ${NetErrno.CONNREFUSED}`)
+  await system.result
+  await until(() => open() === before)
+})
 test("a way that throws or answers something else is a reset for the program, and the next connection works", async () => {
   const { runtime } = world()
   const { connect } = new Far("far")
