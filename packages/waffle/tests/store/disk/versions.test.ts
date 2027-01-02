@@ -14,7 +14,7 @@ import {
 } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { Item } from "../../../store/disk/items.ts"
-import { nsAt, TIME_NOW } from "../../../store/time.ts"
+import { nsAt, nsOf, TIME_NOW } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
@@ -102,6 +102,31 @@ test.each([false, true])(
     }
   },
 )
+
+test("a file is no newer than realtime in a Worker that just missed a tick", async () => {
+  const date = Date.UTC(2026, 4, 1)
+  setSystemTime(date)
+  const { store } = volume()
+  const root = timeOf(store, "/", Time.MODIFIED)
+  expect(put(store, "/a")).toBe(100)
+  const written = timeOf(store, "/a", Time.MODIFIED)
+  setTimes(store, "/a", TIME_NOW, TIME_NOW)
+  const touched = timeOf(store, "/a", Time.MODIFIED)
+  const worker = new Worker(new URL("../slow-realtime.ts", import.meta.url))
+  try {
+    const readings = await new Promise<readonly [number, number]>((resolve, reject) => {
+      worker.onmessage = ({ data }) => resolve(data)
+      worker.onerror = reject
+      worker.postMessage(date)
+    })
+    expect(readings).toEqual([date - 2, date - 2])
+    expect(root).toBeLessThan(written)
+    expect(written).toBeLessThan(touched)
+    expect(touched).toBeLessThanOrEqual(nsOf(readings[1]))
+  } finally {
+    worker.terminate()
+  }
+})
 
 test("a time that is not given stays, and the clock is the one that changes have", () => {
   setSystemTime(new Date("2026-05-01T10:00:00.123Z"))
