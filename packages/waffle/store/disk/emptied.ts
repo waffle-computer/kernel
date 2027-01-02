@@ -45,8 +45,8 @@ export function giveAway(index: Index, { name, mode, owner }: Emptied): Given {
   root.set(time, Saved.MTIME)
   root.set(time, Saved.CTIME)
   if (named.type === FileType.DIR) root[Saved.NLINK]!--
-  if (hasPlaceForNew(index, device)) {
-    const file = index.newFile()
+  const file = hasPlaceForNew(index, device) ? index.newFile() : undefined
+  if (file !== undefined) {
     root[Saved.NLINK]!++
     putInode(out, file, emptyFolder(mode, owner, time))
     out.push(Record.ENTRY, ROOT_INO, named.cookie, SavedName.NAME + named.words.length)

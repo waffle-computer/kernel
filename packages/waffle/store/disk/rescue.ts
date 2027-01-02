@@ -1,6 +1,6 @@
 import { FileType, ROOT_INO } from "../../kernel/tables/files.ts"
 import { checksum } from "../log/checksum.ts"
-import { Durable, type Layout, PAGE } from "../../kernel/tables/store.ts"
+import { Durable, LAST_FILE, type Layout, PAGE } from "../../kernel/tables/store.ts"
 import { failForGood } from "./answers.ts"
 import { formatFiles } from "../../kernel/core.ts"
 import { Saved, SavedName, TYPE_SHIFT, Words } from "../log/records.ts"
@@ -75,6 +75,7 @@ export function rescueVolume(
       { from: START, to: END },
       holes,
     )
+  const firstNew = index.nextFile
   missing.nodes = holes.length
   const told = toldBy(words)
   const { hasGap } = SegmentLog.read(
@@ -86,7 +87,7 @@ export function rescueVolume(
     () => true,
   )
   missing.isLogCut = hasGap
-  markLost(index.tree, holes, words[R.NEXT_FILE]!)
+  markLost(index.tree, holes, firstNew)
   return show(memory, at, fixed, words, index, missing, make)
 }
 
@@ -353,7 +354,7 @@ function mend(index: Index, missing: Missing): void {
   const homeless = Array.from(inodes.keys()).filter((file) => file !== ROOT_INO && !named.has(file))
   missing.filesWithoutName = homeless.length
   if (homeless.length > 0) {
-    const shelter = index.newFile()
+    const shelter = index.newFile() ?? unusedNumber(inodes)
     inodes.set(shelter, emptyDirectory())
     const add = (directory: number, child: number, name: string): void => {
       const cookie = Math.max(inodes.get(directory)![Saved.COOKIE]!, 2) + 1
@@ -368,6 +369,12 @@ function mend(index: Index, missing: Missing): void {
     tree.put(file, Item.INODE, 0, Saved.WORDS)
     tree.words.set(inode, tree.at)
   }
+}
+
+/** A rescue is read-only. Only its own view needs a free number for lost+found. */
+function unusedNumber(inodes: ReadonlyMap<number, Int32Array>): number {
+  for (let file = ROOT_INO + 1; file <= LAST_FILE; file++) if (!inodes.has(file)) return file
+  throw new Damaged("no file number for lost+found")
 }
 
 function emptyDirectory(): Int32Array {
