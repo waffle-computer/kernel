@@ -3,13 +3,11 @@ import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { AdapterOptions } from "../../../../../kernel/page/types/programs.ts"
 import { ENV, type PageCase, type Place, sleep } from "../case.ts"
 import { until } from "../catalog/cases.ts"
-import { addScripts, bytesAt, moduleOf } from "./cases.ts"
+import { addScripts, bytesAt, IN_WEBKIT, moduleOf } from "./cases.ts"
 import { block, BUSY_MS, PATIENCE_MS, sharedWords, Word } from "./port-cases.ts"
 
 const JS = "/usr/bin/js"
 const OTHER = "/usr/bin/other"
-/** Only its errors have a `line`. The runtime asks for something else. */
-const IN_WEBKIT = "line" in new Error()
 /** Starts the other program when the page says so, and tells when that is over. */
 const STARTS_OTHER = `return new Promise((done) => {
   os.port.onmessage = ({ data: words }) => {

@@ -108,6 +108,12 @@ export default makeAdapter
   the number that it answers as status.
 - `dispatch()` runs the program's handlers for one signal, instead of the dispatcher in its module.
 
+**Let the Worker come to rest when the program is over.** A call that ends the process throws, and
+`lane.isOver(error)` says so. Throw that error again, or return from `after`. An adapter can also stand still
+there, so that no `finally` of a script runs after an exit in the middle of it. But Chromium lets a Worker that
+sleeps or computes go on for two seconds, with the program's memory, and a page has room for about 120
+memories. A program that finds none waits up to three seconds for such Workers, and then fails with `ENOMEM`.
+
 The runtime makes the program's memory larger ahead of what the program asks for. So `exports.memory.buffer`,
 `guest.bytes` and `guest.view` can be longer than the memory that the program has. Write only to memory that the
 program has given you: behind its end nothing stops you, and the program expects zeros there when it gets that memory

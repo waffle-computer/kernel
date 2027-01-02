@@ -34,6 +34,8 @@ const SWAPPING = "they changed places until the end"
 /** What a shell answers for one that a SIGTERM has ended. */
 const TERMINATED = 143
 const LOOK_MS = 5
+/** Only its errors have a `line`. The runtime asks for something else. */
+export const IN_WEBKIT = "line" in new Error()
 export const moduleOf = (text: string): string =>
   URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
 export const bytesAt = async (url: string): Promise<Uint8Array> =>
