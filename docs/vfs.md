@@ -210,7 +210,7 @@ when the owner of a `posix` range waits for one of the page's.
 `runtime.filesystem` reads and writes whole files by their absolute paths:
 
 - `readFile` and `readText` answer `undefined` only when nothing has that name. For a directory they fail with
-  `EISDIR`. Earlier versions answered `undefined` there too.
+  `EISDIR`.
 - `writeFile` makes the directories on the way. `remove` takes a directory away with everything in it,
   up to 16,384 directories deep. It fails with `ENOTEMPTY` for a deeper tree, of which a part can be gone then.
 - With `ifContent`, `writeFile` and `remove` act only on a file that has exactly these bytes. Otherwise `writeFile` fails
