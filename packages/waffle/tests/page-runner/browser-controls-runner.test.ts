@@ -120,7 +120,8 @@ test.concurrent("browser controls retain default results after removing owned sc
 
 /** Hold the first read past the former one-second deadline, even on an idle host. */
 function holdStderr(exited: Promise<number>) {
-  return new TransformStream<Uint8Array, Uint8Array>({
+  type Chunk = Uint8Array<ArrayBuffer>
+  return new TransformStream<Chunk, Chunk>({
     async start() {
       await exited
       await Bun.sleep(1_500)
