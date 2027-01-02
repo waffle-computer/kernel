@@ -24,6 +24,7 @@ import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/cor
 import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
+import { WindowGuest } from "../../../kernel/lane/window-guest.ts"
 import { guests, makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { FileImports } from "../../../kernel/shared-memory/files/imports.ts"
@@ -771,7 +772,7 @@ export class LaneReads {
       (this.imports[space] ??= {})[name] = (() => -ENOSYS) as WebAssembly.ImportValue
     const window = new SharedArrayBuffer(WINDOW_BYTES)
     this.args = new Arguments(new Uint8Array(window))
-    lanes.join(this.imports, newSeat(seat.proc), window)
+    lanes.join(this.imports, newSeat(seat.proc), new WindowGuest(window))
   }
   /** When a call has to wait, it is made once more on a stack that can wait, and puts everything into the room again. */
   private called(name: string): void {
