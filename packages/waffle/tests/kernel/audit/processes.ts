@@ -81,6 +81,9 @@ function isHeldByItself(words: Int32Array, home: number): boolean {
   return words[thread + P.State] !== ProcState.Free && words[thread + P.Home] === home
 }
 
+/** The signed view of Socket::NEVER_WAITS. All other socket limits fit in a nonnegative i32. */
+const NEVER_WAITS = -1
+
 export function auditThreads({ words, at }: KernelTables, wrong: string[]): void {
   const threads = new Int32Array(at.processes)
   const waiters = new Int32Array(at.processes)
@@ -89,6 +92,8 @@ export function auditThreads({ words, at }: KernelTables, wrong: string[]): void
     const row = processRow(slot)
     if (words[row + P.State] === ProcState.Free) continue
     const home = words[row + P.Home]!
+    if (words[row + P.SocketLimit]! < NEVER_WAITS)
+      wrong.push(`thread ${slot} has an invalid socket time limit`)
     if (home !== slot) threads[home]!++
     if (words[row + P.Futex] === Futex.Waiting) waiters[home]!++
     if (words[row + P.Memory]) users[words[row + P.Memory]! - 1]!++

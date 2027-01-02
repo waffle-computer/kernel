@@ -299,6 +299,11 @@ export enum P {
   /** Whether the thread is counted in its memory for the turn that it has entered: 0 when it is out, 1 at an even turn, 2 at an odd one. */
   InTurn = 93,
   /**
+   * Milliseconds saved by the first partial stream send or WAITALL receive on this thread. Only later steps of that
+   * call use it. Zero allows an unlimited wait and all bits set forbid waiting. Between calls the word has no meaning.
+   */
+  SocketLimit = 94,
+  /**
    * For a thread: signals to its whole group, or to all processes, that a child gets as well. While `Critical` is above 0 these are all
    * that have come since it began. Otherwise only a stop counts that still holds, and when `Critical` begins what still waits in `Shared`.
    */

@@ -13,6 +13,37 @@ use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::passing::PassedId;
 use ground::tables::sockets::{Shut, Socket};
+use ground::word::Word;
+
+/// A lane can hand the call to another stack and a Worker can run another program between steps.
+/// Keep the limit with the thread, under the same lock as the first bytes. The bridge starts the clock
+/// only when it has to wait. Once it has waited it keeps that deadline across all further steps.
+#[inline(always)]
+fn keep_for_more(
+    locked: Locked,
+    me: Caller,
+    file: FileId,
+    step: Step,
+    limit: &Word<u32>,
+    may_wait: bool,
+) {
+    if !step.has_more() {
+        return;
+    }
+    hold(locked, me, file);
+    if may_wait && !step.is_later() {
+        locked.set(me.thread.socket_limit(), limit.get());
+    }
+}
+
+/// Only a continuation can read the saved word. The page writes in separate steps without MORE.
+#[inline(always)]
+fn stream_limit(me: Caller, step: Step, current: &Word<u32>) -> &Word<u32> {
+    if step.is_later() && step.has_more() {
+        return me.thread.socket_limit();
+    }
+    current
+}
 
 /// Up to `bytes` onto the stage. What has come is there to be read, whatever happened afterwards. A call that only looks begins
 /// `from` bytes behind what it would read.
@@ -47,15 +78,17 @@ fn read_within(
     if let Some(pipe) = pipe {
         let there = held(pipe.row());
         if there > 0 {
-            keep(locked, me, file, step);
-            return Ok(match socket.first_passed().get() {
+            let count = match socket.first_passed().get() {
                 Some(first) => {
                     let caller = me.number();
                     take_files(locked, caller, socket, pipe, first, (bytes, from), step)
                 }
                 None if step.is_peek() => look_at(locked, pipe, there, bytes, from),
                 None => take_out(locked, me, pipe, there, bytes, step),
-            });
+            };
+            let more = step.wants_all() && (count & !moved::NEEDS_MORE) < bytes;
+            keep_for_more(locked, me, file, step, socket.receive_limit(), more);
+            return Ok(count);
         }
     }
     // The call ends with what it has, and the next one hears of an error.
@@ -85,7 +118,8 @@ fn read_within(
         return Ok(0);
     }
     let list = row.read_wait();
-    Err(wait(locked, me, file, step, list, socket.receive_limit()))
+    let limit = stream_limit(me, step, socket.receive_limit());
+    Err(wait(locked, me, file, step, list, limit))
 }
 
 /// Bytes of a socket with files in its queue, `bytes` at most and `from` bytes on when it only looks. They end with those of the first
@@ -254,7 +288,7 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
         if files != 0 && count != 0 && is_unix {
             passing::attach(locked, me.number(), socket, pipe, count, files)?;
         }
-        keep(locked, me, file, step);
+        keep_for_more(locked, me, file, step, socket.send_limit(), count < bytes);
         return Ok(count);
     }
     Err(wait_for_room(locked, me, file, step, pipe, bytes))
@@ -270,7 +304,7 @@ pub fn wait_for_room(
     bytes: u32,
 ) -> Stop {
     let row = pipe.row();
-    let limit = file.row().socket().get().row().send_limit();
+    let limit = stream_limit(me, step, file.row().socket().get().row().send_limit());
     let stop = wait(locked, me, file, step, row.write_wait(), limit);
     if !matches!(stop, Stop::Refused(_)) {
         ask_for_room(locked, row, bytes.min(PIPE_BUF));
