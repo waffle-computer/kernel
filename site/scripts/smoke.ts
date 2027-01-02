@@ -311,8 +311,9 @@ async function checkFilter(page: Page, label: string) {
   }
 }
 
-async function touchTargets(page: Page, label: string) {
-  const small = await page.evaluate(() =>
+/** Names the buttons and links that are too small to touch right now. */
+const smallTargets = (page: Page) =>
+  page.evaluate(() =>
     Array.from(document.querySelectorAll("button,a"))
       .filter(
         (el) =>
@@ -321,6 +322,15 @@ async function touchTargets(page: Page, label: string) {
       )
       .map((el) => el.textContent?.trim() || el.id),
   )
+
+/** A pressed button shrinks for a moment, so a small one gets time to have its size again. */
+async function touchTargets(page: Page, label: string) {
+  const deadline = Date.now() + HANG
+  let small = await smallTargets(page)
+  while (small.length > 0 && Date.now() < deadline) {
+    await Bun.sleep(50)
+    small = await smallTargets(page)
+  }
   assert.deepEqual(small, [], `${label}: small touch targets`)
 }
 
