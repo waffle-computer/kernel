@@ -8,7 +8,7 @@ import { checksum } from "../../../store/log/checksum.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
-import { isLog, Recorder } from "../recorder.ts"
+import { isContents, isLog, Recorder } from "../recorder.ts"
 import { expectPages, expectRemoved, expectSync, putPages } from "./checked.ts"
 
 await chooseForFile(afterAll)
@@ -106,4 +106,25 @@ test("the last file keeps its number and pages when a mount empties a folder", (
   expectRemoved(after, "/last")
   expectSync(after)
   expect(mounted(file, SIZES).store.open("/new", CREATE, 0o644)).toBe(-Errno.NOSPC)
+})
+
+test("clearing the skipped last commit cannot reopen file numbers before the first tree", () => {
+  const file = new Recorder()
+  const { store } = mounted(file, SIZES)
+  putPages(store, "/keep", 1)
+  expectSync(store)
+  store.w[Head.NEXT_FILE] = LAST_FILE
+  const from = file.steps.length - 1
+  putPages(store, "/last", 2)
+  expectSync(store)
+  const left = file.after((step, write) => step < from || !isContents(write))
+  const next = mounted(left, SIZES)
+  expect(next.disk.volume.hasGap).toBe(false)
+  expect(next.store.stat("/last", false, newStat())).toBe(-Errno.NOENT)
+  expect(next.store.open("/new", CREATE, 0o644)).toBe(-Errno.NOSPC)
+  putPages(next.store, "/keep", 3)
+  expectSync(next.store)
+  const after = mounted(left.crashed(() => false), SIZES).store
+  expectPages(after, "/keep", [3])
+  expect(after.open("/new", CREATE, 0o644)).toBe(-Errno.NOSPC)
 })
