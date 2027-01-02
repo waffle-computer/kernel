@@ -192,10 +192,10 @@ export class Site {
         // The timer in OneRecord stands for a synchronous call. CloseAll cannot interrupt it.
         if (browser.engine === Engine.Firefox) browser.sleeps(worker, isSaving)
       },
-      spoken: () => void (tab.hasDiskSpoken = true),
+      heard: () => void (tab.hasHeardDisk = true),
       sleeps: (isAsleep) => browser.sleeps(worker, isAsleep),
     }
-    tab.hasDiskSpoken = tab.isSaving = tab.hasFile = tab.isFileOpen = false
+    tab.hasHeardDisk = tab.isSaving = tab.hasFile = tab.isFileOpen = false
     tab.savedChanges = 0
     tab.isRefusedByChance = undefined
     tab.forgetsSign()
@@ -330,10 +330,13 @@ export class Site {
     tab.isClosed = true
     this.browser.killPage(tab.page)
   }
-  /** One that is ended before it has said a word is missed only after 20 s, as `start-limit.ts` says. That isn't played here. */
+  /**
+   * One that is ended before its page has heard of it is missed only after 20 s, see `OwnDisk.look`. That isn't played here, and neither is
+   * the moment after it, until the Worker has the page's answer.
+   */
   crashDisk(tab: Tab): void {
     const worker = tab.page.workers.find(({ actor, isEnding }) => !isEnding && actor.alive)
-    if (!worker || !tab.hasDiskSpoken) return
+    if (!worker || !tab.hasHeardDisk) return
     tab.hasCrashed = true
     this.browser.killWorker(worker)
   }
