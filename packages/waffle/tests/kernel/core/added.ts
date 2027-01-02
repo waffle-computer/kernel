@@ -13,6 +13,7 @@ import {
 import { SocketState } from "../../../kernel/tables/sockets.ts"
 import { G, P, PROC_BASE, WORD_BYTES } from "../../../kernel/tables/layout.ts"
 import { auditFifos, auditLocks } from "../audit/features.ts"
+import { keptIn, Owner } from "./kept-length.ts"
 
 type World = Hand["world"]
 /** Check the extra tables and the resources held by calls in progress. */
@@ -48,11 +49,14 @@ function auditConnects({ words, at }: World["kernel"]): readonly string[] {
   }
   return wrong
 }
+function addKept(wrong: string[], slot: number, { owner, row }: ReturnType<typeof keptIn>): void {
+  if (owner !== Owner.Nothing)
+    wrong.push(`process ${slot} keeps file ${row} after its call, for ${owner}`)
+}
 function auditCuts({ words, at }: World["kernel"]): readonly string[] {
   const wrong: string[] = []
   for (let slot = 0; slot < at.processes; slot++)
-    if (words[PROC_BASE + slot * P.WORDS + P.Cuts] !== 0)
-      wrong.push(`process ${slot} keeps a file that no call cuts`)
+    addKept(wrong, slot, keptIn(words[PROC_BASE + slot * P.WORDS + P.Cuts]!))
   return wrong
 }
 function auditSignalFiles(words: Int32Array): readonly string[] {

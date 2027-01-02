@@ -208,6 +208,9 @@ jobs:
               - "bun.lock"
               - "rust-toolchain.toml"
               - "packages/waffle/browser/net/**"
+              # Core tests the relay together with the page's part of a connection.
+              - "packages/waffle/kernel/sockets/**"
+              - "packages/waffle/tests/relay-refused-upload.test.ts"
               - "packages/waffle/scripts/owned-command.ts"
               - "packages/waffle-relay/src/**"
               - "packages/waffle-relay/server/**"
@@ -668,6 +671,7 @@ jobs:
           path: |
             packages/waffle/kernel/core/kernel.wasm
             packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/exchange.wasm
             packages/waffle/kernel/core/kernel.sha256
             packages/waffle/kernel/core/kernel-build.ts
           key: ${{ steps.kernel-key.outputs.key }}
@@ -717,6 +721,7 @@ jobs:
           path: |
             packages/waffle/kernel/core/kernel.wasm
             packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/exchange.wasm
             packages/waffle/kernel/core/kernel.sha256
             packages/waffle/kernel/core/kernel-build.ts
           if-no-files-found: error
@@ -1136,7 +1141,7 @@ jobs:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
         run: bun packages/waffle/tooling/libc/program-sdk-smoke.ts --with-c-build
-      - name: Check companions of the released shells and git built by the shared page module
+      - name: Check companions of the released Bash and git built by the shared page module
         run: bun tools/wafflify-companions.ts programs
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
@@ -1755,8 +1760,9 @@ jobs:
             ~/.cargo/registry
             crates/kernel/target
             crates/kernel/pauses/target
-          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**') }}
-          restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-
+            crates/kernel/exchange/target
+          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'crates/kernel/exchange/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'crates/kernel/exchange/Cargo.lock', 'rust-toolchain.toml') }}-
       # It may be the first to end, and has none of the core's builds to save.
       - name: Restore Rust toolchain, Cargo registry and the core's builds
         if: matrix.half == 'simulator'
@@ -1819,6 +1825,11 @@ jobs:
         run: |
           LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/tabs \
             ./tests/kernel/abi/emptied-file.test.ts ./tests/kernel/compare/written.test.ts ./tests/kernel/core/recorded-steps.test.ts \
+            ./tests/kernel/core/mapping-buffers.test.ts ./tests/kernel/core/mapping-lifecycle.test.ts \
+            ./tests/kernel/core/mapping-group-limits.test.ts ./tests/kernel/core/mapping-group-loss.test.ts \
+            ./tests/kernel/core/mapping-group-turns.test.ts ./tests/kernel/core/mapping-files ./tests/kernel/core/mapping-pages \
+            ./tests/kernel/core/mapping-publication ./tests/kernel/core/mapping-streams ./tests/kernel/shared-memory \
+            ./tests/kernel/page/api/pixels ./tests/kernel/page/own/network ./tests/kernel/page/exit-proof.test.ts \
             ./tests/kernel/page/image-renewal.test.ts \
             ./tests/kernel/page/lock-recovery.test.ts ./tests/kernel/page/retired-lock.test.ts \
             ./tests/kernel/page/selected-owner.test.ts ./tests/kernel/page/table-owner.test.ts \

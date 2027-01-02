@@ -5,7 +5,7 @@ const python = (...source: readonly string[]): Readonly<Record<string, string>> 
   "net.py": lines(...source),
 })
 const RUN = "python3 net.py"
-const NO_UNIX = { new: "the released Python is built without AF_UNIX" }
+const NO_DATAGRAMS = { new: "Unix datagrams aren't there yet" }
 
 const cases: readonly ScriptCase[] = [
   {
@@ -89,7 +89,6 @@ const cases: readonly ScriptCase[] = [
     ),
     script: RUN,
     out: lines("['ONE', 'TWO', 'THREE']"),
-    fails: NO_UNIX,
   },
   {
     name: "Python sends an open file",
@@ -105,7 +104,6 @@ const cases: readonly ScriptCase[] = [
     ),
     script: RUN,
     out: lines("here 1 through the other number"),
-    fails: NO_UNIX,
   },
   {
     name: "Python's log handler writes to a datagram socket",
@@ -122,7 +120,7 @@ const cases: readonly ScriptCase[] = [
     ),
     script: RUN,
     out: lines("b'<12>disk is 90% full\\x00'"),
-    fails: NO_UNIX,
+    fails: NO_DATAGRAMS,
   },
 ]
 export default cases

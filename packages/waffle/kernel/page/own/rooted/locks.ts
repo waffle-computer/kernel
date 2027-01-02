@@ -97,7 +97,7 @@ export class FileLocks {
     // As on Linux, it stays the same while the call waits, whatever happens to the position and the end of the file.
     let base = 0
     if (kind !== LockKind.FLOCK && whence !== Whence.SET) {
-      base = await files.patient(() => files.seekBase(handle, whence))
+      base = await file.attempt(() => files.seekBase(handle, whence))
       if (base < 0) throw failure(-base)
     }
     const [start, end] = kind === LockKind.FLOCK ? EVERYTHING : rangeOf(base, order)

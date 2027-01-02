@@ -97,11 +97,19 @@ const TESTS: Readonly<Record<string, (page: KernelPage) => Promise<string | unde
   "a shell beside a program whose call breaks down": besideBroken,
   "the kernel afterwards": afterwards,
 }
+/**
+ * A shell that a Worker starts runs in the other one, so after these both have compiled it. While a Worker still compiles one in the
+ * background it counts as idle, and the second shell of the case would go there too. With turns this long it would never get one.
+ */
+async function warmBoth(page: KernelPage): Promise<void> {
+  for (const worker of [0, 1]) await page.call("on", worker, "sh", ":")
+}
 async function brokenCall(run: TestRun): Promise<void> {
   const chosen = run.choose(Object.entries(TESTS).map(([name, work]) => ({ name, work })))
   if (chosen.length === 0) return
   const page = await KernelPage.open(run, { site: Site.Checked })
   await page.boot(TWO_WORKERS)
+  await warmBoth(page)
   for (const { name, work } of chosen) await page.test(name, () => work(page), LIMIT_MS)
 }
 const suite: Suite = {

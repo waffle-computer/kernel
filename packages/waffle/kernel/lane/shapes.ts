@@ -6,6 +6,8 @@ import { Ioctl, TermiosWord } from "../tables/termios.ts"
  *
  * - `i` an i32, and `I` an i64.
  * - `*24` a pointer to 24 bytes, or null.
+ * - `?4` the same for a number that the lane has to know itself. The kernel gets a place for it also when the program leaves
+ *   out the pointer: otherwise nobody here could tell how much the call has moved or written.
  * - `s` a pointer and the length to read there. `s4`: how many values of 4 bytes.
  * - `s48#2` only the pointer. Argument 2 says how many values there are.
  * - `b` the same for what the call writes. It is copied back whole, because the window starts as a copy.
@@ -47,6 +49,7 @@ const WASI: Readonly<Record<string, string>> = {
   proc_exit: "i",
   sched_yield: "",
   fd_advise: "i I I i",
+  fd_allocate: "i I I",
   clock_res_get: "i *8",
 }
 const FS: Readonly<Record<string, string>> = {
@@ -69,6 +72,7 @@ const FS: Readonly<Record<string, string>> = {
   fd_filestat_set_mode: "i i",
   path_truncate: "i s I",
   fd_add_seals: "i i",
+  memfd_create: "s i *4",
   fd_flock: "i i",
   fd_get_seals: "i *4",
   fd_lock: "i i i i I I *24",
@@ -86,12 +90,12 @@ const NET: Readonly<Record<string, string>> = {
   getsockname: "i v",
   getsockopt: "i i i v",
   listen: "i i",
-  recv: "i b@4 i *4",
-  recvfrom: "i b@6 i v *4 *4",
-  recvmsg: "i b@8 i v b4@10 *4 *4 *4",
-  send: "i s i *4",
-  sendmsg: "i s i s s4 *4",
-  sendto: "i s i s *4",
+  recv: "i b@4 i ?4",
+  recvfrom: "i b@6 i v ?4 *4",
+  recvmsg: "i b@8 i v b4@10 ?4 ?4 ?4",
+  send: "i s i ?4",
+  sendmsg: "i s i s s4 ?4",
+  sendto: "i s i s ?4",
   setsockopt: "i i i s",
   shutdown: "i i",
   socket: "i i i *4",
@@ -130,18 +134,9 @@ const PROC: Readonly<Record<string, string>> = {
   // At most so much. The request says what the last one is, see `REQUEST_BYTES`, so it has code of its own at the program's end.
   tty_ioctl: "i i *60",
   waitid: "i i i *32",
-  exec_access: "s s",
-  inherited_fd: "i",
-  interrupted: "",
   itimer_get: "i *32",
   itimer_set: "i *32 *32",
-  job_of: "i",
-  kill_job: "i i",
-  pipe: "*8",
-  // The released programs wait for one thing at a time.
-  poll: "*16 i i *16",
   signal_pending: "*8",
-  wait_job: "i i *8",
   epoll_create1: "i",
   epoll_ctl: "i i i *16",
   epoll_pwait: "i b16@5 I *8 *4",
@@ -266,6 +261,8 @@ export interface Part {
   /** The argument that says how many values there are, or that points to the length. */
   readonly count: number
   readonly filled: number
+  /** Of a pointer: the kernel gets a place there also when it is null. */
+  readonly hasPlace: boolean
 }
 /** What the lane does for an import. */
 export interface Shape {
@@ -278,6 +275,7 @@ const KINDS: Readonly<Record<string, Kind>> = {
   i: Kind.I32,
   I: Kind.I64,
   "*": Kind.Fixed,
+  "?": Kind.Fixed,
   s: Kind.Input,
   b: Kind.Output,
   v: Kind.Sized,
@@ -296,6 +294,7 @@ function partOf(mark: string, at: number): Part {
     bytes: bytes ? Number(bytes) : 1,
     count: sign === "#" ? Number(other) : at + 1,
     filled: isPartial ? Number(other) : 0,
+    hasPlace: mark[0] === "?",
   }
 }
 function parse(shape: string): Shape {

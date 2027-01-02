@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifdef __wasi__
@@ -14,11 +15,8 @@
   __attribute__((__import_module__("runtime_proc"), __import_name__(#name)))
 WAFFLE_IMPORT(spawn) int waffle_spawn(const char *request, int length);
 WAFFLE_IMPORT(exec) int waffle_exec(const char *request, int length);
-WAFFLE_IMPORT(job_of) int waffle_job_of(int pid);
-WAFFLE_IMPORT(wait_job) int waffle_wait_job(int job, int flags, int32_t *out);
 #else
 #include <spawn.h>
-#include <sys/wait.h>
 extern char **environ;
 #endif
 
@@ -234,11 +232,11 @@ static int spawn_child(const char *self) {
                         self, self);
   int pid = waffle_spawn(request, length);
   if (pid <= 0) return 1000 - pid;
-  int32_t out[2];
-  int job = waffle_job_of(pid), result;
-  while ((result = waffle_wait_job(job, 0, out)) == -27) continue;
-  if (result) return 2000 - result;
-  return out[0] == 1 ? -out[1] : out[1];
+  int status;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return 2000 + errno;
+  }
+  return WIFSIGNALED(status) ? -WTERMSIG(status) : WEXITSTATUS(status);
 }
 
 static void exec_self(const char *self, const char *mode) {

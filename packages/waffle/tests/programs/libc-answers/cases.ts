@@ -19,6 +19,44 @@ const question = (name: string, command: string): Case => ({
 
 const cases: readonly Case[] = [
   {
+    name: "threads check and free each other's allocations",
+    script: "allocations",
+    out: lines("checked and freed 2048 blocks"),
+  },
+  {
+    name: "iconv leaves the rest of a file name for a UTF-8 fallback",
+    files: { "café.txt": "A" },
+    script: "encoding ASCII",
+    out: lines("EILSEQ after caf, left: é.txt", "café.txt: A"),
+  },
+  {
+    name: "iconv opens a file named with NEC and IBM characters in CP932",
+    files: { "①㈱髙.txt": "B" },
+    script: "encoding CP932",
+    out: lines("①㈱髙.txt: B"),
+  },
+  {
+    name: "a forked call runs the atfork handlers on the calling thread",
+    script: "forked",
+    out: lines("child: T+C, exited with 7, parent: T+P", "main: M"),
+  },
+  {
+    name: "poll and select find the last of 900 descriptors on a small stack",
+    script: "readiness",
+    out: lines(
+      "poll: 1, last readable: 1",
+      "select: 1, last readable: 1",
+      "memory below the stack intact",
+    ),
+  },
+  {
+    // On Linux this needs glibc 2.42. Older versions keep the pushed byte when the seek fails.
+    name: "fflush drops the byte pushed before the start of redirected input",
+    files: { input: "abc" },
+    script: "answers pushed < input",
+    out: lines("fflush: EINVAL", "first byte: a"),
+  },
+  {
     name: "lockf sees and waits for a lock of another process",
     script: "answers locks",
     out: lines(
@@ -129,7 +167,7 @@ const cases: readonly Case[] = [
     out: lines(...[0, 1, 2].map((round) => `round ${round}: the parent, the child, the end`)),
   },
   {
-    // On Linux this needs glibc 2.41. An older fflush(NULL) doesn't give a file's unread input back.
+    // On Linux this needs glibc 2.42. An older fflush(NULL) doesn't give a file's unread input back.
     name: "fflush keeps the unread input of a pipe and gives a file's back to a child",
     files: { input: lines("one", "two", "three") },
     script: "cat input | streams unread pipe; streams unread file < input",

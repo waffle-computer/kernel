@@ -1,8 +1,10 @@
 /** A Worker stands still while it has the kernel's lock, and the runtime ends. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { brokenTable } from "../../../../../kernel/page/own/broken-table.ts"
+import { PageProcess } from "../../../../../kernel/page/own/process.ts"
+import { LockTaken } from "../../../../../kernel/tables/lock.ts"
 import { G } from "../../../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { ProgramLoadKind } from "../../../../../proc/types.ts"
@@ -36,6 +38,9 @@ class KeptLock {
   keep(): void {
     this.stopWorker()
     this.holder.take()
+  }
+  drop(): void {
+    this.holder.drop()
   }
   /** Tries to be the one who has it between two steps of a start. */
   async keepOnce(isTime: () => boolean): Promise<void> {
@@ -93,6 +98,45 @@ async function endsInVain({ runtime, lock }: Awaited<ReturnType<typeof runtimeWi
   await Bun.sleep(LAST_TRY_MS)
   expect(await lock.isAskedFor()).toBe(false)
 }
+
+test("kill ends a pending start even when another page call waits for the lock first", async () => {
+  const { runtime, lock, files } = await runtimeWithLock()
+  const mutex = files.lock
+  const next = mutex.nextLook.bind(mutex)
+  // Skip the eager period so both callers share their first wait.
+  using waits = spyOn(mutex, "nextLook").mockImplementation(() => next(-Infinity))
+  const waiting = Promise.withResolvers<void>()
+  const front = Promise.withResolvers<void>()
+  const take = (): void => {
+    if (!mutex.tryTake()) throw new LockTaken()
+    mutex.drop()
+  }
+  // Give the command a full wake to notice the kill before the first caller gives up.
+  let retries = 2
+  const { start } = PageProcess.prototype
+  using starting = spyOn(PageProcess.prototype, "start").mockImplementationOnce(function (
+    this: PageProcess,
+    ...args
+  ) {
+    lock.keep()
+    front.resolve(mutex.whenFree(take, Infinity, () => retries-- === 0))
+    const pending = start.call(this, ...args)
+    waiting.resolve()
+    return pending
+  })
+  const command = runtime.spawn(PROGRAM, [], NO_STREAMS)
+  await waiting.promise
+  try {
+    expect(starting).toHaveBeenCalledTimes(1)
+    expect(waits).toHaveBeenCalledTimes(2)
+    const end = await Promise.race([command.kill(), front.promise])
+    expect(end).toMatchObject({ exit: null, stopRequested: "kill" })
+  } finally {
+    lock.drop()
+    await front.promise
+    await runtime.dispose()
+  }
+})
 
 test("a command that was to be killed asks no more for a lock that never comes back", async () => {
   const made = await runtimeWithLock()

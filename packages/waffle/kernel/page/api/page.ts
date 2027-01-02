@@ -21,6 +21,8 @@ import type { PageProcess } from "../own/process.ts"
 import type { Supplies } from "../own/supplies.ts"
 import type { PageFiles } from "../page-files.ts"
 import type { PageWatches } from "../page-watch.ts"
+import type { EndOffer, ProgramSource } from "../fork/program-bytes.ts"
+import type { Compiler } from "./catalog/stream.ts"
 import type { Later } from "./later.ts"
 import type { LifePlan } from "./life/options.ts"
 import type { Ownership } from "./life/ownership.ts"
@@ -56,10 +58,14 @@ export interface Machine {
   readonly serveGraphics: (desk: Desk) => void
   /** Tells a Worker that nobody uses a connection any more. */
   readonly dropGraphics: (worker: number, gone: Gone) => void
-  /** Compiles the program at `path` before anybody starts it. Never rejects. */
-  readonly compileAhead: (path: string) => Promise<void>
+  /** Browser Workers compile installed programs as they arrive. */
+  readonly compiler?: Compiler | undefined
+  /** Compiles a file or a numbered image program before anybody starts it. Never rejects. */
+  readonly compileAhead: (program: string | number) => Promise<void>
   /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
   readonly placeCopies: (program: number, addresses: readonly string[]) => void
+  /** Says who brings this program's bytes when its copies have to be made. Answers how to end that, before its files go. */
+  readonly offerBytes: (program: number, source: ProgramSource) => EndOffer
   /** The page vouches for this program, so a copy of it in the saved volume runs on later pages too. */
   readonly remember: (program: Pick<ImageEntry, "source" | "size">) => void
   /** Why a program can't run here, or not with these addresses. It is here because only a page that runs programs loads the code for that. */

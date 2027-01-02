@@ -106,6 +106,7 @@ export const CALLS: Readonly<Record<string, readonly Argument[]>> = {
   fd_statfs: [Fd.FILE, PLACE, ROOM_BYTES],
   getcwd: [PLACE, ROOM, PLACE],
   inotify_add_watch: [Fd.WATCHES, ...FILE, WRITTEN],
+  memfd_create: [...FILE, 0, PLACE],
   nprocessors: [PLACE],
   path_access: [Fd.FOLDER, ...FILE, 0, 0],
   path_create_directory_mode: [Fd.FOLDER, ...NEW, ANY_USER],
@@ -126,12 +127,9 @@ export const CALLS: Readonly<Record<string, readonly Argument[]>> = {
   epoll_pwait: [Fd.EPOLL, PLACE, 1, 0n, PLACE, PLACE],
   // Zeros name no program.
   exec: [PLACE, 12],
-  exec_access: [...FILE, ...FOLDER],
   itimer_get: [0, PLACE],
   itimer_set: [0, PLACE, PLACE],
-  pipe: [PLACE],
   pipe2: [PLACE, 0],
-  poll: [PLACE, 1, 0, PLACE],
   ppoll: [PLACE, PLACE, 1, 0, 0],
   prlimit: [0, OPEN_FILES, PLACE, PLACE],
   signal_mask: [0, PLACE, PLACE],
@@ -144,7 +142,6 @@ export const CALLS: Readonly<Record<string, readonly Argument[]>> = {
   tty_ioctl: [Fd.TERMINAL, WINDOW_SIZE, PLACE],
   tty_open_peer: [Fd.TERMINAL, READ_WRITE, PLACE],
   tty_openpt: [READ_WRITE, PLACE],
-  wait_job: [0, 0, PLACE],
   waitid: [0, 0, CHILD_ENDED, PLACE],
 
   accept4: [Fd.LISTENER, PLACE, LENGTH, 0, PLACE],

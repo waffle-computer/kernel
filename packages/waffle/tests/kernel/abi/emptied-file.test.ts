@@ -142,15 +142,20 @@ function release(world: World, known: readonly Known[]): void {
   for (const { handle } of known) expect(world.by.close(world.seat.proc, handle)).toBe(0)
 }
 
-/** Does each of `acts` when `world` takes the lock for the time that `turns` has at its place. Answers how often it took the lock. */
+/**
+ * Does each of `acts` when `world` takes the lock for the time that `turns` has at its place, and `look` before that. Answers how often it
+ * took the lock.
+ */
 function atTurns(
   world: World,
   turns: readonly number[],
   acts: readonly (() => void)[],
+  look = (): void => {},
 ): () => number {
   let taken = 0
   const come = (): void => {
     taken++
+    look()
     acts.filter((_, at) => turns[at] === taken).forEach((act) => act())
     world.meanwhile = come
   }
@@ -181,9 +186,13 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
   const { world, other } = newScene(isShared)
   const { five } = world
   release(world, prepare(world))
-  const alone = atTurns(world, [], [])
+  const lengths: number[] = []
+  const alone = atTurns(world, [], [], () => void lengths.push(other.root.look(LOG).size))
   const first = opens(world)
   const turns = alone()
+  // The core takes the lock once more to let go of the empty file. What somebody has written by then comes after the call.
+  const emptyAt = lengths.includes(0) ? lengths.indexOf(0) + 1 : Infinity
+  expect(emptyAt).toBeGreaterThanOrEqual(turns)
   five.close(first)
   expect(turns).toBeGreaterThanOrEqual(STEPS)
   const met = new Set<string>()
@@ -198,11 +207,12 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
     done()
     const opened = fd < 0 ? fd : facts(world, fd).ino
     const sizes = known.map(({ handle }) => facts(world, handle).size)
-    const wanted = known.map(({ ino, size }) => (ino === opened ? 0 : size))
+    const isLate = moves.some((move, i) => move === write && order[i]! >= emptyAt)
+    const wanted = known.map(({ ino, size }) => (ino === opened && !isLate ? 0 : size))
     expect({ order, opened, sizes }).toEqual({ order, opened, sizes: wanted })
     const which = known.findIndex(({ ino }) => ino === opened)
     if (fd < 0) expect(-fd).toBe(StoreErrno.NOENT)
-    else expect(facts(world, fd).size).toBe(0)
+    else expect(facts(world, fd).size).toBe(isLate && which === 0 ? known[0]!.size : 0)
     met.add(fd < 0 ? "nothing" : (["the long file", "the other file"][which] ?? "a new file"))
     if (fd >= 0) five.close(fd)
     release(world, known)

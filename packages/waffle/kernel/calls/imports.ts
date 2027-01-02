@@ -5,7 +5,6 @@ import { type AddedImport, type GuestImport, hostImports } from "../abi/imports.
 import { blockingImport, type Placement, type Seat } from "../abi/placement.ts"
 import type { Guest } from "../abi/wire.ts"
 import { threadImports } from "../threads/imports.ts"
-import { releasedInRust } from "../abi/today/released.ts"
 
 /** What this Worker adds. */
 function bound(
@@ -25,9 +24,10 @@ export function makeGuestImports(
   placement: Placement<Task>,
 ): WebAssembly.Imports {
   seat.notes.push(calls.noteOf(seat))
-  const imports = hostImports(wanted, seat, guest, calls, placement, () =>
-    releasedInRust(seat, guest, calls.core, calls.kernel, calls),
-  ) as Record<string, Record<string, WebAssembly.ImportValue>>
+  const imports = hostImports(wanted, seat, guest, calls, placement) as Record<
+    string,
+    Record<string, WebAssembly.ImportValue>
+  >
   const threads = threadImports(seat, guest, calls, placement)
   const host = calls.hostImports(seat, guest)
   for (const { module, name } of wanted) {

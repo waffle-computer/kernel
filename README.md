@@ -36,7 +36,7 @@ See [how to measure a build](docs/benchmarks/README.md) and [how to check Wasm c
 
 ## Quick start
 
-Use a browser with module Workers, shared memory and JSPI. See [release status](docs/status.md) before combining programs and runtime versions.
+Use a browser with module Workers, shared memory and JSPI. [Release status](docs/status.md) lists what works and what isn't built yet. Take programs and runtime [from versions that belong together](docs/reference/compatibility.md).
 
 Install `@waffle-os/runtime`:
 
@@ -80,7 +80,7 @@ The example prints `hello from a guest`. The program deliberately exits with cod
 - **Persistent storage:** Pass `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS across reloads. See [Persist the filesystem](docs/guides/persist-the-filesystem.md).
 - **Node 26:** Use `createRuntime()` with no options. On Linux, programs can also use a mounted host directory. See [Run Waffle on Node](docs/guides/node-host.md).
 
-[Getting started](docs/getting-started.md) walks through the setup step by step. Check [release status](docs/status.md) before mixing published npm packages with a source checkout.
+[Getting started](docs/getting-started.md) walks through the setup step by step and [runs `grep` from a published program release](docs/getting-started.md#4-run-a-released-program).
 
 ## Kernel subsystems
 
@@ -119,14 +119,14 @@ Compile upstream or custom guests targeting Waffle's sysroot and host ABI:
 
 ## Upstream userland and ecosystem
 
-Upstream Unix tools are built to `wasm32-wasip1` in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) and published as versioned `waffle-program-release/5` catalogs under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm ([Program releases](docs/program-release.md)). `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
+Upstream Unix tools are built to `wasm32-wasip1` in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) and published as versioned `waffle-program-release/6` catalogs under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm ([Program releases](docs/program-release.md)). `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
 
 The table lists program families from the build recipes. The [version matrix](docs/reference/compatibility.md) explains how to match programs to a runtime.
 
 | Package | Commands / role | Upstream source | License |
 | --- | --- | --- | --- |
-| `@waffle-os/base` | 38 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`) | Permissive utility bundle | MIT (permissive dependencies) |
-| `@waffle-os/coreutils` | 32 utilities (`cat`, `cp`, `cut`, `date`, `dd`, `echo`, `env`, `head`, `ls`, `mkdir`, `mv`, `nl`, `rm`, `seq`, `sleep`, `sort`, `tail`, `touch`, `tr`, `uniq`, `wc`, `which`, `clear`, 9 checksum tools) | uutils coreutils, ncurses `clear`, Waffle `which` | `MIT AND X11-distribute-modifications-variant` |
+| `@waffle-os/base` | 52 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`) | Permissive utility bundle | MIT (permissive dependencies) |
+| `@waffle-os/coreutils` | 46 utilities, such as `cat`, `cp`, `date`, `dd`, `env`, `ls`, `sort`, `tr`, `which`, `clear` and 9 checksum tools | uutils coreutils, ncurses `clear`, Waffle `which` | `MIT AND X11-distribute-modifications-variant` |
 | `@waffle-os/findutils` | `find`, `xargs` | uutils findutils | `MIT` |
 | `@waffle-os/grep` | `grep` | FreeBSD `grep` | `MIT AND BSD-2-Clause` |
 | `@waffle-os/ripgrep` | `rg`, `rg-threads` | ripgrep | `MIT` (plus upstream notices) |

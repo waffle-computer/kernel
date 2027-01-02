@@ -7,6 +7,7 @@ import {
   DRAIN_MS,
   MAX_OPEN_BYTES,
   RelayConnectError,
+  ResetCode,
   connectError,
   encodeOpenHeader,
   parseReply,
@@ -78,7 +79,7 @@ class SharedSession {
   private reservations = 0
   private transport: WebTransportLike | undefined
   private readonly ending = new AbortController()
-  private readonly aborts = new Set<Promise<void>>()
+  private readonly ends = new Set<Promise<void>>()
   private draining = false
   /** The ready transport; rejects if creation fails or the session closes first. */
   readonly created: Promise<WebTransportLike>
@@ -116,10 +117,10 @@ class SharedSession {
       },
     }
   }
-  /** A stream abort that `shut` lets reach its sink before it closes the transport. */
+  /** A stream's abort or close that `shut` lets reach its sink before it closes the transport. */
   holdClose(handoff: Promise<void>): void {
-    this.aborts.add(handoff)
-    void handoff.then(ignore, ignore).then(() => this.aborts.delete(handoff))
+    this.ends.add(handoff)
+    void handoff.then(ignore, ignore).then(() => this.ends.delete(handoff))
   }
   /** The only close path. Later calls find the session already ended and do nothing. */
   close(): void {
@@ -157,14 +158,14 @@ class SharedSession {
     return transport
   }
   /**
-   * Closes the transport only once every stream abort already started has reached its sink.
-   * Chromium needs that order: an abort with a write in flight waits for that write, and if the
+   * Closes the transport only once every stream abort or close already started has reached its
+   * sink. Chromium needs that order: an abort with a write in flight waits for that write, and if the
    * WebTransport closed meanwhile, the late abort calls WebTransport::ResetStream on the released
    * connection, which Chromium does not handle (seen through 156). The closing transport keeps
    * its slot until dispatch. `ownCleanup` reports unsettled cleanup under its own deadline.
    */
   private shut(transport: WebTransportLike): void {
-    const handedOff = Promise.allSettled(Array.from(this.aborts)).then(ignore)
+    const handedOff = Promise.allSettled(Array.from(this.ends)).then(ignore)
     this.host.ownCleanup(
       handedOff.then(() => {
         try {
@@ -240,7 +241,7 @@ export class WebTransportCarrier {
       // An opening stream resets in the same turn its session ends, as an open connection's flow
       // does, so the session sees its abort before it closes the transport.
       const opening = framed
-      resetOnEnd = () => void opening.reset(3).catch(ignore)
+      resetOnEnd = () => void opening.reset(ResetCode.RelayLimit).catch(ignore)
       session.ended.addEventListener("abort", resetOnEnd, { once: true })
       channel = framed.channel
       setup.throwIfAborted()
@@ -287,7 +288,7 @@ export class WebTransportCarrier {
       void framed.readFrames(flow).catch(() => {})
       return client.stream
     } catch (error) {
-      if (framed) this.ownCleanup(framed.reset(3))
+      if (framed) this.ownCleanup(framed.reset(ResetCode.RelayLimit))
       const failedReuse = lease?.createdForConnect === false && !admitted && !options.signal.aborted
       // A failed reused setup falls back once. A full draining slot leaves this session selectable.
       if (failedReuse && lease) this.retire(lease.session)
@@ -343,8 +344,8 @@ export class WebTransportCarrier {
         if (!signal.aborted) return
         this.ownCleanup(
           Promise.allSettled([
-            stream.readable.cancel(browserResetReason(3)),
-            stream.writable.abort(browserResetReason(3)),
+            stream.readable.cancel(browserResetReason(ResetCode.RelayLimit)),
+            stream.writable.abort(browserResetReason(ResetCode.RelayLimit)),
           ]).then(() => {}),
         )
       },

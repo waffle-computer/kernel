@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** The Worker that answers all lanes. */
+import { workerBuffers } from "../shared-memory/delivery/worker.ts"
 import { admissionBy } from "../worker/admission/office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
@@ -36,7 +37,7 @@ async function start(
     module,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     companion,
-    share: (compiled) => post({ compiled }),
+    share: (compiled, bytes) => post({ compiled, bytes }),
     shareFile: (compiledFile) => post({ compiledFile }),
     want: (asked) => post({ asked }),
     diagnostic: (text) => console.error(text),
@@ -63,6 +64,8 @@ async function start(
   await host.open()
 }
 function take(message: ToLaneWorker): void {
+  if ("home" in message || "forgetPart" in message || "answeredPart" in message)
+    return workerBuffers(host!.core).receive(message)
   if ("compiled" in message) host!.learn(message.compiled)
   if ("compiledFile" in message) host!.learnFile(message.compiledFile)
   if ("lost" in message) host!.lose(message)

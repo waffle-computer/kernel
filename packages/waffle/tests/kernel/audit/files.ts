@@ -10,7 +10,7 @@ import { HandleField as H, KernelRows, MAX_FILES, ModuleRows, SOCKET_BASE } from
 import { Head } from "../../../kernel/tables/store.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { MAX_SOCKETS, Socket } from "../../../kernel/tables/rows.ts"
-import { SocketType } from "../../../kernel/tables/sockets.ts"
+import { SocketState, SocketType } from "../../../kernel/tables/sockets.ts"
 import type { KernelTables } from "./processes.ts"
 import type { Tables } from "./tables.ts"
 
@@ -60,7 +60,9 @@ export interface PipeEnds {
 function countSockets(words: Int32Array, { readers, writers }: PipeEnds): void {
   for (let socket = 0; socket < MAX_SOCKETS; socket++) {
     const row = SOCKET_BASE + socket * Socket.WORDS
-    if (!words[row + Socket.State]) continue
+    const state = words[row + Socket.State]!
+    // One that is closed and still a peer has let go of its pipes, whose names stay in its row.
+    if (state === SocketState.FREE || state === SocketState.GONE) continue
     const from = words[row + Socket.In]!
     const to = words[row + Socket.Out]!
     if (from) readers[from - 1]!++

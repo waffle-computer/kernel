@@ -1,23 +1,24 @@
 //! Groups, sessions and closures of `Command`. The output is the same on Linux and Waffle.
 #![feature(process_setsid)]
 
+#[path = "../seen.rs"]
+mod seen;
+
 use std::env;
-use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::mem::MaybeUninit;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
-use std::ptr;
+
+use seen::{DIRECTORY, describe, leader, no_children, place, say, set, sigpipe, this_program};
 
 /// What a child is asked to do.
 const REPORT: &str = "report";
 const REPLACE: &str = "replace";
 const HOLD: &str = "hold";
 
-const DIRECTORY: &str = "commands-child";
 const INPUT: &str = "commands-input";
 const OUTPUT: &str = "commands-output";
 /// A link to this program that only `DIRECTORY` holds.
@@ -61,11 +62,6 @@ const REPLACEMENTS: [(&str, Prepare); 10] = [
     }),
 ];
 
-fn say(text: &str) -> io::Result<()> {
-    println!("{text}");
-    Ok(())
-}
-
 fn closures(command: &mut Command, _: libc::pid_t) {
     let pid = process::id();
     command.env(EXECUTED_BY, pid.to_string());
@@ -100,18 +96,6 @@ fn say_what_is_done() -> io::Result<()> {
     ))
 }
 
-fn sigpipe() -> libc::sighandler_t {
-    let mut action = MaybeUninit::uninit();
-    // SAFETY: a successful query fills in the action and changes nothing.
-    unsafe {
-        assert_eq!(
-            libc::sigaction(libc::SIGPIPE, ptr::null(), action.as_mut_ptr()),
-            0
-        );
-        action.assume_init().sa_sigaction
-    }
-}
-
 fn failing_closure(command: &mut Command, _: libc::pid_t) {
     command.current_dir(DIRECTORY).process_group(0);
     // SAFETY: exec() runs the closures in this process, which has one thread.
@@ -125,56 +109,6 @@ fn move_in() -> io::Result<()> {
     set(c"VALUE", c"closure")?;
     set(c"PATH", c".")?;
     env::set_current_dir(DIRECTORY)
-}
-
-fn set(name: &CStr, value: &CStr) -> io::Result<()> {
-    // std's own setter waits for the lock that exec() holds.
-    // SAFETY: both strings end with NUL and no other thread reads the environment.
-    if unsafe { libc::setenv(name.as_ptr(), value.as_ptr(), 1) } == 0 {
-        return Ok(());
-    }
-    Err(io::Error::last_os_error())
-}
-
-fn describe(error: &io::Error) -> String {
-    let name = match error.raw_os_error() {
-        Some(libc::ENOENT) => "ENOENT",
-        Some(libc::EPERM) => "EPERM",
-        Some(libc::EINVAL) => "EINVAL",
-        _ => return error.to_string(),
-    };
-    name.to_owned()
-}
-
-/// The group to join, which the parent names last.
-fn leader() -> Option<libc::pid_t> {
-    env::args().last()?.parse().ok()
-}
-
-fn relation(id: libc::pid_t, parents: libc::pid_t) -> &'static str {
-    assert!(id > 0 && parents > 0);
-    if id == process::id() as libc::pid_t {
-        return "own";
-    }
-    if id == parents {
-        return "parent's";
-    }
-    assert_eq!(Some(id), leader());
-    "joined"
-}
-
-/// This process's group, session and directory, seen from its parent.
-fn place() -> io::Result<String> {
-    // SAFETY: these calls only ask for numbers.
-    let (group, session) = unsafe {
-        let parent = libc::getppid();
-        (
-            relation(libc::getpgrp(), libc::getpgid(parent)),
-            relation(libc::getsid(0), libc::getsid(parent)),
-        )
-    };
-    let moved = env::current_dir()?.ends_with(DIRECTORY);
-    Ok(format!("{group} group, {session} session, moved {moved}"))
 }
 
 fn report() -> io::Result<()> {
@@ -199,10 +133,6 @@ fn replace() -> io::Result<()> {
     let error = command.exec();
     println!("{}: {}", describe(&error), place()?);
     Ok(())
-}
-
-fn this_program() -> io::Result<Command> {
-    Ok(Command::new(env::current_exe()?))
 }
 
 /// Starts a process that stays until it is killed.
@@ -321,18 +251,6 @@ fn hold() -> io::Result<()> {
     io::stdout().write_all(b"!")?;
     io::stdout().flush()?;
     io::stdin().read_exact(&mut [0])
-}
-
-fn no_children() {
-    // SAFETY: a null status is allowed. No child may be waitable here.
-    assert_eq!(
-        unsafe { libc::waitpid(-1, ptr::null_mut(), libc::WNOHANG) },
-        -1
-    );
-    assert_eq!(
-        io::Error::last_os_error().raw_os_error(),
-        Some(libc::ECHILD)
-    );
 }
 
 fn check() -> io::Result<()> {

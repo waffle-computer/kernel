@@ -200,7 +200,7 @@ export async function bootImage(
       compile(id, source, { admitter, away }, checked, signal),
     companion: async ({ module, bytes }, file) => {
       const built = isPackedModule(module) && (forkInside(module) ?? (await copiesOf(module, file)))
-      const copies = built || companionOf(bytes(), (from) => synthesize(from).bytes)
+      const copies = built || companionOf(bytes()!, (from) => synthesize(from).bytes)
       return { module: await WebAssembly.compile(copies), hasAll: !built }
     },
     diagnostic: (text) => process.stderr.write(text),
