@@ -83,6 +83,7 @@ with `ENOSYS` until you build the program again.
 
 In `programs-v0.0.45`, only `xan` imports these two calls. It is prepared, so it starts when you pass its
 receipt from the catalog, as [the quickstart](../getting-started.md#4-run-a-released-program) does for Bash.
+Only its command `xan dedup -e` needs them, and ends with `Function not implemented`.
 
 ## Move an existing workspace
 
