@@ -18,3 +18,8 @@ export function isFailedAllocation(error: unknown): boolean {
     return false
   }
 }
+
+/** WebKit reports exhaustion of executable memory as a CompileError, even for valid code. */
+export const isCompilerOutOfMemory = (error: unknown): boolean =>
+  (error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError) &&
+  /out of (executable )?memory/i.test(error.message)

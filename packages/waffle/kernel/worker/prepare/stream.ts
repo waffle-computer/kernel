@@ -1,6 +1,6 @@
 /** Compile the bytes the page will vouch for. Nothing is adopted until the page has the result. */
 import type { PreparedIdentity } from "../../../core/wasi/prepared-receipt.ts"
-import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
+import { isCompilerOutOfMemory, isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
 import { Sha256Hasher } from "../../../vfs/diskfs/crc32.ts"
 import { wantedBy } from "../../abi/wanted.ts"
 import {
@@ -16,7 +16,6 @@ import {
 import { hexOf } from "../../late/source.ts"
 import { NONE } from "../../tables/layout.ts"
 import { compilePieces, compilePrepared, isProgramRefusal, unpack } from "../compile.ts"
-import { isCompilerOutOfMemory } from "../instances/refusal.ts"
 import { RESET } from "../first-memory.ts"
 import { exposeRegisters } from "./registers.ts"
 import { exportedFunction, Module } from "./wasm-module.ts"
