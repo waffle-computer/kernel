@@ -8,6 +8,7 @@ import type { HostOptions } from "./options.ts"
 import { loadGraphicsWith } from "../graphics/imports.ts"
 import { page } from "../graphics/questions.ts"
 import { type Bind, join, Refusal, type WorkerSetup } from "./start/join.ts"
+import { compileStream } from "./prepare/stream.ts"
 import { KeptText } from "./kept-text.ts"
 import { hearAnswer } from "./start/seen.ts"
 import { companion } from "./companion.ts"
@@ -82,9 +83,11 @@ export function workerWith(build: Bind) {
   const running = () => ({ host, kernel: host.kernel, files: host.files, diagnostics })
 
   const ops = {
+    compileStream,
     fillPending: (row: number, source: Int32Array, bytes: Uint8Array) =>
       fillWaiting(host.core, host.files, row, source, bytes),
-    compileAhead: (path: string) => host.compileAhead(path),
+    compileAhead: (program: string | number) =>
+      typeof program === "number" ? host.preload(program) : host.compileAhead(program),
   }
 
   async function serve(

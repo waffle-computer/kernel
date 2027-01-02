@@ -9,6 +9,8 @@ import type { ToWorker } from "../../../../../kernel/worker/messages.ts"
 import { bind } from "../../../../../kernel/worker/start/join.ts"
 import { workerWith } from "../../../../../kernel/worker/receive.ts"
 import type { RustCore } from "../../../../../kernel/core.ts"
+import { Errno } from "../../../../../kernel/tables/layout.ts"
+import { LockTaken } from "../../../../../kernel/tables/lock.ts"
 import { Head } from "../../../../../kernel/tables/store.ts"
 import { NO_THREAD, Unfinished } from "../../../../../kernel/worker/task/unfinished.ts"
 import { beginInMemory } from "../../../given-memory.ts"
@@ -124,6 +126,14 @@ function saveNew(path: string): number {
   }
   return save()
 }
+/** A read ahead gives up when somebody else has the lock. This makes it again once the lock is free. */
+function patientAhead(call: () => number): Promise<number> {
+  return running().files.patient(() => {
+    const answer = call()
+    if (answer === -Errno.AGAIN) throw new LockTaken("a read ahead found the lock taken")
+    return answer
+  })
+}
 /** Reads a whole file, whose bytes are all `MARK`. Answers how long its first bytes took, and all of them. */
 async function read(path: string): Promise<{ firstMs: number; allMs: number; bytes: number }> {
   const core = coreHere()
@@ -132,7 +142,7 @@ async function read(path: string): Promise<{ firstMs: number; allMs: number; byt
   const from = performance.now()
   let handle = 0
   let size = 0
-  const opened = await files.patient(() => {
+  const opened = await patientAhead(() => {
     const found = core.openProgram(NO_THREAD, path, by)
     if (typeof found !== "object") return found
     ;({ handle, size } = found)
@@ -145,7 +155,7 @@ async function read(path: string): Promise<{ firstMs: number; allMs: number; byt
     for (let at = 0; at < size;) {
       const part = into.subarray(at, at + READ_BYTES)
       const count = must(
-        await files.patient(() => core.readProgram(NO_THREAD, handle, part, at, by)),
+        await patientAhead(() => core.readProgram(NO_THREAD, handle, part, at, by)),
         path,
       )
       if (count === 0) throw new Error(`${path} ends after ${at} bytes`)
