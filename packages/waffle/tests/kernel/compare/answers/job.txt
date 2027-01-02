@@ -93,6 +93,7 @@ learn programs
 
 take a process that was given to this Worker
   answers 4,4
+  worker 1: state idle → busy
   no Linux has checked this: `world.jobs`
 
 take the process that has waited longest
