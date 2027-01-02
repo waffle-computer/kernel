@@ -41,6 +41,7 @@ import {
   arenaOf,
   type Compiled,
   type CompiledFile,
+  compiledOf,
   copyMemory,
   type Exports,
   forget,
@@ -154,13 +155,18 @@ export abstract class Host implements Lifecycle {
     this.kernel = kernel
     this.files = files
     this.core = core
-    this.instances = new Instances(kernel, options, this.counters, (program, given, memory) =>
-      instantiate(
-        program,
-        makePlace(program, this.calls, this.placement, this.core, memory),
-        this.entrance,
-        given,
-      ),
+    this.instances = new Instances(
+      kernel,
+      options,
+      this.counters,
+      (program, given, memory) =>
+        instantiate(
+          program,
+          makePlace(program, this.calls, this.placement, this.core, memory),
+          this.entrance,
+          given,
+        ),
+      () => this.entrance !== undefined,
     )
     this.budget = this.instances.budget
     this.slots = this.instances.slots
@@ -414,7 +420,7 @@ export abstract class Host implements Lifecycle {
     const { seat, guest, beside } = image.place
     seat.proc = p
     guest.follow()
-    beside?.enter(p.slot)
+    if (!seat.enter) beside?.enter(p.slot)
     p.image = image
     if (seat.dispatch) return
     const dispatch = image.exports.__waffle_signal_dispatch
@@ -566,6 +572,7 @@ export abstract class Host implements Lifecycle {
   protected outcome(image: Image, error: unknown): void {
     const p = image.place.seat.proc
     if (error !== undefined && error !== LEAVE) image.spoiled = true
+    image.place.seat.enter?.()
     this.conclude(p, causeOf(image.place.seat, error))
   }
   /** The program of `p` is no longer in any call. `error` as in `outcome`. */
@@ -795,20 +802,8 @@ export abstract class Host implements Lifecycle {
   private gotCopies(program: Program, { module: copies, hasAll }: Copies): void {
     const all = program.companions.concat(copies)
     this.canFork(program, all, hasAll ? all.length : program.fork!.files)
-    const { id, module, first, again, shared, long, tables, fork, outside, companions } = program
-    if (id === NONE) return
-    this.options.share?.({
-      id,
-      module: module!,
-      first,
-      again,
-      shared,
-      long,
-      tables,
-      fork,
-      outside,
-      companions,
-    })
+    if (program.id === NONE) return
+    this.options.share?.({ ...compiledOf(program), companions: program.companions })
   }
   protected noCompanion(program: Program, error: unknown): void {
     // Another Worker has made them meanwhile.

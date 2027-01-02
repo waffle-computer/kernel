@@ -17,6 +17,7 @@ import { hexOf } from "../../late/source.ts"
 import { NONE } from "../../tables/layout.ts"
 import { compilePrepared, unpack } from "../compile.ts"
 import { RESET } from "../first-memory.ts"
+import { exposeRegisters } from "./registers.ts"
 import { exportedFunction, Module } from "./wasm-module.ts"
 import type { Compiled } from "../program.ts"
 import { joined, Section, sectionsOfStranger } from "../wasm-code.ts"
@@ -95,7 +96,7 @@ function fromPage(port: MessagePort): ReadableStream<Uint8Array> {
   )
 }
 
-/** Hash exactly what the compiler receives, and never give it EOF until the receipt matches. */
+/** Hash the original file before adding any private exports, and never give it EOF until the receipt matches. */
 function verified(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   output: PreparedIdentity,
@@ -155,7 +156,12 @@ async function compileBody(
     if (exportedFunction(module, RESET) === undefined) break
     const imports = module.part(Section.IMPORT)
     if (!imports) throw new Invalid("Missing program imports")
-    return compilePacked(pieces, prefix.slice(0, imports.end), read)
+    const registers = exposeRegisters(module)
+    if (registers) {
+      pieces.length = 0
+      pieces.push(joined(module.pieces), prefix.subarray(exports.end))
+    }
+    return compilePacked(pieces, prefix.slice(0, imports.end), read, registers)
   }
   for (let bytes = await read(); bytes; bytes = await read()) pieces.push(bytes)
   return compilePrepared(joined(pieces), NONE, checked)
@@ -165,6 +171,7 @@ async function compilePacked(
   pieces: Uint8Array[],
   imports: Uint8Array,
   read: ReturnType<typeof verified>,
+  registers: number | undefined,
 ): Promise<Compiled> {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -179,5 +186,5 @@ async function compilePacked(
   })
   const headers = { "Content-Type": "application/wasm" }
   const module = await WebAssembly.compileStreaming(new Response(body, { headers }))
-  return unpack(NONE, module, imports)
+  return unpack(NONE, module, imports, registers)
 }

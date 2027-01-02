@@ -97,8 +97,7 @@ export function waitsOf(
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
   // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
   // exception between the two the next wait is over at once, and its call only looks once more.
-  let isAsked = false
-  const left = { isLeft: false }
+  const { bridge: left } = seat
   seat.notes.push({
     // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that. It has moved nothing
     // by then: a wait for the disk runs no handler, see `Restart.DISK`, and a call on a pipe or a socket ends with what it has moved. And
@@ -106,18 +105,18 @@ export function waitsOf(
     // Nor does the program wait for a lock meanwhile, which it would seem to.
     putAside() {
       calls.kernel.releaseFiles(seat.proc.slot)
-      const [was, wasLeft] = [isAsked, left.isLeft]
-      isAsked = left.isLeft = false
+      const [was, wasLeft] = [left.asked, left.isLeft]
+      left.asked = left.isLeft = false
       return () => {
-        isAsked = was
+        left.asked = was
         left.isLeft = wasLeft
       }
     },
-    forget: () => void (isAsked = left.isLeft = false),
+    forget: () => void (left.asked = left.isLeft = false),
   })
   const ask = ((seen: number, until: number, isForChild: number, isAgain: number): number => {
-    isAsked = !isAsked
-    if (!isAsked) return 0
+    left.asked = !left.asked
+    if (!left.asked) return 0
     // An earlier call may have found what it waited for right after the program had left a signal.
     if (!isAgain) left.isLeft = false
     calls.kernel.parkedAt = seen

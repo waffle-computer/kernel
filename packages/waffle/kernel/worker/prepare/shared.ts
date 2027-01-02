@@ -63,7 +63,7 @@ const ALL_SIZE_CALLS = 4
 export const sharesMemory = (source: Uint8Array): boolean =>
   ((importedMemory(new Module(source))?.flags ?? 0) & SHARED) !== 0
 /**
- * Every thread has an instance of its own, and an engine calls the start function in each. In programs of ours that only
+ * Each thread must start as if the engine had made a fresh instance. In programs of ours the start function only
  * fills the memory, so the kernel calls it for the first one. What it does in a program from outside nobody knows. There
  * it runs as a part of each thread, before anything else, where it can be stopped.
  */

@@ -756,6 +756,7 @@ export class SuspendHost extends Host {
     const enter = this.entrance.dispatch(dispatch)
     return async () => {
       const { proc } = seat
+      seat.enter?.()
       proc.handlers++
       this.kernel.critical(proc.slot, 1)
       try {
@@ -858,6 +859,7 @@ export class SuspendHost extends Host {
       return undefined
     }
     this.startClock(p)
+    image.place.seat.enter?.()
     const done = image.start() as Promise<unknown>
     if (this.hasLeft(p, image)) {
       done.catch(() => {})
@@ -878,6 +880,7 @@ export class SuspendHost extends Host {
     if (!exit || isOver || proc.next || proc.moved || proc.slot !== proc.home)
       return this.left(image, undefined)
     if (!this.core.holdsBack(proc.slot, ALL_SIGNALS)) return this.left(image, undefined)
+    seat.enter?.()
     Jspi.promising(exit)(0).catch((error: unknown) => this.go(this.left(image, error)))
     return undefined
   }
