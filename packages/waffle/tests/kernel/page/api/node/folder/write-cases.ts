@@ -541,7 +541,9 @@ const CASES: readonly FolderCase[] = [
   {
     name: "a file has the date that its program gives it",
     right: [
-      ["date: 0", "date: 0", "times: 0", "open: 4", "futimes: 0", "open: 5"],
+      ["date: 0", "date: 0", "times: 0", "open: 4", "open: 5", "futimes: 0", "open: 6"],
+      true,
+      true,
       true,
       true,
       true,
@@ -552,20 +554,21 @@ const CASES: readonly FolderCase[] = [
     async got({ asks, tree }) {
       const before = seenAt(tree, "file")
       const said = await asks(
-        "date /host/file 1600000000 123456789 date /host/link 1500000000 987654321 times /host/a open /host/a/b/file . futimes open /host/later wc",
+        "date /host/file 1600000000 123456789 date /host/link 1500000000 987654321 times /host/a open /host/between wc open /host/a/b/file . futimes open /host/later wc",
       )
       const [file, link] = ["file", "link"].map((path) => seenAt(tree, path))
+      const directory = seenAt(tree, "a").mtimeNs
+      const between = seenAt(tree, "between").mtimeNs
+      const touched = seenAt(tree, "a/b/file")
       const later = seenAt(tree, "later").mtimeNs
       return [
         said,
         isNear(file!.mtimeNs, 1_600_000_000_123_456_789n),
         isNear(file!.atimeNs, before.atimeNs),
         isNear(link!.mtimeNs, 1_500_000_000_987_654_321n),
-        // What is changed later is never older.
-        ["a", "a/b/file"].every((path) => {
-          const { mtimeNs } = seenAt(tree, path)
-          return mtimeNs > before.mtimeNs && mtimeNs <= later + MICROSECOND
-        }),
+        directory >= before.mtimeNs && directory <= between,
+        between <= touched.mtimeNs && touched.mtimeNs <= later,
+        touched.atimeNs === touched.ctimeNs && touched.mtimeNs === touched.ctimeNs,
       ]
     },
   },
