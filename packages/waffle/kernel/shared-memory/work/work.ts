@@ -11,7 +11,7 @@ import type { HeldPart } from "../exchange/exchange.ts"
 import { futexWord } from "../home.ts"
 import type { MappedThread, Steps, WorkHost } from "./contract.ts"
 import { PartPages } from "./pages.ts"
-import { locked, stepsImport } from "./waiting.ts"
+import { locked, stepsImport, type WorkOwner } from "./waiting.ts"
 
 const WRITE = 2
 const FREE = 0
@@ -228,10 +228,11 @@ export function mappingWork(
   seat: Seat<Task>,
   placement: Pick<Placement<Task>, "blocking" | "renew">,
   host: WorkHost,
+  owner: () => WorkOwner,
 ): WorkImports {
   const work = new MappingWork(host)
   // JavaScript gets an i32 as a signed number, so 2 GiB and more would be negative.
-  const steps = stepsImport(seat, placement, host, (caller, kind, first, bytes, prot) =>
+  const steps = stepsImport(seat, placement, host, owner, (caller, kind, first, bytes, prot) =>
     work.run(caller, kind, first, bytes >>> 0, prot),
   )
   const spec: BlockingImport = {

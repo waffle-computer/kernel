@@ -299,7 +299,8 @@ export class Program {
     this.bytes = new Uint8Array(memory.buffer)
     this.calls = new MappingCalls(this.core)
     const placement = jspiPlacement(world.calls as Calls<Task>, (p) => this.sleep(p))
-    const work = mappingWork(this.seat, placement, this.host())
+    const owner = { operation: undefined }
+    const work = mappingWork(this.seat, placement, this.host(), () => owner)
     const next = placement.blocking(this.seat, {
       arity: 0,
       restart: Restart.SYS,

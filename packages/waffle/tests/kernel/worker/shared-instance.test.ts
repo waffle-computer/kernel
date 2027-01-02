@@ -81,11 +81,7 @@ const separate = {
 const collision: Partial<Shape> = { exports: [[registerName(0), Kind.GLOBAL, TLS]] }
 for (const [name, shape, instances] of [
   ["several stacks share one set of globals", {}, 1],
-  [
-    "each thread that can map files has its own entry",
-    { imports: [EXIT, SPAWN, ID, MAP] },
-    COUNT + 1,
-  ],
+  ["threads that can map files share one instance", { imports: [EXIT, SPAWN, ID, MAP] }, 1],
   ["64-bit integer globals also round-trip", withLong, 1],
   ["a floating-point global keeps its exact bits in a separate instance", separate, COUNT + 1],
   ["guest-chosen export names never select the globals", collision, COUNT + 1],
