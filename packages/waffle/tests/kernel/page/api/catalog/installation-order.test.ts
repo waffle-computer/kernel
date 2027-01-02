@@ -206,8 +206,9 @@ test("a late alias starts on its first try while the primary file is still filli
     return filling.promise
   })
   await installPrograms(world.runtime, [aliased()])
-  expect(await world.exit(ALIAS)).toMatchObject({ kind: "exited", code: 0 })
-  expect(await primary).toBe(TOOL)
+  const [exit, output] = await Promise.all([world.exit(ALIAS), primary])
+  expect(output).toBe(TOOL)
+  expect(exit).toMatchObject({ kind: "exited", code: 0 })
   expect(adapterOf(world, ALIAS)).toBe(FIRST_ADAPTER)
 })
 
@@ -230,8 +231,8 @@ test("a second start sees the adapter before a late alias gets any bytes", async
     seen.push(adapterOf(world, ALIAS))
     return bring.apply(files, given)
   }
-  expect(await world.print(ALIAS)).toBe(ALIAS)
-  expect(await second).toBe(ALIAS)
+  const first = await world.print(ALIAS)
+  expect([first, await second]).toEqual([ALIAS, ALIAS])
   expect(new Set(seen)).toEqual(new Set([FIRST_ADAPTER]))
   expect(adapterOf(world, ALIAS)).toBe(FIRST_ADAPTER)
 })
