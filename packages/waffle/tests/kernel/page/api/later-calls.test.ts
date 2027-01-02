@@ -15,7 +15,7 @@ import { exited, NONE } from "../../../../kernel/tables/layout.ts"
 import { endProcess } from "../../processes.ts"
 import { workerOn } from "../beside.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
-import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled, source } from "./later-page.ts"
+import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled } from "./later-page.ts"
 import { NotedClocks } from "../played.ts"
 import { chooseForFile } from "../../scene.ts"
 
@@ -102,29 +102,27 @@ test("programs of the options are there after the next call when their code coul
 })
 test("a path is taken as soon as somebody registers it, long before that code is there", async () => {
   const { promise, resolve } = Promise.withResolvers<LaterCode>()
-  const { page, files, catalog } = begin(() => promise)
-  const release = catalog.registerProgram("/bin/tool", { source })
-  expect(() => catalog.registerProgram("/bin/tool", { source })).toThrow("already registered")
-  expect(() => catalog.registerProgram("bin/tool", { source })).toThrow(TypeError)
+  const { files, catalog } = begin(() => promise)
+  const installing = installPrograms(catalog, [one("tool")])
+  expect(String(await failureOf(installPrograms(catalog, [one("tool")])))).toContain("already registered")
+  expect(await failureOf(installPrograms(catalog, [one("tool", {path:"bin/tool"})]))).toBeInstanceOf(TypeError)
   expect(catalog.programs.path).toEqual(["/bin"])
   resolve(code)
-  await page.installed
+  const { dispose } = await installing
   expect(await files.listFiles("/bin")).toEqual(["/bin/tool"])
-  release()
+  await dispose()
   await until(async () => (await files.listFiles("/bin")).length === 0)
   await until(() => catalog.programs.path.length === 0)
 })
 test("a program whose registration couldn't load it says so, and leaves its path free", async () => {
-  const { page, download, files, catalog } = begin(atOnce)
+  const { download, files, catalog } = begin(atOnce)
   failOnce(download)
   const states: ProgramLoadState[] = []
   const onLoad = (state: ProgramLoadState): void => void states.push(state)
-  const release = catalog.registerProgram("/bin/tool", { source, preload: true, onLoad })
-  await page.installed
+  const failed = await failureOf(installPrograms(catalog, [one("tool",{preload:true})], {onLoad: (_,state)=>onLoad(state)}))
+  expect(failed).toMatchObject(NOT_LOADED)
   expect(states).toMatchObject([{ kind: "error", error: NOT_LOADED }])
-  release()
-  catalog.registerProgram("/bin/tool", { source })
-  await page.installed
+  await installPrograms(catalog, [one("tool")])
   expect(await files.listFiles("/bin")).toEqual(["/bin/tool"])
 })
 test("what the page writes just before the end is written, also when the code for it comes later", async () => {
@@ -162,7 +160,7 @@ const ASKING: readonly (readonly [string, ProgramsOptions, (begun: Begun) => unk
   [
     "registered",
     {},
-    ({ catalog }) => catalog.registerProgram("/bin/tool", { source, preload: true }),
+    ({ catalog }) => failureOf(installPrograms(catalog, [one("tool", {preload:true})])),
   ],
 ]
 test.each(ASKING)(
@@ -223,7 +221,7 @@ test("an installation has its paths and options from the call on, long before th
   const installing = installPrograms(catalog, packages, options)
   options.onLoad = () => void heard.push("another")
   packages[0] = one("other")
-  expect(() => catalog.registerProgram("/bin/tool", { source })).toThrow("already registered")
+  expect(String(await failureOf(installPrograms(catalog, [one("tool")])))).toContain("already registered")
   expect(catalog.programs.path).toEqual(["/bin"])
   resolve(code)
   const { executables, dispose } = await installing
@@ -298,7 +296,7 @@ test("the end waits until a package is released whose installation still waited 
 test("a program can't be registered any more once the runtime ends", async () => {
   const { catalog, end } = begin(atOnce)
   const over = end()
-  expect(() => catalog.registerProgram("/bin/tool", { source })).toThrow("disposed")
+  expect(String(await failureOf(installPrograms(catalog, [one("tool")])))).toContain("disposed")
   await over
 })
 test("the lists in the options count from the call on", async () => {
