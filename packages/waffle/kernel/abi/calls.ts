@@ -31,12 +31,6 @@ export class Stat {
   /** Read, contents changed, status changed: nanoseconds since 1970, two words each, the low half first. */
   readonly times = new Int32Array(6)
 }
-/** How a child has ended. `pid` is 0 when nothing was there yet. */
-export class ChildEvent {
-  pid = 0
-  code = 0
-  status = 0
-}
 /** Argument or environment strings: each one NUL-terminated, back to back. */
 export interface StringBlock {
   readonly bytes: Uint8Array

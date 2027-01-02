@@ -1,6 +1,6 @@
 // One UDP association over `GET /v1/udp` (ADR 008): one WebSocket per guest UDP socket. Loaded on
 // the first datagram open.
-import { PROTOCOL_CLOSE, RelayConnectError, TcpFailure } from "./tcp-protocol.js"
+import { NORMAL_CLOSE, PROTOCOL_CLOSE, RelayConnectError, TcpFailure } from "./tcp-protocol.js"
 import { browserWebSocket, type ClientWebSocket } from "./tcp-websocket.js"
 import {
   MAX_MESSAGE_BYTES,
@@ -16,7 +16,6 @@ import {
 export const HIGH_WATER_BYTES = 262144
 /** How often `writable()` looks at the carrier's buffered amount; browsers have no drain event. */
 const DRAIN_POLL_MS = 10
-const NORMAL_CLOSE = 1000
 const MAX_OPEN_BYTES = 8192
 /** How long a requested close may wait for the carrier before a native adapter terminates it. */
 const CLOSE_WAIT_MS = 5000

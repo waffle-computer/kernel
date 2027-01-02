@@ -4,6 +4,11 @@ import { type Case, lines } from "../case.ts"
 const NO_LIMIT = "Linux has no such limit"
 const cases: readonly Case[] = [
   {
+    name: "a program for threads that starts none runs, and can fork",
+    script: "starts-none",
+    out: lines("the child ends with 7, and the parent has 2"),
+  },
+  {
     name: "a lower limit refuses the next thread, and a higher one lets more start",
     script: "limits lowered",
     out: lines(

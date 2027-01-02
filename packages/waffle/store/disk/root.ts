@@ -44,7 +44,10 @@ export const R = {
   MAP: 19,
   MAP_SUM: 20,
   MAP_BLOCKS: 21,
-  /** At that place too: the number that no file has had yet, and the time of the latest change, two words. */
+  /**
+   * At that place too: the number that no file has had yet, and the time of the latest change, two words. The number can also be newer
+   * than the tree. A mount that finds none left says so here with its first save, and then it is one above the last.
+   */
   NEXT_FILE: 22,
   LATEST: 23,
   /**

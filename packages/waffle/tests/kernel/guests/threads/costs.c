@@ -40,6 +40,13 @@ static void read_bytes(size_t bytes) { need(pread(input, buffer, bytes, 0) == (s
 static void read_small(void) { read_bytes(4096); }
 static void read_large(void) { read_bytes(65536); }
 static void read_huge(void) { read_bytes(1 << 20); }
+enum { MOST = 16 << 20 };
+static int output;
+// Over the same bytes each time.
+static void write_bytes(size_t bytes) { need(pwrite(output, buffer, bytes, 0) == (ssize_t)bytes, "write"); }
+static void write_large(void) { write_bytes(65536); }
+static void write_huge(void) { write_bytes(1 << 20); }
+static void write_most(void) { write_bytes(MOST); }
 // A byte into a pipe of its own and out again. Nobody has to be woken.
 static void one_pipe(void) {
   char byte = 'x';
@@ -94,6 +101,7 @@ static int answer(void) {
 
 static const struct { const char *name; void (*call)(void); } CALLS[] = {
   {"pid", one_pid}, {"stat", one_stat}, {"open", one_open}, {"read4k", read_small}, {"read64k", read_large}, {"read1m", read_huge},
+  {"write64k", write_large}, {"write1m", write_huge}, {"write16m", write_most},
   {"pipe", one_pipe}, {"round", round_trip}, {"talk", talk}, {"child", one_child},
 };
 // Reads the last byte of a 4 GiB address space, which no program has.
@@ -112,6 +120,7 @@ int main(int count, char **arguments) {
     void (*call)(void) = CALLS[i].call;
     need((call == talk ? socketpair(AF_UNIX, SOCK_STREAM, 0, ends) : pipe(ends)) == 0 && pipe(back) == 0, "ends");
     if (strncmp(arguments[1], "read", 4) == 0) need((input = open(file, O_RDONLY)) >= 0 && (buffer = malloc(1 << 20)), file);
+    if (strncmp(arguments[1], "write", 5) == 0) need((output = open("written", O_WRONLY | O_CREAT, 0644)) >= 0 && (buffer = calloc(MOST, 1)), "written");
     pid_t child = 0;
     if (call == round_trip) child = start_other(arguments[0], "echo");
     if (call == talk) child = start_other(arguments[0], "answer");

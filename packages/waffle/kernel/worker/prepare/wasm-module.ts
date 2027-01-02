@@ -96,7 +96,7 @@ export class Module {
     this.changed.set(id, pieces)
   }
   /** What makes the changed module, in order. The parts that stay as they were are views of the source. */
-  get pieces(): readonly Uint8Array[] {
+  get pieces(): Uint8Array[] {
     const { source, changed } = this
     const chunks: Uint8Array[] = [source.subarray(0, HEADER_BYTES)]
     const add = (id: Section, pieces: readonly Uint8Array[]): void => {

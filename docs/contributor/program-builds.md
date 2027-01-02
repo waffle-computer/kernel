@@ -1,8 +1,7 @@
 # Build programs for Waffle
 
 This page covers the kernel-owned staging, optimization, Wafflify preparation, and symbol sidecar
-contract exported from `@waffle-os/runtime/tooling`. Upstream Unix program recipes (`coreutils`,
-`findutils`, `grep`, `ripgrep`, `sed`, `awk`, `diffutils`, `jq`, `tar`, `git-wasi`, and `python`)
+contract exported from `@waffle-os/runtime/tooling`. The recipes of the Unix programs
 and [program release](../program-release.md) qualification live in
 [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes). The
 [catalog](../programs.md) lists the Wasm program families and their dependency licenses.
@@ -240,9 +239,12 @@ revision, and refuses others with "was prepared for another version of this runt
 with that message. For a program of `/programs/` or one that only `preparedReceipts` names, `onError` gets it, and the
 program does not start (`ENOEXEC`). Build the program again with the tools of the runtime that you use.
 
-Somebody can have a copy of an older build in a saved workspace. It runs as long as its format and revision are those of
-the runtime, also when the page has no receipt for it any more. Otherwise it does not start, and `onError` hears that it has
-to be installed again.
+Somebody can have a copy of an older build in a saved workspace. It can run only if its format and revision are those of
+the runtime, and the runtime recognizes its bytes. Otherwise it fails with `ENOEXEC`, and `onError` hears that it has to
+be installed again. A site remembers programs that a page vouched for, but it can forget them. So [keep supplying
+receipts](../guides/install-program-packages.md#install-into-a-runtime) for programs that people need on later visits. A
+copy that imports a [refused process call](../reference/compatibility.md#programs-with-a-refused-process-call) fails with
+`ENOEXEC` too, and the console names the call.
 
 The end of a file shows both numbers, `version` and `tool`:
 
@@ -298,5 +300,5 @@ bun run test:tools
 bun run test:program-sdk
 ```
 
-See [Program releases](../program-release.md) for the `waffle-program-release/6` catalog format and
+See [Program releases](../program-release.md) for the `waffle-program-release/7` catalog format and
 publication pipeline in `waffle-computer/build-recipes`.

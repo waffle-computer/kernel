@@ -9,6 +9,7 @@ import { PROGRAM_MAX_MEMORY_PAGES } from "../../memory/shared-memory-limits.ts"
 import type { WorkerKernel as Kernel } from "./task/binding.ts"
 import { MAX_MEMORIES, MemoryState, NONE } from "../tables/layout.ts"
 import type { MemoryNeeds, MemoryRow } from "../tables/process.ts"
+import { Threads } from "./instances/threads.ts"
 import type { MemoryBudget } from "./instances/memory-budget.ts"
 import { hasNoMemory, NoRoom, NotHeardYet } from "./instances/refusal.ts"
 import type { HostOptions } from "./options.ts"
@@ -69,6 +70,7 @@ export function makeMemory(initial: number, most: number): WebAssembly.Memory {
 }
 
 export class SharedImages {
+  private readonly active = new Map<number, Threads>()
   private readonly memories = new Map<number, SharedMemory>()
   /** The one used last is at the end. */
   private readonly idle: Image[] = []
@@ -258,7 +260,30 @@ export class SharedImages {
     this.tell.diagnostic?.(`${name} gets ${most} of ${mostOf(program)} pages: ${String(why)}\n`)
   }
 
-  take(program: Program, number: number): Image | undefined {
+  /** A memory is lent to one process. Only JSPI can have several of its stacks here.
+   * Fork needs exclusive ownership, as do tables or segments reset cannot restore. */
+  acquire(
+    program: Program,
+    memory: SharedMemory,
+    isKept: boolean,
+    make: () => Image,
+    suspends: boolean,
+  ): Image {
+    const { number } = memory
+    const live = this.active.get(number)
+    if (live) {
+      if (isKept || live.image.program !== program || live.image.spoiled)
+        throw new Error("shared memory still in use")
+      this.counts.reused++
+      return live.take()
+    }
+    const image = this.take(program, number) ?? this.makeOn(program, memory, isKept, make)
+    if (!suspends || !program.again || program.fork || program.registers === undefined) return image
+    const threads = new Threads(image, program.registers)
+    this.active.set(number, threads)
+    return threads.take(isKept)
+  }
+  private take(program: Program, number: number): Image | undefined {
     const at = this.idle.findLastIndex(
       (image) => image.program === program && image.number === number,
     )
@@ -270,11 +295,33 @@ export class SharedImages {
     return image
   }
   /** With `isKept` its tables count already. */
-  makeOn(program: Program, { makeOn }: SharedMemory, isKept: boolean, make: () => Image): Image {
+  private makeOn(
+    program: Program,
+    { makeOn }: SharedMemory,
+    isKept: boolean,
+    make: () => Image,
+  ): Image {
     this.counts.made++
     return this.budget.madeOnShared(program, isKept, () => makeOn(make))
   }
+  /**
+   * Exec publishes the free memory before its JSPI stack has unwound. Stop lending the old
+   * instance first. Its last image keeps it out of the idle cache until the stack is gone.
+   */
+  release({ number, threads, place }: Image, slot: number): void {
+    if (threads !== this.active.get(number) || (threads && !threads.alone(place.seat)))
+      throw new Error("cannot release a shared memory with other callers")
+    this.active.delete(number)
+    this.kernel.changes.releaseMemory(slot)
+  }
   give(image: Image): void {
+    const { threads, number } = image
+    if (threads) {
+      if (!threads.leave(image)) return
+      // A new program may already be using the same memory.
+      if (this.active.get(number) === threads) this.active.delete(number)
+      image = threads.image
+    }
     if (image.spoiled || !image.program.again) return this.drop(image)
     this.idle.push(image)
     if (this.idle.length > KEPT_IMAGES) this.drop(this.idle.shift()!)

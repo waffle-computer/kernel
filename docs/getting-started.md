@@ -2,7 +2,7 @@
 
 Run a small WASI command in a Vite app. You need a browser with module
 Workers, shared memory and WebAssembly JavaScript Promise Integration (JSPI).
-Check [release status](status.md) if you have programs built for an earlier kernel.
+See [release status](status.md) for the supported calls.
 
 ## 1. Install
 
@@ -21,6 +21,22 @@ import { defineConfig } from "vite";
 import { waffle } from "@waffle-os/runtime/vite";
 export default defineConfig({ plugins: [waffle()] });
 ```
+
+If Vite's template made your app with TypeScript, change these three options in `tsconfig.app.json`,
+or in `tsconfig.json` if the app has no such file. Leave the others as they are.
+
+```json
+{
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM"],
+    "noUnusedLocals": false,
+    "erasableSyntaxOnly": false
+  }
+}
+```
+
+The package gives TypeScript its source, which the template's own values refuse. `bun run build` checks the types
+first and would stop there.
 
 ## 3. Run a command
 
@@ -51,11 +67,62 @@ The example prints `hello from a guest`. The program deliberately exits with cod
 The page installs the name at startup. Waffle fetches and compiles the bytes
 when the program first runs. This example uses an ordinary WASI module.
 For a program prepared with Wafflify, include the build's `prepared` receipt.
-[Match the program release to the runtime](reference/compatibility.md)
-and verify its catalog before trusting a receipt.
+The programs of a [program release](#4-run-a-released-program) are prepared.
 
 In an app, keep the runtime while users work. Dispose it when the page no longer
 needs it. This example ends the session as soon as the command finishes.
+
+## 4. Run a released program
+
+This example uses `@waffle-os/runtime@0.0.215` to run a pipeline with GNU grep and Bash
+from `programs-v0.0.45`.
+The [program release](program-release.md) includes both programs and their preparation receipts.
+Check the [version matrix](reference/compatibility.md) when choosing a runtime and program set.
+This module replaces the one from section 3.
+
+```ts
+import { createRuntime } from "@waffle-os/runtime"
+import { defineProgramPackage } from "@waffle-os/runtime/programs"
+
+const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/"
+const catalog = await (await fetch(new URL("catalog.json", release))).json()
+const packages = ["grep", "bash"].map((name) => {
+  const [program] = catalog.families.find((family: { name: string }) => family.name === name).programs
+  const copies = program.copies.map((file: { wasm: string }) => new URL(file.wasm, release).href)
+  return defineProgramPackage({
+    name,
+    programs: [
+      {
+        path: program.path,
+        wasm: new URL(program.wasm, release),
+        prepared: { ...program.prepared, copies },
+      },
+    ],
+  })
+})
+const runtime = createRuntime({ programs: { onDemand: packages } })
+try {
+  await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n")
+  const { stdout, exit } = await runtime.run("/usr/bin/bash", [
+    "-c",
+    "grep waffle /hello.txt | grep hello",
+  ])
+  console.log(new TextDecoder().decode(stdout.bytes).trim(), exit)
+} finally {
+  await runtime.dispose()
+}
+```
+
+This logs `hello from waffle` and an exit with code 0. Pass the catalog's `prepared` receipt with each
+program. Without it, Waffle rejects the released file with `ENOEXEC`.
+
+The `copies` are files that a forked process needs. Bash and Git have some, and `grep` has none.
+If you leave out the `copies` property, the page makes the copies itself, and the first fork takes longer.
+Don't pass an empty list for a program that has some: Waffle refuses it.
+
+The example trusts the release server. In production, pin the SHA-256 of `catalog.json` and check it
+before you parse the file. Then check the host interface and each file's size and hash, as in
+[the release format](program-release.md#release-format-waffle-program-release7).
 
 ## Persistence and browser support
 
@@ -77,5 +144,5 @@ See [Run Waffle on Node or Bun](guides/node-host.md) for programs, the end of a 
 
 - [Run an installed Wasm command](guides/run-an-installed-command.md): stream stdin and stdout, send signals, and set deadlines.
 - [Persist the filesystem](guides/persist-the-filesystem.md): persist files across reloads.
-- [Programs and userland](programs.md): browse `@waffle-os/base` and opt-in packages such as `git-wasi`, `python`, `jq`, `awk`, and `bsdtar`.
+- [Programs and userland](programs.md): choose base commands, a shell or individual programs.
 - [How Waffle works](concepts.md), [Architecture and package map](architecture.md), [Host ABI](host-abi.md), and [Troubleshooting](troubleshooting.md).

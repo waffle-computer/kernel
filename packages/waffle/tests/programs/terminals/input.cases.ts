@@ -365,6 +365,21 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    name: "a flush leaves the cursor in its column",
+    script: "typed-ahead stays; echo status $?",
+    out: lines(
+      'nobody flushes what is read: a tab goes away with "\\x08\\x08\\x08\\x08\\x08"',
+      'nobody flushes what is unread: a tab goes away with "\\x08\\x08\\x08\\x08\\x08"',
+      'the master flushes what is read: a tab goes away with "\\x08\\x08\\x08\\x08\\x08"',
+      'the master flushes what is unread: a tab goes away with "\\x08\\x08\\x08\\x08\\x08"',
+      'the slave flushes what is read: a tab goes away with "\\x08\\x08\\x08\\x08\\x08"',
+      'the slave flushes what is unread: a tab goes away with "\\x08\\x08\\x08\\x08\\x08"',
+      'the interrupt key flushes what is read: a tab goes away with "\\x08\\x08\\x08"',
+      'the interrupt key flushes what is unread: a tab goes away with "\\x08\\x08\\x08"',
+      "status 0",
+    ),
+  },
+  {
     name: "a flush by the master stops nobody in the background",
     script: "typed-ahead behind; echo status $?",
     out: lines(

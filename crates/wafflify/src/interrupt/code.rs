@@ -3,6 +3,7 @@
 //! and instructions that move many bytes to theirs.
 
 use super::bulk::{self, Helper, Length};
+use super::notes::Notes;
 use super::{InterruptError, InterruptStats, types};
 use crate::hints::FunctionHints;
 use alloc::vec::Vec;
@@ -57,6 +58,7 @@ const WAIT64: usize = 1;
 
 /// What every splice needs to know.
 pub(super) struct Context {
+    pub notes: Option<Notes>,
     pub imported_functions: u32,
     /// The functions the pass puts between the imported and the defined ones: its imports, then
     /// its helpers.
@@ -200,6 +202,9 @@ impl Splice<'_, '_> {
                 let moved = self.out.len() + (start - self.copied) - self.out_start;
                 hints.at(start, &operator, moved)?;
             }
+            if self.context.notes.is_some() && self.noted(&operator, start..end)? {
+                continue;
+            }
             // Every opcode whose immediate is checked here is one byte long.
             match operator {
                 Operator::Block { blockty } | Operator::If { blockty } => {
@@ -253,6 +258,37 @@ impl Splice<'_, '_> {
         }
     }
 
+    fn noted(
+        &mut self,
+        operator: &Operator<'_>,
+        instruction: Range<usize>,
+    ) -> Result<bool, InterruptError> {
+        let Some(notes) = &self.context.notes else {
+            return Ok(false);
+        };
+        self.flush(instruction.start);
+        if !notes.before(operator, &self.bytes[instruction.clone()], self.out)? {
+            return Ok(false);
+        }
+        // A mapped wait has the same supervised fallback as a private wait.
+        if matches!(
+            operator,
+            Operator::MemoryAtomicWait32 { .. } | Operator::MemoryAtomicWait64 { .. }
+        ) {
+            self.stats.waits += 1;
+        }
+        self.copied = instruction.end;
+        Ok(true)
+    }
+
+    fn note_move(&mut self, helper: Helper) {
+        if let Some(notes) = &self.context.notes
+            && helper != Helper::CountEntries
+        {
+            wasm_encoder::Instruction::Call(notes.range).encode(self.out);
+        }
+    }
+
     /// Re-encodes an instruction that names a function, shifted.
     fn index(&mut self, opcode: u8, function: u32, instruction: Range<usize>) {
         self.flush(instruction.start);
@@ -268,6 +304,8 @@ impl Splice<'_, '_> {
             return;
         };
         if matches!(length, Some(Length::Constant(length)) if length <= helper.uncounted()) {
+            self.flush(instruction.start);
+            self.note_move(helper);
             return;
         }
         self.flush(instruction.start);
@@ -278,6 +316,7 @@ impl Splice<'_, '_> {
         };
         if !helper.replaces() {
             call(self.out);
+            self.note_move(helper);
             return;
         }
         let Some(Length::Local(local)) = length else {
@@ -288,6 +327,7 @@ impl Splice<'_, '_> {
         bulk::if_long(local, helpers.moves_type, self.out);
         call(self.out);
         self.out.push(op::ELSE);
+        self.note_move(helper);
         self.flush(instruction.end);
         self.out.push(op::END);
     }

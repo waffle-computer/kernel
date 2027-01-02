@@ -16,14 +16,23 @@ import {
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
 import { wantedBy } from "../../../kernel/abi/wanted.ts"
-import { HAS_MAXIMUM, joined, Kind, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
+import {
+  Cursor,
+  HAS_MAXIMUM,
+  joined,
+  Kind,
+  Section,
+  u32,
+} from "../../../kernel/worker/wasm-code.ts"
 import { copiesIn } from "../../../kernel/worker/fork-stack.ts"
 import { programCopySuffixes } from "../../../../../tools/program-pack.ts"
 import { NONE } from "../../../kernel/tables/layout.ts"
 import { APART, sha256Of, packed } from "../packed.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
-import { build } from "./module.ts"
+import { build, global } from "./module.ts"
+import { registerName } from "../../../kernel/worker/prepare/registers.ts"
+import { threaded } from "./threaded.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 const NUMBER = 0
@@ -90,6 +99,33 @@ for (const cut of [1, 2, 3])
   test(`a real list without its last ${cut} bytes is refused`, () => {
     expect(() => undone(withList(LIST.slice(0, -cut)))).toThrow("is broken")
   })
+test("bytes that are no program end with an error, wherever they stop", () => {
+  const header = new Uint8Array(1000)
+  header.set(EMPTY)
+  // A section without an end: its size is one.
+  const open = new Uint8Array(1000).fill(0xff, EMPTY.length)
+  open.set(EMPTY)
+  for (const bytes of [new Uint8Array(1000), new Uint8Array(1001), header, open])
+    expect(() => undone(bytes)).toThrow()
+  for (const cut of [1, 4, EMPTY.length + 2]) expect(() => undone(EMPTY.slice(0, cut))).toThrow()
+})
+test("a number that its bytes don't end is no number, however it is read", () => {
+  for (const read of ["u32", "i32", "skip", "name"] as const)
+    for (const bytes of [[], [0x80], [0xff, 0xff]]) {
+      const cursor = new Cursor(new Uint8Array(bytes))
+      expect(() => cursor[read](), `${read} of ${bytes}`).toThrow("a number without an end")
+    }
+  const long = new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x80, 0])
+  for (const read of ["u32", "i32"] as const)
+    expect(() => new Cursor(long)[read](), read).toThrow("a number without an end")
+  // One of 64 bits has more bytes.
+  const cursor = new Cursor(long)
+  cursor.skip()
+  expect(cursor.at).toBe(long.length)
+  expect(new Cursor(new Uint8Array(u32(0xffff_ffff))).u32()).toBe(0xffff_ffff)
+  const lowest = new Uint8Array([0x80, 0x80, 0x80, 0x80, 0x78])
+  expect(new Cursor(lowest).i32()).toBe(-(2 ** 31))
+})
 testReleased("copies that a page makes of a packed program are those of the build", async () => {
   const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
   const numbersIn = (file: Bytes): readonly number[] => copiesIn(new WebAssembly.Module(file))
@@ -317,4 +353,22 @@ test("nobody looks for the reason behind more sections than a compiler writes", 
     withSection(joined([EMPTY, new Uint8Array(2 * sections)]), "waffle.start", last)
   expect(strangerProblem(after(999))).toContain("another version")
   expect(strangerProblem(after(1000))).toBeUndefined()
+})
+
+test("private global exports reach the compiler but stay out of the packed file", async () => {
+  const source = threaded({ main: [], thread: [], globals: [global(42)] })
+  const { bytes } = await packed("registers", source)
+  const before = sha256Of(bytes)
+  const hasRegister = (module: WebAssembly.Module) =>
+    WebAssembly.Module.exports(module).some(({ name }) => name === registerName(0))
+  expect(hasRegister(new WebAssembly.Module(bytes))).toBe(false)
+  for (const input of [source, bytes]) {
+    const sync = compileNow(NUMBER, input, undefined)
+    const asyncResult = await compile(NUMBER, input, admission)
+    for (const compiled of [sync, asyncResult]) {
+      expect(compiled.registers).toBe(1)
+      expect(hasRegister(compiled.module)).toBe(true)
+    }
+  }
+  expect(sha256Of(bytes)).toBe(before)
 })

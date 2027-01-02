@@ -84,6 +84,15 @@ impl InodeId {
         // SAFETY: the page has looked that a number which is cut with this mask leads to a place in the memory.
         unsafe { row_at(at::inodes(), self.number() & at::inode_mask()) }
     }
+    /// The open file pins this slot between steps. Its next occupant samples
+    /// the counter afresh, so neither reuse nor a disk save resets it.
+    #[inline(always)]
+    pub fn losses(self) -> &'static Word<u32> {
+        const { assert!(store::INODE_LOSS_WORDS == 1) };
+        // SAFETY: addressesOf supplies a nonzero word-aligned base and checks
+        // that even the last masked index fits in the fixed shared memory.
+        unsafe { row_at(at::losses(), self.number() & at::inode_mask()) }
+    }
     /// The inode of a file that is open for its bytes. Nothing changes the type of a file while it is open.
     #[inline(always)]
     pub fn with_bytes(self, _: Quiet) -> InodeId {
@@ -532,6 +541,11 @@ impl Mode {
     pub fn new(kind: FileType, permissions: u32) -> Mode {
         Mode((kind as u32) << Mode::TYPE | permissions)
     }
+    /// The word as the disk has it, which is also that of a row.
+    #[inline(always)]
+    pub fn saved(bits: u32) -> Mode {
+        Mode(bits)
+    }
     #[inline(always)]
     pub fn bits(self) -> u32 {
         self.0
@@ -554,6 +568,10 @@ impl Mode {
     pub fn permitting(self, permissions: u32) -> Mode {
         const ALL: u32 = store::PERMISSIONS as u32;
         Mode(self.0 & !ALL | permissions & ALL)
+    }
+    #[inline(always)]
+    pub fn with(self, flag: i32) -> Mode {
+        Mode(self.0 | flag as u32)
     }
     #[inline(always)]
     pub fn without(self, flag: i32) -> Mode {

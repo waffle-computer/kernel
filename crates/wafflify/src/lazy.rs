@@ -412,6 +412,7 @@ pub fn synthesize_companion(
         .map(|profile| InterruptOptions {
             profile,
             interval: map.interval,
+            store_notes: None,
             policy: map.policy.interrupt_policy(),
         });
     let growth = interrupt_opts.as_ref().map_or(Growth::default(), |opts| {

@@ -11,6 +11,8 @@ export const NO_HOLDER = 0
 const PARK_MS = 50
 /** A page looks more often: WebKit loses some wake-ups, and nobody notifies after a Worker that was told to stop. */
 const PAGE_PARK_MS = 4
+/** All calls through the page's lock share one outstanding wait on its word. */
+const pageWaits = new WeakMap<Int32Array, Promise<void>>()
 
 /** A page found the lock taken, and may not wait for it. It has changed nothing yet, so it can do all of it again later. */
 export class LockTaken extends Error {}
@@ -88,18 +90,25 @@ export async function again<T>(page: PageWait, work: () => T | undefined): Promi
  * while the page is hidden. A Worker's timers run as always, and it may sleep for the lock itself before its promise goes on. Then
  * nobody would hear of a wake-up for that.
  */
-export async function nextLook(words: Int32Array, begin: number, mayPark: boolean): Promise<void> {
+export function nextLook(words: Int32Array, begin: number, mayPark: boolean): Promise<void> {
   const marked = noteWaiter(words)
   if (performance.now() - begin < EAGER_MS) return nextTurn()
   if (mayPark) return new Promise((resolve) => setTimeout(resolve))
   // It is free, or has just changed hands. Nobody knows of this page, so nobody would wake it.
   if (marked === NO_HOLDER) return nextTurn()
+  const pending = pageWaits.get(words)
+  if (pending) return pending
   const waiting = waitOnPage(words, Head.LOCK, marked, PAGE_PARK_MS)
   // Others may change the word all the time, and the page has more to do than this.
   if (!waiting.async) return nextTurn()
-  const outcome = await waiting.value
-  // Only one is woken for a free lock. This page takes it without a word about the others, or not at all, so it wakes the next one.
-  if (outcome === "ok") Atomics.notify(words, Head.LOCK, 1)
+  const next = waiting.value.then((outcome) => {
+    pageWaits.delete(words)
+    // The page may give up or take the lock unmarked. Leave the next wake to the current holder.
+    // If the lock was free or changed during the swap, nobody has promised a wake.
+    if (outcome === "ok" && noteWaiter(words) === NO_HOLDER) Atomics.notify(words, Head.LOCK, 1)
+  })
+  pageWaits.set(words, next)
+  return next
 }
 
 /** Mark the lock so that its holder wakes a waiter. Zero means it changed meanwhile. */

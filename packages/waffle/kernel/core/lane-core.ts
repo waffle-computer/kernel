@@ -32,6 +32,7 @@ import { EINTR, MOST_PIECES } from "../abi/wire.ts"
 import type { WorkerCalls } from "../worker/task/binding.ts"
 import { PIPE_BUF } from "../tables/layout.ts"
 import type { Task } from "../worker/task/task.ts"
+import type { WindowGuest } from "../lane/window-guest.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
 import {
   type Args,
@@ -46,9 +47,10 @@ import {
 import { SHAPES } from "../lane/shapes.ts"
 import { type Imports, linked, offeredBy, type RustCore } from "./core.ts"
 import { handles } from "../abi/handling.ts"
+import type { FileParts } from "../shared-memory/entry/contract.ts"
 import { Answer } from "./shared-numbers.ts"
 import { laneRoomOf } from "./tables.ts"
-import { handlerCheck, seeToAlarm } from "./waits.ts"
+import { fileWait, handlerCheck, seeToAlarm } from "./waits.ts"
 
 /** An import of a program, called for its lane. */
 export type LaneImport = (...args: Args) => number
@@ -65,8 +67,12 @@ export interface Later {
 interface Lane {
   readonly seat: Seat<Task>
   readonly window: Bytes
+  /** The window too, and what the program has sent ahead of a call. */
+  readonly guest: WindowGuest
   /** Runs the handlers that are due, waits while the program is stopped, and throws when it has ended. */
   readonly called: BlockingImport
+  /** Waits for a part of a file that somebody has mapped. */
+  readonly part: BlockingImport
   /** The same for a call that is over, with its result as the argument. The program gets that before its handlers run. */
   readonly ends: BlockingImport
 }
@@ -111,12 +117,15 @@ interface Call {
 
 const PIECE_BYTES = 8
 const WAIT_SIGNATURE = "idii"
+const PART_SIGNATURE = "ii"
 /** `fd_read` and the others that move bytes have a list of pieces as their second argument. */
 const LIST = 1
 const MOVES: ReadonlySet<string> = new Set(["fd_read", "fd_write", "fd_pread", "fd_pwrite"])
 /** These wait nearly always, or do a part before they wait. */
 const WAITS: ReadonlySet<string> = new Set([
   "fd_datasync",
+  "fd_allocate",
+  "memfd_create",
   "fd_filestat_set_size",
   "fd_sync",
   "path_truncate",
@@ -180,6 +189,7 @@ export class LaneCore {
     private readonly calls: WorkerCalls,
     private readonly waits: Waits<Task>,
     private readonly later: Later,
+    private readonly files: FileParts,
   ) {
     const { tables, workers } = core.modules
     const start = laneRoomOf(core.around.at, workers)
@@ -223,12 +233,14 @@ export class LaneCore {
   }
 
   /** Puts the calls that the module has into the imports of a program. The ones that were there make what it leaves to them. */
-  join(imports: WebAssembly.Imports, seat: Seat<Task>, window: SharedArrayBuffer): void {
+  join(imports: WebAssembly.Imports, seat: Seat<Task>, guest: WindowGuest): void {
     const { calls } = this
     const lane: Lane = {
       seat,
-      window: bytesOf(window, 0),
+      window: bytesOf(guest.memory.buffer, 0),
+      guest,
       called: handlerCheck(seat, calls),
+      part: fileWait(seat, this.files),
       ends: endCheck(seat, calls),
     }
     seat.notes.push({
@@ -239,6 +251,7 @@ export class LaneCore {
       },
       forget() {},
     })
+    seat.notes.push(guest)
     for (const [module, all] of Object.entries(imports as Imports))
       for (const [name, slow] of Object.entries(all)) {
         const made = this.offered.get(`${module}.${name}`)
@@ -336,23 +349,29 @@ export class LaneCore {
 
   // What the module needs JavaScript for
 
-  /** The module has looked that these addresses are in the window. */
+  /**
+   * The module has looked that these addresses are in the window or behind it. Only here is it known what the program has sent ahead.
+   * One that names more than that has no code of ours at its end of the lane, and it ends.
+   */
   private stage(): Imports[string] {
     const { stage, staged, held } = this.core
-    const windowOf = (from: number, bytes: number): Uint8Array =>
-      this.now.lane.window.bytes.subarray(from >>> 0, (from >>> 0) + bytes)
+    const partOf = (from: number, bytes: number): Uint8Array => {
+      const part = this.now.lane.guest.part(from >>> 0, bytes >>> 0)
+      if (!part) throw new RangeError("these bytes are not here")
+      return part
+    }
     return {
       fill: as((from: number, offset: number, bytes: number) =>
-        stage.set(windowOf(from, bytes), offset),
+        stage.set(partOf(from, bytes), offset),
       ),
       empty: as((offset: number, to: number, bytes: number) =>
-        this.now.lane.window.bytes.set(staged.of(offset, bytes), to >>> 0),
+        partOf(to, bytes).set(staged.of(offset, bytes)),
       ),
-      pour: as((from: number, bytes: number) => held.add(windowOf(from, bytes))),
+      pour: as((from: number, bytes: number) => held.add(partOf(from, bytes))),
     }
   }
   private host(): Imports[string] {
-    const { core, calls } = this
+    const { core, calls, files } = this
     const suspend = as(new Jspi.Suspending(() => this.handed()))
     const wait = (restart: Restart): WebAssembly.ImportValue => {
       const first = (seen: number, until: number, isForChild: number): number => {
@@ -365,6 +384,15 @@ export class LaneCore {
       wait: wait(Restart.SYS),
       wait_once: wait(Restart.NOHAND),
       wait_on: wait(Restart.DISK),
+      file_need: as(files.need),
+      file_take: as(files.take),
+      file_finish: as(files.finish),
+      file_wait: returning(
+        PART_SIGNATURE,
+        as((caller: number, part: number) => this.beginPart(caller, part)),
+        suspend,
+        this.goOn,
+      ),
       may_sleep: as(() => (this.now.mayWait ? 1 : 0)),
       before_mask: returning(
         "",
@@ -426,6 +454,20 @@ export class LaneCore {
     }
     this.waitsFor(now.lane, seen, until, isForChild)
     this.handed = () => this.wait(now, seldom)
+    return SLOW
+  }
+  /** No handler runs meanwhile, see `fileWait`. */
+  private beginPart(caller: number, part: number): number {
+    const call = this.now
+    if (!call.mayWait) {
+      call.hasToWait = true
+      return EINTR
+    }
+    this.handed = async () => {
+      const { seat, part: wait } = call.lane
+      call.errno = await this.waits.whole(seat, wait, caller, part, 0, 0, 0)
+      return call
+    }
     return SLOW
   }
   /** For the wait that begins next. */

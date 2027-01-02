@@ -127,7 +127,7 @@ static int accepts(int got, int mine) {
   return served >= 0 && goes(mine, served) && goes(served, mine);
 }
 
-static void kinds(void) {
+static void send_kinds(int datagram) {
   static const struct {
     const char *name;
     int (*make)(int *mine);
@@ -151,6 +151,7 @@ static void kinds(void) {
   joined();
   for (size_t at = 0; at < sizeof all / sizeof *all; at++) {
     int mine;
+    if ((all[at].make == a_datagram_socket) != datagram) continue;
     int file = all[at].make(&mine);
     ssize_t sent = send_file(over[0], "x", file);
     if (sent < 0) {
@@ -162,6 +163,9 @@ static void kinds(void) {
     printf("%s: %s\n", all[at].name, all[at].works(got, mine) ? "works" : "doesn't work");
   }
 }
+
+static void kinds(void) { send_kinds(0); }
+static void datagram(void) { send_kinds(1); }
 
 static const char *part_of(int fd) {
   static char texts[4][3];
@@ -451,7 +455,7 @@ static void elsewhere(void) {
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
-      {"kinds", kinds}, {"shares", shares},   {"order", order}, {"cut", cut},           {"peeks", peeks},
+      {"kinds", kinds}, {"datagram", datagram}, {"shares", shares},   {"order", order}, {"cut", cut},           {"peeks", peeks},
       {"limits", limits}, {"crowded", crowded}, {"waits", waits}, {"elsewhere", elsewhere},
       {"cut-peeks", cut_peeks}, {"partly", partly},
   };

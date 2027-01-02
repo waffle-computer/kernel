@@ -7,12 +7,17 @@ import { ExecutableFormatError } from "../../../../proc/start-errno.ts"
 import type { PackageProgram } from "../../types/programs.ts"
 import { hexOf } from "../../../late/source.ts"
 import { unlessAborted } from "../../../late/aborts.ts"
-import { downloadOf } from "./download.ts"
+import type { Download } from "../../../late/program-response.ts"
+import { download, downloadOf } from "./download.ts"
 import type { Contents } from "./places.ts"
 import type { Origin } from "./plan.ts"
 
-/** It settles soon after `signal` is aborted. A download is closed by then. A function of the app may go on, but for nobody. */
-export type Load = (signal: AbortSignal) => Promise<Uint8Array>
+/** The URL is opened by the consumer, so that a Worker can fetch it directly. */
+export type Input = Uint8Array | Response | Download
+export type Load = (signal: AbortSignal) => Promise<Input>
+export async function whole(input: Input, signal: AbortSignal): Promise<Uint8Array> {
+  return input instanceof Uint8Array ? input : download(input, signal)
+}
 type Ask = (signal: AbortSignal) => unknown
 type Script = NonNullable<PackageProgram["script"]>
 const encoder = new TextEncoder()
@@ -26,7 +31,10 @@ const SIZE_BYTES = 5
 
 export function loadOf({ path, wasm, source, script, maxDownloadBytes }: Origin): Load {
   if (script) return scriptOf(path, script)
-  if (wasm instanceof URL) return downloadOf(wasm, maxDownloadBytes)
+  if (wasm instanceof URL) {
+    const url = downloadOf(wasm, maxDownloadBytes)
+    return async () => url
+  }
   if (wasm === undefined && typeof source === "function")
     return (signal) => bytesFrom(source, signal)
   throw new TypeError(`Program ${path} must give its wasm as a URL or a source loader`)
@@ -34,12 +42,22 @@ export function loadOf({ path, wasm, source, script, maxDownloadBytes }: Origin)
 /** What a function of the app answers. It may never do that, so nobody waits for it once `signal` is aborted. */
 async function answerOf(source: Ask, signal: AbortSignal): Promise<unknown> {
   const ask = async (): Promise<unknown> => source(signal)
-  return unlessAborted(ask(), signal)
+  const answer = ask()
+  try {
+    return await unlessAborted(answer, signal)
+  } catch (error) {
+    void answer.then(discard, () => {})
+    throw error
+  }
 }
-async function bytesFrom(source: Ask, signal: AbortSignal): Promise<Uint8Array> {
+/** The app may answer even after cancellation. No reader will take this body. */
+export function discard(input: unknown): void {
+  if (input instanceof Response && !input.body?.locked) void input.body?.cancel().catch(() => {})
+}
+async function bytesFrom(source: Ask, signal: AbortSignal): Promise<Input> {
   const bytes = await answerOf(source, signal)
-  if (bytes instanceof Uint8Array) return bytes
-  throw new TypeError("Program source loader must return bytes")
+  if (bytes instanceof Uint8Array || bytes instanceof Response) return bytes
+  throw new TypeError("Program source loader must return bytes or a Response")
 }
 /** The first line names the interpreter. The text may have one of its own, which is a comment then. */
 function scriptOf(path: string, { interpreter, source }: Script): Load {
@@ -58,18 +76,17 @@ export class NotRunnable extends ExecutableFormatError {
     super(`Program ${path} ${what}`, options)
   }
 }
-/** Answers the receipt when there is one, and the bytes are what it says. */
+/** Checks the receipt and file shape before the store takes the bytes. */
 export function check(
   path: string,
   bytes: Uint8Array,
   is: Contents,
-  given: unknown,
-): PreparedReceipt | undefined {
-  const receipt = given === undefined ? undefined : compare(path, is, given)
-  if (isScript(bytes)) return receipt
+  receipt: PreparedReceipt | undefined,
+): void {
+  if (receipt) compare(path, is, receipt)
+  if (isScript(bytes)) return
   if (!startsWith(bytes, WASM)) throw new NotRunnable(path, "is neither WebAssembly nor a script")
   if (!isWhole(bytes)) throw new NotRunnable(path, "is cut off")
-  return receipt
 }
 export const isScript = (bytes: Uint8Array): boolean => startsWith(bytes, SCRIPT)
 const startsWith = (bytes: Uint8Array, magic: readonly number[]): boolean =>
@@ -91,15 +108,13 @@ function endOfSection(bytes: Uint8Array, from: number): number {
   }
   return Infinity
 }
-function compare(path: string, { source, size }: Contents, given: unknown): PreparedReceipt {
-  const receipt = readReceipt(path, given)
+function compare(path: string, { source, size }: Contents, receipt: PreparedReceipt): void {
   const { output } = receipt
   if (output.bytes !== size || output.sha256 !== hexOf(source))
     throw new NotRunnable(path, "is not what its receipt says")
-  return receipt
 }
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : "")
-function readReceipt(path: string, receipt: unknown): PreparedReceipt {
+export function readReceipt(path: string, receipt: unknown): PreparedReceipt {
   try {
     return readPreparedReceipt(receipt)
   } catch (cause) {

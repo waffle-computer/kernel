@@ -17,7 +17,8 @@ import {
 import { bytes } from "../../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../../memory/reservations.ts"
 import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../abi/wire.ts"
-import { P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
+import { NONE, P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
+import { App, APP_BASE } from "../../../tables/rows.ts"
 import {
   type Answer,
   Ask,
@@ -38,6 +39,8 @@ const LABEL = "control"
 const COMMAND_RING_BYTES = 4 * 1024 * 1024 + RECORD_RING_HEADER_BYTES
 const REPLY_RING_BYTES = 256 * 1024 + RECORD_RING_HEADER_BYTES
 const NO_CONNECTION = 0
+/** The `image` of a child of `fork` that has begun no program yet. */
+const NO_PROGRAM = 0
 
 /** The memory of a connection. It is freed when neither the display's Worker nor the program uses it any more. */
 interface Held {
@@ -81,6 +84,27 @@ export class GraphicsDesk implements Desk {
     left.then(forget, forget)
   }
 
+  /**
+   * Whether the program that has made a connection still runs and may use the card, also when it has not opened it. The kernel
+   * remembers of a `connect` only which program it was. So one that has ended or gone on with another program meanwhile may not.
+   */
+  isEligible(peer: Image): boolean {
+    if (peer.image === NO_PROGRAM) return false
+    const slot = this.machine.kernel.find(peer.pid)
+    if (slot === NONE) return false
+    const session = this.sessionIn(slot)
+    if (!session || isRevoked(session)) return false
+    // Behind all that was read of the row, because it may be another process's by now.
+    return this.runsProgram({ ...peer, slot })
+  }
+  /** The session of the app that a process belongs to. It never moves to another app. No read here may come after a later one. */
+  private sessionIn(slot: number): GraphicsSession | undefined {
+    const { words } = this.machine.kernel
+    const app = Atomics.load(words, PROC_BASE + slot * P.WORDS + P.App) - 1
+    if (app === NONE) return undefined
+    return this.sessions.get(Atomics.load(words, APP_BASE + app * App.WORDS + App.First))
+  }
+
   answer(question: Question): Answer {
     return question.kind === Ask.Open ? this.open(question) : this.find(question)
   }
@@ -121,14 +145,20 @@ export class GraphicsDesk implements Desk {
   /**
    * Whether the process still runs this program. The tables say so, because the browser doesn't promise the order in which messages
    * of several Workers come: a question may come after the end of the program that asks, and nobody would ever close the connection.
+   *
+   * The page has no lock here, so the number of the process comes last. Nobody else gets it meanwhile. When it is still there, all
+   * that was read before is of this process too, and not of the next one in the row.
    */
-  private runs({ slot, pid, image, began }: Row): boolean {
-    const { words, commands } = this.machine.kernel
+  private runsProgram({ slot, pid, image }: Omit<Row, "began">): boolean {
+    const { words } = this.machine.kernel
     const read = (field: P): number => Atomics.load(words, PROC_BASE + slot * P.WORDS + field)
+    if (read(P.Executed) !== image) return false
     const state = read(P.State)
-    if (state === ProcState.Free || state === ProcState.Zombie) return false
-    if (read(P.Pid) !== pid || read(P.Executed) !== image) return false
-    return commands.beganAt(slot) === began
+    return state !== ProcState.Free && state !== ProcState.Zombie && read(P.Pid) === pid
+  }
+  /** The same for a message, which can come so late that an ended process's number and row belong to another one. */
+  private runs(row: Row): boolean {
+    return this.machine.kernel.commands.beganAt(row.slot) === row.began && this.runsProgram(row)
   }
   /** Without what the last program of the same process had, or an ended process with this number. */
   private userOf(row: Row): User {

@@ -12,6 +12,7 @@ export type ProgramLoadState =
     }
   | { readonly kind: typeof ProgramLoadKind.ERROR; readonly error: unknown }
 
+type ProgramSource = Uint8Array | Response
 export type ProgramDefinition = {
   /** Loads and compiles it before somebody runs it, so that its first start need not wait. That begins when the system has
    * started and the page's first command has printed something. Nothing waits for it, and after a failure the first start tries
@@ -23,7 +24,9 @@ export type ProgramDefinition = {
       /** Without one it is a program like any other. */
       readonly adapter?: string
       /** A function is called like the `source` of a package's program. */
-      readonly source: Uint8Array | ((signal: AbortSignal) => Uint8Array | Promise<Uint8Array>)
+      readonly source:
+        | Uint8Array
+        | ((signal: AbortSignal) => ProgramSource | Promise<ProgramSource>)
       /** The receipt `wafflify process --receipt` wrote when the build prepared these bytes. The
        * loader checks the bytes against it and compiles them without the interrupt rewrite. */
       readonly prepared?: PreparedReceipt
@@ -78,12 +81,17 @@ export type PackageProgram = {
       readonly script?: never
     }
   | {
-      /** Called on first exec, not at install, and again only after a failure. It may prepare
-       * files the program needs before returning its Wasm bytes. `signal` is aborted when this load
-       * fails, when the program is uninstalled or when the runtime ends. From then on nobody waits for the answer, and the
-       * package's `dispose` may run, so stop there and leave nothing behind. */
+      /** Called on first exec, not at install, and again after a failure. Also when a running
+       * program forks, if its files were changed or deleted and the copies of its functions for
+       * `fork` haven't all been loaded. It has to bring the same bytes then, or that `fork` fails
+       * with `EIO`. It may prepare files the program needs before returning its Wasm bytes.
+       * A Response can wrap the body to report progress. A program loaded this way can be
+       * requested again when somebody reads its file. Return the same bytes on every call.
+       * `signal` is aborted when this load fails, when the program is uninstalled, when the `signal`
+       * of `installPrograms` is, or when the runtime ends. From then on nobody waits for the answer,
+       * and the package's `dispose` may run, so stop there and leave nothing behind. */
       readonly launch?: ProgramLaunch
-      readonly source: (signal: AbortSignal) => Promise<Uint8Array>
+      readonly source: (signal: AbortSignal) => ProgramSource | Promise<ProgramSource>
       /** The receipt of a module the build already prepared with `wafflify process`. */
       readonly prepared?: PreparedReceipt
       readonly wasm?: never
@@ -120,7 +128,9 @@ export interface ProgramInstallation {
   readonly executables: readonly string[]
   /** Uninstall. New execs fail at once: markers are removed and new loads refused. It then waits
    * for running processes of these programs to stop (it doesn't stop them), runs each package's
-   * dispose hook, and only then releases the paths, so a reinstall can't race the cleanup.
+   * dispose hook, and only then releases the paths, so a reinstall can't race the cleanup. A
+   * program that still runs can fork, except when its files were changed or deleted before and
+   * the copies of its functions for `fork` can't be loaded. Then `fork` fails with `EIO`.
    * Runtime.dispose stops the processes but doesn't run package hooks. */
   dispose(): Promise<void>
 }

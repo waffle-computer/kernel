@@ -1,5 +1,7 @@
 /** The site's databases, as far as the kernel uses them. They go when the site's data is cleared, and so do all connections to them. */
 
+import type { FirefoxStorage } from "./firefox.ts"
+
 type Rows = Map<unknown, unknown>
 type Database = Map<string, Rows>
 type Answer = (() => void) | null
@@ -23,10 +25,13 @@ const failure = (name: string, message: string): DOMException => new DOMExceptio
 class Connection {
   onclose: Answer = null
   isOver = false
+  wasInvalidated = false
   private readonly listeners = new Set<() => void>()
   constructor(
     private readonly database: Database,
     private readonly answer: (run: () => void) => void,
+    private readonly firefox: FirefoxStorage | undefined,
+    private readonly onRead: () => void,
   ) {}
   createObjectStore(name: string): { put(value: unknown, key: unknown): void } {
     const rows: Rows = new Map()
@@ -60,11 +65,13 @@ class Connection {
     const request = new Request()
     this.answer(() => {
       if (this.isOver) {
+        if (this.wasInvalidated && this.firefox?.missesAnswer()) return
         request.error = transaction.error = failure("AbortError", "the connection was closed")
         request.onerror?.()
         return transaction.onabort?.()
       }
       request.result = this.database.get(name)?.get(key)
+      this.onRead()
       request.onsuccess?.()
       transaction.oncomplete?.()
     })
@@ -79,25 +86,37 @@ class Connection {
 type Post = (client: string, run: () => void) => void
 
 export class SiteDatabases {
-  private databases = new Map<string, Database>()
+  private readonly databases = new Map<string, Database>()
   private readonly connections = new Map<Connection, string>()
   /** What waits for the end of a clear. */
   private waiting: (() => void)[] | undefined
-  constructor(private readonly post: Post) {}
+  constructor(
+    private readonly post: Post,
+    private readonly firefox: FirefoxStorage | undefined,
+    /** The site's sign is all that the kernel keeps in a database. */
+    private readonly readsSign: (client: string) => void,
+  ) {}
+
+  /** During a Firefox clear only old transactions and close events can still reach their clients. */
+  private ask(client: string, answer: () => void): void {
+    if (!this.firefox) return this.post(client, answer)
+    this.firefox.request((run) => this.post(client, run), answer)
+  }
 
   /** What `indexedDB` is for one page or Worker. */
   factoryOf(client: string): Pick<IDBFactory, "open" | "databases"> {
     const open = (name: string): Request => {
       const request = new Request()
-      const answer = (): void => this.post(client, () => this.connect(client, name, request))
-      if (this.waiting) this.waiting.push(answer)
+      const answer = (): void => this.ask(client, () => this.connect(client, name, request))
+      if (this.firefox) this.firefox.open(client, answer)
+      else if (this.waiting) this.waiting.push(answer)
       else answer()
       return request
     }
-    /** In a clear they are gone already. */
+    /** Firefox waits for deletion. The other engines already see an empty list. */
     const databases = (): Promise<IDBDatabaseInfo[]> =>
       new Promise((resolve) =>
-        this.post(client, () => resolve(Array.from(this.databases.keys(), (name) => ({ name })))),
+        this.ask(client, () => resolve(Array.from(this.databases.keys(), (name) => ({ name })))),
       )
     return { open, databases } as unknown as Pick<IDBFactory, "open" | "databases">
   }
@@ -105,7 +124,12 @@ export class SiteDatabases {
     const known = this.databases.get(name)
     const database = known ?? new Map()
     this.databases.set(name, database)
-    const connection = new Connection(database, (run) => this.post(client, run))
+    const connection = new Connection(
+      database,
+      (run) => this.post(client, run),
+      this.firefox,
+      () => this.readsSign(client),
+    )
     this.connections.set(connection, client)
     request.result = connection
     if (!known) request.onupgradeneeded?.()
@@ -118,15 +142,17 @@ export class SiteDatabases {
   /** Each holder of a connection hears of its end at once. Until the clear is done, nobody gets another one. */
   beginClear(): void {
     this.waiting = []
-    this.databases = new Map()
+    if (!this.firefox) this.databases.clear()
     for (const [connection, client] of this.connections) {
       if (connection.isOver) continue
-      connection.isOver = true
+      connection.wasInvalidated = true
+      connection.close()
       this.post(client, () => connection.hasEnded())
     }
     this.connections.clear()
   }
   endClear(): void {
+    if (this.firefox) this.databases.clear()
     const { waiting = [] } = this
     this.waiting = undefined
     for (const answer of waiting) answer()

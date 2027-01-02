@@ -74,6 +74,7 @@ fn descriptors<Fd: AsFd + Copy>(folder: Fd) -> io::Result<()> {
     rustix::fs::ftruncate(&file, 10)?;
     assert_eq!(rustix::fs::seek(&file, SeekFrom::End(-4))?, 6);
     assert_eq!(rustix::fs::tell(&file)?, 6);
+    assert_eq!(rustix::io::ioctl_fionread(&file)?, 4);
     failure(rustix::fs::seek(&file, SeekFrom::Current(-7)), Errno::INVAL);
 
     let copy = dup(&file)?;
@@ -106,12 +107,8 @@ fn descriptors<Fd: AsFd + Copy>(folder: Fd) -> io::Result<()> {
     rustix::fs::fsync(&file)?;
     rustix::fs::fdatasync(&file)?;
     rustix::fs::sync();
-    let space = rustix::fs::fallocate(&file, FallocateFlags::empty(), 0, 4096);
-    // The kernel has no way to reserve space yet and says so.
-    #[cfg(target_family = "wasm")]
-    failure(space, Errno::NOSYS);
-    #[cfg(not(target_family = "wasm"))]
-    space?;
+    rustix::fs::fallocate(&file, FallocateFlags::empty(), 0, 4096)?;
+    assert_eq!(rustix::fs::fstat(&file)?.st_size, 4096);
     rustix::fs::unlinkat(folder, "data", AtFlags::empty())?;
     Ok(())
 }

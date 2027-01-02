@@ -1,6 +1,6 @@
 import type { DiskFile } from "./disk-file.ts"
 import { contentsLeft, Index } from "./index.ts"
-import { PAGE } from "../../kernel/tables/store.ts"
+import { LAST_FILE, PAGE } from "../../kernel/tables/store.ts"
 import { TIME_WORDS } from "../log/records.ts"
 import { R } from "./root.ts"
 import {
@@ -110,10 +110,13 @@ export function recoveryOf(start: Start): Recovery & { confirm: number; nextFile
 
 /** Reserve the known numbers and leave room for files from commits that are missing altogether. */
 function beyond(next: number, groups?: readonly Group[]): number {
-  if (!groups?.length) return next + NUMBERS_LEFT_OUT
-  const later = new Index(Tree.inMemory())
-  for (const { words } of groups) later.apply(words, { placed: () => {}, freed: () => {} })
-  return Math.max(next, later.nextFile) + NUMBERS_LEFT_OUT
+  if (groups?.length) {
+    const later = new Index(Tree.inMemory())
+    for (const { words } of groups) later.apply(words, { placed: () => {}, freed: () => {} })
+    next = Math.max(next, later.nextFile)
+  }
+  // Both the root record and the shared tables have one signed word for the next number.
+  return Math.min(LAST_FILE + 1, next + NUMBERS_LEFT_OUT)
 }
 
 /** No root record is left of the first commits of a volume, so nothing can say what they were. The log begins at `place`. */

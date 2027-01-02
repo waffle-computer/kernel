@@ -3,6 +3,9 @@
  * prints, unless a note says otherwise.
  */
 import { type Case, lines, Shell } from "../case.ts"
+
+/** In Bun the new kernel has no Worker that could map a file, as it has none for threads. */
+const MAPS_FILES = true
 /** What a descriptor says that is open on a link itself. */
 const ON_LINK =
   "a link, the same 1, read ELOOP, as a folder ENOTDIR, only the name ok, which has it too 1, access ok"
@@ -157,7 +160,12 @@ const first: readonly Case[] = [
   {
     name: "`FIONREAD` says how much of a file is behind the position",
     script: "flags unread",
-    out: lines("at the start: ok, 6", "after a seek of the copy: ok, 4", "at the end: ok, 0"),
+    out: lines(
+      "at the start: ok, 6",
+      "after a seek of the copy: ok, 4",
+      "at the end: ok, 0",
+      "in a file that was made longer: ok, 4",
+    ),
   },
   {
     name: "`O_SYNC` stays with the descriptor",
@@ -296,7 +304,6 @@ const first: readonly Case[] = [
     ),
     fails: {
       linux: "the test's container makes it with another mode",
-      new: "there is no `/dev/shm` yet",
     },
   },
   {
@@ -690,7 +697,6 @@ const cases: readonly Case[] = first.concat(
       name: "a descriptor that is on its way through a socket keeps its name",
       script: "opened-names sent",
       out: lines("moved on its way: /work/b/new", "removed on its way: deleted"),
-      fails: { new: "files in messages aren't there yet" },
     },
     {
       name: "a program with two names is the one that was started",
@@ -702,7 +708,6 @@ const cases: readonly Case[] = first.concat(
       name: "the link of a file in memory has its name",
       script: "fd-links in-memory",
       out: lines("memfd: /memfd:probe (deleted)", "a name that is no text stays as it is: 1"),
-      fails: { new: "`memfd_create` is not there yet" },
     },
     {
       name: "the link of a terminal has its name in `/dev`",
@@ -770,7 +775,6 @@ const cases: readonly Case[] = first.concat(
         "the end for reading, bytes 20, then the end: 1",
         "the end for writing, bytes 20, then the end: 1",
       ),
-      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       name: "an end that was sent on works when the processes before are gone",
@@ -780,13 +784,11 @@ const cases: readonly Case[] = first.concat(
         "it gives z, then the end: 1",
         "the last one exited with 0",
       ),
-      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       name: "how many descriptors are on their way is limited, for all sockets together",
       script: "rights quota",
       out: lines("sent more than 3 times: 1, then refused: 1", "after all were received: ok"),
-      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       name: "`recvmsg` for all bytes ends with EINTR",
@@ -804,7 +806,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
-      fails: { new: "`memfd_create` is not there yet" },
+      threads: MAPS_FILES,
     },
     {
       name: "and when it starts another program",
@@ -817,7 +819,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
-      fails: { new: "`memfd_create` is not there yet" },
+      threads: MAPS_FILES,
     },
     {
       name: "the same for a file of `shm_open`",
@@ -830,7 +832,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
-      fails: { new: "there is no `/dev/shm` yet" },
+      threads: MAPS_FILES,
     },
     {
       name: "a file in memory that is sealed against growing keeps its size",
@@ -846,7 +848,6 @@ const cases: readonly Case[] = first.concat(
         "the size is 6",
         "a smaller one is allowed: ok",
       ),
-      fails: { new: "`memfd_create` is not there yet" },
     },
   ],
 )

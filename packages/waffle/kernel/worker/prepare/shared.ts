@@ -30,6 +30,7 @@ import {
   SizeCall,
   START,
 } from "../first-memory.ts"
+import type { registerExports } from "./registers.ts"
 import { rewriteCode, shares } from "./rewrite-code.ts"
 import {
   body,
@@ -63,7 +64,7 @@ const ALL_SIZE_CALLS = 4
 export const sharesMemory = (source: Uint8Array): boolean =>
   ((importedMemory(new Module(source))?.flags ?? 0) & SHARED) !== 0
 /**
- * Every thread has an instance of its own, and an engine calls the start function in each. In programs of ours that only
+ * Each thread must start as if the engine had made a fresh instance. In programs of ours the start function only
  * fills the memory, so the kernel calls it for the first one. What it does in a program from outside nobody knows. There
  * it runs as a part of each thread, before anything else, where it can be stopped.
  */
@@ -72,6 +73,7 @@ export function prepareShared(
   imported: Imported,
   checked: boolean,
   strict: boolean,
+  expose?: typeof registerExports,
 ): InPieces {
   const { source } = module
   const code = module.part(Section.CODE)
@@ -97,6 +99,7 @@ export function prepareShared(
     ? longWork({ work: next, left, unary: growType, table, pause: SizeCall.PAUSE }, nextType)
     : undefined
   const globals = changeable(module).concat(extra?.globals ?? [])
+  const registers = expose?.(module, globals)
   const start = module.part(Section.START)
   const added = new Additions(type, size)
   added.add({
@@ -109,6 +112,7 @@ export function prepareShared(
       name(RESET).concat(Kind.FUNCTION, u32(reset)),
       name(CLEAR).concat(Kind.FUNCTION, u32(clear)),
     ].concat(
+      registers ?? [],
       start && !strict
         ? [name(START).concat(Kind.FUNCTION, u32(new Cursor(source, start.from).u32()))]
         : [],
@@ -130,16 +134,13 @@ export function prepareShared(
   takeAnyMemory(module, imported)
   // It wakes threads, and the table that this goes through is still empty while the instance is made.
   if (start) module.replace(Section.START, [])
-  const places = strict ? ALL_SIZE_CALLS : SIZE_CALL_COUNT
-  const calls = [FUNCREF, HAS_MAXIMUM, places, places]
-  const tables = strict ? smallTables(module, functions.growing) : undefined
-  if (tables) module.replace(Section.TABLE, tables.section.concat(new Uint8Array(calls)))
-  else module.append(Section.TABLE, calls)
+  const tables = addSizeTable(module, functions.growing, strict)
   if (extra) module.append(Section.GLOBAL, ...extra.globals.map(({ first }) => counter(first)))
   // Without an answer there may be some, and where they are is known only when an instance is made.
   const { length } = firstMemory(module, pages) ?? { length: 1 }
   return {
     pieces: module.pieces,
+    registers: registers?.length,
     first: {
       pages,
       // The import takes any memory from here on, and says no more what the program has declared.
@@ -153,9 +154,19 @@ export function prepareShared(
     again: !functions.lasting && length === 0,
     shared: true,
     long: functions.long,
-    tables: tables?.pages ?? 0,
+    tables,
   }
 }
+/** Append the table of size calls and account for the program's own tables on admission. */
+function addSizeTable(module: Module, growing: ReadonlySet<number>, strict: boolean): number {
+  const places = strict ? ALL_SIZE_CALLS : SIZE_CALL_COUNT
+  const calls = [FUNCREF, HAS_MAXIMUM, places, places]
+  const tables = strict ? smallTables(module, growing) : undefined
+  if (tables) module.replace(Section.TABLE, tables.section.concat(new Uint8Array(calls)))
+  else module.append(Section.TABLE, calls)
+  return tables?.pages ?? 0
+}
+
 /** Gives its arguments to a function of the kernel. */
 const asks = (args: readonly number[], through: readonly number[]): Uint8Array =>
   body([NO_LOCALS].concat(args.flatMap(get), through, Op.END))

@@ -154,8 +154,7 @@ export const RUNTIME_FS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> =
   ["memfd_create", fn([I32, I32, I32, I32])],
   ["fd_get_seals", fn([I32, I32])],
   ["fd_add_seals", fn([I32, I32])],
-  ["mmap_shared_attach", fn([I32, I32, I32, I64, I32])],
-  ["mmap_shared_detach", fn([I32])],
+  ["mmap_shared", fn([I32, I32, I64, I32, I32, I32, I32, I32, I32, I32, I32])],
   ["sem_attach", fn([I32, I32])],
   ["sem_detach", fn([I32])],
   ["sem_wait", fn([I32, I32, I64])],
@@ -172,7 +171,6 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["thread_kill", fn([I32, I32])],
   ["thread_exit", fn([])],
   ["parent_process_id", fn([])],
-  ["exec_access", fn([I32, I32, I32, I32])],
   ["spawn", fn([I32, I32])],
   ["exec", fn([I32, I32])],
   [WasmForkImport.Begin, fn([])],
@@ -186,8 +184,6 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   [WasmSleepImport.RESERVE, fn([I32, I32])],
   [WasmSleepImport.RESUME, fn([])],
   ["spawn_error", fn([I32, I32, I32])],
-  ["job_of", fn([I32])],
-  ["pipe", fn([I32])],
   ["pipe2", fn([I32, I32])],
   ["tty_openpt", fn([I32, I32])],
   ["tty_open_peer", fn([I32, I32, I32])],
@@ -197,16 +193,13 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["fd_cloexec", fn([I32, I32])],
   ["fill_stdio", fn([I32])],
   ["fd_kind", fn([I32])],
-  ["inherited_fd", fn([I32])],
   ["fd_reopen", fn([I32, I32, I32, I64, I32])],
   ["read", fn([I32, I32, I32])],
   ["write", fn([I32, I32, I32])],
   ["waitid", fn([I32, I32, I32, I32])],
-  ["wait_job", fn([I32, I32, I32])],
   ["children_cpu_time", fn([I32])],
   ["kill", fn([I32, I32])],
   ["sigqueue", fn([I32, I32, I32])],
-  ["kill_job", fn([I32, I32])],
   ["setpgid", fn([I32, I32])],
   ["setsid", fn([])],
   ["getpgid", fn([I32])],
@@ -215,8 +208,6 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["probe_process", fn([I32])],
   ["start_status", fn([I32])],
   ["release_start_status", fn([I32])],
-  ["poll", fn([I32, I32, I32, I32])],
-  ["interrupted", fn([])],
   ["signal", fn([I32, I32])],
   ["default_signal", fn([I32])],
   ["signal_mask", fn([I32, I32, I32])],
@@ -337,6 +328,9 @@ const DEFAULT_NAMESPACES: ReadonlyMap<string, ReadonlyMap<string, WasmFunctionSi
     [WasiThreads.Module, WASI_THREADS_SIGNATURES],
   ],
 )
+export { DEFAULT_NAMESPACES }
+
+const MAPPED_ATOMIC_IMPORT = "__waffle_atomic"
 
 /** Supervised waits: `(address, expected, timeout_ns, offset) -> result`. */
 const WAIT_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new Map([
@@ -347,6 +341,7 @@ const WAIT_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new Map([
 /** `runtime_proc` imports only the interrupt rewriter adds; a source module never declares them. */
 const REWRITER_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new Map([
   [WASM_FATAL_IMPORT, fn([], [I32])],
+  [MAPPED_ATOMIC_IMPORT, fn([I32, I32, I64, I64], [I64])],
   ...WAIT_SIGNATURES,
 ])
 
@@ -357,7 +352,7 @@ const THREAD_START_SIGNATURE = fn([I32, I32], [])
 export interface DefaultLauncherAbiOptions {
   /**
    * The bytes are the interrupt rewriter's output. Only then may they import what the rewriter
-   * adds: `__waffle_fatal`, and for a threaded image the supervised waits.
+   * adds: `__waffle_fatal`, supervised waits and mapped atomics.
    */
   readonly rewritten: boolean
   /** Refuses what only the kernel has. */
@@ -379,6 +374,7 @@ interface AbiScan {
   media?: boolean
   gpu?: boolean
   cwdRoute?: boolean
+  mappedAtomics?: boolean
   threadSpawn: boolean
   readonly waits: Set<string>
   /** The type of the exported `wasi_thread_start` function, if any. */
@@ -447,6 +443,8 @@ export function inspectDefaultLauncherAbi(
 
 function shapeFailure(scan: AbiScan): string | undefined {
   if (!scan.hasStart) return "guest does not export _start: () -> ()"
+  if (scan.mappedAtomics && scan.waits.size !== WAIT_SIGNATURES.size)
+    return "mapped atomics require supervised waits"
   if (scan.threadSpawn) return threadedShapeFailure(scan)
   if (scan.importedMemories) return sharedMemoryShapeFailure(scan)
   return processShapeFailure(scan)
@@ -461,8 +459,9 @@ function processShapeFailure(scan: AbiScan): string | undefined {
 function sharedMemoryShapeFailure(scan: AbiScan): string | undefined {
   if (scan.importedMemories !== 1 || scan.definesMemory)
     return "shared-memory guest must import one shared env.memory and define no memory"
-  if (scan.threadStart !== undefined)
-    return "non-threaded shared-memory guest must not export wasi_thread_start"
+  // A linker drops the import that nothing calls and keeps the entry for threads. Without the import none can begin.
+  if (scan.threadStart && !wasmSignatureMatches(scan.threadStart, THREAD_START_SIGNATURE))
+    return "shared-memory guest exports wasi_thread_start, but not as (i32, i32) -> ()"
   if (scan.waits.size && scan.waits.size !== WAIT_SIGNATURES.size)
     return "supervised waits are imported as a pair"
   return undefined
@@ -656,8 +655,14 @@ function validateFunctionImport(
   if (mod === WasmImportModule.RuntimeAudio) scan.audio = true
   if (mod === WasmImportModule.RuntimeMedia) scan.media = true
   if (mod === WasmImportModule.RuntimeGpu) scan.gpu = true
-  if (mod === WasiThreads.Module) scan.threadSpawn = true
-  else if (mod === WasmImportModule.RuntimeProc && WAIT_SIGNATURES.has(name)) scan.waits.add(name)
+  if (mod === WasiThreads.Module) {
+    if (scan.threadSpawn) return "duplicate wasi.thread-spawn"
+    scan.threadSpawn = true
+  }
+  if (mod === WasmImportModule.RuntimeProc) {
+    if (WAIT_SIGNATURES.has(name)) scan.waits.add(name)
+    if (name === MAPPED_ATOMIC_IMPORT) scan.mappedAtomics = true
+  }
   return undefined
 }
 

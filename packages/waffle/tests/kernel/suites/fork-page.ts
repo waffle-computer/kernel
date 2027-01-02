@@ -86,11 +86,13 @@ export class ForkPage {
       programs: readonly ProgramRow[]
     }
     const ways = WAYS.map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
-    const all = programs.concat(ways).map((row) => ({ ...row, copies: this.copiesOf(row.id) }))
+    const all = programs.concat(ways).map((row) => ({ ...row, copies: this.copiesOf(row) }))
     return Response.json({ programs: all })
   }
-  private copiesOf(program: string): readonly string[] | undefined {
-    if (!this.isNamed || !PACKED.includes(program)) return undefined
+  /** A program that no case is about keeps its own files, so that the page makes no copies for it. */
+  private copiesOf({ id: program, copies }: ProgramRow): readonly string[] | undefined {
+    if (!PACKED.includes(program)) return copies
+    if (!this.isNamed) return undefined
     const files = this.whatOf(program) === Files.Whole ? 1 : 2
     return programCopySuffixes.slice(0, files).map((suffix) => `${program}${suffix}`)
   }

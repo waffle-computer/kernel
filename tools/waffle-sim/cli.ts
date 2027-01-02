@@ -134,8 +134,8 @@ async function runCommand(options: CliOptions, args: readonly string[]): Promise
 
 /** The simulator's command line, for the suites a program registers. */
 export async function main(options: CliOptions): Promise<void> {
-  const [first, second] = process.argv.slice(2)
-  if (first === WORKER_ARGUMENT) return runWorker(allSuites(options), JSON.parse(second!) as Job)
+  if (process.argv[2] === WORKER_ARGUMENT)
+    return runWorker(allSuites(options), (await Bun.stdin.json()) as Job)
   endOnSignals()
   try {
     if (!(await runCommand(options, process.argv.slice(2)))) process.exitCode = 1

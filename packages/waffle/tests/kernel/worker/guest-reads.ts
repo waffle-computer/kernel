@@ -24,8 +24,12 @@ import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/cor
 import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
+import { WindowGuest } from "../../../kernel/lane/window-guest.ts"
 import { guests, makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
+import { FileImports } from "../../../kernel/shared-memory/files/imports.ts"
+import { publishFor } from "../../../kernel/shared-memory/files/publish.ts"
+import { workerFiles } from "../../../kernel/shared-memory/files/worker.ts"
 import { fail, Reader, Writer } from "../../../interrupt/binary.ts"
 import { Cursor, instruction, skipLocals } from "../../../memory/code.ts"
 import {
@@ -715,7 +719,12 @@ export class GuestReads {
 // Programs behind lanes
 
 /** With these the module says that it has to wait. */
-const WAITS: ReadonlySet<string> = new Set(["host.wait", "host.wait_once", "host.wait_on"])
+const WAITS: ReadonlySet<string> = new Set([
+  "host.wait",
+  "host.wait_once",
+  "host.wait_on",
+  "host.file_wait",
+])
 const NEVER = new Promise<void>(() => {})
 /** One call of a program behind a lane. */
 export interface LaneOutcome {
@@ -757,12 +766,13 @@ export class LaneReads {
       calls,
       promisedWaits<Task>(calls, () => NEVER),
       { note: (answer) => this.note(answer), take: () => this.take() },
+      new FileImports(workerFiles(core, publishFor(core))),
     )
     for (const { module: space, name } of offeredBy(module))
       (this.imports[space] ??= {})[name] = (() => -ENOSYS) as WebAssembly.ImportValue
     const window = new SharedArrayBuffer(WINDOW_BYTES)
     this.args = new Arguments(new Uint8Array(window))
-    lanes.join(this.imports, newSeat(seat.proc), window)
+    lanes.join(this.imports, newSeat(seat.proc), new WindowGuest(window))
   }
   /** When a call has to wait, it is made once more on a stack that can wait, and puts everything into the room again. */
   private called(name: string): void {

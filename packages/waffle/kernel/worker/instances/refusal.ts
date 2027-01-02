@@ -2,7 +2,7 @@
 import { ENOEXEC, ENOMEM } from "../../abi/wire.ts"
 import { KernelError } from "../../tables/kernel-error.ts"
 import { Errno } from "../../tables/layout.ts"
-import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
+import { isCompilerOutOfMemory, isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
 
 /**
  * All programs together have as much as they may. `isForGood` when nobody can give up enough. An engine that has no memory left
@@ -39,6 +39,7 @@ export const hasNoMemory = (error: unknown): boolean =>
  */
 export function reasonOf(error: unknown): number {
   if (error instanceof KernelError) return error.errno
+  if (isCompilerOutOfMemory(error)) return Errno.IO
   const { CompileError, LinkError } = WebAssembly
   if (error instanceof CompileError || error instanceof LinkError) return ENOEXEC
   return error instanceof TypeError ? Errno.IO : ENOMEM

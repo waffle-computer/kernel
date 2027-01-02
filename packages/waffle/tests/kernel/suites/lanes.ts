@@ -39,8 +39,9 @@ import {
 } from "./script-cases.ts"
 
 /** Programs that never fork, so all of them can run behind a lane. */
-const PLAIN =
-  "cat clear cp echo env find grep head ls mkdir rm seq sha256sum sort wc which rg".split(" ")
+const PLAIN = "cat clear cp echo env grep head ls mkdir rm seq sha256sum sort wc which rg".split(
+  " ",
+)
 const ATTACKS = 20
 /** The folder in `tests/programs` with programs that wait for another process in every way. */
 const AREA = "lane"

@@ -3,6 +3,7 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { count, type Counting } from "./leftovers.ts"
+import { PATIENT } from "../patience.ts"
 
 const KIB = 1024
 /** More than the shared pages have room for. */
@@ -10,6 +11,12 @@ const LARGE = 40 << 20
 const SETTLE_LOOKS = 100
 const LOOK_MS = 20
 const encoder = new TextEncoder()
+/** Alone, and two at a time on files of their own, so that they push each other's pages out. */
+const CHANGED_AHEAD = `
+changed-ahead alone
+changed-ahead one & changed-ahead other
+wait`
+const ALL_RIGHT = "right, 1228 changes\n".repeat(3)
 /** Two folders of a large package beside an open file, and then a folder with more names than both. */
 const MANY_NAMES = `
 fill() { i=0; while [ $i -lt $1 ]; do : >$2/f$i || exit; i=$((i+1)); done; }
@@ -22,7 +29,7 @@ fill 4200 one; seen one`
 
 /** A workspace that no other case has. */
 export const saved = (more: RuntimeOptions["filesystem"] = {}): RuntimeOptions => ({
-  filesystem: { storage: "opfs", name: `files-${crypto.randomUUID()}`, ...more },
+  filesystem: { storage: "opfs", name: `files-${crypto.randomUUID()}`, ...PATIENT, ...more },
 })
 /** Runs `work` in a runtime of its own. A page has only one at a time, so the case's ends first. */
 export async function inOwn<T>(
@@ -191,6 +198,25 @@ export const filesCases: readonly PageCase[] = [
       await runtime.dispose()
       return inOwn(saved(), async (own) => {
         const { out, err } = await own.sh(MANY_NAMES, { cwd: "/work" })
+        return [out, err]
+      })
+    },
+  },
+  {
+    name: "a program that goes through a large file sees what was changed just ahead of it, in memory",
+    right: [ALL_RIGHT, ""],
+    async got(place) {
+      const { out, err } = await place.sh(CHANGED_AHEAD, { cwd: "/work" })
+      return [out, err]
+    },
+  },
+  {
+    name: "a program that goes through a large file sees what was changed just ahead of it, on the disk",
+    right: [ALL_RIGHT, ""],
+    async got({ runtime }) {
+      await runtime.dispose()
+      return inOwn(saved(), async (own) => {
+        const { out, err } = await own.sh(CHANGED_AHEAD, { cwd: "/work" })
         return [out, err]
       })
     },

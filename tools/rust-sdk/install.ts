@@ -14,6 +14,7 @@ const offline = ["--locked", "--offline"]
 /** The suites `test:rust-sdk` runs. */
 export const RUST_SDK_SUITES = [
   "target",
+  "library",
   "mixed",
   "cpp",
   "abi",

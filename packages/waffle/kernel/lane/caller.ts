@@ -19,6 +19,7 @@ import { sleep } from "../tables/sleep.ts"
 import { moveRequest } from "./exec-move.ts"
 import { folderInPieces } from "./folders.ts"
 import {
+  AHEAD_BYTES,
   endsWaits,
   Flag,
   L,
@@ -30,8 +31,10 @@ import {
   Special,
   TRY_AGAIN,
   Turn,
+  WINDOW_BYTES,
   WINDOW_START,
   WORDS_PER_ARGUMENT,
+  WRITE_BYTES,
 } from "./layout.ts"
 import { fillRandom } from "./realm.ts"
 import { failureOf, Kind, type Part, REQUEST_BYTES, type Shape, SHAPES } from "./shapes.ts"
@@ -87,6 +90,7 @@ type Place = (moved: number, done: number) => void
 
 /** Something that the kernel writes for the program. */
 interface Result {
+  readonly argument: number
   readonly ptr: number
   readonly at: number
   readonly bytes: number
@@ -200,6 +204,8 @@ export class Caller implements LaneCalls, Cut {
     const flags = this.run()
     this.window.set(kept)
     this.top = top
+    // The last call of a handler leaves its own here. The program has them already, and their places hold other bytes now.
+    this.results.length = 0
     this.results.push(...results)
     this.isCut = isCut || endsWaits(flags)
     return flags
@@ -253,6 +259,28 @@ export class Caller implements LaneCalls, Cut {
 
   // The window
 
+  /**
+   * Sends bytes ahead of the next call, which gets all of them at once and finds them behind the window. `put` copies some of them
+   * into the window, from `WINDOW_START` on. Answers 0, or an errno when the kernel's end has no room for them.
+   */
+  private sendAhead(
+    total: number,
+    isWrite: boolean,
+    put: (done: number, bytes: number) => void,
+  ): number {
+    const most = this.window.length - WINDOW_START
+    for (let done = 0; done < total; done += most) {
+      const bytes = Math.min(total - done, most)
+      put(done, bytes)
+      this.put(0, done)
+      this.put(1, bytes)
+      this.put(2, total)
+      this.put(3, isWrite ? 1 : 0)
+      const errno = this.ask(Special.Ahead)
+      if (errno !== 0) return errno
+    }
+    return 0
+  }
   begin(): void {
     this.top = WINDOW_START
     this.results.length = 0
@@ -282,7 +310,16 @@ export class Caller implements LaneCalls, Cut {
     if (at === 0) return false
     this.guest.copyTo(this.window, at, ptr, bytes)
     this.put(i, at)
-    if (writes) this.results.push({ ptr, at, bytes, ifRight: false, filled: 0, size: 1 })
+    if (writes)
+      this.results.push({ argument: i, ptr, at, bytes, ifRight: false, filled: 0, size: 1 })
+    return true
+  }
+  /** A place for a number that the program doesn't want to know. Nothing of it is copied back. */
+  private passPlace(i: number, size: number): boolean {
+    const at = this.room(size)
+    if (at === 0) return false
+    this.put(i, at)
+    this.results.push({ argument: i, ptr: 0, at, bytes: 0, ifRight: true, filled: 0, size: 1 })
     return true
   }
   private passPartial({ at: i, bytes: size, filled }: Part, args: Args): void {
@@ -300,7 +337,7 @@ export class Caller implements LaneCalls, Cut {
     this.put(i, at)
     this.put(i + 1, offered)
     const place = this.words[L.Args + filled * WORDS_PER_ARGUMENT]!
-    this.results.push({ ptr, at, bytes, ifRight: true, filled: place, size })
+    this.results.push({ argument: i, ptr, at, bytes, ifRight: true, filled: place, size })
   }
   /** The length is read once. What the kernel finds in the window is how much of the program's memory it may fill. */
   private passSized(i: number, ptr: number, lengthAt: number): void {
@@ -325,8 +362,9 @@ export class Caller implements LaneCalls, Cut {
     this.view.setUint32(place, bytes, true)
     this.put(i, at)
     this.put(i + 1, place)
-    if (isHeld) this.results.push({ ptr, at, bytes, ifRight: true, filled: place, size: 1 })
-    const length = { ptr: lengthAt, at: place, bytes: LENGTH_BYTES, ifRight: true }
+    if (isHeld)
+      this.results.push({ argument: i, ptr, at, bytes, ifRight: true, filled: place, size: 1 })
+    const length = { argument: i + 1, ptr: lengthAt, at: place, bytes: LENGTH_BYTES, ifRight: true }
     this.results.push({ ...length, filled: 0, size: 1 })
   }
   private readonly finish = (result: number): void => {
@@ -335,6 +373,10 @@ export class Caller implements LaneCalls, Cut {
       const used = filled === 0 ? bytes : this.view.getUint32(filled, true) * size
       this.guest.bytes.set(this.window.subarray(at, at + Math.min(bytes, used)), ptr)
     }
+  }
+  written(argument: number): number {
+    const result = this.results.find((one) => one.argument === argument)
+    return result ? this.view.getUint32(result.at, true) : 0
   }
   call(name: string, ...args: Args): number {
     const index = this.places.get(name)
@@ -377,6 +419,7 @@ export class Caller implements LaneCalls, Cut {
         return true
       case Kind.Fixed:
         if (value !== 0) return this.pass(i, value as number, size, true)
+        if (part.hasPlace) return this.passPlace(i, size)
         this.put(i, 0)
         return true
       case Kind.Input:
@@ -457,11 +500,27 @@ export class Caller implements LaneCalls, Cut {
     }
     return spec as Readonly<Record<string, (index: number) => Import>>
   }
+  /** A request that fits into the window needs none of the room that all programs share, so it starts whatever others have sent. */
   private start(index: number, ptr: number, length: number): number {
     this.begin()
-    const at = moveRequest(this.guest, this, ptr, length)
-    if (at < 0) return at
+    const request = moveRequest(this.guest, ptr, length, WINDOW_START, this.left)
+    if (request === -E2BIG) return this.startAhead(index, ptr, length)
+    if (typeof request === "number") return request
+    const at = this.room(request.length)
+    this.window.set(request, at)
     this.put(0, at)
+    this.put(1, length)
+    return this.ask(index)
+  }
+  private startAhead(index: number, ptr: number, length: number): number {
+    const request = moveRequest(this.guest, ptr, length, WINDOW_BYTES, AHEAD_BYTES)
+    if (typeof request === "number") return request
+    const errno = this.sendAhead(request.length, false, (done, bytes) =>
+      this.window.set(request.subarray(done, done + bytes), WINDOW_START),
+    )
+    if (errno !== 0) return -errno
+    this.begin()
+    this.put(0, WINDOW_BYTES)
     this.put(1, length)
     return this.ask(index)
   }
@@ -504,12 +563,15 @@ export class Caller implements LaneCalls, Cut {
       skip = 0
     }
   }
-  /** One buffer of `bytes` bytes in the window, as a list. Answers where its bytes are. The count that moved comes back at `WINDOW_START`. */
+  /**
+   * One buffer of `bytes` bytes in the window, as a list, or behind it when they were sent ahead. Answers where its bytes are. The
+   * count that moved comes back at `WINDOW_START`.
+   */
   private piece(fd: number, bytes: number): number {
     this.begin()
     const moved = this.room(8)
     const iov = this.room(IOVEC_BYTES)
-    const at = this.room(bytes)
+    const at = bytes > this.largest ? WINDOW_BYTES : this.room(bytes)
     this.view.setUint32(iov, at, true)
     this.view.setUint32(iov + 4, bytes, true)
     this.put(0, fd)
@@ -543,6 +605,9 @@ export class Caller implements LaneCalls, Cut {
   /**
    * A read that is larger than the window goes on only for a regular file, because another read may wait. So does a write
    * after a handler that ends waits. Linux would go on as long as there is room.
+   *
+   * A write into a file is one change for everybody else, so what is larger than the window goes ahead of the call, as much as can be
+   * one. Without room for that it goes in pieces, like a write to anything else, which takes the bytes as it has room for them.
    */
   private move(
     isRead: boolean,
@@ -567,13 +632,22 @@ export class Caller implements LaneCalls, Cut {
       if (errno === 0) this.guest.view.setUint32(out, done, true)
     }
     this.isCut = false
+    const { largest } = this
+    const sends = (bytes: number): boolean =>
+      this.sendAhead(bytes, true, (sent, some) =>
+        this.spread(list, done + sent, some, WINDOW_START, false),
+      ) === 0
+    let most = !isRead && total > largest && this.isRegular(fd) ? WRITE_BYTES : largest
     do {
-      const bytes = Math.min(total - done, this.largest)
+      const whole = Math.min(total - done, most)
+      const isAhead = whole > largest && sends(whole)
+      if (!isAhead) most = largest
+      const bytes = Math.min(whole, most)
       at = this.piece(fd, bytes)
       // One empty piece is a `read` or `write`, and the kernel looks at more for those than for an empty list.
       if (total === 0 && count !== 1 && !place) this.put(2, 0)
       place?.(WINDOW_START, done)
-      if (!isRead) this.spread(list, done, bytes, at, false)
+      if (!isRead && !isAhead) this.spread(list, done, bytes, at, false)
       const errno = this.ask(index, tell)
       if (errno !== 0 && done === 0) return errno
       if (moved < bytes) break

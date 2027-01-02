@@ -1,4 +1,7 @@
 /** The page reads the files of installed programs, also those that nobody has run yet. */
+import { SOURCE_WORDS } from "../../../../../kernel/tables/files.ts"
+import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
+import { Readers } from "../../../../../kernel/page/api/catalog/readers.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { FileSizeLimitError } from "../../../../../kernel/page/types/files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
@@ -146,4 +149,72 @@ test("a program that was moved before anybody ran it has no bytes, and a read sa
   expect(await errnoOf(filesystem.readFile("/tmp/moved"))).toBe(Errno.EIO)
   expect(await filesystem.readFile("/bin/tool")).toEqual(BYTES)
   expect(await errnoOf(filesystem.readFile("/tmp/moved"))).toBe(Errno.EIO)
+})
+
+test("one cancelled reader leaves a shared program download to the other reader", async () => {
+  const readers = new Readers()
+  const waiting = Promise.withResolvers<Uint8Array>()
+  const signals: AbortSignal[] = []
+  const load = (signal: AbortSignal) => {
+    signals.push(signal)
+    return waiting.promise
+  }
+  const stop = new AbortController()
+  const first = failureOf(readers.read(stop.signal, load))
+  const second = readers.read(new AbortController().signal, load)
+  stop.abort()
+  expect(await first).toBe(stop.signal.reason)
+  expect(signals.map((signal) => signal.aborted)).toEqual([false])
+  waiting.resolve(BYTES)
+  expect(await second).toBe(BYTES)
+})
+
+test("a cancelled read never asks the next package for the same bytes", async () => {
+  const supplies = new Supplies()
+  const source = new Int32Array(SOURCE_WORDS)
+  const cancelled = new AbortController()
+  let next = 0
+  supplies.add(source, async () => {
+    cancelled.abort()
+    throw new Error("the first package gave up")
+  })
+  supplies.add(source, async () => {
+    next++
+    return BYTES
+  })
+  const read = supplies.contents(source, cancelled.signal, 0)
+  expect(await failureOf(read)).toBe(cancelled.signal.reason)
+  expect(next).toBe(0)
+})
+
+test("a read follows replacements even across an empty supplier list, but eventually stops", async () => {
+  const supplies = new Supplies()
+  const source = new Int32Array(SOURCE_WORDS)
+  let calls = 0
+  const first = new Error("the first failure")
+  function replace() {
+    const remove = supplies.add(source, async () => {
+      remove()
+      calls++
+      if (calls < 10) replace()
+      throw calls === 1 ? first : new Error("another failure")
+    })
+  }
+  replace()
+  const read = supplies.contents(source, new AbortController().signal, 0)
+  expect(await failureOf(read)).toBe(first)
+  expect(calls).toBeGreaterThan(1)
+  expect(calls).toBeLessThan(10)
+})
+
+test("a read ignores an uninstalled package's abort and keeps the first source error", async () => {
+  const supplies = new Supplies()
+  const source = new Int32Array(SOURCE_WORDS)
+  const missing = new Error("not found")
+  for (const error of [new DOMException("removed", "AbortError"), missing, new Error("lost")])
+    supplies.add(source, async () => {
+      throw error
+    })
+  const read = supplies.contents(source, new AbortController().signal, 0)
+  expect(await failureOf(read)).toBe(missing)
 })

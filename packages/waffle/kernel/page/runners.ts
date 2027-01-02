@@ -3,6 +3,7 @@ import type { PageOwner } from "../core/page-in-rust.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { isTaken, type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
+import { unlessAborted } from "../late/aborts.ts"
 import type { BellOf } from "../tables/process.ts"
 import type { CountedMemory } from "./memory/counted-memory.ts"
 import { NeedsReload, OtherBuild, OtherLocks } from "./needs-reload.ts"
@@ -141,6 +142,8 @@ export class Runners {
     try {
       await this.meet(running)
     } catch (error) {
+      // `stop` ends this one with the others.
+      if (this.options.ended.aborted) return
       if (error instanceof NeedsReload) this.needReload(error)
       else this.silent++
       return lose((error as Error).message)
@@ -195,7 +198,7 @@ export class Runners {
     const process = processes.of(pid)
     const parent = processes.of(parentPid).name
     // With `exec` a process has one program after the other, and the page never sees two at once.
-    await process.ending
+    if (!(await this.hasEnded(process))) return
     // Whoever gets something shared over the port has to be known to the page by its lock before that.
     await running?.settled
     if (!running || this.running.get(runner) !== running) return
@@ -218,6 +221,17 @@ export class Runners {
       answer = { failed: textOf(error) }
     }
     running.worker.postMessage(answer, "port" in answer ? [answer.port] : [])
+  }
+  /** False when the whole system ends first. The browser may never say that the Worker of the program before is gone. */
+  private async hasEnded({ ending }: Process): Promise<boolean> {
+    const { ended } = this.options
+    try {
+      if (ending) await unlessAborted(ending, ended)
+      return !ended.aborted
+    } catch (error) {
+      if (ended.aborted) return false
+      throw error
+    }
   }
   /** Ends the process, whatever it runs by now. Its Worker goes first, so nothing more can come from there. */
   private kill(process: Process): void {

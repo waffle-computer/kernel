@@ -32,20 +32,36 @@ and [how to compile a guest](guides/run-a-wasi-program.md).
 available by name. [Choose individual programs or preload](guides/configure-program-loading.md)
 when the page needs only part of a family.
 
-The base command set in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes)
-contains 38 commands: `coreutils` contributes 32 (including threaded `dd`), and the
-other base families provide `find`, `xargs`, `grep`, `rg`, `rg-threads` and `sed`. The
-packages on npm are [older and don't run on the current runtime](status.md).
+The [`programs-v0.0.45` catalog](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json)
+lists 81 programs and 88 aliases in 29 families. Choose families by name or use the
+[groups in the catalog](program-release.md#release-format-waffle-program-release7).
 
-| Optional family    | Execution and dependencies                                                   |
-| ------------------ | ---------------------------------------------------------------------------- |
-| `git-wasi`         | Upstream Git 2.56.0 built with `NO_PTHREADS`. GPL-2.0-only. |
-| `python`           | CPython 3.15.2 with its standard library in one archive.                     |
-| `awk`, `jq`, `tar` | WASI builds of One True Awk, jq and libarchive's bsdtar.                     |
-| `diffutils`        | GNU `diff` and `cmp`. GPL-3.0-or-later.                                      |
+- `baseFamilies` contains 48 commands under permissive licenses. `coreutils` supplies 46,
+  including `dd` and `clear`. `ripgrep` supplies `rg` and `rg-threads`.
+- `shellFamilies` contains `coreutils` and the 13 other families below. Install `coreutils`
+  only once if you use both groups. Ten of its families have
+  [GPL terms](#distribution-and-licenses).
+
+| Shell families | Programs |
+| --- | --- |
+| `dash`, `bash` | Dash provides `/bin/sh`. GNU Bash provides `/bin/bash`. |
+| `awk`, `tar`, `libarchive` | One True Awk, libarchive's bsdtar and `unzip`. |
+| `sed`, `grep`, `findutils` | GNU `sed`, `grep`, `find` and `xargs`. |
+| `gzip`, `patch` | GNU `gzip` with aliases `gunzip` and `zcat`, and GNU `patch`. |
+| `diffutils` | GNU `diff`, `cmp`, `diff3` and `sdiff`. |
+| `less`, `util-linux` | `less`, `lessecho`, `column` and `rev`. |
+
+| Families outside both groups | Programs |
+| --- | --- |
+| `git-wasi`, `python` | Git 2.56.0 with threads, and CPython 3.15.2 with a separate standard library archive. |
+| `make`, `binutils` | GNU `make` and `strings`. Install `dash` for Makefile recipes that need `/bin/sh`. |
+| `jq`, `yq`, `xan`, `sqlite3` | Tools for JSON, YAML, CSV and SQLite. |
+| `file`, `tree` | File identification with the magic database and directory listings as a tree. |
+| `btop`, `fastfetch` | Resource monitoring and system information. |
+| `hostctl`, `init` | Host commands and process management for Waffle OS. |
 
 Upstream recipes live in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes)
-and publish `waffle-program-release/6` catalogs to `packages.waffleos.dev/v1/program-releases/`.
+and publish `waffle-program-release/7` catalogs to `packages.waffleos.dev/v1/program-releases/`.
 `@waffle-os/relay` provides [network transport](network.md), outside the command set.
 
 ## Distribution and licenses
@@ -56,6 +72,12 @@ program host interfaces and verify the release manifest before installing files.
 Upstream build recipes choose compiler inputs. The kernel defines the
 [admission and staging contract](contributor/program-builds.md).
 
-Base accepts permissive licenses, including MIT, BSD, Apache, Unicode, Zlib
-and X11 terms. Check the notices and effective SPDX expression for the exact
-archive you distribute. The [source ledger](bun-patches.md) records adaptations.
+In `programs-v0.0.45`, the catalog lists GPL terms for 15 families:
+
+- In `shellFamilies`: `bash`, `dash`, `diffutils`, `findutils`, `grep`, `gzip`, `less`, `patch`, `sed`
+  and `util-linux`.
+- Outside both groups: `binutils`, `git-wasi`, `make`, `tree` and `xan`.
+
+`baseFamilies` has none. Check each family's notices and effective SPDX expression in the release
+catalog. These include the licenses of linked libraries, and other terms such as the MPL in `yq`.
+The [source ledger](bun-patches.md) records adaptations.

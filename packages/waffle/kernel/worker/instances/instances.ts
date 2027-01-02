@@ -50,6 +50,7 @@ export class Instances {
     private readonly options: HostOptions,
     private readonly counters: Pick<Counters, "starved">,
     private readonly begin: Begin,
+    private readonly suspends: () => boolean,
   ) {
     const { memory, checked, kept } = options
     this.budget = new MemoryBudget(
@@ -92,7 +93,10 @@ export class Instances {
   get(program: Program, p: Task, pages = 0): Image {
     program.runs++
     try {
-      return program.shared ? this.firstOnShared(program, p, pages) : this.own(program, p, pages)
+      if (program.shared) return this.firstOnShared(program, p, pages)
+      const image = this.own(program, p, pages)
+      this.slots.runs(image)
+      return image
     } catch (error) {
       // That run is still to come.
       program.runs--
@@ -113,10 +117,8 @@ export class Instances {
   }
   /** One for another thread, or with `isKept` the one for which that memory is kept. */
   onShared(program: Program, memory: SharedMemory, isKept = false): Image {
-    const kept = this.shared.take(program, memory.number)
-    if (kept) return kept
     const make = (): Image => this.begin(program, memory, memory.memory)
-    return this.shared.makeOn(program, memory, isKept, make)
+    return this.shared.acquire(program, memory, isKept, make, this.suspends())
   }
   /** One that no slot knows. For measurements. */
   untracked(program: Program): Image {
@@ -224,15 +226,22 @@ export class Instances {
     // The program may say how large its memory is at least, and the engine compares.
     const had = Math.min(this.shared.grow(memory.number, size), size)
     const image = this.onShared(program, memory, true)
-    // Looking through a new one would make the browser fetch all of it, which can be gigabytes.
-    if (!isNew) this.clear(image, memory.size.value, had)
-    memory.size.value = size
-    if (!isNew && program.first.length > 0) {
+    const needsFreshData = !isNew && program.first.length > 0
+    try {
+      // Looking through a new one would make the browser fetch all of it, which can be gigabytes.
+      if (!isNew) this.clear(image, memory.size.value, had)
+      memory.size.value = size
+      if (!needsFreshData && pages === 0) fillMemory(image, p)
+    } catch (error) {
+      image.spoiled = true
+      this.give(image)
+      throw error
+    }
+    if (needsFreshData) {
       // The bytes that came with the instance are gone now as well. Another one brings them again.
       this.shared.drop(image)
       return this.forSaved(this.onShared(program, memory, true), pages)
     }
-    if (pages === 0) fillMemory(image, p)
     return this.forSaved(image, pages)
   }
 }

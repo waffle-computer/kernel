@@ -751,6 +751,14 @@ test("Core downloads one executable relay fixture before the relay checks", () =
   expect(gate).toBeGreaterThan(executable)
 })
 
+// Without the relay's binary Core leaves the test out that needs both.
+test("the page's part of a connection selects the relay, which Core tests together with it", () => {
+  const test = "packages/waffle/tests/relay-refused-upload.test.ts"
+  expect(existsSync(join(repoRoot, test))).toBe(true)
+  for (const path of [test, "packages/waffle/kernel/sockets/far-side.ts"])
+    expect(isSelected("relay", path), path).toBe(true)
+})
+
 const consumerFilters = ["program_sdk", "browser", "libc"] as const
 
 test("relay image inputs stay out of unrelated consumer gates", () => {
@@ -1146,12 +1154,14 @@ test("the tests of process number 1 run where the WASI SDK is, and none is left 
 })
 
 test("the browser jobs run the kernel's tests in every engine and in Bun", () => {
+  expect(browserParallelJob["timeout-minutes"]).toBe(60)
+  expect(browserWebkitJob["timeout-minutes"]).toBe(65)
   expect(browserParallelJob.strategy).toEqual({
     "fail-fast": false,
     matrix: { include: parallelEngines },
   })
   for (const [label, steps, what] of kernelRuns) {
-    const command = `bun tests/kernel/run.ts change ${what} --known-seconds 5`
+    const command = `bun tests/kernel/run.ts change ${what} --known-seconds 5 --minutes 55`
     const at = steps.findIndex((step) => step.run === command)
     const step = record(steps[at])
     expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")
@@ -1198,6 +1208,9 @@ test("the kernel's core is built again when anything has changed that its build 
   const scripts = importClosure(["packages/waffle/scripts/build-kernel-files.ts"])
   expect(scripts.filter((path) => !inputs.includes(path))).toEqual([])
   expect(inputs).toContain("crates/kernel/core/src/lib.rs")
+  for (const path of ["Cargo.lock", "Cargo.toml", "src/main.rs", "src/merge.rs"])
+    expect(inputs).toContain(`crates/kernel/exchange/${path}`)
+  expect(inputs).toContain("packages/waffle/kernel/shared-memory/exchange/contract.ts")
   expect(inputs.filter((path) => path.includes("/target/"))).toEqual([])
   expect(inputs.filter((path) => !isSelected("kernel_core", path))).toEqual([])
   for (const filter of consumerFilters)
@@ -2013,6 +2026,9 @@ test("each check of the job for the kernel's core runs in one of its parts, afte
     "cargo clippy --locked --workspace -- -D warnings",
     "cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check",
     "cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings",
+    "cargo fmt --manifest-path crates/kernel/exchange/Cargo.toml -- --check",
+    "cargo clippy --locked --manifest-path crates/kernel/exchange/Cargo.toml --all-targets -- -D warnings",
+    "cargo test --locked --manifest-path crates/kernel/exchange/Cargo.toml",
   ])
     expect(formatAndLint).toContain(command)
   // The simulator makes builds of its own. Saved by it, the cache would lack those of the other parts.

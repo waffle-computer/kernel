@@ -1,11 +1,11 @@
 // An independent protocol v1 client for the WebTransport carrier, run in a headless browser (the
 // pinned Node WebTransport client sends no Origin). The page speaks the length-framed stream
 // protocol from docs/reference.md directly; it imports no relay code. `RELAY_ENGINE` picks the
-// Playwright engine: chromium (default) or firefox.
+// Playwright engine: chromium (default), firefox, or webkit, which has no WebTransport here.
 import { createServer, type Server } from "node:http"
 import { once } from "node:events"
 import { createReadStream } from "node:fs"
-import { chromium, firefox, type Browser, type Page } from "playwright"
+import { chromium, firefox, webkit, type Browser, type Page } from "playwright"
 import { fillPayload } from "./payload.ts"
 import { refuseLate } from "./ownership.ts"
 import { onTeardown } from "./rows.ts"
@@ -20,7 +20,8 @@ export interface WtStatus {
   readonly mismatch: number
   /**
    * `graceful` (transport EOF after both protocol FINs and full credit both ways), `eof:<what was
-   * missing>`, `reset:<code>`, `error:<message>` or null while open.
+   * missing>` (a target reset, behind everything the target sent), `reset:<code>`, `error:<message>`
+   * or null while open.
    */
   readonly end: string | null
   readonly text: string
@@ -98,13 +99,14 @@ export interface WtPage {
   close(): Promise<void>
 }
 
+const launchers = { chromium, firefox, webkit }
 /** The browser engine the rows run in. Chromium alone writes a net log. */
-export const engine: "chromium" | "firefox" = (() => {
+export const engine = (() => {
   const name = process.env.RELAY_ENGINE ?? "chromium"
-  if (name !== "chromium" && name !== "firefox") throw new Error(`unknown RELAY_ENGINE ${name}`)
-  return name
+  if (!Object.hasOwn(launchers, name)) throw new Error(`unknown RELAY_ENGINE ${name}`)
+  return name as keyof typeof launchers
 })()
-const launcher = { chromium, firefox }[engine]
+const launcher = launchers[engine]
 
 let browser: Browser | undefined
 const pages = new Set<WtPage>()
@@ -334,6 +336,12 @@ export const pageClient = `(() => {
     s.nativeClosed = true;
     s.writer.close().catch(() => {});
   }
+  // The relay waits for the client's direction to end behind a target reset.
+  function endOwn(s) {
+    if (s.nativeClosed) return;
+    s.nativeClosed = true;
+    s.writer.abort().catch(() => {});
+  }
   function onData(s, bytes) {
     if (s.seed !== undefined) {
       if (s.scratch.length < bytes.length) s.scratch = new Uint8Array(bytes.length);
@@ -375,7 +383,7 @@ export const pageClient = `(() => {
       for (;;) {
         wake(s); maybeFinish(s);
         const next = await s.reader.read();
-        if (next.done) { s.end = endOf(s, type !== null); break; }
+        if (next.done) { s.end = endOf(s, type !== null); endOwn(s); break; }
         feed(next.value);
       }
     } catch (e) {

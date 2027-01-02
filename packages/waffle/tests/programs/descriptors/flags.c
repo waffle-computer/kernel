@@ -77,6 +77,10 @@ static void unread(void) {
   show_unread("after a seek of the copy", fd);
   lseek(copy, 0, SEEK_END);
   show_unread("at the end", fd);
+  int grown = need(open("g", O_RDWR | O_CREAT | O_CLOEXEC, 0600), "g");
+  need(ftruncate(grown, 10), "ftruncate");
+  lseek(grown, -4, SEEK_END);
+  show_unread("in a file that was made longer", grown);
 }
 /* Many small writes of two processes through one description, which begin together. None may be lost or lie over another. */
 static void together(void) {

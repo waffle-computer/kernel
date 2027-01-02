@@ -2,6 +2,7 @@
 import { requiredVolumes } from "../../../core/volume-calls.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
+import { fileNow } from "../../../../../store/clock.ts"
 import { FileSystem } from "../../../../../kernel/abi/file-calls.ts"
 import { onceAfter, onceBefore } from "./around.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
@@ -104,7 +105,7 @@ test("long directories and long paths", async () => {
 })
 test("stat says what a program sees", async () => {
   const { filesystem, beside } = await start()
-  const before = Date.now()
+  const before = fileNow()
   await filesystem.writeFile("/work/file", "12345", { mode: 0o640 })
   beside.root.symlink("file", "/work/link")
   const stat = (await filesystem.stat("/work/link"))!
@@ -112,7 +113,7 @@ test("stat says what a program sees", async () => {
   expect(stat.dev).toBe(FileSystem.FILES)
   for (const time of [stat.atime, stat.mtime, stat.ctime]) {
     expect(time).toBeGreaterThanOrEqual(before)
-    expect(time).toBeLessThanOrEqual(Date.now() + 1)
+    expect(time).toBeLessThanOrEqual(Date.now())
   }
   const link = await filesystem.stat("/work/link", { follow: false })
   expect(link).toMatchObject({ kind: "symlink", target: "file" })

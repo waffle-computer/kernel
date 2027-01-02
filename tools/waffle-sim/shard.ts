@@ -6,7 +6,7 @@ import type { Runner, RunReport } from "./run.ts"
 import { type AnySuite, openRunner } from "./runner.ts"
 import { formatTrace, parseTrace, type Verdict } from "./trace.ts"
 
-/** The first argument of a process that runs a share of a campaign. */
+/** The first argument of a process that runs a share of a campaign. The second is the kind of its job, and the job comes as its input. */
 export const WORKER_ARGUMENT = "worker"
 
 export const JobKind = { SEEDS: "seeds", REPLAY: "replay" } as const

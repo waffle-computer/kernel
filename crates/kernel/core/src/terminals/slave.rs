@@ -269,7 +269,9 @@ pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32
     let mut count = print(locked, row, from);
     let waits = !file.row().flags().get().is_nonblocking();
     if count == 0 && waits {
-        want(locked, row, WRITER_ROOM.min(from.len() * 2));
+        // Half of the ring saves every other wake-up of a long write. But whoever reads may take only what one short write has, and then
+        // wait for that.
+        want(locked, row, WRITER_ROOM.min(bytes));
         // The page makes room without the lock. It may have done so before it could see that somebody waits.
         count = print(locked, row, from);
     }
