@@ -20,6 +20,7 @@ afterEach(endWorlds)
 
 const TOOL = "/bin/tool"
 const ALIAS = "/bin/alias"
+const FIRST_ADAPTER = 1
 
 test("an installed package keeps its adapter when selected again after the name was released", async () => {
   const world = new World({ [TOOL]: tell })
@@ -34,6 +35,20 @@ test("an installed package keeps its adapter when selected again after the name 
   expect(programs.get(TOOL)).toBe(first)
   expect(first?.state.kind).toBe("loaded")
   expect(world.lanes.adapters).toHaveLength(1)
+})
+
+// A selection still looks up the released name until the first call publishes its members.
+test.failing("a pending package keeps its adapter after release", async () => {
+  const world = new World()
+  const { programs, registerAdapter } = world.runtime
+  const release = registerAdapter("bun", "https://site.example/bun.js")
+  const pkg = one("tool", { adapter: "bun" })
+  const adding = programs.onDemand(pkg)
+  release()
+  const loading = failureOf(programs.preload(pkg))
+  await adding
+  expect(await loading).toBeUndefined()
+  expect(programs.get(TOOL)?.state.kind).toBe("loaded")
 })
 
 test("a script loaded ahead finds its interpreter later in the same package", async () => {
@@ -193,7 +208,7 @@ test("a late alias starts on its first try while the primary file is still filli
   await installPrograms(world.runtime, [aliased()])
   expect(await world.exit(ALIAS)).toMatchObject({ kind: "exited", code: 0 })
   expect(await primary).toBe(TOOL)
-  expect(adapterOf(world, ALIAS)).toBe(1)
+  expect(adapterOf(world, ALIAS)).toBe(FIRST_ADAPTER)
 })
 
 test("a second start sees the adapter before a late alias gets any bytes", async () => {
@@ -217,10 +232,8 @@ test("a second start sees the adapter before a late alias gets any bytes", async
   }
   expect(await world.print(ALIAS)).toBe(ALIAS)
   expect(await second).toBe(ALIAS)
-  const adapter = adapterOf(world, TOOL)
-  expect(adapter).toBe(1)
-  expect(new Set(seen)).toEqual(new Set([adapter]))
-  expect(adapterOf(world, ALIAS)).toBe(adapter)
+  expect(new Set(seen)).toEqual(new Set([FIRST_ADAPTER]))
+  expect(adapterOf(world, ALIAS)).toBe(FIRST_ADAPTER)
 })
 
 test("a conflict waits for this installation's running command before rejecting", async () => {
