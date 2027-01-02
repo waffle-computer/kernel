@@ -69,7 +69,8 @@ directories, the runtime starts without that mount, and `onError` hears of it.
 
 `/tmp` is a directory of the root with mode `01777`, so its files can leave memory, and a file can be renamed from there into
 any other directory of the root. It is empty at each start, also when the root is saved and when another tab takes the
-workspace over. A file that also has a name elsewhere keeps that one. A page can mount a `tmpfs` at `/tmp`. Its files stay in
+workspace over. A file that also has a name elsewhere keeps that one. Only when the workspace has no number left for a new file
+does a start keep the old files in `/tmp`, and programs can remove them. A page can mount a `tmpfs` at `/tmp`. Its files stay in
 memory, and the limits below count for it.
 
 The start doesn't wait until the old files are deleted. Their space becomes free little by little once the runtime has saved
