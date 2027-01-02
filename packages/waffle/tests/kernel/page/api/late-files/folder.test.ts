@@ -233,6 +233,26 @@ test("behind a program's link the page creates what the program could, in its na
   expect(await root.stat("open/own")).toMatchObject({ uid: 0, gid: 0, pending: true })
 })
 
+test("a program can fill a pending file after restart beside a private directory", async () => {
+  const file = new MemoryFile()
+  const { filesystem } = await start({ disk: Disk.CALM, file })
+  const options = { asUser: true, symlinks: "reject" } as const
+  const home = await filesystem.root("/work", options)
+  const system = await filesystem.root("/work")
+  await home.mkdir("bin")
+  await home.createPending("bin/tool", await optionsFor(TEXT))
+  const pending = await home.stat("bin/tool")
+  await system.mkdir("private", { mode: 0o700 })
+  await home.sync()
+
+  const next = await afterCrash(file)
+  const reopened = await next.filesystem.root("/work", options)
+  // Nothing has looked up the file by name in the new runtime.
+  await fill(reopened, pending, TEXT, "durable")
+  expect(await read(reopened, "bin/tool")).toBe(TEXT)
+  expect(await errnoOf(reopened.stat("private/tool"))).toBe(Errno.EACCES)
+})
+
 test("the next page after a crash finds the same file, first pending and then filled", async () => {
   const file = new MemoryFile()
   const all = await start({ disk: Disk.CALM, file })
