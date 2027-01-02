@@ -76,6 +76,8 @@ try {
 
 The example prints `hello from a guest`. The program deliberately exits with code 7.
 
+To add commands after startup, await [`installPrograms(runtime, [tools])`](docs/guides/install-program-packages.md) before running them. A browser program can name a [JavaScript adapter](docs/guides/program-adapters.md) registered on that runtime.
+
 - **Without Vite:** `Bun.build` and `esbuild` don't make the runtime's Workers. Build them into a folder, name it with `createRuntime({ files: "./runtime/" })`, and send the isolation headers from your server. See [Bundlers and production headers](docs/guides/bundlers.md#without-vite).
 - **Persistent storage:** Pass `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS across reloads. See [Persist the filesystem](docs/guides/persist-the-filesystem.md).
 - **Node 26:** Use `createRuntime()` with no options. On Linux, programs can also use a mounted host directory. See [Run Waffle on Node](docs/guides/node-host.md).

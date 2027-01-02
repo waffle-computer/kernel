@@ -453,8 +453,11 @@ test.each([
   "a registered program stays as it was when the page changes its bytes in %s",
   async (_, source) => {
     const world = new World(toolBehaviours(tell))
-    world.runtime.registerProgram("/usr/bin/tool", { source })
+    const installing = installPrograms(world.runtime, [
+      one("tool", { path: "/usr/bin/tool", source }),
+    ])
     source.fill(0)
+    await installing
     expect(await world.print("/usr/bin/tool")).toBe("/usr/bin/tool")
     expect(await world.runtime.filesystem.readFile("/usr/bin/tool")).toEqual(WASM)
   },
@@ -466,28 +469,30 @@ test("a registered program's source is given up too, and its late answer is not 
   let heard: AbortSignal | undefined
   let isAskedAgain = false
   const path = "/usr/bin/tool"
-  const release = runtime.registerProgram(path, {
-    source: (signal) => {
-      heard = signal
-      return late.promise
+  const { dispose } = await installPrograms(runtime, [
+    {
+      name: "tool",
+      programs: [
+        {
+          path,
+          source: (signal) => {
+            heard = signal
+            return late.promise
+          },
+        },
+      ],
     },
-  })
+  ])
   const run = world.exit(path)
   await until(() => heard !== undefined)
-  release()
+  const removed = dispose()
   expect((await run)?.kind).toBe("start-failed")
   expect(heard!.aborted).toBe(true)
   const next = Promise.withResolvers<Uint8Array>()
-  // The path is free again a moment after the release.
-  await until(() => {
-    try {
-      runtime.registerProgram(path, { source: () => ((isAskedAgain = true), next.promise) })
-      return true
-    } catch (error) {
-      if (error instanceof ProgramConflictError) return false
-      throw error
-    }
-  })
+  await removed
+  await installPrograms(runtime, [
+    one("tool", { path, source: () => ((isAskedAgain = true), next.promise) }),
+  ])
   const second = world.print(path)
   await until(() => isAskedAgain)
   late.resolve(bytesOf("not a program"))

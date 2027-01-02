@@ -1,4 +1,5 @@
 /** A Worker stands still while it has the kernel's lock, and the runtime ends. */
+import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
@@ -265,13 +266,14 @@ test("so are a program that is being installed and a command that waits for it",
   const { runtime, lock } = made
   lock.keep()
   const heard: unknown[] = []
-  runtime.registerProgram("/bin/late", {
-    source: () => Promise.reject(new Error("nobody runs it")),
-    onLoad: (state) => heard.push(state.kind === ProgramLoadKind.ERROR && errnoOf(state.error)),
-  })
+  const program = { path: "/bin/late", source: () => Promise.reject(new Error("nobody runs it")) }
+  const installing = installPrograms(runtime, [{ name: "late", programs: [program] }], {
+    onLoad: (_, state) => heard.push(state.kind === ProgramLoadKind.ERROR && errnoOf(state.error)),
+  }).catch(errnoOf)
   const end = runtime.run("/bin/late").catch(String)
   await endsInVain(made)
   expect(await end).toBe(ENDED)
+  expect(await installing).toBe(Errno.ECANCELED)
   expect(heard).toEqual([Errno.ECANCELED])
 })
 test("a start that waits for the lock ends with its runtime, and asks no more for it", async () => {

@@ -4,10 +4,9 @@ import type { DefineProgramPackage, InstallPrograms } from "../types/programs.ts
 import { Adapters } from "./catalog/adapters.ts"
 import { Catalog } from "./catalog/catalog.ts"
 import { definePackage } from "./catalog/definition.ts"
-import { registering } from "./catalog/registration.ts"
 import type { Page } from "./page.ts"
 
-export type CatalogApi = Pick<Runtime, "programs" | "registerProgram" | "registerAdapter">
+export type CatalogApi = Pick<Runtime, "programs" | "registerAdapter">
 /** Options that this group will read. */
 export const CATALOG_OPTIONS = ["memoryGroups"] as const
 
@@ -16,8 +15,8 @@ const catalogs = new WeakMap<object, Catalog>()
 
 /** `isInPage`: not in Node or Bun. */
 export function catalogOf(page: Page, isInPage: boolean): CatalogApi {
-  const catalog = new Catalog(page)
   const adapters = new Adapters(page.ending, isInPage)
+  const catalog = new Catalog(page, adapters)
   page.installed = catalog.installed
   catalogs.set(catalog.view, catalog)
   // The last one is done first, and each is done whatever went wrong before it.
@@ -25,7 +24,6 @@ export function catalogOf(page: Page, isInPage: boolean): CatalogApi {
   page.ending.onClose(() => catalog.removeAll())
   return {
     programs: catalog.view,
-    registerProgram: registering(page, catalog, adapters),
     registerAdapter: adapters.register,
   }
 }

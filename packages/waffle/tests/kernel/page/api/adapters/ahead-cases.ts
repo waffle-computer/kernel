@@ -1,4 +1,5 @@
 /** Programs with an adapter that a page loads before anybody runs them. */
+import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { AdapterOptions } from "../../../../../kernel/page/types/programs.ts"
 import { type PageCase, Place, sleep, textOf } from "../case.ts"
 import { builtProgram, until, Watch, withOptions } from "../catalog/cases.ts"
@@ -25,12 +26,15 @@ async function registerAhead({ runtime }: Place) {
   const { bytes, receipt } = await builtProgram("jsguest")
   const seen = { loads: 0, states: [] as string[] }
   runtime.registerAdapter("scripts", new URL(SCRIPTS, location.href))
-  runtime.registerProgram(JS, {
+  const program = {
+    path: JS,
     adapter: "scripts",
     preload: true,
     prepared: receipt,
     source: () => (seen.loads++, bytes),
-    onLoad: ({ kind }) => void seen.states.push(kind),
+  }
+  await installPrograms(runtime, [{ name: "js", programs: [program] }], {
+    onLoad: (_, { kind }) => void seen.states.push(kind),
   })
   return seen
 }
@@ -44,16 +48,14 @@ async function loadAhead(
   const loaded = Promise.withResolvers<void>()
   const name = `adapter of ${path}`
   const freeName = runtime.registerAdapter(name, adapter, options)
-  const takeBack = runtime.registerProgram(path, {
-    adapter: name,
-    preload: true,
-    source: () => bytesAt("/tool.wasm"),
-    onLoad: ({ kind }) => kind === "loaded" && loaded.resolve(),
+  const program = { path, adapter: name, preload: true, source: () => bytesAt("/tool.wasm") }
+  const { dispose } = await installPrograms(runtime, [{ name, programs: [program] }], {
+    onLoad: (_, { kind }) => kind === "loaded" && loaded.resolve(),
   })
   await loaded.promise
   return async () => {
     freeName()
-    await takeBack()
+    await dispose()
   }
 }
 /** The Workers for one program each that nobody has ended. */
@@ -88,6 +90,36 @@ function holdHashes() {
 }
 
 export const aheadCases: readonly PageCase[] = [
+  {
+    name: "two packages share the waiting Worker until the last program goes",
+    right: [1, 1, STARTED, 0],
+    async got(place) {
+      await place.runtime.dispose()
+      const watch = new Watch()
+      try {
+        return await withOptions(place, {}, async (own) => {
+          const { runtime } = own
+          const adapter = "shared"
+          runtime.registerAdapter(adapter, moduleOf(NOTHING))
+          const wasm = new URL("/tool.wasm", location.href)
+          const install = (path: string) =>
+            runtime.programs.preload({ name: path, programs: [{ path, adapter, wasm }] })
+          await install(OWN)
+          await install(OTHER)
+          await until(() => runnersIn(watch) > 0)
+          const before = runnersIn(watch)
+          await runtime.programs.get(OWN)!.remove()
+          const after = runnersIn(watch)
+          const end = await endOf(own, OTHER)
+          await runtime.programs.get(OTHER)!.remove()
+          await until(() => runnersIn(watch) === 0)
+          return [before, after, end, runnersIn(watch)]
+        })
+      } finally {
+        watch.stop()
+      }
+    },
+  },
   {
     name: "a program with an adapter that is loaded ahead has its Workers before its first start, and starts again and again",
     right: [LANE_WORKERS, ["preparing", "loaded"], "here\n", "here\n", 1],
