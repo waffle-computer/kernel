@@ -49,6 +49,11 @@ export class Tables {
     return this.heldIn(W.Memories)
   }
 
+  /** How many Workers the page has ended that still have the memory of a program. */
+  leavingWorkers(): number {
+    return Atomics.load(this.words, G.Leaving)
+  }
+
   private heldIn(word: W.Pages | W.Memories): number {
     let all = 0
     for (let worker = 0; worker < MAX_WORKERS; worker++)

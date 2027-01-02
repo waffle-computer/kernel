@@ -38,17 +38,17 @@ fn clocks() {
 
 fn sealed_memfd() {
     unsafe {
-        *__errno_location() = 0;
         let fd = memfd_create(c"rust-noexec".as_ptr(), MFD_CLOEXEC | MFD_NOEXEC_SEAL);
-        assert_eq!(fd, -1);
-        assert_eq!(*__errno_location(), ENOSYS);
+        assert!(fd >= 0 && check_fd(fd, FD_CLOEXEC));
+        assert_eq!(fcntl(fd, F_GET_SEALS), F_SEAL_EXEC);
+        assert_eq!(close(fd), 0);
 
         *__errno_location() = 0;
         assert_eq!(
             memfd_create(c"rust-conflict".as_ptr(), MFD_NOEXEC_SEAL | MFD_EXEC),
             -1
         );
-        assert_eq!(*__errno_location(), ENOSYS);
+        assert_eq!(*__errno_location(), EINVAL);
     }
 }
 

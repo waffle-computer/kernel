@@ -408,10 +408,19 @@ export async function watchSign(
   databases: Databases = indexedDB,
   known?: Promise<Sign>,
 ): Promise<Sign> {
-  /** Firefox answers nothing of this while it clears, and goes on with that only once the disk Worker has woken up. */
+  /**
+   * Firefox can hold the answer until a clear ends, and the clear until the disk Worker wakes up.
+   * A slow open can outlast the first wake. The Worker may be asleep again when the clear starts.
+   */
   const wakingDisk = <T>(answer: Promise<T>): Promise<T> => {
-    const late = setTimeout(doubt, LATE_MS)
-    return answer.finally(() => clearTimeout(late))
+    if (signal.aborted) return answer
+    const late = setInterval(doubt, LATE_MS)
+    const stop = (): void => {
+      clearInterval(late)
+      signal.removeEventListener("abort", stop)
+    }
+    signal.addEventListener("abort", stop)
+    return answer.finally(stop)
   }
   const isAnswer = (): boolean => signal.aborted
   let first: Sign | undefined

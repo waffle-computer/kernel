@@ -3,6 +3,7 @@ import type { PageOwner } from "../core/page-in-rust.ts"
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { isTaken, type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
+import { unlessAborted } from "../late/aborts.ts"
 import type { BellOf } from "../tables/process.ts"
 import type { CountedMemory } from "./memory/counted-memory.ts"
 import { NeedsReload, OtherBuild, OtherLocks } from "./needs-reload.ts"
@@ -49,6 +50,8 @@ interface Running {
   readonly settle: () => void
   /** It could take a program, and perhaps has. */
   hasLived: boolean
+  /** Until it is gone, with all that it had. Only for one that has lived. */
+  released?: Promise<void>
   connected?: Connected
 }
 export interface RunnersOptions {
@@ -139,14 +142,17 @@ export class Runners {
     try {
       await this.meet(running)
     } catch (error) {
+      // `stop` ends this one with the others.
+      if (this.options.ended.aborted) return
       if (error instanceof NeedsReload) this.needReload(error)
       else this.silent++
       return lose((error as Error).message)
     }
     if (!running.hasLived) return
     const { locks, ended } = this.options
+    running.released = whenReleased(locks, running.lockName, ended)
     // It fails only when nobody wants to know any more.
-    whenReleased(locks, running.lockName, ended).then(
+    running.released.then(
       () => lose("has ended by itself"),
       () => {},
     )
@@ -192,7 +198,7 @@ export class Runners {
     const process = processes.of(pid)
     const parent = processes.of(parentPid).name
     // With `exec` a process has one program after the other, and the page never sees two at once.
-    await process.ending
+    if (!(await this.hasEnded(process))) return
     // Whoever gets something shared over the port has to be known to the page by its lock before that.
     await running?.settled
     if (!running || this.running.get(runner) !== running) return
@@ -216,6 +222,17 @@ export class Runners {
     }
     running.worker.postMessage(answer, "port" in answer ? [answer.port] : [])
   }
+  /** False when the whole system ends first. The browser may never say that the Worker of the program before is gone. */
+  private async hasEnded({ ending }: Process): Promise<boolean> {
+    const { ended } = this.options
+    try {
+      if (ending) await unlessAborted(ending, ended)
+      return !ended.aborted
+    } catch (error) {
+      if (ended.aborted) return false
+      throw error
+    }
+  }
   /** Ends the process, whatever it runs by now. Its Worker goes first, so nothing more can come from there. */
   private kill(process: Process): void {
     for (const [number, { connected }] of this.running) {
@@ -237,11 +254,24 @@ export class Runners {
     settle()
     worker.terminate()
     uncount?.()
+    void this.countUntilGone(running)
     // WebKit keeps a Worker that sleeps, and perhaps nobody answers its call any more.
     words[L.Reply] = Reply.Gone
     Atomics.store(words, L.Turn, Turn.Program)
     Atomics.notify(words, L.Turn)
     this.finish(running)
+  }
+  /** Until then the engine has less memory for others, and whoever asks for some waits longer. */
+  private async countUntilGone({ released }: Running): Promise<void> {
+    if (!released) return
+    const { kernel } = this.options
+    kernel.countLeaving(1)
+    try {
+      await released
+      kernel.countLeaving(-1)
+    } catch {
+      // The whole system has ended.
+    }
   }
   /** Chromium lets a script that computes go on for two seconds after `terminate`. Only the lock tells when it is gone. */
   private finish({ connected, lockName }: Running): void {

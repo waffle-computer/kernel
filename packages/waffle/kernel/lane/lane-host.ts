@@ -28,11 +28,13 @@ import { ofShared } from "../../store/clock.ts"
 import type { OutsideMemory } from "../worker/first-memory.ts"
 import { unpack, unpackState } from "../worker/hand-over.ts"
 import { Host } from "../worker/host.ts"
+import type { Waiting } from "../worker/instances/memory-budget.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { answeredHere, type Program } from "../worker/program.ts"
 import type { ProgramFile } from "../worker/program-file.ts"
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { SystemImage } from "../late/system-image.ts"
+import { mappedFiles } from "../mapped-files.ts"
 import { Turns } from "../worker/turns.ts"
 import { WorkerStarts } from "../worker-starts.ts"
 import type { NumberedAdapter } from "./adapters.ts"
@@ -48,11 +50,14 @@ import {
   REASON_BYTES,
   Reply,
   Special,
+  TRY_AGAIN,
   Turn,
   WINDOW_START,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
 import type { RefusedStart, RunnerInit, RunnerLost, Starting } from "./messages.ts"
+import { AheadRoom } from "./ahead-room.ts"
+import { WindowGuest } from "./window-guest.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
 /** Longest sleep while a program is being compiled here. */
@@ -69,6 +74,8 @@ const LONGEST_NAP_MS = 1000
 const MOST_HANDLERS = 2000
 const SPINS = 2000
 const CANNOT_START = 126
+/** What `room` hears for a program whose own Worker has asked the engine. */
+const NO_MEMORY = new RangeError("the engine has no memory for a program with an adapter")
 /** How a call ends whose signal handler has jumped out. Nobody waits for its result any more. */
 const JUMPED = new Error("the program has jumped out of a signal handler")
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
@@ -134,8 +141,10 @@ class Runner {
   readonly wide: BigInt64Array
   /** A call is being answered, so it is not the program's turn whatever the lane says. */
   busy = false
-  /** It has said whether it can run its program, so the message that starts it has arrived. */
+  /** It has said whether it can run its program, after as many tries as it takes. */
   began = false
+  /** What it waits for before another try, when the engine had no memory for its program. */
+  readonly room: Waiting = { rounds: undefined }
   /** Its call goes on here, now or in microtasks: it has neither been answered nor begun to wait. */
   moving = false
   /** The calls that wait for the program's signal handlers, the innermost last. */
@@ -147,6 +156,8 @@ class Runner {
   /** The number of the one that its program has or will have. Its Worker loads no other, because each can change the realm. */
   adapter = NO_ADAPTER
   seat: Seat<Task> | undefined
+  /** What its program shows of its memory. */
+  guest: WindowGuest | undefined
   /** Its program counts as running, so a stop is only reported once this Worker takes that back. */
   runs = false
   /** The wake word of its process, as the program last heard of it. */
@@ -162,9 +173,13 @@ class Runner {
     this.words = new Int32Array(lane.control)
     this.wide = new BigInt64Array(lane.control)
   }
-  /** Its message is on the way, for which this Worker has to take turns of its event loop. */
+  /** Its program could still turn out not to run. */
   get isStarting(): boolean {
     return this.task !== undefined && !this.began
+  }
+  /** Its message is on the way, for which this Worker has to take turns of its event loop. */
+  get isSent(): boolean {
+    return this.isStarting && !this.busy
   }
   /** When the program has to hear its alarm or of such a file. During a call `until` of its task says when to look again. */
   get due(): number {
@@ -216,6 +231,7 @@ export class LaneHost extends Host {
   private readonly supplies = new Map<number, Supply>()
   /** The numbers of those that no file has any more. */
   private readonly unused = new Set<number>()
+  private readonly aheadRoom = new AheadRoom()
   /** There are fewer spare Workers than there should be, until a pause is over at this time. */
   private shortUntil = Infinity
   private nextRunner = 0
@@ -263,10 +279,9 @@ export class LaneHost extends Host {
       this.late = answer
       return WAITS
     }
-    this.rust = new own.LaneCore(this.core, own.module, this.calls, waits, {
-      note,
-      take: () => this.takeLate(),
-    })
+    const later = { note, take: () => this.takeLate() }
+    const files = mappedFiles(this.core)
+    this.rust = new own.LaneCore(this.core, own.module, this.calls, waits, later, files)
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -502,9 +517,7 @@ export class LaneHost extends Host {
   private sleep(rings: number): void {
     const { bell, kernel } = this
     let limit =
-      this.isLoading || this.runners.some(({ isStarting }) => isStarting)
-        ? LOADING_NAP_MS
-        : this.napMs
+      this.isLoading || this.runners.some(({ isSent }) => isSent) ? LOADING_NAP_MS : this.napMs
     this.napMs = Math.min(this.napMs * 2, LONGEST_NAP_MS)
     const now = performance.now()
     for (const { p } of this.waiting.values()) limit = Math.min(limit, deadlineOf(p) - now)
@@ -598,19 +611,14 @@ export class LaneHost extends Host {
   }
   /** Its first word. No code of the program has run yet, so this is true. */
   private begins(runner: Runner, p: Task): boolean {
-    runner.began = true
     if (runner.words[L.Import] !== Special.Begins) return false
+    runner.began = true
     this.hasBegun(p.slot, runner.program!)
     return true
   }
   private refused(runner: Runner, p: Task): void {
     const { words, lane, path, adapter } = runner
-    if (words[L.Import] === Special.NoMemory) {
-      if (this.calls.gone(p)) return this.leave(runner, LEAVE)
-      if (!isBeginning(this.kernel, p.slot)) return this.done(runner, CANNOT_START)
-      p.over = notStarted(ENOMEM)
-      return this.leave(runner, LEAVE)
-    }
+    if (words[L.Import] === Special.NoMemory) return this.withoutMemory(runner, p)
     const length = Math.min(words[L.Args]!, REASON_BYTES)
     const text = new Uint8Array(lane.window).slice(WINDOW_START, WINDOW_START + length)
     const why = new TextDecoder().decode(text)
@@ -618,6 +626,28 @@ export class LaneHost extends Host {
     // Whoever has killed it meanwhile hears that.
     if (!this.calls.gone(p)) p.over = this.notBegun(p, ENOEXEC)
     this.leave(runner, LEAVE)
+  }
+  /**
+   * Waits for room as programs in other Workers do, and after each round the Worker of this one asks the engine again. When there is
+   * still none, whoever started it hears ENOMEM. After `exec` nobody can, and the program says it itself before it ends.
+   */
+  private withoutMemory(runner: Runner, p: Task): void {
+    if (this.calls.gone(p)) return this.leave(runner, LEAVE)
+    const isFirst = isBeginning(this.kernel, p.slot)
+    const waits = this.budget.room(p, runner.room, () => NO_MEMORY, !isFirst)
+    if (waits === BLOCK) {
+      this.tryLater(runner, p).catch((error: unknown) => this.leave(runner, error))
+      return
+    }
+    runner.began = true
+    if (!isFirst) return this.done(runner, CANNOT_START)
+    p.over = notStarted(ENOMEM)
+    this.leave(runner, LEAVE)
+  }
+  private async tryLater(runner: Runner, p: Task): Promise<void> {
+    await this.wait(p)
+    if (this.calls.gone(p)) return this.leave(runner, LEAVE)
+    this.done(runner, TRY_AGAIN)
   }
   /**
    * A stop holds a program here at its next call, for others see nothing of it but its calls. To say for each call that it runs,
@@ -640,12 +670,21 @@ export class LaneHost extends Host {
       if (index === Special.Begins) return this.done(runner, 0)
       if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
       if (index === Special.Ended) return this.ended(runner)
+      if (index === Special.Ahead) return this.takeAhead(runner)
       const served = runner.served[index]
       if (!served) return this.leave(runner, new Error(`call ${index}`))
       this.serve(runner, served, argumentsOf(served.shape, words, wide))
     } catch (error) {
       this.leave(runner, error)
     }
+  }
+  /** The call that gets these bytes comes later, and ends that. */
+  private takeAhead(runner: Runner): void {
+    const [at, bytes, total, isWrite] = [0, 1, 2, 3].map(
+      (i) => runner.words[L.Args + i * WORDS_PER_ARGUMENT]!,
+    )
+    const hasRoom = runner.guest!.send(at!, bytes!, total!, WINDOW_START, isWrite === 1)
+    this.reply(runner, Reply.Done, hasRoom ? 0 : ENOMEM)
   }
   /** The call that waits for the innermost handler is over. It says so in a microtask, and then the program's new call is made. */
   private dropCall(runner: Runner): void {
@@ -678,6 +717,7 @@ export class LaneHost extends Host {
   /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
   private done(runner: Runner, result: number): void {
     clearSeat(runner.seat!)
+    runner.guest!.forget()
     this.reply(runner, Reply.Done, result)
   }
   /** The answer that the call which has just returned will have later. */
@@ -737,6 +777,7 @@ export class LaneHost extends Host {
     runner.moving = false
     this.conclude(p, runner.seat ? causeOf(runner.seat, error) : error)
     runner.task = undefined
+    runner.guest?.end()
     this.waiting.delete(p.slot)
     this.reply(runner, Reply.Gone, 0)
     this.letGo(runner)
@@ -867,10 +908,10 @@ export class LaneHost extends Host {
   }
   private assign(runner: Runner, { p, program, path }: Ready, adapter: NumberedAdapter): void {
     const wanted = program.wanted.concat(ALWAYS)
-    const { seat, guest, imports } = answeredHere(wanted, this.calls, this.placement)
-    guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
+    const guest = new WindowGuest(runner.lane.window, this.aheadRoom)
+    const { seat, imports } = answeredHere(wanted, this.calls, this.placement, guest)
     seat.proc = p
-    this.rust.join(imports, seat, runner.lane.window)
+    this.rust.join(imports, seat, guest)
     seat.dispatch = async (result) => {
       const flags = await this.dispatch(runner, p, result)
       if (flags === (Handled.NOBODY as number)) seat.dispatch = undefined
@@ -880,6 +921,7 @@ export class LaneHost extends Host {
     runner.program = program
     runner.path = path
     runner.seat = seat
+    runner.guest = guest
     runner.served = wanted.map(({ module, name }) => {
       const shape = SHAPES.get(`${module}.${name}`)
       return (
@@ -916,6 +958,10 @@ export class LaneHost extends Host {
   /** No program runs in this Worker. */
   protected override mustLeave(): boolean {
     return true
+  }
+  /** So none can come back to it either. A job that it gets is always for a program with an adapter. */
+  protected override takesBack(): boolean {
+    return false
   }
   forkCall(): never {
     return this.enter()

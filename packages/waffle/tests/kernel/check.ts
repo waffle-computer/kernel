@@ -51,6 +51,8 @@ type Options = Partial<
       readonly lanes: readonly string[]
       /** With the disk of `LAB_DISK`, whatever that says. */
       readonly disk: boolean
+      /** Open a particular volume before installing the system image. */
+      readonly openStore: typeof openNear
       /** Its number. The first Worker has 0. */
       readonly worker: number
       /** A Worker that differs from the real one. */
@@ -170,6 +172,7 @@ export async function bootImage(
     fileRows,
     lanes = [],
     disk = Boolean(process.env.LAB_DISK),
+    openStore = disk ? openNear : openInMemory,
     worker = 0,
     Host = SuspendHost,
     copiesOf = noCopies,
@@ -177,7 +180,6 @@ export async function bootImage(
     ...more
   }: Options = {},
 ): Promise<SuspendHost> {
-  const openStore = disk ? openNear : openInMemory
   const at = kernelLayout({
     pages: chosen("LAB_PAGES") ?? pages,
     rows: chosen("LAB_ROWS") ?? fileRows,
@@ -200,7 +202,7 @@ export async function bootImage(
       compile(id, source, { admitter, away }, checked, signal),
     companion: async ({ module, bytes }, file) => {
       const built = isPackedModule(module) && (forkInside(module) ?? (await copiesOf(module, file)))
-      const copies = built || companionOf(bytes(), (from) => synthesize(from).bytes)
+      const copies = built || companionOf(bytes()!, (from) => synthesize(from).bytes)
       return { module: await WebAssembly.compile(copies), hasAll: !built }
     },
     diagnostic: (text) => process.stderr.write(text),

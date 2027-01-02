@@ -113,6 +113,18 @@ test("the threaded Preview 1 shape validates from source and after the supervise
   expect(reasonOf(source(rewritten))).toContain("unsupported import runtime_proc.__waffle_fatal")
 })
 
+test("a program that never starts a thread may keep the entry for threads, with its type", () => {
+  const imports = [write]
+  const bytes = threadedModule({ imports })
+  expect(source(bytes)).toEqual({ valid: true })
+  expect(admitted(supervised(bytes))).toEqual({ valid: true })
+  expect(source(threadedModule({ imports, exportsMemory: true }))).toEqual({ valid: true })
+  for (const threadStart of [[], [I32], [I32, I64], [I32, I32, I32]])
+    expect(reasonOf(source(threadedModule({ imports, threadStart })))).toBe(
+      "shared-memory guest exports wasi_thread_start, but not as (i32, i32) -> ()",
+    )
+})
+
 test("thread_id takes no argument and returns one i32 before and after rewriting", () => {
   const identity = { module: "runtime_proc", name: "thread_id", params: [], results: [I32] }
   const bytes = threadedModule({ imports: [spawn, identity] })
@@ -159,19 +171,61 @@ test("thread_kill takes an i32 selector and an i32 signal and returns one i32 be
   }
 })
 
+const wait32 = {
+  module: "runtime_proc",
+  name: "__waffle_wait32",
+  params: [I32, I32, I64, I32],
+  results: [I32],
+}
+const wait64 = {
+  module: "runtime_proc",
+  name: "__waffle_wait64",
+  params: [I32, I64, I64, I32],
+  results: [I32],
+}
+
+test("shared mappings take a 64-bit file offset and return one errno", () => {
+  const mapping = {
+    module: "runtime_fs",
+    name: "mmap_shared",
+    params: [I32, I32, I64, I32, I32, I32, I32, I32, I32, I32, I32],
+    results: [I32],
+  }
+  const guest = (entry: FunctionImport) => threadedModule({ imports: [entry], threadStart: null })
+  expect(source(guest(mapping))).toEqual({ valid: true })
+  expect(source(threadedModule({ imports: [spawn, mapping] }))).toEqual({ valid: true })
+  for (const shape of [
+    { params: mapping.params.with(2, I32) },
+    { params: mapping.params.slice(0, -1) },
+    { results: [I64] },
+  ]) {
+    expect(reasonOf(source(guest({ ...mapping, ...shape })))).toBe(
+      "invalid import signature for runtime_fs.mmap_shared",
+    )
+  }
+})
+
+test("mapped atomics require a supervised rewrite with or without a pthread entry", () => {
+  const atomic = {
+    module: "runtime_proc",
+    name: "__waffle_atomic",
+    params: [I32, I32, I64, I64],
+    results: [I64],
+  }
+  const imports: readonly FunctionImport[] = [atomic, wait32, wait64]
+  const single = threadedModule({ imports, threadStart: null })
+  expect(reasonOf(source(single))).toBe("unsupported import runtime_proc.__waffle_atomic")
+  expect(admitted(single)).toEqual({ valid: true })
+  expect(admitted(threadedModule({ imports: imports.concat(spawn) }))).toEqual({ valid: true })
+  const missing = threadedModule({ imports: [atomic], threadStart: null })
+  expect(reasonOf(admitted(missing))).toBe("mapped atomics require supervised waits")
+  const wrong = { ...atomic, results: [I32] }
+  expect(reasonOf(admitted(threadedModule({ imports: [spawn, wait32, wait64, wrong] })))).toBe(
+    "invalid import signature for runtime_proc.__waffle_atomic",
+  )
+})
+
 test("supervised wait imports must be rewritten bytes of a threaded image, in pairs, typed exactly", () => {
-  const wait32 = {
-    module: "runtime_proc",
-    name: "__waffle_wait32",
-    params: [I32, I32, I64, I32],
-    results: [I32],
-  }
-  const wait64 = {
-    module: "runtime_proc",
-    name: "__waffle_wait64",
-    params: [I32, I64, I64, I32],
-    results: [I32],
-  }
   expect(admitted(threadedModule({ imports: [spawn, wait32, wait64] }))).toEqual({ valid: true })
   expect(reasonOf(source(threadedModule({ imports: [spawn, wait32, wait64] })))).toBe(
     "unsupported import runtime_proc.__waffle_wait32",
@@ -184,15 +238,8 @@ test("supervised wait imports must be rewritten bytes of a threaded image, in pa
       admitted(threadedModule({ imports: [spawn, { ...wait64, params: [I32, I32, I64, I32] }] })),
     ),
   ).toBe("invalid import signature for runtime_proc.__waffle_wait64")
-  // A non-threaded shared-memory image may import shared env.memory (and paired supervised waits
-  // after rewriting), but never exports wasi_thread_start.
-  const unthreadedWithThreadStart = threadedModule({
-    imports: [wait32, wait64],
-    exportsMemory: true,
-  })
-  expect(reasonOf(admitted(unthreadedWithThreadStart))).toBe(
-    "non-threaded shared-memory guest must not export wasi_thread_start",
-  )
+  // A non-threaded shared-memory image may import shared env.memory, and paired supervised waits
+  // after rewriting.
   const unthreadedShmWaits = threadedModule({
     imports: [wait32, wait64],
     threadStart: null,
@@ -226,6 +273,7 @@ test("each part of the threaded shape is checked exactly", () => {
   const cases: [ThreadedShape, string][] = [
     [{ imports: [{ ...spawn, results: [] }] }, "invalid import signature for wasi.thread-spawn"],
     [{ imports: [{ ...spawn, params: [I64] }] }, "invalid import signature for wasi.thread-spawn"],
+    [{ imports: [spawn, spawn] }, "duplicate wasi.thread-spawn"],
     [
       { imports: [spawn, { ...spawn, name: "thread-exit" }] },
       "unsupported import wasi.thread-exit",

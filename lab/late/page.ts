@@ -1,7 +1,7 @@
 /** A page that brings files late, for the checks in browsers. */
 import { auditStore } from "../../packages/waffle/tests/kernel/page-locks.ts"
 import type { Result } from "../combined/driver.ts"
-import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
+import { ownLedger, pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { whereabouts } from "../../packages/waffle/tests/kernel/who-waits.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
@@ -64,7 +64,7 @@ async function each(cases: readonly (readonly [name: string, run: () => Promise<
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async boot(options: SystemOptions = {}) {
     await system?.stop()
-    system = await System.boot({ guests: GUEST_NAMES.concat("late"), supplier: shelf, ...pageCore, ...options })
+    system = await System.boot({ guests: GUEST_NAMES.concat("late"), supplier: shelf, counted: ownLedger().counted, ...pageCore, ...options })
     shelf.machine = machineOf(system)
     observeDownloads(system.pending)
     // A volume from before may have it already.

@@ -6,7 +6,7 @@ import type { Runner, RunReport } from "./run.ts"
 import { type AnySuite, openRunner } from "./runner.ts"
 import { formatTrace, parseTrace, type Verdict } from "./trace.ts"
 
-/** The first argument of a process that runs a share of a campaign. */
+/** The first argument of a process that runs a share of a campaign. The second is the kind of its job, and the job comes as its input. */
 export const WORKER_ARGUMENT = "worker"
 
 export const JobKind = { SEEDS: "seeds", REPLAY: "replay" } as const
@@ -176,7 +176,7 @@ export async function runWorker(suites: readonly AnySuite[], job: Job): Promise<
   try {
     send({ kind: MessageKind.DONE, usage: await perform(suites, job, send) })
   } catch (error) {
-    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
+    const detail = (error instanceof Error ? error.stack : undefined) ?? String(error)
     send({ kind: MessageKind.ERROR, detail })
   }
   process.disconnect!()

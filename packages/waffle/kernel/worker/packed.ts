@@ -128,7 +128,7 @@ export function memoryIn(source: Uint8Array, { shared, first }: Packed): Outside
   return { initial, maximum: most }
 }
 function otherMemory(): never {
-  throw new WebAssembly.CompileError("a packed program with another memory than its build gave it")
+  throw new PackedError("a packed program with another memory than its build gave it")
 }
 
 /** How many files of copies it has beside its own. */

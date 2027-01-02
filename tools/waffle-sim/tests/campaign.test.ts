@@ -36,6 +36,13 @@ test("three fresh processes and any number of shares give the same bytes", async
   expect(new Set([once.hash, again.hash, shared.hash]).size).toBe(1)
 })
 
+test("one process can take more seeds than an argument has room for", async () => {
+  const seeds = Array.from({ length: 7_000 }, (_, seed) => BigInt(seed))
+  const report = await campaign({ seeds, requireCoverage: false })
+  expect(report.problems).toEqual([])
+  expect(report.runs).toHaveLength(seeds.length)
+})
+
 test("errors that a program writes down or sends are the same in each process", async () => {
   const once = () => campaign({ suite: refusals as Suite, seeds: [1n] })
   const [first, second] = await Promise.all([once(), once()])
@@ -168,7 +175,7 @@ test("a failure with a stack in its error replays in a fresh process", async () 
   const report = await campaign({ mutant: "stack-in-error", seeds: [1n], requireCoverage: false })
   const { violation, trace, minimized } = report.failures[0]!
   expect(violation.cause).toBe("scenario: Error: no memory")
-  expect(violation.detail).toMatch(/^during event \d+\n.*\n? +at .*program\.invalid/)
+  expect(violation.detail).toMatch(/^during event \d+\nError$/)
   const replays = [trace, minimized].map((path) =>
     runInWorker(MAIN, { kind: JobKind.REPLAY, path }),
   )
@@ -200,6 +207,15 @@ test("a campaign fails when a share does not finish, and names the seed", async 
   const report = await campaign({ mutant: "endless-add", seeds: [1n], stallMs: 1_500 })
   expect(report.problems[0]).toContain("during seed 0x0000000000000001, so the process was stopped")
   expect(report.failures).toEqual([])
+})
+
+test("a campaign names the seed when the simulator itself fails", async () => {
+  const main = Bun.fileURLToPath(import.meta.resolve("./suites/bad-input.ts"))
+  const report = await campaign({ main, seeds: [1n, 2n], requireCoverage: false })
+  expect(report.runs).toEqual([])
+  expect(report.problems[0]).toStartWith(
+    "share 1 of 1: during seed 0x0000000000000001: Error: the simulator cannot make this input",
+  )
 })
 
 test("a campaign fails when a process ends badly after its last report", async () => {

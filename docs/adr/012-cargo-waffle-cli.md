@@ -41,7 +41,10 @@ and host dependency graphs before applying a command-local paths override.
 An incompatible pin fails the build. The same engine builds the core-only ABI
 and mixed probes and the std commands.
 
-A digest identifies a patched compiler and both targets. A separate digest
+A digest identifies a patched compiler and both targets. It has no path of the toolchain and not
+the operating system that Cargo reports: it names the folder, and that name reaches a program's
+symbols. So toolchains in different places share a folder. It has copies of the compiler files that
+rustup lists and no link to a toolchain. A separate digest
 identifies an executable linker copy by compiler stage, host binary, C inputs
 and recipe. The linker gets the SDK's link arguments from the environment. In Cargo's
 Rust flags their absolute paths would enter every crate's file name, and LTO orders modules

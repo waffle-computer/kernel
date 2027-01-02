@@ -2,7 +2,7 @@
 //! another file at a descriptor. The call goes on from where it began, as on Linux.
 use crate::turns::caller;
 use crate::waits::let_go_of_files;
-use crate::{Here, asks, disk, host, no_answer, once_free};
+use crate::{Here, asks, disk, homes, host, no_answer, once_free};
 use abi::layout::kernel::NONE;
 use abi::{Failure, RefusalOf, start};
 
@@ -53,6 +53,21 @@ impl Starts {
     #[inline(always)]
     pub fn find<T>(
         &mut self,
+        call: impl FnMut(i32, i32) -> Result<T, RefusalOf<Failure>>,
+    ) -> Here<T> {
+        self.search::<false, T>(call)
+    }
+    /// The same for a call that can empty a file, so it may have to wait for a part of that which is mapped. See `homes`.
+    #[inline(always)]
+    pub fn find_to_change<T>(
+        &mut self,
+        call: impl FnMut(i32, i32) -> Result<T, RefusalOf<Failure>>,
+    ) -> Here<T> {
+        self.search::<true, T>(call)
+    }
+    #[inline(always)]
+    fn search<const CHANGES: bool, T>(
+        &mut self,
         mut call: impl FnMut(i32, i32) -> Result<T, RefusalOf<Failure>>,
     ) -> Here<T> {
         if self.is_kept {
@@ -75,11 +90,20 @@ impl Starts {
                 Err(RefusalOf::Busy) => host::wait_for_lock(),
                 Err(needs @ (RefusalOf::Needs | RefusalOf::FromPage)) => {
                     let is_from_page = needs == RefusalOf::FromPage;
-                    let asked = if is_from_page { asked_page } else { asked_disk };
-                    asked_page += is_from_page as u32;
-                    asked_disk += !is_from_page as u32;
+                    let part = if CHANGES && !is_from_page {
+                        homes::needed()
+                    } else {
+                        homes::NO_PART
+                    };
                     self.may_keep = true;
-                    let brought = bring(is_from_page, asked, self.from, self.to);
+                    let brought = if part != homes::NO_PART {
+                        wait_for_part(part, self.from, self.to)
+                    } else {
+                        let asked = if is_from_page { asked_page } else { asked_disk };
+                        asked_page += is_from_page as u32;
+                        asked_disk += !is_from_page as u32;
+                        bring(is_from_page, asked, self.from, self.to)
+                    };
                     if brought > NOTHING {
                         break Failure::from_wait(brought).err().map(Err);
                     }
@@ -91,6 +115,11 @@ impl Starts {
             asks::over();
         }
         found
+    }
+    /// This try of a call is over, and the next one goes on with what the thread has kept, see `Tries::hands_on`.
+    #[inline(always)]
+    pub fn hand_on(&mut self) {
+        self.may_keep = false;
     }
 }
 
@@ -113,6 +142,17 @@ fn bring(is_from_page: bool, asked: u32, from: i32, to: i32) -> i32 {
         return errno;
     }
     // Here too a handler may have run.
+    keep(from, to)
+}
+/// The same for a part of a file that somebody else uses. That is no question to the disk, so the call may wait as often as it takes.
+#[cold]
+#[inline(never)]
+fn wait_for_part(part: u32, from: i32, to: i32) -> i32 {
+    keep(from, to);
+    let errno = homes::errno_of_waiting(part);
+    if errno != 0 {
+        return errno;
+    }
     keep(from, to)
 }
 #[inline(never)]

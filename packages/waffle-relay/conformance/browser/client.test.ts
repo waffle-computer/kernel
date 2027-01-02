@@ -5,17 +5,14 @@
 // and rediscovery across real certificate rotations.
 import { afterAll, expect } from "bun:test"
 import { closeCodes } from "../contract.ts"
-import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
-import { join, resolve } from "node:path"
-import { launch, scratchRoot, type RunningServer, type ServerSpec } from "../launcher.ts"
 import { createHash } from "node:crypto"
+import type { RunningServer } from "../launcher.ts"
+import { setup } from "../support/client-page.ts"
 import { newSeed, payload, payloadDigest } from "../support/payload.ts"
 import { expectClean, onTeardown, row } from "../support/rows.ts"
 import { echo, paused, push, slowHalfClose, target } from "../support/targets.ts"
-import { mint } from "../support/token.ts"
 import type { Page } from "playwright"
-import { closeBrowser, wtPage } from "../support/webtransport.ts"
+import { closeBrowser } from "../support/webtransport.ts"
 
 const HOST = "relay.conformance.test"
 const ROTATIONS = 3
@@ -23,26 +20,6 @@ const ROTATIONS = 3
 afterAll(async () => {
   await closeBrowser()
 })
-
-/** A page serving the client bundle at /client.js, and a server that allows the page. */
-async function setup(spec: Omit<ServerSpec, "origins">) {
-  const scratch = mkdtempSync(join(scratchRoot(), "relay-client-"))
-  onTeardown(async () => rmSync(scratch, { recursive: true, force: true }))
-  const bundle = join(scratch, "client.js")
-  execFileSync(
-    "bun",
-    [
-      "build",
-      resolve(import.meta.dirname, "../../src/tcp-client.ts"),
-      "--target=browser",
-      `--outfile=${bundle}`,
-    ],
-    { stdio: "pipe" },
-  )
-  const page = await wtPage({ files: { "/client.js": bundle } })
-  const server = await launch({ ...spec, origins: [page.origin] })
-  return { page, server, token: mint(server.secret) }
-}
 
 /** Discovery's certificate hash, read as an allowed origin. */
 async function currentHash(server: RunningServer, token: string): Promise<string | undefined> {

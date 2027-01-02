@@ -4,12 +4,12 @@ import { createHash } from "node:crypto"
 import type { PreparedReceipt } from "../packages/waffle/programs/index.ts"
 
 export const SMOKE_RELEASE = {
-  schema: "waffle-program-release/5",
-  tag: "programs-v0.0.43",
-  assetBase: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/",
-  catalogUrl: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/catalog.json",
-  catalogSha256: "98a99acb33904b961f6118b28e7c704ec70e3de346a607b3f0e94e4e16cddbd0",
-  hostInterface: 10,
+  schema: "waffle-program-release/7",
+  tag: "programs-v0.0.45",
+  assetBase: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/",
+  catalogUrl: "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json",
+  catalogSha256: "6402e6a6e99da5f384351868034b7eb995c4ed4dab0c4fed9fcef76155c76321",
+  hostInterface: 11,
   catalogMaxBytes: 16 * 1024 * 1024,
 } as const
 
@@ -25,8 +25,9 @@ export interface SmokeCatalogProgram {
   readonly id: string
   readonly path: string
   readonly aliases: readonly string[]
-  readonly argv0?: string
   readonly wasm: string
+  /** The files with copies of its functions for `fork`. First the one that most forks need. None when they are inside. */
+  readonly copies: readonly { readonly wasm: string }[]
   readonly prepared: PreparedReceipt
 }
 
@@ -51,8 +52,13 @@ export interface SmokeCatalog {
   readonly tag: string
   readonly assetBase: string
   readonly runtime: { readonly waffleHostInterface: number }
+  /** Names of families that belong together. A family can be in both groups. */
+  readonly baseFamilies: readonly string[]
+  readonly shellFamilies: readonly string[]
   readonly families: readonly SmokeCatalogFamily[]
 }
+/** The groups that a catalog of this version has to have. */
+const FAMILY_GROUPS = ["baseFamilies", "shellFamilies"] as const
 
 export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex")
@@ -103,6 +109,19 @@ export async function fetchVerifiedArtifact(
   return bytes
 }
 
+function assertFamilyGroups(catalog: SmokeCatalog): void {
+  const known = new Set<unknown>(catalog.families.map(({ name }) => name))
+  for (const group of FAMILY_GROUPS) {
+    const names: unknown = catalog[group]
+    assert.ok(
+      Array.isArray(names) && names.length > 0,
+      `Catalog ${group} must be a list of families`,
+    )
+    const unknown = names.filter((name) => !known.has(name))
+    assert.deepEqual(unknown, [], `Catalog ${group} names families that the catalog doesn't have`)
+  }
+}
+
 export async function fetchPinnedCatalog(
   options: {
     readonly url?: string
@@ -125,6 +144,7 @@ export async function fetchPinnedCatalog(
     SMOKE_RELEASE.hostInterface,
     "Unexpected catalog host interface",
   )
+  assertFamilyGroups(catalog)
   return catalog
 }
 

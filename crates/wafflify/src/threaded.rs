@@ -11,8 +11,9 @@
 //! - no other function drops a segment or copies one other than the template;
 //! - `_start` takes no arguments, and `wasi_thread_start(i32, i32)` begins with the stack and TLS
 //!   setup from libc's `wasi_thread_start.s`. Each root's sites are the calls that can reach the
-//!   suspend leaf, found by the existing closure. A program that never starts a thread links
-//!   neither that function nor the `wasi.thread-spawn` import, and has only the first root.
+//!   suspend leaf, found by the existing closure. A program that never starts a thread does not
+//!   import `wasi.thread-spawn` and has only the first root. The linker may still keep the other
+//!   function, which nobody calls then.
 
 mod initializer;
 #[cfg(test)]
@@ -31,6 +32,8 @@ use initializer::{Effect, Initializer, Op};
 use wasmparser::{DataKind, FunctionBody, Operator, ValType};
 
 const PAGE_BYTES: u64 = 65_536;
+/// The parameters and results of `wasi_thread_start`.
+const THREAD_ENTRY: (&[ValType], &[ValType]) = (&[ValType::I32; 2], &[]);
 /// The guard is one aligned i32.
 const GUARD_BYTES: i64 = 4;
 
@@ -89,8 +92,7 @@ pub(crate) enum Reason {
     RootSignature(&'static str),
     /// `wasi_thread_start` does not begin with the stack and TLS setup.
     ThreadPrefix,
-    /// `wasi.thread-spawn` is imported twice, has another signature, or is missing beside a
-    /// `wasi_thread_start`.
+    /// `wasi.thread-spawn` is imported twice or has another signature.
     Spawn,
     ReenteredStart,
 }
@@ -523,7 +525,7 @@ fn thread_root(
         sections.thread_entry,
         closure,
         THREAD_ROOT_EXPORT,
-        &[ValType::I32; 2],
+        THREAD_ENTRY.0,
     )?;
     let body = body(module, root.function);
     let ops = body
@@ -565,8 +567,8 @@ pub(crate) fn admit(module: &mut Module<'_>, closure: &Closure) -> Option<Shape>
     }
 }
 
-/// Whether the program can start a thread. Its import and its entry come from the same object of
-/// libc, so one without the other is no program of this linker.
+/// Whether the program can start a thread, which only the import does. The linker drops that when
+/// nothing calls it, and keeps the entry for threads because it is exported.
 fn starts_threads(sections: &Sections, module: &Module<'_>) -> Result<bool, ShapeError> {
     let mut spawns = module.imports.iter().enumerate().filter(|(_, import)| {
         import.module == crate::module::WASI_THREADS_MODULE
@@ -574,7 +576,10 @@ fn starts_threads(sections: &Sections, module: &Module<'_>) -> Result<bool, Shap
     });
     let Some((index, _)) = spawns.next() else {
         let entry = sections.thread_entry;
-        return entry.map_or(Ok(false), |_| Err(error(Reason::Spawn, 0)));
+        if entry.is_none_or(|entry| signature(module, entry) == Some(THREAD_ENTRY)) {
+            return Ok(false);
+        }
+        return Err(error(Reason::RootSignature(THREAD_ROOT_EXPORT), 0));
     };
     let typed = signature(module, index as u32) == Some((&[ValType::I32], &[ValType::I32]));
     if !typed || spawns.next().is_some() {

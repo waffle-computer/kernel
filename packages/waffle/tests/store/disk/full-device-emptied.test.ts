@@ -20,6 +20,7 @@ import {
 } from "../full-device.ts"
 import type { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted } from "../mounted.ts"
+import { LAST, numberedLog } from "../numbered-log.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 
 await chooseForFile(afterAll)
@@ -92,6 +93,22 @@ test("a save that does not fit even then ends, also when one of them waits for a
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
   const after = afterCut(file)
   expect([pagesOf(after, "/linked", 1), pagesOf(after, "/kept", 3)]).toEqual([-1, PIECE])
+})
+test("a save that takes the last number of the log to make room is refused, and harms nothing", () => {
+  const before = withOld(new SparseFile()).disk.log.group
+  const file = new SparseFile(numberedLog(LAST - 1 - before))
+  withOld(file)
+  file.room = FOR_LOG
+  const { store, disk } = open(file)
+  expect(put(store, "/large", 5, LARGE)).toBe(0)
+  for (let i = 0; i < 3; i++) {
+    expect(store.sync()).toBe(-StoreErrno.NOSPC)
+    expect(disk.log.group).toBe(LAST)
+  }
+  expect(check(store).concat(checkDisk(store, disk))).toEqual([])
+  const after = open(file.crashed(() => false))
+  expect(after.disk.loss).toBeUndefined()
+  expect([pagesOf(after.store, "/large", 5), pagesOf(after.store, "/kept", 3)]).toEqual([-1, PIECE])
 })
 test("a device that has room is asked only for what is not known to be there", () => {
   const file = new SparseFile()

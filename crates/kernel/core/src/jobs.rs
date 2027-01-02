@@ -97,7 +97,7 @@ pub extern "C" fn send_job(
         let to = To::from_number(to);
         if let To::Only(worker) = to {
             set_job(locked, me.slot, request, me.thread);
-            place_in(locked, me.slot, worker);
+            place_there(locked, me.slot, Some(worker), now);
             return Ok(true);
         }
         let memory = job_memory(me.thread, request.kind, request.from);
@@ -171,8 +171,7 @@ fn place_job(me: Locked, slot: Slot, now: Moment, found: Option<WorkerId>) {
 /// A program with an adapter is different: only the Worker for lanes can start it, whether that is there or not. It goes there as any
 /// other start of such a program does. After its burial the next one takes what it finds.
 pub fn place_there(me: Locked, slot: Slot, only: Option<WorkerId>, now: Moment) {
-    match only.filter(|&only| only == WorkerId::LANES || !only.row().state().is(WorkerState::Dead))
-    {
+    match only.filter(|&only| only == WorkerId::LANES || is_there(only)) {
         Some(only) => place_in(me, slot, only),
         None => place(me, slot, now),
     }
@@ -215,6 +214,9 @@ fn stamp(now: Moment) -> i32 {
 
 /// The Worker with the lowest number that has nothing to do and all that the job needs, so that those which the page has added last
 /// have the least to do and can go again. Never `own`, which wants to give it away.
+///
+/// A Worker says without the lock that it has nothing to do, so it may say that while somebody gives it a process. Until it has taken
+/// that one, it gets no other.
 fn idle_worker(
     own: Owner,
     program: Option<ProgramId>,
@@ -226,6 +228,7 @@ fn idle_worker(
             && worker.row().state().is(WorkerState::Idle)
             && knows(worker, program, kind)
             && has_memory(worker, memory)
+            && given_to(worker).is_none()
     })
 }
 #[inline(always)]
@@ -290,6 +293,9 @@ pub extern "C" fn next_job(caller: u32, may_queue: i32, now: Moment) -> Answer {
     }
     lock::with(&mut outside, me.worker, |locked| {
         let given = given_to(worker);
+        if given.is_some() {
+            make_busy(locked, worker);
+        }
         if given.is_some() || may_queue == 0 {
             return Ok::<_, Refusal>(given);
         }
@@ -297,21 +303,24 @@ pub extern "C" fn next_job(caller: u32, may_queue: i32, now: Moment) -> Answer {
     })
     .into()
 }
+fn make_busy(me: Locked, worker: WorkerId) {
+    let state = worker.row().state();
+    if state.is(WorkerState::Idle) {
+        me.set(state, WorkerState::Busy);
+    }
+}
 #[inline(always)]
 fn take_queued(me: Locked, worker: WorkerId, now: i32) -> Option<Slot> {
     // One that has not begun would count as idle from then on. And the page marks a Worker before it ends it.
     if !is_there(worker) {
         return None;
     }
-    let state = worker.row().state();
     let slot = queued_for(worker, now)?;
     let row = slot.row();
     me.set(row.state(), ProcessState::Running);
     me.set(row.worker(), Lives::In(worker));
     me.add(global::queued(), -1);
-    if state.is(WorkerState::Idle) {
-        me.set(state, WorkerState::Busy);
-    }
+    make_busy(me, worker);
     Some(slot)
 }
 /// Also without the lock, and then it is only a hint.

@@ -1,24 +1,21 @@
+import { fileNow } from "../../../store/clock.ts"
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import { FileType, Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
-import { Head, LossState, PAGE } from "../../../kernel/tables/store.ts"
-import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Head, LAST_FILE, LossState, PAGE } from "../../../kernel/tables/store.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
 import { readVolume } from "../../../store/disk/volume.ts"
-import { rescueLater } from "../../../store/disk/rescue.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
-import { mounted, type Mounted } from "../mounted.ts"
+import { mounted, type Mounted, rescuedLater } from "../mounted.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
 import { reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { newWorker, tablesFor, WORKER } from "../../kernel/world.ts"
-import { Programs } from "../programs.ts"
-import { diskSide } from "../../kernel/disk-side.ts"
+import type { Programs } from "../programs.ts"
 import { expectSync, putPages as put } from "./checked.ts"
 
 await chooseForFile(afterAll)
@@ -46,14 +43,7 @@ function look(store: Programs, path: string): number {
 }
 const lookAll = (store: Programs, count: number): number[] =>
   Array.from({ length: count }, (_, i) => look(store, `/f${i + 1}`))
-/** The commits after a gap by themselves, or undefined when there are none. */
-function laterIn(file: MemoryFile): Programs | undefined {
-  const at = kernelLayout({ pages: SIZES.pages, rows: SIZES.inodes, processes: 32 })
-  const memory = tablesFor(at)
-  const rescued = rescueLater(memory, at, file, diskSide(memory, at).make)
-  if (!rescued) return undefined
-  return new Programs(newWorker(memory, at, WORKER, []), rescued.disk)
-}
+const laterIn = (file: MemoryFile): Programs | undefined => rescuedLater(file, SIZES)
 const allRight = ({ store, disk }: Mounted): void =>
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
 const copyOf = (file: MemoryFile): MemoryFile => file.crashed(() => true)
@@ -74,8 +64,8 @@ function commits(count: number): Commits {
     save(store, `/f${i}`, i)
     expect(look(reopen(readVolume(file.crashed(() => false))).store, `/f${i}`)).toBe(i)
     flushOf.push(file.steps.length - 2)
-    times.push(Date.now())
-    while (Date.now() === times[i]);
+    times.push(fileNow())
+    while (fileNow() === times[i]);
   }
   return { file, flushOf, times }
 }
@@ -967,5 +957,17 @@ test("the rescue shows every commit behind a gap, also those of a tab that went 
   const later = laterIn(file.after((_, write) => !isRoot(write)))!
   const found = contentsBelow(later, "/").toSorted((a, b) => a - b)
   expect(found).toEqual([3, 4, 5, 6, 11, 12, 13])
+  expect(check(later)).toEqual([])
+})
+
+test("rescue can name the last file even when no number is left for lost+found", () => {
+  const file = new Recorder()
+  const { store } = volume(file)
+  store.w[Head.NEXT_FILE] = LAST_FILE
+  save(store, "/last", 1)
+  const missing = file.steps.length - 2
+  save(store, "/last", 2)
+  const later = laterIn(file.after((step, write) => step !== missing || !isLog(write)))!
+  expect(look(later, `/lost+found/#${LAST_FILE}`)).toBe(2)
   expect(check(later)).toEqual([])
 })

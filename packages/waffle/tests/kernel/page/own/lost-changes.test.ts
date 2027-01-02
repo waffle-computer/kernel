@@ -2,6 +2,7 @@
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import { Park } from "../../../../kernel/page/api/life/options.ts"
 import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
+import { FILE_LAG_MS } from "../../../../store/clock.ts"
 import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import type { NoteStorage } from "../../../../kernel/page/own/lost-changes.ts"
 import { Flag } from "../../../../store/disk/head-values.ts"
@@ -9,7 +10,7 @@ import { nsAt } from "../../../../store/time.ts"
 import { FileState, Head } from "../../../../kernel/tables/store.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { until } from "../api/tabs/played-site.ts"
-import { NAME, type Opening, type Page, Site } from "./played-pages.ts"
+import { NAME, type Opening, type Page, setFileTime, Site } from "./played-pages.ts"
 import { chooseForFile } from "../../scene.ts"
 
 await chooseForFile(afterAll)
@@ -52,11 +53,11 @@ interface Changed extends Opening {
 /** A page has saved something at `SAVED_AT` and changed something at `CHANGED_AT`, and it is about to be closed. */
 async function changed({ prepare, ...opening }: Changed = {}): Promise<{ site: Site; page: Page }> {
   const site = new Site()
-  setSystemTime(SAVED_AT)
+  setFileTime(SAVED_AT)
   const page = await site.open(opening)
   prepare?.(page)
   page.save()
-  setSystemTime(CHANGED_AT)
+  setFileTime(CHANGED_AT)
   page.change("/last")
   setSystemTime(CLOSED_AT)
   return { site, page }
@@ -153,7 +154,7 @@ test.each([true, false])(
     page.changes.leaveNote()
     await page.end()
     page.file.isDiskFull = false
-    expect(await heard(await site.open())).toEqual([loss(CLOSED_AT)])
+    expect(await heard(await site.open())).toEqual([loss(CLOSED_AT - FILE_LAG_MS)])
   },
 )
 
@@ -218,9 +219,9 @@ test("what only the start has changed is no loss, and neither is a page that is 
 })
 test("what a start throws away from `/tmp` is no loss", async () => {
   const site = new Site()
-  setSystemTime(SAVED_AT)
+  setFileTime(SAVED_AT)
   await (await site.open()).close()
-  setSystemTime(CHANGED_AT)
+  setFileTime(CHANGED_AT)
   const page = await site.begin()
   expect(page.has("/tmp/start1")).toBe(false)
   page.changes.started()
@@ -417,7 +418,7 @@ test("a page that notes something new just while another one takes its last note
 })
 test("a save that ends while the page writes its note makes it no loss", async () => {
   const site = new Site()
-  setSystemTime(SAVED_AT)
+  setFileTime(SAVED_AT)
   const page = await site.open({
     whileNoting(page) {
       page.save()
@@ -515,12 +516,12 @@ test("a page that has the workspace already hears it too", async () => {
 })
 test("a page that has given its file away says nothing of others until it has it again", async () => {
   const site = new Site()
-  setSystemTime(SAVED_AT)
+  setFileTime(SAVED_AT)
   const page = await site.open()
   page.giveAway()
   const other = await site.begin()
   other.changes.started()
-  setSystemTime(CHANGED_AT)
+  setFileTime(CHANGED_AT)
   other.change("/last")
   setSystemTime(CLOSED_AT)
   other.changes.leaveNote()
@@ -581,11 +582,11 @@ test.each([
 )
 test("a page that has saved nothing itself knows since when its changes are missing, though others have saved more", async () => {
   const site = new Site()
-  setSystemTime(SAVED_AT)
+  setFileTime(SAVED_AT)
   await (await site.open()).end()
   const page = await site.begin()
   page.changes.started()
-  setSystemTime(CHANGED_AT)
+  setFileTime(CHANGED_AT)
   page.change("/last")
   page.giveAway()
   await (await site.open()).end()
@@ -596,9 +597,9 @@ test("a page that has saved nothing itself knows since when its changes are miss
 test("what a page without its file has changed is told, also when another page has changed the volume at the same time, once the clock was set back", async () => {
   const { site, page } = await changed()
   page.giveAway()
-  setSystemTime(SAVED_AT)
+  setFileTime(SAVED_AT)
   const other = await site.begin()
-  setSystemTime(CHANGED_AT)
+  setFileTime(CHANGED_AT)
   other.change("/other")
   other.save()
   // It ends before there is a note that it could look at.
@@ -786,7 +787,7 @@ test("a volume that was never saved is told as a loss of everything", async () =
   const site = new Site()
   const page = await site.begin({ file: new MemoryFile() })
   page.changes.started()
-  setSystemTime(CHANGED_AT)
+  setFileTime(CHANGED_AT)
   page.change("/first")
   setSystemTime(CLOSED_AT)
   await page.close()

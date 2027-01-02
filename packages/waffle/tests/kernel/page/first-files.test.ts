@@ -8,8 +8,9 @@ import { installImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
+import { LAST, numberedLog } from "../../store/numbered-log.ts"
 import { Access, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
-import { Durable, Head } from "../../../kernel/tables/store.ts"
+import { Durable, Head, LAST_FILE } from "../../../kernel/tables/store.ts"
 import type { PageLoader } from "../../../store/disk/disk-loads.ts"
 import { formatFiles, PageInRust } from "../core.ts"
 import { PageOwner } from "../../../kernel/core/page-in-rust.ts"
@@ -22,7 +23,7 @@ import { LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile } from "../scene.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
-import { Beside } from "./beside.ts"
+import { Beside, patiently } from "./beside.ts"
 
 await chooseForFile(afterAll)
 
@@ -30,6 +31,8 @@ const AT = kernelLayout({ pages: 512, processes: 32 })
 const KEEPER = PAGE_OWNER + 3
 /** So many that their names take several parts of the list. */
 const NAMES = 60
+/** More saves than an installation makes. */
+const INSTALLED = 400
 const text = new TextEncoder()
 
 /** A system with these programs, each at a path in `/usr/bin` and one in `/bin`. `version` says which bytes they have. */
@@ -75,7 +78,8 @@ function pageOn(volume?: MemoryFile) {
     expect(check(files)).toEqual([])
     return lines
   }
-  return { memory, kernel, files, tree, close, core, beside: new Beside(memory, AT) }
+  const beside = new Beside(memory, AT)
+  return { memory, kernel, files, tree, close, core, beside, disk: near?.disk }
 }
 /** `work` comes before each step of the page, also before one that is done again. */
 function atEachStep(files: PageFiles, work: () => void): void {
@@ -97,6 +101,8 @@ const firstFiles = readFileSync(new URL("../core/answers/first-image.txt", impor
 const nextFiles = readFileSync(new URL("../core/answers/next-image.txt", import.meta.url), "utf8")
   .trimEnd()
   .split("\n")
+const namesIn = (lines: readonly string[]): readonly string[] =>
+  lines.map((line) => line.slice(0, line.indexOf(":"))).toSorted()
 const expectSame = (got: readonly string[], want: readonly string[]): void =>
   expect(unlike(want, got)).toEqual([])
 
@@ -141,13 +147,12 @@ test("an update leaves what somebody has put in the place of a program, and name
 
   const third = pageOn(volume)
   await installImage(third.files, NEXT)
-  const names = third
-    .tree()
-    .map((line) => line.slice(0, line.indexOf(":")))
-    .filter((path) => path.startsWith("/usr/bin/") || path.startsWith("/bin/"))
+  const names = namesIn(third.tree()).filter(
+    (path) => path.startsWith("/usr/bin/") || path.startsWith("/bin/"),
+  )
   const own = ["/usr/bin/mine", "/usr/bin/link", "/usr/bin/cat"]
   const wanted = NEXT.entries.flatMap(({ paths }) => paths).concat(own)
-  expect(names.toSorted()).toEqual(wanted.toSorted())
+  expect(names).toEqual(wanted.toSorted())
   const { system: reader } = third.beside
   for (const name of ["cat", "sh", "mine"])
     expect(reader.stat(`/usr/bin/${name}`)).toMatchObject({ size: bytes.length })
@@ -204,6 +209,65 @@ test("a full disk is no reason to refuse any of it", async () => {
     await installImage(files, image)
     expectSame(tree(), image === FIRST ? firstFiles : nextFiles)
     w[Head.FULL] = 0
+    close()
+  }
+})
+
+test("without a file number left a volume still starts, and a program can remove its old temporary files", async () => {
+  const volume = new MemoryFile()
+  const old = "/tmp/old"
+  const bytes = text.encode("from the last session")
+  const first = pageOn(volume)
+  await installImage(first.files, FIRST)
+  first.files.w[Head.NEXT_FILE] = LAST_FILE
+  const before = first.beside.user
+  expect(await patiently(() => before.write(old, bytes))).toBe(bytes.length)
+  expect(await patiently(() => before.write("/tmp/new", bytes))).toBe(-StoreErrno.NOSPC)
+  first.close()
+
+  const second = pageOn(volume)
+  await installImage(second.files, FIRST)
+  const { user } = second.beside
+  const seen = await patiently(() => user.stat(old))
+  expect(seen).toMatchObject({ size: bytes.length, ino: LAST_FILE })
+  expect(await patiently(() => user.unlink(old))).toBe(0)
+  second.close()
+
+  const third = pageOn(volume)
+  await installImage(third.files, FIRST)
+  expectSame(third.tree(), firstFiles)
+  const after = third.beside.user
+  expect(await patiently(() => after.write("/tmp/new", bytes))).toBe(-StoreErrno.NOSPC)
+  third.close()
+})
+
+test("when nothing more can be saved a volume still starts, also with an update, and has all that was saved", async () => {
+  const volume = numberedLog(LAST - INSTALLED)
+  const [saved, old] = ["/home/user/saved", "/tmp/old"]
+  const bytes = text.encode("from the last save")
+  const first = pageOn(volume)
+  await installImage(first.files, FIRST)
+  const before = first.beside.user
+  expect(await patiently(() => before.write(saved, bytes))).toBe(bytes.length)
+  while (first.disk!.log.group < LAST) {
+    expect(await patiently(() => before.write(old, bytes))).toBe(bytes.length)
+    expect(first.disk!.commit()).toBe(0)
+  }
+  first.close()
+
+  for (const image of [FIRST, FIRST, NEXT, NEXT]) {
+    const { files, tree, close, disk, beside } = pageOn(volume)
+    await installImage(files, image)
+    const wanted = (image === FIRST ? firstFiles : nextFiles).concat(`${saved}:`)
+    expect(namesIn(tree())).toEqual(namesIn(wanted))
+    const { user } = beside
+    const found = await patiently(() => user.open(saved))
+    const into = new Uint8Array(bytes.length)
+    expect(await patiently(() => user.readFrom(found, into))).toBe(bytes.length)
+    expect(into).toEqual(bytes)
+    expect(user.close(found)).toBe(0)
+    expect(await patiently(() => user.unlink(saved))).toBe(0)
+    expect(disk!.commit()).toBe(-StoreErrno.NOSPC)
     close()
   }
 })

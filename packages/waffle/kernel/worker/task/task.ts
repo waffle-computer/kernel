@@ -25,13 +25,18 @@ export interface ThreadEntry {
   readonly argument: number
 }
 
+/** How much longer somebody waits for room in memory. */
+export interface Turns {
+  /** How often it may still ask. */
+  readonly left: number
+  /** It has become a long wait, even if that is over. */
+  readonly wasLong: boolean
+}
 /** What a call remembers that waits for room in memory. All Workers have been asked to give up what they only keep. */
-export interface Rounds {
+export interface Rounds extends Turns {
   /** What all programs had then, and until when this call waits for them to have less. */
   readonly held: number
   readonly until: number
-  /** How often it may still ask. */
-  readonly left: number
 }
 
 /** Whether a process that waits next does so for room in memory. A call may wait several times for that. */
@@ -103,9 +108,6 @@ export interface Task {
 
   /** When it has to ring the alarm of its process, on the same clock, see `alarmOf`. */
   alarm: number
-
-  /** The descriptors its program began with, for one that asks. */
-  inherited: readonly number[]
 
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
   yielding: boolean
@@ -185,7 +187,6 @@ export function makeTask(slot: number, pid: number, home = slot, thread = MAIN_T
     timer: undefined,
     deadline: Infinity,
     alarm: Infinity,
-    inherited: [],
     yielding: false,
     owed: 0,
     goesOnAt: Infinity,

@@ -99,6 +99,7 @@ export class SuspendHost extends Host {
   private active = 0
   /** When the last one of them began to wait, and whether a timer looks at that. */
   private idleSince = 0
+  private isStopped = false
   private restTimer: ReturnType<typeof setTimeout> | undefined
   /** It will look whether there is time to put instances back. */
   private tidying = false
@@ -125,13 +126,24 @@ export class SuspendHost extends Host {
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.wakeSliceMs = options.wakeSliceMs ?? 0.5
     this.entrance = jspiEntrance()
-    this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), this.meteredCalls)
+    this.placement = jspiPlacement<Task>(this.calls, (p) => this.sleeps(p), this.meteredCalls)
     this.calls.charge = this.placement.charge
     this.listener = new WakeListener(kernel, () => {
       this.beginTime()
       this.holding(() => this.look())
     })
     kernel.onWake = (slot) => this.woken(slot)
+  }
+  private sleeps(p: Task): Promise<void> {
+    return this.outside(p, (sleeper) => this.wait(sleeper))
+  }
+  /** `work` of a call of `p`, whose program is out of its shared mappings meanwhile. It is left out when `p` is ended before. */
+  private outside(p: Task, work: (p: Task) => Promise<void>): Promise<void> {
+    const entry = p.image?.place.entry
+    if (!entry) return work(p)
+    const sleep = (sleeper: Task): Promise<void> => this.wait(sleeper)
+    const isOver = (sleeper: Task): boolean => this.calls.gone(sleeper)
+    return entry.outside(p, work, { sleep, isOver })
   }
   /** Take part: other Workers may give this one programs from now on. */
   open(): void {
@@ -142,6 +154,7 @@ export class SuspendHost extends Host {
     this.look()
   }
   stop(): void {
+    this.isStopped = true
     this.listener.close()
     this.turns.close()
     clearTimeout(this.restTimer)
@@ -447,7 +460,6 @@ export class SuspendHost extends Host {
     // Whoever waits looks at the queue by itself. After one that has ended, nobody would until the next timer.
     if (!p && this.kernel.queued > 0) this.takeNext()
     this.idleSince = performance.now()
-    this.restLater(this.slots.restMs)
     if (this.tidying) return
     this.tidying = true
     setTimeout(() => {
@@ -475,20 +487,25 @@ export class SuspendHost extends Host {
       this.inSameTurn = false
     }
   }
-  /** One timer for all pauses: a script makes thousands of them, and nearly all are short. */
+  /**
+   * One timer for all pauses: a script makes thousands of them, and nearly all are short. It is always on its way while a program
+   * runs here, and until the Worker has rested after that and keeps nothing back.
+   */
   private restLater(ms: number): void {
-    if (this.restTimer !== undefined) return
+    if (this.restTimer !== undefined || this.isStopped) return
     this.restTimer = setTimeout(() => {
       this.restTimer = undefined
-      if (this.active > 0) return
+      this.slots.ease()
+      if (this.active > 0) return this.restLater(this.slots.restMs)
       const left = this.idleSince + this.slots.restMs - performance.now()
       if (left > 0) this.restLater(left)
-      else this.slots.rest()
+      else if (this.slots.rest()) this.restLater(this.slots.restMs)
     }, ms)
   }
   /** One more runs here. The tables hear of it first, so when a full stack cuts that off, it can begin again. */
   private resumed(p?: Task): void {
     const isFirst = this.active === 0
+    if (isFirst) this.restLater(this.slots.restMs)
     this.kernel.changes.setActive(this.active + 1)
     if (isFirst) this.kernel.changes.setIdle(false)
     this.active++
@@ -560,7 +577,7 @@ export class SuspendHost extends Host {
     )
       this.begin(image)
   }
-  private begin(image: Image): void {
+  protected begin(image: Image): void {
     this.resumed()
     this.enter(image)
   }
@@ -747,7 +764,7 @@ export class SuspendHost extends Host {
 
   protected dispatcher(image: Image, dispatch: () => number): () => Promise<number> {
     const { seat } = image.place
-    const enter = this.entrance.dispatch(dispatch)
+    const enter = this.entrance.dispatch(image.place.entry?.aroundHandlers(dispatch) ?? dispatch)
     return async () => {
       const { proc } = seat
       proc.handlers++
@@ -837,12 +854,19 @@ export class SuspendHost extends Host {
   private run(image: Image): Image | undefined {
     return this.only(image, () => this.runOne(image))
   }
-  /** What goes wrong in the program's own functions, whenever they are called, ends only this program. */
+  /**
+   * A nested start can run a sibling of any caller further down the stack, even through another
+   * program's spawn and first wait. Give that caller its instance back before unwinding to it.
+   * Include synchronous exit and trap handling, which can themselves enter another program.
+   */
   private only(image: Image, step: () => Image | undefined): Image | undefined {
+    const restore = image.place.seat.enter?.()
     try {
       return step()
     } catch (error) {
       return this.left(image, error)
+    } finally {
+      restore?.()
     }
   }
   private runOne(image: Image): Image | undefined {
@@ -850,6 +874,11 @@ export class SuspendHost extends Host {
     if (!this.mayRun(p)) {
       this.onOwnStack(() => this.stand(p).then(() => this.enter(image)))
       return undefined
+    }
+    const arriving = this.arrives(image)
+    if (arriving) {
+      const next = (): Image | undefined => (p.over === undefined ? image : this.left(image, LEAVE))
+      return this.inTurns(image, arriving.then(next))
     }
     this.startClock(p)
     const done = image.start() as Promise<unknown>
@@ -889,6 +918,12 @@ export class SuspendHost extends Host {
     const { proc } = image.place.seat
     if (proc.isAway) this.comeBack(proc)
     this.stopsComputing(proc)
+    const departing = this.departs(image, error)
+    if (departing)
+      return this.inTurns(
+        image,
+        departing.then(() => this.left(image, error)),
+      )
     if (error === undefined && this.captured(image)) {
       this.stopClock(proc)
       if (this.lacksCopies(image)) return this.inTurns(image, this.waitForCopies(image))
@@ -988,19 +1023,23 @@ export class SuspendHost extends Host {
     return image
   }
   /**
-   * As `Calls.forkCall`. While the others stop, `p` waits with `pause`: with `wait` it would stand still itself until nobody holds the
-   * threads, and it is the one that does.
+   * As `Calls.forkCall`. The child fills its mappings from the files when it begins, and `p` can still stand still then. So what `p` has
+   * stored is in the files before the copy. While the others stop, `p` waits with `pause`: with `wait` it would stand still itself until
+   * nobody holds the threads, and it is the one that does.
    */
   async forkCall(p: Task, record: number): Promise<number> {
+    await this.outside(p, () => this.forkOutside(p, record))
+    return this.calls.gone(p) ? GONE : p.forkResult
+  }
+  private async forkOutside(p: Task, record: number): Promise<void> {
     this.stopClock(p)
     const errno = await this.repeat(p, () => this.mayForkCall(p))
-    if (errno === BLOCK) return GONE
+    if (errno === BLOCK) return
     if (errno === 0) await this.beginInCopy(p, record)
     else p.forkResult = errno
     // Also one that is refused may have waited. It may have been stopped meanwhile, or another thread copies their memory now.
     if (!this.mayRun(p)) await this.stand(p)
     this.startClock(p)
-    return this.calls.gone(p) ? GONE : p.forkResult
   }
   private async beginInCopy(p: Task, record: number): Promise<void> {
     const child = await this.copyWhileHeld(p.image!, p, (copy, task) => {
@@ -1046,7 +1085,7 @@ export class SuspendHost extends Host {
     if (image.lenders.length > 0) this.split(image, false)
     return image.lenders.length === 0
   }
-  private split(image: Image, childGoesOn: boolean): void {
+  protected split(image: Image, childGoesOn: boolean): void {
     const lenders = this.free(image)
     const lender = this.nextLender(lenders)
     if (!lender) return

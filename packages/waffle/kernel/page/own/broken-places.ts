@@ -32,4 +32,6 @@ export const BROKEN_PLACES: Readonly<Record<number, string>> = {
   29: "handle not free",
   30: "free inode",
   31: "unfinished inode",
+  32: "queued row without file",
+  33: "dropped row without file",
 }

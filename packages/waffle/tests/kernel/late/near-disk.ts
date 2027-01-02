@@ -25,6 +25,7 @@ import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../store/disk/disk-file.ts"
 import { openInMemory, openVolume } from "../../../store/disk/volume.ts"
+import { EMPTIED } from "../../../kernel/page/disk-mount.ts"
 import { formatInMemory } from "../../../kernel/page/memory-files.ts"
 
 /** It forgets after this many answers, or a number between the two, so that every call gets on. */
@@ -100,7 +101,7 @@ export class NearDisk {
     this.disk = wakes(
       isInMemory
         ? openInMemory(memory, at, file, memoryPages, make)
-        : openVolume(memory, at, file, memoryPages, undefined, make),
+        : openVolume(memory, at, file, memoryPages, EMPTIED, make),
     )
     this.left = this.draw()
     this.turn()

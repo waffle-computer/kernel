@@ -33,11 +33,7 @@ const wasmPageBytes = 65_536
 const sharedMemory =
   "-Wl,--import-memory,--export-memory,--shared-memory,--max-memory=" + memoryPages * wasmPageBytes
 const clientImports = ["runtime_net.sendmsg", "runtime_net.recvmsg"]
-const bufferImports = clientImports.concat(
-  "runtime_fs.memfd_create",
-  "runtime_fs.mmap_shared_attach",
-  "runtime_fs.mmap_shared_detach",
-)
+const bufferImports = clientImports.concat("runtime_fs.memfd_create", "runtime_fs.mmap_shared")
 const here = import.meta.dir
 const waylandIncludes = ["-I" + join(here, "ffi"), "-I" + join(here, "build-include")]
 const privateHeaders = waylandIncludes.concat("-I" + join(wayland, "src"))
@@ -127,7 +123,7 @@ function buildTarget(cfg: Toolchain, sources: Awaited<ReturnType<typeof prepareS
     target = cfg.target,
   ) {
     const path = join(output, target, name + ".wasm")
-    // Writable MAP_SHARED needs the threads sysroot even without a pthread entry point.
+    // MAP_SHARED needs the threads sysroot even without a pthread entry point.
     const linkFlags =
       target === cfg.target
         ? cfg.cLinkFlags

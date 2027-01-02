@@ -37,9 +37,9 @@ const NEIGHBOURS = ["none", "spin", "calls", "stats", "reads"]
 const RUNS = 30
 /** Whoever has grown by so many pages keeps no instance for the next one, so each needs new memory. */
 const NEVER_KEPT = 40
-/** Room for one program of so many pages, but not for two, and some for small ones. */
 const LITTLE: MemoryLimits = { pages: 4096, spare: 512, small: 256, shared: 4096 }
-const HALF = 2000
+/** More than half of all, so two programs that have grown by this never fit, also when nobody else has anything. */
+const MORE_THAN_HALF = 2100
 /** Whoever is refused has waited for 25 ms before. When its Worker stops for that, everybody else in there stands still too. */
 const STANDSTILL_MS = 20
 /**
@@ -266,15 +266,15 @@ const TOO_LARGE = `${NEW}; ${print(ends(LITTLE.pages))} >x`
 const TEN = Array(10).fill("p").join(" ")
 const INSISTS: Readonly<Record<string, Insisting>> = {
   "a fork": {
-    script: `exec memory insist ${HALF} >said`,
+    script: `exec memory insist ${MORE_THAN_HALF} >said`,
     says: "Out of memory",
   },
   "a fork in a signal handler": {
-    script: `exec memory handle ${HALF} >said`,
+    script: `exec memory handle ${MORE_THAN_HALF} >said`,
     says: "Out of memory",
   },
   "an exec": {
-    script: `exec memory insist ${HALF} ./long >said`,
+    script: `exec memory insist ${MORE_THAN_HALF} ./long >said`,
     says: "Out of memory",
   },
   "a program that is too large": {

@@ -30,6 +30,13 @@ export interface SearchOptions<Input> {
   readonly mutants?: readonly SearchMutant[]
 }
 
+/** The core of a program that opens the shared store. */
+export interface SearchCore {
+  /** Whether a fault is planted there, and not in the program. */
+  has(fault: Mutant): boolean
+  build(fault?: Mutant): Promise<BuiltCore & { readonly fingerprint: string }>
+}
+
 const refereeOf = (world: World, checked: Set<string>): Referee => ({
   checked: (check) => void checked.add(check),
   pick: (count) => world.pick(STREAM, count),
@@ -47,8 +54,7 @@ function judge(world: World, checked: ReadonlySet<string>, found: Finding | unde
  */
 export function searchSuite<Input>(
   options: SearchOptions<Input>,
-  /** The core, for a program that opens the shared store. */
-  build?: () => Promise<BuiltCore & { readonly fingerprint: string }>,
+  withCore?: SearchCore,
 ): Suite<Input> {
   const { name, program, usesStore, input, checks, witnesses = [], mutants = [] } = options
   return {
@@ -61,14 +67,15 @@ export function searchSuite<Input>(
     async prepare(mutant) {
       const entry = join(import.meta.dir, program)
       const also = mutants.find(({ name }) => name === mutant?.name)?.also
+      const inCore = mutant && withCore?.has(mutant) ? mutant : undefined
       const lock = usesStore ? LOCK_CHECKS : undefined
       const built = await buildProgram<Search<Input> & { useRust: typeof useRust }>(
         entry,
         lock,
-        mutant,
+        inCore ? undefined : mutant,
         also,
       )
-      const core = await build?.()
+      const core = await withCore?.build(inCore)
       return {
         fingerprint: core ? `${built.fingerprint} ${core.fingerprint}` : built.fingerprint,
         async run(world, input) {

@@ -53,6 +53,7 @@ import {
   SIZE_CALLS,
   SizeCall,
 } from "../first-memory.ts"
+import { registerExports } from "./registers.ts"
 import { prepareShared, SIZE_CALL_COUNT } from "./shared.ts"
 import { replaceCode, rewriteCode, shares, sizes } from "./rewrite-code.ts"
 import {
@@ -104,13 +105,18 @@ function ownMemory(module: Module): { readonly code: Part; readonly memory: Defi
  * what a check needs to see every global. `strict` is for a program that nobody vouches for.
  */
 export function prepare(source: Uint8Array, checked = false, strict = false): Prepared {
-  const { pieces, ...about } = inPieces(source, checked, strict)
+  const { pieces, ...about } = inPieces(source, checked, strict, registerExports)
   return { bytes: joined(pieces), ...about }
 }
-export function inPieces(source: Uint8Array, checked = false, strict = false): InPieces {
+export function inPieces(
+  source: Uint8Array,
+  checked = false,
+  strict = false,
+  expose?: typeof registerExports,
+): InPieces {
   const module = new Module(source)
   const imported = importedMemory(module)
-  if (imported) return prepareShared(module, imported, checked, strict)
+  if (imported) return prepareShared(module, imported, checked, strict, expose)
   const { code, memory } = ownMemory(module)
   const { initial, maximum } = memory
   importMemory(module, memory)

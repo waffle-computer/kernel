@@ -45,8 +45,8 @@ export const livesHostFaults = [
     "given-up-while-one-is-gone-with-the-lock",
     GIVEN_UP,
     BURIAL,
-    "    const { heldLock, undone } = await kernel.recover(number, this.isPointless)\n",
-    "    if (this.isOver) return unburied(overMs)\n    const { heldLock, undone } = await kernel.recover(number, this.isPointless)\n",
+    "    if (this.isEnding && !this.holdsUpSave(number)) return unburied(overMs)\n",
+    "    if (this.isEnding) return unburied(overMs)\n",
   ),
   // The second wait would hide it.
   fault(
@@ -68,15 +68,15 @@ export const livesHostFaults = [
     "given-up-and-nothing-inherited",
     GIVEN_UP,
     LIVES,
-    "        await undertaker.inherit(number)\n",
+    "        await undertaker.inherit({ number, gone: context.gone(actor) })\n",
     "        void number\n",
   ),
   fault(
     "undone-before-its-end",
     ALONE,
     BURIAL,
-    "    await gone\n    return this.bury(number, started, undefined)\n",
-    "    void gone\n    return this.bury(number, started, undefined)\n",
+    "    if (!(await this.sees(gone))) return unburied()\n",
+    "    void gone\n",
   ),
   fault(
     "asks-and-goes-on",

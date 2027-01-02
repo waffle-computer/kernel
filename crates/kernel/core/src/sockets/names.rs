@@ -172,7 +172,7 @@ pub enum Purpose {
     Talk,
     /// To have it alone.
     Have,
-    /// To have it, or to listen there, beside others that have `SO_REUSEADDR` too and don't listen.
+    /// To have it, or to listen there, beside others that have `SO_REUSEADDR` too and don't listen. Datagrams never listen.
     Share,
 }
 impl Purpose {
@@ -190,17 +190,19 @@ impl Purpose {
     fn is_about(self, row: &Socket, heard: Marks, kind: SocketType) -> bool {
         let state = row.state().get();
         let marks = row.marks().get();
-        if state == Some(SocketState::Free) || !row.kind().is(kind) || !marks.has(heard) {
+        if matches!(state, Some(SocketState::Free | SocketState::Gone))
+            || !row.kind().is(kind)
+            || !marks.has(heard)
+        {
             return false;
         }
         let listens = state == Some(SocketState::Listening);
         let shares = marks.has(Marks::REUSEADDR);
-        // Datagrams come to whoever has the port.
-        let hears = listens || kind == SocketType::Dgram;
         match self {
             Purpose::Have => true,
-            Purpose::Talk => hears,
-            Purpose::Share => hears || !shares,
+            // Datagrams come to whoever has the port.
+            Purpose::Talk => listens || kind == SocketType::Dgram,
+            Purpose::Share => listens || !shares,
         }
     }
 }
@@ -240,6 +242,28 @@ pub fn at_port(
         }
     }
     None
+}
+/// Who gets a datagram that `from` sends to this port. Of several that share it that is the one that talks to the sender, or else one
+/// that talks to nobody.
+#[inline(always)]
+pub fn hearer(port: u32, heard: Marks, from: &Socket, is_ipv4: bool) -> Option<SocketId> {
+    let mut found = None;
+    for socket in SocketId::first(SocketId::MOST) {
+        let row = socket.row();
+        if !row.port().is(port) || !Purpose::Talk.is_about(row, heard, SocketType::Dgram) {
+            continue;
+        }
+        let peer = row.peer_port().get();
+        let marks = row.marks().get();
+        let is_peer = from.port().is(peer) && marks.has(Marks::PEER_IPV4) == is_ipv4;
+        if peer != 0 && is_peer || !marks.has(Marks::REUSEADDR) {
+            return Some(socket);
+        }
+        if peer == 0 || found.is_none() {
+            found = Some(socket);
+        }
+    }
+    found
 }
 #[inline(never)]
 fn with_name(worker: Owner, bytes: u32, kind: SocketType, purpose: Purpose) -> Option<SocketId> {
@@ -441,7 +465,7 @@ pub fn put_name(worker: Owner, socket: SocketId, of_peer: bool) -> Option<NonZer
     }
     let stage = worker.area().stage();
     if row.domain().is(Domain::Unix) {
-        // One that is closed has taken its name with it.
+        // A closed peer keeps its name until this socket lets go of it.
         let named = if of_peer {
             row.peer().get()
         } else {

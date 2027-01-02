@@ -1,8 +1,8 @@
 /** Several processes with the same bytes. */
 import { type Case, lines } from "../case.ts"
-import { notYet } from "./not-yet.ts"
+import { mapsFiles } from "./maps-files.ts"
 
-/** The same scenes with threads and without. Only a program with threads has a memory that others can map. */
+/** Both programs map shared files. Only `share` also runs the atomic sums case. */
 const PROGRAMS = ["share", "share-alone"] as const
 /** Nothing is shared in this one. */
 const PRIVATE = "private"
@@ -153,11 +153,11 @@ const caseOf = (program: string, { scene, name, out }: Scene): Case => ({
 })
 const cases: readonly Case[] = scenes.flatMap((scene) => {
   const both = PROGRAMS.map((program) => caseOf(program, scene))
-  return scene.scene === PRIVATE ? both : both.map(notYet)
+  return scene.scene === PRIVATE ? both : both.map(mapsFiles)
 })
 const sums = caseOf("share", {
   scene: "sums",
   name: "atomic sums of three processes",
   out: lines("60000 of 60000", "status 0"),
 })
-export default cases.concat(notYet(sums))
+export default cases.concat(mapsFiles(sums))

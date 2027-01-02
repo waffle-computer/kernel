@@ -64,11 +64,35 @@ export class Installer {
     private readonly owners: Owners,
   ) {
     this.parts = page.started.then((started) => {
-      const { files, image, bring, placeCopies, packedProblem, compileAhead, openLanes } = started
+      const {
+        files,
+        image,
+        bring,
+        placeCopies,
+        offerBytes,
+        packedProblem,
+        compileAhead,
+        openLanes,
+      } = started
       const users = new Users(started)
       const places = new Places(files.inRust.placesOf(files), image)
-      const forKernel = { image, bring, placeCopies, packedProblem, compileAhead, openLanes }
-      return { ...forKernel, remember: started.remember, later: page.later, places, users }
+      const forKernel = {
+        image,
+        bring,
+        placeCopies,
+        offerBytes,
+        packedProblem,
+        compileAhead,
+        openLanes,
+      }
+      return {
+        ...forKernel,
+        compiler: started.compiler,
+        remember: started.remember,
+        later: page.later,
+        places,
+        users,
+      }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
@@ -198,14 +222,16 @@ export class Installer {
   // The change
 
   private async place(installed: Installed, signal: AbortSignal | undefined): Promise<void> {
-    const [{ places }] = await Promise.all([this.parts, this.page.afterFileCalls()])
-    for (const { paths, payload } of installed.entries)
+    const [{ places, compiler }] = await Promise.all([this.parts, this.page.afterFileCalls()])
+    for (const { paths, payload } of installed.entries) {
+      if (compiler) payload.offerDigest(compiler)
       for (const path of paths) {
         this.page.ending.mustGoOn()
         if (signal?.aborted) throw cancelled()
         if (await places.take(path, payload.unknown)) installed.made.push(path)
         else installed.kept.push({ path, payload })
       }
+    }
   }
   /** Answers what went wrong. Whatever does, the other steps are done, and nobody gets the paths before the last one. */
   private async uninstall({ entries, hooks, made, kept }: Installed): Promise<unknown[]> {
@@ -225,6 +251,7 @@ export class Installer {
     collect: Collect,
   ): Promise<void> {
     const used = await Promise.all(entries.map((entry) => this.usedOf(users, entry, collect)))
+    await Promise.all(entries.map(({ payload }) => payload.endOffers()))
     for (const path of made.toReversed()) await places.leave(path).catch(collect)
     await Promise.all(entries.map(({ payload }) => payload.close()))
     for (const { path, payload } of kept) await places.empty(path, payload.unknown).catch(collect)
@@ -269,11 +296,10 @@ class NoInterpreter extends Error {
   }
 }
 async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): Promise<void> {
-  const [path] = entry.paths
-  await entry.payload.preload()
+  const program = await entry.payload.preload()
   // A script has nothing to compile.
-  if (entry.interpreter !== undefined) return
-  entry.compiling ??= compileAhead(path).finally(() => (entry.compiling = undefined))
+  if (entry.interpreter !== undefined || program === undefined) return
+  entry.compiling ??= compileAhead(program).finally(() => (entry.compiling = undefined))
   await entry.compiling
 }
 /** Waits for all, and then fails if one did. */

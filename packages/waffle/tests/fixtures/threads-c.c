@@ -260,6 +260,7 @@ static int run_mode(const char *mode) {
     pthread_t late;
     assert(pthread_create(&late, NULL, late_thread, &late) == 0);
     assert(pthread_join(late, NULL) == 0);
+    expect_cwd("/");
 #endif
   } else if (mode[0] == 'r' && mode[1] == 'e' && mode[2] == 'p' && mode[3] == 'e' && mode[4] == 'a' && mode[5] == 't' && mode[6] == '\0') {
     for (int i = 0; i < 8; i++) pair();

@@ -29,7 +29,7 @@ import {
   stayBit,
   stayWord,
 } from "../../../kernel/tables/store.ts"
-import { TOLD_BASE } from "../../../kernel/core/regions.ts"
+import { TOLD_BASE } from "../../../kernel/tables/regions.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
 import { Flow, L as LineWord, RINGS, Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -414,9 +414,10 @@ export class Side {
       hasChanged: this.hasChanged(),
     }
   }
-  /** The tables go to `room`, if there is some. */
+  /** What there is after a stop and `mend`. The tables go to `room`, if there is some. */
   left(room?: Tables): Left {
-    return leftIn(comparable(this.live, room), this.onTerminals())
+    const tables = comparable(this.live, room)
+    return leftIn(tables, this.onTerminals())
   }
   private woken(): readonly number[] {
     return this.wakeWords().flatMap((word, slot) => (word === this.slept[slot] ? [] : [slot]))

@@ -94,7 +94,8 @@ function unreachable(
   })
 }
 
-function mayPass(error: unknown): boolean {
+/** The same request may pass the second time. `compileDriver` has sent it twice by then, the second time past the browser's cache. */
+export function mayPass(error: unknown): boolean {
   if (!(error instanceof RuntimeFileError)) return false
   if (error.reason === RuntimeFileFailure.UNREACHABLE) return true
   return error.status !== undefined && error.status >= FIRST_SERVER_ERROR

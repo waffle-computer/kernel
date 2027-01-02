@@ -151,6 +151,22 @@ const LEFT_OUT_RECORD_STAYS: SuiteMutant = {
 }
 export const fixedMutants: readonly FixedMutant[] = [
   {
+    name: "log-group-wraps",
+    file: LOG,
+    find: "return this.here.group < LAST_GROUP && !this.cannotStartOver",
+    replace: "return !this.cannotStartOver",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.LAST_GROUP,
+  },
+  {
+    name: "file-number-wraps",
+    file: diskFile("loss.ts"),
+    find: "Math.min(LAST_FILE + 1, next + NUMBERS_LEFT_OUT)",
+    replace: "next + NUMBERS_LEFT_OUT",
+    caughtBy: FixedCheck.ROOM,
+    foundIn: FixedSearch.LAST_NUMBER,
+  },
+  {
     // As if a power cut had been here only where the mount itself finds a gap. A wiped commit leaves nothing to find.
     name: "wiped-commit-comes-back",
     file: DISK,
@@ -192,7 +208,7 @@ export const fixedMutants: readonly FixedMutant[] = [
     // Commits go to a segment while the only one that leads there can still be missing.
     name: "next-segment-is-used-at-once",
     file: DISK,
-    find: "    return !isCommit || this.flushUntil(() => this.log.isReady(this.flushes))\n",
+    find: "    return !isCommit || this.makeLogReady()\n",
     replace: "    return true\n",
     caughtBy: FixedCheck.TOLD,
     foundIn: FixedSearch.BIG_COMMIT,

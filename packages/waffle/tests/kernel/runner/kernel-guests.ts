@@ -15,7 +15,7 @@ const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", 
   .map((name) => from("combined", name))
   .concat(
     from("home", "guest"),
-    ["file", "many", "names", "net", "outside", "term", "wait", "watch"].map((name) =>
+    ["file-locks", "many", "names", "net", "outside", "term", "wait", "watch"].map((name) =>
       from("terminals", name),
     ),
     { ...from("terminals", "writers"), isThreaded: false },
@@ -34,6 +34,7 @@ const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", 
     { name: "clock-lane", source: join(SOURCES, "clocks/clock.c") },
     ["late", "held"].map((name) => from("late", name)),
     from("faults", "faults"),
+    from("memory", "maps"),
     { ...from("faults", "plain"), isUnprepared: true },
     // A small editor and a pager, as their authors wrote them.
     {

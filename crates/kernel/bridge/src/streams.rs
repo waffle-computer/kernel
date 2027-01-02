@@ -8,7 +8,7 @@ use crate::program::{Lent, Pieces, Shown, Span};
 use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, begins_anew, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries, let_go_of_files};
-use crate::{Here, again, errno_of, host, once_free, once_free_long, or_no_answer};
+use crate::{Here, again, errno_of, homes, host, once_free, once_free_long, or_no_answer, resizes};
 use abi::layout::{Errno, answer, area, kernel as limits, moved, step, wire};
 use abi::{Answer, IS_FILE, Reply, TO_SAVE};
 
@@ -45,6 +45,7 @@ mod kernel {
         pub safe fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn take_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn write_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
+        pub safe fn give_pages_back(caller: u32) -> Answer;
     }
 }
 /// For files in a folder of the computer.
@@ -222,7 +223,8 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
             if let Some(taken) = taken {
                 return taken.read(fd, done, how);
             }
-            let reply = crate::onward::on_file(fd, kernel::read(caller(), fd, wanted, how));
+            let reply = homes::reading(how, || kernel::read(caller(), fd, wanted, how));
+            let reply = crate::onward::on_file(fd, reply);
             if done == 0 && (wanted > area::STAGE_BYTES || needs_more(reply)) {
                 taken = Taken::by(reply);
             }
@@ -295,7 +297,9 @@ impl Taken {
     fn read(self, fd: i32, done: u32, how: u32) -> Reply {
         match self.bytes - done {
             0 => Reply::with(Answer::DONE, 0),
-            left => kernel::read_at(caller(), fd, self.at + done as f64, left, how),
+            left => homes::reading(how, || {
+                kernel::read_at(caller(), fd, self.at + done as f64, left, how)
+            }),
         }
     }
     /// The call is over, after so many bytes.
@@ -326,10 +330,10 @@ pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out:
         total,
         EndsWith::Less,
         |done, wanted, how| {
-            crate::onward::on_file(
-                fd,
-                kernel::read_at(caller(), fd, from + done as f64, wanted, how),
-            )
+            let reply = homes::reading(how, || {
+                kernel::read_at(caller(), fd, from + done as f64, wanted, how)
+            });
+            crate::onward::on_file(fd, reply)
         },
     );
     settle(Call::ReadAt, out_there, tries, moved, make)
@@ -374,7 +378,7 @@ pub fn read_pieces(
     let mut brought = Span::NONE;
     let end = loop {
         let wanted = total - done;
-        let reply = read(done, wanted, tries.how());
+        let reply = read(done, wanted, tries.how() | step::REPORT_FILES);
         #[cfg(not(feature = "lane"))]
         if ends_with == EndsWith::Nothing
             && let Some(fd) = stream
@@ -402,7 +406,9 @@ pub fn read_pieces(
             Tried::NotHere => break None,
         };
         let needs_more = came & moved::NEEDS_MORE != 0;
-        let came = came & !moved::NEEDS_MORE;
+        let ends_message = came & moved::END_MESSAGE != 0;
+        let came = came & !(moved::NEEDS_MORE | moved::END_MESSAGE);
+        tries.has_files(ends_message);
         let put = put_down(stream, &mut pieces, &mut brought, came, tries.how());
         let Some(placed) = put else {
             tries.over_the_stage();
@@ -412,7 +418,14 @@ pub fn read_pieces(
         if placed < came {
             // Another thread has changed the list, or the bytes went over it. What had no place is lost unless it is still in its
             // pipe, and the call says so if nothing had one.
+            if needs_more {
+                tries.has_kept_file();
+            }
             break Some(Err(Errno::EFAULT.into()));
+        }
+        // As on Linux, also for one that waits for everything. The next step would write over the numbers of the files.
+        if ends_message {
+            break Some(Ok(()));
         }
         if needs_more {
             if tries.hands_on(done) {
@@ -582,7 +595,10 @@ fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> 
         let mut is_file = false;
         let moved = write_pieces(tries, None, list, total, |done, wanted, how| {
             let place = from + done as f64;
-            let reply = kernel::write(caller(), fd, place, wanted, how);
+            let reply = homes::changing(how, || kernel::write(caller(), fd, place, wanted, how));
+            if homes::has_gap(reply) {
+                return resizes::write(fd, place, wanted, how, behind(list, done));
+            }
             is_file = is_file_by_now(reply);
             crate::onward::on_file(fd, reply)
         });
@@ -598,6 +614,12 @@ fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> 
 fn is_file_by_now(step: Reply) -> bool {
     let (said, beside) = step.words();
     said.number() == answer::NOT_HERE && beside == IS_FILE
+}
+/// What is left of the pieces when so many bytes are done.
+#[inline(always)]
+fn behind(mut pieces: Pieces, done: u32) -> Pieces {
+    pieces.skip(done);
+    pieces
 }
 #[inline(always)]
 fn write_nothing(tries: &mut Tries, fd: i32, place: f64, count: u32) -> Moved {
@@ -630,8 +652,13 @@ fn write_at_position(
             }
         }
         let mut is_file = false;
-        let moved = write_pieces(tries, stream, pieces, total, |_, wanted, how| {
-            let reply = kernel::write(caller(), fd, AT_POSITION, wanted, how);
+        let moved = write_pieces(tries, stream, pieces, total, |done, wanted, how| {
+            let reply = homes::changing(how, || {
+                kernel::write(caller(), fd, AT_POSITION, wanted, how)
+            });
+            if homes::has_gap(reply) {
+                return resizes::write(fd, AT_POSITION, wanted, how, behind(pieces, done));
+            }
             is_file = is_file_by_now(reply);
             crate::onward::on_file(fd, reply)
         });
@@ -669,7 +696,7 @@ fn write_long(
         };
         let mut ahead = pieces;
         let poured = ahead.pour(room);
-        let gone = match put_into_file(tries, fd, at, wanted) {
+        let gone = match put_into_file(tries, fd, at, wanted, pieces) {
             Tried::Done(gone) => gone,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),
@@ -718,17 +745,40 @@ fn write_long(
     };
     (moved, taken)
 }
-/// The second half of a step. The bytes stay in the pages while it waits for the lock.
+/// The second half of a step. The bytes stay in the pages while it waits for the lock. When it has to wait for a part of the file, the
+/// pages go back first, because others need them meanwhile. It is done with 0 bytes then, and the step begins anew. They go back too when
+/// it fails: the kernel hears nothing of an errno that JavaScript has for the part.
 #[inline(always)]
-fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32) -> Tried {
+fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32, pieces: Pieces) -> Tried {
     loop {
         // The first half has kept the open file.
         let how = tries.how() | step::AGAIN;
-        let tried = tries.after(kernel::write_pages(caller(), fd, at, wanted, how));
-        if !matches!(tried, Tried::Again) {
-            return tried;
+        let reply = homes::changing(how, || kernel::write_pages(caller(), fd, at, wanted, how));
+        let reply = if homes::has_gap(reply) {
+            resizes::write(fd, at, wanted, how, pieces)
+        } else {
+            reply
+        };
+        let begins_anew = homes::waits_for_part(reply);
+        if begins_anew {
+            give_pages_back();
+        }
+        match tries.after(reply) {
+            Tried::Again if begins_anew => return Tried::Done(0),
+            Tried::Again => {}
+            Tried::Failed(failure) => {
+                give_pages_back();
+                return Tried::Failed(failure);
+            }
+            tried => return tried,
         }
     }
+}
+/// It may have none.
+#[cold]
+#[inline(never)]
+pub fn give_pages_back() {
+    let _ = once_free(|| kernel::give_pages_back(caller()));
 }
 /// Where a write goes that may be to a pipe or a connection. `is_socket` when it may be nothing else.
 #[derive(Clone, Copy)]

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { chromium, firefox, webkit, type Browser, type BrowserType, type Page } from "playwright"
 import { checkExamples } from "./check-examples.ts"
+import { baseCount, catalog, groups } from "../src/data/catalog.ts"
 import { DOCS, GITHUB, SITE_HOME, SOCIAL_CARD, START, WAFFLE_OS_URL } from "../src/home.ts"
 
 const repoRoot = resolve(import.meta.dir, "../..")
@@ -25,6 +26,8 @@ const viewports = [
 type Viewport = (typeof viewports)[number]
 /** Generous cap for something that should happen within a few seconds. */
 const HANG = 30_000
+/** What the filter's first button asks for. */
+const ALL_GROUPS = ""
 
 interface Watch {
   errors: string[]
@@ -287,21 +290,30 @@ async function checkControls(page: Page, label: string) {
   })
   await page.locator("#panel-rust button").click()
   assert.match(await page.locator("#panel-rust [role=status]").innerText(), /Select the code/)
-  for (const [group, expected] of Object.entries({
-    base: 6,
-    wasi: 6,
-    infra: 1,
-    projects: 4,
-    "": 17,
-  })) {
+  await checkFilter(page, label)
+}
+
+/** Each button leaves exactly the entries that the catalog puts in its group, and the first one shows all again. */
+async function checkFilter(page: Page, label: string) {
+  const total = catalog.length
+  for (const group of Object.keys(groups).concat(ALL_GROUPS)) {
+    const expected = catalog
+      .filter((entry) => group === ALL_GROUPS || entry.group === group)
+      .map(({ name }) => name)
+    assert.ok(expected.length > 0, `${label}: no entry in ${group}`)
     await page.locator(`button[data-filter="${group}"]`).click()
-    assert.equal(await page.locator("#bom li:not([hidden])").count(), expected, label)
-    assert.equal(await page.locator("[data-bom-count]").textContent(), `${expected} of 17 entries`)
+    const shown = await page.locator("#bom li:not([hidden]) .package").allTextContents()
+    assert.deepEqual(shown, expected, `${label}: filter "${group}"`)
+    assert.equal(
+      await page.locator("[data-bom-count]").textContent(),
+      `${expected.length} of ${total} entries`,
+    )
   }
 }
 
-async function touchTargets(page: Page, label: string) {
-  const small = await page.evaluate(() =>
+/** Names the buttons and links that are too small to touch right now. */
+const smallTargets = (page: Page) =>
+  page.evaluate(() =>
     Array.from(document.querySelectorAll("button,a"))
       .filter(
         (el) =>
@@ -310,6 +322,15 @@ async function touchTargets(page: Page, label: string) {
       )
       .map((el) => el.textContent?.trim() || el.id),
   )
+
+/** A pressed button shrinks for a moment, so a small one gets time to have its size again. */
+async function touchTargets(page: Page, label: string) {
+  const deadline = Date.now() + HANG
+  let small = await smallTargets(page)
+  while (small.length > 0 && Date.now() < deadline) {
+    await Bun.sleep(50)
+    small = await smallTargets(page)
+  }
   assert.deepEqual(small, [], `${label}: small touch targets`)
 }
 
@@ -365,7 +386,8 @@ async function checkContent(page: Page, label: string) {
     .filter({ has: page.getByText("@waffle-os/git-wasi", { exact: true }) })
   assert.equal(await git.locator(".license").textContent(), "GPL-2.0-only")
   assert.ok(await git.locator(".license").isVisible())
-  assert.match(await page.locator("#bom li").first().innerText(), /38 commands/)
+  const base = await page.locator("#bom li").first().innerText()
+  assert.ok(base.includes(`${baseCount} commands`), `${label}: ${base}`)
 }
 
 async function checkHome(browser: Browser, engine: string, viewport: Viewport) {
@@ -460,7 +482,7 @@ async function checkStatic(browser: Browser, engine: string, compile: boolean) {
     await checkStill(page)
     assert.equal(await page.locator(".code:visible").count(), 7)
     assert.equal(await page.locator("#details svg:visible").count(), 4)
-    assert.equal(await page.locator("#bom li:visible").count(), 17)
+    assert.equal(await page.locator("#bom li:visible").count(), catalog.length)
     assert.equal(await page.locator("button:visible").count(), 0)
     assert.deepEqual(watch.foreign, [])
     if (compile) {

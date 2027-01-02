@@ -107,14 +107,16 @@ const EXPECTED = lines(
   "a program was refused: 1",
   "fork: right",
   "exec: right",
+  "several at once: right",
   "refused",
   "spawn again: ok",
   "fork again: ok",
   "exec again: ok",
 )
-async function withoutMemory(page: KernelPage): Promise<string | undefined> {
+/** `script` runs the program, and says how it ended. */
+async function withoutMemory(page: KernelPage, script: string): Promise<string | undefined> {
   await page.boot()
-  await page.call("begin", "exec /tests/processes/no-memory")
+  await page.call("begin", script)
   await printed(page, /^(ready|status .*)$/m)
   await takes(page, GREEDY_HOG)
   try {
@@ -126,14 +128,21 @@ async function withoutMemory(page: KernelPage): Promise<string | undefined> {
   // What the kernel tells the page comes behind that.
   return said.startsWith(`${EXPECTED}status 0`) ? undefined : `it said:\n${said}`
 }
-/** Their Workers keep the instance of the first one, and let go that of the second, which is too large. Neither forks. */
-const LEFT_BEHIND = ["exec cat </dev/null", `exec ${WIDE}`]
+/** In pages of 64 KiB. No Worker keeps an instance that has grown so much. */
+const TOO_MUCH_GROWTH = 128
+/** Their Workers keep the instance of the first one, and let go that of the second. Neither forks. */
+const LEFT_BEHIND = ["exec cat </dev/null", `exec memory grow ${TOO_MUCH_GROWTH}`]
+const SAID = ["", "zeros\n"]
 /** All that is left when the tool comes is what Workers only keep, and what their engines have not collected yet. */
 async function firstFork(page: KernelPage, tool: HeldTool): Promise<string | undefined> {
   await page.boot()
   const { isAsked, comes } = tool.hold()
   try {
-    await Promise.all(LEFT_BEHIND.concat(LEFT_BEHIND, LEFT_BEHIND).map((script) => page.sh(script)))
+    const before = await Promise.all(
+      LEFT_BEHIND.concat(LEFT_BEHIND, LEFT_BEHIND).map((script) => page.sh(script)),
+    )
+    const wrong = before.find(({ out, status }, i) => status !== 0 || out !== SAID[i % SAID.length])
+    if (wrong) return `a program before it ended with ${wrong.status} and said:\n${wrong.out}`
     const ended = page.sh("exec /usr/bin/forker")
     const early = await Promise.race([isAsked, ended])
     if (early) return `it did not ask the server for the tool:\n${early.out}`
@@ -145,6 +154,27 @@ async function firstFork(page: KernelPage, tool: HeldTool): Promise<string | und
     comes()
     await givesBack(page)
   }
+}
+/** In so many loops at once, one after the other. Chromium has room for about 124 memories. */
+const AT_ONCE = 4
+const STARTS = 150
+const loopOf = (command: string): string => `(i=0; refused=0
+  while [ $i -lt ${STARTS} ]; do ${command} || refused=$((refused+1)); i=$((i+1)); done 2>/dev/null
+  echo "$i starts, $refused refused") &`
+/** Other programs need memory beside them. */
+const START_MANY = Array<string>(AT_ONCE)
+  .fill(loopOf(`jsguest -e "os.exit(0)"`))
+  .concat(loopOf(`[ "$(echo all | cat | cat | cat)" = all ]`), "wait")
+  .join("\n")
+/**
+ * Each program with an adapter has a Worker and a memory of its own, and both go with it. These stand still at their end, and Chromium
+ * lets such a Worker go on for two seconds.
+ */
+async function manyAdapters(page: KernelPage): Promise<string | undefined> {
+  await page.boot({ workers: 4, runners: 4, host: { lanes: ["jsguest"] } })
+  const { out } = await page.sh(START_MANY)
+  const wanted = `${STARTS} starts, 0 refused\n`.repeat(AT_ONCE + 1)
+  return out === wanted ? undefined : `it said:\n${out}`
 }
 async function withLittle(page: KernelPage): Promise<string | undefined> {
   await page.boot({ host: { memory: LITTLE } })
@@ -169,6 +199,10 @@ const CASES = [
     engines: LIMITED,
   },
   {
+    name: "programs with adapters start hundreds of times, four at once",
+    play: manyAdapters,
+  },
+  {
     name: "a program whose memory may have 3.75 GiB works above 2 GiB",
     play: large,
   },
@@ -178,7 +212,12 @@ const CASES = [
   },
   {
     name: "without memory nothing starts and nobody ends, and later all goes on",
-    play: withoutMemory,
+    play: (page: KernelPage) => withoutMemory(page, "exec /tests/processes/no-memory"),
+    engines: LIMITED,
+  },
+  {
+    name: "nor in the background, where other Workers start the programs",
+    play: (page: KernelPage) => withoutMemory(page, "/tests/processes/no-memory & wait $!"),
     engines: LIMITED,
   },
 ]
@@ -191,7 +230,7 @@ const suite: Suite = {
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  guests: () => kernelGuests(...USUAL, "forker").concat(programs),
+  guests: () => kernelGuests(...USUAL, "forker", "jsguest").concat(programs),
   async run(run: TestRun) {
     const tool = new HeldTool()
     const page = await KernelPage.open(run, { respond: tool.respond })

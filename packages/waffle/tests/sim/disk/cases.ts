@@ -1,9 +1,10 @@
 import { Aim, type Target } from "./aims.ts"
+import { clockCases } from "./clock-cases.ts"
 import { Engine, FaultKind, IoCall, type CallPoint, type Fault } from "./device.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { AfterFailure, NOTHING_SURVIVES, Survival, type Survivors } from "./medium.ts"
 import { KEPT, OpKind, type Op } from "./model.ts"
-import { FILLED, op, turn, type DiskInput } from "./scenario.ts"
+import { FILLED, op, scenario, turn, type DiskInput } from "./scenario.ts"
 import { End, type Turn } from "./tab.ts"
 import { BLOCK } from "./whole-roots.ts"
 
@@ -166,23 +167,6 @@ const usesBlockAgainUnasked = (faults: readonly Fault[]): Turn =>
 /** So many reads in a row. Two attempts to write contents again need fewer, three need more. */
 const SOME = 8
 
-/** A trace has room for each object only once, so requests that are used twice become two. */
-function scenario(engine: Engine, ...turns: readonly Turn[]): DiskInput {
-  const everything = { calls: null, faultKinds: null, ends: null }
-  const plain = {
-    pages: 256,
-    filled: 0,
-    names: 0,
-    isPacked: false,
-    isForgetful: false,
-    harms: 0,
-    loose: 0,
-    tabs: 3,
-    inTurns: false,
-    old: 0,
-  }
-  return JSON.parse(JSON.stringify({ ...plain, ...everything, engine, turns })) as DiskInput
-}
 /** The same where free blocks are used again at once. */
 const packed = (engine: Engine, ...turns: readonly Turn[]): DiskInput => ({
   ...scenario(engine, ...turns),
@@ -1832,11 +1816,11 @@ export const cases = {
   ),
   /**
    * The file with the highest number is deleted, and a new tree has only what is left. The next owner must not give that
-   * number away again.
+   * number away again. By then both root records lead to a tree from after the removal, so that the log doesn't tell of it.
    */
   "number-of-a-deleted-file": scenario(
     CHROMIUM,
-    turn([write, other, sync, unlinkOther, sync, rest, ...namesTree], NEW_TREES),
+    turn([write, other, sync, unlinkOther, sync, rest, ...settlesTrees], NEW_TREES),
     turn([op(OpKind.WRITE, { path: "/c", length: BLOCK }), sync]),
     turn([read]),
   ),
@@ -1978,6 +1962,7 @@ export const cases = {
     turn([other, sync, meanwhile(empty), meanwhile(empty), sync, empty, empty, sync]),
     turn([read]),
   ),
+  ...clockCases,
   /** Of a long file most pages are there, and whoever empties it is ended on the way. */
   "emptying-ends-between-two-steps": scenario(
     CHROMIUM,

@@ -52,7 +52,23 @@ For prepared executable files outside the catalog, supply trusted receipts
 with `createRuntime({ preparedReceipts: [receipt] })`. A registered program's
 `prepared` field vouches for those bytes, so a copy of its file runs as well. See [prepared programs](../host-abi.md#prepared-programs).
 
-Keep supplying receipts for programs you need on later visits. A saved
+In a browser an installed program can run while its file still holds only the
+digest. Reading the file then asks the package for the bytes again. If the source
+fails or the package is removed, the read tries the next installed package with
+the same digest, including packages installed during the read. It asks each
+source at most once and makes at most twice as many attempts as there were
+sources at the start. If all fail, the first error other than an abort takes
+precedence. Cancelling the read stops it entirely.
+
+Install the package on each visit. A rename or a hard link keeps the same file and digest.
+A pending file moved away from the installation path needs a package with that
+exact build. Installing another build updates the package path, including any
+hard links to the same file. A detached file awaiting the old digest still needs
+the old build. An ordinary copy made with `cp` has its own bytes.
+
+A receipt or a remembered digest can authorize a copy that has bytes. Neither
+supplies the bytes for a pending file. Keep supplying receipts for copies you
+need on later visits. A saved
 workspace can [remember up to 512 hashes](../architecture.md#which-programs-the-kernel-trusts).
 Older entries can be evicted. Writes run in the background and reads can
 fail or arrive too late for a launch.
@@ -62,6 +78,9 @@ fail or arrive too late for a launch.
 - A duplicate path in the request or a path already registered raises `ProgramConflictError` before installation starts. No files change and no `dispose` hook runs.
 - A collision on disk during installation rolls back the registrations and files created by this call and runs the packages' `dispose` hooks. Waffle can reuse an unchanged executable left by an earlier visit.
 - A failed fetch or `source()`, and bytes that are cut off, aren't a program or don't match their receipt, end only that start, with `EIO`. `onLoad` gets the reason, and the next start loads the program again. Wasm that arrives whole and still can't run gives `ENOEXEC`.
+- If a browser Worker ends while compiling, the runtime tries the load once more in a replacement or another available Worker.
+- When a browser reports exhausted executable memory as a WebAssembly `CompileError`, the start fails with `EIO` and the next start tries again. This applies to streamed programs, programs in the system image and programs compiled from a whole file.
+- For programs compiled during download, the kernel remembers a retired import or an incompatible packed program after verifying the bytes. Later starts report `ENOEXEC` without another download. Other compiler refusals of verified code give `ENOEXEC` for that start alone. An explicit `preload()` retries either kind of refusal.
 - The kernel accepts [threaded programs](../host-abi.md#threaded-program-imports). Invalid thread imports or an incompatible shared memory declaration fail admission with `ENOEXEC`. A program that uses [exec](../host-abi.md#process-image-replacement) needs enough memory for both the running and reserved images.
 
 ## Uninstall

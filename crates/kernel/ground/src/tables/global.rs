@@ -103,6 +103,8 @@ globals! {
     proc_high: Word<u32> = PROC_HIGH;
     /// From this row on, there has never been a `signalfd`.
     signal_file_high: Word<u32> = SIGNAL_FILE_HIGH;
+    /// Highest one-based row ever used for a mapped part. Freeing it does not lower the bound.
+    part_high: Word<u32> = PART_HIGH;
     /// The longest idle time that `/proc` has told anybody, in ticks.
     idle: Word<u32> = IDLE;
     /// Up to when the load averages count, in ticks, and for how many milliseconds programs had run by then.

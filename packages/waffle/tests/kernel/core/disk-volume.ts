@@ -79,7 +79,7 @@ export class Volume {
   private onStep: (() => void) | undefined
   private onLook: (() => void) | undefined
   private someone: Hand | undefined
-  constructor(rows = ROWS) {
+  constructor(rows = ROWS, pages = PAGES) {
     const made: { disk: SharedDisk; core: Interrupted }[] = []
     const open = (memory: SharedArrayBuffer, at: KernelLayout): void => {
       let core: Interrupted | undefined
@@ -92,7 +92,7 @@ export class Volume {
       disk.onAnswered = side.answered
       made.push({ disk, core })
     }
-    const world = worldOn(open, { pages: PAGES, rows })
+    const world = worldOn(open, { pages, rows })
     this.disk = made[0]!.disk
     this.core = made[0]!.core
     this.at = world.at
@@ -181,7 +181,7 @@ export class Volume {
 }
 
 /** The pages of a file that are in memory, in their order in the file. Those of its map are not among them. */
-export function pagesOf({ h }: Volume, path: string): number[] {
+export function pagesOf({ h }: Pick<Volume, "h">, path: string): number[] {
   const { store, at } = h.world
   const row = at.inode + h.world.rowOf(path) * InodeField.WORDS
   const direct = store.subarray(row + InodeField.DIRECT, row + InodeField.DIRECT + DIRECT_PAGES)

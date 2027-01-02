@@ -1,7 +1,7 @@
-import { fileAt, Head, InodeField, ModeFlag } from "../../../kernel/tables/store.ts"
+import { fileAt, FIRST_VOLUME, Head, InodeField, ModeFlag } from "../../../kernel/tables/store.ts"
 import { HandleField } from "../../kernel/core.ts"
-import type { Stat } from "../../../kernel/tables/files.ts"
-import { TIME_WORDS, TYPE_SHIFT } from "../../../store/log/records.ts"
+import { type Stat, Time } from "../../../kernel/tables/files.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import type { Tables } from "./calls.ts"
 
 const WORD_BYTES = 4
@@ -30,10 +30,21 @@ export class FileRows {
     const size = this.wordOf(this.openedBy(handle), InodeField.SIZE)
     return this.view.getFloat64(size * WORD_BYTES, true)
   }
-  /** When an open file changed, as the two words of a time. It may have no name any more. */
-  changedAt(handle: number): Int32Array {
-    const at = this.wordOf(this.openedBy(handle), InodeField.CTIME)
-    return this.words.slice(at, at + TIME_WORDS)
+  /** The number of an open file and its times, as a call that finds it by its name says them. */
+  statOf(handle: number): Pick<Stat, "ino" | "times"> {
+    return this.timesIn(this.openedBy(handle))
+  }
+  /** The same of a file with this number in the volume of all programs, when it is in memory. */
+  statOfFile(ino: number): Pick<Stat, "ino" | "times"> | undefined {
+    const row = this.findRow(ino, FIRST_VOLUME)
+    return row === undefined ? undefined : this.timesIn(row)
+  }
+  private timesIn(row: number): Pick<Stat, "ino" | "times"> {
+    const at = this.wordOf(row, InodeField.ATIME)
+    const times = new Int32Array(Time.WORDS)
+    times.set(this.words.subarray(at, at + Time.CONTENTS))
+    times.set(this.contentsAt(row), Time.CONTENTS)
+    return { ino: fileAt(this.words, this.tables.at, row), times }
   }
   /** A bit when the file is one of the system image, else 0. */
   imageBitOf(row: number): number {
@@ -41,6 +52,11 @@ export class FileRows {
   }
   /** The row of a file that a call has just found. */
   rowOf({ ino, volume }: Stat): number {
+    const row = this.findRow(ino, volume)
+    if (row !== undefined) return row
+    throw new Error(`no row has the file ${ino} that a call has just found`)
+  }
+  private findRow(ino: number, volume: number): number | undefined {
     const { at } = this.tables
     const end = this.words[Head.INODE_HIGH]!
     for (let row = 0; row < end; row++) {
@@ -48,7 +64,7 @@ export class FileRows {
       if (this.get(row, InodeField.VOLUME) !== volume) continue
       if (fileAt(this.words, at, row) === ino) return row
     }
-    throw new Error(`no row has the file ${ino} that a call has just found`)
+    return undefined
   }
   /** Whether something stands for the contents of a file, which are elsewhere. */
   isElsewhere(row: number): boolean {

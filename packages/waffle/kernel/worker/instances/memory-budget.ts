@@ -3,7 +3,7 @@
  * it. Each Worker counts its own in the tables, so the count is right when a Worker lives longer than its programs, and
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
-import { ForRoom, type Rounds, type Task } from "../task/task.ts"
+import { ForRoom, type Rounds, type Task, type Turns } from "../task/task.ts"
 import type { WorkerKernel as Kernel } from "../task/binding.ts"
 import type { MemoryLimits, MemoryRoom } from "../../tables/process.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
@@ -21,11 +21,26 @@ export const MEMORY: MemoryLimits = {
 }
 
 /** How often somebody who needs memory asks all Workers to make room, and how long each time takes. */
+interface Patience {
+  readonly tries: number
+  readonly waitMs: number
+}
 export const ROOM_TRIES = 8
-const ROOM_WAIT_MS = 25
-/** The same for a process that ends without it, because nobody can tell it any more that there is none. That is three seconds. */
+const SHORT: Patience = { tries: ROOM_TRIES, waitMs: 25 }
+/**
+ * The same for a process that ends without it, because nobody can tell it any more that there is none. Also while Workers that the
+ * page has ended still have their memories, which in Chromium takes up to two seconds. That is three seconds.
+ */
 export const LAST_TRIES = 30
-const LAST_WAIT_MS = 100
+const LONG: Patience = { tries: LAST_TRIES, waitMs: 100 }
+/** The turns that still count. When a wait becomes a long one it begins anew, and that only once, so every wait has an end. */
+const stillCounting = <T extends Turns>(turns: T | undefined, patience: Patience): T | undefined =>
+  patience === LONG && !turns?.wasLong ? undefined : turns
+/** What is left of them after the next one. */
+const turnsAfter = (turns: Turns | undefined, patience: Patience): Turns => ({
+  left: Math.min(turns?.left ?? Infinity, patience.tries) - 1,
+  wasLong: patience === LONG || turns?.wasLong === true,
+})
 
 /** Memory that counts although no program has it. */
 export interface Held {
@@ -83,13 +98,26 @@ export class MemoryBudget {
   empty(maximum: number | undefined, most: number): WebAssembly.Memory | undefined {
     if (this.memories >= most || !this.reserveIn(this.mostFor(1), 1)) return undefined
     try {
+      return this.makeEmpty(maximum)
+    } catch {
+      return undefined
+    }
+  }
+  /** The same for a program that can't do without. Throws when there is no room. */
+  emptyFor(maximum: number | undefined): WebAssembly.Memory {
+    this.need(1, this.mostFor(1))
+    return this.makeEmpty(maximum)
+  }
+  /** Its page counts already. */
+  private makeEmpty(maximum: number | undefined): WebAssembly.Memory {
+    try {
       const limits = maximum === undefined ? { initial: 1 } : { initial: 1, maximum }
       const memory = new WebAssembly.Memory(limits)
       this.countMemories(1)
       return memory
-    } catch {
+    } catch (error) {
       this.count(-1)
-      return undefined
+      throw error
     }
   }
   /** The same in a `memory` that another program has left. That counts already, and goes when nothing comes of it. */
@@ -252,16 +280,22 @@ export class MemoryBudget {
       if (isExhausted(before)) kernel.starve(true)
       return 0
     }
-    const isOver = rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)
+    const patience = isLast ? LONG : this.patienceAfter(why)
+    const counting = stillCounting(rounds, patience)
+    const isOver = counting && (counting.left === 0 || kernel.memoryHeld() >= counting.held)
     if (isOver || !mayPass(why)) return -reasonOf(why)
     kernel.starve(isExhausted(why))
     const canChange = isLast || isExhausted(why) || why instanceof NotHeardYet
     const next = {
+      ...turnsAfter(counting, patience),
       held: canChange ? Infinity : kernel.memoryHeld(),
-      until: performance.now() + (isLast ? LAST_WAIT_MS : ROOM_WAIT_MS),
-      left: (rounds?.left ?? (isLast ? LAST_TRIES : ROOM_TRIES)) - 1,
+      until: performance.now() + patience.waitMs,
     }
     return this.waitFor(p, at, next, rounds ? ForRoom.GOES_ON : ForRoom.BEGINS)
+  }
+  /** Only the engine gets something back when a Worker goes that the page has ended. */
+  private patienceAfter(why: unknown): Patience {
+    return isExhausted(why) && this.kernel.leavingWorkers() > 0 ? LONG : SHORT
   }
   /**
    * The same for work that takes its time, and that several processes may wait for: what `make` makes, once the engine has memory for
@@ -273,6 +307,7 @@ export class MemoryBudget {
     isWanted: () => boolean,
     mayComeLater: (error: unknown) => boolean,
   ): Promise<Made> {
+    let turns: Turns | undefined
     for (let round = 0; ; round++) {
       const { made, error } = await tried(make)
       if (made !== undefined) {
@@ -280,15 +315,21 @@ export class MemoryBudget {
         if (round === 1 && isWanted()) this.kernel.starve(true)
         return made
       }
-      if (round > ROOM_TRIES || !isWanted() || !mayComeLater(error)) throw error
-      if (round > 0) await this.othersMakeRoom()
+      const patience = this.patienceAfter(error)
+      const counting = stillCounting(turns, patience)
+      if (counting?.left === 0 || !isWanted() || !mayComeLater(error)) throw error
+      // After the first try this Worker only gives up something itself.
+      if (round > 0) {
+        turns = turnsAfter(counting, patience)
+        await this.othersMakeRoom(patience.waitMs)
+      }
       if (!isWanted()) throw error
       this.giveUp(true)
     }
   }
-  private async othersMakeRoom(): Promise<void> {
+  private async othersMakeRoom(waitMs: number): Promise<void> {
     this.kernel.starve(true)
-    await new Promise<void>((goOn) => void setTimeout(goOn, ROOM_WAIT_MS))
+    await new Promise<void>((goOn) => void setTimeout(goOn, waitMs))
   }
   private waitFor(p: Task, at: Waiting, rounds: Rounds, needsRoom: ForRoom): number {
     at.rounds = rounds

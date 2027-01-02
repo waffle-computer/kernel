@@ -1,5 +1,5 @@
 /** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
-import { ofWall, sharedNow, toShared } from "../../store/clock.ts"
+import { fileNow, ofWall, sharedNow, toShared } from "../../store/clock.ts"
 import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import { G } from "../tables/layout.ts"
@@ -259,7 +259,7 @@ export class RustCore extends HostCalls {
     return (this.bridgeCalls ??= offeredBy(this.modules.bridge))
   }
   protected now(): number {
-    return Date.now()
+    return fileNow()
   }
   /** On the clock of the times in the tables, which nobody sets. Those of files are on the other one. */
   protected moment(): number {

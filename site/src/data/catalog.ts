@@ -1,8 +1,12 @@
 import { BUILD_RECIPES_URL, GITHUB, PROJECTS } from "../home"
 import relay from "../../../packages/waffle-relay/package.json"
 
-// 32 coreutils + 2 findutils + grep + 2 ripgrep + sed, built in waffle-computer/build-recipes.
-export const baseCount = 38
+export const programRelease = "programs-v0.0.45"
+export const catalogUrl = `https://packages.waffleos.dev/v1/program-releases/${programRelease}/catalog.json`
+const recipes = `${BUILD_RECIPES_URL}/tree/${programRelease}`
+
+// 46 coreutils + 2 ripgrep, built in waffle-computer/build-recipes.
+export const baseCount = 48
 
 const Group = {
   Base: "base",
@@ -39,19 +43,19 @@ function recipe(
     license,
     note,
     group,
-    href: family ? `${BUILD_RECIPES_URL}/tree/main/packages/${family}` : BUILD_RECIPES_URL,
+    href: family ? `${recipes}/packages/${family}` : recipes,
   }
 }
 
-// Program recipes live in waffle-computer/build-recipes and publish waffle-program-release/5
+// Program recipes live in waffle-computer/build-recipes and publish waffle-program-release/7
 // releases to packages.waffleos.dev. Archives carry full third-party notices.
 const packages: readonly Entry[] = [
   recipe(
     Group.Base,
-    "@waffle-os/base",
+    "baseFamilies",
     undefined,
-    "MIT",
-    `${baseCount} commands with permissive dependencies`,
+    "Permissive",
+    `${baseCount} commands from coreutils and ripgrep`,
   ),
   recipe(
     Group.Base,
@@ -60,23 +64,8 @@ const packages: readonly Entry[] = [
     "MIT AND X11-distribute-modifications-variant",
     "Unix utilities including threaded dd",
   ),
-  recipe(
-    Group.Base,
-    "@waffle-os/findutils",
-    "findutils",
-    "MIT",
-    "Find paths and pass arguments with xargs",
-  ),
-  recipe(Group.Base, "@waffle-os/grep", "grep", "MIT AND BSD-2-Clause", "FreeBSD grep"),
   recipe(Group.Base, "@waffle-os/ripgrep", "ripgrep", "MIT", "Recursive search with rg"),
-  recipe(Group.Base, "@waffle-os/sed", "sed", "MIT", "Stream editing with uutils sed"),
-  recipe(
-    Group.Wasi,
-    "@waffle-os/git-wasi",
-    "git-wasi",
-    "GPL-2.0-only",
-    "Git 2.56.0 for WASI",
-  ),
+  recipe(Group.Wasi, "@waffle-os/git-wasi", "git-wasi", "GPL-2.0-only", "Git 2.56.0 for WASI"),
   recipe(
     Group.Wasi,
     "@waffle-os/python",
@@ -92,8 +81,24 @@ const packages: readonly Entry[] = [
     "@waffle-os/diffutils",
     "diffutils",
     "MIT AND GPL-3.0-or-later",
-    "GNU diff and cmp",
+    "GNU diff, cmp, diff3 and sdiff",
   ),
+  recipe(
+    Group.Wasi,
+    "@waffle-os/sed",
+    "sed",
+    "MIT AND GPL-3.0-or-later",
+    "Stream editing with GNU sed",
+  ),
+  recipe(
+    Group.Wasi,
+    "@waffle-os/findutils",
+    "findutils",
+    "MIT AND GPL-3.0-or-later",
+    "GNU find and xargs",
+  ),
+  recipe(Group.Wasi, "@waffle-os/grep", "grep", "MIT AND GPL-3.0-or-later", "GNU grep with PCRE2"),
+  recipe(Group.Wasi, "@waffle-os/xan", "xan", "GPL-3.0-or-later", "Query and transform CSV files"),
   {
     name: relay.name,
     license: relay.license,
@@ -118,9 +123,9 @@ const projects = (Object.keys(PROJECTS) as (keyof typeof PROJECTS)[]).map((name)
 export const catalog = packages.concat(projects)
 export const workloads = [
   ["Git 2.56.0", "Upstream Git in @waffle-os/git-wasi"],
-  ["CPython 3.15.2", "One archive with the standard library and os.fork()"],
+  ["CPython 3.15.2", "Interpreter with a separate standard library archive"],
   ["dash", "Unmodified shell with continuation fork"],
   ["yaml-cpp 0.9.0", "C++20 build with Wasm exceptions"],
   ["weston-simple-shm", "Wayland SDK build fixture only"],
-  ["@waffle-os/base", `${baseCount} commands including grep, rg and dd`],
+  ["Base families", `${baseCount} commands including rg and dd`],
 ] as const

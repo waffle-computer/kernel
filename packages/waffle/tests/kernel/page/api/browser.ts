@@ -6,14 +6,19 @@ import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { aheadCases } from "./adapters/ahead-cases.ts"
 import { adapterCases } from "./adapters/cases.ts"
 import { handingCases } from "./adapters/handing-cases.ts"
+import { memoryCases } from "./adapters/memory-cases.ts"
 import { portCases } from "./adapters/port-cases.ts"
 import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
 import { catalogCases } from "./catalog/cases.ts"
 import { copiesCases } from "./catalog/copies-cases.ts"
+import { imagePreloadCases } from "./catalog/image-preload-cases.ts"
+import { lostCopiesCases } from "./catalog/lost-copies-cases.ts"
 import { partsCases } from "./catalog/parts-cases.ts"
 import { rememberedCases } from "./catalog/remembered-cases.ts"
+import { streamingCases } from "./catalog/streaming-cases.ts"
+import { streamFailureCases } from "./catalog/stream-failure-cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
 import { lateFileCases } from "./late-files/cases.ts"
@@ -55,9 +60,17 @@ import "../../../page/page-life/stopped.ts"
 import "../../../page/page-life/stuck.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
-  adapters: adapterCases.concat(portCases, aheadCases, handingCases),
+  adapters: adapterCases.concat(portCases, aheadCases, handingCases, memoryCases),
   boot: bootCases.concat(bootEndCases),
-  catalog: catalogCases.concat(partsCases, copiesCases, rememberedCases),
+  catalog: catalogCases.concat(
+    partsCases,
+    copiesCases,
+    lostCopiesCases,
+    rememberedCases,
+    streamingCases,
+    streamFailureCases,
+    imagePreloadCases,
+  ),
   commands: commandCases,
   files: filesCases,
   "late-files": lateFileCases,

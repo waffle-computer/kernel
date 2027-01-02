@@ -74,6 +74,16 @@ const cases: readonly Case[] = [
     out: lines("it has just begun"),
   },
   {
+    name: "large appends of two programs are whole",
+    script: "large append log a & large append log b & wait; large look log; rm log here",
+    out: lines("24 records, 0 torn"),
+  },
+  {
+    name: "long lists of arguments arrive",
+    script: "large start 2000; large start 5000; large start 40000",
+    out: lines("2000 names, 2000 right", "5000 names, 5000 right", "40000 names, 40000 right"),
+  },
+  {
     name: "a program that starts another one",
     script: "starts echo hello",
     out: lines("hello", "exit 0"),

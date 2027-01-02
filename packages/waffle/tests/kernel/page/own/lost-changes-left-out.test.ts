@@ -9,7 +9,7 @@ import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import { BadFile } from "../../../store/bad-file.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { chooseForFile } from "../../scene.ts"
-import { NAME, type Page, Site } from "./played-pages.ts"
+import { NAME, type Page, setFileTime, Site } from "./played-pages.ts"
 
 await chooseForFile(afterAll)
 
@@ -43,9 +43,9 @@ async function begin(site: Site, file: MemoryFile): Promise<Page> {
 /** `/last` is in the last commit, and the disk never got that. Its page was closed meanwhile, and the next one has begun. */
 async function afterFailedSave(): Promise<{ site: Site; file: WatchedFile; next: Page }> {
   const [site, file] = [new Site(), new WatchedFile()]
-  setSystemTime(SAVED_AT)
+  setFileTime(SAVED_AT)
   const page = await site.open({ file })
-  setSystemTime(CHANGED_AT)
+  setFileTime(CHANGED_AT)
   page.fill("/last")
   setSystemTime(CLOSED_AT)
   file.failsOnce = true

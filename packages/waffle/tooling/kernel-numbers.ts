@@ -38,6 +38,7 @@ import {
   Caller,
   Claimed,
   DiskList,
+  END_MESSAGE,
   FolderFile,
   GoesOn,
   InputDemand,
@@ -88,7 +89,7 @@ import {
 } from "../kernel/tables/process.ts"
 import * as kernel from "../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../kernel/tables/memory.ts"
-import * as regions from "../kernel/core/regions.ts"
+import * as regions from "../kernel/tables/regions.ts"
 import * as store from "../kernel/tables/store.ts"
 import { Record as LogRecord, Saved, SavedName } from "../store/log/records.ts"
 import {
@@ -276,6 +277,11 @@ const processes: readonly Numbers[] = [
   fields("pipe", kernel.I),
   fields("worker", kernel.W),
   fields("memory", kernel.M),
+  states("MemoryObjectKind", regions.MemoryObjectKind),
+  unsigned("memfd", regions.Memfd),
+  fields("memory_object", regions.MemoryObject),
+  fields("memory_part", regions.MemoryPart),
+  fields("memory_map", regions.MemoryMap),
   fields("command", Command),
   states("ProcEntry", entriesOfProc()),
   values("proc_file", { ENTRIES }),
@@ -385,6 +391,7 @@ const features: readonly Numbers[] = [
   states("EpollControl", Ctl),
   fields("socket", rows.Socket),
   fields("network", rows.Network),
+  fields("passed_file", rows.PassedFile),
   fields("datagram", rows.Datagram),
   fields("lock", rows.Lock),
   fields("lock_wait", rows.LockWait),
@@ -497,6 +504,8 @@ export const PLACES = {
   HandleNotFree: 29,
   FreeInode: 30,
   UnfinishedInode: 31,
+  QueuedRowWithoutFile: 32,
+  DroppedRowWithoutFile: 33,
 } as const
 
 const core: readonly Numbers[] = [
@@ -505,7 +514,7 @@ const core: readonly Numbers[] = [
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
-  unsigned("moved", { NEEDS_MORE }),
+  unsigned("moved", { END_MESSAGE, NEEDS_MORE }),
   values("open_how", OpenHow),
   unsigned("open_has", OpenHas),
   unsigned("spawn_how", SpawnHow),
@@ -526,7 +535,7 @@ const core: readonly Numbers[] = [
   unsigned("making_how", MakingHow),
   fields("order", ORDER, [["FILE_SIZE", "UID"]]),
   unsigned("area", AREA),
-  unsigned("lane", { WINDOW_BYTES: lane.WINDOW_BYTES }),
+  unsigned("lane", { WINDOW_BYTES: lane.WINDOW_BYTES, AHEAD_BYTES: lane.AHEAD_BYTES }),
   fields("kept", KEPT),
   states("Wants", Wants),
   fields("wanted", WANTED_NAME),
