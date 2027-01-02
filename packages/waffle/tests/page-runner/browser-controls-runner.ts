@@ -41,7 +41,11 @@ function stderrDeadline(exited: Promise<number>, cancellation: AbortController) 
 function ignoreForwardingFailure(): void {}
 
 /** Observe the OS exit, not Bun's exit event, which can report 0 for an unhandled rejection. */
-export async function runControlProcess(command: string[], resultPath: string): Promise<number> {
+export async function runControlProcess(
+  command: string[],
+  resultPath: string,
+  stderrSource = (child: ReturnType<typeof spawnControls>) => child.stderr,
+): Promise<number> {
   const controlsPath = `${resultPath}.controls.json`
   const stderrPath = `${resultPath}.stderr.log`
   await writeResult(controlsPath, [])
@@ -63,7 +67,7 @@ export async function runControlProcess(command: string[], resultPath: string): 
     async () => {
       try {
         child = spawnControls(command, controlsPath)
-        forwarding = forwardErrors(child.stderr, stderr, cancellation.signal)
+        forwarding = forwardErrors(stderrSource(child), stderr, cancellation.signal)
         drainTimer = stderrDeadline(child.exited, cancellation)
         await Promise.all([child.exited, forwarding])
       } catch (error) {

@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { testCap } from "../subprocess-caps.ts"
+import { runControlProcess } from "./browser-controls-runner.js"
 import { type StallSession, stalledTest } from "./browser-controls-stall.js"
 import { scratchTemplate, SUPERVISED_TMPDIR_LAYOUT } from "../../testing/browser-tmpdir.js"
 import { SUPERVISOR_RETIRE_MS } from "../../testing/process-exit.js"
@@ -110,6 +111,30 @@ test.concurrent("browser controls retain default results after removing owned sc
     const summary = await Bun.file(join(root, ".browser-controls", result ?? "missing")).json()
     expect(summary.controls).toEqual([])
     expect(summary.process.exitCode).toBe(code)
+  })
+})
+
+/** Hold the first read past the former one-second deadline, even on an idle host. */
+function holdStderr(exited: Promise<number>) {
+  return new TransformStream<Uint8Array, Uint8Array>({
+    async start() {
+      await exited
+      await Bun.sleep(1_500)
+    },
+  })
+}
+
+test.serial("browser controls retain stderr read late after a successful exit", async () => {
+  await temporary(async (root) => {
+    const resultPath = join(root, "result.json")
+    const command = [process.execPath, "-e", 'console.error("CONTROL_STDERR")', "--"]
+    const code = await runControlProcess(command, resultPath, ({ stderr, exited }) =>
+      stderr.pipeThrough(holdStderr(exited)),
+    )
+    expect(code).toBe(0)
+    const summary = await Bun.file(resultPath).json()
+    expect(summary.supervisorError).toBeNull()
+    expect(await Bun.file(summary.stderrPath).text()).toBe("CONTROL_STDERR\n")
   })
 })
 
