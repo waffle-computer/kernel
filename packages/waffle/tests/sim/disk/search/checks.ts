@@ -94,3 +94,40 @@ export const FixedWitness = {
   /** Neither record is whole, so no volume is left. */
   TWO_TORN_RECORDS: "fixed.two-torn-records",
 } as const
+
+/** What a volume promises whose folders have more names than fit into memory together. */
+export const NamesCheck = {
+  /** A call answers what the folders say, whichever of their names are in memory. */
+  REPLIES: "names.replies",
+  /** It gets all that it needs of the disk sooner or later. */
+  ENDS: "names.ends",
+  /** Each part of a listing has the names that are there then, in order, from the last one on that came before. */
+  LISTS: "names.lists",
+  /** A sync answers 0 when the disk has room. */
+  SAVES: "names.saves",
+  /** A power cut leaves the folders as they were at some moment since the last sync. */
+  STATE: "names.state",
+  /** The audits of the tables and of the disk find nothing. */
+  WHOLE: "names.whole",
+  /** Each name of the disk is either in memory or can come, and never both. */
+  ONCE: "names.once",
+} as const
+
+export const NamesWitness = {
+  /** A directory has a table of names that did not fit in memory. */
+  TABLE: "names.table",
+  /** Names have left memory. */
+  LEFT: "names.left",
+  /** A program has waited for an answer that came late. */
+  WAITED: "names.waited",
+  /** It has ended while it waited. */
+  GAVE_UP: "names.gave-up",
+  /** A program has changed something while the disk Worker was at work, and its call did not wait for that one. */
+  MEANWHILE: "names.meanwhile",
+  /** A folder has changed while somebody listed it. */
+  LISTED_CHANGES: "names.listed-changes",
+  /** The disk had no room. */
+  FULL: "names.full",
+  /** The power was cut in the middle of a save. */
+  CUT_IN_SAVE: "names.cut-in-save",
+} as const

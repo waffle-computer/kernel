@@ -78,8 +78,8 @@ export class Tab {
   wasHidden = false
   /** Settled when its page has heard that it is hidden. */
   hiding: Promise<void> = Promise.resolve()
-  /** Its disk Worker has told the page that it is there. */
-  hasDiskSpoken = false
+  /** Its page has heard that the disk Worker is there, and the Worker has the answer. */
+  hasHeardDisk = false
   /** Its disk Worker is at work on a save. */
   isSaving = false
   /** Its disk Worker has opened the workspace's file, now or before. */

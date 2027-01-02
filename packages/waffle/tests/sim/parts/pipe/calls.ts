@@ -11,8 +11,11 @@ export const PIPE = 0
 export interface PipeCalls {
   /** How many bytes came, and none at the end. */
   read(into: Uint8Array): number
-  /** One step of a write that has put `sent` of its bytes in already, and how many went in. */
-  write(bytes: Uint8Array, sent: number): number
+  /**
+   * One step of a write that has put `sent` of its bytes in already, and how many went in. `returned` hears when it has given a
+   * block back that it had on loan in vain. It tries once more after that.
+   */
+  write(bytes: Uint8Array, sent: number, returned: () => void): number
   /** The last step of a write is over. */
   endWrite(): void
 }
@@ -26,7 +29,7 @@ export function pipeCallsFor(kernel: WorkerInRust, slot: number): PipeCalls {
   const program = new ProgramInRust(kernel, slot)
   return {
     read: (into) => program.read(READ_FD, into),
-    write: (bytes, sent) => program.write(WRITE_FD, bytes, sent),
+    write: (bytes, sent, returned) => program.write(WRITE_FD, bytes, sent, returned),
     endWrite: () => program.endWrite(),
   }
 }

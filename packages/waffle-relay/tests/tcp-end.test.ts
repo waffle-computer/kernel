@@ -1,9 +1,9 @@
 // How a connection ends for the program: what arrived before the end is read first. Every test runs
 // over a fake relay on both carriers.
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { encodeStreamFrame } from "../src/tcp-frame-stream.js"
-import type { TcpStream } from "../src/tcp-protocol.js"
+import { DRAIN_MS, type TcpStream } from "../src/tcp-protocol.js"
 import {
   Ending,
   WINDOW,
@@ -229,4 +229,59 @@ test("webtransport: a stream that ends inside a frame gives the bytes before the
   expect(await over(writer)).toBe("ECONNRESET")
   expect(await rest(reader)).toEqual({ bytes: arrived, end: "ECONNRESET" })
   await wire.relay.close()
+})
+
+for (const [when, end] of [
+  ["before", "reset"],
+  ["after", "fin"],
+] as const)
+  test(`webtransport: a program that leaves ${when} closing its upload ends it with a ${end}`, async () => {
+    const wire = webtransport()
+    const program = new AbortController()
+    const { writer } = await connected(wire, program.signal)
+    await writer.write(answer)
+    if (when === "after") await writer.close()
+    program.abort(new Error("the program is gone"))
+    expect(await wire.uploadEnd).toBe(end)
+    await wire.relay.close()
+  })
+
+test("websocket: a relay that still reads the upload has the drain time again before the socket is torn down", async () => {
+  jest.useFakeTimers()
+  try {
+    const calls: string[] = []
+    const wire = websocket(WINDOW, calls)
+    const { writer, reader } = await connected(wire)
+    await writer.write(answer)
+    await writer.close()
+    void reader.cancel().catch(() => {})
+    jest.advanceTimersByTime(DRAIN_MS)
+    expect(calls).toEqual(["close 4001"])
+    jest.advanceTimersByTime(DRAIN_MS - 1)
+    expect(calls).toEqual(["close 4001"])
+    jest.advanceTimersByTime(1)
+    expect(calls).toEqual(["close 4001", "terminate"])
+    await wire.relay.close()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("websocket: a relay that does not answer the graceful close has the drain time once", async () => {
+  jest.useFakeTimers()
+  try {
+    const calls: string[] = []
+    const wire = websocket(WINDOW, calls)
+    const { writer, reader } = await connected(wire)
+    await writer.close()
+    wire.send({ kind: "fin" })
+    expect(await rest(reader)).toEqual({ bytes: new Uint8Array(), end: "eof" })
+    jest.advanceTimersByTime(DRAIN_MS - 1)
+    expect(calls).toEqual(["close 1000"])
+    jest.advanceTimersByTime(1)
+    expect(calls).toEqual(["close 1000", "terminate"])
+    await wire.relay.close()
+  } finally {
+    jest.useRealTimers()
+  }
 })

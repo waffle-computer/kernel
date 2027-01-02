@@ -167,6 +167,7 @@ async function endBeside(
   return withBreakable(async (runtime, breakable) => {
     const busy = spawn(runtime, LOOP)
     busy.result.catch(() => {})
+    await busy.pid
     await tellBusyWorker(breakable, Order.Close)
     await wait?.(breakable)
     const hadEnded = isLost(breakable)

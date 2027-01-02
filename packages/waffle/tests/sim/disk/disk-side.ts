@@ -4,6 +4,7 @@
  */
 import { DISK_OWNER, USER } from "../../../kernel/tables/layout.ts"
 import { DiskHold, END, FileState, Head } from "../../../kernel/tables/store.ts"
+import { FILE_LAG_MS } from "../../../store/clock.ts"
 import { eachRecord, Saved, SavedName, TYPE_SHIFT } from "../../../store/log/records.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
@@ -12,7 +13,7 @@ import { fileState, forgetLoss, letGo, lostSince, takeBack } from "../../../stor
 import { runDisk, type DiskSleep, type OpenFile } from "../../../store/disk/disk-loop.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
 import type { MakeHelpers } from "../../../store/disk/helpers.ts"
-import { readInode } from "../../../store/disk/index.ts"
+import { folderOf, readInode } from "../../../store/disk/index.ts"
 import { rescueLater, rescueVolume } from "../../../store/disk/rescue.ts"
 import { R } from "../../../store/disk/root.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
@@ -94,7 +95,11 @@ export function filesIn(records: Int32Array): ReadonlySet<number> {
   eachRecord(records, {
     drop: add,
     unname: add,
-    inode: add,
+    inode(file, _cut, words, at, count) {
+      add(file)
+      const folder = folderOf(words, at, count)
+      if (folder !== 0) add(folder)
+    },
     name(directory, _cookie, words, at) {
       add(directory)
       add(words[at + SavedName.CHILD]!)
@@ -128,7 +133,8 @@ export class DiskSide implements Answering {
     const { file, checkpointAt, clock } = options
     this.file = file
     performance.now = () => clock.now + waited()
-    Date.now = () => dateOf(clock)
+    // The model gives the date the files should have.
+    Date.now = () => dateOf(clock) + FILE_LAG_MS
     const { make, answered } = tables.diskParts(() => this.onUnlocked())
     const { disk, saysAllIsThere } = open(tables, make, options)
     this.disk = disk

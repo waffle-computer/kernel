@@ -2,7 +2,8 @@
  * A site whose pages are closed too early, for tests of what the next one tells. The volume is a real one, in memory. A test file
  * chooses its core first, as for `mounted`.
  */
-import { expect } from "bun:test"
+import { expect, setSystemTime } from "bun:test"
+import { FILE_LAG_MS } from "../../../../store/clock.ts"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
 import {
@@ -26,6 +27,9 @@ import { mounted, type Sizes } from "../../../store/mounted.ts"
 import { put } from "../../../store/one-value.ts"
 
 const SIZES: Sizes = { inodes: 256, pages: 256 }
+/** A loss begins at the file time of the last save and ends at the wall time when the page left. */
+export const setFileTime = (ms: number): void => void setSystemTime(ms + FILE_LAG_MS)
+
 export const NAME = "my notes"
 
 /** The browser's, for one site. Another page hears of a note only when the test says so, or when it opens. */

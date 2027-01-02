@@ -20,6 +20,7 @@ import {
 import { mountRow } from "../tables/mounts.ts"
 import { Saved, TIME_WORDS, TYPE_SHIFT } from "../../store/log/records.ts"
 import { FileType, ROOT_INO } from "../tables/files.ts"
+import { fileNow } from "../../store/clock.ts"
 import { nsOf, putNs } from "../../store/time.ts"
 
 /** What everybody may do in the top directory of a new file system, which belongs to root. */
@@ -52,7 +53,7 @@ export function formatFiles(memory: SharedArrayBuffer, at: Layout, durable: Dura
   w[root + InodeField.PARENT] = ROOT_INO
   w[root + InodeField.COOKIE] = FIRST_COOKIE
   w[root + InodeField.FILE] = ROOT_INO
-  const now = nsOf(Date.now())
+  const now = nsOf(fileNow())
   for (const time of TIMES) putNs(w, root + time, now)
   putNs(w, Head.LATEST, now)
 }

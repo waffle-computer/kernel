@@ -36,6 +36,13 @@ test("three fresh processes and any number of shares give the same bytes", async
   expect(new Set([once.hash, again.hash, shared.hash]).size).toBe(1)
 })
 
+test("one process can take more seeds than an argument has room for", async () => {
+  const seeds = Array.from({ length: 7_000 }, (_, seed) => BigInt(seed))
+  const report = await campaign({ seeds, requireCoverage: false })
+  expect(report.problems).toEqual([])
+  expect(report.runs).toHaveLength(seeds.length)
+})
+
 test("errors that a program writes down or sends are the same in each process", async () => {
   const once = () => campaign({ suite: refusals as Suite, seeds: [1n] })
   const [first, second] = await Promise.all([once(), once()])

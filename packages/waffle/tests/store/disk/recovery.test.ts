@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { NO_CUT } from "../../../kernel/tables/store.ts"
 import { Clear, recoveryOf } from "../../../store/disk/loss.ts"
 import { NUMBERS_LEFT_OUT, type Later } from "../../../store/disk/segment-log.ts"
+import { Record, Saved, TYPE_SHIFT } from "../../../store/log/records.ts"
 
 const group = 7
 const here = { group, segment: 1, at: 0, sum: 0 }
@@ -125,4 +128,29 @@ test("a torn record proves one missing commit and a previous loss stays until ac
   })
   expect(plan.highest).toBe(group + 1)
   expect(plan.loss).toBe(known)
+})
+
+const LAST_TOLD = 5000
+const folder = new Int32Array(Saved.PARENT + 1)
+folder[Saved.MODE] = (FileType.DIR << TYPE_SHIFT) | 0o755
+folder[Saved.NLINK] = 1
+folder[Saved.PARENT] = LAST_TOLD
+const text = Int32Array.from(folder)
+text[Saved.MODE] = (FileType.FILE << TYPE_SHIFT) | 0o644
+const inode = (words: Int32Array): readonly number[] =>
+  [Record.INODE, 2, NO_CUT, words.length].concat(Array.from(words))
+
+test.each([
+  ["its removal", [Record.DROP, LAST_TOLD], LAST_TOLD + 1],
+  ["a folder in it", inode(folder), LAST_TOLD + 1],
+  // The same word of a file is a time.
+  ["no number, but a time that looks like one", inode(text), nextFile],
+] as const)("numbers behind a gap when all that is left of a file is %s", (_, record, next) => {
+  const words = Int32Array.from(record)
+  const behind = { groups: [{ number: group + 2, words }], segments: new Set<number>(), seen: 0 }
+  const plan = recoveryOf({
+    ...start,
+    found: { ...found, hasGap: true, isCut: true, later: behind },
+  })
+  expect(plan.nextFile).toBe(next + NUMBERS_LEFT_OUT)
 })
