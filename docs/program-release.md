@@ -32,10 +32,11 @@ lists 29 families, 81 programs and 88 aliases. Its two groups overlap.
 
 - `baseFamilies` contains `coreutils` and `ripgrep`. Both use only permissive licenses.
 - `shellFamilies` contains 14 families including `coreutils`, `dash` for `/bin/sh` and `bash`.
-  GNU grep, sed, find and xargs are GPL programs in this group alone.
+  Ten of them have GPL terms.
 
 When installing both groups, install `coreutils` once. You can also choose families outside
-both groups, such as the GPL CSV tool `xan`. See [Programs and userland](programs.md).
+both groups, such as the CSV tool `xan`. [Programs and userland](programs.md#distribution-and-licenses)
+names every family with GPL terms.
 
 Each family lists its payload archives in `payloads[]` and its dependencies on other families'
 payloads in `requires[]`. The smoke test finds Python's `stdlib` payload by name, checks its root

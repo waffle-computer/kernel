@@ -124,9 +124,9 @@ Install the runtime from npm and choose programs from the [`programs-v0.0.45` ca
 | Catalog group | What it includes |
 | --- | --- |
 | `baseFamilies` | 48 commands under permissive licenses. `coreutils` supplies 46, and `ripgrep` supplies `rg` and `rg-threads`. |
-| `shellFamilies` | 14 families including `coreutils`, Dash for `/bin/sh`, Bash and the GPL programs GNU grep, sed, find and xargs. |
+| `shellFamilies` | 14 families including `coreutils`, Dash for `/bin/sh`, Bash and GNU grep, sed, find and xargs. Ten of them have GPL terms. |
 
-Install `coreutils` once if you use both groups. Other families include Git, Python, SQLite and the GPL CSV tool `xan`. See [Programs and userland](docs/programs.md) for the full list and [build recipes](https://github.com/waffle-computer/build-recipes/tree/programs-v0.0.45) for the sources.
+Install `coreutils` once if you use both groups. Other families include Git, Python, SQLite and the CSV tool `xan`. See [Programs and userland](docs/programs.md) for the full list, [the families with GPL terms](docs/programs.md#distribution-and-licenses) and [build recipes](https://github.com/waffle-computer/build-recipes/tree/programs-v0.0.45) for the sources.
 
 Built on top of Waffle in separate repositories:
 
