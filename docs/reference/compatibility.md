@@ -4,25 +4,23 @@ Check the host interface before choosing a program archive.
 
 ## Version matrix
 
-These versions belong together.
+These versions belong together. They were checked on 2027-01-02.
 
 | Component                     | Version                                                                                                                                                                                  |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime                       | [`@waffle-os/runtime@0.0.214`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.214) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%400.0.214) |
+| Runtime                       | [`@waffle-os/runtime@0.0.215`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.215) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%400.0.215) |
 | Runtime `waffleHostInterface` | 11                                                                                                                                                                                       |
 | Program set                   | [`programs-v0.0.45`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json), interface 11, built for runtime 0.0.214                                           |
-| Waffle wasi-libc              | `waffle-v0.4.36`                                                                                                                                                                         |
+| Waffle wasi-libc              | `waffle-v0.4.38`                                                                                                                                                                         |
 | Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                              |
 
 Install the runtime from npm and load programs from the [release catalog](../program-release.md).
 
 ## Signal delivery and libc
 
-Rebuild guests that install signal handlers with `waffle-v0.4.32` or later when
-using this kernel. Older libc builds can deadlock if a handler calls `close` while the
-interrupted thread holds the preopen lock. Older kernels can delay delivery
-past a system call even with the new libc. The host interface number alone
-does not tell you whether a pair has both fixes. See
+Build guests that install signal handlers with `waffle-v0.4.32` or later. A guest with an
+older libc can deadlock if a handler calls `close` while the interrupted thread holds the
+preopen lock. The host interface number doesn't tell you which libc a guest was built with. See
 [signal delivery on return](../host-abi.md#handlers-run-before-a-call-returns).
 
 ## Check a package set
@@ -62,6 +60,28 @@ call from the [import index](../host-abi.md#import-index) instead. In C, `posix_
 run a child, `execvp` replaces the current program, and `pipe2` makes a pipe.
 
 No program of `programs-v0.0.45` imports any of them.
+
+### Programs with a refused mapping call
+
+A C, C++ or Rust program that calls `mmap`, also through a crate such as `memmap2`, can fail with
+`ENOEXEC`, even if it maps only private memory. That happens when it was linked with
+`waffle-process.o` of Waffle's C library 0.4.20 to 0.4.37. It then imports one of these calls of
+`runtime_fs`: `mmap_shared_attach` or `mmap_shared_detach`. The [Rust SDK](../sdk/rust.md) links that
+file for you. A shell says `cannot execute binary file: Exec format error`, and a page gets
+`start-failed`. The console names the first of the two that it finds:
+
+```text
+cannot compile app: CompileError: unsupported import runtime_fs.mmap_shared_attach
+```
+
+Build the program again with the [pinned libc](../wasi-libc.md), which uses
+[`runtime_fs.mmap_shared`](../host-abi.md#shared-mappings).
+
+A [prepared](../contributor/program-builds.md#prepare-a-program-for-distribution) program with one of
+the two imports starts, and its private mappings work. Mapping a file as shared and writable fails
+with `ENOSYS` until you build the program again.
+
+No program of `programs-v0.0.45` imports either of them.
 
 ## Move an existing workspace
 

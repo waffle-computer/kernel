@@ -27,7 +27,7 @@ import {
 } from "./wafflify.js"
 
 interface PrepareDriver extends Driver {
-  process(supervised: boolean): number
+  process(supervised: boolean, storeNotes: number): number
   synthesize_part(programBytes: number, others: boolean): number
 }
 
@@ -134,13 +134,14 @@ function processModule(
   source: Uint8Array,
   profile: InterruptRewriteProfile,
   maximumPages: WasmPages,
+  storeNotes: number,
 ): WafflifyRun {
   const { driver, buffer, success } = runDriver<PrepareDriver>(
     file,
     PREPARE_FUNCTIONS,
     source,
     maximumPages,
-    (d) => d.process(profile === InterruptProfile.Supervised),
+    (d) => d.process(profile === InterruptProfile.Supervised, storeNotes),
   )
   const message = driverMessage(driver, buffer)
   if (!success) throw new WebAssembly.CompileError(message)
@@ -152,13 +153,16 @@ function processModule(
 }
 
 /** Explicit standalone build tool. A page supplies its own ledger before running the tool. */
-export async function loadWafflify(url = new URL("./wafflify-prepare.wasm", import.meta.url)) {
+export async function loadWafflify(
+  url = new URL("./wafflify-prepare.wasm", import.meta.url),
+  storeNotes = 0,
+) {
   const file = await compileDriver(url)
   return (
     source: Uint8Array,
     profile: InterruptRewriteProfile,
     maximumPages: WasmPages = wafflifyPages(source),
-  ) => processModule(file, source, profile, maximumPages)
+  ) => processModule(file, source, profile, maximumPages, storeNotes)
 }
 
 const ORDINAL_BYTES = 4

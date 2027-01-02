@@ -108,7 +108,7 @@ function runtimeOf(
   const machine = { workers, files, sharedMemory }
   const { page, api } = live(machine, readLife(options, machine), around)
   const windows = windowsOf(page)
-  const startNetwork = networkFor(page)
+  const startNetwork = networkFor(page, windows.programs)
   const openGateway: OpenGateway = async (egress) => {
     // A command may come so far only when the network has ended already.
     page.ending.mustGoOn()

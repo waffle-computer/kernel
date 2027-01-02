@@ -1,6 +1,10 @@
 /** One process with files mapped by `MAP_SHARED`. */
 import { type Case, lines } from "../case.ts"
-import { notYet } from "./not-yet.ts"
+import { mapsFiles } from "./maps-files.ts"
+
+const LATER = {
+  new: "plain stores are seen in another copy only after a call, a barrier or an atomic",
+}
 
 const cases: readonly Case[] = [
   {
@@ -38,6 +42,7 @@ const cases: readonly Case[] = [
       "without it: alone",
       "status 0",
     ),
+    fails: LATER,
   },
   {
     name: "mmap: a shorter file, and longer again",
@@ -106,6 +111,7 @@ const cases: readonly Case[] = [
     name: "mmap: only for reading, and still live",
     script: "map read-only; echo status $?",
     out: lines("a write: written", "a store: stored", "status 0"),
+    fails: LATER,
   },
   {
     name: "mmap: msync",
@@ -126,4 +132,4 @@ const cases: readonly Case[] = [
     out: lines("a store of another thread: thread", "status 0"),
   },
 ]
-export default cases.map(notYet)
+export default cases.map(mapsFiles)

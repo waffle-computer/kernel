@@ -60,3 +60,5 @@ export const LINGER_BYTES = 8
 export const TIMEVAL_BYTES = 16
 /** What `SO_SNDBUF` and `SO_RCVBUF` say. */
 export const RING_BYTES = 65536
+/** So many open files go with one message, as on Linux (`SCM_MAX_FD`). */
+export const FILES_PER_MESSAGE = 253

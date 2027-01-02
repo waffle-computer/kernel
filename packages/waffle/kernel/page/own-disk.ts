@@ -50,6 +50,8 @@ export interface DiskHooks {
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
   readonly signal: AbortSignal | undefined
+  /** It was sent the tables. */
+  readonly onSent?: (() => void) | undefined
   /** From now on the Worker may touch the store. Before that, whatever ends it changes nothing there. */
   readonly onGoAhead?: ((sign: Promise<Sign>) => void) | undefined
   /** For its first word. The volume may be taken for much longer. */
@@ -106,8 +108,10 @@ export class OwnDisk {
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
     try {
-      if ("core" in setup && setup.name !== undefined) hooks.counted?.sentToDisk(disk.worker)
       disk.worker.postMessage(setup)
+      // Not before: one that never got this has nothing to give back, unless it was prepared with the tables.
+      if ("core" in setup && setup.name !== undefined) hooks.counted?.sentToDisk(disk.worker)
+      hooks.onSent?.()
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)
       hooks.onGoAhead?.(disk.sign)
@@ -146,6 +150,7 @@ export class OwnDisk {
     }
   }
   private hear(data: FromDisk): void {
+    if ("bufferNews" in data) return
     this.erasing?.moved()
     if ("here" in data) this.look(data.lockName).catch(this.opened.reject)
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
@@ -230,10 +235,11 @@ export class OwnDisk {
     if (wasClosed && !isOpen(state)) return wasSaved && !hasUnsaved(store)
     // A close that was already under way can use up the whole wait for the file to come back.
     if (!returning(state)) await this.saveAndClose(w, limitMs)
-    const isSavedNow = isAllSaved(store)
-    if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
+    if (this.trouble || fileState(w) !== FileState.CLOSING) return isAllSaved(store)
     // A file that never finishes closing may be gone, with all that was saved.
-    return isSavedNow && (await answerOr(this.stuck.isThere(), false))
+    const isThere = await answerOr<boolean | undefined>(this.stuck.isThere(), undefined)
+    // A browser that is slow to close a file is slow to look for it too. Once the file has closed, it is like any other.
+    return isAllSaved(store) && (isThere ?? fileState(w) !== FileState.CLOSING)
   }
   /**
    * The disk may take in a moment what it refuses now. So its Worker keeps the file and tries again, until the time for that is over

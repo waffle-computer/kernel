@@ -16,7 +16,7 @@ export class Scripted<Plan> {
   protected seed = 1
   constructor(
     protected readonly runner: ThreadRunner<Plan>,
-    private readonly suite: ThreadSuite<Plan>,
+    protected readonly suite: ThreadSuite<Plan>,
     protected readonly plan: Plan,
     private readonly first: number,
   ) {}

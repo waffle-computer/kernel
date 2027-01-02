@@ -38,6 +38,23 @@ export interface LoadSource {
   putDown(): void
   /** The disk takes nothing now, so nothing can leave memory by being written. */
   isStuck(): boolean
+  /** A flush has returned for all that was written. */
+  isFlushed(): boolean
+  placesForMapped(): number | undefined
+  placesInSave(): number
+}
+
+/** For a store in the disk Worker itself, which knows when nothing may be written. */
+export interface OwnLoader extends PageLoader {
+  room(pages: number): number
+  /** The last time there was none, but pages stay for programs that have asked for them. */
+  isRoomKept(): boolean
+  /** The same without a write: only pages that are saved leave, and none before the flush of the last ones that were written. */
+  savedRoom(pages: number): number
+  /** So many pages mapped files may change before the next save, in the last one. `undefined`: none yet, but perhaps after it. */
+  placesForMapped(): number | undefined
+  /** The same in every other save. To find some it may write and save what has changed. */
+  placesInSave(): number
 }
 
 /** Answers the programs that wait for pages or names that are only on disk. */
@@ -54,10 +71,15 @@ export class DiskLoads {
   ) {}
 
   /** The same for a store in this Worker, as the tests have it. */
-  readonly loader: PageLoader = {
+  readonly loader: OwnLoader = {
     load: (ino, first, count) => this.read(ino, first, count),
     names: (directory) => this.withRoom(LOAD_NAMES, () => this.bring(directory, LOAD_NAMES, 0)),
     room: (pages) => this.withRoom(LOAD_ROOM, () => this.bring(0, LOAD_ROOM, pages), pages),
+    isRoomKept: () => this.source.cache.keepsSome,
+    savedRoom: (pages) =>
+      this.source.isFlushed() ? this.bring(0, LOAD_ROOM, pages) : -Errno.NOSPC,
+    placesForMapped: () => this.source.placesForMapped(),
+    placesInSave: () => this.source.placesInSave(),
   }
 
   /**

@@ -1,15 +1,19 @@
 //! Sockets between programs of this computer. A connected stream is two pipes, so its bytes go the way that those of a pipe go:
 //! see `streams.rs`. Here is how sockets are made, and how they end.
+mod circles;
 mod connections;
 mod datagrams;
 mod names;
 mod options;
 mod page;
+mod passing;
 mod paths;
+mod peers;
 mod pending;
 mod ready;
 mod streams;
 
+pub use passing::{lost_holder, unix_socket};
 pub use ready::{lists_of, readiness};
 pub use streams::{read, wait_for_room, way_out, write};
 
@@ -34,14 +38,22 @@ use ground::tables::sockets::{Marks, Shut, Socket};
 use ground::tables::store::Mode;
 use ground::word::Word;
 
-// Each queued child has two pipes. Without a peer it can release both pipes and their blocks
-// (two counts, two states, two pairs of block fields, one socket state). With a peer it can
-// release at most one pipe and record the reset, including the failed connect if admission
-// has not been reported (two counts, three pipe and block fields, two socket states, the peer,
-// shutdown and error). Leave two words per pair for the call around the queue.
-// The wait lists and watches are counted separately in waits.rs.
-const WORDS_PER_PAIR: i32 = 10;
-pub const LISTENER_CHANGE: i32 = (WORDS_PER_PAIR + 2) * (kernel::MOST_PIPES / 2);
+// Each queued child has two pipes, and the last end of one writes its state and two block fields.
+// These ways to end a child write the most:
+// - Its client has closed: two counts, both pipes (six), both socket states, the peer and its count,
+//   and one link for the files that came with its bytes.
+// - Its client is there: two counts, one pipe (three), the client's shutdown and error, the child's
+//   state, the peer and its count, one link, and both ends of a queue that the child has to forget
+//   because its row stays.
+// - TCP has no files, and records a failed connect (three more words at most) in their place.
+// Every block that becomes free can tell pipes that wait for one, see `tell_small_pipes` in pipes.rs. That writes one word for
+// each, and only once. It needs no room of its own: every pipe has its share here, whether it is in the queue or not, and one that
+// waits for a block has none, so its own end writes two words less.
+// Whatever is written once has its own room: the listener, the tail of the dropped files and the
+// call around it. The wait lists and watches are counted separately in waits.rs.
+const WORDS_PER_PAIR: i32 = 13;
+const AROUND_THE_QUEUE: i32 = 256;
+pub const LISTENER_CHANGE: i32 = WORDS_PER_PAIR * (kernel::MOST_PIPES / 2) + AROUND_THE_QUEUE;
 
 /// How many bytes a call has put onto the stage for the program.
 #[derive(Clone, Copy)]
@@ -275,12 +287,11 @@ fn connect_to(
     maker: Option<&Process>,
 ) {
     let row = one.row();
-    me.set(row.peer(), Some(peer));
+    peers::follow(me, row, peer);
     me.set(row.incoming(), Some(from));
     me.set(row.outgoing(), Some(to));
     if let Some(maker) = maker {
-        me.set(row.peer_pid(), maker.pid().get());
-        me.set(row.peer_image(), maker.executed().get());
+        peers::remember(me, row, maker);
     }
     me.set(row.state(), SocketState::Connected);
 }
@@ -357,9 +368,9 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
     // Whoever writes to a local socket that doesn't read any more hears of it at once.
     if how.has(Shut::READ)
         && row.domain().is(Domain::Unix)
-        && let Some(peer) = row.peer().get()
+        && let Some(peer) = peers::live(row)
     {
-        end_writing(me, peer.row());
+        end_writing(me, peer);
     }
     Ok(())
 }
@@ -401,6 +412,7 @@ pub fn close(me: Locked, socket: SocketId) {
     }
     end_waiting(me, row);
     wake_waiters(me, row.wait());
+    passing::discard(me, row);
     end(me, row, false);
 }
 /// Nobody will accept the connections that wait for this one.
@@ -409,14 +421,19 @@ fn end_waiting(me: Locked, row: &Socket) {
     if row.pending_first().get().is_some() {
         pending::refuse(me, row);
     }
+    let mut queues = passing::Queues::so_far();
     let mut waiting = row.first().get();
     for _ in 0..SocketId::MOST {
         let Some(connection) = waiting else {
             break;
         };
-        waiting = connection.row().next().get();
-        end(me, connection.row(), true);
+        let child = connection.row();
+        waiting = child.next().get();
+        // Its client may still have it as the peer, and then the row stays.
+        queues.discard(me, child, !child.peers().is(0));
+        end(me, child, true);
     }
+    queues.finish(me);
 }
 #[inline(never)]
 fn end(me: Locked, row: &Socket, is_reset: bool) {
@@ -433,17 +450,15 @@ fn end(me: Locked, row: &Socket, is_reset: bool) {
     if row.state().is(SocketState::Listening) {
         tell_listeners(me, row);
     }
-    me.set(row.state(), SocketState::Free);
+    peers::retire(me, row);
 }
 /// What the other side of a connection sees when this one is closed. When that side changes itself, whoever polls it hears of
 /// that too, because it may wait for nothing else, and the end of the bytes may have been told long ago.
 #[inline(always)]
 fn leave(me: Locked, row: &Socket, is_reset: bool) {
-    let Some(peer) = row.peer().get() else {
+    let Some(other) = peers::leave(me, row) else {
         return;
     };
-    let other = peer.row();
-    me.set(other.peer(), None);
     if other.pending_on().get().is_some() {
         me.set(other.pending_on(), None);
         me.set(other.peer_port(), 0);

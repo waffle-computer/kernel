@@ -4,12 +4,12 @@ import type { Past, VolumeProgram } from "./tab.ts"
 import type { Loss } from "./doubt.ts"
 import type { Medium } from "./medium.ts"
 import type { LeftOut, Rejected } from "./left-out-commit.ts"
-import type { Lacking, Model } from "./model.ts"
+import { type Lacking, type Model, TOP } from "./model.ts"
 import { canonicalEntry, EntryType, pictureOf } from "./picture.ts"
 import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
 import { dateOf, type Span, spansOf } from "./states.ts"
-import type { Clock, FoundEntry, MountOptions, Place } from "./volume-program.ts"
+import type { Clock, Facts, FoundEntry, MountOptions, Place } from "./volume-program.ts"
 
 export interface AuditOptions {
   readonly past: Past
@@ -83,8 +83,7 @@ export function audit(
     world.always(DiskCheck.OPENS, false, "a volume does not open", mounted)
     return undefined
   }
-  const { found, group, lostSince, places } = mounted
-  const facts = new Map(found.map((entry) => [entry.path, entry.facts] as const))
+  const { found, facts, group, lostSince, places } = mounted
   const lacking = lackingIn(found)
   const unseen = places.filter(isOneOf(lacking, hidden))
   const heard = lackingBut(lacking, unseen)
@@ -204,10 +203,19 @@ export function linesOf(program: VolumeProgram, found: readonly FoundEntry[]): s
 
 interface Mounted {
   readonly found: readonly FoundEntry[]
+  /** What it says of each path, and of the top directory. */
+  readonly facts: ReadonlyMap<string, Facts>
   /** The number of the last commit. */
   readonly group: number
   readonly lostSince: number | undefined
   readonly places: readonly Place[]
+}
+export function factsIn(
+  found: readonly Pick<FoundEntry, "path" | "facts">[],
+  top: Facts | undefined,
+): ReadonlyMap<string, Facts> {
+  if (!top) throw new Error("the top directory has no times")
+  return new Map(found.map(({ path, facts }) => [path, facts] as const)).set(TOP, top)
 }
 function everything(
   program: VolumeProgram,
@@ -219,7 +227,13 @@ function everything(
     const { lostSince, group } = volume
     const all = volume.everything()
     const found = all.map((entry) => (entry.errno === 0 ? entry : volume.readable(entry)))
-    return { found, group, lostSince, places: volume.placesOf(all, blocks) }
+    return {
+      found,
+      facts: factsIn(found, volume.factsOf("/")),
+      group,
+      lostSince,
+      places: volume.placesOf(all, blocks),
+    }
   } catch (error) {
     return String(error)
   }

@@ -104,10 +104,8 @@ pub fn directory() -> nix::Result<()> {
             .iter()
             .any(|entry| entry.file_name() == c"file" && entry.ino() == ino)
     );
-    match posix_fallocate(&file, 0, 32) {
-        Ok(()) => println!("allocation ok"),
-        Err(Errno::ENOSYS) => println!("allocation ENOSYS"),
-        Err(error) => return Err(error),
-    }
+    posix_fallocate(&file, 0, 32)?;
+    assert_eq!(nix::sys::stat::fstat(&file)?.st_size, 32);
+    println!("allocation ok");
     Ok(())
 }

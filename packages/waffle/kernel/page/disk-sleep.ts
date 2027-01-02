@@ -6,7 +6,10 @@ import { DISK_OWNER, Doing } from "../tables/layout.ts"
 import { Head } from "../tables/store.ts"
 import type { TableOwner } from "../core/host/table-owner.ts"
 import type { KernelLayout } from "../tables/memory.ts"
+import type { RustCore } from "../core/core.ts"
 import { sleep } from "../tables/sleep.ts"
+import { workerBuffers } from "../shared-memory/delivery/worker.ts"
+import { DiskSweep } from "../shared-memory/sweep/disk.ts"
 
 /** Its number in the lock of the file store. */
 export const STORE_OWNER = DISK_OWNER + 1
@@ -24,6 +27,8 @@ export interface OpenVolume {
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
   readonly kernel: TableOwner
+  /** With it programs can map files. The page's messages for it have to be heard already. */
+  readonly core: RustCore
   readonly disk: SharedDisk
   readonly file: OpenFile
   /** Gives its lock back to other tabs, and gets it again. */
@@ -32,7 +37,7 @@ export interface OpenVolume {
 }
 /** Save what programs write until the page is gone, and let other tabs have the volume when nothing happens. */
 export async function keepSaving(open: OpenVolume): Promise<void> {
-  const { memory, at, kernel, disk, file, take } = open
+  const { memory, at, kernel, core, disk, file, take } = open
   let { giveBack } = open
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   await runDisk({
@@ -42,6 +47,8 @@ export async function keepSaving(open: OpenVolume): Promise<void> {
     disk,
     file,
     sleep: diskSleep(w, kernel),
+    mail: workerBuffers(core),
+    mapped: new DiskSweep(core, disk.loader),
     takeLock: async (signal) => void (giveBack = await take(signal)),
     giveLockBack: () => giveBack(),
   })

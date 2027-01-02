@@ -26,8 +26,9 @@ export const BUNDLED: Sources = {
         type: "module",
       }),
   ),
-  // A Worker for programs starts it, and has the address itself.
+  // A Worker for programs starts it, and has the address itself. So it is with the files that only such a Worker needs.
   admission: undefined,
+  folder: undefined,
   forkTool: () => new URL("../../interrupt/wafflify.wasm", import.meta.url).href,
   core: () => new URL("../core/kernel.wasm", import.meta.url).href,
   laneCore: () => new URL("../core/kernel-lanes.wasm", import.meta.url).href,

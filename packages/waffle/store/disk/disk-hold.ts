@@ -88,12 +88,9 @@ export function setFileState(w: Int32Array, state: FileState): void {
 export const fileState = (w: Int32Array): FileState => Atomics.load(w, Head.FILE_STATE) as FileState
 export const isLetGo = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_HOLD) !== DiskHold.KEEP
 export type Heard = DiskHold.HEARD | DiskHold.ONCE_SAVED
-/** Which request this save covers, or nothing if the page has taken the volume back. */
-export function hearLetGo(w: Int32Array): Heard | undefined {
-  const request = Atomics.compareExchange(w, Head.DISK_HOLD, DiskHold.LET_GO, DiskHold.HEARD)
-  if (request === DiskHold.KEEP) return undefined
-  return request === DiskHold.ONCE_SAVED ? DiskHold.ONCE_SAVED : DiskHold.HEARD
-}
+/** The last save begins, and has everything that was changed before the page has let go. Answers what the page had said until then. */
+export const hearLetGo = (w: Int32Array): DiskHold =>
+  Atomics.compareExchange(w, Head.DISK_HOLD, DiskHold.LET_GO, DiskHold.HEARD)
 /** The page ends, and gives the disk time to take the last save. */
 export const isOnceSaved = (w: Int32Array): boolean =>
   Atomics.load(w, Head.DISK_HOLD) === DiskHold.ONCE_SAVED

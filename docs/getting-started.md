@@ -22,6 +22,22 @@ import { waffle } from "@waffle-os/runtime/vite";
 export default defineConfig({ plugins: [waffle()] });
 ```
 
+If Vite's template made your app with TypeScript, change these three options in `tsconfig.app.json`,
+or in `tsconfig.json` if the app has no such file. Leave the others as they are.
+
+```json
+{
+  "compilerOptions": {
+    "lib": ["ES2024", "DOM"],
+    "noUnusedLocals": false,
+    "erasableSyntaxOnly": false
+  }
+}
+```
+
+The package gives TypeScript its source, which the template's own values refuse. `bun run build` checks the types
+first and would stop there.
+
 ## 3. Run a command
 
 [Compile the hello example](guides/run-a-wasi-program.md#compile-a-guest)
@@ -58,7 +74,8 @@ needs it. This example ends the session as soon as the command finishes.
 
 ## 4. Run a released program
 
-This example runs a pipeline with GNU grep and Bash from `programs-v0.0.45`.
+This example uses `@waffle-os/runtime@0.0.215` to run a pipeline with GNU grep and Bash
+from `programs-v0.0.45`.
 The [program release](program-release.md) includes both programs and their preparation receipts.
 Check the [version matrix](reference/compatibility.md) when choosing a runtime and program set.
 This module replaces the one from section 3.

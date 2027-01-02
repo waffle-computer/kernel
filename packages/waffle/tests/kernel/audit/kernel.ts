@@ -21,6 +21,7 @@ import { Head, LOCK_NUMBER } from "../../../kernel/tables/store.ts"
 import { MODULE_TAG } from "../../../kernel/tables/process.ts"
 import { auditFiles, auditOpenFiles, type PipeEnds } from "./files.ts"
 import { workersHandles } from "./handles.ts"
+import { auditPassedFiles } from "./passed-files.ts"
 import {
   auditApps,
   auditThreads,
@@ -116,6 +117,7 @@ export function auditKernel(
   const { words, at } = tables
   const wrong: string[] = []
   const refs = fileReferences(tables, wrong)
+  auditPassedFiles(tables, refs, wrong)
   auditThreads(tables, wrong)
   auditApps(tables, wrong)
   const ends = auditOpenFiles(tables, refs, wrong, afterKind)

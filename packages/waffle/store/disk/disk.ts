@@ -14,9 +14,9 @@ import { putNs } from "../time.ts"
 import { Aside } from "./aside.ts"
 import { Answers, failForGood } from "./answers.ts"
 import { HandleLost, isMissing } from "./disk-file.ts"
-import { DiskLoads, type PageLoader } from "./disk-loads.ts"
+import { DiskLoads, type OwnLoader } from "./disk-loads.ts"
 import { APART, isThereFrom } from "./flushes.ts"
-import { Failed, Flag } from "./head-values.ts"
+import { Failed, Flag, NO_ERROR } from "./head-values.ts"
 import type { Held } from "./held.ts"
 import type { Helpers, MakeHelpers } from "./helpers.ts"
 import { type BlockChanges, type Index, isAbout } from "./index.ts"
@@ -50,6 +50,16 @@ const ASIDE_AGAIN_MS = 60_000
 const SERVE_PAGES = 64
 /** Of files in memory, one question brings up to so many pages. */
 const LOAD_MOST = 64
+/** So many mapped pages share the save of ordinary changes when a page is left: 1 MiB. The browser may end a page whose save takes longer. */
+const SHARED_MOST = SEGMENT_BLOCKS
+
+/** Ordinary changes that are written, and only their commit is still missing. They don't depend on what comes after them. */
+interface Sealed {
+  /** So many of the records that wait for the log, from the first one on. */
+  readonly count: number
+  /** The time of the latest one, as `Index.latest`. */
+  readonly latest: Int32Array
+}
 
 /** What a mount found, or made. */
 export interface Volume extends Recovery {
@@ -159,6 +169,9 @@ export class SharedDisk {
       trim: () => this.index.tree.trim(NODES_KEPT),
       putDown: () => this.putDown(),
       isStuck: () => this.isRefusing || this.w[Head.FAILED] !== 0,
+      isFlushed: () => this.isAllWritten && this.w[Head.FAILED] === 0,
+      placesForMapped: () => this.placesForMapped(),
+      placesInSave: () => this.placesInSave(),
     })
     this.loads.onAnswered = () => this.onAnswered()
     this.refuse(this.makeSure())
@@ -290,7 +303,10 @@ export class SharedDisk {
     if (this.w[Head.FAILED] !== 0) return
     this.retries.begin()
     this.space.beginSave(mustFit)
+    if (!mustFit) this.waitsSince = Infinity
     this.guarded(() => this.saveAll(isSync))
+    // Before any other try, because the page can end at any moment.
+    this.saveSealed()
     // The device has no room where the file had nothing yet. Perhaps there is enough where something was.
     if (this.space.hasLearned) this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
@@ -407,7 +423,11 @@ export class SharedDisk {
   private makeReady(needsRoom: boolean, isCommit: boolean): boolean {
     if (needsRoom && this.lacksSegments) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return false
-    return !isCommit || this.flushUntil(() => this.log.isReady(this.flushes))
+    return !isCommit || this.makeLogReady()
+  }
+  /** It flushes until that is so. False when the disk has failed. */
+  private makeLogReady(): boolean {
+    return this.flushUntil(() => this.log.isReady(this.flushes))
   }
 
   private get held(): Held {
@@ -533,20 +553,59 @@ export class SharedDisk {
     }
     if (!isCommit) this.gatheredBlocks += copies.length
     if (!isCommit || !this.flush()) return
+    // Before anybody hears that nothing is on its way any more.
+    this.countCommit()
+    this.answers.saved()
+  }
+  private countCommit(latest?: Int32Array): void {
     this.commits++
     this.sweep.committed()
-    // Before anybody hears that nothing is on its way any more.
-    this.tellSaved()
+    this.tellSaved(latest)
     Atomics.add(this.w, Head.COMMITS, 1)
-    this.answers.saved()
+  }
+
+  /** Ordinary changes that share their commit with mapped files, until the save that has both is over. */
+  private sealed: Sealed | undefined
+  /**
+   * Writes the contents of all that has changed, before any mapped file gets a place in the same commit. Their records wait for the log.
+   * It needs no flush that the save itself would not need.
+   */
+  private seal(): void {
+    if (!this.prove() || !this.takeOver() || !this.canShare) return
+    this.saveChanges(this.takeChanges(), false)
+    this.sealed = { count: this.unlogged.length, latest: this.index.latest.slice() }
+  }
+  /**
+   * The disk has refused the commit that has mapped bytes too. What was sealed has its places already, so it gets a commit of its own.
+   * Whoever waits still hears of the refusal, because all the rest isn't saved.
+   */
+  private saveSealed(): void {
+    const { sealed } = this
+    this.sealed = undefined
+    if (sealed && this.isRefused && this.w[Head.FAILED] === 0)
+      this.guarded(() => this.commitSealed(sealed))
+  }
+  private commitSealed({ count, latest }: Sealed): void {
+    if (!this.makeLogReady()) return
+    const { unlogged, applied } = this
+    this.unlogged = unlogged.slice(0, count)
+    try {
+      this.append()
+    } catch (error) {
+      this.unlogged = unlogged
+      throw error
+    }
+    this.unlogged = unlogged.slice(count)
+    this.applied = applied - count
+    if (this.flush()) this.countCommit(latest)
   }
 
   /**
    * A flush has returned for all commits. Before the first new commit this can include the time of an empty /tmp made
    * only in memory. Every change a program makes comes after it.
    */
-  private tellSaved(): void {
-    this.w.set(this.index.latest, Head.LATEST_SAVED)
+  private tellSaved(latest: Int32Array = this.index.latest): void {
+    this.w.set(latest, Head.LATEST_SAVED)
   }
 
   private hasLeftovers = true
@@ -726,6 +785,77 @@ export class SharedDisk {
     Atomics.store(w, Head.DISK_AVAILABLE, Math.max(0, Math.min(free, unused - kept)))
   }
 
+  /** The number of commits when mapped files began to wait for the other changes, or Infinity. */
+  private waitsSince = Infinity
+  /** The page is left once more. What was changed since the last time has to be saved first, as if there had been no last time. */
+  leftAnew(): void {
+    this.waitsSince = Infinity
+  }
+  /**
+   * In the last save: so many pages mapped files may change before the disk's next one. They come past the refusal that programs get by
+   * then, so only what is free now counts, without what all the rest takes. `undefined` while other changes have to be saved first: a
+   * commit goes through as a whole or not at all, so what the disk refuses after that are mapped bytes. A program that goes on writing
+   * would hold them up for ever, so they wait for one commit and not for the changes that come during it.
+   */
+  private placesForMapped(): number | undefined {
+    if (this.w[Head.FAILED] !== 0) return 0
+    if (this.hasChanges && this.commits <= this.waitsSince) return this.placesBesideChanges()
+    if (!this.isProven) return undefined
+    this.waitsSince = Infinity
+    this.guarded(() => this.flushForRoom(() => this.placesNow > 0 || !this.isWaitingForRoom))
+    if (this.w[Head.FAILED] !== 0) return 0
+    return this.isProven ? this.placesNow : undefined
+  }
+  /**
+   * The same in the commit of the other changes, because a page that is left may get no second one. A device can be full without this
+   * volume knowing it, so only blocks that were written once count here. What was refused before the last save gets its try there first.
+   */
+  private placesBesideChanges(): number | undefined {
+    this.waitsSince = this.commits
+    if (this.isRefused) return this.isProven && !this.space.mayGrow ? 0 : undefined
+    if (this.isRefusing) return undefined
+    this.space.beginSave(true)
+    this.guarded(() => this.seal())
+    // As in `save`. From here on `certain` is all that is free.
+    if (this.space.hasLearned) this.guarded(() => this.seal())
+    if (!this.sealed) return undefined
+    const places = Math.min(SHARED_MOST, this.placesAmong(this.space.certain))
+    // Without any now, there may be some after this save.
+    return places === 0 ? undefined : places
+  }
+  /** Beside all that waits there is room enough that nobody is refused. And on a full device the log has room for a commit. */
+  private get canShare(): boolean {
+    const { space, log } = this
+    if (!space.isReserveWritten || !log.isAheadWritten) return false
+    return space.hasRoom(this.promised + this.w[Head.DIRTY_PAGE_COUNT]!)
+  }
+  /**
+   * In every other save. As long as nobody is refused, there is a free block for each page in memory. After that, mapped files may not
+   * change more than fits beside what waits: the disk would refuse the commit as a whole, and all later ones too, also one that makes room.
+   */
+  private placesInSave(): number {
+    const places = this.placesUnlessRefused
+    if (places > 0) return places
+    // A file that is gone gives room, and so does what was replaced.
+    this.save()
+    // With nothing to save it doesn't wait for blocks that only some more flushes set free.
+    if (this.isProven)
+      this.guarded(() =>
+        this.flushForRoom(() => this.placesUnlessRefused > 0 || !this.isWaitingForRoom),
+      )
+    return this.placesUnlessRefused
+  }
+  private get placesUnlessRefused(): number {
+    if (this.w[Head.FAILED] !== 0) return 0
+    return this.isRefusing ? this.placesNow : Infinity
+  }
+  private get placesNow(): number {
+    return this.space.isShortOfSegments ? 0 : this.placesAmong(this.space.free)
+  }
+  private placesAmong(blocks: number): number {
+    return Math.max(0, blocks - this.w[Head.DIRTY_PAGE_COUNT]! - this.trees.size - 1)
+  }
+
   private refuse(errno: number): void {
     // What the commit that is being written gives up only comes to `held` with its flush.
     const canHelp = this.isWaitingForRoom || this.freed.length > 0 || this.sweep.isBusy
@@ -845,6 +975,8 @@ export class SharedDisk {
   isStillMine(): boolean {
     this.isProven = false
     this.isOurs = false
+    // Its contents went through the old handle too. The records still wait, and the next commit has them.
+    this.sealed = undefined
     this.space.forgetRefusal()
     this.trees.drop()
     return this.root.isStill()
@@ -873,9 +1005,12 @@ export class SharedDisk {
     return true
   }
 
-  /** Tell every sync up to number `want` how the last save went. Before it says that a write was refused, the browser was asked. */
-  answer(want: number): number {
-    const result = this.answers.tell(want, this.isAllWritten)
+  /**
+   * Tell every sync up to number `want` how the last save went. Before it says that a write was refused, the browser was asked.
+   * `unsaved` is why something never came as far as this save, or 0.
+   */
+  answer(want: number, unsaved: number = NO_ERROR): number {
+    const result = this.answers.tell(want, this.isAllWritten, unsaved)
     this.onAnswered()
     return result
   }
@@ -913,7 +1048,7 @@ export class SharedDisk {
   }
 
   /** The same for a store in this Worker, as the tests have it. */
-  get loader(): PageLoader {
+  get loader(): OwnLoader {
     return this.loads.loader
   }
   /** Answer the programs that wait for pages or names. In the middle of a commit, those for whom there is no room have to wait. */

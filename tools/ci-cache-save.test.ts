@@ -368,6 +368,7 @@ const savedByPullRequests = [
   // 0.3 MB
   "packages/waffle/kernel/core/kernel.wasm",
   "packages/waffle/kernel/core/kernel-lanes.wasm",
+  "packages/waffle/kernel/core/exchange.wasm",
   "packages/waffle/kernel/core/kernel.sha256",
   "packages/waffle/kernel/core/kernel-build.ts",
   "${{ runner.temp }}/relay-stage/x86_64-unknown-linux-musl", // 3.3 MB

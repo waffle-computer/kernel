@@ -34,6 +34,7 @@ const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", 
     { name: "clock-lane", source: join(SOURCES, "clocks/clock.c") },
     ["late", "held"].map((name) => from("late", name)),
     from("faults", "faults"),
+    from("memory", "maps"),
     { ...from("faults", "plain"), isUnprepared: true },
     // A small editor and a pager, as their authors wrote them.
     {
