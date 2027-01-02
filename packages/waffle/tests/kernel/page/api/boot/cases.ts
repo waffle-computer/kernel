@@ -3,6 +3,7 @@ import type { BootedSystem } from "../../../../../kernel/page/types/boot.ts"
 import { DASH, ENV, type PageCase, type Place } from "../case.ts"
 import { Looking, messageOf, type } from "../terminals/looking.ts"
 import { FIRST, hasPrinted, LETTERS, NOTE, STOPPED, outputOf } from "./tools.ts"
+import { egressCases } from "./egress.ts"
 
 /** As much as a terminal keeps for its reader. */
 const QUEUE = 32_768
@@ -37,6 +38,7 @@ const outputAfter = (
 })
 
 export const bootCases: readonly PageCase[] = [
+  ...egressCases,
   {
     name: "a program begins as process number 1, on the console",
     right: [
