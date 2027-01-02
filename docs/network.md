@@ -62,8 +62,11 @@ attempt failed. Read `SO_ERROR` before using the connection.
 ## Outbound connectors
 
 Pass `networkEgress` to the command that needs it. Children inherit the
-command's access. This example assumes your app supplies `connect` and
-`resolve` and has installed `git`.
+command's access. If you pass `networkEgress` to `runtime.boot()`, every
+program in the system shares it, so decide which destinations to allow in
+`connect`.
+
+This example assumes your app supplies `connect` and `resolve` and has installed `git`.
 
 ```ts
 await runtime.run("/usr/bin/git", ["fetch"], {
