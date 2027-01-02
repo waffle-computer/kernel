@@ -165,7 +165,12 @@ export interface RootedCommonOperations {
   rename(
     from: BytePath,
     to: BytePath,
-    options?: { readonly noReplace?: boolean; readonly exchange?: boolean },
+    options?: {
+      readonly noReplace?: boolean
+      readonly exchange?: boolean
+      /** The directory entry at `from` must still have this version. */
+      readonly ifVersion?: EntryVersion
+    },
   ): Promise<void>
   unlink(path: BytePath, options?: UnlinkOptions): Promise<boolean>
   rmdir(path: BytePath): Promise<void>

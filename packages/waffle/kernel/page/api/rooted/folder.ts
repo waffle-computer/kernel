@@ -132,7 +132,13 @@ export function rootedFilesystem(shared: Shared, folder: Folder): RootedFilesyst
     rename: (from, to, options = {}) =>
       call(async () => {
         refuse(options, ["exchange"])
-        await folder.rename(pathOf(from), pathOf(to), options.noReplace === true)
+        const { ifVersion, noReplace } = options
+        await folder.rename(
+          pathOf(from),
+          pathOf(to),
+          noReplace === true,
+          ifVersion === undefined ? undefined : versionOf(ifVersion),
+        )
       }),
     unlink: (path, { ifVersion, recursive = false } = {}) =>
       call(async () => {

@@ -194,6 +194,12 @@ including when a parent is missing, and fails with `EBUSY`, before removing anyt
 sits anywhere inside the tree. A tree may be 16,384 directories deep. A deeper one fails with `ENOTEMPTY`. A large tree goes in several steps, so another error can leave a part of it. So can a volume
 that is mounted in the tree meanwhile: the call fails with `EBUSY` then too, and nothing in the volume is removed.
 
+To move the file, folder or link you selected, pass the version from `stat(from, { follow: false })`
+to `rename(from, to, { ifVersion: version, noReplace: true })`. The rename checks both names as it
+makes the change. A different source version gives `ESTALE`, a missing source gives `ENOENT` and
+an occupied destination gives `EEXIST`. The version belongs to one name, even when another name
+points to the same file. A folder moves with its current contents.
+
 ### Programs that change the tree meanwhile
 
 Each call follows its path and makes its change while it holds the kernel's lock, as if both were one step. A program that
