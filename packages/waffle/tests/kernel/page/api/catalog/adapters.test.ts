@@ -9,11 +9,10 @@ import {
   type PackageProgram,
   type InstallProgramsOptions,
 } from "../../../../../kernel/page/types/programs.ts"
-import { PathRows } from "../../../core/path-rows.ts"
 import { newStat, Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
-import { versionOf } from "../../../../../kernel/worker/task/program-facts.ts"
 import { chooseForFile } from "../../../scene.ts"
 import {
+  adapterOf,
   bytesOf,
   endWorlds,
   failureOf,
@@ -59,12 +58,6 @@ function beforeFill({ files }: World, inspect: () => number | void): void {
   const inRust = files.inRust!
   const fill = inRust.fill.bind(inRust)
   inRust.fill = (...given) => inspect() ?? fill(...given)
-}
-
-/** The number of the adapter of what a path leads to. */
-function adapterOf({ beside, image }: World, path: string): number {
-  const stat = new PathRows(beside.world).look(path, true)
-  return image.adapted.of({ ...stat, version: versionOf(stat) })
 }
 
 test("a name is for one adapter until it is released, and its release harms no other one", () => {

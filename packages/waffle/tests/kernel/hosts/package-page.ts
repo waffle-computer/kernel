@@ -41,6 +41,18 @@ function hear(error: unknown): void {
 const current = (): Runtime => runtime!
 let holdDisk: (() => void) | undefined
 
+/** Keep the causes before the start result crosses the browser boundary. */
+function startFailure(error: unknown): string {
+  const lines = [error instanceof VfsError ? error.code : String(error)]
+  const seen = new Set<Error>()
+  while (error instanceof Error && error.cause !== undefined && !seen.has(error)) {
+    seen.add(error)
+    error = error.cause
+    lines.push(`Caused by ${String(error)}`)
+  }
+  return lines.join("\n")
+}
+
 const ops = {
   /** A new runtime, once the last one has ended. Answers why it can't start, with the code of the error. */
   async start(options: RuntimeOptions): Promise<string | undefined> {
@@ -52,7 +64,7 @@ const ops = {
       await runtime.filesystem.ready()
     } catch (error) {
       await runtime.dispose()
-      return error instanceof VfsError ? error.code : String(error)
+      return startFailure(error)
     }
     return undefined
   },

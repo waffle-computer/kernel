@@ -74,7 +74,7 @@ needs it. This example ends the session as soon as the command finishes.
 
 ## 4. Run a released program
 
-This example uses `@waffle-os/runtime@0.0.215` to run a pipeline with GNU grep and Bash
+This example uses `@waffle-os/runtime@0.0.216` to run a pipeline with GNU grep and Bash
 from `programs-v0.0.45`.
 The [program release](program-release.md) includes both programs and their preparation receipts.
 Check the [version matrix](reference/compatibility.md) when choosing a runtime and program set.
