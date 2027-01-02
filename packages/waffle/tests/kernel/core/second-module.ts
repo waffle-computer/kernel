@@ -7,7 +7,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { noteWaiter } from "../../../kernel/tables/lock.ts"
 import { Answer, Caller } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
-import { sharedNow } from "../../../store/clock.ts"
+import { fileNow, sharedNow } from "../../../store/clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
 import {
@@ -70,7 +70,7 @@ function instanceOf(
     kernel: { memory: tables.tables },
     at: addressesOf(tables, at, worker),
     host: {
-      now: () => Date.now(),
+      now: fileNow,
       moment: sharedNow,
       of_wall: (ms: number) => ms,
       woken: nothing,

@@ -521,7 +521,12 @@ without write permission. A read-only mount still blocks the change.
 
 Filestat records report atime, mtime and ctime separately, with the full unsigned 64-bit
 nanosecond value a guest set, including across reloads of OPFS workspaces. The
-filesystem clock has millisecond granularity. Writes and truncation set mtime and ctime; mode
+filesystem clock takes whole milliseconds from the computer's clock, three milliseconds
+behind so that browser rounding leaves new files no later than a program's REALTIME
+reading. The store orders changes in the same tick a nanosecond apart. A clock adjustment
+can still put a file in the future. Mounted host folders use the host filesystem's timestamps.
+
+Writes and truncation set mtime and ctime. Mode
 changes and adding or removing a name set ctime. Reads do not update atime, as on Linux mounted
 with `noatime`. Host-facing workspace metadata reports mtime in whole milliseconds.
 
