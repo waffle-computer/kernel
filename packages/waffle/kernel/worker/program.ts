@@ -1,3 +1,4 @@
+import type { Threads } from "./instances/threads.ts"
 import type { WorkerCalls } from "./task/binding.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
@@ -110,6 +111,8 @@ export class Program {
   runs = 0
   /** Whether it has threads, and so a shared memory. */
   shared = false
+  /** How many private integer exports cover all mutable globals, if the compiler made them. */
+  registers: number | undefined
   /** Whether it has instructions that can take long, and so the table for `Place.pause`. A program could have an export of that name itself. */
   long = false
   /** What its tables take in each instance, in pages. 0 for a program of ours. */
@@ -186,6 +189,8 @@ export interface SharedMemory {
 
 /** A running instance. */
 export interface Image {
+  /** Which instance lent this image its globals, even while an exec unwinds. */
+  readonly threads?: Threads
   readonly program: Program
   readonly place: Place
   readonly exports: Exports
@@ -217,6 +222,7 @@ export interface Compiled {
   readonly id: number
   readonly module: WebAssembly.Module
   readonly first: FirstMemory
+  readonly registers?: number | undefined
   readonly again: boolean
   readonly shared: boolean
   readonly long: boolean
@@ -234,7 +240,7 @@ export interface CompiledFile {
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, tables, fork, outside }: Compiled,
+  { module, first, again, shared, long, tables, fork, outside, registers }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   const asks = (call: string): boolean => program.wanted.some(({ name }) => name === call)
@@ -242,6 +248,7 @@ export function adopt(
   program.first = first
   program.again = again
   program.shared = shared
+  program.registers = registers
   program.long = long
   program.tables = tables
   program.fork = fork
@@ -252,7 +259,18 @@ export function adopt(
 /** What `adopt` took, for another Worker. */
 export function compiledOf(program: Program): Compiled {
   const { id, first, again, shared, long, tables, fork, outside } = program
-  return { id, module: program.module!, first, again, shared, long, tables, fork, outside }
+  return {
+    id,
+    module: program.module!,
+    registers: program.registers,
+    first,
+    again,
+    shared,
+    long,
+    tables,
+    fork,
+    outside,
+  }
 }
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */

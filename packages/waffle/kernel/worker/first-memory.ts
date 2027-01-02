@@ -70,6 +70,8 @@ export interface FirstMemory {
 
 /** A program that is ready to be compiled. */
 export interface Prepared {
+  /** Private integer exports added for the compiler, never written into a packed file. */
+  readonly registers?: number | undefined
   readonly bytes: Uint8Array<ArrayBuffer>
   readonly first: FirstMemory
   /** The memory that each instance gets. Undefined when it is shared. */

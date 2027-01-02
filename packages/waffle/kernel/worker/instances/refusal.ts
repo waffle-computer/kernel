@@ -2,7 +2,7 @@
 import { ENOEXEC, ENOMEM } from "../../abi/wire.ts"
 import { KernelError } from "../../tables/kernel-error.ts"
 import { Errno } from "../../tables/layout.ts"
-import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
+import { isCompilerOutOfMemory, isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
 
 /**
  * All programs together have as much as they may. `isForGood` when nobody can give up enough. An engine that has no memory left
@@ -32,11 +32,6 @@ export const mayPass = (error: unknown): boolean =>
 /** Whether an engine has none, or the programs or the page may have no more. */
 export const hasNoMemory = (error: unknown): boolean =>
   error instanceof NoRoom || isExhausted(error)
-
-/** WebKit reports exhaustion of executable memory as a CompileError, even for valid code. */
-export const isCompilerOutOfMemory = (error: unknown): boolean =>
-  (error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError) &&
-  /out of (executable )?memory/i.test(error.message)
 
 /**
  * Why a program can't start. The kernel has an error number of its own. From the browser a download that failed is a `TypeError`,
