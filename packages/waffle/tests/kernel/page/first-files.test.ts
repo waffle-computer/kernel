@@ -9,7 +9,7 @@ import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { Access, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
-import { Durable, Head } from "../../../kernel/tables/store.ts"
+import { Durable, Head, LAST_FILE } from "../../../kernel/tables/store.ts"
 import type { PageLoader } from "../../../store/disk/disk-loads.ts"
 import { formatFiles, PageInRust } from "../core.ts"
 import { PageOwner } from "../../../kernel/core/page-in-rust.ts"
@@ -22,7 +22,7 @@ import { LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile } from "../scene.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
-import { Beside } from "./beside.ts"
+import { Beside, patiently } from "./beside.ts"
 
 await chooseForFile(afterAll)
 
@@ -206,6 +206,34 @@ test("a full disk is no reason to refuse any of it", async () => {
     w[Head.FULL] = 0
     close()
   }
+})
+
+test("without a file number left a volume still starts, and a program can remove its old temporary files", async () => {
+  const volume = new MemoryFile()
+  const old = "/tmp/old"
+  const bytes = text.encode("from the last session")
+  const first = pageOn(volume)
+  await installImage(first.files, FIRST)
+  first.files.w[Head.NEXT_FILE] = LAST_FILE
+  const before = first.beside.user
+  expect(await patiently(() => before.write(old, bytes))).toBe(bytes.length)
+  expect(await patiently(() => before.write("/tmp/new", bytes))).toBe(-StoreErrno.NOSPC)
+  first.close()
+
+  const second = pageOn(volume)
+  await installImage(second.files, FIRST)
+  const { user } = second.beside
+  const seen = await patiently(() => user.stat(old))
+  expect(seen).toMatchObject({ size: bytes.length, ino: LAST_FILE })
+  expect(await patiently(() => user.unlink(old))).toBe(0)
+  second.close()
+
+  const third = pageOn(volume)
+  await installImage(third.files, FIRST)
+  expectSame(third.tree(), firstFiles)
+  const after = third.beside.user
+  expect(await patiently(() => after.write("/tmp/new", bytes))).toBe(-StoreErrno.NOSPC)
+  third.close()
 })
 
 test("a start that is given up while others keep the lock makes nothing more", async () => {

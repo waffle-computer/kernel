@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { FileType } from "../../../kernel/tables/files.ts"
-import { NO_CUT } from "../../../kernel/tables/store.ts"
+import { LAST_FILE, NO_CUT } from "../../../kernel/tables/store.ts"
 import { Clear, recoveryOf } from "../../../store/disk/loss.ts"
 import { NUMBERS_LEFT_OUT, type Later } from "../../../store/disk/segment-log.ts"
 import { Record, Saved, TYPE_SHIFT } from "../../../store/log/records.ts"
@@ -153,4 +153,12 @@ test.each([
     found: { ...found, hasGap: true, isCut: true, later: behind },
   })
   expect(plan.nextFile).toBe(next + NUMBERS_LEFT_OUT)
+})
+
+test("a doubtful end without later commits leaves the last number available exactly once", () => {
+  const nextFile = LAST_FILE - NUMBERS_LEFT_OUT
+  const skip = (nextFile: number) => recoveryOf({ ...start, nextFile, unreadRoot: true }).nextFile
+  expect(skip(nextFile)).toBe(LAST_FILE)
+  expect(skip(nextFile + 1)).toBe(LAST_FILE + 1)
+  expect(skip(LAST_FILE + 1)).toBe(LAST_FILE + 1)
 })
