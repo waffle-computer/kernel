@@ -84,7 +84,7 @@ fail or arrive too late for a launch.
 ## Failures and rollback
 
 - A duplicate path in the request or a path already registered raises `ProgramConflictError` before installation starts. No files change and no `dispose` hook runs.
-- If an existing file occupies a program path or alias, the call rejects with `ProgramConflictError`. Its `path` identifies the file. Waffle leaves that file alone, removes the files it created, and runs the packages' `dispose` hooks. It can reuse an unchanged executable left by an earlier visit, including one with an adapter.
+- If an existing file occupies a program path or alias, the call rejects with `ProgramConflictError`. Its `path` identifies the file. Waffle leaves that file alone, removes the files it created, and runs the packages' `dispose` hooks. If someone already started a program from this call, rollback waits for it to exit before the promise rejects. Waffle can reuse an unchanged executable left by an earlier visit, including one with an adapter.
 - A failed fetch or `source()`, and bytes that are cut off, aren't a program or don't match their receipt, end only that start, with `EIO`. `onLoad` gets the reason, and the next start loads the program again. Wasm that arrives whole and still can't run gives `ENOEXEC`.
 - If a browser Worker ends while compiling, the runtime tries the load once more in a replacement or another available Worker.
 - When a browser reports exhausted executable memory as a WebAssembly `CompileError`, the start fails with `EIO` and the next start tries again. This applies to streamed programs, programs in the system image and programs compiled from a whole file.
@@ -95,6 +95,8 @@ fail or arrive too late for a launch.
 
 Call `installation.dispose()` to stop new launches and remove unchanged files the installation
 created. Running processes continue. You can keep working while the promise is pending.
+If a program asks the page to remove it, let it exit before awaiting `dispose()`.
+A program that waits for its own removal will wait until the runtime ends.
 It resolves once those processes have stopped, each package's `dispose` hook has run and
 the paths are free. Await it before reinstalling. For a collection entry use `handle.remove()`.
 

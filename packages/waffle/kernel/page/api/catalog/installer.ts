@@ -113,6 +113,7 @@ export class Installer {
     }
     try {
       await this.change(this.place(installed, signal))
+      if (signal?.aborted) throw cancelled()
     } catch (error) {
       reportFailure(plans, onLoad, error)
       throw failureOf(error, await uninstall())

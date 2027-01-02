@@ -106,12 +106,39 @@ function afterFirstFile({files}: World, start: () => Promise<void>): void {
 }
 
 test("a command starting during placement is not a conflict with its own file", async () => {
-  const world = new World({ [TOOL]: tell })
+  const world = new World({ [TOOL]: tell, [ALIAS]: tell })
+  world.runtime.registerAdapter("tool", "https://site.example/tool.js")
   await world.runtime.filesystem.stat("/")
   let output: string | undefined
   afterFirstFile(world, async () => { output = await world.print(TOOL) })
-  const installed = await installPrograms(world.runtime, [one("tool")])
+  const pkg = one("tool", {adapter: "tool", aliases: [ALIAS]})
+  const installed = await installPrograms(world.runtime, [pkg])
   expect(output).toBe(TOOL)
+  expect(await world.print(ALIAS)).toBe(ALIAS)
   await installed.dispose()
   expect(await world.mode(TOOL)).toBeUndefined()
+})
+
+test("a conflict waits for this installation's running command before rejecting", async () => {
+  const world = new World({ [TOOL]: ({ sleep }) => sleep() })
+  const { runtime } = world
+  await runtime.filesystem.writeFile(ALIAS, "mine")
+  let running: ReturnType<typeof runtime.spawn> | undefined
+  afterFirstFile(world, async () => {
+    running = runtime.spawn(TOOL)
+    await until(() => world.started.includes(TOOL))
+  })
+  let failed = false
+  const conflict = failureOf(installPrograms(runtime, [one("tool", { aliases: [ALIAS] })]))
+  void conflict.then(() => { failed = true })
+  try {
+    await until(async () => failed || (running !== undefined && await world.mode(TOOL) === undefined))
+    expect(failed).toBe(false)
+    expect(runtime.programs.path).toEqual(["/bin"])
+  } finally {
+    await running?.kill()
+  }
+  expect(await conflict).toMatchObject({ path: ALIAS })
+  expect(runtime.programs.path).toEqual([])
+  expect(await runtime.filesystem.readText(ALIAS)).toBe("mine")
 })

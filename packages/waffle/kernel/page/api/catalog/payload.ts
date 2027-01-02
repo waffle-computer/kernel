@@ -356,7 +356,19 @@ export class Payload {
   }
   /** Somebody wants a program that isn't loaded yet. Its file awaits something else afterwards, so they look again. */
   private async first(): Promise<Uint8Array> {
-    await this.load()
+    if (!this.isLoaded) {
+      await this.load()
+      return NOTHING
+    }
+    // The first start can finish before the installer puts down the last alias.
+    // Only files still awaiting this installation's private source need the result.
+    const { places } = await this.parts
+    const lanes = await this.openLanes(this.closing.signal)
+    for (const path of this.plan.paths) {
+      const file = await places.change(path, this.unknown, this.known)
+      this.closing.signal.throwIfAborted()
+      if (file && lanes) this.adapt(path, file, lanes)
+    }
     return NOTHING
   }
   /** The bytes for another path, or for a file that did not get them because a load failed near its end. */
