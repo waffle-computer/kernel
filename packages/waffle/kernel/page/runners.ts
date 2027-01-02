@@ -50,6 +50,8 @@ interface Running {
   readonly settle: () => void
   /** It could take a program, and perhaps has. */
   hasLived: boolean
+  /** Until it is gone, with all that it had. Only for one that has lived. */
+  released?: Promise<void>
   connected?: Connected
 }
 export interface RunnersOptions {
@@ -148,8 +150,9 @@ export class Runners {
     }
     if (!running.hasLived) return
     const { locks, ended } = this.options
+    running.released = whenReleased(locks, running.lockName, ended)
     // It fails only when nobody wants to know any more.
-    whenReleased(locks, running.lockName, ended).then(
+    running.released.then(
       () => lose("has ended by itself"),
       () => {},
     )
@@ -251,11 +254,24 @@ export class Runners {
     settle()
     worker.terminate()
     uncount?.()
+    void this.countUntilGone(running)
     // WebKit keeps a Worker that sleeps, and perhaps nobody answers its call any more.
     words[L.Reply] = Reply.Gone
     Atomics.store(words, L.Turn, Turn.Program)
     Atomics.notify(words, L.Turn)
     this.finish(running)
+  }
+  /** Until then the engine has less memory for others, and whoever asks for some waits longer. */
+  private async countUntilGone({ released }: Running): Promise<void> {
+    if (!released) return
+    const { kernel } = this.options
+    kernel.countLeaving(1)
+    try {
+      await released
+      kernel.countLeaving(-1)
+    } catch {
+      // The whole system has ended.
+    }
   }
   /** Chromium lets a script that computes go on for two seconds after `terminate`. Only the lock tells when it is gone. */
   private finish({ connected, lockName }: Running): void {

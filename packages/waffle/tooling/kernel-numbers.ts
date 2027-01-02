@@ -541,7 +541,7 @@ const core: readonly Numbers[] = [
   unsigned("making_how", MakingHow),
   fields("order", ORDER, [["FILE_SIZE", "UID"]]),
   unsigned("area", AREA),
-  unsigned("lane", { WINDOW_BYTES: lane.WINDOW_BYTES }),
+  unsigned("lane", { WINDOW_BYTES: lane.WINDOW_BYTES, AHEAD_BYTES: lane.AHEAD_BYTES }),
   fields("kept", KEPT),
   states("Wants", Wants),
   fields("wanted", WANTED_NAME),

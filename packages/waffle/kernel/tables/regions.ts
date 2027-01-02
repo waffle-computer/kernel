@@ -3,7 +3,7 @@
  * first word of a row is 0 when the row is free, and each row or pair of rows has a cache line of its own.
  */
 import { PassedFile, PROCESS_FILES_OPEN } from "./rows.ts"
-import { MODULE_BASE, MODULE_WORDS } from "./layout.ts"
+import { G, MODULE_BASE, MODULE_WORDS } from "./layout.ts"
 
 /** Named semaphores. A list of who waits takes 33 of the words. */
 export const MAX_SEMAPHORES = 256
@@ -33,8 +33,11 @@ export const QUEUED_SIGNAL_BASE = MEMORY_MAP_BASE + MAX_MEMORY_MAPS * MEMORY_MAP
 export const PROCESS_TIMER_BASE = QUEUED_SIGNAL_BASE + MAX_QUEUED_SIGNALS * QUEUED_SIGNAL_WORDS
 export const PORT_BASE = PROCESS_TIMER_BASE + MAX_PROCESS_TIMERS * PROCESS_TIMER_WORDS
 export const PASSED_FILE_BASE = PORT_BASE + MAX_PORTS * PORT_WORDS
+/** Every Worker can raise the last reported monotonic time. Keep its double on a cache line of its own. */
+export const TOLD_BASE = PASSED_FILE_BASE + MAX_PASSED_FILES * PassedFile.WORDS
+export const TOLD_WORDS = 16
 /** From here on nothing is given out. */
-export const UNUSED_BASE = PASSED_FILE_BASE + MAX_PASSED_FILES * PassedFile.WORDS
+export const UNUSED_BASE = TOLD_BASE + TOLD_WORDS
 if (UNUSED_BASE > MODULE_BASE + MODULE_WORDS)
   throw new RangeError("the tables of features are too small")
 
@@ -71,6 +74,10 @@ export enum MemoryPart {
   Saved = 14,
   WORDS = MEMORY_OBJECT_WORDS,
 }
+/** The kernel raises this before publishing a part. Take a fresh bound for each scan, even after an empty one. */
+export const partHigh = (words: Int32Array): number =>
+  Math.min(Atomics.load(words, G.PartHigh), MAX_MEMORY_OBJECTS)
+
 /** The numbers of files and parts begin with this one. */
 const FIRST_PART = 1
 export const partAt = (part: number): number =>

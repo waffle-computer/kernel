@@ -1,9 +1,10 @@
 /** Programs that bring JavaScript along, in a real browser: what gets their adapter, and what never does. */
+import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { AdapterOptions } from "../../../../../kernel/page/types/programs.ts"
 import { ActsAs } from "../../../../../kernel/core/shared-numbers.ts"
 import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
 import { type PageCase, type Place, sleep, textOf } from "../case.ts"
-import { builtProgram, until, Watch, withOptions } from "../catalog/cases.ts"
+import { builtProgram, saved, until, Watch, withOptions } from "../catalog/cases.ts"
 import { ASKED, GUARDED_RUNNER, SCRIPTS } from "./asked.ts"
 
 const TOOL_URL = "/tool.wasm"
@@ -32,8 +33,9 @@ const RAN = { [OTHER]: "x 0", [REGISTERED]: `./tool x ${MARK}` } as const
 const SWAPPING = "they changed places until the end"
 /** What a shell answers for one that a SIGTERM has ended. */
 const TERMINATED = 143
-const SETTLE_MS = 100
 const LOOK_MS = 5
+/** Only its errors have a `line`. The runtime asks for something else. */
+export const IN_WEBKIT = "line" in new Error()
 export const moduleOf = (text: string): string =>
   URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
 export const bytesAt = async (url: string): Promise<Uint8Array> =>
@@ -50,21 +52,25 @@ function linkTool({ files }: Place): Promise<number> {
 }
 
 /** Registers `tool` so that whatever starts with its adapter can be told by its status. */
-function mark({ runtime }: Place, path = TOOL, url = moduleOf(MARKING)): () => void {
+async function mark({ runtime }: Place, path = TOOL, url = moduleOf(MARKING)) {
   const adapter = `adapter of ${path}`
   runtime.registerAdapter(adapter, url)
-  return runtime.registerProgram(path, { adapter, source: () => bytesAt(TOOL_URL) })
+  return installPrograms(runtime, [
+    { name: path, programs: [{ path, adapter, source: () => bytesAt(TOOL_URL) }] },
+  ])
 }
 /** Registers `jsguest`, which runs scripts, as another name. */
 export async function addScripts(
   { runtime }: Place,
   path: string,
   options?: AdapterOptions,
-): Promise<() => void> {
+): Promise<void> {
   const { bytes, receipt } = await builtProgram("jsguest")
   const adapter = `scripts of ${path}`
   runtime.registerAdapter(adapter, new URL(SCRIPTS, location.href), options)
-  return runtime.registerProgram(path, { adapter, source: bytes, prepared: receipt })
+  await installPrograms(runtime, [
+    { name: path, programs: [{ path, adapter, source: bytes, prepared: receipt }] },
+  ])
 }
 export async function endOf({ runtime }: Place, path: string): Promise<string> {
   const { exit } = await runtime.run(path)
@@ -124,9 +130,7 @@ const startCases: readonly PageCase[] = [
     right: `${MARK} ${MARK} ${MARK} 0\n`,
     async got(place) {
       await place.sh("mkdir /work/bin")
-      mark(place, BIN_TOOL)
-      // The file is there when a command starts, and has no contents yet.
-      await place.sh(":")
+      await mark(place, BIN_TOOL)
       const { files } = place
       const rust = files.inRust!
       await new Steps(files).step(SYMBOLIC_LINK, () =>
@@ -145,7 +149,7 @@ const startCases: readonly PageCase[] = [
     name: "a script whose first line names such a program starts it",
     right: `${MARK}\n`,
     async got(place) {
-      mark(place)
+      await mark(place)
       await place.runtime.filesystem.writeFile("/tmp/script", `#!${TOOL}\n`, { mode: 0o755 })
       return outOf(place, "/tmp/script > /dev/null; echo $?")
     },
@@ -160,7 +164,9 @@ const startCases: readonly PageCase[] = [
       return withOptions(place, { onError }, async (own) => {
         own.runtime.registerAdapter("throwing", moduleOf("throw new Error('it is here')"))
         const source = await bytesAt("/programs/echo.wasm")
-        own.runtime.registerProgram("/opt/echo", { adapter: "throwing", source })
+        await installPrograms(own.runtime, [
+          { name: "/opt/echo", programs: [{ path: "/opt/echo", adapter: "throwing", source }] },
+        ])
         const ends = [await endOf(own, "/opt/echo"), await endOf(own, "/usr/bin/echo")]
         await until(() => heard.length > 0)
         return [...ends, heard]
@@ -174,9 +180,14 @@ const startCases: readonly PageCase[] = [
       // All at once, so in several Workers.
       const many = (path: string): string =>
         `for i in 1 2 3 4 5 6 7 8; do { ${path} > /dev/null; echo $?; } & done | sort | uniq -c | tr -s ' '; wait`
-      place.runtime.registerProgram("/usr/bin/plain", { source: () => bytesAt(TOOL_URL) })
+      await installPrograms(place.runtime, [
+        {
+          name: "/usr/bin/plain",
+          programs: [{ path: "/usr/bin/plain", source: () => bytesAt(TOOL_URL) }],
+        },
+      ])
       const before = await outOf(place, many("plain"))
-      mark(place)
+      await mark(place)
       return [before, await outOf(place, many(TOOL))]
     },
   },
@@ -194,11 +205,24 @@ const headerCases: readonly PageCase[] = [
 ]
 const swapCases: readonly PageCase[] = [
   {
+    name: "a second visit to a saved volume installs the adapter on the same file again",
+    right: [`exited ${MARK}`, `exited ${MARK}`],
+    async got(place) {
+      const options = saved("adapter-again")
+      const visit = () =>
+        withOptions(place, options, async (own) => {
+          await mark(own)
+          return endOf(own, TOOL)
+        })
+      return [await visit(), await visit()]
+    },
+  },
+  {
     name: "whoever takes the place of a program doesn't get its adapter",
     right: ["mine 0\n", `${MARK}\n`],
     async got(place) {
       await place.sh("mkdir /work/bin; cp /usr/bin/echo /work/own")
-      mark(place, "/work/bin/tool")
+      await mark(place, "/work/bin/tool")
       await place.sh("/work/bin/tool")
       const own = "cd /work/bin; mv tool moved; mv ../own tool; out=$(./tool mine); echo $out $?"
       return [await outOf(place, own), await outOf(place, "/work/bin/moved > /dev/null; echo $?")]
@@ -209,7 +233,7 @@ const swapCases: readonly PageCase[] = [
     right: [`exited ${MARK}`, "exited 0", "exited 0"],
     async got(place) {
       const { filesystem } = place.runtime
-      mark(place)
+      await mark(place)
       const before = await endOf(place, TOOL)
       await filesystem.writeFile(TOOL, await bytesAt("/programs/echo.wasm"))
       const other = await endOf(place, TOOL)
@@ -223,7 +247,7 @@ const swapCases: readonly PageCase[] = [
     right: [[], [OTHER, REGISTERED], SWAPPING],
     async got(place) {
       await place.sh("mkdir /work/bin; cp /usr/bin/echo /work/bin/own")
-      mark(place, "/work/bin/tool")
+      await mark(place, "/work/bin/tool")
       // How often each of the two is there at a start is up to chance: it goes on until both were. A run lasts until all that it
       // has started is over, so it ends an `mv` that stands still too.
       const { out, err } = await place.sh(
@@ -258,7 +282,7 @@ const endCases: readonly PageCase[] = [
     name: "a program ends although its adapter has an exit of its own that does nothing",
     right: `exited ${MARK}`,
     async got(place) {
-      mark(place, TOOL, moduleOf(OWN_EXIT))
+      await mark(place, TOOL, moduleOf(OWN_EXIT))
       return endOf(place, TOOL)
     },
   },
@@ -269,23 +293,22 @@ const endCases: readonly PageCase[] = [
       const { runtime } = place
       const { bytes, receipt } = await builtProgram("jsguest")
       const freeName = runtime.registerAdapter("scripts", SCRIPTS)
-      const release = runtime.registerProgram("/usr/bin/js", {
-        adapter: "scripts",
-        source: bytes,
-        prepared: receipt,
-      })
+      const program = { path: "/usr/bin/js", adapter: "scripts", source: bytes, prepared: receipt }
+      const { dispose } = await installPrograms(runtime, [{ name: "js", programs: [program] }])
       const input = new TransformStream<Uint8Array, Uint8Array>()
       const script = "os.run('echo > /tmp/up'); os.write(os.read('/dev/stdin'))"
       const running = runtime.run("/usr/bin/js", ["-e", script], { stdin: input.readable })
       while ((await runtime.filesystem.readText("/tmp/up")) === undefined) await sleep(LOOK_MS)
-      release()
+      const removed = dispose()
       freeName()
-      await sleep(SETTLE_MS)
+      while (await runtime.filesystem.stat(program.path)) await sleep(LOOK_MS)
+      const missing = await endOf(place, program.path)
       const writer = input.writable.getWriter()
       await writer.write(new TextEncoder().encode("late words\n"))
       await writer.close()
       const { stdout, exit } = await running
-      return [textOf(stdout.bytes), exit!.code, await endOf(place, "/usr/bin/js")]
+      await removed
+      return [textOf(stdout.bytes), exit!.code, missing]
     },
   },
   {
@@ -293,11 +316,10 @@ const endCases: readonly PageCase[] = [
     right: ["0\n"],
     async got(place) {
       await place.sh("mkdir /work/bin")
-      const release = mark(place, BIN_TOOL)
+      const { dispose } = await mark(place, BIN_TOOL)
       await place.sh(BIN_TOOL)
       await linkTool(place)
-      release()
-      await sleep(SETTLE_MS)
+      await dispose()
       return [await outOf(place, "/work/bin/hard > /dev/null; echo $?")]
     },
   },
@@ -327,7 +349,7 @@ const endCases: readonly PageCase[] = [
         const seen: string[] = []
         for (const name of ["missing", "throwing", "number", "nameless"] as const) {
           const path = `/usr/bin/${name}`
-          mark(own, path, urls[name])
+          await mark(own, path, urls[name])
           seen.push(await endOf(own, path), await outOf(own, `${path} 2> /dev/null; echo $?`))
           await until(() => heard.length === 2)
           const isTold = heard.splice(0).every((text) => {
@@ -347,7 +369,7 @@ const endCases: readonly PageCase[] = [
       const watch = new Watch()
       try {
         return await withOptions(place, {}, async (own) => {
-          mark(own)
+          await mark(own)
           await own.sh("ls /usr/bin | head -n 3")
           const before = lanesIn(watch)
           await endOf(own, TOOL)

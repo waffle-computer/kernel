@@ -15,7 +15,7 @@ const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", 
   .map((name) => from("combined", name))
   .concat(
     from("home", "guest"),
-    ["file", "many", "names", "net", "outside", "term", "wait", "watch"].map((name) =>
+    ["file-locks", "many", "names", "net", "outside", "term", "wait", "watch"].map((name) =>
       from("terminals", name),
     ),
     { ...from("terminals", "writers"), isThreaded: false },

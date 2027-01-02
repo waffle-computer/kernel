@@ -427,6 +427,7 @@ export abstract class HostCalls {
 
   /** A call of this process that has waited for the disk is over, so what the disk has answered is of no use any more. */
   abstract fileOver(slot: number): void
+  abstract told(): number
 
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
@@ -708,7 +709,7 @@ export abstract class HostCalls {
   }
   /** The child's row or a negative errno. */
   fork(slot: number): number {
-    return this.call("fork", this.caller(slot), sharedNow())
+    return this.call("fork", this.caller(slot), this.told())
   }
   /** Whether the process goes on with another program that nobody is there to start. */
   end(slot: number, status: number): boolean {
@@ -1069,12 +1070,12 @@ export abstract class HostCalls {
       (group === undefined ? 0 : SpawnHow.HAS_GROUP) |
       (mask === undefined ? 0 : SpawnHow.HAS_MASK)
     const start: ChildWords = [how, group ?? 0, mask ?? 0, defaults]
-    return this.call("spawn_child", this.caller(slot), sharedNow(), ...start)
+    return this.call("spawn_child", this.caller(slot), this.told(), ...start)
   }
   /** Another thread for the process of `slot`. Answers its number or a negative errno. */
   spawnThread(slot: number, program: number, argument: number, version: bigint): number {
     const [low, high] = [Number(BigInt.asIntN(32, version)), Number(version >> 32n)]
-    return this.call("spawn_thread", this.caller(slot), program, argument, low, high, sharedNow())
+    return this.call("spawn_thread", this.caller(slot), program, argument, low, high, this.told())
   }
   holdThreads(slot: number): boolean {
     return this.call("hold_threads", this.caller(slot)) !== 0
@@ -1136,7 +1137,7 @@ export abstract class HostCalls {
   }
   /** The page's own process, or that of a Worker for tests. Answers its row or a negative errno. */
   createHost(uid = 0, gid = 0, mask = FIRST_UMASK): number {
-    return this.call("create_host", this.caller(0), uid, gid, mask, sharedNow())
+    return this.call("create_host", this.caller(0), uid, gid, mask, this.told())
   }
   /** Collects a child. */
   wait(slot: number, which: number, id: number, how: number): Waited {
@@ -1252,7 +1253,7 @@ export abstract class HostCalls {
       ...descriptors,
       Number(isFirst),
     ] as const
-    return this.call("start_for", this.caller(page), sharedNow(), ...words)
+    return this.call("start_for", this.caller(page), this.told(), ...words)
   }
   endApp(app: number, signal: number): number {
     return this.freeing("end_app", this.caller(0), app, signal)

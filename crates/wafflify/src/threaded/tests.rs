@@ -119,20 +119,38 @@ fn roots_without_a_leaf() {
     assert!(!thread.reaches_leaf && thread.sites.is_empty());
 }
 
-/// What `-pthread` links for a program that forks and never calls `pthread_create`: a shared memory,
-/// and neither the import that starts a thread nor the function in which one begins.
+const SPAWN: &str = r#"(import "wasi" "thread-spawn" (func (param i32) (result i32)))"#;
+
+/// What `-pthread` links for a program that forks and has no `pthread_create`: a shared memory, and
+/// neither the import that starts a thread nor the function in which one begins.
 #[test]
 fn a_program_that_never_starts_a_thread_has_one_root() {
-    let spawn = r#"(import "wasi" "thread-spawn" (func (param i32) (result i32)))"#;
     let entry = r#"(export "wasi_thread_start" (func $wasi_thread_start))"#;
-    let single = edit(spawn, "").replace(entry, "");
-    let shape = shape(&single);
+    has_one_root(&edit(SPAWN, "").replace(entry, ""));
+}
+
+/// The linker drops the import when nothing reaches `pthread_create`, and keeps the exported entry.
+#[test]
+fn an_entry_for_threads_that_nobody_starts_is_no_root() {
+    has_one_root(&edit(SPAWN, ""));
+    let typed = edit(
+        "(func $wasi_thread_start (param i32 i32)",
+        "(func $wasi_thread_start (param i32 i32 i32)",
+    );
+    assert_eq!(
+        rejected(&typed.replace(SPAWN, "")),
+        Reason::RootSignature("wasi_thread_start")
+    );
+}
+
+fn has_one_root(single: &str) {
+    let shape = shape(single);
     assert!(shape.thread.is_none());
     assert!(shape.main.reaches_leaf);
 
     let mut options = crate::ProcessOptions::default();
     options.interrupt.profile = crate::interrupt::Profile::Supervised;
-    let processed = crate::process(&module(&single), &options).expect("process");
+    let processed = crate::process(&module(single), &options).expect("process");
     let map = crate::rewind_map::RewindMap::extract(&processed.bytes).expect("rewind map");
     assert_eq!(map.thread_roots, None);
     assert!(
@@ -261,12 +279,9 @@ fn rejects_roots() {
 
 #[test]
 fn requires_supervision_and_one_typed_spawn() {
-    let spawn = r#"(import "wasi" "thread-spawn" (func (param i32) (result i32)))"#;
-    // Without the import, the entry for threads is left over.
-    assert_eq!(rejected(&edit(spawn, "")), Reason::Spawn);
-    assert_eq!(rejected(&edit(spawn, &spawn.repeat(2))), Reason::Spawn);
+    assert_eq!(rejected(&edit(SPAWN, &SPAWN.repeat(2))), Reason::Spawn);
     assert_eq!(
-        rejected(&edit(spawn, &spawn.replace("param i32", "param i64"))),
+        rejected(&edit(SPAWN, &SPAWN.replace("param i32", "param i64"))),
         Reason::Spawn
     );
     assert_eq!(

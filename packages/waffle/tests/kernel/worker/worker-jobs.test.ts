@@ -3,9 +3,35 @@ import { G, Job, NONE, P, W, WORKER_BASE, WorkerState } from "../../../kernel/ta
 import { selectedCore } from "../host-reply.ts"
 import { chooseForFile } from "../scene.ts"
 import { START } from "../core/relatives.ts"
+import { forkChild } from "../processes.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
 await chooseForFile(afterAll)
+
+const THIRD = 3
+/** Two processes for which a program is to begin, and two Workers with nothing to do that know it. */
+function twoToGive() {
+  const { kernel, jobs, at, tasks, seat } = makeWorld()
+  const rests = (worker: number) => {
+    const { jobs: own } = newWorker(kernel.memory, at, worker, tasks)
+    own.begin()
+    own.addModule(START.module, START.kind)
+    return own
+  }
+  const child = (): number => {
+    const slot = forkChild(kernel, seat.proc.slot)
+    if (slot < 0) throw new Error(`fork: ${slot}`)
+    return slot
+  }
+  const [other, third] = [rests(OTHER), rests(THIRD)]
+  const [first, second] = [child(), child()]
+  /** The Worker that gets the process, or `NONE` when nobody with nothing to do is there for it. */
+  const give = (slot: number): number =>
+    jobs.dispatchJob(slot, START, false) ? kernel.proc(slot, P.Worker) : NONE
+  const stateOf = (worker: number): number =>
+    Atomics.load(kernel.words, WORKER_BASE + worker * W.WORDS + W.State)
+  return { jobs, other, third, first, second, give, stateOf }
+}
 
 test("a Worker may find an empty queue but cannot finish the missing job", () => {
   const { jobs } = makeWorld()
@@ -132,4 +158,38 @@ test("a job that needs an idle Worker waits only when queuing is allowed", () =>
   expect(kernel.takeJob(slot)).toEqual(START)
   expect(jobs.queued).toBe(0)
   jobs.finishJob(slot)
+})
+
+/** What a Worker does between the moment when it is given a process and the one when it takes it. */
+const MEANWHILE: readonly (readonly [string, readonly boolean[]])[] = [
+  ["does nothing", []],
+  ["says once more that it has nothing to do", [true]],
+  ["runs another program for a moment", [false, true]],
+]
+test.each(MEANWHILE)("a Worker that was given a process and %s gets no second one", (_, says) => {
+  const { other, third, first, second, give } = twoToGive()
+  expect(give(first)).toBe(OTHER)
+  for (const isIdle of says) other.setIdle(isIdle)
+  expect(give(second)).toBe(THIRD)
+  expect([other.nextJob(false), third.nextJob(false)]).toEqual([first, second])
+})
+
+test("a process stays where it is when every Worker has been given one", () => {
+  const { other, third, first, second, give } = twoToGive()
+  third.setIdle(false)
+  expect(give(first)).toBe(OTHER)
+  other.setIdle(true)
+  expect(give(second)).toBe(NONE)
+  // Once the first has begun and ended, there is somebody for the second.
+  other.finishJob(other.nextJob(false))
+  other.setIdle(true)
+  expect(give(second)).toBe(OTHER)
+})
+
+test("a Worker is busy from the moment when it takes a process, also one that only it could have", () => {
+  const { jobs, other, first, second, give, stateOf } = twoToGive()
+  jobs.giveJob(first, OTHER, START)
+  expect(give(second)).toBe(THIRD)
+  expect(other.nextJob(false)).toBe(first)
+  expect(stateOf(OTHER)).toBe(WorkerState.Busy)
 })

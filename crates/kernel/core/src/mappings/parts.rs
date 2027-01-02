@@ -9,6 +9,7 @@ use ground::edit::Edit;
 use ground::free::{Fresh, Table};
 use ground::ids::{InodeId, MemoryId, MemoryMapId, MemoryObjectId};
 use ground::lock::Locked;
+use ground::tables::global;
 use ground::tables::mappings::{MemoryMap, MemoryPart};
 use ground::tables::memory_objects::MemoryObject;
 use ground::tables::store::Mode;
@@ -58,6 +59,13 @@ fn insert(
     gap: Range,
 ) {
     let id = fresh.id();
+    // Readers scan without the lock. Publish the bound first so an undo removes the part before lowering it.
+    let high = global::part_high();
+    let after = id.index() + 1;
+    if after > high.get() {
+        locked.set(high, after);
+        locked.confirm(high);
+    }
     locked.set(id.row().kind(), MemoryObjectKind::Part);
     locked.fill(fresh.part_field(MemoryPart::of_file), Some(file));
     locked.fill(fresh.part_field(MemoryPart::from), gap.from);

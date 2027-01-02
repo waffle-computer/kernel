@@ -71,6 +71,8 @@ export interface GuestMemory {
   follow(): void
   /** The path at `ptr`. One that is not all inside the memory is not read at all, also not the part that is there. */
   path(ptr: number, length: number): string | undefined
+  /** `length` bytes at `ptr`, for a call that fills them or reads them once. */
+  part(ptr: number, length: number): Uint8Array<ArrayBufferLike> | undefined
   /** A copy of the record at `ptr`. */
   take(ptr: number, length: number): DataView<ArrayBuffer> | undefined
   /** Copies `length` bytes to `at` in `into`, which is ours. False when they are not all inside the memory. */
@@ -190,6 +192,9 @@ export class Guest implements GuestMemory {
   path(ptr: number, length: number): string | undefined {
     if (!this.holds(ptr >>> 0, length >>> 0)) return undefined
     return byteString(this.bytes, ptr >>> 0, Math.min(length >>> 0, PATH_MAX))
+  }
+  part(ptr: number, length: number): Uint8Array<ArrayBufferLike> | undefined {
+    return this.holds(ptr, length) ? this.bytes.subarray(ptr, ptr + length) : undefined
   }
   take(ptr: number, length: number): DataView<ArrayBuffer> | undefined {
     if (!this.holds(ptr, length)) return undefined

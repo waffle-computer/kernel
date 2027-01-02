@@ -17,6 +17,7 @@ interface Offered {
   js_now(): number
 }
 const O_RDONLY = 0x04000000
+const EXIT = "wasi_snapshot_preview1.proc_exit"
 
 /** For the program `jsguest`: a script gets `os`, whose functions are the C library of its program. */
 export default function scripts(guest: GuestMemory, lane: LaneCalls): Adapter {
@@ -24,6 +25,7 @@ export default function scripts(guest: GuestMemory, lane: LaneCalls): Adapter {
   let script: unknown
   // The realm is closed before the script runs.
   const closeWorker = close.bind(globalThis)
+  const stand = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
   const put = (bytes: Uint8Array): number => {
@@ -42,6 +44,18 @@ export default function scripts(guest: GuestMemory, lane: LaneCalls): Adapter {
     port: lane.port,
     /** As the browser can do it for want of memory. */
     closeWorker,
+    /**
+     * Ends the process in the middle of the script, as `process.exit()` does in Node. Nothing more of the script runs, no `finally`
+     * either, so this Worker stands still until the browser has ended it.
+     */
+    exit(status: number): never {
+      try {
+        lane.call(EXIT, status)
+      } catch {
+        // It says that the process is over.
+      }
+      for (;;) Atomics.wait(stand, 0, 0)
+    },
     read(path: string): string {
       const fd = c.js_open(put(encoder.encode(path)), O_RDONLY)
       if (fd < 0) throw new Error(`cannot open ${path}`)

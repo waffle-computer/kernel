@@ -1,5 +1,6 @@
 /** Installed programs in a real browser: real Workers fetch, prepare and start them. */
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
+import { ProgramLoadKind } from "../../../../../proc/types.ts"
 import type {
   PackageProgram,
   ProgramInstallation,
@@ -114,7 +115,7 @@ interface Built {
   readonly bytes: Uint8Array<ArrayBuffer>
   readonly receipt: PreparedReceipt
 }
-/** One that the system doesn't have, with the receipt of its build. */
+/** A prepared program with the receipt of its build. */
 export async function builtProgram(name: string): Promise<Built> {
   const url = new URL(`/${name}.wasm`, location.href)
   const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer())
@@ -191,15 +192,17 @@ export class Watch {
 /** The callers of whoever sets a timer, for a failure to name it. */
 const whereNow = (): string => new Error("set here").stack ?? ""
 
-/** What the page's Workers tell it of programs in files that they have compiled: the keys of those files, and `first` for the first one. */
+/** Programs shared by the Workers, by image number or file key. `first` waits for the first file key. */
 function compiledFiles() {
   const { promise: first, resolve } = Promise.withResolvers<void>()
   const files: string[] = []
+  const numbered: number[] = []
   const { Worker } = globalThis
   class Heard extends Worker {
     constructor(...given: ConstructorParameters<typeof Worker>) {
       super(...given)
       this.addEventListener("message", ({ data }: MessageEvent<FromWorker>) => {
+        if ("compiled" in data) numbered.push(data.compiled.id)
         if (!("compiledFile" in data)) return
         files.push(data.compiledFile.key)
         resolve()
@@ -207,7 +210,7 @@ function compiledFiles() {
     }
   }
   globalThis.Worker = Heard
-  return { first, files, stop: () => void (globalThis.Worker = Worker) }
+  return { first, files, numbered, stop: () => void (globalThis.Worker = Worker) }
 }
 
 /** With the number of `ENOEXEC`. The bytes are in the file, and the Worker that should run them refuses them. */
@@ -224,6 +227,35 @@ export async function runIn({ runtime }: Place, file: string): Promise<string> {
 export const PROGRAM = { mode: 0o755 }
 
 const preparedCases: readonly PageCase[] = [
+  {
+    name: "preloading a streamed alias compiles the system image program without asking its source",
+    right: [1, "a\n", 1, 0],
+    async got(place) {
+      const { receipt } = await builtProgram("programs/echo")
+      let loads = 0
+      const source = () => {
+        loads++
+        throw new Error("the image already has the bytes")
+      }
+      const ahead = compiledFiles()
+      try {
+        return await withOptions(place, {}, async (own) => {
+          await own.runtime.programs.preload({
+            name: "alias",
+            programs: [{ path: "/opt/alias", prepared: receipt, source }],
+          })
+          return [
+            ahead.numbered.length,
+            await runIn(own, "/opt/alias"),
+            ahead.numbered.length,
+            loads,
+          ]
+        })
+      } finally {
+        ahead.stop()
+      }
+    },
+  },
   {
     name: "a prepared program runs with its receipt, also in several Workers at once",
     right: ["/usr/bin/prepared a\n", " 8 prepared b\n"],
@@ -244,8 +276,15 @@ const preparedCases: readonly PageCase[] = [
         const source = async (): Promise<Uint8Array> => (loads++, given)
         try {
           return await withOptions(place, {}, async (own) => {
-            own.runtime.registerProgram(path, { source, prepared, preload: true })
-            await ahead.first
+            const loaded = Promise.withResolvers<void>()
+            const program = { path, source, prepared, preload: true }
+            await installPrograms(own.runtime, [{ name: path, programs: [program] }], {
+              onLoad(_, state) {
+                if (state.kind === ProgramLoadKind.LOADED) loaded.resolve()
+                if ("error" in state) loaded.reject(state.error)
+              },
+            })
+            await (prepared ? loaded.promise : ahead.first)
             return [loads, await runIn(own, path), (await own.sh(inMany(`${path} b`))).out]
           })
         } finally {
@@ -373,9 +412,11 @@ const loadedCases: readonly PageCase[] = [
       const exists = async (): Promise<boolean> => Boolean(await runtime.filesystem.stat(path))
       const before = await exists()
       const source = async () => new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer())
-      const release = runtime.registerProgram(path, { source })
+      const { dispose } = await installPrograms(runtime, [
+        { name: path, programs: [{ path, source }] },
+      ])
       const { stdout } = await runtime.run(path)
-      release()
+      await dispose()
       const removed = await eventually(async () => !(await exists()))
       return [before, textOf(stdout.bytes), removed]
     },

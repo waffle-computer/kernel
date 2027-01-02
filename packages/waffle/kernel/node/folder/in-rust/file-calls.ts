@@ -76,11 +76,12 @@ function moves(program: Called, { held }: Folder, on: On): Calls {
   const { guest } = program
 
   /** One piece, a part at a time. So a thread that is told to stop doesn't go on until the end. */
-  function movePiece(at: number, length: number, before: number, step: Step): number {
+  function movePiece(piece: Uint8Array, before: number, step: Step): number {
+    const { length } = piece
     let done = 0
     while (done < length) {
       const wanted = Math.min(length - done, MOST_AT_ONCE)
-      const moved = step(guest.bytes.subarray(at + done, at + done + wanted), before + done)
+      const moved = step(piece.subarray(done, done + wanted), before + done)
       if (moved < 0) return done > 0 ? done : moved
       done += moved
       if (moved < wanted) break
@@ -91,8 +92,9 @@ function moves(program: Called, { held }: Folder, on: On): Calls {
   function moveAll(pieces: Uint32Array, count: number, step: Step): number {
     let done = 0
     for (let i = 0; i < count; i++) {
-      const [at, length] = [pieces[i * 2]!, pieces[i * 2 + 1]!]
-      const moved = guest.holds(at, length) ? movePiece(at, length, done, step) : -EFAULT
+      const length = pieces[i * 2 + 1]!
+      const piece = guest.part(pieces[i * 2]!, length)
+      const moved = piece ? movePiece(piece, done, step) : -EFAULT
       if (moved < 0) return done > 0 ? done : moved
       done += moved
       if (moved < length) break

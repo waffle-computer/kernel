@@ -3,6 +3,7 @@
  * has to do what the program had asked for: its bytes come back, and the system has changed as another program sees it. An address
  * that is not in the memory is refused, and then nothing has changed.
  */
+import "./sleep-clock.ts"
 import { afterAll, expect, test } from "bun:test"
 import {
   type ExecRequest,

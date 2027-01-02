@@ -80,10 +80,17 @@ export enum G {
   MemoryLimit = 22,
   /** Where the core has first found the tables broken, see `BrokenWord`. It is in no change, so none takes it back. */
   Broken = 23,
+  /**
+   * How many Workers the page has ended that are still there, each with the memory of its program. Only those of programs with an
+   * adapter: Chromium lets one that sleeps or computes go on for two seconds. Only the page changes it.
+   */
+  Leaving = 24,
   /** How many blocks are taken. */
   Blocks = 25,
   /** Where to look first for a free pipe. It may be wrong. */
   PipeHint = 26,
+  /** Highest row number used for a mapped file part, or 0 before the first one. */
+  PartHigh = 27,
   Demand = 32,
   Deaths = 48,
   LocksRecovered = 49,

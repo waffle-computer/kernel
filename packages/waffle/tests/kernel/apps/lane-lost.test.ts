@@ -34,6 +34,8 @@ const HANG_MS = 30_000
 /** One for which a program has a handler. */
 const HANDLED = Signal.HUP
 const STATUS = 3
+/** Long enough for something that should not happen. */
+const SETTLE_MS = 40
 /** The number of a Worker that no program has. */
 const SENDER = 3
 const KILLED = signaled(Signal.KILL)
@@ -41,6 +43,8 @@ const KILLED = signaled(Signal.KILL)
 interface Scene extends Programs {
   /** The browser ends the Worker of this program, and the page tells the one that answers. */
   lose(program: Program): void
+  /** The page ends it, and the browser only when it loses it. */
+  endSlowly(program: Program): void
   /** Waits until this is so. */
   until(what: string, isSo: () => boolean): Promise<void>
   wordOf(program: Program, field: P): number
@@ -58,6 +62,7 @@ async function open(): Promise<Scene> {
   return {
     ...programs,
     lose: ({ runner }) => page.lose(runner),
+    endSlowly: ({ runner }) => page.endSlowly(runner),
     async until(what, isSo) {
       if (!(await comes(isSo))) throw new Error(`never: ${what}`)
     },
@@ -86,9 +91,16 @@ const begun =
     expect(await program.call(Special.Begins)).toBe(Reply.Done)
     await act(scene, program)
   }
-const waits: Act = async ({ until, wordOf }, program) => {
+const untilAsleep: Act = ({ until, wordOf }, program) =>
+  until("it waits", () => wordOf(program, P.Asleep) === asleepAt(wordOf(program, P.Wake)))
+const waits: Act = async (scene, program) => {
   program.ask(SUSPEND, 0)
-  await until("it waits", () => wordOf(program, P.Asleep) === asleepAt(wordOf(program, P.Wake)))
+  await untilAsleep(scene, program)
+}
+/** Its Worker had no memory for it, and will be told when to ask again. */
+const lacksMemory: Act = async (scene, program) => {
+  program.ask(Special.NoMemory)
+  await untilAsleep(scene, program)
 }
 /** Its parent could hear that it has stopped. Process number 1 goes on. */
 const stops: Act = async ({ kill, until, wordOf }, program) => {
@@ -104,6 +116,7 @@ async function claims(program: Program): Promise<void> {
 /** What a program does when its Worker is lost, and how it ends. */
 const LOST: readonly (readonly [what: string, act: Act, status: number])[] = [
   ["has not said a word", () => {}, KILLED],
+  ["waits for memory", lacksMemory, KILLED],
   ["computes", begun((_, program) => program.call(SIGNAL, 0, 0)), KILLED],
   ["waits for a signal", begun(waits), KILLED],
   [
@@ -165,6 +178,36 @@ for (const [what, act, status] of LOST)
       },
       HANG_MS,
     )
+test(
+  "a program that waits for memory ends at once when somebody kills it",
+  async () => {
+    const scene = await open()
+    const program = await scene.assign(0)
+    await lacksMemory(scene, program)
+    scene.kill(program.pid, Signal.KILL)
+    expect(await endOf(scene, program)).toBe(KILLED)
+    expect(auditKernel(scene.kernel)).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a Worker that the page has ended counts until the browser has let it go",
+  async () => {
+    const { begin, endSlowly, lose, kernel, until } = await open()
+    const [slow, alone] = [await begin(0), await begin(1)]
+    const leaving = (): number => kernel.words[G.Leaving]!
+    endSlowly(slow)
+    await Bun.sleep(SETTLE_MS)
+    expect(leaving()).toBe(1)
+    lose(slow)
+    await until("it is gone", () => leaving() === 0)
+    // The browser has ended this one before the page knew of it.
+    lose(alone)
+    await Bun.sleep(SETTLE_MS)
+    expect(leaving()).toBe(0)
+  },
+  HANG_MS,
+)
 test(
   "all other programs end with a process number 1 whose Worker is lost",
   async () => {

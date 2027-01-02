@@ -1,8 +1,7 @@
 # Build programs for Waffle
 
 This page covers the kernel-owned staging, optimization, Wafflify preparation, and symbol sidecar
-contract exported from `@waffle-os/runtime/tooling`. Upstream Unix program recipes (`coreutils`,
-`findutils`, `grep`, `ripgrep`, `sed`, `awk`, `diffutils`, `jq`, `tar`, `git-wasi`, and `python`)
+contract exported from `@waffle-os/runtime/tooling`. The recipes of the Unix programs
 and [program release](../program-release.md) qualification live in
 [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes). The
 [catalog](../programs.md) lists the Wasm program families and their dependency licenses.
@@ -301,5 +300,5 @@ bun run test:tools
 bun run test:program-sdk
 ```
 
-See [Program releases](../program-release.md) for the `waffle-program-release/6` catalog format and
+See [Program releases](../program-release.md) for the `waffle-program-release/7` catalog format and
 publication pipeline in `waffle-computer/build-recipes`.

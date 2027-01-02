@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1499106450;
+pub const VERSION: i32 = 707390424;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -8,8 +8,10 @@ pub mod global {
     pub const BEGAN: u32 = 80;
     pub const MEMORY_LIMIT: u32 = 88;
     pub const BROKEN: u32 = 92;
+    pub const LEAVING: u32 = 96;
     pub const BLOCKS: u32 = 100;
     pub const PIPE_HINT: u32 = 104;
+    pub const PART_HIGH: u32 = 108;
     pub const DEMAND: u32 = 128;
     pub const DEATHS: u32 = 192;
     pub const LOCKS_RECOVERED: u32 = 196;
@@ -1498,7 +1500,9 @@ pub mod region {
     pub const QUEUED_SIGNAL_WORDS: i32 = 8;
     pub const SEMAPHORE_BASE: i32 = 377632;
     pub const SEMAPHORE_WORDS: i32 = 48;
-    pub const UNUSED_BASE: i32 = 436000;
+    pub const TOLD_BASE: i32 = 436000;
+    pub const TOLD_WORDS: i32 = 16;
+    pub const UNUSED_BASE: i32 = 436016;
 }
 crate::numbered! { Device
     Null = 259,
@@ -2069,6 +2073,7 @@ pub mod area {
 }
 pub mod lane {
     pub const WINDOW_BYTES: u32 = 131072;
+    pub const AHEAD_BYTES: u32 = 4194304;
 }
 pub mod kept {
     pub const VERSION: u32 = 0;

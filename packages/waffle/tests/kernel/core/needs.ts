@@ -244,6 +244,9 @@ class Needy extends HostCalls {
   fileOver(): never {
     throw new Error("a call that has not asked can't be over")
   }
+  told(): number {
+    return 0
+  }
   readonly kernel = {
     create_host: () => Answer.NEEDS,
     wait_into: () => 0,

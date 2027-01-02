@@ -1,19 +1,29 @@
 # Give a program JavaScript of its own
 
-Some programs need JavaScript beside their WebAssembly module: a language runtime that uses the
-browser's engine, for example. A page names a module that has this JavaScript, the adapter, and
-registers the program with it:
+A browser language runtime can use the browser's JavaScript engine through an adapter.
+Register the adapter module on the page, then name it in the program package.
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime"
+import { installPrograms } from "@waffle-os/runtime/programs"
 
 const runtime = createRuntime({ onError: console.error })
-runtime.registerAdapter("scripts", new URL("/scripts.js", location.href))
-runtime.registerProgram("/usr/bin/js", {
+const releaseName = runtime.registerAdapter("scripts", new URL("/scripts.js", location.href))
+const program = {
+  path: "/usr/bin/js",
+  aliases: ["/usr/bin/javascript"],
   adapter: "scripts",
-  source: async () => new Uint8Array(await (await fetch("/js.wasm")).arrayBuffer()),
+  wasm: new URL("/js.wasm", location.href),
   prepared: receipt,
-})
+  preload: true,
+}
+const installation = await installPrograms(runtime, [{ name: "scripts", programs: [program] }])
+releaseName()
+try {
+  await runtime.run("/usr/bin/js", ["-e", "1 + 1"])
+} finally {
+  await installation.dispose()
+}
 ```
 
 `prepared` is the [receipt](../host-abi.md#prepared-programs) that the program's build has made. Without it
@@ -31,10 +41,16 @@ runtime.registerAdapter("scripts", adapter)
 An adapter needs a page. In Node and Bun `registerAdapter()` throws an error, because nothing there would keep a
 program's scripts away from your own process.
 
-`registerAdapter()` loads nothing. A name can have one adapter at a time, and a program needs one that is
-registered already. Both calls return a function that takes the registration back. Without its name, an
-adapter still belongs to the programs that were registered with it, and without its registration a
-program that runs goes on.
+`registerAdapter()` reserves a name without loading the module. Each installation captures
+the adapter when you call `installPrograms`, `runtime.programs.onDemand` or
+`runtime.programs.preload`. Releasing or reusing the name leaves those programs alone.
+An unknown adapter rejects the call before any file is created. Use `adapter` with
+`wasm` or `source`. A script uses its interpreter's adapter. A program cannot specify both
+`adapter` and `launch`.
+
+Register adapters after `createRuntime()`. A package that names one in the startup
+options rejects `runtime.programs.ready`. Await installation before starting a command.
+See [uninstall](install-program-packages.md#uninstall) for removing programs while they run.
 
 ## Send this header with the runner
 
@@ -91,6 +107,12 @@ export default makeAdapter
 - `after(instance)` runs when `_start` has returned. The program ends when its promise is fulfilled, with
   the number that it answers as status.
 - `dispatch()` runs the program's handlers for one signal, instead of the dispatcher in its module.
+
+**Let the Worker come to rest when the program is over.** A call that ends the process throws, and
+`lane.isOver(error)` says so. Throw that error again, or return from `after`. An adapter can also stand still
+there, so that no `finally` of a script runs after an exit in the middle of it. But Chromium lets a Worker that
+sleeps or computes go on for two seconds, with the program's memory, and a page has room for about 120
+memories. A program that finds none waits up to three seconds for such Workers, and then fails with `ENOMEM`.
 
 The runtime makes the program's memory larger ahead of what the program asks for. So `exports.memory.buffer`,
 `guest.bytes` and `guest.view` can be longer than the memory that the program has. Write only to memory that the

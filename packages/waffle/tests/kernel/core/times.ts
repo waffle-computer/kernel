@@ -110,7 +110,7 @@ function shortSleep(flags: number, ns: number): void {
   }
   const exports = bridge(memory, {
     kernel: { pause },
-    host: { now: () => at, wait_once: wait },
+    host: { now: () => at, told: () => at, wait_once: wait },
   })
   const sleep = exports["runtime_proc.clock_nanosleep"]
   if (typeof sleep !== "function" || sleep(Clock.MONOTONIC, flags, BUFFER, 0) !== 0)
@@ -156,7 +156,7 @@ function shortWait(
       take_signal: (_caller: number, _set: number, how: number) =>
         late(how) ? [-EAGAIN, 0, 0, 0] : [NOT_YET, SEEN, 0, 0],
     },
-    host: { now: () => at, wait_once: wait },
+    host: { now: () => at, told: () => at, wait_once: wait },
   })
   const call = exports[name]
   if (typeof call !== "function" || call(...args) !== expected) throw new Error(`${name} failed`)
@@ -197,7 +197,7 @@ function played(tries: readonly Try[]): readonly string[] {
     }
   const exports = bridge(memory, {
     kernel: { read, take_long: () => 0n, look_at: () => now().time, limit: () => now().time },
-    host: { wait: wait(false), wait_once: wait(true), now: () => now().at },
+    host: { wait: wait(false), wait_once: wait(true), now: () => now().at, told: () => now().at },
   })
   const call = exports["wasi_snapshot_preview1.fd_read"] as (...args: number[]) => number
   made = 0

@@ -1,5 +1,6 @@
 //! `sysinfo`: how long the machine runs, how busy it is, and what it has.
 use crate::calls::begin;
+use crate::clock;
 use crate::proc::count_load;
 use crate::signals::rows_in_use;
 use abi::layout::ProcessState;
@@ -32,7 +33,7 @@ pub extern "C" fn sysinfo(caller: u32) -> Answer {
     const MS_PER_SECOND: f64 = 1000.0;
     let (me, mut outside) = begin(caller);
     host::measure(&outside, me.slot);
-    let now = host::moment(&outside);
+    let now = clock::told(&outside);
     let out = me.area().stage().part(0, record::BYTES);
     lock::with(&mut outside, me.worker, |locked| {
         let up = count_load(locked, now.0);

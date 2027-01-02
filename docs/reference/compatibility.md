@@ -10,12 +10,11 @@ These versions belong together. They were checked on 2027-01-02.
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Runtime                       | [`@waffle-os/runtime@0.0.215`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.215) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%400.0.215) |
 | Runtime `waffleHostInterface` | 11                                                                                                                                                                                       |
-| Program set                   | [`programs-v0.0.44`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.44/catalog.json), interface 11, built for runtime 0.0.213                                           |
+| Program set                   | [`programs-v0.0.45`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json), interface 11, built for runtime 0.0.214                                           |
 | Waffle wasi-libc              | `waffle-v0.4.38`                                                                                                                                                                         |
 | Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                              |
 
-Don't install the program packages on npm with this runtime. Their newest bundle,
-[`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), has host interface 4.
+Install the runtime from npm and load programs from the [release catalog](../program-release.md).
 
 ## Signal delivery and libc
 
@@ -28,19 +27,17 @@ preopen lock. The host interface number doesn't tell you which libc a guest was 
 
 [The manifest checker](../../packages/waffle/tooling/host-interface.ts)
 requires a positive safe integer in `waffleHostInterface`. Every program
-family's required value must equal the runtime's value. The `"*"` peer
-dependency lets the installer share one runtime. It says nothing about
-guest imports.
+family's required value must equal the runtime's value. Check the imports as well.
 
 The runtime and the program set in the table passed this check together. The
 [quickstart](../getting-started.md) first uses a local WASI command without a
-receipt, and then `grep` from the program release. For another prepared program, choose a runtime and program release
+receipt, and then Bash and `grep` from the program release. For another prepared program, choose a runtime and program release
 qualified together or rebuild with the matching sysroot and
 [Wafflify revision](../contributor/wafflify.md).
 
 The program release pipeline in
 [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) distributes
-versioned `waffle-program-release/6` catalogs and payloads under
+versioned `waffle-program-release/7` catalogs and payloads under
 `https://packages.waffleos.dev/v1/program-releases/<tag>/`. Pin the catalog SHA-256 and match
 `runtime.waffleHostInterface` and `wafflify.revision` against your `@waffle-os/runtime` version.
 See [program distribution](../adr/010-package-distribution.md) and
@@ -62,7 +59,7 @@ An older Waffle libc can bring in `job_of` and `poll`. Build the program again w
 call from the [import index](../host-abi.md#import-index) instead. In C, `posix_spawnp` and `waitpid`
 run a child, `execvp` replaces the current program, and `pipe2` makes a pipe.
 
-No program of `programs-v0.0.44` imports any of them.
+No program of `programs-v0.0.45` imports any of them.
 
 ### Programs with a refused mapping call
 
@@ -84,7 +81,9 @@ A [prepared](../contributor/program-builds.md#prepare-a-program-for-distribution
 the two imports starts, and its private mappings work. Mapping a file as shared and writable fails
 with `ENOSYS` until you build the program again.
 
-No program of `programs-v0.0.44` imports either of them.
+In `programs-v0.0.45`, only `xan` imports these two calls. It is prepared, so it starts when you pass its
+receipt from the catalog, as [the quickstart](../getting-started.md#4-run-a-released-program) does for Bash.
+Only its command `xan dedup -e` needs them, and ends with `Function not implemented`.
 
 ## Move an existing workspace
 

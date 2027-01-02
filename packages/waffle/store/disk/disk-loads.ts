@@ -229,9 +229,12 @@ export class DiskLoads {
     // everything, and an open handle records whether the save lost it.
     const { file } = this.source
     if (first !== LOAD_HASH || isAgain || file.isLost !== false) file.getSize()
+    // A page read ahead may have ended the handle. Retry the requested page alone.
+    // Negative first values identify other requests, whose counts can be hashes or cookies.
+    const most = isAgain && first >= 0 ? 1 : count
     try {
       const errno =
-        first === LOAD_LIST ? this.list(at, ino, count) : this.bring(ino, first, count, saved)
+        first === LOAD_LIST ? this.list(at, ino, count) : this.bring(ino, first, most, saved)
       // This place can be read. If the file ends here once more, that is another story.
       if (isAgain) this.endedAt = []
       return errno

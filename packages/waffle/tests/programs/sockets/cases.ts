@@ -704,6 +704,15 @@ const alone: readonly Case[] = [
     out: lines("one for IPv6 alone hears from IPv6, and nothing else: 1"),
   },
   {
+    name: "two datagram sockets that allow it share a port",
+    script: "udp shared",
+    out: lines(
+      "one that doesn't allow it: EADDRINUSE, both have the port: 1",
+      "the first hears from the peer, the second from another, and no more: 1",
+      "alone it hears the peer again, its port is taken: EADDRINUSE",
+    ),
+  },
+  {
     name: "the calls that ask for an address give all of it, or cut it",
     script: "options addresses",
     out: lines(

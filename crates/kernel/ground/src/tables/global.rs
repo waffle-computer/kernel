@@ -2,9 +2,10 @@
 use super::files::WaitList;
 use super::memory_groups::{Loss, RunnerId};
 use super::processes::{Pid, Status};
+use crate::abi::times::Moment;
 use crate::at;
 use crate::ids::{FileId, PipeId, Slot};
-use crate::layout::{Over, global};
+use crate::layout::{Over, global, region};
 use crate::rows::Field;
 use crate::word::{Hint, OrZero, Word};
 
@@ -34,6 +35,19 @@ pub fn processors() -> u32 {
 unsafe fn fixed<T: Field>(place: u32) -> &'static T {
     // SAFETY: by the contract of this function the place is right. By that of `Field`, any bits are a value, in cells.
     unsafe { &*(place as *const T) }
+}
+/// The latest moment that the clock has told anybody, see `clock.rs` of the core. It is not beside the others, because every look at the
+/// clock changes it.
+#[inline(always)]
+pub fn told() -> &'static Word<Moment> {
+    const CACHE_LINE: u32 = 64;
+    const PLACE: u32 = region::TOLD_BASE as u32 * size_of::<i32>() as u32;
+    const _: () = assert!(
+        PLACE.is_multiple_of(CACHE_LINE)
+            && region::TOLD_WORDS as u32 * size_of::<i32>() as u32 == CACHE_LINE
+    );
+    // SAFETY: by the line above it is aligned, and every memory has this place for nothing else.
+    unsafe { fixed(PLACE) }
 }
 globals! {
     /// When the system began, on the clock that nobody can set. The page says it before anything runs.
@@ -89,6 +103,8 @@ globals! {
     proc_high: Word<u32> = PROC_HIGH;
     /// From this row on, there has never been a `signalfd`.
     signal_file_high: Word<u32> = SIGNAL_FILE_HIGH;
+    /// Highest one-based row ever used for a mapped part. Freeing it does not lower the bound.
+    part_high: Word<u32> = PART_HIGH;
     /// The longest idle time that `/proc` has told anybody, in ticks.
     idle: Word<u32> = IDLE;
     /// Up to when the load averages count, in ticks, and for how many milliseconds programs had run by then.

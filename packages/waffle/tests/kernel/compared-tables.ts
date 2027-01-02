@@ -6,7 +6,7 @@ import {
   MEMORY_OBJECT_BASE,
   MemoryObject,
   PASSED_FILE_BASE,
-  UNUSED_BASE,
+  TOLD_BASE,
 } from "../../kernel/tables/regions.ts"
 import {
   COMPUTED,
@@ -733,9 +733,11 @@ export function rulesFor(
     {
       name: "after the passed files",
       of: "kernel",
-      from: UNUSED_BASE,
+      from: TOLD_BASE,
       rows: 1,
-      words: PROC_BASE - UNUSED_BASE,
+      words: PROC_BASE - TOLD_BASE,
+      // Any look at the clock can raise the time that was told last.
+      times: [0, 1],
     },
     {
       name: "watch on a file",

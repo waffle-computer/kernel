@@ -69,7 +69,8 @@ directories, the runtime starts without that mount, and `onError` hears of it.
 
 `/tmp` is a directory of the root with mode `01777`, so its files can leave memory, and a file can be renamed from there into
 any other directory of the root. It is empty at each start, also when the root is saved and when another tab takes the
-workspace over. A file that also has a name elsewhere keeps that one. A page can mount a `tmpfs` at `/tmp`. Its files stay in
+workspace over. A file that also has a name elsewhere keeps that one. Only when the workspace has no number left for a new file
+does a start keep the old files in `/tmp`, and programs can remove them. A page can mount a `tmpfs` at `/tmp`. Its files stay in
 memory, and the limits below count for it.
 
 The start doesn't wait until the old files are deleted. Their space becomes free little by little once the runtime has saved
@@ -154,7 +155,30 @@ yet.
 
 `runtime.filesystem.root(path, options)` returns a `RootedFilesystem` confined to one directory
 of one mount. `..` stops at the root, and a path that would cross into another mount fails with
-`EXDEV`. Symlinks are followed inside the root by default. Two options tighten that:
+`EXDEV`. By default the page opens the directory as root, as a system installer would.
+Use `asUser: true` for files that programs should be able to keep editing.
+
+```ts
+const folder = await runtime.filesystem.root("/work", { asUser: true, symlinks: "reject" })
+try {
+  const { version, mode } = await folder.stat("notes.txt")
+  await folder.replaceFile("notes.txt", new TextEncoder().encode("Updated\n"), {
+    mode,
+    ifVersion: version,
+    operation: crypto.randomUUID(),
+    durability: "visible",
+  })
+} finally {
+  await folder.close()
+}
+```
+
+The kernel checks paths with the program user's permissions from the first lookup. New files, directories and symlinks
+belong to that user. A replacement also belongs to that user, even if the old file belonged to someone else.
+For a stage the folder that publishes it determines the owner. `linkFrom` between folders with different starting
+users fails with `EPERM`.
+
+Symlinks are followed inside the root by default. Two options tighten that:
 
 | Option             | Effect                                                                                                               |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------- |
@@ -180,7 +204,7 @@ that is mounted in the tree meanwhile: the call fails with `EBUSY` then too, and
 Each call follows its path and makes its change while it holds the kernel's lock, as if both were one step. A program that
 swaps a directory for a link at any moment can make the call fail or find nothing, and never leads it out of the folder.
 
-Inside the folder the page is root, like a system's installer. Behind a link it stays root only if no program can have made
+When the folder starts as root, the page stays root behind a link only if no program can have made
 that link: the link belongs to root, and so do the directories on the way to it, which nobody else can change. That is so
 for `/bin -> usr/bin` in most systems. Behind any other link the page can do what a program can, and fails with `EACCES` or
 `EPERM` where that is not enough. The same holds for a second name (a hard link) that a program can have given a file of
@@ -290,7 +314,7 @@ before starting the next.
 `operation` names a request. If the page closes before you get an answer, repeat the request with the same `operation`.
 Each volume remembers the last 256 replacements that gave a file or symlink its new name, in the order of those moves.
 A refused request takes no slot. A repeat returns the recorded version without changing the file or renewing the slot.
-You can ask for durability on a repeat. Changing the destination, contents or conditions for a remembered
+You can ask for durability on a repeat. Changing the starting user, destination, contents or conditions for a remembered
 `operation` fails with `EINVAL`.
 
 A replacement counts once the move succeeds, even if the final save fails. After a crash, the volume remembers the

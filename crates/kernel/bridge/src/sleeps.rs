@@ -58,14 +58,14 @@ fn sleep(clock: i32, flags: i32, time: u32, left: u32) -> Result<u32, Failure> {
     let until = if is_absolute {
         moment_of(clock, time)
     } else {
-        host::now() + time
+        host::told() + time
     };
     // Only the wait needs the allowance. An interrupted sleep reports the original time left.
     let tries = Tries::new(Handled::Ends).until(deadline(until, time));
     let slept = tries.until_over(|how| kernel::pause(caller(), how));
     let is_cut = slept.is_err_and(|failure| failure.is(Errno::EINTR));
     if let Some(left) = left.unless_at_zero().filter(|_| is_cut && !is_absolute) {
-        tell(left, (until - host::now()).min(LONGEST_REST_MS));
+        tell(left, (until - host::told()).min(LONGEST_REST_MS));
     }
     slept
 }

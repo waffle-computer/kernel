@@ -1,6 +1,6 @@
 /** Gives a folder of the top directory away at a mount, with all that is in it, and puts an empty one in its place. */
 import { FileType, ROOT_INO } from "../../kernel/tables/files.ts"
-import { FIRST_COOKIE, NO_CUT } from "../../kernel/tables/store.ts"
+import { FIRST_COOKIE, LAST_FILE, NO_CUT } from "../../kernel/tables/store.ts"
 import { Record, Saved, SavedName, TIME_WORDS, TYPE_SHIFT, Words } from "../log/records.ts"
 import { fileNow } from "../clock.ts"
 import { nsAt, nsOf, putNs } from "../time.ts"
@@ -30,7 +30,8 @@ const NAME_BYTES = (1 << TYPE_SHIFT) - 1
  * One change: the name leads to a new folder, and the old one, or whatever has the name, has none any more. Its contents stay,
  * and `Sweep` frees them later. `index` has the change at once. The records go into the log with the first commit, so a mount that
  * never writes anything leaves the volume as it was, and the next one does the same again. Nothing changes when the folder is
- * empty already, or when there is none.
+ * empty already, or when there is none. Nor when no file number is left: nobody could make the folder again, and no system starts
+ * without it. The old files stay then, and programs can remove them.
  */
 export function giveAway(index: Index, { name, mode, owner }: Emptied): Given {
   const named = findName(index, name)
@@ -39,6 +40,7 @@ export function giveAway(index: Index, { name, mode, owner }: Emptied): Given {
   let old: Int32Array | undefined
   device.gives(() => (old = readInode(index.tree, named.file)))
   if (old && isAsNew(old, mode, owner)) return NOTHING_GIVEN
+  if (index.nextFile > LAST_FILE) return { ...NOTHING_GIVEN, isUnsure: device.isUnsure }
 
   const out = new Words()
   const root = readInode(index.tree, ROOT_INO)!
@@ -46,8 +48,8 @@ export function giveAway(index: Index, { name, mode, owner }: Emptied): Given {
   root.set(time, Saved.MTIME)
   root.set(time, Saved.CTIME)
   if (named.type === FileType.DIR) root[Saved.NLINK]!--
-  if (hasPlaceForNew(index, device)) {
-    const file = index.newFile()
+  const file = hasPlaceForNew(index, device) ? index.newFile() : undefined
+  if (file !== undefined) {
     root[Saved.NLINK]!++
     putInode(out, file, emptyFolder(mode, owner, time))
     out.push(Record.ENTRY, ROOT_INO, named.cookie, SavedName.NAME + named.words.length)

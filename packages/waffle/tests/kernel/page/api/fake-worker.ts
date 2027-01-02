@@ -394,8 +394,8 @@ export function makeRuntime(
     serveGraphics: () => {},
     dropGraphics: () => {},
     openLanes: lanes.open,
-    async compileAhead(path) {
-      compiled.push(path)
+    async compileAhead(program) {
+      compiled.push(typeof program === "number" ? image.nameOf(program) : program)
       await Bun.sleep(1)
     },
     placeCopies: (...given) => void placed.push(given),

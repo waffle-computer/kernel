@@ -2,15 +2,18 @@
  * buffers, and says who uses a part. */
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
-import { Open, RIGHT_READ, RIGHT_WRITE, Signal } from "../../../../kernel/abi/wire.ts"
+import { Open, RIGHT_READ, RIGHT_WRITE, Signal, Whence } from "../../../../kernel/abi/wire.ts"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
 import { EIO } from "../../../../core/control/errno.ts"
-import { Busy } from "../../../../kernel/shared-memory/calls.ts"
+import { AREA } from "../../../../kernel/core/area.ts"
+import { WINDOW_BYTES } from "../../../../kernel/lane/layout.ts"
+import { Busy, Pages } from "../../../../kernel/shared-memory/calls.ts"
 import { chooseForFile } from "../../scene.ts"
-import { AT_CWD, WORKER } from "../../world.ts"
-import { BUFFER, FS, Lanes, OUT, PATH as PATH_AT, WASI } from "../behind-lanes.ts"
-import { PATH } from "../mapping-pages/file.ts"
+import { AT_CWD, OTHER, WORKER } from "../../world.ts"
+import { BUFFER, counted, FS, Lanes, OUT, PATH as PATH_AT, WASI } from "../behind-lanes.ts"
+import { File, PATH } from "../mapping-pages/file.ts"
 import { childOf } from "../relatives.ts"
+import { expectContents, stagedWrite, waiting } from "./lane-io.ts"
 import { HOME, PART, Program, REST } from "./shared.ts"
 
 await chooseForFile(afterAll)
@@ -26,14 +29,6 @@ function scene() {
   const { file, imports } = shared
   const lanes = new Lanes(false, h, imports)
   const [program, other] = [lanes.program(), lanes.program(child)]
-  /** Ends when the call has come to its wait, and answers whether it is over. */
-  const waits = async (answer: number | Promise<number>): Promise<boolean> => {
-    let isOver = false
-    const over = (): void => void (isOver = true)
-    void Promise.resolve(answer).then(over, over)
-    await lanes.settle()
-    return !isOver
-  }
   const { fd } = file
   return {
     shared,
@@ -41,7 +36,7 @@ function scene() {
     lanes,
     program,
     other,
-    waits,
+    waits: (answer: number | Promise<number>) => waiting(lanes, answer),
     readAt: (from: number, bytes: number) =>
       program.call(WASI, "fd_pread", fd, ...program.list([BUFFER, bytes]), BigInt(from), OUT),
     writeAt(from: number, bytes: number) {
@@ -77,6 +72,87 @@ test("its writes reach the part, and are published there", async () => {
   expect(Array.from(file.home.subarray(PART - 3))).toEqual([HOME, NEW, NEW])
   expect(shared.raised).toBe(1)
   file.free()
+})
+
+const LARGE_WRITE = 200_000
+
+test("a staged write waits for a mapped part in use", async () => {
+  const { lanes, program, take, free, waits, file } = scene()
+  const input = counted(LARGE_WRITE)
+  take()
+  const answer = stagedWrite(program, file.fd, input, 0)
+  expect(await waits(answer)).toBe(true)
+  free()
+  expect(await lanes.through(answer)).toBe(0)
+  expect(program.out).toBe(input.length)
+  await expectContents(lanes, program, file.fd, input)
+  file.free()
+})
+
+test("a staged write waits for delivery of the mapped buffer", async () => {
+  const { lanes, shared, program, waits, file } = scene()
+  const input = counted(LARGE_WRITE)
+  shared.isHere = false
+  const answer = stagedWrite(program, file.fd, input, 0)
+  expect(await waits(answer)).toBe(true)
+  shared.isHere = true
+  shared.arrival.resolve(0)
+  expect(await lanes.through(answer)).toBe(0)
+  expect(program.out).toBe(input.length)
+  await expectContents(lanes, program, file.fd, input)
+  file.free()
+})
+
+async function writeAcrossGap(tail: number, busy = false): Promise<void> {
+  const h = new Hand(false)
+  const fd = h.open(PATH, { flags: Open.CREAT, write: true, appends: true })
+  const child = childOf(h, h.task, OTHER)
+  const file = new File(h, fd, PART, WINDOW_BYTES)
+  file.run(Pages.Load)
+  file.home.fill(HOME)
+  const shared = new Program(file)
+  const lanes = new Lanes(false, h, shared.imports)
+  const program = lanes.program()
+  const input = counted(WINDOW_BYTES + tail)
+
+  // Appends look for the end on each step. After the prefix, another process sharing the
+  // open file moves its position past the mapping. The suffix must survive clearing the gap.
+  const after = WINDOW_BYTES + PART
+  const { by } = h.other
+  let attempts = 0
+  lanes.onCall = (name) => {
+    if (name !== "take_pages") return
+    const at = by.seek(child, fd, 0, Whence.CUR)
+    // The original loan and one new loan after the resize. A lost suffix would retry forever.
+    if (at === after && ++attempts > 2) throw new Error("no progress after the mapped gap")
+    if (at !== WINDOW_BYTES) return
+    expect(by.setFlags(child, fd, 0)).toBe(0)
+    expect(by.seek(child, fd, after, Whence.SET)).toBe(after)
+    if (busy) file.busy(Busy.Take, file.page)
+  }
+  const answer = stagedWrite(program, fd, input)
+  if (busy) {
+    expect(await waiting(lanes, answer)).toBe(true)
+    expect(h.look(PATH).size).toBe(WINDOW_BYTES)
+    file.busy(Busy.Release, file.page)
+  }
+  expect(await lanes.through(answer)).toBe(0)
+  expect(program.out).toBe(input.length)
+  const expected = new Uint8Array(after + tail)
+  expected.set(input.subarray(0, WINDOW_BYTES))
+  expected.set(input.subarray(WINDOW_BYTES), after)
+  expect(h.look(PATH).size).toBe(expected.length)
+  await expectContents(lanes, program, fd, expected)
+  file.free()
+}
+
+for (const tail of [AREA.STAGE_BYTES, AREA.STAGE_BYTES + 1])
+  test(`a staged write keeps its last ${tail} bytes across a late mapped gap`, () =>
+    writeAcrossGap(tail))
+
+test("a staged write waits while the part in a late gap is in use", async () => {
+  for (const tail of [AREA.STAGE_BYTES, AREA.STAGE_BYTES + 1, 60_000])
+    await writeAcrossGap(tail, true)
 })
 
 test("a part in use lets the other programs of the Worker go on", async () => {

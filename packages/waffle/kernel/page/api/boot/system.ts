@@ -11,6 +11,7 @@ import type { Size } from "../../own/terminals.ts"
 import { type End, stopByForce, whenOver } from "../../over.ts"
 import type { BootedSystem, BootOutcome } from "../../types/boot.ts"
 import type { CommandOptions } from "../../types/commands.ts"
+import type { WayOut } from "../network/way-out.ts"
 import type { Page } from "../page.ts"
 import { sizeOf } from "../terminals/size.ts"
 import type { GraphicsPrograms } from "../windows.ts"
@@ -25,13 +26,14 @@ export async function bootSystem(
   command: CommandOptions,
   size: Size,
   graphics: GraphicsPrograms,
+  wayOut: WayOut,
 ): Promise<BootedSystem> {
   const terminals = new BootedTerminals(page)
   const console = terminals.add(size)
   const start = async (): Promise<PageOwner> => {
     const [{ kernel, files, process }] = await Promise.all([page.afterFileCalls(), page.installed])
     await makeConsole(new AsRoot(files))
-    await startFirst(page, process, console, executable, command, graphics)
+    await startFirst(page, process, console, executable, command, graphics, wayOut)
     return kernel
   }
   const starting = start()
@@ -39,7 +41,7 @@ export async function bootSystem(
   // From before the start on, because the runtime may end in the middle of it.
   let system: Booted | undefined
   const started = unlessAborted(starting, givenUp.signal).then(
-    (kernel) => (system = new Booted(page, kernel, terminals, givenUp)),
+    (kernel) => (system = new Booted(page, kernel, terminals, givenUp, wayOut)),
   )
   page.ending.onClose(async () => {
     await endOf(started, givenUp, page.ending.signal)
@@ -48,6 +50,7 @@ export async function bootSystem(
   try {
     return (await started).handleWith(console.handle)
   } catch (error) {
+    wayOut.close()
     // Why the start failed counts, and not what goes wrong here.
     await terminals.drain().catch(() => {})
     throw error
@@ -74,6 +77,7 @@ async function startFirst(
   path: string,
   { args = [], cwd = "/", env = {}, graphics: session }: CommandOptions,
   graphics: GraphicsPrograms,
+  wayOut: WayOut,
 ): Promise<void> {
   const screen = await held.opened
   const mustGoOn = (): void => held.mustGoOn()
@@ -81,7 +85,9 @@ async function startFirst(
   const side = await (await process.terminals()).programSide(screen, mustGoOn)
   try {
     const argv = [path].concat(args)
-    const plan = { path, argv, env, cwd, descriptors: [side, side, side], terminal: NONE } as const
+    const descriptors = [side, side, side] as const
+    const gateway = await wayOut.open(page.ending.signal)
+    const plan = { path, argv, env, cwd, descriptors, terminal: NONE, gateway }
     const program = await process.startFirst(plan, mustGoOn)
     // It is not started when the end of the runtime has begun.
     if (!program) return page.ending.mustGoOn()
@@ -100,8 +106,9 @@ class Booted {
     private readonly terminals: BootedTerminals,
     /** Aborted when nobody waits for the kernel any more. */
     private readonly givenUp: AbortController,
+    wayOut: WayOut,
   ) {
-    this.result = this.live()
+    this.result = this.live().finally(() => wayOut.close())
     // Whoever never reads it need not hear of a failure.
     this.result.catch(() => {})
   }

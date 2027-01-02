@@ -233,6 +233,8 @@ export class SharedDisk {
    * else is written until then: the commit before the last one still needs all of its contents.
    */
   private takeOver(): boolean {
+    // What can't get a number stays with the programs, and the file as it is.
+    this.log.requireNumber()
     if (this.canSettle && !this.flushUntil(() => this.root.isSettled)) return false
     if (!this.claim()) return false
     if (this.hasTakenOver) return true
@@ -446,7 +448,7 @@ export class SharedDisk {
   private canSweepForRoom(isSync: boolean): boolean {
     const isFull = this.isRefusing && this.w[Head.FULL] === Errno.NOSPC
     const canWrite = this.isProven && !this.isRefused && (isSync || this.hasTakenOver)
-    return isFull && canWrite && this.space.mayGrow && this.sweep.isBusy
+    return isFull && canWrite && this.space.mayGrow && this.canSweep
   }
   /**
    * The same on a device that says only at a write that it is full. By then a save has taken its changes off the lists, and nothing
@@ -620,6 +622,13 @@ export class SharedDisk {
     this.leftovers = this.leftovers.subarray(0, 0)
     this.hasLeftovers = false
   }
+  /**
+   * Folders that nobody can reach still have something, and there can be a commit that takes it away. Without one they stay as they are:
+   * what was taken away would wait for a save that is refused, and programs would hear that something of theirs isn't saved.
+   */
+  private get canSweep(): boolean {
+    return this.sweep.isBusy && this.log.hasNumber
+  }
   /** Take some names away in folders that nobody can reach. The next commit saves that. */
   private sweepNames(most: number): void {
     this.apply()
@@ -636,7 +645,7 @@ export class SharedDisk {
    * this volume before could not go on with it. False when there is nothing to do.
    */
   private sweepSome(): boolean {
-    if (!this.isOurs || !this.hasTakenOver || !this.sweep.isBusy) return false
+    if (!this.isOurs || !this.hasTakenOver || !this.canSweep) return false
     if (this.hasManyRecords) {
       this.save()
       return true
@@ -861,7 +870,7 @@ export class SharedDisk {
 
   private refuse(errno: number): void {
     // What the commit that is being written gives up only comes to `held` with its flush.
-    const canHelp = this.isWaitingForRoom || this.freed.length > 0 || this.sweep.isBusy
+    const canHelp = this.isWaitingForRoom || this.freed.length > 0 || this.canSweep
     this.answers.refuse(errno, canHelp)
   }
 

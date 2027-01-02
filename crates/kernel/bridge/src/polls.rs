@@ -107,7 +107,7 @@ impl Poll {
                 continue;
             }
             let now = host::now();
-            let since = *began.get_or_insert(now);
+            let since = *began.get_or_insert_with(|| host::told());
             let first = self.first_due(since);
             // A signal that only this mask lets in ends the call also when it has no time. The wait sees it. When the program leaves
             // that signal for later, the call ends in time.
@@ -148,8 +148,8 @@ impl Poll {
         }
         timed
     }
-    /// When the first of its clocks is due, on the clock of `host::now`. Times that aren't moments count from `since`, when the
-    /// call began to look at the clock. Nobody waits for the answer to an unknown question.
+    /// When the first of its clocks is due, on the clock of `host::now`. Times that aren't moments count from `since`, what
+    /// programs were told when the call began to look at the clock. Nobody waits for the answer to an unknown question.
     #[inline(always)]
     fn first_due(self, since: f64) -> f64 {
         let mut first = f64::INFINITY;
@@ -226,13 +226,16 @@ fn is_known(clock: u32) -> bool {
 fn staged(index: u32) -> Question {
     Question(kernel::take_long(caller(), index * Question::BYTES))
 }
-/// When a clock is due, on that of `host::now`.
+/// When a clock is due, on that of `host::now`. No time at all is over at once.
 #[inline(always)]
 fn due(asked: Span, since: f64) -> f64 {
     const IS_MOMENT: u32 = 1;
     const NS_PER_MS: f64 = 1e6;
     let ms = asked.long::<24>() as f64 / NS_PER_MS;
     let until = if asked.half::<40>() & IS_MOMENT == 0 {
+        if ms == 0.0 {
+            return f64::NEG_INFINITY;
+        }
         since + ms
     } else {
         // Only these two came past `question_in`.

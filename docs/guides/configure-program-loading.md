@@ -26,9 +26,12 @@ run while unrelated preloads continue. Preloading starts no process.
 After a failed preload, retry with `preload`. The original `ready` promise
 keeps its result.
 
-For a single program, [register a loader](run-a-wasi-program.md#register-bytes-directly)
-and set `preload: true` to request a background load. Use `onLoad` to follow
-its progress. A failed background load can retry on first use.
+Set `preload: true` on a [package entry](run-a-wasi-program.md#install-bytes-directly)
+to load and compile it in the background. If a command has started, Waffle gives it a
+chance to print first. An idle runtime can start loading right away. Neither installation
+nor `programs.ready` waits for this background work. The first start retries a failed
+load. For a separate installation, pass `onLoad(program, state)` to `installPrograms`
+to follow progress.
 
 ## Run an executable file
 
@@ -40,7 +43,7 @@ path registration. Unknown bytes go through normal admission. See
 
 ## Add programs after startup
 
-Pass a package or a selection such as `tools.pick("hello")` to
+Await installation before starting a command. Pass a package or a selection such as `tools.pick("hello")` to
 `runtime.programs.onDemand()` or `runtime.programs.preload()`. A selection
 includes its aliases. Adding the same definition again is safe. A second
 definition that claims the same path fails with `ProgramConflictError`.
@@ -52,6 +55,19 @@ interpreter. For a Wasm program that needs JavaScript of its own, use a
 
 Preloading starts no process. Waffle launches programs in its own Worker and rejects
 a custom `programs.launcher` at startup.
+
+## Stream a prepared program
+
+A browser Worker can compile a packed Wasm program as it arrives from a URL.
+Give the program its build receipt in `prepared`. A custom `source(signal)` can
+return a `Response` with a body that reports progress, or a `Uint8Array`.
+
+For a program without an adapter or `fork`, the Worker checks the size and SHA-256
+before the program can run. The workspace file can stay empty of data until a
+command reads it. That read calls the source again, so return the same bytes
+each time. Even a read before the first start can trigger two downloads, one to
+compile the program and one to fill its file. A program that still needs a rewrite
+uses a buffer during preparation.
 
 ## Bound URL downloads and cancel loading
 

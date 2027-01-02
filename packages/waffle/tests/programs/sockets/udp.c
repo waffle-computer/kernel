@@ -189,6 +189,33 @@ static void families(void) {
   must(recvfrom(both, some, sizeof some, 0, &from.any, &from.length), "recvfrom");
   printf("%s, sent by %s\n", some, inet_ntop(AF_INET6, &from.six.sin6_addr, text, sizeof text));
 }
+static int sharing(int port) {
+  int fd = socket_of(AF_INET, SOCK_DGRAM), on = 1;
+  must(setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on), "setsockopt");
+  if (bind_to(fd, here(port)) == 0) return fd;
+  printf("%s, ", error_name(errno));
+  close(fd);
+  return -1;
+}
+/* Two that allow it have the same port. Each datagram comes to one of them: to the one that talks to its sender, if there is one. */
+static void shared(void) {
+  int first = sharing(0), alone = socket_of(AF_INET, SOCK_DGRAM), peer = bound(here(0)), other = bound(here(0));
+  struct address to = name_of(first);
+  printf("one that doesn't allow it: %s, ", answer(bind_to(alone, to)));
+  int second = sharing(port_of(to));
+  if (second < 0) return;
+  printf("both have the port: %d\n", port_of(name_of(second)) == port_of(to));
+  must(connect_to(first, name_of(peer)), "connect");
+  sends(peer, "from the peer", to);
+  sends(other, "from another", to);
+  printf("the first hears %s, ", arrives(first));
+  printf("the second %s, ", arrives(second));
+  printf("and no more: %d\n", is_quiet(first) && is_quiet(second));
+  close(first);
+  sends(peer, "the peer again", to);
+  printf("alone it hears %s, ", arrives(second));
+  printf("its port is taken: %s\n", answer(bind_to(alone, to)));
+}
 static void one_family(void) {
   int alone = socket_of(AF_INET6, SOCK_DGRAM), four = bound(here(0)), six = bound(here_six(0)), yes = 1;
   must(setsockopt(alone, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof yes), "setsockopt");
@@ -207,6 +234,7 @@ int main(int count, char **args) {
   if (strcmp(scene, "connections") == 0) connections();
   if (strcmp(scene, "disconnected") == 0) disconnected();
   if (strcmp(scene, "one-family") == 0) one_family();
+  if (strcmp(scene, "shared") == 0) shared();
   if (strcmp(scene, "refusals") == 0) refusals();
   if (strcmp(scene, "sizes") == 0) sizes();
   if (strcmp(scene, "sizes-six") == 0) sizes_six();

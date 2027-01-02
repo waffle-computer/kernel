@@ -92,8 +92,13 @@ export function mappedWorker(
         blocking: (at, spec) => placement.blocking(at, entry.staying(spec)),
         renew: (at) => placement.renew(at),
       }
-      const thread = () => entry.working()
-      return mappingWork(seat, staying, { core, kernel, buffers, storage, thread, tryStack })
+      const thread = () => entry.current.working()
+      return mappingWork(
+        seat,
+        staying,
+        { core, kernel, buffers, storage, thread, tryStack },
+        () => entry.current,
+      )
     },
   }
   return {

@@ -1,9 +1,9 @@
 //! `memory.atomic.wait32`, `wait64` and `notify` of a program with threads. A prepared program calls these instead of the
 //! instructions, because a signal handler may have to run while it waits, and because a Worker may have other programs to run.
+use crate::once_free;
 use crate::program::{Span, take_long};
 use crate::turns::{Call, Done, caller, finish, returns_quietly, taken, turns};
-use crate::waits::{Handled, Tries, deadline};
-use crate::{host, once_free};
+use crate::waits::{Handled, Tries, after};
 use abi::Failure;
 use abi::layout::{Errno, WaitResult};
 
@@ -129,8 +129,7 @@ fn end_of(timeout: i64) -> f64 {
     if timeout < 0 {
         return f64::INFINITY;
     }
-    let time = timeout as f64 / NS_PER_MS;
-    deadline(host::now() + time, time)
+    after(timeout as f64 / NS_PER_MS)
 }
 #[inline(always)]
 fn sleep(tries: &mut Tries) -> Result<i32, Failure> {

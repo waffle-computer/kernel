@@ -26,6 +26,7 @@ mod unsaved;
 
 pub use answers::{Part, answer_to};
 pub use away::{has_hash, name_table_pages};
+pub use cache::MOST_EXPECTED;
 pub use kept::{answer_over, keep_pages, pages_over, pages_unneeded};
 pub use names::is_coming;
 

@@ -1,11 +1,12 @@
-/** A request to start a program goes through the window of a lane. The kernel's end finds there what the program asked for. */
+/** A request to start a program goes into the window, or ahead of its call in pieces. The kernel's end finds there what the program asked for. */
 import { expect, test } from "bun:test"
 import { FileActionKind } from "../../../kernel/abi/calls.ts"
+import { MAX_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { readAnyExec, readAnySpawn } from "../../../kernel/abi/today/exec-json.ts"
 import { E2BIG, Guest } from "../../../kernel/abi/wire.ts"
-import { Caller } from "../../../kernel/lane/caller.ts"
 import { moveRequest } from "../../../kernel/lane/exec-move.ts"
-import { makeBell, makeLane, WINDOW_BYTES, WINDOW_START } from "../../../kernel/lane/layout.ts"
+import { WindowGuest } from "../../../kernel/lane/window-guest.ts"
+import { AHEAD_BYTES, WINDOW_BYTES, WINDOW_START } from "../../../kernel/lane/layout.ts"
 import { ChangingGuest, flip } from "../abi/changing.ts"
 
 const PAGE = 65536
@@ -99,22 +100,37 @@ class Writer {
     return this.words([path, argv, envp, search, actions, mask, defaults, flags, group])
   }
 }
-/** A lane, and the kernel's side of it. */
-function makeEnds(guest: Guest): { caller: Caller; kernel: Guest } {
-  const lane = makeLane(makeBell())
-  const kernel = new Guest()
-  kernel.bind({ buffer: lane.window } as unknown as WebAssembly.Memory)
-  return { caller: new Caller(lane, guest), kernel }
+const newKernel = (): WindowGuest => new WindowGuest(new SharedArrayBuffer(WINDOW_BYTES))
+type Bring = (kernel: WindowGuest, guest: Guest, at: number, size: number) => number
+/** Brings a request to the kernel's side of a lane. Answers where it is, or why there is none. */
+const inWindow: Bring = (kernel, guest, at, size) => {
+  const request = moveRequest(guest, at, size, WINDOW_START, WINDOW_BYTES - WINDOW_START)
+  if (typeof request === "number") return request
+  kernel.bytes.set(request, WINDOW_START)
+  return WINDOW_START
+}
+const bring: Bring = (kernel, guest, at, size) => {
+  const request = moveRequest(guest, at, size, WINDOW_BYTES, AHEAD_BYTES)
+  if (typeof request === "number") return request
+  const most = WINDOW_BYTES - WINDOW_START
+  for (let from = 0; from < request.length; from += most) {
+    const piece = request.subarray(from, from + most)
+    kernel.bytes.set(piece, WINDOW_START)
+    kernel.send(from, piece.length, request.length, WINDOW_START, false)
+  }
+  return WINDOW_BYTES
 }
 
-for (const [name, oneIn] of [
-  ["good requests", 0],
-  ["requests with bad addresses", 12],
+for (const [name, oneIn, brings] of [
+  ["good requests", 0, bring],
+  ["requests with bad addresses", 12, bring],
+  ["good requests in the window", 0, inWindow],
+  ["requests with bad addresses in the window", 12, inWindow],
 ] as const)
   test(`${name} arrive as they are read directly, and no byte is read twice`, () => {
     const guest = new ChangingGuest()
     guest.bind(new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true }))
-    const { caller, kernel } = makeEnds(guest)
+    const kernel = newKernel()
     const counts = { started: 0, refused: 0 }
     for (let seed = 1; seed <= REQUESTS; seed++) {
       const random = randomFrom(seed)
@@ -130,8 +146,7 @@ for (const [name, oneIn] of [
       // Two bad addresses may name the same bytes, and then a change between them is no mistake of the kernel.
       if (oneIn === 0) guest.change = flip
       guest.begin()
-      caller.begin()
-      const moved = moveRequest(guest, caller, at, size)
+      const moved = brings(kernel, guest, at, size)
       const twice = Array.from(guest.twice)
       const arrived = moved < 0 ? moved : read(kernel, moved)
       if (oneIn === 0) expect([seed, twice]).toEqual([seed, []])
@@ -147,46 +162,59 @@ for (const [name, oneIn] of [
     expect(counts.refused > REQUESTS / 10).toBe(oneIn > 0)
   })
 
-test("a request may fill the window to its last byte, as waffle_limits.h says", () => {
-  const [PATH, RECORD, LIST, LONG] = [64, 128, 192, PAGE]
+/** A program that starts another one with so many file names of 40 letters. */
+function withNames(names: number): { guest: Guest; record: number } {
+  const [PATH, RECORD, LIST, TEXTS] = [64, 128, PAGE, 0x100000]
+  const NAME_BYTES = 41
   const guest = new Guest()
-  guest.bind(new WebAssembly.Memory({ initial: 4 }))
-  const { caller, kernel } = makeEnds(guest)
-  guest.bytes.set([0x2f, 0x78], PATH)
-  for (const [i, word] of [PATH, LIST, 0].entries())
-    guest.view.setUint32(RECORD + i * 4, word, true)
-  guest.view.setUint32(LIST, LONG, true)
-  const move = (bytes: number): number => {
-    guest.bytes.fill(0, LONG).fill(0x62, LONG, LONG + bytes - 1)
-    caller.begin()
-    return moveRequest(guest, caller, RECORD, EXEC_BYTES)
+  guest.bind(new WebAssembly.Memory({ initial: 64 }))
+  const { bytes, view } = guest
+  bytes.set([0x67, 0x69, 0x74, 0], PATH)
+  bytes.fill(0x66, TEXTS, TEXTS + names * NAME_BYTES)
+  for (let i = 0; i < names; i++) {
+    view.setUint32(LIST + i * 4, TEXTS + i * NAME_BYTES, true)
+    bytes[TEXTS + (i + 1) * NAME_BYTES - 1] = 0
   }
-  // The record, the path and the list with its null pointer come first, each at a multiple of eight.
-  const most = WINDOW_BYTES - WINDOW_START - (16 + 8 + 8)
-  const full = readAnyExec(kernel, move(most), EXEC_BYTES)
-  expect(full).toMatchObject({ executable: "/x", argv: { count: 1, bytes: { length: most } } })
-  expect(move(most + 1)).toBe(-E2BIG)
+  for (const [i, at] of [PATH, LIST, 0].entries()) view.setUint32(RECORD + i * 4, at, true)
+  return { guest, record: RECORD }
+}
+test.each([
+  ["90 KB", 2000],
+  ["225 KB", 5000],
+  ["2 MiB", Math.floor(MAX_STRINGS / 45)],
+] as const)("file names of %s arrive as without a lane", (_, names) => {
+  const { guest, record } = withNames(names)
+  const direct = readAnyExec(guest, record, EXEC_BYTES)
+  const kernel = newKernel()
+  const arrived = readAnyExec(kernel, bring(kernel, guest, record, EXEC_BYTES), EXEC_BYTES)
+  expect(direct).toMatchObject({ executable: "git", argv: { count: names } })
+  expect(arrived).toEqual(direct)
 })
-test("what does not fit into the window is E2BIG, and the next request arrives", () => {
+test("more than 2 MiB is E2BIG as without a lane", () => {
+  const { guest, record } = withNames(Math.floor(MAX_STRINGS / 45) + 1)
+  const kernel = newKernel()
+  const at = bring(kernel, guest, record, EXEC_BYTES)
+  expect(readAnyExec(kernel, at, EXEC_BYTES)).toBe(-E2BIG)
+  expect(readAnyExec(guest, record, EXEC_BYTES)).toBe(-E2BIG)
+})
+test("what never ends is E2BIG, and the next request arrives", () => {
   const [TEXT, RECORD, ACTION, LIST, LONG] = [64, 128, 0x3000, 0x100000, 0x200000]
   const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: 80 }))
   const { bytes, view } = guest
-  const { caller, kernel } = makeEnds(guest)
+  const kernel = newKernel()
   const words = (at: number, values: readonly number[]): void => {
     for (const [i, value] of values.entries()) view.setUint32(at + i * 4, value, true)
   }
   const move = (...record: readonly number[]): number => {
     words(RECORD, record)
-    caller.begin()
-    return moveRequest(guest, caller, RECORD, record.length * 4)
+    return bring(kernel, guest, RECORD, record.length * 4)
   }
   bytes.set([0x61, 0], TEXT)
   bytes.fill(0x62, LONG, LONG + 200_000)
-  words(LIST, Array<number>(40_000).fill(TEXT))
+  // The same long text again and again.
+  words(LIST, Array<number>(Math.ceil(AHEAD_BYTES / 100_000)).fill(LONG + 100_001))
   expect(move(TEXT, LIST, 0)).toBe(-E2BIG)
-  view.setUint32(LIST + 8_000 * 4, 0, true)
-  expect(move(TEXT, LIST, 0)).toBe(WINDOW_START)
   expect(move(LONG, 0, 0)).toBe(-E2BIG)
   // An action that comes after itself.
   words(ACTION, [ACTION, 0, FileActionKind.CLOSE, 5])

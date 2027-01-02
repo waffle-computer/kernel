@@ -14,6 +14,7 @@ class Unknowing extends HostCalls {
   abandoned = 0
   lookAfter(): void {}
   fileOver(): void {}
+  told = () => 0
   readonly kernel = {
     fork: NOTHING_FOR,
     give_pages_back: () => 0,

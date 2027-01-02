@@ -459,8 +459,9 @@ function processShapeFailure(scan: AbiScan): string | undefined {
 function sharedMemoryShapeFailure(scan: AbiScan): string | undefined {
   if (scan.importedMemories !== 1 || scan.definesMemory)
     return "shared-memory guest must import one shared env.memory and define no memory"
-  if (scan.threadStart !== undefined)
-    return "non-threaded shared-memory guest must not export wasi_thread_start"
+  // A linker drops the import that nothing calls and keeps the entry for threads. Without the import none can begin.
+  if (scan.threadStart && !wasmSignatureMatches(scan.threadStart, THREAD_START_SIGNATURE))
+    return "shared-memory guest exports wasi_thread_start, but not as (i32, i32) -> ()"
   if (scan.waits.size && scan.waits.size !== WAIT_SIGNATURES.size)
     return "supervised waits are imported as a pair"
   return undefined
@@ -654,7 +655,10 @@ function validateFunctionImport(
   if (mod === WasmImportModule.RuntimeAudio) scan.audio = true
   if (mod === WasmImportModule.RuntimeMedia) scan.media = true
   if (mod === WasmImportModule.RuntimeGpu) scan.gpu = true
-  if (mod === WasiThreads.Module) scan.threadSpawn = true
+  if (mod === WasiThreads.Module) {
+    if (scan.threadSpawn) return "duplicate wasi.thread-spawn"
+    scan.threadSpawn = true
+  }
   if (mod === WasmImportModule.RuntimeProc) {
     if (WAIT_SIGNATURES.has(name)) scan.waits.add(name)
     if (name === MAPPED_ATOMIC_IMPORT) scan.mappedAtomics = true

@@ -1,5 +1,34 @@
 # @waffle-os/runtime
 
+## 0.0.216
+
+### Patch Changes
+
+- 9cbaa3f: Pass `networkEgress` to `runtime.boot()` to let PID 1 and its descendants open TCP connections and look up names. Every program in the system shares the connector, so check each destination in `connect`.
+- e88bb28: Firefox can wait for a sleeping disk Worker when you clear a site's data while a workspace opens. The page now wakes the Worker again if Firefox is still waiting after the first wake.
+- ae36816: `tcflush` leaves the cursor of a terminal in its column, as on Linux. Before, a tab that was typed after it and taken back could wipe letters in front of it.
+- ae36816: Two datagram sockets that both set `SO_REUSEADDR` can have the same port, as on Linux.
+- b26bb19: Open a folder with `runtime.filesystem.root(path, { asUser: true })` to work with the same permissions as programs. Programs can keep editing their files after a page replaces them.
+- ae36816: A program with a JavaScript adapter can send up to 1 MiB to the kernel in one write. Concurrent appends of that size stay whole when the page cache has room and no program has mapped the file.
+- f9057cb: After a power cut, a volume near its last file number could give a new file the number of a saved one and overwrite it. When no numbers remain, creating a file now returns `ENOSPC`, also after a restart, and you can still read, change and remove saved files. `/tmp` then keeps its old files until you remove them. It takes about two thousand million new files to get there, or about 2,000 starts that each skip numbers after lost commits.
+- b66f772: A saved workspace that had used up the numbers of its log said that later changes were saved, and lost them at the next start. Now `sync()` and `fsync` fail with `ENOSPC` when there is something to save. The system still starts, and everything saved before is there. It takes about two thousand million saves, or about 2,000 starts after which saved changes were missing.
+- ae36816: A program with a JavaScript adapter can start another one with argument lists of up to 2 MiB, like any other program. Before, about 128 KiB were too much.
+- 12f4d78: After a power cut that lost commits in the middle of the disk's log, a new file could get the number of a missing one. That took an earlier start that had already skipped numbers, and a file of which only its removal or a folder inside it was left. Both count now. Only Safari and Firefox on Apple's systems can lose commits that way. Saved files were never affected.
+- b26bb19: `CLOCK_MONOTONIC` no longer seems to go back when one thread or process hands a reading to another one. A reading could be up to some microseconds smaller than one that another Worker had made before it.
+- c95ee61: A Worker that has just been given a process gets no second one while another Worker rests. When a program there ended or went to sleep at that moment, both processes shared one processor until one of them ended.
+- 64a1826: A program that imports `wasi.thread-spawn` twice is refused with `ENOEXEC`, as the documentation says and as `wafflify` does. Before, the kernel ran it.
+- 2c3334f: `runtime.registerProgram` and `ProgramDefinition` are gone. After registering an adapter, use `const installation = await installPrograms(runtime, [{ name, programs: [{ path, adapter, source, preload: true }] }])` and call `await installation.dispose()` to remove it. A conflict rejects the installation with `ProgramConflictError` and the occupied path.
+- c14ed61: A program that reads a large file from its start to its end in small pieces waits for the disk much less often. Once a few of its pages are in memory, each question to the disk Worker brings more of them, up to 256 KiB at once. A read somewhere else in a file brings what it asks for and hardly more.
+- 4ac6dd9: Opening many small files for the first time takes less CPU time. The disk worker skips unused rows when it checks for files mapped into memory.
+- 1ba6f8e: A read can use another installed package with the same bytes if the first source fails or the package is removed. If the compiler runs out of executable memory, the next start tries again. A failed preload also leaves the first start free to retry. An explicit preload retries a refused program and compiles programs already in the system image.
+- 0dd50d4: Programs that can map shared files now reuse a WebAssembly instance across threads in the same Worker. This reduces memory use and thread startup work even when the program never maps a file.
+- eef4d86: Threads of the same process can now share one WebAssembly instance in a Worker. This saves memory and startup time for programs with large function tables. Each thread keeps its own stack and thread-local variables.
+- 1f1e049: Many quick starts of programs with an adapter work in Chromium. Before, such a start was refused with `ENOMEM` (126 in a shell) when about 120 others had ended within two seconds, if their Workers stood still at the end as those of Bun do. Chromium keeps the memory of such a Worker for that long. Now the start of a program with an adapter asks the browser for memory again, as other starts do. While Workers that have been ended still have their memory, every start, `fork` and `exec` goes on asking for up to three seconds. A program with an adapter that a shell starts, or that another program goes on as with `exec`, always does so when it gets no memory. It used to end with 126 at once.
+- 87f9e88: Browsers compile packed programs as they download when the program has a receipt and needs neither fork nor an adapter. A source function can return a Response to report progress. Reading the installed file can request its bytes again, so supply the same package on later visits.
+- ae36816: A blocking write to a terminal goes on as soon as all of it has room. Before, a short write could wait for twice the room it needed.
+- c95ee61: A program that is built for `wasm32-wasip1-threads` and starts no thread runs. Linkers leave `wasi_thread_start` in it and drop the import `wasi.thread-spawn`, and the kernel refused that with `ENOEXEC`. Every such program from Rust's ordinary target was refused, the first hello world too.
+- 6025e3f: On Linux directories mounted in Node or Bun, `touch` now uses the filesystem clock for existing files as well as new ones. This keeps timestamp rounding from making `make` run a rule twice or skip a rebuild.
+
 ## 0.0.215
 
 ### Patch Changes
@@ -12,17 +41,19 @@
 - 9910fc0: Programs that run at the same time start faster when that happens again. A Worker kept at most 12 instances and 30 MiB of ended programs, which is room for three `bash`. Eight `bash` scripts at once made it throw most of them away and build them again. For ten to twenty seconds it may now keep more, but with the programs that run no more than what ran in it at the same time. Other programs that start take that room.
 - 3801b9f: The pinned Waffle libc is 0.4.38. Threaded C programs can now start a child with `__waffle_fork_call` without a continuation transform. Threads sleep when they have to wait for the allocator, and long `poll` and `select` lists use the heap. `iconv` supports Windows CP932 file names and reports `EILSEQ` when the target encoding lacks a character. After `ungetc` at the start of a file, `fflush` discards the pushed byte even though it returns an error.
 - e53afdc: Programs with shared memory can map files with `mmap(MAP_SHARED)`. Other processes see what they store there, `read` and `write` see the same bytes, and `msync` brings them to the disk. A file can get longer or shorter while it is mapped. A program prepared with `storeNotes` notes where it writes, so the kernel doesn't have to compare the whole mapping. Atomic instructions, mutexes and semaphores between processes need `storeNotes` too: without it an atomic instruction changes only the process's own copy.
-  
+
   Changes in mapped files are saved together with the other changes, also when the page is closed. When the storage is nearly full, as much is saved as fits, and `msync` and `fsync` report `ENOSPC`.
-  
+
   The page and its local services can read changed rectangles from a mapped file with `readRects`. A local service can also exchange open files and pipes with programs.
+
 - e53afdc: Unmounting a `tmpfs` fails with `EBUSY` while a program has one of its files mapped, also after the program has closed the file.
 - e53afdc: Add anonymous memory files and file seals to the Rust kernel. Programs can reserve space in sparse files with `posix_fallocate`. If the call runs out of space, the file keeps its previous length.
 - e53afdc: A program with an adapter can leave out the pointers for what `recv`, `recvfrom` and `recvmsg` have received, as the host ABI allows. Before, that filled the rest of its buffer, or of its list of descriptors, with bytes of earlier calls. With `MSG_WAITALL` and more than 64 KiB, such a call could also write over descriptors that had come, or stop too early.
-  
+
   It can also leave out the pointer for the length of `send`, `sendto` and `sendmsg`. Before, such a call with more than 64 KiB could stop after the first 64 KiB, answer success and write the length to address 0 of the program.
-  
+
   A signal handler of such a program can make calls of its own while another call waits. Before, what the last of them had written was written a second time when the waiting call ended, with other bytes.
+
 - 89b7dd1: Fix a spurious `ENOMEM` when two programs look up names in the same directory before the disk brings it back into memory.
 - e53afdc: `loadWafflifyPreparation({ storeNotes: address })` prepares a program so that it notes where it writes in shared memory. A host can then find what the program changed in a shared mapping. Programs prepared without the option come out exactly as before.
 - 71f2893: Fixed a bug that could freeze a Firefox page indefinitely if a Worker stopped in the middle of a change while several calls from the page were waiting.

@@ -52,7 +52,8 @@ export const OF_CASES: readonly Guest[] = [
   "../../../programs/sockets/refused.c",
   "../../guests/memory/many-files.c",
   "boot/first.c",
-  "commands/tree.c",
+  "commands/command-tree.c",
+  "files/changed-ahead.c",
   "life/ticking-threads.c",
   "life/zone-calls.c",
   "mounts/fills-mount.c",
@@ -62,6 +63,7 @@ export const OF_CASES: readonly Guest[] = [
   "network/dials.c",
   "network/images.c",
   "network/serves.c",
+  "observe/clock-threads.c",
   "observe/ends-with-input.c",
   "rooted/rival.c",
   "streams/threaded-generator.c",
@@ -144,7 +146,8 @@ function partOf<T extends Case>({ plan }: TestRun, all: readonly T[]): readonly 
 }
 
 async function pageCalls(run: TestRun): Promise<void> {
-  const respond = (path: string): Promise<Response | undefined> => answerTo(path, () => tab.url)
+  const respond = (path: string, signal: AbortSignal): Promise<Response | undefined> =>
+    answerTo(path, () => tab.url, signal)
   const tab: TestPage = await TestPage.open(run, Site.Calls, { ready: READY, respond })
   const listed = await tab.evaluate(
     () => (globalThis as unknown as InPage).pageCases.list(),

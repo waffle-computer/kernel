@@ -11,10 +11,10 @@ export function identityOf(pkg: ProgramPackage): object {
 }
 export const bareName = (path: string): string => path.slice(path.lastIndexOf("/") + 1)
 export const directoryOf = (path: string): string => path.slice(0, path.lastIndexOf("/")) || "/"
-export const pathsOf = ({ path, aliases = [] }: PackageProgram): readonly string[] =>
-  [path].concat(aliases)
+type Names = Pick<PackageProgram, "path" | "aliases">
+export const pathsOf = ({ path, aliases = [] }: Names): readonly string[] => [path].concat(aliases)
 /** A program goes by its path, by an alias, and by its file's name. */
-export const isCalled = (program: PackageProgram, name: string): boolean =>
+export const isCalled = (program: Names, name: string): boolean =>
   bareName(program.path) === name || pathsOf(program).includes(name)
 
 /** A part of a package is a package too. It keeps the identity, and what `dispose` releases. */

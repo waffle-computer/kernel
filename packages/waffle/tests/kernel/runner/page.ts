@@ -50,7 +50,10 @@ const WHOLE_CHROMIUM: BrowserSettings = { channel: "chromium" }
 
 export interface PageOptions {
   /** Answers for some paths instead of the files, for tests of what comes late, wrong or not at all. */
-  readonly respond?: (path: string) => Response | Promise<Response | undefined> | undefined
+  readonly respond?: (
+    path: string,
+    signal: AbortSignal,
+  ) => Response | Promise<Response | undefined> | undefined
   /** The global that the page sets when it is ready. */
   readonly ready: string
   /** Where the page is in its site, which `respond` then has to answer. */
@@ -118,7 +121,7 @@ export class TestPage {
   private async respond(request: Request): Promise<Response | undefined> {
     const { pathname } = new URL(request.url)
     if (pathname === THREADS) return new Response(await this.run.threads())
-    if (pathname !== ANSWER) return this.options.respond?.(pathname)
+    if (pathname !== ANSWER) return this.options.respond?.(pathname, request.signal)
     this.safari?.answered((await request.json()) as PageAnswer)
     return new Response("")
   }

@@ -3,6 +3,7 @@
  * broken in memory. Whoever finds that, the app hears once which row it is, and each call that waits or comes later says the same.
  * Nothing is saved from then on, nothing of the runtime is left on the page, and the next one finds what was saved before.
  */
+import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { Machine, StartMachine } from "../../../../../kernel/page/api/page.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { BrokenWord } from "../../../../../kernel/core/shared-numbers.ts"
@@ -249,9 +250,16 @@ async function live(options: RuntimeOptions, finder: Finder, begin: Begin): Prom
   const adapter = moduleOf(NO_ADAPTER)
   try {
     const source = (): Promise<Uint8Array> => bytesAt("/tool.wasm")
-    place.runtime.registerProgram(TOOL, { source })
     place.runtime.registerAdapter("none", adapter)
-    place.runtime.registerProgram(LANE_TOOL, { source, adapter: "none" })
+    await installPrograms(place.runtime, [
+      {
+        name: "tools",
+        programs: [
+          { path: TOOL, source },
+          { path: LANE_TOOL, source, adapter: "none" },
+        ],
+      },
+    ])
     await goThrough(place, finder, begin)
     checkHeard(place, heard, finder)
   } finally {

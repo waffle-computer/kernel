@@ -12,7 +12,7 @@ import type { RuntimeFilesystem } from "../../types/files.ts"
 import type { FileStage, RootedFilesystem } from "../../types/rooted.ts"
 import type { Started } from "../page.ts"
 import { rootedFilesystem, type Shared } from "./folder.ts"
-import { linksOf, pathOf } from "./input.ts"
+import { linksOf, pathOf, wrong } from "./input.ts"
 import { reconciled, volumeOf } from "./publishing.ts"
 
 export interface Rooted {
@@ -53,7 +53,9 @@ export function startRooted(
     root: (path, options = {}) =>
       session.call(async () => {
         const keepsName = (options.binding ?? "entry") === "entry"
-        const how = { links: linksOf(options), keepsName }
+        const { asUser = false } = options
+        if (typeof asUser !== "boolean") throw wrong("asUser must be a boolean")
+        const how = { links: linksOf(options), keepsName, asUser }
         return rootedFilesystem(shared, await Folder.open(steps, pathOf(path), how))
       }),
     reconcile: (volume, operation) =>

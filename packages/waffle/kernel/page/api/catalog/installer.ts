@@ -2,13 +2,9 @@
 import {
   type InstallProgramsOptions,
   type ProgramInstallation,
-  type ProgramPackage,
   ProgramRollbackError,
 } from "../../types/programs.ts"
-import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { ErrnoName } from "../../../../core/control/errno-name.ts"
-import { tell } from "../../own/callbacks.ts"
-import type { PageAdapter } from "../../../lane/adapters.ts"
 import type { Machine, Page } from "../page.ts"
 import { afterFirstCommand } from "./first-command.ts"
 import { loadOf } from "./loads.ts"
@@ -19,7 +15,8 @@ import {
   cancelled,
   failureOf,
   type InstallOrder,
-  orderOf,
+  claim,
+  reportFailure,
   pathsIn,
   type ProgramPlan,
   release,
@@ -45,17 +42,11 @@ interface Installed {
   /** Files of an earlier page that it has taken over. They stay when the programs go. */
   readonly kept: { readonly path: string; readonly payload: Payload }[]
 }
-export interface Registered {
-  /** Settled when a command can find it, or when that failed. */
-  readonly placed: Promise<void>
-  /** After the first command, loads and compiles it, unless it was released, or the runtime has ended or lost its files. */
-  readonly preload: () => Promise<void>
-  readonly release: () => void
-}
 type Collect = (error: unknown) => void
 
 export class Installer {
   private readonly parts: Promise<Parts>
+  private closed = false
   /** Files are being made or taken away. */
   private readonly changes = new Set<Promise<unknown>>()
 
@@ -85,18 +76,28 @@ export class Installer {
         compileAhead,
         openLanes,
       }
-      return { ...forKernel, remember: started.remember, later: page.later, places, users }
+      return {
+        ...forKernel,
+        compiler: started.compiler,
+        remember: started.remember,
+        later: page.later,
+        places,
+        users,
+      }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
   }
 
+  /** A collection member owns its paths separately so it can be removed on its own. */
   async install(
-    packages: readonly ProgramPackage[],
-    options?: InstallProgramsOptions,
+    plan: ProgramPlan,
+    onLoad: InstallProgramsOptions["onLoad"],
   ): Promise<ProgramInstallation> {
     this.page.ending.mustGoOn()
-    return this.carryOut(orderOf(this.owners, packages, options))
+    const plans = [plan]
+    claim(this.owners, plans)
+    return this.carryOut({ plans, hooks: [], onLoad })
   }
   /** What a package of the same name has prepared for others stays: whoever gives an order has its paths before anything is taken back. */
   async carryOut({ plans, hooks, signal, onLoad }: InstallOrder): Promise<ProgramInstallation> {
@@ -112,7 +113,9 @@ export class Installer {
     }
     try {
       await this.change(this.place(installed, signal))
+      if (signal?.aborted) throw cancelled()
     } catch (error) {
+      reportFailure(plans, onLoad, error)
       throw failureOf(error, await uninstall())
     }
     let gone: Promise<void> | undefined
@@ -123,31 +126,19 @@ export class Installer {
     }
     return { path: directoriesOf(executables), executables, dispose: () => (gone ??= dispose()) }
   }
-  /** One program without a package, whose path is claimed already. */
-  register(
-    plan: ProgramPlan,
-    onLoad: InstallProgramsOptions["onLoad"],
-    adapter?: PageAdapter,
-  ): Registered {
-    const { program } = plan
-    const entry = this.entryOf(plan, onLoad, adapter)
-    this.owners.give(entry)
-    const installed: Installed = { entries: [entry], hooks: [], made: [], kept: [] }
-    let gone: Promise<unknown> | undefined
-    const release = (): void => void (gone ??= placed.then(() => take()))
-    const take = (): Promise<unknown> => this.change(this.uninstall(installed))
-    const placed = this.change(this.place(installed, undefined)).catch((error: unknown) => {
-      if (onLoad) tell(onLoad, program, { kind: ProgramLoadKind.ERROR, error })
-      gone ??= take()
-    })
-    const preload = async (): Promise<void> => {
-      const { ending, life } = this.page
-      await afterFirstCommand(this.page)
-      if (ending.hasBegun || life.ownership.isLost) return
-      // Another program may have its path by now.
-      if (this.owners.at(program.path) === entry) await this.preload(program.path)
-    }
-    return { placed, preload, release }
+  /** Only after every program of the call is there, including a script's interpreter. */
+  schedule({ preload, paths: [path] }: ProgramPlan): void {
+    if (!preload) return
+    const entry = this.owners.at(path)
+    if (entry) void this.preloadLater(entry).catch(() => {})
+  }
+  /** The first start retries a failed background load. A replacement must never inherit it. */
+  private async preloadLater(entry: Entry): Promise<void> {
+    await afterFirstCommand(this.page)
+    const { ending, life } = this.page
+    if (ending.hasBegun || life.ownership.isLost) return
+    const [path] = entry.paths
+    if (this.owners.at(path) === entry) await this.preload(path)
   }
   /** Loads and compiles the program at `path`, and what runs it if that was installed too. */
   async preload(path: string): Promise<void> {
@@ -169,6 +160,7 @@ export class Installer {
     await Promise.all(this.owners.entries().map(({ payload }) => payload.close()))
     // One that failed may begin to take its files back.
     while (this.changes.size > 0) await Promise.allSettled(this.changes)
+    this.closed = true
   }
   /** From now on nobody waits for programs that still run. */
   async endWaiting(): Promise<void> {
@@ -187,10 +179,9 @@ export class Installer {
   private entryOf(
     { program, origin, ...plan }: ProgramPlan,
     onLoad: InstallProgramsOptions["onLoad"],
-    adapter?: PageAdapter,
   ): Entry {
     const tellOne = onLoad && ((state: Parameters<typeof onLoad>[1]) => onLoad(program, state))
-    const all = { ...plan, load: loadOf(origin), adapter, onLoad: tellOne }
+    const all = { ...plan, load: loadOf(origin), onLoad: tellOne }
     const payload = new Payload(all, this.page.supplies, this.parts)
     return { paths: plan.paths, interpreter: origin.script?.interpreter, payload }
   }
@@ -215,14 +206,16 @@ export class Installer {
   // The change
 
   private async place(installed: Installed, signal: AbortSignal | undefined): Promise<void> {
-    const [{ places }] = await Promise.all([this.parts, this.page.afterFileCalls()])
-    for (const { paths, payload } of installed.entries)
+    const [{ places, compiler }] = await Promise.all([this.parts, this.page.afterFileCalls()])
+    for (const { paths, payload } of installed.entries) {
+      if (compiler) payload.offerDigest(compiler)
       for (const path of paths) {
         this.page.ending.mustGoOn()
         if (signal?.aborted) throw cancelled()
         if (await places.take(path, payload.unknown)) installed.made.push(path)
         else installed.kept.push({ path, payload })
       }
+    }
   }
   /** Answers what went wrong. Whatever does, the other steps are done, and nobody gets the paths before the last one. */
   private async uninstall({ entries, hooks, made, kept }: Installed): Promise<unknown[]> {
@@ -231,7 +224,7 @@ export class Installer {
     for (const { payload } of entries) payload.stop()
     // Without a system there is nothing to take away. Whoever installed heard of that already.
     const parts = await this.parts.catch(() => undefined)
-    if (parts) await this.clear(parts, { entries, made, kept }, collect)
+    if (parts && !this.closed) await this.clear(parts, { entries, made, kept }, collect)
     for (const error of await release(hooks)) collect(error)
     for (const { paths } of entries) this.owners.free(paths)
     return errors
@@ -241,14 +234,26 @@ export class Installer {
     { entries, made, kept }: Omit<Installed, "hooks">,
     collect: Collect,
   ): Promise<void> {
-    const used = await Promise.all(entries.map((entry) => this.usedOf(users, entry, collect)))
+    // A process at the conflicting path belongs to somebody else. Never wait for it.
+    const placed = new Set(made.concat(kept.map(({ path }) => path)))
+    const used = await Promise.all(
+      entries.flatMap((entry) => {
+        const paths = entry.paths.filter((path) => placed.has(path))
+        return paths.length ? [this.usedOf(users, entry, paths, collect)] : []
+      }),
+    )
     await Promise.all(entries.map(({ payload }) => payload.endOffers()))
     for (const path of made.toReversed()) await places.leave(path).catch(collect)
     await Promise.all(entries.map(({ payload }) => payload.close()))
     for (const { path, payload } of kept) await places.empty(path, payload.unknown).catch(collect)
     await Promise.all(used.map((each) => users.areGone(each)))
   }
-  private async usedOf(users: Users, entry: Entry, collect: Collect): Promise<Used> {
+  private async usedOf(
+    users: Users,
+    entry: Entry,
+    placed: readonly string[],
+    collect: Collect,
+  ): Promise<Used> {
     const namesOf = async (paths: readonly string[]): Promise<readonly string[]> => {
       try {
         return await users.namesOf(paths)
@@ -262,7 +267,7 @@ export class Installer {
     const runner = this.chainOf(entry).findLast(({ interpreter }) => interpreter !== undefined)
     const interpreter = runner?.interpreter
     const [paths, interpreters] = await Promise.all([
-      namesOf(entry.paths),
+      namesOf(placed),
       interpreter === undefined ? undefined : namesOf([interpreter]),
     ])
     return { paths, interpreters }
@@ -287,11 +292,10 @@ class NoInterpreter extends Error {
   }
 }
 async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): Promise<void> {
-  const [path] = entry.paths
-  await entry.payload.preload()
+  const program = await entry.payload.preload()
   // A script has nothing to compile.
-  if (entry.interpreter !== undefined) return
-  entry.compiling ??= compileAhead(path).finally(() => (entry.compiling = undefined))
+  if (entry.interpreter !== undefined || program === undefined) return
+  entry.compiling ??= compileAhead(program).finally(() => (entry.compiling = undefined))
   await entry.compiling
 }
 /** Waits for all, and then fails if one did. */
