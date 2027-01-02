@@ -118,7 +118,7 @@ export const copiesCases: readonly PageCase[] = [
     right: [PRINTED, [USUAL, REST]],
     async got(place) {
       const prepared = await receiptOfBuild()
-      place.runtime.registerProgram(PATH, { source: bytesOfShell, prepared })
+      await installPrograms(place.runtime, [{ name: PATH, programs:[{path: PATH, source: bytesOfShell, prepared}]}])
       const { got, asked } = await asking(() => print(place))
       return [got, asked.map(nameOf)]
     },

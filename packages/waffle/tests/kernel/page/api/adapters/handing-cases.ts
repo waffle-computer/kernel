@@ -1,4 +1,5 @@
 /** How a program with an adapter gets to the Worker that waits for it: over a port between two Workers, and in WebKit over the page. */
+import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { AdapterOptions } from "../../../../../kernel/page/types/programs.ts"
 import { ENV, type PageCase, type Place, sleep } from "../case.ts"
 import { until } from "../catalog/cases.ts"
@@ -45,7 +46,7 @@ async function startsOf({ runtime }: Place, options?: AdapterOptions): Promise<u
   channel.onmessage = ({ data }) => void (data === "loaded" ? loads++ : heard.add(data))
   runtime.registerAdapter("listening", moduleOf(listening(channel.name)), options)
   const source = () => bytesAt("/tool.wasm")
-  runtime.registerProgram(OWN, { adapter: "listening", preload: true, source })
+  await installPrograms(runtime, [{ name: OWN, programs:[{path: OWN, adapter: "listening", preload: true, source}]}])
   const ends: string[] = []
   try {
     for (let start = 1; start <= STARTS; start++) {

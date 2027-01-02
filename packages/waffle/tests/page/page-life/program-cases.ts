@@ -1,5 +1,5 @@
 /** Programs that a page registers one by one: how they are replaced, and by which paths they are found. */
-import { ProgramConflictError } from "../../../kernel/page/types/programs.ts"
+import { installPrograms } from "../../../kernel/page/api/catalog.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { ENV, type PageCase, type Place, sleep, textOf } from "../../kernel/page/api/case.ts"
 import { sh } from "../../kernel/page/api/life/in-page.ts"
@@ -8,7 +8,6 @@ import { until, withRuntime } from "../../kernel/page/api/life/tools.ts"
 const TOOL_URL = "/tool.wasm"
 const APP = "/usr/bin/app"
 const SCRIPT = "/tmp/script"
-const LOOK_MS = 10
 /** Time for something that should not happen. */
 const SETTLE_MS = 300
 const encoder = new TextEncoder()
@@ -30,16 +29,8 @@ function counted(url = TOOL_URL): Counted {
   }
   return counted
 }
-/** A release tells nobody when it is done, so whoever wants the path asks until it is free. */
-async function replace(runtime: Runtime, path: string, { source }: Counted): Promise<() => void> {
-  for (;;) {
-    try {
-      return runtime.registerProgram(path, { source })
-    } catch (error) {
-      if (!(error instanceof ProgramConflictError)) throw error
-      await sleep(LOOK_MS)
-    }
-  }
+function install(runtime: Runtime, path: string, {source}: Pick<Counted,"source"> | {source:Uint8Array}) {
+  return installPrograms(runtime, [{name:path, programs:[{path,source}]}])
 }
 /** What it prints, or how it failed. */
 async function run(
@@ -69,10 +60,10 @@ export const programCases: readonly PageCase[] = [
     async got(place) {
       const first = counted()
       const second = counted(ECHO)
-      const release = place.runtime.registerProgram(APP, first)
+      const {dispose} = await install(place.runtime, APP, first)
       const said = await Promise.all([1, 2, 3].map(() => run(place, APP, ["x"])))
-      release()
-      await replace(place.runtime, APP, second)
+      await dispose()
+      await install(place.runtime, APP, second)
       return [said, await run(place, APP, ["x"]), first.loads, second.loads]
     },
   },
@@ -81,8 +72,9 @@ export const programCases: readonly PageCase[] = [
     right: "/usr/bin/app x\n",
     async got(place) {
       const source = await fetched(TOOL_URL)
-      place.runtime.registerProgram(APP, { source })
+      const installing = install(place.runtime, APP, { source })
       source.fill(0)
+      await installing
       return run(place, APP, ["x"])
     },
   },
@@ -92,11 +84,11 @@ export const programCases: readonly PageCase[] = [
     async got(place) {
       const first = counted()
       const second = counted(ECHO)
-      const release = place.runtime.registerProgram(APP, first)
-      release()
-      await replace(place.runtime, APP, second)
+      const {dispose} = await install(place.runtime, APP, first)
+      await dispose()
+      await install(place.runtime, APP, second)
       const before = await run(place, APP, ["x"])
-      release()
+      await dispose()
       await sleep(SETTLE_MS)
       return [before, await run(place, APP, ["x"]), first.loads, second.loads]
     },
@@ -106,10 +98,10 @@ export const programCases: readonly PageCase[] = [
     right: ["released", "hi\n"],
     async got(place) {
       const { runtime } = place
-      const release = runtime.registerProgram(APP, counted())
+      const {dispose} = await install(runtime, APP, counted())
       await place.sh("true")
       await runtime.dispose()
-      release()
+      await dispose()
       return withRuntime({}, async (next) => ["released", await sh(next, "echo hi")])
     },
   },
@@ -118,7 +110,7 @@ export const programCases: readonly PageCase[] = [
     right: ["start-failed", true, "kill"],
     async got(place) {
       let said = ""
-      const release = place.runtime.registerProgram(APP, counted())
+      const {dispose} = await install(place.runtime, APP, counted())
       const running = place.runtime.spawn(APP, ["wait"], {
         env: ENV,
         stdout: { onChunk: (bytes) => void (said += textOf(bytes)) },
@@ -126,14 +118,16 @@ export const programCases: readonly PageCase[] = [
       let isOver = false
       void running.result.then(() => (isOver = true))
       await until(() => said !== "")
-      release()
+      const removed = dispose()
       const isGone = async (): Promise<boolean> =>
         (await place.sh(`test -e ${APP} || echo gone`)).out === "gone\n"
       await until(isGone)
       const { exit } = await place.runtime.run(APP)
       await sleep(SETTLE_MS)
       const wentOn = !isOver
-      return [exit?.kind, wentOn, (await running.kill()).stopRequested]
+      const {stopRequested} = await running.kill()
+      await removed
+      return [exit?.kind, wentOn, stopRequested]
     },
   },
   {
@@ -145,7 +139,7 @@ export const programCases: readonly PageCase[] = [
     ],
     async got(place) {
       const app = counted()
-      place.runtime.registerProgram(APP, app)
+      await install(place.runtime, APP, app)
       const root = await place.runtime.filesystem.root("/tmp")
       await root.symlink("/usr/bin", "linked")
       await root.symlink("linked/app", "name")
@@ -168,7 +162,7 @@ export const programCases: readonly PageCase[] = [
     right: ["ENOTDIR", "ENOENT", "ENOTDIR", "EACCES", "EACCES", "ENOEXEC", "ENOENT", 0],
     async got(place) {
       const app = counted()
-      const release = place.runtime.registerProgram(APP, app)
+      const {dispose} = await install(place.runtime, APP, app)
       const { filesystem } = place.runtime
       await filesystem.writeFile("/tmp/plain", "nothing", { mode: 0o644 })
       await filesystem.writeFile("/tmp/words", "nothing", { mode: 0o755 })
@@ -180,7 +174,7 @@ export const programCases: readonly PageCase[] = [
         await errorAt(place, "/tmp/plain"),
         await errorAt(place, "/tmp/words"),
       ]
-      release()
+      await dispose()
       await until(async () => (await errorAt(place, APP)) === "ENOENT")
       return errors.concat(await errorAt(place, APP), app.loads as never)
     },
@@ -191,7 +185,7 @@ export const programCases: readonly PageCase[] = [
     right: [`${APP} -x y ${SCRIPT} argument\n`, `${APP} -x y ./script argument\n`, 1],
     async got(place) {
       const app = counted()
-      place.runtime.registerProgram(APP, app)
+      await install(place.runtime, APP, app)
       const text = encoder.encode(`#!${APP} -x y\nnothing\n`)
       await place.runtime.filesystem.writeFile(SCRIPT, text, { mode: 0o755 })
       const byPage = await run(place, SCRIPT, ["argument"])
@@ -205,7 +199,7 @@ export const programCases: readonly PageCase[] = [
     right: [`one file\n${ONE_ARGUMENT}`, `one file\n${ONE_ARGUMENT}`],
     async got(place) {
       const { filesystem } = place.runtime
-      place.runtime.registerProgram(APP, counted(CAT))
+      await install(place.runtime, APP, counted(CAT))
       await filesystem.writeFile(SPACED, "one file\n")
       await filesystem.writeFile(SCRIPT, encoder.encode(ONE_ARGUMENT), { mode: 0o755 })
       return [await run(place, SCRIPT), (await place.sh(SCRIPT)).out]
@@ -215,16 +209,16 @@ export const programCases: readonly PageCase[] = [
     name: "a path that isn't absolute and plain is refused at once, by its name",
     right: NOT_PLAIN.map((path) => ["TypeError", true, path]),
     async got({ runtime }) {
-      const refusal = (path: string): unknown[] => {
+      const refusal = async (path: string): Promise<unknown[]> => {
         try {
-          runtime.registerProgram(path, counted())
+          await install(runtime, path, counted())
           return ["taken", false, path]
         } catch (error) {
           const { name, message } = error as Error
           return [name, message.includes(path), path]
         }
       }
-      return NOT_PLAIN.map(refusal)
+      return Promise.all(NOT_PLAIN.map(refusal))
     },
   },
 ]

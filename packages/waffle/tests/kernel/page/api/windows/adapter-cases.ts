@@ -1,4 +1,5 @@
 /** Windows and the graphics card in a page that also has programs with JavaScript of their own. */
+import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { GraphicsSession } from "../../../../../browser/display/owner.ts"
 import { addScripts, moduleOf } from "../adapters/cases.ts"
 import { builtProgram } from "../catalog/cases.ts"
@@ -43,7 +44,7 @@ const OWN_CARD = "/usr/bin/own-card"
 async function addOwnCard({ runtime }: Place): Promise<void> {
   const { bytes, receipt } = await builtProgram("card")
   runtime.registerAdapter("nothing", moduleOf("export default () => ({ imports: {} })"))
-  runtime.registerProgram(OWN_CARD, { adapter: "nothing", source: bytes, prepared: receipt })
+  await installPrograms(runtime, [{ name: OWN_CARD, programs:[{path: OWN_CARD, adapter: "nothing", source: bytes, prepared: receipt}]}])
 }
 const NO_CARD = "open -43\nid 0\nask -8\nwait -8\nclose -8\n"
 

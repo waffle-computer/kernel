@@ -333,10 +333,10 @@ const inPage = {
     const path = `/usr/bin/${name}`
     const wrong: (readonly string[])[] = []
     live().registerAdapter(name, URL.createObjectURL(module))
-    live().registerProgram(path, {
+    await installPrograms(live(), [{name, programs:[{path,
       adapter: name,
       source: async () => new Uint8Array(await (await fetch("/programs/echo.wasm")).arrayBuffer()),
-      onLoad: (state) => state.kind === "error" && wrong.push(partsOf(state.error as Error)),
+    }]}], {onLoad: (_, state) => state.kind === "error" && wrong.push(partsOf(state.error as Error)),
     })
     const { exit } = await live().run(path)
     return { end: `${exit?.kind} ${exit?.code}`, wrong }
@@ -418,7 +418,7 @@ const inPage = {
     own.registerAdapter("nothing", `/${ADAPTERS}/nothing.js`, { connect() {} })
     const source = async (): Promise<Uint8Array> =>
       new Uint8Array(await (await fetch("/programs/echo.wasm")).arrayBuffer())
-    own.registerProgram(CONNECTED, { adapter: "nothing", source })
+    await installPrograms(own, [{ name: CONNECTED, programs:[{path: CONNECTED, adapter: "nothing", source}]}])
     const endOfOne = async (): Promise<string> => {
       const { exit } = await own.run(CONNECTED)
       return `${exit!.kind} ${exit!.code}`
