@@ -23,6 +23,12 @@ export interface BlockChanges {
   freed(block: number): void
 }
 
+/** The folder that a folder is in. Behind a gap this can be the only word of it. Any other file has a time there. */
+export function folderOf(words: Int32Array, at: number, count: number): number {
+  const isFolder = words[at + Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR
+  return isFolder && count > Saved.PARENT ? words[at + Saved.PARENT]! : NO_FILE
+}
+
 /**
  * Names, metadata and the places of contents, as the last commit left them. Only the disk Worker has this. So it alone
  * decides when a block is free again, and nothing a program does, or fails to finish, can touch that.
@@ -85,7 +91,7 @@ export class Index implements Changes {
     // Its contents have arrived, or never were anywhere else.
     if (count <= Saved.AUX && words[at + Saved.MODE]! >>> TYPE_SHIFT === FileType.FILE)
       this.tree.remove(file, Item.TEXT, 0)
-    this.nextFile = Math.max(this.nextFile, file + 1)
+    this.nextFile = Math.max(this.nextFile, file + 1, folderOf(words, at, count) + 1)
     this.changedAt(words[at + Saved.CTIME]!, words[at + Saved.CTIME + 1]!)
   }
   private changedAt(low: number, high: number): void {

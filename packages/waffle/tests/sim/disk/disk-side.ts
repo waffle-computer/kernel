@@ -12,7 +12,7 @@ import { fileState, forgetLoss, letGo, lostSince, takeBack } from "../../../stor
 import { runDisk, type DiskSleep, type OpenFile } from "../../../store/disk/disk-loop.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
 import type { MakeHelpers } from "../../../store/disk/helpers.ts"
-import { readInode } from "../../../store/disk/index.ts"
+import { folderOf, readInode } from "../../../store/disk/index.ts"
 import { rescueLater, rescueVolume } from "../../../store/disk/rescue.ts"
 import { R } from "../../../store/disk/root.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
@@ -94,7 +94,11 @@ export function filesIn(records: Int32Array): ReadonlySet<number> {
   eachRecord(records, {
     drop: add,
     unname: add,
-    inode: add,
+    inode(file, _cut, words, at, count) {
+      add(file)
+      const folder = folderOf(words, at, count)
+      if (folder !== 0) add(folder)
+    },
     name(directory, _cookie, words, at) {
       add(directory)
       add(words[at + SavedName.CHILD]!)
