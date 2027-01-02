@@ -406,7 +406,7 @@ row(
 
 row(
   "g1.ws.carrier-loss",
-  "abrupt client loss (TCP closed, no close frame): target torn down, admission released, logged as carrier-loss",
+  "abrupt client loss (TCP closed, no close frame): target reset, admission released, logged as carrier-loss",
   async (context) => {
     const destination = await target(silent)
     const server = await launch({ destinations: [destination.destination(HOST)] })
@@ -417,6 +417,8 @@ row(
     // Destroys the TCP socket without a WebSocket close frame.
     stream.terminate()
     await expectClean(server, [destination])
+    const { eof, reset } = destination.accepted[0]!
+    expect({ eof, reset }).toEqual({ eof: false, reset: true })
     await server.untilLog((logs) => logs.some((entry) => entry.event === "close"))
     expect(server.logs.filter((entry) => entry.event === "close")).toEqual([
       expect.objectContaining({ reason: "carrier-loss", carrier: "websocket" }),
