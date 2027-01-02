@@ -1,5 +1,30 @@
 # @waffle-os/relay
 
+## 0.0.215
+
+### Patch Changes
+
+- d42feb2: A program gets everything that arrived before its relayed connection ended. A target that answers and then resets its connection, such as a server that refuses a large upload, no longer takes its answer with it, on WebSocket and on WebTransport. A program that reads late gets the remaining bytes, then end of file or `ECONNRESET`. An answer longer than the client's window needs a program that reads while it writes: a write after the refusal gets no credit, and five seconds without reading end the connection behind the first window. Update the server and the client together.
+- Updated dependencies [26ca124]
+- Updated dependencies [e53afdc]
+- Updated dependencies [6b79d47]
+- Updated dependencies [9941d06]
+- Updated dependencies [e53afdc]
+- Updated dependencies [9910fc0]
+- Updated dependencies [3801b9f]
+- Updated dependencies [e53afdc]
+- Updated dependencies [e53afdc]
+- Updated dependencies [e53afdc]
+- Updated dependencies [e53afdc]
+- Updated dependencies [89b7dd1]
+- Updated dependencies [e53afdc]
+- Updated dependencies [71f2893]
+- Updated dependencies [4e12e5a]
+- Updated dependencies [6f29beb]
+- Updated dependencies [911b111]
+- Updated dependencies [7347a89]
+  - @waffle-os/runtime@0.0.215
+
 ## 0.0.214
 
 ### Patch Changes
