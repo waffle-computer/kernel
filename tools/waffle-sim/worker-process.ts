@@ -58,9 +58,10 @@ export async function runInWorker(
     if (message.kind === MessageKind.ERROR)
       problem = doing === undefined ? message.detail : `during ${doing}: ${message.detail}`
   }
-  const child = Bun.spawn([process.execPath, main, WORKER_ARGUMENT, JSON.stringify(job)], {
+  const child = Bun.spawn([process.execPath, main, WORKER_ARGUMENT, job.kind], {
     env: { ...process.env, ...MANY_MEMORIES },
-    stdio: ["ignore", "inherit", "inherit"],
+    // A list of many seeds is longer than Linux lets an argument be.
+    stdio: [new Blob([JSON.stringify(job)]), "inherit", "inherit"],
     ipc: (message) => receive(message as WorkerMessage),
   })
   running.add(child)

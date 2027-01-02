@@ -75,6 +75,7 @@ export async function startSystem(
     serveGraphics: (desk) => void (system.desk = desk),
     dropGraphics: (worker, gone) => system.dropGraphics(worker, gone),
     openLanes: () => system.openLanes(),
+    compiler: "document" in globalThis ? system.compiler : undefined,
     compileAhead: (path) => system.compileAhead(path),
     placeCopies: (...given) => system.forkFiles.place(...given),
     offerBytes: (...given) => system.programBytes.offer(...given),

@@ -18,7 +18,14 @@ copy. Validate output ranges before consuming an event or making a change.
 
 A path alone cannot identify trusted code. The page vouches for prepared
 bytes by digest. [Program admission](architecture.md#which-programs-the-kernel-trusts)
-explains why a saved file or new hard link can run with the same receipt.
+explains how a receipt authorizes a saved copy that contains those bytes.
+
+An installed program can leave a pending file in a saved workspace. Its digest
+identifies the build to request from a package on the next visit. A rename or
+a hard link preserves that dependency. If the package updates the same inode,
+all its names see the new build. A file left under another name that still
+awaits the old build needs a source for that digest. A receipt alone cannot
+supply the contents.
 
 ## Programs with JavaScript
 

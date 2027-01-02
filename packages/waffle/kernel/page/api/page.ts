@@ -22,6 +22,7 @@ import type { Supplies } from "../own/supplies.ts"
 import type { PageFiles } from "../page-files.ts"
 import type { PageWatches } from "../page-watch.ts"
 import type { EndOffer, ProgramSource } from "../fork/program-bytes.ts"
+import type { Compiler } from "./catalog/stream.ts"
 import type { Later } from "./later.ts"
 import type { LifePlan } from "./life/options.ts"
 import type { Ownership } from "./life/ownership.ts"
@@ -57,6 +58,8 @@ export interface Machine {
   readonly serveGraphics: (desk: Desk) => void
   /** Tells a Worker that nobody uses a connection any more. */
   readonly dropGraphics: (worker: number, gone: Gone) => void
+  /** Browser Workers compile installed programs as they arrive. */
+  readonly compiler?: Compiler | undefined
   /** Compiles the program at `path` before anybody starts it. Never rejects. */
   readonly compileAhead: (path: string) => Promise<void>
   /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */

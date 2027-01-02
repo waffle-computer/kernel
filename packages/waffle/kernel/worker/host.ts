@@ -265,9 +265,9 @@ export abstract class Host implements Lifecycle {
   }
   /** It has ended or goes on. When nobody else waits for the program, what is under way for it may never come to an end, so the next one begins anew. */
   private waitNoMore({ slot, awaited }: Task): void {
-    if (!awaited?.work || !awaited.waiting.includes(slot)) return
+    if (!awaited?.waiting.includes(slot)) return
     awaited.waiting = awaited.waiting.filter((other) => other !== slot)
-    if (awaited.waiting.length === 0) this.cancelWork(awaited)
+    if (awaited.work && awaited.waiting.length === 0) this.cancelWork(awaited)
   }
   /** Nobody hears what comes of it. */
   private cancelWork(program: Program): void {
@@ -1113,7 +1113,8 @@ export abstract class Host implements Lifecycle {
     if (program.id === NONE && !program.work) return this.compileFile(asker, program, file!)
     // Its bytes are in the image, or with the compiler already.
     file?.forget()
-    if (program.work) return this.waitFor(asker, program)
+    if (program.work || this.image.vouched.hasModule(program.id))
+      return this.waitFor(asker, program)
     return this.await(asker, program, () => this.image.bytesOf(program.id))
   }
   /** `BLOCK` while `program` is read and compiled, or why it can't be read. */
@@ -1522,6 +1523,8 @@ export abstract class Host implements Lifecycle {
    */
   protected findAgain(p: Task, program: Program, request: ExecRequest): number {
     if (program.module) return 0
+    // A thread can arrive before the module, even after somebody has replaced the file.
+    if (this.image.vouched.hasModule(program.id)) return this.waitFor(p, program)
     const isInImage = program.id < this.image.entries.length
     const start = this.startOf(p, request, [request.executable])
     const errno = isInImage ? 0 : this.finder.find(p, start)

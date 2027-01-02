@@ -1,4 +1,7 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
+import { compileFrom, stream } from "../../../kernel/page/api/catalog/stream.ts"
+import { compilePrepared } from "../../../kernel/worker/compile.ts"
+import { build } from "../worker/module.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { diskLost } from "../audit/handles.ts"
 import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
@@ -524,5 +527,91 @@ test("a system with a volume that ends while somebody keeps the lock says that n
   } finally {
     parking.stop()
     end()
+  }
+})
+
+test("ending the Worker compiling a stream rejects its call and closes the source", async () => {
+  const booting = boot({ startLimit: { limitMs: PATIENT_MS } })
+  const worker = await started(workers, 1)
+  worker.says(READY)
+  const system = await booting
+  const cancelled = Promise.withResolvers<void>()
+  const body = new ReadableStream<Uint8Array>({ cancel: () => cancelled.resolve() })
+  const output = { bytes: 8, sha256: "0".repeat(64) }
+  try {
+    const compiling = stream(
+      system.compiler,
+      new Response(body),
+      output,
+      new AbortController().signal,
+      "/tool",
+    ).catch(String)
+    expect(worker.asked.at(-1)?.op).toBe("compileStream")
+    await system.kill(HOME)
+    expect(await compiling).toContain("Worker 0 was ended")
+    await cancelled.promise
+  } finally {
+    await system.stop()
+  }
+})
+
+test("a later Worker gets the numbered module after older files have been evicted", async () => {
+  const booting = boot({ workers: 2, startLimit: { limitMs: PATIENT_MS } })
+  const first = await started(workers, 1)
+  first.says(READY)
+  const system = await booting
+  try {
+    const source = build({ functions: [{ export: "_start", code: [] }], pages: 1 })
+    const compiled = await compilePrepared(source)
+    const program = { ...compiled, id: 0 }
+    system.compiler.share(program)
+    expect(first.told).toContainEqual({ compiled: program })
+    const files = 40
+    for (let i = 0; i < files; i++) first.says({ compiledFile: { key: String(i), compiled } })
+    const joining = system.start(HOME + 1)
+    const second = await started(workers, 2)
+    const { setup } = second.told[0] as { setup: WorkerSetup }
+    second.says(READY)
+    await joining
+    expect(setup.knownFiles.length).toBeLessThan(files)
+    expect(setup.known).toEqual([program])
+  } finally {
+    await system.stop()
+  }
+})
+
+test("a streamed load retries once in another Worker after losing its compiler", async () => {
+  const booting = boot({ workers: 2, startLimit: { limitMs: PATIENT_MS } })
+  const first = await started(workers, 1)
+  first.says(READY)
+  const system = await booting
+  try {
+    const joining = system.start(HOME + 1)
+    const second = await started(workers, 2)
+    second.says(READY)
+    await joining
+    let loads = 0
+    const load = async () => {
+      loads++
+      return new Uint8Array(8)
+    }
+    const output = { bytes: 8, sha256: "0".repeat(64) }
+    const compiled = compileFrom(
+      system.compiler,
+      load,
+      "/tool",
+      output,
+      new AbortController().signal,
+    )
+    while (!first.asked.length) await Bun.sleep(1)
+    await system.kill(HOME)
+    while (!second.asked.length) await Bun.sleep(1)
+    const source = build({ functions: [{ export: "_start", code: [] }], pages: 1 })
+    const value = await compilePrepared(source)
+    second.says({ id: second.asked[0]!.id, value })
+    expect(await compiled).toBe(value)
+    expect(loads).toBe(2)
+  } finally {
+    await system.stop()
   }
 })
