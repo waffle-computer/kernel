@@ -135,11 +135,10 @@ await mounts.unmount(cache.id)
   A directory with a table and its parents also keep their rows, even when no program uses the directory.
   Unsaved changes also need room. If nothing more can leave, opening a saved file can fail with `ENOMEM` and
   creating one can fail with `ENOSPC`.
-- **Directory capacity.** With the default page cache, programs can add up to 180,224 names to a root-volume
-  directory. At the limit a new name fails with `ENOSPC`. Removing a name, renaming it in place or replacing it
-  still works. The system reserves space for startup and for names moving in and out of memory. Directory tables
-  together can use up to half the page cache. A smaller cache lowers the limit. Opening a saved directory with
-  a smaller cache than the one used to fill it can fail with `ENOMEM`.
+- **Directory capacity.** Programs can add up to 180,224 names to a root-volume directory. At the limit a new
+  name fails with `ENOSPC`. Removing a name, renaming it in place or replacing it still works. The system reserves
+  space for startup and for names moving in and out of memory. Directory tables together can use up to half the
+  page cache.
 - **Memory mounts.** With a saved root, all memory mounts together can use 4,096 files, directories and links and 8,192 rows for
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep

@@ -111,8 +111,9 @@ export enum Head {
   FILE_STATE = 321,
   /** Counts how often the disk Worker was told to make sure that its file is still the site's. */
   FILE_DOUBTS = 322,
-  /** Directories whose names have come from disk, and have left memory. */
+  /** Loads of whole directories or single names from disk. */
   NAMES_IN = 323,
+  /** Evictions of whole directories, batches of names or directory tables. */
   NAMES_OUT = 324,
   /** 1 from when the browser is about to stop the page and its Workers until it lets them go on. Nothing is written to the volume then. */
   PAGE_STOPPED = 325,
@@ -644,5 +645,5 @@ export function layoutOf(sizes: Sizes, base = 0): Layout {
     bytes: (page + sizes.pages * PAGE_WORDS) * 4,
   }
 }
-/** A directory in use needs all its entries and those of its ancestors in memory together. */
+/** Names in use and the directories above them need rows in memory together. */
 export const LAB_SIZES: Sizes = { inodes: 8192, dentries: 16_384, handles: 4096, pages: 4096 }

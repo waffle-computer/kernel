@@ -23,7 +23,7 @@ const aboutNames = (first: number): boolean =>
 export interface PageLoader {
   /** Bring pages of an inode into memory. 0, or -errno. */
   load(ino: number, firstPage: number, count: number): number
-  /** Bring the names of a directory into memory, with the inodes they lead to. 0, or -errno. */
+  /** Bring a directory's names and inodes into memory. With `hash`, ask only for names with that hash. 0, or -errno. */
   names(directory: number, hash?: number): number
   /** Let so many pages be free, for a file of a volume in memory. 0, or -errno. Without it, only a commit makes room. */
   room?(pages: number): number

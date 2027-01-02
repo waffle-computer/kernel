@@ -35,10 +35,11 @@ export interface Changes {
 }
 /** Names that are saved can leave memory together or one at a time. */
 export interface NameCache extends NamesInMemory {
-  /** Directories that came from disk, and that left memory. */
+  /** Loads of whole directories or single names from disk. */
   readonly brought: number
+  /** Evictions of whole directories, batches of names or directory tables. */
   readonly evicted: number
-  /** Brings the names of the directory in `row` into memory, with the files they lead to. 0, or -errno. */
+  /** Brings a whole directory, just its table or the names with the requested hash. 0, or -errno. */
   bring(row: number, first?: number, hash?: number, afterSave?: boolean): number
   /** A listing also makes the directory one of those most recently asked for. */
   asked(row: number): void
