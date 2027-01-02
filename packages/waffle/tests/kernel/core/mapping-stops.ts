@@ -8,6 +8,7 @@ import {
   MemoryObjectKind,
 } from "../../../kernel/tables/regions.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
+import { G } from "../../../kernel/tables/layout.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { Flags } from "./mapping-table.ts"
 import { CheckedCore } from "./checked.ts"
@@ -30,11 +31,12 @@ interface Exports {
 class Interrupted extends Error {}
 
 function visible(g: Guest): string {
-  const result = [g.first]
   const words = g.words
+  const result = [g.first, words[G.PartHigh]!]
   for (let id = 1; id <= MAX_MEMORY_OBJECTS; id++) {
     const row = partAt(id)
     if (words[row + MemoryObject.Kind] === MemoryObjectKind.Free) continue
+    if (words[row + MemoryObject.Kind] === MemoryObjectKind.Part) assert.ok(id <= words[G.PartHigh]!)
     result.push(id)
     for (const word of words.subarray(row, row + MemoryObject.WORDS)) result.push(word)
   }
@@ -76,10 +78,16 @@ function everyStop(
       if (!(error instanceof Interrupted)) throw error
     }
     left = Infinity
+    // Even before recovery a reader without the lock must see every published part.
+    visible(g)
     core.abandon()
     assert.equal(world.store[Head.LOCK], 0)
     const after = visible(g)
     assert.ok(after === old || after === done, name + " partial change at step " + step)
+    if (after === old) {
+      assert.equal(call(kernel), expected)
+      assert.equal(visible(g), done)
+    }
   }
 }
 
