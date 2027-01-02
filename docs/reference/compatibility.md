@@ -19,11 +19,9 @@ Don't install the program packages on npm with this runtime. Their newest bundle
 
 ## Signal delivery and libc
 
-Rebuild guests that install signal handlers with `waffle-v0.4.32` or later when
-using this kernel. Older libc builds can deadlock if a handler calls `close` while the
-interrupted thread holds the preopen lock. Older kernels can delay delivery
-past a system call even with the new libc. The host interface number alone
-does not tell you whether a pair has both fixes. See
+Build guests that install signal handlers with `waffle-v0.4.32` or later. A guest with an
+older libc can deadlock if a handler calls `close` while the interrupted thread holds the
+preopen lock. The host interface number doesn't tell you which libc a guest was built with. See
 [signal delivery on return](../host-abi.md#handlers-run-before-a-call-returns).
 
 ## Check a package set
