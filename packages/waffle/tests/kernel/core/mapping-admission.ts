@@ -17,6 +17,8 @@ import {
 } from "../../../kernel/tables/regions.ts"
 import { OTHER } from "../workers.ts"
 import { Access, Errno, G, Job, M, P } from "../../../kernel/tables/layout.ts"
+import { PartRows } from "../../../kernel/tables/part-rows.ts"
+import { owes } from "../../../kernel/shared-memory/delivery/table.ts"
 import { WaitResult } from "../../../kernel/tables/process.ts"
 import { InodeField, ModeFlag } from "../../../kernel/tables/store.ts"
 import { giveMemory } from "../given-memory.ts"
@@ -301,6 +303,37 @@ function resize(): void {
   assert.equal(g.first, 0)
 }
 
+function partHigh(): void {
+  const g = new Guest()
+  const rows = new PartRows(g.words.buffer, g.world.at)
+  const due = () => owes(g.words, g.core.worker, () => false)
+  assert.equal(g.words[G.PartHigh], 0)
+  assert.equal(g.request(fresh), 0)
+  const first = g.words[mapAt(g.first) + MemoryMap.Part]!
+  assert.ok(first > 0)
+  assert.equal(g.words[G.PartHigh], first)
+  assert.ok(rows.hasAny && due())
+  g.release(BASE)
+  assert.deepEqual(rows.unmapped(), [first])
+  assert.equal(g.buffer(first, BufferAction.Drop, g.core.worker), 0)
+  assert.equal(g.buffer(first, BufferAction.Free), 0)
+  assert.equal(g.words[G.PartHigh], first)
+  assert.equal(rows.hasAny, false)
+  assert.equal(due(), false)
+
+  // The file takes the old part's row. Its part needs a higher one.
+  const fd = g.kernel.memfd_create(g.caller, 0, 0)
+  assert.ok(fd >= 0)
+  assert.equal(g.words[partAt(first) + MemoryObject.Kind], MemoryObjectKind.File)
+  assert.equal(g.request({ ...fresh, fd }), 0)
+  const second = g.words[mapAt(g.first) + MemoryMap.Part]!
+  assert.ok(second > first)
+  assert.equal(g.words[G.PartHigh], second)
+  assert.ok(rows.hasAny && due())
+  g.release(BASE)
+  assert.deepEqual(rows.unmapped(), [second])
+}
+
 function poolExhaustion(): void {
   const g = new Guest()
   // The page has yet to collect any Leaving buffers. Leave two slots
@@ -523,6 +556,7 @@ const cases = {
   overlap,
   exchangeDuringUnmap,
   tornAfterWait,
+  partHigh,
   poolExhaustion,
 }
 if (process.env.LAB_CORE === Core.CHECKED) await runCases({ ...cases, interruptions }, () => false)

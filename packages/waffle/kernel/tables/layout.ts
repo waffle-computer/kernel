@@ -84,6 +84,8 @@ export enum G {
   Blocks = 25,
   /** Where to look first for a free pipe. It may be wrong. */
   PipeHint = 26,
+  /** Highest row number used for a mapped file part, or 0 before the first one. */
+  PartHigh = 27,
   Demand = 32,
   Deaths = 48,
   LocksRecovered = 49,

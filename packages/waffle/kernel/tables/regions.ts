@@ -3,7 +3,7 @@
  * first word of a row is 0 when the row is free, and each row or pair of rows has a cache line of its own.
  */
 import { PassedFile, PROCESS_FILES_OPEN } from "./rows.ts"
-import { MODULE_BASE, MODULE_WORDS } from "./layout.ts"
+import { G, MODULE_BASE, MODULE_WORDS } from "./layout.ts"
 
 /** Named semaphores. A list of who waits takes 33 of the words. */
 export const MAX_SEMAPHORES = 256
@@ -71,6 +71,10 @@ export enum MemoryPart {
   Saved = 14,
   WORDS = MEMORY_OBJECT_WORDS,
 }
+/** The kernel raises this before publishing a part. Take a fresh bound for each scan, even after an empty one. */
+export const partHigh = (words: Int32Array): number =>
+  Math.min(Atomics.load(words, G.PartHigh), MAX_MEMORY_OBJECTS)
+
 /** The numbers of files and parts begin with this one. */
 const FIRST_PART = 1
 export const partAt = (part: number): number =>
