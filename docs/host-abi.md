@@ -2353,7 +2353,9 @@ without calling `fd_write`. This preserves the different Linux results for the t
 ### Outbound egress
 
 Pass `networkEgress` to `runtime.spawn` or `runtime.run` to give that command
-and its descendants access to outside services. The page supplies `connect`
+and its descendants access to outside services. Every program in a system
+shares the `networkEgress` passed to `runtime.boot()`, so check each
+destination in `connect`. The page supplies `connect`
 for TCP and `resolve` for DNS. A connection can carry names learned by
 the resolver for its numeric destination. External UDP is unavailable.
 See [outbound connectors](network.md#outbound-connectors).

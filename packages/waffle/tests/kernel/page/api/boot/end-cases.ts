@@ -2,7 +2,8 @@
 import type { BootedSystem } from "../../../../../kernel/page/types/boot.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, sleep } from "../case.ts"
-import { inVolume, leftBy, withRuntime } from "../life/tools.ts"
+import { inVolume, leftBy, until, withRuntime } from "../life/tools.ts"
+import { WaitingPeer } from "./egress.ts"
 import { FIRST, hasPrinted, LETTERS, MOST_TERMINALS, NOTE, STOPPED, outputOf } from "./tools.ts"
 
 const KEPT = "/work/starts"
@@ -30,10 +31,22 @@ const LIVES: readonly ((runtime: Runtime) => Promise<unknown>)[] = [
 /** Starts the system of the volume, which counts its starts, and answers what it has counted. */
 const countStart = (options: Parameters<typeof withRuntime>[0]): Promise<unknown> =>
   withRuntime(options, async (runtime) => {
-    const script = `echo start >>${KEPT}; wc -l <${KEPT}; exec ${FIRST} ${LETTERS} 0 restart ${NOTE}`
-    const { console, result } = await runtime.boot(DASH, { args: ["-c", script], env: ENV })
+    const peer = new WaitingPeer()
+    const script = `
+      echo start >>${KEPT}; wc -l <${KEPT}
+      rm -f /tmp/restart
+      (crew reboot; : >/tmp/restart) &
+      while ! test -e /tmp/restart; do sleep 0.01; done
+      exec ${FIRST} ${LETTERS} 0 restart ${NOTE}
+    `
+    const args = ["-c", script]
+    const { console, result } = await runtime.boot(DASH, { args, env: ENV, networkEgress: peer })
+    const byte = await Promise.race([peer.sent.promise, result])
+    if (!peer.signal || peer.signal.aborted) return [byte, "no open connection"]
+    await runtime.filesystem.writeFile("/tmp/restart", "")
     const outcome = await result
-    return [await outputOf(console), outcome]
+    const closed = await until(() => peer.signal?.aborted === true)
+    return [await outputOf(console), outcome, byte, closed]
   })
 const RESTART = { kind: "power-action", action: "reboot" }
 
@@ -70,8 +83,8 @@ export const bootEndCases: readonly PageCase[] = [
   {
     name: "a system that restarts itself finds its files again",
     right: [
-      ["1\r\n", RESTART],
-      ["2\r\n", RESTART],
+      ["1\r\n", RESTART, "x", true],
+      ["2\r\n", RESTART, "x", true],
     ],
     async got(place) {
       await place.runtime.dispose()

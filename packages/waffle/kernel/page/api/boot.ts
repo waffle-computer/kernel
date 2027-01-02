@@ -3,6 +3,7 @@ import type { Runtime } from "../../../runtime.ts"
 import type { BootOptions } from "../types/boot.ts"
 import type { CommandOptions } from "../types/commands.ts"
 import { snapshotCommand } from "./command-options.ts"
+import { type OpenGateway, WayOut } from "./network/way-out.ts"
 import type { Page } from "./page.ts"
 import { sizeOf } from "./terminals/size.ts"
 import type { GraphicsPrograms } from "./windows.ts"
@@ -12,7 +13,7 @@ type Download = () => Promise<Pick<typeof import("./boot/system.ts"), "bootSyste
 /** A build that finds the names beside the import leaves out what else the file exports. */
 const download: Download = () => import("./boot/system.ts")
 
-export function bootOf(page: Page, graphics: GraphicsPrograms): BootApi {
+export function bootOf(page: Page, openGateway: OpenGateway, graphics: GraphicsPrograms): BootApi {
   return {
     boot: async (executable, options = {}) => {
       page.ending.mustGoOn()
@@ -21,11 +22,19 @@ export function bootOf(page: Page, graphics: GraphicsPrograms): BootApi {
       if (command.graphics) graphics.check(command.graphics)
       page.use.boot()
       const { bootSystem } = await download()
-      return bootSystem(page, executable, command, size, graphics)
+      const wayOut = new WayOut(openGateway, command.networkEgress)
+      return bootSystem(page, executable, command, size, graphics, wayOut)
     },
   }
 }
 function commandOf(executable: string, options: BootOptions): CommandOptions {
-  const { args, cwd, env, graphics } = options
-  return snapshotCommand(executable, { filesystem: "runtime-root", args, cwd, env, graphics })
+  const { args, cwd, env, graphics, networkEgress } = options
+  return snapshotCommand(executable, {
+    filesystem: "runtime-root",
+    args,
+    cwd,
+    env,
+    graphics,
+    networkEgress,
+  })
 }
