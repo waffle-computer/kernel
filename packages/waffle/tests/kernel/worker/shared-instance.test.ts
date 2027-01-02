@@ -1,6 +1,8 @@
 /** One Worker, several suspended Wasm stacks, and one set of imports. */
 import { expect, test } from "bun:test"
 import { Jspi } from "../../../kernel/abi/placement.ts"
+import { mappedWorker } from "../../../kernel/mapped.ts"
+import { exchangeLoader } from "../../../kernel/shared-memory/exchange/loader.ts"
 import { newWaiter } from "../../../kernel/abi/suspend.ts"
 import { registerName } from "../../../kernel/worker/prepare/registers.ts"
 import { I32, Kind, Op } from "../../../kernel/worker/wasm-code.ts"
@@ -31,6 +33,12 @@ const TLS = 1
 const ARGUMENT = [Op.LOCAL_GET, 1]
 const FIRST = 42
 const ID = { module: "runtime_proc", name: "thread_id", params: [], results: [I32] }
+const MAP = {
+  module: "runtime_fs",
+  name: "mmap_shared",
+  params: [I32, I32, I64, I32, I32, I32, I32, I32, I32, I32, I32],
+  results: [I32],
+}
 const threadId = call(2)
 const check = (index: number, value: readonly number[]): number[] =>
   add(SUM, [Op.GLOBAL_GET, index].concat(value, Op.I32_NE))
@@ -73,12 +81,20 @@ const separate = {
 const collision: Partial<Shape> = { exports: [[registerName(0), Kind.GLOBAL, TLS]] }
 for (const [name, shape, instances] of [
   ["several stacks share one set of globals", {}, 1],
+  [
+    "each thread that can map files has its own entry",
+    { imports: [EXIT, SPAWN, ID, MAP] },
+    COUNT + 1,
+  ],
   ["64-bit integer globals also round-trip", withLong, 1],
   ["a floating-point global keeps its exact bits in a separate instance", separate, COUNT + 1],
   ["guest-chosen export names never select the globals", collision, COUNT + 1],
 ] as const) {
   testReleased(name, async () => {
-    const host = await bootReleased({ meteredCalls: 1 })
+    const host = await bootReleased({
+      meteredCalls: 1,
+      mappings: (worker) => mappedWorker(worker.core, worker, exchangeLoader()),
+    })
     const { root } = await sceneOf(host)
     root.mkdir("/work")
     root.put("/work/stacks", stacks(shape), 0o755)

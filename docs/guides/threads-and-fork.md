@@ -55,8 +55,10 @@ With JSPI, several threads of one process can take turns in the same
 WebAssembly instance in a Worker. Each thread keeps its own stack, TLS
 base and interrupt counter while it waits. The Worker charges the function
 tables once per instance. Programs that use continuation fork, change
-tables or have mutable globals the runtime cannot save still get a
-separate instance for each active thread.
+tables or have mutable globals the runtime cannot save get a separate
+instance for each active thread. So do programs that import
+`runtime_fs.mmap_shared`. Each instance tracks one thread’s pending
+exchanges with mapped files.
 
 A process runs up to 128 threads besides its main thread.
 A pool can join every worker and start a full new pool at once: a thread
