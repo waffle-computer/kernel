@@ -9,7 +9,7 @@ import { eachRecord, Saved } from "../../../store/log/records.ts"
 import { endDisk, repair } from "../../../../../lab/combined/core/stops.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import type { Copy } from "../../../kernel/tables/disk.ts"
-import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import { DISK_OWNER, Errno, G } from "../../../kernel/tables/layout.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
 import {
   DentryField,
@@ -19,6 +19,7 @@ import {
   Head,
   INLINE_NAME_WORDS,
   InodeField,
+  ModeFlag,
   NAME_LENGTH,
   NO_CUT,
   ON_DISK,
@@ -42,7 +43,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { CREATE, differ, FILES, isSaved, lines, PAGE, Volume } from "./disk-volume.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, runCases, whileCopying } from "./findings.ts"
-import { bytesOf, fillAt, mkdir, readAt, resize, rmdir, unlink } from "./programs.ts"
+import { bytesOf, fillAt, mkdir, readAt, resize, rmdir, stat, unlink } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 /** After so many parts nobody else gets the lock until the last one is done. */
@@ -284,6 +285,35 @@ function heldIn({ h }: Volume): Map<number, number> {
   return new Map(Array.from(states.entries()).filter(([, state]) => (state & PageState.HELD) !== 0))
 }
 const cases: Cases = {
+  "a memory object stays off disk while its directory keeps the same bit"(f) {
+    const volume = new Volume()
+    const { h, core } = volume
+    const { store, at } = h.world
+    f.equal("make directory", mkdir(h, "/later"), 0)
+    f.isTrue("make file", h.open("/later/mapped", CREATE) >= 0)
+    h.world.root.awaitNames("/later")
+    const expected = new Map<number, number>()
+    for (const path of ["/later", "/later/mapped"]) {
+      const row = h.world.rowOf(path)
+      const field = at.inode + row * InodeField.WORDS + InodeField.MODE
+      const mode = store[field]!
+      // Only the future mapping code can mark an ordinary saved file.
+      if (path === "/later/mapped") store[field] = mode | ModeFlag.MEMORY_OBJECT
+      expected.set(fileAt(store, at, row), path === "/later" ? mode | ModeFlag.NAMES_COME : mode)
+    }
+    f.equal("a marked file has no children", stat(h, "/later/mapped/child"), Errno.NOTDIR)
+    const found = new Map<number, number>()
+    for (const words of takeAll(core).records)
+      eachRecord(words, {
+        inode: (id, _cut, from, start) => void found.set(id, from[start + Saved.MODE]!),
+        drop() {},
+        unname() {},
+        name() {},
+        text() {},
+        placed() {},
+      })
+    for (const [file, mode] of expected) f.equal("saved mode", found.get(file), mode)
+  },
   "all parts together take what has changed since the last save"(f) {
     const volume = new Volume().fill()
     f.equal("the save before", volume.disk.commit(), 0)

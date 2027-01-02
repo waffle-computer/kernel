@@ -22,6 +22,7 @@ mod calls;
 mod code;
 mod entries;
 mod growth;
+mod notes;
 mod sections;
 pub mod signatures;
 mod types;
@@ -45,7 +46,7 @@ use wasmparser::{BinaryReaderError, WasmFeatures};
 
 /// The TypeScript rewriter revision this pass is equivalent to. A behavior change on either side
 /// is a new revision on both.
-pub const REWRITER_REVISION: u32 = 63;
+pub const REWRITER_REVISION: u32 = 64;
 
 /// The production countdown interval.
 pub const INTERVAL: u32 = 4096;
@@ -144,6 +145,8 @@ pub struct InterruptOptions {
     /// The countdown's reset value, 1 to [`MAX_INTERVAL`].
     pub interval: u32,
     pub policy: Policy,
+    /// Byte address of the recipe's aligned, zero-filled reservation in shared memory.
+    pub store_notes: Option<u32>,
 }
 
 impl Default for InterruptOptions {
@@ -152,6 +155,7 @@ impl Default for InterruptOptions {
             profile: Profile::Ordinary,
             interval: INTERVAL,
             policy: Policy::default(),
+            store_notes: None,
         }
     }
 }

@@ -8,6 +8,12 @@ interface Wait {
   readonly words: Int32Array
   readonly at: number
 }
+/** A word that somebody else changes from `seen`, and notifies then. */
+export interface Awaited {
+  readonly w: Int32Array
+  readonly at: number
+  readonly seen: number
+}
 type Waiting = ReturnType<typeof Atomics.waitAsync>
 
 const waits = new Set<Wait>()

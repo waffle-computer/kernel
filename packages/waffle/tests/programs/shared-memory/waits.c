@@ -1,5 +1,6 @@
 /* A process waits for a word in shared memory, and another one wakes it. */
 #define _GNU_SOURCE
+#define WAFFLE_SHARED_MAPPINGS
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>

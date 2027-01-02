@@ -52,6 +52,28 @@ test("an epoll counts its watches and checks both ends of its ready list", () =>
   ])
 })
 
+test("each open file counts its watches", () => {
+  const { kernel, words } = makeWorld()
+  const [file, other] = [30, 31]
+  const count = (row: number): number => FILE_BASE + row * F.WORDS + F.Watches
+  words[R.EPOLL_BASE + R.Epoll.State] = 1
+  words[R.EPOLL_BASE + R.Epoll.Count] = 2
+  for (const watch of [0, 1]) {
+    const row = R.WATCH_BASE + watch * R.Watch.WORDS
+    words[row + R.Watch.Epoll] = 1
+    words[row + R.Watch.File] = file
+  }
+  for (const row of [file, other]) words[FILE_BASE + row * F.WORDS + F.Kind] = Kind.EVENT
+  words[count(file)] = 2
+  expect(auditEpolls(kernel)).toEqual([])
+  words[count(file)] = 1
+  words[count(other)] = 1
+  expect(auditEpolls(kernel)).toEqual([
+    `file ${file} counts 1 of 2 watches`,
+    `file ${other} counts 1 of 0 watches`,
+  ])
+})
+
 test("the terminal audit checks slave counts and signed ring distances", () => {
   const { kernel, words } = makeWorld()
   expect(auditTerminals(kernel)).toEqual([])

@@ -6,7 +6,7 @@ import { PAGE, PAGE_LIMIT } from "../../../kernel/worker/first-memory.ts"
 import { type Exports, type Image, restore, type Snapshot } from "../../../kernel/worker/program.ts"
 import { build } from "./module.ts"
 
-const ENDS = 3
+const SMALL = 4
 /** The function that clears is the one that every program gets. */
 function clearOf(memory: WebAssembly.Memory): Exports["__waffle_clear"] {
   const { module } = compileNow(
@@ -20,25 +20,26 @@ function clearOf(memory: WebAssembly.Memory): Exports["__waffle_clear"] {
   return (exports as unknown as Exports).__waffle_clear
 }
 test.each([
-  ["small", ENDS + 1],
+  ["small", SMALL],
   ["as large as a memory can be", PAGE_LIMIT],
 ])("in a memory that is %s", (_, pages) => {
-  // The engine gives a page its place only when somebody writes there.
+  // Only one page is behind the end. Clearing fills from the first byte that is not zero, and the engine gives each page its place then.
+  const ends = pages - 1
   const memory = new WebAssembly.Memory({ initial: pages })
   const all = new Uint8Array(memory.buffer)
   const exports = { __waffle_clear: clearOf(memory), __wafflify_get_i32: () => 0 }
   const image = {
     exports,
-    size: { value: ENDS },
+    size: { value: ends },
     number: NONE,
     place: { guest: { all, bytes: all, follow: () => {} } },
     program: { fork: {} },
   } as unknown as Image
-  const places = [ENDS * PAGE, ENDS * PAGE + 777, all.length - 200, all.length - 1]
+  const places = [ends * PAGE, ends * PAGE + 777, all.length - 200, all.length - 1]
   for (const at of places) all[at] = 1
-  all[ENDS * PAGE - 1] = 1
-  const nothing = { ranges: [], bytes: new Uint8Array(), pages: ENDS, shared: false }
+  all[ends * PAGE - 1] = 1
+  const nothing = { ranges: [], bytes: new Uint8Array(), pages: ends, shared: false }
   restore(image, nothing as unknown as Snapshot)
   expect(places.map((at) => all[at])).toEqual([0, 0, 0, 0])
-  expect(all[ENDS * PAGE - 1]).toBe(1)
+  expect(all[ends * PAGE - 1]).toBe(1)
 })

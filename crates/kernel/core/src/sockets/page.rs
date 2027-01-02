@@ -3,6 +3,7 @@
 use super::connections::begin_listening;
 use super::datagrams::sender_of_first;
 use super::paths::bind_for;
+use super::peers;
 use super::{connected, fail, with_socket};
 use crate::calls::begin;
 use crate::groups::processes;
@@ -12,7 +13,7 @@ use abi::layout::{Errno, SocketType, socket_facts};
 use abi::{Answer, Numbered, Small};
 use ground::ids::SocketId;
 use ground::lock::Locked;
-use ground::tables::processes::{Gid, Uid};
+use ground::tables::processes::{Gid, Pid, Uid};
 use ground::tables::sockets::{Marks, Socket};
 use ground::word::Named;
 
@@ -42,8 +43,8 @@ pub extern "C" fn settle(caller: u32, fd: i32, errno: i32) -> Answer {
     with_socket(caller, fd, |me, _, socket| {
         let own = socket.row();
         // The program has given up otherwise.
-        let peer = own.peer().get().ok_or(Errno::ECONNRESET)?;
-        settle_for(me, own, peer.row(), errno);
+        let program = peers::live(own).ok_or(Errno::ECONNRESET)?;
+        settle_for(me, own, program, errno);
         Ok(())
     })
     .into()
@@ -51,8 +52,8 @@ pub extern "C" fn settle(caller: u32, fd: i32, errno: i32) -> Answer {
 #[inline(always)]
 fn settle_for(me: Locked, own: &Socket, program: &Socket, errno: i32) {
     if errno != 0 {
-        me.set(own.peer(), None);
-        me.set(program.peer(), None);
+        peers::leave(me, own);
+        peers::leave(me, program);
         let error = Errno::from_number(errno).unwrap_or(Errno::ECONNABORTED);
         return fail(me, program, error);
     }
@@ -78,17 +79,21 @@ pub extern "C" fn look_at_socket(caller: u32, fd: i32) -> Answer {
     with_socket(caller, fd, |me, _, socket| {
         let row = socket.row();
         let stage = me.worker().area().stage();
-        let pid = if row.kind().is(SocketType::Dgram) {
+        let is_datagram = row.kind().is(SocketType::Dgram);
+        let pid = if is_datagram {
             sender_of_first(row)
         } else {
             row.peer_pid().get()
         };
         let whose = processes(me.quiet()).find(|slot| slot.row().pid().is(pid));
-        let (uid, gid, gateway) = whose.map_or((NOBODY, NOBODY, 0), |slot| {
-            let process = slot.row();
-            let (Uid(uid), Gid(gid)) = (process.uid().get(), process.gid().get());
-            (uid, gid, process.gateway().get())
-        });
+        let gateway = whose.map_or(0, |slot| slot.row().gateway().get());
+        // A connection keeps who it was at `connect`, once somebody is known. A datagram has only the number of its sender.
+        let known = if is_datagram {
+            whose.map(|slot| (slot.row().uid().get(), slot.row().gid().get()))
+        } else {
+            (pid != Pid(0)).then(|| (row.peer_user().get(), row.peer_group().get()))
+        };
+        let (Uid(uid), Gid(gid)) = known.unwrap_or((Uid(NOBODY), Gid(NOBODY)));
         let is_gone = row.outgoing().get().is_none_or(is_broken);
         let host = row.name().part(0, row.name_length().get());
         stage.put_word(socket_facts::NUMBER, socket.word() as u32);
@@ -106,5 +111,5 @@ pub extern "C" fn look_at_socket(caller: u32, fd: i32) -> Answer {
     })
     .into()
 }
-/// The user that Linux names when it doesn't know one, because the process has ended.
+/// The user that Linux names when it doesn't know one: nobody is connected, or the sender of a datagram has ended.
 const NOBODY: i32 = 65_534;

@@ -106,6 +106,7 @@ export const CALLS: Readonly<Record<string, readonly Argument[]>> = {
   fd_statfs: [Fd.FILE, PLACE, ROOM_BYTES],
   getcwd: [PLACE, ROOM, PLACE],
   inotify_add_watch: [Fd.WATCHES, ...FILE, WRITTEN],
+  memfd_create: [...FILE, 0, PLACE],
   nprocessors: [PLACE],
   path_access: [Fd.FOLDER, ...FILE, 0, 0],
   path_create_directory_mode: [Fd.FOLDER, ...NEW, ANY_USER],

@@ -161,6 +161,11 @@ export class SegmentLog {
     return next === 0 ? [segment] : [segment, next]
   }
 
+  /** All of those have a place on the device, so the next group finds room on a full one. After them it takes a segment of the reserve. */
+  get isAheadWritten(): boolean {
+    return this.ahead.every((segment) => this.space.written.isWhole(segment))
+  }
+
   /** No mount reads what is before this place any more. Some segments may be `kept` for another reason. */
   dropBefore({ segment }: LogPlace, kept: ReadonlySet<number>): void {
     for (const old of this.segments.splice(0, this.segments.indexOf(segment)))

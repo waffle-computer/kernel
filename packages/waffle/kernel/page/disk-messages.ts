@@ -97,6 +97,7 @@ export interface DiskHere extends Here {
 }
 /** To the page. */
 export type FromDisk =
+  | import("../shared-memory/delivery/disk.ts").FromDisk
   | DiskHere
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
   /**

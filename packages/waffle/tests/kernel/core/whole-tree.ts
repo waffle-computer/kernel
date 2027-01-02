@@ -9,6 +9,7 @@ import {
   fileAt,
   Head,
   InodeField as I,
+  ModeFlag,
   MountField,
   MountState,
   PAGE,
@@ -70,7 +71,9 @@ class Tree {
   private factsOf(stat: StoreStat): string {
     const { w, at } = this.files
     const row = at.inode + stat.row * I.WORDS
-    const mode = (w[row + I.MODE]! >>> 0).toString(8)
+    const word = w[row + I.MODE]! >>> 0
+    // A file that comes from disk has this mark in any case. The audit says so when one lacks it.
+    const mode = (stat.type === FileType.FILE ? word & ~ModeFlag.RESERVED : word).toString(8)
     const facts = [mode, `${stat.uid}:${stat.gid}`, stat.nlink, stat.size, `volume ${stat.volume}`]
     const opens = `opens ${w[row + I.OPENS]}`
     return facts
