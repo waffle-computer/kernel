@@ -32,6 +32,11 @@ impl Led {
             Led(self.0 | now.0)
         }
     }
+    /// Whether the first path goes on where it has left the folder.
+    #[inline(always)]
+    pub fn leads_first(&self) -> bool {
+        self.0 & goes_on::FIRST_PATH != 0
+    }
     /// The path to call the kernel with, whose text is where the kernel looks for it. It goes on from the folder only once: a walk may
     /// have written over what is left of it by the next try. That one begins anew, and comes to the folder again.
     #[inline(always)]
@@ -59,8 +64,11 @@ impl Led {
     }
 }
 
+/// So often a call begins anew because its path has left the folder. Others can make each of these rounds vain, for example when they
+/// use what the call needs. Most paths take one, and nobody is that unlucky.
+const MOST_ROUNDS: u32 = 1000;
 /// Makes a call with a path: `here`, or else `there`, by the host. As often as the path leaves a folder of the computer, `here` makes it
-/// again. `bytes` are those of `path`, and `more_bytes` those of another text of the call.
+/// again, but not for ever: then it is `ELOOP`. `bytes` are those of `path`, and `more_bytes` those of another text of the call.
 ///
 /// The path is looked at once, before the first try. In the loop the compiler would get ready for each call what only a path at the end of
 /// the memory needs.
@@ -78,7 +86,7 @@ pub fn through(
         return finish(call, bytes + more_bytes, Errno::EFAULT as i32);
     };
     let mut led = Led::NOWHERE;
-    loop {
+    for _ in 0..MOST_ROUNDS {
         if let Some(result) = here(led, text) {
             return finish(call, bytes + more_bytes, result);
         }
@@ -89,6 +97,7 @@ pub fn through(
             None => return returns(result),
         }
     }
+    returns(Errno::ELOOP as i32)
 }
 
 /// If the host no longer finds a mounted file, retry the whole step. Only the caller

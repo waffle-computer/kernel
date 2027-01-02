@@ -13,6 +13,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn close(caller: u32, fd: i32) -> Answer;
+        pub safe fn undo_open(caller: u32, fd: i32) -> Answer;
         pub safe fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i32) -> Answer;
         pub safe fn closes_with_exec(caller: u32, fd: i32) -> Answer;
         pub safe fn close_with_exec(caller: u32, fd: i32, closes: i32) -> Answer;
@@ -39,6 +40,12 @@ pub extern "C" fn fd_close(fd: i32) -> Done {
     turns(0);
     let closed = and_reap(once_free(|| kernel::close(caller(), fd)));
     finish(Call::Close, 0, errno_of(closed))
+}
+/// The `open` that has put its file there fails after all. While the thread still keeps that file, which closes with it.
+#[cold]
+#[inline(never)]
+pub fn take_back(fd: i32) {
+    let _ = once_free(|| kernel::undo_open(caller(), fd));
 }
 #[unsafe(export_name = "runtime_proc.dup")]
 pub extern "C" fn dup_lowest(fd: i32) -> Done {

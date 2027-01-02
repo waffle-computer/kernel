@@ -7,6 +7,8 @@ import { LookupHint } from "../../../kernel/page/own/network/name-lookup.ts"
 import { ENV, type PageCase, type Place, sleep, textOf } from "../../kernel/page/api/case.ts"
 import { DatagramPeers } from "./datagram-peers.ts"
 import { Elsewhere, MOST_ADDRESSES, type Question } from "./elsewhere.ts"
+import { REFUSED } from "../../programs/sockets/refused.cases.ts"
+import { refusing } from "./refusing.ts"
 
 const BIN = "/usr/bin"
 const DNS = `${BIN}/libc-dns`
@@ -16,6 +18,7 @@ const UDP = `${BIN}/libc-udp-egress`
 const DATAGRAMS = `${BIN}/outside-datagrams`
 const WAYS = `${BIN}/ways`
 const SAVES = `${BIN}/saves`
+const REFUSED_PROGRAM = `${BIN}/refused`
 const LAST_SAVE = 50
 const HOSTS = "/etc/hosts"
 const PEER = { host: "198.51.100.7", port: 7000 }
@@ -407,6 +410,17 @@ export const outsideCases: readonly PageCase[] = [
         printed(place, SPAWNER, [EGRESS, "connect"], other.way(tag))
       const out: unknown[] = await Promise.all([connect("A"), connect("B")])
       return out.concat([other.targets.map(({ tag }) => tag).toSorted()])
+    },
+  },
+  {
+    name: "a program whose request another computer refuses gets the answer and then the reset, as on Linux",
+    right: REFUSED,
+    async got(place) {
+      const scenes = Object.keys(REFUSED).map(async (scene) => {
+        const args = [scene, PEER.host]
+        return [scene, await printed(place, REFUSED_PROGRAM, args, { connect: refusing })] as const
+      })
+      return Object.fromEntries(await Promise.all(scenes))
     },
   },
   {

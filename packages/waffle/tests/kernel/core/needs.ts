@@ -20,6 +20,7 @@ import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { ActsAs, Answer } from "../../../kernel/core/shared-numbers.ts"
 import {
   DiskState,
+  LOAD_ROOM,
   WRITE_PAGES,
   END,
   FileState,
@@ -71,6 +72,7 @@ import {
   moved,
   net,
   netWith,
+  newMemfd,
   open,
   Rights,
   parking,
@@ -1008,6 +1010,26 @@ const cases: Cases = {
       f.equal(`waits for ${path}`, cold.parks, 0)
     }
     cold.gives("a name that is in memory", (h) => stat(h, "/open"), 0)
+    f.isWhole(h)
+  },
+  "a memfd gets its descriptor only after a free inode arrives"(f) {
+    const cold = new Cold(f)
+    const { h, words, question } = cold
+    const free = words[Head.INODE_FREE]!
+    const high = words[Head.INODE_HIGH]!
+    words[Head.INODE_FREE] = 0
+    words[Head.INODE_HIGH] = h.world.at.inodes
+    const fd = cold.try(newMemfd, () => {
+      f.equal("asking for room", words[question + LoadField.FIRST], LOAD_ROOM)
+      f.equal("no data pages needed", words[question + LoadField.COUNT], 0)
+      words[Head.INODE_FREE] = free
+      words[Head.INODE_HIGH] = high
+      cold.answer()
+    })
+    f.equal("one wait for an inode", cold.parks, 1)
+    f.isTrue("created the memory file", fd >= 0)
+    f.equal("the new file accepts data", fill(h, fd, 1), 0)
+    f.equal("close the file", h.world.by.close(h.task, fd), 0)
     f.isWhole(h)
   },
   "names and rows that never come end the call"(f) {

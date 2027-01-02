@@ -10,7 +10,7 @@ const EMPTY = new Model().picture()
 
 const at = (ms: number, number: number) => {
   const time = BigInt(ms) * NS_PER_MS
-  return { number, changed: time, modified: time, contents: time }
+  return { number, changed: time, modified: time, contents: time, accessed: time }
 }
 type Change = (model: Model) => void
 /** A new file, whose time the volume says. */
@@ -18,7 +18,7 @@ const makes =
   (path: string, ms: number, number: number): Change =>
   (model) => {
     model.created(path)
-    model.learn(path, at(ms, number), ms)
+    model.learn(path, at(ms, number))
   }
 /** It can't say the time of a file that is gone. */
 const removes =
@@ -29,7 +29,7 @@ const removes =
 function pastOf(...changes: readonly Change[]): History<Model> {
   const past = new History(EMPTY, new Model())
   for (const change of changes) {
-    const model = past.stateAt(past.latest).copy()
+    const model = past.stateAt(past.latest).copy(NOW)
     change(model)
     past.add(model.picture(), model)
   }

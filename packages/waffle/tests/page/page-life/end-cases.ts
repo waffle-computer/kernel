@@ -1,8 +1,9 @@
 /** What a runtime saves at its end when the disk is slow or fails for a moment. Expected is what `docs/storage.md` says of `dispose()`. */
 import { installPrograms } from "../../../kernel/page/api/catalog.ts"
 import { createRuntime, runtimeAvailability } from "../../../kernel/page/api/start.ts"
+import { Doing, G } from "../../../kernel/tables/layout.ts"
 import type { RuntimeOptions } from "../../../runtime.ts"
-import { type PageCase, sleep, textOf } from "../../kernel/page/api/case.ts"
+import { type PageCase, Place, sleep, textOf } from "../../kernel/page/api/case.ts"
 import { prepared } from "../../kernel/page/api/catalog/cases.ts"
 import { codeOf, ownVolume, sh } from "../../kernel/page/api/life/in-page.ts"
 import {
@@ -33,11 +34,44 @@ const SETTLE_MS = 100
 const saved = (name: string, script: string): Promise<string> =>
   withRuntime(inVolume(name), (runtime) => sh(runtime, script))
 
+/** The page looks at its disk Worker at least this often. */
+const LOOK_MS = 50
+const CALLS: readonly Doing[] = [Doing.Load, Doing.Write, Doing.Flush]
+/** The disk Worker is not in a call of the browser's storage, whatever else it does. Closing its file counts as rest, because the tables have no word for that. */
+const isResting = (words: Int32Array): boolean =>
+  !CALLS.includes(Atomics.load(words, G.DiskDoing) as Doing)
+type Play = <T>(place: Place, work: () => Promise<T>) => Promise<T>
+/**
+ * For the page, time passes during `work` only while the disk Worker rests. One call of a real disk can take longer than a short limit,
+ * and then the page gives up rightly, whatever the kernel did. An end that leaves the disk at rest still uses up its limit.
+ */
+const whileDiskRests: Play = async ({ files }, work) => {
+  const words = new Int32Array(files.memory)
+  const { now } = performance
+  const started = performance.now()
+  let last = started
+  let rested = 0
+  performance.now = () => {
+    const at = now.call(performance)
+    if (isResting(words)) rested += Math.min(at - last, LOOK_MS)
+    last = at
+    return started + rested
+  }
+  try {
+    return await work()
+  } finally {
+    performance.now = now
+  }
+}
+/** Nothing is played. */
+const inRealTime: Play = (_place, work) => work()
+
 /** Each case has a volume of its own, or it could find the file of another one. */
 const savedAfterRefusal = (
   name: string,
   volume: string,
   filesystem: RuntimeOptions["filesystem"] = {},
+  played = inRealTime,
 ): PageCase => ({
   name,
   right: ["ENOSPC", undefined, `${MARK}\n`, {}],
@@ -47,12 +81,14 @@ const savedAfterRefusal = (
     const room = noRoom()
     const left = await leftBy(async () => {
       const options = { workers: { disk: () => fullForNow(room) }, filesystem }
-      const runtime = createRuntime(inVolume(volume, options))
+      const own = new Place(inVolume(volume, options))
+      const { runtime } = own
       await sh(runtime, "sync")
       await runtime.filesystem.writeFile(NEW, encoder.encode(`${MARK}\n`))
       said.push(await codeOf(runtime.filesystem.sync()))
       Atomics.store(room, 0, Room.FREE)
-      said.push(await codeOf(runtime.dispose()), await saved(volume, `cat ${NEW}`))
+      said.push(await played(own, () => codeOf(runtime.dispose())))
+      said.push(await saved(volume, `cat ${NEW}`))
     })
     return said.concat(left)
   },
@@ -67,6 +103,7 @@ export const endCases: readonly PageCase[] = [
     "also with a limit that is over before the disk would be asked again",
     "save-short",
     { shutdownTimeoutMs: SHORT_MS },
+    whileDiskRests,
   ),
   {
     name: "a try that is under way when the end begins, and is refused, is not the last one",

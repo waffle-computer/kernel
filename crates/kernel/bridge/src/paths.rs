@@ -1,12 +1,13 @@
 //! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
 use crate::attributes::told_of_path;
 use crate::fifos;
+use crate::homes::Reached;
 use crate::onward::{Led, through};
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, finish, turns};
-use crate::{Here, again, errno_of};
+use crate::{Here, again, errno_of, homes};
 use abi::layout::{Errno, FileType, access, open, open_how, stat_has, store, wire};
 use abi::makes_directory;
 
@@ -153,8 +154,10 @@ impl Wanted {
         let follow = if follows { open_how::FOLLOW } else { 0 };
         read | write | follow | self.fd_flags << open_how::FD_FLAGS_SHIFT
     }
+    /// `HAS_MODE` gives each of the two calls a copy of its own, also of the closures. What both would share becomes a function, and that
+    /// needs a stack for what it borrows.
     #[inline(always)]
-    fn through(&self, call: Call, there: impl Fn() -> i32) -> Done {
+    fn through<const HAS_MODE: bool>(&self, call: Call, there: impl Fn() -> i32) -> Done {
         let refuse = |errno: Errno| {
             turns(self.bytes);
             finish(call, self.bytes, errno as i32)
@@ -166,23 +169,35 @@ impl Wanted {
         if makes_directory(self.flags) {
             return refuse(Errno::EINVAL);
         }
-        let here = |led, path| self.open(led, path, out).map(errno_of);
+        let reached = Reached::nothing();
+        let here = |led, path| {
+            self.open::<HAS_MODE>(led, &reached, path, out)
+                .map(errno_of)
+        };
         through(call, self.path, self.bytes, 0, here, there)
     }
     #[inline(always)]
-    fn open(&self, mut led: Led, path: Path, out: Span) -> Here<()> {
+    fn open<const HAS_MODE: bool>(
+        &self,
+        mut led: Led,
+        reached: &Reached,
+        path: Path,
+        out: Span,
+    ) -> Here<()> {
         let how = self.how();
         let mut starts = Starts::at(self.directory);
         loop {
             let opened = match again::done_before() {
                 Some(opened) => Ok(opened),
-                None => starts.find(|directory, _| {
-                    let path = led.first(path);
-                    registers::open(directory, self.flags, how, self.mode, path).result()
+                None => starts.find_to_change(|directory, _| {
+                    homes::changing_at(&mut led, reached, path, |path| {
+                        registers::open(directory, self.flags, how, self.mode, path)
+                    })
+                    .result()
                 })?,
             };
             let whole = match opened {
-                Ok(opened) => fifos::whole(opened),
+                Ok(opened) => fifos::whole(opened, &mut starts),
                 Err(failure) => return Some(Err(failure)),
             };
             if let Some(opened) = whole {
@@ -214,7 +229,7 @@ pub extern "C" fn path_open(
         mode: PRIVATE,
         out,
     };
-    wanted.through(Call::OpenPrivately, || {
+    wanted.through::<false>(Call::OpenPrivately, || {
         slow::path_open(
             directory, follow, path, bytes, flags, rights, inheriting, fd_flags, out,
         )
@@ -244,7 +259,7 @@ pub extern "C" fn path_open_mode(
         mode,
         out,
     };
-    wanted.through(Call::Open, || {
+    wanted.through::<true>(Call::Open, || {
         slow::path_open_mode(
             directory, follow, path, bytes, flags, rights, inheriting, fd_flags, mode, out,
         )
