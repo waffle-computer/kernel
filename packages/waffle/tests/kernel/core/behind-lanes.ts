@@ -12,6 +12,7 @@ import type { Offers } from "../../../kernel/core/host-calls.ts"
 import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
+import { WindowGuest } from "../../../kernel/lane/window-guest.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import type { Args } from "../../../kernel/lane/room.ts"
 import type { FileParts } from "../../../kernel/shared-memory/entry/contract.ts"
@@ -22,7 +23,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
 import { P } from "../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../lock-keeper.ts"
-import { AT_CWD, OTHER, WORKER } from "../world.ts"
+import { AT_CWD, makeWorld, OTHER, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { childOf } from "./relatives.ts"
@@ -84,8 +85,12 @@ export class Lanes {
   private readonly rust: LaneCore
   private late: Promise<number> | undefined
   private other: Rival | undefined
-  constructor(durable = false, h = new Hand(durable), files?: FileParts) {
-    this.h = h
+  /** Use a prepared world and its file parts, or choose the number of pages in a fresh cache. */
+  constructor(durable = false, handOrPages: Hand | number = new Hand(durable), files?: FileParts) {
+    this.h =
+      typeof handOrPages === "number"
+        ? new Hand(durable).with(makeWorld(durable, handOrPages))
+        : handOrPages
     const { kernel, calls } = this.h.world
     const core = kernel.core as unknown as RustCore
     const waits = promisedWaits(calls as Calls<Task>, (p) => this.wait(p))
@@ -144,8 +149,9 @@ export class Lanes {
     }
     const seat = newSeat(task)
     const window = new SharedArrayBuffer(WINDOW_BYTES)
-    this.rust.join(imports, seat, window)
-    return new Behind(this, imports, seat, window)
+    const guest = new WindowGuest(window)
+    this.rust.join(imports, seat, guest)
+    return new Behind(this, imports, seat, window, guest)
   }
   /** One of a child, which has the same open files. */
   child(): Behind {
@@ -195,6 +201,7 @@ export class Behind {
     private readonly imports: Imports,
     readonly seat: Seat<Task>,
     window: SharedArrayBuffer,
+    readonly guest: WindowGuest,
   ) {
     this.bytes = new Uint8Array(window)
     this.view = new DataView(window)

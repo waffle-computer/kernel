@@ -327,9 +327,10 @@ fn write_from(
         return reply;
     }
     let ready = steps.ready();
+    // The list stays in the window. The current piece may still have bytes sent ahead.
     let pieces = Pieces::at(
         Span::of(list, list_bytes).unwrap_or(Span::NONE),
-        Span::of(current, current_bytes).unwrap_or(Span::NONE),
+        Span::of_moved(current, current_bytes).unwrap_or(Span::NONE),
     );
     let reply = if is_long {
         ready.write_pages(place, wanted, how, pieces)

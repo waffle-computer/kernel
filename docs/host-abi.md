@@ -786,7 +786,7 @@ what a key has stopped. `TCIOFF` and `TCION` send the terminal's `VSTOP` or `VST
 other side, after a write that is still blocked.
 
 During a stop, the master can still read earlier output. A nonempty slave write blocks or returns
-`EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 64 KiB ring.
+`EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 32 KiB ring.
 Master reads, `FIONREAD` and poll count only visible bytes. `TCOFLUSH` discards visible output
 and keeps held echo for restart. `TCIOFLUSH` also clears input. Closing the last slave preserves
 the stop across reopen. Closing the last master discards held echo and wakes blocked writers with
@@ -1028,10 +1028,11 @@ wait, so another thread cannot change them. A bad pointer gives `-EFAULT`. A pro
 
 Each argument or environment entry can take up to 128 KiB including its NUL. Together, `argv`
 and `envp` can take up to 2 MiB, counting the strings, their NULs and four bytes per string pointer.
-Exceeding either limit gives `-E2BIG`. A JSON request is not measured this way. A
-[program with an adapter](guides/program-adapters.md) can hand over less: its whole request has to fit
-into 131,064 bytes, which is 128 KiB without the first eight. That is the record, both lists with their
-null pointers, the path, the strings and all that `spawn` adds, each at a multiple of eight.
+Exceeding either limit gives `-E2BIG`. A JSON request is not measured this way. For a
+[program with an adapter](guides/program-adapters.md) all that `spawn` adds counts too: its whole
+request can take up to 4 MiB. One of up to about 128 KiB always has room. A longer one gives `-ENOMEM`
+when the browser has no memory for it, or while such programs together have more than 16 MiB on its
+way to the kernel.
 
 C code finds both numbers in
 [`waffle_limits.h`](../packages/waffle/kernel/abi/generated/waffle_limits.h) as `WAFFLE_ARG_MAX` and
@@ -2311,7 +2312,7 @@ bytes copied. `setsockopt` takes a byte count by value.
 | `SO_TYPE` 3, `SO_ACCEPTCONN` 30, `SO_PROTOCOL` 38, `SO_DOMAIN` 39 | Read only. |
 | `SO_ERROR` 4 | Reading clears the pending error. |
 | `SO_PEERCRED` 17 | Read only on all socket types. Three 32-bit words: the PID, user and group of the peer. A client gets those of the program that called `listen`. A socket that isn't a connected or listening Unix socket has PID 0, user -1 and group -1. |
-| `SO_REUSEADDR` 2, `SO_BROADCAST` 6, `SO_KEEPALIVE` 9 | Set zero or nonzero. Reading returns 0 or 1. Setting the broadcast bit does not grant network access. |
+| `SO_REUSEADDR` 2, `SO_BROADCAST` 6, `SO_KEEPALIVE` 9 | Set zero or nonzero. Reading returns 0 or 1. Setting the broadcast bit does not grant network access. Two datagram sockets that both set `SO_REUSEADDR` can have the same port. A datagram then comes to the one that is connected to its sender, or else to one that isn't connected. |
 | `SO_SNDBUF` 7, `SO_RCVBUF` 8 | Setters succeed without changing the reported 65,536 bytes. |
 | `SO_LINGER` 13 | Two words, enabled and seconds. Enabled with zero seconds requests reset on close. |
 | `SO_RCVTIMEO` 20, `SO_SNDTIMEO` 21 | Two i64 values, seconds and microseconds. Supply exactly 16 bytes. Zero disables the timeout. Microseconds outside 0 to 999,999 give `EDOM`. With seconds below zero, the calls that the option limits never wait, as with `O_NONBLOCK`, and it reads back as zero. |

@@ -722,23 +722,14 @@ pub fn flush(locked: Locked, id: TerminalId, what: Flush) {
     }
     let terminal = id.row();
     let editing = Editing::begin(locked, terminal);
-    let edit = editing.line();
-    let line = terminal.line();
     if what != Flush::Output {
-        drop_input(edit);
+        drop_input(editing.line());
     }
     let end = shown_end(terminal);
-    if what == Flush::Input {
-        return editing.end(end);
-    }
-    if line.out_head().is(end) {
-        edit.put(Line::column, 0);
-        if is_stopped(terminal) {
-            mark(edit);
-        }
-    }
     editing.end(end);
-    drop_output(terminal, end);
+    if what != Flush::Input {
+        drop_output(terminal, end);
+    }
 }
 /// Throws away the typed keys that wait for room. As on Linux, what the terminal has taken stays for its program.
 #[inline(always)]
