@@ -2,7 +2,7 @@ import { join } from "node:path"
 import type { Suite } from "../engine.ts"
 import { faultIn, listOf, ordersOf, type Part, seedsOf } from "../long-run.ts"
 import { diskInRust, orderInRust, promptInRust, tornInRust } from "./disk-suites.ts"
-import { lateInRust, leftOutInRust, turnsInRust } from "./search-suites.ts"
+import { lateInRust, leftOutInRust, namesInRust, turnsInRust } from "./search-suites.ts"
 import {
   diskRestInRust,
   diskRestSearchesInRust,
@@ -15,7 +15,7 @@ import {
 
 const [LOCK_SEEDS, PART_SEEDS] = [100_000, 50_000] as const
 const [VOLUME_SEEDS, ORDER_SEEDS] = [6_000, 2_000] as const
-const [LATE_SEEDS, TURN_SEEDS, LEFT_OUT_SEEDS] = [1_000, 2_000, 2_000] as const
+const [LATE_SEEDS, TURN_SEEDS, LEFT_OUT_SEEDS, NAMES_SEEDS] = [1_000, 2_000, 2_000, 2_000] as const
 /** About ten times as many as it takes on average. */
 const FAULT_SEEDS = 2_000
 
@@ -35,6 +35,7 @@ const seeds = (suites: readonly Suite[], count: number): readonly Part[] =>
 const searchParts = seeds(lateInRust, LATE_SEEDS).concat(
   seeds(turnsInRust, TURN_SEEDS),
   seedsOf(leftOutInRust, LEFT_OUT_SEEDS),
+  seedsOf(namesInRust, NAMES_SEEDS),
   faultIn(lateInRust[0], "freed-block-waits-for-one-flush-less", FAULT_SEEDS),
   faultIn(lateInRust[2], "left-out-commits-come-back", FAULT_SEEDS),
 )
