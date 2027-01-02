@@ -1,9 +1,9 @@
 import {
-  MAX_MEMORY_OBJECTS,
   MemoryObject,
   MemoryObjectKind,
   MemoryPart,
   partAt,
+  partHigh,
   PartState,
 } from "./regions.ts"
 import { G } from "./layout.ts"
@@ -39,7 +39,8 @@ export class PartRows {
   }
 
   private *all(): Generator<{ readonly part: number; readonly row: number }> {
-    for (let part = 1; part <= MAX_MEMORY_OBJECTS; part++) {
+    const high = partHigh(this.words)
+    for (let part = 1; part <= high; part++) {
       const row = partAt(part)
       if (isPart(this.words, row)) yield { part, row }
     }

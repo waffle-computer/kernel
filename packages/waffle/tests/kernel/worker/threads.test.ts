@@ -1,5 +1,7 @@
 /** Programs that users bring may have threads. Here they all take turns in one Worker, `suites/foreign.ts` gives them more. */
 import { expect } from "bun:test"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { sh } from "./driver.ts"
 import { testReleased } from "../program-tests.ts"
 import { build } from "./module.ts"
 import { Neighbourhood } from "./neighbour.ts"
@@ -20,10 +22,6 @@ import {
   writesFar,
 } from "./threaded.ts"
 
-/** Not a shell, which would read the file as a script. */
-const ASKS = "env /work/a 2>&1; echo $?"
-/** ENOEXEC is 45 for those that have no words for it. */
-const REFUSED = /(Exec format error|errno 45)\n126\n$/
 const PAGES_PER_MIB = 16
 /** How long one runs that never ends. */
 const SHORT_MS = 1500
@@ -43,6 +41,23 @@ async function beside(
   // What it left must not break the next ones.
   expect((await n.beside("echo a | cat")).wrong).toEqual([])
   return result?.out
+}
+/** Start the module directly. On ENOEXEC, env's execvp tries to read it as a shell script. */
+async function refused(bytes: Uint8Array): Promise<void> {
+  const n = await Neighbourhood.open()
+  const path = "/work/a"
+  n.root.put(path, bytes, 0o755)
+  const { result, wrong } = await n.beside(
+    "echo a | cat",
+    HANG_MS,
+    async (host, script, options) => {
+      const start = sh(host, "", { ...options, argv: [path] })
+      await expect(start).rejects.toMatchObject({ errno: Errno.NOEXEC })
+      return sh(host, script, options)
+    },
+  )
+  expect(wrong).toEqual([])
+  expect(result?.out).toBe("a\n")
 }
 /** The same with a program that never ends by itself. */
 async function besideEndless(a: Uint8Array): Promise<void> {
@@ -71,7 +86,7 @@ test("a start function that never ends is a part of its program, also in a threa
   expect(await beside({ a: threadStartsForever })).toBe("9\n")
 })
 test("a program cannot have a function that the kernel calls by itself", async () => {
-  expect(await beside({ a: takesName }, ASKS)).toMatch(REFUSED)
+  await refused(takesName)
 })
 test("a program with threads cannot fork", async () => {
   const forks = build({
@@ -79,7 +94,7 @@ test("a program with threads cannot fork", async () => {
     imports: [{ module: "runtime_proc", name: "fork_reserve", params: [], results: [0x7f] }],
     functions: [{ code: [], export: "_start" }],
   })
-  expect(await beside({ a: forks }, ASKS)).toMatch(REFUSED)
+  await refused(forks)
 })
 test("one program with threads after the other in one process, and one without", async () => {
   const out = await beside(

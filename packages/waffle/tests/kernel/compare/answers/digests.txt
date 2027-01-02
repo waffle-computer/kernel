@@ -1781,7 +1781,7 @@ learn programs
 
 take a process that was given to this Worker
   before: files #a0feb631, processes #dbc531da, rest #84354369
-  after: calls #b4717018
+  after: calls #b4717018, processes #fcd2bf56
 
 take the process that has waited longest
   before: files #f8001a16, processes #51331e88, rest #62f8e9ba

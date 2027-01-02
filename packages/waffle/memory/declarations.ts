@@ -294,6 +294,8 @@ function matchesSignature(
     value.results.every((item, index) => item === results[index])
   )
 }
+const hasThreadEntry = (exported: ReadonlyMap<string, Signature | undefined>): boolean =>
+  matchesSignature(exported.get(WasiThreads.Start), [WasmValType.I32, WasmValType.I32], [])
 function threadSections(data: Uint8Array): Map<number, Uint8Array> | undefined {
   const reader = new Reader(data)
   reader.take(PREAMBLE_BYTES)
@@ -360,11 +362,7 @@ function threadedMemory(
   if (sections.has(WasmSection.Memory) || spawns.length !== 1) fail()
   const { types, exported } = signatures
   if (!matchesSignature(types[spawns[0]!.type], [WasmValType.I32], [WasmValType.I32])) fail()
-  if (
-    !matchesSignature(exported.get("_start"), [], []) ||
-    !matchesSignature(exported.get(WasiThreads.Start), [WasmValType.I32, WasmValType.I32], [])
-  )
-    fail()
+  if (!matchesSignature(exported.get("_start"), [], []) || !hasThreadEntry(exported)) fail()
   const declaration = importedMemory!.declaration
   if (declaration.kind !== "shared") return fail()
   return Object.freeze({
@@ -418,7 +416,8 @@ function inspectNonThreadedSharedMemory(
   }
   const { exported } = commandSignatures(sections, functions)
   if (!matchesSignature(exported.get("_start"), [], [])) fail()
-  if (exported.has(WasiThreads.Start)) fail()
+  // A linker drops the import that nothing calls and keeps the entry for threads. Without the import none can begin.
+  if (exported.has(WasiThreads.Start) && !hasThreadEntry(exported)) fail()
   const declaration = importedMemory!.declaration
   if (declaration.kind !== "shared") return fail()
   return Object.freeze({

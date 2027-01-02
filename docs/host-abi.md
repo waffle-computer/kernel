@@ -1526,7 +1526,7 @@ their `package.json`. The runtime package provides the integer, and every family
 family is released only against a runtime whose integer equals its own. Program release scripts in
 `waffle-computer/build-recipes` (and the shared manifest checker in
 `packages/waffle/tooling/host-interface.ts`) refuse missing, malformed, non-positive, non-safe and
-mismatched values, so every published `waffle-program-release/6` catalog records the
+mismatched values, so every published `waffle-program-release/7` catalog records the
 `runtime.waffleHostInterface` integer of the runtime it was qualified with.
 
 The loader checks imported names and signatures. A matching signature
@@ -1555,7 +1555,7 @@ times to `FileStat` was such a change, and the Preview 1 time calls now do what 
 always asked for.
 
 Historical npm-packaged families declared `"@waffle-os/runtime": "*"` for package-manager placement
-only, without asserting a compatibility range; published `waffle-program-release/6` catalogs from
+only, without asserting a compatibility range; published `waffle-program-release/7` catalogs from
 `waffle-computer/build-recipes` instead record `runtime.waffleHostInterface` and `wafflify.revision`
 in `catalog.json`, and release qualification enforces exact integer equality against the pinned
 `@waffle-os/runtime` release independently of npm peer ranges.
@@ -1966,6 +1966,10 @@ links the same Preview 1, libc profile and `runtime_proc` imports as the main th
 that imports `wasi.thread-spawn` more than once or with another signature, declares its own
 memory, or exports `_start` or `wasi_thread_start(i32, i32)` with another signature fails with
 `ENOEXEC`.
+
+A program for `wasm32-wasip1-threads` that starts no thread runs with its shared `env.memory` and
+without that import. Linkers drop an import that nothing calls, and keep the exported
+`wasi_thread_start`. It may stay when it has the signature above.
 
 `wasi.thread-spawn(argument)` returns a positive local ID or a negative
 WASI errno. A missing executable image, a full table or a process limit

@@ -2,6 +2,7 @@ import {
   Durable,
   FIRST_VOLUME,
   Head,
+  LAST_FILE,
   type Layout,
   MEMORY_SHARE,
   MountField,
@@ -216,8 +217,10 @@ export const toldBy = (root: Int32Array): Told => ({
   seen: root[R.LOST_SEEN]!,
 })
 /** The tree that a root record names does not say itself which numbers files had that are gone. */
-export const startIndex = (index: Index, root: Int32Array): void =>
+export function startIndex(index: Index, root: Int32Array): void {
+  if (root[R.TREE] === 0 && root[R.NEXT_FILE] === 0) return
   index.startFrom(root[R.NEXT_FILE]!, root.subarray(R.LATEST, R.LATEST + TIME_WORDS))
+}
 export const idOf = (root: Int32Array): LogId => [root[R.VOLUME]!, root[R.VOLUME + 1]!]
 const mapOf = (root: Int32Array): MapPlace => ({ block: root[R.MAP]!, sum: root[R.MAP_SUM]! })
 
@@ -458,7 +461,7 @@ function mountFrom(
       ? TreeNode.empty(0)
       : Tree.root(read, words[R.TREE]!, words[R.TREE_SUM]!, words[R.TREE_LEVEL]!)
   const index = new Index(new Tree(read, top, Math.max(1, words[R.TREE_NODES]!)))
-  if (words[R.TREE] !== 0) startIndex(index, words)
+  startIndex(index, words)
   const place = logPlace(words)
   const held = new Held(space)
   const saved = Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!)
@@ -514,6 +517,8 @@ function mountFrom(
   held.fit()
   space.fit(held.blocks.concat(kept.own))
   const root = new Root(file, words, newest, older)
+  // A skipped last commit can be cleared before the first tree. Keep exhaustion in the claim that precedes the clear.
+  if (plan.nextFile > LAST_FILE) root.words[R.NEXT_FILE] = LAST_FILE + 1
   root.mustConfirm(plan.confirm)
   writeLoss(root.words, loss)
   return {

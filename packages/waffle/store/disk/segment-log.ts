@@ -1,4 +1,5 @@
 import { checksum } from "../log/checksum.ts"
+import { Errno } from "../../kernel/tables/files.ts"
 import { PAGE, PAGE_WORDS } from "../../kernel/tables/store.ts"
 import { Damaged } from "./damage.ts"
 import { type DiskFile, readAt, Unreadable } from "./disk-file.ts"
@@ -32,6 +33,9 @@ const CHUNK_HEADER = Chunk.WORDS * 4
 const ChunkFlag = { LAST: 1 } as const
 /** After a gap the groups go on so far above every number that was seen that none which is still somewhere can follow them. Files too. */
 export const NUMBERS_LEFT_OUT = 1 << 20
+/** In the file a number is one signed word. The one after this would be negative there, and a mount would end the log before it. */
+const LAST_GROUP = 0x7fff_ffff
+const noNumber = (): NotWritten => new NotWritten(Errno.NOSPC, "the log has no number left")
 /** A new tree is begun after 4 MiB of log. More than this comes only from pages that never live long enough to finish one. */
 const SEGMENTS_MOST = 16
 
@@ -96,6 +100,8 @@ export class SegmentLog {
   private here: Position
   /** Segments that hold what a mount reads, and the one that comes next. */
   readonly segments: number[]
+  /** After a gap no number is left behind all that were seen. */
+  private cannotStartOver = false
   /** Where the last group began. */
   private before: LogPlace
   /** See `Search`. */
@@ -138,6 +144,15 @@ export class SegmentLog {
   /** The number of the last group. */
   get group(): number {
     return this.here.group
+  }
+
+  /** There can be another group. */
+  get hasNumber(): boolean {
+    return this.here.group < LAST_GROUP && !this.cannotStartOver
+  }
+  /** Throws `NotWritten` when there can't. */
+  requireNumber(): void {
+    if (!this.hasNumber) throw noNumber()
   }
 
   /**
@@ -185,16 +200,30 @@ export class SegmentLog {
   startOver(seen: number): void {
     if (this.here.group > seen) return
     const segment = this.space.takeSegment()
+    const group = this.numberBehind(seen, segment)
     this.segments.push(segment)
-    const { highest, isSure } = numbersIn(this.space.file, this.id, segment)
-    const group = Math.max(seen, highest) + (isSure ? 1 : 2) * NUMBERS_LEFT_OUT
     const sum = crypto.getRandomValues(new Int32Array(1))[0]!
     this.here = { segment, at: 0, group, sum, ...UNWRITTEN, written: this.here.written }
     this.before = this.place
   }
 
+  /** The number that a new log in this segment goes on from. Gives the segment back when it throws. */
+  private numberBehind(seen: number, segment: number): number {
+    try {
+      const { highest, isSure } = numbersIn(this.space.file, this.id, segment)
+      const group = Math.max(seen, highest) + (isSure ? 1 : 2) * NUMBERS_LEFT_OUT
+      this.cannotStartOver = group >= LAST_GROUP
+      this.requireNumber()
+      return group
+    } catch (error) {
+      this.space.freeSegment(segment)
+      throw error
+    }
+  }
+
   /** Write one group, for flush number `flush`. Either all of it is there afterwards, or the log is as before and this throws. */
   append(parts: readonly Int32Array[], flush: number): void {
+    this.requireNumber()
     const { here } = this
     const segments = this.segments.length
     const place = this.place

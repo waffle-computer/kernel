@@ -1154,12 +1154,14 @@ test("the tests of process number 1 run where the WASI SDK is, and none is left 
 })
 
 test("the browser jobs run the kernel's tests in every engine and in Bun", () => {
+  expect(browserParallelJob["timeout-minutes"]).toBe(60)
+  expect(browserWebkitJob["timeout-minutes"]).toBe(65)
   expect(browserParallelJob.strategy).toEqual({
     "fail-fast": false,
     matrix: { include: parallelEngines },
   })
   for (const [label, steps, what] of kernelRuns) {
-    const command = `bun tests/kernel/run.ts change ${what} --known-seconds 5`
+    const command = `bun tests/kernel/run.ts change ${what} --known-seconds 5 --minutes 55`
     const at = steps.findIndex((step) => step.run === command)
     const step = record(steps[at])
     expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")
