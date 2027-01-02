@@ -1,7 +1,7 @@
 use crate::signals::hash;
 use libc::*;
 
-/// timegm overwrites the hidden field with bytes from its stack, so it takes no part.
+/// Equality and hashing ignore the extra nanosecond field, even when callers set it.
 pub fn equality() {
     let seconds: time_t = 1_720_000_000;
     let mut base: tm = unsafe { core::mem::zeroed() };

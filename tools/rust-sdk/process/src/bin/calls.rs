@@ -65,7 +65,6 @@ fn environment() {
 type Convert = unsafe extern "C" fn(*const libc::time_t, *mut libc::tm) -> *mut libc::tm;
 
 fn convert(call: Convert, seconds: libc::time_t) -> libc::tm {
-    // Waffle's gmtime_r and localtime_r skip __tm_nsec, so the call alone leaves it uninitialized.
     // SAFETY: zero is valid for every field, and a null tm_zone is a valid pointer value.
     let mut time: libc::tm = unsafe { std::mem::zeroed() };
     let output = &raw mut time;

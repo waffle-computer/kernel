@@ -2734,7 +2734,7 @@ index 0000000..8d091c5
 +}
 diff --git a/src/new/waffle/time.rs b/src/new/waffle/time.rs
 new file mode 100644
-index 0000000..a7b555e
+index 0000000..464e79a
 --- /dev/null
 +++ b/src/new/waffle/time.rs
 @@ -0,0 +1,76 @@
@@ -2766,8 +2766,8 @@ index 0000000..a7b555e
 +    }
 +}
 +
-+// No C function gives __tm_nsec a value: timegm and mktime leave stack bytes in it, and the others
-+// skip it.
++// The extra __tm_nsec field is outside the whole-second calendar value.
++// Ignore it for equality and hashing even if a caller has set it.
 +#[cfg(feature = "extra_traits")]
 +impl PartialEq for tm {
 +    fn eq(&self, other: &Self) -> bool {
