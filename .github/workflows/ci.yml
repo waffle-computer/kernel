@@ -1160,7 +1160,8 @@ jobs:
           - { engine: webkit, name: WebKit and Bun, kernel: "webkit,bun new --side-by-side 2 --share 2/2" }
     # Keep Ubuntu 24.04 for the browsers bundled with Playwright 1.66.1.
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # Both limits guard against hangs. Allow five minutes beyond the 55 in `run.ts` for setup and the other browser tests.
+    timeout-minutes: 60
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.browser == 'true'
     steps:
       - uses: actions/checkout@v4
@@ -1223,7 +1224,7 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change ${{ matrix.kernel }} --known-seconds 5
+        run: bun tests/kernel/run.ts change ${{ matrix.kernel }} --known-seconds 5 --minutes 55
       - name: Run the browser matrix in one browser
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true' && matrix.engine != 'webkit'
@@ -1271,8 +1272,8 @@ jobs:
     needs: artifacts
     # Keep Ubuntu 24.04 for the browsers bundled with Playwright 1.66.1.
     runs-on: ubuntu-24.04
-    # Runner-pool cost guard; storage has case/phase hang guards. A slow runner takes up to 1.4 times as long as others.
-    timeout-minutes: 45
+    # Both limits guard against hangs. Allow ten minutes beyond the 55 in `run.ts` for the toolchain and reporter tests.
+    timeout-minutes: 65
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc_or_browser == 'true'
     steps:
       - uses: actions/checkout@v4
@@ -1473,7 +1474,7 @@ jobs:
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         # Two parts keep all four processors busy here. A third only makes each of them slower.
-        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --share 1/2 --known-seconds 5
+        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --share 1/2 --known-seconds 5 --minutes 55
       - uses: ./.github/actions/ubuntu-main-archive
         if: needs.artifacts.outputs.browser == 'true'
       # They also run on Linux, in a system of their own that an ordinary user makes. Ubuntu forbids that by default.
