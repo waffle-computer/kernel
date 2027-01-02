@@ -28,7 +28,7 @@ imports that TypeScript still supplies beside it. The graphics, audio and media 
 are documented separately from those four checked sets.
 
 - `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `fork_call`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `children_cpu_time`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `pidfd_open`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`
-- `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `fd_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
+- `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `fd_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `mmap_shared`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
 - `runtime_shm`: none yet
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
 
@@ -44,7 +44,7 @@ The following calls return `-ENOSYS` in `runtime_proc` or positive
 `ENOSYS` in `runtime_fs` and `runtime_shm`.
 
 - Not built yet in `runtime_proc`: `spawn_error`, `fork_begin`, `fork_restore`, `fork_exit`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `sigqueue`, `default_signal`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`
-- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `memfd_create`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
+- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
 - Not built yet in `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 
 ### Calling conventions
@@ -60,9 +60,9 @@ call returns a value. See the [Preview 1 subset](#preview-1-imports).
 ### Preview 1 imports
 
 Use module `wasi_snapshot_preview1`. The [signature table](../packages/waffle/core/preview1-abi.ts)
-includes names used for admission. Of those, `fd_allocate`,
-`fd_fdstat_set_rights`, `proc_raise`, `sock_accept`, `sock_recv`, `sock_send`
-and `sock_shutdown` return `ENOSYS`. Use [kernel sockets](#kernel-posix-sockets-runtime_net)
+includes names used for admission. Of those, `fd_fdstat_set_rights`,
+`proc_raise`, `sock_accept`, `sock_recv`, `sock_send` and `sock_shutdown`
+return `ENOSYS`. Use [kernel sockets](#kernel-posix-sockets-runtime_net)
 for socket operations.
 
 | Implemented calls | Caller contract |
@@ -79,6 +79,7 @@ for socket operations.
 | `fd_filestat_get`, `path_filestat_get` | Write the first 64 bytes of the [extended filestat](#libc-profile-imports). |
 | `fd_filestat_set_times`, `path_filestat_set_times` | See [file times](#file-times). |
 | `fd_filestat_set_size`, `fd_advise` | Set the size in bytes, or give advice 0–5. Advice does not change file contents. Pipes and FIFOs give `ESPIPE` for advice. |
+| `fd_allocate` | Take a signed i64 offset and length, and reserve that range. The file grows if the range ends behind it. See [reserving space](storage.md#reserving-space-in-a-file). |
 | `fd_sync`, `fd_datasync` | Wait for a [save](#booted-pid-1-systems-sync2-and-reboot2). |
 | `fd_readdir` | Start at cookie 0. Entries have u64 next cookie and inode, u32 name length at 16 and type byte at 20. The name follows the 24-byte header without a NUL. Retry a partial entry from the previous cookie. |
 | `path_open`, `path_create_directory` | Use the [open flags and defaults](#libc-profile-imports). |
@@ -301,6 +302,51 @@ It cannot prove that the build put a checkpoint in every loop.
 [Program loading](architecture.md#which-programs-the-kernel-trusts) explains
 when a later page can run a saved copy.
 
+#### Store notes for shared mappings
+
+A recipe can pass `{ storeNotes: address }` to `loadWafflifyPreparation` or use
+`wafflify process --profile supervised-thread --store-notes ADDRESS`. This requires
+a shared imported `env.memory` and a host that implements the mapped atomic import.
+Without the option the output has no notes, and its atomic instructions in a
+mapping change only the process's own copy.
+
+Reserve a zeroed, 16-byte-aligned region of 2,129,936 bytes at a positive byte
+address in initial memory. Keep it outside the stack, static data and heap. For
+example, a link with a 1 MiB stack and `--global-base=4194304` can use 1048576.
+The compiler checks alignment and fit. The recipe owns the linker layout.
+
+The first two u32 words hold the lowest and highest mapped byte addresses,
+inclusive. A zero high word means no mappings. The immutable i32 export
+`store_notes` points 16 bytes into the reservation, to one u32 per 16 KiB
+of the wasm32 address space. Then come 33 work areas of 32 KiB each. The
+other two u32 words of the header belong to the host.
+
+The host sets the mutable i32 export `note_turn` to the thread's current turn at
+every thread entry and also whenever a call into the host returns, because the
+turn can move during the call. A store records that turn before writing. A
+crossing store marks its first piece and the exchange checks the next 16 bytes.
+Bulk operations mark every destination piece, including after an interrupt
+splits a long copy or fill.
+
+A thread uses a work area from its first exchange until it ends, or already from
+its start when the program has something mapped then. The reservation doesn't
+grow with the number of threads that a program may have, because every program
+would pay for that. A thread that finds all 33 areas taken gets one in a page
+that the host adds to the memory. Each page has two. It stays with the program,
+and later threads use it again, so the program stops growing once it has enough.
+
+If the memory can't grow, the whole program is killed at the next call of a thread
+without a work area, also when that call is `mmap`, or already when the thread
+starts. Only while the program has nothing mapped does `mmap` answer `ENOMEM`
+instead, and the program goes on.
+
+The extra import is `runtime_proc.__waffle_atomic(i32, i32, i64, i64) -> i64`.
+The arguments are the WebAssembly threads subopcode, effective byte address
+and up to two operands. The compiler extends i32 operands with zeros and supplies
+zeros for absent arguments. A fence uses subopcode 3 with all other arguments
+zero and still runs the local fence. Stores and fences return zero. The host
+checks the mapping and permissions independently of the guest's bounds and notes.
+
 ### Continuation fork
 
 The kernel supports `fork()` for interruptible commands with a checked
@@ -379,6 +425,9 @@ process with one thread. It has the parent's descriptors, directory, signal mask
 can call `exec`, fork in both ways and start threads. When `wasi_thread_start` returns, the child exits with
 status 0.
 
+Files that the program has mapped as shared stay shared with the child. All that the caller stored in them before the
+call is in the file before the child begins.
+
 Signals need the same care as in `fork`. Enter the critical section with `signal(0, 6)` before the call. The child
 inherits it, so each side leaves it with `signal(0, 8)`.
 
@@ -386,7 +435,7 @@ The call returns a negative errno when there is no child. Nothing is left of the
 
 | Result | Reason |
 | --- | --- |
-| `-EAGAIN` | There is no room for another process. Or a signal waits that ends the caller as soon as it leaves the critical section. |
+| `-EAGAIN` | There is no room for another process or for its mappings of files. Or another thread is just mapping or unmapping a file. Or a signal waits that ends the caller as soon as it leaves the critical section. |
 | `-ENOMEM` | There is no room for another memory. At the page's limit for shared memories, 4 GiB together, this answer comes at once, even when another program is about to end. The kernel waits a moment for a memory that may still come free: one that is reserved for another program or was given back just now, room below the 8 GiB of all programs together, or memory that the browser refused. Once the kernel has reserved space for a shared copy, it doesn't wait again: it returns this at once if the browser can't give the child its memory or its Wasm instance. |
 | `-ENOSYS` | The caller is in a signal handler, or the program doesn't export `wasi_thread_start`. A program in a memory group would get it too, but this release [has none](#memory-group-imports). |
 
@@ -472,7 +521,12 @@ without write permission. A read-only mount still blocks the change.
 
 Filestat records report atime, mtime and ctime separately, with the full unsigned 64-bit
 nanosecond value a guest set, including across reloads of OPFS workspaces. The
-filesystem clock has millisecond granularity. Writes and truncation set mtime and ctime; mode
+filesystem clock takes whole milliseconds from the computer's clock, three milliseconds
+behind so that browser rounding leaves new files no later than a program's REALTIME
+reading. The store orders changes in the same tick a nanosecond apart. A clock adjustment
+can still put a file in the future. Mounted host folders use the host filesystem's timestamps.
+
+Writes and truncation set mtime and ctime. Mode
 changes and adding or removing a name set ctime. Reads do not update atime, as on Linux mounted
 with `noatime`. Host-facing workspace metadata reports mtime in whole milliseconds.
 
@@ -1429,10 +1483,9 @@ several descriptors. A blocked program can yield its Worker to another program.
 
 ## Memory group imports
 
-This release does not support shared memory between programs, file descriptors in socket messages or `readRects`.
-
-`runtime_shm` imports return `ENOSYS`. Threads of one process can still
-share linear memory. See [threads](#threaded-program-imports).
+`runtime_shm` imports return `ENOSYS`, so programs share no linear memory with
+each other. They can share the bytes of a file with a [mapping](#shared-mappings).
+Threads of one process share linear memory. See [threads](#threaded-program-imports).
 
 ## Network and preview
 
@@ -1583,6 +1636,8 @@ runtime_fs.cwd_route() -> i32
 runtime_fs.getcwd(buf_ptr: u32, capacity: u32, used_ptr: u32) -> errno
 runtime_fs.fd_get_seals(fd: u32, out_seals_ptr: u32) -> errno
 runtime_fs.fd_add_seals(fd: u32, seals: u32) -> errno
+runtime_fs.mmap_shared(op: i32, fd: i32, offset: i64, length: u32, prot: u32, old: u32,
+  old_length: u32, copy: u32, twin: u32, capacity: u32, out: u32) -> errno
 ```
 
 The five `sem_*` imports are in [Named semaphores](#named-semaphores).
@@ -1827,9 +1882,80 @@ start at the root. `chdir` and `fchdir` change the working directory.
 
 ### File seals and mappings
 
-`fd_get_seals` and `fd_add_seals` always return positive `EINVAL`, even
-with a bad pointer. `memfd_create`, `mmap_shared_attach` and
-`mmap_shared_detach` return `ENOSYS`. See [file sharing limits](guides/shared-memory-files.md).
+`memfd_create(name_ptr, name_len, flags, out_ptr)` opens a new file in memory that has no name in
+any directory. A name has at most 249 bytes. `fd_get_seals(fd, out_ptr)` writes the file's seals,
+and `fd_add_seals(fd, seals)` adds some. Both return `EINVAL` for anything but a file of
+`memfd_create` or of a memory mount such as `/dev/shm`. A file that has a name in a directory allows no seals: it reports `F_SEAL_SEAL` alone.
+
+`F_SEAL_SHRINK` and `F_SEAL_GROW` block changes of the size. Both `F_SEAL_WRITE` and
+`F_SEAL_FUTURE_WRITE` block writes and new writable `MAP_SHARED` mappings. Neither seal alone
+prevents `ftruncate` or `posix_fallocate`. Adding `F_SEAL_WRITE` fails with `EBUSY` while a
+`MAP_SHARED` mapping can be made writable, even if it is read-only now. With
+`F_SEAL_FUTURE_WRITE`, existing writable mappings can keep writing until unmapped.
+`F_SEAL_EXEC` keeps the execute bits as they are.
+
+#### Shared mappings
+
+`runtime_fs.mmap_shared` serves both read-only and writable `MAP_SHARED` requests.
+The guest imports shared `env.memory` even when it has no pthread entry. A private
+linear memory gets `ENOTSUP`, also for a descriptor that isn't open. Libc handles
+`MAP_PRIVATE` locally. For an anonymous shared mapping it asks with `fd = -1` first.
+Unless the answer is `ENOTSUP`, it creates a memfd, sizes it, maps it and closes the
+descriptor. If the first answer to an `mmap` is `ENOTSUP`, libc gives a reader a
+[private copy](guides/shared-memory-files.md#when-a-file-cant-be-shared) instead, and
+an anonymous mapping private memory.
+
+Lengths are positive multiples of 64 KiB after libc rounds them up. The file offset
+is a nonnegative multiple of 64 KiB. Protection bits are read (`1`) and write (`2`).
+Zero and other bits are invalid. As on Linux, the kernel looks at the rights of the
+descriptor before the kind of file:
+
+1. A descriptor without read access gives `EACCES`. So does one without write access
+   for a writable mapping.
+2. What isn't a regular file gives `ENODEV`. A file or directory in a
+   [folder of the computer](guides/node-host.md#use-a-linux-directory) gives `ENOTSUP`,
+   because its bytes aren't in the kernel's store.
+3. A range behind the largest file that the store can hold gives `EOVERFLOW`.
+4. A writable mapping of a file that is sealed against writing gives `EPERM`.
+
+The shared buffers behind a mapping [count against the page's budget](shared-memory.md#what-is-charged).
+Without room for them the call gives `ENOMEM`.
+
+A program that imports `mmap_shared_attach` or `mmap_shared_detach`
+[doesn't start](reference/compatibility.md#programs-with-a-refused-mapping-call). A prepared one starts, and only can't map a
+file as shared and writable.
+
+| `op`        | Request                                                                                             |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `1` Map     | `fd`, `offset`, `length` and `prot` describe the new mapping. Both old fields are zero.             |
+| `2` Remap   | `length` is the new size. `prot` keeps the current access. A failure leaves the old mapping intact. |
+| `3` Protect | `length` equals `old_length`. The new `prot` applies to all aliases of the allocation.              |
+| `4` Unmap   | Release one reference. Libc tracks partial unmaps until no part of the request remains.             |
+| `5` Sync    | Exchange changes and flush the covered parts of the file. Libc checks the `msync` flags.            |
+
+After Map, calls identify the request by its returned address in `old` and its
+original rounded size in `old_length`. They pass `fd = -1` and `offset = 0`.
+The file and permission to upgrade survive descriptor close. Unmap and Sync take
+one call with `length`, `prot`, `copy`, `twin` and `capacity` all zero.
+
+On success, `out` receives five consecutive little-endian u32 words, in order.
+`bytes` covers all file parts that intersect the request. `bias` is the byte
+offset of the request within that allocation. `base` is the guest copy's base
+address. `shadow` is the base of its twin, the last exchanged contents, or zero
+if it has none. Only `released = 1` lets libc free the old allocation and its twin.
+
+Map, Remap and Protect first query with `copy = twin = capacity = 0`. This reserves
+nothing. Libc reuses the returned addresses and allocates a 64 KiB aligned copy
+if `base` is zero. A writable request also needs an aligned twin if `shadow` is
+zero. Libc repeats the request with the addresses and `capacity = bytes`.
+On `EAGAIN` it drops its new buffers and queries again. On success it keeps
+the returned buffers, frees unused proposals and uses `base + bias` as the
+address. Repeated mappings can share the same allocation.
+
+The file holds the shared bytes. [Store notes](#store-notes-for-shared-mappings)
+track changes to each guest copy. Calls, barriers and mapped atomic instructions
+exchange changes with the file. Read-only copies receive changes without publishing
+stores. Separate copies need synchronization to observe each other's changes.
 
 ## Threaded program imports
 
@@ -2114,9 +2240,13 @@ changes made with `fchmod` and `futimens`. A Unix socket path starts with the
 socket's mode filtered by the process umask. Later changes to the path and
 the socket are independent.
 
-Use zero for `fds_count` and `fds_cap`. On a valid socket a nonzero
-`sendmsg` descriptor count gives `ENOTSUP`. `recvmsg` delivers no
-descriptors. See [Unix streams](unix-sockets.md).
+`fds_ptr` points to u32 descriptors. On a Unix stream `sendmsg` sends the
+`fds_count` open files with the first byte of the message. More than 253 give
+`EINVAL`, a number without an open file gives `EBADF` and sends nothing, and
+`ENOBUFS` means that more than 1,024 files are on their way already. Other
+sockets, and a message without bytes, ignore them. `recvmsg` writes at most `fds_cap` new
+descriptors. With `MSG_CMSG_CLOEXEC` (`0x40000000`) each one closes on `exec`.
+See [Unix streams](unix-sockets.md#open-files-in-messages).
 
 For these outputs, a zero pointer omits just that write. Each nonzero
 pointer must address a writable u32. A successful call still transfers
@@ -2125,8 +2255,8 @@ data when an output is omitted.
 | Output | Calls | Value |
 | --- | --- | --- |
 | `out_len_ptr` | `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`, `recvmsg` | Byte count, subject to `MSG_TRUNC` below |
-| `out_flags_ptr` | `recvfrom`, `recvmsg` | `MSG_TRUNC` for a truncated datagram, otherwise 0 |
-| `out_fds_count_ptr` | `recvmsg` | 0 |
+| `out_flags_ptr` | `recvfrom`, `recvmsg` | `MSG_TRUNC` for a truncated datagram, `MSG_CTRUNC` (8) when files found no room, otherwise 0 |
+| `out_fds_count_ptr` | `recvmsg` | How many descriptors came |
 
 Datagram sockets (`DGRAM`) move one whole datagram per call:
 
@@ -2177,7 +2307,7 @@ bytes copied. `setsockopt` takes a byte count by value.
 | --- | --- |
 | `SO_TYPE` 3, `SO_ACCEPTCONN` 30, `SO_PROTOCOL` 38, `SO_DOMAIN` 39 | Read only. |
 | `SO_ERROR` 4 | Reading clears the pending error. |
-| `SO_PEERCRED` 17 | Read only on all socket types. Three 32-bit words, the peer's PID, user and group. Without a Unix peer they are 0, -1 and -1. |
+| `SO_PEERCRED` 17 | Read only on all socket types. Three 32-bit words: the PID, user and group of the peer. A client gets those of the program that called `listen`. A socket that isn't a connected or listening Unix socket has PID 0, user -1 and group -1. |
 | `SO_REUSEADDR` 2, `SO_BROADCAST` 6, `SO_KEEPALIVE` 9 | Set zero or nonzero. Reading returns 0 or 1. Setting the broadcast bit does not grant network access. |
 | `SO_SNDBUF` 7, `SO_RCVBUF` 8 | Setters succeed without changing the reported 65,536 bytes. |
 | `SO_LINGER` 13 | Two words, enabled and seconds. Enabled with zero seconds requests reset on close. |

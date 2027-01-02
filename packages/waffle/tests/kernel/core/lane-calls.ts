@@ -23,7 +23,13 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
-import { HandleField, LOAD_ROOM, Head, InodeField } from "../../../kernel/tables/store.ts"
+import {
+  DentryField,
+  HandleField,
+  LOAD_ROOM,
+  Head,
+  InodeField,
+} from "../../../kernel/tables/store.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
@@ -55,6 +61,7 @@ import {
   askedFor,
   type Case,
   type Cases,
+  fileRow,
   type Findings,
   hearOf,
   runCases,
@@ -232,6 +239,26 @@ function takeKind({ task, world: { files, kernel } }: Hand, fd: number): number 
   const ino = w[at.handle + handle * HandleField.WORDS + HandleField.INODE]!
   w[at.inode + ino * InodeField.WORDS + InodeField.MODE] = 0
   return ino
+}
+/** From now on only the disk knows this name. Answers what to do when it has told. */
+function forgetName(h: Hand, path: string): () => void {
+  const { store: w, at } = h.world
+  const file = fileRow(h, path)
+  let child = at.dentry + DentryField.CHILD
+  while (w[child] !== file) child += DentryField.WORDS
+  const directory = fileRow(h, path.slice(0, path.lastIndexOf("/")))
+  const absent = at.inode + directory * InodeField.WORDS + InodeField.ABSENT
+  const hash = child - DentryField.CHILD + DentryField.HASH
+  const kept = w[hash]!
+  // Nobody finds the name by its text then, or goes where the path has led before.
+  w[hash] = ~kept
+  // It is odd only while names move.
+  w[Head.MOVED]! += 2
+  w[absent] = 1
+  return () => {
+    w[hash] = kept
+    w[absent] = 0
+  }
 }
 /** A program with a handler for HUP that makes calls itself, while a `read` waits. */
 async function readWithHandler(
@@ -1295,6 +1322,35 @@ const cases: Cases = {
     f.equal("calls in TypeScript", lanes.missed.join(), "")
     f.isWhole(lanes.h)
   },
+  // The first try has kept something for the disk by then, and hands the open file on to the next one.
+  async "a long file that can't be emptied leaves no descriptor"(f) {
+    const { lanes, first } = two(new Lanes(true))
+    const { h } = lanes
+    makeFarApart(h, LONG)
+    f.equal("another open", await first.open("/open/b", RIGHT_READ), 0)
+    const before = first.out
+    const disk = new ColdFile(h, "/open/a")
+    disk.comeBack()
+    const tell = forgetName(h, LONG)
+    let asked = 0
+    lanes.onLook = () => {
+      // It answers before the call looks, so that doesn't wait.
+      asked++
+      tell()
+      disk.answerInVain()
+    }
+    let cuts = 0
+    lanes.failsWith = (name) => (name === "truncate" && ++cuts > 0 ? Errno.IO : undefined)
+    f.equal("open", await lanes.through(first.open(LONG, RIGHT_WRITE, Open.TRUNC)), Errno.IO)
+    f.equal("how often it asks the disk", asked, 1)
+    f.equal("steps after the first one", cuts, 1)
+    lanes.onLook = () => {}
+    lanes.failsWith = () => undefined
+    f.equal("the next open", await first.open("/open/b", RIGHT_READ), 0)
+    f.equal("its descriptor", first.out, before + 1)
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(h)
+  },
   // A signal ends neither of them, and it would look as if one had.
   async "a file is cut in several steps while others have the lock"(f) {
     const { lanes, first } = two()
@@ -1331,7 +1387,9 @@ const cases: Cases = {
     f.equal("open", await first.open("/open/b", RIGHT_READ | RIGHT_WRITE), 0)
     const fd = first.out
     const pages = new Set<string>()
-    lanes.onCall = (name) => void pages.add(name)
+    lanes.onCall = (name) => {
+      if (name !== "reap") pages.add(name)
+    }
     first.bytes.set(all.subarray(0, one), BUFFER + 1)
     first.bytes.set(all.subarray(one), BUFFER + PIPE_BYTES)
     const pieces = first.list([BUFFER + 1, one], [BUFFER + PIPE_BYTES, other])

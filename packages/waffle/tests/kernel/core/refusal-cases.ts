@@ -1,7 +1,9 @@
 import { casesFor } from "./chosen-cases.ts"
 
 /** Each group has its own build directory and changes one file of the kernel. */
-const [CALLS, LOCK] = ["core/src/calls.rs", "ground/src/lock.rs"]
+const CALLS = "core/src/calls.rs"
+const LOCK = "ground/src/lock.rs"
+const SOCKETS = "ground/src/tables/sockets.rs"
 interface Planted {
   readonly rust: string
   /** What the compiler, the linker or the build says to it. Left out when it is right. */
@@ -23,6 +25,8 @@ const committed = (body: string): string =>
   call(
     `let mut outside = Outside::at_the_start(); ground::change::commit(&mut outside, Owner::at(i), |_| Ok(()), |change, ()| { ${body} }).is_ok() as u32`,
   )
+const wordAt = (place: string): string => call(`i ^ Network::word::<u32, { ${place} }>().get()`)
+const OUTSIDE_THE_WORDS = /E0080.*PLACE <= network::WORDS/s
 interface Group {
   readonly file: string
   readonly cases: Readonly<Record<string, Planted>>
@@ -122,6 +126,22 @@ const groups: Readonly<Record<string, Group>> = {
           "let Some(held) = Held::take(&mut Outside(()), Owner::at(i)) else { return 0 }; if head().undo().is(7) { held.give_up(); return 1 } held.finish(); 2",
         ),
       },
+    },
+  },
+  places: {
+    file: SOCKETS,
+    cases: {
+      "the last word that the sockets share": { rust: wordAt("network::WORDS - WORD") },
+      "a place between two words": {
+        rust: wordAt("1"),
+        refusal: /E0080.*PLACE as usize\)\.is_multiple_of/s,
+      },
+      "the first place behind the words": {
+        rust: wordAt("network::WORDS"),
+        refusal: OUTSIDE_THE_WORDS,
+      },
+      // Added to where the words begin, it would lead in front of them.
+      "a place that no memory has": { rust: wordAt("u32::MAX - 3"), refusal: OUTSIDE_THE_WORDS },
     },
   },
 }

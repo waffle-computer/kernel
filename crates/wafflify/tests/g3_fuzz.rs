@@ -304,6 +304,7 @@ fn interrupt_options(case: u64) -> InterruptOptions {
     InterruptOptions {
         profile: Profile::Ordinary,
         interval,
+        store_notes: None,
         policy,
     }
 }

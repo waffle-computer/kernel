@@ -190,7 +190,7 @@ function skipLimits(reader: BinaryReader, path: string, sharedAllowed: boolean):
   if (flags & 1) reader.integer()
 }
 
-function skipConstExpr(reader: BinaryReader, path: string, addressTaken: Set<number>): void {
+export function skipConstExpr(reader: BinaryReader, path: string, addressTaken: Set<number>): void {
   for (;;) {
     const opcode = reader.byte()
     if (opcode === WasmOp.End) return

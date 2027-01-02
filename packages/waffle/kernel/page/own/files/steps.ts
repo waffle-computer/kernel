@@ -3,7 +3,7 @@
  * lock was taken or the disk has to bring something. That is why no step opens something and then goes on: done again, it
  * would open it a second time, and nobody would know the first one any more. Open, use and close are steps of their own.
  */
-import { type ErrnoCode, Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
+import { Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
   ActsAs,
   type FileFacts,
@@ -11,62 +11,26 @@ import {
   type Refused,
   type SaidBeside,
 } from "../../../core.ts"
-import { Errno as KernelErrno, USER } from "../../../tables/layout.ts"
+import { USER } from "../../../tables/layout.ts"
 import {
   FileType,
   newStat,
   OpenFlag,
-  OUTSIDE,
   ROOT_INO,
   Errno as StoreErrno,
   type Stat as StoreStat,
   Time,
 } from "../../../tables/files.ts"
-import { Answer } from "../../../core/shared-numbers.ts"
+import { failureOf } from "../../../core/store-errors.ts"
 import { mustHaveVolume } from "../../loss.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { canceled } from "../last-calls.ts"
 import { fromStore } from "./paths.ts"
 import { isSameFile, ROOT } from "./rights.ts"
 
-type Failure = readonly [ErrnoCode, string]
-const IN_FOLDER: Failure = [
-  Errno.ENOTSUP,
-  "In a folder of the computer, which only programs can use",
-]
-const FAILURES: ReadonlyMap<number, Failure> = new Map<number, Failure>([
-  [StoreErrno.ACCES, [Errno.EACCES, "Permission denied"]],
-  [StoreErrno.AGAIN, [Errno.EAGAIN, "The file is not as expected"]],
-  [StoreErrno.BADF, [Errno.EBADF, "Not an open file"]],
-  [StoreErrno.BUSY, [Errno.EBUSY, "In use by the system"]],
-  [StoreErrno.EXIST, [Errno.EEXIST, "File exists"]],
-  [StoreErrno.FBIG, [Errno.EFBIG, "File too large"]],
-  [StoreErrno.INVAL, [Errno.EINVAL, "Invalid argument"]],
-  [StoreErrno.IO, [Errno.EIO, "The disk failed"]],
-  [StoreErrno.ISDIR, [Errno.EISDIR, "Is a directory"]],
-  [StoreErrno.LOOP, [Errno.ELOOP, "Too many symbolic links"]],
-  [KernelErrno.MFILE, [Errno.EMFILE, "The page has too many open files"]],
-  [StoreErrno.NAMETOOLONG, [Errno.ENAMETOOLONG, "File name too long"]],
-  [StoreErrno.NFILE, [Errno.ENFILE, "Too many open files in the system"]],
-  [StoreErrno.NOENT, [Errno.ENOENT, "No such file or directory"]],
-  [StoreErrno.NOMEM, [Errno.ENOMEM, "Out of memory"]],
-  [StoreErrno.NOSPC, [Errno.ENOSPC, "No space left"]],
-  [StoreErrno.NOSYS, [Errno.ENOSYS, "Not supported here"]],
-  [StoreErrno.NOTDIR, [Errno.ENOTDIR, "Not a directory"]],
-  [StoreErrno.NOTEMPTY, [Errno.ENOTEMPTY, "Directory not empty"]],
-  [StoreErrno.NOTSUP, [Errno.ENOTSUP, "Not supported"]],
-  // A FIFO, a socket, or a device that isn't there. The page never waits for the other end of a FIFO.
-  [StoreErrno.NXIO, [Errno.ENXIO, "Not a file with contents"]],
-  [StoreErrno.PERM, [Errno.EPERM, "Operation not permitted"]],
-  [StoreErrno.XDEV, [Errno.EXDEV, "On another file system"]],
-  // No page can have such a folder, and in Node and Bun only programs get into it so far. The core has a number of its own for it,
-  // which comes when the page asks what is at a path.
-  [-OUTSIDE, IN_FOLDER],
-  [-Answer.OUTSIDE, IN_FOLDER],
-])
 /** The error of the page for one of the store. `name` is the path as the store has it. */
 export function failure(errno: number, name: string): VfsErrnoError {
-  const [code, words] = FAILURES.get(errno) ?? [Errno.EIO, `Unknown error ${errno} of the store`]
+  const [code, words] = failureOf(errno)
   return new VfsErrnoError(code, `${words}: ${fromStore(name)}`)
 }
 /** What a step has answered, unless that is an errno. */

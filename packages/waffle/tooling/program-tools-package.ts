@@ -263,6 +263,8 @@ const KERNEL_ASSETS = {
   core: "kernel.wasm",
   /** `LANES_FILE` there. */
   lanes: "kernel-lanes.wasm",
+  /** `EXCHANGE_FILE` in `kernel/shared-memory/exchange/contract.ts`. */
+  exchange: "exchange.wasm",
   checksums: "kernel.sha256",
   /** The page's code imports it, so that it knows a module of another build. */
   inputHash: "kernel-build.ts",
@@ -270,7 +272,7 @@ const KERNEL_ASSETS = {
 export const KERNEL: BuiltWasm = {
   name: "Kernel",
   folder: "kernel/core",
-  modules: [KERNEL_ASSETS.core, KERNEL_ASSETS.lanes],
+  modules: [KERNEL_ASSETS.core, KERNEL_ASSETS.lanes, KERNEL_ASSETS.exchange],
   checksums: KERNEL_ASSETS.checksums,
   inputHash: KERNEL_ASSETS.inputHash,
 }

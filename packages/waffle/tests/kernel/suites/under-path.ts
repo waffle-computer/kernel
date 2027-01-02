@@ -13,6 +13,7 @@ import { planned } from "../runner/plan.ts"
 import { programFile, receiptOf } from "../runner/programs.ts"
 import { Site } from "../runner/sites.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { EXCHANGE_FILE } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
@@ -28,6 +29,7 @@ const TOOLS = "./tools/"
 const RUNTIME = FILES.slice(2)
 const MODULE = `${RUNTIME}${CORE_FILE}`
 const LANE_MODULE = `${RUNTIME}${LANES_FILE}`
+const EXCHANGE = `${RUNTIME}${EXCHANGE_FILE}`
 const PLACES_OF_PROGRAMS = [`${RUNTIME}programs/`, TOOLS.slice(2)]
 const PLAIN = "/usr/bin/plain"
 const PLAIN_FILE = `${TOOLS}plain.wasm`
@@ -164,6 +166,8 @@ const lost = (): Response =>
   new Response("", { status: NOT_FOUND, headers: { "cache-control": "max-age=3600" } })
 /** Many servers answer an unknown address with the app's page. */
 const appPage = (): Response => kept(HTML[Form.Module], "text/html")
+const mapping = (page: TestPage) => ask(page, "run", "/usr/bin/maps", "/work/mapped")
+const MAPPED = "stored in a mapping\n"
 const inShell = (page: TestPage) => ask(page, "run", SHELL, "-c", "echo again")
 const LANES = [
   LANE_MODULE,
@@ -203,6 +207,42 @@ async function afterWrongLanes(
     Array.from({ length: 2 }, () => ask(page, "run", PRINTER, "-e", "here")),
   )
   return { out: both.map(({ out }) => out).join(""), err: both.map(({ err }) => err).join("") }
+}
+/** The server gives something else for what a mapping needs. Two programs hear of it, and the next one can map again. */
+async function afterWrongExchange(
+  page: TestPage,
+  asked: Asked,
+  wrong: Pick<Wrong, "answer" | "says">,
+): Promise<Output> {
+  asked.wrong = { file: EXCHANGE, ...wrong }
+  const both = [await mapping(page), await mapping(page)]
+  const heard = await ask(page, "heard")
+  const why = unlike(
+    both.map(({ out, err }) => out + err),
+    Array(2).fill("map: I/O error\n"),
+  )
+  if (why) return { out: "", err: why }
+  const told = `RuntimeFileError: ${saysOf(page, EXCHANGE, wrong.says)}`
+  if (heard.length !== 1 || !heard[0]!.startsWith(told))
+    return { out: "", err: `the app heard ${JSON.stringify(heard)}` }
+  asked.wrong = undefined
+  return mapping(page)
+}
+/** The browser has kept something else from before the server had the right file. No Worker knows that yet, and the first one asks for it. */
+async function whenKept(
+  page: TestPage,
+  asked: Asked,
+  answer: NonNullable<Wrong["answer"]>,
+): Promise<Output> {
+  asked.wrong = { file: EXCHANGE, answer, says: "" }
+  await page.evaluate(
+    async (file) => void (await (await fetch(file, { cache: "reload" })).arrayBuffer()),
+    EXCHANGE,
+  )
+  asked.wrong = undefined
+  const got = await mapping(page)
+  const why = unlike([asked.wrongTimes, asked.timesOf(EXCHANGE)], [1, 1])
+  return why ? { out: got.out, err: `${got.err}the server was asked: ${why}` } : got
 }
 const saysOf = ({ url }: TestPage, file: string, says: string): string =>
   `Could not load ${new URL(PAGE.slice(1) + file, url).href}: ${says}`
@@ -285,6 +325,48 @@ const CASES: readonly Case[] = [
     loads: LANES,
     out: "adapter: here\nadapter: here\n",
     work: (page, run, asked) => afterWrongLanes(page, run, asked, appPage, /CompileError/),
+  },
+  {
+    name: "a program that maps a file",
+    loads: [EXCHANGE],
+    out: MAPPED,
+    async work(page, _run, asked) {
+      await inShell(page)
+      const early = asked.timesOf(EXCHANGE)
+      if (early !== 0) return { out: "", err: `${EXCHANGE} was wanted before anybody mapped` }
+      return mapping(page)
+    },
+  },
+  {
+    name: "a program that maps a file, after the server had lost what that needs",
+    loads: [EXCHANGE],
+    out: MAPPED,
+    work: (page, _run, asked) => afterWrongExchange(page, asked, { answer: lost, says: REFUSED }),
+  },
+  {
+    name: "a program that maps a file, after the server gave what that needs of another build",
+    loads: [EXCHANGE],
+    out: MAPPED,
+    async work(page, _run, asked) {
+      const other = await kernelOfAnotherBuild(EXCHANGE_FILE)
+      const answer = () => kept(other, WASM_TYPE)
+      return afterWrongExchange(page, asked, { answer, says: OTHER_VERSION })
+    },
+  },
+  {
+    name: "a program that maps a file, when the browser has kept that there is nothing for it",
+    loads: [EXCHANGE],
+    out: MAPPED,
+    work: (page, _run, asked) => whenKept(page, asked, lost),
+  },
+  {
+    name: "a program that maps a file, when the browser has kept what that needs of another build",
+    loads: [EXCHANGE],
+    out: MAPPED,
+    async work(page, _run, asked) {
+      const other = await kernelOfAnotherBuild(EXCHANGE_FILE)
+      return whenKept(page, asked, () => kept(other, WASM_TYPE))
+    },
   },
   {
     name: "files that are kept",
@@ -418,7 +500,7 @@ const suite: Suite = {
   limitMs: 4 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Package,
-  guests: () => kernelGuests("forker").concat(guestsApart("plain", "jsguest")),
+  guests: () => kernelGuests("forker", "maps").concat(guestsApart("plain", "jsguest")),
   build: buildClassic,
   run: underPath,
 }

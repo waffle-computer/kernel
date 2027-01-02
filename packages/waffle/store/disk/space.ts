@@ -289,9 +289,13 @@ export class Space {
         count += this.written.countWithout(this.used, segment)
     return count
   }
-  /** Those of them that contents may take. */
-  private get certain(): number {
+  /** Those of them that contents may take. A full device has room for them, unless it has lost what was written there. */
+  get certain(): number {
     return this.writtenFree - Math.min(this.whole, this.reserve) * SEGMENT_BLOCKS
+  }
+  /** All of the reserve was written once. */
+  get isReserveWritten(): boolean {
+    return this.whole >= this.reserve
   }
   /** Empty segments that can be taken now. */
   private get emptyNow(): number {

@@ -1,5 +1,5 @@
-// Non-threaded shared-memory C guest exercising live MAP_SHARED memfd_create,
-// file seals, copy-on-grow mmap/munmap, and shm_open/shm_unlink.
+// Shared memory without a pthread entry.
+#define WAFFLE_SHARED_MAPPINGS
 #define _GNU_SOURCE
 #ifdef __wasi__
 #define _WASI_EMULATED_MMAN
@@ -51,17 +51,13 @@ static void test_memfd_shared_grow_and_seals(void) {
   CHECK(madvise(first, WASM_PAGE, MADV_SEQUENTIAL) == 0);
   errno = EAGAIN;
   CHECK(posix_madvise(first, WASM_PAGE, POSIX_MADV_WILLNEED) == 0 && errno == EAGAIN);
-#ifdef __wasi__
-  errno = 0;
-  CHECK(msync(first, WASM_PAGE, MS_SYNC) == -1 && errno == ENOTSUP);
-#endif
+  CHECK(msync(first, WASM_PAGE, MS_SYNC) == 0);
 
   // Active writable MAP_SHARED blocks F_SEAL_WRITE with EBUSY.
   errno = 0;
   CHECK(fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) == -1 && errno == EBUSY);
 
-  // Copy-on-grow: enlarge the file, map 2 pages, verify preserved bytes and zero tail,
-  // write page 2, then unmap the superseded first mapping.
+  // The old mapping stays live until its own unmap.
   CHECK(ftruncate(fd, 2 * WASM_PAGE) == 0);
   char *grown = mmap(NULL, 2 * WASM_PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   CHECK(grown != MAP_FAILED && grown != first);
@@ -73,7 +69,7 @@ static void test_memfd_shared_grow_and_seals(void) {
   expect_pread(fd, 0, "page-one-data");
   expect_pread(fd, WASM_PAGE, "page-two-data");
 
-  // Unmapping the active view copies out its bytes so reads persist and F_SEAL_WRITE succeeds.
+  // The last unmap releases the write entitlement.
   CHECK(munmap(grown, 2 * WASM_PAGE) == 0);
   expect_pread(fd, 0, "page-one-data");
   expect_pread(fd, WASM_PAGE, "page-two-data");

@@ -1,6 +1,6 @@
-/* `<pthread.h>` is here only so that the program gets a memory that others can map, and `fork(` because the runner looks for it. */
+/* The runner looks for `fork(` in this file. */
 #define _GNU_SOURCE
-#include <pthread.h>
+#define WAFFLE_SHARED_MAPPINGS
 #include <signal.h>
 #include <sys/mman.h>
 #define SELF "/tests/shared-memory/share"

@@ -46,7 +46,14 @@ const PLAIN = "wasm32-wasip1"
 const THREADS = "wasm32-wasip1-threads"
 /** The browser sets memory of threads aside at the start, and other memory only when it is used. */
 const MOST_MEMORY = { [PLAIN]: 2_147_483_648, [THREADS]: 268_435_456 } as const
-const STACK = ["-Wl,-z,stack-size=1048576", "-Wl,--stack-first"]
+const STACK_BYTES = 1 << 20
+const STACK = [`-Wl,-z,stack-size=${STACK_BYTES}`, "-Wl,--stack-first"]
+// Leave the note table and 33 scratch areas between the stack and static data.
+const MAPPED_STACK = STACK.concat(`-Wl,--global-base=${4 << 20}`)
+const SHARED = ["-Wl,--import-memory", "-Wl,--shared-memory"]
+const PTHREAD = ["-pthread"].concat(SHARED)
+const SHARED_SINGLE = ["-matomics", "-mbulk-memory"].concat(SHARED)
+
 /** What a program needs beside the usual, by what is in its source. */
 interface Need {
   readonly when: RegExp
@@ -101,9 +108,9 @@ export interface Built {
 export async function buildForKernels(guests: readonly Guest[], out: string): Promise<Built[]> {
   if (guests.length === 0) return []
   const { sdk } = resolveWasiSdk(readWasiLibcPin(PACKAGE))
-  const prepare = await loadWafflify(
-    Bun.pathToFileURL(join(PACKAGE, "interrupt/wafflify-prepare.wasm")),
-  )
+  const driver = Bun.pathToFileURL(join(PACKAGE, "interrupt/wafflify-prepare.wasm"))
+  let plain: ReturnType<typeof loadWafflify> | undefined
+  let noted: ReturnType<typeof loadWafflify> | undefined
   const sysroots = new Map<WasiTarget, Promise<string>>()
   const sysrootFor = (target: WasiTarget): Promise<string> => {
     const known = sysroots.get(target) ?? findSysroot(target)
@@ -115,7 +122,10 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
   return onAll(guests, async (guest) => {
     const source = await placeOf(guest)
     const text = await Bun.file(source).text()
-    const target = (guest.isThreaded ?? isThreaded(text)) ? THREADS : PLAIN
+    // Only the threads sysroot can link shared memory, even without a pthread entry.
+    const mappings = /^#define\s+WAFFLE_SHARED_MAPPINGS\b/m.test(text)
+    const threads = guest.isThreaded ?? isThreaded(text)
+    const target = threads || mappings ? THREADS : PLAIN
     const ofSdk = isOfSdk(text)
     const sysroot = ofSdk ? join(sdk, SDK_SYSROOT) : await libraryFor(guest, target)
     const needs = NEEDS.filter(({ when }) => when.test(text))
@@ -131,10 +141,11 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     await ran(
       command.concat(
         ["--no-wasm-opt", "-O2", `-Wl,--max-memory=${MOST_MEMORY[target]}`],
-        STACK,
+        mappings ? MAPPED_STACK : STACK,
         [source],
         guest.support ?? [],
-        target === THREADS ? ["-pthread", "-Wl,--import-memory", "-Wl,--shared-memory"] : [],
+        threads ? PTHREAD : [],
+        mappings && !threads ? SHARED_SINGLE : [],
         objects,
         needs.flatMap(({ flags }) => flags),
         libraries.length > 0 ? wantedBy(libraries) : [],
@@ -144,12 +155,17 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     )
     const core = await Bun.file(raw).bytes()
     const made = libraries.length > 0 ? await linked(core, libraries) : core
+    const output = join(out, `${guest.name}.wasm`)
+    if (guest.isUnprepared ?? (ofSdk || isEngine(text))) {
+      await Bun.write(output, made)
+      return { guest, receipt: undefined }
+    }
     const profile = target === THREADS ? InterruptProfile.Supervised : InterruptProfile.Ordinary
-    const { bytes, receipt } =
-      (guest.isUnprepared ?? (ofSdk || isEngine(text)))
-        ? { bytes: made, receipt: undefined }
-        : await prepare(made, profile)
-    await Bun.write(join(out, `${guest.name}.wasm`), bytes)
+    const prepare = mappings
+      ? (noted ??= loadWafflify(driver, STACK_BYTES))
+      : (plain ??= loadWafflify(driver))
+    const { bytes, receipt } = (await prepare)(made, profile)
+    await Bun.write(output, bytes)
     return { guest, receipt }
   })
 }

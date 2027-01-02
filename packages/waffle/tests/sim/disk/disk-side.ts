@@ -4,6 +4,7 @@
  */
 import { DISK_OWNER, USER } from "../../../kernel/tables/layout.ts"
 import { DiskHold, END, FileState, Head } from "../../../kernel/tables/store.ts"
+import { FILE_LAG_MS } from "../../../store/clock.ts"
 import { eachRecord, Saved, SavedName, TYPE_SHIFT } from "../../../store/log/records.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
@@ -132,7 +133,8 @@ export class DiskSide implements Answering {
     const { file, checkpointAt, clock } = options
     this.file = file
     performance.now = () => clock.now + waited()
-    Date.now = () => dateOf(clock)
+    // The model gives the date the files should have.
+    Date.now = () => dateOf(clock) + FILE_LAG_MS
     const { make, answered } = tables.diskParts(() => this.onUnlocked())
     const { disk, saysAllIsThere } = open(tables, make, options)
     this.disk = disk

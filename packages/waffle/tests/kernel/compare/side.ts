@@ -411,9 +411,10 @@ export class Side {
       hasChanged: this.hasChanged(),
     }
   }
-  /** The tables go to `room`, if there is some. */
+  /** What there is after a stop and `mend`. The tables go to `room`, if there is some. */
   left(room?: Tables): Left {
-    return leftIn(comparable(this.live, room), this.onTerminals())
+    const tables = comparable(this.live, room)
+    return leftIn(tables, this.onTerminals())
   }
   private woken(): readonly number[] {
     return this.wakeWords().flatMap((word, slot) => (word === this.slept[slot] ? [] : [slot]))
