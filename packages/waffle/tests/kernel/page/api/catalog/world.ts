@@ -1,4 +1,6 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
+import { PathRows } from "../../../core/path-rows.ts"
+import { versionOf } from "../../../../../kernel/worker/task/program-facts.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { FileType } from "../../../../../kernel/tables/files.ts"
 import { Head } from "../../../../../kernel/tables/store.ts"
@@ -54,6 +56,12 @@ function hearing(places: Pick<PlaceFiles, "imageFile">, hear: (source: Int32Arra
     hear(source)
     return imageFile.call(places, path, source, size)
   }
+}
+
+/** The number of the adapter of what a path leads to. */
+export function adapterOf({ beside, image }: World, path: string): number {
+  const stat = new PathRows(beside.world).look(path, true)
+  return image.adapted.of({ ...stat, version: versionOf(stat) })
 }
 
 export class World {
