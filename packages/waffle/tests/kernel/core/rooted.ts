@@ -370,7 +370,11 @@ async function disturbed(
   const rival = new Rival(f, others)
   rival.become(before)
   const steps = new Steps(files)
-  const folder = await Folder.open(steps, "/", { links: Links.FOLLOWED, keepsName: false })
+  const folder = await Folder.open(steps, "/", {
+    links: Links.FOLLOWED,
+    keepsName: false,
+    asUser: false,
+  })
   const system = rival.system()
   left = at
   let result = "done"

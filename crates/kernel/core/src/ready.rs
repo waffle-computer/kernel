@@ -4,6 +4,7 @@
 //! [`lists_of`] which lists somebody has to be on to hear when that may have changed. Whoever changes such a file calls
 //! [`wake_waiters`](crate::waits::wake_waiters) for these lists. What the answers rest on is in the file of the feature.
 use crate::calls::{Behind, Caller};
+use crate::clock::{self, Look};
 use crate::pipes::{self, End};
 use crate::waits::look_again_at;
 use crate::{
@@ -13,7 +14,6 @@ use abi::layout::Errno;
 use abi::questions::{Ready, Want};
 use abi::times::Moment;
 use abi::{Refusal, Seen, Stop};
-use ground::host;
 use ground::ids::{FileId, Slot};
 use ground::lock::{self, Ending, Locked, Outside};
 use ground::packed::Packed;
@@ -22,16 +22,18 @@ use ground::tables::files::WaitList;
 /// What the clock says, if the call has looked at it. Most files don't care what time it is, and asking JavaScript takes as long
 /// as the rest of a short `poll`. So a call begins without it, and is made again when a file wants to know.
 #[derive(Clone, Copy)]
-#[repr(transparent)]
-pub struct Now(f64);
+pub struct Now(Look);
 impl Now {
-    const UNKNOWN: Now = Now(f64::NAN);
+    const UNKNOWN: Now = Now(Look {
+        own: Moment(f64::NAN),
+        told: Moment(f64::NAN),
+    });
     #[inline(always)]
-    pub fn moment(self) -> Result<Moment, Unsaid> {
-        if self.0.is_nan() {
+    pub fn look(self) -> Result<Look, Unsaid> {
+        if self.0.own.0.is_nan() {
             Err(Unsaid::NeedsClock)
         } else {
-            Ok(Moment(self.0))
+            Ok(self.0)
         }
     }
 }
@@ -100,7 +102,7 @@ pub fn asking<T>(
         match asked {
             Ok(value) => return Ok(value),
             Err(Halt::Stop(stop)) => return Err(stop),
-            Err(Halt::NeedsClock) => now = Now(host::moment(outside).0),
+            Err(Halt::NeedsClock) => now = Now(clock::look(outside)),
         }
     }
 }
@@ -155,7 +157,7 @@ fn readiness_of(
             // A later timer can restart the pass. Undo restores the source but cannot recall its wake,
             // so get the clock before asking for deferred input.
             if want.reads() && !pipe.row().source().is(None) {
-                now.moment()?;
+                now.look()?;
             }
             let has_bytes = want.reads() && pipes::readable(locked, pipe) != 0;
             let is_over = Ready::HANGUP.only_if(pipes::is_over(pipe));

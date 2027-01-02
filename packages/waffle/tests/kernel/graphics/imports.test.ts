@@ -82,6 +82,7 @@ async function withSignal(kind: "placement" | "parked", name: string, args: read
   const programCalls = {
     gone: () => false,
     spent: () => false,
+    core: { toldHere: () => performance.now() },
     tick: () => 0,
     deliverable: () => !did.includes("handler"),
   } as unknown as Parameters<typeof jspiPlacement<Task>>[0]

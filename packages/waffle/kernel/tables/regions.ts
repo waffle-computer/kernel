@@ -33,8 +33,11 @@ export const QUEUED_SIGNAL_BASE = MEMORY_MAP_BASE + MAX_MEMORY_MAPS * MEMORY_MAP
 export const PROCESS_TIMER_BASE = QUEUED_SIGNAL_BASE + MAX_QUEUED_SIGNALS * QUEUED_SIGNAL_WORDS
 export const PORT_BASE = PROCESS_TIMER_BASE + MAX_PROCESS_TIMERS * PROCESS_TIMER_WORDS
 export const PASSED_FILE_BASE = PORT_BASE + MAX_PORTS * PORT_WORDS
+/** Every Worker can raise the last reported monotonic time. Keep its double on a cache line of its own. */
+export const TOLD_BASE = PASSED_FILE_BASE + MAX_PASSED_FILES * PassedFile.WORDS
+export const TOLD_WORDS = 16
 /** From here on nothing is given out. */
-export const UNUSED_BASE = PASSED_FILE_BASE + MAX_PASSED_FILES * PassedFile.WORDS
+export const UNUSED_BASE = TOLD_BASE + TOLD_WORDS
 if (UNUSED_BASE > MODULE_BASE + MODULE_WORDS)
   throw new RangeError("the tables of features are too small")
 

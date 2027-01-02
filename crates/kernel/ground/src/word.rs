@@ -4,7 +4,7 @@
 use crate::abi::stored::Stored;
 use crate::abi::times::Moment;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicI32, AtomicI64, Ordering::SeqCst};
+use core::sync::atomic::{AtomicI32, AtomicI64, AtomicU64, Ordering::SeqCst};
 
 /// One word, or two for a time or a size.
 ///
@@ -211,6 +211,25 @@ impl<T: Stored<Bits = i32>> WithoutLock<'_, T> {
     #[inline(always)]
     pub fn replace(self, from: T::Written, to: T::Written) -> bool {
         self.0.exchange(from, to)
+    }
+}
+impl WithoutLock<'_, Moment> {
+    /// Makes it `moment`, unless it is later already. Answers what it says then. It writes nothing when it is later.
+    #[inline(always)]
+    pub fn raise(self, moment: Moment) -> Moment {
+        // SAFETY: a `Word<Moment>` is a double, so it has the size and the alignment of this. Nobody reads or writes it in another way.
+        let word = unsafe { AtomicU64::from_ptr(self.0.0.get().cast()) };
+        let mut bits = word.load(SeqCst);
+        loop {
+            let latest = Moment(f64::from_bits(bits));
+            if latest >= moment {
+                return latest;
+            }
+            match word.compare_exchange(bits, moment.0.to_bits(), SeqCst, SeqCst) {
+                Ok(_) => return moment,
+                Err(other) => bits = other,
+            }
+        }
     }
 }
 impl WithoutLock<'_, u32> {

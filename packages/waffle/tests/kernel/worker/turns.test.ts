@@ -1,4 +1,5 @@
 /** Who runs first when several programs of one Worker could go on. */
+import "./sleep-clock.ts"
 import { afterAll, beforeAll, expect, spyOn } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
