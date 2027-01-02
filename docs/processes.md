@@ -113,6 +113,6 @@ bounded windows, and the page's own UI keeps deciding its size until a view type
 [Build and run a pthread or fork example](guides/threads-and-fork.md)
 to compare the memory and launch requirements.
 
-To use `fork()` in a Preview 1 command, build with the [continuation fork profile](wasi-libc.md), run `wafflify process --receipt`, and register the output bytes and receipt together with `installPrograms()`. The built-in launcher enables [continuation fork](host-abi.md#continuation-fork) automatically for eligible commands.
+To use `fork()` in a Preview 1 command, build with the [continuation fork profile](wasi-libc.md), run `wafflify process --receipt`, and pass the output bytes and receipt together as `source` and `prepared`. Await [`installPrograms()`](guides/install-program-packages.md) before starting the command. The built-in launcher enables [continuation fork](host-abi.md#continuation-fork) automatically for eligible commands.
 
 The parent and child resume at the same call site with separate copies of linear memory. The parent receives the child PID and the child receives zero. If the child will immediately run another executable, `posix_spawn()` avoids copying the parent's memory.

@@ -2,7 +2,7 @@
 
 Use [the build and installation guide](guides/link-libraries.md) for a working
 C example. `linkedSource` from `@waffle-os/runtime/programs` returns a
-loader you can pass to a package or `registerProgram`.
+loader for the `source` field of a package program.
 
 ## Inputs
 

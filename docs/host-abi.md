@@ -260,9 +260,8 @@ unprepared bytes. It recognizes prepared bytes by their digest.
 ### Prepared programs
 
 A program can be prepared at build time: `wafflify process --receipt` instruments it, runs the
-fork transform when it imports `wafflify.suspend`, and writes a receipt beside it. For a registered
-command, pass the receipt as `prepared` on a `ProgramDefinition` with `source` or on a
-`PackageProgram`. For executable files, give the page's runtime the build receipts at startup.
+fork transform when it imports `wafflify.suspend`, and writes a receipt beside it. For an installed
+command, pass the receipt as `prepared` alongside `source` or `wasm` on a `PackageProgram`. For executable files, give the page's runtime the build receipts at startup.
 
 ```ts
 const runtime = createRuntime({ preparedReceipts: [receipt] })

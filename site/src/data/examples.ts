@@ -50,9 +50,9 @@ const tools = defineProgramPackage({
   programs: [{ path: "/usr/bin/cat", wasm: new URL("/cat.wasm", location.href) }],
 });
 
-const runtime = createRuntime({ programs: { onDemand: [tools] } });
+const runtime = createRuntime();
 try {
-  await runtime.programs.ready;
+  await runtime.programs.onDemand(tools);
   const terminal = runtime.openTerminal({ cols: 80, rows: 24 });
   const cat = runtime.spawn("/usr/bin/cat", [], {
     terminal, deadlineMs: 10_000,
