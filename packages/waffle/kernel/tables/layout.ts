@@ -301,6 +301,7 @@ export enum P {
   /**
    * Milliseconds saved by the first partial stream send or WAITALL receive on this thread. Only later steps of that
    * call use it. Zero allows an unlimited wait and all bits set forbid waiting. Between calls the word has no meaning.
+   * Waffle keeps the first timeout for every stream send, as Linux does for TCP, while Linux rereads it for Unix streams.
    */
   SocketLimit = 94,
   /**
