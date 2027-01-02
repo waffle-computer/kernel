@@ -1,7 +1,7 @@
 //! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
 //! a number which is cut to them stays inside the memory.
 use crate::abi::layout::{
-    DiskState, Durable, FileType, LoadState, ask, dentry, handle, head, inode, load, mount,
+    Absent, DiskState, Durable, FileType, LoadState, ask, dentry, handle, head, inode, load, mount,
     name_hash, overflow, page, store,
 };
 use crate::abi::stored::Stored;
@@ -50,11 +50,15 @@ row! {
         last: Word<OrZero<EntryId>> = LAST;
         parent: Word<OrZero<InodeId>> = PARENT;
         count: Word<u32> = COUNT;
-        /// Its names are on disk.
-        is_absent: Word<bool> = ABSENT;
+        absent: Word<Absent> = ABSENT;
         /// Of one that was removed: the number of the directory that it was in.
         above: Word<i32> = ABOVE;
         cookie: Word<i32> = COOKIE;
+        /// The table of those of its names that are only on the disk: the page with the numbers of its pages, how many names are in it, and
+        /// how many of its places are in use, with those that were given up.
+        away: Word<OrZero<PageId>> = AWAY;
+        away_count: Word<u32> = AWAY_COUNT;
+        away_used: Word<u32> = AWAY_USED;
 
         // Of everything else
 
@@ -196,10 +200,15 @@ impl NamePiece {
 /// The names with the same hash begin here.
 #[inline(always)]
 pub fn bucket(parent: InodeId, hash: u32) -> &'static Word<OrZero<EntryId>> {
-    let mixed =
-        (hash ^ parent.number().wrapping_mul(name_hash::WORD)).wrapping_mul(name_hash::BUCKET);
+    let in_parent = spread(hash ^ parent.number().wrapping_mul(name_hash::WORD));
     // SAFETY: there are as many buckets as the mask says, and one more.
-    unsafe { row_at(at::buckets(), (mixed ^ (mixed >> 15)) & at::bucket_mask()) }
+    unsafe { row_at(at::buckets(), in_parent & at::bucket_mask()) }
+}
+/// The same number, but with the high bits of it in the low ones too, which are all that a mask leaves.
+#[inline(always)]
+pub fn spread(hash: u32) -> u32 {
+    let mixed = hash.wrapping_mul(name_hash::BUCKET);
+    mixed ^ (mixed >> 15)
 }
 
 row! {
@@ -453,6 +462,11 @@ row! {
         places_lost: Word<i32> = PLACES_LOST;
         /// The first page that each Worker has taken for a long write, see `held_pages`.
         held: [Word<OrZero<PageId>>; Owner::MOST.next_power_of_two() as usize] = HELD;
+        /// The first one that the disk Worker has taken for the table of a directory, which it fills now.
+        away_first: Word<OrZero<PageId>> = AWAY_FIRST;
+        /// The first ones with what it has answered to those who list a directory, and the first that is kept for that.
+        answers_first: Word<OrZero<PageId>> = ANSWERS_FIRST;
+        answers_kept: Word<OrZero<PageId>> = ANSWERS_KEPT;
         /// The names of a directory that have come from the disk so far. No path leads to them yet, but they have rows, so each of these
         /// words is written down before it changes. Should the disk Worker be lost, somebody else can give them back.
         coming_first: Word<OrZero<EntryId>> = COMING_FIRST;

@@ -4,10 +4,7 @@ import { type FolderNode, Names, Place } from "./many-names-model.ts"
 import { hasRows, type InUse } from "./rows-needed.ts"
 
 const [SMALL, WITH] = ["/a", "/c"] as const
-/** The top folder, and the names of the three in it. */
-const FIXED = 4
-const free = ROWS - 1 - FIXED
-const unused: InUse = { kept: [], whole: [], mounted: undefined }
+const unused: InUse = { kept: [], unsaved: [], mounted: undefined }
 
 function namesWith(large: number, small = 0): Names {
   const names = new Names()
@@ -19,36 +16,25 @@ function namesWith(large: number, small = 0): Names {
 const at = (names: Names, path: string): FolderNode => names.folderAt(path).folder!
 const look = (names: Names, folder: string) => names.nodeAt(folder, "b").expected
 
-test("a folder fits when there is a row for each of its names", () => {
-  expect(hasRows(look(namesWith(free), LARGE), unused)).toBe(true)
-  expect(hasRows(look(namesWith(free + 1), LARGE), unused)).toBe(false)
+test("a new file needs one more row, regardless of the other names in its folder", () => {
+  const names = namesWith(400)
+  const files = Array.from(at(names, LARGE).names.values())
+  // The top folder, the large one, and the open files.
+  const room = ROWS - 3
+  expect(hasRows(look(names, LARGE), unused)).toBe(true)
+  const make = names.make(LARGE, "b")
+  expect(hasRows(make, { ...unused, kept: files.slice(0, room - 1) })).toBe(true)
+  expect(hasRows(make, { ...unused, kept: files.slice(0, room) })).toBe(false)
+  expect(hasRows(make, { ...unused, unsaved: files.slice(0, room) })).toBe(false)
 })
-test("a new file needs one more", () => {
-  expect(hasRows(namesWith(free - 1).make(LARGE, "b"), unused)).toBe(true)
-  expect(hasRows(namesWith(free).make(LARGE, "b"), unused)).toBe(false)
-  const names = namesWith(free)
-  expect(hasRows(names.link(LARGE, "f0", LARGE, "b"), unused)).toBe(true)
-})
-test("whoever has a folder open keeps the names above it, and not its own", () => {
-  const names = namesWith(90)
-  expect(hasRows(look(names, SMALL), { ...unused, kept: [at(names, LARGE)] })).toBe(true)
-  expect(hasRows(look(names, SMALL), { ...unused, whole: [at(names, LARGE)] })).toBe(false)
-})
-test("whoever has a file open keeps all names beside it", () => {
-  const names = namesWith(free - 4, 5)
-  const inLarge = names.nodeAt(LARGE, startName(0)).node!
-  expect(hasRows(look(names, SMALL), { ...unused, kept: [inLarge] })).toBe(false)
-  expect(hasRows(look(names, WITH), { ...unused, kept: [inLarge] })).toBe(true)
-})
-test("an open file without a name has a row, and keeps no folder", () => {
-  const names = namesWith(free)
-  const { node } = names.nodeAt(SMALL, "b")
-  expect(node).toBeUndefined()
-  names.make(SMALL, "b").apply()
-  const nameless = names.nodeAt(SMALL, "b").node!
-  names.remove(SMALL, "b").apply()
-  expect(hasRows(look(names, LARGE), { ...unused, kept: [nameless] })).toBe(false)
-  expect(hasRows(look(names, WITH), { ...unused, kept: [nameless] })).toBe(true)
+test("a link to an open file keeps the file once and both ways to it", () => {
+  const names = namesWith(400)
+  names.link(LARGE, "f0", SMALL, "link").apply()
+  const kept = Array.from(at(names, LARGE).names.values()).slice(0, ROWS - 4)
+  expect(hasRows(look(names, SMALL), { ...unused, kept })).toBe(true)
+  expect(hasRows(look(names, WITH), { ...unused, kept })).toBe(false)
+  names.remove(SMALL, "link").apply()
+  expect(hasRows(look(names, WITH), { ...unused, kept })).toBe(true)
 })
 test("files that are on no disk have half of the rows", () => {
   const names = namesWith(0)
@@ -66,7 +52,7 @@ test("files that are on no disk have half of the rows", () => {
 })
 test("a call that needs no names misses no row, whatever others have", () => {
   const names = namesWith(90)
-  const inUse = { ...unused, whole: [at(names, LARGE)] }
+  const inUse = { ...unused, unsaved: Array.from(at(names, LARGE).names.values()) }
   expect(hasRows({ needs: [] }, inUse)).toBe(true)
   expect(hasRows({ needs: [], makesIn: Place.DISK }, inUse)).toBe(false)
 })

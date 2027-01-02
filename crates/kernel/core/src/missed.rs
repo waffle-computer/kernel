@@ -2,7 +2,6 @@
 //! for it a name that isn't in memory or on the disk is missing. It wants to know which one that is, and in what directory.
 //!
 //! The note is in the Worker's area, in the words that say to the page what a program has missed. A call has only one of the two.
-use crate::needs::Need;
 use crate::path::Name;
 use abi::Refusal;
 use abi::layout::{Errno, Wants};
@@ -44,9 +43,6 @@ impl Missed {
 /// Why the page misses a name, which this notes.
 #[inline(always)]
 pub fn missing_here(area: &Area, directory: InodeId, name: Name) -> Refusal {
-    if directory.row().is_absent().get() {
-        return Need::Names(directory).note(area);
-    }
     let wanted = area.wanted();
     wanted.what().put(Wants::Name);
     wanted.of().put(Some(directory));

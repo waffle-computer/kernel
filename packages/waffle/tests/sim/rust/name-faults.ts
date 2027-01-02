@@ -4,8 +4,39 @@ import { WorldProperty } from "../engine.ts"
 import type { SeedFault } from "../seed-tests.ts"
 import { Crate } from "./crates.ts"
 
+export const tableStays = {
+  name: "a-removed-folder-keeps-its-table",
+  caughtBy: WorldProperty.NO_UNHANDLED_ERROR,
+  expectedCause: "scenario: Error: the kernel's tables are broken",
+  file: Crate.DISK_TAKE,
+  find: "        lose_table(edit, inode);\n",
+  replace: "",
+} satisfies SearchMutant & SeedFault
+
 /** How names leave memory, and how a folder is listed. Two programs in folders that don't fit together find these. */
 export const nameFaults: readonly (SearchMutant & SeedFault)[] = [
+  {
+    name: "a-name-stays-in-the-table-when-it-comes",
+    caughtBy: NamesCheck.ONCE,
+    file: Crate.SINGLE_NAME,
+    find: "        remove(edit, table, hash, given.cookie);\n",
+    replace: "",
+  },
+  {
+    name: "a-name-leaves-without-an-entry",
+    caughtBy: NamesCheck.ONCE,
+    file: Crate.DISK_NAMES,
+    find: "super::away::add(edit, table, row.hash().get(), row.cookie().get())",
+    replace: "true",
+  },
+  {
+    name: "a-page-of-an-answer-never-goes-back",
+    caughtBy: NamesCheck.WHOLE,
+    file: Crate.HELD_PAGES,
+    find: "        unused.add_held(locked, HeldPage(page));\n",
+    replace: "",
+  },
+  tableStays,
   {
     // The core frees no row of an open file, and stops there. The disk Worker makes most of these calls.
     name: "folder-with-an-open-file-leaves",
@@ -28,7 +59,7 @@ export const nameFaults: readonly (SearchMutant & SeedFault)[] = [
     name: "names-leave-and-nobody-knows",
     caughtBy: NamesCheck.ONCE,
     file: Crate.DISK_NAMES,
-    find: "        edit.set(row.is_absent(), true);\n",
+    find: "        edit.set(row.absent(), Absent::All);\n",
     replace: "",
   },
   {

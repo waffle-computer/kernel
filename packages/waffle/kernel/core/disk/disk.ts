@@ -4,9 +4,19 @@
  */
 import type { Changes, MakeHelpers } from "../../../store/disk/helpers.ts"
 import type { Copy } from "../../tables/disk.ts"
-import { AREA, FREE_ROWS, PAGES_EXPECTED, PAGES_GONE, TAKEN_PART } from "../area.ts"
+import {
+  AREA,
+  FREE_ROWS,
+  LISTED_NAME,
+  NAMES_LOOKED,
+  PAGES_EXPECTED,
+  PAGES_GONE,
+  TAKEN_PART,
+} from "../area.ts"
 import { type CoreModules, type Imports, RustCore } from "../core.ts"
 import type { TableOwner } from "../host/table-owner.ts"
+import { ListingsInRust } from "./listings.ts"
+import { limitsFor, type NameLimits } from "./limits.ts"
 import { type FreeRows, NamesInRust } from "./names.ts"
 import { MemoryInRust } from "./memory.ts"
 import { PagesInRust } from "./pages.ts"
@@ -50,11 +60,56 @@ interface DiskCalls {
   put_map(caller: number, inode: number, file: number, map: number): number
   expect_names(caller: number, inode: number, file: number, rows: number, entries: number): number
   put_names(caller: number, directory: number, count: number): number
+  put_one_name(
+    caller: number,
+    inode: number,
+    file: number,
+    before: number,
+    cookie: number,
+    missing: number,
+  ): number
+  let_some_go(
+    caller: number,
+    inode: number,
+    file: number,
+    keep: number,
+    from: number,
+    cookie: number,
+    left: number,
+    most: number,
+    files: number,
+    entries: number,
+  ): number
   names_there(caller: number, inode: number, file: number): number
   let_names_go(caller: number, inode: number, file: number, keep: number): number
   let_file_go(caller: number, inode: number, file: number): number
   count_free_rows(caller: number, rows: number, entries: number): number
   lose_saved_name(caller: number, inode: number, file: number): number
+  name_table_pages(cache: number): number
+  expect_away(caller: number, pages: number): number
+  away_there(caller: number, inode: number, file: number, names: number): number
+  give_away_up(caller: number): number
+  let_away_go(
+    caller: number,
+    inode: number,
+    file: number,
+    releaseNames: number,
+    keep: number,
+  ): number
+  find_away(caller: number, inode: number, file: number, hash: number): number
+  which_are_listed(caller: number, inode: number, file: number, count: number): number
+  names_behind(
+    caller: number,
+    inode: number,
+    file: number,
+    cookie: number,
+    from: number,
+    seen: number,
+    room: number,
+    most: number,
+  ): number
+  put_answer(caller: number, load: number, bytes: number): number
+  take_answers_back(caller: number): number
 }
 /** Whoever has to know on which lists the disk Worker has a file. */
 export type Listed = Pick<NamesInRust, "list">
@@ -91,6 +146,33 @@ export interface PagesExpected {
   /** The page of the file's map that has to be there before, as `MapPage`, or 0. */
   readonly map: number
 }
+/** The name of a directory at which a look at those in memory was last. */
+export interface NameSeen {
+  readonly entry: number
+  readonly cookie: number
+}
+/** Who has asked for what in a directory. */
+export interface Listing {
+  /** The row of `LOADS` with the question. */
+  readonly load: number
+  /** The row of the directory, and its number on the disk. */
+  readonly row: number
+  readonly file: number
+  /** What is behind this one. */
+  readonly cookie: number
+}
+/** A name that the tree has. */
+interface NameListed {
+  readonly hash: number
+  readonly cookie: number
+}
+/** Names of a directory that are in memory. */
+interface NamesBehind {
+  /** As `fd_readdir` gives them, on the stage until the next call. */
+  readonly entries: Uint8Array
+  readonly last: NameSeen
+  readonly isOver: boolean
+}
 /** What a part of a save took. */
 interface Part {
   readonly records: Int32Array
@@ -102,6 +184,7 @@ export class DiskCore {
   private readonly caller: number
   /** What a call is given, and the longer part of what it answers. */
   readonly stage: Int32Array
+  private readonly stageBytes: Uint8Array
   /** What a call says about the stage. */
   private readonly said: Int32Array
   private readonly pages: number
@@ -113,6 +196,7 @@ export class DiskCore {
     this.pages = around.at.pages
     const { buffer, byteOffset } = areaOf(modules, around.at, worker)
     this.stage = new Int32Array(buffer, byteOffset + AREA.DISK_STAGE, STAGE_WORDS)
+    this.stageBytes = new Uint8Array(buffer, this.stage.byteOffset, AREA.DISK_STAGE_BYTES)
     this.said = new Int32Array(buffer, byteOffset + AREA.OUT, TAKEN_PART.WORDS)
   }
   /** Makes a call again until it has got the lock. One that fails gives it back. */
@@ -251,6 +335,39 @@ export class DiskCore {
   putNames(directory: number, count: number): number {
     return this.made(() => this.calls.put_names(this.caller, directory, count))
   }
+  /** One name on the stage joins the directory before the next candidate for eviction. */
+  putOneName(row: number, file: number, before: NameSeen, missing = false): number {
+    return this.made(() =>
+      this.calls.put_one_name(this.caller, row, file, before.entry, before.cookie, Number(missing)),
+    )
+  }
+  /** Look at a bounded part of the directory, and say which name is next. */
+  letSomeGo(
+    row: number,
+    file: number,
+    keep: number,
+    from: NameSeen,
+    left: number,
+    most: number,
+    wanted: FreeRows,
+  ): { looked: number; next: NameSeen; made: FreeRows } {
+    const looked = this.made(() =>
+      this.calls.let_some_go(
+        this.caller,
+        row,
+        file,
+        keep,
+        from.entry,
+        from.cookie,
+        left,
+        most,
+        wanted.inodes,
+        wanted.entries,
+      ),
+    )
+    const next = { entry: this.stage[0]!, cookie: this.stage[1]! }
+    return { looked, next, made: this.freeRows() }
+  }
   /** They have all come. False when nobody needs them any more. */
   namesThere(inode: number, file: number): boolean {
     return this.made(() => this.calls.names_there(this.caller, inode, file)) !== 0
@@ -276,6 +393,75 @@ export class DiskCore {
   /** A name of a file in memory is gone from the disk. False when it has to stay for now. */
   loseSavedName(inode: number, file: number): boolean {
     return this.made(() => this.calls.lose_saved_name(this.caller, inode, file)) !== 0
+  }
+
+  /** The same size limit that the kernel uses when adding a new name. */
+  nameTablePages(pages: number): number {
+    return this.calls.name_table_pages(pages)
+  }
+  /**
+   * Takes free pages for the table of a directory, `pages` and one that has their numbers. Answers which one that is, or -errno when
+   * there are not enough. Nobody else uses them until `awayThere` or `giveAwayUp`.
+   */
+  expectAway(pages: number): number {
+    return this.made(() => this.calls.expect_away(this.caller, pages))
+  }
+  /** They are filled, and from now on the table of this directory. False when nobody needs it any more. */
+  awayThere(inode: number, file: number, names: number): boolean {
+    return this.made(() => this.calls.away_there(this.caller, inode, file, names)) !== 0
+  }
+  giveAwayUp(): void {
+    this.made(() => this.calls.give_away_up(this.caller))
+  }
+  /** As `Leaving`. With `keep`, -EAGAIN when all resident names can leave first. */
+  letAwayGo(inode: number, file: number, keep?: number): number {
+    return this.made(() =>
+      this.calls.let_away_go(this.caller, inode, file, Number(keep !== undefined), keep ?? 0),
+    )
+  }
+  /** The cookies of those names with this hash that are only on the disk, as the table of the directory has them. */
+  findAway(inode: number, file: number, hash: number): Int32Array {
+    const count = this.made(() => this.calls.find_away(this.caller, inode, file, hash))
+    return this.stage.slice(0, count)
+  }
+  /**
+   * What a listing shows of these names that the tree has, on the stage as `LISTED_NAME`. False when the directory has no table any
+   * more.
+   */
+  whichAreListed(inode: number, file: number, names: readonly NameListed[]): boolean {
+    for (const [i, { hash, cookie }] of names.entries()) {
+      const at = i * LISTED_NAME.WORDS
+      this.stage[at + LISTED_NAME.HASH] = hash
+      this.stage[at + LISTED_NAME.COOKIE] = cookie
+    }
+    const { length } = names
+    return this.made(() => this.calls.which_are_listed(this.caller, inode, file, length)) !== 0
+  }
+  /** Names behind `cookie` that are in memory, from the one behind `seen` on. It looks at `most`, or until these are more than `room` bytes. */
+  namesBehind(
+    { row, file, cookie }: Omit<Listing, "load">,
+    seen: NameSeen,
+    { room, most }: { readonly room: number; readonly most: number },
+  ): NamesBehind {
+    const { entry, cookie: last } = seen
+    const bytes = this.made(() =>
+      this.calls.names_behind(this.caller, row, file, cookie, entry, last, room, most),
+    )
+    const { said } = this
+    return {
+      entries: this.stageBytes.subarray(0, bytes),
+      last: { entry: said[NAMES_LOOKED.ENTRY]!, cookie: said[NAMES_LOOKED.COOKIE]! },
+      isOver: said[NAMES_LOOKED.IS_OVER] !== 0,
+    }
+  }
+  /** These entries are the answer to the question in this row of `LOADS`. False when there is no page for them now. */
+  putAnswer(load: number, entries: Uint8Array): boolean {
+    this.stageBytes.set(entries)
+    return this.made(() => this.calls.put_answer(this.caller, load, entries.length)) !== 0
+  }
+  /** The pages of answers that nobody waits for are free again. Answers how many others will be, once those who wait have read them. */
+  takeAnswersBack(): number {
+    return this.made(() => this.calls.take_answers_back(this.caller))
   }
 }
 type PageWords = readonly [page: number, file: number, index: number]
@@ -308,15 +494,19 @@ class ChangesInRust implements Changes {
 
 /** The helpers of a disk whose Worker has an instance of the module. */
 export const inRust =
-  (core: DiskCore): MakeHelpers =>
+  (core: DiskCore, overrides?: Partial<NameLimits>): MakeHelpers =>
   (given) => {
     const memory = new MemoryInRust(core, given)
-    const names = new NamesInRust(core, given)
+    const cache = new PagesInRust(core, given, memory)
+    const { pages, inodes } = given.at
+    const limits = { ...limitsFor(pages, inodes, core.nameTablePages(pages)), ...overrides }
+    const names = new NamesInRust(core, given, cache, limits)
     return {
       changes: new ChangesInRust(core, names),
       names,
-      cache: new PagesInRust(core, given, memory),
+      cache,
       memory,
+      listings: new ListingsInRust(core, given, cache, limits),
     }
   }
 

@@ -1,5 +1,5 @@
 import { Errno } from "../../../../kernel/tables/files.ts"
-import { ROOM_TRIES } from "../../../../kernel/tables/store.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { NAMES_MOST } from "../../rust/limits.ts"
 import { Ended } from "../calls.ts"
@@ -21,18 +21,15 @@ import {
   startName,
   TOP,
 } from "./many-names-input.ts"
-import { type Expected, FolderNode, Names, type Node, Place } from "./many-names-model.ts"
+import { type Expected, FolderNode, Names, type Node } from "./many-names-model.ts"
 import { HAS_CHANGES, LEFT_OUT } from "./many-names-notes.ts"
 import { type NamesVolume, openNames, useRust, WatchedFile } from "./many-names-volume.ts"
 import { type Finding, findingOf, fails, type Referee } from "./referee.ts"
-import { hasRows, type InUse, isNameless, type Needs } from "./rows-needed.ts"
+import { hasRows, type InUse, type Needs } from "./rows-needed.ts"
 
 /** Before one in so many of the disk Worker's writes and flushes, somebody looks at what a power cut would leave. */
 const PROBE_ONE_IN = 12
-/**
- * So often the disk Worker looks for questions before an act counts as one that never ends. Folders that don't fit together push each
- * other out until the kernel gives up, and an act has a few calls.
- */
+/** An act makes several calls. Even if each asks for names up to the limit, the disk Worker must finish answering. */
 const ROUNDS_MOST = 4 * NAMES_MOST
 /** A file says at most this, because each of its bytes does. */
 const VALUE_MOST = 255
@@ -350,13 +347,11 @@ class ManyNames implements Judge {
   }
   /** Whether the disk or the tables have too little room for the call, and it says which of the two. */
   private mayLack(errno: number, expected: Expected): boolean {
-    const { caller, isFull, referee } = this
+    const { caller, isFull } = this
     const isOfDisk = errno === -Errno.NOSPC
     if (!isOfDisk && errno !== -Errno.NOMEM) return false
-    const shortly = this.shortly(isOfDisk ? ROOM_TRIES : NAMES_MOST)
-    if (!caller!.hasLacked && hasRows(expected, this.inUse(caller!, shortly)))
+    if (!caller!.hasLacked && hasRows(expected, this.inUse(caller!)))
       return isOfDisk && isFull && Boolean(expected.grows)
-    referee.sometimes(NamesWitness.TOO_MANY)
     // A full disk, or a row for a new file that nobody can make free, is no lack of memory.
     return !isOfDisk || isFull || expected.makesIn !== undefined
   }
@@ -364,29 +359,11 @@ class ManyNames implements Judge {
     return this.file.isDiskFull || this.volume.isRefusing
   }
   /** What has rows beside the call of `program`. */
-  private inUse({ meanwhile }: Program, shortly: readonly Node[] = []): InUse {
+  private inUse({ keptMeanwhile }: Program): InUse {
     const { programs, mounted } = this
-    const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(meanwhile.kept))
+    const kept = programs.flatMap(({ uses }) => uses).concat(Array.from(keptMeanwhile))
     const unsaved = this.isFull ? Array.from(this.unsaved) : []
-    return { kept, whole: unsaved.concat(shortly), mounted }
-  }
-  /**
-   * What has rows only for some time: the folders that another call has needed meanwhile, and what is removed. A call misses these rows
-   * only when its names were pushed out as often as it may ask.
-   */
-  private shortly(most: number): readonly Node[] {
-    const { meanwhile, calls } = this.caller!
-    if (calls.asked < most) return []
-    return Array.from<Node>(meanwhile.needed).concat(this.removed)
-  }
-  /**
-   * Files and folders whose removal isn't saved. That they excuse a call is an allowance for the core as it is. Two folders can push each
-   * other out while the last row that the call lacks is one of these. Each of them finds room when it comes, and only a lack of room
-   * makes the disk Worker save, so the call gives up before that. Once the core saves first, this goes, and the call in "a removed
-   * folder keeps its row until a save" has to succeed.
-   */
-  private get removed(): readonly Node[] {
-    return Array.from(this.unsaved).filter((node) => node.place === Place.DISK && isNameless(node))
+    return { kept, unsaved, mounted }
   }
   /** The top of the volume in memory, when there is one. */
   private get mounted(): FolderNode | undefined {
@@ -419,6 +396,7 @@ class ManyNames implements Judge {
   }
   private lookAround(): void {
     this.mustBeWhole(this.volume)
+    if (this.volume.w[Head.ANSWERS_KEPT]) this.referee.sometimes(NamesWitness.TABLE)
     if (this.volume.disk.names.evicted > 0) this.referee.sometimes(NamesWitness.LEFT)
   }
   /** At the end everybody gets an answer, and all of it is saved. */

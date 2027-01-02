@@ -4,6 +4,7 @@ import { Head, InodeField as I, fileAt, FIRST_VOLUME, PAGE } from "../../../kern
 import { volumeIn } from "../../../kernel/tables/mounts.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
 import { TYPE_SHIFT } from "../../../store/log/records.ts"
+import { checkAwayOnDisk } from "./away.ts"
 import { pageAt } from "./map.ts"
 import { MOST_PROBLEMS, type Tables } from "./tables.ts"
 
@@ -41,6 +42,7 @@ export function checkDisk(store: Tables, disk: SharedDisk, others = 0): string[]
     if (logs.has(Math.floor(block / SEGMENT_BLOCKS))) say(`block ${block} lies in a log`)
   if (disk.space.logs !== logs.size) say(`${disk.space.logs} segments with logs, want ${logs.size}`)
   for (const problem of disk.index.problems()) say(problem)
+  checkAwayOnDisk(store, disk, say)
   return bad.concat(checkPlaces(store, disk))
 }
 

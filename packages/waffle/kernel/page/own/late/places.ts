@@ -16,6 +16,7 @@ import { Head } from "../../../tables/store.ts"
 import { nextTurn } from "../../../tables/sleep.ts"
 import { nsAt } from "../../../../store/time.ts"
 import type { PageFiles } from "../../page-files.ts"
+import { namesIn } from "../files/listing.ts"
 import { within } from "../files/paths.ts"
 import { isSameFile } from "../files/rights.ts"
 import { must, Steps } from "../files/steps.ts"
@@ -134,7 +135,7 @@ export class Places {
     path: string,
     seen: StoreStat,
   ): Promise<readonly string[] | undefined> {
-    const { files, steps } = this
+    const { steps } = this
     const flags = OpenFlag.DIRECTORY | OpenFlag.READ | OpenFlag.NOFOLLOW
     const handle = await steps.call((rust, acts) => rust.open(path, flags, 0, { acts }))
     if (
@@ -145,14 +146,9 @@ export class Places {
       return undefined
     return steps.using(must(handle, path), path, async () => {
       if (!isSameFile(await steps.statOpen(handle, path), seen)) return undefined
-      let names: string[] = []
-      await steps.step(path, () => {
-        names = []
-        return files.readdir(handle, 0, (name, _ino, type) => {
-          if (type === FileType.DIR && name !== "." && name !== "..") names.push(name)
-          return true
-        })
-      })
+      const names: string[] = []
+      for (const { name, type } of await namesIn(steps, handle, path))
+        if (type === FileType.DIR) names.push(name)
       return names
     })
   }

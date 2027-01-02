@@ -1,7 +1,10 @@
 /** One file or directory at a time on tables that no other Worker is changing. */
+import type { PageLoader } from "../../../store/disk/disk-loads.ts"
+import { tableOf } from "../audit/away.ts"
 import { copyOverflow, nameReader } from "../audit/names.ts"
 import type { Tables } from "../audit/tables.ts"
 import {
+  Absent,
   DentryField as D,
   fileAt,
   HAS_SOURCE,
@@ -24,6 +27,36 @@ export class FileRows {
     this.at = at
     this.sizes = new Float64Array(w.buffer, w.byteOffset, w.length / 2)
     this.name = nameReader(tables)
+  }
+
+  /** Keep cookies rather than rows across visits. A later lookup can evict an earlier
+   * sibling, and a directory with a table need never fit all at once. */
+  *loadedEntries(row: number, path: string, disk?: PageLoader): Iterable<number> {
+    const bring = (hash?: number): void => {
+      const answer = disk?.names(row, hash)
+      if (answer !== 0) throw new Error(`cannot load names of ${path}: ${answer}`)
+    }
+    if (this.inode(row, I.ABSENT) === Absent.ALL) bring()
+    if (this.inode(row, I.ABSENT) === Absent.NONE) {
+      yield* this.entries(row)
+      return
+    }
+    const table = tableOf(this, row)
+    if (!table) throw new Error(`no table for ${path}`)
+    const all = new Map(table.names)
+    for (const entry of this.entries(row))
+      all.set(this.w[entry + D.COOKIE]!, this.w[entry + D.HASH]!)
+    for (const [cookie, hash] of Array.from(all).toSorted(([one], [other]) => one - other)) {
+      const here = this.withCookie(row, cookie)
+      if (!here) bring(hash)
+      const found = here || this.withCookie(row, cookie)
+      if (!found) throw new Error(`name ${cookie} of ${path} stays away`)
+      yield found
+    }
+  }
+  private withCookie(row: number, cookie: number): number {
+    for (const entry of this.entries(row)) if (this.w[entry + D.COOKIE] === cookie) return entry
+    return 0
   }
 
   *entries(directory: number): Iterable<number> {

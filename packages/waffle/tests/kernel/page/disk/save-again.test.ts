@@ -48,11 +48,15 @@ class Eyes implements PageView {
     return () => (this.see = () => {})
   }
 }
-type Played = Omit<RefusingDisk, "memory" | "core" | "at">
+type Played = Omit<RefusingDisk, "memory" | "core" | "at" | "isWritten">
 /** Somebody who deletes a file at that moment. */
 const lateAt = (moment: Moment): LateFile => ({ moment, isSaved: oneWord(), isDone: oneWord() })
 const oneWord = (): Int32Array =>
   new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+const raise = (word: Int32Array): void => {
+  Atomics.store(word, 0, 1)
+  Atomics.notify(word, 0)
+}
 /** What happens once the disk Worker has said it. */
 type Then = Partial<Readonly<Record<Told, () => void>>>
 interface Ending {
@@ -72,9 +76,7 @@ async function page(disk: Played, then: Then = {}): Promise<Ending> {
   const beside = new Beside(memory, at)
   const deleteLate = (): void => {
     expect(beside.system.unlink(GONE)).toBe(0)
-    const { isDone } = disk.late!
-    Atomics.store(isDone, 0, 1)
-    Atomics.notify(isDone, 0)
+    raise(disk.late!.isDone)
   }
   const told: Told[] = []
   const quiet = new QuietWorker()
@@ -93,9 +95,11 @@ async function page(disk: Played, then: Then = {}): Promise<Ending> {
       then[data]?.()
     }
   })
-  worker.postMessage({ ...tables, at, ...disk } satisfies RefusingDisk)
+  const isWritten = oneWord()
+  worker.postMessage({ ...tables, at, isWritten, ...disk } satisfies RefusingDisk)
   await Promise.race([mounted, failed])
   expect([LAST, GONE].map((path) => beside.system.write(path, BYTES))).toEqual([PAGE, PAGE])
+  raise(isWritten)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const words: StoreWords = { w, at }
   const own = await startMounted({}, quiet)

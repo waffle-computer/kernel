@@ -47,6 +47,8 @@ export const Device = {
 export type Device = (typeof Device)[keyof typeof Device]
 export interface RefusingDisk extends TestMemory {
   readonly at: KernelLayout
+  /** Becomes 1 once the page has written its files. The disk begins after that, because a write would wait for one that refuses. */
+  readonly isWritten: Int32Array
   /** What each write finds, once the volume is mounted. */
   readonly writes: readonly Device[]
   /** What any later one finds. */
@@ -179,7 +181,7 @@ class RefusingFile extends MemoryFile implements OpenFile {
 
 async function serve(refusing: RefusingDisk): Promise<void> {
   await chosen
-  const { at, writes, rest, late, isCleared = false, isSilent = false } = refusing
+  const { at, isWritten, writes, rest, late, isCleared = false, isSilent = false } = refusing
   const memory = receivedMemory(refusing)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const device = new RefusingFile(new LateProgram(w, late), isCleared, isSilent)
@@ -194,6 +196,7 @@ async function serve(refusing: RefusingDisk): Promise<void> {
   disk.commit()
   Object.assign(device, { writes: writes.slice(), rest })
   tell(Told.MOUNTED)
+  Atomics.wait(isWritten, 0, 0)
   const takeLock = async (): Promise<void> => tell(Told.TAKEN)
   const giveLockBack = async (): Promise<void> => tell(Told.GIVEN)
   try {

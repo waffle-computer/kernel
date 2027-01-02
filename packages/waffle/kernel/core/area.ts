@@ -182,6 +182,25 @@ export const FREE_ROWS = {
   WORDS: 2,
 } as const
 /**
+ * An entry of a directory as `fd_readdir` of Preview 1 gives it, in bytes: where to go on behind it, the number of the file, how long the
+ * name is, the type and the name. The next one follows without a gap.
+ */
+export const DIRENT = { GO_ON: 0, FILE: 8, NAME_BYTES: 16, TYPE: 20, NAME: 24 } as const
+/**
+ * A name that the tree has, in words. The disk Worker says on its stage which one it is, and `which_are_listed` puts in the same place what
+ * a listing shows of it: a file and its `FileType`, or in place of the file one of `ListedAs`.
+ */
+export const LISTED_NAME = { HASH: 0, COOKIE: 1, FILE: 0, TYPE: 1, WORDS: 2 } as const
+/** How far `names_behind` has looked, from `OUT` on, in words. */
+export const NAMES_LOOKED = {
+  /** The row of the name at which it looked last, and its cookie. */
+  ENTRY: 0,
+  COOKIE: 1,
+  /** 1 when none comes behind that. */
+  IS_OVER: 2,
+  WORDS: 3,
+} as const
+/**
  * What `put_names` finds on the disk Worker's stage for each name, in words. The name follows, in whole words. For a file that has no
  * row yet, then come its inode as in `Saved`, the words of its row for the first pages, and its text.
  */

@@ -3,7 +3,10 @@ import {
   AskField,
   Head,
   IS_RETIRED,
+  LOAD_HASH,
+  LOAD_LIST,
   LOAD_NAMES,
+  LOAD_TABLE,
   LOAD_ROOM,
   LoadField,
   LoadState,
@@ -84,6 +87,9 @@ function wanted({ files }: Seen, inode: number, first: number, count: number): s
   if (first === LOAD_ROOM) return "room"
   const file = files.pathOf(inode) ?? "a file without a name"
   if (first === LOAD_NAMES) return `the names in ${file}`
+  if (first === LOAD_TABLE) return `the name table of ${file}`
+  if (first === LOAD_HASH) return `hash ${count} in ${file}`
+  if (first === LOAD_LIST) return `a listing of ${file} behind ${count}`
   return `${count} pages of ${file} from ${first} on`
 }
 export const questions: Part = (seen, all) => {

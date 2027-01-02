@@ -1,4 +1,5 @@
 import { Head } from "../../../kernel/tables/store.ts"
+import { checkAnswers } from "./answers.ts"
 import { checkInodes } from "./inodes.ts"
 import { listsOf } from "./lists.ts"
 import { namesOf } from "./names.ts"
@@ -33,5 +34,6 @@ export function checkHeld(store: Tables): string[] {
   inUse("inode", Head.INODE_HIGH, tree.reached)
   const pages = checkInodes(store, lists, tree, say)
   checkPages(store, lists, pages, say)
+  checkAnswers(store, say)
   return bad
 }

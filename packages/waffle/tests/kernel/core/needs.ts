@@ -31,6 +31,7 @@ import {
   LoadField,
   LoadState,
   MountField,
+  ROOM_TRIES,
   STEP_PAGES,
 } from "../../../kernel/tables/store.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
@@ -1557,6 +1558,38 @@ const cases: Cases = {
     f.equal("it asked once", cold.parks, 1)
     f.isWhole(h)
   },
+  "a call finds room on a full disk, however many directories had to come before that"(f) {
+    // A long walk leaves tables behind. Give the page and program separate cold trees.
+    const makePath = (): Cold => {
+      const cold = new Cold(f)
+      for (const path of above) cold.gives("a directory", (h) => mkdir(h, path), 0)
+      cold.near.forget()
+      cold.fillUp(true)
+      return cold
+    }
+    const above = Array.from({ length: ROOM_TRIES + 1 }, (_, i) => `/open/deep${"/d".repeat(i)}`)
+    const deep = above.at(-1)!
+    const program = makePath()
+    program.gives("a program makes one more", (h) => mkdir(h, `${deep}/program`), 0)
+    f.isTrue(`it has asked ${program.parks} times`, program.parks > ROOM_TRIES)
+    f.isWhole(program.h)
+
+    const cold = makePath()
+    const { h } = cold
+    const { rust } = new OwnPage(h.world)
+    const make = (): number | undefined =>
+      rust.mkdir(`${deep}/page`, 0o755, { acts: ActsAs.Itself })
+    let waits = 0
+    let made = make()
+    for (; made === BLOCK && waits < MOST_PARKS; made = make()) {
+      waits++
+      cold.serve()
+    }
+    rust.over()
+    f.equal("the page makes one more", made, 0)
+    f.isTrue(`it has asked ${waits} times`, waits > ROOM_TRIES)
+    f.isWhole(h)
+  },
   // Each of them keeps a row in memory until it is saved, and without rows nobody can look into a directory that is on the disk.
   "after any number of renames on a full disk, a file in a directory that has left memory can be deleted"(
     f,
@@ -1695,6 +1728,33 @@ const cases: Cases = {
       thrownBy(() => host.wait(0, 0, 0, 0)),
       `Error: wait_into ${why}`,
     )
+  },
+  "a host can ask for every directory of a cold path before it opens a program"(f) {
+    const cold = new Cold(f)
+    const { h } = cold
+    let directory = "/open"
+    for (let i = 0; i <= ROOM_TRIES; i++) {
+      directory += "/cold"
+      cold.gives("mkdir", (h) => mkdir(h, directory), 0)
+    }
+    const path = `${directory}/program`
+    const { task, world } = h
+    world.root.put(path, Uint8Array.of(1), 0o755)
+    const programs = programsFor(world.calls)
+    const by = new Unfinished(task.slot)
+    const open = (): number => {
+      const facts = untilDone(f, h, () => programs.open(task, path, by))
+      if (typeof facts === "number") return facts
+      const byte = new Uint8Array(1)
+      const read = () => programs.read(task.slot, facts.handle, byte, 0, by)
+      const count = untilDone(f, h, read)
+      programs.close(task.slot, facts.handle, by)
+      f.equal("contents", byte[0], 1)
+      return count
+    }
+    cold.cold("opening the program", open, 1)
+    f.isTrue("more questions than tries for room", cold.parks > ROOM_TRIES)
+    f.isWhole(h)
   },
   "a fragmented program loads with a full disk and hardly any free pages"(f) {
     const source = ending(37, 11 * PAGE_BYTES)

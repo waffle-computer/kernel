@@ -81,7 +81,7 @@ for socket operations.
 | `fd_filestat_set_size`, `fd_advise` | Set the size in bytes, or give advice 0–5. Advice does not change file contents. Pipes and FIFOs give `ESPIPE` for advice. |
 | `fd_allocate` | Take a signed i64 offset and length, and reserve that range. The file grows if the range ends behind it. See [reserving space](storage.md#reserving-space-in-a-file). |
 | `fd_sync`, `fd_datasync` | Wait for a [save](#booted-pid-1-systems-sync2-and-reboot2). |
-| `fd_readdir` | Start at cookie 0. Entries have u64 next cookie and inode, u32 name length at 16 and type byte at 20. The name follows the 24-byte header without a NUL. Retry a partial entry from the previous cookie. |
+| `fd_readdir` | Start at cookie 0. Entries have u64 next cookie and inode, u32 name length at 16 and type byte at 20. The name follows the 24-byte header without a NUL. Retry a partial entry from the previous cookie. A disk error ends the call, also behind entries that it has read. |
 | `path_open`, `path_create_directory` | Use the [open flags and defaults](#libc-profile-imports). |
 | `path_link`, `path_rename`, `path_symlink`, `path_readlink`, `path_unlink_file`, `path_remove_directory` | Use [byte paths](#byte-pathnames). Readlink requires nonzero capacity (`EINVAL` otherwise), copies at most that many bytes without a NUL and writes a u32 count. |
 | `poll_oneoff` | See [poll records and flags](#poll-state). |

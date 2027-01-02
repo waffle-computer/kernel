@@ -89,6 +89,14 @@ export const DiskList = {
   LOOSE: 4,
 } as const
 
+/** What a listing shows of a name that the tree has, in place of its file, see `LISTED_NAME`. No file has one of these numbers. */
+export const ListedAs = {
+  /** It isn't shown: it was removed, and the tree doesn't know that yet. Or it is a device that isn't there now. */
+  LEFT_OUT: 0,
+  /** It is only on the disk, so the tree says what it leads to. */
+  SAVED: -1,
+} as const
+
 /** What has become of a directory whose names were to leave memory, or of a file. */
 export const Leaving = {
   /** Something of it is in use, or not saved. */

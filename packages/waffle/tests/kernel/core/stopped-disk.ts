@@ -10,10 +10,15 @@ import type { SavedEntry } from "../../../store/disk/saved-names.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Leaving } from "../../../kernel/core/shared-numbers.ts"
 import {
+  AWAY_COOKIE,
+  AWAY_FIRST_PAGE,
+  AWAY_HASH,
+  AWAY_WORDS,
   COLD_MAP,
   DIRECT_PAGES,
   DiskState,
   fileAt,
+  FIRST_COOKIE,
   InodeField,
   NAME_LENGTH,
   PAGE,
@@ -23,9 +28,12 @@ import {
 } from "../../../kernel/tables/store.ts"
 import { eachRecord, Saved, SavedName } from "../../../store/log/records.ts"
 import type { Copy } from "../../../kernel/tables/disk.ts"
+import { hashOf, spread } from "../../../kernel/tables/name-hash.ts"
 import { DISK_OWNER, P } from "../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import type { Tables } from "../compared-tables.ts"
 import { LONG, newWorker, OTHER, type World } from "../world.ts"
+import { entriesOf as shownAs } from "./listed-names.ts"
 import {
   fillAt,
   link,
@@ -286,6 +294,49 @@ function comes(disk: DiskCore, { inode, file, names, here }: Cold, asFor = file)
 }
 let cold: Cold
 
+/** The names of that directory are only on the disk, and the pages for a table of them are filled. */
+function tableFilled(h: Hand): void {
+  cold = awayCold(h)
+  fillTable(h, beside(h))
+}
+/** One page has room for all of them. */
+function fillTable(h: Hand, disk: DiskCore): void {
+  const { w, at } = h.world.files
+  const numbers = at.page + disk.expectAway(1) * PAGE_WORDS
+  const first = at.page + w[numbers + AWAY_FIRST_PAGE]! * PAGE_WORDS
+  w.fill(0, first, first + PAGE_WORDS)
+  const mask = PAGE_WORDS / AWAY_WORDS - 1
+  for (const { name, length, cookie } of cold.names) {
+    let place = spread(hashOf(name, length)) & mask
+    while (w[first + place * AWAY_WORDS + AWAY_COOKIE] !== 0) place = (place + 1) & mask
+    w[first + place * AWAY_WORDS + AWAY_HASH] = hashOf(name, length)
+    w[first + place * AWAY_WORDS + AWAY_COOKIE] = cookie
+  }
+}
+const isTable = (disk: DiskCore): void => {
+  const { inode, file, names } = cold
+  expect("the table is there", disk.awayThere(inode, file, names.length), true)
+}
+function withTable(h: Hand): void {
+  tableFilled(h)
+  isTable(beside(h))
+}
+
+const FIRST_NAME = { entry: 0, cookie: 0 }
+function singleName(disk: DiskCore, index = 0): void {
+  const { inode, file, names, here } = cold
+  const name = names[index]!
+  putGiven(disk.stage, 0, name, here.get(name.file) ?? 0)
+  expect("a name comes", disk.putOneName(inode, file, FIRST_NAME) > 0, true)
+}
+
+/** The question of the first process. It waits for nothing, so whatever it gets is over at once. */
+const ASKED = FIRST_PROCESS_LOAD
+/** What a listing shows, in two pages. */
+const ENTRIES = shownAs(
+  Array.from({ length: 50 }, (_, i) => ({ cookie: FIRST_COOKIE + i, file: 1, name: LONG })),
+)
+
 /** The first process waits for a page of its file that only the disk has. */
 export function awaitDisk(h: Hand): void {
   const { files, by } = h.world
@@ -475,6 +526,99 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
     call: (h) =>
       expect("the file", coreOf(h.world).letFileGo(shared.inode, shared.file), Leaving.Gone),
     halfway: true,
+    several: true,
+    worker,
+  },
+  "take pages for the table of a directory": {
+    prepare: (h) => void (cold = awayCold(h)),
+    call: (h) => expect("pages", coreOf(h.world).expectAway(2) > 0, true),
+    // A page that is free again may still say that it is held, so the tables are right, but not word for word as before.
+    several: true,
+    worker,
+  },
+  "nobody needs the pages for a table": {
+    prepare: tableFilled,
+    call: (h) => coreOf(h.world).giveAwayUp(),
+    worker,
+  },
+  "a directory gets a table": {
+    prepare: tableFilled,
+    call: (h) => isTable(coreOf(h.world)),
+    worker,
+  },
+  "a directory gets another table": {
+    prepare(h) {
+      withTable(h)
+      fillTable(h, beside(h))
+    },
+    call: (h) => isTable(coreOf(h.world)),
+    worker,
+  },
+  "a saved name comes alone": {
+    prepare: withTable,
+    call: (h) => singleName(coreOf(h.world)),
+    worker,
+  },
+  "a neighbour comes after the requested name": {
+    prepare(h) {
+      withTable(h)
+      singleName(beside(h))
+    },
+    call: (h) => singleName(coreOf(h.world), 1),
+    worker,
+  },
+  "a saved name leaves alone": {
+    prepare(h) {
+      withTable(h)
+      singleName(beside(h))
+    },
+    call(h) {
+      const disk = coreOf(h.world)
+      const { made } = disk.letSomeGo(cold.inode, cold.file, 0, FIRST_NAME, 0, 1, {
+        inodes: 1,
+        entries: 1,
+      })
+      expect("it has left", made.entries > 0, true)
+    },
+    worker,
+  },
+  "a directory loses its table": {
+    prepare: withTable,
+    call: (h) =>
+      expect("the table", coreOf(h.world).letAwayGo(cold.inode, cold.file), Leaving.Gone),
+    worker,
+  },
+  "somebody gets an answer to a listing": {
+    prepare: withTable,
+    call: (h) => expect("room for it", coreOf(h.world).putAnswer(ASKED, ENTRIES), true),
+    // As with the pages for a table.
+    several: true,
+    worker,
+  },
+  "nobody waits for the answers to two listings any more": {
+    prepare(h) {
+      withTable(h)
+      const disk = beside(h)
+      for (const load of [ASKED, ASKED + 1])
+        expect("room for it", disk.putAnswer(load, ENTRIES), true)
+    },
+    call: (h) => expect("answers that stay", coreOf(h.world).takeAnswersBack(), 0),
+    several: true,
+    worker,
+  },
+  "a save frees a directory with a table": {
+    prepare(h) {
+      mkdir(h, "/open/gone")
+      saveBefore(h)
+      const inode = h.look("/open/gone").ino
+      const { w, at } = h.world.files
+      cold = { inode, file: fileAt(w, at, inode), names: [], here: new Map() }
+      const disk = beside(h)
+      fillTable(h, disk)
+      isTable(disk)
+      rmdir(h, "/open/gone")
+    },
+    call: (h) => coreOf(h.world).takePart(0, NO_LISTS),
     several: true,
     worker,
   },

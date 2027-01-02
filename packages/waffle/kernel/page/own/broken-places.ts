@@ -34,4 +34,5 @@ export const BROKEN_PLACES: Readonly<Record<number, string>> = {
   31: "unfinished inode",
   32: "queued row without file",
   33: "dropped row without file",
+  34: "torn name table",
 }

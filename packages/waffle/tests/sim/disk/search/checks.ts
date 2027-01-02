@@ -114,8 +114,8 @@ export const NamesCheck = {
 } as const
 
 export const NamesWitness = {
-  /** A call has failed because the names that it needs don't fit into the tables together. */
-  TOO_MANY: "names.too-many",
+  /** A directory has a table of names that did not fit in memory. */
+  TABLE: "names.table",
   /** Names have left memory. */
   LEFT: "names.left",
   /** A program has waited for an answer that came late. */

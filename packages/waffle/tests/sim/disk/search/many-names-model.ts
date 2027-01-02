@@ -31,9 +31,25 @@ export class Listing {
   get hasChanged(): boolean {
     return this.folder.changes !== this.begun
   }
+  /** The disk can finish a part before another program changes the folder, but deliver it later. */
+  part(
+    most: number,
+    before: ReadonlyMap<string, number>,
+    actual: readonly string[],
+  ): readonly string[] {
+    const last = this.last
+    const current = this.goOn(most)
+    if (current.length === actual.length && current.every((name, i) => name === actual[i]))
+      return current
+    this.last = last
+    return this.goOn(most, before)
+  }
   /** What the next part has to be: at most so many of the names that are there now and came behind the last one. */
-  goOn(most: number): readonly string[] {
-    const all: readonly (readonly [string, number])[] = [...DOTS, ...this.folder.numbers]
+  goOn(
+    most: number,
+    numbers: ReadonlyMap<string, number> = this.folder.numbers,
+  ): readonly string[] {
+    const all: readonly (readonly [string, number])[] = [...DOTS, ...numbers]
     const part = all.filter(([, number]) => number > this.last).slice(0, most)
     this.last = part.at(-1)?.[1] ?? this.last
     return part.map(([name]) => name).filter(isOwn)
@@ -152,16 +168,18 @@ export class Names {
     if (node instanceof FolderNode) return refused(Errno.ISDIR, expected.needs)
     const { folder: parent } = this.folderAt(folder)
     if (node || !parent) return expected
-    const apply = (): void => parent.put(name, new FileNode(parent.place))
-    return { ...madeIn(parent, expected.needs), apply }
+    const file = new FileNode(parent.place)
+    const apply = (): void => parent.put(name, file)
+    return { ...madeIn(parent, expected.needs, file), apply }
   }
   makeFolder(folder: string, name: string): Expected {
     const { node, expected } = this.nodeAt(folder, name)
     if (node) return refused(Errno.EXIST, expected.needs)
     const { folder: parent } = this.folderAt(folder)
     if (!parent) return expected
-    const apply = (): void => parent.put(name, new FolderNode(parent.place, parent))
-    return { ...madeIn(parent, expected.needs), apply }
+    const child = new FolderNode(parent.place, parent)
+    const apply = (): void => parent.put(name, child)
+    return { ...madeIn(parent, expected.needs, child), apply }
   }
   remove(folder: string, name: string): Expected {
     const { node, expected } = this.nodeAt(folder, name)
@@ -320,12 +338,12 @@ export function storyOf(entries: readonly Told[]): string {
 }
 
 /** What a call expects that makes something here. */
-const madeIn = (parent: FolderNode, needs: readonly FolderNode[]) => ({
+const madeIn = (parent: FolderNode, needs: readonly FolderNode[], child: Node) => ({
   errno: 0,
   needs,
   makesIn: parent.place,
   grows: growsIn(parent),
-  changes: [parent],
+  changes: [parent, child],
 })
 /** Why `node` in `from` can't get the name that `old` has in `parent`, or 0. The core asks in the same order, which is that of Linux. */
 function whyNotOver(

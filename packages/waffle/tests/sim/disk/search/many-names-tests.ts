@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
 import { type Decisions, prepareSubject, runCase, type Suite } from "../../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../../seed-tests.ts"
+import { tableStays } from "../../rust/name-faults.ts"
 import { NamesWitness } from "./checks.ts"
 import type { ManyNamesInput } from "./many-names-input.ts"
-import { cutAt, falseLacks, namesCases } from "./many-names-cases.ts"
+import { cutAt, falseLacks, namesCases, removeLarge } from "./many-names-cases.ts"
 import { HAS_CHANGES, LEFT_OUT } from "./many-names-notes.ts"
 
 const SEEDS = 300
@@ -31,7 +32,21 @@ const halves = (lines: readonly string[]): readonly string[] =>
 
 export function testManyNames(suite: Suite<ManyNamesInput>): void {
   testSeeds(suite, SEEDS)
-  testFaults(suite)
+  testFaults(
+    suite,
+    suite.mutants.map(({ name }) => name).filter((name) => name !== tableStays.name),
+  )
+  test(
+    "the core stops before freeing a row that still owns a table",
+    async () => {
+      const subject = await prepareSubject(suite, tableStays.name)
+      const { input } = removeLarge
+      const { violation } = await runCase(subject, { seed: 0n, input, decisions: always(0) })
+      expect(violation?.property).toBe(tableStays.caughtBy)
+      expect(violation?.cause).toBe(tableStays.expectedCause)
+    },
+    HANG_MS,
+  )
   test.each(namesCases.map((one) => [one.name, one] as const))(
     "%s",
     async (_, { input, fails, reaches }) => {
@@ -51,7 +66,7 @@ export function testManyNames(suite: Suite<ManyNamesInput>): void {
     HANG_MS,
   )
   test.each(falseLacks.map(([fault, input]) => [fault.name, fault, input] as const))(
-    "%s, and that is found also when the other one can never have its names",
+    "%s while the other call waits for a name in a large folder",
     async (name, { caughtBy }, input) => {
       const run = { seed: 0n, input, decisions: always(0) }
       expect((await runCase(await prepareSubject(suite), run)).violation).toBeUndefined()

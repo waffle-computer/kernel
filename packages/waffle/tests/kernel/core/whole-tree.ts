@@ -59,11 +59,7 @@ class Tree {
     const key = keyOf(found.volume, found.ino)
     if (this.seen.has(key)) throw new Error(`two paths to directory ${path}`)
     this.seen.add(key)
-    if (rows.inode(row, I.ABSENT)) {
-      const answer = this.disk?.names(row)
-      if (answer !== 0) throw new Error(`cannot load names of ${path}: ${answer}`)
-    }
-    for (const entry of rows.entries(row)) {
+    for (const entry of rows.loadedEntries(row, path, this.disk)) {
       const child = rows.w[entry + D.CHILD]!
       this.add(`${path}/${rows.name(entry)}`, child)
     }

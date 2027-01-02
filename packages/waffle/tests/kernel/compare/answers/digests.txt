@@ -318,16 +318,16 @@ read at a place
   with a disk, after: calls #15e3bb07, memory #e08d9a35, files #fac6f72e
 
 read much at a place
-  before: memory #bc19bc38, files #94df18af, names #6eaf774b, processes #245e5d18, rest #13ad6913
+  before: memory #bc19bc38, files #958d65ce, names #6eaf774b, processes #245e5d18, rest #13ad6913
   after: calls #c7a791b8, memory #dcfef140
-  with a disk, before: memory #bc19bc38, files #f177c8ff, names #e5632966, processes #245e5d18, rest #13ad6913
+  with a disk, before: memory #bc19bc38, files #f226161e, names #e5632966, processes #245e5d18, rest #13ad6913
   with a disk, after: calls #c7a791b8, memory #dcfef140, files #fde5dd89
 
 read at a place in a thread
-  before: memory #bc19bc38, files #94df18af, names #6eaf774b, processes #376c39cf, rest #97e2ac7c
+  before: memory #bc19bc38, files #958d65ce, names #6eaf774b, processes #376c39cf, rest #97e2ac7c
   after: calls #c7a791b8, memory #dcfef140
   stopped between 1: files #3a115b30, processes #2c07435d
-  with a disk, before: memory #bc19bc38, files #f177c8ff, names #e5632966, processes #376c39cf, rest #97e2ac7c
+  with a disk, before: memory #bc19bc38, files #f226161e, names #e5632966, processes #376c39cf, rest #97e2ac7c
   with a disk, after: calls #c7a791b8, memory #dcfef140, files #fde5dd89
 
 read at a place behind the end
@@ -364,9 +364,9 @@ write at a place
 
 write at a place behind the end
   before: memory #f1a81575, files #b5c2d0a9, names #6eaf774b, processes #245e5d18, rest #13ad6913
-  after: calls #e53a6c51, memory #80ff5997, files #509c325c
+  after: calls #e53a6c51, memory #80ff5997, files #1866796c
   with a disk, before: memory #f1a81575, files #beb6d80f, names #e5632966, processes #245e5d18, rest #13ad6913
-  with a disk, after: calls #e53a6c51, memory #80ff5997, files #aa20ced8, woken #d9ffbd6d
+  with a disk, after: calls #e53a6c51, memory #80ff5997, files #71eb15e8, woken #d9ffbd6d
 
 write at a place in a file that is written at its end
   before: memory #f1a81575, files #7be44b23, names #6eaf774b, processes #245e5d18, rest #13ad6913
@@ -941,7 +941,7 @@ copy a file onto another while somebody has a lock
 read a file in a thread while somebody has a lock
   runs only: with threads
   stopped between: not compared
-  before: memory #d69381a9, files #59d1c549, names #86c309d7, processes #dcd10c25, rest #6cb64b9e
+  before: memory #d69381a9, files #651fb9b6, names #86c309d7, processes #dcd10c25, rest #6cb64b9e
   after: calls #87f5ad26, memory #e58324bd, files #4948015d
 
 copy one that is not open
@@ -1399,8 +1399,8 @@ empty a file in memory whose pages only the disk has
   after: calls #11438346, memory #a8cf1f92, files #d8256a90, processes #d395d0cd, rest #007efae8
 
 empty a file in memory with a page of the map
-  before: memory #845e6687, files #84ab6671, names #812f9a9e, processes #245e5d18, rest #13ad6913
-  after: calls #39392f0b, memory #5faa2a4b, files #05196eee, processes #d395d0cd, rest #007efae8
+  before: memory #845e6687, files #c4c39061, names #812f9a9e, processes #245e5d18, rest #13ad6913
+  after: calls #39392f0b, memory #5faa2a4b, files #246be092, processes #d395d0cd, rest #007efae8
 
 look at a file
   after: calls #d8d7aa47, memory #b97cc4a0
@@ -1516,11 +1516,11 @@ write a file
 
 write behind the first pages of a file in memory
   before: memory #dbadc3bc, files #5823a561, names #812f9a9e, processes #245e5d18, rest #13ad6913
-  after: calls #bb8ddb68, memory #56630bc0, files #adc8164d
+  after: calls #bb8ddb68, memory #56630bc0, files #ede0403d
 
 write a file in memory when the cache gets full
   before: memory #dbadc3bc, files #7db196fe, names #990ecaa7, processes #4f6157f3, rest #13ad6913
-  after: calls #44025d51, memory #38216743, files #a19231d4
+  after: calls #44025d51, memory #38216743, files #2ac50167
   stopped between 1: files #539ccc01
   with a disk, before: memory #dbadc3bc, files #cdbf2c9f, names #3978dd55, processes #4f6157f3, rest #13ad6913
 
@@ -1529,9 +1529,9 @@ write a file in memory when the maps of such files take half of the cache
   after: calls #8dad6dc9, memory #93076eaa, files #a5f11e65
 
 write a file when it may take no more pages
-  before: memory #f34e2976, files #2a1a72bb, names #6eaf774b, processes #245e5d18, rest #13ad6913
+  before: memory #f34e2976, files #2ac8bfda, names #6eaf774b, processes #245e5d18, rest #13ad6913
   after: calls #577a166d
-  with a disk, before: memory #f34e2976, files #6a8d5998, names #e5632966, processes #245e5d18, rest #a792234f
+  with a disk, before: memory #f34e2976, files #6b3ba6b7, names #e5632966, processes #245e5d18, rest #a792234f
   with a disk, after: calls #ceda1d65, files #b6af0b91
 
 write over pages that only the disk has
@@ -1545,10 +1545,10 @@ write over pages of a file in memory that only the disk has
   after: calls #ae663ab3, memory #7f6bda0a, files #73f5aa95
 
 write a file when nearly all pages are in use, but the disk has just saved everything
-  before: memory #e45e1ca4, files #90ee441f, names #4e952017, processes #4f6157f3, rest #13ad6913
-  after: calls #44025d51, memory #56995505, files #118e4817
-  with a disk, before: memory #e45e1ca4, files #96042014, names #43ea39d8, processes #4f6157f3, rest #13ad6913
-  with a disk, after: calls #44025d51, memory #56995505, files #fee9b9f4, woken #d9ffbd6d
+  before: memory #e45e1ca4, files #9c3c388c, names #4e952017, processes #4f6157f3, rest #13ad6913
+  after: calls #44025d51, memory #56995505, files #f506f2f2
+  with a disk, before: memory #e45e1ca4, files #a1521481, names #43ea39d8, processes #4f6157f3, rest #13ad6913
+  with a disk, after: calls #44025d51, memory #56995505, files #e26264cf, woken #d9ffbd6d
 
 write a file that the page made for a program
   before: memory #4f611851, files #3e462d7a, processes #245e5d18, rest #13ad6913
@@ -2684,9 +2684,9 @@ remove a directory in memory
 make a file where a directory was before
   stopped between: not compared
   before: memory #278c6ae4, files #da06f5ae, names #a9395c0d
-  after: calls #0708f953, memory #c9d389b8, files #e7be57e5, names #b201762b, processes #245e5d18, rest #13ad6913
+  after: calls #0708f953, memory #c9d389b8, files #f30c4c52, names #b201762b, processes #245e5d18, rest #13ad6913
   with a disk, before: memory #278c6ae4, files #8bdb6409, names #f34fdd0c
-  with a disk, after: calls #0708f953, memory #c9d389b8, files #74ef260e, names #d069ce8b, processes #245e5d18, woken #d9ffbd6d, rest #13ad6913
+  with a disk, after: calls #0708f953, memory #c9d389b8, files #fd5a49c0, names #d069ce8b, processes #245e5d18, woken #d9ffbd6d, rest #13ad6913
 
 open a file by its second name
   before: memory #49b0e9d9, files #b053ff36, names #ecd3be83
@@ -3436,7 +3436,7 @@ write several pages of a system's file when all others may have one more
 
 write a system's file behind its first pages when all others have theirs
   before: memory #dbadc3bc, files #c2595ba3, names #812f9a9e, processes #245e5d18, rest #13ad6913
-  after: calls #bb8ddb68, memory #56630bc0, files #baeb1cb9
+  after: calls #bb8ddb68, memory #56630bc0, files #fb0346a9
   with a disk, before: memory #dbadc3bc, files #cb0ecf24, names #77b542fd, processes #245e5d18, rest #13ad6913
 
 write a system's file when all others have theirs and not all is saved
@@ -3450,14 +3450,14 @@ write a system's file when its volume is full
   with a disk, before: memory #dbadc3bc, files #34be9f90, names #77b542fd, processes #245e5d18, rest #13ad6913
 
 empty a system's file
-  before: memory #845e6687, files #fc04231f, names #812f9a9e, processes #245e5d18, rest #13ad6913
-  after: calls #39392f0b, memory #5faa2a4b, files #35dc2a67, processes #d395d0cd, rest #007efae8
-  with a disk, before: memory #845e6687, files #04b996a0, names #77b542fd, processes #245e5d18, rest #13ad6913
+  before: memory #845e6687, files #3c1c4d0f, names #812f9a9e, processes #245e5d18, rest #13ad6913
+  after: calls #39392f0b, memory #5faa2a4b, files #552e9c0b, processes #d395d0cd, rest #007efae8
+  with a disk, before: memory #845e6687, files #44d1c090, names #77b542fd, processes #245e5d18, rest #13ad6913
 
 remove a system's file
-  before: memory #845e6687, files #cc4ee8cb, names #812f9a9e
-  after: calls #2bbd6b93, memory #b6db0ab9, files #c2d61320, names #230a0787
-  with a disk, before: memory #845e6687, files #d5045c4c, names #77b542fd
+  before: memory #845e6687, files #0c6712bb, names #812f9a9e
+  after: calls #2bbd6b93, memory #b6db0ab9, files #e22884c4, names #230a0787
+  with a disk, before: memory #845e6687, files #151c863c, names #77b542fd
 
 empty a system's file whose pages only the disk has
   before: memory #dbadc3bc, files #d2a54b4e, names #812f9a9e, processes #245e5d18, rest #13ad6913
@@ -3477,27 +3477,27 @@ read system's files and let them go beside a budget that is nearly full
   with a disk, after: calls #7b642609, memory #07cb4201, files #5293dbb2, processes #b8f87806, rest #a0009b17
 
 find a program
-  before: files #3c13d59c, names #93aa2bdb
+  before: files #4761ca09, names #93aa2bdb
   after: calls #3b9d0115
-  with a disk, before: files #8c5b9367, names #0a5dddf6
+  with a disk, before: files #97a987d4, names #0a5dddf6
 
 find a program by a link and a path from its directory
-  before: files #4b1e3fd3, names #a05b7f73
+  before: files #566c3440, names #a05b7f73
   after: calls #3b9d0115
-  with a disk, before: files #9b65fd9e, names #170f318e
+  with a disk, before: files #a6b3f20b, names #170f318e
 
 find a program of the system image
   after: calls #42bac0c0
 
 find a program by a path of 65 bytes
-  before: files #3c13d59c, names #93aa2bdb
+  before: files #4761ca09, names #93aa2bdb
   after: calls #3b9d0115
-  with a disk, before: files #8c5b9367, names #0a5dddf6
+  with a disk, before: files #97a987d4, names #0a5dddf6
 
 find a program by the longest path
-  before: files #3c13d59c, names #93aa2bdb
+  before: files #4761ca09, names #93aa2bdb
   after: calls #3b9d0115
-  with a disk, before: files #8c5b9367, names #0a5dddf6
+  with a disk, before: files #97a987d4, names #0a5dddf6
 
 find a program by a path that is too long
   after: calls #7bb7f005
@@ -3506,9 +3506,9 @@ find a program without a path
   after: calls #7ac93793
 
 find a program with an old date
-  before: files #2b4b5c39, names #93aa2bdb
+  before: files #369950a6, names #93aa2bdb
   after: calls #3b9d0115
-  with a disk, before: files #7b931a04, names #0a5dddf6
+  with a disk, before: files #86e10e71, names #0a5dddf6
 
 find a program that isn't there
   after: calls #7ac93793
@@ -3529,35 +3529,35 @@ find a device instead of a program
   after: calls #112ba8c3
 
 find a program that only others may start
-  before: files #30899a20, names #93aa2bdb
+  before: files #3bd78e8d, names #93aa2bdb
   after: calls #3b9d0115
-  with a disk, before: files #80d157eb, names #0a5dddf6
+  with a disk, before: files #8c1f4c58, names #0a5dddf6
 
 find a program that its owner may not start
-  before: files #68271f96, names #93aa2bdb
+  before: files #73751403, names #93aa2bdb
   after: calls #112ba8c3
-  with a disk, before: files #b86edd61, names #0a5dddf6
+  with a disk, before: files #c3bcd1ce, names #0a5dddf6
 
 find a program that a stranger may not start
-  before: files #05a24475, names #93aa2bdb
+  before: files #10f038e2, names #93aa2bdb
   after: calls #112ba8c3
-  with a disk, before: files #55ea0240, names #0a5dddf6
+  with a disk, before: files #6137f6ad, names #0a5dddf6
 
 find a program that a stranger may start but not read
-  before: files #12ad148a, names #93aa2bdb
+  before: files #1dfb08f7, names #93aa2bdb
   after: calls #3b9d0115
-  with a disk, before: files #62f4d255, names #0a5dddf6
+  with a disk, before: files #6e42c6c2, names #0a5dddf6
 
 find a program in a directory that a stranger may not search
-  before: files #4b1e3fd3, names #a05b7f73
+  before: files #566c3440, names #a05b7f73
   after: calls #112ba8c3
-  with a disk, before: files #9b65fd9e, names #170f318e
+  with a disk, before: files #a6b3f20b, names #170f318e
 
 open a program
-  before: files #3c13d59c, names #93aa2bdb
+  before: files #4761ca09, names #93aa2bdb
   after: calls #369cf936, files #4deb2028
   stopped after: files #9c7662ec
-  with a disk, before: files #8c5b9367, names #0a5dddf6
+  with a disk, before: files #97a987d4, names #0a5dddf6
 
 open a program of the system image
   after: calls #47bac89f, files #31b8ca13
@@ -3570,11 +3570,11 @@ open a program that nobody may start
   after: calls #112ba8c3
 
 look at an open program
-  before: files #89fef5c4, names #93aa2bdb
+  before: files #954cea31, names #93aa2bdb
   after: calls #369cf936
   stopped before: files #9c7662ec
   stopped after: files #9c7662ec
-  with a disk, before: files #da46b38f, names #0a5dddf6
+  with a disk, before: files #e594a7fc, names #0a5dddf6
 
 look at an open program that was written to
   before: files #97fceb13, names #93aa2bdb
@@ -3584,65 +3584,65 @@ look at an open program that was written to
   with a disk, before: files #81969ab9, names #0a5dddf6
 
 look at an open program without a name
-  before: memory #07c4aaa5, files #cf101b99, names #fe9dce2b
+  before: memory #07c4aaa5, files #da5e1006, names #fe9dce2b
   after: calls #369cf936
-  stopped before: files #38a0ae2f
-  stopped after: files #38a0ae2f
-  with a disk, before: memory #07c4aaa5, files #edce3385, names #b041cd77
-  with a disk, stopped before: files #bdd10a8d
-  with a disk, stopped after: files #bdd10a8d
+  stopped before: files #d8c039de
+  stopped after: files #d8c039de
+  with a disk, before: memory #07c4aaa5, files #f91c27f2, names #b041cd77
+  with a disk, stopped before: files #5df0963c
+  with a disk, stopped after: files #5df0963c
 
 look at a program that isn't open
   after: calls #1b2bb881
 
 read all of a program
-  before: files #89fef5c4, names #93aa2bdb
+  before: files #954cea31, names #93aa2bdb
   after: calls #eb8c2153
   stopped before: files #9c7662ec
   stopped after: files #9c7662ec
-  with a disk, before: files #da46b38f, names #0a5dddf6
+  with a disk, before: files #e594a7fc, names #0a5dddf6
   with a disk, after: calls #eb8c2153, files #aab5b974
 
 read the end of a program
-  before: files #89fef5c4, names #93aa2bdb
+  before: files #954cea31, names #93aa2bdb
   after: calls #3d143814
   stopped before: files #9c7662ec
   stopped after: files #9c7662ec
-  with a disk, before: files #da46b38f, names #0a5dddf6
+  with a disk, before: files #e594a7fc, names #0a5dddf6
   with a disk, after: calls #3d143814, files #c87afb4a
 
 read behind the end of a program
-  before: files #89fef5c4, names #93aa2bdb
+  before: files #954cea31, names #93aa2bdb
   after: calls #0cf041d6
   stopped before: files #9c7662ec
   stopped after: files #9c7662ec
-  with a disk, before: files #da46b38f, names #0a5dddf6
+  with a disk, before: files #e594a7fc, names #0a5dddf6
 
 read a program that isn't open
   after: calls #1b2bb881
 
 keep a program for another Worker
-  before: files #89fef5c4, names #93aa2bdb
+  before: files #954cea31, names #93aa2bdb
   after: calls #69beb8f7, files #141b195c, processes #2c07435d, rest #13ad6913
   stopped before: files #9c7662ec
   stopped after: files #5a242ecf
-  with a disk, before: files #da46b38f, names #0a5dddf6
+  with a disk, before: files #e594a7fc, names #0a5dddf6
 
 close an open program
-  before: files #89fef5c4, names #93aa2bdb
+  before: files #954cea31, names #93aa2bdb
   after: calls #74df5a58, files #9c7662ec
   stopped before: files #9c7662ec
-  with a disk, before: files #da46b38f, names #0a5dddf6
+  with a disk, before: files #e594a7fc, names #0a5dddf6
 
 close an open program without a name
-  before: memory #07c4aaa5, files #cf101b99, names #fe9dce2b
-  after: calls #74df5a58, files #2e1be6fd
-  stopped before: files #38a0ae2f
-  stopped between 1: files #d094a607
-  with a disk, before: memory #07c4aaa5, files #edce3385, names #b041cd77
-  with a disk, after: calls #74df5a58, files #b34c435b, woken #d9ffbd6d
-  with a disk, stopped before: files #bdd10a8d
-  with a disk, stopped between 1: files #3850162c
+  before: memory #07c4aaa5, files #da5e1006, names #fe9dce2b
+  after: calls #74df5a58, files #ce3b72ac
+  stopped before: files #d8c039de
+  stopped between 1: files #dbe29a74
+  with a disk, before: memory #07c4aaa5, files #f91c27f2, names #b041cd77
+  with a disk, after: calls #74df5a58, files #536bcf0a, woken #d9ffbd6d
+  with a disk, stopped before: files #5df0963c
+  with a disk, stopped between 1: files #439e0a99
 
 hold a signal back with the lock
   after: calls #74df5a58, processes #5d3b8e4c

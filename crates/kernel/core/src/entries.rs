@@ -1,5 +1,6 @@
 //! Names in directories: a new one, and one that goes. A name is in the chain of its hash, where every lookup finds it, and in the
 //! list of its directory, in the order in which the names came. Whoever changes either has let the readers of names wait.
+use crate::disk::name_table_pages;
 use crate::inodes::{dirty, is_kept, lacks_room, no_room};
 use crate::leaf::child_of;
 use crate::path::{LONGEST_NAME, Name, Who};
@@ -10,7 +11,7 @@ use ground::bytes::Bytes;
 use ground::edit::Edit;
 use ground::free::{Free, Fresh, Listed, Unread, has_free};
 use ground::ids::{EntryId, InodeId};
-use ground::tables::store::{Entry, Inode, NamePiece, bucket, head};
+use ground::tables::store::{Entry, Inode, NamePiece, bucket, head, page_count};
 use ground::word::{OrZero, Word};
 
 /// To add names to a directory and take them away.
@@ -53,12 +54,22 @@ const SPARED: u32 = 16;
 /// leave none: with such a folder there can be too few for that.
 const FOR_A_MOVE: u32 = 1 + LONGEST_NAME.div_ceil(NamePiece::BYTES);
 
+/// After a reload even the names still in memory need places in the table.
+/// Leave a sixteenth for churn and the names needed to start the system.
+const AT_START: u32 =
+    store::AWAY_PLACES as u32 * store::AWAY_FULL as u32 / store::AWAY_FULL_OF as u32;
+const ORDINARY: u32 = AT_START - store::AWAY_PLACES as u32 / 16;
+
 /// What else happens to the rows of names.
 #[derive(Clone, Copy)]
 pub enum Beside {
     Nothing,
-    /// So many rows of other names in the same volume are free after the change.
-    Leaving(u32),
+    /// A rename frees these rows. Only a move to another directory
+    /// without a replacement adds to the destination's count.
+    Leaving {
+        rows: u32,
+        grows: bool,
+    },
     /// A system begins, and needs the name for that. It may have the last row.
     Beginning,
 }
@@ -66,9 +77,20 @@ impl Beside {
     #[inline(always)]
     fn leaving(self) -> u32 {
         match self {
-            Beside::Leaving(rows) => rows,
+            Beside::Leaving { rows, .. } => rows,
             Beside::Nothing | Beside::Beginning => 0,
         }
+    }
+    /// Renaming within a directory or replacing a name does not increase its count.
+    #[inline(always)]
+    fn full(self, directory: &Inode, volume: i32) -> bool {
+        let per_page = match self {
+            Beside::Leaving { grows: false, .. } => return false,
+            Beside::Beginning => AT_START,
+            _ => ORDINARY,
+        };
+        let count = directory.count().get();
+        is_kept(volume) && count >= name_table_pages(page_count()) * per_page
     }
     /// How many rows have to stay free while the name takes `rows`.
     #[inline(always)]
@@ -99,7 +121,9 @@ impl NewEntry {
         beside: Beside,
     ) -> Result<NewEntry, Refusal> {
         let (quiet, volume) = (edit.quiet(), parent.row().volume().get());
-        if parent.row().cookie().get() > store::LAST_COOKIE || is_crowded(bucket(parent, name.hash))
+        if parent.row().cookie().get() > store::LAST_COOKIE
+            || beside.full(parent.row(), volume)
+            || is_crowded(bucket(parent, name.hash))
         {
             return Err(Errno::ENOSPC.into());
         }

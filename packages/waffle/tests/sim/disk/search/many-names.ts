@@ -16,10 +16,7 @@ import type { SearchOptions } from "./suite.ts"
 
 const [STEPS_LEAST, STEPS_MOST] = [10, 50] as const
 const VALUES = Array.from({ length: 200 }, (_, i) => i + 1)
-/**
- * How many names two folders have from the start. The tables have 63 rows, and every name of a folder needs one. The ways there take
- * five, so 58 are the most that fit.
- */
+/** Initial sizes on both sides of the point where the folders need more rows than are free. */
 const FILLED = [0, 5, 20, 35] as const
 const LARGE = [0, 10, 25, 40, 50, 55, 58, 60, 90] as const
 /** What the disk Worker does for one step is seldom longer than so many pauses. */

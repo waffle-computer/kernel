@@ -213,9 +213,10 @@ test("a tab that only reads writes nothing, also when its tables and pages have 
   const { writes } = two.file
   for (const directory of directories)
     for (let i = 0; i < 60; i++) expect(valueOf(two, `${directory}/${i}`)).toBe(1)
-  // An open file keeps its directory in memory, so at some point there is no room for the next one.
+  // Each open file keeps its own name. The other names can still leave.
   const opened = directories.map((directory) => two.store.open(`${directory}/0`, OpenFlag.READ, 0))
-  expect(opened).toContain(-Errno.NOMEM)
+  for (const fd of opened) expect(fd).toBeGreaterThan(0)
+  for (const fd of opened) expect(two.store.close(fd)).toBe(0)
   two.disk.save()
   expect(two.file.writes).toBe(writes)
   expect(one.disk.isStillMine()).toBe(true)

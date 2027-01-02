@@ -243,7 +243,7 @@ pub fn new_name_by(
         return Err(Errno::EEXIST.into());
     };
     let parent = leaf.in_store(edit.quiet(), question, |_, _| Errno::EEXIST)?;
-    match entry_by(rule, edit.worker().area(), parent, name)? {
+    match entry_by(edit.quiet(), rule, edit.worker().area(), parent, name)? {
         Some(_) => Err(Errno::EEXIST.into()),
         None if leaf.has_slash && !of_directory => Err(Errno::ENOENT.into()),
         None => Ok((parent, name)),
@@ -509,7 +509,11 @@ fn move_name(
             is_empty(old)?;
         }
         let leaving = rows_of(entry) + over.map_or(0, |(there, _)| rows_of(there));
-        let new = NewEntry::plan(edit, to, name, 0, Beside::Leaving(leaving))?;
+        let beside = Beside::Leaving {
+            rows: leaving,
+            grows: from != to && over.is_none(),
+        };
+        let new = NewEntry::plan(edit, to, name, 0, beside)?;
 
         edit.open_names(Names::Move, from, to);
         edit.open(inode);
@@ -875,10 +879,11 @@ fn forget(edit: Edit, inode: InodeId) {
     free_inode(edit, inode);
 }
 /// Its row can be another file's. Of a saved file the disk Worker comes here long after its end, and nobody may have opened it since.
+/// A directory has no table any more, whose pages nobody would give back.
 #[inline(always)]
 pub fn free_inode(edit: Edit, inode: InodeId) {
     let row = inode.row();
-    if !row.opens().is(0) {
+    if !row.opens().is(0) || !row.away().is(None) {
         ground::broken(ground::Place::InodeStillInUse, inode.number());
     }
     edit.set(row.next_free(), head().inode_free().get());

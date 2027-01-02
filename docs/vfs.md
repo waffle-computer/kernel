@@ -126,15 +126,20 @@ await mounts.unmount(cache.id)
   root, the files of the root count too, see [Without storage](storage.md#without-storage). A file of more than 28 KiB also
   takes pages that say where its contents are, about one for each 4 MiB. The time zones in `/usr/share/zoneinfo` don't count.
 - **How many files.** A page can keep 8,192 files, directories and links in memory at once, with 16,384 rows for names.
-  Saved directories can leave memory to make room. An open or watched file keeps the names in its directory and every parent
-  directory in memory together. If they don't fit, opening a saved file can fail with `ENOMEM` and creating one can fail with
-  `ENOSPC`.
-- **Files in one directory.** A directory has either all its names in memory or none, so one directory can have about 8,000
-  files, also on a saved disk. The exact number depends on what else is in memory. Once the tables are full and nothing can
-  leave memory, creating another file fails with `ENOSPC`. `@mui/icons-material` 9.6.0 has 43,008 files in one directory, so it
-  can't be installed. `@tabler/icons-react` 3.65.0 has 7,188 files in `dist/esm/icons`. One open or watched file in another
-  directory with 1,000 files can leave too little room to bring those icons back from the disk. Looking one up then fails with
-  `ENOMEM`.
+  A directory on the root volume can have more names than that, even when the page has no persistent storage.
+  When a directory no longer fits, the disk Worker keeps a table of its saved names that are out of memory. A lookup
+  can tell that a name is missing without reading the disk. When a program looks up names in the order they were
+  created, without gaps, the Worker can read ahead by up to 64 names at a time.
+  [Listing a directory](#directory-pages) works even when only a few of its names fit.
+- **What stays in memory.** Opening, watching or mapping a file keeps its name and the directories above it in
+  memory. A shared mapping keeps the file even after the last descriptor is closed.
+  A directory with a table and its parents also keep their rows, even when no program uses the directory.
+  Unsaved changes also need room. If nothing more can leave, opening a saved file can fail with `ENOMEM` and
+  creating one can fail with `ENOSPC`.
+- **Directory capacity.** Programs can add up to 180,224 names to a root-volume directory. At the limit a new
+  name fails with `ENOSPC`. Removing a name, renaming it in place or replacing it still works. The system reserves
+  space for startup and for names moving in and out of memory. Directory tables together can use up to half the
+  page cache.
 - **Memory mounts.** With a saved root, all memory mounts together can use 4,096 files, directories and links and 8,192 rows for
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
@@ -471,6 +476,8 @@ Start `fd_readdir` with cookie 0. Cookies 1 and 2 follow `.` and `..`.
 Later cookies identify the last name returned in that descriptor scope.
 The next page starts after that name, so inserting or removing an earlier
 entry does not shift the scan. A scan does not freeze the directory.
+A name created during the scan may be absent from the result. If the disk
+cannot supply the next part, the call fails with `EIO`.
 
 ## File link counts
 

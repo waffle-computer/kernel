@@ -58,6 +58,7 @@ import {
 import {
   DiskState,
   IS_RETIRED,
+  Absent,
   InodeField,
   PAGE,
   PAGE_WORDS,
@@ -397,7 +398,7 @@ function aColdDirectory(h: Hand): void {
   mkdir(h, "/open/cold")
   if (!h.durable) return
   const row = at.inode + h.world.rowOf(h.look("/open/cold")) * InodeField.WORDS
-  files.w[row + InodeField.ABSENT] = 1
+  files.w[row + InodeField.ABSENT] = Absent.ALL
   files.w[row + InodeField.COUNT] = 1
 }
 /** It changes when somebody wakes this process. */

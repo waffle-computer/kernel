@@ -121,7 +121,7 @@ fn found_at(
         Last::Above => above(Some(quiet), parent)
             .map(Some)
             .map_err(Miss::when_quiet),
-        Last::Name(name) => child_with(area, parent, name),
+        Last::Name(name) => child_with(quiet, area, parent, name),
     }
 }
 /// Whether the name is still the one of the file that the page means, and that has the contents that the page has seen. Otherwise

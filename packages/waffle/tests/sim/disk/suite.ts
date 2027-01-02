@@ -27,9 +27,9 @@ const FIRST_FIT: Mutant = {
 /** Every directory leaves memory after a commit if it can. */
 const FORGETS_NAMES: Mutant = {
   name: "forgets-names",
-  file: kernelFile("core", "disk", "names.ts"),
-  find: "inodes: Math.floor(inodes / FEW), entries: Math.floor(dentries / FEW) })",
-  replace: "inodes, entries: dentries })",
+  file: kernelFile("core", "disk", "name-room.ts"),
+  find: "enough(free, this.low) ? enough(free, this.extra) : this.makeRoom(this.extra)",
+  replace: "this.makeRoom({ inodes: this.given.at.inodes, entries: this.given.at.dentries })",
 }
 /** So does every node of the tree, and there are many commits. Only time may depend on what is there. */
 const FORGETS_NODES: readonly Mutant[] = [

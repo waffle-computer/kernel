@@ -38,8 +38,8 @@ export const RUST_CHANGES: readonly Mutant[] = [
   {
     name: "few-tries-for-names",
     file: NEEDS,
-    find: "    const MOST_NAMES: u32 = 4096;\n",
-    replace: `    const MOST_NAMES: u32 = ${NAMES_MOST};\n`,
+    find: "const MOST_NAMES: u32 = 4096;\n",
+    replace: `const MOST_NAMES: u32 = ${NAMES_MOST};\n`,
   },
   // A program hears `EIO` of a call that the core can't make, and of a disk that fails too. With a trap the disk suites know which.
   {

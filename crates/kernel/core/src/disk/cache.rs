@@ -5,7 +5,7 @@ use super::kept::PagesKept;
 use super::records::number_of;
 use super::{Done, WORD, begin};
 use crate::pages::{first_behind, missing_map, release_page, word_of, word_of_map};
-use abi::layout::{Errno, FileType, area, store};
+use abi::layout::{Errno, FileType, area, map_page, store};
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::edit::{Edit, edit};
@@ -130,6 +130,10 @@ fn let_go(edit: Edit, page: PageId, stay: PagesKept) -> Fate {
 /// One can leave when no page that it names is in memory, and the tree has all that it says: nothing was cut off since the last save.
 #[inline(always)]
 fn let_map_go(edit: Edit, page: PageId, inode: InodeId) -> Fate {
+    // The table of a directory goes in another way, see `away`.
+    if page.row().index().get() <= map_page::AWAY {
+        return Fate::Stays;
+    }
     let file = inode.row();
     // The tree knows other files by the numbers of those in memory.
     if !file.volume().is(store::FIRST_VOLUME)

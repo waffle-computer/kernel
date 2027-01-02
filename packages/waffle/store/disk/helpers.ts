@@ -1,4 +1,4 @@
-/** What the disk Worker does in the tables that programs use too, in four parts that need each other. */
+/** What the disk Worker does in the tables that programs use too, in five parts that need each other. */
 import type { Copy } from "../../kernel/tables/disk.ts"
 import type { Layout } from "../../kernel/tables/store.ts"
 import type { MemoryPlaces } from "../cache/memory-places.ts"
@@ -33,13 +33,16 @@ export interface Changes {
    */
   listen(isSaving: boolean, looksAgain: boolean): boolean
 }
-/** Names that are saved can leave memory too, a directory at a time. */
+/** Names that are saved can leave memory together or one at a time. */
 export interface NameCache extends NamesInMemory {
-  /** Directories that came from disk, and that left memory. */
+  /** Loads of whole directories or single names from disk. */
   readonly brought: number
+  /** Evictions of whole directories, batches of names or directory tables. */
   readonly evicted: number
-  /** Brings the names of the directory in `row` into memory, with the files they lead to. 0, or -errno. */
-  bring(row: number): number
+  /** Brings a whole directory, just its table or the names with the requested hash. 0, or -errno. */
+  bring(row: number, first?: number, hash?: number, afterSave?: boolean): number
+  /** A listing also makes the directory one of those most recently asked for. */
+  asked(row: number): void
   /** After a commit: lets directories leave when little of the tables is free. */
   tidy(): void
 }
@@ -54,7 +57,7 @@ export interface PageCache {
   makeRoom(wanted?: number): void
   /** Whether that many pages are free, after some have left. */
   hasRoom(pages: number): boolean
-  /** Brings a page in, with those after it that lie behind it on disk. 0, or -errno. */
+  /** One contiguous run after makeRoom, with any maps it needs. 0, or -errno. */
   load(ino: number, first: number, wanted: number): number
 }
 /** The pages of volumes in memory that are not in the cache. */
@@ -63,10 +66,19 @@ export interface MemoryPages {
   /** Looks through some places for lost ones, if there are enough of them. False when there is nothing to do. */
   step(): boolean
 }
+/** What a listing shows of a directory of which only some names are in memory. */
+export interface Listings {
+  /**
+   * Answers the question in the row `load` of `LOADS`: what is behind this cookie in the directory in `row`. 0, or -errno. `ENOSPC` only
+   * while the pages for that have answers that others still have to read.
+   */
+  answer(load: number, row: number, cookie: number): number
+}
 export interface Helpers {
   readonly changes: Changes
   readonly names: NameCache
   readonly cache: PageCache
   readonly memory: MemoryPages
+  readonly listings: Listings
 }
 export type MakeHelpers = (given: Given) => Helpers

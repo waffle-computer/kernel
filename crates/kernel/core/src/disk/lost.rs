@@ -1,6 +1,8 @@
 //! What is left in the tables when the disk Worker is gone for good. Nothing is saved or brought any more, but whatever is in memory
 //! can still be used.
+use super::answers;
 use super::aside::stay;
+use super::away::give_up;
 use super::names::{give_back, show_names};
 use crate::calls;
 use crate::long_writes::free_held;
@@ -15,7 +17,7 @@ use ground::word::Named;
 /// After `take_over`: the names that were coming are nobody's, so their rows are free again. When all had come and some can be found
 /// already, the others follow, because nobody else would bring them. Names that were leaving stay where they are, and whoever looks
 /// for one of the others hears that the disk is gone. A page of a file in memory that was to leave stays too, and one that was coming
-/// is free again.
+/// is free again. So are those of a table that was being filled, and of each answer about the names of a directory.
 #[unsafe(no_mangle)]
 pub extern "C" fn lose_disk(caller: u32) -> Answer {
     let (me, mut outside) = calls::begin(caller);
@@ -26,6 +28,8 @@ pub extern "C" fn lose_disk(caller: u32) -> Answer {
         }
         stay(edit);
         free_held(*edit, Owner::DISK);
+        give_up(*edit);
+        answers::end_all(*edit);
         end_save(edit);
         crate::mappings::disk::lost(edit);
         Ok::<_, Refusal>(())

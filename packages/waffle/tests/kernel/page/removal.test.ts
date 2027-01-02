@@ -10,6 +10,7 @@ import {
   aroundLooks,
   aroundRemoval,
   aroundSteps,
+  beforeUnlink,
 } from "./after-look.ts"
 import { errnoOf, type FileRuntime } from "./api/files/file-runtime.ts"
 import { bytesOf, endAll, start } from "./api/rooted/product.ts"
@@ -411,13 +412,23 @@ for (const [way, remove] of Object.entries(WAYS))
     expect(system.write(`${HERE}/file`, bytesOf("kept"))).toBe(4)
     expect(system.mkdir(`${TREE}/first`)).toBe(0)
     let names = 0
-    aroundListing(all.files, (read) => {
+    const readings: { parts: number; unlinks: number }[] = []
+    beforeUnlink(all.files, () => readings.at(-1)!.unlinks++)
+    aroundListing(all.files, (read, isFirst) => {
+      if (isFirst) readings.push({ parts: 0, unlinks: 0 })
+      readings.at(-1)!.parts++
+      // A little more than one part arrives before each read.
       for (const enough = Math.min(names + 300, MOST_NAMES); names < enough; names++)
-        expect(system.link(`${HERE}/file`, `${TREE}/${names}`)).toBe(0)
+        expect(system.link(`${HERE}/file`, `${TREE}/name-${names}`)).toBe(0)
       return read()
     })
     expect(await remove(all)).toBe(true)
-    expect(names).toBe(300)
+    // Names added after the first part wait for the next try.
+    expect(readings).toEqual([
+      { parts: 2, unlinks: 300 },
+      { parts: 3, unlinks: 600 },
+      { parts: 1, unlinks: 100 },
+    ])
   })
 test("a directory that a volume hides goes, unless there is one in it", async () => {
   const { all } = await withVolume()

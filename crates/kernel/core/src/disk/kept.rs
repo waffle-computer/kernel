@@ -8,6 +8,8 @@
 //! again and again meanwhile. So no thread may keep pages while it waits for what somebody else has asked, or for a save, also when they
 //! come only during that wait.
 //!
+//! What the disk Worker has answered to somebody who lists a directory stays by the same rules, see `answers`.
+//!
 //! A step of the page can end while its question is still open. What the disk brings then stays until the page asks for something else. So the
 //! save doesn't rely on others alone: what finds no room for a while ends, and says that there is none.
 use super::WORD;
@@ -16,7 +18,7 @@ use crate::inodes::is_kept;
 use crate::needs::wake_disk;
 use crate::pages::{small_step, word_of};
 use crate::signals::rows_in_use;
-use abi::layout::{FileType, LoadState};
+use abi::layout::{FileType, LoadState, store};
 use ground::bytes::Bytes;
 use ground::ids::{InodeId, Owner, PageId, Slot};
 use ground::lock::{Locked, Quiet};
@@ -144,6 +146,11 @@ fn kept_for(slot: Slot) -> u32 {
         return count;
     }
     u32::from(is_of_the_page())
+}
+/// Whether this thread has asked for what comes next in a directory, and hasn't read the answer yet.
+#[inline(always)]
+pub fn is_answer_awaited(slot: Slot) -> bool {
+    slot.load().first().is(store::LOAD_LIST as u32) && kept_for(slot) != 0
 }
 /// The page makes its calls again and again, and doesn't say here for what. For a write it may need all of these together.
 #[inline(always)]

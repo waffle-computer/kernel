@@ -11,7 +11,7 @@ const PROCESSES = 8
 const FIRST_LOAD = Head.LOADS + FIRST_PROCESS_LOAD * LoadField.WORDS
 /** Whether some other call has asked the disk Worker for something and has no answer yet. */
 const SOMEBODY_ASKS = `Array.from({ length: ${PROCESSES} }, (_, slot) => ${FIRST_LOAD} + slot * ${LoadField.WORDS}).some(
-      (at) => this.core.w[at] === ${LoadState.ASKED},
+      (at) => this.core.kernel.words[this.core.kernel.at.base + at] === ${LoadState.ASKED},
     )`
 /** Needs nothing that could be missing. */
 export const READ_FAILS: SearchMutant = {
@@ -38,6 +38,20 @@ export const OPEN_FAILS: SearchMutant = {
 export const nameMutants: readonly SearchMutant[] = [
   READ_FAILS,
   OPEN_FAILS,
+  {
+    name: "only-half-the-table-is-filled",
+    file: kernelFile("core", "disk", "away.ts"),
+    caughtBy: NamesCheck.ONCE,
+    find: "from < names.length; from += AWAY_WORDS",
+    replace: "from < names.length / 2; from += AWAY_WORDS",
+  },
+  {
+    name: "a-listing-omits-changes",
+    file: kernelFile("core", "disk", "listings.ts"),
+    caughtBy: NamesCheck.LISTS,
+    find: "        this.addNew({ ...listing, cookie: last })",
+    replace: "",
+  },
   {
     // A power cut between the two leaves files without what was written into them.
     name: "save-names-files-before-their-contents",
@@ -74,8 +88,9 @@ export const nameMutants: readonly SearchMutant[] = [
     name: "names-come-only-with-rows-to-spare",
     caughtBy: NamesCheck.REPLIES,
     file: NAMES,
-    find: "this.makeRoom({ inodes: names.length, entries: wanted }, row)",
-    replace: "this.makeRoom({ inodes: names.length + 4, entries: wanted }, row)",
+    find: "const shared = this.rowOf(entry.file)",
+    replace:
+      "if (!this.room.makeRoom({ inodes: 64, entries: 1 })) return -Errno.NOSPC\n      const shared = this.rowOf(entry.file)",
   },
   {
     // It has names that are gone, and lacks those that came meanwhile.

@@ -12,7 +12,7 @@ import type { Stops, WorkerSeat } from "../selected-world.ts"
 import type { World } from "../world.ts"
 import { diskStart } from "../../../kernel/core/disk/parts.ts"
 import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
-import type { FreeRows } from "../../../kernel/core/disk/names.ts"
+import type { NamesInRust } from "../../../kernel/core/disk/names.ts"
 import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
 import { makePart } from "../../../kernel/core/making-in-rust.ts"
 import { type Order, partsOf } from "../../../kernel/core/making.ts"
@@ -248,18 +248,22 @@ export function diskWorker(
   return bound
 }
 
-interface RustNames {
-  makeRoom(wanted: FreeRows, keep?: number): boolean
+/** The recorded walks make whole directories cold, one level after another. */
+function coldDirectories(disk: SharedDisk): void {
+  const { room } = disk.names as NamesInRust
+  const free = { inodes: 0, entries: 0 }
+  const target = { inodes: MOST_ROWS, entries: MOST_ROWS }
+  let before: number
+  do {
+    before = room.evicted
+    room.wholeDirectories(free, target, 0)
+  } while (before !== room.evicted)
 }
 /** A test may ask one page or every possible name to leave. */
 function eviction(at: KernelLayout): Pick<DiskSide, "letGo" | "namesGo"> {
   return {
     letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, at.pages),
-    namesGo: (disk) =>
-      void (disk.names as unknown as RustNames).makeRoom({
-        inodes: MOST_ROWS,
-        entries: MOST_ROWS,
-      }),
+    namesGo: coldDirectories,
   }
 }
 /** The core of a disk Worker. A test may look at its stores too. The checked build calls `step` at each. */

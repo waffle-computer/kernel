@@ -153,8 +153,17 @@ test("a file that somebody knows by its row keeps it, and loses it when nobody d
     return { row: stat.row, file: stat.ino }
   }
   const others = (): void => {
-    for (let i = 0; i < 240; i++) put(store, `/c/${i}`, 0)
+    // Keep the large directory from freeing enough rows all by itself.
+    const held: number[] = []
+    for (let i = 0; i < 240; i++) {
+      const path = `/c/${i}`
+      put(store, path, 0)
+      const handle = store.open(path, OpenFlag.READ, 0)
+      expect(handle).toBeGreaterThan(0)
+      held.push(handle)
+    }
     expect(store.sync()).toBe(0)
+    for (const handle of held) expect(store.close(handle)).toBe(0)
     for (let i = 0; i < 240; i++) expect(store.unlink(`/c/${i}`)).toBe(0)
     expect(store.sync()).toBe(0)
   }
@@ -171,7 +180,7 @@ test("a file that somebody knows by its row keeps it, and loses it when nobody d
   isSound(store, disk)
 })
 
-test("a directory with more names than the table is an error for whoever needs it, and for nobody else", () => {
+test("a saved directory with more names than rows opens, moves and lists all its names", () => {
   const file = new MemoryFile()
   const whole = mounted(file, MANY)
   expect(whole.store.mkdir("/large", 0o755)).toBe(0)
@@ -181,13 +190,14 @@ test("a directory with more names than the table is an error for whoever needs i
   expect(whole.store.sync()).toBe(0)
   const { store, disk } = mounted(file, FEW)
   const stat = newStat()
-  expect(look(store, "/large/5")).toBe(-Errno.NOMEM)
+  expect(look(store, "/large/5")).toBe(1)
   expect(store.stat("/large", true, stat)).toBe(0)
   expect(stat.type).toBe(FileType.DIR)
   expect(store.rmdir("/large")).toBe(-Errno.NOTEMPTY)
   expect(store.rename("/large", "/small/large")).toBe(0)
   expect(look(store, "/small/x")).toBe(7)
-  expect(look(store, "/small/large/5")).toBe(-Errno.NOMEM)
+  expect(look(store, "/small/large/5")).toBe(1)
+  expect(namesIn(store, "/small/large")).toEqual(Array.from({ length: 1000 }, (_, i) => String(i)))
   expect(store.sync()).toBe(0)
   isSound(store, disk)
   const again = mounted(file, MANY)

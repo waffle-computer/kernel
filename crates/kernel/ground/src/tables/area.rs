@@ -2,8 +2,8 @@
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
 use crate::abi::layout::{
-    ActsAs, Errno, Wants, area, asked, facts, found, free_rows, kept, kernel, left, outside_facts,
-    pages_expected, pages_gone, program, taken_part, wanted,
+    ActsAs, Errno, Wants, area, asked, facts, found, free_rows, kept, kernel, left, names_looked,
+    outside_facts, pages_expected, pages_gone, program, taken_part, wanted,
 };
 use crate::abi::stored::Stored;
 use crate::abi::times::{Milliseconds, Moment};
@@ -77,6 +77,7 @@ row! {
         pages_gone: PagesGone = OUT;
         pages_expected: PagesExpected = OUT;
         free_rows: FreeRows = OUT;
+        names_looked: NamesLooked = OUT;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.
@@ -365,6 +366,16 @@ row! {
         block: Own<i32> = BLOCK;
         /// The page of the file's map that has to be there first, by its number in `layout::map_page`, or 0.
         map: Own<i32> = MAP;
+    }
+}
+
+row! {
+    /// How far the disk Worker has looked at the names of a directory that are in memory.
+    NamesLooked at names_looked, names_looked::WORDS, aligned 4 {
+        entry: Own<OrZero<EntryId>> = ENTRY;
+        cookie: Own<i32> = COOKIE;
+        /// None comes behind that one.
+        is_over: Own<bool> = IS_OVER;
     }
 }
 

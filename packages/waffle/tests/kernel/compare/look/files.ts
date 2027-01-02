@@ -1,5 +1,6 @@
 /** The files of a system: each name that leads somewhere, what is there, and what the disk still has to hear of. */
 import {
+  Absent,
   COMPUTED,
   DentryField as D,
   DentryFlag,
@@ -213,7 +214,9 @@ export class FilesSeen {
     said.entries = String(this.inode(row, I.COUNT))
     said["next place"] = String(this.inode(row, I.COOKIE))
     if (this.inode(row, I.MODE) & ModeFlag.NAMES_COMPUTED) said["its names are computed"] = ""
-    if (this.inode(row, I.ABSENT) !== 0) said["its names are on the disk"] = ""
+    const absent = this.inode(row, I.ABSENT)
+    if (absent === Absent.ALL) said["its names are on the disk"] = ""
+    if (absent === Absent.SOME) said["names only on disk"] = String(this.inode(row, I.AWAY_COUNT))
     const above = this.inode(row, I.ABOVE)
     if (above === 0) return
     const dev = FileSystem.FILES + this.inode(row, I.VOLUME)

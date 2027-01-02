@@ -154,8 +154,8 @@ export const FOLDER_FIRST: DiskDefect = {
 export const OLD_TREE_READ: SuiteMutant = {
   name: "reads-from-a-tree-that-lacks-changes",
   file: diskFile("disk-loads.ts"),
-  find: "    if (!source.updateTree(ino)) return -Errno.IO\n",
-  replace: "",
+  find: "    if (!source.updateTree(ino)) return -Errno.IO\n    if (aboutNames(first))",
+  replace: "    if (aboutNames(first))",
   caughtBy: DiskCheck.CONTENTS,
 }
 const GAP_NOT_TOLD: SuiteMutant = {

@@ -50,8 +50,8 @@ export class Program {
   needs: (() => Needs) | undefined
   /** There were too few rows for its call at some moment since that began. */
   hasLacked = false
-  /** What others have used while its call waited, and the folders that they have needed. */
-  readonly meanwhile = { kept: new Set<Node>(), needed: new Set<FolderNode>() } as const
+  /** Files others held while its call waited. */
+  readonly keptMeanwhile = new Set<Node>()
   constructor(
     readonly number: number,
     readonly calls: CallsInRust,
@@ -68,15 +68,13 @@ export class Program {
     )
   }
   /** Others call while this one does. Each may miss the rows that the other one has. */
-  meets({ meanwhile }: Program): void {
-    for (const node of this.uses) meanwhile.kept.add(node)
-    for (const folder of this.needs?.().needs ?? []) meanwhile.needed.add(folder)
+  meets({ keptMeanwhile }: Program): void {
+    for (const node of this.uses) keptMeanwhile.add(node)
   }
   /** Nothing that others have done so far matters to its next call. */
   forget(): void {
     this.hasLacked = false
-    this.meanwhile.kept.clear()
-    this.meanwhile.needed.clear()
+    this.keptMeanwhile.clear()
   }
   /** It ends, also in the middle of an act. */
   end(): void {
@@ -332,23 +330,26 @@ export class Acts {
     if (!open) return
     const { handle, listing } = open
     const most = PARTS[value % PARTS.length]!
+    const before = new Map(listing.folder.numbers)
     let part: readonly Listed[] = []
+    let more = false
     program.needs = () => this.needing(listing.folder)
     const errno = yield () => {
       const names = calls.namesBehind(handle, listing.cookie, most)
       if (typeof names === "number") return names
-      part = names
+      part = names.entries
+      more = names.more
       return 0
     }
     if (!this.judge.agree("list some", errno, this.needing(listing.folder))) return
     listing.cookie = part.at(-1)?.cookie ?? listing.cookie
     this.judge.checked(NamesCheck.LISTS)
-    // No call is made while another one has a part, so each part is what the folder has at one moment.
-    this.mustList(
-      part.map(({ name }) => name),
-      listing.goOn(most),
-    )
-    if (part.length === most) return
+    const actual = part.map(({ name }) => name)
+    // A full stage can contain fewer than `most` long names. A short final answer has to
+    // account for everything that was there throughout the request.
+    const expected = listing.part(more ? part.length : most, before, actual.filter(isOwn))
+    this.mustList(actual, expected)
+    if (more || part.length === most) return
     if (listing.hasChanged) this.judge.sometimes(NamesWitness.LISTED_CHANGES)
     program.listing = undefined
     program.brief.set(handle, listing.folder)

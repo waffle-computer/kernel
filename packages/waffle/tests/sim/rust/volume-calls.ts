@@ -6,13 +6,14 @@
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
+import type { NameLimits } from "../../../kernel/core/disk/limits.ts"
 import type { Facts } from "../../../kernel/core/facts-in-rust.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
 import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
 import { type LaterOrder, Making } from "../../../kernel/core/making.ts"
 import type { Beside, PageCore } from "../../../kernel/core/page.ts"
-import type { Offers } from "../../../kernel/core/host-calls.ts"
+import type { InSteps, Offers } from "../../../kernel/core/host-calls.ts"
 import { WIDE } from "../../../kernel/abi/module-shape.ts"
 import { longOf } from "../../../kernel/core/reply.ts"
 import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
@@ -189,7 +190,15 @@ class SteppedCore extends RustCore {
     // The core counts for the page alone, and hears from everybody else how often a call has asked.
     const counting = (name: string): [string, AskDisk] => {
       const ask = this.kernel[name] as unknown as AskDisk
-      return [name, (caller, asked) => ask(caller, this.asks ? this.asks.count++ : asked)]
+      return [
+        name,
+        (caller, asked) => {
+          if (!this.asks) return ask(caller, asked)
+          const count = this.asks.count
+          this.asks.count += (this.kernel as unknown as InSteps).one_more_asked(caller)
+          return ask(caller, count)
+        },
+      ]
     }
     // The page opens a file through the part beside programs, which calls the second one of each.
     const steps = ["truncate", `${WIDE}truncate`].map(stepping)
@@ -284,8 +293,6 @@ export class CallsInRust implements Calls {
   isWaiting = false
   /** That call is being made again. What the disk has answered is for it alone. */
   private isGoingOn = false
-  /** How often the call that was over last has asked the disk Worker, as the core counts that. */
-  asked = 0
   /** What it waits for is not a page or a name but a save, which makes room. */
   private isForRoom = false
   /** The contents that a call brings which waits. */
@@ -344,7 +351,6 @@ export class CallsInRust implements Calls {
     for (let asks = 0; asks < ASKS_MOST; asks++) {
       const answer = this.tried(name, call)
       if (answer !== BLOCK) {
-        this.asked = this.asks?.count ?? this.page.asked
         this.over()
         return answer
       }
@@ -529,25 +535,28 @@ export class CallsInRust implements Calls {
     return found.size
   }
   names(handle: number): string[] | number {
-    return this.made<string[] | number>("readdir", () => {
-      const names: string[] = []
-      const result = this.files.readdir(handle, 0, (name) => {
-        names.push(name)
-        return true
-      })
-      return result === 0 ? names : result
-    })
+    const names: string[] = []
+    const part = (after: number): number =>
+      this.made("readdir", () => this.files.readdir(handle, after, (name) => names.push(name) > 0))
+    let next = part(0)
+    while (next > 0) next = part(next)
+    return next === 0 ? names : next
   }
   /** At most so many names behind this place, as a program hears them that goes on later. */
-  namesBehind(handle: number, cookie: number, most: number): readonly Listed[] | number {
-    return this.made<readonly Listed[] | number>("readdir", () => {
+  namesBehind(
+    handle: number,
+    cookie: number,
+    most: number,
+  ): { entries: readonly Listed[]; more: boolean } | number {
+    return this.made("readdir", () => {
       const names: Listed[] = []
       const result = this.files.readdir(handle, cookie, (name, _ino, _type, next) => {
         if (names.length === most) return false
         names.push({ name, cookie: next })
         return true
       })
-      return result === 0 ? names : result
+      if (result === undefined || result < 0) return result
+      return { entries: names, more: result > 0 }
     })
   }
   /** The answer is what a program hears. The page looks once more, for what only it hears, and both have to say the same. */
@@ -618,7 +627,12 @@ export const coreInRust =
   (pages) =>
     rustTables(core, check, joinedLayout(pages))
 
-export function rustTables({ modules, ...built }: BuiltCore, check: Check, at: KernelLayout) {
+export function rustTables(
+  { modules, ...built }: BuiltCore,
+  check: Check,
+  at: KernelLayout,
+  limits?: Partial<NameLimits>,
+) {
   const core = newTables(at, AREAS)
   const tables = { memory: core.tables.buffer as unknown as SharedArrayBuffer, at }
   const all = { ...modules, ...core }
@@ -628,7 +642,7 @@ export function rustTables({ modules, ...built }: BuiltCore, check: Check, at: K
       return diskStart({ ...tables, core: all }, (_, kernel) => () => {
         onlyWaits(kernel)
         const disk = new DiskCore(new PausingCore(all, kernel, built.planted, onUnlocked))
-        return { core: disk.core, make: inRust(disk), answered: () => disk.answered() }
+        return { core: disk.core, make: inRust(disk, limits), answered: () => disk.answered() }
       }).begin()
     },
     callsWith: (disk: Answering, owner: number = PAGE_OWNER) =>

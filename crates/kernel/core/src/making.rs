@@ -306,7 +306,13 @@ impl Work<'_> {
     /// The file with this name in a directory, if there is one.
     #[inline(always)]
     fn child(self, directory: InodeId, name: Name) -> Result<Option<InodeId>, Refusal> {
-        child_by(Finding::Any, self.me.area(), directory, name)
+        child_by(
+            self.edit.quiet(),
+            Finding::Any,
+            self.me.area(),
+            directory,
+            name,
+        )
     }
 
     // Directories
@@ -468,13 +474,8 @@ impl Work<'_> {
         self.lay_out(order.path);
         let directory = as_directory(self.walk(order.path.len())?)?;
         let row = directory.row();
-        if order.has(making_how::IF_EMPTY) {
-            if row.is_absent().get() {
-                return Err(Need::Names(directory).note(self.me.area()));
-            }
-            if !row.count().is(0) {
-                return Ok(());
-            }
+        if order.has(making_how::IF_EMPTY) && !row.count().is(0) {
+            return Ok(());
         }
         let mut mode = order.permissions();
         if order.has(making_how::NAMES_COME) {

@@ -134,7 +134,7 @@ export class ImageInRust {
     }
     return undefined
   }
-  /** The names in a directory. The directory stays open while the disk brings them. */
+  /** The names in a directory. The directory stays open while the disk brings them, and each part of them is a step of its own. */
   private async list(
     files: Patient,
     path: string,
@@ -149,14 +149,17 @@ export class ImageInRust {
       })
     const handle = await step(() => own.open(path, LISTED, 0, { acts: ActsAs.Itself }))
     if (handle < 0) return handle
-    try {
-      return await step(() => {
-        names.length = 0
-        return own.readdir(handle, 0, (name) => {
+    const part = (after: number): Promise<number> =>
+      step(() =>
+        own.readdir(handle, after, (name) => {
           if (name !== "." && name !== "..") names.push(name)
           return true
-        })
-      })
+        }),
+      )
+    try {
+      let next = await part(0)
+      while (next > 0) next = await part(next)
+      return next
     } finally {
       await files.patient(() => this.core.sure(own.close(handle)))
     }

@@ -25,6 +25,10 @@ use ground::word::Named;
 pub enum Need {
     /// All names of a directory.
     Names(InodeId),
+    /// All names with this hash that are still on disk.
+    Hash(InodeId, u32),
+    /// What a listing of this directory shows behind this cookie. Not all of its names are in memory.
+    Listing(InodeId, i32),
     /// This page of a file.
     Page(InodeId, u32),
     /// So many pages from this one on.
@@ -46,7 +50,8 @@ const SAVE: i32 = i32::MIN;
 const PREVIOUS: i32 = SAVE + 1;
 pub const MAPPING: i32 = PREVIOUS + 1;
 pub const TRANSFER: i32 = MAPPING + 1;
-/// Beside the count of pages that are needed together. Nobody asks for so many.
+/// Beside the count of pages that are needed together. Nobody asks for so many. What is no page of a file has other numbers there, and
+/// those can have this bit too.
 const TOGETHER_BIT: u32 = 1 << 31;
 impl Need {
     /// Only a request for space or a save can be satisfied by freeing a closed file.
@@ -60,6 +65,8 @@ impl Need {
     pub fn note(self, area: &Area) -> Refusal {
         let (of, first, count) = match self {
             Need::Names(directory) => (Some(directory), store::LOAD_NAMES, 0),
+            Need::Hash(directory, hash) => (Some(directory), store::LOAD_HASH, hash),
+            Need::Listing(directory, cookie) => (Some(directory), store::LOAD_LIST, cookie as u32),
             Need::Page(inode, page) => (Some(inode), page as i32, 1),
             Need::Pages(inode, first, count) => (Some(inode), first as i32, count),
             Need::Together(inode, first, count) => {
@@ -89,12 +96,58 @@ const SAVED: u64 = 1 << u32::BITS;
 /// question as well, above and below the bit of [`SAVED`].
 const QUESTION: u64 = !(OWN | LEFT_OVER | TOGETHER | SAVED);
 
+/// A call counts what it asks for in one number: questions about names from this bit on, and all others below. So many names that it has
+/// needed don't count as tries to find room.
+const NAMES_AT: u32 = 16;
+/// Each directory of a path may have to be brought. More means that they push each other out of memory.
+const MOST_NAMES: u32 = 4096;
+/// After so many questions a call takes only single names. Otherwise two paths can push each other out forever.
+const WHOLE_TRIES: u32 = 32;
+#[inline(always)]
+fn is_about_names(first: i32) -> bool {
+    matches!(
+        first,
+        store::LOAD_NAMES | store::LOAD_LIST | store::LOAD_HASH | store::LOAD_TABLE
+    )
+}
+#[inline(always)]
+fn one_more(first: i32) -> u32 {
+    if is_about_names(first) {
+        1 << NAMES_AT
+    } else {
+        1
+    }
+}
+/// What the last call needed is one more question of it. Answers by how much its count of them grows for that, see `ask_disk`.
+#[unsafe(no_mangle)]
+pub extern "C" fn one_more_asked(caller: u32) -> u32 {
+    one_more(Caller::of(caller).area().need_first().get())
+}
+/// Why a call that has asked so often may ask no more for this.
+#[inline(always)]
+fn had_enough(first: i32, asked: u32) -> Result<(), Errno> {
+    if is_about_names(first) {
+        let is_enough = asked >> NAMES_AT >= MOST_NAMES;
+        return if is_enough {
+            Err(Errno::ENOMEM)
+        } else {
+            Ok(())
+        };
+    }
+    let others = asked & ((1 << NAMES_AT) - 1);
+    if others >= store::ROOM_TRIES as u32 {
+        return Err(Errno::ENOSPC);
+    }
+    Ok(())
+}
+
 enum Requester {
     Thread,
     Worker,
 }
 
-/// Asks for what the last call needed. `asked` is how often this one has done so. The answer is for [`is_brought`].
+/// Asks for what the last call needed. `asked` is how often this one has done so, as [`one_more_asked`] counts it. The answer is for
+/// [`is_brought`].
 #[unsafe(no_mangle)]
 pub extern "C" fn ask_disk(caller: u32, asked: u32) -> LongAnswer {
     ask(Caller::of(caller), Requester::Thread, asked).into()
@@ -106,8 +159,6 @@ pub extern "C" fn ask_disk_alone(caller: u32, asked: u32) -> LongAnswer {
 }
 #[inline(always)]
 fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
-    /// Each directory of a path may have to be brought. More means that they push each other out of memory.
-    const MOST_NAMES: u32 = 4096;
     let area = me.area();
     // The caller must resolve mapping needs locally. A stale delivery must
     // never be interpreted as a request for a page or consume a disk retry.
@@ -135,41 +186,44 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
     let asked = if me.worker == Owner::PAGE {
         // It can't count, because it makes the call from its start again.
         let before = area.asked_before();
-        before.put(before.get() + 1);
-        before.get() - 1
+        let asked = before.get();
+        before.put(asked + one_more(first));
+        asked
     } else {
         asked
     };
-    let (most, errno) = if first == store::LOAD_NAMES {
-        (MOST_NAMES, Errno::ENOMEM)
-    } else {
-        (store::ROOM_TRIES as u32, Errno::ENOSPC)
+    had_enough(first, asked)?;
+    let first = match first {
+        store::LOAD_NAMES if asked >> NAMES_AT >= WHOLE_TRIES => store::LOAD_TABLE,
+        _ => first,
     };
-    if asked >= most {
-        return Err(errno.into());
-    }
     if first == SAVE {
         let ticket = ask_full_disk()?;
         area.asked_save().put(ticket);
         return Ok(saved(ticket));
     }
-    let (of, first, count) = (area.need_of().get(), first as u32, area.need_count().get());
+    let (of, count) = (area.need_of().get(), area.need_count().get());
+    let is_together = first >= 0 && count & TOGETHER_BIT != 0;
+    let count = if is_together {
+        count & !TOGETHER_BIT
+    } else {
+        count
+    };
+    // Another name of the same directory is another question. For pages the count gets smaller with each try.
+    let is_same = !is_about_names(first) || row.count().is(count);
+    let first = first as u32;
     // Only the page retries a thread's call from the start. Other threads and Worker requests consume their own replies
     // in is_brought and is_brought_alone, so any completed reply here belongs to an earlier call.
-    if matches!(requester, Requester::Thread) && me.worker == Owner::PAGE {
+    if is_same && matches!(requester, Requester::Thread) && me.worker == Owner::PAGE {
         refused(row, of, first)?;
     }
-    put_question(row, of, first, count & !TOGETHER_BIT);
+    put_question(row, of, first, count);
     // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
     wake_disk();
-    let what = if count & TOGETHER_BIT != 0 {
-        TOGETHER
-    } else {
-        OWN
-    };
+    let what = if is_together { TOGETHER } else { OWN };
     Ok(match requester {
         Requester::Thread => what,
         Requester::Worker => what | question(row),
@@ -285,17 +339,21 @@ fn wait_for(outside: &mut Outside, me: Caller, what: u64) -> Result<u32, Stop> {
         }
     }
     // The pages have to stay until the call has the lock, so the answer does too. Whoever needs pages lets go of its file when its call
-    // is over, and of this with it.
-    if site.is_some() && row.errno().is(0) {
+    // is over, and of this with it. The page needs no site for that, but what a listing shows is only there as long as the answer.
+    let is_read_later =
+        me.worker == Owner::PAGE && what & SAVED == 0 && row.first().is(store::LOAD_LIST as u32);
+    if (site.is_some() || is_read_later) && row.errno().is(0) {
         return Ok(0);
     }
     outcome_of(row, what)?;
     Ok(0)
 }
-/// Which pages stay for a thread that has asked for some of a file.
+/// Which pages stay for a thread that has asked for some of a file, or for what a listing shows.
 #[inline(always)]
 fn site_for(me: Caller, row: &Load, what: u64) -> Option<WaitSite> {
-    if me.worker == Owner::PAGE || (row.first().get() as i32) < 0 {
+    let first = row.first().get() as i32;
+    let has_pages = first >= 0 || first == store::LOAD_LIST;
+    if me.worker == Owner::PAGE || !has_pages {
         return None;
     }
     match what {

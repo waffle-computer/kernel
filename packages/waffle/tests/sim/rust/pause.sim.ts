@@ -23,6 +23,10 @@ test("mounting a copy keeps the original disk's pause after unlocking", () => {
   const original = mount(medium, () => pauses.push("original"))
   mount(medium.copy(), () => pauses.push("copy"))
   pauses.length = 0
+  // Counting free rows takes the disk lock even when the root is empty.
+  original.names.tidy()
+  expect(new Set(pauses)).toEqual(new Set(["original"]))
+  pauses.length = 0
   // The disk takes the lock to check for unsaved changes before it sleeps.
   expect(original.listen(false, false)).toBe(false)
   expect(new Set(pauses)).toEqual(new Set(["original"]))

@@ -6,6 +6,7 @@
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
   ActsAs,
+  type DirSink,
   type FileFacts,
   type PageFilesInRust,
   type Refused,
@@ -212,6 +213,17 @@ export class Steps {
     if (result >= 0) return result
     if (result !== -StoreErrno.ACCES) throw failure(-result, name)
     return must(await this.callAs(ActsAs.Owned, inRust), name)
+  }
+
+  /**
+   * Tells `each` of what is in an open directory behind the cookie `after`, until it wants no more. Each part is a step of its own and goes
+   * on behind the last entry of the one before. Names that come or go meanwhile may be told or not, all others are told once. `name` is
+   * only for an error.
+   */
+  async list(handle: number, name: string, each: DirSink, after = 0): Promise<void> {
+    const part = (from: number): Promise<number> =>
+      this.step(name, () => this.files.readdir(handle, from, each))
+    for (let next = await part(after); next > 0;) next = await part(next)
   }
 
   async statOpen(handle: number, name: string): Promise<StoreStat> {

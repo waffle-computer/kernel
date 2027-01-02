@@ -170,12 +170,8 @@ export class Area {
       })
   }
   private async names(): Promise<string[]> {
-    const { files } = this.steps
-    let names: string[] = []
-    await this.steps.step(NAME, () => {
-      names = []
-      return files.readdir(this.handle, 0, (name) => names.push(name) > 0)
-    })
+    const names: string[] = []
+    await this.steps.list(this.handle, NAME, (name) => names.push(name) > 0)
     return names
   }
   private async read(name: string): Promise<Receipt | undefined> {

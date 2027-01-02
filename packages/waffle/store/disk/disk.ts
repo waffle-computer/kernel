@@ -50,6 +50,8 @@ const ASIDE_AGAIN_MS = 60_000
 const SERVE_PAGES = 64
 /** Of files in memory, one question brings up to so many pages. */
 const LOAD_MOST = 64
+/** A request can cross a map boundary and need the map that names both maps. */
+const LOAD_MAPS = 3
 /** So many mapped pages share the save of ordinary changes when a page is left: 1 MiB. The browser may end a page whose save takes longer. */
 const SHARED_MOST = SEGMENT_BLOCKS
 
@@ -164,6 +166,7 @@ export class SharedDisk {
       file: this.space.file,
       cache: this.cache,
       names: this.names,
+      listings: helpers.listings,
       load: (ino, first, count) => this.load(ino, first, count),
       updateTree: (ino) => this.updateTree(ino),
       trim: () => this.index.tree.trim(NODES_KEPT),
@@ -356,6 +359,8 @@ export class SharedDisk {
   /** What a flush would have to do first, or too much would hang on the next one. The mount reads all contents of the last group. */
   private mustFlush(): boolean {
     if (!this.isProven || !this.isOurs || !this.hasTakenOver || this.lacksSegments) return true
+    // Even this mount may have used the last number. Let the save refuse before taking any changes.
+    if (!this.log.hasNumber) return true
     return this.gatheredBlocks > GATHERED_BLOCKS || this.hasManyRecords
   }
   private get hasManyRecords(): boolean {
@@ -1043,9 +1048,12 @@ export class SharedDisk {
   }
   load(ino: number, first: number, count: number): number {
     const { cache, space } = this
+    // Reclaim once per request. Between runs this could evict the first pages we
+    // just loaded, before the caller has had a chance to use them.
+    const most = Math.min(count, LOAD_MOST)
+    cache.makeRoom(space.isInMemory ? most + LOAD_MAPS : 0)
     if (!space.isInMemory) return cache.load(ino, first, count)
     // Each `load` is one run. In memory those after it cost less than another question for each.
-    const most = Math.min(count, LOAD_MOST)
     for (let done = 0; ;) {
       const before = cache.loaded
       const errno = cache.load(ino, first + done, most - done)

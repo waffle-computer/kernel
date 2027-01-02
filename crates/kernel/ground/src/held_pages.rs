@@ -3,13 +3,16 @@
 //!
 //! They follow each other by the word `again`, from a word in the head for each Worker and for the page itself. A Worker that ends in
 //! between leaves them there, and whoever buries it gives them back.
+//!
+//! The disk Worker takes pages for the table of a directory in the same way, and for its answers to those who list one. It has a word of its
+//! own for each of these.
 use crate::bytes::Bytes;
 use crate::ids::{InodeId, Owner, PageId};
 use crate::layout::page_state;
-use crate::lock::{Locked, Outside};
+use crate::lock::{Locked, Outside, Quiet};
 use crate::rows::Cut;
 use crate::tables::area::Area;
-use crate::tables::store::{PageRow, head, page_count};
+use crate::tables::store::{PAGE_WORDS, PageRow, Place, head, page_count};
 use crate::word::{Named, OrZero, Word};
 
 /// A page that this Worker has, and no file yet. Of its row nobody relies on more than the state, so the rest is filled in
@@ -29,6 +32,11 @@ impl HeldPage {
     #[inline(always)]
     pub fn bytes(self) -> &'static Bytes {
         self.0.bytes()
+    }
+    /// The same as words, for what a change has to be able to take back.
+    #[inline(always)]
+    pub fn words(self) -> &'static [Word<Place>; PAGE_WORDS as usize] {
+        self.0.map()
     }
     /// It is still on the list for the disk, from when a file had it.
     #[inline(always)]
@@ -89,6 +97,68 @@ pub fn my_first(_: &mut Outside, worker: Owner) -> Option<HeldPage> {
 #[inline(always)]
 pub fn hold_none(locked: Locked, worker: Owner) {
     locked.set(first_of(worker), None);
+}
+
+/// Takes so many free pages for the table of a directory. Answers the first, or nothing when there are fewer. The disk Worker has none
+/// for a table before.
+#[inline(always)]
+pub fn hold_for_table(locked: Locked, count: u32) -> Option<HeldPage> {
+    let chain = Chain::of_free(locked, count)?;
+    locked.set(head().away_first(), chain.first);
+    chain.first.map(HeldPage)
+}
+#[inline(always)]
+pub fn first_for_table(_: Locked) -> Option<HeldPage> {
+    head().away_first().get().map(HeldPage)
+}
+/// All of them have gone to a directory or were given back.
+#[inline(always)]
+pub fn hold_none_for_table(locked: Locked) {
+    locked.set(head().away_first(), None);
+}
+
+/// The same for an answer. Its pages come before those of the other ones.
+#[inline(always)]
+pub fn hold_for_answer(locked: Locked, count: u32) -> Option<HeldPage> {
+    let chain = Chain::of_free(locked, count)?;
+    let first = head().answers_first();
+    if let Some(last) = chain.last {
+        locked.set(last.row().again(), first.get());
+    }
+    locked.set(first, chain.first);
+    chain.first.map(HeldPage)
+}
+#[inline(always)]
+pub fn first_answer(_: Quiet) -> Option<HeldPage> {
+    head().answers_first().get().map(HeldPage)
+}
+/// The pages of those answers that are `over` are free again. Answers how many others there are.
+#[inline(always)]
+pub fn end_answers(locked: Locked, over: impl Fn(HeldPage) -> bool) -> u32 {
+    let mut unused = Unused::NONE;
+    let mut link = head().answers_first();
+    let mut left = 0;
+    while let Some(page) = link.get() {
+        let again = page.row().again();
+        if !over(HeldPage(page)) {
+            left += 1;
+            link = again;
+            continue;
+        }
+        locked.set(link, again.get());
+        unused.add_held(locked, HeldPage(page));
+    }
+    unused.end(locked);
+    left
+}
+/// The pages that are kept for answers begin with this one from here on, or there are none.
+#[inline(always)]
+pub fn keep_for_answers(locked: Locked, first: Option<HeldPage>) {
+    locked.set(head().answers_kept(), first.map(|HeldPage(page)| page));
+}
+#[inline(always)]
+pub fn first_kept(_: Quiet) -> Option<HeldPage> {
+    head().answers_kept().get().map(HeldPage)
 }
 
 /// Pages of files in memory while the disk Worker copies their bytes. They follow each other in its place as those that it holds, but
@@ -181,6 +251,18 @@ impl Chain {
             last: None,
             count: 0,
         }
+    }
+    /// So many free ones, or nothing when there are fewer.
+    #[inline(always)]
+    fn of_free(locked: Locked, count: u32) -> Option<Chain> {
+        let pages_left = head().pages_left();
+        if pages_left.get() < count as i32 {
+            return None;
+        }
+        let mut chain = Chain::new(locked);
+        chain.take_free(locked, count)?;
+        locked.set(pages_left, pages_left.get() - count as i32);
+        Some(chain)
     }
     /// Those that lead a list are linked already.
     #[inline(always)]

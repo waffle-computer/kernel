@@ -74,7 +74,14 @@ export class NamesVolume implements Tables, Answering {
     readonly file: WatchedFile,
     sizes: Sizes,
   ) {
-    const tables = rustTables(core, hears, joinedLayout(sizes))
+    // Let the other program run between short batches, even with only 64 rows.
+    const tables = rustTables(core, hears, joinedLayout(sizes), {
+      atOnce: 5,
+      listedAtOnce: 11,
+      tablePages: 8,
+      tablePagesLimit: 6,
+      tablePagesMost: 32,
+    })
     const { memory, at } = tables
     this.memory = memory
     this.at = at

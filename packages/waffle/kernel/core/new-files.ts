@@ -3,6 +3,7 @@
  * takes the lock or notes what was there before.
  */
 import {
+  Absent,
   DiskState,
   type Durable,
   END,
@@ -74,6 +75,6 @@ export function putRoot(w: Int32Array, at: Layout, { inode, latest }: SavedRoot)
   w[root + InodeField.CUT] = NO_CUT
   w[root + InodeField.COOKIE] = inode[Saved.COOKIE]!
   w[root + InodeField.COUNT] = inode[Saved.COUNT]!
-  w[root + InodeField.ABSENT] = Number(inode[Saved.COUNT]! > 0)
+  w[root + InodeField.ABSENT] = inode[Saved.COUNT]! > 0 ? Absent.ALL : Absent.NONE
   w.set(latest, Head.LATEST)
 }

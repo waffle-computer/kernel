@@ -14,10 +14,13 @@ import { RebootCommand } from "../core/control/boot-types.ts"
 import {
   AREA,
   ASKED,
+  DIRENT,
   FREE_ROWS,
   GIVEN_NAME,
   KEPT,
   LEFT,
+  LISTED_NAME,
+  NAMES_LOOKED,
   OUTSIDE_FACTS,
   PAGES_EXPECTED,
   PAGES_GONE,
@@ -44,6 +47,7 @@ import {
   InputDemand,
   JobFor,
   Leaving,
+  ListedAs,
   NEEDS_MORE,
   NO_TICKET,
   OpenHas,
@@ -337,6 +341,7 @@ const files: readonly Numbers[] = [
   values("dentry_flag", store.DentryFlag),
   states("DiskState", store.DiskState),
   states("Durable", store.Durable),
+  states("Absent", store.Absent),
   states("FileType", FileType),
   // What the log and the tree on the disk say.
   unsigned("log_record", LogRecord),
@@ -506,6 +511,7 @@ export const PLACES = {
   UnfinishedInode: 31,
   QueuedRowWithoutFile: 32,
   DroppedRowWithoutFile: 33,
+  TornNameTable: 34,
 } as const
 
 const core: readonly Numbers[] = [
@@ -552,6 +558,13 @@ const core: readonly Numbers[] = [
   fields("pages_expected", PAGES_EXPECTED),
   fields("free_rows", FREE_ROWS),
   fields("given_name", GIVEN_NAME),
+  unsigned("dirent", DIRENT),
+  fields("listed_name", LISTED_NAME, [
+    ["HASH", "FILE"],
+    ["COOKIE", "TYPE"],
+  ]),
+  values("listed_as", ListedAs),
+  fields("names_looked", NAMES_LOOKED),
   unsigned("disk_list", DiskList),
   states("Leaving", Leaving),
 ]

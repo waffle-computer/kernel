@@ -400,7 +400,7 @@ const cases: Cases = {
     let made = 0
     core.parts = 0
     core.between = (parts) => {
-      if (parts !== 1) return
+      if (parts > 3) return
       const { inodes, entries } = coming.free
       for (let left = Math.min(inodes, entries - ROWS_FOR_A_MOVE); left > 0; left--)
         h.world.five.close(h.open(`/links/new${made++}`, CREATE))
@@ -411,7 +411,7 @@ const cases: Cases = {
     // More are free when other directories have left for these.
     f.isTrue("all that has come is given back", coming.free.inodes >= free.inodes - made)
     f.isWhole(h)
-    // It writes the new files down, so that `/links` can leave.
+    // It writes the new files down, so that names in `/links` can leave.
     f.equal("with what makes room", disk.loader.names(row), 0)
     f.isWhole(h)
     coming.isAsBefore(f, "/many")
@@ -477,6 +477,33 @@ const cases: Cases = {
     f.equal("the names of /many again", disk.names.bring(row), 0)
     const handle = files.holdPending(h.world.rowOf(late.path))
     f.isTrue(`once they are there it does: ${handle}`, handle > 0)
+    f.equal("the close", files.close(handle), 0)
+    f.isWhole(h)
+  },
+  "the page can hold a file by its row as soon as its name comes alone"(f) {
+    const volume = new Volume()
+    const { h, disk, core } = volume
+    const late = { path: "/open/late", mode: 0o666, size: PAGE, source: standsFor(0) }
+    h.world.make([{ kind: Making.LATER, ...late }])
+    f.equal("the save", disk.commit(), 0)
+    const { files } = new OwnPage(h.world)
+    const number = files.identityOf(h.world.rowOf(late.path))
+    const row = h.world.rowOf("/open")
+    const file = fileIn(h, row)
+    f.equal("the table", volume.away.make(row), 0)
+    const from = { entry: 0, cookie: 0 }
+    const leave = () => core.letSomeGo(row, file, 0, from, 0, 64, ALL)
+    f.isTrue("names leave", leave().made.inodes > 0)
+    const program = new Program(h)
+    const waits = onWaits(program, () => disk.serveLoads())
+    f.equal("look", program.stat(late.path), 0)
+    f.equal("a name", waits(), 1)
+    const child = h.world.rowOf(late.path)
+    f.equal("same file", files.identityOf(child), number)
+    const handle = files.holdPending(child)
+    f.isTrue("the page holds it", handle > 0)
+    leave()
+    f.equal("its row stays", files.identityOf(child), number)
     f.equal("the close", files.close(handle), 0)
     f.isWhole(h)
   },

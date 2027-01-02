@@ -21,6 +21,7 @@ import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import { volumeIn, volumesOf, mountRow, hasOwnRoom } from "../../../kernel/tables/mounts.ts"
 import type { Say, Tables } from "./tables.ts"
 import type { Lists } from "./lists.ts"
+import { checkTable } from "./away.ts"
 import { mappedInodes } from "./mapped-files.ts"
 import { countOfMemory, hasFormerPages, type Tree } from "./names.ts"
 
@@ -176,8 +177,12 @@ export function checkInodes(store: Tables, lists: Lists, tree: Tree, say: Say) {
       say(`inode ${ino} is free or about to be, and ${holders} have it open`)
     if (w[r + I.MODE] === 0) {
       if (!freeInodes.has(ino) && !dirtyInodes.has(ino)) say(`inode ${ino} lost`)
+      // A directory that is gone has its table until the disk knows.
+      const hasTable = dirtyInodes.has(ino) && w[r + I.AWAY] !== 0
+      if (hasTable) checkTable(store, ino, own, say)
       // Whoever gets the row for a new file counts on that. A link has its text in the first of these places.
-      if ([I.DIRECT, I.INDIRECT, I.DOUBLE].some((place) => w[r + place] !== 0))
+      const rest = hasTable ? [] : [I.DIRECT, I.AWAY, I.AWAY_COUNT, I.AWAY_USED]
+      if (rest.concat(I.INDIRECT, I.DOUBLE).some((place) => w[r + place] !== 0))
         say(`free inode ${ino} has something of a file`)
       continue
     }
@@ -191,6 +196,7 @@ export function checkInodes(store: Tables, lists: Lists, tree: Tree, say: Say) {
     files.add(file)
     const isDirectory = w[r + I.MODE]! >>> TYPE_SHIFT === FileType.DIR
     checkLinks(store, tree, lists, opens, ino, say)
+    if (isDirectory) checkTable(store, ino, own, say)
     if (isDirectory || w[r + I.MODE]! >>> TYPE_SHIFT === FileType.LINK) continue
     checkMap(ino, r)
   }

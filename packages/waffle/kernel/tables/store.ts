@@ -81,6 +81,18 @@ export enum Head {
   /** The number that the next new file gets. None is ever given twice in a volume, whichever row the file has. */
   NEXT_FILE = 26,
   /**
+   * The first page that the disk Worker has taken for the table of a directory, see `InodeField.AWAY`, while it fills them. The others
+   * follow by `PageField.AGAIN`. They are not among those of `HELD`, so that it can let other pages go meanwhile.
+   */
+  AWAY_FIRST = 27,
+  /** The first page with what the disk Worker has answered to those who list a directory with a table. The others follow in the same way. */
+  ANSWERS_FIRST = 31,
+  /**
+   * The first of `ANSWER_PAGES` that are kept for such an answer as long as any directory has a table, or 0. So a directory can also be
+   * listed when no page is free.
+   */
+  ANSWERS_KEPT = 43,
+  /**
    * Odd while a name goes away or moves, or who may search a directory changes. As long as it stays the same, a path
    * that led somewhere still leads there for the same user. New names leave it alone. In a cache line of its own.
    */
@@ -99,8 +111,9 @@ export enum Head {
   FILE_STATE = 321,
   /** Counts how often the disk Worker was told to make sure that its file is still the site's. */
   FILE_DOUBTS = 322,
-  /** Directories whose names have come from disk, and have left memory. */
+  /** Loads of whole directories or single names from disk. */
   NAMES_IN = 323,
+  /** Evictions of whole directories, batches of names or directory tables. */
   NAMES_OUT = 324,
   /** 1 from when the browser is about to stop the page and its Workers until it lets them go on. Nothing is written to the volume then. */
   PAGE_STOPPED = 325,
@@ -233,6 +246,12 @@ export enum MountState {
 export const LOAD_NAMES = -1
 /** In place of the first page: what is needed are that many free pages, as `COUNT`, for a file in memory. */
 export const LOAD_ROOM = -2
+/** In place of the first page: what is needed is what comes behind this cookie, as `COUNT`, when this directory with a table is listed. */
+export const LOAD_LIST = -3
+/** The directory gets a table even if it could come whole. */
+export const LOAD_TABLE = -4
+/** Only names with this hash, in COUNT. */
+export const LOAD_HASH = -5
 /** Room in memory is made this many times for one call, because others may take it first. After that it counts as full. */
 export const ROOM_TRIES = 64
 /** So many lost places are worth a look through all of them, when they are also this part of those in use. */
@@ -338,16 +357,61 @@ export enum InodeField {
   DIRECT = 22,
   INDIRECT = 29,
   DOUBLE = 30,
-  /** Of a directory: 1 when it has names and none of them is in memory. Then nobody can say that a name does not exist. */
+  /** Of a directory: which of its names are only on the disk, as `Absent`. */
   ABSENT = DIRECT,
   /** Of a directory that was removed: the number of the one it was in. Its row keeps that until another file has it. */
   ABOVE = 23,
   /** Of a directory: the cookie of its next name. */
   COOKIE = 24,
+  /**
+   * Of a directory with `Absent.SOME`: the page with the numbers of those that its table is in, see `AWAY_PAGES`. Then how many
+   * names are in the table, and how many of its places are in use, with those that were given up.
+   */
+  AWAY = 25,
+  AWAY_COUNT = 26,
+  AWAY_USED = 27,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT = 31,
   WORDS = 32,
 }
+/** Which names of a directory are only on the disk. */
+export enum Absent {
+  /** All are in memory, so a name that is not there does not exist. */
+  NONE = 0,
+  /** All, and it has some. Nobody can say that a name does not exist. */
+  ALL = 1,
+  /** Those in its table, and no others. */
+  SOME = 2,
+}
+/**
+ * The table of a directory says of each name that is only on the disk its hash and its cookie. It is in pages of the cache. One more
+ * page has how many these are, a power of two, and then their numbers.
+ */
+export const AWAY_PAGES = 0
+export const AWAY_FIRST_PAGE = 1
+export const AWAY_MOST_PAGES = 512
+/** A place in the table: two words, and so many in a page. */
+export const AWAY_HASH = 0
+export const AWAY_COOKIE = 1
+export const AWAY_WORDS = 2
+export const AWAY_PLACES = PAGE_WORDS / AWAY_WORDS
+/** In place of a cookie: nothing was ever here, so a search ends, or the name has come into memory, and the search goes on. */
+export const AWAY_EMPTY = 0
+export const AWAY_GIVEN_UP = -1
+/** At most so many of so many places are in use. */
+export const AWAY_FULL = 3
+export const AWAY_FULL_OF = 4
+/**
+ * A page with a part of an answer begins with the row of `LOADS` whose question it answers, or 0 while it is kept for the next one. Then
+ * come how many bytes of entries are in it, and in the first one that is kept how many directories have a table. The entries are as
+ * `fd_readdir` gives them, and none goes over the end of a page.
+ */
+export const ANSWER_LOAD = 0
+export const ANSWER_BYTES = 1
+export const ANSWER_TABLES = 2
+export const ANSWER_ENTRIES = 4
+/** So many pages have room for the longest answer: all that one step of a listing takes, and the entry that goes over the end of that. */
+export const ANSWER_PAGES = 3
 /** In `InodeField.FILE`: the disk has a record of it. */
 export const ON_DISK = 1 << 31
 export const LAST_FILE = 0x7ffffffe
@@ -384,7 +448,7 @@ export enum ModeFlag {
 export const COMPUTED = 2 ** 30
 /** In place of a map page's number: it is not in memory, and the disk Worker can make it again. */
 export const COLD_MAP = -1
-/** What a map page has as its index: which one of its file it is. */
+/** What a page has as its index that has nothing of the contents: which one of its file or directory it is. */
 export enum MapPage {
   /** The one that `INDIRECT` names. */
   FIRST = -1,
@@ -392,6 +456,8 @@ export enum MapPage {
   MAPS = -2,
   /** The first of those others. The next one is one less. */
   OTHERS = -3,
+  /** Of a directory: the one that `AWAY` names, and then those of the table, each one less. All others are above it. */
+  AWAY = -2048,
 }
 
 export enum DentryField {
@@ -460,7 +526,7 @@ export enum PageField {
   PLACE = 4,
   /** Above 0 when it was used again after it came: then it stays once when others leave memory. Only a hint, set without the lock. */
   USED = 5,
-  /** Next page of the list `PAGE_AGAIN`, or of one that begins in `Head.HELD`. */
+  /** Next page of the list `PAGE_AGAIN`, or of one of those that Workers have taken, such as `Head.HELD` and `Head.AWAY_FIRST`. */
   AGAIN = 6,
   WORDS = 8,
 }
@@ -579,5 +645,5 @@ export function layoutOf(sizes: Sizes, base = 0): Layout {
     bytes: (page + sizes.pages * PAGE_WORDS) * 4,
   }
 }
-/** A directory in use needs all its entries and those of its ancestors in memory together. */
+/** Names in use and the directories above them need rows in memory together. */
 export const LAB_SIZES: Sizes = { inodes: 8192, dentries: 16_384, handles: 4096, pages: 4096 }

@@ -166,6 +166,8 @@ const FILLS: Reasons = {
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
+  "disk::answers::lay_out":
+    "a page that answers no question until it says which one, and that comes after this",
   "entries::put_words": "a part of a name that is free until its last word",
   "notices::last_names::first_block": "a block that is nobody's until the tables name it",
   "notices::last_names::keep":
@@ -188,6 +190,7 @@ const FILLS_BYTES: Reasons = {
   "pages::replace_page": "the same",
   "making::fill": "the same",
   "disk::cache::put_map": "the same",
+  "disk::away::expect_away": "a page that no directory names yet",
   "writes::copy_in":
     "a page that no file named before, or the only one of a write, which may be cut short",
   "writes::clear_past_end": "bytes past the end of a file, which mean nothing",

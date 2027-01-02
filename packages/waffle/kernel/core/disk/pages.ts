@@ -41,8 +41,9 @@ export class PagesInRust implements PageCache {
     this.keepsSome = false
     const { pages } = this.given.at
     if (this.free >= Math.max(Math.floor(pages / FEW), wanted)) return
+    this.keepsSome = this.answersStay()
     this.memory.makeRoom()
-    const enough = Math.floor(pages / ENOUGH)
+    const enough = Math.max(wanted, Math.floor(pages / ENOUGH))
     // One in use gets a second chance.
     const most = 2 * pages
     for (let seen = 0; seen < most && this.free < enough;) {
@@ -51,6 +52,10 @@ export class PagesInRust implements PageCache {
       seen += looked.seen
       this.keepsSome ||= looked.kept > 0
     }
+  }
+  /** Answers to those who list a directory have pages too. Those that nobody waits for leave. Only this Worker ever puts one there. */
+  private answersStay(): boolean {
+    return this.given.w[Head.ANSWERS_FIRST] !== 0 && this.core.takeAnswersBack() > 0
   }
   /** Whether that many pages are free, after some have left. */
   hasRoom(pages: number): boolean {
@@ -73,8 +78,6 @@ export class PagesInRust implements PageCache {
     const { pages } = this.given.at
     const all = Math.max(1, Math.floor(pages / MOST_OF_ALL))
     const most = Math.min(Math.max(wanted, 1), LOAD_AHEAD, all)
-    // Not later: a map that was just brought in names nothing in memory yet, so it would go again.
-    this.makeRoom()
     if (this.memory.has(inode)) return this.memory.bring(inode, first, most)
     for (;;) {
       const expected = this.core.expectPages(inode, first, most)

@@ -63,7 +63,10 @@ export function checkPages(
     say(`${w[Head.DIRTY_PAGE_COUNT]} dirty pages, list has ${dirtyPages.size}`)
 }
 
-/** Only the disk Worker also uses its list for frozen copies. Each page may be in one list, once. */
+/**
+ * Only the disk Worker also uses its list for frozen copies, and it has others for the table of a directory and for what it answers.
+ * Each page may be in one list, once.
+ */
 function heldPages(w: Int32Array, at: Layout, say: (what: string) => void) {
   const held = new Set<number>()
   const aside = new Set<number>()
@@ -90,5 +93,6 @@ function heldPages(w: Int32Array, at: Layout, say: (what: string) => void) {
     }
   }
   for (let first: number = Head.HELD; first < Head.LOADS; first++) visit(first)
+  for (const first of [Head.AWAY_FIRST, Head.ANSWERS_FIRST, Head.ANSWERS_KEPT]) visit(first)
   return { held, aside }
 }

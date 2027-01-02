@@ -2,7 +2,9 @@
 import { afterAll, expect, test } from "bun:test"
 import { listsOf } from "../../kernel/audit/lists.ts"
 import { Head } from "../../../kernel/tables/store.ts"
-import { OpenFlag, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import { Item } from "../../../store/disk/items.ts"
+import { HandleLost } from "../../../store/disk/disk-file.ts"
+import { newStat, OpenFlag, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { diskSide } from "../../kernel/disk-side.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -19,6 +21,13 @@ const AFTER_DOTS = 2
 class Device extends MemoryFile {
   refusing = false
   refused = 0
+  isLost = false
+  sizes = 0
+  override getSize(): number {
+    this.sizes++
+    if (this.isLost) throw new HandleLost("closed before the read")
+    return super.getSize()
+  }
   override read(into: Uint8Array, options: { at: number }): number {
     if (!this.refusing) return super.read(into, options)
     this.refused++
@@ -77,3 +86,57 @@ test("a refused directory read gives back all rows and pages and can retry on th
   expect(free(store)).toEqual(before)
   expect(store.close(directory)).toBe(0)
 })
+
+for (const [what, lostBefore, losses] of [
+  ["an open handle ends once during a hash lookup", false, 1],
+  ["an open handle ends twice during a hash lookup", false, 2],
+  ["a handle lost during a save does not count against the next lookup", true, 1],
+] as const)
+  test(what, () => {
+    const { file } = saved()
+    const { store, disk } = mounted(file, { ...SIZES, inodes: 64 })
+    const stat = newStat()
+    expect(store.stat(`${FOLDER}/${CHILDREN[0]}`, true, stat)).toBe(0)
+    if (lostBefore) {
+      expect(store.chmod(FOLDER, 0o700)).toBe(0)
+      const flush = file.flush.bind(file)
+      file.flush = () => {
+        file.isLost = true
+        throw new HandleLost("closed during the save")
+      }
+      disk.save(true)
+      file.flush = flush
+      expect(file.isLost).toBe(true)
+    }
+    const before = file.sizes
+    const { tree } = disk.index
+    const scan = tree.scanFile.bind(tree)
+    let reopened = 0
+    let endedDuringRead = 0
+    tree.scanFile = (fileId, kind, arg, visit) => {
+      if (kind === Item.NAME && file.isLost) throw new HandleLost("already closed")
+      if (kind === Item.NAME && endedDuringRead < losses) {
+        endedDuringRead++
+        file.isLost = true
+        throw new HandleLost("closed during the name read")
+      }
+      scan(fileId, kind, arg, visit)
+    }
+    store.onLoad = () => {
+      try {
+        disk.serveLoads()
+      } catch (error) {
+        if (!(error instanceof HandleLost)) throw error
+        expect(file.isLost).toBe(true)
+        if (!lostBefore) expect(file.sizes - before).toBe(reopened)
+        file.isLost = false
+        reopened++
+      }
+    }
+    const path = `${FOLDER}/${CHILDREN.at(-1)}`
+    expect(store.stat(path, true, stat)).toBe(losses === 1 ? 0 : -StoreErrno.IO)
+    expect(endedDuringRead).toBe(losses)
+    expect(reopened).toBe(losses + Number(lostBefore))
+    expect(store.stat(path, true, stat)).toBe(0)
+    free(store)
+  })

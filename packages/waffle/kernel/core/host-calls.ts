@@ -361,6 +361,7 @@ export interface InSteps {
   /** One number in two halves, see `longOf`: for what to wait with `is_brought`, or an errno below zero. */
   ask_disk(caller: number, asked: number): number
   ask_disk_alone(caller: number, asked: number): number
+  one_more_asked(caller: number): number
   is_brought(caller: number, what: bigint): number
   /** The second number is 0, or the program of the image that has to be copied into the file which `asked_file` tells. */
   ask(caller: number): number
@@ -517,7 +518,11 @@ export abstract class HostCalls {
     const ask = by.waiter === NO_THREAD ? "ask_disk_alone" : "ask_disk"
     // One step of the page makes several calls, and tells itself when it is over.
     by.hasAskedDisk = by.waiter !== NO_THREAD && this.worker !== PAGE_OWNER
-    by.what = longOf(this.steps[ask](this.callerOf(by), by.asked++), this.more)
+    const caller = this.callerOf(by)
+    // Before it waits, because another call may need something else by then.
+    const more = this.steps.one_more_asked(caller)
+    by.what = longOf(this.steps[ask](caller, by.asked), this.more)
+    by.asked += more
   }
   /** For what is done for no process, it makes no difference which one that says. */
   private callerOf({ waiter }: Unfinished): number {

@@ -2,6 +2,7 @@
 import { mountRow, volumeIn } from "../../../../kernel/tables/mounts.ts"
 import { FileType } from "../../../../kernel/tables/files.ts"
 import {
+  Absent,
   DentryField as D,
   DentryFlag,
   fileAt,
@@ -13,6 +14,7 @@ import {
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { readNames } from "../../../../store/disk/saved-names.ts"
 import { TYPE_SHIFT } from "../../../../store/log/records.ts"
+import { tableOf } from "../../../kernel/audit/away.ts"
 import { nameReader, namesIn } from "../../../kernel/audit/names.ts"
 import type { Tables } from "../../../kernel/audit/tables.ts"
 import type { FolderNames, NameInMemory, SavedName } from "./names-at-odds.ts"
@@ -36,8 +38,9 @@ export function* foldersIn(
       onDisk,
       inMemory: inMemoryOf(tables, inode),
       removed: removed.get(row) ?? new Set(),
-      // All of them or none.
-      away: new Set(w[inode + I.ABSENT] === 0 ? [] : onDisk.keys()),
+      away: new Set(
+        w[inode + I.ABSENT] === Absent.ALL ? onDisk.keys() : tableOf(tables, row)?.names.keys(),
+      ),
     }
   }
 }

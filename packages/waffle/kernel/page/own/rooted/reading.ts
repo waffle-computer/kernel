@@ -6,6 +6,7 @@ import {
   type Stat as StoreStat,
   Time,
 } from "../../../tables/files.ts"
+import type { DirSink } from "../../../core.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { failure, type Steps } from "../files/steps.ts"
 import { type Folder, stale } from "./folder.ts"
@@ -75,20 +76,16 @@ export class Listing {
     const { handle } = await openIn(folder, path, TO_LIST)
     return new Listing(folder.steps, handle, path)
   }
-  /** At most so many of them, all of one step, and none at the end. */
+  /** At most so many of them, and none at the end. What comes or goes meanwhile may be among them or not, see `Steps.list`. */
   async next(most: number): Promise<Listed[]> {
-    const { files } = this.steps
-    let page: Listed[] = []
-    let after = this.after
-    await this.steps.step(this.path, () => {
-      page = []
-      return files.readdir(this.handle, this.after, (name, ino, type, cookie) => {
-        if (page.length === most) return false
-        after = cookie
-        if (name !== "." && name !== "..") page.push({ name, ino, type })
-        return true
-      })
-    })
+    const page: Listed[] = []
+    let { after } = this
+    const add: DirSink = (name, ino, type, cookie) => {
+      after = cookie
+      if (name !== "." && name !== "..") page.push({ name, ino, type })
+      return page.length < most
+    }
+    await this.steps.list(this.handle, this.path, add, after)
     this.after = after
     return page
   }

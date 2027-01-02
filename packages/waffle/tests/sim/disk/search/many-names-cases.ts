@@ -38,10 +38,10 @@ const sync = ofDisk(NamesAct.SYNC)
 const late = ofDisk(NamesAct.BE_LATE)
 const answer = ofDisk(NamesAct.ANSWER)
 const listAll = (folder: string): NamesStep => step(NamesAct.LIST, folder, "b", { value: 2 })
-/** Opening a folder lets its names come, unless they are there. */
+/** Look up one name, bringing it from disk if needed. */
 const look = (folder: string, name = startName(0), details: Details = {}): NamesStep =>
   step(NamesAct.LOOK, folder, name, details)
-/** Each of these folders fills more than half of the rows, so the names of one leave for those of the other. */
+/** Together the two folders have more files than there are rows. */
 const pushOut = [look(FILLED), look(LARGE)]
 const HALF = 35
 /** Far more than there are rows. */
@@ -80,37 +80,47 @@ const plan = (
   steps: readonly NamesStep[],
   { fails = [], reaches = [] }: Partial<Pick<NamesCase, "fails" | "reaches">> = {},
 ): NamesCase => ({ name, input: { filled, large, steps }, fails, reaches })
-const { FULL, GAVE_UP, LEFT, LISTED_CHANGES, MEANWHILE, TOO_MANY, WAITED } = NamesWitness
+const { FULL, GAVE_UP, LEFT, LISTED_CHANGES, TABLE, WAITED } = NamesWitness
 
-/**
- * The top folder and its four names take five of the 63 rows, and every name of a folder takes one more. A larger folder can't be looked
- * into at all today.
- */
-const MOST_NAMES = 58
+/** A full disk cannot save new files. Five of the 63 usable rows are taken by the root and its four children. */
+const UNSAVED_FILES = 58
 
 /** One file after the other in the same folder. */
 const makeAll = newNames.map((name) => step(NamesAct.WRITE, LARGE, name))
 const noMoreRows = newNames
-  .slice(MOST_NAMES)
+  .slice(UNSAVED_FILES)
   .map((name) => says(`write ${pathOf(LARGE, name)}`, Errno.NOSPC))
+
+/** Empty a folder that needed a table, then save its removal. */
+export const removeLarge = plan(
+  "a folder gives back its table when its last name and the folder itself are removed",
+  [0, NEW],
+  Array.from({ length: NEW }, (_, i) => step(NamesAct.REMOVE, LARGE, startName(i))).concat(
+    step(NamesAct.REMOVE_FOLDER, TOP, "large"),
+    sync,
+  ),
+  { reaches: [TABLE] },
+)
 
 export const namesCases: readonly NamesCase[] = [
   plan(
-    "a folder with a name for every row that is left",
-    [0, MOST_NAMES],
-    [look(LARGE), listAll(LARGE), look(FILLED, "b"), look(LARGE, startName(MOST_NAMES - 1))],
+    "a rename succeeds while a removed folder awaits a save",
+    [0, UNSAVED_FILES],
+    [
+      sync,
+      step(NamesAct.REMOVE_FOLDER, TOP, MOUNT_POINT.slice(TOP.length)),
+      move(LARGE, startName(0), FILLED, "new0"),
+    ],
   ),
   plan(
-    "a folder with one name more than that",
-    [0, MOST_NAMES + 1],
+    "a directory with 58 files can be listed beside the root",
+    [0, UNSAVED_FILES],
+    [look(LARGE), listAll(LARGE), look(FILLED, "b"), look(LARGE, startName(UNSAVED_FILES - 1))],
+  ),
+  plan(
+    "a directory with 59 files still accepts a new name",
+    [0, UNSAVED_FILES + 1],
     [look(LARGE), step(NamesAct.WRITE, LARGE, "new0"), look(TOP, "large"), look(FILLED, "b")],
-    {
-      fails: [
-        says(`open ${pathOf(LARGE, startName(0))}`, Errno.NOMEM),
-        says(`write ${pathOf(LARGE, "new0")}`, Errno.NOMEM),
-      ],
-      reaches: [TOO_MANY],
-    },
   ),
   plan(
     "a folder with more names than rows gets another name, and doesn't go away",
@@ -127,9 +137,8 @@ export const namesCases: readonly NamesCase[] = [
       fails: [
         says(`${NamesAct.REMOVE_FOLDER} /large`, Errno.NOTEMPTY),
         says(`${NamesAct.REMOVE_FOLDER} /new1`, Errno.NOTEMPTY),
-        says("list some", Errno.NOMEM),
       ],
-      reaches: [TOO_MANY],
+      reaches: [TABLE],
     },
   ),
   plan(
@@ -226,26 +235,25 @@ export const namesCases: readonly NamesCase[] = [
     "a full disk takes as many new names as there are rows",
     [0, 0],
     [ofDisk(NamesAct.FILL_UP), ...makeAll],
-    { fails: noMoreRows, reaches: [TOO_MANY] },
+    { fails: noMoreRows, reaches: [LEFT] },
   ),
-  plan("a folder grows until no row is left", [0, 0], [...makeAll, sync, listAll(LARGE)], {
-    fails: noMoreRows,
-    reaches: [TOO_MANY],
+  plan("a folder grows beyond the last row", [0, 0], [...makeAll, sync, listAll(LARGE)], {
+    reaches: [LEFT],
   }),
   plan(
-    "two folders that don't fit together push each other out until the call gives up",
+    "a rename and a write below its source both finish when the folders do not fit together",
     [HALF, HALF],
     [
+      late,
       move(FILLED, startName(0), LARGE, "new0", PROGRAM),
-      look(FILLED, startName(0), { program: PROGRAM }),
-      look(LARGE),
+      step(NamesAct.WRITE, "/a/b", "d"),
+      answer,
+      look(LARGE, "new0"),
+      look("/a/b", "d"),
     ],
-    {
-      fails: [says(moving(FILLED, startName(0), LARGE, "new0"), Errno.NOMEM)],
-      reaches: [LEFT, TOO_MANY],
-    },
+    { reaches: [LEFT, WAITED] },
   ),
-  // A file there is open by its name in another folder, so the names can't leave when they are asked for twice.
+  // An open alias keeps the file while other names leave.
   plan(
     "two calls wait for the same folder, and both find it once it has come",
     [HALF, HALF],
@@ -261,52 +269,32 @@ export const namesCases: readonly NamesCase[] = [
     ],
     { reaches: [LEFT, WAITED] },
   ),
-  // Once the core makes the disk Worker save before a call gives up, the first move has to succeed, see `removed` in the driver.
   plan(
-    "a removed folder keeps its row until a save, and a call that needs the row gives up",
-    [0, MOST_NAMES],
+    "a lookup fits before another program frees a directory row",
+    [0, UNSAVED_FILES + 1],
     [
-      step(NamesAct.REMOVE_FOLDER, TOP, "m"),
-      move(LARGE, startName(0), FILLED, "new0"),
-      sync,
-      move(LARGE, startName(0), FILLED, "new0"),
+      late,
+      look(LARGE, startName(0), { program: PROGRAM }),
+      step(NamesAct.REMOVE_FOLDER, TOP, "c"),
+      answer,
     ],
-    {
-      fails: [says(moving(LARGE, startName(0), FILLED, "new0"), Errno.NOMEM)],
-      reaches: [LEFT, TOO_MANY],
-    },
-  ),
-  // At first there is one name too many.
-  plan(
-    "a call lacks a row although another one makes it free before the answer",
-    [0, MOST_NAMES + 1],
-    [
-      {
-        ...look(LARGE, startName(0), { program: PROGRAM }),
-        beside: [{ after: 10, step: plain(NamesAct.REMOVE_FOLDER, TOP, "c") }],
-      },
-    ],
-    {
-      fails: [says(`open ${pathOf(LARGE, startName(0))}`, Errno.NOMEM)],
-      reaches: [MEANWHILE, TOO_MANY],
-    },
+    { reaches: [WAITED] },
   ),
   plan(
-    "a call may ask anew when the one before it in the same act has asked often",
+    "a listing that starts beside a rename can finish too",
     [HALF, 25],
     [
       step(NamesAct.MAKE_FOLDER, "/a/b", "d"),
       step(NamesAct.WRITE, "/a/b/d", "new0"),
+      sync,
       look(LARGE),
-      {
-        ...move(FILLED, startName(0), LARGE, "new9", PROGRAM),
-        beside: [{ after: 10, step: plain(NamesAct.LIST, "/a/b/d") }],
-      },
+      late,
+      move(FILLED, startName(0), LARGE, "new9", PROGRAM),
+      listAll("/a/b/d"),
+      answer,
+      look(LARGE, "new9"),
     ],
-    {
-      fails: [says(moving(FILLED, startName(0), LARGE, "new9"), Errno.NOMEM)],
-      reaches: [LEFT, TOO_MANY, WAITED],
-    },
+    { reaches: [LEFT, WAITED] },
   ),
   // The disk has the folder as it was at first. It had another place then, and the file shows that the power was cut.
   plan(
@@ -352,6 +340,7 @@ export const namesCases: readonly NamesCase[] = [
       reaches: [FULL],
     },
   ),
+  removeLarge,
   // When more than one thing is wrong with a call, these say which of them it tells.
   plan(
     "a folder gets no second name, also where something else is mounted",
@@ -418,10 +407,7 @@ export const namesCases: readonly NamesCase[] = [
   ),
 ]
 
-/**
- * A folder that can never fit is waited for, and somebody else makes a call that fits. It may not fail because of that, so these find the
- * faults with which it does.
- */
+/** A pending lookup in a large folder cannot explain a failure of a call whose names already fit. */
 const meanwhile = (call: NamesStep): ManyNamesInput => ({
   filled: 5,
   large: 90,
