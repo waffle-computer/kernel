@@ -142,3 +142,17 @@ test("a conflict waits for this installation's running command before rejecting"
   expect(runtime.programs.path).toEqual([])
   expect(await runtime.filesystem.readText(ALIAS)).toBe("mine")
 })
+
+test("a failed collection call starts no background load before rollback", async () => {
+  const world = new World()
+  const { runtime } = world
+  runtime.registerAdapter("tool", "https://site.example/tool.js")
+  await runtime.filesystem.writeFile(ALIAS, "mine")
+  const early = one("tool", { adapter: "tool", preload: true })
+  const adding = runtime.programs.onDemand(early, one("middle"), one("alias"))
+  expect(await failureOf(adding)).toMatchObject({ path: ALIAS })
+  expect(world.lanes.asked).toBe(0)
+  expect(await world.mode(TOOL)).toBeUndefined()
+  expect(runtime.programs.path).toEqual([])
+  expect(await runtime.filesystem.readText(ALIAS)).toBe("mine")
+})
