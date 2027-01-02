@@ -9,6 +9,7 @@ import { WorkerJobs } from "./worker-jobs.ts"
 import { endProcess, ProcessCalls, programTask, setProcessWord } from "./processes.ts"
 import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
+import { FILE_LAG_MS } from "../../store/clock.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
 import type { Binding } from "../../kernel/worker/task/binding.ts"
 import type { RustCalls } from "../../kernel/core/host/rust-calls.ts"
@@ -236,7 +237,8 @@ export const clock = { now: 1_700_000_000_000, ahead: 0 }
 /** Answers what starts it again. A test file has to do that at its end: the next one may run in the same process. */
 export function stopClock(): () => void {
   const { now } = Date
-  Date.now = () => clock.now
+  // The dates recorded in the tables and the written answers are file times.
+  Date.now = () => clock.now + FILE_LAG_MS
   return () => void (Date.now = now)
 }
 

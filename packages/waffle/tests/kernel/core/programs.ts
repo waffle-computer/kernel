@@ -59,6 +59,8 @@ const WANTED = [
   [FS, "path_open_mode"],
   [FS, "path_truncate"],
   [FS, "sync"],
+  [FS, "memfd_create"],
+  [WASI, "fd_allocate"],
   [WASI, "fd_filestat_set_size"],
   [WASI, "fd_filestat_set_times"],
   [WASI, "fd_pread"],
@@ -336,6 +338,12 @@ export function openAs(h: Hand, path: string, rights: Rights, fdFlags = 0): numb
   const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, PATH, length, ...how, OUT)
   return errno === 0 ? view.getInt32(OUT, true) : -errno
 }
+export function newMemfd(h: Hand): number {
+  const size = fillText(h, "waiting for a row")
+  wordAt(h, OUT, -1)
+  const errno = made(h, FS, "memfd_create", BUFFER, size, 0, OUT)
+  return errno === 0 ? wordAt(h, OUT) : -errno
+}
 export const flock = (h: Hand, fd: number, operation: number): number =>
   made(h, FS, "fd_flock", fd, operation)
 /** A lock on the bytes from `start` on. With the length 0 it has no end. */
@@ -550,6 +558,8 @@ export const setTimesOpen = (h: Hand, fd: number, which: number = BOTH_TIMES): n
   made(h, WASI, "fd_filestat_set_times", fd, ...TIMES, which)
 export const seek = (h: Hand, fd: number, offset: number, whence: number = Whence.SET): number =>
   made(h, WASI, "fd_seek", fd, BigInt(offset), whence, OUT)
+export const allocate = (h: Hand, fd: number, offset: number, length: number): number =>
+  made(h, WASI, "fd_allocate", fd, BigInt(offset), BigInt(length))
 export const resize = (h: Hand, fd: number, size: number): number =>
   made(h, WASI, "fd_filestat_set_size", fd, BigInt(size))
 export const truncate = (h: Hand, path: string, size: number): number =>

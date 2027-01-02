@@ -1,5 +1,6 @@
 /** Changes the mode and the dates of a file in the folder, and how long it is. */
 import { EINVAL, EISDIR, ENOTSUP, EPERM, EROFS } from "../../abi/wire.ts"
+import { fileNow } from "../../../store/clock.ts"
 import { TIME_NOW } from "../../../store/time.ts"
 import { type Computer, For, type Seen, Type, typeOf } from "./computer.ts"
 import { mayUse } from "./names.ts"
@@ -72,7 +73,7 @@ export function changeTimes(
  * dated by the clock would seem newer than one that is written after it. Any change of a file tells it.
  */
 function nowFor(computer: Computer, file: number, { atimeNs, mtimeNs }: Seen): bigint {
-  const clock = BigInt(Date.now()) * NS_PER_MS
+  const clock = BigInt(fileNow()) * NS_PER_MS
   const errno = computer.setTimes(file, atimeNs, mtimeNs)
   const changed = errno === 0 ? computer.look(file) : errno
   if (typeof changed === "number") return clock

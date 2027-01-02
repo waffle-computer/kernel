@@ -33,6 +33,10 @@ export const written: Readonly<Record<string, Written>> = {
   "makes-its-file-after-a-look-at-the-sign-alone": AFTER_ITS_LIST,
   "a clear that takes the files after a disk Worker with a new sign has listed the folder":
     AFTER_ITS_LIST,
+  "a disk Worker that is ended around the time its page hears of it": {
+    times: { delay: 15 },
+    waits: { 0: [106, 120, 2] },
+  },
   "a new tab that hears late who had the volume as it was opened": {
     times: { install: 700 },
     waits: { 0: 305 },

@@ -66,13 +66,15 @@ export class StreamTransport implements FrameTransport {
   readonly inputEnded = Promise.withResolvers<void>()
   private closing: Promise<void> | undefined
   private finished = false
+  /** The FIN frame is written, so the upload before it is whole. */
+  private whole = false
   private resetReceipt: Promise<void> | undefined
   constructor(
     stream: ByteStream,
     receiveWindow: number,
     resetReason: (code: ResetCode) => unknown,
     private sessionClosed?: Promise<unknown>,
-    private onAbort?: (handoff: Promise<void>) => void,
+    private onEnd?: (handoff: Promise<void>) => void,
   ) {
     this.channel = new ByteChannel(stream, resetReason, receiveWindow)
     void this.inputEnded.promise.catch(() => {})
@@ -80,6 +82,7 @@ export class StreamTransport implements FrameTransport {
   async write(frame: TcpFrame, handoff: () => void): Promise<void> {
     const bytes = encodeStreamFrame(frame)
     handoff()
+    if (frame.kind === "fin") this.whole = true
     await this.channel.write(bytes)
   }
   finish(): Promise<void> {
@@ -88,11 +91,12 @@ export class StreamTransport implements FrameTransport {
     })
     return this.closing
   }
-  reset(code: ResetCode, _budget?: import("./tcp-flow.js").CleanupBudget): Promise<void> {
+  /** QUIC drops what is still on its way when a stream is reset. A whole upload ends in order. */
+  reset(code: ResetCode): Promise<void> {
     if (this.finished) return Promise.resolve()
     if (this.resetReceipt) return this.resetReceipt
-    const resetting = this.channel.reset(code)
-    if (this.channel.abortHandedOff) this.onAbort?.(this.channel.abortHandedOff)
+    const resetting = this.whole ? this.channel.leave(code) : this.channel.reset(code)
+    if (this.channel.endHandedOff) this.onEnd?.(this.channel.endHandedOff)
     this.resetReceipt = this.cancel(resetting)
     return this.resetReceipt
   }

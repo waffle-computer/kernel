@@ -121,7 +121,7 @@ pub extern "C" fn make_terminal(
         } else {
             LOWEST
         };
-        let terminal = new_terminal(locked, from, Master::Page, Uid(owner))?;
+        let terminal = new_terminal(locked, from, Master::Page, Uid(owner)).unpack()?;
         let row = terminal.row();
         locked.set(row.rows(), rows);
         locked.set(row.columns(), columns);

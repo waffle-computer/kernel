@@ -140,6 +140,11 @@ kernel tables. The reservation covers the declared maximum of a growable
 allocation. `snapshot()` reports reservations, not resident memory.
 Private program heaps do not appear there.
 
+Files that programs map with `MAP_SHARED` count too. The page makes a shared
+buffer for each part of a file that is mapped, and charges it until nobody uses
+that part any more. When the declared budget or the browser has no room for
+another one, `mmap` fails with `ENOMEM`.
+
 Startup can fail with `SharedMemoryAdmissionError` when the system's own
 buffers do not fit. A program that has no room for its shared memory does
 not start. If something else takes the room at the same moment, the program

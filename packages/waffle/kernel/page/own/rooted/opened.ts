@@ -114,6 +114,8 @@ export class OpenedFile {
   private holders = 1
   /** Calls that use the position come one after another. */
   private lastTurn: Promise<unknown> = Promise.resolve()
+  /** The same for the steps of all calls. One that waits for a mapped part lets those of other files come first, but none of this. */
+  private lastStep: Promise<unknown> = Promise.resolve()
 
   constructor(
     private readonly parts: OpenedParts,
@@ -153,13 +155,15 @@ export class OpenedFile {
   }
   /** For one that is open to read or write. The page can't wait for contents that somebody else brings. */
   mustHaveContents(): Promise<void> {
-    const look = (): Promise<StoreStat> => this.steps.statOpen(this.handle, this.path)
     return this.during(async () => {
-      while (await this.parts.bringContents(await look(), this.path));
+      while (await this.parts.bringContents(await this.look(), this.path));
     })
   }
   stat(): Promise<StoreStat> {
-    return this.during(() => this.steps.statOpen(this.handle, this.path))
+    return this.during(() => this.look())
+  }
+  private look(): Promise<StoreStat> {
+    return this.inOrder(() => this.steps.statOpen(this.handle, this.path))
   }
 
   /** Fills `into`, unless the file ends before that. Answers how many bytes there were. */
@@ -210,7 +214,7 @@ export class OpenedFile {
     while (done < bytes.length) {
       const part = bytes.subarray(done, done + STEP)
       const place = from === undefined ? undefined : from + done
-      const count = await this.steps.attempt(() => this.files.writeNext(this.handle, part, place))
+      const count = await this.attempt(() => this.files.writeNext(this.handle, part, place))
       if (count <= 0 && done === 0) throw failure(-count || StoreErrno.IO, this.path)
       if (count <= 0) break
       done += count
@@ -254,6 +258,15 @@ export class OpenedFile {
     if (!has(this.flags, flag)) throw badFile("Not open for that")
   }
   private step(work: () => number): Promise<number> {
-    return this.steps.step(this.path, work)
+    return this.inOrder(() => this.steps.step(this.path, work))
+  }
+  /** One step about this file, after those that others have begun. Below zero its answer is an errno. */
+  attempt(work: () => number): Promise<number> {
+    return this.inOrder(() => this.steps.attempt(work))
+  }
+  private inOrder<T>(work: () => Promise<T>): Promise<T> {
+    const step = this.lastStep.then(work)
+    this.lastStep = step.catch(() => {})
+    return step
   }
 }

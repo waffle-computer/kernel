@@ -8,7 +8,7 @@
 //! entry is known only once all are written, so each is counted with one.
 
 use super::bulk::{Helper, Length};
-use super::{InterruptOptions, Policy, bulk, code};
+use super::{InterruptOptions, Policy, bulk, code, notes};
 use alloc::vec::Vec;
 use wasm_encoder::Instruction;
 
@@ -31,6 +31,7 @@ pub struct Growth {
     pub helpers: u32,
     /// What the instruction before says of the length of a move.
     said: Option<Length>,
+    noted: bool,
 }
 
 impl Growth {
@@ -38,7 +39,10 @@ impl Growth {
     /// `imported_functions` imported functions, none of them its start function, which
     /// instrumentation gates. The countdown global comes after every global the module has.
     pub fn of(options: &InterruptOptions, globals: u32, imported_functions: u32) -> Growth {
-        let checkpoint = code::checkpoint(globals, imported_functions, options.interval).len();
+        let noted = options.store_notes.is_some();
+        let countdown = globals + u32::from(noted) * notes::GLOBALS;
+        let added = options.profile.added_imports() + u32::from(noted);
+        let checkpoint = code::checkpoint(countdown, imported_functions, options.interval).len();
         let start_gate = code::host_check(imported_functions).len() as u32;
         let entry = match options.policy {
             Policy::Circles | Policy::Countdown => checkpoint as u32,
@@ -49,8 +53,10 @@ impl Growth {
             entry,
             start_gate,
             imported_functions,
-            added_functions: options.profile.added_imports() + bulk::helpers(true),
-            helpers: imported_functions + options.profile.added_imports(),
+            // The exact set of atomic wrappers is known only after the transform.
+            added_functions: added + bulk::helpers(true) + u32::from(noted) * notes::MAX_HELPERS,
+            helpers: imported_functions + added,
+            noted,
             said: None,
         }
     }
@@ -66,27 +72,35 @@ impl Growth {
             }
             _ => None,
         };
-        match instruction {
-            Instruction::Loop(_) => self.checkpoint as usize,
-            Instruction::MemoryAtomicWait32(arg) | Instruction::MemoryAtomicWait64(arg) => {
-                // wait prefix, opcode, alignment and unsigned offset become
-                // i32.const, signed offset, call and a not-yet-placed wrapper.
-                *widest += 1;
-                let offset = arg.offset as u32;
-                let signed = offset as i32;
-                let significant = if signed < 0 { !offset } else { offset };
-                let signed_bytes = (33 - significant.leading_zeros()).div_ceil(7) as usize;
-                2 + signed_bytes + crate::emit::CALL_INDEX_BYTES - (3 + index_bytes(offset))
+        let extra = if self.noted {
+            notes::growth(instruction)
+        } else {
+            0
+        };
+        extra
+            + match instruction {
+                Instruction::Loop(_) => self.checkpoint as usize,
+                Instruction::MemoryAtomicWait32(arg) | Instruction::MemoryAtomicWait64(arg) => {
+                    // wait prefix, opcode, alignment and unsigned offset become
+                    // i32.const, signed offset, call and a not-yet-placed wrapper.
+                    *widest += 1;
+                    let offset = arg.offset as u32;
+                    let signed = offset as i32;
+                    let significant = if signed < 0 { !offset } else { offset };
+                    let signed_bytes = (33 - significant.leading_zeros()).div_ceil(7) as usize;
+                    2 + signed_bytes + crate::emit::CALL_INDEX_BYTES - (3 + index_bytes(offset))
+                }
+                Instruction::MemoryFill(_) => self.moves(Helper::Fill, FILL_BYTES, length, widest),
+                Instruction::MemoryCopy { .. } => {
+                    self.moves(Helper::Copy, COPY_BYTES, length, widest)
+                }
+                Instruction::Call(function)
+                | Instruction::ReturnCall(function)
+                | Instruction::RefFunc(function) => {
+                    index_bytes(self.shifted(*function)) - index_bytes(*function)
+                }
+                _ => 0,
             }
-            Instruction::MemoryFill(_) => self.moves(Helper::Fill, FILL_BYTES, length, widest),
-            Instruction::MemoryCopy { .. } => self.moves(Helper::Copy, COPY_BYTES, length, widest),
-            Instruction::Call(function)
-            | Instruction::ReturnCall(function)
-            | Instruction::RefFunc(function) => {
-                index_bytes(self.shifted(*function)) - index_bytes(*function)
-            }
-            _ => 0,
-        }
     }
 
     /// What a fill or a copy of so many `bytes` grows by.

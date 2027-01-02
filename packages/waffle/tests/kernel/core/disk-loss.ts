@@ -19,7 +19,7 @@ const placeOnList = (slot: number): readonly [word: number, bit: number] => [
   1 << (slot % 32),
 ]
 /** Whether this process or thread is on the list of those who wait for the disk. */
-function waitsForDisk({ words }: World, slot: number): boolean {
+export function waitsForDisk({ words }: World, slot: number): boolean {
   const [word, bit] = placeOnList(slot)
   return (words[word]! & bit) !== 0
 }

@@ -3,19 +3,23 @@ import { memoizeLoad } from "../../../core/control/memoize-load.ts"
 import type { Runtime } from "../../../runtime.ts"
 import type { RunningNetwork } from "./network/start.ts"
 import type { Page } from "./page.ts"
+import type { GraphicsPrograms } from "./windows.ts"
 
 export type NetworkApi = Pick<Runtime, "network">
 
 /** For everything that needs the network. The first need of it starts it, for all others too. */
 export type StartNetwork = () => Promise<RunningNetwork>
 
-export function networkFor(page: Page): StartNetwork {
+export function networkFor(
+  page: Page,
+  graphics: Pick<GraphicsPrograms, "isEligible">,
+): StartNetwork {
   const { ending, started } = page
   let running: Promise<RunningNetwork> | undefined
   // A download that failed is asked for again.
   const load = memoizeLoad(async () => {
     const [all, { startNetwork }] = await Promise.all([started, import("./network/start.ts")])
-    return startNetwork(all, page)
+    return startNetwork(all, page, graphics)
   })
   ending.onClose(async () => {
     const all = await running?.catch(() => undefined)
