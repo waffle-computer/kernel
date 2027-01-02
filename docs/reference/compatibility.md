@@ -8,7 +8,7 @@ These versions belong together. They were checked on 2027-01-02.
 
 | Component                     | Version                                                                                                                                                                                  |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime                       | [`@waffle-os/runtime@0.0.215`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.215) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%400.0.215) |
+| Runtime                       | [`@waffle-os/runtime@0.0.216`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.216) from [its tag](https://github.com/waffle-computer/kernel/tree/%40waffle-os/runtime%400.0.216) |
 | Runtime `waffleHostInterface` | 11                                                                                                                                                                                       |
 | Program set                   | [`programs-v0.0.45`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.45/catalog.json), interface 11, built for runtime 0.0.214                                           |
 | Waffle wasi-libc              | `waffle-v0.4.38`                                                                                                                                                                         |

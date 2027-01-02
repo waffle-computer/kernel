@@ -459,7 +459,7 @@ async function underPath(run: TestRun): Promise<void> {
     asked.wrong = wrong
     const said = (await start(options)) ?? ""
     asked.clear()
-    return said.includes(saysOf(page, wrong.file, wrong.says))
+    return said.startsWith(`RuntimeFileError: ${saysOf(page, wrong.file, wrong.says)}`)
       ? undefined
       : `the start said ${said}`
   }
@@ -470,7 +470,7 @@ async function underPath(run: TestRun): Promise<void> {
       if (other) return other
       await visitUnder(policy)
       const why = await start(options)
-      if (why !== undefined) return why
+      if (why !== undefined) return `${why}\nRequests for ${MODULE}: ${asked.timesOf(MODULE)}`
       const got = await work(page, run, asked)
       const missing = loads.filter((file) => !asked.here.includes(file))
       const times = [MODULE, LANE_MODULE].map((file) => asked.timesOf(file))

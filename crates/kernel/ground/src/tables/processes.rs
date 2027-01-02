@@ -224,6 +224,8 @@ row! {
         /// which could begin another cut. `kept-file.ts` fails when one does.
         cuts: Word<Kept> = CUTS;
         wait_list: Word<WaitSite> = WAIT_LIST;
+        /// The first part's socket timeout, in the same units as `Socket::send_limit`. Only for later stream steps.
+        socket_limit: Word<u32> = SOCKET_LIMIT;
         /// What a call of the thread at a terminal has begun, and when a `read` there gives up.
         at_terminal: Word<AtTerminal> = TTY_CALL;
         reads_until: Word<OrNever> = TTY_UNTIL;

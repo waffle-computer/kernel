@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { testCap } from "../subprocess-caps.ts"
+import { runControlProcess, STDERR_DRAIN_MS } from "./browser-controls-runner.js"
 import { type StallSession, stalledTest } from "./browser-controls-stall.js"
 import { scratchTemplate, SUPERVISED_TMPDIR_LAYOUT } from "../../testing/browser-tmpdir.js"
 import { SUPERVISOR_RETIRE_MS } from "../../testing/process-exit.js"
@@ -22,10 +23,14 @@ setDefaultTimeout(testCap(1, childCapMs))
 const ciSupervisorGraceMs = 65_000
 const orphanSupervisorGraceMs = 500
 /**
- * The cap for a test whose child is the outer supervisor: Bun sends it SIGTERM at the child cap,
- * the supervisor gives its suite `graceMs` to write results and exit, then reaps descendants.
+ * Bun sends the outer supervisor SIGTERM at the child cap,
+ * then the supervisor gives its suite time to write results and exit before reaping descendants.
  */
-const supervisedCap = (graceMs: number) => testCap(1, childCapMs + graceMs + SUPERVISOR_RETIRE_MS)
+const supervisedCap = (graceMs: number, timeoutMs = childCapMs) =>
+  testCap(1, timeoutMs + graceMs + SUPERVISOR_RETIRE_MS)
+// The orphan deliberately uses the entire drain cap after startup and any stall.
+const orphanChildCapMs = childCapMs + STDERR_DRAIN_MS
+const orphanTestCapMs = supervisedCap(orphanSupervisorGraceMs, orphanChildCapMs)
 
 /**
  * Every child's environment. The stall checkpoint and the supervisor's suite deadline are set
@@ -110,6 +115,31 @@ test.concurrent("browser controls retain default results after removing owned sc
     const summary = await Bun.file(join(root, ".browser-controls", result ?? "missing")).json()
     expect(summary.controls).toEqual([])
     expect(summary.process.exitCode).toBe(code)
+  })
+})
+
+/** Hold the first read past the former one-second deadline, even on an idle host. */
+function holdStderr(exited: Promise<number>) {
+  type Chunk = Uint8Array<ArrayBuffer>
+  return new TransformStream<Chunk, Chunk>({
+    async start() {
+      await exited
+      await Bun.sleep(1_500)
+    },
+  })
+}
+
+test.serial("browser controls retain stderr read late after a successful exit", async () => {
+  await temporary(async (root) => {
+    const resultPath = join(root, "result.json")
+    const command = [process.execPath, "-e", 'console.error("CONTROL_STDERR")', "--"]
+    const code = await runControlProcess(command, resultPath, ({ stderr, exited }) =>
+      stderr.pipeThrough(holdStderr(exited)),
+    )
+    expect(code).toBe(0)
+    const summary = await Bun.file(resultPath).json()
+    expect(summary.supervisorError).toBeNull()
+    expect(await Bun.file(summary.stderrPath).text()).toBe("CONTROL_STDERR\n")
   })
 })
 
@@ -389,7 +419,7 @@ function orphanStderr(stall?: Stall): Promise<void> {
           STORAGE_SCRATCH_ROOT: root,
           ...stallEnv,
         }),
-        timeout: childCapMs,
+        timeout: orphanChildCapMs,
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -427,15 +457,15 @@ function orphanStderr(stall?: Stall): Promise<void> {
 test.concurrent.skipIf(process.platform !== "linux")(
   "a descendant-held stderr pipe cannot block final results and outer cleanup",
   () => orphanStderr(),
-  supervisedCap(orphanSupervisorGraceMs),
+  orphanTestCapMs,
 )
 
 // The outer supervisor's own deadline is not the test's: a stall must not turn the orphan's
 // pipe outcome into a supervisor stop.
 test.serial.skipIf(process.platform !== "linux")(
   "a stalled control under the outer supervisor still reports its descendant-held stderr pipe",
-  stalledTest(childCapMs, (session) => orphanStderr({ session, ms: 5_000 })),
-  supervisedCap(orphanSupervisorGraceMs),
+  stalledTest(orphanChildCapMs, (session) => orphanStderr({ session, ms: 5_000 })),
+  orphanTestCapMs,
 )
 
 test.concurrent("one-time control preparation remains a successful reported process", async () => {

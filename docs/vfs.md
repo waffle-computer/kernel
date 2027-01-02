@@ -357,6 +357,10 @@ the result of `await root.stat("tool")` as the first argument of `fillPending`. 
 `durability: "durable"` to wait until the disk has the contents. For files in memory that fails
 with `ENOTSUP`.
 
+After a restart, `fillPending` may need to search the folder for a file by its number. It skips
+subdirectories the caller cannot list. If all names for the file are inside skipped directories,
+the search returns `ESTALE`. If the caller cannot list the starting folder, it returns `EACCES`.
+
 Creation fails if the name already exists. The file appears immediately in directory
 listings. Its links, mode and times work as usual. Host stat reports `pending: true`
 until the bytes arrive. Host reads fail immediately with `CONTENT_PENDING`, so the

@@ -150,8 +150,10 @@ export class Collection {
       if (errors.length === 0) throw error
       throw new ProgramRollbackError([error].concat(errors), "Program collection rollback failed")
     }
+    // An unknown name stops loadAll before it can start any of the package's own preloads.
+    const missing = eager?.names.some((name) => !this.find(name))
     for (const member of plan.fresh) {
-      if (!member.removal && !eager?.plans.has(member.plan.program))
+      if (!member.removal && (missing || !eager?.plans.has(member.plan.program)))
         this.installer.schedule(member.plan)
     }
   }
