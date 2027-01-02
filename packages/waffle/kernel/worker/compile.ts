@@ -15,7 +15,11 @@ import { memoryIn, PackedError, type PackedFork, packedOf, versionProblem } from
 import { isPacked } from "./prepare/packed-end.ts"
 import { prepare, prepareCompanion } from "./prepare/prepare.ts"
 import type { Compiled, ForkParts } from "./program.ts"
-import { wantedBy } from "../abi/wanted.ts"
+import { isRetiredImport, wantedBy } from "../abi/wanted.ts"
+
+/** A refusal by the kernel that another compile of these bytes cannot change. */
+export const isProgramRefusal = (error: unknown): boolean =>
+  isRetiredImport(error) || error instanceof PackedError
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
 

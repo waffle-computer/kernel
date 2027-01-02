@@ -35,7 +35,9 @@ for (const [name, arity] of Object.entries(retired)) {
   test(`source and prepared programs cannot import runtime_proc.${name}`, () => {
     const bytes = program(name, arity)
     const refused = new WebAssembly.CompileError(`unsupported import runtime_proc.${name}`)
-    expect(checkImports(bytes)).toEqual(refused)
+    const error = checkImports(bytes)
+    expect(error).toEqual(refused)
+    expect(error.constructor).toBe(WebAssembly.CompileError)
     const module = new WebAssembly.Module(bytes)
     expect(inspectDefaultLauncherAbi(bytes, { rewritten: false })).toMatchObject({
       valid: false,

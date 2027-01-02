@@ -33,7 +33,7 @@ import { isBeginning } from "../tables/apps.ts"
 import { notStarted } from "../abi/child-status.ts"
 import { page } from "../graphics/questions.ts"
 import type { KnownMemory, SharedImages } from "./shared-images.ts"
-import { compileNow } from "./compile.ts"
+import { compileNow, isProgramRefusal } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
 import { forkErrno, mayForkLater } from "./fork-errno.ts"
 import {
@@ -385,14 +385,18 @@ export abstract class Host implements Lifecycle {
     if (program.module && program.companions.length === 0 && forkInside(program.module))
       this.loadCompanion(program)
   }
+  /** A start retries a failed preload. Only a file known to be incompatible keeps its refusal for this version. */
+  private preloadFailed(program: Program, error: unknown): void {
+    this.tellRefused(program, error)
+    if (program.id === NONE && isProgramRefusal(error)) program.failure = ENOEXEC
+  }
   /** Compile a program of the system image before anybody asks for it. */
   preload(name: string | number): Promise<void> {
     const id =
       typeof name === "number" ? name : this.image.entries.findIndex((entry) => entry.name === name)
     const program = this.programs.of(id)
     if (program.module) return Promise.resolve()
-    // A preload only reports the error. A start waiting for it can then try again.
-    this.load(program, this.image.bytesOf(id), (error) => this.tellRefused(program, error))
+    this.load(program, this.image.bytesOf(id), (error) => this.preloadFailed(program, error))
     return worked(program)
   }
   /** The other Workers hear of the program in this file, if it could be compiled. */
@@ -400,7 +404,7 @@ export abstract class Host implements Lifecycle {
     const { files, budget, programs, core } = this
     if (this.kernel.mutex.holder !== 0) return
     const load = (program: Program, lent: Lent): void =>
-      this.loadFile(program, lent, (error) => this.tellRefused(program, error))
+      this.loadFile(program, lent, (error) => this.preloadFailed(program, error))
     const file = await compileAhead({ files, budget, programs, load, core }, path)
     if (file) this.options.shareFile?.(file)
   }
