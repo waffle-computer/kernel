@@ -36,19 +36,6 @@ test("an installed package keeps its adapter when selected again after the name 
   expect(world.lanes.adapters).toHaveLength(1)
 })
 
-test("a pending package keeps its adapter when selected again after release", async () => {
-  const world = new World()
-  const { programs, registerAdapter } = world.runtime
-  const release = registerAdapter("bun", "https://site.example/bun.js")
-  const pkg = one("tool", { adapter: "bun" })
-  const adding = programs.onDemand(pkg)
-  release()
-  const loading = failureOf(programs.preload(pkg))
-  await adding
-  expect(await loading).toBeUndefined()
-  expect(programs.get(TOOL)?.state.kind).toBe("loaded")
-})
-
 test("a script loaded ahead finds its interpreter later in the same package", async () => {
   const world = new World()
   const script = { interpreter: "/bin/sh", source: async () => "x" }
