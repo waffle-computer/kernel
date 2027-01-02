@@ -1,3 +1,4 @@
+import { fileNow } from "../../../store/clock.ts"
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
@@ -134,7 +135,7 @@ test("a time that is not given stays, and the clock is the one that changes have
   put(store, "/a")
   setTimes(store, "/a", 5n, undefined)
   expect(timeOf(store, "/a", Time.ACCESSED)).toBe(5n)
-  const now = BigInt(Date.now()) * 1_000_000n
+  const now = nsOf(fileNow())
   expect(timeOf(store, "/a", Time.MODIFIED) - now).toBeLessThan(1000n)
   put(store, "/b")
   // In the same millisecond, and still newer than what was written before it.
@@ -183,7 +184,7 @@ test.each([false, true])(
     everyChange(1)
     // What programs are told as "changed" is what the clock says, and so is what `make` compares.
     put(now.store, "/late")
-    expect(timeOf(now.store, "/late", Time.MODIFIED)).toBe(BigInt(Date.now()) * 1_000_000n)
+    expect(timeOf(now.store, "/late", Time.MODIFIED)).toBe(nsOf(fileNow()))
     expect(timeOf(now.store, "/late", Time.CHANGED)).toBeGreaterThan(last)
     now = mountedAgain(now, false)
     everyChange(2)
