@@ -51,7 +51,11 @@ test("whoever waits for a lock hears at once that nobody wants it, and the locks
   const { saving, steps } = session
   // Every wake-up of the system is lost.
   const locks = new FileLocks(kernel, files, { watch: () => () => {} })
-  const folder = await Folder.open(steps, "/", { links: Links.FOLLOWED, keepsName: false })
+  const folder = await Folder.open(steps, "/", {
+    links: Links.FOLLOWED,
+    keepsName: false,
+    asUser: false,
+  })
   const open = async () => {
     const slot = await locks.process()
     const how = { flags: FLAGS, mustBeNew: false, follow: true, empty: false }

@@ -249,7 +249,8 @@ leaves the picture until the next one, so that a resized window doesn't flicker.
 
 See [whole files from the page](vfs.md#whole-files-from-the-page) for
 `writeFile`, including when another reader can see part of a write.
-For an atomic replacement, use [a rooted folder](vfs.md#replacing-a-file).
+For an atomic replacement, use [a rooted folder](vfs.md#replacing-a-file). Open the folder with
+[`asUser: true`](vfs.md#rooted-filesystems) to give new files to the program user and apply that user's permissions.
 
 ## Process admission
 

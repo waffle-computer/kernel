@@ -99,6 +99,8 @@ export interface LockRequest {
 }
 
 export interface RootOptions {
+  /** Open the folder and use its paths with the permissions and ownership of a program. */
+  readonly asUser?: boolean
   readonly binding?: "entry" | "inode"
   readonly absoluteSymlinks?: "in-root" | "reject"
   /**

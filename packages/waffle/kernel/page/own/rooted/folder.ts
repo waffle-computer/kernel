@@ -3,15 +3,15 @@
  * looks once more in the hold of the lock that makes the change, see `Steps.lookAndChange`. So whatever others do to the tree happens
  * before or after both.
  *
- * The page is root there, but behind a link that can be a program's only the programs' user. Unlike a file that the page
- * writes with a plain call, what it makes here belongs to root: whoever keeps a system in a folder does not want programs to
- * change it.
+ * System folders start as root. A folder opened as the programs' user keeps that identity for the entire walk,
+ * just as a system folder does after following a link that a program may have put there.
  */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
   ActsAs,
   type AskedPath,
   FactsText,
+  PathHow,
   type PageFilesInRust,
   type SaidBeside,
 } from "../../../core.ts"
@@ -22,6 +22,7 @@ import {
   Errno as StoreErrno,
   type Stat as StoreStat,
 } from "../../../tables/files.ts"
+import { USER } from "../../../tables/layout.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
@@ -37,6 +38,7 @@ const TRIES = 5
 export const UMASK = 0o022
 
 export interface HowToOpen {
+  readonly asUser: boolean
   readonly links: Links
   /** The folder is only good as long as it has this name. Otherwise it stays the same one, whatever its name. */
   readonly keepsName: boolean
@@ -100,11 +102,12 @@ export class Folder {
 
   static async open(steps: Steps, path: string, how: HowToOpen): Promise<Folder> {
     const { files } = steps
-    const { links, keepsName } = how
+    const { links, keepsName, asUser } = how
+    const top = { row: ROOT_INO, ino: 0, links, user: asUser ? USER : ROOT }
     const walk = new WalkInRust(files.inRust, FactsText.PLACE)
     let own: string | undefined
     const look = (): number => {
-      const user = walk.to({ row: ROOT_INO, ino: 0, links, user: ROOT }, path, End.FILE)
+      const user = walk.to(top, path, End.FILE)
       if (user < 0) return user
       if (!walk.isThere) return -StoreErrno.NOENT
       // A file has no path that could be told.
@@ -121,6 +124,9 @@ export class Folder {
     const { ino, volume } = walk.found
     const start = { row: files.inoOf(handle), ino, volume, links, user: walk.user, keepsName }
     return new Folder(files, steps, start, handle, keepsName ? own : undefined)
+  }
+  get user(): number {
+    return this.start.user
   }
   get volume(): number {
     return this.start.volume
@@ -162,7 +168,8 @@ export class Folder {
   /** The row of what has this name, or why there is none. */
   private lookAt(path: string): number {
     const { inRust } = this.files
-    const facts = inRust.look(path)
+    const how = this.user === ROOT ? undefined : PathHow.AS_USER
+    const facts = inRust.look(path, { how })
     if (typeof facts !== "object") return inRust.sure(facts)
     if (!facts.stat) return -StoreErrno.NOENT
     this.moved = facts.moved
@@ -204,6 +211,7 @@ export class Folder {
     const [old, next] = [this.walk(), this.walk()]
     const first = (): number => {
       if (source.volume !== this.volume) return -StoreErrno.XDEV
+      if (source.user !== this.user) return -StoreErrno.PERM
       const user = source.reach(old, from, End.NAME)
       if (user < 0) return user
       if (!old.isThere) return -StoreErrno.NOENT
