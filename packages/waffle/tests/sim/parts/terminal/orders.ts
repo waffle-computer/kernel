@@ -402,8 +402,13 @@ const WAKES_MS = 50
 /** Two writers, and the page buries the other one first. */
 const TWO_END: TerminalPlan = { ...ONE_BY_ONE, writers: [writer(1), writer(1)], groups: [0, 0, 0] }
 const OTHER = WRITER + 1
-/** So late the other one ends. The page stands still in that burial until the writer has the lock. */
-const [ENDS_FIRST_MS, IN_BURIAL_MS] = [10, 12] as const
+/**
+ * So late the other one ends. The page has to reach the end of that burial before the writer begins, and it looks at all
+ * open files twice there, for about 17 ms.
+ */
+const ENDS_FIRST_MS = 1
+/** The page stands still in that burial until the writer has the lock. */
+const IN_BURIAL_MS = 12
 /** The writer stands still when it has given the lock back. The page still does when the writer goes on, and ends. */
 const [WRITER_STANDS_MS, PAGE_STANDS_MS] = [5, 10] as const
 /** So late the writer begins, and so long it has the lock then. The second key comes meanwhile. */

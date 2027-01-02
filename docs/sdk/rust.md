@@ -239,7 +239,7 @@ program. A program that names `pre_exec` can't be
 the linker refuses it. The closures can
 call `libc::setsid`, take a terminal, change or close descriptors and return
 an error, which `spawn` then reports. What they write to memory stays in the
-child. The rules of Rust's documentation apply: another thread may hold a lock
+child, except in files that the program has mapped as shared. The rules of Rust's documentation apply: another thread may hold a lock
 that the closure wants. The [test
 program](../../tools/rust-sdk/process/src/bin/closures.rs) has these cases and
 prints the same text on Linux.
@@ -261,10 +261,11 @@ Two things differ from Linux:
 
 `spawn` also fails where the C library can't copy the program:
 
-- `EAGAIN` when there is no room for another process, or when another thread
-  keeps the C library's list of open files or its `syslog` lock for about a
-  second, for example in a flush that blocks. Waits for other locks, and for
-  copies that other threads make, have no limit.
+- `EAGAIN` when there is no room for another process, or when for about a
+  second another thread keeps the C library's list of open files or its
+  `syslog` lock, for example in a flush that blocks, changes or syncs a shared
+  mapping, or is in `mremap`. Waits for other locks, and for copies that other
+  threads make, have no limit.
 - `ENOSYS` in a signal handler.
 - `EDEADLK` in a `pthread_atfork` handler that runs before the copy. The
   handlers run as they do for `fork`.
@@ -346,6 +347,26 @@ program that needs more memory or uses both crates should set smaller pools with
 the threads that tokio adds for files and names, which
 `Builder::max_blocking_threads` limits.
 
+### Map files
+
+`memmap2` works on both targets, but only the threads target can share a file.
+There `Mmap` and `MmapMut` see what other processes write, and `MmapMut::map_mut`
+changes the file. Files of `memfd_create` and `shm_open` can be mapped too, and sent
+to another process over a Unix socket.
+
+If a program that calls `mmap` fails with `Exec format error`, it may import
+[a refused mapping call](../reference/compatibility.md#programs-with-a-refused-mapping-call).
+
+On the private target:
+
+- `Mmap::map` gives a copy of the file from the time of the call. Later writes, also
+  your own, don't show in it. Map the file again to see them.
+- `Mmap::make_mut` and `MmapMut::map_mut` fail with `ENOTSUP`.
+- `MmapMut::map_anon` and `MmapOptions::map_copy` work as on Linux.
+
+An offset into the file has to be a multiple of 64 KiB for `libc::mmap`. `memmap2`
+takes care of that. See [file sharing limits](../guides/shared-memory-files.md).
+
 ### What nix supports
 
 The SDK tests `nix` with `dir`, `env`, `event`, `feature`, `fs`, `hostname`,
@@ -353,8 +374,8 @@ The SDK tests `nix` with `dir`, `env`, `event`, `feature`, `fs`, `hostname`,
 `term`, `time`, `uio` and `user` on both targets. `pthread_kill` is available
 only on the threads target.
 
-Some of these features have less than on Linux, because Waffle or its C
-library lacks the rest:
+Some of these features have less than on Linux, because Waffle, its C
+library or the `libc` crate lacks the rest:
 
 | Feature    | What is missing                                                                                             |
 | ---------- | ----------------------------------------------------------------------------------------------------------- |
@@ -368,7 +389,6 @@ library lacks the rest:
 Features for what Waffle lacks, such as `acct`, `mqueue`, `ptrace` and `syslog`,
 compile but add nothing.
 
-`nix::fcntl::posix_fallocate` returns `ENOSYS` on a regular file.
 The `socket` and `net` features don't compile. They require socket types and flags such as
 `SOCK_RAW` and `MSG_OOB` that Waffle lacks. The C library also lacks
 `if_nametoindex` and the link-layer address types, so `if-addrs` 0.16.0 doesn't build. Use
@@ -384,7 +404,7 @@ or functions that the `libc` crate doesn't have for Waffle.
 
 These calls behave differently from Linux:
 
-- `fallocate` returns `ENOSYS`.
+- `fallocate` takes no flags, because it calls `posix_fallocate`.
 - `renameat_with` isn't available. `tempfile`'s `persist_noclobber` makes a hard link and then removes the temporary name.
 - `ioctl_fionread` reports 0 for a regular file. It counts the waiting bytes in a pipe.
 - `statx`, `copy_file_range`, `sendfile` and extended attributes aren't available.
@@ -528,11 +548,9 @@ command must print `waffle-libc-abi ok`. Deliberately broken builds check the
 diagnostics for a wrong signal mask size, a wrong lock initializer, wrong
 prototypes and a missing socket implementation.
 
-The suite reports pending operations separately. The kernel returns
-`ENOSYS` for `posix_fallocate`, `memfd_create` and writable shared file
-mappings. Sending a file descriptor over a Unix socket with `SCM_RIGHTS`
-returns `ENOTSUP`. The test checks that the socket received no data and
-continues with the remaining ABI checks.
+It also runs `posix_fallocate`, `memfd_create` with seals and a shared mapping,
+and sends a pipe over a Unix socket with `SCM_RIGHTS`. On the private target a
+writable shared mapping fails with `ENOTSUP`.
 
 The [lock test](../../tools/rust-sdk/locks.test.ts) runs its programs on
 Linux, on both targets and in both profiles. Mutexes, condition variables, fork

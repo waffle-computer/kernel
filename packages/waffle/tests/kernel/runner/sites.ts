@@ -6,8 +6,10 @@ import { ADAPTERS } from "../adapters/folder.ts"
 import { Kernel } from "./names.ts"
 import { copyCore } from "../core/files.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { EXCHANGE_FILE } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { LAB, PACKAGE } from "./places.ts"
 import { buildTodaySite } from "./today.ts"
+import { TAB_DISK } from "../shared-memory/delivery/browser/shared.ts"
 
 const HOSTS = join(import.meta.dir, "../hosts")
 export const Site = {
@@ -31,6 +33,8 @@ export const Site = {
   Calls: "calls",
   /** It shows a page of a server inside, with the Workers that the package ships. */
   Preview: "preview",
+  /** Buffers of mapped files, for both kinds of disk Workers that ship. */
+  Delivery: "delivery",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -71,6 +75,7 @@ const SHIPPED: Entries = {
   // Only for a case that asks for it.
   "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }
+const DELIVERY = join(HOSTS, "../shared-memory/delivery/browser")
 const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>> = {
   [Site.New]: () => newEntries({}),
   [Site.Checked]: () => newEntries({}),
@@ -95,6 +100,12 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
     "card-worker.js": join(HOSTS, "../page/api/windows/display-worker.ts"),
   }),
   [Site.Preview]: () => ({ ...SHIPPED, "page.js": join(HOSTS, "../preview/page.ts") }),
+  [Site.Delivery]: () => ({
+    ...SHIPPED,
+    "page.js": join(DELIVERY, "page.ts"),
+    "worker.js": join(DELIVERY, "worker.ts"),
+    [TAB_DISK]: join(PACKAGE, "kernel/tabs/disk-worker.ts"),
+  }),
   [Site.Package]: () => SHIPPED,
 }
 
@@ -110,7 +121,7 @@ const LATER: Partial<Record<Site, readonly string[]>> = {
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
 const CHECKED = { LOCK_CHECKS: "true" }
-/** Beside the page, with all builds. */
+/** Beside the page, with all builds of the core where a site has them. */
 const MODULES = "core"
 /** Such a site can't be built without `LAB_CORE_MODULES`. */
 export const hasAllBuilds = (site: Site): boolean => site === Site.Core || site === Site.Checked
@@ -124,7 +135,7 @@ export async function buildSite(
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
   if (hasAllBuilds(site)) await copyCore(join(out, MODULES))
   if (site === Site.Core) return
-  for (const file of [CORE_FILE, LANES_FILE])
+  for (const file of [CORE_FILE, LANES_FILE, EXCHANGE_FILE])
     await cp(join(PACKAGE, "kernel/core", file), join(out, file))
 }
 /** The page and its Workers, without the Wasm modules beside them. */

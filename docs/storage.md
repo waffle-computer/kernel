@@ -54,13 +54,13 @@ than four times in its life, those can be the ones with both records. What count
 not how old the volume is or how often it was opened. A start without a record looks at the rest of the
 file:
 
-| The file has                                           | The start                                                       |
-| ------------------------------------------------------ | --------------------------------------------------------------- |
-| No record or a part of the first one, and nothing else | Begins anew                                                     |
-| No record, and only the first four saves of a volume   | Begins anew and tells the page that saved changes were lost     |
-| No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
-| A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
-| A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
+| The file has                                           | The start                                                   |
+| ------------------------------------------------------ | ----------------------------------------------------------- |
+| No record or a part of the first one, and nothing else | Begins anew                                                 |
+| No record, and only the first four saves of a volume   | Begins anew and tells the page that saved changes were lost |
+| No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing              |
+| A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing              |
+| A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                       |
 
 When one record is whole, the start goes on with it. If a save was stopped while it wrote the other one,
 the part that is left still says how many saves there were, so the page is told when some are missing.
@@ -148,17 +148,17 @@ functions, saves the volume and releases the page. Repeated calls return the sam
 If one step fails, the rest still run. Several failures give an `AggregateError`.
 
 If the runtime cannot confirm the final save, disposal rejects with an error whose `code` is
-`OWNER_LOST`, except after a broken kernel table. If several steps fail, it rejects with an `AggregateError` instead,
-which has no `code` itself and lists the error of each step in `errors`. Look in both places:
+`OWNER_LOST`, except after a broken kernel table. If another step failed too, that error is one
+of the `errors` of the `AggregateError`, which has no `code` itself. Look in both places:
 
 ```ts
 const failure = await runtime.dispose().then(
   () => undefined,
   (error) => error,
-);
-const errors = failure instanceof AggregateError ? failure.errors : [failure];
+)
+const errors = failure instanceof AggregateError ? failure.errors : [failure]
 if (errors.some((error) => error?.code === "OWNER_LOST"))
-  console.error("Changes since the last save may be lost.");
+  console.error("Changes since the last save may be lost.")
 ```
 
 After a [broken kernel table](troubleshooting.md#broken-kernel-table) `dispose()` rejects with
@@ -180,9 +180,14 @@ gone, which can take Chromium two seconds. After that the page undoes the unfini
 saves. This wait ends after about five seconds, or sooner if `filesystem.shutdownTimeoutMs` is
 shorter than four. Without the browser's word nothing is saved. Changes since the last completed
 save are lost then, and the page has to be reloaded before it opens the workspace again.
-
-`dispose()` rejects after such a stop even if everything was saved, because it could not end the
+After such a stop `dispose()` rejects even if everything was saved, because it could not end the
 programs in the usual way. So a rejection alone does not mean that changes are lost.
+
+A Worker that stops while it writes to a file that it has mapped holds up only the bytes of that
+file. The programs end in the usual way, and the last save waits for those bytes until the browser
+confirms that this Worker is gone. If that happens in the time that `filesystem.shutdownTimeoutMs`
+gives the save, `dispose()` resolves and everything is saved. If it doesn't, those bytes are lost
+and `dispose()` rejects with `OWNER_LOST`.
 
 ### Start another runtime on the same page
 
@@ -206,8 +211,8 @@ such as a server, needs a time limit of its own:
 
 ```ts
 runtime.onDispose(async () => {
-  await fetch("/session/end", { method: "POST", signal: AbortSignal.timeout(5000) });
-});
+  await fetch("/session/end", { method: "POST", signal: AbortSignal.timeout(5000) })
+})
 ```
 
 One that never ends keeps everything until the tab is closed.
@@ -246,6 +251,9 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 - Those tables can fill up when programs go on changing names for a long time, after some thousand
   changes. Then every call on a file whose directory isn't in memory fails with `ENOMEM`, also a delete,
   until the disk takes a save.
+- A [mapped file](guides/shared-memory-files.md) can be changed without any call, so programs don't hear
+  that it has no room. Its changes are saved only as far as there are free blocks, and the rest stays in memory.
+  A `sync()` or `fsync` fails with `ENOSPC` until all of it is saved. Other changes and deletions are saved all the same.
 - After a program has deleted or shortened something, the next try comes 40 ms later, whatever the error
   was. When that takes long and does not help, the pause before the next one is nine times as long as the
   try.
@@ -339,17 +347,22 @@ A page with unsaved changes leaves a note in `localStorage` when it is closed, a
 [gives its storage up](#park-a-hidden-page). The key begins with `waffle-unsaved:`. The page writes the note right
 after it has asked for its last save, because the browser can end it in the middle of that. If the save ends while
 the page is still there, the page takes the note away. Otherwise the note stays until the next page looks. A page
-that loses its workspace during that save leaves its note too, unless its app has heard of that loss already. The
-next page compares the note with what was on the disk when it opened the workspace, so a save that ended after the
-old page is no loss. Neither is what was only in `/tmp`, which every start empties. The next page usually looks for
+that loses its workspace during that save leaves its note too, unless its app has heard of that loss already.
+What was only in `/tmp` is no loss, because every start empties that. The next page usually looks for
 notes about a second after its start, so that nothing else waits for `localStorage`. It looks earlier when it gives
 its storage up, is left or ends before that.
+
+For ordinary writes the next page compares the time in the note with what was on the disk when it opened the
+workspace. So a save that ended after the old page is no loss. For the bytes of a
+[mapped file](guides/shared-memory-files.md) no time on the disk says whether they were saved, so there the note alone
+decides. If their save ends only after the old page has looked for the last time, the next page can warn although
+nothing is missing.
 
 If a page closes during `dispose()`, the browser can end it before the app hears that the disk failed.
 The note stays in that case. If the app does receive the error from `dispose()`, the next page may report
 the same loss again.
 
-In one rare case the error names changes that are there after all. A page is left while the browser is still opening
+In one rare case the error names ordinary writes that are there after all. A page is left while the browser is still opening
 its storage again, and a program changes something after the note. The save comes through all the same, and the
 browser ends the page before it can take the note away.
 
@@ -411,6 +424,28 @@ With `storage: "memory"`, all files of a runtime are in the page's memory and en
 - **Nothing is saved.** `sync()` and `fsync` have nothing to wait for and succeed at once. After the
   loss of the Worker they fail with `EIO`. Each tab has files of its own, and a hidden page keeps them.
 
+### Reserving space in a file
+
+The Rust kernel counts missing pages before `posix_fallocate` reserves space, including holes
+inside the current file. If the range cannot fit, the call returns `ENOSPC` without taking any
+pages. A failed call never increases the file size or overwrites existing data.
+
+If a truncate or another allocation's rollback removes pages during the call, Waffle counts
+the whole range again. A successful call can therefore grow the file after a truncate. Repeated
+truncates can keep the call from finishing. Ordinary writes let it continue.
+
+Near capacity, `posix_fallocate` can return `ENOSPC` even when the range fits. This can happen
+if another writer fills holes while the disk Worker saves changes, both during the first count
+and during a recount. Waffle recounts only once so ordinary writes cannot keep it counting
+forever. The refusal leaves the file's size and data as other writers left them. Retrying after
+the writes and saves finish can succeed.
+
+Unlike Linux tmpfs, Waffle can keep some pages charged after a failed call. If another file takes
+the remaining space between batches, Waffle returns the pages it can still identify as untouched
+additions from the last batch. Earlier batches can stay charged. A write to the same file or a
+stopped caller can also leave pages charged. Truncating the file releases pages beyond the new
+end. Removing the file releases the rest once the last reference closes.
+
 ## Park a hidden page
 
 Mobile browsers freeze or discard hidden pages, and a frozen page cannot close its OPFS handles. So
@@ -434,6 +469,10 @@ took less than 125 ms. That time only decides whether the second save starts. Th
 its own, and another owner waits until it is done. There is never a third. A `sync` that a program asks
 for during the first save is answered when the second one succeeds, but does not start one by itself.
 Without a second save it waits until the page has its storage back.
+
+The first save also takes up to 1 MiB of changes in [mapped files](guides/shared-memory-files.md), if the
+volume has that much written space to spare. If the device refuses them, the other changes are saved
+alone. What is left of the mapped files goes into the second save.
 
 A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
 that another owner never waits for room. What could not be saved stays in the page's memory, and so can

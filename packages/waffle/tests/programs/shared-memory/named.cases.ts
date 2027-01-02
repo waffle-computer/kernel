@@ -1,6 +1,5 @@
 /** Memory with a name (`shm_open`), which is a file in `/dev/shm`. */
 import { type Case, lines } from "../case.ts"
-import { notYet } from "./not-yet.ts"
 
 const cases: readonly Case[] = [
   {
@@ -31,6 +30,8 @@ const cases: readonly Case[] = [
   },
   {
     name: "shm_open: a new one with the name of one that is still mapped",
+    // In Bun nobody can map it, as nobody can have threads there.
+    threads: true,
     script: "named removed; echo status $?",
     out: lines(
       "the name is gone: ENOENT",
@@ -50,4 +51,4 @@ const cases: readonly Case[] = [
     ),
   },
 ]
-export default cases.map(notYet)
+export default cases

@@ -8,18 +8,109 @@ use crate::abi::layout::{
     ChildNews, Futex, Job, Left, MemoryState, ProcessState, WorkerState, child_status, command,
     kernel, knows, memory, proc, signal, worker,
 };
+use crate::abi::mappings::InTurn;
 use crate::abi::stored::Stored;
 use crate::abi::stored_as;
 use crate::abi::times::{Milliseconds, Moment};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    AppId, BlockId, Fd, FileId, InodeId, MemoryId, Owner, ProgramId, Slot, TerminalId, WorkerId,
+    AppId, BlockId, Fd, FileId, InodeId, MemoryId, MemoryMapId, MemoryObjectId, Owner, ProgramId,
+    Slot, TerminalId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::word::{Named, OneMore, OrMinusOne, OrNever, OrZero, Word};
 
 const WORD: u32 = 4;
+
+/// A process either has a resident memory or holds copies for a future one.
+/// Read the sign before decoding a table id, whose constructor masks high bits.
+pub struct Resident;
+impl Stored for Resident {
+    type Bits = i32;
+    type Read = Option<MemoryId>;
+    type Written = Option<MemoryId>;
+    #[inline(always)]
+    fn read(bits: i32) -> Self::Read {
+        MemoryId::from_word(bits.max(0))
+    }
+    #[inline(always)]
+    fn bits(value: Self::Written) -> i32 {
+        value.map_or(0, Named::word)
+    }
+}
+
+pub struct PendingMaps;
+impl Stored for PendingMaps {
+    type Bits = i32;
+    type Read = Option<MemoryMapId>;
+    type Written = Option<MemoryMapId>;
+    #[inline(always)]
+    fn read(bits: i32) -> Self::Read {
+        MemoryMapId::from_word(bits.saturating_neg().max(0))
+    }
+    #[inline(always)]
+    fn bits(value: Self::Written) -> i32 {
+        -value.map_or(0, Named::word)
+    }
+}
+
+/// The one file whose length a call of the thread changes in several steps, and what owns it. Only this reads and writes the sign.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kept {
+    Nothing,
+    /// Above 0: a `truncate` by its name, from its first step to its own end. It has cut a part already, so nothing else ends that.
+    ToCut(InodeId),
+    /// Below 0: a resize that has charged pages behind the end. They go when it stops before its time.
+    Charged(InodeId),
+}
+impl Stored for Kept {
+    type Bits = i32;
+    type Read = Kept;
+    type Written = Kept;
+    #[inline(always)]
+    fn read(bits: i32) -> Kept {
+        let Some(inode) = InodeId::from_word(bits.saturating_abs()) else {
+            return Kept::Nothing;
+        };
+        if bits > 0 {
+            Kept::ToCut(inode)
+        } else {
+            Kept::Charged(inode)
+        }
+    }
+    #[inline(always)]
+    fn bits(value: Kept) -> i32 {
+        match value {
+            Kept::Nothing => 0,
+            Kept::ToCut(inode) => inode.word(),
+            Kept::Charged(inode) => -inode.word(),
+        }
+    }
+}
+impl Kept {
+    #[inline(always)]
+    pub fn inode(self) -> Option<InodeId> {
+        match self {
+            Kept::Nothing => None,
+            Kept::ToCut(inode) | Kept::Charged(inode) => Some(inode),
+        }
+    }
+    #[inline(always)]
+    pub fn to_cut(self) -> Option<InodeId> {
+        match self {
+            Kept::ToCut(inode) => Some(inode),
+            Kept::Nothing | Kept::Charged(_) => None,
+        }
+    }
+    #[inline(always)]
+    pub fn charged(self) -> Option<InodeId> {
+        match self {
+            Kept::Charged(inode) => Some(inode),
+            Kept::Nothing | Kept::ToCut(_) => None,
+        }
+    }
+}
 
 row! {
     /// A process, or a thread of one. It fills whole cache lines, because its neighbours belong to other Workers.
@@ -106,13 +197,16 @@ row! {
         asleep: Word<i32> = ASLEEP;
         /// The thread that waits until no other one runs.
         still: Word<OrZero<Slot>> = STILL;
-        memory: Word<OrZero<MemoryId>> = MEMORY;
+        memory: Word<Resident> = MEMORY;
+        /// While a fork moves, the negative of the detached mapping list head.
+        pending_maps: Word<PendingMaps> = MEMORY;
         /// The one in which it goes on or begins its next program. That one is `Kept` until then.
         kept_memory: Word<OrZero<MemoryId>> = KEPT_MEMORY;
         pages: Word<u32> = PAGES;
         /// Whether it waits for a word of its memory, for which, and in which turn it came.
         futex: Word<Futex> = FUTEX;
         futex_at: Word<u32> = FUTEX_AT;
+        futex_in: Word<OrZero<MemoryObjectId>> = FUTEX_IN;
         futex_turn: Word<u32> = FUTEX_TURN;
         /// How many threads of the process do that, and how many turns there were.
         waiters: Word<u32> = WAITERS;
@@ -126,9 +220,9 @@ row! {
         /// The open file of a call that has several steps, and a second one.
         uses: Word<OrZero<FileId>> = USES;
         uses_too: Word<OrZero<FileId>> = USES_TOO;
-        /// The file of a `truncate` by name that has several steps. One is enough, because no signal handler runs between two of them,
+        /// The file of a call that changes its length in several steps. One is enough, because no signal handler runs between two of them,
         /// which could begin another cut. `kept-file.ts` fails when one does.
-        cuts: Word<OrZero<InodeId>> = CUTS;
+        cuts: Word<Kept> = CUTS;
         wait_list: Word<WaitSite> = WAIT_LIST;
         /// What a call of the thread at a terminal has begun, and when a `read` there gives up.
         at_terminal: Word<AtTerminal> = TTY_CALL;
@@ -148,6 +242,8 @@ row! {
         runner: Word<OrZero<RunnerId>> = RUNNER;
         /// Which loss of a member its own was. None while it isn't over.
         lost_at: Word<Loss> = LOST_AT;
+        /// Where the thread is counted in its memory.
+        in_turn: Word<InTurn> = IN_TURN;
         /// The command or app that it belongs to.
         app: Word<OrZero<AppId>> = APP;
         /// It is the page's own agent, which may take the last rows.
@@ -574,6 +670,12 @@ row! {
         /// How many pages the memory itself has, or 0 until a Worker has made it, and how many count for it.
         size: Word<u32> = SIZE;
         counts: Word<u32> = COUNTS;
+        turn: Word<u32> = TURN;
+        in_turn: Word<u32> = IN;
+        in_next: Word<u32> = IN_NEXT;
+        torn: Word<bool> = TORN;
+        notes: Word<u32> = NOTES;
+        maps: Word<OrZero<MemoryMapId>> = MAPS;
     }
 }
 pub type Workers = [Word<u32>; (kernel::MAX_WORKERS as u32 / u32::BITS) as usize];

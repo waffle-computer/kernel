@@ -41,7 +41,7 @@ const USAGE: &str = "usage:
                      [--split-copies-above <bytes>] [--outline-above <bytes>]
                      [--compact-captures-up-to <bytes>] [--allow-over-cutoff]
   wafflify process <in.wasm> -o <out.wasm> --json [--receipt <out.json>]
-    [--profile ordinary|supervised-thread] [--interval <n>] [--policy circles|countdown|entry]
+    [--profile ordinary|supervised-thread] [--store-notes address] [--interval <n>] [--policy circles|countdown|entry]
     [--no-record-helpers] [--split-copies-above <bytes>] [--outline-above <bytes>]
     [--compact-captures-up-to <bytes>] [--allow-over-cutoff]
   wafflify validate <in.wasm>... --json
@@ -105,6 +105,7 @@ fn parse_process(rest: &[String]) -> Result<Command, String> {
 fn production(transform: &TransformOptions, interrupt: &InterruptOptions) -> bool {
     let production = InterruptOptions {
         profile: interrupt.profile,
+        store_notes: interrupt.store_notes,
         ..InterruptOptions::default()
     };
     *transform == TransformOptions::default() && *interrupt == production
@@ -126,6 +127,7 @@ fn interrupt_flag(
             let name = value()?;
             options.policy = Policy::from_name(name).ok_or(format!("unknown policy {name}"))?;
         }
+        "--store-notes" => options.store_notes = Some(byte_count(flag, Some(value()?))?),
         "--interval" => {
             let interval = value()?;
             options.interval = interval

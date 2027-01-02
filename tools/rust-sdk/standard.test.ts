@@ -19,7 +19,6 @@ import { MINUTE_MS, TEST_CAP_MS, testDeadline } from "./caps.ts"
 import { withCommand } from "./command.ts"
 import { testCwd } from "./cwd.ts"
 import { run as runCommand } from "./external-project.ts"
-import { SHARED_FILES, testMman } from "./mman.ts"
 import { profiles, stdFixture } from "./std.ts"
 import { RUST_NIGHTLY } from "./target.ts"
 
@@ -320,22 +319,15 @@ for (const target of WASI_TARGETS) {
     },
   )
   workload("Rust std follows a renamed working directory", target, testCwd)
-  workload(
-    "Rust memmap2 reads files and reports ENOSYS for shared mappings and memfd",
-    target,
-    async (build, profile) => {
-      await testMman(await build({ project: "process", bin: "mman", profile }))
-    },
-  )
-
-  test.todo(
-    `memfd_create and shared file mapping semantics on ${target}`,
-    async () => {
-      const build = await stdFixture(directory, target, testDeadline())
-      for (const profile of profiles) {
-        await testMman(await build({ project: "process", bin: "mman", profile }), SHARED_FILES)
-      }
-    },
-    TEST_CAP_MS,
-  )
+  for (const [label, bin] of [
+    ["Rust memmap2 maps files, and shares them where the program has shared memory", "mman"],
+    ["Rust sends sealed memory files and pipes over a Unix socket", "ipc"],
+  ] as const) {
+    workload(label, target, async (build, profile) => {
+      const bytes = await build({ project: "process", bin, profile })
+      const path = `/bin/${bin}`
+      const result = await withCommand(path, bytes, (runtime) => runtime.run(path, [], options))
+      expectSuccess(result, `${bin} ok\n`)
+    })
+  }
 }

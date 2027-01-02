@@ -34,8 +34,8 @@ export const socketFaults: readonly SuiteMutant[] = [
     "listener-closed-and-nobody-told",
     WAITS,
     SOCKETS,
-    "    wake_waiters(me, row.wait());\n    end(me, row, false);\n",
-    "    end(me, row, false);\n",
+    "    wake_waiters(me, row.wait());\n    passing::discard(me, row);\n",
+    "    passing::discard(me, row);\n",
   ),
   fault(
     "listener-at-a-name-shut-down-and-nobody-told",
@@ -143,8 +143,8 @@ export const socketFaults: readonly SuiteMutant[] = [
     "never-accepted-and-not-reset",
     ANSWERS,
     SOCKETS,
-    "end(me, connection.row(), true)",
-    "end(me, connection.row(), false)",
+    "end(me, child, true)",
+    "end(me, child, false)",
   ),
   fault(
     "connected-to-a-listener-that-was-shut-down",
@@ -338,13 +338,7 @@ export const socketFaults: readonly SuiteMutant[] = [
     "        let forth = new_pipe_within(me).ok_or(Errno::ENFILE)?;\n",
     "        let forth = Some(me.savepoint()).and_then(|()| new_pipe_within(me)).ok_or(Errno::ENFILE)?;\n",
   ),
-  fault(
-    "row-stays-after-the-close",
-    LEFT,
-    SOCKETS,
-    "    me.set(row.state(), SocketState::Free);\n",
-    "",
-  ),
+  fault("row-stays-after-the-close", LEFT, SOCKETS, "    peers::retire(me, row);\n", ""),
   fault(
     "closed-and-the-other-side-hears-no-end",
     WAITS,
