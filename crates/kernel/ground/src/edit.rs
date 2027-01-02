@@ -150,7 +150,9 @@ impl Edit<'_> {
     /// This is not the one of [`Locked`], which knows nothing of readers: it would forget which files are open, and if the change
     /// were refused or cut short after that, their readers would wait for good. Here they are let in first. So a file that
     /// changes once more has to be opened once more.
-    #[inline(always)]
+    ///
+    /// A function of its own. Many changes have one, and much is done between two of them.
+    #[inline(never)]
     pub fn savepoint(self) {
         self.end();
         self.begin();

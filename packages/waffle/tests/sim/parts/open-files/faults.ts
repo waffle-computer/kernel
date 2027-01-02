@@ -37,7 +37,7 @@ export const openFileHostFaults = [
     "buried-before-it-is-gone",
     OpenFilesProperty.GONE,
     Source.BURIAL,
-    "    await gone\n    return this.bury(number, started, undefined)\n",
+    "    if (!(await this.sees(gone))) return unburied()\n    return this.bury(number, started, undefined)\n",
     "    return this.bury(number, started, undefined)\n",
   ),
 ]

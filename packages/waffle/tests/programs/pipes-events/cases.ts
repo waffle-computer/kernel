@@ -820,7 +820,6 @@ const cases: readonly Case[] = sent.concat([
       "the counter: 19, the timer: 1, the signal: 1",
       "epoll is ready: 1, and still tells it: 1",
     ),
-    fails: { new: "sockets can't carry descriptors yet" },
   },
   {
     name: "lseek leaves a descriptor of events at its start",
@@ -939,7 +938,6 @@ const cases: readonly Case[] = sent.concat([
       "then it is closed: 0",
       "the counter: 3, the timer: 1",
     ),
-    fails: { new: "sockets can't carry descriptors yet" },
   },
   {
     name: "a timerfd and an alarm in a month",

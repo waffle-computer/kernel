@@ -49,7 +49,6 @@ const TYPES: Readonly<Record<number, string>> = {
 }
 const MODE_FLAGS: readonly (readonly [ModeFlag, string])[] = [
   [ModeFlag.NAMES_COME, "more names may come"],
-  [ModeFlag.NAMES_COMPUTED, "its names are computed"],
   [ModeFlag.OF_IMAGE, "as the image has it"],
 ]
 /** What a case began with. */
@@ -213,6 +212,7 @@ export class FilesSeen {
   private aboutDirectory(row: number, said: Record<string, string>): void {
     said.entries = String(this.inode(row, I.COUNT))
     said["next place"] = String(this.inode(row, I.COOKIE))
+    if (this.inode(row, I.MODE) & ModeFlag.NAMES_COMPUTED) said["its names are computed"] = ""
     if (this.inode(row, I.ABSENT) !== 0) said["its names are on the disk"] = ""
     const above = this.inode(row, I.ABOVE)
     if (above === 0) return

@@ -8,6 +8,9 @@ import { sizeOf } from "./terminals/size.ts"
 import type { GraphicsPrograms } from "./windows.ts"
 
 export type BootApi = Pick<Runtime, "boot">
+type Download = () => Promise<Pick<typeof import("./boot/system.ts"), "bootSystem">>
+/** A build that finds the names beside the import leaves out what else the file exports. */
+const download: Download = () => import("./boot/system.ts")
 
 export function bootOf(page: Page, graphics: GraphicsPrograms): BootApi {
   return {
@@ -17,7 +20,7 @@ export function bootOf(page: Page, graphics: GraphicsPrograms): BootApi {
       const command = commandOf(executable, options)
       if (command.graphics) graphics.check(command.graphics)
       page.use.boot()
-      const { bootSystem } = await import("./boot/system.ts")
+      const { bootSystem } = await download()
       return bootSystem(page, executable, command, size, graphics)
     },
   }

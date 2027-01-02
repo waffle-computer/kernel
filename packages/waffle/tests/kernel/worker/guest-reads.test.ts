@@ -216,7 +216,6 @@ const isWord =
   (wanted: (s: Scene) => number): Told =>
   (told, s) =>
     told.getUint32(0, true) === wanted(s)
-const nothing: Told = ({ buffer }) => isUntouched(new Uint8Array(buffer))
 /** No time in this file is longer. */
 const MINUTE_NS = 60_000_000_000n
 const isNow: Told = (told) => {
@@ -352,8 +351,9 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
     0n,
     s.out("lock", LOCK_BYTES),
   ]),
-  // No file has seals.
-  [`${FS}.fd_get_seals`]: ofHost((s) => [s.file(), s.out()], { result: nothing }, EINVAL),
+  [`${FS}.memfd_create`]: as("memfd_create", (s) => [...path(s, "shared"), 0, s.out()]),
+  // Only a file in memory has seals.
+  [`${FS}.fd_get_seals`]: as("get_seals", (s) => [s.file(), s.out()], EINVAL),
   [`${FS}.getcwd`]: as("getcwd", (s) => [s.out("path", 100), 100, s.out()]),
   [`${FS}.nprocessors`]: ofHost((s) => [s.out()], { result: isWord(processors) }),
   [`${FS}.uname_release`]: ofHost((s) => [s.out("text", 100), 100], { text: isRelease }),
@@ -587,6 +587,8 @@ const SELDOM = [
 /** Only programs with threads have these, and none of them is behind a lane. */
 const FOR_WAITS = [`${PROC}.__waffle_wait32`, `${PROC}.__waffle_wait64`]
 const FOR_THREADS = [`${PROC}.thread_exit`, "wasi.thread-spawn"]
+/** Only programs with shared memory have this. `shared-memory/entry/crossings.test.ts` knows what it writes. */
+const FOR_MAPPINGS = [`${FS}.mmap_shared`]
 const NAMES = Array.from(
   new Set(Array.from(SHAPES.keys()).concat(SELDOM, WITHOUT_SHAPE, FOR_WAITS)),
 )
@@ -825,7 +827,7 @@ test("the core has no call that this file does not know", () => {
   const offered = WebAssembly.Module.exports(module).filter(({ name }) => name.includes("."))
   expect(offered.length).toBeGreaterThan(100)
   const others = offered.map(({ name }) => name).filter((name) => !NAMES.includes(name))
-  expect(others.toSorted()).toEqual(FOR_THREADS)
+  expect(others.toSorted()).toEqual(FOR_MAPPINGS.concat(FOR_THREADS))
   expect(NAMES.filter((name) => pointers(name) > 0 && !RIGHT[name])).toEqual([])
 })
 /** Something for each argument, whatever the call makes of it. `kind` says which of them lead to memory, and where a length goes. */

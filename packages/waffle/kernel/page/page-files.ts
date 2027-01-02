@@ -57,6 +57,10 @@ export class PageFiles {
   isComputed(row: number): boolean {
     return this.inRust.rows.isComputed(row)
   }
+  /** Whether programs may have mapped the open file, see `PageFileRows`. */
+  mayBeMapped(handle: number): boolean {
+    return this.inRust.rows.mayBeMapped(this.inoOf(handle))
+  }
   isElsewhere(row: number): boolean {
     return this.inRust.rows.sourceSlot(row) !== 0
   }
