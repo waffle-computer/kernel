@@ -53,8 +53,11 @@ with `createRuntime({ preparedReceipts: [receipt] })`. A registered program's
 `prepared` field vouches for those bytes, so a copy of its file runs as well. See [prepared programs](../host-abi.md#prepared-programs).
 
 In a browser an installed program can run while its file still holds only the
-digest. Reading the file then asks the package for the bytes again. Install the
-package on each visit. A rename or a hard link keeps the same file and digest.
+digest. Reading the file then asks the package for the bytes again. If the source
+fails or the package is removed, the read tries the next installed package with
+the same digest. Cancelling the read stops it entirely.
+
+Install the package on each visit. A rename or a hard link keeps the same file and digest.
 A pending file moved away from the installation path needs a package with that
 exact build. Installing another build updates the package path, including any
 hard links to the same file. A detached file awaiting the old digest still needs
@@ -72,7 +75,8 @@ fail or arrive too late for a launch.
 - A duplicate path in the request or a path already registered raises `ProgramConflictError` before installation starts. No files change and no `dispose` hook runs.
 - A collision on disk during installation rolls back the registrations and files created by this call and runs the packages' `dispose` hooks. Waffle can reuse an unchanged executable left by an earlier visit.
 - A failed fetch or `source()`, and bytes that are cut off, aren't a program or don't match their receipt, end only that start, with `EIO`. `onLoad` gets the reason, and the next start loads the program again. Wasm that arrives whole and still can't run gives `ENOEXEC`.
-- If a browser Worker ends while compiling, the runtime tries the load once more in a replacement or another available Worker. When the engine refuses verified code, subsequent starts report `ENOEXEC` without repeating the download.
+- If a browser Worker ends while compiling, the runtime tries the load once more in a replacement or another available Worker. If the browser runs out of executable memory, the start fails with `EIO`. The next start tries again.
+- When the kernel recognizes an unsupported import or an incompatible packed program, subsequent starts report `ENOEXEC` without repeating the download. Other compiler refusals of verified code give `ENOEXEC` for that start alone. An explicit `preload()` retries either kind of refusal.
 - The kernel accepts [threaded programs](../host-abi.md#threaded-program-imports). Invalid thread imports or an incompatible shared memory declaration fail admission with `ENOEXEC`. A program that uses [exec](../host-abi.md#process-image-replacement) needs enough memory for both the running and reserved images.
 
 ## Uninstall

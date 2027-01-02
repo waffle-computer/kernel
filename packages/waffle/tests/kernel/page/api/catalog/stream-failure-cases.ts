@@ -15,6 +15,73 @@ const MOVED = "/opt/moved"
 const OTHER = "/opt/another"
 
 export const streamFailureCases: readonly PageCase[] = [
+  ...[false, true].map((removing): PageCase => ({
+    name:
+      "a streamed file falls back to a second package when the first " +
+      (removing ? "is removed" : "returns 404"),
+    right: [true, 1, 2],
+    async got({ runtime }) {
+      const { bytes, output, pkg, prepared } = await tool()
+      const asked = Promise.withResolvers<void>()
+      let first = 0
+      let second = 0
+      const failing = pkg(() => {
+        first++
+        asked.resolve()
+        if (removing) return new Response(new ReadableStream())
+        return new Response(null, { status: 404 })
+      })
+      const installed = await installPrograms(runtime, [failing])
+      const source = () => {
+        second++
+        return new Response(bytes)
+      }
+      await runtime.programs.preload({
+        name: "another",
+        programs: [{ path: OTHER, source, prepared }],
+      })
+      const reading = runtime.filesystem.readFile(OTHER)
+      await asked.promise
+      if (removing) await installed.dispose()
+      const found = await reading
+      return [found && (await digestOf(found.slice())) === output.sha256, first, second]
+    },
+  })),
+  {
+    name: "a streamed start retries after WebKit runs out of executable memory or the engine refuses it",
+    right: [UNREAD, REFUSED, PRINTED, 3],
+    async got(place) {
+      const { bytes, pkg } = await tool()
+      const worker = new URL("/worker.js", location.href)
+      const script = `import ${JSON.stringify(worker.href)}
+        const compile = WebAssembly.compileStreaming
+        const failures = ["Out of executable memory at stub generation", "Compilation interrupted"]
+        WebAssembly.compileStreaming = async response => {
+          await compile(response)
+          const message = failures.shift()
+          if (!failures.length) WebAssembly.compileStreaming = compile
+          throw new WebAssembly.CompileError(message)
+        }`
+      const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+      const program = () => new Worker(url, { type: "module" })
+      try {
+        return await withOptions(place, { workers: { program } }, async (own) => {
+          let calls = 0
+          await installPrograms(own.runtime, [
+            pkg(() => {
+              calls++
+              return new Response(bytes)
+            }),
+          ])
+          const first = await runIn(own, PATH)
+          const second = await runIn(own, PATH)
+          return [first, second, await runIn(own, PATH), calls]
+        })
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+    },
+  },
   {
     name: "a streamed URL keeps HTTP and limit errors free of diagnostics",
     right: [true, true, true, true],
@@ -54,7 +121,8 @@ export const streamFailureCases: readonly PageCase[] = [
         if (!(await until(async () => (await (await fetch(held + ".txt")).text()) === "1")))
           return false
         await programs.get(NAME)!.remove()
-        return (await loading) === "AbortError"
+        if ((await loading) !== "AbortError") return false
+        return await until(async () => (await (await fetch(held + ".aborted")).text()) === "true")
       } finally {
         await fetch(held + ".go")
       }
@@ -82,8 +150,8 @@ export const streamFailureCases: readonly PageCase[] = [
     },
   },
   {
-    name: "a streamed program with a retired import fails each exec with ENOEXEC after one load",
-    right: [REFUSED, REFUSED, true, 1],
+    name: "a streamed program with a retired import is refused until an explicit preload retries",
+    right: [REFUSED, REFUSED, true, 1, true, 2],
     async got(place) {
       const { pkg } = await tool()
       const bytes = build({
@@ -93,22 +161,21 @@ export const streamFailureCases: readonly PageCase[] = [
       })
       const output = { sha256: await digestOf(bytes), bytes: bytes.length }
       let loads = 0
-      let failure: unknown
       const program = pkg(() => {
         loads++
         return new Response(bytes)
       }, output)
-      await installPrograms(place.runtime, [program], {
-        onLoad(_, state) {
-          if ("error" in state) failure = state.error
-        },
-      })
-      return [
-        await runIn(place, PATH),
-        await runIn(place, PATH),
-        failure instanceof NotRunnable,
-        loads,
-      ]
+      const { programs } = place.runtime
+      await programs.onDemand(program)
+      const first = await runIn(place, PATH)
+      const second = await runIn(place, PATH)
+      const state = programs.get(NAME)!.state
+      const refused = "error" in state && state.error instanceof NotRunnable
+      const before = loads
+      const retry = await programs
+        .preload(NAME)
+        .catch((error: unknown) => error instanceof NotRunnable)
+      return [first, second, refused, before, retry, loads]
     },
   },
   {

@@ -386,8 +386,9 @@ export abstract class Host implements Lifecycle {
       this.loadCompanion(program)
   }
   /** Compile a program of the system image before anybody asks for it. */
-  preload(name: string): Promise<void> {
-    const id = this.image.entries.findIndex((entry) => entry.name === name)
+  preload(name: string | number): Promise<void> {
+    const id =
+      typeof name === "number" ? name : this.image.entries.findIndex((entry) => entry.name === name)
     const program = this.programs.of(id)
     if (program.module) return Promise.resolve()
     this.load(program, this.image.bytesOf(id))

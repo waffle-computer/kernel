@@ -42,6 +42,7 @@ export const Failure = {
   RANGE: "range",
   INVALID: "invalid",
   REFUSED: "refused",
+  ENGINE: "engine",
 } as const
 export interface StreamFailure {
   readonly failure: (typeof Failure)[keyof typeof Failure]

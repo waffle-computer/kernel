@@ -34,12 +34,29 @@ export class Supplies implements Supplier {
   }
   /** Who has these contents. Nothing when only `fetch` can bring them. */
   bringOf(source: Int32Array): Bring | undefined {
-    const [bring] = this.known.get(hexOf(source)) ?? []
-    return bring
+    const all = this.known.get(hexOf(source))
+    if (!all) return undefined
+    if (all.size === 1) return all.values().next().value
+    // A supplier can leave during its download. Only the reader's signal cancels the whole read.
+    const available = Array.from(all)
+    return async (digest, signal) => {
+      let failure: unknown
+      for (const bring of available) {
+        signal.throwIfAborted()
+        try {
+          return await bring(digest, signal)
+        } catch (error) {
+          failure = error
+        }
+      }
+      signal.throwIfAborted()
+      throw failure
+    }
   }
   /** Whether somebody has these contents and has said how many bytes they are. */
   hasSizeOf(source: Int32Array): boolean {
-    return this.bringOf(source) !== undefined && !this.unsized.has(hexOf(source))
+    const key = hexOf(source)
+    return this.known.has(key) && !this.unsized.has(key)
   }
   readonly contents = async (
     source: Int32Array,

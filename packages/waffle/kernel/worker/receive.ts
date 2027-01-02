@@ -73,7 +73,8 @@ export function workerWith(build: Bind) {
     compileStream,
     fillPending: (row: number, source: Int32Array, bytes: Uint8Array) =>
       fillWaiting(host.core, host.files, row, source, bytes),
-    compileAhead: (path: string) => host.compileAhead(path),
+    compileAhead: (program: string | number) =>
+      typeof program === "number" ? host.preload(program) : host.compileAhead(program),
   }
 
   async function serve(

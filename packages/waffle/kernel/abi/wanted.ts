@@ -14,10 +14,12 @@ const RETIRED = new Set([
   "poll",
 ])
 
+export class UnsupportedImport extends WebAssembly.CompileError {}
+
 /** Throws for a retired call. Every refusal gets its text from here. */
 export function checkImport(module: string, name: string): void {
   if (module === WasmImportModule.RuntimeProc && RETIRED.has(name))
-    throw new WebAssembly.CompileError(`unsupported import ${module}.${name}`)
+    throw new UnsupportedImport(`unsupported import ${module}.${name}`)
 }
 
 /** The function imports in the program's own order, shared by both ends of a lane. */

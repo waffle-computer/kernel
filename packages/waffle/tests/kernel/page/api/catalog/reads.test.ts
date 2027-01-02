@@ -1,4 +1,6 @@
 /** The page reads the files of installed programs, also those that nobody has run yet. */
+import { SOURCE_WORDS } from "../../../../../kernel/tables/files.ts"
+import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import { Readers } from "../../../../../kernel/page/api/catalog/readers.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { FileSizeLimitError } from "../../../../../kernel/page/types/files.ts"
@@ -165,4 +167,22 @@ test("one cancelled reader leaves a shared program download to the other reader"
   expect(signals.map((signal) => signal.aborted)).toEqual([false])
   waiting.resolve(BYTES)
   expect(await second).toBe(BYTES)
+})
+
+test("a cancelled read never asks the next package for the same bytes", async () => {
+  const supplies = new Supplies()
+  const source = new Int32Array(SOURCE_WORDS)
+  const cancelled = new AbortController()
+  let next = 0
+  supplies.add(source, async () => {
+    cancelled.abort()
+    throw new Error("the first package gave up")
+  })
+  supplies.add(source, async () => {
+    next++
+    return BYTES
+  })
+  const read = supplies.contents(source, cancelled.signal, 0)
+  expect(await failureOf(read)).toBe(cancelled.signal.reason)
+  expect(next).toBe(0)
 })

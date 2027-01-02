@@ -2,7 +2,7 @@
 import type { PreparedIdentity } from "../../../core/wasi/prepared-receipt.ts"
 import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
 import { Sha256Hasher } from "../../../vfs/diskfs/crc32.ts"
-import { wantedBy } from "../../abi/wanted.ts"
+import { UnsupportedImport, wantedBy } from "../../abi/wanted.ts"
 import {
   checkResponse,
   type Download,
@@ -16,6 +16,7 @@ import {
 import { hexOf } from "../../late/source.ts"
 import { NONE } from "../../tables/layout.ts"
 import { compilePrepared, unpack } from "../compile.ts"
+import { PackedError } from "../packed.ts"
 import { RESET } from "../first-memory.ts"
 import { exportedFunction, Module } from "./wasm-module.ts"
 import type { Compiled } from "../program.ts"
@@ -58,8 +59,13 @@ function failureOf(error: unknown, verified: boolean): StreamFailure {
   const message = error instanceof Error ? error.message : String(error)
   if (isFailedAllocation(error)) return { failure: Failure.RANGE, message }
   if (error instanceof TypeError) return { failure: Failure.TYPE, message }
-  if (error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError)
-    return { failure: verified ? Failure.REFUSED : Failure.INVALID, message }
+  if (verified && (error instanceof UnsupportedImport || error instanceof PackedError))
+    return { failure: Failure.REFUSED, message }
+  // An engine can refuse valid code. WebKit even reports exhausted executable memory as a CompileError.
+  if (error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError) {
+    if (/out of (executable )?memory/i.test(message)) return { failure: Failure.RANGE, message }
+    return { failure: verified ? Failure.ENGINE : Failure.INVALID, message }
+  }
   if (error instanceof Invalid || error instanceof SyntaxError)
     return { failure: Failure.INVALID, message }
   return { failure: Failure.DOWNLOAD, message }
