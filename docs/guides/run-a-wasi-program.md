@@ -39,7 +39,7 @@ wat2wasm hello.wat -o public/hello.wasm
 
 ## Package and run with `defineProgramPackage`
 
-Register the command with `defineProgramPackage` from `@waffle-os/runtime/programs`. Waffle creates the executable file. On first use it loads the bytes, inserts interrupt checks and runs the command in a Worker.
+Describe the command with `defineProgramPackage` from `@waffle-os/runtime/programs`. Waffle creates the executable file. On first use it loads the bytes, inserts interrupt checks and runs the command in a Worker.
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime";
@@ -73,24 +73,27 @@ Vite makes the runtime's Workers itself. With `Bun.build` or `esbuild`, build th
 `files`, as shown in [Bundlers](bundlers.md#without-vite). Use [Wafflify](../contributor/program-builds.md#prepare-a-program-for-distribution)
 to instrument ahead of time. Pass the receipt as `prepared` with the final bytes.
 
-## Register bytes directly
+## Install bytes directly
 
-Use `registerProgram` for a single program. It creates the executable file.
-Give it bytes or a loader that returns bytes. If a build prepared them with
-Wafflify, include its receipt.
+For a single command, provide a `Uint8Array` or a loader that returns bytes or a response.
+Include `prepared` if Wafflify prepared the module. Await installation before running it.
 
 ```ts
-const unregister = runtime.registerProgram("/work/hello", {
-  async source(signal) {
+import { installPrograms } from "@waffle-os/runtime/programs"
+
+const hello = {
+  path: "/work/hello",
+  async source(signal: AbortSignal) {
     const response = await fetch("/hello.wasm", { signal })
     if (!response.ok) throw new Error(response.statusText)
-    return new Uint8Array(await response.arrayBuffer())
+    return response
   },
-})
+}
+const installation = await installPrograms(runtime, [{ name: "hello", programs: [hello] }])
 try {
-  console.log((await runtime.run("/work/hello")).exit)
+  console.log((await runtime.run(hello.path)).exit)
 } finally {
-  unregister()
+  await installation.dispose()
 }
 ```
 

@@ -13,34 +13,6 @@ export type ProgramLoadState =
   | { readonly kind: typeof ProgramLoadKind.ERROR; readonly error: unknown }
 
 type ProgramSource = Uint8Array | Response
-export type ProgramDefinition = {
-  /** Loads and compiles it before somebody runs it, so that its first start need not wait. That begins when the system has
-   * started and the page's first command has printed something. Nothing waits for it, and after a failure the first start tries
-   * again. Otherwise it is loaded when somebody runs it. */
-  readonly preload?: boolean
-  readonly onLoad?: (state: ProgramLoadState) => void
-} & (
-  | {
-      /** Without one it is a program like any other. */
-      readonly adapter?: string
-      /** A function is called like the `source` of a package's program. */
-      readonly source:
-        | Uint8Array
-        | ((signal: AbortSignal) => ProgramSource | Promise<ProgramSource>)
-      /** The receipt `wafflify process --receipt` wrote when the build prepared these bytes. The
-       * loader checks the bytes against it and compiles them without the interrupt rewrite. */
-      readonly prepared?: PreparedReceipt
-      readonly script?: never
-    }
-  | {
-      /** A script has the one of its interpreter. */
-      readonly adapter?: never
-      readonly script: { readonly interpreter: string; readonly prepare: () => Promise<void> }
-      readonly source?: never
-      readonly prepared?: never
-    }
-)
-
 /** One program package: its WASI programs and the absolute paths they are installed at. */
 export interface ProgramPackage {
   /** Package name, recorded in each marker file, for example "coreutils". */
@@ -62,16 +34,26 @@ export type GuestLauncher = () => Worker | Promise<Worker>
 /** Answers the Worker for one program of a package. `fallback` is what the package would get without it. */
 export type ProgramLaunch = (fallback: GuestLauncher) => ReturnType<GuestLauncher>
 
+type ProgramWorker =
+  | { readonly adapter?: never; readonly launch?: ProgramLaunch }
+  | {
+      /** A name from registerAdapter, resolved when the page asks to install this package. */
+      readonly adapter: string
+      readonly launch?: never
+    }
+
 export type PackageProgram = {
+  /** Load and compile in the background after the first command has had a chance to print.
+   * The first start retries a failed load. */
+  readonly preload?: boolean
   /** Canonical absolute path, for example /usr/bin/ls. */
   readonly path: string
   /** More absolute paths that run the same program, for example /bin/ls. */
   readonly aliases?: readonly string[]
 } & (
-  | {
+  | (ProgramWorker & {
       /** The program's WASI preview1 module, fetched on first exec. Write it as
        * `new URL("./ls.wasm", import.meta.url)` so bundlers emit the asset. */
-      readonly launch?: ProgramLaunch
       readonly wasm: URL
       /** Maximum downloaded response bytes. Defaults to 256 MiB, checked before compilation. */
       readonly maxDownloadBytes?: number
@@ -79,9 +61,9 @@ export type PackageProgram = {
       readonly prepared?: PreparedReceipt
       readonly source?: never
       readonly script?: never
-    }
-  | {
-      /** Called on first exec, not at install, and again after a failure. Also when a running
+    })
+  | (ProgramWorker & {
+      /** Bytes copied at installation, or a loader called on first exec and again after a failure. Also when a running
        * program forks, if its files were changed or deleted and the copies of its functions for
        * `fork` haven't all been loaded. It has to bring the same bytes then, or that `fork` fails
        * with `EIO`. It may prepare files the program needs before returning its Wasm bytes.
@@ -90,15 +72,17 @@ export type PackageProgram = {
        * `signal` is aborted when this load fails, when the program is uninstalled, when the `signal`
        * of `installPrograms` is, or when the runtime ends. From then on nobody waits for the answer,
        * and the package's `dispose` may run, so stop there and leave nothing behind. */
-      readonly launch?: ProgramLaunch
-      readonly source: (signal: AbortSignal) => ProgramSource | Promise<ProgramSource>
+      readonly source:
+        | Uint8Array
+        | ((signal: AbortSignal) => ProgramSource | Promise<ProgramSource>)
       /** The receipt of a module the build already prepared with `wafflify process`. */
       readonly prepared?: PreparedReceipt
       readonly wasm?: never
       readonly maxDownloadBytes?: never
       readonly script?: never
-    }
+    })
   | {
+      readonly adapter?: never
       readonly launch?: ProgramLaunch
       readonly script: {
         readonly interpreter: string

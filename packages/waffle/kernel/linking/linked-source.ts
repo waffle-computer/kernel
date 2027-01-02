@@ -1,4 +1,4 @@
-/** The bytes of a program with libraries, for `registerProgram`. Nothing is loaded before somebody first runs it. */
+/** The bytes of a program with libraries, for a program package. Nothing is loaded before somebody first runs it. */
 import type { LinkMemberSource } from "../../link/check.ts"
 import { ownBytes } from "../../core/own-bytes.ts"
 

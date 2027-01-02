@@ -24,7 +24,9 @@ try {
 }
 ```
 
-A new runtime has no programs, not even a shell: install what you want to run. `wasm` may be the
+A new runtime has no programs, not even a shell. Await installation before starting a command.
+Node and Bun reject `registerAdapter()`.
+Programs with JavaScript adapters require a page. `wasm` may be the
 address of a file on this computer or of a server. See
 [Install program packages](install-program-packages.md).
 

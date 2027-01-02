@@ -12,10 +12,20 @@ import type {
   RuntimePrograms,
 } from "../../types/programs.ts"
 import type { Page } from "../page.ts"
+import type { Adapters } from "./adapters.ts"
+import { initialSelection, selectionOf } from "./selection.ts"
 import type { Collection } from "./collection.ts"
 import type { Installer } from "./installer.ts"
 import { Owners } from "./owners.ts"
-import { cancelled, failureOf, type InstallOrder, orderOf, pathsIn, release } from "./plan.ts"
+import {
+  cancelled,
+  failureOf,
+  reportFailure,
+  type InstallOrder,
+  orderOf,
+  pathsIn,
+  release,
+} from "./plan.ts"
 
 interface Parts {
   readonly installer: Installer
@@ -24,25 +34,31 @@ interface Parts {
 
 export class Catalog {
   readonly view: RuntimePrograms
-  readonly owners = new Owners()
+  private readonly owners = new Owners()
   /** Settled when the programs of the options can be found, or could not be put there. */
   readonly installed: Promise<unknown>
   /** Those who asked first go on first. One that failed is asked for again. */
-  readonly parts: () => Promise<Parts>
+  private readonly parts: () => Promise<Parts>
   private loaded: Parts | undefined
   /** Installations that wait for their code. */
   private readonly coming = new Set<Promise<unknown>>()
 
-  constructor(private readonly page: Page) {
+  constructor(
+    private readonly page: Page,
+    private readonly adapters: Adapters,
+  ) {
     const { ending, later, started } = page
     const { programs } = page.life.plan
+    let initial = initialSelection(programs)
     this.parts = memoizeLoad(async () => {
       const { Installer, Collection } = await unlessAborted(later.code(), ending.signal)
       const installer = new Installer(page, this.owners)
-      return (this.loaded = { installer, collection: new Collection(page, installer, programs) })
+      const collection = new Collection(page, installer, initial)
+      initial = undefined
+      return (this.loaded = { installer, collection })
     })
     // The first command waits for these programs, so their code loads beside what starts the system.
-    const first = programs.onDemand.length + programs.preload.length > 0 ? this.parts() : undefined
+    const first = initial && this.parts()
     const all = first?.then(({ collection }) => collection.installed) ?? started
     this.installed = all.catch(() => {})
     const ready = (first?.then(({ collection }) => collection.ready) ?? started).then(() => {})
@@ -57,19 +73,23 @@ export class Catalog {
     packages: readonly ProgramPackage[],
     options?: InstallProgramsOptions,
   ): Promise<ProgramInstallation> {
-    const order = orderOf(this.owners, packages, options)
+    const order = orderOf(this.owners, packages, this.adapters, options)
     const coming = this.installerFor(order)
     this.coming.add(coming)
     const forget = (): void => void this.coming.delete(coming)
     coming.then(forget, forget)
-    return (await coming).carryOut(order)
+    const installer = await coming
+    const installed = await installer.carryOut(order)
+    for (const plan of order.plans) installer.schedule(plan)
+    return installed
   }
   /** When it can't be loaded, or nobody wants the programs any more, no file was made yet. The packages release what they have. */
-  private async installerFor({ plans, hooks, signal }: InstallOrder): Promise<Installer> {
+  private async installerFor({ plans, hooks, signal, onLoad }: InstallOrder): Promise<Installer> {
     try {
       return (await unlessAborted(this.parts(), signal)).installer
     } catch (error) {
       const failure = signal?.aborted ? cancelled() : error
+      reportFailure(plans, onLoad, failure)
       const more = await release(hooks)
       this.owners.free(pathsIn(plans))
       throw failureOf(failure, more)
@@ -92,18 +112,25 @@ export class Catalog {
   private makeView({ ending }: Page, ready: Promise<void>): RuntimePrograms {
     const { owners } = this
     const all = (): readonly ProgramHandle[] => this.loaded?.collection.handles ?? []
-    const running = async (): Promise<Collection> => {
+    const select = (targets: readonly (ProgramPackage | string)[]) => {
       ending.mustGoOn()
-      return (await this.parts()).collection
+      return selectionOf(targets, this.adapters, (program) =>
+        this.loaded?.collection.known(program),
+      )
     }
     return Object.freeze({
       ready,
       get path() {
         return owners.directories
       },
-      onDemand: async (...packages: ProgramPackage[]) => (await running()).onDemand(packages),
-      preload: async (...targets: (ProgramPackage | string)[]) =>
-        (await running()).preload(targets),
+      onDemand: async (...packages: ProgramPackage[]) => {
+        const selection = select(packages)
+        await (await this.parts()).collection.onDemand(selection)
+      },
+      preload: async (...targets: (ProgramPackage | string)[]) => {
+        const selection = select(targets)
+        await (await this.parts()).collection.preload(selection)
+      },
       get: (name: string) => this.loaded?.collection.get(name),
       status: all,
       forEach: (callback: (program: ProgramHandle) => void) => {

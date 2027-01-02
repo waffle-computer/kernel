@@ -6,7 +6,8 @@ import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
   type ConnectedProgram,
   ProgramConflictError,
-  type ProgramDefinition,
+  type PackageProgram,
+  type InstallProgramsOptions,
 } from "../../../../../kernel/page/types/programs.ts"
 import { PathRows } from "../../../core/path-rows.ts"
 import { newStat, Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
@@ -15,6 +16,7 @@ import { chooseForFile } from "../../../scene.ts"
 import {
   bytesOf,
   endWorlds,
+  failureOf,
   hearFiles,
   one,
   tell,
@@ -29,7 +31,6 @@ await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 
-type WithBytes = Exclude<ProgramDefinition, { script: object }>
 const [URL_OF_BUN, URL_OF_BASH] = ["https://site.example/bun.js", "https://site.example/bash.js"]
 const TOOL = "/bin/tool"
 const [FIRST, SECOND, THIRD] = [1, 2, 3]
@@ -45,21 +46,13 @@ function open(...paths: string[]): World {
   world.runtime.registerAdapter("bash", new URL(URL_OF_BASH))
   return world
 }
-const register = (world: World, more: Partial<WithBytes> = {}): (() => void) =>
-  world.runtime.registerProgram(TOOL, { adapter: "bun", source: WASM, ...more })
-/** The path is free a moment after its last program is released. */
-async function registerAgain(world: World, more: Partial<WithBytes> = {}): Promise<() => void> {
-  let release: (() => void) | undefined
-  await until(() => {
-    try {
-      release = register(world, more)
-      return true
-    } catch (error) {
-      if (error instanceof ProgramConflictError) return false
-      throw error
-    }
-  })
-  return release!
+function installTool(
+  world: World,
+  more: Partial<Pick<PackageProgram, "source" | "adapter">> = {},
+  onLoad?: InstallProgramsOptions["onLoad"],
+) {
+  const program = { path: TOOL, adapter: "bun", source: WASM, ...more }
+  return installPrograms(world.runtime, [{ name: "tool", programs: [program] }], { onLoad })
 }
 /** Observe the actual fill step, before it can change the file. */
 function beforeFill({ files }: World, inspect: () => number | void): void {
@@ -90,17 +83,17 @@ test("an adapter needs a name and an address, and a program one that is there", 
   expect(() => runtime.registerAdapter("bun", "no address")).toThrow(TypeError)
   const launcher = (() => {}) as unknown as string
   expect(() => runtime.registerAdapter("bun", launcher)).toThrow("needs the address of its module")
-  expect(() => register(world)).toThrow("Unknown adapter: bun")
+  expect(String(await failureOf(installTool(world)))).toContain("Unknown adapter: bun")
   // So the name is free.
   expect(await world.mode(TOOL)).toBeUndefined()
   runtime.registerAdapter("bun", URL_OF_BUN)
-  register(world)
+  await installTool(world)
   await runtime.dispose()
   expect(() => runtime.registerAdapter("bash", URL_OF_BASH)).toThrow()
 })
 test("a program's file has its adapter before it has its contents", async () => {
   const world = open()
-  register(world)
+  await installTool(world)
   const seen: number[] = []
   beforeFill(world, () => {
     seen.push(adapterOf(world, TOOL))
@@ -115,7 +108,7 @@ test("nobody could know the program by what its file awaits", async () => {
   const world = open()
   const awaited: Int32Array[] = []
   hearFiles(world.files, (source) => awaited.push(source.slice()))
-  register(world)
+  await installTool(world)
   await world.exit(TOOL)
   const hash = await sourceOf(WASM)
   expect(awaited.length).toBeGreaterThan(1)
@@ -123,9 +116,8 @@ test("nobody could know the program by what its file awaits", async () => {
 })
 test("two programs with the same bytes each have their own adapter", async () => {
   const world = open("/bin/other")
-  register(world)
-  world.runtime.registerProgram("/bin/other", { adapter: "bash", source: WASM })
-  world.runtime.registerProgram("/bin/plain", { source: WASM })
+  await installTool(world)
+  await installPrograms(world.runtime, [one("other", { adapter: "bash" }), one("plain")])
   for (const path of [TOOL, "/bin/other"]) await world.exit(path)
   expect([TOOL, "/bin/other", "/bin/plain"].map((path) => adapterOf(world, path))).toEqual([
     FIRST,
@@ -136,7 +128,7 @@ test("two programs with the same bytes each have their own adapter", async () =>
 test("links lead to the adapter, and a copy or new contents have none", async () => {
   const world = open()
   const { beside, runtime } = world
-  register(world)
+  await installTool(world)
   await world.exit(TOOL)
   beside.root.symlink(TOOL, "/tmp/symbolic")
   expect(beside.root.link(TOOL, "/tmp/hard")).toBe(0)
@@ -151,7 +143,7 @@ test("links lead to the adapter, and a copy or new contents have none", async ()
 test("a file that takes the program's name gets no adapter, and the program keeps its own elsewhere", async () => {
   const world = open()
   const { beside, runtime } = world
-  register(world)
+  await installTool(world)
   await world.exit(TOOL)
   await runtime.filesystem.writeFile("/tmp/other", WASM, { mode: 0o755 })
   expect(beside.root.rename(TOOL, "/tmp/moved")).toBe(0)
@@ -160,43 +152,44 @@ test("a file that takes the program's name gets no adapter, and the program keep
 })
 test("the release of a program takes its adapter back, also under another name", async () => {
   const world = open()
-  const release = register(world)
+  const { dispose } = await installTool(world)
   await world.exit(TOOL)
   expect(world.beside.root.link(TOOL, "/tmp/hard")).toBe(0)
-  release()
+  await dispose()
   await until(async () => (await world.mode(TOOL)) === undefined)
   await until(() => adapterOf(world, "/tmp/hard") === NO_ADAPTER)
   // And it can be registered again, with another one.
-  await registerAgain(world, { adapter: "bash" })
+  await installTool(world, { adapter: "bash" })
   expect(await world.print(TOOL)).toBe(TOOL)
   expect([TOOL, "/tmp/hard"].map((path) => adapterOf(world, path))).toEqual([SECOND, NO_ADAPTER])
 })
 test("a program whose file was written to gets its adapter back when the page deletes the file and registers it again", async () => {
   const world = open()
   const { filesystem } = world.runtime
-  const release = register(world)
+  const { dispose } = await installTool(world)
   await world.exit(TOOL)
   await filesystem.writeFile(TOOL, bytesOf("#!/bin/sh\n"))
-  release()
+  await dispose()
   // The file is not the page's any more, so it stays where it is.
   const heard: unknown[] = []
-  const onLoad: ProgramDefinition["onLoad"] = (state) =>
+  const onLoad: InstallProgramsOptions["onLoad"] = (_, state) =>
     state.kind === "error" && heard.push(state.error)
-  const releaseAgain = await registerAgain(world, { onLoad })
-  await until(() => heard.length > 0)
+  const failed = await failureOf(installTool(world, {}, onLoad))
+  expect(failed).toBe(heard[0])
   expect(heard[0]).toBeInstanceOf(ProgramConflictError)
   expect(adapterOf(world, TOOL)).toBe(NO_ADAPTER)
-  releaseAgain()
   await filesystem.remove(TOOL)
-  await registerAgain(world)
+  await installTool(world)
   expect(await world.print(TOOL)).toBe(TOOL)
   expect(adapterOf(world, TOOL)).toBe(FIRST)
 })
 test("the release of an adapter leaves the programs that have it as they are", async () => {
   const world = new World({ [TOOL]: tell })
   const release = world.runtime.registerAdapter("bun", URL_OF_BUN)
-  register(world)
+  const installing = installTool(world)
   release()
+  world.runtime.registerAdapter("bun", URL_OF_BASH)
+  await installing
   expect(await world.print(TOOL)).toBe(TOOL)
   expect(world.lanes.adapters).toEqual([{ name: "bun", url: URL_OF_BUN }])
 })
@@ -207,7 +200,7 @@ test("a load that fails after its file had the adapter leaves one that counts", 
     seen.push(adapterOf(world, TOOL))
     if (seen.length === 1) return -StoreErrno.IO
   })
-  register(world)
+  await installTool(world)
   expect(await world.exit(TOOL)).toMatchObject(REFUSED)
   expect(await world.print(TOOL)).toBe(TOOL)
   expect(seen.slice(0, 2)).toEqual([FIRST, FIRST])
@@ -217,7 +210,7 @@ test("without the Worker that starts them, such a program can't be loaded, and t
   const world = open()
   const kinds: string[] = []
   world.lanes.failure = new Error("the browser gives no Worker")
-  register(world, { onLoad: ({ kind }) => void kinds.push(kind) })
+  await installTool(world, {}, (_, { kind }) => void kinds.push(kind))
   expect(await world.exit(TOOL)).toMatchObject({ kind: "start-failed" })
   expect(adapterOf(world, TOOL)).toBe(NO_ADAPTER)
   world.lanes.failure = undefined
@@ -233,19 +226,19 @@ test("when that Worker can't start, nobody waits for bytes that never come", asy
     given.push(signal)
     return given.length > 1 ? Promise.resolve(WASM) : new Promise(() => {})
   }
-  const release = register(world, { source })
+  const { dispose } = await installTool(world, { source })
   expect(await world.exit(TOOL)).toMatchObject({ kind: "start-failed" })
   expect(given.map(({ reason }) => reason)).toEqual([failure])
   world.lanes.failure = undefined
   expect(await world.print(TOOL)).toBe(TOOL)
   expect(given.map(({ aborted }) => aborted)).toEqual([true, false])
-  release()
+  await dispose()
   await until(() => given[1]!.aborted)
 })
 test("a program without an adapter asks for no such Worker", async () => {
   const world = open("/bin/plain")
   await installPrograms(world.runtime, [one("plain")])
-  register(world, { adapter: undefined })
+  await installTool(world, { adapter: undefined })
   await world.exit(TOOL)
   await world.exit("/bin/plain")
   expect(world.lanes.asked).toBe(0)
@@ -253,17 +246,20 @@ test("a program without an adapter asks for no such Worker", async () => {
 test("a script can't have one, and a program can't when there is no room for it", async () => {
   const world = open()
   const heard: unknown[] = []
-  const onLoad: ProgramDefinition["onLoad"] = (state) =>
+  const onLoad: InstallProgramsOptions["onLoad"] = (_, state) =>
     state.kind === "error" && heard.push(String(state.error))
-  const script = { interpreter: TOOL, prepare: async () => {} }
+  const script = { interpreter: TOOL, source: async () => "" }
   // @ts-expect-error it has the one of its interpreter
-  expect(() => world.runtime.registerProgram("/bin/script", { adapter: "bun", script })).toThrow()
-  const release = register(world, { source: bytesOf("#!/bin/sh\n"), onLoad })
+  const invalid: PackageProgram = { path: "/bin/script", adapter: "bun", script }
+  expect(
+    await failureOf(installPrograms(world.runtime, [{ name: "script", programs: [invalid] }])),
+  ).toBeInstanceOf(TypeError)
+  const { dispose } = await installTool(world, { source: bytesOf("#!/bin/sh\n") }, onLoad)
   expect(await world.exit(TOOL)).toMatchObject(REFUSED)
-  release()
+  await dispose()
   const { times } = newStat()
   for (let ino = 1; world.image.adapted.add({ volume: 9, ino, times }, FIRST); ino++);
-  await registerAgain(world, { onLoad })
+  await installTool(world, {}, onLoad)
   expect(await world.exit(TOOL)).toMatchObject(REFUSED)
   expect(heard.map((text) => /script|one more/.exec(String(text))?.[0])).toEqual([
     "script",
@@ -286,7 +282,7 @@ test("a page hears of its programs, and what they send, until it disposes the ru
     port.onmessage = ({ data }) => heard.push(data)
   }
   runtime.registerAdapter("bun", URL_OF_BUN, { connect })
-  runtime.registerProgram(TOOL, { adapter: "bun", source: WASM })
+  await installPrograms(runtime, [one("tool", { adapter: "bun" })])
   await runtime.run(TOOL)
   const tellOf = (program: ConnectedProgram): void => lanes.adapters[0]!.connect!(program)
   const [over, running, late] = [connected(FIRST), connected(SECOND), connected(THIRD)]
@@ -310,7 +306,7 @@ test("a Response returned after the adapter failed has its body cancelled", asyn
   const asked = Promise.withResolvers<void>()
   const cancelled = Promise.withResolvers<void>()
   world.lanes.failure = new Error("no Worker")
-  register(world, {
+  await installTool(world, {
     adapter: "bun",
     source: () => {
       asked.resolve()
@@ -322,4 +318,97 @@ test("a Response returned after the adapter failed has its body cancelled", asyn
   expect(await exit).toMatchObject(REFUSED)
   late.resolve(new Response(new ReadableStream({ cancel: () => cancelled.resolve() })))
   await cancelled.promise
+})
+
+const ALIAS = "/bin/alias"
+const OTHER = "/bin/other"
+test.each([TOOL, ALIAS, OTHER])("an adapter package rolls back a collision at %s", async (path) => {
+  const world = open(ALIAS, OTHER)
+  const { runtime } = world
+  await runtime.filesystem.writeFile(path, "mine")
+  const source = () => WASM
+  const programs = [
+    { path: TOOL, aliases: [ALIAS], source, adapter: "bun", preload: true },
+    { path: OTHER, source },
+  ]
+  let releases = 0
+  const pkg = { name: "tools", programs, dispose: async () => void releases++ }
+  const heard: unknown[] = []
+  const failed = await failureOf(
+    installPrograms(runtime, [pkg], {
+      onLoad: (_, state) => state.kind === "error" && heard.push(state.error),
+    }),
+  )
+  expect(failed).toBeInstanceOf(ProgramConflictError)
+  expect(failed).toMatchObject({ path })
+  expect(await runtime.filesystem.readText(path)).toBe("mine")
+  for (const other of [TOOL, ALIAS, OTHER].filter((name) => name !== path))
+    expect(await world.mode(other)).toBeUndefined()
+  expect([runtime.programs.path, releases, world.lanes.asked]).toEqual([[], 1, 0])
+  expect(heard).toEqual([failed])
+  await runtime.filesystem.remove(path)
+  const installed = await installPrograms(runtime, [pkg])
+  expect(await world.print(ALIAS)).toBe(ALIAS)
+  expect(adapterOf(world, ALIAS)).toBe(FIRST)
+  await installed.dispose()
+})
+
+test("invalid adapters reject the entire call before it claims any path", async () => {
+  const { runtime } = open()
+  // @ts-expect-error a program cannot supply both kinds of Worker
+  const invalid: PackageProgram = {
+    path: TOOL,
+    adapter: "bun",
+    source: WASM,
+    launch: () => new Worker(""),
+  }
+  const wrong = [one("first"), { name: "tool", programs: [invalid] }]
+  expect(await failureOf(installPrograms(runtime, wrong))).toBeInstanceOf(TypeError)
+  const unknown = [one("first"), one("tool", { adapter: "missing" })]
+  const installing = installPrograms(runtime, unknown)
+  expect(runtime.programs.path).toEqual([])
+  expect(String(await failureOf(installing))).toContain("Unknown adapter: missing")
+  expect(String(await failureOf(runtime.programs.onDemand(...unknown)))).toContain(
+    "Unknown adapter: missing",
+  )
+  expect(runtime.programs.status()).toEqual([])
+})
+
+test("collection calls capture the adapter before waiting for the loader", async () => {
+  const world = new World({ [TOOL]: tell, [OTHER]: tell })
+  const { runtime } = world
+  const free = runtime.registerAdapter("scripts", URL_OF_BUN)
+  const first = runtime.programs.onDemand(one("tool", { adapter: "scripts" }))
+  const second = runtime.programs.preload(one("other", { adapter: "scripts", preload: true }))
+  free()
+  runtime.registerAdapter("scripts", URL_OF_BASH)
+  await Promise.all([first, second])
+  expect(await world.print(TOOL)).toBe(TOOL)
+  expect([adapterOf(world, TOOL), adapterOf(world, OTHER)]).toEqual([FIRST, FIRST])
+  expect(world.lanes.adapters).toEqual([{ name: "scripts", url: URL_OF_BUN }])
+  expect(world.compiled).toEqual([OTHER])
+})
+test("startup packages explain when to install an adapter", async () => {
+  const onDemand = [one("tool", { adapter: "bun" })]
+  const world = new World({}, { programs: { onDemand } })
+  expect(String(await failureOf(world.runtime.programs.ready))).toContain(
+    "registerAdapter after createRuntime",
+  )
+  expect(world.runtime.programs.path).toEqual([])
+})
+
+test("rollback never waits for another running program at an alias", async () => {
+  const world = new World({ [ALIAS]: ({ sleep }) => sleep() })
+  const { runtime } = world
+  runtime.registerAdapter("bun", URL_OF_BUN)
+  await runtime.filesystem.writeFile(ALIAS, WASM, { mode: 0o755 })
+  const running = runtime.spawn(ALIAS)
+  try {
+    await until(() => world.started.includes(ALIAS))
+    const pkg = one("tool", { aliases: [ALIAS], adapter: "bun" })
+    expect(await failureOf(installPrograms(runtime, [pkg]))).toMatchObject({ path: ALIAS })
+    expect(await world.mode(TOOL)).toBeUndefined()
+  } finally {
+    await running.kill()
+  }
 })

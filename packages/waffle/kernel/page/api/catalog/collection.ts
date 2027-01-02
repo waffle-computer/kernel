@@ -5,13 +5,14 @@ import type {
   ProgramInstallation,
   ProgramMode,
   ProgramPackage,
-  ProgramsOptions,
   ProgramState,
 } from "../../types/programs.ts"
 import { ProgramConflictError, ProgramRollbackError } from "../../types/programs.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import type { Page } from "../page.ts"
-import { bareName, identityOf, isCalled, pathsOf } from "./definition.ts"
+import { bareName, isCalled } from "./definition.ts"
+import type { ProgramPlan } from "./plan.ts"
+import type { FamilyPlan, Initial, Selection } from "./selection.ts"
 import type { Installer } from "./installer.ts"
 
 const Mode = { OnDemand: "onDemand", Preload: "preload" } as const satisfies Record<
@@ -29,7 +30,7 @@ interface Family {
 }
 interface Member {
   readonly family: Family
-  readonly program: PackageProgram
+  readonly plan: ProgramPlan
   readonly handle: ProgramHandle
   mode: ProgramMode
   state: ProgramState
@@ -46,7 +47,7 @@ export class Collection {
   /** Settled when the programs of the options can be found, or could not be put there. */
   readonly installed: Promise<unknown>
   readonly ready: Promise<void>
-  private readonly members = new Set<Member>()
+  private readonly members = new Map<PackageProgram, Member>()
   private readonly families = new Map<string, Family>()
   /** One call at a time changes what there is. */
   private last: Promise<unknown>
@@ -54,69 +55,91 @@ export class Collection {
   constructor(
     private readonly page: Page,
     private readonly installer: Installer,
-    { onDemand, preload }: Required<Pick<ProgramsOptions, "onDemand" | "preload">>,
+    initial?: Initial,
   ) {
     this.last = page.started
-    const added = this.add(onDemand.concat(preload))
+    if (!initial) {
+      this.installed = this.ready = Promise.resolve()
+      return
+    }
+    if ("error" in initial) {
+      this.ready = Promise.reject(initial.error)
+      this.installed = this.ready.catch(() => {})
+      return
+    }
+    const added = this.add(
+      initial.onDemand.families.concat(initial.preload.families),
+      initial.preload,
+    )
     this.installed = added.catch(() => {})
-    this.ready = added.then(() => this.loadAll(preload))
+    this.ready = added.then(() => this.loadAll(initial.preload))
     // Whoever doesn't ask need not hear of it.
     this.ready.catch(() => {})
   }
   get handles(): readonly ProgramHandle[] {
-    return Array.from(this.members, ({ handle }) => handle)
+    return Array.from(this.members.values(), ({ handle }) => handle)
   }
   get(name: string): ProgramHandle | undefined {
     return this.find(name)?.handle
   }
-  async onDemand(packages: readonly ProgramPackage[]): Promise<void> {
-    await this.add(packages)
-    for (const member of packages.flatMap((pkg) => this.select(pkg))) member.mode = Mode.OnDemand
+  known(program: PackageProgram): ProgramPlan | undefined {
+    const member = this.members.get(program)
+    return member?.removal ? undefined : member?.plan
   }
-  async preload(targets: readonly (ProgramPackage | string)[]): Promise<void> {
-    await this.add(targets.filter((target) => typeof target !== "string"))
-    await this.loadAll(targets)
+  async onDemand(selection: Selection): Promise<void> {
+    await this.add(selection.families)
+    for (const member of this.select(selection)) member.mode = Mode.OnDemand
+  }
+  async preload(selection: Selection): Promise<void> {
+    await this.add(selection.families, selection)
+    await this.loadAll(selection)
   }
   /** Takes everything away, and lets each package release what it has. */
   async close(): Promise<void> {
-    const results = await Promise.allSettled(Array.from(this.members, (each) => this.remove(each)))
+    const results = await Promise.allSettled(
+      Array.from(this.members.values(), (each) => this.remove(each)),
+    )
     const errors = errorsIn(results)
     if (errors.length > 0) throw new AggregateError(errors, "Program removal failed")
   }
 
   private find(name: string): Member | undefined {
-    const all = Array.from(this.members)
+    const all = Array.from(this.members.values())
     return (
-      all.find(({ program }) => program.path === name) ??
-      all.find(({ program }) => isCalled(program, name))
+      all.find(({ handle }) => handle.path === name) ??
+      all.find(({ handle }) => isCalled(handle, name))
     )
   }
-  private select(target: ProgramPackage | string): readonly Member[] {
-    if (typeof target !== "string") {
-      const programs = new Set(target.programs)
-      return Array.from(this.members).filter(({ program }) => programs.has(program))
+  private select({ plans, names }: Selection): Set<Member> {
+    const selected = new Set<Member>()
+    for (const program of plans.keys()) {
+      const member = this.members.get(program)
+      if (member) selected.add(member)
     }
-    const member = this.find(target)
-    if (!member) throw new Error(`Program is not installed: ${target}`)
-    return [member]
+    for (const name of names) {
+      const member = this.find(name)
+      if (!member) throw new Error(`Program is not installed: ${name}`)
+      selected.add(member)
+    }
+    return selected
   }
 
   // Adding
 
-  private async add(packages: readonly ProgramPackage[]): Promise<void> {
+  private async add(families: readonly FamilyPlan[], eager?: Selection): Promise<void> {
     this.page.ending.mustGoOn()
-    if (packages.length === 0) return void (await this.last)
-    const work = this.last.then(() => this.addNow(packages))
+    if (families.length === 0) return void (await this.last)
+    const work = this.last.then(() => this.addNow(families, eager))
     this.last = work.catch(() => {})
     return work
   }
-  private async addNow(packages: readonly ProgramPackage[]): Promise<void> {
+  private async addNow(families: readonly FamilyPlan[], eager?: Selection): Promise<void> {
     this.page.ending.mustGoOn()
     const plan: Plan = { fresh: [], families: new Map() }
-    for (const pkg of packages) this.planPackage(plan, pkg, pkg.programs)
+    for (const family of families) this.planFamily(plan, family)
     for (const [name, family] of plan.families) this.families.set(name, family)
     for (const member of plan.fresh) {
-      this.members.add(member)
+      this.members.set(member.plan.program, member)
       member.family.members.add(member)
     }
     try {
@@ -127,19 +150,12 @@ export class Collection {
       if (errors.length === 0) throw error
       throw new ProgramRollbackError([error].concat(errors), "Program collection rollback failed")
     }
-  }
-  /** `programs` are those wanted of the package. One that consists of others only says what belongs together. */
-  private planPackage(plan: Plan, pkg: ProgramPackage, programs: readonly PackageProgram[]): void {
-    if (programs.length === 0) return
-    if (!pkg.packages) return this.planFamily(plan, pkg, programs)
-    for (const part of pkg.packages) {
-      const wanted = part.programs.filter((program) => programs.includes(program))
-      this.planPackage(plan, part, wanted)
+    for (const member of plan.fresh) {
+      if (!member.removal && !eager?.plans.has(member.plan.program))
+        this.installer.schedule(member.plan)
     }
   }
-  private planFamily(plan: Plan, pkg: ProgramPackage, programs: readonly PackageProgram[]): void {
-    const { name, dispose } = pkg
-    const identity = identityOf(pkg)
+  private planFamily(plan: Plan, { name, identity, dispose, programs }: FamilyPlan): void {
     const known = plan.families.get(name) ?? this.families.get(name)
     const isGoing = known !== undefined && known.members.size > 0 && all(known.members, isRemoved)
     if (known && (known.identity !== identity || isGoing))
@@ -148,23 +164,23 @@ export class Collection {
     plan.families.set(name, family)
     for (const program of programs) this.planProgram(plan, family, program)
   }
-  private planProgram({ fresh }: Plan, family: Family, program: PackageProgram): void {
-    const there = Array.from(this.members).concat(fresh)
+  private planProgram({ fresh }: Plan, family: Family, plan: ProgramPlan): void {
+    const there = Array.from(this.members.values()).concat(fresh)
     const isHere = (member: Member): boolean =>
-      member.program === program && member.family === family && !member.removal
+      member.plan.program === plan.program && member.family === family && !member.removal
     if (there.some(isHere)) return
-    const known = new Set(there.flatMap((member) => pathsOf(member.program)))
-    const taken = pathsOf(program).find((path) => known.has(path))
+    const known = new Set(there.flatMap((member) => member.plan.paths))
+    const taken = plan.paths.find((path) => known.has(path))
     if (taken !== undefined)
       throw new ProgramConflictError(taken, "another program has it, or had it until now")
-    fresh.push(this.makeMember(family, program))
+    fresh.push(this.makeMember(family, plan))
   }
-  private makeMember(family: Family, program: PackageProgram): Member {
-    const { path, aliases = [] } = program
+  private makeMember(family: Family, plan: ProgramPlan): Member {
+    const [path, ...aliases] = plan.paths
     const handle: ProgramHandle = Object.freeze({
       name: bareName(path),
       path,
-      aliases: Object.freeze(aliases.slice()),
+      aliases: Object.freeze(aliases),
       get mode() {
         return member.mode
       },
@@ -176,7 +192,7 @@ export class Collection {
     })
     const member: Member = {
       family,
-      program,
+      plan,
       handle,
       mode: Mode.OnDemand,
       state: Object.freeze({ kind: ProgramLoadKind.REGISTERED }),
@@ -185,18 +201,15 @@ export class Collection {
   }
   private async install(member: Member): Promise<void> {
     if (member.removal) return
-    const { program, family } = member
     // The package's own `dispose` waits for the last of its programs.
-    member.installing = this.installer.install([{ name: family.name, programs: [program] }], {
-      onLoad: (_, state) => this.tell(member, state),
-    })
+    member.installing = this.installer.install(member.plan, (_, state) => this.tell(member, state))
     await member.installing
   }
 
   // Loading and removing
 
-  private async loadAll(targets: readonly (ProgramPackage | string)[]): Promise<void> {
-    const members = new Set(targets.flatMap((target) => this.select(target)))
+  private async loadAll(selection: Selection): Promise<void> {
+    const members = this.select(selection)
     await Promise.all(Array.from(members, (member) => this.load(member)))
   }
   private async load(member: Member): Promise<void> {
@@ -206,7 +219,7 @@ export class Collection {
     // It may be about to get its files.
     await this.last
     try {
-      await this.installer.preload(member.program.path)
+      await this.installer.preload(member.handle.path)
     } catch (error) {
       this.tell(member, { kind: ProgramLoadKind.ERROR, error })
       throw error
@@ -227,13 +240,13 @@ export class Collection {
     const installation = await installing?.catch(() => undefined)
     await installation?.dispose()
     family.members.delete(member)
-    if (family.members.size > 0) return void this.members.delete(member)
+    if (family.members.size > 0) return void this.members.delete(member.plan.program)
     // Whoever adds the package again meanwhile gets a conflict.
     family.members.add(member)
     await family.dispose?.()
     family.members.delete(member)
     if (this.families.get(family.name) === family) this.families.delete(family.name)
-    this.members.delete(member)
+    this.members.delete(member.plan.program)
   }
 }
 const isRemoved = ({ removal }: Member): boolean => removal !== undefined
