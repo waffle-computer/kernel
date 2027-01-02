@@ -158,6 +158,11 @@ fn answered_for(me: Caller, step: Step, inode: InodeId) -> Option<&'static Load>
     let is_done = row.state().load() == Some(LoadState::Done) && row.inode().is(Some(inode));
     (has_waited(me, step) && is_done).then_some(row)
 }
+/// Whether the disk has brought this page for the call already, or one behind it. So it was there and has left.
+#[inline(always)]
+pub fn came_before(me: Caller, step: Step, inode: InodeId, page: u32) -> bool {
+    answered_for(me, step, inode).is_some_and(|row| page <= row.first().get())
+}
 /// Whether a step that begins at the page `begin` ends before `page`, which is only on disk, instead of waiting for it. Only when one of
 /// its pages has left while the call waited for another. With hardly any room they would push each other out for ever. That one has
 /// come again [`ALONE`], and like this the call gets on by it.

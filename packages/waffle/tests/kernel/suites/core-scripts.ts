@@ -117,6 +117,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["idle-disk", Core.RUST],
   ["many-ask", Core.CHECKED],
   ["many-ask", Core.RUST],
+  ["read-ahead", Core.CHECKED],
+  ["read-ahead", Core.RUST],
   ["kept-file", Core.CHECKED],
   ["kept-file", Core.RUST],
   ["needs", Core.CHECKED],

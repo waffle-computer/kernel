@@ -1,7 +1,7 @@
 /**
- * The calls, handlers and sleeps of one program that can map files, with an exchange around each. The host says who runs in
- * it, with `begin`, before the first store. From there to `leave` the thread counts as one that can store, except while it
- * sleeps in a call.
+ * Each thread image keeps its own mapping turns and suspended exchanges. A thread can store
+ * from `start` until it leaves, except while it sleeps outside an exchange. The shared imports
+ * use the entry of the thread currently running in the instance.
  */
 import { EIO, ENOMEM } from "../../../core/control/errno.ts"
 import type { Guest } from "../../abi/guest.ts"
@@ -183,10 +183,7 @@ export class ProgramEntry {
         this.drop(running)
         running.leave()
       },
-      fill: (_part, range, buffer) => {
-        this.seat.enter?.()
-        turns.fill(range, heldOnlyToRead(buffer))
-      },
+      fill: (_part, range, buffer) => turns.fill(range, heldOnlyToRead(buffer)),
     }
   }
   /** Before somebody fills copies for a thread that has not started. */

@@ -655,7 +655,10 @@ function validateFunctionImport(
   if (mod === WasmImportModule.RuntimeAudio) scan.audio = true
   if (mod === WasmImportModule.RuntimeMedia) scan.media = true
   if (mod === WasmImportModule.RuntimeGpu) scan.gpu = true
-  if (mod === WasiThreads.Module) scan.threadSpawn = true
+  if (mod === WasiThreads.Module) {
+    if (scan.threadSpawn) return "duplicate wasi.thread-spawn"
+    scan.threadSpawn = true
+  }
   if (mod === WasmImportModule.RuntimeProc) {
     if (WAIT_SIGNATURES.has(name)) scan.waits.add(name)
     if (name === MAPPED_ATOMIC_IMPORT) scan.mappedAtomics = true

@@ -46,6 +46,7 @@ const ONLY_IN_PAGE: readonly string[] = [
   "files: saved files are there in the next runtime, whole and with their modes",
   "files: a durable write is on the disk before the page goes on",
   "files: saved folders with thousands of names can be read, also while a file beside them is open",
+  "files: a program that goes through a large file sees what was changed just ahead of it, on the disk",
   "files: nothing is left after the end, although calls still ran",
   "rooted: the next runtime knows what the last one replaced",
   "rooted: nothing is left after the end, although everything was open",

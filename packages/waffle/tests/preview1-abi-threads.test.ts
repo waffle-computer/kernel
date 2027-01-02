@@ -273,6 +273,7 @@ test("each part of the threaded shape is checked exactly", () => {
   const cases: [ThreadedShape, string][] = [
     [{ imports: [{ ...spawn, results: [] }] }, "invalid import signature for wasi.thread-spawn"],
     [{ imports: [{ ...spawn, params: [I64] }] }, "invalid import signature for wasi.thread-spawn"],
+    [{ imports: [spawn, spawn] }, "duplicate wasi.thread-spawn"],
     [
       { imports: [spawn, { ...spawn, name: "thread-exit" }] },
       "unsupported import wasi.thread-exit",
