@@ -7,6 +7,7 @@ type Caller = Seat<Task>
 type Register = WebAssembly.Global<"i32" | "i64">
 interface Thread {
   readonly seat: Caller
+  readonly entry: Image["place"]["entry"]
   readonly values: (number | bigint)[]
   /** The main thread sees the values left by the start function on its first entry. */
   fresh: boolean
@@ -47,10 +48,17 @@ export class Threads {
     const { image } = this
     const { place } = image
     const seat = newSeat<Task>(undefined!, place.seat.broken)
-    const thread: Thread = { seat, values: this.initial.slice(), fresh: main, failure: undefined }
+    const entry = place.entry?.thread(seat)
+    const thread: Thread = {
+      seat,
+      entry,
+      values: this.initial.slice(),
+      fresh: main,
+      failure: undefined,
+    }
     seat.enter = () => this.enter(thread)
     this.users.add(seat)
-    return { ...image, threads: this, place: { ...place, seat } }
+    return { ...image, threads: this, place: { ...place, seat, entry } }
   }
 
   private enter(next: Thread): (() => void) | undefined {
@@ -63,6 +71,7 @@ export class Threads {
       for (let i = 0; i < globals.length; i++) current.values[i] = globals[i]!.value
     }
     this.current = next
+    next.entry?.select()
     copy(seat, next.seat)
     seat.broken.value = next.failure
     beside.enter(seat.proc.slot)
@@ -86,6 +95,7 @@ export class Threads {
     image.spoiled ||= spoiled
     if (this.current?.seat === place.seat) {
       this.current = undefined
+      image.place.entry?.select()
       const { seat } = image.place
       copy(seat, newSeat<Task>(undefined!, seat.broken))
       seat.broken.value = undefined

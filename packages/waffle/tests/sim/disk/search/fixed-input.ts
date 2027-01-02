@@ -1,5 +1,7 @@
 /** Short histories, most of them with every power cut that matters. */
 export const FixedSearch = {
+  LAST_GROUP: "last log group",
+  LAST_NUMBER: "last file number",
   WIPED_COMMIT: "wiped commit",
   UNFLUSHED_COMMIT: "unflushed commit",
   TREE_WRITTEN_TWICE: "tree written twice",
