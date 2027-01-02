@@ -67,7 +67,7 @@ const kinds: Readonly<Record<string, (world: Made) => Promise<boolean>>> = {
   "a command whose output looks like a terminal's": (world) =>
     finds(world, () => spawn(world.page, { terminal: true })),
   "a system": (world) =>
-    finds(world, () => bootOf(world.page, windowsOf(world.page).programs).boot(TOOL)),
+    finds(world, () => bootOf(world.page, noNetwork, windowsOf(world.page).programs).boot(TOOL)),
   "filesystem.root()": ({ page }) => works(rootedOf(page).root(FOLDER)),
   "a directory's handle": ({ page }) => works(foldersOf(page).directoryHandle(FOLDER)),
   "an installation": async ({ catalog }) =>
@@ -163,7 +163,7 @@ test("boot checks a revoked session before claiming the runtime", async () => {
   const windows = openDisplay(page)
   const graphics = windows.display.createGraphicsSession(() => {})
   graphics.revoke()
-  const { boot } = bootOf(page, windows)
+  const { boot } = bootOf(page, noNetwork, windows)
   await expect(boot(TOOL, { graphics })).rejects.toThrow("Revoked graphics session")
   expect(page.use.hasBegun).toBe(false)
 })
