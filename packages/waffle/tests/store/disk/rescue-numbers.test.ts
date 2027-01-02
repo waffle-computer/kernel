@@ -8,7 +8,7 @@ import { checksum } from "../../../store/log/checksum.ts"
 import { check } from "../../kernel/audit/store.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { type Mounted, mounted, rescued } from "../mounted.ts"
+import { type Mounted, mounted, rescued, rescuedLater } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { isLog, Recorder } from "../recorder.ts"
 import { expectPages, expectSync, putPages } from "./checked.ts"
@@ -46,7 +46,7 @@ test("lost+found does not take the number of a file that the rescue shows", () =
   putPages(store, "/last", 2)
   expectSync(store)
   const left = file.after((step, write) => step !== missing || !isLog(write))
-  const { store: reader } = rescued(left, SIZES)
+  const reader = rescuedLater(left, SIZES)!
   expectPages(reader, "/lost+found/#2", [8])
   expectPages(reader, `/lost+found/#${LAST_FILE}`, [2])
   expect(check(reader)).toEqual([])

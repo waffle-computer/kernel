@@ -107,7 +107,8 @@ test("without a number for a new folder, a mount leaves the old one with its fil
   putPages(next, "/last", 9, 2)
   expectRemoved(next, "/tmp/old")
   expectSync(next)
-  const after = mounted(file.crashed(() => false), SIZES, emptied).store
+  const saved = file.crashed(() => false)
+  const after = mounted(saved, SIZES, emptied).store
   expect(after.stat("/tmp", false, newStat())).toBe(0)
   expect(after.stat("/tmp/old", false, newStat())).toBe(-Errno.NOENT)
   expectPages(after, "/last", [9, 9])
