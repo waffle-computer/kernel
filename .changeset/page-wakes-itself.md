@@ -2,5 +2,5 @@
 "@waffle-os/runtime": patch
 ---
 
-Concurrent calls from the page use less processor time while a Worker holds the kernel lock.
-They share one wait and no longer wake each other while the lock is busy.
+Fixed a bug that could freeze a Firefox page indefinitely if a Worker stopped in the middle of a change while several calls from the page were waiting.
+Those calls now use less processor time while they wait in any browser.
