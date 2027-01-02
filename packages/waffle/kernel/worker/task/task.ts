@@ -25,13 +25,18 @@ export interface ThreadEntry {
   readonly argument: number
 }
 
+/** How much longer somebody waits for room in memory. */
+export interface Turns {
+  /** How often it may still ask. */
+  readonly left: number
+  /** It has become a long wait, even if that is over. */
+  readonly wasLong: boolean
+}
 /** What a call remembers that waits for room in memory. All Workers have been asked to give up what they only keep. */
-export interface Rounds {
+export interface Rounds extends Turns {
   /** What all programs had then, and until when this call waits for them to have less. */
   readonly held: number
   readonly until: number
-  /** How often it may still ask. */
-  readonly left: number
 }
 
 /** Whether a process that waits next does so for room in memory. A call may wait several times for that. */

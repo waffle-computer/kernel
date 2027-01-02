@@ -249,7 +249,8 @@ leaves the picture until the next one, so that a resized window doesn't flicker.
 
 See [whole files from the page](vfs.md#whole-files-from-the-page) for
 `writeFile`, including when another reader can see part of a write.
-For an atomic replacement, use [a rooted folder](vfs.md#replacing-a-file).
+For an atomic replacement, use [a rooted folder](vfs.md#replacing-a-file). Open the folder with
+[`asUser: true`](vfs.md#rooted-filesystems) to give new files to the program user and apply that user's permissions.
 
 ## Process admission
 
@@ -260,9 +261,8 @@ unprepared bytes. It recognizes prepared bytes by their digest.
 ### Prepared programs
 
 A program can be prepared at build time: `wafflify process --receipt` instruments it, runs the
-fork transform when it imports `wafflify.suspend`, and writes a receipt beside it. For a registered
-command, pass the receipt as `prepared` on a `ProgramDefinition` with `source` or on a
-`PackageProgram`. For executable files, give the page's runtime the build receipts at startup.
+fork transform when it imports `wafflify.suspend`, and writes a receipt beside it. For an installed
+command, pass the receipt as `prepared` alongside `source` or `wasm` on a `PackageProgram`. For executable files, give the page's runtime the build receipts at startup.
 
 ```ts
 const runtime = createRuntime({ preparedReceipts: [receipt] })
@@ -485,7 +485,15 @@ no process, without changing the output. Invalid output spans return `EFAULT` (2
 clock reports a resolution of one millisecond. Poll clock subscriptions accept only 0 and 1;
 other clocks produce events with `EINVAL`.
 
-Workers synchronize their monotonic clocks with the page on startup.
+Workers synchronize their monotonic clocks with the page on startup, to within some
+microseconds. The kernel hides what is left of the difference, as Linux does between
+processors: no thread or process reads a MONOTONIC time from before one that another has
+read already. Two readings can be equal. A wait for a length of time counts from the last
+time that anybody has read. If another Worker is ahead, the wait can end late by that
+much. REALTIME, and a wait until a moment of it, take no part in this. Programs with a
+JavaScript adapter are the exception. Their Worker has no access to the kernel's memory,
+so they read its own clock, and only their own readings are in order. If another Worker
+gets ahead after they set a timer, they can find it due that much too early.
 Use MONOTONIC for elapsed time and REALTIME for calendar time. The latter
 tracks adjustments to the computer's clock. Neither guarantees that a
 suspended tab will run at a deadline.
@@ -2345,7 +2353,9 @@ without calling `fd_write`. This preserves the different Linux results for the t
 ### Outbound egress
 
 Pass `networkEgress` to `runtime.spawn` or `runtime.run` to give that command
-and its descendants access to outside services. The page supplies `connect`
+and its descendants access to outside services. Every program in a system
+shares the `networkEgress` passed to `runtime.boot()`, so check each
+destination in `connect`. The page supplies `connect`
 for TCP and `resolve` for DNS. A connection can carry names learned by
 the resolver for its numeric destination. External UDP is unavailable.
 See [outbound connectors](network.md#outbound-connectors).

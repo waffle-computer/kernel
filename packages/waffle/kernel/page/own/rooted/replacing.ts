@@ -7,7 +7,7 @@
  */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { ActsAs, type PageFilesInRust } from "../../../core.ts"
-import { FileType, Errno as StoreErrno, type Stat as StoreStat } from "../../../tables/files.ts"
+import { Errno as StoreErrno, type Stat as StoreStat } from "../../../tables/files.ts"
 import { Head } from "../../../tables/store.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
@@ -89,11 +89,13 @@ function admit({ ifVersion, exclusive, ifSize, ifSingleLink }: Conditions, walk:
 /** Whether the file that is replaced must be as somebody has seen it, and not only the same one. */
 const hasSeen = ({ ifVersion, ifSize, ifSingleLink }: Conditions): boolean =>
   ifVersion !== undefined || ifSize !== undefined || ifSingleLink === true
-const printOf = ({ path, follow, ...order }: Order, { ino }: Folder, content: string) => {
+const printOf = ({ path, follow, ...order }: Order, { ino, user }: Folder, content: string) => {
   const { ifVersion: version, exclusive, ifSize, ifSingleLink } = order
   const seen = version && [version.file, version.content, version.metadata, version.entry]
   const conditions = [seen, exclusive, ifSize?.toString(), ifSingleLink]
-  return digestOfText(JSON.stringify([ino, path, follow, content, conditions]))
+  const request = [ino, path, follow, content, conditions]
+  if (user !== ROOT) request.push(user)
+  return digestOfText(JSON.stringify(request))
 }
 
 export class Replacing {
@@ -280,6 +282,5 @@ export class Replacing {
   }
 }
 
-/** Whether a file belongs to whom it would if it were made there. Of a link, nobody cares. */
-const isOf = ({ user }: Walker, { type, uid }: StoreStat): boolean =>
-  type === FileType.LINK || uid === user
+/** The waiting file or symlink gets the same owner as a direct creation. */
+const isOf = ({ user }: Walker, { uid }: StoreStat): boolean => uid === user

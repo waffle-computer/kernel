@@ -6,6 +6,7 @@ import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { aheadCases } from "./adapters/ahead-cases.ts"
 import { adapterCases } from "./adapters/cases.ts"
 import { handingCases } from "./adapters/handing-cases.ts"
+import { memoryCases } from "./adapters/memory-cases.ts"
 import { portCases } from "./adapters/port-cases.ts"
 import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
@@ -39,6 +40,7 @@ import { mountCases } from "./mounts/cases.ts"
 import { networkCases } from "./network/cases.ts"
 import { outsideCases } from "../../../page/network/cases.ts"
 import { observeCases } from "./observe/cases.ts"
+import { clockCases } from "./observe/clock-cases.ts"
 import { refusedCases } from "./observe/refused-cases.ts"
 import { pageFilesCases } from "./page-files/cases.ts"
 import { signalCases } from "./page-files/signal-cases.ts"
@@ -58,7 +60,7 @@ import "../../../page/page-life/stopped.ts"
 import "../../../page/page-life/stuck.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
-  adapters: adapterCases.concat(portCases, aheadCases, handingCases),
+  adapters: adapterCases.concat(portCases, aheadCases, handingCases, memoryCases),
   boot: bootCases.concat(bootEndCases),
   catalog: catalogCases.concat(
     partsCases,
@@ -90,7 +92,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   mounts: mountCases,
   network: networkCases,
   outside: outsideCases,
-  observe: observeCases.concat(refusedCases),
+  observe: observeCases.concat(refusedCases, clockCases),
   "page files": pageFilesCases.concat(signalCases),
   programs: programCases,
   rooted: rootedCases,

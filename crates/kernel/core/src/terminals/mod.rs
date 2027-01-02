@@ -28,10 +28,10 @@ pub use sessions::{control, for_new_session, hang_up as close_master, leader_end
 pub use slave::{can_print, can_read, end_call, is_hung_up, wait_to_print};
 
 use crate::calls::{Caller, begin, changed};
+use crate::clock;
 use crate::held::{Step, opened};
 use abi::layout::{Errno, FileKind};
 use abi::{Refusal, Reply, Stop};
-use ground::host;
 use ground::ids::FileId;
 use ground::lock::{self, Locked, Outside, Quiet};
 
@@ -75,7 +75,7 @@ fn read_side(
 ) -> Result<u32, Stop> {
     let needs_clock = slave::needs_clock(me, opened(me, fd, step)?, step);
     let now = if needs_clock {
-        Some(host::moment(outside))
+        Some(clock::told(outside))
     } else {
         None
     };

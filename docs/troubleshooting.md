@@ -62,7 +62,10 @@ A page may own only one live runtime at a time. You called `createRuntime()` aga
 
 ## `Program path must be absolute`
 
-`registerProgram("tool", ...)` rejects bare names and relative paths. Pass an absolute canonical path such as `/usr/bin/tool`. Don't write a file there first: `registerProgram`, `runtime.programs.onDemand(...)` and `installPrograms(...)` make the executable file themselves, and one that is already there is a `ProgramConflictError`.
+Use a canonical absolute path such as `/usr/bin/tool` for each program and alias.
+The installer creates the files. If `installPrograms()` rejects with `ProgramConflictError`,
+check `error.path` for an existing file or another installation. Wait for the previous
+installation's `dispose()` to finish before reusing a path.
 
 ## A spawn ends with `start-failed`
 
@@ -76,7 +79,7 @@ Inspect `exit.error`:
 | `ELOOP` | Resolve the symlink loop before retrying. |
 | `EAGAIN` | Check process and launch capacity. Reap children before retrying. |
 | `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes. A program that calls `mmap` may need [a build with the pinned C library](reference/compatibility.md#programs-with-a-refused-mapping-call). |
-| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` or `registerProgram` gets the reason. |
+| `EIO`     | The page could not load the program, or refused what it loaded. `onLoad` of `installPrograms` gets the reason. |
 | `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                   |
 | `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage). |
 
@@ -86,7 +89,7 @@ See [Host ABI](host-abi.md) for all startup error codes and [Shared-memory reser
 
 A build prepared the program with the tools of another version of `@waffle-os/runtime`, and this one can't run it. Build the program again with the tools of the version that your page uses, or take the program and the runtime from the same release. An ordinary WASI program that no build has prepared isn't affected.
 
-Such a program ends with `EIO` or `ENOEXEC`. The reason comes to `onLoad` of `installPrograms` or `registerProgram`, or to `onError`. If you used [`programs.onDemand`](guides/configure-program-loading.md), look at `runtime.programs.get(name)?.state` before you dispose of the runtime. When its `kind` is `"error"`, read its `error`. The reason can also read `Prepared program is from wafflify revision 7; this runtime loads revision 8`. If `createRuntime()` throws that, a receipt in `preparedReceipts` is from another version.
+Such a program ends with `EIO` or `ENOEXEC`. The reason comes to `onLoad` of `installPrograms`, or to `onError`. If you used [`programs.onDemand`](guides/configure-program-loading.md), look at `runtime.programs.get(name)?.state` before you dispose of the runtime. When its `kind` is `"error"`, read its `error`. The reason can also read `Prepared program is from wafflify revision 7; this runtime loads revision 8`. If `createRuntime()` throws that, a receipt in `preparedReceipts` is from another version.
 
 ## `Cannot fork`, or `fork` fails with `EIO`
 

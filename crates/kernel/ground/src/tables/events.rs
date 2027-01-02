@@ -1,14 +1,16 @@
 //! What programs wait for like files: `eventfd`, `timerfd`, `signalfd` and `epoll`. The first word of each row says whether
 //! somebody has it.
+use crate::abi::Numbered;
 use crate::abi::layout::{
-    Life, access, epoll, epoll_bit, event, feature, link, process_file, ready, signal_file, timer,
-    watch, wire,
+    Clock, Life, access, epoll, epoll_bit, event, feature, link, process_file, ready, signal_file,
+    timer, watch, wire,
 };
 use crate::abi::questions::{Ready, Want};
 use crate::abi::times::Milliseconds;
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{EpollId, EventId, FileId, ProcessFileId, SignalFileId, TimerId, WatchId};
+use crate::lock::Locked;
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::files::WaitList;
 use crate::tables::processes::{Pid, SignalSet};
@@ -243,7 +245,7 @@ row! {
     /// A timer that a program reads. Nobody watches the clock for it: whoever waits for it looks again when it is due.
     Timer at timer, timer::WORDS, aligned 8 {
         is_used: Word<bool> = STATE;
-        /// Which clock the program has named.
+        /// The number of the clock that the program has named, and [`Timer::ON_WALL`].
         clock: Word<i32> = CLOCK;
         /// When its time comes next, or came first since it was counted.
         due: Word<OrNever> = DUE;
@@ -251,6 +253,24 @@ row! {
         period: Word<Milliseconds> = PERIOD;
         ticks: Word<Ticks> = TICKS;
         wait: WaitList = WAIT;
+    }
+}
+impl Timer {
+    /// It is set to a moment of the wall clock, and not to a length of time or a moment of the other one.
+    const ON_WALL: i32 = 1 << 8;
+    #[inline(always)]
+    pub fn names(&self, clock: Clock) -> bool {
+        self.clock().get() & !Timer::ON_WALL == clock.number()
+    }
+    #[inline(always)]
+    pub fn follows_wall(&self) -> bool {
+        self.clock().get() & Timer::ON_WALL != 0
+    }
+    #[inline(always)]
+    pub fn follow_wall(&self, me: Locked, follows: bool) {
+        if self.follows_wall() != follows {
+            me.set(self.clock(), self.clock().get() ^ Timer::ON_WALL);
+        }
     }
 }
 /// How often the time of a timer has come since somebody has read it, as far as that is counted. And whether those who wait know that

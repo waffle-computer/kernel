@@ -82,6 +82,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["talks", Core.RUST],
   ["like-linux", Core.CHECKED],
   ["like-linux", Core.RUST],
+  ["one-clock", Core.CHECKED],
+  ["one-clock", Core.RUST],
   ["polls", Core.CHECKED],
   ["polls", Core.RUST],
   ["messages", Core.RUST],

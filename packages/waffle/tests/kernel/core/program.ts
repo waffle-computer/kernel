@@ -80,6 +80,8 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [PROC, "thread_exit"],
   [WASI, "fd_readdir"],
   [PROC, "clock_nanosleep"],
+  [PROC, "itimer_set"],
+  [WASI, "clock_time_get"],
   [WASI, "poll_oneoff"],
   [PROC, "ppoll"],
   [PROC, "tty_openpt"],
@@ -563,6 +565,12 @@ export class Program {
   waitid(kind: number, id: number, options: number): number | undefined {
     return this.call(PROC, "waitid", kind, id, options, OUT)
   }
+  /** What the clock says, in nanoseconds. */
+  clock(clock: Clock): bigint {
+    const errno = this.call(WASI, "clock_time_get", clock, 0n, TIME)
+    if (errno !== 0) throw new Error(`clock ${clock}: errno ${errno}`)
+    return this.view.getBigInt64(TIME, true)
+  }
   /** Until a time of the clock, or with `isLong` for so many milliseconds. */
   sleep(clock: Clock, milliseconds: number, isLong: boolean): number | undefined {
     const seconds = Math.floor(milliseconds / MS_PER_SECOND)
@@ -575,6 +583,15 @@ export class Program {
     this.view.setInt32(TIME + 8, rest, true)
     this.view.setBigInt64(TIME_LEFT, -1n, true)
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
+  }
+  /** SIGALRM comes once after so many whole seconds. */
+  alarm(seconds: number): void {
+    const REAL = 0
+    const [EVERY, LEFT] = [BUFFER, BUFFER + 16]
+    this.bytes.fill(0, EVERY, LEFT + 16)
+    this.view.setBigInt64(LEFT, BigInt(seconds), true)
+    const errno = this.call(PROC, "itimer_set", REAL, EVERY, 0)
+    if (errno !== 0) throw new Error(`alarm: ${errno}`)
   }
   /** The last call of a thread. */
   endThread(): number | undefined {

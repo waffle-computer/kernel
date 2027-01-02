@@ -3,8 +3,8 @@ use crate::events::make;
 use crate::program::{Span, bad_address};
 use crate::signals::Masked;
 use crate::turns::{Call, Done, caller, finish, turns};
-use crate::waits::{Handled, Tries, deadline};
-use crate::{host, once_free, or_negative};
+use crate::waits::{Handled, Tries, after};
+use crate::{once_free, or_negative};
 use abi::layout::{EpollControl, Errno, FileKind, record, step};
 use abi::{Failure, Numbered, Reply};
 
@@ -115,7 +115,6 @@ fn wait_up_to(time: f64, mut make: impl FnMut(u32) -> Reply) -> Result<u32, Fail
         }
         may_wait = true;
         // A short time may be over by now, and the wait still has to see a signal that has come.
-        let until = deadline(host::now() + time, time);
-        tries = Tries::new(Handled::Ends).until_after_a_look(until);
+        tries = Tries::new(Handled::Ends).until_after_a_look(after(time));
     }
 }
