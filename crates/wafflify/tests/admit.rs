@@ -537,6 +537,12 @@ fn shared_non_threaded_profile_admits_single_shared_memory_and_passive_data() {
           (memory.atomic.notify (i32.const 0) (i32.const 1))
           drop))"#;
     assert_eq!(shared_rules(valid), Vec::<&str>::new());
+    // The linker keeps this export when it drops the import that starts a thread.
+    let with_entry = valid.replace(
+        "(start $init)",
+        r#"(start $init) (func (export "wasi_thread_start") (param i32 i32))"#,
+    );
+    assert_eq!(shared_rules(&with_entry), Vec::<&str>::new());
     // The ordinary profile still rejects the same module.
     assert!(rules(valid).contains(&"shared-memory"));
 }
@@ -548,12 +554,6 @@ fn shared_non_threaded_profile_rejects_threads_and_invalid_memory_shapes() {
         (import "wasi" "thread-spawn" (func (param i32) (result i32)))
         (func (export "_start")))"#;
     assert!(shared_rules(with_spawn).contains(&"threads"));
-
-    let with_thread_start = r#"(module
-        (import "env" "memory" (memory 1 16 shared))
-        (func (export "wasi_thread_start") (param i32 i32))
-        (func (export "_start")))"#;
-    assert!(shared_rules(with_thread_start).contains(&"threads"));
 
     let defined_shared = r#"(module
         (memory 1 16 shared)

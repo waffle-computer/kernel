@@ -690,16 +690,6 @@ impl<'a> Scanner<'a> {
                 ExternalKind::Func | ExternalKind::FuncExact => self.referenced.push(export.index),
                 _ => {}
             }
-            if self.profile == Profile::SharedNonThreaded
-                && export.kind == ExternalKind::Func
-                && export.name == abi::THREAD_ROOT_EXPORT
-            {
-                self.reject(
-                    Rule::Threads,
-                    String::from("non-threaded shared-memory module exports wasi_thread_start"),
-                    offset,
-                );
-            }
             if export.kind == ExternalKind::Func
                 && export.name == abi::ROOT_EXPORT
                 && export.index >= self.imports.len() as u32

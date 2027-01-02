@@ -46,10 +46,19 @@ Wasm pages. [The runtime reserves more](../shared-memory.md#size-for-safari).
 If you prepare it at build time, use [Wafflify](../contributor/wafflify.md)
 with `--profile supervised-thread` and install the receipt with the bytes.
 The command imports shared `env.memory` and `wasi.thread-spawn`. Each new
-Worker enters `wasi_thread_start` with an image-local thread ID and the
+thread enters `wasi_thread_start` with an image-local thread ID and the
 argument supplied by libc. The pthread startup code initializes thread-local
 storage (TLS). Use [`/proc/self/task`](../reference/procfs-devfs.md) to
 inspect public task IDs.
+
+With JSPI, several threads of one process can take turns in the same
+WebAssembly instance in a Worker. Each thread keeps its own stack, TLS
+base and interrupt counter while it waits. The Worker charges the function
+tables once per instance. Programs that use continuation fork, change
+tables or have mutable globals the runtime cannot save get a separate
+instance for each active thread. So do programs that import
+`runtime_fs.mmap_shared`. Each instance tracks one thread’s pending
+exchanges with mapped files.
 
 A process runs up to 128 threads besides its main thread.
 A pool can join every worker and start a full new pool at once: a thread

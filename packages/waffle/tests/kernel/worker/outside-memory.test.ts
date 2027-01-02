@@ -413,7 +413,7 @@ testReleased("a program gets its memory only when the page has counted it", asyn
   isRight(host)
 })
 testReleased(
-  "the tables of a program count in every instance, also in those of its threads",
+  "the tables count once for threads that share and once per instance for those that cannot",
   async () => {
     const table = MOST_ENTRIES - EMPTY_TABLE
     const host = await withFiles(LIMITS, {
@@ -422,17 +422,21 @@ testReleased(
       // The engine puts these into the memory with each instance, so the first thread needs two of them.
       filled: meeting(3, { table, data: [{ at: 64, bytes: Uint8Array.of(1) }] }),
       many: meeting(LIMITS.pages / FULL_PAGES, { table }),
+      exclusive: meeting(LIMITS.pages / FULL_PAGES, {
+        table,
+        data: [{ at: 64, bytes: Uint8Array.of(1) }],
+      }),
     })
     const { kernel, slots } = host
     expect(await started(host, "own")).toBe("0\n")
     isRight(host)
     expect(slots.held).toBeGreaterThan(FULL_PAGES)
     expect(await started(host, "few")).toBe("0\n")
-    // Those of its threads are kept for the next time.
-    expect(kernel.memoryHeld()).toBeGreaterThan(slots.held + FULL_PAGES)
+    expect(kernel.memoryHeld()).toBe(slots.held + FULL_PAGES)
     for (const [name, status] of [
       ["filled", 0],
-      ["many", KILLED],
+      ["many", 0],
+      ["exclusive", KILLED],
       ["few", 0],
     ] as const) {
       expect(await started(host, name)).toEndWith(`${status}\n`)
@@ -445,7 +449,7 @@ testReleased(
 testReleased(
   "a Worker keeps only some instances of programs with threads, and the tables of the others count no more",
   async () => {
-    const programs = Array.from({ length: 8 }, (_, mark) => `threads${mark}`)
+    const programs = Array.from({ length: 16 }, (_, mark) => `threads${mark}`)
     const host = await withFiles(
       LIMITS,
       Object.fromEntries(
@@ -463,7 +467,7 @@ testReleased(
     }
     const [one, all] = [counted[0]!, counted.at(-1)!]
     expect(one).toBeGreaterThan(0)
-    expect(shared.counts.made).toBe(2 * programs.length)
+    expect(shared.counts.made).toBe(programs.length)
     expect(all).toBeLessThan(one * programs.length)
     slots.makeRoom()
     expect(kernel.memoryHeld()).toBe(0)

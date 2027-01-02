@@ -258,23 +258,55 @@ export function wrapped(
   return enter(module, broken, { p: plain })
 }
 
+const BLOCK_INSTRUCTION = 0x02
+const IF = 0x04
+const VOID = 0x40
+const TRY_TABLE = 0x1f
+const CATCH_ALL_REF = 3
+const EXNREF = 0x69
+const THROW_REF = 0x0a
+const REF_NULL = 0xd0
+const IS_NULL = 0xd1
+const GLOBAL_GET = 0x23
+const GLOBAL_SET = 0x24
+const [WAIT, BACK, SUSPEND] = [0, 1, 2]
 /**
- * A Wasm function around the one that suspends, for importers that are all in Wasm themselves. What breaks down in it goes on to
- * them, because only they know whose program that was.
+ * Keep the owner on this Wasm stack. Other threads can run between resolution of a promise and
+ * resumption, even on the way out through a guest catch. Restore before either can reach the guest.
+ * An uncatchable trap goes straight to the host, which selects the owner at exit.
  */
-export function suspended(call: WebAssembly.ImportValue): WebAssembly.ImportValue {
+export function suspended(call: WebAssembly.ImportValue, owner: WebAssembly.Global) {
+  const imports = [
+    imported("w", FUNCTION, WAIT),
+    imported("r", FUNCTION, BACK),
+    imported("t", GLOBAL, EXTERNREF, 1),
+  ]
+  const restore = [LOCAL_GET, 0, CALL, BACK]
+  const body = [1, 1, EXTERNREF].concat(
+    [GLOBAL_GET, 0, LOCAL_TEE, 0, IS_NULL, IF, VOID, CALL, WAIT, RETURN, END],
+    [REF_NULL, EXTERNREF, GLOBAL_SET, 0],
+    [BLOCK_INSTRUCTION, EXNREF, TRY_TABLE, I32, 1, CATCH_ALL_REF, 0, CALL, WAIT, END],
+    restore,
+    RETURN,
+    END,
+    restore,
+    THROW_REF,
+    END,
+  )
   const module = new WebAssembly.Module(
     new Uint8Array(
       [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
-        section(1, listed([typeOf([], I32)])),
-        section(2, listed([imported("p", FUNCTION, 0)])),
-        section(3, [1, 0]),
-        section(7, [1, 1, 0x66, 0, 1]),
-        section(10, listed([[4, 0, CALL, PLAIN, END]])),
+        section(1, listed([typeOf([], I32), typeOf([EXTERNREF])])),
+        section(2, listed(imports)),
+        section(3, [1, WAIT]),
+        section(7, [1, 1, 0x66, FUNCTION, SUSPEND]),
+        section(10, listed([unsigned(body.length).concat(body)])),
       ),
     ),
   )
-  return new WebAssembly.Instance(module, { g: { p: call } }).exports.f as WebAssembly.ImportValue
+  const back = (enter: () => void) => enter()
+  const g = { w: call, t: owner, r: back as WebAssembly.ImportValue }
+  return new WebAssembly.Instance(module, { g }).exports.f as WebAssembly.ImportValue
 }
 
 const wides = new Map<string, WebAssembly.Module>()
