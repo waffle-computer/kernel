@@ -153,8 +153,8 @@ export const fixedMutants: readonly FixedMutant[] = [
   {
     name: "log-group-wraps",
     file: LOG,
-    find: "if (this.here.group >= LAST_GROUP || this.cannotStartOver) throw",
-    replace: "if (this.cannotStartOver) throw",
+    find: "return this.here.group < LAST_GROUP && !this.cannotStartOver",
+    replace: "return !this.cannotStartOver",
     caughtBy: FixedCheck.SAVED,
     foundIn: FixedSearch.LAST_GROUP,
   },

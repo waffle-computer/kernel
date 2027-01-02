@@ -146,9 +146,13 @@ export class SegmentLog {
     return this.here.group
   }
 
-  /** Throws `NotWritten` when there can't be another group. */
+  /** There can be another group. */
+  get hasNumber(): boolean {
+    return this.here.group < LAST_GROUP && !this.cannotStartOver
+  }
+  /** Throws `NotWritten` when there can't. */
   requireNumber(): void {
-    if (this.here.group >= LAST_GROUP || this.cannotStartOver) throw noNumber()
+    if (!this.hasNumber) throw noNumber()
   }
 
   /**
