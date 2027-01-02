@@ -200,6 +200,11 @@ makes the change. A different source version gives `ESTALE`, a missing source gi
 an occupied destination gives `EEXIST`. The version belongs to one name, even when another name
 points to the same file. A folder moves with its current contents.
 
+With `unlink(path, { recursive: true, ifVersion: version })`, the check covers the named entry at the
+start of removal. An absent name still returns `false`. When the directory is nonempty, the call
+keeps emptying that same directory even if someone moves it. It never switches to a replacement.
+The version does not protect individual children from removal.
+
 ### Programs that change the tree meanwhile
 
 Each call follows its path and makes its change while it holds the kernel's lock, as if both were one step. A program that

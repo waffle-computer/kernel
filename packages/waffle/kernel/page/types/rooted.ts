@@ -117,9 +117,11 @@ export interface RootOptions {
  * path fails with `ELOOP`. It returns `false` for a missing entry and refuses with `EBUSY`, before
  * removing anything, a tree with a mount anywhere inside it.
  */
-export type UnlinkOptions =
-  | { readonly ifVersion?: EntryVersion; readonly recursive?: false }
-  | { readonly recursive: true; readonly ifVersion?: never }
+export interface UnlinkOptions {
+  readonly recursive?: boolean
+  /** Check the selected name before removal begins. Children have their own versions. */
+  readonly ifVersion?: EntryVersion
+}
 
 export interface WatchChange {
   readonly kind: "create" | "remove" | "modify" | "metadata" | "rename"
