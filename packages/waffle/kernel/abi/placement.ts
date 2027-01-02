@@ -42,8 +42,8 @@ const signatureOf = ({ arity, signature }: BlockingImport): string => signature 
 /** One running image. The kernel changes `proc` when another process borrows the image. */
 export interface Seat<P> {
   proc: P
-  /** Reinstall this thread on the seat used by the imports after another stack may have run. */
-  enter?: (() => void) | undefined
+  /** Reinstall this thread. A nested entry must call the returned function before its caller continues. */
+  enter?: (() => (() => void) | undefined) | undefined
   /** A wait in the bridge asks twice. The second call consumes the answer of the first. */
   readonly bridge: { asked: boolean; isLeft: boolean }
   /**

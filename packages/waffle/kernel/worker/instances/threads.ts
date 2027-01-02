@@ -53,9 +53,9 @@ export class Threads {
     return { ...image, place: { ...place, seat } }
   }
 
-  private enter(next: Thread): void {
+  private enter(next: Thread): (() => void) | undefined {
     const { current, globals, image } = this
-    if (current === next) return
+    if (current === next) return undefined
     const { seat, beside } = image.place
     if (current) {
       copy(current.seat, seat)
@@ -68,9 +68,10 @@ export class Threads {
     beside.enter(seat.proc.slot)
     if (next.fresh) {
       next.fresh = false
-      return
+      return undefined
     }
     for (let i = 0; i < globals.length; i++) globals[i]!.value = next.values[i]!
+    return current?.seat.enter
   }
 
   /** Only the last thread can return the instance to the idle pool. */
