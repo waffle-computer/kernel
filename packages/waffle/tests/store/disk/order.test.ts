@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import { FileType, Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
-import { Head, LossState, PAGE } from "../../../kernel/tables/store.ts"
+import { Head, LAST_FILE, LossState, PAGE } from "../../../kernel/tables/store.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
@@ -967,5 +967,17 @@ test("the rescue shows every commit behind a gap, also those of a tab that went 
   const later = laterIn(file.after((_, write) => !isRoot(write)))!
   const found = contentsBelow(later, "/").toSorted((a, b) => a - b)
   expect(found).toEqual([3, 4, 5, 6, 11, 12, 13])
+  expect(check(later)).toEqual([])
+})
+
+test("rescue can name the last file even when no number is left for lost+found", () => {
+  const file = new Recorder()
+  const { store } = volume(file)
+  store.w[Head.NEXT_FILE] = LAST_FILE
+  save(store, "/last", 1)
+  const missing = file.steps.length - 2
+  save(store, "/last", 2)
+  const later = laterIn(file.after((step, write) => step !== missing || !isLog(write)))!
+  expect(look(later, `/lost+found/#${LAST_FILE}`)).toBe(2)
   expect(check(later)).toEqual([])
 })

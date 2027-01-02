@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { LAST_FILE } from "../../../kernel/tables/store.ts"
 import { Clear, recoveryOf } from "../../../store/disk/loss.ts"
 import { NUMBERS_LEFT_OUT, type Later } from "../../../store/disk/segment-log.ts"
 import { Record } from "../../../store/log/records.ts"
@@ -137,4 +138,12 @@ test("a file of which only the removal is left behind a gap keeps its number", (
     found: { ...found, hasGap: true, isCut: true, later: behind },
   })
   expect(plan.nextFile).toBe(removed + 1 + NUMBERS_LEFT_OUT)
+})
+
+test("a doubtful end without later commits leaves the last number available exactly once", () => {
+  const nextFile = LAST_FILE - NUMBERS_LEFT_OUT
+  const skip = (nextFile: number) => recoveryOf({ ...start, nextFile, unreadRoot: true }).nextFile
+  expect(skip(nextFile)).toBe(LAST_FILE)
+  expect(skip(nextFile + 1)).toBe(LAST_FILE + 1)
+  expect(skip(LAST_FILE + 1)).toBe(LAST_FILE + 1)
 })
