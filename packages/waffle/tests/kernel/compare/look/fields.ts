@@ -45,6 +45,7 @@ import {
   WORKER_BASE,
 } from "../../../../kernel/tables/layout.ts"
 import { L as LineWord, Y as TerminalRow } from "../../../../kernel/tables/terminal.ts"
+import { MAX_PASSED_FILES, PASSED_FILE_BASE } from "../../../../kernel/tables/regions.ts"
 import { mountRow } from "../../../../kernel/tables/mounts.ts"
 
 type Numbers = Readonly<Record<string, number | string>>
@@ -126,6 +127,7 @@ const FEATURES = [
     ModuleRows.ProcessFile,
     ModuleRows.MAX_PROCESS_FILES,
   ],
+  ["passed file", PASSED_FILE_BASE, ModuleRows.PassedFile, MAX_PASSED_FILES],
 ] as const
 const LOCK_LISTS = ModuleRows.LOCK_WAIT_BASE + MOST_PROCS * ModuleRows.LockWait.WORDS
 /** One behind the other. Words that no table has are room for more. */
@@ -295,6 +297,13 @@ const storeTables = (at: Layout): readonly Table[] => [
     words: HandleField.WORDS,
     count: at.handles,
     fields: fieldsIn(HandleField),
+  },
+  {
+    name: "backing losses",
+    first: at.losses,
+    words: 1,
+    count: at.inodes,
+    fields: oneField("Count"),
   },
   {
     name: "rows that stay",

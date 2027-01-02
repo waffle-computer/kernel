@@ -1,6 +1,7 @@
 //! Local TCP clients that found the accept queue full. The listener owns a second queue of reserved children.
 //! A client keeps the same pipes and wait lists when it moves into the accept queue, even after its caller has left.
 use super::connections::enqueue;
+use super::peers;
 use super::{connected, end};
 use crate::pipes::{End, close_end};
 use crate::signals::rows_in_use;
@@ -37,7 +38,7 @@ pub fn admit(me: Locked, listener: &Socket) -> Result<(), Errno> {
             break;
         }
         let row = child.row();
-        let client = row.peer().get().ok_or(Errno::ECONNABORTED)?;
+        let client = peers::live(row).ok_or(Errno::ECONNABORTED)?;
         let next = row.next().get();
         me.set(listener.pending_first(), next);
         if next.is_none() {
@@ -45,8 +46,8 @@ pub fn admit(me: Locked, listener: &Socket) -> Result<(), Errno> {
         }
         me.set(row.next(), None);
         enqueue(me, listener, child);
-        me.set(client.row().pending_on(), None);
-        connected(me, client.row());
+        me.set(client.pending_on(), None);
+        connected(me, client);
     }
     Ok(())
 }
@@ -71,8 +72,8 @@ pub fn cancel(me: Locked, client: &Socket, listener: SocketId) {
         if row.pending_last().is(Some(child)) {
             me.set(row.pending_last(), previous);
         }
-        me.set(there.peer(), None);
-        me.set(client.peer(), None);
+        peers::leave(me, there);
+        peers::leave(me, client);
         end(me, there, false);
         return;
     }
@@ -117,7 +118,7 @@ pub fn retire(me: Locked, socket: SocketId) {
 pub fn failed(row: &Socket) -> bool {
     row.state().is(SocketState::New)
         || row.state().is(SocketState::Refused)
-        || row.peer().is(None) && row.shut().is(Shut::BOTH)
+        || peers::live(row).is_none() && row.shut().is(Shut::BOTH)
 }
 
 #[inline(never)]
@@ -153,6 +154,8 @@ fn disconnect(me: Locked, row: &Socket) {
     me.set(row.shut(), Shut::NONE);
     me.set(row.incoming(), None);
     me.set(row.outgoing(), None);
+    // The other side may have closed first. Its row must not outlast this attempt.
+    peers::leave(me, row);
     me.set(row.peer_port(), 0);
     me.set(row.name_length(), 0);
     me.set(row.state(), SocketState::New);

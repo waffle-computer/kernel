@@ -1,3 +1,4 @@
+import { fileNow } from "../../../store/clock.ts"
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
@@ -63,8 +64,8 @@ function commits(count: number): Commits {
     save(store, `/f${i}`, i)
     expect(look(reopen(readVolume(file.crashed(() => false))).store, `/f${i}`)).toBe(i)
     flushOf.push(file.steps.length - 2)
-    times.push(Date.now())
-    while (Date.now() === times[i]);
+    times.push(fileNow())
+    while (fileNow() === times[i]);
   }
   return { file, flushOf, times }
 }

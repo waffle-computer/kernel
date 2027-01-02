@@ -143,8 +143,8 @@ const lives = [
     "broken-call-keeps-the-lock",
     FREE,
     LOCK,
-    "        tell_disk();\n        unlock();\n",
-    "        tell_disk();\n",
+    "        return held.finish();\n",
+    "        core::mem::forget(held);\n",
   ),
   fault(
     "broken-call-left-half-done",
@@ -243,7 +243,7 @@ const lives = [
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        close_orphans(locked, gone);\n",
+    "        recovery::recover(locked, gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(

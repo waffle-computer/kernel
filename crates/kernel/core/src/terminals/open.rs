@@ -156,7 +156,8 @@ pub fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) ->
 }
 #[inline(always)]
 fn make(locked: Locked, me: Caller, how: How) -> Result<Fd, Errno> {
-    let terminal = new_terminal(locked, LOWEST, Master::Program, me.process.uid().get())?;
+    let terminal =
+        new_terminal(locked, LOWEST, Master::Program, me.process.uid().get()).unpack()?;
     // `unlockpt` opens it.
     locked.set(terminal.row().is_locked(), true);
     new_file(locked, me, FileKind::Master, terminal, how)
@@ -165,8 +166,17 @@ fn make(locked: Locked, me: Caller, how: How) -> Result<Fd, Errno> {
 pub const LOWEST: u32 = 0;
 /// The free one with the lowest number, but none below `from`. It has the settings that every terminal begins with. The last ones are
 /// for the page.
-#[inline(always)]
+#[inline(never)]
 pub fn new_terminal(
+    locked: Locked,
+    from: u32,
+    master: Master,
+    owner: Uid,
+) -> Packed<Result<TerminalId, Errno>> {
+    Packed::new(take_terminal(locked, from, master, owner))
+}
+#[inline(always)]
+fn take_terminal(
     locked: Locked,
     from: u32,
     master: Master,

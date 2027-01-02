@@ -26,6 +26,8 @@ export interface WorkerSources {
 export interface Sources extends WorkerSources {
   /** Checks large programs. A Worker starts this one, so nobody can give a function for it. */
   readonly admission: string | undefined
+  /** Where a Worker finds a file that only it needs. Undefined where a bundler has given it the address. */
+  readonly folder: string | undefined
   /** Makes what forked processes go on in, for programs that the build has not prepared. */
   readonly forkTool: () => string
   /** The kernel and the part loaded with the first lane. */
@@ -62,6 +64,7 @@ function filesIn(folder: URL): Sources {
     disk: file(DISK),
     display: file(DISPLAY),
     admission: file(ADMISSION),
+    folder: folder.href,
     forkTool: () => file(FORK_TOOL),
     core: () => file(CORE_FILE),
     laneCore: () => file(LANES_FILE),

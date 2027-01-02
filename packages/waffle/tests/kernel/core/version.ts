@@ -17,6 +17,7 @@ import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
 import { makePart } from "../../../kernel/core/making-in-rust.ts"
 import { type Order, partsOf } from "../../../kernel/core/making.ts"
 import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
+import type { GroupTable } from "../../../kernel/core/memory-groups.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
@@ -140,13 +141,20 @@ export async function prepareCore(core: Core, bytesOf: BytesOf): Promise<() => v
   return () => void Object.assign(answering, choice)
 }
 
+function tablesFor(modules: Compiled, at: KernelLayout, groups?: GroupTable): SharedArrayBuffer {
+  const tables = newTables(at, AREAS, groups)
+  const memory = wordsOf({ ...modules, ...tables })
+  memories.set(memory, tables)
+  return memory
+}
+/** New tables of the core that answers, also with rows for groups that share a memory. */
+export function tablesWith(at: KernelLayout, groups: GroupTable): SharedArrayBuffer {
+  if (!answering.modules) throw new Error("no core has been chosen")
+  return tablesFor(answering.modules, at, groups)
+}
+
 function rust(modules: Compiled, isStepped: boolean): Answering {
-  const tables = (at: KernelLayout): SharedArrayBuffer => {
-    const tables = newTables(at, AREAS)
-    const memory = wordsOf({ ...modules, ...tables })
-    memories.set(memory, tables)
-    return memory
-  }
+  const tables = (at: KernelLayout): SharedArrayBuffer => tablesFor(modules, at)
   return { ...unchosen, modules, isStepped, tables }
 }
 
@@ -231,7 +239,7 @@ export function diskWorker(
   const core = onTables(memory, choiceFor(memory))
   const start = diskStart({ memory, at, core }, (_, kernel) => () => {
     const disk = makeDisk ? makeDisk(kernel) : new DiskCore(diskCore(kernel))
-    return { make: inRust(disk), answered: () => disk.answered() }
+    return { core: disk.core, make: inRust(disk), answered: () => disk.answered() }
   })
   const { kernel } = start
   const side = { ...start.begin(), ...eviction(at) }

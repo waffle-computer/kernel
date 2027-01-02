@@ -17,6 +17,7 @@ const SITES = [
   Site.Package,
   Site.Calls,
   Site.Preview,
+  Site.Delivery,
 ] as const
 /** Each of these pages has them, and they send messages to themselves. */
 const ALWAYS = ["worker.js", "lane-worker.js"]

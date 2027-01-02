@@ -200,7 +200,7 @@ export const fixedMutants: readonly FixedMutant[] = [
     // Commits go to a segment while the only one that leads there can still be missing.
     name: "next-segment-is-used-at-once",
     file: DISK,
-    find: "    return !isCommit || this.flushUntil(() => this.log.isReady(this.flushes))\n",
+    find: "    return !isCommit || this.makeLogReady()\n",
     replace: "    return true\n",
     caughtBy: FixedCheck.TOLD,
     foundIn: FixedSearch.BIG_COMMIT,

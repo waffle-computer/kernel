@@ -39,20 +39,26 @@ mod folder;
 #[cfg(not(feature = "lane"))]
 mod futexes;
 mod groups;
+mod homes;
 mod host;
 mod kill;
 mod limits;
 mod listing;
 mod locks;
+#[cfg(not(feature = "lane"))]
+mod mappings;
+mod memory_files;
 mod messages;
 mod names;
 mod notices;
 mod onward;
+mod passing;
 mod paths;
 mod polls;
 mod positions;
 mod program;
 mod registers;
+mod resizes;
 mod saves;
 mod signals;
 mod sleeps;

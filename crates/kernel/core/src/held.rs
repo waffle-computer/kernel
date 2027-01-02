@@ -2,6 +2,7 @@
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. It has two words for
 //! that, and its end lets go of both.
 use crate::calls::{AT_CWD, Caller, begin};
+use crate::cuts;
 use crate::ends::drop_use;
 use crate::locks;
 use crate::waits;
@@ -11,12 +12,24 @@ use abi::{Answer, Refusal};
 use ground::ids::FileId;
 use ground::lock::{self, Locked};
 use ground::tables::files::{Descriptor, WaitSite};
+use ground::tables::processes::Process;
 use ground::tables::terminals::AtTerminal;
 
 /// Which try or step of a call this is, in the bits of `layout::step`.
 #[derive(Clone, Copy)]
 pub struct Step(pub u32);
+/// Beside those bits, and never from outside: a write had too little room, so this step makes only the first part of it.
+const IS_PART: u32 = 1 << 31;
+const _: () = assert!(step::DISK < IS_PART);
 impl Step {
+    #[inline(always)]
+    pub fn of_a_part(self) -> Step {
+        Step(self.0 | IS_PART)
+    }
+    #[inline(always)]
+    pub fn part_bit(self) -> u32 {
+        self.0 & IS_PART
+    }
     #[inline(always)]
     pub fn is_later(self) -> bool {
         self.0 & step::LATER != 0
@@ -94,11 +107,20 @@ pub fn keep(locked: Locked, me: Caller, file: FileId, step: Step) {
         hold(locked, me, file);
     }
 }
-/// The thread keeps the open file of its call until `let_go`, if there is anybody who could close it.
+/// The thread keeps the open file of its call until `let_go`, if there is anybody who could close it. Also when a step has moved less
+/// than it was asked for and the call wants the rest: that is for the same file, however short the call is.
 #[inline(always)]
 pub fn hold(locked: Locked, me: Caller, file: FileId) {
-    if me.has_threads() && me.thread.uses().is(None) {
-        locked.set_hot(me.thread.uses(), Some(file));
+    if me.has_threads() {
+        hold_always(locked, me.thread, file);
+    }
+}
+/// The same without other threads too. An `open` that may fail with its descriptor finds by this what it has put there, see
+/// `undone_opens`. A function of its own, because every call that may wait or go on has it, and most are over in one step.
+#[inline(never)]
+pub fn hold_always(locked: Locked, thread: &Process, file: FileId) {
+    if thread.uses().is(None) {
+        locked.set_hot(thread.uses(), Some(file));
         locked.add_hot(file.row().refs(), 1);
     }
 }
@@ -142,10 +164,16 @@ pub fn make_way(locked: Locked, me: Caller) {
     }
 }
 
-/// The call is over, or a handler runs in the middle of it. It keeps up to two files.
+/// The call is over, or a handler runs in the middle of it. It keeps up to two files, and one with pages
+/// that a resize has charged. That of a `truncate` which has cut a part stays until that call is over.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
+    if me.thread.cuts().get().charged().is_some()
+        && let Err(refusal) = cuts::drop_charged(caller)
+    {
+        return Err::<(), _>(refusal).into();
+    }
     let kept = [me.thread.uses(), me.thread.uses_too()];
     let is_used = kept.iter().any(|word| !word.is(None));
     let has_note = !me.slot.lock_wait().waiter().is(None);

@@ -13,8 +13,8 @@ export const keptFileFaults = [
     "kept-file-not-counted",
     END,
     HELD,
-    "        locked.set_hot(me.thread.uses(), Some(file));\n        locked.add_hot(file.row().refs(), 1);\n",
-    "        locked.set_hot(me.thread.uses(), Some(file));\n",
+    "        locked.set_hot(thread.uses(), Some(file));\n        locked.add_hot(file.row().refs(), 1);\n",
+    "        locked.set_hot(thread.uses(), Some(file));\n",
   ),
   fault(
     "kept-file-let-go-and-still-open",
@@ -53,6 +53,12 @@ export const keptFileFaults = [
     "if row.writers().is(0) { 0 } else { take_out(locked, me, pipe, there, bytes, step) }",
   ),
   // Only this core looks a descriptor up again when it makes a step again.
-  fault("file-not-kept", ONE_FILE, HELD, "me.has_threads() && me.thread.uses().is(None)", "false"),
+  fault(
+    "file-not-kept",
+    ONE_FILE,
+    HELD,
+    "    if me.has_threads() {\n        hold_always(locked, me.thread, file);\n    }\n",
+    "",
+  ),
   fault("looked-up-again-after-a-wait", ONE_FILE, HELD, "step.goes_on()", "step.is_later()"),
 ]
